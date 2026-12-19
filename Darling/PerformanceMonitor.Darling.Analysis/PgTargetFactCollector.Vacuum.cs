@@ -86,25 +86,56 @@ LIMIT $5";
     /// every hour while autoanalyze keeps up would count as one long run. The newest of <c>last_analyze</c> and
     /// <c>last_autoanalyze</c> advancing between two stored samples of the table, or the table missing from a
     /// capture of its database in between (it had nothing pending), ends the run, which then starts at the first
-    /// stale sample after that. A never-analyzed table has no stamp and keeps the clear-sample rule. The table's newest sample must be its database's newest pass: a table that was analyzed
+    /// stale sample after that. A never-analyzed table has no stamp and keeps the clear-sample rule, and it is only called that when no reset of the
+    /// cumulative statistics can explain the empty stamps (#12135): no earlier stored sample of the table carried a stamp,
+    /// and its database's stored <c>pg_database_stats.stats_reset</c> is not inside the window. When the store cannot
+    /// tell a reset from a new table (a reset before the window, or one that PostgreSQL does not stamp) the table is
+    /// still named, and the advice states only what the stamps show. The table's newest sample must be its database's newest pass: a table that was analyzed
     /// and went quiet writes no row at all (the collector stores only tables with pending work), so without that
     /// check its last stale row would read as stale for the rest of the window. Ranked by modifications past the
     /// threshold (<c>mods_past_threshold</c>), never-analyzed tables after the ones with an excess, <c>$5</c> rows.
     /// <c>$1</c> server_id, <c>$2</c>/<c>$3</c> window (naive UTC), <c>$4</c> persistence samples, <c>$5</c> row limit.
     /// </summary>
     public const string PgTargetStaleStatisticsSql = @"
-WITH samples AS (
+WITH raw AS (
     SELECT
         database_name, schema_name, table_name, collection_time,
         live_tuples, mods_since_analyze, analyze_threshold,
         autovacuum_disabled, total_bytes, last_analyze, last_autoanalyze,
         GREATEST(last_analyze, last_autoanalyze) AS analyzed_at,
         COALESCE(analyze_threshold >= 0 AND mods_since_analyze > analyze_threshold, FALSE) AS past_line,
-        COALESCE(live_tuples > 0 AND last_analyze IS NULL AND last_autoanalyze IS NULL, FALSE) AS never_analyzed
+        COALESCE(live_tuples > 0 AND last_analyze IS NULL AND last_autoanalyze IS NULL, FALSE) AS unstamped,
+        MAX(GREATEST(last_analyze, last_autoanalyze)) OVER (
+            PARTITION BY database_name, schema_name, table_name
+            ORDER BY collection_time
+            ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING) AS earlier_stamp
     FROM pg_autovacuum_stats
     WHERE server_id = $1
     AND   collection_time >= $2
     AND   collection_time <= $3
+),
+resets AS (
+    SELECT database_name, MAX(stats_reset) AS last_reset
+    FROM pg_database_stats
+    WHERE server_id = $1
+    AND   collection_time >= $2
+    AND   collection_time <= $3
+    GROUP BY database_name
+),
+samples AS (
+    -- #12135: the stamps and n_live_tup come from the cumulative statistics, which pg_stat_reset(), crash recovery
+    -- and a promoted standby empty while pg_statistic stays intact. NEVER ANALYZED therefore needs two things the
+    -- store can check: no stamp on any earlier stored sample of the table (a stamp that went to NULL is a reset),
+    -- and no stats_reset of the table's database inside the window (the reset can precede the table's first
+    -- stored sample, so the table's own history cannot show it). A database that never recorded a reset has a NULL
+    -- stats_reset and does not block the arm.
+    SELECT
+        r.*,
+        COALESCE(r.unstamped AND r.earlier_stamp IS NULL
+                 AND (rs.last_reset IS NULL OR rs.last_reset < $2), FALSE) AS never_analyzed
+    FROM raw AS r
+    LEFT JOIN resets AS rs
+        ON rs.database_name IS NOT DISTINCT FROM r.database_name
 ),
 captures AS (
     SELECT

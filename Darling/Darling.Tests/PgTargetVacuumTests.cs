@@ -456,11 +456,56 @@ public sealed class PgTargetVacuumTests
             StringComparison.Ordinal);
         Assert.Contains("2 other tables are persistently past their line", advice.Investigation, StringComparison.Ordinal);
         Assert.Contains("ALTER TABLE public.hot SET (autovacuum_vacuum_cost_delay = 0)", advice.Remediation, StringComparison.Ordinal);
-        Assert.Contains("ALTER TABLE public.hot SET (autovacuum_vacuum_scale_factor = 0.053)", advice.Remediation, StringComparison.Ordinal);
+        Assert.Contains("ALTER TABLE public.hot SET (autovacuum_vacuum_scale_factor = 0.05)", advice.Remediation, StringComparison.Ordinal);
         Assert.Contains("Counter-objective", advice.Remediation, StringComparison.Ordinal);
         Assert.Contains("Never switch autovacuum off", advice.Remediation, StringComparison.Ordinal);
         AssertNeverDisablesAutovacuum(advice);
         Assert.Null(advice.RemediationTsql);
+    }
+
+    /// <summary>#12135 review: the suggested scale factor is half of the table's own factor worked out from the line
+    /// less its fixed base, and a small table whose line is mostly that base gets no scale-factor sentence. The old
+    /// <c>threshold / live / 2</c> suggested 0.183 at 300 rows (the real factor is 0.2) and 0.103 at 10,000.</summary>
+    [Theory]
+    [InlineData(300, 110, null)]
+    [InlineData(500, 150, null)]
+    [InlineData(10_000, 2_050, "0.1")]
+    public void TheBacklogAdvice_SuggestsHalfTheRealScaleFactor_AndNothingWhenTheBaseIsMostOfTheLine(long live, long threshold, string? expected)
+    {
+        var fact = Backlog(5.0, 4,
+            (PgTargetScorer.BacklogDeadTuplesKey, threshold * 5), (PgTargetScorer.BacklogVacuumThresholdKey, threshold),
+            (PgTargetScorer.BacklogLiveTuplesKey, live), (PgTargetScorer.BacklogHoursKey, 3),
+            (PgTargetScorer.BacklogAutovacuumRunsKey, 2), (PgTargetScorer.BacklogRunsComputableKey, 1));
+        fact.ObjectName = "public.hot";
+        new FactScorer().ScoreAll([fact]);
+
+        var advice = FactAdvice.Compose(PgTargetFactKeys.AutovacuumBacklog, Lookup(fact))!;
+
+        if (expected is null)
+            Assert.DoesNotContain("autovacuum_vacuum_scale_factor =", advice.Remediation, StringComparison.Ordinal);
+        else
+            Assert.Contains($"autovacuum_vacuum_scale_factor = {expected});", advice.Remediation, StringComparison.Ordinal);
+    }
+
+    /// <summary>The insert arm's base is 1,000 rows, so 10,000 rows (line 3,000) gets no sentence and 100,000 rows
+    /// (line 21,000) is halved from 0.2 to 0.1 (the old code said 0.105).</summary>
+    [Theory]
+    [InlineData(10_000, 3_000, null)]
+    [InlineData(100_000, 21_000, "0.1")]
+    public void TheBacklogAdvice_InsertArm_SuggestsHalfTheRealInsertScaleFactor(long live, long insertThreshold, string? expected)
+    {
+        var fact = Backlog(2.38, 3,
+            (PgTargetScorer.BacklogArmIsInsertKey, 1), (PgTargetScorer.BacklogInsertsSinceVacuumKey, insertThreshold * 2),
+            (PgTargetScorer.BacklogInsertThresholdKey, insertThreshold), (PgTargetScorer.BacklogLiveTuplesKey, live),
+            (PgTargetScorer.BacklogSlopeComputableKey, 0), (PgTargetScorer.BacklogRunsComputableKey, 0));
+        fact.ObjectName = "public.appendonly";
+
+        var advice = FactAdvice.Compose(PgTargetFactKeys.AutovacuumBacklog, Lookup(fact))!;
+
+        if (expected is null)
+            Assert.DoesNotContain("autovacuum_vacuum_insert_scale_factor =", advice.Remediation, StringComparison.Ordinal);
+        else
+            Assert.Contains($"autovacuum_vacuum_insert_scale_factor = {expected});", advice.Remediation, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -975,7 +1020,7 @@ public sealed class PgTargetVacuumTests
         Assert.Contains("ALTER TABLE public.hot SET (autovacuum_enabled = true);", block.Remediation, StringComparison.Ordinal);
         Assert.Contains("VACUUM (ANALYZE) public.hot;", block.Remediation, StringComparison.Ordinal);
         Assert.Contains("Never VACUUM FULL as the first lever", block.Remediation, StringComparison.Ordinal);
-        Assert.Contains("autovacuum_vacuum_scale_factor = 0.053", block.Remediation, StringComparison.Ordinal);
+        Assert.Contains("autovacuum_vacuum_scale_factor = 0.05)", block.Remediation, StringComparison.Ordinal);
         /* Every lever names its cost: re-enable, manual schedule, and the lower-line variant. */
         Assert.Equal(3, Regex.Matches(block.Remediation, "Counter-objective").Count);
         Assert.DoesNotContain("CREATE INDEX", block.Investigation + block.Remediation, StringComparison.OrdinalIgnoreCase);

@@ -318,6 +318,173 @@ public sealed class PgTargetStaleStatisticsTests
         Assert.Equal(expected, PgTargetScorer.ScoreBase(fact), precision: 9);
     }
 
+    /// <summary>
+    /// #12135 review, the cumulative statistics reset: <c>pg_stat_reset()</c>, crash recovery and a promoted standby
+    /// null both stamps and zero <c>n_live_tup</c> while <c>pg_statistic</c> stays intact, so a table taking inserts
+    /// afterwards holds rows with no stamp. The stored shape here is stamps set for two samples, then NULL for three
+    /// with rows still arriving: the old read named it as never analyzed. A database <c>stats_reset</c> inside the
+    /// window does the same for a table whose first stored sample is already after the reset, and a reset older
+    /// than the window does not hide a table that really has no stamp.
+    /// </summary>
+    [Fact]
+    public async Task AResetOfTheStatisticsCounters_IsNotNeverAnalyzed()
+    {
+        var (cs, ct) = (Environment.GetEnvironmentVariable("DARLING_TEST_PG"), TestContext.Current.CancellationToken);
+        Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to a Postgres connection string to run the stale statistics read.");
+
+        using var connection = new NpgsqlConnection(cs);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        await DeleteRowsAsync(connection, ct);
+        await using var postgres = NpgsqlDataSource.Create(cs!);
+
+        var bodySucceeded = false;
+        try
+        {
+            await PgTargetFactCollectorTests.RegisterServerAsync(connection, ServerId, ServerName, MonitoredEngineKind.Postgres, 18, ct);
+            var windowEnd = DateTime.SpecifyKind(new DateTime(DateTime.UtcNow.Ticks - (DateTime.UtcNow.Ticks % TimeSpan.TicksPerMinute)), DateTimeKind.Unspecified).AddMinutes(-1);
+            var windowStart = windowEnd.AddHours(-4);
+            var context = new AnalysisContext
+            {
+                ServerId = ServerId,
+                ServerName = ServerName,
+                TimeRangeStart = windowStart,
+                TimeRangeEnd = windowEnd,
+                ServerUtcOffset = TimeSpan.Zero,
+            };
+
+            /* Stamps for the first two samples, NULL after a reset, rows still arriving, never past the line. */
+            for (var h = 0; h < 5; h++)
+                await PlantAsync(connection, windowStart.AddHours(h), "reset_table", live: 500 + 100 * h, mods: 20, threshold: 1_050, analyzed: h < 2, ct);
+
+            var afterStampLoss = await new PgTargetFactCollector(postgres).CollectFactsAsync(context);
+            Assert.DoesNotContain(afterStampLoss, f => f.Key == PgTargetFactKeys.StaleStatistics);
+
+            /* No stamp ever stored, the database's counters reset before the window: truly no analyze on record. */
+            await DeleteRowsAsync(connection, ct);
+            await PgTargetFactCollectorTests.RegisterServerAsync(connection, ServerId, ServerName, MonitoredEngineKind.Postgres, 18, ct);
+            for (var h = 0; h < 5; h++)
+            {
+                await PlantAsync(connection, windowStart.AddHours(h), "unstamped", live: 500, mods: 20, threshold: 1_050, analyzed: false, ct);
+                await PlantDatabaseStatsAsync(connection, windowStart.AddHours(h), statsReset: windowStart.AddDays(-3), ct);
+            }
+
+            var oldReset = await new PgTargetFactCollector(postgres).CollectFactsAsync(context);
+            Assert.Equal("public.unstamped", Assert.Single(oldReset, f => f.Key == PgTargetFactKeys.StaleStatistics).ObjectName);
+
+            /* The same rows, but the database's stats_reset moved into the window before the table's first stored sample. */
+            using (var clear = new NpgsqlCommand($"DELETE FROM pg_database_stats WHERE server_id = {ServerId}", connection))
+                await clear.ExecuteNonQueryAsync(ct);
+            for (var h = 0; h < 5; h++)
+                await PlantDatabaseStatsAsync(connection, windowStart.AddHours(h), statsReset: windowStart.AddMinutes(30), ct);
+
+            var newReset = await new PgTargetFactCollector(postgres).CollectFactsAsync(context);
+            Assert.DoesNotContain(newReset, f => f.Key == PgTargetFactKeys.StaleStatistics);
+
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(cs!, bodySucceeded, async (cleanup, cleanupCt) =>
+                await DeleteRowsAsync(cleanup, cleanupCt));
+        }
+    }
+
+    /// <summary>
+    /// #12135 review: the advice names the line from the table's effective threshold, which already holds the fixed
+    /// base. At 300 and 500 rows with the default base of 50 the old <c>threshold / live / 2</c> suggested 0.133 and
+    /// 0.1 (the current factor or higher) while saying it halves it. The factor is worked out from the line less the
+    /// base, and a small table gets no scale-factor change.
+    /// </summary>
+    [Theory]
+    [InlineData(300, 80, null)]
+    [InlineData(500, 100, null)]
+    [InlineData(10_000, 1_050, "0.05")]
+    public void TheAdvice_HalvesTheRealScaleFactor_AndSuggestsNothingWhenTheBaseIsMostOfTheLine(long live, long threshold, string? expected)
+    {
+        var fact = new Fact
+        {
+            Source = PgTargetSources.VacuumSource,
+            Key = PgTargetFactKeys.StaleStatistics,
+            Value = 3.0,
+            ServerId = 1,
+            DatabaseName = "appdb",
+            ObjectName = "public.t",
+            Metadata =
+            {
+                [PgTargetScorer.StaleStatsRatioKey] = 3.0,
+                [PgTargetScorer.StaleStatsModsKey] = threshold * 3,
+                [PgTargetScorer.StaleStatsThresholdKey] = threshold,
+                [PgTargetScorer.StaleStatsExcessKey] = threshold * 2,
+                [PgTargetScorer.StaleStatsNeverAnalyzedKey] = 0,
+                [PgTargetScorer.StaleStatsTablesKey] = 1,
+                [PgTargetScorer.BacklogTrailingSamplesKey] = 3,
+                [PgTargetScorer.BacklogLiveTuplesKey] = live,
+                [PgTargetScorer.BacklogHoursKey] = 2,
+            },
+        };
+
+        var advice = FactAdvice.Compose(PgTargetFactKeys.StaleStatistics,
+            new Dictionary<string, Fact>(StringComparer.Ordinal) { [fact.Key] = fact })!;
+
+        if (expected is null)
+        {
+            Assert.DoesNotContain("autovacuum_analyze_scale_factor =", advice.Remediation, StringComparison.Ordinal);
+            Assert.Contains("No per-table scale-factor change is indicated", advice.Remediation, StringComparison.Ordinal);
+        }
+        else
+        {
+            Assert.Contains($"autovacuum_analyze_scale_factor = {expected});", advice.Remediation, StringComparison.Ordinal);
+        }
+    }
+
+    /// <summary>#12135 review: the stamps cannot show that the planner has no statistics, so the text never says it.</summary>
+    [Fact]
+    public void TheNoStampAdvice_StatesOnlyWhatTheStampsShow()
+    {
+        var fact = new Fact
+        {
+            Source = PgTargetSources.VacuumSource,
+            Key = PgTargetFactKeys.StaleStatistics,
+            Value = 1.0,
+            ServerId = 1,
+            DatabaseName = "appdb",
+            ObjectName = "public.t",
+            Metadata =
+            {
+                [PgTargetScorer.StaleStatsRatioKey] = 1.0,
+                [PgTargetScorer.StaleStatsModsKey] = 20,
+                [PgTargetScorer.StaleStatsThresholdKey] = 1_050,
+                [PgTargetScorer.StaleStatsNeverAnalyzedKey] = 1,
+                [PgTargetScorer.StaleStatsTablesKey] = 1,
+                [PgTargetScorer.BacklogTrailingSamplesKey] = 3,
+                [PgTargetScorer.BacklogLiveTuplesKey] = 10_000,
+                [PgTargetScorer.BacklogHoursKey] = 2,
+            },
+        };
+
+        var advice = FactAdvice.Compose(PgTargetFactKeys.StaleStatistics,
+            new Dictionary<string, Fact>(StringComparer.Ordinal) { [fact.Key] = fact })!;
+
+        var text = advice.Headline + advice.Investigation + advice.Remediation;
+        Assert.DoesNotContain("has no statistics", text, StringComparison.Ordinal);
+        Assert.DoesNotContain("never been analyzed", text, StringComparison.Ordinal);
+        Assert.Contains("no analyze recorded since its statistics counters began", advice.Headline, StringComparison.Ordinal);
+    }
+
+    private static async Task PlantDatabaseStatsAsync(NpgsqlConnection connection, DateTime at, DateTime? statsReset, CancellationToken ct)
+    {
+        using var command = new NpgsqlCommand(@"
+INSERT INTO pg_database_stats (collection_id, collection_time, server_id, server_name, database_name, stats_reset)
+VALUES ($1, $2, $3, $4, 'appdb', $5)", connection);
+        command.Parameters.AddWithValue(CollectionIdGenerator.Next());
+        command.Parameters.AddWithValue(at);
+        command.Parameters.AddWithValue(ServerId);
+        command.Parameters.AddWithValue(ServerName);
+        command.Parameters.Add(new NpgsqlParameter { Value = (object?)statsReset ?? DBNull.Value, NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Timestamp });
+        await command.ExecuteNonQueryAsync(ct);
+    }
+
     private static async Task PlantAsync(
         NpgsqlConnection connection, DateTime at, string table, long live, long mods, long threshold, bool analyzed, CancellationToken ct, DateTime? analyzedAt = null)
     {
@@ -345,6 +512,7 @@ VALUES ($1, $2, $3, $4, 'appdb', 'public', $5, $6, 0, $7, 0, 1000000, -1, $8, FA
     {
         using var cleanup = new NpgsqlCommand(
             $"DELETE FROM pg_autovacuum_stats WHERE server_id = {ServerId}; " +
+            $"DELETE FROM pg_database_stats WHERE server_id = {ServerId}; " +
             $"DELETE FROM analysis_findings WHERE server_id = {ServerId}; " +
             $"DELETE FROM analysis_muted WHERE server_id = {ServerId}; " +
             $"DELETE FROM servers WHERE server_id = {ServerId};", connection);

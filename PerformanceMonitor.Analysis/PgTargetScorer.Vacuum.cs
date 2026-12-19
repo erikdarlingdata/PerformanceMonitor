@@ -122,8 +122,9 @@ public static partial class PgTargetScorer
        the autovacuum_disabled reloption) rides under the backlog key names, so one reader knows both facts. */
 
     /// <summary>Metadata key: <c>n_mod_since_analyze</c> over the table's own analyze threshold in the newest
-    /// sample. A never-analyzed table with rows reads at least 1.0, because the planner has no statistics at
-    /// all for it, which is at least as bad as sitting on its trigger line.</summary>
+    /// sample. A table with rows and no analyze recorded since the statistics counters began (no reset
+    /// in the window explains it, #12135) reads at least 1.0: autoanalyze has gone as long as the counters have
+    /// without reaching it, which is as bad as sitting on its trigger line.</summary>
     public const string StaleStatsRatioKey = "stale_stats_ratio";
     /// <summary>Metadata key: modifications since the last ANALYZE in the newest sample.</summary>
     public const string StaleStatsModsKey = "mods_since_analyze";
