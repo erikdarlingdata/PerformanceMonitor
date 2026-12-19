@@ -932,15 +932,18 @@ public sealed class McpHealthTools
        regressed rows to WARNING, #3819) and PermissionDeniedCount == 0 already implies
        DeniedSinceLastSuccess is false (it requires a PERMISSIONS run to exist), so neither is re-checked here
        — this predicate tests only what HealthStatus does NOT already cover. YieldCount is deliberately absent:
-       a yield retries and is benign by design (#1805), unlike the counts checked here. Field-for-field
+       a yield retries and is benign by design (#1805), unlike the counts checked here. #12153: a newest note that says
+       the collector never asked its source this cycle (IsDidNotLookNote) keeps the row out of the compact shape, which
+       has no note key; a resting collector's counters and "no new events" notes do not. Field-for-field
        Darling's twin. */
-    private static bool IsCollectionHealthCompactEligible(CollectorHealthRow r) =>
+    internal static bool IsCollectionHealthCompactEligible(CollectorHealthRow r) =>
         r.HealthStatus == CollectorHealthClassifier.Healthy
         && r.ErrorCount == 0
         && r.SessionMissingCount == 0
         && r.ExtensionMissingCount == 0
         && r.PermissionDeniedCount == 0
         && r.AbandonedCount == 0
+        && !CollectorHealthClassifier.IsDidNotLookNote(r.LastNote)
         && (r.RowsStored > 0 || CollectorHealthClassifier.IsEventCollector(r.CollectorName));
 
     /// <summary>#9086: the HEALTHY zero-row row whose output_finding explains the zero, so the note does not count it among the collectors that
@@ -1042,6 +1045,13 @@ public sealed class McpHealthTools
         AddUnlessDefault(row, "regression_finding", r.AnyRegressionFinding);
         /* #5646: the recovery sentence, with the last failure time. */
         AddUnlessDefault(row, "recovered_note", r.RecoveredNote);
+        /* #12153: a did-not-look note is a fixed short sentence, so it rides whole with the count of runs that left a note.
+           Any other note stays off the partial row: a resting collector writes one on most runs. Darling's twin. */
+        if (CollectorHealthClassifier.IsDidNotLookNote(r.LastNote))
+        {
+            AddUnlessDefault(row, "last_note", r.LastNote);
+            AddUnlessDefault(row, "note_count", r.NoteCount);
+        }
         AddUnlessDefault(row, "output_finding", McpHelpers.Truncate(outputFinding, OutputFindingPreviewLength));
         if (outputFinding is not null && outputFinding.Length > OutputFindingPreviewLength)
             row["output_finding_truncated"] = true;

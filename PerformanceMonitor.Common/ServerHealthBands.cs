@@ -2353,6 +2353,21 @@ namespace PerformanceMonitor.Common
         public const string HasUserDatabasesQualifier = "target has user databases";
 
         /// <summary>
+        /// The words every did-not-look note ends with (#12153): a collector that never asked its source this cycle
+        /// (an RDS collector on a host that is not an RDS endpoint) says so, and the note is built from this text so the
+        /// writer and <see cref="IsDidNotLookNote"/> cannot drift.
+        /// </summary>
+        public const string DidNotLookNoteEnding = "this cycle did not look";
+
+        /// <summary>
+        /// True when a collector's note says its source was never asked (#12153). A resting collector writes a note on
+        /// most runs (counters, "no new events"), so a note alone says nothing: only this ending marks a collector whose
+        /// health row must keep its note.
+        /// </summary>
+        public static bool IsDidNotLookNote(string? note) =>
+            note is not null && note.EndsWith(DidNotLookNoteEnding, StringComparison.Ordinal);
+
+        /// <summary>
         /// Whether a collector's newest DENIAL postdates its newest SUCCESS — the answer to the only
         /// question a reader of <c>last_error</c> actually has: is this the collector's current state, or a
         /// fault from a code path it no longer takes (#3010)?
