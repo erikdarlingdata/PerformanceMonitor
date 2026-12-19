@@ -17,7 +17,7 @@ using PerformanceMonitor.Darling.Service.Mcp;
 using PerformanceMonitor.Darling.Storage;
 using Xunit;
 
-namespace PerformanceMonitor.Darling.Tests;
+namespace Darling.Tests;
 
 /// <summary>
 /// #12132: the autovacuum worker sample and its read. The collector statement runs on a real server (an idle one, since a worker cannot be held open on demand),
