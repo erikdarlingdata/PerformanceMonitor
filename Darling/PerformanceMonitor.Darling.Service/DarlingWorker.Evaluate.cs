@@ -476,7 +476,14 @@ public sealed partial class DarlingWorker
         var readClock = Stopwatch.StartNew();
         try
         {
-            var adapter = new DarlingPostgresAlertReadAdapter(_postgres);
+            /* #12133: the wraparound top table read fails alone inside the adapter, so the finding still fires without its detail. It is logged and counted here, as the
+               archiver and sequence reads are. */
+            var adapter = new DarlingPostgresAlertReadAdapter(_postgres, (ex, elapsedMs) =>
+            {
+                _logger.LogError(ex, "[{Server}] PostgreSQL wraparound top table read failed after {ElapsedMs} ms: {Message}",
+                    runtime.Config.DisplayName, elapsedMs, ex.Message);
+                _readFailures.RecordReadFailure(snapshot.ServerKey, "PostgreSQL wraparound top table read", elapsedMs);
+            });
 
             /* The three feed reads are hoisted into locals rather than awaited inside the Evaluate
                argument list, so each one gets the clock to itself. As arguments they were three

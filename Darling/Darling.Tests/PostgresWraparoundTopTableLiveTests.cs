@@ -142,6 +142,55 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, 100, $13)", connectio
         }
     }
 
+    /// <summary>
+    /// #12133 review: the top table read adds text only, so a statement that fails (a timeout, a missing relation) leaves the wraparound finding standing with no top table
+    /// and is reported to the callback, instead of failing the whole alert read. The failure here is a renamed column in a scratch store, which the top table statement selects.
+    /// </summary>
+    [Fact]
+    public async Task AFailedTopTableRead_StillReturnsTheWraparoundAlert_WithNoTopTable()
+    {
+        var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString), "Set DARLING_TEST_PG to a Postgres connection string to run the wraparound top table test.");
+
+        var ct = TestContext.Current.CancellationToken;
+        var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
+        var bodySucceeded = false;
+        try
+        {
+            await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+            await connection.OpenAsync(ct);
+            await PgMigrations.MigrateAsync(connection, ct);
+
+            const string serverName = "darling-pg-wraparound-top-table-failure";
+            var serverId = ServerIdHelper.GetDeterministicHashCode(serverName);
+            await PostgresWraparoundFirstCrossingTests.RegisterAsync(connection, serverId, serverName, ct);
+
+            var newest = PostgresWraparoundFirstCrossingTests.NewestSample();
+            await PostgresWraparoundFirstCrossingTests.PlantAsync(connection, serverId, serverName, newest, "dbfail", XidSetting + OneMillion, 1_000L, XidSetting, MultiSetting, ct);
+            await PlantTableAsync(connection, serverId, serverName, newest, "dbfail", "app", "orders", "r", null, null, 210_000_000L, 5L, false, ct);
+            using (var rename = new NpgsqlCommand("ALTER TABLE pg_wraparound_tables RENAME COLUMN relation_name TO relation_name_renamed", connection))
+                await rename.ExecuteNonQueryAsync(ct);
+
+            var failures = new System.Collections.Generic.List<Exception>();
+            await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
+            var adapter = new DarlingPostgresAlertReadAdapter(postgres, (ex, _) => failures.Add(ex));
+
+            var rows = await adapter.GetWraparoundRiskAsync(serverId, ct);
+            var row = Assert.Single(rows);
+            Assert.Equal("dbfail", row.DatabaseName);
+            Assert.Null(row.TopTable);
+            Assert.Equal(XidSetting + OneMillion, row.XidAge);
+            Assert.Single(failures);
+
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, async (_, _) => await Task.CompletedTask);
+            await scratch.DisposeAsync();
+        }
+    }
+
     private static async Task DeleteAsync(NpgsqlConnection connection, int serverId, CancellationToken ct)
     {
         using var cleanup = new NpgsqlCommand($"DELETE FROM pg_wraparound_tables WHERE server_id = {serverId}", connection);

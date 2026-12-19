@@ -8,6 +8,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Threading;
 using System.Threading.Tasks;
 using Npgsql;
@@ -37,7 +38,17 @@ public sealed class DarlingPostgresAlertReadAdapter : IPostgresAlertReadAdapter
     /// </summary>
     internal static readonly TimeSpan Freshness = TimeSpan.FromHours(2);
 
-    public DarlingPostgresAlertReadAdapter(NpgsqlDataSource postgres) => _postgres = postgres;
+    /// <summary>
+    /// Told when a read that only adds text to a finding fails (#12133: the top table of a wraparound finding): the exception and the milliseconds the read ran. The adapter has no
+    /// logger or failure counter of its own, so the worker passes the pair every other isolated read of the group uses. Null drops the report, and the read goes on either way.
+    /// </summary>
+    private readonly Action<Exception, long>? _onExtraReadFailed;
+
+    public DarlingPostgresAlertReadAdapter(NpgsqlDataSource postgres, Action<Exception, long>? onExtraReadFailed = null)
+    {
+        _postgres = postgres;
+        _onExtraReadFailed = onExtraReadFailed;
+    }
 
     /// <summary>
     /// Latest row per database, carrying the server's own <c>autovacuum_freeze_max_age</c> so the evaluator
@@ -556,16 +567,26 @@ public sealed class DarlingPostgresAlertReadAdapter : IPostgresAlertReadAdapter
                 OverLineSinceUtc(reader, 8)));
         }
 
-        /* #12133: read only when some database is being judged, on its own connection from the data source. It adds text to a finding, never a reason to fire one. */
+        /* #12133: read only when some database is being judged, on its own connection from the data source. It adds text to a finding, never a reason to fire one, so a
+           failed or timed out read leaves TopTable null (the finding says the list is not collected yet) and is reported, and the wraparound read goes on. A cancellation is
+           not a failure of this read: it propagates. */
         if (rows.Count > 0)
         {
-            var topTables = await ReadWraparoundTopTablesAsync(serverId, cancellationToken);
-            for (var i = 0; i < rows.Count; i++)
+            var topClock = Stopwatch.StartNew();
+            try
             {
-                if (topTables.TryGetValue(rows[i].DatabaseName, out var top))
+                var topTables = await ReadWraparoundTopTablesAsync(serverId, cancellationToken);
+                for (var i = 0; i < rows.Count; i++)
                 {
-                    rows[i] = rows[i] with { TopTable = top };
+                    if (topTables.TryGetValue(rows[i].DatabaseName, out var top))
+                    {
+                        rows[i] = rows[i] with { TopTable = top };
+                    }
                 }
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException && !cancellationToken.IsCancellationRequested)
+            {
+                _onExtraReadFailed?.Invoke(ex, topClock.ElapsedMilliseconds);
             }
         }
 
