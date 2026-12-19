@@ -222,6 +222,9 @@ public static class FindingRouting
             return new FindingRouteDecision(FindingRoute.Page,
                 "detector-measured: the same-statement pileup is a directly observed convoy against its own baseline: 1.0 by construction, not a lone fact.");
 
+        if (IsPageBlockingCertificate(rootFactKey, severity))
+            return new FindingRouteDecision(FindingRoute.Page, CertificateReason);
+
         if (recurringWeeks is { } weeks)
             return HeldBy(uncorroboratedRoute, RecurringReason(weeks));
 
@@ -271,6 +274,7 @@ public static class FindingRouting
     {
         if (string.Equals(rootFactKey, StoryConfidence.AbsolutionRootKey, StringComparison.Ordinal)
             || string.Equals(rootFactKey, StoryConfidence.PileupRootKey, StringComparison.Ordinal)
+            || IsPageBlockingCertificate(rootFactKey, severity)
             || recurringWeeks is not null
             || factCount >= 2)
         {
@@ -302,6 +306,19 @@ public static class FindingRouting
             ? new FindingRouteDecision(FindingRoute.Page, "uncorroborated: a lone fact at the 0.20 floor, no co-fire check matched. Paged because analysis.uncorroborated_route is 'page'.")
             : new FindingRouteDecision(FindingRoute.Digest, "uncorroborated: a lone fact at the 0.20 floor, no co-fire check matched.");
     }
+
+    private const string CertificateReason =
+        "certificate: a monitored PostgreSQL server's TLS certificate is expired, not yet valid or within 7 days of expiry, so client connections fail. A lone fact here is a full outage, not noise.";
+
+    /// <summary>
+    /// #12189: the PostgreSQL TLS certificate fact pages on its own. A lone fact here is a full outage, not noise: an expired or not-yet-valid certificate,
+    /// or one within <see cref="PgTargetScorer.TlsCertCriticalDays"/> of expiry, fails every client that verifies it, and nothing else would
+    /// corroborate it. Gated on the score so only those states page: the 30-day warning scores under <see cref="PgTargetScorer.TlsCertCriticalScore"/>
+    /// and stays a lone fact for the digest, even when an operator lowers the notify bar far enough for it to reach this gate.
+    /// </summary>
+    private static bool IsPageBlockingCertificate(string? rootFactKey, double severity)
+        => string.Equals(rootFactKey, PgTargetFactKeys.TlsCertificateExpiry, StringComparison.Ordinal)
+           && severity >= PgTargetScorer.TlsCertCriticalScore;
 
     private static bool IsOneFactAtTheBar(double severity, double notifySeverity)
         => severity < notifySeverity + OneFactPageMargin;

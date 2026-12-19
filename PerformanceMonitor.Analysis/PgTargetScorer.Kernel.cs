@@ -132,8 +132,8 @@ public static partial class PgTargetScorer
         fact.Metadata["threshold_lineage"] = 0;
         if (double.IsNaN(fact.Value) || (fact.Metadata.TryGetValue(TlsCertStaleKey, out var stale) && stale > 0)) return 0.0;
         /* A certificate that starts in the future is refused by every client that verifies it until then: critical, whatever its NotAfter says. */
-        if (fact.Metadata.TryGetValue(TlsCertNotYetValidKey, out var notYetValid) && notYetValid > 0) return 1.0;
-        if (fact.Value <= TlsCertCriticalDays) return 1.0;
+        if (fact.Metadata.TryGetValue(TlsCertNotYetValidKey, out var notYetValid) && notYetValid > 0) return TlsCertCriticalScore;
+        if (fact.Value <= TlsCertCriticalDays) return TlsCertCriticalScore;
         return fact.Value <= TlsCertWarnDays ? 0.6 : 0.0;
     }
 
