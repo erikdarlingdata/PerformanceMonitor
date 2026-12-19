@@ -335,12 +335,13 @@ public sealed class DarlingCliCommandsTests
         var target = PostgresProbe().ToTargetInfo();
         var postgres = CollectorCatalog.All.Where(d => d.TargetEngine == CollectorTargetEngine.PostgreSql).ToList();
         var skipped = postgres.Where(d => !CollectorCatalog.AppliesTo(d, target)).Select(d => d.Name).ToList();
-        Assert.Empty(skipped);
+        /* #12099: pg_standby_stats reads a standby's own state and runs only in recovery off Aurora, so a writer skips it and that is the one skip. */
+        Assert.Equal(new[] { "pg_standby_stats" }, skipped);
 
         var line = DarlingCliCommands.FormatProbeLine("aurora-writer", PostgresProbe());
 
-        Assert.Contains($"all {postgres.Count} PostgreSQL collectors apply", line, StringComparison.Ordinal);
-        Assert.DoesNotContain("skipped", line, StringComparison.Ordinal);
+        Assert.Contains($"{postgres.Count - 1} of {postgres.Count} PostgreSQL collectors apply", line, StringComparison.Ordinal);
+        Assert.Contains("pg_standby_stats", line, StringComparison.Ordinal);
     }
 
     /// <summary>A STOCK writer with the extension present also gets the every-collector-applies shape
@@ -352,9 +353,9 @@ public sealed class DarlingCliCommandsTests
         var probe = PostgresProbe() with { IsAurora = false, HasPgWaitSamplingExtension = true };
 
         /* pg_wait_stats and pg_cpu_utilization are Aurora-only, and pg_instance_events, pg_instance_metrics and pg_instance_cluster
-           (#12056) are Aurora or RDS only, so a stock target skips those five instead. */
+           (#12056) are Aurora or RDS only, so a stock target skips those five instead, and a writer skips pg_standby_stats (#12099), a sixth. */
         var line = DarlingCliCommands.FormatProbeLine("stock-writer", probe);
-        Assert.Contains($"{expected - 5} of {expected} PostgreSQL collectors apply", line, StringComparison.Ordinal);
+        Assert.Contains($"{expected - 6} of {expected} PostgreSQL collectors apply", line, StringComparison.Ordinal);
         Assert.DoesNotContain("pg_wait_sampling", line, StringComparison.Ordinal);
     }
 
