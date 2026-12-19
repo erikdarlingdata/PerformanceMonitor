@@ -107,9 +107,9 @@ public static class DarlingPgCronJobReader
         """;
 
     /* #12103: the runs CTEs also bound collection_time from below, by the window start less 5 minutes. A run row is stored after the run ended, so none is lost
-       (the 5 minutes covers clock skew), and with no upper bound on collection_time. The index is (server_id, collection_time): an end_time filter alone read every
-       stored row of the server on each pass (8.6 to 9.5 ms per pass at 43,700 rows, 0.4 to 0.6 ms bounded). The newest CTE is MATERIALIZED because without table
-       statistics the planner estimates one job-list row and re-runs the aggregate per row (a 60 second limit hit on an unanalyzed 43,000 row table, 38 ms materialized). */
+       (the 5 minutes covers clock skew), and with no upper bound on collection_time. The index is (server_id, collection_time): an end_time filter alone reads every
+       stored row of the server on each pass, and the bound turns that into an index range. The newest CTE is MATERIALIZED because without table statistics the
+       planner estimates one job-list row and re-runs the aggregate per row, which on a freshly loaded table runs far past the statement timeout. */
     /* The failed runs of the alert's lookback, one row per job with the newest failure and how many failed. $1 server_id, $2 window start, $3 window end. */
     public const string CronFailuresSql = """
         WITH runs AS (

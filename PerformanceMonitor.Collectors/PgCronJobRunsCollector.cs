@@ -36,9 +36,10 @@ namespace PerformanceMonitor.Collectors;
 /// never ends (a crashed backend leaves one) is not read.</para>
 ///
 /// <para><b>Where it connects.</b> pg_cron lives in one database, <c>cron.database_name</c>, and <c>CREATE EXTENSION pg_cron</c> is accepted only
-/// there. The collector runs per database and declares the extension as required, so the host's extension read sends the query only to a database that
-/// has pg_cron created, which is that one database, and records the missing-extension outcome for the rest without sending anything. No connection
-/// setting is needed beyond the monitoring login reaching the database.</para>
+/// there. The collector runs per database but names that setting (<see cref="SingleDatabaseSetting"/>), so the host reads it once on the server
+/// connection and sweeps that one database: no other database is connected to, and none counts as failed. A server that has no value for the setting
+/// (pg_cron is not preloaded) is swept in its first listed database, which answers as a missing extension. No connection setting is needed beyond the
+/// monitoring login reaching the database.</para>
 ///
 /// <para><b>Privilege.</b> <c>pg_monitor</c> does not cover the <c>cron</c> schema. A refused read is a 42501, which the host records as PERMISSIONS,
 /// and the read names the grants. Aurora and RDS support pg_cron, so the collector applies to them too.</para>
@@ -60,11 +61,17 @@ public sealed class PgCronJobRunsCollector : PostgresCollectorDefinitionBase<PgC
     /// <summary>How far back the first collection of a server reads, and a collection whose high-water mark could not be read.</summary>
     public static readonly TimeSpan FirstCollectionWindow = TimeSpan.FromHours(24);
 
-    /// <summary>The pg_cron version that added <c>cron.job_run_details</c>.</summary>
-    internal static readonly Version RunDetailsVersion = new(1, 4);
+    /* The version gates come from upstream's extension scripts (github.com/citusdata/pg_cron): pg_cron--1.0--1.1.sql adds cron.job.active,
+       and pg_cron--1.2--1.3.sql creates cron.job_run_details and adds cron.job.jobname in the same script. */
 
-    /// <summary>The pg_cron version that added <c>jobname</c> and <c>active</c> to <c>cron.job</c>.</summary>
+    /// <summary>The pg_cron version that added <c>cron.job_run_details</c> (pg_cron--1.2--1.3.sql).</summary>
+    internal static readonly Version RunDetailsVersion = new(1, 3);
+
+    /// <summary>The pg_cron version that added <c>jobname</c> to <c>cron.job</c> (pg_cron--1.2--1.3.sql).</summary>
     internal static readonly Version NamedJobsVersion = new(1, 3);
+
+    /// <summary>The pg_cron version that added <c>active</c> to <c>cron.job</c> (pg_cron--1.0--1.1.sql).</summary>
+    internal static readonly Version ActiveJobsVersion = new(1, 1);
 
     /// <param name="DatabaseName">The database pg_cron is created in (<c>cron.database_name</c>).</param>
     /// <param name="JobDatabase">The database the job runs in (<c>cron.job.database</c>).</param>
@@ -85,7 +92,7 @@ public sealed class PgCronJobRunsCollector : PostgresCollectorDefinitionBase<PgC
         DateTime? StartTime,
         DateTime? EndTime);
 
-    /* {name} and {active} are the cron.job columns pg_cron 1.3 added, typed NULL below that. {runs} is the run branch, absent below 1.4, where
+    /* {name} and {active} are the cron.job columns jobname (1.3) and active (1.1) added, typed NULL below that. The run branch is absent below 1.3, where
        cron.job_run_details does not exist. $since is the high-water mark as a timestamp without time zone, UTC, the store's own convention. The run
        branch joins cron.job with a LEFT JOIN so a run of a job that was unscheduled since keeps its outcome with NULL job columns.
        Timestamps are AT TIME ZONE 'UTC' for the same reason pg_replication_slots does it: a bare timestamptz reads back in the session zone. */
@@ -121,34 +128,44 @@ UNION ALL
         left(split_part(d.return_message, chr(10), 1), " + "{max}" + @")             AS return_message,
         d.start_time AT TIME ZONE 'UTC'                                               AS start_time,
         d.end_time AT TIME ZONE 'UTC'                                                 AS end_time
-    FROM cron.job_run_details AS d
+    FROM
+    (
+        SELECT d0.jobid, d0.runid, d0.status, d0.return_message, d0.start_time, d0.end_time,
+               rank() OVER (ORDER BY d0.end_time) AS end_rank
+        FROM cron.job_run_details AS d0
+        WHERE d0.end_time IS NOT NULL
+        AND   d0.status IN ('succeeded', 'failed')
+        AND   (d0.end_time AT TIME ZONE 'UTC') > @since
+    ) AS d
     LEFT JOIN cron.job AS j
       ON j.jobid = d.jobid
-    WHERE d.end_time IS NOT NULL
-    AND   d.status IN ('succeeded', 'failed')
-    AND   (d.end_time AT TIME ZONE 'UTC') > @since
+    WHERE d.end_rank <= " + "{cap}" + @"
     ORDER BY d.end_time, d.runid
-    LIMIT " + "{cap}" + @"
 )";
 
-    internal static string BuildQueryText(Version? extensionVersion)
+    /* #12103: the cut is on end time, not on a row count. The host keeps one timestamp mark and reads strictly past it, so a run tied on end_time with the
+       last run of a full page, but beyond the cap, would be skipped by the next read. rank() gives every run of a tie the rank of the first of them, so a tie
+       that starts inside the cap is read whole (the page then holds a few more rows than the cap), and the mark moves past a time that is read completely.
+       (end_time, runid) as a mark would say the same thing, and the store holds no second mark column to keep it in. */
+    internal static string BuildQueryText(Version? extensionVersion, int maxRuns = MaxRunsPerCollection)
     {
         /* An extension version the host could not read is treated as current: the collector only reaches this point in a database where pg_cron is
            created, and a version string that does not parse is a build newer than this code knows. */
         var hasNames = extensionVersion is null || extensionVersion >= NamedJobsVersion;
+        var hasActive = extensionVersion is null || extensionVersion >= ActiveJobsVersion;
         var hasRuns = extensionVersion is null || extensionVersion >= RunDetailsVersion;
 
         var text = JobBranch
             .Replace("{name}", hasNames ? "j.jobname::text" : "NULL::text", StringComparison.Ordinal)
-            .Replace("{active}", hasNames ? "j.active" : "NULL::boolean", StringComparison.Ordinal);
+            .Replace("{active}", hasActive ? "j.active" : "NULL::boolean", StringComparison.Ordinal);
 
         if (hasRuns)
         {
             text += RunBranch
                 .Replace("{jname}", hasNames ? "j.jobname::text" : "NULL::text", StringComparison.Ordinal)
-                .Replace("{jactive}", hasNames ? "j.active" : "NULL::boolean", StringComparison.Ordinal)
+                .Replace("{jactive}", hasActive ? "j.active" : "NULL::boolean", StringComparison.Ordinal)
                 .Replace("{max}", ReturnMessageMaxChars.ToString(CultureInfo.InvariantCulture), StringComparison.Ordinal)
-                .Replace("{cap}", MaxRunsPerCollection.ToString(CultureInfo.InvariantCulture), StringComparison.Ordinal);
+                .Replace("{cap}", maxRuns.ToString(CultureInfo.InvariantCulture), StringComparison.Ordinal);
         }
 
         return text;
@@ -170,8 +187,11 @@ UNION ALL
     /// <summary>Every PostgreSQL target, Aurora and RDS included: they ship pg_cron. A target without it records the missing-extension outcome.</summary>
     public override bool AppliesTo(CollectorTargetInfo target) => true;
 
-    /// <summary>Per database, so the extension read can pick the one database that has pg_cron created. See the type header.</summary>
+    /// <summary>Per database, because the read has to be sent in the one database that has pg_cron created. See the type header.</summary>
     public override bool RunsPerDatabase(CollectorTargetInfo target) => true;
+
+    /// <summary>The database pg_cron is created in. The host sweeps it alone.</summary>
+    public override string? SingleDatabaseSetting => "cron.database_name";
 
     /// <summary>Preloaded (<c>shared_preload_libraries</c>, which is what makes it run jobs) and created in <c>cron.database_name</c> only.</summary>
     public override IReadOnlyList<PgExtensionDependency> RequiredPgExtensions { get; } = new[]

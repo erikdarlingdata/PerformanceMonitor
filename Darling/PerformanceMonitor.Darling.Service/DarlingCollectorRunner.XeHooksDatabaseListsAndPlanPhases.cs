@@ -1466,6 +1466,40 @@ public sealed partial class DarlingCollectorRunner
         return databases;
     }
 
+    /// <summary>
+    /// The value of one server setting, read on a server connection, or null when the server has none (#12103). <c>current_setting(name, true)</c>
+    /// answers NULL for an extension setting whose library is not loaded instead of raising, and an empty string is also read as none.
+    /// </summary>
+    internal static async Task<string?> ReadPostgresSettingAsync(DbConnection connection, string settingName, int commandTimeoutSeconds, CancellationToken cancellationToken)
+    {
+        using var command = connection.CreateCommand();
+        command.CommandText = "SELECT pg_catalog.current_setting(@name, true)";
+        command.CommandTimeout = commandTimeoutSeconds;
+        var parameter = command.CreateParameter();
+        parameter.ParameterName = "name";
+        parameter.Value = settingName;
+        command.Parameters.Add(parameter);
+        var value = await command.ExecuteScalarAsync(cancellationToken);
+        return value is string text && text.Length > 0 ? text : null;
+    }
+
+    private async Task<string?> ReadPostgresSettingAsync(ServerRuntime server, string settingName, CancellationToken cancellationToken)
+    {
+        using var connection = TargetProviders.For(server.Target).CreateConnection(server.ConnectionString);
+        await connection.OpenAsync(cancellationToken);
+        return await ReadPostgresSettingAsync(connection, settingName, CommandTimeoutSeconds, cancellationToken);
+    }
+
+    /// <summary>
+    /// The sweep list for a collector that reads one database (#12103): the database the setting names, matched by exact name, or none of the list
+    /// when the setting names a database the sweep does not cover. With no value for the setting the first listed database stands in, so the run
+    /// still answers as the missing extension it is rather than reading nothing.
+    /// </summary>
+    internal static List<string> NarrowToSettingDatabase(List<string> databases, string? named) =>
+        named is null
+            ? databases.GetRange(0, Math.Min(1, databases.Count))
+            : databases.FindAll(database => string.Equals(database, named, StringComparison.Ordinal));
+
     /* #2220: delegates to the shared rule. Both runners carried their own copy of this predicate, and a
        sweep-scoping rule that disagrees between Lite and Darling is the same class of defect as the one
        #2220 fixes. */

@@ -97,11 +97,11 @@ public sealed class PgCronJobLiveTests
         await DarlingMcpTestData.ExecAsync(connection, ct, sql, values);
 
     /// <summary>A cron schema shaped like pg_cron 1.6: the two tables the collector reads, with the columns it names. The command column is there and holds a secret, which the query must not return.</summary>
-    private static async Task MakeCronSchemaAsync(NpgsqlConnection connection, CancellationToken ct, bool named = true)
+    private static async Task MakeCronSchemaAsync(NpgsqlConnection connection, CancellationToken ct, bool named = true, bool active = true)
     {
         await Exec(connection, ct, "CREATE SCHEMA cron");
         await Exec(connection, ct, "CREATE TABLE cron.job (jobid bigint PRIMARY KEY, schedule text, command text, nodename text, nodeport int, database text, username text"
-            + (named ? ", active boolean, jobname text" : "") + ")");
+            + (active ? ", active boolean" : "") + (named ? ", jobname text" : "") + ")");
         await Exec(connection, ct, "CREATE TABLE cron.job_run_details (jobid bigint, runid bigint PRIMARY KEY, job_pid int, database text, username text, command text, status text, return_message text, start_time timestamptz, end_time timestamptz)");
     }
 
@@ -162,16 +162,89 @@ public sealed class PgCronJobLiveTests
         var rows = await CollectAsync(connection, ct, DateTime.UtcNow.AddHours(-1));
         Assert.Equal(PgCronJobRunsCollector.ReturnMessageMaxChars, Assert.Single(rows, r => r.RunId == 1).ReturnMessage!.Length);
 
-        /* pg_cron 1.2 has neither jobname nor active, and 1.3 has no job_run_details: the statement for each runs on a table without them. */
+        /* pg_cron 1.2 has active (1.1) but no jobname and no job_run_details (both 1.3): the statement for it runs on a table without them. */
         await Exec(connection, ct, "DROP SCHEMA cron CASCADE");
         await MakeCronSchemaAsync(connection, ct, named: false);
-        await Exec(connection, ct, "INSERT INTO cron.job VALUES (1, '* * * * *', 'c', 'localhost', 5432, 'appdb', 'app')");
+        await Exec(connection, ct, "INSERT INTO cron.job VALUES (1, '* * * * *', 'c', 'localhost', 5432, 'appdb', 'app', true)");
         await Exec(connection, ct, "DROP TABLE cron.job_run_details");
         var old = await CollectAsync(connection, ct, DateTime.UtcNow.AddHours(-1), new Version(1, 2));
         var job = Assert.Single(old);
         Assert.Null(job.JobName);
-        Assert.Null(job.Active);
+        Assert.True(job.Active);
         Assert.Null(job.RunId);
+
+        /* pg_cron 1.3 (pg_cron--1.2--1.3.sql) has job_run_details and jobname: a 1.3 target gets run rows. 1.0 has neither jobname nor active. */
+        await Exec(connection, ct, "DROP SCHEMA cron CASCADE");
+        await MakeCronSchemaAsync(connection, ct);
+        await Exec(connection, ct, "INSERT INTO cron.job VALUES (1, '* * * * *', 'c', 'localhost', 5432, 'appdb', 'app', true, 'nightly')");
+        await Exec(connection, ct, "INSERT INTO cron.job_run_details VALUES (1, 1, 1, 'appdb', 'app', 'c', 'failed', 'boom', now() - interval '2 minutes', now() - interval '1 minute')");
+        var v13 = await CollectAsync(connection, ct, DateTime.UtcNow.AddHours(-1), new Version(1, 3));
+        Assert.Equal("failed", Assert.Single(v13, r => r.RunId == 1).Status);
+        Assert.Equal("nightly", v13[0].JobName ?? v13[1].JobName);
+
+        await Exec(connection, ct, "DROP SCHEMA cron CASCADE");
+        await MakeCronSchemaAsync(connection, ct, named: false, active: false);
+        await Exec(connection, ct, "INSERT INTO cron.job VALUES (1, '* * * * *', 'c', 'localhost', 5432, 'appdb', 'app')");
+        await Exec(connection, ct, "DROP TABLE cron.job_run_details");
+        var v10 = Assert.Single(await CollectAsync(connection, ct, DateTime.UtcNow.AddHours(-1), new Version(1, 0)));
+        Assert.Null(v10.Active);
+    }
+
+    [Fact]
+    public async Task TheCollectorStatement_ReadsEveryRunTiedOnEndTimeAtTheCut_SoTheNextReadPastTheMarkLosesNone()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(RequireLivePostgres(), ct, plainPostgres: true);
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        await MakeCronSchemaAsync(connection, ct);
+        await Exec(connection, ct, "INSERT INTO cron.job VALUES (1, '* * * * *', 'c', 'localhost', 5432, 'appdb', 'app', true, 'nightly')");
+        /* Runs 1 and 2 end earlier. Runs 3, 4 and 5 end at the same instant, and the cap of 3 falls on the first of them. Run 6 ends later. */
+        await Exec(connection, ct, "INSERT INTO cron.job_run_details SELECT 1, g, 1, 'appdb', 'app', 'c', 'failed', 'x', now() - interval '60 minutes', "
+            + "now() - interval '50 minutes' + (least(g, 3) * interval '1 minute') + (CASE WHEN g = 6 THEN interval '10 minutes' ELSE interval '0' END) FROM generate_series(1, 6) AS g");
+
+        var since = DateTime.UtcNow.AddHours(-24);
+        var first = await CollectWithCapAsync(connection, ct, since, 3);
+        var runs = first.FindAll(r => r.RunId is not null);
+        Assert.Equal(new long[] { 1, 2, 3, 4, 5 }, runs.ConvertAll(r => r.RunId!.Value).Order().ToArray());
+
+        /* The mark is the newest end time stored. Nothing tied at the cut is left behind it. */
+        var mark = runs.Max(r => r.EndTime!.Value);
+        var second = await CollectWithCapAsync(connection, ct, mark, 3);
+        Assert.Equal(new long[] { 6 }, second.FindAll(r => r.RunId is not null).ConvertAll(r => r.RunId!.Value).ToArray());
+    }
+
+    private static async Task<List<PgCronJobRunsCollector.Row>> CollectWithCapAsync(NpgsqlConnection connection, CancellationToken ct, DateTime since, int cap)
+    {
+        await using var command = new NpgsqlCommand(PgCronJobRunsCollector.BuildQueryText(null, cap), connection);
+        command.Parameters.AddWithValue("since", NpgsqlTypes.NpgsqlDbType.Timestamp, DateTime.SpecifyKind(since, DateTimeKind.Unspecified));
+        await using var reader = await command.ExecuteReaderAsync(ct);
+        return await PgCronJobRunsCollector.Instance.ReadAsync(reader, null!, ct);
+    }
+
+    [Fact]
+    public async Task ASweepOfAServerWithPgCronInOneDatabase_ReadsTheDatabaseTheSettingNames_AndNoOtherOne()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(RequireLivePostgres(), ct, plainPostgres: true);
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+
+        var name = (string)(await new NpgsqlCommand("SELECT current_database()", connection).ExecuteScalarAsync(ct))!;
+        Assert.Null(await DarlingCollectorRunner.ReadPostgresSettingAsync(connection, PgCronJobRunsCollector.Instance.SingleDatabaseSetting!, 30, ct));
+
+        /* pg_cron preloaded names its database in cron.database_name, readable from any database. The same database-level setting stands in for it here. */
+        await Exec(connection, ct, $"ALTER DATABASE \"{name}\" SET cron.database_name = 'appdb'");
+        await using var reconnected = new NpgsqlConnection(new NpgsqlConnectionStringBuilder(scratch.ConnectionString) { Pooling = false }.ConnectionString);
+        await reconnected.OpenAsync(ct);
+        var named = await DarlingCollectorRunner.ReadPostgresSettingAsync(reconnected, PgCronJobRunsCollector.Instance.SingleDatabaseSetting!, 30, ct);
+        Assert.Equal("appdb", named);
+
+        var listed = new List<string> { "other1", "appdb", "other2" };
+        Assert.Equal(new[] { "appdb" }, DarlingCollectorRunner.NarrowToSettingDatabase(listed, named));
+        Assert.Empty(DarlingCollectorRunner.NarrowToSettingDatabase(listed, "APPDB"));
+        /* No value (pg_cron not preloaded): one database answers, as the missing extension, instead of every database being connected to. */
+        Assert.Equal(new[] { "other1" }, DarlingCollectorRunner.NarrowToSettingDatabase(listed, null));
     }
 
     [Fact]
