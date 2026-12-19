@@ -8,6 +8,9 @@
 
 using System;
 using System.Collections.Generic;
+using System.Threading.Tasks;
+using Npgsql;
+using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Analysis;
 using PerformanceMonitor.Darling.Analysis;
 using PerformanceMonitor.Darling.Service.Mcp;
@@ -92,4 +95,51 @@ public sealed class PgWalDirectoryGrowthFindingTests
         Assert.NotNull(PgTargetAdvice.Static(PgTargetFactKeys.WalDirectoryGrowth));
         Assert.Contains(PgTargetToolRecommendations.GetForKey(PgTargetFactKeys.WalDirectoryGrowth)!, r => r.Tool == "get_pg_replication_slots");
     }
+}
+
+/// <summary>
+/// #12097: the stored snapshots the fact reads, through the same reader and window the collector uses. Over a migrated store, a snapshot older than the window is left out of the
+/// baseline, and the growth is the newest snapshot minus the oldest inside it.
+/// </summary>
+/* #1776 own-store: the test mints its own scratch database through ScratchPostgres. */
+public sealed class PgWalDirectoryGrowthLiveTests
+{
+    [Fact]
+    public async Task TheReaderWindow_BoundsTheBaseline_AndTheGrowthIsNewestMinusOldestInsideIt()
+    {
+        var connectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(connectionString), "Set DARLING_TEST_PG to run the WAL directory growth live test.");
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(connectionString!, ct);
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        const int serverId = 912097;
+        await DarlingMcpTestData.RegisterServerAsync(connection, serverId, "walgrowth", ct);
+        await using var source = NpgsqlDataSource.Create(scratch.ConnectionString);
+
+        var end = DarlingMcpTestData.TruncateToSeconds(DateTime.UtcNow);
+        async Task InsertAsync(double hoursAgo, long walBytes) =>
+            await DarlingMcpTestData.ExecAsync(connection, ct, @"
+INSERT INTO pg_disk_usage (collection_id, collection_time, server_id, server_name, archive_mode, archive_ready_files, archive_status_readable, wal_dir_bytes, wal_dir_files, wal_readable)
+VALUES ($1, $2, 912097, 'walgrowth', 'on', 12, true, $3, 100, true)",
+                CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(end.AddHours(-hoursAgo)), walBytes);
+
+        /* Five GiB two days ago is outside the 24 hour window: counting it as the baseline would turn 6 GiB at the end into a shrink. */
+        await InsertAsync(48, 5 * Gib);
+        await InsertAsync(20, 2 * Gib);
+        await InsertAsync(10, 4 * Gib);
+        await InsertAsync(0.5, 6 * Gib);
+
+        var rows = await DarlingPgDiskUsageReader.ReadAsync(source, serverId, end.AddHours(-PgTargetWalDirectoryGrowthFinding.WindowHours), end, ct);
+
+        var decision = PgTargetWalDirectoryGrowthFinding.Decide(rows);
+        Assert.NotNull(decision);
+        Assert.Equal(4 * Gib, decision!.GrowthBytes);
+        var fact = PgTargetWalDirectoryGrowthFinding.ToFact(decision, serverId);
+        Assert.Equal(12, fact.Metadata[PgTargetAdvice.WalArchiveReadyFilesKey]);
+        Assert.Equal(19.5, fact.Metadata[PgTargetAdvice.WalSpanHoursKey]);
+    }
+
+    private const long Gib = 1024L * 1024 * 1024;
 }
