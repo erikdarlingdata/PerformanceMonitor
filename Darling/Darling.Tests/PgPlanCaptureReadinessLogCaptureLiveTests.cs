@@ -70,7 +70,7 @@ public sealed class PgPlanCaptureReadinessLogCaptureLiveTests
             {
                 /* #12102: withoutMonitor is the login that was granted pg_read_file by itself, so it holds no EXECUTE on pg_current_logfile. */
                 var grant = withoutMonitor
-                    ? $"GRANT EXECUTE ON FUNCTION pg_catalog.pg_read_file(text, bigint, bigint) TO {BareRole}"
+                    ? $"GRANT EXECUTE ON FUNCTION pg_catalog.pg_read_file(text, bigint, bigint) TO {BareRole}; GRANT pg_read_all_settings TO {BareRole}"
                     : $"GRANT pg_monitor TO {BareRole}";
                 foreach (var statement in new[] { $"DROP ROLE IF EXISTS {BareRole}", $"CREATE ROLE {BareRole} NOLOGIN", grant, $"SET ROLE {BareRole}" })
                 {

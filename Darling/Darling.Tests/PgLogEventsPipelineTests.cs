@@ -2681,6 +2681,8 @@ public sealed class PgLogEventsPipelineTests
         CollectionTime = new DateTime(2026, 9, 18, 3, 10, 0, DateTimeKind.Unspecified),
         Deltas = new CollectorDeltaCalculator(),
         Target = new CollectorTargetInfo { Engine = CollectorTargetEngine.PostgreSql },
+        /* #12102: the byte pins in this class are the shared tail with its pg_current_logfile call, which the tail keeps only for a login that may execute it. */
+        PgCurrentLogFileGranted = true,
     };
 
     private sealed class FakeReader : System.Data.Common.DbDataReader

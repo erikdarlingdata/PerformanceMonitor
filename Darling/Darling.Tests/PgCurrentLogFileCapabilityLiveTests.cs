@@ -53,14 +53,23 @@ public sealed class PgCurrentLogFileCapabilityLiveTests
             + $"EXECUTE 'DROP OWNED BY {role}'; EXECUTE 'DROP ROLE {role}'; END IF; END $$");
     }
 
-    /// <summary>Runs the log-event reader's tail as <paramref name="connection"/>'s login and returns how many rows it read.</summary>
+    /// <summary>
+    /// Runs the log-event reader's real tail query as <paramref name="connection"/>'s login and reads every row it returns. The shared test
+    /// server has logging_collector off, so the tail answers its logging-collector-off marker row. What the call proves is that the statement
+    /// starts and runs for the login, which is where 42501 comes from.
+    /// </summary>
     private static async Task<int> RunTailAsync(NpgsqlConnection connection, bool currentLogFileGranted, CancellationToken ct)
     {
         var context = NewContext(currentLogFileGranted);
         await using var command = LiveTailQuery.Command(PgLogEventsCollector.Instance.BuildQuery(context), connection);
         await using var reader = await command.ExecuteReaderAsync(ct);
-        var rows = await PgLogEventsCollector.Instance.ReadAsync(reader, context, ct);
-        return rows.Count;
+        var rows = 0;
+        while (await reader.ReadAsync(ct))
+        {
+            rows++;
+        }
+
+        return rows;
     }
 
     private static async Task WithRoleAsync(string role, Func<NpgsqlConnection, NpgsqlConnectionStringBuilder, Task> body)
