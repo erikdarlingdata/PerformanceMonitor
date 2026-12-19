@@ -236,6 +236,11 @@ public static class PgTargetFactKeys
     public const string HitRatio = "PG_HIT_RATIO";
     public const string DeadlockRate = "PG_DEADLOCK_RATE";
     public const string TempSpill = "PG_TEMP_SPILL";
+    /// <summary>#12130: pages that failed their checksum on a read, summed over the window's increases of <c>pg_stat_database.checksum_failures</c>
+    /// (PostgreSQL 12+, NULL when checksums are off). Value = the failures in the window, <c>DatabaseName</c> the database with the most (NULL when
+    /// that is the shared catalogs), <c>Metadata["databases_affected"]</c> how many databases had any. A counter reset or restart inside the window
+    /// is never read as failures, and a NULL counter never fires. Scores <see cref="PgTargetScorer.ChecksumFailuresBand"/>, the CRITICAL band.</summary>
+    public const string ChecksumFailures = "PG_CHECKSUM_FAILURES";
     /// <summary>
     /// The newest CloudWatch <c>FreeLocalStorage</c> reading of an Aurora instance, in bytes (#12056). Source <c>pg_temp</c>,
     /// because Aurora keeps temp files and sort spill on local storage and the advice is about them. It reads the stored
@@ -330,6 +335,9 @@ public static class PgTargetFactKeys
     public const string PostureFsync = "PG_POSTURE_FSYNC";
     public const string PostureFullPageWrites = "PG_POSTURE_FULL_PAGE_WRITES";
     public const string PostureSynchronousCommit = "PG_POSTURE_SYNCHRONOUS_COMMIT";
+    /// <summary>#12130: <c>data_checksums = off</c> from the config snapshot. A cluster without page checksums cannot detect silent page corruption.
+    /// Advisory band, and PostgreSQL 18's <c>initdb</c> turns checksums on by default.</summary>
+    public const string PostureDataChecksums = "PG_POSTURE_DATA_CHECKSUMS";
 
     /* ── Lane 9 — baselines and anomalies. ── */
 
@@ -654,6 +662,7 @@ public static class PgTargetFactKeys
         PostureFsync,
         PostureFullPageWrites,
         PostureSynchronousCommit,
+        PostureDataChecksums,
         /* v3 (#3691) plumbing: the §4b composition check is a CONVENTION reading of five knobs against the host —
            it may root a card on a quiet server at the 0.4 advisory base, and only a workload co-fire lifts it (D5).
            Lane 32 fills the bar; membership is routing, decided here so the lane never edits this file. */

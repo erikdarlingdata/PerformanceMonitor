@@ -80,6 +80,13 @@ public static partial class PgTargetScorer
     public const double DeadlockCriticalPerHour = 20.0;
 
     /// <summary>
+    /// CRITICAL band for <c>PG_CHECKSUM_FAILURES</c> (#12130). 1.5 is the house scale's CRITICAL floor and notify floor
+    /// (<c>FactScorer</c>), the same band the durability posture facts use for a setting that can corrupt the cluster.
+    /// Engine-defined and categorical: the counter moves only when a page read failed verification.
+    /// </summary>
+    public const double ChecksumFailuresBand = 1.5;
+
+    /// <summary>
     /// <c>PG_DEADLOCK_RATE</c> through the shared formula on the alert band's two tiers; <c>PG_TPS</c> and any
     /// other <c>pg_database</c> key are context (0). Stamps <c>threshold_lineage = 1</c>: both bars are measured
     /// (the alert band's #3368 read and the 2026-09-19 PostgreSQL-side re-read). Since #3691 the stamp is a verdict
@@ -89,6 +96,14 @@ public static partial class PgTargetScorer
     /// </summary>
     private static partial double ScoreDatabaseFact(Fact fact)
     {
+        if (fact.Key == PgTargetFactKeys.ChecksumFailures)
+        {
+            /* #12130, engine-defined: a page that failed its checksum is silent corruption the engine detected, and the
+               documented counter only moves on such a failure. Any increase is the finding, so there is no ramp. */
+            fact.Metadata["threshold_lineage"] = 1;
+            return fact.Value > 0 ? ChecksumFailuresBand : 0.0;
+        }
+
         if (fact.Key != PgTargetFactKeys.DeadlockRate) return 0.0;
 
         fact.Metadata["threshold_lineage"] = 1;

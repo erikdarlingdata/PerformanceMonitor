@@ -34,6 +34,7 @@ public static partial class PgTargetAdvice
         return key switch
         {
             PgTargetFactKeys.DeadlockRate => ComposeDeadlockRate(factsByKey),
+            PgTargetFactKeys.ChecksumFailures => ComposeChecksumFailures(factsByKey),
             PgTargetFactKeys.Tps => ComposeTps(factsByKey),
             PgTargetFactKeys.HitRatio => s_hitRatioPointer,
             _ => null,
@@ -47,6 +48,47 @@ public static partial class PgTargetAdvice
             "composite, PG_BUFFER_CACHE_PRESSURE, so that the one condition it measures (a working set larger than " +
             "shared_buffers) is counted once. No PG_HIT_RATIO fact is emitted; this key is declared and inert.",
         Remediation: "See PG_BUFFER_CACHE_PRESSURE and CONFIG_PG_SHARED_BUFFERS.");
+
+    /// <summary>
+    /// #12130: the checksum-failure counter's increase in the window. States the count, the database and the window,
+    /// says what a failure means (a page read failed its checksum, so the page on disk is damaged), and gives the
+    /// reads and the recovery order. A counter reset or restart inside the window was left out of the count, and the
+    /// text says so when the fact carries one.
+    /// </summary>
+    private static AdviceBlock? ComposeChecksumFailures(IReadOnlyDictionary<string, Fact> facts)
+    {
+        var fact = KnobFact(facts, PgTargetFactKeys.ChecksumFailures);
+        if (fact is null) return null;
+
+        var failures = (long)fact.Value;
+        var databases = (int)fact.Metadata.GetValueOrDefault("databases_affected", 1);
+        var windowHours = fact.Metadata.GetValueOrDefault("window_hours");
+        var where = string.IsNullOrEmpty(fact.DatabaseName)
+            ? "the shared catalogs"
+            : fact.DatabaseName;
+        var top = (long)fact.Metadata.GetValueOrDefault("top_database_count");
+        var spread = databases > 1
+            ? $" across {databases.ToString(CultureInfo.InvariantCulture)} databases, the most ({top.ToString(CultureInfo.InvariantCulture)}) in {where}"
+            : $" in {where}";
+
+        var resets = fact.Metadata.GetValueOrDefault("stats_reset_count");
+        var resetNote = resets > 0
+            ? " The counter was reset in the window (stats reset or restart), and the interval of each reset is left out of the count, so the real figure may be higher."
+            : string.Empty;
+
+        return new AdviceBlock(
+            Headline:
+                $"{failures.ToString("N0", CultureInfo.InvariantCulture)} page checksum failure{(failures == 1 ? string.Empty : "s")} over a {windowHours.ToString("0.#", CultureInfo.InvariantCulture)}-hour window{spread}: data pages on disk are damaged",
+            Investigation:
+                $"pg_stat_database.checksum_failures counts pages that failed checksum verification when the server read them, and it rose by {failures.ToString("N0", CultureInfo.InvariantCulture)}{spread} during the analysis window of {windowHours.ToString("0.#", CultureInfo.InvariantCulture)} hours. " +
+                "The counter moves only when a page read back from storage does not match the checksum written with it, so each increase is silent corruption in the storage layer, the memory or the filesystem, found on a read. " +
+                "Queries that touched the page may have errored (SQLSTATE XX001) or, with ignore_checksum_failure on, returned damaged data." + resetNote,
+            Remediation:
+                "Treat this as a storage incident first. Run SELECT datname, checksum_failures, checksum_last_failure FROM pg_stat_database WHERE checksum_failures > 0; to see every database that has failures and when the last one happened. " +
+                "Check the server log for 'page verification failed' lines: they name the relation file and block. Check the storage, controller and memory for faults and take a fresh backup, or confirm the newest one restores, before anything else is changed. " +
+                "To find the damaged relation, run SELECT pg_relation_filepath('<table>'); against the suspects, or run pg_amcheck (PostgreSQL 14+) on the database for index and heap checks. " +
+                "Recover a damaged table from a backup or a replica that does not share the fault. REINDEX repairs a damaged index only. Never set ignore_checksum_failure to keep going except on a copy, because it lets queries read the damaged page.");
+    }
 
     private static AdviceBlock ComposeDeadlockRate(IReadOnlyDictionary<string, Fact> facts)
     {
