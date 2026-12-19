@@ -286,6 +286,12 @@ public static class PgTargetFactKeys
     public const string AutovacuumBacklog = "PG_AUTOVACUUM_BACKLOG";
     public const string WraparoundTrend = "PG_WRAPAROUND_TREND";
     public const string XminHold = "PG_XMIN_HOLD";
+    /// <summary>
+    /// A table whose planner statistics are stale (#12135): modifications since its last ANALYZE sit past the
+    /// table's own analyze trigger line for consecutive hourly samples, or it holds rows and has never been
+    /// analyzed. Source <c>pg_vacuum</c> (the same <c>pg_autovacuum_stats</c> read), no co-fire edges.
+    /// </summary>
+    public const string StaleStatistics = "PG_STALE_STATISTICS";
     public const string ConfigAutovacuumOff = "CONFIG_PG_AUTOVACUUM_OFF";
     /// <summary>Evidence-gated on <see cref="AutovacuumBacklog"/> (D5); NOT an advisory root.</summary>
     public const string ConfigMaintWorkMem = "CONFIG_PG_MAINT_WORK_MEM";

@@ -74,6 +74,170 @@ ORDER BY
     GREATEST(l.dead_tuples, l.inserts_since_vacuum) DESC
 LIMIT $5";
 
+    /// <summary>
+    /// The stale-statistics read (#12135): the analyze arm of the same stored hourly <c>pg_autovacuum_stats</c>
+    /// samples. A sample is STALE when <c>mods_since_analyze</c> is past the table's own <c>analyze_threshold</c>
+    /// (the collector stores the line with reloptions honoured; <c>-1</c> is the "unknown" sentinel and never
+    /// counts), or the table holds rows (<c>live_tuples &gt; 0</c>) and has neither a <c>last_analyze</c> nor a
+    /// <c>last_autoanalyze</c>. The run logic is the backlog's: <c>trailing_samples_past_line</c> counts stale
+    /// samples with no clear sample after them, so one clear hour resets it, and the table must have
+    /// <c>$4</c> of them. A run also ends at an analyze (#12135): the collector stores only tables with pending
+    /// work, so the clear sample after an analyze is often never stored, and a busy table that crosses the line
+    /// every hour while autoanalyze keeps up would count as one long run. The newest of <c>last_analyze</c> and
+    /// <c>last_autoanalyze</c> advancing between two stored samples of the table, or the table missing from a
+    /// capture of its database in between (it had nothing pending), ends the run, which then starts at the first
+    /// stale sample after that. A never-analyzed table has no stamp and keeps the clear-sample rule, and it is only called that when no reset of the
+    /// cumulative statistics can explain the empty stamps (#12135): no earlier stored sample of the table carried a stamp,
+    /// and its database's stored <c>pg_database_stats.stats_reset</c> is not inside the window. When the store cannot
+    /// tell a reset from a new table (a reset before the window, or one that PostgreSQL does not stamp) the table is
+    /// still named, and the advice states only what the stamps show. The table's newest sample must be its database's newest pass: a table that was analyzed
+    /// and went quiet writes no row at all (the collector stores only tables with pending work), so without that
+    /// check its last stale row would read as stale for the rest of the window. Ranked by modifications past the
+    /// threshold (<c>mods_past_threshold</c>), never-analyzed tables after the ones with an excess, <c>$5</c> rows.
+    /// <c>$1</c> server_id, <c>$2</c>/<c>$3</c> window (naive UTC), <c>$4</c> persistence samples, <c>$5</c> row limit.
+    /// </summary>
+    public const string PgTargetStaleStatisticsSql = @"
+WITH raw AS (
+    SELECT
+        database_name, schema_name, table_name, collection_time,
+        live_tuples, mods_since_analyze, analyze_threshold,
+        autovacuum_disabled, total_bytes, last_analyze, last_autoanalyze,
+        GREATEST(last_analyze, last_autoanalyze) AS analyzed_at,
+        COALESCE(analyze_threshold >= 0 AND mods_since_analyze > analyze_threshold, FALSE) AS past_line,
+        COALESCE(live_tuples > 0 AND last_analyze IS NULL AND last_autoanalyze IS NULL, FALSE) AS unstamped,
+        MAX(GREATEST(last_analyze, last_autoanalyze)) OVER (
+            PARTITION BY database_name, schema_name, table_name
+            ORDER BY collection_time
+            ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING) AS earlier_stamp
+    FROM pg_autovacuum_stats
+    WHERE server_id = $1
+    AND   collection_time >= $2
+    AND   collection_time <= $3
+),
+resets AS (
+    SELECT database_name, MAX(stats_reset) AS last_reset
+    FROM pg_database_stats
+    WHERE server_id = $1
+    AND   collection_time >= $2
+    AND   collection_time <= $3
+    GROUP BY database_name
+),
+samples AS (
+    -- #12135: the stamps and n_live_tup come from the cumulative statistics, which pg_stat_reset(), crash recovery
+    -- and a promoted standby empty while pg_statistic stays intact. NEVER ANALYZED therefore needs two things the
+    -- store can check: no stamp on any earlier stored sample of the table (a stamp that went to NULL is a reset),
+    -- and no stats_reset of the table's database inside the window (the reset can precede the table's first
+    -- stored sample, so the table's own history cannot show it). A database that never recorded a reset has a NULL
+    -- stats_reset and does not block the arm.
+    SELECT
+        r.*,
+        COALESCE(r.unstamped AND r.earlier_stamp IS NULL
+                 AND (rs.last_reset IS NULL OR rs.last_reset < $2), FALSE) AS never_analyzed
+    FROM raw AS r
+    LEFT JOIN resets AS rs
+        ON rs.database_name IS NOT DISTINCT FROM r.database_name
+),
+captures AS (
+    SELECT
+        database_name, collection_time,
+        LAG(collection_time) OVER (PARTITION BY database_name ORDER BY collection_time) AS prev_capture_time
+    FROM (SELECT DISTINCT database_name, collection_time FROM samples) AS d
+),
+stepped AS (
+    SELECT
+        s.*,
+        c.prev_capture_time,
+        LAG(s.collection_time) OVER per_table_ordered AS prev_sample_time,
+        LAG(s.analyzed_at) OVER per_table_ordered AS prev_analyzed_at
+    FROM samples AS s
+    JOIN captures AS c
+        ON  c.database_name IS NOT DISTINCT FROM s.database_name
+        AND c.collection_time = s.collection_time
+    WINDOW per_table_ordered AS (
+        PARTITION BY s.database_name, s.schema_name, s.table_name ORDER BY s.collection_time)
+),
+marked AS (
+    SELECT
+        s.*,
+        (s.past_line OR s.never_analyzed) AS stale,
+        -- #12135: the collector stores only tables with pending work, so the clear sample that would end a run is
+        -- often never stored. A run also ends where an analyze happened between two stored samples of the table
+        -- (the newest stamp advanced), or where the table was absent from a capture of its database in between
+        -- (nothing pending then: analyzed or reset). The run starts at the first stale sample after that break.
+        -- A never-analyzed table has no stamp to advance and keeps the clear-sample rule.
+        COALESCE(
+            s.prev_sample_time IS NOT NULL
+            AND (s.prev_sample_time < s.prev_capture_time
+                 OR (s.analyzed_at IS NOT NULL AND s.analyzed_at > COALESCE(s.prev_analyzed_at, '-infinity'::timestamp))),
+            FALSE) AS run_break,
+        COUNT(*) OVER per_table AS samples_in_window,
+        MAX(CASE WHEN NOT (s.past_line OR s.never_analyzed) THEN s.collection_time END) OVER per_table AS last_clear_time,
+        MAX(s.collection_time) OVER per_db AS database_newest
+    FROM stepped AS s
+    WINDOW
+        per_table AS (PARTITION BY s.database_name, s.schema_name, s.table_name),
+        per_db AS (PARTITION BY s.database_name)
+),
+broken AS (
+    SELECT
+        m.*,
+        MAX(CASE WHEN m.run_break THEN m.collection_time END) OVER per_table AS last_break_time
+    FROM marked AS m
+    WINDOW per_table AS (PARTITION BY m.database_name, m.schema_name, m.table_name)
+),
+runs AS (
+    SELECT
+        b.*,
+        COUNT(*) FILTER (WHERE b.stale AND (b.last_clear_time IS NULL OR b.collection_time > b.last_clear_time)
+                         AND (b.last_break_time IS NULL OR b.collection_time >= b.last_break_time))
+            OVER per_table AS trailing_samples_past_line,
+        MIN(b.collection_time) FILTER (WHERE b.stale AND (b.last_clear_time IS NULL OR b.collection_time > b.last_clear_time)
+                         AND (b.last_break_time IS NULL OR b.collection_time >= b.last_break_time))
+            OVER per_table AS run_started_at
+    FROM broken AS b
+    WINDOW per_table AS (PARTITION BY b.database_name, b.schema_name, b.table_name)
+),
+latest AS (
+    SELECT DISTINCT ON (database_name, schema_name, table_name) *
+    FROM runs
+    ORDER BY database_name, schema_name, table_name, collection_time DESC
+)
+SELECT
+    l.database_name,
+    l.schema_name,
+    l.table_name,
+    l.collection_time,
+    l.live_tuples,
+    l.mods_since_analyze,
+    l.analyze_threshold,
+    l.never_analyzed,
+    l.autovacuum_disabled,
+    l.total_bytes,
+    l.last_analyze,
+    l.last_autoanalyze,
+    l.samples_in_window,
+    l.trailing_samples_past_line,
+    l.run_started_at,
+    GREATEST(l.mods_since_analyze - GREATEST(l.analyze_threshold, 0), 0) AS mods_past_threshold,
+    GREATEST(
+        CASE
+            WHEN l.analyze_threshold >= 0
+                THEN l.mods_since_analyze::numeric / GREATEST(l.analyze_threshold, 1)
+            ELSE 0
+        END,
+        CASE WHEN l.never_analyzed THEN 1 ELSE 0 END
+    ) AS stale_ratio,
+    COUNT(*) OVER () AS stale_tables
+FROM latest AS l
+WHERE l.stale
+AND   l.collection_time = l.database_newest
+AND   l.trailing_samples_past_line >= $4
+ORDER BY
+    mods_past_threshold DESC,
+    l.never_analyzed DESC,
+    l.mods_since_analyze DESC
+LIMIT $5";
+
     /// <summary>The CTE chain both autovacuum reads share: samples → marked → runs → latest → run_start
     /// (documented on <see cref="PgTargetAutovacuumBacklogSql"/>). Private and not <c>*Sql</c>-suffixed on
     /// purpose: it is half a statement, never executed on its own, and must stay out of <c>AllSql</c>.</summary>
@@ -458,6 +622,7 @@ LEFT JOIN modal_source AS ms ON true";
         var freezeMaxAge = await ReadWraparoundTrendAsync(context, facts);
         await ReadAutovacuumBacklogAsync(context, facts);
         await ReadAutovacuumDisabledAsync(context, facts);
+        await ReadStaleStatisticsAsync(context, facts);
         await ReadXminHoldAsync(context, facts, freezeMaxAge);
     }
 
@@ -601,6 +766,114 @@ LEFT JOIN modal_source AS ms ON true";
             ReportCollectionFailure(ex, context);
         }
     }
+
+    /// <summary>
+    /// Emits <c>PG_STALE_STATISTICS</c> (#12135) for the table with the most modifications past its own analyze
+    /// line, from <see cref="PgTargetStaleStatisticsSql"/>. One fact, like the backlog: the worst table is the
+    /// subject, the top <see cref="FactRanked.MaxObjects"/> ride in <see cref="Fact.Ranked"/> by name, and the
+    /// count of tables that met the gate is <see cref="PgTargetScorer.StaleStatsTablesKey"/>. No rows, no fact.
+    /// Its own degrade, on the same table as the backlog (42P01 on a pre-V68 store is quiet).
+    /// </summary>
+    private async Task ReadStaleStatisticsAsync(AnalysisContext context, List<Fact> facts)
+    {
+        try
+        {
+            await using var connection = await _postgres.OpenConnectionAsync(StoreSessionNames.AnalysisFacts, context.CancellationToken);
+
+            using var cmd = new NpgsqlCommand(PgTargetStaleStatisticsSql, connection) { CommandTimeout = FactCommandTimeoutSeconds };
+            cmd.Parameters.AddWithValue(context.ServerId);
+            cmd.Parameters.AddWithValue(AsNaive(context.TimeRangeStart));
+            cmd.Parameters.AddWithValue(AsNaive(context.TimeRangeEnd));
+            cmd.Parameters.AddWithValue(PgTargetScorer.BacklogPersistenceSamples);
+            cmd.Parameters.AddWithValue(BacklogRowLimit);
+
+            Fact? fact = null;
+            using var reader = await cmd.ExecuteReaderAsync(context.CancellationToken);
+            while (await reader.ReadAsync(context.CancellationToken))
+            {
+                var latestAt = reader.GetDateTime(3);
+                var runStartedAt = reader.GetDateTime(14);
+                var runHours = (latestAt - runStartedAt).TotalHours;
+                var excess = reader.IsDBNull(15) ? 0L : ToInt64(reader.GetValue(15));
+                var ratio = reader.IsDBNull(16) ? 0.0 : Convert.ToDouble(reader.GetValue(16));
+                var mods = reader.IsDBNull(5) ? 0L : ToInt64(reader.GetValue(5));
+
+                var databaseName = reader.IsDBNull(0) ? null : reader.GetString(0);
+                var schema = reader.IsDBNull(1) ? null : reader.GetString(1);
+                var table = reader.IsDBNull(2) ? null : reader.GetString(2);
+                var rowName = string.IsNullOrEmpty(table) ? null : string.IsNullOrEmpty(schema) ? table : $"{schema}.{table}";
+
+                /* Ranks 2 and 3, by name. A row with no name triple cannot be named and is not ranked, the backlog's rule. */
+                if (fact is not null)
+                {
+                    if (rowName is not null)
+                        fact.Ranked.Add(new RankedObject(rowName, databaseName, ratio, StaleFigures(ratio, excess, mods, runHours)));
+                    continue;
+                }
+
+                var live = reader.IsDBNull(4) ? 0L : ToInt64(reader.GetValue(4));
+                var threshold = reader.IsDBNull(6) ? -1L : ToInt64(reader.GetValue(6));
+                var neverAnalyzed = !reader.IsDBNull(7) && reader.GetBoolean(7);
+                var disabled = !reader.IsDBNull(8) && reader.GetBoolean(8);
+                var totalBytes = reader.IsDBNull(9) ? 0L : ToInt64(reader.GetValue(9));
+                DateTime? lastAnalyze = reader.IsDBNull(10) ? null : reader.GetDateTime(10);
+                DateTime? lastAutoanalyze = reader.IsDBNull(11) ? null : reader.GetDateTime(11);
+
+                fact = new Fact
+                {
+                    Source = PgTargetSources.VacuumSource,
+                    Key = PgTargetFactKeys.StaleStatistics,
+                    Value = ratio,
+                    ServerId = context.ServerId,
+                    DatabaseName = databaseName,
+                    ObjectName = rowName,
+                    Metadata =
+                    {
+                        [PgTargetScorer.StaleStatsRatioKey] = ratio,
+                        [PgTargetScorer.StaleStatsModsKey] = mods,
+                        [PgTargetScorer.StaleStatsThresholdKey] = threshold,
+                        [PgTargetScorer.StaleStatsExcessKey] = excess,
+                        [PgTargetScorer.StaleStatsNeverAnalyzedKey] = neverAnalyzed ? 1 : 0,
+                        [PgTargetScorer.StaleStatsTablesKey] = ToInt64(reader.GetValue(17)),
+                        [PgTargetScorer.BacklogTrailingSamplesKey] = ToInt64(reader.GetValue(13)),
+                        [PgTargetScorer.BacklogSamplesInWindowKey] = ToInt64(reader.GetValue(12)),
+                        [PgTargetScorer.BacklogLiveTuplesKey] = live,
+                        [PgTargetScorer.BacklogTotalBytesKey] = totalBytes,
+                        [PgTargetScorer.BacklogHoursKey] = runHours,
+                        [PgTargetScorer.BacklogTableAutovacuumDisabledKey] = disabled ? 1 : 0,
+                    },
+                };
+
+                /* Ranked[0] IS the subject: same name, same value, same figures. */
+                if (rowName is not null)
+                    fact.Ranked.Add(new RankedObject(rowName, databaseName, ratio, StaleFigures(ratio, excess, mods, runHours)));
+
+                /* The later of the manual and automatic stamps: either one cleared a run of staleness. */
+                var lastAny = lastAnalyze.HasValue && lastAutoanalyze.HasValue
+                    ? (lastAnalyze.Value > lastAutoanalyze.Value ? lastAnalyze : lastAutoanalyze)
+                    : lastAnalyze ?? lastAutoanalyze;
+                if (lastAny.HasValue)
+                    fact.Metadata[PgTargetScorer.StaleStatsHoursSinceAnalyzeKey] = (AsNaive(context.TimeRangeEnd) - lastAny.Value).TotalHours;
+            }
+
+            if (fact is not null)
+                facts.Add(fact);
+        }
+        catch (Exception ex) when (!AnalysisShutdown.IsExpectedAbandon(ex, context.CancellationToken))
+        {
+            /* Same table and classification as the backlog read; an abandonment is NOT swallowed (#2443). */
+            ReportCollectionFailure(ex, context);
+        }
+    }
+
+    private static Dictionary<string, double> StaleFigures(double ratio, long excess, long mods, double runHours) =>
+        new(StringComparer.Ordinal)
+        {
+            [PgTargetScorer.StaleStatsRatioKey] = ratio,
+            [PgTargetScorer.StaleStatsExcessKey] = excess,
+            [PgTargetScorer.StaleStatsModsKey] = mods,
+            [PgTargetScorer.BacklogHoursKey] = runHours,
+        };
 
     private async Task ReadAutovacuumBacklogAsync(AnalysisContext context, List<Fact> facts)
     {

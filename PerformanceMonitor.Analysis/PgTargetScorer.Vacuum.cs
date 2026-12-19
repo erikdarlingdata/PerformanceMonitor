@@ -116,6 +116,32 @@ public static partial class PgTargetScorer
     /// </summary>
     public const int BacklogManyTables = 5;
 
+    /* ── PG_STALE_STATISTICS (#12135) ──
+       The analyze arm of the same pg_autovacuum_stats read. The persistence gate is BacklogPersistenceSamples
+       and the shared vocabulary (live_tuples, total_bytes, backlog_hours, trailing and in-window sample counts,
+       the autovacuum_disabled reloption) rides under the backlog key names, so one reader knows both facts. */
+
+    /// <summary>Metadata key: <c>n_mod_since_analyze</c> over the table's own analyze threshold in the newest
+    /// sample. A table with rows and no analyze recorded since the statistics counters began (no reset
+    /// in the window explains it, #12135) reads at least 1.0: autoanalyze has gone as long as the counters have
+    /// without reaching it, which is as bad as sitting on its trigger line.</summary>
+    public const string StaleStatsRatioKey = "stale_stats_ratio";
+    /// <summary>Metadata key: modifications since the last ANALYZE in the newest sample.</summary>
+    public const string StaleStatsModsKey = "mods_since_analyze";
+    /// <summary>Metadata key: the table's own analyze trigger line
+    /// (<c>autovacuum_analyze_threshold + autovacuum_analyze_scale_factor × reltuples</c>, reloptions honoured).</summary>
+    public const string StaleStatsThresholdKey = "analyze_threshold";
+    /// <summary>Metadata key: modifications past the trigger line, floored at 0. The rank the read orders by.</summary>
+    public const string StaleStatsExcessKey = "mods_past_threshold";
+    /// <summary>Metadata key: 1 when the table holds rows and has no <c>last_analyze</c> and no <c>last_autoanalyze</c>.</summary>
+    public const string StaleStatsNeverAnalyzedKey = "never_analyzed";
+    /// <summary>Metadata key: how many tables met the gate (the fact names the worst and the top three in
+    /// <see cref="Fact.Ranked"/>).</summary>
+    public const string StaleStatsTablesKey = "stale_tables";
+    /// <summary>Metadata key: hours from the table's latest ANALYZE (manual or auto) to the window end. Absent
+    /// when it was never analyzed.</summary>
+    public const string StaleStatsHoursSinceAnalyzeKey = "hours_since_last_analyze";
+
     /* ── CONFIG_PG_AUTOVACUUM_DISABLED (#3691 step 22, design §3.1) ── */
 
     /// <summary>
@@ -278,8 +304,30 @@ public static partial class PgTargetScorer
            this arm (not lane 2's ScoreConfigFact) grades it; the per-table reloption is read from
            pg_autovacuum_stats, not pg_settings. */
         PgTargetFactKeys.ConfigAutovacuumDisabled => ScoreAutovacuumDisabled(fact),
+        PgTargetFactKeys.StaleStatistics => ScoreStaleStatistics(fact),
         _ => 0.0,
     };
+
+    /// <summary>
+    /// <c>PG_STALE_STATISTICS</c> (#12135): the same ramp as the dead-tuple backlog, on the ratio of
+    /// modifications since the last ANALYZE to the table's own analyze line. 1.0 is the engine's trigger
+    /// (past it and not cleared for <see cref="BacklogPersistenceSamples"/> samples means autoanalyze has not
+    /// reached the table), 0.5 at the line. The ten-times critical multiple is borrowed from the backlog's
+    /// measurement and NOT measured for statistics, so the fact does not carry <c>threshold_lineage</c>.
+    /// </summary>
+    private static double ScoreStaleStatistics(Fact fact)
+    {
+        if (fact.Metadata.GetValueOrDefault(BacklogTrailingSamplesKey) < BacklogPersistenceSamples)
+            return 0.0;
+
+        var ratio = fact.Metadata.GetValueOrDefault(StaleStatsRatioKey, fact.Value);
+        if (ratio < 1.0)
+            return 0.0;
+
+        /* unmeasured: the critical multiple is the backlog's (BacklogCriticalRatio); calibrate against
+           pg_autovacuum_stats mods_since_analyze before the next release. */
+        return FactScorer.ApplyThresholdFormula(ratio, 1.0, BacklogCriticalRatio);
+    }
 
     /// <summary>
     /// <c>CONFIG_PG_AUTOVACUUM_DISABLED</c>: flat at <see cref="AutovacuumDisabledBaseSeverity"/> once the
