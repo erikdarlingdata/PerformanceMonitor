@@ -213,7 +213,6 @@ public static class CollectorEngineCapability
             ["pg_log_events"] = "the classified error, connection and lock-wait events PostgreSQL writes to its server log",
             ["pg_replication_stats"] = "the pg_stat_replication connected-replica states",
             ["pg_standby_stats"] = "the WAL receiver, replay and recovery-conflict state of a PostgreSQL standby (pg_stat_wal_receiver)",
-            ["pg_slru_stats"] = "the SLRU cache counters of PostgreSQL 13 and later (pg_stat_slru)",
             /* Named for the LOG, because that is where the gap actually is: auto_explain writes
                plans nowhere else, and on Aurora and RDS there is no filesystem to read them from
                (#2538). A generic phrasing here would say the collector did not run and leave the

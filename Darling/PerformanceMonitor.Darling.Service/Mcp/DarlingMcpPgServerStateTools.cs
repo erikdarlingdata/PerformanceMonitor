@@ -736,7 +736,7 @@ public sealed class DarlingMcpPgServerStateTools
                 blocks_zeroed = s.BlksZeroed,
                 blocks_written = s.BlksWritten,
                 flushes = s.Flushes,
-                truncates = s.Truncates,
+                old_segment_removals = s.Truncates,
                 samples = s.Samples,
                 counter_reset = s.ResetDuringWindow,
             }).ToList();
