@@ -11024,9 +11024,19 @@ AND   j.hypertable_name = '{relation}'";
     /// logged a false "failed - that tier keeps growing" Warning at start for a statement that would have succeeded
     /// a moment later. Any other error, and a race that persists past the last retry, is thrown unchanged, so the
     /// caller's Warning still names a real failure. <paramref name="delay"/> is the test seam for the wait.
+    ///
+    /// <para>Npgsql closes the connection on an XX-class error (and the server rolls an open transaction back), so a
+    /// retry on the same <paramref name="connection"/> would only throw "Connection is not open" and log the same
+    /// Warning. After ANY failure the connection is reopened when it is closed, through
+    /// <see cref="ReopenBrokenConnectionAsync"/> (it names the session again, #11529), the way the repair epoch stamp's
+    /// retry does (#11527): the retry needs it, and so does the next relation's write when the race outlasts the last
+    /// retry. The reopen restores the session name and nothing else, because the sweep sets no other session state
+    /// (no <c>SET</c>, no search_path) on its connection. A failed reopen is logged by the reopen and the write runs
+    /// again anyway, so its own error is the one the caller sees. Each delegate begins its own transaction, so none
+    /// carries one from the failed attempt.</para>
     /// </summary>
     internal static async Task<T> RetryCatalogRaceAsync<T>(
-        Func<Task<T>> write, ILogger? logger, string relation, CancellationToken cancellationToken,
+        NpgsqlConnection connection, Func<Task<T>> write, ILogger? logger, string relation, CancellationToken cancellationToken,
         Func<TimeSpan, CancellationToken, Task>? delay = null)
     {
         for (var attempt = 1; ; attempt++)
@@ -11035,8 +11045,20 @@ AND   j.hypertable_name = '{relation}'";
             {
                 return await write();
             }
-            catch (Exception ex) when (attempt <= CatalogRaceRetries && IsCatalogRace(ex))
+            catch (Exception ex) when (ex is not OperationCanceledException)
             {
+                if (false && connection.State != System.Data.ConnectionState.Open)
+                {
+                    await ReopenBrokenConnectionAsync(
+                        connection, logger, cancellationToken,
+                        "Retention policy sweep: the store connection broke on a failed catalog write and could not be reopened, so the writes after it fail until the next pass retries them (#12170): {Message}");
+                }
+
+                if (attempt > CatalogRaceRetries || !IsCatalogRace(ex))
+                {
+                    throw;
+                }
+
                 logger?.LogDebug(
                     "Retention policy for {Relation}: catalog row updated concurrently by another session, retrying ({Attempt} of {Retries})",
                     relation, attempt, CatalogRaceRetries);
@@ -11048,9 +11070,9 @@ AND   j.hypertable_name = '{relation}'";
 
     /// <summary>The same retry for a write with no result.</summary>
     internal static Task RetryCatalogRaceAsync(
-        Func<Task> write, ILogger? logger, string relation, CancellationToken cancellationToken,
+        NpgsqlConnection connection, Func<Task> write, ILogger? logger, string relation, CancellationToken cancellationToken,
         Func<TimeSpan, CancellationToken, Task>? delay = null)
-        => RetryCatalogRaceAsync<bool>(async () => { await write(); return true; }, logger, relation, cancellationToken, delay);
+        => RetryCatalogRaceAsync<bool>(connection, async () => { await write(); return true; }, logger, relation, cancellationToken, delay);
 
     /// <summary>
     /// The sweep proper — see the three-argument overload for the whole design. <paramref name="pass"/> decides
@@ -11097,7 +11119,7 @@ AND   j.hypertable_name = '{relation}'";
                    bgw_job row invisible until it already reads scheduled = false: the scheduler is a separate
                    backend and cannot see an uncommitted row. Verified on 2.28.1 against a hypertable holding
                    30-day-old rows under a 4-day policy - the rows survived, so no immediate drop occurred. */
-                await RetryCatalogRaceAsync(async () =>
+                await RetryCatalogRaceAsync(connection, async () =>
                 {
                     await using var tx = await connection.BeginTransactionAsync(cancellationToken);
                     int jobId;
@@ -11126,7 +11148,7 @@ AND   j.hypertable_name = '{relation}'";
                    without this, a horizon change reaches fresh installs only and every upgraded store keeps the
                    old number permanently. Named config only, so the job's armed/paused state is untouched and
                    this cannot arm anything the gate below is about to judge. A no-op once converged. */
-                var horizonMoved = await RetryCatalogRaceAsync(async () =>
+                var horizonMoved = await RetryCatalogRaceAsync(connection, async () =>
                 {
                     using var converge = new NpgsqlCommand(ConvergeRetentionHorizonSql(relation), connection) { CommandTimeout = SetupTimeoutSeconds };
                     converge.Parameters.AddWithValue(dropAfter);
@@ -11190,12 +11212,12 @@ AND   j.hypertable_name = '{relation}'";
                     {
                         using var armRaw = new NpgsqlCommand(ConvergeRawArmedStateSql(relation), connection) { CommandTimeout = SetupTimeoutSeconds };
                         armRaw.Parameters.AddWithValue(true);
-                        await RetryCatalogRaceAsync(() => armRaw.ExecuteNonQueryAsync(cancellationToken), logger, relation, cancellationToken);
+                        await RetryCatalogRaceAsync(connection, () => armRaw.ExecuteNonQueryAsync(cancellationToken), logger, relation, cancellationToken);
                     }
                     else
                     {
                         using var arm = new NpgsqlCommand(ArmRetentionPolicySql(relation), connection) { CommandTimeout = SetupTimeoutSeconds };
-                        await RetryCatalogRaceAsync(() => arm.ExecuteNonQueryAsync(cancellationToken), logger, relation, cancellationToken);
+                        await RetryCatalogRaceAsync(connection, () => arm.ExecuteNonQueryAsync(cancellationToken), logger, relation, cancellationToken);
                     }
 
                     if (wasScheduled == false)
@@ -11241,12 +11263,12 @@ AND   j.hypertable_name = '{relation}'";
                     {
                         using var holdRaw = new NpgsqlCommand(ConvergeRawArmedStateSql(relation), connection) { CommandTimeout = SetupTimeoutSeconds };
                         holdRaw.Parameters.AddWithValue(false);
-                        await RetryCatalogRaceAsync(() => holdRaw.ExecuteNonQueryAsync(cancellationToken), logger, relation, cancellationToken);
+                        await RetryCatalogRaceAsync(connection, () => holdRaw.ExecuteNonQueryAsync(cancellationToken), logger, relation, cancellationToken);
                     }
                     else
                     {
                         using var hold = new NpgsqlCommand(HoldRetentionPolicySql(relation), connection) { CommandTimeout = SetupTimeoutSeconds };
-                        await RetryCatalogRaceAsync(() => hold.ExecuteNonQueryAsync(cancellationToken), logger, relation, cancellationToken);
+                        await RetryCatalogRaceAsync(connection, () => hold.ExecuteNonQueryAsync(cancellationToken), logger, relation, cancellationToken);
                     }
                     held++;
 
@@ -11325,7 +11347,7 @@ AND   j.hypertable_name = '{relation}'";
                            that is ALREADY false every hour is catalog churn with nothing to show for it.
                            rawWasScheduled (read above, before the verdict) already answered that. */
                         using var rawScheduleOnly = new NpgsqlCommand(SetRetentionScheduleSql(relation, scheduled: false), connection) { CommandTimeout = SetupTimeoutSeconds };
-                        await RetryCatalogRaceAsync(() => rawScheduleOnly.ExecuteNonQueryAsync(cancellationToken), logger, relation, cancellationToken);
+                        await RetryCatalogRaceAsync(connection, () => rawScheduleOnly.ExecuteNonQueryAsync(cancellationToken), logger, relation, cancellationToken);
                     }
 
                     /* Counted as UNCHANGED in the tally (it is), and as indeterminate beside it so the summary

@@ -28,6 +28,9 @@ public sealed class RetentionCatalogRaceRetryTests
     private static PostgresException Race()
         => new("tuple concurrently updated", "ERROR", "ERROR", "XX000");
 
+    /// <summary>The seam tests raise the race from a delegate, so no server is involved and the connection is never opened.</summary>
+    private static readonly NpgsqlConnection Unconnected = new();
+
     private static Task NoWait(TimeSpan _, CancellationToken __) => Task.CompletedTask;
 
     [Fact]
@@ -37,6 +40,7 @@ public sealed class RetentionCatalogRaceRetryTests
         var waits = new List<TimeSpan>();
 
         var result = await TimescaleSupport.RetryCatalogRaceAsync(
+            Unconnected,
             () =>
             {
                 calls++;
@@ -57,6 +61,7 @@ public sealed class RetentionCatalogRaceRetryTests
         var calls = 0;
 
         var thrown = await Assert.ThrowsAsync<PostgresException>(() => TimescaleSupport.RetryCatalogRaceAsync(
+            Unconnected,
             () => { calls++; return Task.FromException(Race()); },
             logger: null, "query_stats", CancellationToken.None, NoWait));
 
@@ -73,6 +78,7 @@ public sealed class RetentionCatalogRaceRetryTests
         var calls = 0;
 
         await Assert.ThrowsAsync<PostgresException>(() => TimescaleSupport.RetryCatalogRaceAsync(
+            Unconnected,
             () => { calls++; return Task.FromException(new PostgresException(message, "ERROR", "ERROR", sqlState)); },
             logger: null, "query_stats", CancellationToken.None, NoWait));
 
