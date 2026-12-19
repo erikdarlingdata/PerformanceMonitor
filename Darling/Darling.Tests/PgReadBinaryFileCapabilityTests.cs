@@ -389,6 +389,28 @@ public sealed class PgReadBinaryFileCapabilityTests : IDisposable
     }
 
     /// <summary>
+    /// #12102 review: a login with pg_monitor and no pg_read_file is probed granted for pg_current_logfile, then fails
+    /// 42501 on pg_read_file. That fault must not drop the pg_current_logfile verdict, or every run of all three tail
+    /// collectors re-probes forever. A 42501 that names pg_current_logfile does drop it, since the grant was revoked.
+    /// </summary>
+    [Theory]
+    [InlineData("permission denied for function pg_read_file", false)]
+    [InlineData("permission denied for function pg_read_binary_file", false)]
+    [InlineData("permission denied for function pg_current_logfile", true)]
+    public async Task A42501OnlyDropsThePgCurrentLogfileVerdictWhenItNamesThatFunction(string messageText, bool expectForgotten)
+    {
+        var connection = new FakeScalarConnection { Scalar = true };
+        Assert.True(await PgCurrentLogFileCapability.IsGrantedAsync(connection, "logfile-target", CancellationToken.None));
+
+        var fault = new PostgresException(messageText, "ERROR", "ERROR", "42501");
+        DarlingCollectorRunner.ForgetStaleReadBinaryFileVerdict("pg_log_events", fault, Runtime("logfile-target"));
+
+        var probesAfter = connection.ExecuteCount;
+        Assert.True(await PgCurrentLogFileCapability.IsGrantedAsync(connection, "logfile-target", CancellationToken.None));
+        Assert.Equal(expectForgotten ? probesAfter + 1 : probesAfter, connection.ExecuteCount);
+    }
+
+    /// <summary>
     /// #4051 round-2 review: two 22021s that leave the cached verdict alone. One is proven to come from a write
     /// to the STORE, so it says nothing about the target's log. The other is on a database whose encoding the
     /// byte route does not serve, where a re-check would only find the same NULL.

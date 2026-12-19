@@ -1388,6 +1388,8 @@ AND p.proname::text OPERATOR(pg_catalog.=) '" + PgBufferUsageCollector.SummaryFu
     /// <item>A 42501 while the verdict says granted means the grant was revoked, or the login changed, since the
     /// check. Every binary-route read would fail until the hour ran out.</item>
     /// </list>
+    /// The cached <see cref="PgCurrentLogFileCapability"/> verdict goes only on a 42501 that names pg_current_logfile
+    /// (#12102 review), so a login with pg_monitor and no pg_read_file is not re-probed every run.
     /// A 42501 on the text route leaves the verdict alone, so a target that never granted pg_read_file is not
     /// re-probed every cycle. A 22021 on a database whose encoding the binary route does not serve leaves it
     /// alone too, since no grant changes that answer. A proven write to the STORE leaves it alone (#4051 round-2
@@ -1406,8 +1408,12 @@ AND p.proname::text OPERATOR(pg_catalog.=) '" + PgBufferUsageCollector.SummaryFu
 
         var targetKey = ReadBinaryFileCacheKey(server);
 
-        /* #12102: a 42501 while pg_current_logfile was cached as granted means it was revoked since the check. */
-        if (pg.SqlState == "42501")
+        /* #12102: a 42501 that names pg_current_logfile while it was cached as granted means it was revoked since the
+           check. A 42501 from pg_read_file or pg_read_binary_file says nothing about it, so a login with pg_monitor and
+           no pg_read_file keeps its verdict instead of being re-probed every run. Only the function name is matched:
+           it is an identifier the server inserts, so lc_messages does not translate it. */
+        if (pg.SqlState == "42501"
+            && pg.MessageText.Contains("pg_current_logfile", StringComparison.Ordinal))
         {
             PgCurrentLogFileCapability.InvalidateIfGranted(targetKey);
         }

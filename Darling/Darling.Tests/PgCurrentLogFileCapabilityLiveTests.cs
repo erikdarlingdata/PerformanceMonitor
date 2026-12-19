@@ -28,7 +28,7 @@ public sealed class PgCurrentLogFileCapabilityLiveTests
 
     private static string? Root => Environment.GetEnvironmentVariable("DARLING_TEST_PG");
 
-    private static CollectorContext NewContext(bool currentLogFileGranted) => new()
+    private static CollectorContext NewContext(bool currentLogFileGranted, bool csv = false, bool json = false, bool binary = false) => new()
     {
         ServerId = 1,
         ServerName = "live-rig-as-target",
@@ -37,6 +37,9 @@ public sealed class PgCurrentLogFileCapabilityLiveTests
         LogHashKey = TestLogHashKeys.Fixed,
         Target = new CollectorTargetInfo { Engine = CollectorTargetEngine.PostgreSql, PostgresMajorVersion = 18, PostgresVersionNum = 180000 },
         PgCurrentLogFileGranted = currentLogFileGranted,
+        PgLogUsesCsvlog = csv,
+        PgLogUsesJsonlog = json,
+        PgReadBinaryFileGranted = binary,
         State = CollectorContext.NoState,
     };
 
@@ -58,9 +61,10 @@ public sealed class PgCurrentLogFileCapabilityLiveTests
     /// server has logging_collector off, so the tail answers its logging-collector-off marker row. What the call proves is that the statement
     /// starts and runs for the login, which is where 42501 comes from.
     /// </summary>
-    private static async Task<int> RunTailAsync(NpgsqlConnection connection, bool currentLogFileGranted, CancellationToken ct)
+    private static async Task<int> RunTailAsync(
+        NpgsqlConnection connection, bool currentLogFileGranted, CancellationToken ct, bool csv = false, bool json = false, bool binary = false)
     {
-        var context = NewContext(currentLogFileGranted);
+        var context = NewContext(currentLogFileGranted, csv, json, binary);
         await using var command = LiveTailQuery.Command(PgLogEventsCollector.Instance.BuildQuery(context), connection);
         await using var reader = await command.ExecuteReaderAsync(ct);
         var rows = 0;
@@ -85,6 +89,7 @@ public sealed class PgCurrentLogFileCapabilityLiveTests
         {
             await ExecuteAsync(admin, $"GRANT EXECUTE ON FUNCTION pg_catalog.pg_ls_logdir() TO {role}");
             await ExecuteAsync(admin, $"GRANT EXECUTE ON FUNCTION pg_catalog.pg_read_file(text, bigint, bigint) TO {role}");
+            await ExecuteAsync(admin, $"GRANT EXECUTE ON FUNCTION pg_catalog.pg_read_binary_file(text, bigint, bigint) TO {role}");
 
             var builder = new NpgsqlConnectionStringBuilder(root) { Username = role, Password = Password, Pooling = false };
             await body(admin, builder);
@@ -112,12 +117,21 @@ public sealed class PgCurrentLogFileCapabilityLiveTests
             var granted = await PgCurrentLogFileCapability.IsGrantedAsync(connection, role, ct);
             Assert.False(granted);
 
-            /* The tail the probe's answer picks reads without a 42501. */
-            await RunTailAsync(connection, granted, ct);
+            /* All six tail texts (text, csvlog and jsonlog, each on the text and the binary route). Each is sent the way the
+               probe's answer picks it, which reads without a 42501. Each is then sent as if the grant were there, which the
+               server refuses for this login, so a tail whose gate is removed fails here. */
+            foreach (var (csv, json) in new[] { (false, false), (true, false), (false, true) })
+            {
+                foreach (var binary in new[] { false, true })
+                {
+                    await RunTailAsync(connection, granted, ct, csv, json, binary);
 
-            /* The tail that names the function is refused for this login, which is what every read did before the probe. */
-            var refused = await Assert.ThrowsAsync<PostgresException>(() => RunTailAsync(connection, currentLogFileGranted: true, ct));
-            Assert.Equal("42501", refused.SqlState);
+                    var refused = await Assert.ThrowsAsync<PostgresException>(
+                        () => RunTailAsync(connection, currentLogFileGranted: true, ct, csv, json, binary));
+                    Assert.Equal("42501", refused.SqlState);
+                    Assert.Contains("pg_current_logfile", refused.MessageText, StringComparison.Ordinal);
+                }
+            }
         });
     }
 
@@ -150,22 +164,5 @@ public sealed class PgCurrentLogFileCapabilityLiveTests
                 await RunTailAsync(connection, granted, ct);
             }
         });
-    }
-
-    [Fact]
-    public void TheTailNamesPgCurrentLogfileOnlyWhenTheLoginMayCallIt()
-    {
-        string[] tails =
-        {
-            PgServerLogTail.TailCteSql, PgServerLogTail.TailCteBinarySql,
-            PgServerLogTail.TailCsvCteSql, PgServerLogTail.TailCsvCteBinarySql,
-            PgServerLogTail.TailJsonCteSql, PgServerLogTail.TailJsonCteBinarySql,
-        };
-
-        foreach (var tail in tails)
-        {
-            Assert.Contains("pg_current_logfile", PgServerLogTail.WithResume(tail, NewContext(true)).Text, StringComparison.Ordinal);
-            Assert.DoesNotContain("pg_current_logfile", PgServerLogTail.WithResume(tail, NewContext(false)).Text, StringComparison.Ordinal);
-        }
     }
 }
