@@ -2353,6 +2353,22 @@ namespace PerformanceMonitor.Common
         public const string HasUserDatabasesQualifier = "target has user databases";
 
         /// <summary>
+        /// The words every did-not-look note carries (#12153): a collector that never asked its source this cycle
+        /// (an RDS collector on a host that is not an RDS endpoint) says so, and the note is built from this text so the
+        /// writer and <see cref="IsDidNotLookNote"/> cannot drift.
+        /// </summary>
+        public const string DidNotLookNoteWords = "this cycle did not look";
+
+        /// <summary>
+        /// True when a collector's note carries the did-not-look words (#12153). A resting collector writes a note on
+        /// most runs (counters, "no new events"), so a note alone says nothing: only these words mark a collector whose
+        /// health row must keep its note. The words match anywhere in the note, because a later step can merge a second
+        /// note after them (the first log run after a hash key rotation).
+        /// </summary>
+        public static bool IsDidNotLookNote(string? note) =>
+            note is not null && note.Contains(DidNotLookNoteWords, StringComparison.Ordinal);
+
+        /// <summary>
         /// Whether a collector's newest DENIAL postdates its newest SUCCESS — the answer to the only
         /// question a reader of <c>last_error</c> actually has: is this the collector's current state, or a
         /// fault from a code path it no longer takes (#3010)?
@@ -3743,6 +3759,10 @@ namespace PerformanceMonitor.Common
         /// itself found. The FOURTH term, and the one that stops the event-collector reading being asserted
         /// over a collector that already said why (#3160).
         /// </param>
+        /// <param name="newestRunDidNotLook">
+        /// <see cref="IsDidNotLookNote"/> of the newest run's own note (#12153). Such a collector never asked its source,
+        /// so the finding says that and does not claim it read and found nothing, which the note arm would otherwise say.
+        /// </param>
         public static string FormatOutputFinding(
             long rowsStored,
             long totalRuns,
@@ -3751,7 +3771,8 @@ namespace PerformanceMonitor.Common
             long faultedRuns,
             bool isEventCollector,
             bool isZeroNormal = false,
-            bool bandedNoPermissions = false)
+            bool bandedNoPermissions = false,
+            bool newestRunDidNotLook = false)
         {
             if (rowsStored > 0 || totalRuns <= 0)
             {
@@ -3822,6 +3843,17 @@ namespace PerformanceMonitor.Common
                             "The other {0:N0} runs completed and stored nothing.",
                             totalRuns - faultedRuns),
                     noted);
+            }
+
+            /* #12153: the newest run never asked its source, so "read rather than being unable to read" below would be
+               false of it. Short enough for the 200-character partial-row preview to hold whole. */
+            if (newestRunDidNotLook)
+            {
+                return string.Format(
+                    CultureInfo.InvariantCulture,
+                    "Stored 0 rows across {0:N0} runs, and the newest run never asked its source (last_note says why), "
+                    + "so this is not a collector that read and found nothing.",
+                    totalRuns);
             }
 
             /* #3160: the runs accounted for themselves, so this defers instead of categorising. It reports

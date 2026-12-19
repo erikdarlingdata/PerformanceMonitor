@@ -572,4 +572,25 @@ public sealed class CollectorHealthClassifierTests
         Assert.Contains(PartialDatabaseFailureNote.Marker, PartialDatabaseFailureNote.Format, StringComparison.Ordinal);
     }
 
+    /// <summary>#12153: a zero-row collector whose runs all left notes gets its own finding when the newest run never asked its source,
+    /// and the flag changes nothing on a row that stored rows, was refused or faulted.</summary>
+    [Fact]
+    public void TheNewestRunDidNotLookFlagChangesOnlyTheNotedZeroFinding()
+    {
+        var noted = CollectorHealthClassifier.FormatOutputFinding(0, 12, false, 12, 0, true);
+        var notedDidNotLook = CollectorHealthClassifier.FormatOutputFinding(0, 12, false, 12, 0, true, newestRunDidNotLook: true);
+        Assert.NotEmpty(notedDidNotLook);
+        Assert.NotEqual(noted, notedDidNotLook);
+
+        Assert.Equal(
+            CollectorHealthClassifier.FormatOutputFinding(0, 12, true, 12, 0, true),
+            CollectorHealthClassifier.FormatOutputFinding(0, 12, true, 12, 0, true, newestRunDidNotLook: true));
+        Assert.Equal(
+            CollectorHealthClassifier.FormatOutputFinding(0, 12, false, 12, 3, true),
+            CollectorHealthClassifier.FormatOutputFinding(0, 12, false, 12, 3, true, newestRunDidNotLook: true));
+        Assert.Equal(
+            CollectorHealthClassifier.FormatOutputFinding(0, 12, false, 12, 0, true, bandedNoPermissions: true),
+            CollectorHealthClassifier.FormatOutputFinding(0, 12, false, 12, 0, true, bandedNoPermissions: true, newestRunDidNotLook: true));
+        Assert.Equal(string.Empty, CollectorHealthClassifier.FormatOutputFinding(5, 12, false, 12, 0, true, newestRunDidNotLook: true));
+    }
 }
