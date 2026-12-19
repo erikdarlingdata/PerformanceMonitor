@@ -64,15 +64,25 @@ public static class PgStatementFingerprintHourlyBuilder
 
     private static readonly string StatementTimeoutSql = $"SET LOCAL statement_timeout = '{BuildStatementTimeoutSeconds}s'";
 
-    /// <summary>The enabled servers: server_id, the oldest raw time, first_hour and built_through of the state row (NULL when none).</summary>
-    public const string ServersSql = """
+    /// <summary>
+    /// The enabled servers: server_id, the oldest raw time, first_hour and built_through of the state row (NULL when none), and whether the server's
+    /// text rows have been through a fetch that writes fingerprints (#12172). That is so when a text row has a fingerprint, or when the server's text
+    /// fetch marker (<see cref="PgStatementText.FetchMarkerStateKey"/>, written after a successful upsert) is later than the time V371 was applied,
+    /// because a fetch that began after V371 stamped every text it returned. Both times are naive UTC. The fingerprint probe is an index only scan of
+    /// the partial fingerprint index, filtered on server_id, that stops at a server's first row.
+    /// </summary>
+    public static readonly string ServersSql = FormattableString.Invariant($"""
 SELECT sv.server_id, (SELECT min(t.collection_time) FROM collect.pg_statement_stats AS t WHERE t.server_id = sv.server_id),
-       st.first_hour, st.built_through
+       st.first_hour, st.built_through,
+       COALESCE((SELECT m.state_value::timestamp FROM collect.collector_state AS m
+                 WHERE m.server_id = sv.server_id AND m.collector_name = '{PgStatementText.CollectorName}' AND m.state_key = '{PgStatementText.FetchMarkerStateKey}')
+                > (SELECT v.applied_at FROM collect.darling_schema_version AS v WHERE v.version = {PgStatementFingerprint.Version}), FALSE)
+       OR EXISTS (SELECT 1 FROM collect.pg_statement_text AS x WHERE x.server_id = sv.server_id AND x.statement_fingerprint IS NOT NULL)
 FROM collect.servers AS sv
 LEFT JOIN collect.pg_statement_fingerprint_hourly_state AS st ON st.server_id = sv.server_id
 WHERE sv.is_enabled
 ORDER BY sv.server_id;
-""";
+""");
 
     /// <summary>One builder per server at a time: `$1` server_id. False means another builder holds the lock.</summary>
     public const string LockSql = "SELECT pg_try_advisory_xact_lock(hashtextextended('pg_statement_fingerprint_hourly:' || $1::integer::text, 0));";
@@ -168,13 +178,18 @@ DELETE FROM collect.pg_statement_fingerprint_hourly WHERE server_id IN (SELECT s
         return inserted;
     }
 
-    /// <summary>One server's place in a tick: the oldest hour the fill may reach, and the built block [first_hour, built_through) as the tick has moved it.</summary>
-    private sealed class ServerFill(int serverId, DateTime floor, DateTime? firstHour, DateTime? builtThrough)
+    /// <summary>
+    /// One server's place in a tick: the oldest hour the fill may reach, the built block [first_hour, built_through) as the tick has moved it, and whether
+    /// passes 2 and 3 may build its older hours (#12172): the hours are grouped by the fingerprint on the server's text rows, so an older hour built before
+    /// the first fetch after V371 is stored under the NULL fingerprint and only the last <see cref="RebuildHours"/> built hours are ever rebuilt (see <see cref="ServersSql"/>).
+    /// </summary>
+    private sealed class ServerFill(int serverId, DateTime floor, DateTime? firstHour, DateTime? builtThrough, bool ready)
     {
         public int ServerId { get; } = serverId;
         public DateTime Floor { get; } = floor;
         public DateTime? FirstHour { get; set; } = firstHour;
         public DateTime? BuiltThrough { get; set; } = builtThrough;
+        public bool Ready { get; } = ready;
     }
 
     /// <summary>The counts one tick reports, shared by its phases.</summary>
@@ -223,8 +238,8 @@ DELETE FROM collect.pg_statement_fingerprint_hourly WHERE server_id IN (SELECT s
     /// <summary>
     /// One tick: drop disabled servers' rows, then three passes over the enabled servers (#12050). (1) The newest closed hour of a server with no built
     /// block, or the hours after its block's end (less <see cref="RebuildHours"/>) in order. (2) Older hours, newest first, back to <see cref="RecentHours"/>
-    /// before the newest closed hour. (3) Older hours back to the fill floor. Every batch is one hour (the rebuild span aside) in one transaction with
-    /// its block move, so a tick that ends anywhere, or a service that stops, leaves a block with no unbuilt hour in it, and the next tick resumes at its
+    /// before the newest closed hour. (3) Older hours back to the fill floor. Passes 2 and 3 skip a server until its text rows have been through a fetch that writes fingerprints (#12172, see <see cref="ServersSql"/>).
+    /// Every batch is one hour (the rebuild span aside) in one transaction with its block move, so a tick that ends anywhere, or a service that stops, leaves a block with no unbuilt hour in it, and the next tick resumes at its
     /// edges. The tick's time budget ends every pass; a server that is not reached in one pass is reached in the next tick, and the earlier passes
     /// run first, so a slow server cannot keep another server's recent hours from being built.
     /// </summary>
@@ -271,9 +286,9 @@ DELETE FROM collect.pg_statement_fingerprint_hourly WHERE server_id IN (SELECT s
                     continue;
                 }
 
-                servers.Add(new ServerFill(reader.GetInt32(0), floor,
-                    reader.IsDBNull(2) ? null : reader.GetDateTime(2),
-                    reader.IsDBNull(3) ? null : reader.GetDateTime(3)));
+                DateTime? blockFirst = reader.IsDBNull(2) ? null : reader.GetDateTime(2);
+                DateTime? blockThrough = reader.IsDBNull(3) ? null : reader.GetDateTime(3);
+                servers.Add(new ServerFill(reader.GetInt32(0), floor, blockFirst, blockThrough, reader.GetBoolean(4)));
             }
         }
 
@@ -330,8 +345,20 @@ DELETE FROM collect.pg_statement_fingerprint_hourly WHERE server_id IN (SELECT s
         {
             foreach (var server in servers)
             {
-                if (server.FirstHour is null)
+                if (server.FirstHour is not { } blockFirstHour)
                 {
+                    continue;
+                }
+
+                /* #12172: a server whose text rows have not been through a fetch that writes fingerprints is not filled backwards. Its unbuilt hours are counted
+                   as deferred once, in pass 3, the way a server the budget did not reach is. */
+                if (!server.Ready)
+                {
+                    if (lastPass && blockFirstHour > server.Floor)
+                    {
+                        counts.Deferred += (int)(blockFirstHour - server.Floor).TotalHours;
+                    }
+
                     continue;
                 }
 
