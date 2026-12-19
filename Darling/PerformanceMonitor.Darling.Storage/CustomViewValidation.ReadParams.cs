@@ -102,6 +102,7 @@ public static partial class CustomViewValidation
             ["get_pg_kernel_stats"] = new ReadPanelParam[] { new("server", false), new("hours", false), new("limit", false), new("full_text", false), new("as_of", false) },
             ["get_pg_predicate_stats"] = new ReadPanelParam[] { new("server", false), new("hours", false), new("limit", false), new("full_text", false), new("as_of", false) },
             ["get_pg_index_bloat"] = new ReadPanelParam[] { new("server", false), new("hours", false), new("limit", false), new("answered_only", false), new("as_of", false) },
+            ["get_pg_cron_jobs"] = new ReadPanelParam[] { new("server", false), new("hours", false), new("failed_only", false), new("limit", false), new("as_of", false) },
             ["get_pg_sequence_capacity"] = new ReadPanelParam[] { new("server", false), new("hours", false), new("min_percent_used", false), new("database_name", false), new("limit", false), new("as_of", false) },
             ["get_pg_column_stats"] = new ReadPanelParam[] { new("server", false), new("hours", false), new("limit", false), new("as_of", false) },
             ["get_pg_buffer_usage"] = new ReadPanelParam[] { new("server", false), new("hours", false), new("limit", false), new("as_of", false) },
