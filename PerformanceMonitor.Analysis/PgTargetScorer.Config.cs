@@ -155,6 +155,10 @@ public static partial class PgTargetScorer
                ordinary 0.5 line, so the key is not an advisory root (those are convention checks only). */
             case PgTargetFactKeys.SequenceHeadroom:
                 return fact.Value >= 2 ? SequenceHeadroomCriticalSeverity : fact.Value > 0 ? SequenceHeadroomWarningSeverity : 0.0;
+
+            /* #12094: Value is how many settings wait for a restart. Any is the advisory base, a convention-style finding on a quiet server. */
+            case PgTargetFactKeys.PendingRestart:
+                return fact.Value > 0 ? ConfigAdvisoryBase : 0.0;
             /* #12054, presence-based: the fact exists only when a statement met both JitShareFinding bars. Measured evidence, so it scores past 0.5 and roots a card. */
             case PgTargetFactKeys.JitShare:
                 return fact.Value > 0 ? JitShareSeverity : 0.0;
