@@ -80,7 +80,7 @@ internal static class ViewerPostgresTabs
             ViewerServerTab.PgOverviewInnerTabIndex,
             "overview",
             "Overview",
-            new[] { "pg_extension_availability", "pg_server_config", "pg_cpu_utilization" },
+            new[] { "pg_extension_availability", "pg_server_config", "pg_cpu_utilization", "pg_host_stats" },
             /* No collector of its own: it reports on every one of them, from collection_log joined to the
                catalog.
                That join is the point — a collector gated off for this engine writes NO collection_log row
@@ -186,7 +186,7 @@ internal static class ViewerPostgresTabs
                screen owns it. The tab's note does not mention it (#8564: a development note read as noise
                above the grids). */
             /* pg_sequence_capacity (V368, #12052) is drawn at the bottom of this tab as the Sequence Capacity grid (LoadPgSequenceCapacityAsync). The web Activity tab and get_pg_sequence_capacity serve it too. */
-            new[] { "pg_table_bloat_stats", "pg_index_usage_stats", "pg_index_bloat", "pg_column_stats", "pg_predicate_stats", "pg_database_size_stats", "pg_sequence_capacity", "pg_host_stats" },
+            new[] { "pg_table_bloat_stats", "pg_index_usage_stats", "pg_index_bloat", "pg_column_stats", "pg_predicate_stats", "pg_database_size_stats", "pg_sequence_capacity" },
             /* One tab, because both panels answer the same question — where is the space going and is it
                earning its keep — and the two remedies compete for the same maintenance window. Bloat is
                deliberately NOT on the Vacuum tab despite being what vacuum lag costs: that tab is the
