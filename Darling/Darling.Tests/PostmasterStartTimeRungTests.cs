@@ -200,7 +200,7 @@ public sealed class PostmasterStartTimeLivePostgresTests
             await DarlingMcpTestData.ExecAsync(connection, ct, "DELETE FROM darling_schema_version WHERE version >= 139");
             /* Every rung from 139 up re-applies (V140-V143 are idempotent: ADD COLUMN IF NOT EXISTS or CREATE
                TABLE/INDEX IF NOT EXISTS), so the count is the distance to the top rung, not 1. */
-            Assert.Equal(StorageVersion.SchemaVersion - 138, await PgMigrations.MigrateAsync(connection, ct));
+            Assert.Equal(LadderCounts.Above(138), await PgMigrations.MigrateAsync(connection, ct));
             Assert.Equal(0, await PgMigrations.MigrateAsync(connection, ct));
 
             using (var version = new NpgsqlCommand("SELECT MAX(version) FROM darling_schema_version", connection))

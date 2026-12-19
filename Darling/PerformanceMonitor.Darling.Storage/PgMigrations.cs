@@ -12329,7 +12329,7 @@ CREATE TABLE IF NOT EXISTS darling_schema_version (
     /// so a legacy store with a hole below its highest stamp never re-runs an old rung. Above it a rung runs when the store has no stamp for its id.
     /// </summary>
     internal static bool IsPending(int version, int highestStamped, IReadOnlySet<int> stamped)
-        => version > highestStamped;
+        => version <= DenseLadderTop ? version > highestStamped : !stamped.Contains(version);
 
     /// <summary>
     /// #12180: the highest version the store has reached with every rung below it applied, for the checks that compare a store with a fixed version (the Viewer's connect gate
