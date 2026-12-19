@@ -2387,7 +2387,7 @@ public sealed class PgLogEventsPipelineTests
         using var reader = new FakeReader(new object?[][] { new object?[] { body, "UTC" } });
         var rows = await definition.ReadAsync(reader, context, CancellationToken.None);
 
-        Assert.Equal(15, rows.Count);
+        Assert.Equal(16, rows.Count);
         Assert.DoesNotContain(rows, r => r.Pid == 77);
         var measured = Assert.Single(context.Measurements);
         Assert.Equal(PgServerLogTail.ForeignZoneLinesMeasurement, measured.Label);
@@ -2456,7 +2456,7 @@ public sealed class PgLogEventsPipelineTests
         using (var reader = new FakeReader(new object?[][] { new object?[] { SelfHostedLog, "UTC" } }))
         {
             var rows = await PgLogEventsCollector.Instance.ReadAsync(reader, Counting(), CancellationToken.None);
-            Assert.Equal(15, rows.Count);
+            Assert.Equal(16, rows.Count);
             Assert.Equal(0, calls);
         }
     }
@@ -2900,7 +2900,7 @@ public sealed class PgLogEventsLivePostgresTests
             var stamp = DateTime.UtcNow.AddMinutes(-3).ToString("yyyy-MM-dd HH:mm:ss.fff", CultureInfo.InvariantCulture);
             var body = LogFixture(stamp);
             var events = new PgLogEventClassifier(TestLogHashKeys.Fixed).Classify(body);
-            Assert.Equal(15, events.Count);
+            Assert.Equal(16, events.Count);
 
             await WriteAsync(postgres, events, ct);
             await WriteAsync(postgres, events, ct);
