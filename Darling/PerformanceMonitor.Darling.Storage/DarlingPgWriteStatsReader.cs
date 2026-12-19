@@ -257,27 +257,15 @@ public static class DarlingPgWriteStatsReader
     /// fires it. The first row of the window has no predecessor in it, the same edge the restart list has. <c>$1</c> server_id, <c>$4</c> row cap.
     /// </summary>
     public const string PgStoredPromotionsSql = """
-        SELECT s.collection_time, s.previous_sample, s.previous_timeline,
-               (SELECT n.timeline_id
-                FROM pg_write_stats AS n
-                WHERE n.server_id = $1
-                AND   n.collection_time >= s.collection_time
-                AND   n.collection_time <= $3
-                AND   n.postmaster_start_time = s.postmaster_start_time
-                AND   n.timeline_id IS NOT NULL
-                AND   n.timeline_id <> s.previous_timeline
-                ORDER BY n.collection_time
-                LIMIT 1) AS timeline_id,
-               s.previous_in_recovery, s.in_recovery
+        SELECT collection_time, previous_sample, previous_timeline, timeline_id, previous_in_recovery, in_recovery
         FROM (
             SELECT
                 collection_time,
-                postmaster_start_time,
+                timeline_id,
                 in_recovery,
-                LAG(timeline_id)            OVER series AS previous_timeline,
-                LAG(in_recovery)            OVER series AS previous_in_recovery,
-                LAG(collection_time)        OVER series AS previous_sample,
-                LAG(postmaster_start_time)  OVER series AS previous_start
+                LAG(timeline_id)   OVER series AS previous_timeline,
+                LAG(in_recovery)   OVER series AS previous_in_recovery,
+                LAG(collection_time) OVER series AS previous_sample
             FROM pg_write_stats
             WHERE server_id = $1
             AND   collection_time >= $2
@@ -285,9 +273,8 @@ public static class DarlingPgWriteStatsReader
             WINDOW series AS (ORDER BY collection_time)
         ) AS s
         WHERE s.previous_sample IS NOT NULL
-        AND   s.previous_in_recovery IS TRUE
-        AND   s.in_recovery IS FALSE
-        AND   s.postmaster_start_time = s.previous_start
+        AND   (   (s.timeline_id IS NOT NULL AND s.previous_timeline IS NOT NULL AND s.timeline_id <> s.previous_timeline)
+               OR (s.previous_in_recovery IS TRUE AND s.in_recovery IS FALSE))
         ORDER BY s.collection_time DESC
         LIMIT $4
         """;
