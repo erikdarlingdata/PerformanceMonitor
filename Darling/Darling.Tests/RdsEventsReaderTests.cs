@@ -58,6 +58,39 @@ public class RdsEventsReaderTests
         Assert.Equal("db-instance", fake.Requests[0].SourceType?.Value);
     }
 
+    /* #12090: AWS sends some events with no category, and the message then gives the kind. A category that names no kind keeps other. */
+    [Theory]
+    [InlineData("The parameter max_wal_senders was set to a value incompatible with replication. It has been adjusted from 5 to 10.", "", RdsEventKind.ParameterChange)]
+    [InlineData("Finished applying modified parameter group", "", RdsEventKind.ParameterChange)]
+    [InlineData("The parameter shared_buffers needs a reboot to apply", "", RdsEventKind.ParameterChange)]
+    [InlineData("Completed failover to DB instance", "", RdsEventKind.Failover)]
+    [InlineData("DB instance restarted", "", RdsEventKind.Restart)]
+    [InlineData("DB instance shut down", "", RdsEventKind.Restart)]
+    [InlineData("DB instance started", "", RdsEventKind.Other)]
+    [InlineData("Backup finished", "", RdsEventKind.Other)]
+    [InlineData("The parameter max_wal_senders was adjusted", "notification", RdsEventKind.Other)]
+    [InlineData("DB instance restarted", "backup", RdsEventKind.Other)]
+    public void An_event_with_no_category_takes_its_kind_from_the_message(string message, string category, RdsEventKind expected)
+    {
+        string[] categories = category.Length == 0 ? [] : [category];
+
+        Assert.Equal(expected, RdsEventsReader.Classify(categories, message));
+    }
+
+    [Fact]
+    public async Task An_event_read_with_no_category_list_is_classified_from_its_message()
+    {
+        var fake = new FakeRds
+        {
+            Pages = [[new Event { Date = Now.AddMinutes(-5), Message = "The parameter max_wal_senders was adjusted from 5 to 10.", SourceIdentifier = "db-a", SourceType = SourceType.DbInstance }]],
+        };
+
+        var events = await RdsEventsReader.ReadAsync(fake, isCluster: false, "db-a", null, Now, CancellationToken.None);
+
+        Assert.Equal(RdsEventKind.ParameterChange, Assert.Single(events).Kind);
+        Assert.Equal(string.Empty, events[0].Categories);
+    }
+
     [Fact]
     public async Task A_cluster_is_asked_by_cluster_source_type_and_every_page_is_followed()
     {
