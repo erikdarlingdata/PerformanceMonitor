@@ -71,7 +71,10 @@ public static class DarlingPgStatementReader
            calls x (stddev^2 + mean^2) adds and subtracts like a sum: the window's sum of squares is differenced like the other counters and the
            spread rebuilt from it. NULL when no sample in the window carried a deviation (rows from before V367, pg_stat_statements before 1.8 has none). */
         double? StddevExecTimeMs = null,
-        double? MeanExecTimeMs = null);
+        double? MeanExecTimeMs = null,
+        /* #12054: the execution time (milliseconds) of the intervals the JIT time was differenced over, the denominator of the JIT share. Equals
+           TotalExecTimeMs when every sample carried JIT figures, smaller when the window straddles V367 or an older build's rows. NULL with JitTimeMs. */
+        long? JitMeasuredExecTimeMs = null);
 
     /// <summary>
     /// One page of the top-queries read, plus the denominator its shares are taken over.
@@ -236,7 +239,7 @@ public static class DarlingPgStatementReader
                 temp_blks_read,
                 temp_blks_written,
                 wal_bytes,
-                /* #12054: the JIT times as one figure per sample, NULL when the source reports none (the four are NULL together). The deform time (pg_stat_statements 1.11, PostgreSQL 17) joins them where it exists and counts as 0 below, so the total is NULL only when the four are. */
+                /* #12054: the JIT times as one figure per sample, NULL when the source reports none (pg_stat_statements before 1.10). The stored time is generation, inlining, optimization and emission summed by the collector; the deform time is never added, because PostgreSQL 17 counts it inside generation. */
                 jit_functions,
                 jit_time_ms,
                 /* #12054: the sum of squares of the entry's executions, calls x (stddev^2 + mean^2) over its life. NULL when the entry carries no deviation. */
@@ -335,11 +338,13 @@ public static class DarlingPgStatementReader
                 CASE WHEN delta_calls = calls THEN temp_blks_read    WHEN delta_calls = 0 THEN 0 ELSE GREATEST(temp_blks_read    - LAG(temp_blks_read)    OVER series, 0) END AS d_temp_blks_read,
                 CASE WHEN delta_calls = calls THEN temp_blks_written WHEN delta_calls = 0 THEN 0 ELSE GREATEST(temp_blks_written - LAG(temp_blks_written) OVER series, 0) END AS d_temp_blks_written,
                 CASE WHEN delta_calls = calls THEN wal_bytes         WHEN delta_calls = 0 THEN 0 ELSE GREATEST(wal_bytes         - LAG(wal_bytes)         OVER series, 0) END AS d_wal_bytes,
-                CASE WHEN delta_calls = calls THEN jit_functions     WHEN delta_calls = 0 THEN 0 ELSE GREATEST(jit_functions     - LAG(jit_functions)     OVER series, 0) END AS d_jit_functions,
-                CASE WHEN delta_calls = calls THEN jit_time_ms       WHEN delta_calls = 0 THEN 0 ELSE GREATEST(jit_time_ms       - LAG(jit_time_ms)       OVER series, 0) END AS d_jit_time_ms,
+                CASE WHEN delta_calls = calls THEN jit_functions     WHEN delta_calls = 0 THEN 0 WHEN jit_functions    IS NULL OR LAG(jit_functions)    OVER series IS NULL THEN NULL ELSE GREATEST(jit_functions     - LAG(jit_functions)     OVER series, 0) END AS d_jit_functions,
+                CASE WHEN delta_calls = calls THEN jit_time_ms       WHEN delta_calls = 0 THEN 0 WHEN jit_time_ms       IS NULL OR LAG(jit_time_ms)      OVER series IS NULL THEN NULL ELSE GREATEST(jit_time_ms       - LAG(jit_time_ms)       OVER series, 0) END AS d_jit_time_ms,
                 /* #12054: the sum of squares follows the same rule as every column above (a reset or first sighting credits the whole figure, an unmeasured
-                   interval 0, otherwise the clamped difference), so a reset inside the window drops that interval and never goes negative. */
-                CASE WHEN delta_calls = calls THEN sum_sq_exec_time  WHEN delta_calls = 0 THEN 0 ELSE GREATEST(sum_sq_exec_time  - LAG(sum_sq_exec_time)  OVER series, 0) END AS d_sum_sq_exec_time
+                   interval 0, otherwise the clamped difference), so a reset inside the window drops that interval and never goes negative. The JIT and sum-of-squares
+                   differences are NULL when either operand is NULL (a row stored before V367, the first row after one, a row an older build wrote), because
+                   GREATEST skips NULLs and would read the missing figure as a 0 interval that still carries its calls and time. */
+                CASE WHEN delta_calls = calls THEN sum_sq_exec_time  WHEN delta_calls = 0 THEN 0 WHEN sum_sq_exec_time IS NULL OR LAG(sum_sq_exec_time) OVER series IS NULL THEN NULL ELSE GREATEST(sum_sq_exec_time  - LAG(sum_sq_exec_time)  OVER series, 0) END AS d_sum_sq_exec_time
             FROM (SELECT * FROM in_window UNION ALL SELECT * FROM seed) AS samples
             WINDOW series AS (
                 PARTITION BY queryid, database_id, user_id, toplevel
@@ -381,9 +386,13 @@ public static class DarlingPgStatementReader
             /* #12054: NULL when the source never reported JIT (pg_stat_statements before 1.10), 0 when it did and the window holds no interval. */
             CASE WHEN COUNT(raw_jit_time_ms) = 0 THEN NULL ELSE coalesce(SUM(d_jit_time_ms), 0) END AS jit_time_ms,
             CASE WHEN COUNT(raw_jit_functions) = 0 THEN NULL ELSE CAST(coalesce(SUM(d_jit_functions), 0) AS bigint) END AS jit_functions,
+            /* #12054: the execution time of the intervals whose JIT time could be differenced, the denominator the JIT share is taken over. An interval
+               with no JIT difference (a row from before V367, the first one after it) adds no JIT time, so its execution time is left out of the share too. */
+            CASE WHEN COUNT(raw_jit_time_ms) = 0 THEN NULL
+                 ELSE CAST(coalesce(SUM(delta_total_exec_time_ms) FILTER (WHERE d_jit_time_ms IS NOT NULL), 0) AS bigint) END AS jit_measured_exec_time_ms,
             /* #12054: the window's spread, pooled over the group's entries. Population variance = sum of squares / calls - mean^2, taken over the samples
                whose sum of squares could be differenced (a sample with none, a row from before V367 or the first one after it, is left out of the calls and
-               the time too, so the mean matches). NULL when no sample carried a deviation or the window holds no calls; clamped at 0 against rounding. */
+               the time too, so the mean matches; the interval difference is NULL, not 0, when either sum of squares is, because GREATEST skips NULLs). NULL when no sample carried a deviation or the window holds no calls; clamped at 0 against rounding. */
             CASE WHEN COUNT(raw_sum_sq_exec_time) = 0 OR coalesce(SUM(delta_calls) FILTER (WHERE d_sum_sq_exec_time IS NOT NULL), 0) = 0 THEN NULL
                  ELSE sqrt(GREATEST(
                           SUM(d_sum_sq_exec_time) / SUM(delta_calls) FILTER (WHERE d_sum_sq_exec_time IS NOT NULL)
@@ -443,7 +452,8 @@ public static class DarlingPgStatementReader
             ranked.jit_time_ms,
             ranked.jit_functions,
             ranked.stddev_exec_time_ms,
-            ranked.mean_exec_time_ms
+            ranked.mean_exec_time_ms,
+            ranked.jit_measured_exec_time_ms
         FROM ranked
         LEFT JOIN collect.pg_statement_text AS txt
                ON  txt.server_id = $1
@@ -523,7 +533,8 @@ public static class DarlingPgStatementReader
                 reader.IsDBNull(18) ? null : reader.GetDouble(18),
                 reader.IsDBNull(19) ? null : reader.GetInt64(19),
                 reader.IsDBNull(20) ? null : reader.GetDouble(20),
-                reader.IsDBNull(21) ? null : reader.GetDouble(21)));
+                reader.IsDBNull(21) ? null : reader.GetDouble(21),
+                reader.IsDBNull(22) ? null : reader.GetInt64(22)));
         }
 
         return new PgTopQueriesPage(rows, windowTotalExecTimeMs);

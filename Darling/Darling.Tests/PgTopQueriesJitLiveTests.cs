@@ -36,6 +36,7 @@ public sealed class PgTopQueriesJitLiveTests
     private const long OverQueryId = 1203;
     private const long PooledQueryId = 1204;
     private const long ResetQueryId = 1205;
+    private const long StraddleQueryId = 1206;
 
     private static string? ConnectionString => Environment.GetEnvironmentVariable("DARLING_TEST_PG");
 
@@ -125,9 +126,64 @@ public sealed class PgTopQueriesJitLiveTests
         }
     }
 
+    /// <summary>
+    /// PostgreSQL's GREATEST skips NULLs, so GREATEST(x - LAG(x), 0) is 0, not NULL, when the row or the one before it carries no figure (rows stored
+    /// before V367, the first row after them, rows an older build writes). Those rows' calls and time were then counted against a sum of squares
+    /// that gained nothing, and a window across the upgrade read a steady statement as perfectly consistent (spread 0). The window here holds an
+    /// interval from before the rung, one whose previous row is such a row, and one fully measured: the spread, the JIT time and the JIT share
+    /// are read over the measured interval only.
+    /// </summary>
+    [Fact]
+    public async Task AWindowAcrossTheUpgrade_ReadsTheSpreadAndTheJitShareOverTheMeasuredIntervalsOnly_NotZero()
+    {
+        var cs = ConnectionString;
+        Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to a Postgres connection string to run the live get_pg_top_queries JIT test.");
+
+        var ct = TestContext.Current.CancellationToken;
+        using var connection = new NpgsqlConnection(cs);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        await DeleteRowsAsync(connection, ct);
+
+        await using var dataSource = NpgsqlDataSource.Create(cs!);
+        var bodySucceeded = false;
+        try
+        {
+            await DarlingMcpTestData.RegisterServerAsync(connection, ServerId, ServerName, ct);
+            await DarlingMcpTestData.ExecAsync(connection, ct, "UPDATE servers SET engine_kind = $2 WHERE server_id = $1", ServerId, MonitoredEngineKind.Postgres);
+
+            var t0 = LiveClock.NowNotAfterReal().AddMinutes(-30);
+
+            /* A steady statement at 10 ms, 100 calls per interval. The first two rows are from before the rung (no deviation, no JIT columns), the
+               third is the first row after it (its previous row has none), the fourth is the only interval both of whose rows carry them: the
+               entry's sum of squares goes from 300 x (4 + 100) to 400 x (4 + 100), 100 calls at a spread of 2 ms, with 200 ms and 4 functions of JIT. */
+            await SeedAsync(connection, ct, t0, StraddleQueryId, 10, calls: 100, totalMs: 1_000, mean: 10, stddev: null, deltaCalls: 0, deltaMs: 0);
+            await SeedAsync(connection, ct, t0.AddSeconds(60), StraddleQueryId, 10, calls: 200, totalMs: 2_000, mean: 10, stddev: null, deltaCalls: 100, deltaMs: 1_000);
+            await SeedAsync(connection, ct, t0.AddSeconds(120), StraddleQueryId, 10, calls: 300, totalMs: 3_000, mean: 10, stddev: 2, deltaCalls: 100, deltaMs: 1_000, jitFunctions: 5, jitMs: 100);
+            await SeedAsync(connection, ct, t0.AddSeconds(180), StraddleQueryId, 10, calls: 400, totalMs: 4_000, mean: 10, stddev: 2, deltaCalls: 100, deltaMs: 1_000, jitFunctions: 9, jitMs: 300);
+
+            var root = JsonDocument.Parse(await DarlingMcpPgStatementTools.GetPgTopQueries(dataSource, ServerName, 4)).RootElement;
+            Assert.False(root.TryGetProperty("status", out var status) && status.GetString() == "error", $"the read threw instead of executing: {root}");
+            var row = root.GetProperty("queries").EnumerateArray().Single(r => r.GetProperty("queryid").GetString() == StraddleQueryId.ToString());
+
+            Assert.Equal(2d, row.GetProperty("stddev_exec_time_ms").GetDouble(), 2);
+            Assert.Equal(10d, row.GetProperty("mean_exec_time_ms").GetDouble(), 2);
+            Assert.Equal(0.2, row.GetProperty("exec_time_spread").GetDouble(), 2);
+            Assert.Equal(200d, row.GetProperty("jit_time_ms").GetDouble());
+            Assert.Equal(4, row.GetProperty("jit_functions").GetInt64());
+            /* 200 ms of JIT beside the 1,000 ms of the one measured interval: 16.7%. Against the window's 3,000 ms it would read 6.3%. */
+            Assert.Equal(16.7, row.GetProperty("jit_pct_of_exec_time").GetDouble());
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(cs!, bodySucceeded, async (cleanup, cleanupCt) => await DeleteRowsAsync(cleanup, cleanupCt));
+        }
+    }
+
     private static async Task SeedAsync(
         NpgsqlConnection connection, CancellationToken ct, DateTime collectionTimeUtc, long queryId, int userId,
-        long calls, long totalMs, double mean, double stddev, long deltaCalls, long deltaMs, long? jitFunctions = null, double? jitMs = null) =>
+        long calls, long totalMs, double mean, double? stddev, long deltaCalls, long deltaMs, long? jitFunctions = null, double? jitMs = null) =>
         await DarlingMcpTestData.ExecAsync(connection, ct, @"
 INSERT INTO pg_statement_stats
     (collection_id, collection_time, server_id, server_name, queryid, database_id, user_id, toplevel,
@@ -139,7 +195,7 @@ VALUES ($1, $2, $3, $4, $5, 16384, $6, TRUE,
         $10, $11, 0,
         $12, $13, $14)",
             CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(collectionTimeUtc), ServerId, ServerName, queryId, userId,
-            calls, totalMs, mean, deltaCalls, deltaMs, (object?)jitFunctions ?? DBNull.Value, (object?)jitMs ?? DBNull.Value, stddev);
+            calls, totalMs, mean, deltaCalls, deltaMs, (object?)jitFunctions ?? DBNull.Value, (object?)jitMs ?? DBNull.Value, (object?)stddev ?? DBNull.Value);
 
     private static async Task SeedNoJitAsync(
         NpgsqlConnection connection, CancellationToken ct, DateTime collectionTimeUtc, long queryId, long deltaCalls, long deltaTimeMs) =>
