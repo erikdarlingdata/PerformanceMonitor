@@ -87,6 +87,12 @@ public static partial class PgTargetScorer
     public const double ChecksumFailuresBand = 1.5;
 
     /// <summary>
+    /// CRITICAL band for <c>PG_CORRUPTION_LOG_EVENTS</c> (#12130), the checksum counter's band: the server wrote a data_corrupted or
+    /// index_corrupted error, and one is enough.
+    /// </summary>
+    public const double CorruptionLogEventsBand = 1.5;
+
+    /// <summary>
     /// <c>PG_DEADLOCK_RATE</c> through the shared formula on the alert band's two tiers; <c>PG_TPS</c> and any
     /// other <c>pg_database</c> key are context (0). Stamps <c>threshold_lineage = 1</c>: both bars are measured
     /// (the alert band's #3368 read and the 2026-09-19 PostgreSQL-side re-read). Since #3691 the stamp is a verdict
@@ -102,6 +108,13 @@ public static partial class PgTargetScorer
                documented counter only moves on such a failure. Any increase is the finding, so there is no ramp. */
             fact.Metadata["threshold_lineage"] = 1;
             return fact.Value > 0 ? ChecksumFailuresBand : 0.0;
+        }
+
+        if (fact.Key == PgTargetFactKeys.CorruptionLogEvents)
+        {
+            /* #12130, engine-defined: SQLSTATE XX001 and XX002 are the server's own corruption codes. Any event is the finding. */
+            fact.Metadata["threshold_lineage"] = 1;
+            return fact.Value > 0 ? CorruptionLogEventsBand : 0.0;
         }
 
         if (fact.Key != PgTargetFactKeys.DeadlockRate) return 0.0;

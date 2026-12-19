@@ -265,6 +265,12 @@ public static class PgTargetFactKeys
     /// that is the shared catalogs), <c>Metadata["databases_affected"]</c> how many databases had any. A counter reset or restart inside the window
     /// is never read as failures, and a NULL counter never fires. Scores <see cref="PgTargetScorer.ChecksumFailuresBand"/>, the CRITICAL band.</summary>
     public const string ChecksumFailures = "PG_CHECKSUM_FAILURES";
+    /// <summary>#12130: errors the server logged with SQLSTATE <c>XX001</c> (data_corrupted) or <c>XX002</c> (index_corrupted), the <c>corruption</c> family of
+    /// <c>pg_log_events</c>, counted once each over the window. Value = the events, <c>DatabaseName</c> the database with the most, <c>ObjectName</c> the relation
+    /// file, index or file the newest message names (null when it names none, or in a language the lift does not read), <c>Metadata["block"]</c> its block number
+    /// when it names one. Needs a log that carries the SQLSTATE (csvlog, jsonlog, <c>%e</c>, verbose), otherwise nothing is classified and the fact never fires.
+    /// Scores <see cref="PgTargetScorer.CorruptionLogEventsBand"/>, the CRITICAL band.</summary>
+    public const string CorruptionLogEvents = "PG_CORRUPTION_LOG_EVENTS";
     /// <summary>
     /// The newest CloudWatch <c>FreeLocalStorage</c> reading of an Aurora instance, in bytes (#12056). Source <c>pg_temp</c>,
     /// because Aurora keeps temp files and sort spill on local storage and the advice is about them. It reads the stored

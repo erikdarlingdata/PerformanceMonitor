@@ -88,6 +88,9 @@ public static class PgLogFamilies
     /// <summary>The server's own start, stop and crash lines: terminated by a signal, not properly shut down, ready to accept connections, a shutdown request (#12098).</summary>
     public const string Lifecycle = "lifecycle";
 
+    /// <summary>An entry whose SQLSTATE is <c>XX001</c> (data_corrupted) or <c>XX002</c> (index_corrupted): the server's own report that a page or an index on disk is damaged (#12130). Stored under this family INSTEAD of <see cref="Error"/>, which would otherwise take it on severity.</summary>
+    public const string Corruption = "corruption";
+
     /// <summary><c>log_checkpoints</c>: recognised, stored generic.</summary>
     public const string Checkpoint = "checkpoint";
 
@@ -97,11 +100,11 @@ public static class PgLogFamilies
     /// <summary>The closed set, in the order the read's description lists them.</summary>
     public static IReadOnlyList<string> All { get; } = new[]
     {
-        Error, Connection, LockWait, TempFile, Autovacuum, SlowStatement, Lifecycle, Checkpoint, Other,
+        Error, Connection, LockWait, TempFile, Autovacuum, SlowStatement, Lifecycle, Corruption, Checkpoint, Other,
     };
 
     /// <summary>The families with a structured parser — #3601's three, then #3602's and #3603's.</summary>
-    public static IReadOnlyList<string> Parsed { get; } = new[] { Error, Connection, LockWait, TempFile, Autovacuum, SlowStatement, Lifecycle };
+    public static IReadOnlyList<string> Parsed { get; } = new[] { Error, Connection, LockWait, TempFile, Autovacuum, SlowStatement, Lifecycle, Corruption };
 
     /// <summary>The families recognised by message shape and stored generic, awaiting an issue of their own.</summary>
     public static IReadOnlyList<string> RecognisedOnly { get; } = new[] { Checkpoint };
