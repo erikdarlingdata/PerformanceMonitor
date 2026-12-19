@@ -1,8 +1,9 @@
 name: Claude Auto Review
 
-# Reviews a pull request into dev, the one branch under `on:` below, but spends a full review only
-# where one pays. A release pull request from dev into main gets no second review: its changes came
-# into dev as pull requests, and those are where review happens. WHAT RUNS depends on the event, and
+# Reviews a pull request into dev or into a `release/**` branch, the two kinds of branch under `on:`
+# below, but spends a full review only where one pays. A release pull request into main gets no
+# second review, and neither does the merge-back pull request from `release/**` into dev: their changes
+# came in as pull requests, and those are where review happens. WHAT RUNS depends on the event, and
 # the `decide` job makes that call once:
 #   - opened, reopened, ready_for_review: a FULL review, at the tier described further down (the
 #     light tier when the bot already posted a full-tier verdict, see #6782 below).
@@ -108,8 +109,9 @@ on:
     # ready for review starts one. `labeled` is here for the `re-review` label alone; the decide job
     # skips every other label before a runner starts.
     types: [opened, synchronize, reopened, ready_for_review, labeled]
-    # Pull requests into dev only. A release pull request into main is not reviewed again.
-    branches: [dev]
+    # Pull requests into dev, and into a release branch (a fix found during the release gates).
+    # A release pull request into main is not reviewed again.
+    branches: [dev, 'release/**']
 
 # No workflow-level `concurrency`, on purpose. A group at this level is entered by EVERY run the
 # trigger above starts, including the ones that will skip, and with cancel-in-progress a skipping
@@ -170,7 +172,7 @@ jobs:
     # The label is read from the event payload, so it has to be on the pull request BEFORE it is marked
     # ready. The script below repeats the first two rules in its first lines, so a dry run of it covers
     # that part of the table; this line only saves the runner.
-    if: github.event.pull_request.draft == false && !contains(github.event.pull_request.labels.*.name, 'merge-train') && (github.event.action != 'labeled' || github.event.label.name == 're-review')
+    if: github.event.pull_request.draft == false && !(github.base_ref == 'dev' && startsWith(github.head_ref, 'release/')) && !contains(github.event.pull_request.labels.*.name, 'merge-train') && (github.event.action != 'labeled' || github.event.label.name == 're-review')
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:

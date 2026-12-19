@@ -8,9 +8,11 @@ on:
   pull_request:
     # `edited` is load-bearing: the reason lives in the body, so adding it must re-run the check.
     types: [opened, synchronize, reopened, edited]
-    # Only PRs into dev. A release PR from dev to main carries every test the release added,
-    # each already counted on its own PR, so counting them again would fail every release.
-    branches: [dev]
+    # Only PRs into dev, and into a release branch (a fix found during the release gates). The
+    # release PR into main carries every test the release added, and the merge-back PR from a
+    # release branch into dev carries every fix the release took. Each was counted on its own PR,
+    # so counting them again would fail every release.
+    branches: [dev, 'release/**']
 
 concurrency:
   group: test-count-check-${{ github.event.pull_request.number || github.run_id }}
@@ -23,6 +25,8 @@ permissions:
 
 jobs:
   test-count:
+    # The merge-back PR (head `release/*`, base dev) gets no count, see `branches:` above.
+    if: ${{ !(github.base_ref == 'dev' && startsWith(github.head_ref, 'release/')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

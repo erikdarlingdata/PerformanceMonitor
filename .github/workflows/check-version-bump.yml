@@ -5,7 +5,8 @@ on:
 
 jobs:
   check-version:
-    if: github.head_ref == 'dev'
+    # #11283: the release pull request is release/<version> into main, or dev into main.
+    if: github.head_ref == 'dev' || startsWith(github.head_ref, 'release/')
     runs-on: ubuntu-latest
 
     steps:
