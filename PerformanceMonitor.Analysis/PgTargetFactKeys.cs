@@ -206,6 +206,12 @@ public static class PgTargetFactKeys
     /// so it roots a card like any other measured finding. Value = the worst statement's JIT share (a fraction, never above 1), <c>ObjectName</c> = its
     /// queryid, <c>Metadata["statements"]</c> = how many statements met the bars. Never emitted from a window with no JIT figure.</summary>
     public const string JitShare = "PG_JIT_SHARE";
+    /// <summary>#12101: a logical replication subscription is enabled with no apply worker running, or its apply or table-sync errors rose in the last day. A measured
+    /// finding and not a setting check, so the key has no CONFIG_PG_ prefix (that prefix makes <c>audit_config</c> list the key as a setting row) and it scores
+    /// <see cref="PgTargetScorer.SubscriptionStalledSeverity"/>, past the 0.5 line, so it roots a card like any other measured finding. Value = how many subscriptions
+    /// met a trigger, <c>ObjectName</c> = the first of them, <c>DatabaseName</c> its database, <c>Metadata</c> carries how many have no worker and the errors that rose. A
+    /// disabled subscription with no new errors is its owner's choice and never fires. Never emitted when no subscription was captured.</summary>
+    public const string SubscriptionStalled = "PG_SUBSCRIPTION_STALLED";
     /// <summary>Context facts (value-bearing, base 0) lane 3's saturation fact reads at SCORE time.</summary>
     public const string ConfigMaxConnections = "CONFIG_PG_MAX_CONNECTIONS";
     public const string ConfigSuperuserReserved = "CONFIG_PG_SUPERUSER_RESERVED";

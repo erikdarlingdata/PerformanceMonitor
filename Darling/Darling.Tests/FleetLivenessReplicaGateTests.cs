@@ -22,7 +22,7 @@ namespace Darling.Tests;
 /// </summary>
 public sealed class FleetLivenessReplicaGateTests
 {
-    private static readonly string[] WriterOnly = { "pg_autovacuum_stats", "pg_index_bloat", "pg_index_usage_stats", "pg_table_bloat_stats" };
+    private static readonly string[] WriterOnly = { "pg_autovacuum_stats", "pg_index_bloat", "pg_index_usage_stats", "pg_table_bloat_stats", "pg_subscription_stats" };
     private static readonly DateTime End = new(2026, 12, 17, 12, 0, 0, DateTimeKind.Utc);
     private const int Major = 17;
 

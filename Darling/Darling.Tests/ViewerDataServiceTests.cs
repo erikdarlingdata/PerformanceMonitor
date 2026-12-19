@@ -741,6 +741,10 @@ public sealed class ViewerSchemaVersionGateTests
         var allTrue = Enumerable.Repeat((object)true, map.GetParameters().Length).ToArray();
         Assert.Equal(ViewerDataService.RequiredStoreSchemaVersion, (int)map.Invoke(null, allTrue)!);
 
+        /* #12101: a store that has every sentinel but V372's (the subscriber table's index) is a V371 store and maps to 371, not 372. */
+        var allButV372 = AllTrueExcept(map, "hasPgSubscriptionStats");
+        Assert.Equal(371, (int)map.Invoke(null, allButV372)!);
+
         /* #12050: a store that has every sentinel but V371's (the statement text table's fingerprint column) is a V370 store and maps to 370, not 371. */
         var allButV371 = AllTrueExcept(map, "hasPgStatementFingerprint");
         Assert.Equal(370, (int)map.Invoke(null, allButV371)!);
