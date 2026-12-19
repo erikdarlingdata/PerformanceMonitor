@@ -108,8 +108,12 @@ public static class DarlingPgWaitSamplingReader
         """;
 
     /// <summary>Keys a collection holds at most, from either arm, as SQL text: the extension arm's LIMIT and the sampler's tally are both
-    /// <c>PgWaitSamplingCollector.SamplerTallyCap</c> (a string const because an interpolated const string takes string constants only). A first collection AT it may have cut a series that returns later, so the starting-from-0 rule stands down.</summary>
-    public const string FirstSnapshotKeyCap = "" + PgWaitSamplingCollector.SamplerTallyCap;
+    /// <c>PgWaitSamplingCollector.SamplerTallyCap</c>. A first collection AT it may have cut a series that returns later, so the starting-from-0 rule stands down.</summary>
+    public const string FirstSnapshotKeyCap = "500";
+
+    /* Ties FirstSnapshotKeyCap to the collector's cap at COMPILE time: an interpolated const string cannot take an int constant, so the text is
+       a literal, and this division by zero stops the build the day SamplerTallyCap is no longer 500. */
+    private const int KeyCapIsTheTallyCap = 1 / (PgWaitSamplingCollector.SamplerTallyCap == 500 ? 1 : 0);
 
     /// <summary>
     /// #12055: the previous reading to difference a series' row against in the per-collection (LAG) copies of this read, as the
