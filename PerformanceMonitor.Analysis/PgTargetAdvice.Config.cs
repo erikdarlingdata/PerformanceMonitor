@@ -437,6 +437,8 @@ public static partial class PgTargetAdvice
                 "and it is memory taken from the host that the buffer cache cannot use. This is a convention finding: it is not amplified by any workload evidence " +
                 "and roots only an advisory card.",
             Remediation:
+                /* #12205: nothing stored names the target's operating system, so the finding also reaches macOS and BSD hosts. Say who can act on it. */
+                "Huge pages work only on Linux or Windows. On macOS and the BSDs they cannot be turned on, so there is nothing to change on those hosts. " +
                 sizing +
                 "Then set `huge_pages = try` (the server falls back to ordinary pages when none are reserved) or `huge_pages = on` in postgresql.conf. " +
                 "The setting only takes effect at server start, so it needs a restart. " +
