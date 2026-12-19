@@ -1882,7 +1882,7 @@ SELECT
     /// </summary>
     internal readonly record struct StoreVersionRead(int? Version, bool FromProbeCeiling);
 
-    internal static StoreVersionRead ProbeAnswer(int probed) => new(probed >= PgStoreVersionsFunction.Version ? null : probed, probed >= PgStoreVersionsFunction.Version);
+    internal static StoreVersionRead ProbeAnswer(int probed) => new(probed, probed >= PgStoreVersionsFunction.Version);
 
     /// <summary>
     /// #12180: the connect gate's refusal rule. A store is behind when its version is below the one this build requires, except that the probe's ceiling answer is
@@ -1890,7 +1890,7 @@ SELECT
     /// refused. A function read that answers V385 against a build that needs V386 is a store that really lacks V386, and an answer below the ceiling is behind.
     /// </summary>
     internal static bool StoreIsBehind(StoreVersionRead read, int required) =>
-        read.Version is int version && version < required;
+        read.Version is int version && version < required && !read.FromProbeCeiling;
 
     /// <summary>
     /// #12180: the rung ids the store has applied, read through <c>collect.darling_store_versions()</c>. Null when the function is missing (a store from before V385,
