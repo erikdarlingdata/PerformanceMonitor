@@ -2314,7 +2314,12 @@ LIMIT 1";
         var create = string.Join("; ", required.Select(r => $"CREATE EXTENSION {r.ExtensionName}"));
         var noun = required.Count == 1 ? "extension" : "extensions";
 
-        var where = perDatabase
+        /* #12103: pg_cron is created in ONE database, the one cron.database_name names, and CREATE EXTENSION is refused anywhere else, so "in each database
+           this collector reads" would send an operator to run a statement that cannot work. The collector reads every database and only that one can answer. */
+        var where = required.Any(r => string.Equals(r.ExtensionName, "pg_cron", StringComparison.Ordinal))
+            ? $"run {create} in the one database that cron.database_name names (SHOW cron.database_name; pg_cron keeps its tables there and refuses the statement in any other database). "
+              + "This collector reads every database and the one that has pg_cron created answers. "
+            : perDatabase
             ? $"run {create} in each database this collector reads (extensions are per-database)"
               + (string.IsNullOrWhiteSpace(connectedDatabase) ? ". " : $"; it failed in database '{connectedDatabase}'. ")
             : string.IsNullOrWhiteSpace(connectedDatabase)

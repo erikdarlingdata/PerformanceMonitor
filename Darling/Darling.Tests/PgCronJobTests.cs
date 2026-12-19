@@ -47,6 +47,17 @@ public sealed class PgCronFaultChoiceTests
     }
 
     [Fact]
+    public void ADatabaseWithoutPgCron_IsRecordedAsAMissingExtension_AndTheAdviceNamesTheOneDatabaseThatTakesIt()
+    {
+        var (status, explanation) = DarlingWorker.PostgresFaultOutcome(NotCreatedHere(), "pg_cron_job_runs", "appdb");
+
+        Assert.Equal(CollectorRuntimePrecondition.ExtensionMissingStatus, status);
+        Assert.Contains("CREATE EXTENSION pg_cron", explanation, StringComparison.Ordinal);
+        Assert.Contains("cron.database_name", explanation, StringComparison.Ordinal);
+        Assert.DoesNotContain("in each database", explanation, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void TheRefusedRead_IsRecordedAsPermissions_NotAsAMissingExtension()
     {
         var chosen = DarlingCollectorRunner.PreferSentStatementFailure(NotCreatedHere(), Refused());
@@ -214,7 +225,7 @@ public sealed class PgCronJobLiveTests
             CollectionIdGenerator.Next(), ServerId, ServerName, DarlingMcpTestData.Naive(DateTime.UtcNow.AddMinutes(-1)), status);
 
     [Fact]
-    public async Task TheRead_AnswersNotCollectedWithoutPgCron_PreconditionOnARefusedRead_AndEmptyWithPgCronAndNoRuns()
+    public async Task TheRead_AnswersPreconditionWithoutPgCron_PreconditionOnARefusedRead_AndEmptyWithPgCronAndNoRuns()
     {
         var ct = TestContext.Current.CancellationToken;
 
@@ -223,8 +234,10 @@ public sealed class PgCronJobLiveTests
         {
             await connection.OpenAsync(ct);
             var json = await ReadAsync(connection, scratch.ConnectionString, ct, () => CensusAsync(connection, ct, "available"));
-            Assert.Equal("not_collected", DarlingMcpTestData.StatusOf(json));
+            Assert.Equal("precondition", DarlingMcpTestData.StatusOf(json));
             Assert.Contains("pg_cron is not installed", json, StringComparison.Ordinal);
+            Assert.Contains("CREATE EXTENSION pg_cron", json, StringComparison.Ordinal);
+            Assert.Contains("cron.database_name", json, StringComparison.Ordinal);
         }
 
         await using (var scratch = await ScratchPostgres.CreateAsync(RequireLivePostgres(), ct))

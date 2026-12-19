@@ -51,7 +51,7 @@ public sealed class DarlingMcpPgCronTools
         "pg_cron runs scheduled SQL inside the database, and a failed run leaves its only trace in cron.job_run_details. The pg_cron_job_runs collector (every 5 minutes, in the one database that has pg_cron created) stores the job list and each finished run. " +
         "jobs[] lists failing jobs first: schedule, active, the database and role it runs as, runs and failures in the window (hours_back, default 24), average and longest duration in seconds, the last run with its status and the first line of its return message, and the last failure. " +
         "in_job_list false means the job was unscheduled while its runs are still stored. A run that never finished (a backend that died) is not stored. The command text is never collected, and the return message is cut to its first line and 200 characters. " +
-        "pg_cron not installed answers not_collected: there is nothing to read. The collector needs GRANT USAGE ON SCHEMA cron and GRANT SELECT on cron.job and cron.job_run_details, which pg_monitor does not cover, and a refused read answers precondition naming them. " +
+        "pg_cron not installed answers precondition naming CREATE EXTENSION pg_cron, to run in the one database cron.database_name names. The collector needs GRANT USAGE ON SCHEMA cron and GRANT SELECT on cron.job and cron.job_run_details, which pg_monitor does not cover, and a refused read answers precondition naming them. " +
         "Aurora and RDS support pg_cron, so it applies there too. Reads the pg_cron_job_runs collector, never a monitored server.")]
     public static async Task<string> GetPgCronJobs(
         NpgsqlDataSource postgres,
@@ -91,8 +91,11 @@ public sealed class DarlingMcpPgCronTools
                 var (reported, installed) = await DarlingPgCronJobReader.ReadCensusAsync(postgres, resolved.ServerId, windowEnd, cancellationToken);
                 if (reported > 0 && installed == 0)
                 {
-                    return McpHelpers.Status("not_collected",
-                        $"pg_cron is not installed on {resolved.DisplayName}: no database reports the extension, so there are no pg_cron jobs to read. This is the state of the target, not a monitoring fault.");
+                    /* A precondition, not not_collected: the collector runs and an extension the target never created is in the way, the case the status word is for. */
+                    return McpHelpers.Status(CollectorRuntimePrecondition.StatusWord,
+                        $"pg_cron is not installed on {resolved.DisplayName}: no database reports the extension, so there are no pg_cron jobs to read. This is the state of the target, not a monitoring fault. " +
+                        "To collect them, run CREATE EXTENSION pg_cron in the one database that cron.database_name names (SHOW cron.database_name): pg_cron keeps its tables there and refuses the statement in any other database. " +
+                        "The module also has to be in shared_preload_libraries first, which takes a server restart. The collector reads every database, so it needs no connection setting, and it starts collecting on the first cycle after the extension exists.");
                 }
 
                 var latest = await DarlingRuntimePrecondition.LatestStatusAsync(postgres, resolved.ServerId, CollectorTable, cancellationToken);
