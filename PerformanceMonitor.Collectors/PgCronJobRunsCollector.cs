@@ -131,7 +131,7 @@ UNION ALL
     FROM
     (
         SELECT d0.jobid, d0.runid, d0.status, d0.return_message, d0.start_time, d0.end_time,
-               row_number() OVER (ORDER BY d0.end_time, d0.runid) AS end_rank
+               rank() OVER (ORDER BY d0.end_time) AS end_rank
         FROM cron.job_run_details AS d0
         WHERE d0.end_time IS NOT NULL
         AND   d0.status IN ('succeeded', 'failed')
