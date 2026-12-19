@@ -309,7 +309,7 @@ public static class PostgresAlertEvaluator
 
         var failing = archiver.FailuresSinceLast > 0;
         var backlogged = archiver.ReadyFiles is long ready && ready >= ArchiveBacklogReadyFiles
-            ;
+            && archiver.PreviousReadyFiles is long previous && previous >= ArchiveBacklogReadyFiles;
         if (!failing && !backlogged)
         {
             return null;

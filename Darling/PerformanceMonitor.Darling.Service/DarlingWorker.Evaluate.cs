@@ -544,7 +544,7 @@ public sealed partial class DarlingWorker
                    shows it. The same collection-time guard the poison wait pass keeps (#2704). */
                 /* #12096: the archiver finding is judged on the newest pair of five-minute snapshots, so a cooldown under five minutes would
                    page the same pair again at every expiry. It keeps the same guard: it pages again only when a newer snapshot still shows it. */
-                var isSequence = finding.MetricName is PostgresAlertEvaluator.SequenceExhaustionMetric;
+                var isSequence = finding.MetricName is PostgresAlertEvaluator.SequenceExhaustionMetric or PostgresAlertEvaluator.WalArchivingMetric;
                 var sequenceCapture = DateTime.MinValue;
                 var hadPriorSequenceCapture = false;
                 var lastSequenceCapture = DateTime.MinValue;
