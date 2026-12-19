@@ -74,6 +74,10 @@ internal static class PgTargetToolRecommendations
             new("get_pg_top_queries", "jit_time_ms and jit_pct_of_exec_time for each statement in the window, to see which ones compile"),
             new("get_pg_server_config", "jit and jit_above_cost, including any role or database override"),
         ],
+        [PgTargetFactKeys.PendingRestart] =
+        [
+            new("get_pg_server_config", "Each setting marked pending_restart with the value the server is running now, and its source file and line"),
+        ],
         [PgTargetFactKeys.PostureFsync] = ConfigReads(),
         [PgTargetFactKeys.PostureFullPageWrites] = ConfigReads(),
         [PgTargetFactKeys.PostureSynchronousCommit] = ConfigReads(),

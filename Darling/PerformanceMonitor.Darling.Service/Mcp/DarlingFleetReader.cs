@@ -882,7 +882,7 @@ AND   s.server_id <> 0";
            else depends on another read. The tag filtering by visibleTagIds is in-memory and stays after the groups. */
         var ((cpu, pgCpu, memory, memoryPressure, threads, blocking, deadlocks, pgDeadlocks, pgBlocking),
             (lastCollection, collectionHealth, tags, agentAlertGaps, databaseProtection, tagForest, deadlockTiers, blockingTiers),
-            (identityCapacity, databaseStates, agReplicaProblems, collectionState)) = await RunGroupsAsync(
+            (identityCapacity, databaseStates, agReplicaProblems, collectionState, pgInstance)) = await RunGroupsAsync(
             async groupToken =>
             {
                 var cpuRead = await Stepped("fleet:cpu", () => ReadCpuAsync(postgres, now, groupToken));
@@ -942,7 +942,10 @@ AND   s.server_id <> 0";
                 var collectionStateRead = allowedTagIds is null
                     ? await Stepped("fleet:collection_state", () => ReadCollectionStateAsync(postgres, logger, groupToken))
                     : null;
-                return (identityCapacityRead, databaseStatesRead, agReplicaProblemsRead, collectionStateRead);
+                /* #12094, #12095: the PostgreSQL targets' backend count, uptime and pending restarts, one read for the fleet. */
+                var pgInstanceRead = await Stepped("fleet:pg_instance", () => DarlingPgInstanceReader.ReadAsync(
+                    postgres, servers.Where(s => ClassifyEngineKind(s.EngineKind).IsPostgres).Select(s => s.ServerId).ToArray(), now, McpCommandDeadlines.ReadSeconds, groupToken));
+                return (identityCapacityRead, databaseStatesRead, agReplicaProblemsRead, collectionStateRead, pgInstanceRead);
             },
             cancellationToken);
         var (failingCollectors, collectionHealthAgeSeconds) = collectionHealth;
@@ -1000,11 +1003,12 @@ AND   s.server_id <> 0";
             databaseProtection.TryGetValue(server.ServerId, out var serverDatabaseProtection);
             databaseStates.TryGetValue(server.ServerId, out var serverDatabaseStates);
             agReplicaProblems.TryGetValue(server.ServerId, out var serverAgReplicaProblems);
+            DarlingPgInstanceReader.Row? serverPgInstance = pgInstance.TryGetValue(server.ServerId, out var pgi) ? pgi : null;
 
             cards.Add(BuildCard(
                 server, c, pg, m, mp, t, b, deadlock, pgDeadlock, collected.LastCollection, collectors, serverTags, now,
                 windowEndUtc - windowStartUtc, deadlockTiers, collected.RegisteredAt, collected.OlderCollection, serverAgentAlertGaps, serverDatabaseProtection, serverIdentityCapacity, blockingTiers, serverPgBlocking, serverDatabaseStates,
-                attempted: collected.Attempted, agReplicaProblems: serverAgReplicaProblems));
+                attempted: collected.Attempted, agReplicaProblems: serverAgReplicaProblems, pgInstance: serverPgInstance));
         }
 
         return BuildRollup(cards, now, windowStartUtc, windowEndUtc, worstCount, tagForest, collectionHealthAgeSeconds,
@@ -1278,7 +1282,8 @@ AND   c.column_name IS NOT NULL";
         DarlingPgBlockingReader.PgBlockingCaptureCounts? pgBlocking = null,
         FleetDatabaseStates? databaseStates = null,
         bool attempted = false,
-        FleetAgReplicaProblems? agReplicaProblems = null)
+        FleetAgReplicaProblems? agReplicaProblems = null,
+        DarlingPgInstanceReader.Row? pgInstance = null)
     {
 
         /* #7028: the band and the card read ONE count, the blocking waits (#5644) of the source the alerts would
@@ -1519,6 +1524,18 @@ AND   c.column_name IS NOT NULL";
             ThreadsWaitingForCpu = threads.TotalThreads.HasValue ? threads.RunnableTasks : null,
             RequestsWaitingForThreads = threads.TotalThreads.HasValue ? threads.WorkQueue : null,
             ThreadsSeverity = ServerHealthClassifier.ThreadsSeverity(threads.TotalThreads, threads.RunnableTasks, threads.WorkQueue),
+            /* #12094, #12095: the PostgreSQL-only tiles, null on a SQL Server card (and left out of its JSON). */
+            PgConnections = isPostgres ? pgInstance?.Connections : null,
+            PgMaxConnections = isPostgres ? pgInstance?.MaxConnections : null,
+            PgConnectionPercent = isPostgres ? DarlingPgInstanceReader.ConnectionPercent(pgInstance?.Connections, pgInstance?.MaxConnections) : null,
+            PgUptimeSeconds = isPostgres && pgInstance?.PostmasterStartTime is { } postmasterStart
+                ? (long)Math.Max(0, (now - postmasterStart).TotalSeconds)
+                : null,
+            PgPendingRestartCount = isPostgres ? pgInstance?.PendingRestartCount : null,
+            PgPendingRestartSettings = isPostgres && pgInstance is { PendingRestartCount: > 0 } pending && pending.PendingRestartSettings.Count > 0
+                ? pending.PendingRestartSettings
+                : null,
+            PgPendingRestartAdvisory = isPostgres ? DarlingPgInstanceReader.PendingRestartAdvisory(pgInstance?.PendingRestartCount, pgInstance?.PendingRestartSettings) : null,
             /* #6874: set only when the Agent alert setup has a gap. The Band below is not read from it. */
             AgentAlertGaps = agentAlertGaps is { Count: > 0 } ? agentAlertGaps : null,
             /* #6873: set only when something is overdue. The Band below is not read from it. */
@@ -2913,6 +2930,7 @@ FROM (
     /// PostgreSQL target that fell out of the read (no rows in the window) must band Unknown, and a
     /// struct whose default meant "measured zero" would make that the quiet outcome of a miss.</summary>
     internal readonly record struct PgDeadlockRow(int Count, DateTime? LastSeen, long Intervals);
+
     /// <param name="DeadlockBand">The <c>deadlocks</c> collector's own 7-day band for this server, or null
     /// when that collector left no row in the health window at all (#3017). Null and
     /// <see cref="CollectorHealthClassifier.NeverRun"/> mean the same thing to a reader and take the same
@@ -3453,6 +3471,31 @@ public sealed class FleetServerCard
     [JsonPropertyName("threads_waiting_for_cpu")] public int? ThreadsWaitingForCpu { get; init; }
     [JsonPropertyName("requests_waiting_for_threads")] public long? RequestsWaitingForThreads { get; init; }
     [JsonPropertyName("threads_severity")] public HealthSeverity ThreadsSeverity { get; init; }
+
+    /* #12095: a PostgreSQL target has no worker-thread block, so the card carries its connection and uptime readings here. All seven
+       PostgreSQL fields are null on a SQL Server card and left out of its JSON, so that card is unchanged. */
+
+    /// <summary>PostgreSQL only: backends attached to a database at the newest <c>pg_database_stats</c> sample (the count
+    /// <c>PG_CONNECTION_SATURATION</c> uses). Null when none was collected in the last 30 minutes.</summary>
+    [JsonPropertyName("pg_connections")] [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public long? PgConnections { get; init; }
+
+    /// <summary>PostgreSQL only: the <c>max_connections</c> setting from the newest config snapshot (last 6 hours).</summary>
+    [JsonPropertyName("pg_max_connections")] [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public long? PgMaxConnections { get; init; }
+
+    /// <summary>PostgreSQL only: <see cref="PgConnections"/> as a percent of <see cref="PgMaxConnections"/>, one decimal. Not the usable ceiling after reserved slots.</summary>
+    [JsonPropertyName("pg_connection_percent")] [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public double? PgConnectionPercent { get; init; }
+
+    /// <summary>PostgreSQL only: seconds since the postmaster started, from the newest <c>pg_write_stats</c> row (last 2 hours) to the time of the read.</summary>
+    [JsonPropertyName("pg_uptime_seconds")] [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public long? PgUptimeSeconds { get; init; }
+
+    /// <summary>PostgreSQL only: how many settings the newest config snapshot marks <c>pending_restart</c>. Null when no snapshot is in the last 6 hours, 0 when none are pending.</summary>
+    [JsonPropertyName("pg_pending_restart_count")] [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public int? PgPendingRestartCount { get; init; }
+
+    /// <summary>PostgreSQL only: the names of those settings, set only when some are pending. The pending file value is not collected, so <c>get_pg_server_config</c> shows each one's running value.</summary>
+    [JsonPropertyName("pg_pending_restart_settings")] [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public IReadOnlyList<string>? PgPendingRestartSettings { get; init; }
+
+    /// <summary>PostgreSQL only: one line for the card when settings wait for a restart, null otherwise.</summary>
+    [JsonPropertyName("pg_pending_restart_advisory")] [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? PgPendingRestartAdvisory { get; init; }
 
     [JsonPropertyName("healthy_collector_count")] public int HealthyCollectorCount { get; init; }
 
