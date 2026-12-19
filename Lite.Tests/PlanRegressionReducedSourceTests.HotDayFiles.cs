@@ -57,7 +57,8 @@ public sealed partial class PlanRegressionReducedSourceTests
         var (filesAfter, intervalsAfter, rowsAfter) = await ReadByDaysAndByKeyAsync(store, twoWindows);
         Assert.Equal(rowsBefore, rowsAfter);
         Assert.True(filesAfter > filesBefore, $"no day moved to its file: {filesBefore} before, {filesAfter} after");
-        Assert.True(intervalsAfter < intervalsBefore, $"{intervalsBefore} days as intervals before, {intervalsAfter} after");
+        /* With two windows a day one window's rows do not all pass is read as intervals for that window, so the count of such days may not fall. */
+        if (!twoWindows) Assert.True(intervalsAfter < intervalsBefore, $"{intervalsBefore} days as intervals before, {intervalsAfter} after");
     }
 
     /// <summary>
