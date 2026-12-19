@@ -259,16 +259,16 @@ public sealed class PgStatementWaitsDrilldownLiveTests
             var rows = root.GetProperty("queries").EnumerateArray().ToArray();
             JsonElement Row(long id) => rows.Single(r => r.GetProperty("queryid").GetString() == id.ToString());
 
-            var source = root.GetProperty("waits_source");
-            Assert.Equal("ok", source.GetProperty("status").GetString());
-            Assert.True(source.GetProperty("partial_window").GetBoolean());
-            Assert.Equal(t0, source.GetProperty("covered_from_utc").GetDateTime().ToUniversalTime());
-
             Assert.Equal(60, Row(LockedQueryId).GetProperty("waits_samples").GetInt64());
             Assert.Equal(70, Row(ReadingQueryId).GetProperty("waits_samples").GetInt64());
             var lone = Row(UnsampledQueryId);
             Assert.Equal("ok", lone.GetProperty("waits_status").GetString());
             Assert.Equal(25, lone.GetProperty("waits_samples").GetInt64());
+
+            var source = root.GetProperty("waits_source");
+            Assert.Equal("ok", source.GetProperty("status").GetString());
+            Assert.True(source.GetProperty("partial_window").GetBoolean());
+            Assert.Equal(t0, source.GetProperty("covered_from_utc").GetDateTime().ToUniversalTime());
 
             var page = await DarlingPgWaitSamplingReader.GetPgWaitSamplingPageAsync(dataSource, PartialServerId, t0.AddHours(-5), t2.AddMinutes(1), 50, ct);
             Assert.Equal(
