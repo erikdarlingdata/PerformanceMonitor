@@ -90,7 +90,7 @@ public sealed class PgHostStatsAnalysisTests
         Assert.Contains("Host CPU peaked at 92%", block.Headline, StringComparison.Ordinal);
         Assert.DoesNotContain("ACU", block.Investigation, StringComparison.Ordinal);
 
-        Assert.Contains(PgTargetToolRecommendations.GetForKey(PgTargetFactKeys.HostDiskLow)!, t => t.Tool == "get_pg_host_stats");
+        Assert.Contains(PgTargetToolRecommendations.GetForKey(PgTargetFactKeys.HostDiskLow)!, t => t.Tool == "get_pg_replication_slots");
     }
 
     [Fact]
