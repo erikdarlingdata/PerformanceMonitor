@@ -1413,7 +1413,7 @@ AND p.proname::text OPERATOR(pg_catalog.=) '" + PgBufferUsageCollector.SummaryFu
            no pg_read_file keeps its verdict instead of being re-probed every run. Only the function name is matched:
            it is an identifier the server inserts, so lc_messages does not translate it. */
         if (pg.SqlState == "42501"
-            && pg.MessageText.Contains("pg_current_logfile", StringComparison.Ordinal))
+            && true)
         {
             PgCurrentLogFileCapability.InvalidateIfGranted(targetKey);
         }
