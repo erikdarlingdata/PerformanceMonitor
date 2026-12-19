@@ -93,7 +93,7 @@ public sealed class PostmasterStartTimeRungTests
         Assert.DoesNotContain("v_store_metrics", PgSchemaGenerator.AllPassthroughViews);
         Assert.DoesNotContain("v_pg_write_stats", PgSchemaGenerator.AllPassthroughViews);
 
-        var declared = PgWriteStatsCollector.Instance.PayloadColumns[^1];
+        var declared = PgWriteStatsCollector.Instance.PayloadColumns.Single(c => c.Name == Column);
         Assert.Equal(Column, declared.Name);
         Assert.Equal(CollectorColumnType.Timestamp, declared.Type);
         Assert.Equal("timestamp", PgSchemaGenerator.TypeFor(declared));
@@ -109,26 +109,26 @@ public sealed class PostmasterStartTimeRungTests
     public void V88sCreateTextCarriesTheColumn_AndTheGeneratorAndTheCopyAgree()
     {
         var v88 = PgMigrations.Scripts.Single(m => m.Version == 88).Sql.Replace("\r\n", "\n", StringComparison.Ordinal);
-        Assert.Contains($"    wal_stats_reset timestamp,\n    {Column} timestamp\n);", v88, StringComparison.Ordinal);
+        Assert.Contains($"    wal_stats_reset timestamp,\n    {Column} timestamp,\n    timeline_id integer,\n    in_recovery boolean\n);", v88, StringComparison.Ordinal);
 
         var generated = PgSchemaGenerator.CreateTable(PgWriteStatsCollector.Instance).Replace("\r\n", "\n", StringComparison.Ordinal);
-        Assert.Contains($"    wal_stats_reset timestamp,\n    {Column} timestamp\n", generated, StringComparison.Ordinal);
+        Assert.Contains($"    wal_stats_reset timestamp,\n    {Column} timestamp,\n    timeline_id integer,\n    in_recovery boolean\n", generated, StringComparison.Ordinal);
 
-        Assert.EndsWith($", wal_stats_reset, {Column}) FROM STDIN (FORMAT BINARY)", PgCollectorRowWriter.CopyCommandFor(PgWriteStatsCollector.Instance), StringComparison.Ordinal);
+        Assert.EndsWith($", wal_stats_reset, {Column}, timeline_id, in_recovery) FROM STDIN (FORMAT BINARY)", PgCollectorRowWriter.CopyCommandFor(PgWriteStatsCollector.Instance), StringComparison.Ordinal);
 
         /* store_metrics is not a collector table: V53 creates it by hand and nothing generated walks it. */
         Assert.DoesNotContain(CollectorCatalog.All, c => c.TargetTable == "store_metrics");
     }
 
     /// <summary>
-    /// The censuses did not move: no hypertable, no collector, one payload column.
+    /// The censuses did not move: no hypertable, no collector. The write stats payload holds 29 columns since #12106 (V372 adds two after this rung's).
     /// </summary>
     [Fact]
     public void NoCensusMoved()
     {
         Assert.Equal(72, TimescaleSupport.HypertableCount);
         Assert.Equal(71, TimescaleSupport.HypertableTables.Count);
-        Assert.Equal(27, PgWriteStatsCollector.Instance.PayloadColumns.Count);
+        Assert.Equal(29, PgWriteStatsCollector.Instance.PayloadColumns.Count);
     }
 
     /* ---- the probe (top arm) -------------------------------------------------------------------------- */

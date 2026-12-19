@@ -1240,6 +1240,9 @@ ALTER TABLE collect.pg_database_stats
             @"DROP TABLE IF EXISTS collect.pg_statement_fingerprint_hourly_state, collect.pg_statement_fingerprint_hourly;
 DROP INDEX IF EXISTS collect.ix_pg_statement_text_fingerprint;
 ALTER TABLE collect.pg_statement_text DROP COLUMN IF EXISTS statement_fingerprint;"),
+        // V372 (#12106): the write stats' timeline and recovery columns, the probe's sentinel (the last column in the catalog). The rewind drops both, so a re-run of V372 adds them again, empty.
+        new(372, "hasPgWriteStatsTimeline",
+            @"ALTER TABLE collect.pg_write_stats DROP COLUMN IF EXISTS timeline_id, DROP COLUMN IF EXISTS in_recovery;"),
     ];
 
     /// <summary>

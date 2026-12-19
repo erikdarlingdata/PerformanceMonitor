@@ -2382,6 +2382,9 @@ public sealed partial class DarlingCollectorRunner
                    CollectorTargetInfo that live for the connection's whole life. */
                 await ResolvePgReadBinaryFileGrantAsync(
                     context, definition.Name, targetConnection, server, cancellationToken);
+                /* #12106: pg_write_stats stores the timeline id only when pg_control_checkpoint() is executable. */
+                await ResolvePgControlCheckpointGrantAsync(
+                    context, definition.Name, targetConnection, server, cancellationToken);
                 /* #12075: pg_log_events also reads the target's log_error_verbosity, after the format probe above. */
                 await ResolvePgLogErrorVerbosityAsync(
                     context, definition.Name, targetConnection, server, cancellationToken);

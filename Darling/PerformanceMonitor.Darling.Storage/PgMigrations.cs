@@ -4345,6 +4345,8 @@ END $$;";
         new Migration(PgInstanceEventsTable.Version, "pg-instance-events", PgInstanceEventsTable.MigrationSql),
         /* V371 (#12050): collect.pg_statement_text.statement_fingerprint, one nullable column with no default and no backfill (the hourly text fetch fills it), and a partial index on an empty column, then collect.pg_statement_fingerprint_hourly (the hourly rollup keyed by the fingerprint) and its state table, two new empty tables with an index on each. Nothing is scanned. An older build never reads or writes any of them, so a rollback reads nothing differently. */
         new Migration(PgStatementFingerprint.Version, "pg-statement-fingerprint", PgStatementFingerprint.MigrationSql),
+        /* V372 (#12106): collect.pg_write_stats.timeline_id and in_recovery, two nullable columns with no default and no backfill, a catalog change only. An older build writes its own column list and leaves them NULL, so a rollback reads nothing differently. */
+        new Migration(PgWriteStatsTimeline.Version, "pg-write-stats-timeline", PgWriteStatsTimeline.MigrationSql),
     };
 
     /// <summary>
@@ -9499,7 +9501,9 @@ CREATE TABLE IF NOT EXISTS collect.pg_write_stats (
     wal_write_time_ms double precision,
     wal_sync_time_ms double precision,
     wal_stats_reset timestamp,
-    postmaster_start_time timestamp
+    postmaster_start_time timestamp,
+    timeline_id integer,
+    in_recovery boolean
 );
 
 CREATE INDEX IF NOT EXISTS idx_pg_write_stats_time
