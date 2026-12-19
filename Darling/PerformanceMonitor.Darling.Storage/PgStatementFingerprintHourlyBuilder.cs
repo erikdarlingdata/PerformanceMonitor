@@ -9,6 +9,7 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Globalization;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Logging;
@@ -37,6 +38,12 @@ namespace PerformanceMonitor.Darling.Storage;
 /// older hours are built only after that (see <see cref="ServersSql"/>). The last <see cref="RebuildHours"/> built hours are
 /// rebuilt on every tick, in one transaction (commit both or neither), so a text that arrives within that span moves its hour's rows from the NULL
 /// fingerprint to the real one. A text that arrives later leaves the hour's rows under NULL, counted as withheld by the read.</para>
+///
+/// <para><b>The repair pass (#12181).</b> An hour built before the server's stored text was stamped (the hold ran out after <see cref="StampWaitHours"/>, or an
+/// earlier build of the product built it) holds its calls under the NULL fingerprint, and only the last <see cref="RebuildHours"/> hours are rebuilt. Once the
+/// stamp has finished, the repair pass (<see cref="RepairAsync"/>) rebuilds those hours in place, newest first, between passes 2 and 3 and inside the same tick
+/// budget, and records its progress in two <c>collect.collector_state</c> keys per server (<see cref="PgStatementText.RollupRepairCursorStateKey"/> while it
+/// runs, <see cref="PgStatementText.RollupRepairedStateKey"/> when it ended). The block never moves inward and an hour is never read as missing.</para>
 /// </summary>
 public static class PgStatementFingerprintHourlyBuilder
 {
@@ -69,17 +76,30 @@ public static class PgStatementFingerprintHourlyBuilder
     public const int StampWaitHours = 6;
 
     /// <summary>
-    /// The enabled servers: server_id, the oldest raw time, first_hour and built_through of the state row (NULL when none), and whether the server is
-    /// ready for the older hours (#12181). It is when the stored text stamp finished (<see cref="PgStatementText.StoredTextStampedStateKey"/>, key
+    /// The repair pass (#12181) never rebuilds an hour inside this many hours of a server's oldest raw row: the raw retention purge cuts the oldest
+    /// hour part way, and an hour rebuilt from partly purged rows would lose calls.
+    /// </summary>
+    public const int RepairMarginHours = 24;
+
+    /// <summary>The most hours of one server one repair batch (one transaction) rebuilds.</summary>
+    public const int RepairBatchHours = 6;
+
+    /// <summary>
+    /// The enabled servers: server_id, the oldest raw time, first_hour and built_through of the state row (NULL when none), whether the server is
+    /// ready for the older hours (#12181), whether its stored text stamp finished, whether its repair pass ended and the oldest hour that pass has
+    /// rebuilt so far (NULL when none). It is ready when the stored text stamp finished (<see cref="PgStatementText.StoredTextStampedStateKey"/>, key
     /// existence only), or when V371 was applied at or before `$1`, the tick's time less <see cref="StampWaitHours"/> (naive UTC), so a store that cannot
     /// finish the stamp does not hold the fill for ever.
     /// </summary>
     public static readonly string ServersSql = FormattableString.Invariant($"""
 SELECT sv.server_id, (SELECT min(t.collection_time) FROM collect.pg_statement_stats AS t WHERE t.server_id = sv.server_id),
        st.first_hour, st.built_through,
-       EXISTS (SELECT 1 FROM collect.collector_state AS m
-               WHERE m.server_id = sv.server_id AND m.collector_name = '{PgStatementText.CollectorName}' AND m.state_key = '{PgStatementText.StoredTextStampedStateKey}')
-       OR COALESCE((SELECT v.applied_at FROM collect.darling_schema_version AS v WHERE v.version = {PgStatementFingerprint.Version}) <= $1::timestamp, FALSE)
+       {StateKeyExists(PgStatementText.StoredTextStampedStateKey)}
+       OR COALESCE((SELECT v.applied_at FROM collect.darling_schema_version AS v WHERE v.version = {PgStatementFingerprint.Version}) <= $1::timestamp, FALSE),
+       {StateKeyExists(PgStatementText.StoredTextStampedStateKey)},
+       {StateKeyExists(PgStatementText.RollupRepairedStateKey)},
+       (SELECT m.state_value::timestamp FROM collect.collector_state AS m
+        WHERE m.server_id = sv.server_id AND m.collector_name = '{PgStatementText.CollectorName}' AND m.state_key = '{PgStatementText.RollupRepairCursorStateKey}')
 FROM collect.servers AS sv
 LEFT JOIN collect.pg_statement_fingerprint_hourly_state AS st ON st.server_id = sv.server_id
 WHERE sv.is_enabled
@@ -112,8 +132,46 @@ DELETE FROM collect.pg_statement_fingerprint_hourly WHERE server_id IN (SELECT s
     /// <summary>The retention prune (`$1` the cutoff, naive UTC): rollup rows older than the raw table's retention.</summary>
     public const string PruneSql = "DELETE FROM collect.pg_statement_fingerprint_hourly WHERE hour_start < date_trunc('hour', $1::timestamp);";
 
-    /// <summary>What one tick did. Deferred counts hours the tick's time budget did not reach, Held the older hours of servers that wait for the stored text stamp (#12181).</summary>
-    public readonly record struct TickResult(int Built, int Failed, int Skipped, int Deferred, int Held);
+    /// <summary>Whether the server of the surrounding query (<c>sv</c>) has the given key under the text collector's name.</summary>
+    private static string StateKeyExists(string stateKey) => FormattableString.Invariant($"""
+EXISTS (SELECT 1 FROM collect.collector_state AS m
+               WHERE m.server_id = sv.server_id AND m.collector_name = '{PgStatementText.CollectorName}' AND m.state_key = '{stateKey}')
+""");
+
+    /// <summary>Writes the repair cursor in the batch's transaction (#12181): `$1` server id, `$2` the oldest hour the batch rebuilt (<see cref="PgStatementText.MarkerFormat"/>), `$3` the time of the write.</summary>
+    public static readonly string RepairCursorUpsertSql = FormattableString.Invariant($"""
+INSERT INTO collect.collector_state (server_id, collector_name, state_key, state_value, updated_at)
+VALUES ($1::integer, '{PgStatementText.CollectorName}', '{PgStatementText.RollupRepairCursorStateKey}', $2, $3::timestamp)
+ON CONFLICT (server_id, collector_name, state_key)
+DO UPDATE SET state_value = EXCLUDED.state_value, updated_at = EXCLUDED.updated_at;
+""");
+
+    /// <summary>Ends a server's repair in one statement (#12181): writes the repaired key and removes the cursor. `$1` server id, `$2` the time text, `$3` the time of the write.</summary>
+    public static readonly string RepairEndSql = FormattableString.Invariant($"""
+WITH repaired AS (
+    INSERT INTO collect.collector_state (server_id, collector_name, state_key, state_value, updated_at)
+    VALUES ($1::integer, '{PgStatementText.CollectorName}', '{PgStatementText.RollupRepairedStateKey}', $2, $3::timestamp)
+    ON CONFLICT (server_id, collector_name, state_key)
+    DO UPDATE SET state_value = EXCLUDED.state_value, updated_at = EXCLUDED.updated_at
+    RETURNING 1
+)
+DELETE FROM collect.collector_state
+WHERE server_id = $1::integer AND collector_name = '{PgStatementText.CollectorName}' AND state_key = '{PgStatementText.RollupRepairCursorStateKey}';
+""");
+
+    /// <summary>
+    /// What one tick did. Deferred counts hours the tick's time budget did not reach, Held the older hours of servers that wait for the stored text stamp
+    /// (#12181), Repaired the hours the repair pass rebuilt in place and RepairLeft the hours it still has to rebuild.
+    /// </summary>
+    public readonly record struct TickResult(int Built, int Failed, int Skipped, int Deferred, int Held, int Repaired, int RepairLeft);
+
+    /// <summary>What a repair batch did: Rebuilt (the hours were rebuilt and the cursor moved), Emptied (an hour that had rows would have been left with none, so the batch was rolled back) or Locked (another builder holds the server).</summary>
+    public enum RepairOutcome
+    {
+        Rebuilt,
+        Emptied,
+        Locked,
+    }
 
     private static DateTime Unspecified(DateTime value) => DateTime.SpecifyKind(value, DateTimeKind.Unspecified);
 
@@ -127,11 +185,35 @@ DELETE FROM collect.pg_statement_fingerprint_hourly WHERE server_id IN (SELECT s
     public static async Task<long?> BuildHoursAsync(
         NpgsqlConnection connection, int serverId, IReadOnlyList<DateTime> hours, DateTime firstHour, DateTime builtThrough, CancellationToken cancellationToken)
     {
+        var (outcome, inserted) = await BuildInTransactionAsync(connection, serverId, hours, firstHour, builtThrough, null, cancellationToken);
+        return outcome == RepairOutcome.Locked ? null : inserted;
+    }
+
+    /// <summary>
+    /// Rebuilds hours inside the server's built block in place (#12181), in ONE transaction under the server's lock: each hour is deleted and built again, so a reader
+    /// sees an hour old or new and never missing, and the block does not move. The oldest hour rebuilt is stored as the repair cursor in the same transaction.
+    /// An hour that had rows and would be left with none (its raw rows are gone) rolls the whole batch back and reports <see cref="RepairOutcome.Emptied"/>.
+    /// </summary>
+    public static async Task<(RepairOutcome Outcome, long Inserted)> RepairHoursAsync(
+        NpgsqlConnection connection, int serverId, IReadOnlyList<DateTime> hours, DateTime firstHour, DateTime builtThrough, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(hours);
+        if (hours.Count == 0)
+        {
+            return (RepairOutcome.Rebuilt, 0);
+        }
+
+        return await BuildInTransactionAsync(connection, serverId, hours, firstHour, builtThrough, hours[0], cancellationToken);
+    }
+
+    private static async Task<(RepairOutcome Outcome, long Inserted)> BuildInTransactionAsync(
+        NpgsqlConnection connection, int serverId, IReadOnlyList<DateTime> hours, DateTime firstHour, DateTime builtThrough, DateTime? repairCursor, CancellationToken cancellationToken)
+    {
         ArgumentNullException.ThrowIfNull(connection);
         ArgumentNullException.ThrowIfNull(hours);
         if (hours.Count == 0)
         {
-            return 0;
+            return (RepairOutcome.Rebuilt, 0);
         }
 
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
@@ -146,24 +228,33 @@ DELETE FROM collect.pg_statement_fingerprint_hourly WHERE server_id IN (SELECT s
             if (!(bool)(await @lock.ExecuteScalarAsync(cancellationToken))!)
             {
                 await transaction.RollbackAsync(cancellationToken);
-                return null;
+                return (RepairOutcome.Locked, 0);
             }
         }
 
         long inserted = 0;
         foreach (var hourStart in hours)
         {
+            int removed;
             await using (var delete = new NpgsqlCommand(DeleteHourSql, connection, transaction) { CommandTimeout = CommandTimeoutSeconds })
             {
                 delete.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Integer, Value = serverId });
                 delete.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = Unspecified(hourStart) });
-                await delete.ExecuteNonQueryAsync(cancellationToken);
+                removed = await delete.ExecuteNonQueryAsync(cancellationToken);
             }
 
             await using var build = new NpgsqlCommand(PgStatementFingerprintHourly.BuildHourSql, connection, transaction) { CommandTimeout = CommandTimeoutSeconds };
             build.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Integer, Value = serverId });
             build.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = Unspecified(hourStart) });
-            inserted += Convert.ToInt64(await build.ExecuteScalarAsync(cancellationToken));
+            var built = Convert.ToInt64(await build.ExecuteScalarAsync(cancellationToken));
+            inserted += built;
+
+            /* A repair never empties an hour: rows that were there and no raw rows left to build them from mean the raw edge moved, so nothing of this batch stays. */
+            if (repairCursor is not null && removed > 0 && built == 0)
+            {
+                await transaction.RollbackAsync(cancellationToken);
+                return (RepairOutcome.Emptied, 0);
+            }
         }
 
         var lastEnd = hours[^1].AddHours(1);
@@ -176,8 +267,17 @@ DELETE FROM collect.pg_statement_fingerprint_hourly WHERE server_id IN (SELECT s
             await mark.ExecuteNonQueryAsync(cancellationToken);
         }
 
+        if (repairCursor is { } cursor)
+        {
+            await using var save = new NpgsqlCommand(RepairCursorUpsertSql, connection, transaction) { CommandTimeout = CommandTimeoutSeconds };
+            save.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Integer, Value = serverId });
+            save.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = Unspecified(cursor).ToString(PgStatementText.MarkerFormat, CultureInfo.InvariantCulture) });
+            save.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = Unspecified(DateTime.UtcNow) });
+            await save.ExecuteNonQueryAsync(cancellationToken);
+        }
+
         await transaction.CommitAsync(cancellationToken);
-        return inserted;
+        return (RepairOutcome.Rebuilt, inserted);
     }
 
     /// <summary>
@@ -185,13 +285,41 @@ DELETE FROM collect.pg_statement_fingerprint_hourly WHERE server_id IN (SELECT s
     /// passes 2 and 3 may build its older hours (#12172, #12181): the hours are grouped by the fingerprint on the server's text rows, so an older hour built
     /// before those rows are stamped is stored under the NULL fingerprint and only the last <see cref="RebuildHours"/> built hours are ever rebuilt (see <see cref="ServersSql"/>).
     /// </summary>
-    private sealed class ServerFill(int serverId, DateTime floor, DateTime? firstHour, DateTime? builtThrough, bool ready)
+    private sealed class ServerFill(
+        int serverId, DateTime floor, DateTime oldestRaw, DateTime? firstHour, DateTime? builtThrough, bool ready, bool stamped, bool repaired, DateTime? repairCursor)
     {
         public int ServerId { get; } = serverId;
         public DateTime Floor { get; } = floor;
+        public DateTime OldestRaw { get; } = oldestRaw;
         public DateTime? FirstHour { get; set; } = firstHour;
         public DateTime? BuiltThrough { get; set; } = builtThrough;
         public bool Ready { get; } = ready;
+
+        /// <summary>The server had a built block when the tick started.</summary>
+        public bool HadBlock { get; } = firstHour is not null;
+
+        /// <summary>The stored text stamp finished (the done key exists).</summary>
+        public bool Stamped { get; } = stamped;
+
+        /// <summary>The repair pass ended (the repaired key exists).</summary>
+        public bool Repaired { get; } = repaired;
+
+        /// <summary>The oldest hour the repair pass has rebuilt so far, or null when it has not started.</summary>
+        public DateTime? RepairCursor { get; } = repairCursor;
+    }
+
+    /// <summary>One server's repair in this tick: the repair floor, the oldest hour rebuilt so far, and whether the tick still works on it or has ended it.</summary>
+    private sealed class RepairRun(ServerFill server, DateTime floor, DateTime cursor)
+    {
+        public ServerFill Server { get; } = server;
+        public DateTime Floor { get; } = floor;
+        public DateTime Cursor { get; set; } = cursor;
+
+        /// <summary>Another batch may start this tick.</summary>
+        public bool Open { get; set; } = true;
+
+        /// <summary>The repair ended for good: the repaired key is written.</summary>
+        public bool Ended { get; set; }
     }
 
     /// <summary>The counts one tick reports, shared by its phases.</summary>
@@ -202,6 +330,8 @@ DELETE FROM collect.pg_statement_fingerprint_hourly WHERE server_id IN (SELECT s
         public int Skipped;
         public int Deferred;
         public int Held;
+        public int Repaired;
+        public int RepairLeft;
     }
 
     /// <summary>
@@ -236,6 +366,135 @@ DELETE FROM collect.pg_statement_fingerprint_hourly WHERE server_id IN (SELECT s
         server.FirstHour = firstHour;
         server.BuiltThrough = through;
         return true;
+    }
+
+    /// <summary>
+    /// The repair pass (#12181): rebuilds in place the hours of each server whose stored text stamp finished and whose repair has not ended, newest first, from
+    /// <see cref="RebuildHours"/> before the end of its block (pass 1 rebuilds those on every tick) down to its repair floor, the later of the block's first hour
+    /// and the first whole hour at or after the oldest raw row plus <see cref="RepairMarginHours"/>, recomputed on every tick. Hours below the floor are not
+    /// touched. A batch is <see cref="RepairBatchHours"/> hours in one transaction that also stores the cursor, the due servers take one batch each in turn so
+    /// none of them starves the others, and no batch starts once the tick's budget is spent. A server that had no block when the tick started has no hour built
+    /// under the NULL fingerprint, so it ends at once, and so does a server whose cursor is at or below its floor (the raw edge moved past it).
+    /// </summary>
+    private static async Task RepairAsync(
+        NpgsqlConnection connection, List<ServerFill> servers, TickCounts counts, Func<TimeSpan> elapsed, ILogger logger, CancellationToken cancellationToken)
+    {
+        var runs = new List<RepairRun>();
+        foreach (var server in servers)
+        {
+            if (!server.Stamped || server.Repaired || server.FirstHour is not { } blockFirst || server.BuiltThrough is not { } blockThrough)
+            {
+                continue;
+            }
+
+            var top = blockThrough.AddHours(-RebuildHours);
+            var cursor = server.RepairCursor is { } saved && saved < top ? saved : top;
+            var margin = server.OldestRaw.AddHours(RepairMarginHours);
+            var marginHour = FloorHour(margin) < margin ? FloorHour(margin).AddHours(1) : FloorHour(margin);
+            var floor = marginHour > blockFirst ? marginHour : blockFirst;
+            var run = new RepairRun(server, floor, cursor);
+            if (!server.HadBlock || cursor <= floor)
+            {
+                await EndRepairAsync(connection, run, counts, logger, cancellationToken);
+                continue;
+            }
+
+            runs.Add(run);
+        }
+
+        var spent = false;
+        while (!spent && runs.Exists(r => r.Open))
+        {
+            foreach (var run in runs.FindAll(r => r.Open))
+            {
+                if (elapsed() >= TickBudget)
+                {
+                    spent = true;
+                    break;
+                }
+
+                await RepairBatchAsync(connection, run, counts, logger, cancellationToken);
+            }
+        }
+
+        foreach (var run in runs)
+        {
+            if (!run.Ended)
+            {
+                counts.RepairLeft += (int)(run.Cursor - run.Floor).TotalHours;
+            }
+        }
+    }
+
+    /// <summary>One batch of a server's repair: the <see cref="RepairBatchHours"/> hours below its cursor, oldest first. Closes the run when the repair ended, or when the server cannot go on this tick.</summary>
+    private static async Task RepairBatchAsync(NpgsqlConnection connection, RepairRun run, TickCounts counts, ILogger logger, CancellationToken cancellationToken)
+    {
+        var server = run.Server;
+        var first = run.Cursor.AddHours(-RepairBatchHours);
+        if (first < run.Floor)
+        {
+            first = run.Floor;
+        }
+
+        var batch = new List<DateTime>();
+        for (var hour = first; hour < run.Cursor; hour = hour.AddHours(1))
+        {
+            batch.Add(hour);
+        }
+
+        try
+        {
+            var (outcome, _) = await RepairHoursAsync(connection, server.ServerId, batch, server.FirstHour!.Value, server.BuiltThrough!.Value, cancellationToken);
+            if (outcome == RepairOutcome.Locked)
+            {
+                counts.Skipped++;
+                run.Open = false;
+                return;
+            }
+
+            if (outcome == RepairOutcome.Emptied)
+            {
+                logger.LogInformation("PostgreSQL statement fingerprint hourly rollup: the raw rows of server {ServerId} below {Hour:yyyy-MM-dd HH:mm} are gone, so its repair ends", server.ServerId, run.Cursor);
+                await EndRepairAsync(connection, run, counts, logger, cancellationToken);
+                return;
+            }
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            counts.Failed++;
+            logger.LogWarning(ex, "PostgreSQL statement fingerprint hourly rollup: repairing server {ServerId} hour {Hour:yyyy-MM-dd HH:mm} failed and is retried next tick: {Message}",
+                server.ServerId, first, ex.Message);
+            run.Open = false;
+            return;
+        }
+
+        counts.Repaired += batch.Count;
+        run.Cursor = first;
+        if (first <= run.Floor)
+        {
+            await EndRepairAsync(connection, run, counts, logger, cancellationToken);
+        }
+    }
+
+    /// <summary>Ends a server's repair: writes the repaired key and removes the cursor in one statement. A failure is logged and the next tick ends the repair.</summary>
+    private static async Task EndRepairAsync(NpgsqlConnection connection, RepairRun run, TickCounts counts, ILogger logger, CancellationToken cancellationToken)
+    {
+        run.Open = false;
+        var now = Unspecified(DateTime.UtcNow);
+        try
+        {
+            await using var end = new NpgsqlCommand(RepairEndSql, connection) { CommandTimeout = CommandTimeoutSeconds };
+            end.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Integer, Value = run.Server.ServerId });
+            end.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = now.ToString(PgStatementText.MarkerFormat, CultureInfo.InvariantCulture) });
+            end.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = now });
+            await end.ExecuteNonQueryAsync(cancellationToken);
+            run.Ended = true;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            counts.Failed++;
+            logger.LogWarning(ex, "PostgreSQL statement fingerprint hourly rollup: ending the repair of server {ServerId} failed and is retried next tick: {Message}", run.Server.ServerId, ex.Message);
+        }
     }
 
     /// <summary>
@@ -286,7 +545,8 @@ DELETE FROM collect.pg_statement_fingerprint_hourly WHERE server_id IN (SELECT s
                 }
 
                 /* The oldest hour with a raw row, no earlier than FillDays back. Unlike the I/O rollup there is no seed, so that hour is built whole. */
-                var oldest = FloorHour(reader.GetDateTime(1));
+                var oldestRaw = reader.GetDateTime(1);
+                var oldest = FloorHour(oldestRaw);
                 var floor = oldest > fillFloor ? oldest : fillFloor;
                 if (floor >= ceiling)
                 {
@@ -295,7 +555,9 @@ DELETE FROM collect.pg_statement_fingerprint_hourly WHERE server_id IN (SELECT s
 
                 DateTime? blockFirst = reader.IsDBNull(2) ? null : reader.GetDateTime(2);
                 DateTime? blockThrough = reader.IsDBNull(3) ? null : reader.GetDateTime(3);
-                servers.Add(new ServerFill(reader.GetInt32(0), floor, blockFirst, blockThrough, reader.GetBoolean(4)));
+                DateTime? repairCursor = reader.IsDBNull(7) ? null : reader.GetDateTime(7);
+                servers.Add(new ServerFill(
+                    reader.GetInt32(0), floor, oldestRaw, blockFirst, blockThrough, reader.GetBoolean(4), reader.GetBoolean(5), reader.GetBoolean(6), repairCursor));
             }
         }
 
@@ -346,10 +608,15 @@ DELETE FROM collect.pg_statement_fingerprint_hourly WHERE server_id IN (SELECT s
             }
         }
 
-        /* Passes 2 and 3: older hours, newest first, so a read of the recent window is covered long before the whole fill is. */
+        /* Passes 2 and 3: older hours, newest first, so a read of the recent window is covered long before the whole fill is. The repair pass sits between them (#12181). */
         var recentFloor = ceiling.AddHours(-RecentHours);
         foreach (var lastPass in new[] { false, true })
         {
+            if (lastPass)
+            {
+                await RepairAsync(connection, servers, counts, elapsed, logger, cancellationToken);
+            }
+
             foreach (var server in servers)
             {
                 if (server.FirstHour is not { } blockFirstHour)
@@ -390,7 +657,9 @@ DELETE FROM collect.pg_statement_fingerprint_hourly WHERE server_id IN (SELECT s
             }
         }
 
-        logger.LogInformation("PostgreSQL statement fingerprint hourly rollup: built {Built} hour(s), failed {Failed}, skipped {Skipped}, deferred {Deferred}, held {Held}", counts.Built, counts.Failed, counts.Skipped, counts.Deferred, counts.Held);
-        return new TickResult(counts.Built, counts.Failed, counts.Skipped, counts.Deferred, counts.Held);
+        logger.LogInformation(
+            "PostgreSQL statement fingerprint hourly rollup: built {Built} hour(s), failed {Failed}, skipped {Skipped}, deferred {Deferred}, held {Held}, repaired {Repaired}, repair left {RepairLeft}",
+            counts.Built, counts.Failed, counts.Skipped, counts.Deferred, counts.Held, counts.Repaired, counts.RepairLeft);
+        return new TickResult(counts.Built, counts.Failed, counts.Skipped, counts.Deferred, counts.Held, counts.Repaired, counts.RepairLeft);
     }
 }

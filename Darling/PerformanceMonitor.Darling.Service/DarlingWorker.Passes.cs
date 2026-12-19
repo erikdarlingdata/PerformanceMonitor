@@ -1518,17 +1518,26 @@ public sealed partial class DarlingWorker
         }
     }
 
-    /// <summary>The step detail of the fingerprint rollup: the hours the tick's budget did not reach, and the older hours held for the stored text stamp (#12181).</summary>
-    internal static string? FingerprintHourlyDetail(int deferred, int held)
+    /// <summary>The step detail of the fingerprint rollup: the hours the tick's budget did not reach, the older hours held for the stored text stamp, and the hours still to repair after the stamp (#12181).</summary>
+    internal static string? FingerprintHourlyDetail(int deferred, int held, int repairLeft)
     {
-        var deferredText = DeferredText(deferred);
-        if (held <= 0)
+        var parts = new List<string>();
+        if (DeferredText(deferred) is { } deferredText)
         {
-            return deferredText;
+            parts.Add(deferredText);
         }
 
-        var heldText = $"{held} older hour(s) held until the stored statement text is stamped";
-        return deferredText is null ? heldText : $"{deferredText}, {heldText}";
+        if (held > 0)
+        {
+            parts.Add($"{held} older hour(s) held until the stored statement text is stamped");
+        }
+
+        if (repairLeft > 0)
+        {
+            parts.Add($"{repairLeft} hour(s) left to repair");
+        }
+
+        return parts.Count == 0 ? null : string.Join(", ", parts);
     }
 
     /// <summary>
@@ -1543,7 +1552,7 @@ public sealed partial class DarlingWorker
             await PassSteps.StepAsync(StorePassSteps.StoreMaintenancePass, "pg_statement_fingerprint_hourly", async () =>
             {
                 var tick = await PgStatementFingerprintHourlyBuilder.RunTickAsync(_postgres!, DateTime.UtcNow, _logger, stoppingToken);
-                return new StorePassSteps.StepCounts(Built: tick.Built, Failed: tick.Failed, Detail: FingerprintHourlyDetail(tick.Deferred, tick.Held));
+                return new StorePassSteps.StepCounts(Built: tick.Built + tick.Repaired, Failed: tick.Failed, Detail: FingerprintHourlyDetail(tick.Deferred, tick.Held, tick.RepairLeft));
             });
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
