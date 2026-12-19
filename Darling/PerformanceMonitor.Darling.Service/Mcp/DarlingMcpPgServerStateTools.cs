@@ -616,7 +616,8 @@ public sealed class DarlingMcpPgServerStateTools
         var promotionEntries = new List<(DateTime At, object Entry)>();
         foreach (var stored in storedPromotions)
         {
-            var fromLog = logPromotions.FirstOrDefault(l => l.RequestedUtc >= stored.PreviousSampleUtc && l.RequestedUtc <= stored.TimeUtc);
+            var fromLog = logPromotions.FirstOrDefault(l => l.RequestedUtc >= stored.PreviousSampleUtc && l.RequestedUtc <= stored.TimeUtc
+                && !mergedLogPromotions.Contains(l.RequestedUtc));
             if (fromLog is not null)
             {
                 mergedLogPromotions.Add(fromLog.RequestedUtc);
