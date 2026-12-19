@@ -9,7 +9,7 @@
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// V371 (#12101): <c>collect.pg_subscription_stats</c>, one row per logical replication subscription per five-minute run, with the apply worker's state, the lag in
+/// V372 (#12101): <c>collect.pg_subscription_stats</c>, one row per logical replication subscription per five-minute run, with the apply worker's state, the lag in
 /// seconds and the cumulative apply and sync error counts. A new empty table and its (server, time) index, nothing scanned and no existing table altered. An older
 /// build never reads or writes it, so a rollback reads nothing differently. The text of the CREATE is what <c>PgSchemaGenerator</c> emits from the collector's payload
 /// columns, which <c>PgSchemaGeneratorTests.EveryPostgresRung_IsIdenticalToTheGeneratedSchema</c> asserts.
@@ -17,7 +17,7 @@ namespace PerformanceMonitor.Darling.Storage;
 public static class PgSubscriptionStatsTable
 {
     /// <summary>The store schema version that has <see cref="TableName"/>.</summary>
-    public const int Version = 371;
+    public const int Version = 372;
 
     public const string TableName = "pg_subscription_stats";
 

@@ -687,7 +687,7 @@ public partial class ViewerServerTab
         var (startUtc, endUtc) = GetWindowUtc();
 
         /* Six reads, and the three data-start probes (#4966) started beside them: priced together. */
-        using var readFanOut = ViewerReadFanOut.Of(9);
+        using var readFanOut = ViewerReadFanOut.Of(10);
 
         var countsTask = Timed(timer, "PostgreSQL blocking capture counts read", _dataService.GetPgBlockingCaptureCountsAsync(_server.ServerId, startUtc, endUtc));
         var chainsTask = Timed(timer, "PostgreSQL blocking chains read", _dataService.GetPgBlockingChainsAsync(_server.ServerId, startUtc, endUtc, PgGridRowLimit));
@@ -700,6 +700,12 @@ public partial class ViewerServerTab
         var statementsTask = statementsGatedOff
             ? Task.FromResult(new List<DarlingPgStatementReader.PgStatementRow>())
             : Timed(timer, "PostgreSQL top queries read", _dataService.GetPgTopQueriesAsync(_server.ServerId, startUtc, endUtc));
+
+        /* #12050: the "By statement" grid. Read only while the box is ticked, so the default view runs the reads it always did. */
+        var byStatement = PgTopByStatementCheckBox.IsChecked == true;
+        var fingerprintsTask = byStatement && !statementsGatedOff
+            ? Timed(timer, "PostgreSQL top statements by fingerprint read", _dataService.GetPgTopFingerprintsAsync(_server.ServerId, startUtc, endUtc, PgGridRowLimit))
+            : Task.FromResult(new DarlingPgStatementReader.PgFingerprintGroupPage(new List<DarlingPgStatementReader.PgFingerprintGroupRow>(), 0, 0));
 
         var databasesTask = Timed(timer, "PostgreSQL database stats read", _dataService.GetPgDatabaseStatsAsync(_server.ServerId, startUtc, endUtc, PgGridRowLimit));
 
@@ -719,7 +725,7 @@ public partial class ViewerServerTab
         await AwaitReadWatchingProbeAsync(
             AwaitReadWatchingProbeAsync(
                 AwaitReadWatchingProbeAsync(
-                    Task.WhenAll(countsTask, chainsTask, cyclesTask, statementsTask, databasesTask, evictionsTask),
+                    Task.WhenAll(countsTask, chainsTask, cyclesTask, statementsTask, databasesTask, evictionsTask, fingerprintsTask),
                     blockingStartTask, "PostgreSQL Blocking"),
                 statementsStartTask, "PostgreSQL Top Queries"),
             databasesStartTask, "PostgreSQL Database Stats");
@@ -752,6 +758,23 @@ public partial class ViewerServerTab
         ClientStep(timer, "PostgreSQL top queries grid build", () => PgTopQueriesGrid.ItemsSource = statementsTask.Result.Select(PgDisplay.Statement).ToList());
         PgStatementsNote.Text = PanelNote("pg_statement_stats", statementsTask.Result.Count,
             "No statement accumulated execution time in this window.");
+        /* #12050: one of the two grids is drawn. The empty note of the grouped one says why when per-query rows exist and none has a fingerprint. */
+        PgTopQueriesGrid.Visibility = byStatement ? Visibility.Collapsed : Visibility.Visible;
+        PgTopFingerprintsGrid.Visibility = byStatement ? Visibility.Visible : Visibility.Collapsed;
+        if (byStatement)
+        {
+            var fingerprints = fingerprintsTask.Result;
+            ClientStep(timer, "PostgreSQL top statements grid build", () => PgTopFingerprintsGrid.ItemsSource = PgDisplay.StatementFingerprints(fingerprints));
+            if (PgDisplay.StatementFingerprintEmptyNote(fingerprints, statementsTask.Result.Count) is { } emptyNote)
+            {
+                PgStatementsNote.Text = emptyNote;
+            }
+        }
+        else
+        {
+            PgTopFingerprintsGrid.ItemsSource = null;
+        }
+
         /* Same wording as get_pg_top_queries' evictions.note: unknown says so, a counter read as 0 says nothing. */
         if (!statementsGatedOff && PgStatementEvictionNote.Build(evictionsTask.Result) is { } evictionNote)
         {
@@ -773,6 +796,29 @@ public partial class ViewerServerTab
         await LoadPgLogEventsAsync(startUtc, endUtc, timer);
         await LoadPgInstanceEventsAsync(startUtc, endUtc, timer);
         await LoadPgActivityTrendsAsync(startUtc, endUtc, timer);
+    }
+
+    /// <summary>
+    /// #12050: "By statement" swaps the statement grid between the per-query rows and the rows grouped by statement fingerprint. A change reads the
+    /// Activity tab again (the grouped read is the only one that differs). Before the tab has loaded there is nothing to redo.
+    /// </summary>
+    private async void PgTopByStatementCheckBox_Changed(object sender, RoutedEventArgs e)
+    {
+        if (!IsLoaded)
+        {
+            return;
+        }
+
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        try
+        {
+            await LoadPgActivityAsync();
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            /* #9365: one warning line in the Viewer log naming the tab and the read, and plain words in place of the driver's text. */
+            PgStatementsNote.Text = ViewerRefreshFailure.Report($"{_server.DisplayName}: PostgreSQL Top Queries", null, clock.ElapsedMilliseconds, ex, hasRange: true);
+        }
     }
 
     /// <summary>

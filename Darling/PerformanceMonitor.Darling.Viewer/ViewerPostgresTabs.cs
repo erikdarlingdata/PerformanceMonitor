@@ -167,7 +167,7 @@ internal static class ViewerPostgresTabs
             ViewerServerTab.PgReplicationInnerTabIndex,
             "replication",
             "Replication",
-            /* pg_subscription_stats (V371, #12101) is PLACED here and not drawn in the WPF Viewer: the subscriber side of logical replication is served by get_pg_subscriptions and the web Replication tab's Logical Subscriptions panel. */
+            /* pg_subscription_stats (V372, #12101) is PLACED here and not drawn in the WPF Viewer: the subscriber side of logical replication is served by get_pg_subscriptions and the web Replication tab's Logical Subscriptions panel. */
             new[] { "pg_replication_slots", "pg_replication_stats", "pg_subscription_stats" },
             /* Slots and connections are different facts and the tab carries both because either alone
                misleads: a slot with no standby attached is the classic way to fill a disk, and a standby
