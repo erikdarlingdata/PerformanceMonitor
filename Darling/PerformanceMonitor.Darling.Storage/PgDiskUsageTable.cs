@@ -48,7 +48,8 @@ CREATE TABLE IF NOT EXISTS collect.pg_disk_usage (
     log_readable boolean,
     logging_collector boolean,
     tablespaces text,
-    tablespaces_readable boolean
+    tablespaces_readable boolean,
+    tablespace_measured_at timestamp
 );
 
 CREATE INDEX IF NOT EXISTS idx_pg_disk_usage_time

@@ -28,7 +28,7 @@ public static class DarlingPgDiskUsageReader
         long? WalDirBytes, long? WalDirFiles, bool? WalReadable,
         long? TempDirBytes, long? TempDirFiles, bool? TempReadable,
         long? LogDirBytes, long? LogDirFiles, bool? LogReadable, bool? LoggingCollector,
-        string? Tablespaces, bool? TablespacesReadable);
+        string? Tablespaces, bool? TablespacesReadable, DateTime? TablespaceMeasuredAt);
 
     /* $1 server_id, $2 window start (exclusive), $3 window end (inclusive). The row numbers run over the window's rows of the server: newest first picks the
        newest two, oldest first picks the baseline. A window holds at most the collector's retention of five-minute rows, so no row cap is needed. */
@@ -39,7 +39,7 @@ public static class DarlingPgDiskUsageReader
                wal_dir_bytes, wal_dir_files, wal_readable,
                temp_dir_bytes, temp_dir_files, temp_readable,
                log_dir_bytes, log_dir_files, log_readable, logging_collector,
-               tablespaces, tablespaces_readable
+               tablespaces, tablespaces_readable, tablespace_measured_at
         FROM (
             SELECT d.*,
                    row_number() OVER (ORDER BY collection_time DESC) AS rn_newest,
@@ -80,7 +80,7 @@ public static class DarlingPgDiskUsageReader
                 L(10), L(11), B(12),
                 L(13), L(14), B(15),
                 L(16), L(17), B(18), B(19),
-                S(20), B(21)));
+                S(20), B(21), T(22)));
         }
 
         return rows;

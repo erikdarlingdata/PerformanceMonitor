@@ -7,6 +7,7 @@
  */
 
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Data.Common;
 using System.Threading;
@@ -24,7 +25,7 @@ namespace PerformanceMonitor.Collectors;
 /// the read can say "archiving is off" when it is, which is not the same as a healthy archiver.</para>
 ///
 /// <para><b>Disk</b> is what PostgreSQL itself is using: <c>pg_ls_waldir()</c>, <c>pg_ls_tmpdir()</c> (the default tablespace's <c>pgsql_tmp</c>),
-/// <c>pg_ls_logdir()</c> and <c>pg_tablespace_size()</c> per tablespace. Free space on the volume is not in core PostgreSQL in any version, so nothing here
+/// <c>pg_ls_logdir()</c> and <c>pg_tablespace_size()</c> per tablespace, measured at most once an hour per target (#12107) and carried onto the rows between. Free space on the volume is not in core PostgreSQL in any version, so nothing here
 /// states it.</para>
 ///
 /// <para><b>An unreadable part is NULL, never zero.</b> A directory function the monitoring login may not execute would raise 42501 and fail the whole row,
@@ -45,7 +46,9 @@ public sealed class PgDiskUsageCollector : PostgresCollectorDefinitionBase<PgDis
 
     /// <param name="ArchiveMode"><c>off</c>, <c>on</c> or <c>always</c>.</param>
     /// <param name="ArchiveReadyFiles">The <c>.ready</c> files waiting in <c>archive_status</c>, NULL when the login cannot list it.</param>
-    /// <param name="Tablespaces">A JSON array of <c>{"name":..., "bytes":...}</c>, one entry per tablespace, NULL when the login may not size them.</param>
+    /// <param name="Tablespaces">A JSON array of <c>{"name":..., "bytes":...}</c>, one entry per tablespace, NULL when the login may not size them. Measured at most once an
+    /// hour per target (#12107) and carried onto the rows in between, so every stored row has them.</param>
+    /// <param name="TablespaceMeasuredAt">The collection time of the run that measured <paramref name="Tablespaces"/>, NULL when they are not stored on this row.</param>
     public readonly record struct Row(
         string? ArchiveMode,
         long? ArchivedCount,
@@ -67,13 +70,22 @@ public sealed class PgDiskUsageCollector : PostgresCollectorDefinitionBase<PgDis
         bool? LogReadable,
         bool? LoggingCollector,
         string? Tablespaces,
-        bool? TablespacesReadable);
+        bool? TablespacesReadable,
+        DateTime? TablespaceMeasuredAt);
 
     /// <summary>The first major with <c>pg_ls_tmpdir()</c> and <c>pg_ls_archive_statusdir()</c>. <c>pg_ls_waldir()</c> and <c>pg_ls_logdir()</c> are older (PostgreSQL 10).</summary>
     internal const int DirectoryListingsMajorVersion = 12;
 
     /// <summary>The statement for a current server (PostgreSQL 12 and later), for the live test that runs it against a real one.</summary>
     internal static readonly string QueryText = BuildQueryText(DirectoryListingsMajorVersion);
+
+    /// <summary>How often a target's tablespaces are sized (#12107). <c>pg_tablespace_size</c> stats every file of every relation in the tablespace, so it is most of this collector's
+    /// time and grows with the relation count, while a tablespace's size moves slowly against a five-minute snapshot.</summary>
+    internal static readonly TimeSpan TablespaceInterval = TimeSpan.FromHours(1);
+
+    /* The last tablespace measurement of each target, kept in memory like PgDatabaseStatsCollector keeps its fill times: nothing stored is needed to know it, and the
+       first run after a service start measures. The JSON is the whole array, so a row written between measurements is as complete as the one that measured. */
+    private readonly ConcurrentDictionary<int, (DateTime MeasuredAt, string Json)> _tablespaces = new();
 
     /* The timestamps are converted with AT TIME ZONE 'UTC' for the reason PgReplicationSlotsCollector gives: a bare timestamptz reads as Kind=Utc, which the
        store's timestamp column refuses, and ::timestamp renders in the session's zone. The to_regprocedure lookups make a function that a server has but the
@@ -133,9 +145,6 @@ SELECT
     CASE WHEN p.can_log AND p.logging_on THEN l.files END::bigint                                               AS log_dir_files,
     p.can_log                                                                                               AS log_readable,
     p.logging_on                                                                                            AS logging_collector,
-    CASE WHEN p.can_tablespaces
-         THEN (SELECT coalesce(jsonb_agg(jsonb_build_object('name', ts.spcname, 'bytes', pg_catalog.pg_tablespace_size(ts.oid)) ORDER BY ts.spcname), '[]'::jsonb)::text
-               FROM pg_catalog.pg_tablespace AS ts) END                                                     AS tablespaces,
     p.can_tablespaces                                                                                       AS tablespaces_readable
 FROM pg_catalog.pg_stat_archiver AS a
 CROSS JOIN priv AS p
@@ -143,6 +152,12 @@ LEFT JOIN LATERAL (SELECT sum(w.size) AS bytes, count(*) AS files FROM pg_catalo
 {tmpJoin}
 LEFT JOIN LATERAL (SELECT sum(l.size) AS bytes, count(*) AS files FROM pg_catalog.pg_ls_logdir() AS l WHERE p.can_log AND p.logging_on) AS l ON true";
     }
+
+    /// <summary>The tablespace sizes, the statement that is run at most once an hour per target (#12107). NULL when the login may not size them (the same <c>pg_read_all_stats</c> test the main statement reports).</summary>
+    internal const string TablespaceQueryText = @"
+SELECT CASE WHEN pg_catalog.pg_has_role(current_user, 'pg_read_all_stats', 'USAGE')
+            THEN (SELECT coalesce(jsonb_agg(jsonb_build_object('name', ts.spcname, 'bytes', pg_catalog.pg_tablespace_size(ts.oid)) ORDER BY ts.spcname), '[]'::jsonb)::text
+                  FROM pg_catalog.pg_tablespace AS ts) END AS tablespaces";
 
     public override string Name => "pg_disk_usage";
 
@@ -160,6 +175,36 @@ LEFT JOIN LATERAL (SELECT sum(l.size) AS bytes, count(*) AS files FROM pg_catalo
     public override bool RunsPerDatabase(CollectorTargetInfo target) => false;
 
     public override CollectorQuery BuildQuery(CollectorContext context) => new(BuildQueryText(context.Target.PostgresMajorVersion));
+
+    /// <summary>The tablespace statement, only when this target's last measurement is an hour old or more, or there is none (#12107).</summary>
+    public override CollectorQuery? BuildSupplementalQuery(CollectorContext context) =>
+        _tablespaces.TryGetValue(context.ServerId, out var last) && context.CollectionTime - last.MeasuredAt < TablespaceInterval
+            ? null
+            : new CollectorQuery(TablespaceQueryText);
+
+    /// <summary>Keeps the sizes the tablespace statement returned and stamps them on the rows. A login that may not size tablespaces gets NULL back and keeps nothing.</summary>
+    public override async ValueTask ApplySupplementalAsync(List<Row> rows, DbDataReader reader, CollectorContext context, CancellationToken cancellationToken)
+    {
+        if (!await reader.ReadAsync(cancellationToken) || reader.IsDBNull(0))
+        {
+            return;
+        }
+
+        var measured = (context.CollectionTime, reader.GetString(0));
+        _tablespaces[context.ServerId] = measured;
+        FillTablespaces(rows, measured);
+    }
+
+    private static void FillTablespaces(List<Row> rows, (DateTime MeasuredAt, string Json) measured)
+    {
+        for (var i = 0; i < rows.Count; i++)
+        {
+            if (rows[i].TablespacesReadable == true)
+            {
+                rows[i] = rows[i] with { Tablespaces = measured.Json, TablespaceMeasuredAt = measured.MeasuredAt };
+            }
+        }
+    }
 
     public override IReadOnlyList<CollectorColumn> PayloadColumns { get; } = new[]
     {
@@ -184,6 +229,7 @@ LEFT JOIN LATERAL (SELECT sum(l.size) AS bytes, count(*) AS files FROM pg_catalo
         new CollectorColumn("logging_collector", CollectorColumnType.Boolean),
         new CollectorColumn("tablespaces", CollectorColumnType.Varchar),
         new CollectorColumn("tablespaces_readable", CollectorColumnType.Boolean),
+        new CollectorColumn("tablespace_measured_at", CollectorColumnType.Timestamp),
     };
 
     public override async ValueTask<List<Row>> ReadAsync(DbDataReader reader, CollectorContext context, CancellationToken cancellationToken)
@@ -199,7 +245,14 @@ LEFT JOIN LATERAL (SELECT sum(l.size) AS bytes, count(*) AS files FROM pg_catalo
 
             rows.Add(new Row(
                 S(0), L(1), L(2), T(3), S(4), T(5), T(6), L(7), B(8), L(9), L(10), B(11),
-                L(12), L(13), B(14), L(15), L(16), B(17), B(18), S(19), B(20)));
+                L(12), L(13), B(14), L(15), L(16), B(17), B(18), null, B(19), null));
+        }
+
+        /* #12107: the last measurement goes on every row, so a row written between two measurements has the sizes too. The statement that measures again runs after this
+           and replaces them. A measurement that failed leaves the older one, stamped with the time it was taken. */
+        if (_tablespaces.TryGetValue(context.ServerId, out var kept))
+        {
+            FillTablespaces(rows, kept);
         }
 
         return rows;
@@ -229,6 +282,7 @@ LEFT JOIN LATERAL (SELECT sum(l.size) AS bytes, count(*) AS files FROM pg_catalo
             .Value(row.LogReadable)
             .Value(row.LoggingCollector)
             .Value(row.Tablespaces)
-            .Value(row.TablespacesReadable);
+            .Value(row.TablespacesReadable)
+            .Value(row.TablespaceMeasuredAt);
     }
 }

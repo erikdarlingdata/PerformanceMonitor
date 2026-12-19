@@ -58,7 +58,7 @@ public sealed class DarlingMcpPgDiskUsageTools
         "The pg_disk_usage collector (every 5 minutes, every PostgreSQL target but Aurora) stores one snapshot. archiving has status off when archive_mode is off (a choice, not a failure) and observed otherwise: " +
         "archived_count and failed_count, failures_since_previous_snapshot (null across a statistics reset), currently_failing (the last failure is newer than the last success), last_failed_wal, and ready_files, the .ready backlog in archive_status that is WAL waiting to ship. A failing archive_command piles WAL up in pg_wal until the volume fills and the server stops. " +
         "disk has wal, temp, log and tablespaces, each with its own status (observed, precondition with the GRANT that opens it, or not_collected), and wal.growth_bytes over the window. disk.free_space is always not_collected: core PostgreSQL has no free-space function, so none is invented. " +
-        "temp covers the default tablespace's pgsql_tmp only, and tablespaces includes pg_default and pg_global. snapshots[] are the stored rows behind the figures. Reads the pg_disk_usage collector, never a monitored server. " +
+        "temp covers the default tablespace's pgsql_tmp only, and tablespaces includes pg_default and pg_global. Tablespace sizes are measured hourly, not every 5 minutes: tablespaces.measured_at says when, and a snapshot between measurements carries the last ones. snapshots[] are the stored rows behind the figures. Reads the pg_disk_usage collector, never a monitored server. " +
         "Status words: empty (no snapshot in the window), unavailable (the collector has not stored one), precondition (the collector's latest run was refused or denied), not_collected (Aurora: no local WAL volume or archiver).")]
     public static async Task<string> GetPgDiskUsage(
         NpgsqlDataSource postgres,
@@ -243,6 +243,16 @@ public sealed class DarlingMcpPgDiskUsageTools
 
     private static object Tablespaces(DarlingPgDiskUsageReader.PgDiskUsageRow newest)
     {
+        if (newest.TablespacesReadable == true && newest.Tablespaces is null)
+        {
+            /* #12107: the login may size them, but this server's first measurement after a service start failed and there is no earlier one to carry. */
+            return new
+            {
+                status = "unavailable",
+                message = "Tablespace sizes have not been measured yet. They are measured hourly, and the next snapshot retries.",
+            };
+        }
+
         if (newest.TablespacesReadable != true || newest.Tablespaces is null)
         {
             return new
@@ -259,6 +269,6 @@ public sealed class DarlingMcpPgDiskUsageTools
             list.Add(new { name = item.GetProperty("name").GetString(), bytes = item.GetProperty("bytes").GetInt64() });
         }
 
-        return new { status = "observed", items = list };
+        return new { status = "observed", measured_at = Format(newest.TablespaceMeasuredAt), items = list };
     }
 }
