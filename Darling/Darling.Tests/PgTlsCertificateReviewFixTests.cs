@@ -302,8 +302,8 @@ public sealed class PgTlsCertificateReviewFixTests
 
     /// <summary>
     /// Item 7: the finding of the certificate fact reaches the sender through the analysis notification service. A finding at the severity the scorer
-    /// gives a certificate within seven days (1.0) is sent when analysis.notify_severity is at or below it, and held back at the 1.5 default, the
-    /// same gate every analysis finding meets.
+    /// gives a certificate within seven days (1.0) is sent when analysis.notify_severity is at or below it and the uncorroborated route is page, and
+    /// held back at the 1.5 notify default, the same gates every analysis finding meets.
     /// </summary>
     [Fact]
     public async Task ACertificateFinding_ReachesTheSender_WhenItsSeverityClearsTheNotifyThreshold()
@@ -324,6 +324,8 @@ public sealed class PgTlsCertificateReviewFixTests
             var config = new DarlingConfig();
             config.Webhooks.GenericUrl = endpoint.Url;
             config.Analysis.NotifySeverity = notifySeverity;
+            /* A certificate is one fact with nothing corroborating it, which the default route sends to the digest and not to a page. */
+            config.Analysis.UncorroboratedRoute = "page";
             var settings = new DarlingAlertSettings(config);
             var sender = new DarlingFindingAlertSender(
                 settings, new DiscardingHistoryStore(),
