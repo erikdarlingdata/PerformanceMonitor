@@ -493,8 +493,8 @@ public sealed partial class DarlingWorker
                wraparound, horizon and slot findings above their sweep: it fails alone, in its own helper. */
             var sequences = await ReadPgSequenceHeadroomIsolatedAsync(adapter, runtime, snapshot, cancellationToken);
             readClock.Restart();
-            /* #12096: the archiver read fails alone too, and returns null for a server with archiving off or an Aurora target (no pg_disk_usage rows). */
-            var archiver = await ReadPgWalArchiverIsolatedAsync(adapter, runtime, snapshot, cancellationToken);
+            /* #12096: the archiver read fails alone too, and returns null for a server with archiving off. An Aurora target collects no pg_disk_usage rows, so its read is skipped here (#12107). */
+            var archiver = runtime.Target.IsAurora ? null : await ReadPgWalArchiverIsolatedAsync(adapter, runtime, snapshot, cancellationToken);
             readClock.Restart();
 
             var findings = PostgresAlertEvaluator.Evaluate(wraparound, xmin, slots, sequences, archiver);

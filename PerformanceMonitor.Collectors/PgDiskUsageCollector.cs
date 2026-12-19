@@ -93,8 +93,13 @@ public sealed class PgDiskUsageCollector : PostgresCollectorDefinitionBase<PgDis
         var readyFiles = listings
             ? "(SELECT count(*) FROM pg_catalog.pg_ls_archive_statusdir() AS s WHERE s.name LIKE '%.ready')"
             : "NULL";
-        var tmpBytes = listings ? "(SELECT coalesce(sum(t.size), 0) FROM pg_catalog.pg_ls_tmpdir() AS t)" : "NULL";
-        var tmpFiles = listings ? "(SELECT count(*) FROM pg_catalog.pg_ls_tmpdir() AS t)" : "NULL";
+        /* #12107: one listing per directory, the sum and the count from the same scan. The WHERE on the gate is a one-time filter, so a directory the role cannot read
+           (or a server with logging off) is never listed, and the function that would raise for it is never called. */
+        var tmpJoin = listings
+            ? "LEFT JOIN LATERAL (SELECT sum(t.size) AS bytes, count(*) AS files FROM pg_catalog.pg_ls_tmpdir() AS t WHERE p.can_tmp) AS tmp ON true"
+            : "";
+        var tmpBytes = listings ? "coalesce(tmp.bytes, 0)" : "NULL";
+        var tmpFiles = listings ? "tmp.files" : "NULL";
 
         return $@"
 WITH priv AS
@@ -118,14 +123,14 @@ SELECT
     CASE WHEN p.can_archive
          THEN {readyFiles} END::bigint AS archive_ready_files,
     p.can_archive                                                                                           AS archive_status_readable,
-    CASE WHEN p.can_wal THEN (SELECT coalesce(sum(w.size), 0) FROM pg_catalog.pg_ls_waldir() AS w) END::bigint    AS wal_dir_bytes,
-    CASE WHEN p.can_wal THEN (SELECT count(*) FROM pg_catalog.pg_ls_waldir() AS w) END::bigint                    AS wal_dir_files,
+    CASE WHEN p.can_wal THEN coalesce(w.bytes, 0) END::bigint                                                  AS wal_dir_bytes,
+    CASE WHEN p.can_wal THEN w.files END::bigint                                                               AS wal_dir_files,
     p.can_wal                                                                                               AS wal_readable,
     CASE WHEN p.can_tmp THEN {tmpBytes} END::bigint    AS temp_dir_bytes,
     CASE WHEN p.can_tmp THEN {tmpFiles} END::bigint                    AS temp_dir_files,
     p.can_tmp                                                                                               AS temp_readable,
-    CASE WHEN p.can_log AND p.logging_on THEN (SELECT coalesce(sum(l.size), 0) FROM pg_catalog.pg_ls_logdir() AS l) END::bigint AS log_dir_bytes,
-    CASE WHEN p.can_log AND p.logging_on THEN (SELECT count(*) FROM pg_catalog.pg_ls_logdir() AS l) END::bigint                 AS log_dir_files,
+    CASE WHEN p.can_log AND p.logging_on THEN coalesce(l.bytes, 0) END::bigint                                  AS log_dir_bytes,
+    CASE WHEN p.can_log AND p.logging_on THEN l.files END::bigint                                               AS log_dir_files,
     p.can_log                                                                                               AS log_readable,
     p.logging_on                                                                                            AS logging_collector,
     CASE WHEN p.can_tablespaces
@@ -133,7 +138,10 @@ SELECT
                FROM pg_catalog.pg_tablespace AS ts) END                                                     AS tablespaces,
     p.can_tablespaces                                                                                       AS tablespaces_readable
 FROM pg_catalog.pg_stat_archiver AS a
-CROSS JOIN priv AS p";
+CROSS JOIN priv AS p
+LEFT JOIN LATERAL (SELECT sum(w.size) AS bytes, count(*) AS files FROM pg_catalog.pg_ls_waldir() AS w WHERE p.can_wal) AS w ON true
+{tmpJoin}
+LEFT JOIN LATERAL (SELECT sum(l.size) AS bytes, count(*) AS files FROM pg_catalog.pg_ls_logdir() AS l WHERE p.can_log AND p.logging_on) AS l ON true";
     }
 
     public override string Name => "pg_disk_usage";
