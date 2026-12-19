@@ -229,7 +229,7 @@ public sealed class RdsLogEventIngestor
                 storageName, entryFileName);
         }
 
-        var (written, foreignZoneLines, csvRecordsDiscarded, nextCarry, nextEntry, errorVerbosityReread) = await StoreAsync(
+        var (written, foreignZoneLines, csvRecordsDiscarded, nextCarry, nextEntry, errorVerbosityReread, slowDropped) = await StoreAsync(
             serverId, storageName, chunk.Value.Text, logTimezoneIsUtc, pgLogUsesCsvlog, logErrorVerbosity,
             carry, chunk.Value.MoreAvailable, heldEntry, abandonedEntry, zoneCheck, store, cancellationToken);
 
@@ -266,10 +266,10 @@ public sealed class RdsLogEventIngestor
 
         return (RdsIngestOutcome.Read(written, foreignZoneLines, csvRecordsDiscarded,
             filesSkipped: chunk.Value.FilesSkipped, resumeFileMissing: chunk.Value.ResumeFileMissing,
-            errorVerbosityReread: errorVerbosityReread), chunk.Value.ReadAgain);
+            errorVerbosityReread: errorVerbosityReread, slowStatementsDropped: slowDropped), chunk.Value.ReadAgain);
     }
 
-    private async Task<(int Written, int ForeignZoneLines, int CsvRecordsDiscarded, RdsCsvlogCarry.CsvCarry NextCarry, string NextEntry, bool ErrorVerbosityReread)> StoreAsync(
+    private async Task<(int Written, int ForeignZoneLines, int CsvRecordsDiscarded, RdsCsvlogCarry.CsvCarry NextCarry, string NextEntry, bool ErrorVerbosityReread, int SlowDropped)> StoreAsync(
         int serverId,
         string storageName,
         string text,
@@ -295,7 +295,7 @@ public sealed class RdsLogEventIngestor
         {
             if (string.IsNullOrEmpty(text) && string.IsNullOrEmpty(carry.Partial))
             {
-                return (0, 0, 0, carry, nextEntry, false);
+                return (0, 0, 0, carry, nextEntry, false, 0);
             }
 
             var portion = RdsCsvlogCarry.ParseCsvPortion(carry, text, additionalDataPending);
@@ -317,7 +317,7 @@ public sealed class RdsLogEventIngestor
         {
             if (string.IsNullOrEmpty(text) && heldEntry.Length == 0 && abandonedEntry.Length == 0)
             {
-                return (0, 0, 0, nextCarry, nextEntry, false);
+                return (0, 0, 0, nextCarry, nextEntry, false, 0);
             }
 
             /* #7186: the last entry of a portion RDS said had more pending may be cut before its DETAIL or STATEMENT
@@ -336,7 +336,7 @@ public sealed class RdsLogEventIngestor
 
             if (text.Length == 0)
             {
-                return (0, 0, 0, nextCarry, nextEntry, false);
+                return (0, 0, 0, nextCarry, nextEntry, false, 0);
             }
 
             /* Outside IngestAsync's tolerant catch, which covers the AWS FETCH: a zone refusal is a statement
@@ -357,12 +357,16 @@ public sealed class RdsLogEventIngestor
             events = _classifier.Classify(entries);
         }
 
+        /* #12049: the slowest PgSlowStatementCap.MaxRowsPerCycle slow-statement rows of this read are stored; the count left out reaches
+           the run's collection-log row under PgLogEventsCollector.SlowStatementsDroppedMeasurement, as on the self-hosted route. */
+        var slowDropped = PgSlowStatementCap.Apply(events);
+
         if (events.Count == 0)
         {
-            return (0, foreignZoneLines, csvRecordsDiscarded, nextCarry, nextEntry, errorVerbosityReread);
+            return (0, foreignZoneLines, csvRecordsDiscarded, nextCarry, nextEntry, errorVerbosityReread, slowDropped);
         }
 
-        return (await store.TimeAsync(() => WriteAsync(serverId, storageName, events, cancellationToken)), foreignZoneLines, csvRecordsDiscarded, nextCarry, nextEntry, errorVerbosityReread);
+        return (await store.TimeAsync(() => WriteAsync(serverId, storageName, events, cancellationToken)), foreignZoneLines, csvRecordsDiscarded, nextCarry, nextEntry, errorVerbosityReread, slowDropped);
     }
 
     /// <summary>

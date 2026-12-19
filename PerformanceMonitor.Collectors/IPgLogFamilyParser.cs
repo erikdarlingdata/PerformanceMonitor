@@ -82,6 +82,9 @@ public static class PgLogFamilies
     /// <summary><c>log_autovacuum_min_duration</c> (and <c>log_autoanalyze_min_duration</c> for analyze runs on PostgreSQL 19 and later): one event per completed run — relation, duration, pages, tuples, buffers, WAL (#3603).</summary>
     public const string Autovacuum = "autovacuum";
 
+    /// <summary><c>log_min_duration_statement</c>: one event per statement that ran past the threshold, <c>duration_ms</c> lifted, the statement masked in the message and fingerprinted (#12049).</summary>
+    public const string SlowStatement = "slow_statement";
+
     /// <summary><c>log_checkpoints</c>: recognised, stored generic.</summary>
     public const string Checkpoint = "checkpoint";
 
@@ -91,11 +94,11 @@ public static class PgLogFamilies
     /// <summary>The closed set, in the order the read's description lists them.</summary>
     public static IReadOnlyList<string> All { get; } = new[]
     {
-        Error, Connection, LockWait, TempFile, Autovacuum, Checkpoint, Other,
+        Error, Connection, LockWait, TempFile, Autovacuum, SlowStatement, Checkpoint, Other,
     };
 
     /// <summary>The families with a structured parser — #3601's three, then #3602's and #3603's.</summary>
-    public static IReadOnlyList<string> Parsed { get; } = new[] { Error, Connection, LockWait, TempFile, Autovacuum };
+    public static IReadOnlyList<string> Parsed { get; } = new[] { Error, Connection, LockWait, TempFile, Autovacuum, SlowStatement };
 
     /// <summary>The families recognised by message shape and stored generic, awaiting an issue of their own.</summary>
     public static IReadOnlyList<string> RecognisedOnly { get; } = new[] { Checkpoint };

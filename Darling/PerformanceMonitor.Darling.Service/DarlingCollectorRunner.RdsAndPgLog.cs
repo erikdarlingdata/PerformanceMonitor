@@ -568,10 +568,10 @@ LIMIT 1";
     /// self-hosted collectors.</summary>
     private IReadOnlyList<CollectorMeasurement> MeasurementsFor(
         ServerRuntime server, int foreignZoneLines, int csvRecordsDiscarded = 0, int forgedCaptures = 0,
-        int raiseShapedSkipped = 0, int filesSkipped = 0, bool resumeFileMissing = false)
+        int raiseShapedSkipped = 0, int filesSkipped = 0, bool resumeFileMissing = false, int slowStatementsDropped = 0)
     {
         if (foreignZoneLines <= 0 && csvRecordsDiscarded <= 0 && forgedCaptures <= 0 && raiseShapedSkipped <= 0
-            && filesSkipped <= 0 && !resumeFileMissing)
+            && filesSkipped <= 0 && !resumeFileMissing && slowStatementsDropped <= 0)
         {
             return CollectorContext.NoMeasurements;
         }
@@ -612,6 +612,13 @@ LIMIT 1";
         }
 
         MeasureRdsLogResume(context, filesSkipped, resumeFileMissing);
+
+        /* #12049: the log-event ingestor's slow-statement rows left out under PgSlowStatementCap, the label the self-hosted
+           PgLogEventsCollector.ReadAsync records, reported only when > 0. */
+        if (slowStatementsDropped > 0)
+        {
+            context.Measure(PgLogEventsCollector.SlowStatementsDroppedMeasurement, slowStatementsDropped);
+        }
 
         return context.Measurements;
     }
@@ -679,7 +686,8 @@ LIMIT 1";
         var (sqlMs, storageMs) = RdsRunPhases((long)Stopwatch.GetElapsedTime(started).TotalMilliseconds, outcome.StoreMs);
 
         var measurements = MeasurementsFor(server, outcome.ForeignZoneLines, outcome.CsvRecordsDiscarded,
-            filesSkipped: outcome.FilesSkipped, resumeFileMissing: outcome.ResumeFileMissing);
+            filesSkipped: outcome.FilesSkipped, resumeFileMissing: outcome.ResumeFileMissing,
+            slowStatementsDropped: outcome.SlowStatementsDropped);
 
         return new CollectorRunResult(outcome.Rows, sqlMs, storageMs, measurements,
             RdsIngestNote(outcome, RdsLogEventsNotReachedNote, RdsLogEventsEmptyNote));
