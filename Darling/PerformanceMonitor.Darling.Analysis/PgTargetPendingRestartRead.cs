@@ -29,6 +29,38 @@ public static class PgPendingRestartFinding
     /// <summary>One setting waiting for a restart and the value the server runs now (<c>pg_settings.setting</c>, in <paramref name="Unit"/> when it has one).</summary>
     public sealed record Pending(string Name, string? Running, string? Unit);
 
+    /// <summary>
+    /// The running value as a reader sizes it. <c>pg_settings.unit</c> is the unit <c>setting</c> is counted in and can carry a multiplier
+    /// (<c>shared_buffers</c> is <c>16384</c> in <c>8kB</c>), so the pair goes through <see cref="PgSettingValue"/> like the other config facts
+    /// and reads <c>128 MB</c> (or <c>5 min</c> for a time setting). A unitless setting reads as its value alone, and a pair that does not
+    /// normalise keeps the catalog's own two columns apart.
+    /// </summary>
+    internal static string RunningText(Pending p)
+    {
+        var running = p.Running ?? string.Empty;
+        if (string.IsNullOrWhiteSpace(p.Unit))
+            return running;
+
+        if (PgSettingValue.ToBytes(running, p.Unit) is { } bytes)
+            return PgSettingValue.FormatBytes(bytes);
+        if (PgSettingValue.ToMs(running, p.Unit) is { } ms)
+            return FormatMs(ms);
+        return $"{running} {p.Unit}";
+    }
+
+    private static string FormatMs(double ms)
+    {
+        if (ms < 0)
+            return ms.ToString("0.###", CultureInfo.InvariantCulture);
+
+        string Scaled(double unitMs, string suffix) => (ms / unitMs).ToString("0.#", CultureInfo.InvariantCulture) + " " + suffix;
+        if (ms >= 86_400_000d) return Scaled(86_400_000d, "d");
+        if (ms >= 3_600_000d) return Scaled(3_600_000d, "h");
+        if (ms >= 60_000d) return Scaled(60_000d, "min");
+        if (ms >= 1_000d) return Scaled(1_000d, "s");
+        return Scaled(1d, "ms");
+    }
+
     /// <summary>The fact for <paramref name="pending"/>, or null when none are pending. Value is the count, the list rides in <c>ObjectName</c>.</summary>
     public static Fact? ToFact(IReadOnlyList<Pending> pending, int serverId)
     {
@@ -38,7 +70,7 @@ public static class PgPendingRestartFinding
 
         var ordered = pending.OrderBy(p => p.Name, StringComparer.Ordinal).ToList();
         var parts = ordered.Take(ListedSettings)
-            .Select(p => p.Running is null ? p.Name : $"{p.Name} running {p.Running}{(string.IsNullOrEmpty(p.Unit) ? string.Empty : p.Unit)}")
+            .Select(p => p.Running is null ? p.Name : $"{p.Name} running {RunningText(p)}")
             .ToList();
         if (ordered.Count > ListedSettings)
             parts.Add($"and {(ordered.Count - ListedSettings).ToString(CultureInfo.InvariantCulture)} more");

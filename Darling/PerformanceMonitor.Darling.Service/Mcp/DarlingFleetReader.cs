@@ -3472,7 +3472,7 @@ public sealed class FleetServerCard
     [JsonPropertyName("requests_waiting_for_threads")] public long? RequestsWaitingForThreads { get; init; }
     [JsonPropertyName("threads_severity")] public HealthSeverity ThreadsSeverity { get; init; }
 
-    /* #12095: a PostgreSQL target has no worker-thread block, so the card carries its connection and uptime readings here. All six
+    /* #12095: a PostgreSQL target has no worker-thread block, so the card carries its connection and uptime readings here. All seven
        PostgreSQL fields are null on a SQL Server card and left out of its JSON, so that card is unchanged. */
 
     /// <summary>PostgreSQL only: backends attached to a database at the newest <c>pg_database_stats</c> sample (the count
