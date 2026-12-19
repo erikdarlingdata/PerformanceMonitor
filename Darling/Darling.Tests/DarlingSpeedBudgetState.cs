@@ -838,6 +838,13 @@ internal sealed class DarlingSpeedBudgetState : IDarlingSeedPhases
             var tick = await PgIoStatsHourlyBuilder.RunTickAsync(source, endUtc, _logger, ct);
             return tick.Deferred > 0 && tick.Built > 0;
         });
+        /* #12181: the stored text stamp first, as the service runs it: a seeded server has no done key, so the rollup holds its older hours (Held, not Deferred,
+           so the loop below would end after one tick without them) until the stamp writes the key. The seed's text rows are already stamped, so this writes keys only. */
+        await LoopAsync("pg_statement_text_stamp", async () =>
+        {
+            var tick = await PgStatementTextStamp.RunTickAsync(source, _logger, ct);
+            return tick.Left > 0;
+        });
         await LoopAsync("pg_statement_fingerprint_hourly", async () =>
         {
             var tick = await PgStatementFingerprintHourlyBuilder.RunTickAsync(source, endUtc, _logger, ct);

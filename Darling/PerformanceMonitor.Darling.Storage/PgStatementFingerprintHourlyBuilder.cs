@@ -33,7 +33,8 @@ namespace PerformanceMonitor.Darling.Storage;
 /// back to the fill floor, the oldest raw row but no earlier than <see cref="FillDays"/> back. The per-tick budget ends all three.</para>
 ///
 /// <para><b>Why every tick rebuilds the last hours.</b> The fingerprint of a statement comes from the text table, which the hourly text fetch fills after
-/// the stats of the same hour (and, for rows older than V371, at the first fetch after the upgrade). The last <see cref="RebuildHours"/> built hours are
+/// the stats of the same hour. The rows stored before V371 are stamped by <see cref="PgStatementTextStamp"/> on the maintenance tick, and a server's
+/// older hours are built only after that (see <see cref="ServersSql"/>). The last <see cref="RebuildHours"/> built hours are
 /// rebuilt on every tick, in one transaction (commit both or neither), so a text that arrives within that span moves its hour's rows from the NULL
 /// fingerprint to the real one. A text that arrives later leaves the hour's rows under NULL, counted as withheld by the read.</para>
 /// </summary>
@@ -64,20 +65,21 @@ public static class PgStatementFingerprintHourlyBuilder
 
     private static readonly string StatementTimeoutSql = $"SET LOCAL statement_timeout = '{BuildStatementTimeoutSeconds}s'";
 
+    /// <summary>The older hours of a server wait for its stored text stamp (#12181) for this long after V371 was applied, then are built whatever the stamp did.</summary>
+    public const int StampWaitHours = 6;
+
     /// <summary>
-    /// The enabled servers: server_id, the oldest raw time, first_hour and built_through of the state row (NULL when none), and whether the server's
-    /// text rows have been through a fetch that writes fingerprints (#12172). That is so when a text row has a fingerprint, or when the server's text
-    /// fetch marker (<see cref="PgStatementText.FetchMarkerStateKey"/>, written after a successful upsert) is later than the time V371 was applied,
-    /// because a fetch that began after V371 stamped every text it returned. Both times are naive UTC. The fingerprint probe is an index only scan of
-    /// the partial fingerprint index, filtered on server_id, that stops at a server's first row.
+    /// The enabled servers: server_id, the oldest raw time, first_hour and built_through of the state row (NULL when none), and whether the server is
+    /// ready for the older hours (#12181). It is when the stored text stamp finished (<see cref="PgStatementText.StoredTextStampedStateKey"/>, key
+    /// existence only), or when V371 was applied at or before `$1`, the tick's time less <see cref="StampWaitHours"/> (naive UTC), so a store that cannot
+    /// finish the stamp does not hold the fill for ever.
     /// </summary>
     public static readonly string ServersSql = FormattableString.Invariant($"""
 SELECT sv.server_id, (SELECT min(t.collection_time) FROM collect.pg_statement_stats AS t WHERE t.server_id = sv.server_id),
        st.first_hour, st.built_through,
-       COALESCE((SELECT m.state_value::timestamp FROM collect.collector_state AS m
-                 WHERE m.server_id = sv.server_id AND m.collector_name = '{PgStatementText.CollectorName}' AND m.state_key = '{PgStatementText.FetchMarkerStateKey}')
-                > (SELECT v.applied_at FROM collect.darling_schema_version AS v WHERE v.version = {PgStatementFingerprint.Version}), FALSE)
-       OR EXISTS (SELECT 1 FROM collect.pg_statement_text AS x WHERE x.server_id = sv.server_id AND x.statement_fingerprint IS NOT NULL)
+       EXISTS (SELECT 1 FROM collect.collector_state AS m
+               WHERE m.server_id = sv.server_id AND m.collector_name = '{PgStatementText.CollectorName}' AND m.state_key = '{PgStatementText.StoredTextStampedStateKey}')
+       OR COALESCE((SELECT v.applied_at FROM collect.darling_schema_version AS v WHERE v.version = {PgStatementFingerprint.Version}) <= $1::timestamp, FALSE)
 FROM collect.servers AS sv
 LEFT JOIN collect.pg_statement_fingerprint_hourly_state AS st ON st.server_id = sv.server_id
 WHERE sv.is_enabled
@@ -110,8 +112,8 @@ DELETE FROM collect.pg_statement_fingerprint_hourly WHERE server_id IN (SELECT s
     /// <summary>The retention prune (`$1` the cutoff, naive UTC): rollup rows older than the raw table's retention.</summary>
     public const string PruneSql = "DELETE FROM collect.pg_statement_fingerprint_hourly WHERE hour_start < date_trunc('hour', $1::timestamp);";
 
-    /// <summary>What one tick did.</summary>
-    public readonly record struct TickResult(int Built, int Failed, int Skipped, int Deferred);
+    /// <summary>What one tick did. Deferred counts hours the tick's time budget did not reach, Held the older hours of servers that wait for the stored text stamp (#12181).</summary>
+    public readonly record struct TickResult(int Built, int Failed, int Skipped, int Deferred, int Held);
 
     private static DateTime Unspecified(DateTime value) => DateTime.SpecifyKind(value, DateTimeKind.Unspecified);
 
@@ -180,8 +182,8 @@ DELETE FROM collect.pg_statement_fingerprint_hourly WHERE server_id IN (SELECT s
 
     /// <summary>
     /// One server's place in a tick: the oldest hour the fill may reach, the built block [first_hour, built_through) as the tick has moved it, and whether
-    /// passes 2 and 3 may build its older hours (#12172): the hours are grouped by the fingerprint on the server's text rows, so an older hour built before
-    /// the first fetch after V371 is stored under the NULL fingerprint and only the last <see cref="RebuildHours"/> built hours are ever rebuilt (see <see cref="ServersSql"/>).
+    /// passes 2 and 3 may build its older hours (#12172, #12181): the hours are grouped by the fingerprint on the server's text rows, so an older hour built
+    /// before those rows are stamped is stored under the NULL fingerprint and only the last <see cref="RebuildHours"/> built hours are ever rebuilt (see <see cref="ServersSql"/>).
     /// </summary>
     private sealed class ServerFill(int serverId, DateTime floor, DateTime? firstHour, DateTime? builtThrough, bool ready)
     {
@@ -199,6 +201,7 @@ DELETE FROM collect.pg_statement_fingerprint_hourly WHERE server_id IN (SELECT s
         public int Failed;
         public int Skipped;
         public int Deferred;
+        public int Held;
     }
 
     /// <summary>
@@ -238,7 +241,7 @@ DELETE FROM collect.pg_statement_fingerprint_hourly WHERE server_id IN (SELECT s
     /// <summary>
     /// One tick: drop disabled servers' rows, then three passes over the enabled servers (#12050). (1) The newest closed hour of a server with no built
     /// block, or the hours after its block's end (less <see cref="RebuildHours"/>) in order. (2) Older hours, newest first, back to <see cref="RecentHours"/>
-    /// before the newest closed hour. (3) Older hours back to the fill floor. Passes 2 and 3 skip a server until its text rows have been through a fetch that writes fingerprints (#12172, see <see cref="ServersSql"/>).
+    /// before the newest closed hour. (3) Older hours back to the fill floor. Passes 2 and 3 skip a server until its stored text is stamped (#12181, see <see cref="ServersSql"/>) and count its unbuilt hours as held.
     /// Every batch is one hour (the rebuild span aside) in one transaction with its block move, so a tick that ends anywhere, or a service that stops, leaves a block with no unbuilt hour in it, and the next tick resumes at its
     /// edges. The tick's time budget ends every pass; a server that is not reached in one pass is reached in the next tick, and the earlier passes
     /// run first, so a slow server cannot keep another server's recent hours from being built.
@@ -268,7 +271,11 @@ DELETE FROM collect.pg_statement_fingerprint_hourly WHERE server_id IN (SELECT s
         }
 
         var servers = new List<ServerFill>();
-        await using (var list = new NpgsqlCommand(ServersSql, connection) { CommandTimeout = CommandTimeoutSeconds })
+        await using (var list = new NpgsqlCommand(ServersSql, connection)
+        {
+            CommandTimeout = CommandTimeoutSeconds,
+            Parameters = { new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = Unspecified(nowUtc.AddHours(-StampWaitHours)) } },
+        })
         await using (var reader = await list.ExecuteReaderAsync(cancellationToken))
         {
             while (await reader.ReadAsync(cancellationToken))
@@ -350,13 +357,13 @@ DELETE FROM collect.pg_statement_fingerprint_hourly WHERE server_id IN (SELECT s
                     continue;
                 }
 
-                /* #12172: a server whose text rows have not been through a fetch that writes fingerprints is not filled backwards. Its unbuilt hours are counted
-                   as deferred once, in pass 3, the way a server the budget did not reach is. */
+                /* #12181: a server whose stored text is not stamped (no done key, V371 applied less than StampWaitHours ago) is not filled backwards.
+                   Its unbuilt hours are counted as held, once, in pass 3, apart from the hours the budget did not reach. */
                 if (!server.Ready)
                 {
                     if (lastPass && blockFirstHour > server.Floor)
                     {
-                        counts.Deferred += (int)(blockFirstHour - server.Floor).TotalHours;
+                        counts.Held += (int)(blockFirstHour - server.Floor).TotalHours;
                     }
 
                     continue;
@@ -383,7 +390,7 @@ DELETE FROM collect.pg_statement_fingerprint_hourly WHERE server_id IN (SELECT s
             }
         }
 
-        logger.LogInformation("PostgreSQL statement fingerprint hourly rollup: built {Built} hour(s), failed {Failed}, skipped {Skipped}, deferred {Deferred}", counts.Built, counts.Failed, counts.Skipped, counts.Deferred);
-        return new TickResult(counts.Built, counts.Failed, counts.Skipped, counts.Deferred);
+        logger.LogInformation("PostgreSQL statement fingerprint hourly rollup: built {Built} hour(s), failed {Failed}, skipped {Skipped}, deferred {Deferred}, held {Held}", counts.Built, counts.Failed, counts.Skipped, counts.Deferred, counts.Held);
+        return new TickResult(counts.Built, counts.Failed, counts.Skipped, counts.Deferred, counts.Held);
     }
 }

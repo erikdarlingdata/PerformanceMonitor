@@ -228,8 +228,9 @@ VALUES ({System.Threading.Interlocked.Increment(ref _collectionId)}, '{at:yyyy-M
         await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
         await SeedServersAsync(store, ct);
 
-        /* Another statement's text is stored, so the server has been through a fetch that writes fingerprints and its older hours are built on the first tick (#12172). */
+        /* Another statement's text is stored and the stamp has run, so the server has its done key and its older hours are built on the first tick (#12181). */
         await WriteTextAsync(postgres, 1, [999], ["SELECT 1"], H, ct);
+        await StampStoredTextAsync(postgres, ct);
         await StatAsync(store, 1, 101, 5, "tenant_a", H.AddMinutes(10), 10, 10, 100, ct);
         var tickOne = H.AddHours(2).AddMinutes(10);
         await PgStatementFingerprintHourlyBuilder.RunTickAsync(postgres, tickOne, NullLogger.Instance, ct);
@@ -253,6 +254,7 @@ VALUES ({System.Threading.Interlocked.Increment(ref _collectionId)}, '{at:yyyy-M
     {
         await SeedServersAsync(store, ct);
         await WriteTextAsync(postgres, 1, [101], [Shared], H, ct);
+        await StampStoredTextAsync(postgres, ct);
         await ExecAsync(store, FormattableString.Invariant($@"INSERT INTO collect.pg_statement_stats
     (collection_id, collection_time, server_id, server_name, queryid, database_id, user_id, toplevel, calls, total_exec_time_ms, rows_returned,
      delta_calls, delta_total_exec_time_ms, delta_rows, database_name)
@@ -393,31 +395,32 @@ FROM generate_series(1, 30) AS g"), ct);
         Assert.Equal(0, covered.GetProperty("servers_rollup_not_built").GetInt32());
     }
 
-    /// <summary>The store right after V371: the text rows are there, no fetch has run since, and none has a fingerprint yet.</summary>
+    /// <summary>The store right after V371: the text rows are there, none has a fingerprint and no server has its done key.</summary>
     private static async Task ClearFingerprintsAsync(NpgsqlConnection store, CancellationToken ct)
     {
         await ExecAsync(store, "UPDATE collect.pg_statement_text SET statement_fingerprint = NULL", ct);
         await ExecAsync(store, "DELETE FROM collect.collector_state WHERE collector_name = '" + PgStatementText.CollectorName + "'", ct);
     }
 
-    /// <summary>When the store applied the fingerprint rung: the time a text fetch has to be later than to have stamped its texts.</summary>
-    private static async Task<DateTime> FingerprintRungAppliedAtAsync(NpgsqlConnection store, CancellationToken ct)
+    /// <summary>The store after the stamp has run: every stored text row has its fingerprint and every server has its done key.</summary>
+    private static Task StampStoredTextAsync(NpgsqlDataSource postgres, CancellationToken ct) =>
+        PgStatementTextStamp.RunTickAsync(postgres, NullLogger.Instance, ct);
+
+    /// <summary>Sets the time the store applied the fingerprint rung, which the builder reads against the tick's time (<see cref="PgStatementFingerprintHourlyBuilder.StampWaitHours"/>).</summary>
+    private static async Task SetFingerprintRungAppliedAtAsync(NpgsqlConnection store, DateTime appliedAt, CancellationToken ct)
     {
-        await using var command = new NpgsqlCommand("SELECT applied_at FROM collect.darling_schema_version WHERE version = $1", store);
+        await using var command = new NpgsqlCommand("UPDATE collect.darling_schema_version SET applied_at = $1 WHERE version = $2", store);
+        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Timestamp, Value = appliedAt });
         command.Parameters.AddWithValue(PgStatementFingerprint.Version);
-        return (DateTime)(await command.ExecuteScalarAsync(ct))!;
+        Assert.Equal(1, await command.ExecuteNonQueryAsync(ct));
     }
 
-    /// <summary>A text fetch that began at <paramref name="at"/> and returned only a withheld statement: its marker is written and no text row gets a fingerprint.</summary>
-    private static Task WriteWithheldFetchAsync(NpgsqlDataSource postgres, DateTime at, CancellationToken ct) =>
-        WriteTextAsync(postgres, 1, [999], [PgSensitiveStatementFilter.PlaceholderText], at, ct);
-
     /// <summary>
-    /// #12172: the first tick after the upgrade runs before the first text fetch, so it builds the newest hour only. The older hours wait for a fetch
-    /// that writes the fingerprints, and are then built under the fingerprint, not under NULL.
+    /// #12181: the first tick after the upgrade has no done key and the rung is recent, so it builds the newest hour only and holds the older hours
+    /// (counted as held, not deferred). They are built under the fingerprint once the stamp has run.
     /// </summary>
     [Fact]
-    public async Task TheOlderHours_WaitForTheFetchThatWritesFingerprints_AndAreThenBuiltUnderThem()
+    public async Task TheOlderHours_AreHeldUntilTheStampFinishes_AndAreThenBuiltUnderTheFingerprint()
     {
         Assert.SkipWhen(string.IsNullOrEmpty(BaseConnectionString), SkipText);
         var ct = TestContext.Current.CancellationToken;
@@ -426,27 +429,30 @@ FROM generate_series(1, 30) AS g"), ct);
         await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
         await SeedThirtyHoursAsync(store, postgres, ct);
         await ClearFingerprintsAsync(store, ct);
+        await SetFingerprintRungAppliedAtAsync(store, Now.AddHours(-1), ct);
 
-        await PgStatementFingerprintHourlyBuilder.RunTickAsync(postgres, Now, NullLogger.Instance, ct);
+        var held = await PgStatementFingerprintHourlyBuilder.RunTickAsync(postgres, Now, NullLogger.Instance, ct);
         var (heldFirst, _) = await BlockAsync(store, ct);
         Assert.Equal(Ceiling.AddHours(-1), heldFirst);
+        Assert.Equal(29, held.Held);
+        Assert.Equal(0, held.Deferred);
 
-        /* The fetch writes the fingerprint of the stored text, and the next tick fills the older hours. */
-        await WriteTextAsync(postgres, 1, [101], [Shared], Now, ct);
-        await PgStatementFingerprintHourlyBuilder.RunTickAsync(postgres, Now.AddHours(1), NullLogger.Instance, ct);
+        await StampStoredTextAsync(postgres, ct);
+        var filled = await PgStatementFingerprintHourlyBuilder.RunTickAsync(postgres, Now.AddHours(1), NullLogger.Instance, ct);
 
         var (filledFirst, _) = await BlockAsync(store, ct);
         Assert.Equal(Ceiling.AddHours(-30), filledFirst);
+        Assert.Equal(0, filled.Held);
         Assert.Equal(0, await CountAsync(store, "SELECT count(*) FROM collect.pg_statement_fingerprint_hourly WHERE statement_fingerprint IS NULL", ct));
         Assert.Equal(62, await CountAsync(store, "SELECT sum(calls) FROM collect.pg_statement_fingerprint_hourly WHERE statement_fingerprint = '" + Sha256(Shared) + "'", ct));
     }
 
     /// <summary>
-    /// #12172: a fetch that began after the fingerprint rung and returned only withheld statements stamps no text, but it is a completed text fetch, so it
-    /// opens the older hours. They are built under the NULL fingerprint, which is all those texts have.
+    /// #12181: a server with some stamped text rows and no done key is still held while the rung is recent. A stamped row says the fetch has seen
+    /// that statement again, not that the rows it never sees again are stamped.
     /// </summary>
     [Fact]
-    public async Task ACompletedTextFetchAfterTheFingerprintRung_OpensTheOlderHours_WithNoTextStamped()
+    public async Task APartlyStampedServer_WithNoDoneKey_IsHeld()
     {
         Assert.SkipWhen(string.IsNullOrEmpty(BaseConnectionString), SkipText);
         var ct = TestContext.Current.CancellationToken;
@@ -455,32 +461,59 @@ FROM generate_series(1, 30) AS g"), ct);
         await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
         await SeedThirtyHoursAsync(store, postgres, ct);
         await ClearFingerprintsAsync(store, ct);
+        await SetFingerprintRungAppliedAtAsync(store, Now.AddHours(-1), ct);
 
-        await PgStatementFingerprintHourlyBuilder.RunTickAsync(postgres, Now, NullLogger.Instance, ct);
+        /* The fetch sees one statement again and stamps it, and writes its own marker. The stored row of the other statement stays NULL. */
+        await WriteTextAsync(postgres, 1, [999], ["SELECT 1"], Now, ct);
+        Assert.Equal(1, await CountAsync(store, "SELECT count(*) FROM collect.pg_statement_text WHERE statement_fingerprint IS NOT NULL", ct));
+        Assert.Equal(1, await CountAsync(store, "SELECT count(*) FROM collect.pg_statement_text WHERE statement_fingerprint IS NULL", ct));
+
+        var held = await PgStatementFingerprintHourlyBuilder.RunTickAsync(postgres, Now, NullLogger.Instance, ct);
+
         var (heldFirst, _) = await BlockAsync(store, ct);
         Assert.Equal(Ceiling.AddHours(-1), heldFirst);
-
-        await WriteWithheldFetchAsync(postgres, (await FingerprintRungAppliedAtAsync(store, ct)).AddMinutes(1), ct);
-        Assert.Equal(0, await CountAsync(store, "SELECT count(*) FROM collect.pg_statement_text WHERE statement_fingerprint IS NOT NULL", ct));
-        await PgStatementFingerprintHourlyBuilder.RunTickAsync(postgres, Now.AddHours(1), NullLogger.Instance, ct);
-
-        var (filledFirst, _) = await BlockAsync(store, ct);
-        Assert.Equal(Ceiling.AddHours(-30), filledFirst);
-        Assert.Equal(62, await CountAsync(store, "SELECT sum(calls) FROM collect.pg_statement_fingerprint_hourly WHERE statement_fingerprint IS NULL", ct));
+        Assert.Equal(29, held.Held);
     }
 
     /// <summary>
-    /// Ticks once an hour until the built block spans more than the rebuild hours (the span at which the older hours were once built whatever the fetch
-    /// did), and asserts the older hours stay unbuilt. The last tick reports them as deferred.
+    /// #12181: a store that has not finished the stamp does not hold the fill for ever. The rung was applied more than the wait before the tick, so the
+    /// older hours are built with no key, under the NULL fingerprint the unstamped text has.
     /// </summary>
-    private static async Task AssertTheOlderHoursStayHeldAsync(Func<NpgsqlConnection, NpgsqlDataSource, CancellationToken, Task> fetchBeforeTheTicks, CancellationToken ct)
+    [Fact]
+    public async Task TheOlderHours_AreBuiltWithNoDoneKey_WhenTheRungWasAppliedMoreThanTheWaitBeforeTheTick()
     {
+        Assert.SkipWhen(string.IsNullOrEmpty(BaseConnectionString), SkipText);
+        var ct = TestContext.Current.CancellationToken;
         await using var scratch = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct, emptyStore: true);
         await using var store = await OpenStoreAsync(scratch, ct);
         await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
         await SeedThirtyHoursAsync(store, postgres, ct);
         await ClearFingerprintsAsync(store, ct);
-        await fetchBeforeTheTicks(store, postgres, ct);
+        await SetFingerprintRungAppliedAtAsync(store, Now.AddHours(-(PgStatementFingerprintHourlyBuilder.StampWaitHours + 1)), ct);
+
+        var tick = await PgStatementFingerprintHourlyBuilder.RunTickAsync(postgres, Now, NullLogger.Instance, ct);
+
+        var (filledFirst, _) = await BlockAsync(store, ct);
+        Assert.Equal(Ceiling.AddHours(-30), filledFirst);
+        Assert.Equal(0, tick.Held);
+        Assert.Equal(60, await CountAsync(store, "SELECT sum(calls) FROM collect.pg_statement_fingerprint_hourly WHERE statement_fingerprint IS NULL", ct));
+    }
+
+    /// <summary>
+    /// #12181: with the rung recent and no done key, ticks once an hour until the built block spans more than the rebuild hours, and the older hours stay
+    /// unbuilt however many hours the block spans. The last tick counts them as held, not deferred.
+    /// </summary>
+    [Fact]
+    public async Task TheOlderHours_StayHeld_HoweverManyHoursTheBlockSpans_WhileTheStampHasNotFinished()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(BaseConnectionString), SkipText);
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct, emptyStore: true);
+        await using var store = await OpenStoreAsync(scratch, ct);
+        await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
+        await SeedThirtyHoursAsync(store, postgres, ct);
+        await ClearFingerprintsAsync(store, ct);
+        await SetFingerprintRungAppliedAtAsync(store, Now.AddHours(-1), ct);
 
         var last = default(PgStatementFingerprintHourlyBuilder.TickResult);
         for (var tick = 0; tick <= PgStatementFingerprintHourlyBuilder.RebuildHours + 1; tick++)
@@ -491,24 +524,7 @@ FROM generate_series(1, 30) AS g"), ct);
         var (heldFirst, heldThrough) = await BlockAsync(store, ct);
         Assert.True(heldThrough - heldFirst > TimeSpan.FromHours(PgStatementFingerprintHourlyBuilder.RebuildHours));
         Assert.Equal(Ceiling.AddHours(-1), heldFirst);
-        Assert.Equal(29, last.Deferred);
-    }
-
-    /// <summary>#12172: no text fetch has completed since the fingerprint rung, so the older hours stay held however many hours the block spans.</summary>
-    [Fact]
-    public async Task TheOlderHours_StayHeld_WhileNoTextFetchHasCompleted()
-    {
-        Assert.SkipWhen(string.IsNullOrEmpty(BaseConnectionString), SkipText);
-        await AssertTheOlderHoursStayHeldAsync((_, _, _) => Task.CompletedTask, TestContext.Current.CancellationToken);
-    }
-
-    /// <summary>#12172: the only text fetch on record finished before the fingerprint rung, so it stamped nothing and the older hours stay held.</summary>
-    [Fact]
-    public async Task TheOlderHours_StayHeld_WhenTheLastTextFetchPredatesTheFingerprintRung()
-    {
-        Assert.SkipWhen(string.IsNullOrEmpty(BaseConnectionString), SkipText);
-        await AssertTheOlderHoursStayHeldAsync(
-            async (store, postgres, ct) => await WriteWithheldFetchAsync(postgres, (await FingerprintRungAppliedAtAsync(store, ct)).AddMinutes(-1), ct),
-            TestContext.Current.CancellationToken);
+        Assert.Equal(29, last.Held);
+        Assert.Equal(0, last.Deferred);
     }
 }
