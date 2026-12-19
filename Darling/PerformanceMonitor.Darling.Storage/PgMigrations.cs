@@ -4355,6 +4355,8 @@ END $$;";
         new Migration(PgStandbyStatsTable.Version, "pg-standby-stats", PgStandbyStatsTable.MigrationSql),
         /* V376 (#12100): collect.pg_host_stats, a new empty plain table with its (server, time) index. Nothing is scanned and no existing table is altered. An older build never reads or writes it, so a rollback reads nothing differently. */
         new Migration(PgHostStatsTable.Version, "pg-host-stats", PgHostStatsTable.MigrationSql),
+        /* V377 (#12106): collect.pg_write_stats.timeline_id and in_recovery, two nullable columns with no default and no backfill, a catalog change only. An older build writes its own column list and leaves them NULL, so a rollback reads nothing differently. */
+        new Migration(PgWriteStatsTimeline.Version, "pg-write-stats-timeline", PgWriteStatsTimeline.MigrationSql),
         /* V387 (#12189): config.pg_server_certificate, a new empty table with one row per server. Nothing is scanned and no existing table is altered. An older build never reads or writes it, so a rollback reads nothing differently. */
         new Migration(PgServerCertificateTable.Version, "pg-server-certificate", PgServerCertificateTable.MigrationSql),
     };
@@ -9511,7 +9513,9 @@ CREATE TABLE IF NOT EXISTS collect.pg_write_stats (
     wal_write_time_ms double precision,
     wal_sync_time_ms double precision,
     wal_stats_reset timestamp,
-    postmaster_start_time timestamp
+    postmaster_start_time timestamp,
+    timeline_id integer,
+    in_recovery boolean
 );
 
 CREATE INDEX IF NOT EXISTS idx_pg_write_stats_time
