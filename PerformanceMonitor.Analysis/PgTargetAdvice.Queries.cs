@@ -368,9 +368,15 @@ public static partial class PgTargetAdvice
             : string.Empty;
 
         return new AdviceBlock(
-            Headline: $"{database} runs one statement {ratio} times slower than the median database",
-            Investigation:
-                $"Statement fingerprint {fingerprint} averaged {Figure(SlowerDatabaseFinding.MeanExecMsKey).ToString("#,0.###", CultureInfo.InvariantCulture)} ms " +
+            Headline: fact is null
+                ? "One database runs one statement much slower than the median database"
+                : $"{database} runs one statement {ratio} times slower than the median database",
+            Investigation: fact is null
+                /* #12150: with no fact there is no ratio, fingerprint, time, call count or bar to state. */
+                ? "A statement with the same text averages much longer per call in one database than the median across the servers and databases that ran it. " +
+                  "The statement text is the same everywhere, so the difference is in what that database holds or how it plans the statement: " +
+                  "stale statistics, a missing index or bloat. The figures were not stored with this finding: the fleet read `get_query_fleet_summary` shows every entry for the statement."
+                : $"Statement fingerprint {fingerprint} averaged {Figure(SlowerDatabaseFinding.MeanExecMsKey).ToString("#,0.###", CultureInfo.InvariantCulture)} ms " +
                 $"a call over {Figure(SlowerDatabaseFinding.CallsKey).ToString("#,0", CultureInfo.InvariantCulture)} calls in {database}, against a median of " +
                 $"{Figure(SlowerDatabaseFinding.MedianMeanExecMsKey).ToString("#,0.###", CultureInfo.InvariantCulture)} ms across " +
                 $"{Figure(SlowerDatabaseFinding.ComparedEntriesKey).ToString("#,0", CultureInfo.InvariantCulture)} server and database entries that ran it.{others} " +
@@ -378,7 +384,7 @@ public static partial class PgTargetAdvice
                 "stale statistics, a missing index or bloat. The bars are " + minRatio + " times the median mean and " + minCalls.ToString("#,0", CultureInfo.InvariantCulture) +
                 " calls on each side, chosen, not measured. The fleet read `get_query_fleet_summary` with this fingerprint shows every entry beside it.",
             Remediation:
-                $"Compare {database} with a database that runs the statement at the median. Plans: `get_pg_plans` for this statement in both, to see whether " +
+                $"Compare {(fact is null ? "the slow database" : database)} with a database that runs the statement at the median. Plans: `get_pg_plans` for this statement in both, to see whether " +
                 "the slow one chose another plan shape or another join order. Bloat: `get_pg_table_bloat` for the tables the statement reads, in the slow " +
                 "database. Statistics freshness: `get_pg_autovacuum_health` for the last analyze and the analyze backlog on those tables in the slow database " +
                 "(and `get_pg_column_stats` for what the planner holds). Then fix the one that differs: `ANALYZE` the tables, add the index the other " +
