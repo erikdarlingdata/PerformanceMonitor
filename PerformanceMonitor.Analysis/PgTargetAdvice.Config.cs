@@ -296,9 +296,6 @@ public static partial class PgTargetAdvice
     private static double? Figure(RankedObject o, string key) =>
         o.Figures is not null && o.Figures.TryGetValue(key, out var v) ? v : null;
 
-    private static string Plural(double count, string one, string many) =>
-        count == 1 ? $"1 {one}" : $"{count.ToString("0", CultureInfo.InvariantCulture)} {many}";
-
     private static AdviceBlock ComposeDuplicateIndex(IReadOnlyDictionary<string, Fact> facts)
     {
         facts.TryGetValue(PgTargetFactKeys.DuplicateIndex, out var fact);
