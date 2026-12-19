@@ -229,8 +229,8 @@ VALUES ($1, $2, 912137, 'idxgap-srv', 'appdb', 'public', 'orders', $3, $4, 0, 0,
         await RunAsync(now.AddHours(-60), "SUCCESS", null);
         Assert.Equal("unavailable", await StatusAsync());
 
-        /* A clean run in the window with no finding stored: the collector looked and found nothing. */
-        await RunAsync(now.AddHours(-5), "SUCCESS", null);
+        /* A clean run in the window with no finding stored: the collector looked and found nothing. It is the server's newest collection, so the server is not offline. */
+        await RunAsync(now.AddMinutes(-1), "SUCCESS", null);
         Assert.Equal("empty", await StatusAsync());
     }
 }

@@ -314,12 +314,12 @@ GROUP BY database_name, schema_name, table_name";
         while (await reader.ReadAsync(context.CancellationToken))
         {
             /* A table with a single sample has no difference: every sum is NULL and it has no rate. */
-            if (reader.IsDBNull(3) || reader.IsDBNull(4) || reader.IsDBNull(5) || reader.IsDBNull(8))
+            if (reader.IsDBNull(3) || reader.IsDBNull(4) || reader.IsDBNull(5) || reader.IsDBNull(7))
                 continue;
             rates[PgIndexGapsFinding.TableKey(
                 reader.IsDBNull(0) ? null : reader.GetString(0), reader.IsDBNull(1) ? null : reader.GetString(1), reader.IsDBNull(2) ? null : reader.GetString(2))] =
                 new PgIndexGapsFinding.TableRate(
-                    reader.GetInt64(3), reader.GetInt64(4), reader.GetInt64(5), reader.IsDBNull(6) ? 0 : reader.GetInt64(6), reader.GetDouble(8));
+                    reader.GetInt64(3), reader.GetInt64(4), reader.GetInt64(5), reader.IsDBNull(6) ? 0 : reader.GetInt64(6), reader.GetDouble(7));
         }
     }
 }
