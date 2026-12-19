@@ -48,8 +48,12 @@ public enum RollupRuleKind
 /// cref="RollupRuleKind.CountFalse"/> and <see cref="RollupRuleKind.ArgMaxBy"/>, entries may be
 /// `"column=alias"` to pin an output name that doesn't follow the `<column>_<suffix>`
 /// convention; <see cref="RollupRuleKind.ArgMaxBy"/>'s first entry is the order column instead
-/// of a `column=alias` pair.</summary>
-public sealed record RollupRule(RollupRuleKind Kind, IReadOnlyList<string> Columns);
+/// of a `column=alias` pair.
+/// <paramref name="AbsentColumnType"/> marks a late-added rule (#12053): its columns are not required of the store's
+/// shape. <see cref="HourlyRollupExporter"/> adds the ones a store lacks to `raw` as NULL columns of this DuckDB type, so
+/// an Exporter run against a store that has not reached the schema version that added them still exports the table, with
+/// those columns NULL, instead of failing it.</summary>
+public sealed record RollupRule(RollupRuleKind Kind, IReadOnlyList<string> Columns, string? AbsentColumnType = null);
 
 /// <summary>
 /// One hourly rollup: the output table name, the source table it reads (informational --
@@ -337,8 +341,10 @@ public static class RollupSql
                     new(RollupRuleKind.Counter, ["xact_commit", "xact_rollback", "blks_read", "blks_hit", "temp_files", "temp_bytes", "deadlocks"]),
                     // #12053 (V367): the collector fills these on one capture in fifteen minutes and writes NULL on the others, so each step
                     // is taken between the key's filled samples (Build's lag skips NULLs), and a pre-14 server's session group stays NULL.
-                    new(RollupRuleKind.Counter, ["conflicts", "checksum_failures", "tup_returned", "tup_fetched", "tup_inserted", "tup_updated", "tup_deleted",
-                        "session_time", "active_time", "idle_in_transaction_time", "sessions", "sessions_abandoned", "sessions_fatal", "sessions_killed"]),
+                    // A store below that rung lacks them, and the export must still run there: AbsentColumnType makes them NULL columns.
+                    new(RollupRuleKind.Counter, ["conflicts", "checksum_failures", "tup_returned", "tup_fetched", "tup_inserted", "tup_updated", "tup_deleted"], AbsentColumnType: "BIGINT"),
+                    new(RollupRuleKind.Counter, ["session_time", "active_time", "idle_in_transaction_time"], AbsentColumnType: "DOUBLE"),
+                    new(RollupRuleKind.Counter, ["sessions", "sessions_abandoned", "sessions_fatal", "sessions_killed"], AbsentColumnType: "BIGINT"),
                     new(RollupRuleKind.Gauge, ["numbackends"]),
                     new(RollupRuleKind.Last, ["stats_reset"]),
                 ]),

@@ -315,6 +315,33 @@ public class HourlyRollupExporterTests
     }
 
     [Fact]
+    public async Task A_store_below_the_session_counter_rung_still_exports_the_hourly_table_with_those_columns_null()
+    {
+        // #12059 review: the fourteen counters #12053 added are not on a store that has not reached that rung (the Exporter upgraded
+        // before the service). The table must still export, the old counters rolled as before and the new ones NULL.
+        var hour = new DateTime(2026, 9, 27, 3, 0, 0, DateTimeKind.Unspecified);
+        var oldNames = DatabaseStatsColumns.Take(DatabaseStatsColumns.Length - 14).ToArray();
+        var oldTypes = DatabaseStatsPgTypes.Take(DatabaseStatsPgTypes.Length - 14).ToArray();
+        var oldRows = CounterRows(hour, withSampleBeforeWindow: true).Select(r => r.Take(oldNames.Length).ToArray()).ToList();
+        var reader = new FakeDbDataReader(oldNames, oldTypes, oldRows);
+        var outDir = NewOutDir();
+        var spec = RollupSql.Specs["pg_database_stats_hourly"];
+
+        var result = await HourlyRollupExporter.ExportAsync(
+            spec, "store_a", outDir, hour, hour.AddHours(1),
+            _ => Task.FromResult<DbDataReader>(reader), CancellationToken.None);
+
+        var absolute = Path.Combine(outDir, "store_a", result.Part.RelativePath.Replace('/', Path.DirectorySeparatorChar));
+        const string theHour = "database_name = 'db1' AND hour = TIMESTAMP '2026-09-27 03:00:00'";
+        Assert.Equal(1060L, Convert.ToInt64(await Scalar(absolute, "xact_commit_last", theHour)));
+        Assert.Equal(60L, Convert.ToInt64(await Scalar(absolute, "xact_commit_delta_hour_bridged", theHour)));
+        foreach (var column in new[] { "sessions_last", "session_time_first", "tup_returned_delta_in_hour", "checksum_failures_delta_hour_bridged" })
+        {
+            Assert.Equal(DBNull.Value, await Scalar(absolute, column, theHour));
+        }
+    }
+
+    [Fact]
     public async Task Unknown_spec_name_is_not_a_valid_call()
     {
         // HourlyRollupExporter always takes a resolved RollupSpec (the caller resolves it via RollupSql.Specs);

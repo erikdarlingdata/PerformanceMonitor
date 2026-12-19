@@ -301,7 +301,9 @@ ORDER BY d.datname";
        limit of about 10 percent. A NULL column costs only its null-bitmap bit, so the other captures write NULL.
        The collection_time each target last filled them is kept here, in memory, so the first capture after a start
        fills them too. The counters are cumulative, so a read that differences the filled rows loses nothing but
-       resolution. A host restart or a second service only adds a fill, never loses one. */
+       resolution. A host restart or a second service only adds a fill. The fill is claimed when the
+       capture is read, before the store write, so a write that fails (or a cycle abandoned after the read) loses that
+       fill until the next claim, up to FillInterval later. */
     internal static readonly TimeSpan FillInterval = TimeSpan.FromMinutes(15);
 
     private readonly ConcurrentDictionary<int, DateTime> _lastFilled = new();

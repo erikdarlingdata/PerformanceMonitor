@@ -215,8 +215,9 @@ public sealed class DarlingMcpPgDatabaseTools
         IReadOnlyList<DarlingPgDatabaseReader.PgDatabaseCounterRow>? counters = null)
     {
         var notice = windowNotice ?? McpWindowNotice.Unavailable;
-        /* Keyed by name with the shared-relations row's NULL as its own key, which a Dictionary cannot hold. */
-        var counterByName = (counters ?? []).ToDictionary(c => c.DatabaseName ?? SharedRelationsLabel, StringComparer.Ordinal);
+        /* Keyed by (IsShared, name): the shared-relations row has a NULL name, which a Dictionary cannot hold, and a database
+           may legally be named "(shared relations)", so the label alone would collide with it (#12059 review). */
+        var counterByName = (counters ?? []).ToDictionary(c => (c.DatabaseName is null, c.DatabaseName ?? string.Empty));
         var truncated = page.Rows.Count > limit;
         var rows = truncated ? page.Rows.Take(limit).ToList() : page.Rows;
 
@@ -236,7 +237,7 @@ public sealed class DarlingMcpPgDatabaseTools
             var accesses = r.BlksHit + r.BlksRead;
             double? hitPct = accesses > 0 ? Math.Round((double)r.BlksHit / accesses * 100, 2) : null;
             var transactions = r.XactCommit + r.XactRollback;
-            counterByName.TryGetValue(r.DatabaseName ?? SharedRelationsLabel, out var k);
+            counterByName.TryGetValue((r.DatabaseName is null, r.DatabaseName ?? string.Empty), out var k);
             /* A ratio of nothing is absent, never zero: a pre-14 server or a pre-V367 window has no session time. */
             double? idleInTransactionPct = k?.SessionTimeMs is > 0 && k.IdleInTransactionTimeMs is { } idleMs
                 ? Math.Round(idleMs / k.SessionTimeMs.Value * 100, 2)
