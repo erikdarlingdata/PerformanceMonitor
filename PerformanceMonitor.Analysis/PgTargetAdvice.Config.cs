@@ -158,16 +158,29 @@ public static partial class PgTargetAdvice
             if (fact is null || snapshot > 0) parts.Add("A snapshot cancel means primary vacuum removed row versions a standby query still needed");
             if (fact is null || lockCancels > 0) parts.Add((parts.Count == 0 ? "A lock cancel" : "a lock cancel") + " means replay took an ACCESS EXCLUSIVE lock (DDL, or a vacuum truncating a table) that a standby query was holding off");
             var text = string.Join(", ", parts) + ". ";
-            if (feedback is { } fb && fb > 0)
-                text += "hot_standby_feedback is already on, so a snapshot cancel points at feedback that was interrupted (a receiver reconnect, or no physical slot named in primary_slot_name) rather than at the setting. ";
-            else
-                text += "Turn on hot_standby_feedback on the standby so the primary keeps the row versions its queries need: " +
-                        "`ALTER SYSTEM SET hot_standby_feedback = on; SELECT pg_reload_conf();` (a reload, no restart). " +
-                        "Counter-objective: the primary then holds back vacuum for the standby's longest query, so its tables can bloat. ";
+            /* Feedback keeps row versions, which is what a snapshot cancel needs. A lock cancel is replay's ACCESS EXCLUSIVE lock, which feedback does not prevent, so lock cancels alone get no such line. */
+            if (fact is null || snapshot > 0)
+            {
+                if (feedback is { } fb && fb > 0)
+                    text += "hot_standby_feedback is already on, so a snapshot cancel points at feedback that was interrupted (a receiver reconnect, or no physical slot named in primary_slot_name) rather than at the setting. ";
+                else
+                    text += "Turn on hot_standby_feedback on the standby so the primary keeps the row versions its queries need: " +
+                            "`ALTER SYSTEM SET hot_standby_feedback = on; SELECT pg_reload_conf();` (a reload, no restart). " +
+                            "Counter-objective: the primary then holds back vacuum for the standby's longest query, so its tables can bloat. ";
+            }
 
             var delaysAt = Math.Max(streamingMs ?? 0, archiveMs ?? 0);
-            if (streamingMs is -1 || archiveMs is -1)
-                text += "max_standby_streaming_delay or max_standby_archive_delay is already -1 (replay waits forever), so these cancels come from something other than the delay. ";
+            if (streamingMs is -1 && archiveMs is -1)
+                text += "max_standby_streaming_delay and max_standby_archive_delay are both already -1 (replay waits forever), so these cancels come from something other than the delay. ";
+            else if (streamingMs is -1 || archiveMs is -1)
+            {
+                /* Name the one that is -1: the other still ends a wait, and may be the one to raise. */
+                var forever = streamingMs is -1 ? "max_standby_streaming_delay" : "max_standby_archive_delay";
+                var other = streamingMs is -1 ? "max_standby_archive_delay" : "max_standby_streaming_delay";
+                var otherMs = streamingMs is -1 ? archiveMs : streamingMs;
+                text += $"{forever} is already -1 (replay waits forever on WAL from that source), so a cancel while replaying it comes from something other than the delay. " +
+                        $"{other} is {(otherMs is { } o ? Math.Round(o / 1000).ToString("0", CultureInfo.InvariantCulture) + " s" : "not read")} and still cancels, so raising it is the delay change left. ";
+            }
             else if (delaysAt >= 300_000)
                 text += $"max_standby_streaming_delay is {(streamingMs is { } s ? Math.Round(s / 1000).ToString("0", CultureInfo.InvariantCulture) + " s" : "unread")} and max_standby_archive_delay is {(archiveMs is { } a ? Math.Round(a / 1000).ToString("0", CultureInfo.InvariantCulture) + " s" : "unread")}, already long, so a longer delay buys little and costs more replay lag. ";
             else
@@ -204,9 +217,13 @@ public static partial class PgTargetAdvice
     public const string SyncRequiredKey = "required";
     public const string SyncConnectedKey = "connected";
 
+    /// <summary>1 when the server's <c>synchronous_commit</c> makes a commit wait for a standby (<c>on</c>, <c>remote_write</c>, <c>remote_apply</c>), 0 when it does not (<c>off</c>, <c>local</c>). Absent when the snapshot does not hold it.</summary>
+    public const string SyncCommitsWaitKey = "commits_wait";
+
     /// <summary>
-    /// #12188: <c>synchronous_standby_names</c> asks for more synchronous standbys than are connected, so every commit on the primary waits. The advice states the trade the
-    /// DBA is making: reconnect the standby, or make it async and accept that a failover can lose commits the standby never received.
+    /// #12188: <c>synchronous_standby_names</c> asks for more synchronous standbys than are connected. With <c>synchronous_commit</c> at its default every commit on the primary waits, and the advice
+    /// states the trade the DBA is making: reconnect the standby, or make it async and accept that a failover can lose commits the standby never received. With <c>synchronous_commit</c> off or local
+    /// server-wide no commit waits, and the advice says the durability the setting implies is not in force.
     /// </summary>
     private static AdviceBlock ComposeSyncStandbyMissing(IReadOnlyDictionary<string, Fact> facts)
     {
@@ -215,6 +232,29 @@ public static partial class PgTargetAdvice
         var required = Meta(SyncRequiredKey);
         var connected = Meta(SyncConnectedKey);
         var setting = fact?.ObjectName is { Length: > 0 } named ? named : null;
+        var commitsDoNotWait = Meta(SyncCommitsWaitKey) is 0;
+
+        var check = "On the primary, `SELECT application_name, state, sync_state FROM pg_stat_replication;` lists who is connected: a name in the setting must match the standby's application_name " +
+                    "(set in its primary_conninfo, or cluster_name), and only a streaming standby counts. `get_pg_replication_stats` shows the same rows over time.";
+        var settingText = setting is null ? string.Empty : $"The setting is `{setting}`. ";
+
+        if (commitsDoNotWait)
+        {
+            var offHeadline = required is { } or1 && connected is { } oc
+                ? $"{Math.Round(oc).ToString("0", CultureInfo.InvariantCulture)} of {Math.Round(or1).ToString("0", CultureInfo.InvariantCulture)} required synchronous standbys are connected, and synchronous_commit is off or local, so commits do not wait for them"
+                : "A synchronous standby is named but not connected, and synchronous_commit is off or local, so commits do not wait for it";
+            return new AdviceBlock(
+                Headline: offHeadline,
+                Investigation:
+                    "synchronous_standby_names is set, but synchronous_commit is off or local on the server, so a commit returns before any standby confirms it and nothing waits now. " +
+                    settingText + check,
+                Remediation:
+                    "Bring the named standby back: check its log, the network path and its primary_conninfo. " +
+                    "Counter-objective: with synchronous_commit off or local, a failover can lose commits that the application was told were committed, whether or not the standby is connected, " +
+                    "so the durability that naming a synchronous standby implies is not in force. " +
+                    "If the standby is meant to confirm commits, set synchronous_commit back to on (or remote_write, remote_apply) once it is connected, because with it on and too few standbys every commit would then wait. " +
+                    "If it is not, empty synchronous_standby_names: `ALTER SYSTEM SET synchronous_standby_names = ''; SELECT pg_reload_conf();` (a reload, no restart).");
+        }
 
         /* #12150: with no fact there is no setting or count to state. */
         var headline = required is { } r && connected is { } c
@@ -225,9 +265,7 @@ public static partial class PgTargetAdvice
             Headline: headline,
             Investigation:
                 "With synchronous_standby_names set, a commit does not return until the required standbys confirm it, so with too few connected every writing transaction hangs (wait event SyncRep). " +
-                (setting is null ? string.Empty : $"The setting is `{setting}`. ") +
-                "On the primary, `SELECT application_name, state, sync_state FROM pg_stat_replication;` lists who is connected: a name in the setting must match the standby's application_name " +
-                "(set in its primary_conninfo, or cluster_name), and only a streaming standby counts. `get_pg_replication_stats` shows the same rows over time.",
+                settingText + check,
             Remediation:
                 "Bring the named standby back: check its log, the network path and its primary_conninfo. " +
                 "To release the waiting commits now, make the standby asynchronous: `ALTER SYSTEM SET synchronous_standby_names = ''; SELECT pg_reload_conf();` (a reload, no restart, and the waiting commits return). " +

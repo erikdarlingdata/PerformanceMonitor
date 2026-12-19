@@ -131,7 +131,8 @@ public sealed partial class PgTargetFactCollector
             using var reader = await cmd.ExecuteReaderAsync(context.CancellationToken);
             while (await reader.ReadAsync(context.CancellationToken))
             {
-                anySnapshot = true;
+                /* The MAX() CTE always yields a row: its time is NULL when the bound held no snapshot, and only then does the unbounded pass run. */
+                anySnapshot = !reader.IsDBNull(2);
                 if (reader.IsDBNull(0))
                     continue;
                 settings[reader.GetString(0)] = reader.IsDBNull(1) ? null : reader.GetString(1);
@@ -146,8 +147,8 @@ public sealed partial class PgTargetFactCollector
 
     /// <summary>
     /// #12188: the named settings of the newest server-wide <c>pg_server_config</c> snapshot for server $1 at or before $2, bounded below by $3 as
-    /// <see cref="PgTargetCapacityLimitSql"/> is (#3928), for the names in $4. One all-NULL row when the snapshot holds none of them, so the caller can tell "a snapshot
-    /// without them" from "no snapshot in the bound".
+    /// <see cref="PgTargetCapacityLimitSql"/> is (#3928), for the names in $4. One row with NULL name and setting when the snapshot holds none of them. Column 2 is the snapshot's time, NULL when the bound
+    /// found no snapshot at all, so the caller can tell "a snapshot without them" from "no snapshot in the bound".
     /// </summary>
     public const string PgTargetNamedSettingsSql = @"
 WITH snap AS (
@@ -159,7 +160,8 @@ WITH snap AS (
 )
 SELECT
     c.name,
-    c.setting
+    c.setting,
+    snap.collection_time
 FROM snap
 LEFT JOIN pg_server_config AS c
   ON  c.server_id = $1

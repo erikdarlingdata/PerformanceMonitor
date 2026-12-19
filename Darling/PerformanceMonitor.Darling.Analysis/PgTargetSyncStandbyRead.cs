@@ -139,6 +139,17 @@ public static class SyncStandbyFinding
         return new Verdict(connected < parsed.Required ? Status.Fires : Status.Clear, parsed.Required, connected, parsed.Any, settingText);
     }
 
+    /// <summary>
+    /// Whether a commit waits for a standby under this <c>synchronous_commit</c> value: <c>off</c> (and its spellings) and <c>local</c> do not, <c>on</c>, <c>remote_write</c>, <c>remote_apply</c> do.
+    /// <c>null</c> for no value or text that is none of those, so the advice states nothing.
+    /// </summary>
+    public static bool? CommitsWait(string? synchronousCommit) => synchronousCommit?.Trim().ToLowerInvariant() switch
+    {
+        "off" or "false" or "no" or "0" or "local" => false,
+        "on" or "true" or "yes" or "1" or "remote_write" or "remote_apply" => true,
+        _ => null,
+    };
+
     /// <summary>The fact for a verdict that fires, or <c>null</c> for every other status. Value = standbys missing.</summary>
     public static Fact? ToFact(Verdict verdict, int serverId)
     {
@@ -167,6 +178,13 @@ public sealed partial class PgTargetFactCollector
     private static readonly TimeSpan s_syncSampleMaxAge = TimeSpan.FromMinutes(15);
 
     /// <summary>
+    /// #12188: the runner stamps a sample's rows with the run's START and <c>collection_log</c> with the run's END (<c>DarlingObservability</c> writes <c>UtcNow</c> after the work),
+    /// so a run's log row is always later than its own rows. A sample is the run's own when the log row is no more than the run's logged duration plus this slack after it. CHOSEN, not
+    /// measured: the slack covers the clock reads either side of the logged work, and stays under the collector's shortest cadence so the previous run's sample is never taken for this one's.
+    /// </summary>
+    private static readonly TimeSpan s_syncRunSampleSlack = TimeSpan.FromSeconds(30);
+
+    /// <summary>
     /// #12188: <c>PG_SYNC_STANDBY_MISSING</c>. Compares <c>synchronous_standby_names</c> of the newest config snapshot with the standbys the newest <c>pg_replication_stats</c>
     /// sample shows as sync or quorum. A sample with no rows is not stored, so a primary whose last standby left has no newer row: a later successful run of the collector in
     /// <c>collection_log</c> is then the witness that nobody is connected. With neither a sample nor a run in the last 15 minutes the connected count is not known, which the
@@ -178,7 +196,11 @@ public sealed partial class PgTargetFactCollector
         {
             await using var connection = await _postgres.OpenConnectionAsync(StoreSessionNames.AnalysisFacts, context.CancellationToken);
 
-            var (anySnapshot, settings) = await ReadNamedSettingsAsync(connection, context, ["synchronous_standby_names"]);
+            /* A standby has no pg_stat_replication rows of its own, and a copied synchronous_standby_names (pg_basebackup carries it) would read as every standby missing. */
+            if (await IsInRecoveryAsync(connection, context))
+                return;
+
+            var (anySnapshot, settings) = await ReadNamedSettingsAsync(connection, context, ["synchronous_standby_names", "synchronous_commit"]);
             /* A snapshot that lacks the setting is as unknown as no snapshot: the setting exists on every server that reports pg_settings. */
             var setting = anySnapshot && settings.TryGetValue("synchronous_standby_names", out var text) ? text ?? string.Empty : null;
 
@@ -189,6 +211,9 @@ public sealed partial class PgTargetFactCollector
             var verdict = SyncStandbyFinding.Decide(setting, connected);
             if (SyncStandbyFinding.ToFact(verdict, context.ServerId) is { } fact)
             {
+                /* A snapshot without synchronous_commit leaves the key out and the advice states nothing about it. */
+                if (settings.TryGetValue("synchronous_commit", out var commit) && SyncStandbyFinding.CommitsWait(commit) is { } waits)
+                    fact.Metadata[PgTargetAdvice.SyncCommitsWaitKey] = waits ? 1 : 0;
                 facts.Add(fact);
             }
             else if (verdict.Status is SyncStandbyFinding.Status.SettingNotStored or SyncStandbyFinding.Status.SampleNotStored or SyncStandbyFinding.Status.Unparseable)
@@ -203,6 +228,27 @@ public sealed partial class PgTargetFactCollector
             ReportCollectionFailure(ex, context);
         }
     }
+
+    /// <summary>
+    /// True when the store knows the target is a standby: its registry role (<c>servers.is_in_recovery</c>, V366) says so, or, when no connect has reported the role,
+    /// <c>pg_standby_stats</c> holds a row in the window (only a standby collects it).
+    /// </summary>
+    private async Task<bool> IsInRecoveryAsync(NpgsqlConnection connection, AnalysisContext context)
+    {
+        using var cmd = new NpgsqlCommand(PgTargetInRecoverySql, connection) { CommandTimeout = FactCommandTimeoutSeconds };
+        cmd.Parameters.AddWithValue(context.ServerId);
+        cmd.Parameters.AddWithValue(AsNaive(context.TimeRangeEnd));
+        cmd.Parameters.AddWithValue(AsNaive(context.TimeRangeStart));
+
+        var answer = await cmd.ExecuteScalarAsync(context.CancellationToken);
+        return answer is true;
+    }
+
+    /// <summary>#12188: whether server $1 is a standby: the registry's stored role when a connect reported one, else any <c>pg_standby_stats</c> row after $3 and at or before $2. One row, one boolean.</summary>
+    public const string PgTargetInRecoverySql = @"
+SELECT coalesce(
+    (SELECT s.is_in_recovery FROM servers AS s WHERE s.server_id = $1),
+    EXISTS (SELECT 1 FROM pg_standby_stats AS p WHERE p.server_id = $1 AND p.collection_time > $3 AND p.collection_time <= $2))";
 
     /// <summary>The standbys in sync or quorum state at the newest sample, 0 when a successful run after it stored no rows, <c>null</c> when neither a sample nor a run is recent.</summary>
     private async Task<int?> ReadConnectedSyncStandbysAsync(NpgsqlConnection connection, AnalysisContext context)
@@ -220,7 +266,10 @@ public sealed partial class PgTargetFactCollector
         DateTime? sampleTime = reader.IsDBNull(1) ? null : reader.GetDateTime(1);
         DateTime? lastRun = reader.IsDBNull(2) ? null : reader.GetDateTime(2);
 
-        if (sampleTime is { } sample && (lastRun is not { } run || run <= sample))
+        var runDuration = reader.IsDBNull(3) ? TimeSpan.Zero : TimeSpan.FromMilliseconds(Convert.ToInt64(reader.GetValue(3), CultureInfo.InvariantCulture));
+
+        /* The newest run produced the sample when its log time is within its own duration (and the slack) of the sample's time. A later run with no sample of its own stored no rows. */
+        if (sampleTime is { } sample && (lastRun is not { } run || run - sample <= runDuration + s_syncRunSampleSlack))
             return count;
         return lastRun is not null ? 0 : null;
     }
@@ -244,12 +293,17 @@ SELECT
      AND   r.collection_time > $3
      AND   r.collection_time = newest.sample_time) AS connected,
     newest.sample_time,
-    (SELECT MAX(l.collection_time)
-     FROM collection_log AS l
-     WHERE l.server_id = $1
-     AND   l.collection_time > $3
-     AND   l.collection_time <= $2
-     AND   l.collector_name = 'pg_replication_stats'
-     AND   l.status = 'SUCCESS') AS last_run
-FROM newest";
+    last_run.collection_time AS last_run,
+    last_run.duration_ms
+FROM newest
+LEFT JOIN LATERAL (
+    SELECT l.collection_time, l.duration_ms
+    FROM collection_log AS l
+    WHERE l.server_id = $1
+    AND   l.collection_time > $3
+    AND   l.collection_time <= $2
+    AND   l.collector_name = 'pg_replication_stats'
+    AND   l.status = 'SUCCESS'
+    ORDER BY l.collection_time DESC
+    LIMIT 1) AS last_run ON true";
 }
