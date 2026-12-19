@@ -56,6 +56,7 @@ public static partial class PgTargetAdvice
             PgTargetFactKeys.PostureFsync or PgTargetFactKeys.PostureFullPageWrites or PgTargetFactKeys.PostureSynchronousCommit
                 => ComposePosture(rootFactKey, factsByKey),
             PgTargetFactKeys.CheckpointPressure or PgTargetFactKeys.WalVolumeShift or PgTargetFactKeys.ConfigMaxWalSize
+                or PgTargetFactKeys.WalBuffersFull or PgTargetFactKeys.BackendFsync
                 => ComposeWrite(rootFactKey, factsByKey),
             PgTargetFactKeys.BufferCachePressure or PgTargetFactKeys.ConfigSharedBuffers
                 => ComposeBuffer(rootFactKey, factsByKey),

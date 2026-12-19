@@ -95,6 +95,16 @@ internal static class PgTargetToolRecommendations
         [
             new("get_pg_write_stats", "WAL bytes per interval over the window"),
         ],
+        [PgTargetFactKeys.WalBuffersFull] =
+        [
+            new("get_pg_write_stats", "wal_buffers_full, WAL records and the WAL sync counts and times over the window"),
+            new("get_pg_server_config", "wal_buffers and track_wal_io_timing as configured"),
+        ],
+        [PgTargetFactKeys.BackendFsync] =
+        [
+            new("get_pg_write_stats", "buffers_backend_fsync, checkpoint counts and bgwriter activity over the window"),
+            new("get_pg_server_config", "checkpoint_timeout, max_wal_size and the flush settings as configured"),
+        ],
         [PgTargetFactKeys.BufferCachePressure] =
         [
             new("get_pg_database_stats", "Per-database block hits and reads: the hit-ratio arm"),

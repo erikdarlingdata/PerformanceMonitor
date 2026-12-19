@@ -6,7 +6,9 @@
  * Licensed under the MIT License. See LICENSE file in the project root for full license information.
  */
 
+using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Text;
 using PerformanceMonitor.Common;
 
@@ -59,8 +61,127 @@ public static partial class PgTargetAdvice
             PgTargetFactKeys.CheckpointPressure => ComposeCheckpointPressure(factsByKey),
             PgTargetFactKeys.ConfigMaxWalSize => ComposeMaxWalSize(factsByKey),
             PgTargetFactKeys.WalVolumeShift => ComposeWalVolumeShift(factsByKey),
+            PgTargetFactKeys.WalBuffersFull => ComposeWalBuffersFull(factsByKey),
+            PgTargetFactKeys.BackendFsync => ComposeBackendFsync(factsByKey),
             _ => null,
         };
+    }
+
+    /// <summary>
+    /// <c>PG_WAL_BUFFERS_FULL</c> (#12136): backends wrote WAL themselves because <c>wal_buffers</c> filled. Told apart from
+    /// checkpoint pressure in the text: that one is requested checkpoints against <c>max_wal_size</c>, this one is the in-memory WAL
+    /// buffer. The remedy needs a restart and the block says so. The sync-time sentence states a measured average, or says
+    /// <c>track_wal_io_timing</c> is off, or that PostgreSQL 18 moved the times to <c>pg_stat_io</c>, and never invents a figure.
+    /// </summary>
+    private static AdviceBlock ComposeWalBuffersFull(IReadOnlyDictionary<string, Fact> facts)
+    {
+        var full = KnobFact(facts, PgTargetFactKeys.WalBuffersFull);
+        if (full is null)
+        {
+            return new AdviceBlock(
+                Headline: "Backends are writing WAL themselves: wal_buffers filled",
+                Investigation:
+                    "wal_buffers_full counts the times a backend found no free space in the WAL buffers and wrote WAL itself. This is a different " +
+                    "problem from checkpoint pressure: it is the in-memory WAL buffer, not max_wal_size. The measured rate was not frozen into this " +
+                    "finding. get_pg_write_stats over the same window carries wal_buffers_full and the WAL record counts.",
+                Remediation: WalBuffersRemediation(null));
+        }
+
+        var count = KnobMeta(full, "wal_buffers_full") ?? 0;
+        var perHour = KnobMeta(full, "full_per_hour") ?? full.Value;
+        var intervals = KnobMeta(full, "full_intervals") ?? 0;
+        var records = KnobMeta(full, "wal_records") ?? 0;
+
+        var sb = new StringBuilder(640);
+        sb.Append("Over the observed window wal_buffers_full rose by ").Append(KnobNum(count)).Append(" (").Append(KnobNum(perHour))
+          .Append(" an hour, in ").Append(CountText.Plural((long)intervals, "collection interval")).Append("), against ")
+          .Append(KnobNum(records)).Append(" WAL records written");
+        if (KnobMeta(full, "full_per_million_records") is { } perMillion)
+            sb.Append(" (").Append(KnobNum(perMillion)).Append(" per million records)");
+        sb.Append(". Each one is a backend that found no free space in the WAL buffers and wrote WAL itself, inside its own commit path. " +
+                  "This is not checkpoint pressure: that is requested checkpoints reaching max_wal_size, and it says nothing about the " +
+                  "in-memory WAL buffer this counter measures. ");
+
+        if ((KnobMeta(full, "wal_reset_count") ?? 0) > 0 || (KnobMeta(full, "postmaster_restart_count") ?? 0) > 0)
+            sb.Append("A statistics reset or a restart fell inside the window. The intervals spanning one are left out, so these totals are a floor. ");
+
+        if ((KnobMeta(full, "wal_io_timing_in_pg_stat_io") ?? 0) > 0)
+            sb.Append("PostgreSQL 18 moved the WAL write and sync times from pg_stat_wal to pg_stat_io, so no sync time per WAL sync is stated here. ");
+        else if ((KnobMeta(full, "wal_io_timing_off") ?? 0) > 0)
+            sb.Append("track_wal_io_timing is off, so the server did not time its WAL syncs and no sync time per WAL sync can be stated. ");
+        else if (KnobMeta(full, "avg_wal_sync_ms") is { } avgSync)
+            sb.Append("WAL syncs averaged ").Append(KnobNum(avgSync)).Append(" ms each over ").Append(KnobNum(KnobMeta(full, "wal_sync_count") ?? 0))
+              .Append(" syncs. A slow sync holds the WAL buffers full while it runs, so a large figure here points at the WAL disk and not at wal_buffers. ");
+
+        return new AdviceBlock(
+            Headline: $"Backends are writing WAL themselves: wal_buffers filled {KnobNum(perHour)} times an hour",
+            Investigation: sb.ToString(),
+            Remediation: WalBuffersRemediation(full));
+    }
+
+    private static string WalBuffersRemediation(Fact? full)
+    {
+        var sb = new StringBuilder(480);
+        var current = KnobMeta(full, "wal_buffers_bytes");
+        if (current is not null)
+        {
+            var doubled = Math.Max(current.Value * 2, 32.0 * 1024 * 1024);
+            sb.Append("wal_buffers is ").Append(KnobBytes(current.Value)).Append(" now. Raising it to ").Append(KnobBytes(doubled))
+              .Append(" is a judgment, a first step and not a computed size: ALTER SYSTEM SET wal_buffers = '")
+              .Append(((long)(doubled / (1024 * 1024))).ToString(CultureInfo.InvariantCulture)).Append("MB'; ");
+        }
+        else
+        {
+            sb.Append("No wal_buffers value is in the config snapshot (get_pg_server_config shows it once collected). The shipped default sizes it " +
+                      "from shared_buffers, capped at one 16 MB WAL segment. A first step is ALTER SYSTEM SET wal_buffers = '32MB'; ");
+        }
+
+        sb.Append("then restart PostgreSQL. wal_buffers can only change at server start, so this costs a restart and a pending_restart flag until then. " +
+                  "It takes shared memory from the same pool as shared_buffers, and the cost is small. Confirm wal_buffers_full stops rising on the next pass. " +
+                  "If it keeps rising at 64 MB or more, look at the WAL disk's sync latency instead.");
+        return sb.ToString();
+    }
+
+    /// <summary>
+    /// <c>PG_BACKEND_FSYNC</c> (#12136): the checkpointer's fsync request queue overflowed and a backend fsynced for itself. Rare and
+    /// serious, and told apart from checkpoint pressure in the text: that one is a WAL-driven checkpoint rhythm, this one is a flush
+    /// the checkpointer could not absorb.
+    /// </summary>
+    private static AdviceBlock ComposeBackendFsync(IReadOnlyDictionary<string, Fact> facts)
+    {
+        var fsync = KnobFact(facts, PgTargetFactKeys.BackendFsync);
+        var count = fsync is null ? 0 : (KnobMeta(fsync, "backend_fsync") ?? fsync.Value);
+
+        var sb = new StringBuilder(640);
+        if (fsync is not null)
+        {
+            sb.Append("Over the observed window buffers_backend_fsync rose by ").Append(KnobNum(count)).Append(" (")
+              .Append(KnobNum(KnobMeta(fsync, "fsync_per_hour") ?? 0)).Append(" an hour, in ")
+              .Append(CountText.Plural((long)(KnobMeta(fsync, "fsync_intervals") ?? 0), "collection interval")).Append("). ");
+        }
+        else
+        {
+            sb.Append("The measured count was not frozen into this finding. get_pg_write_stats over the same window carries buffers_backend_fsync. ");
+        }
+
+        sb.Append("A backend only fsyncs for itself when the checkpointer's queue of fsync requests is full, so the query stalled on a disk flush it " +
+                  "should never have run. It is rare and serious, and it is not checkpoint pressure: that is the requested-versus-timed ratio of " +
+                  "checkpoints, which can be healthy while this counter climbs. The counter exists before PostgreSQL 17 and is gone from 17 on. ");
+
+        if (fsync is not null && ((KnobMeta(fsync, "bgwriter_reset_count") ?? 0) > 0 || (KnobMeta(fsync, "postmaster_restart_count") ?? 0) > 0))
+            sb.Append("A statistics reset or a restart fell inside the window. The intervals spanning one are left out, so this count is a floor. ");
+
+        return new AdviceBlock(
+            Headline: fsync is null
+                ? "Backends ran their own fsync: the checkpointer's request queue overflowed"
+                : $"Backends ran their own fsync {KnobNum(count)} times: the checkpointer's request queue overflowed",
+            Investigation: sb.ToString(),
+            Remediation:
+                "Look at the storage first: get_pg_io_stats and the checkpoint_sync_ms in get_pg_write_stats show whether fsync itself is slow, and a slow " +
+                "disk is the usual cause. Then spread the flushes so the queue does not fill: ALTER SYSTEM SET checkpoint_completion_target = 0.9, " +
+                "ALTER SYSTEM SET checkpoint_flush_after = '256kB' and ALTER SYSTEM SET bgwriter_flush_after = '512kB', then SELECT pg_reload_conf(). " +
+                "All three apply on a reload with no restart. If PG_CHECKPOINT_PRESSURE also fired, raise max_wal_size as that finding says. " +
+                "Raising shared_buffers enlarges the request queue and needs a restart. Confirm buffers_backend_fsync stays flat on the next pass.");
     }
 
     /// <summary>The one Aurora sentence, shared by both <c>not_applicable</c> facts; the pressure fact's shape
