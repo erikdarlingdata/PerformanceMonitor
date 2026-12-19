@@ -99,7 +99,7 @@ public static partial class PgTargetAdvice
             PgTargetFactKeys.DatabaseGrowth
                 => ComposeGrowth(rootFactKey, factsByKey),
             /* #12052, #12054: sequence headroom and the JIT share are PG_ keys on the config source (no CONFIG_PG_ prefix, so audit_config lists no setting row for them), composed beside the eviction card. */
-            PgTargetFactKeys.SequenceHeadroom or PgTargetFactKeys.JitShare
+            PgTargetFactKeys.SequenceHeadroom or PgTargetFactKeys.JitShare or PgTargetFactKeys.PendingRestart
                 => ComposeConfig(rootFactKey, factsByKey),
             _ when rootFactKey.StartsWith(PgTargetFactKeys.ConfigPrefix, StringComparison.Ordinal)
                 => ComposeConfig(rootFactKey, factsByKey),
