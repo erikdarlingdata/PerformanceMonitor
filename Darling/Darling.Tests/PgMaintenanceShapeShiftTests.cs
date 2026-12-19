@@ -84,7 +84,6 @@ public sealed class PgMaintenanceShapeShiftTests
 
             var bucket = await baselines.GetBaselineAsync(jump, MetricNames.PgAutovacuumWorkers, windowStart, ct);
             Assert.True(bucket.SampleCount > 0, $"no baseline samples (arm sql null? {PgTargetBaselineProvider.GetPgTargetBaselineQuery(MetricNames.PgAutovacuumWorkers) is null})");
-            Assert.True(false, $"samples {bucket.SampleCount} days {bucket.DistinctDays} mean {bucket.Mean} sd {bucket.StdDev} median {bucket.Median} trust {bucket.IsTrustworthy} zero {bucket.IsZeroHistory}");
             await using (var diag = new NpgsqlCommand(PgTargetAnomalyDetector.MaintenanceShapeWindowSql.Replace("$4", "$4::timestamp").Replace("$5", "$5::int").Replace("$6", "$6::int"), connection))
             {
                 diag.Parameters.AddWithValue(jump);
