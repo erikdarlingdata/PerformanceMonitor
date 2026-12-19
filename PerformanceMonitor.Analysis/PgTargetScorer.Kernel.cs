@@ -92,6 +92,38 @@ public static partial class PgTargetScorer
        fired is a finding to read, not a page — the page, when one is due, is the instrument's. */
     public const double CpuDecompositionCoFireBoost = 0.5;
 
+    /// <summary>Metadata key: the certificate's <c>NotAfter</c> as Unix seconds (#12189).</summary>
+    public const string TlsCertNotAfterUnixKey = "not_after_unix";
+
+    /// <summary>Metadata key: hours between the certificate being seen and the end of the window (#12189).</summary>
+    public const string TlsCertSeenAgeHoursKey = "seen_age_hours";
+
+    /// <summary>Metadata key: 1 when the certificate was last seen more than <see cref="TlsCertStaleHours"/> before the end of the window (#12189).</summary>
+    public const string TlsCertStaleKey = "stale";
+
+    /* unmeasured: chosen, not measured. The bars the listener certificate alert uses (DarlingWebTls.ExpiryWarningDays), so a target's certificate
+       and Darling's own read the same: a warning at 30 days or fewer, critical at 7 or fewer and once expired. */
+    public const double TlsCertWarnDays = 30.0;
+
+    /* unmeasured: chosen, not measured (see TlsCertWarnDays). */
+    public const double TlsCertCriticalDays = 7.0;
+
+    /* unmeasured: chosen, not measured. A certificate last seen more than two days before the window ends is a reading the collector has not
+       repeated (every collection cycle that opens a connection renews it), so it grades 0 and the fact says it is stale. */
+    public const double TlsCertStaleHours = 48.0;
+
+    /// <summary>
+    /// <c>PG_TLS_CERT_EXPIRY</c> (#12189): 0 beyond <see cref="TlsCertWarnDays"/> or when the reading is stale, 0.6 from the warning bar, 1.0 from
+    /// <see cref="TlsCertCriticalDays"/> and once expired. Stamps <c>threshold_lineage = 0</c>, both bars are chosen.
+    /// </summary>
+    private static double ScoreTlsCertificateExpiry(Fact fact)
+    {
+        fact.Metadata["threshold_lineage"] = 0;
+        if (double.IsNaN(fact.Value) || (fact.Metadata.TryGetValue(TlsCertStaleKey, out var stale) && stale > 0)) return 0.0;
+        if (fact.Value <= TlsCertCriticalDays) return 1.0;
+        return fact.Value <= TlsCertWarnDays ? 0.6 : 0.0;
+    }
+
     /// <summary>
     /// <c>PG_CPU_BURN_CORES</c>: 0 always (context; graded by its anomaly — class summary).
     /// <c>PG_CPU_DECOMPOSITION</c>: the informational base whenever the collector emitted it (it is emitted only
@@ -102,6 +134,7 @@ public static partial class PgTargetScorer
     {
         /* #12100: the data-directory mount's free space, graded on the same chosen bars as PG_LOCAL_STORAGE_LOW. */
         if (fact.Key == PgTargetFactKeys.HostDiskLow) return ScoreLocalStorageLow(fact);
+        if (fact.Key == PgTargetFactKeys.TlsCertificateExpiry) return ScoreTlsCertificateExpiry(fact);
         if (fact.Key != PgTargetFactKeys.CpuDecomposition) return 0.0;
 
         /* unmeasured: CpuDecompositionInformational and the dominant-share line the amplifiers below read (see the

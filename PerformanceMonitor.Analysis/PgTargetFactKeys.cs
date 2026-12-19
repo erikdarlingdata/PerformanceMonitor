@@ -289,6 +289,13 @@ public static class PgTargetFactKeys
     /// </summary>
     public const string HostDiskLow = "PG_HOST_DISK_LOW";
 
+    /// <summary>
+    /// Days left on the TLS certificate a target last presented to the collector, from <c>config.pg_server_certificate</c> (#12189): negative once
+    /// it is past <c>NotAfter</c>. Source <c>pg_kernel</c> (shown as "PostgreSQL host"). Emitted whenever a certificate was captured. A server
+    /// reached without TLS, or with a verifying SSL Mode, has none and gets no fact.
+    /// </summary>
+    public const string TlsCertificateExpiry = "PG_TLS_CERT_EXPIRY";
+
     /* ── Lane 3 — connection saturation. ── */
 
     public const string ConnectionSaturation = "PG_CONNECTION_SATURATION";

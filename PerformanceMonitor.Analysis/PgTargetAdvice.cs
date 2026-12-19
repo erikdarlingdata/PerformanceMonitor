@@ -94,7 +94,7 @@ public static partial class PgTargetAdvice
                would compose null for it (the ConfigAutovacuumDisabled precedent above). */
             PgTargetFactKeys.PlanRegression or PgTargetFactKeys.ParameterSensitivity or PgTargetFactKeys.SeqScanAdvisory
                 => ComposePlan(rootFactKey, factsByKey),
-            PgTargetFactKeys.CpuBurnCores or PgTargetFactKeys.CpuDecomposition or PgTargetFactKeys.HostDiskLow
+            PgTargetFactKeys.CpuBurnCores or PgTargetFactKeys.CpuDecomposition or PgTargetFactKeys.HostDiskLow or PgTargetFactKeys.TlsCertificateExpiry
                 => ComposeKernel(rootFactKey, factsByKey),
             PgTargetFactKeys.ConfigMemoryOvercommit or PgTargetFactKeys.HostMemoryPressure
                 => ComposeMemory(rootFactKey, factsByKey),

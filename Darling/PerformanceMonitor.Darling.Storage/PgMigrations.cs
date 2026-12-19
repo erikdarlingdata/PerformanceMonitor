@@ -4355,6 +4355,8 @@ END $$;";
         new Migration(PgStandbyStatsTable.Version, "pg-standby-stats", PgStandbyStatsTable.MigrationSql),
         /* V376 (#12100): collect.pg_host_stats, a new empty plain table with its (server, time) index. Nothing is scanned and no existing table is altered. An older build never reads or writes it, so a rollback reads nothing differently. */
         new Migration(PgHostStatsTable.Version, "pg-host-stats", PgHostStatsTable.MigrationSql),
+        /* V387 (#12189): config.pg_server_certificate, a new empty table with one row per server. Nothing is scanned and no existing table is altered. An older build never reads or writes it, so a rollback reads nothing differently. */
+        new Migration(PgServerCertificateTable.Version, "pg-server-certificate", PgServerCertificateTable.MigrationSql),
     };
 
     /// <summary>

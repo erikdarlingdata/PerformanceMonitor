@@ -82,7 +82,8 @@ public static class PostgresTlsChainPolicy
     public static NpgsqlConnection CreateConnection(string connectionString)
     {
         var connection = new NpgsqlConnection(connectionString);
-        connection.SslClientAuthenticationOptionsCallback = ApplyChainPolicy;
+        var settings = new NpgsqlConnectionStringBuilder(connectionString);
+        connection.SslClientAuthenticationOptionsCallback = options => ApplyChainPolicy(options, settings);
         return connection;
     }
 
@@ -98,7 +99,8 @@ public static class PostgresTlsChainPolicy
     public static NpgsqlDataSourceBuilder CreateDataSourceBuilder(string connectionString)
     {
         var builder = new NpgsqlDataSourceBuilder(connectionString);
-        builder.UseSslClientAuthenticationOptionsCallback(ApplyChainPolicy);
+        /* The builder's own settings object, read at the handshake, so an edit made after this call reaches the observer's key and its root certificate check (#12189). */
+        builder.UseSslClientAuthenticationOptionsCallback(options => ApplyChainPolicy(options, builder.ConnectionStringBuilder));
         return builder;
     }
 
@@ -110,7 +112,7 @@ public static class PostgresTlsChainPolicy
     /// <paramref name="options"/> as Npgsql built it. A new policy per handshake, because SslStream adds the server's
     /// certificates to the policy it is handed and disposes them after the validation.
     /// </summary>
-    internal static void ApplyChainPolicy(SslClientAuthenticationOptions options)
+    internal static void ApplyChainPolicy(SslClientAuthenticationOptions options, NpgsqlConnectionStringBuilder? settings = null)
     {
         var validation = options.RemoteCertificateValidationCallback;
         if (validation is null)
@@ -125,6 +127,21 @@ public static class PostgresTlsChainPolicy
                 DisableCertificateDownloads = true,
                 RevocationMode = X509RevocationMode.NoCheck,
             };
+
+            /* #12189: the server certificate the handshake received, kept for the expiry warning. Only here, because Npgsql throws when a
+               verifying mode's validation callback is replaced (NpgsqlConnector.cs, v11.0.0, 1190-1196), and when any mode has a Root
+               Certificate set and the callback is replaced (1197-1198). The wrapper records and then returns the callback's own verdict, so the
+               handshake ends as it would without it, with the chain good, bad or missing. */
+            if (settings is not null && string.IsNullOrEmpty(settings.RootCertificate))
+            {
+                var inner = validation;
+                options.RemoteCertificateValidationCallback = (sender, certificate, chain, errors) =>
+                {
+                    PostgresServerCertificateObserver.Record(settings.Host, settings.Port, certificate);
+                    return inner(sender, certificate, chain, errors);
+                };
+            }
+
             return;
         }
 
@@ -304,4 +321,53 @@ public static class PostgresTlsChainPolicy
             return false;
         }
     }
+}
+
+/// <summary>
+/// #12189: the leaf certificate a monitored PostgreSQL server presented at the newest TLS handshake this process made to it, keyed by host and
+/// port. <see cref="PostgresTlsChainPolicy"/> records it from the validation callback of a handshake that accepts every chain (SSL Mode Prefer
+/// and Require), so it is kept when chain validation would fail and the open still goes on. A verifying mode (VerifyCA, VerifyFull) is not
+/// recorded: Npgsql refuses a replaced validation callback there and gives the handshake's certificate to nothing else.
+/// </summary>
+#if PM_EXPORTER_LINKED_POLICY
+internal static class PostgresServerCertificateObserver
+#else
+public static class PostgresServerCertificateObserver
+#endif
+{
+    /// <summary>What was read from the certificate. The times are UTC.</summary>
+    public sealed record Snapshot(
+        DateTime NotBeforeUtc, DateTime NotAfterUtc, string Subject, string Issuer, string Thumbprint, DateTime SeenUtc);
+
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, Snapshot> Seen = new(System.StringComparer.OrdinalIgnoreCase);
+
+    private static string Key(string? host, int port) => $"{host}:{port}";
+
+    internal static void Record(string? host, int port, X509Certificate? certificate)
+    {
+        if (certificate is null)
+        {
+            return;
+        }
+
+        /* The callback's certificate is SslStream's own object: this reads it and keeps nothing of it but text and dates. */
+        var leaf = certificate as X509Certificate2;
+        var copy = leaf is null ? new X509Certificate2(certificate) : null;
+        try
+        {
+            var read = leaf ?? copy!;
+            Seen[Key(host, port)] = new Snapshot(
+                read.NotBefore.ToUniversalTime(), read.NotAfter.ToUniversalTime(), read.Subject, read.Issuer, read.Thumbprint, System.DateTime.UtcNow);
+        }
+        finally
+        {
+            copy?.Dispose();
+        }
+    }
+
+    /// <summary>The newest certificate recorded for <paramref name="host"/> and <paramref name="port"/>, or null when this process has seen none.</summary>
+    public static Snapshot? Get(string? host, int port) => Seen.TryGetValue(Key(host, port), out var snapshot) ? snapshot : null;
+
+    /// <summary>Forgets every recorded certificate (a test seam).</summary>
+    internal static void Clear() => Seen.Clear();
 }

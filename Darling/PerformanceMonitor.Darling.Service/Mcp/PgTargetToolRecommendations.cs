@@ -176,6 +176,11 @@ internal static class PgTargetToolRecommendations
             new("get_pg_replication_slots", "Retained WAL per slot, when an inactive slot is holding it"),
             new("get_pg_table_bloat", "The relations whose rebuild would give space back"),
         ],
+        /* #12189: the certificate itself, with the time it was seen. */
+        [PgTargetFactKeys.TlsCertificateExpiry] =
+        [
+            new("get_pg_server_config", "The certificate's subject, issuer, validity dates and thumbprint, with the time the collector saw it"),
+        ],
         [PgTargetFactKeys.ConnectionSaturation] =
         [
             new("get_pg_session_states", "Sessions by state over the window, and the redacted share"),

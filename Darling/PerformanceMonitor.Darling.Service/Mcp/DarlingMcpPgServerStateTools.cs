@@ -923,6 +923,8 @@ public sealed class DarlingMcpPgServerStateTools
                settings as fit it, and the page's counts are those of the settings the answer lists. Its `truncated` is
                the page's: true when the snapshot held more settings than the answer lists, whether the limit or the
                budget ended it. */
+            var tlsCertificate = await PgTlsCertificateBlock.ReadAsync(postgres, resolved.ServerId, DateTime.UtcNow, cancellationToken);
+
             string Reply(int kept, bool truncated)
             {
                 var rows = pageRows.Take(kept).ToList();
@@ -996,11 +998,6 @@ public sealed class DarlingMcpPgServerStateTools
                    to tell which one a session actually gets — and every count above (settings_returned,
                    non_default_count, non_default_returned) is a count of the server-wide population, which is what
                    those names have always promised. The overrides sit beside them, not among them. */
-                if (overrides.Count == 0 && !fileSettingsUnreadable)
-                {
-                    return JsonSerializer.Serialize(configPage, McpHelpers.JsonOptions);
-                }
-
                 var node = JsonSerializer.SerializeToNode(configPage, McpHelpers.JsonOptions)?.AsObject()
                     ?? throw new InvalidOperationException("the server-config page did not serialize to a JSON object");
 
@@ -1027,6 +1024,8 @@ public sealed class DarlingMcpPgServerStateTools
                     node["pending_restart_caveat"] = PgFileSettingsCapability.UnreadableCaveat;
                 }
 
+                /* #12189: the TLS certificate the target last presented, attached on every page (status says when there is none and why). */
+                node["tls_certificate"] = JsonSerializer.SerializeToNode(tlsCertificate, McpHelpers.JsonOptions);
                 return node.ToJsonString(McpHelpers.JsonOptions);
             }
 
