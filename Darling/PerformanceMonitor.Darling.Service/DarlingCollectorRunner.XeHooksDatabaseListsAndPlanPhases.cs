@@ -1473,8 +1473,8 @@ public sealed partial class DarlingCollectorRunner
     internal static async Task<string?> ReadPostgresSettingAsync(DbConnection connection, string settingName, int commandTimeoutSeconds, CancellationToken cancellationToken)
     {
         using var command = connection.CreateCommand();
-        command.CommandText = "SELECT pg_catalog.current_setting(@name, true)";
         command.CommandTimeout = commandTimeoutSeconds;
+        command.CommandText = "SELECT pg_catalog.current_setting(@name, true)";
         var parameter = command.CreateParameter();
         parameter.ParameterName = "name";
         parameter.Value = settingName;
