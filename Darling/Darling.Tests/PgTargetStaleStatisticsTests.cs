@@ -180,6 +180,121 @@ public sealed class PgTargetStaleStatisticsTests
         }
     }
 
+    /// <summary>
+    /// #12135, the stored shape: the collector keeps only tables with pending work, so a table that is analyzed and
+    /// then quiet has no clear row, and a busy table that crosses its line every hour while autoanalyze keeps up is
+    /// past the line at every stored hourly sample. The run must end at each analyze (the newest stamp advancing),
+    /// not at a clear row that is never stored. Quiet tables are absent from the captures here, as the collector
+    /// leaves them.
+    /// </summary>
+    [Fact]
+    public async Task ARunEndsAtAnAnalyze_ABusyTableAnalyzedEveryHourIsNotPersistentlyStale()
+    {
+        var (cs, ct) = (Environment.GetEnvironmentVariable("DARLING_TEST_PG"), TestContext.Current.CancellationToken);
+        Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to a Postgres connection string to run the stale statistics read.");
+
+        using var connection = new NpgsqlConnection(cs);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        await DeleteRowsAsync(connection, ct);
+        await using var postgres = NpgsqlDataSource.Create(cs!);
+
+        var bodySucceeded = false;
+        try
+        {
+            await PgTargetFactCollectorTests.RegisterServerAsync(connection, ServerId, ServerName, MonitoredEngineKind.Postgres, 18, ct);
+            var windowEnd = DateTime.SpecifyKind(new DateTime(DateTime.UtcNow.Ticks - (DateTime.UtcNow.Ticks % TimeSpan.TicksPerMinute)), DateTimeKind.Unspecified).AddMinutes(-1);
+            var windowStart = windowEnd.AddHours(-4);
+
+            for (var h = 0; h < 5; h++)
+            {
+                var at = windowStart.AddHours(h);
+
+                /* Past its line at all five samples, autoanalyze advancing every hour: each hour is a fresh run of one. */
+                await PlantAsync(connection, at, "analyzed_each_hour", live: 10_000, mods: 5_000, threshold: 1_050, analyzed: true, ct,
+                    analyzedAt: StampedAnalyze.AddHours(h));
+
+                /* Zero modifications, so the collector does not store it: absent at h0, then past the line at h1 to h4
+                   with the stamp frozen. The run is those four samples and starts at h1, not at the window start. */
+                if (h >= 1)
+                    await PlantAsync(connection, at, "frozen_stamp", live: 10_000, mods: 4_000, threshold: 1_050, analyzed: true, ct);
+            }
+
+            var facts = await new PgTargetFactCollector(postgres).CollectFactsAsync(new AnalysisContext
+            {
+                ServerId = ServerId,
+                ServerName = ServerName,
+                TimeRangeStart = windowStart,
+                TimeRangeEnd = windowEnd,
+                ServerUtcOffset = TimeSpan.Zero,
+            });
+
+            var fact = Assert.Single(facts, f => f.Key == PgTargetFactKeys.StaleStatistics);
+            Assert.Equal("public.frozen_stamp", fact.ObjectName);
+            Assert.Equal(4, fact.Metadata[PgTargetScorer.BacklogTrailingSamplesKey]);
+            Assert.Equal(3.0, fact.Metadata[PgTargetScorer.BacklogHoursKey], precision: 6);
+            Assert.Equal(["public.frozen_stamp"], fact.Ranked.Select(r => r.ObjectName).ToArray());
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(cs!, bodySucceeded, async (cleanup, cleanupCt) =>
+                await DeleteRowsAsync(cleanup, cleanupCt));
+        }
+    }
+
+    /// <summary>
+    /// #12135: a table missing from a capture of its database had nothing pending then (analyzed or reset), so it
+    /// ends the run even when no stamp advanced: two stale samples, an absent hour, two more is a run of two.
+    /// </summary>
+    [Fact]
+    public async Task ARunEndsWhereTheTableIsAbsentFromACapture()
+    {
+        var (cs, ct) = (Environment.GetEnvironmentVariable("DARLING_TEST_PG"), TestContext.Current.CancellationToken);
+        Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to a Postgres connection string to run the stale statistics read.");
+
+        using var connection = new NpgsqlConnection(cs);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        await DeleteRowsAsync(connection, ct);
+        await using var postgres = NpgsqlDataSource.Create(cs!);
+
+        var bodySucceeded = false;
+        try
+        {
+            await PgTargetFactCollectorTests.RegisterServerAsync(connection, ServerId, ServerName, MonitoredEngineKind.Postgres, 18, ct);
+            var windowEnd = DateTime.SpecifyKind(new DateTime(DateTime.UtcNow.Ticks - (DateTime.UtcNow.Ticks % TimeSpan.TicksPerMinute)), DateTimeKind.Unspecified).AddMinutes(-1);
+            var windowStart = windowEnd.AddHours(-4);
+
+            for (var h = 0; h < 5; h++)
+            {
+                var at = windowStart.AddHours(h);
+
+                /* The capture exists at every hour because another table is stored at every hour. */
+                await PlantAsync(connection, at, "always_stored", live: 10_000, mods: 100, threshold: 1_050, analyzed: true, ct);
+                if (h != 2)
+                    await PlantAsync(connection, at, "absent_at_h2", live: 10_000, mods: 4_000, threshold: 1_050, analyzed: true, ct);
+            }
+
+            var facts = await new PgTargetFactCollector(postgres).CollectFactsAsync(new AnalysisContext
+            {
+                ServerId = ServerId,
+                ServerName = ServerName,
+                TimeRangeStart = windowStart,
+                TimeRangeEnd = windowEnd,
+                ServerUtcOffset = TimeSpan.Zero,
+            });
+
+            Assert.DoesNotContain(facts, f => f.Key == PgTargetFactKeys.StaleStatistics);
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(cs!, bodySucceeded, async (cleanup, cleanupCt) =>
+                await DeleteRowsAsync(cleanup, cleanupCt));
+        }
+    }
+
     [Theory]
     [InlineData(2, 0, 0.0)]
     [InlineData(3, 0, 0.0)]
@@ -204,7 +319,7 @@ public sealed class PgTargetStaleStatisticsTests
     }
 
     private static async Task PlantAsync(
-        NpgsqlConnection connection, DateTime at, string table, long live, long mods, long threshold, bool analyzed, CancellationToken ct)
+        NpgsqlConnection connection, DateTime at, string table, long live, long mods, long threshold, bool analyzed, CancellationToken ct, DateTime? analyzedAt = null)
     {
         using var command = new NpgsqlCommand(@"
 INSERT INTO pg_autovacuum_stats
@@ -222,7 +337,7 @@ VALUES ($1, $2, $3, $4, 'appdb', 'public', $5, $6, 0, $7, 0, 1000000, -1, $8, FA
         command.Parameters.AddWithValue(live);
         command.Parameters.AddWithValue(mods);
         command.Parameters.AddWithValue(threshold);
-        command.Parameters.Add(new NpgsqlParameter { Value = analyzed ? StampedAnalyze : DBNull.Value, NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Timestamp });
+        command.Parameters.Add(new NpgsqlParameter { Value = analyzed ? analyzedAt ?? StampedAnalyze : DBNull.Value, NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Timestamp });
         await command.ExecuteNonQueryAsync(ct);
     }
 
