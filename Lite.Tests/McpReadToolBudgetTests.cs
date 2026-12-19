@@ -87,8 +87,11 @@ public sealed class McpReadToolBudgetTests : IClassFixture<SharedDuckDbFixture>,
     /// <summary>#12167: how many collectors write a did-not-look note today (the AWS API collectors on a host that is not an RDS endpoint).</summary>
     private const int DidNotLookCollectors = 7;
 
-    /// <summary>#12167: how many of those can also hold older failed runs: pg_log_events throws on a missing log-hash key before it checks the host, and pg_deadlocks and pg_plan_capture run their file-read route on any connect where the Aurora probe fails.</summary>
+    /// <summary>#12167: how many of those also hold an older failed run and an older denied run: pg_log_events throws on a missing log-hash key before it checks the host, and pg_deadlocks and pg_plan_capture run their file-read route on any connect where the Aurora probe fails.</summary>
     private const int DidNotLookCollectorsWithAFailedRun = 3;
+
+    private const string FailedRunText = "Login failed for user 'darling_monitor'.";
+    private const string DeniedRunText = "VIEW SERVER STATE permission was denied";
 
     /// <summary>A did-not-look note about as long as the longest one a collector writes, built from the shared words so the gate that reads it matches.</summary>
     private static readonly string DidNotLookNote =
@@ -353,6 +356,15 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)",
             .Count(r => r.TryGetProperty("last_note", out var lastNote) && lastNote.GetString() == DidNotLookNote);
         Assert.True(notedRows == DidNotLookCollectors, $"{DidNotLookCollectors} rows should carry the did-not-look note, {notedRows} do.");
 
+        /* The rows with a failed run are mixed: each also reports its errors and its last denied run. */
+        var mixedRows = worstCaseDoc.RootElement.GetProperty("collectors").EnumerateArray()
+            .Where(r => r.TryGetProperty("last_note", out var lastNote) && lastNote.GetString() == DidNotLookNote
+                && r.TryGetProperty("errors", out var errors) && errors.GetInt64() > 0)
+            .ToArray();
+        Assert.True(mixedRows.Length == DidNotLookCollectorsWithAFailedRun, $"{DidNotLookCollectorsWithAFailedRun} rows should carry the note and errors, {mixedRows.Length} do.");
+        var deniedMixedRows = mixedRows.Count(r => r.TryGetProperty("last_denied_at", out _));
+        Assert.True(deniedMixedRows == DidNotLookCollectorsWithAFailedRun, $"{DidNotLookCollectorsWithAFailedRun} mixed rows should carry last_denied_at, {deniedMixedRows} do.");
+
         Assert.True(bytes <= McpResponseBudget.DefaultBytes * 3 / 4,
             $"get_collection_health's worst case answered {bytes:N0} B, over 75% of the {McpResponseBudget.DefaultBytes:N0} B budget (#5748). " + breakdown);
     }
@@ -569,7 +581,7 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)",
         {
             /* #12167: seven rows are did-not-look collectors, on the longest names. Their newest run is a SUCCESS that stored nothing and
                carries the note, so each of those rows holds last_note, note_count and a zero-row finding. The first three, the longest
-               names, keep an older ERROR run: a row with both is the widest the read writes. */
+               names, keep a failed run and a denied run under that newest run. */
             var collector = collectors[rank];
             var didNotLook = rank < DidNotLookCollectors;
             var canFail = !didNotLook || rank < DidNotLookCollectorsWithAFailedRun;
@@ -577,14 +589,15 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)",
             {
                 var t = now.AddMinutes(-5 * s);
                 var failed = canFail && s % 6 == 0 && !(didNotLook && s == 0);
+                var denied = didNotLook && canFail && s == 7;
                 await ExecAsync(
                     @"INSERT INTO collection_log
     (log_id, server_id, server_name, collector_name, collection_time,
      duration_ms, status, error_message, rows_collected, sql_duration_ms, duckdb_duration_ms)
 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)",
-                    _nextId--, _serverId, ServerName, collector, Naive(t), 100.0 + s, failed ? "ERROR" : "SUCCESS",
-                    failed ? "Login failed for user 'darling_monitor'." : didNotLook ? DidNotLookNote : null,
-                    failed ? (int?)null : didNotLook ? 0 : 50 + s, 80.0, 20.0);
+                    _nextId--, _serverId, ServerName, collector, Naive(t), 100.0 + s, failed ? "ERROR" : denied ? "PERMISSIONS" : "SUCCESS",
+                    failed ? FailedRunText : denied ? DeniedRunText : didNotLook ? DidNotLookNote : null,
+                    failed || denied ? (int?)null : didNotLook ? 0 : 50 + s, 80.0, 20.0);
             }
         }
 
