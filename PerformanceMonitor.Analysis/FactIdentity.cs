@@ -106,7 +106,6 @@ public static class FactIdentity
         PgTargetFactKeys.LongRunningQuery,
         PgTargetFactKeys.LockWaitEvents,
         PgTargetFactKeys.AutovacuumBacklog,
-        PgTargetFactKeys.StaleStatistics,
         PgTargetFactKeys.XminHold,
         PgTargetFactKeys.BloatTrend,
         PgTargetFactKeys.IndexBloatTrend,
@@ -173,7 +172,7 @@ public static class FactIdentity
             return subject is null ? null : OnDatabase($"lead blocker `{subject}`", fact.DatabaseName);
         if (key == PgTargetFactKeys.LockWaitEvents)
             return subject is null ? null : $"relation `{subject}`";
-        if (key == PgTargetFactKeys.AutovacuumBacklog || key == PgTargetFactKeys.StaleStatistics || key == PgTargetFactKeys.BloatTrend)
+        if (key == PgTargetFactKeys.AutovacuumBacklog || key == PgTargetFactKeys.BloatTrend)
             return subject is null ? null : InDatabase($"table `{subject}`", fact.DatabaseName);
         if (key == PgTargetFactKeys.IndexBloatTrend)
             return subject is null ? null : InDatabase($"index `{subject}`", fact.DatabaseName);
