@@ -212,7 +212,6 @@ public static class DarlingPgStatementReader
             AND   ($5 OR NOT {IsServiceStatementSql})
             /* #12088: the wait sampler's own sleep is idle time, not load, so it is out of the page AND out of the window total below
                ($5 true keeps every other service statement). Same per-entry test as the flag, plus the stored text being the sleep. */
-            AND   NOT ({IsServiceStatementSql} AND {PerformanceMonitor.Collectors.PgWaitSamplingCollector.IsSamplerSleepTextSql("$1", "differenced.queryid")})
         ),
         top AS (
             SELECT queryid, database_id, CAST(SUM(total_ms) OVER () AS bigint) AS window_total_exec_time_ms
