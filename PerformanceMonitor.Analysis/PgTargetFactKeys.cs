@@ -184,7 +184,7 @@ public static class PgTargetFactKeys
     /// time, as the median database does, with at least 50 calls on each side. Presence-based like the eviction fact: it exists only when the fleet read
     /// flags such a database and scores past the 0.5 line (<see cref="PgTargetScorer.SlowerDatabaseSeverity"/>). Value = the worst flagged entry's multiple of the
     /// median, <c>ObjectName</c> = the statement fingerprint, <c>DatabaseName</c> = the slow database, <c>Metadata</c> = <see cref="SlowerDatabaseFinding"/>'s keys.
-    /// Not a <c>CONFIG_PG_</c> key: it is not a setting, so <c>audit_config</c> never projects it, and it is not an advisory root.</summary>
+    /// Emitted on <see cref="PgTargetSources.QueriesSource"/> beside the bad actors, because it is a measured symptom of statement timing and not a setting: not a <c>CONFIG_PG_</c> key, so <c>audit_config</c> never projects it, and not an advisory root.</summary>
     public const string SlowerDatabase = "PG_SLOWER_DATABASE";
     /// <summary>Context facts (value-bearing, base 0) lane 3's saturation fact reads at SCORE time.</summary>
     public const string ConfigMaxConnections = "CONFIG_PG_MAX_CONNECTIONS";

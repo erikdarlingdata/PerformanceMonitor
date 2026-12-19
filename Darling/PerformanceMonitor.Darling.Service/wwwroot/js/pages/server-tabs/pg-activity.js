@@ -341,7 +341,7 @@ export const PG_LOGGING_AUDIT_COLUMNS = [
 export const PG_TOP_QUERY_COLUMNS = [
   { key: "database_name", label: "Database" },
   { key: "queryid", label: "Query ID", mono: true },
-  /* #12050: the md5 of the normalized text, the same in every database and on every server. Null where the text is withheld or not stored yet. */
+  /* #12050: the first 16 bytes of the sha256 of the normalized text, the same in every database and on every server. Null where the text is withheld or not stored yet. */
   { key: "statement_fingerprint", label: "Fingerprint", mono: true },
   { key: "query_text", label: "Query", wrap: true, valueList: false, cellClass: () => "query-cell", render: (row) => codeDisclosure(row.service_statement && row.query_text ? "[Performance Monitor's own statement] " + row.query_text : row.query_text) },
   { key: "calls", label: "Calls", format: "int" },

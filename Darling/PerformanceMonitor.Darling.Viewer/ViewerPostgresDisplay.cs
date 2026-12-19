@@ -782,7 +782,7 @@ internal static class PgDisplay
         /// database it ran in, and two rows with the same statement text are not a duplicate.</summary>
         public string DatabaseId { get; init; } = "";
 
-        /// <summary>#12050: the md5 of the normalized text, the same in every database and on every server. Blank where the text is withheld or not stored yet.</summary>
+        /// <summary>#12050: the first 16 bytes of the sha256 of the normalized text, the same in every database and on every server. Blank where the text is withheld or not stored yet.</summary>
         public string StatementFingerprint { get; init; } = "";
 
         public string Calls { get; init; } = "";

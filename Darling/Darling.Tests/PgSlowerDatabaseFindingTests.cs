@@ -49,7 +49,7 @@ public sealed class PgSlowerDatabaseFindingTests
     {
         var fact = new Fact
         {
-            Key = PgTargetFactKeys.SlowerDatabase, Value = 3, Source = PgTargetSources.ConfigSource,
+            Key = PgTargetFactKeys.SlowerDatabase, Value = 3, Source = PgTargetSources.QueriesSource,
             ObjectName = "01234567-89ab-cdef-0123-456789abcdef", DatabaseName = "tenant_c",
         };
         fact.Metadata[SlowerDatabaseFinding.StatementsKey] = 1;
@@ -60,6 +60,17 @@ public sealed class PgSlowerDatabaseFindingTests
         fact.Metadata[SlowerDatabaseFinding.ComparedEntriesKey] = 5;
         fact.Metadata[SlowerDatabaseFinding.MinCallsKey] = 50;
         fact.Metadata[SlowerDatabaseFinding.MinRatioKey] = 2;
+
+        /* A measured symptom is not a settings fact: the engine reads the source, so the source decides the category, the advisory walk and the recurrence label. */
+        Assert.False(FactKinds.IsSettingsSource(fact.Source));
+        Assert.False(FactKinds.IsStandingStateSource(fact.Source));
+        new FactScorer().ScoreAll([fact]);
+        Assert.Equal(PgTargetScorer.SlowerDatabaseSeverity, fact.Severity);
+        var story = Assert.Single(new InferenceEngine(new PgTargetRelationshipGraph()).BuildStories([fact]));
+        Assert.Equal(PgTargetFactKeys.SlowerDatabase, story.RootFactKey);
+        Assert.Equal(PgTargetSources.QueriesSource, story.Category);
+        Assert.NotEqual(PgTargetSources.ConfigSource, story.Category);
+        Assert.Equal("PostgreSQL queries", FindingCategoryNames.DisplayName(story.Category));
 
         Assert.Equal(PgTargetScorer.SlowerDatabaseSeverity, PgTargetScorer.ScoreBase(fact));
         Assert.True(PgTargetScorer.SlowerDatabaseSeverity > 0.5);
@@ -86,6 +97,7 @@ public sealed class PgSlowerDatabaseFindingTests
         var fact = Assert.Single(facts[1]);
         Assert.Equal(2, fact.Value);
         Assert.Equal("tenant_c", fact.DatabaseName);
+        Assert.Equal(PgTargetSources.QueriesSource, fact.Source);
         Assert.Equal(Sha256(Shared), fact.ObjectName);
         Assert.Equal(1, fact.Metadata[SlowerDatabaseFinding.StatementsKey]);
         Assert.Equal(1, fact.Metadata[SlowerDatabaseFinding.DatabasesKey]);

@@ -2394,7 +2394,7 @@ public sealed class PgLogEventsPipelineTests
         Assert.DoesNotContain(typeof(DarlingPgLogEventReader.PgLogEventRow).GetProperties(),
             p => p.Name.Contains("Hash", StringComparison.Ordinal) || p.Name.Contains("Fingerprint", StringComparison.Ordinal));
         var logTab = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "wwwroot", "js", "pages", "server-tabs.js");
-        /* #12050: the statement fingerprint is a column of the Top Query Shapes grid now (the md5 of a normalized statement, not the log line hash), and server-tabs.js reads with its modules. So the log tab is judged by its own columns. */
+        /* #12050: the statement fingerprint is a column of the Top Query Shapes grid now (the sha256 of a normalized statement, not the log line hash), and server-tabs.js reads with its modules. So the log tab is judged by its own columns. */
         var logColumns = logTab[logTab.IndexOf("export const PG_LOG_EVENT_COLUMNS", StringComparison.Ordinal)..];
         logColumns = logColumns[..logColumns.IndexOf("];", StringComparison.Ordinal)];
         Assert.DoesNotContain("statement_fingerprint", logColumns, StringComparison.Ordinal);

@@ -98,9 +98,9 @@ public static partial class PgTargetAdvice
                above into ComposeAnomaly, whose ANOMALY_PG_DATABASE_GROWTH case delegates to ComposeGrowthAnomaly. */
             PgTargetFactKeys.DatabaseGrowth
                 => ComposeGrowth(rootFactKey, factsByKey),
-            /* #12050: a PG_ key on the config source, composed beside the eviction card. */
+            /* #12050: a measured symptom of statement timing on the queries source, so it has its own composer and not the config one. */
             PgTargetFactKeys.SlowerDatabase
-                => ComposeConfig(rootFactKey, factsByKey),
+                => ComposeSlowerDatabase(factsByKey),
             _ when rootFactKey.StartsWith(PgTargetFactKeys.ConfigPrefix, StringComparison.Ordinal)
                 => ComposeConfig(rootFactKey, factsByKey),
             _ => null,

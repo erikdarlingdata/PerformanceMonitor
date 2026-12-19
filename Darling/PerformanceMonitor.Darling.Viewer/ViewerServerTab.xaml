@@ -5074,7 +5074,7 @@
                                 <!-- #12050: swaps the statement grid between the per-query rows and one row per statement fingerprint, summed over the server's databases. Off by default. -->
                                 <CheckBox x:Name="PgTopByStatementCheckBox" Content="By statement" Margin="0,0,0,6"
                                           Foreground="{DynamicResource ForegroundBrush}"
-                                          ToolTip="Off: one row per query ID and database. On: one row per statement fingerprint (the md5 of the normalized text), summed over this server's databases, with the spread between the fastest and slowest database."
+                                          ToolTip="Off: one row per query ID and database. On: one row per statement fingerprint (the first 16 bytes of the sha256 of the normalized text), summed over this server's databases, with the spread between the fastest and slowest database."
                                           Checked="PgTopByStatementCheckBox_Changed" Unchecked="PgTopByStatementCheckBox_Changed"/>
                                 <TextBlock x:Name="PgStatementsNote" FontSize="12" Margin="0,0,0,6" TextWrapping="Wrap"
                                            Foreground="{DynamicResource ForegroundMutedBrush}"/>

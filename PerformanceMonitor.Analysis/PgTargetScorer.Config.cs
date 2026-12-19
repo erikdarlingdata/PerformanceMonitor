@@ -37,10 +37,6 @@ public static partial class PgTargetScorer
     /// <c>InferenceEngine</c>'s advisory-root bypass shows it on a quiet server (D5).</summary>
     public const double ConfigAdvisoryBase = 0.4;
 
-    /// <summary>#12050: severity of a database that runs one statement much slower than the fleet's other databases. Past the 0.5 ordinary line,
-    /// because the fact is measured evidence and not a convention check, so it is not an advisory root.</summary>
-    public const double SlowerDatabaseSeverity = 0.6;
-
     /* engine-defined: shared_buffers = 128MB is the line initdb writes into every new cluster's postgresql.conf
        (src/bin/initdb/initdb.c test_config_settings, falling back to the 8 MB boot_val only where the platform
        refuses the shared segment). At or below it means nobody sized the cache for this host. */
@@ -140,10 +136,6 @@ public static partial class PgTargetScorer
             /* Presence-based: the fact exists only when the eviction evidence does, so the advisory base is flat. */
             case PgTargetFactKeys.ConfigStatStatementsEviction:
                 return fact.Value > 0 ? ConfigAdvisoryBase : 0.0;
-
-            /* #12050, presence-based: the fact exists only when the fleet read flags a database, so the severity is flat. */
-            case PgTargetFactKeys.SlowerDatabase:
-                return fact.Value > 0 ? SlowerDatabaseSeverity : 0.0;
 
             /* ── owner: vacuum (lane 4) ── */
 
