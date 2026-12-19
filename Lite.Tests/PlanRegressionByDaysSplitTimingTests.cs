@@ -291,6 +291,12 @@ WHERE ts <= TIMESTAMP '{dataEnd}'";
             Keep($"the statement run directly over every database: {direct.Count} rows");
             var scan = new DuckDbFactCollector.PlanRegressionCostWindow(first.TimeRangeStart.AddDays(-14), first.TimeRangeEnd);
             var listed = await DuckDbFactCollector.ReadPlanRegressionDatabasesAsync(connection, first, plan, scan, null, DuckDbFactCollector.PlanRegressionPriceableCpuMicroseconds);
+            var viaSource = await QueryStoreReducedSource.RunAsync(connection, store, plan, ServerId, [new QueryStoreReducedSource.Window(scan.ScanStart, scan.ScanEnd)],
+                src => DuckDbFactCollector.ReadRankedPlanRegressionCandidatesAsync(connection, first, plan, DuckDbFactCollector.PlanRegressionCostSql, null, scan, src), TestContext.Current.CancellationToken);
+            Keep($"the statement over the reduced source, every database: {viaSource.Count} rows");
+            var viaSourceDb4 = await QueryStoreReducedSource.RunAsync(connection, store, plan, ServerId, [new QueryStoreReducedSource.Window(scan.ScanStart, scan.ScanEnd)],
+                src => DuckDbFactCollector.ReadRankedPlanRegressionCandidatesAsync(connection, first, plan, DuckDbFactCollector.PlanRegressionCostSql, ["Db4"], scan, src), TestContext.Current.CancellationToken);
+            Keep($"the statement over the reduced source, Db4 only: {viaSourceDb4.Count} rows");
             Keep($"databases listed with the priceable floor: {string.Join(",", listed.Select(x => x.ToString()))}");
         }
     }
