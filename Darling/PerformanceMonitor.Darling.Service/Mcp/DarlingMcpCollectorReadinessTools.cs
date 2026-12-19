@@ -134,6 +134,23 @@ public sealed class DarlingMcpCollectorReadinessTools
             var schedules = StoreConfigProvider.MergeRunTimes(overrides, runTimes);
 
             /* The (server, collector) pairs a server is expected to run, and what keeps the rest out of the wait. */
+            /* #12056: a stock-kind PostgreSQL server may be RDS or self-hosted and the registry cannot say which, so a collector that runs only on an
+               RDS endpoint is due there once it has logged a run, which only an RDS endpoint does. Waiting on it before then would hold a
+               self-hosted server's first full cycle for ever. */
+            var endpointGated = await ReadLoggedEndpointGatedAsync(postgres, cancellationToken);
+            var needsEndpointByKind = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
+            HashSet<string> NeedsEndpoint(string? kind)
+            {
+                var key = kind ?? string.Empty;
+                if (!needsEndpointByKind.TryGetValue(key, out var names))
+                {
+                    names = CollectorCatalog.All.Where(d => CollectorEngineCapability.NeedsAwsRdsEndpoint(d, kind)).Select(d => d.Name).ToHashSet(StringComparer.Ordinal);
+                    needsEndpointByKind[key] = names;
+                }
+
+                return names;
+            }
+
             var pairs = new List<Pair>();
             var notCollected = 0;
             var disabled = 0;
@@ -144,6 +161,7 @@ public sealed class DarlingMcpCollectorReadinessTools
                 {
                     var name = definition.Name;
                     if ((gated is not null && gated.Contains(name))
+                        || (NeedsEndpoint(server.EngineKind).Contains(name) && !endpointGated.Contains((server.ServerId, name)))
                         || (DarlingGatedCollectorRows.IsAlwaysOnCollector(name) && alwaysOnOff.Contains(server.ServerId))
                         || (name == DarlingGatedCollectorRows.QueryStoreSecondaryCollector && queryStoreSecondary.ContainsKey(server.ServerId)))
                     {
@@ -183,6 +201,31 @@ public sealed class DarlingMcpCollectorReadinessTools
         {
             return McpHelpers.FormatError("get_collector_readiness", ex);
         }
+    }
+
+    /// <summary>The (server, collector) pairs of the RDS-endpoint collectors that have logged any run, the evidence that the server is on an RDS endpoint.</summary>
+    private static async Task<HashSet<(int ServerId, string Collector)>> ReadLoggedEndpointGatedAsync(NpgsqlDataSource postgres, CancellationToken cancellationToken)
+    {
+        var names = CollectorCatalog.All
+            .Where(d => CollectorEngineCapability.NeedsAwsRdsEndpoint(d, MonitoredEngineKind.Postgres))
+            .Select(d => d.Name)
+            .ToArray();
+        var logged = new HashSet<(int, string)>();
+        if (names.Length == 0)
+        {
+            return logged;
+        }
+
+        await using var command = postgres.CreateCommand("SELECT DISTINCT server_id, collector_name FROM collection_log WHERE collector_name = ANY($1)");
+        command.CommandTimeout = McpCommandDeadlines.ReadSeconds;
+        command.Parameters.Add(new NpgsqlParameter { Value = names });
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            logged.Add((reader.GetInt32(0), reader.GetString(1)));
+        }
+
+        return logged;
     }
 
     internal sealed record Pair(int ServerId, string Collector, int IntervalMinutes, bool RunsAtFixedTime);

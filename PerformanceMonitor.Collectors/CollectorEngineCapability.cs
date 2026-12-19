@@ -645,6 +645,23 @@ public static class CollectorEngineCapability
     }
 
     /// <summary>
+    /// #12056: true when the collector runs on a server of this engine kind ONLY when the endpoint is an Amazon RDS host. A stock PostgreSQL
+    /// kind covers self-hosted and RDS servers alike, and the store keeps no RDS fact for a PostgreSQL target (<c>servers.is_aws_rds</c> is the
+    /// SQL Server connector's probe, NULL here), so the registry alone cannot say whether such a collector is due. Aurora has the fact in its
+    /// kind and the collector applies there, so the answer is false for it.
+    /// </summary>
+    public static bool NeedsAwsRdsEndpoint(ICollectorSchemaInfo definition, string? engineKind)
+    {
+        if (!MonitoredEngineKind.IsPostgres(engineKind))
+        {
+            return false;
+        }
+
+        var applying = TargetsWithEngineKind(engineKind).Where(t => CollectorCatalog.AppliesTo(definition, t)).ToList();
+        return applying.Count > 0 && applying.All(t => t.IsAwsRds);
+    }
+
+    /// <summary>
     /// #12021: the not-collected sentence for a PostgreSQL collector this server's stored facts keep out, or <c>null</c> when it makes no claim.
     /// Two facts decide it: the role (<paramref name="isInRecovery"/>: <c>pg_is_in_recovery()</c>, a read replica) and the major version. Each is
     /// optional: null or 0 is a server that has not reported it yet, and a fact not known filters nothing, so the collector stays due. The
