@@ -13,6 +13,38 @@ using System.Text.RegularExpressions;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
+/// The <c>corruption</c> family (#12130): an entry whose SQLSTATE is <c>XX001</c> (data_corrupted, "invalid page in block N of
+/// relation ...", a short read) or <c>XX002</c> (index_corrupted, "index ... contains unexpected zero page"). Each is the server's
+/// own report that a page or an index on disk is damaged, and any one is worth a page.
+///
+/// <para><b>The SQLSTATE is the whole recogniser</b>, the same judgment the <c>error</c> family takes from the severity label and for
+/// the same reason: <c>lc_messages</c> translates the text, never the code. Where the log carries no SQLSTATE (stderr without
+/// <c>%e</c> in <c>log_line_prefix</c> and not <c>log_error_verbosity = verbose</c>) nothing is classified here, and the message is
+/// deliberately NOT matched by its English wording: those entries stay in the <c>error</c> family. csvlog and jsonlog always carry it.</para>
+///
+/// <para><b>First in the registration order, ahead of <see cref="PgErrorEventParser"/>.</b> A corruption error is an ERROR (or a
+/// WARNING under <c>zero_damaged_pages</c>), which the error family would claim on severity. An event is stored once, so a
+/// corruption entry is a <c>corruption</c> row and not an <c>error</c> row, and a reader asks for that family by name.</para>
+/// </summary>
+public sealed class PgCorruptionEventParser : IPgLogFamilyParser
+{
+    public string Family => PgLogFamilies.Corruption;
+
+    public bool TryParse(in PgLogEntry entry, out PgLogEvent logEvent)
+    {
+        if (!string.Equals(entry.SqlState, "XX001", StringComparison.Ordinal)
+            && !string.Equals(entry.SqlState, "XX002", StringComparison.Ordinal))
+        {
+            logEvent = default;
+            return false;
+        }
+
+        logEvent = PgLogEvent.From(entry, Family);
+        return true;
+    }
+}
+
+/// <summary>
 /// The <c>error</c> family (#3601): any entry at WARNING or worse, whatever it says.
 ///
 /// <para><b>Severity is the whole recogniser, on purpose.</b> A SQL Server DBA's "check the error log"

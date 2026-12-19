@@ -152,6 +152,11 @@ internal static class PgTargetToolRecommendations
         [
             new("get_pg_database_stats", "The per-database checksum_failures counter and the window it rose in"),
         ],
+        [PgTargetFactKeys.CorruptionLogEvents] =
+        [
+            new("get_pg_log_events", "The corruption family (SQLSTATE XX001, XX002): each error's time, database and message, which name the relation file, index or block"),
+            new("get_pg_database_stats", "The per-database checksum_failures counter, the independent check for damaged pages"),
+        ],
         [PgTargetFactKeys.TempSpill] =
         [
             new("get_pg_database_stats", "Per-database temp files and temp bytes over the window"),

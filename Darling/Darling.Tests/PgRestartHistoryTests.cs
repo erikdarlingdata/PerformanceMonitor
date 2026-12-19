@@ -394,6 +394,17 @@ public sealed class PgLogEventsLifecycleEmptyMessageTests
         Assert.DoesNotContain("No postmaster restart was seen", message, StringComparison.Ordinal);
     }
 
+    [Fact]
+    public void CorruptionEmpty_AboveWarning_SaysTheFilterCanExcludeTheRows_AndClaimsNoHealth()
+    {
+        var message = DarlingMcpPgLogEventTools.EmptyMessage(PgLogFamilies.Corruption, PgLogEntry.RankOf("FATAL"), "FATAL", "pg1", "in the last 24 hours");
+
+        Assert.Contains("min_severity FATAL", message, StringComparison.Ordinal);
+        Assert.Contains("severity filter can exclude them", message, StringComparison.Ordinal);
+        Assert.Contains("without min_severity", message, StringComparison.Ordinal);
+        Assert.DoesNotContain("healthy", message, StringComparison.Ordinal);
+    }
+
     [Theory]
     [InlineData(null)]
     [InlineData("error")]
