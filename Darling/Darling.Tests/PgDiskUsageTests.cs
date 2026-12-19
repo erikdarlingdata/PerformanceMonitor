@@ -7,6 +7,7 @@
  */
 
 using System;
+using System.Collections.Generic;
 using System.Data;
 using System.IO;
 using System.Linq;
@@ -312,21 +313,27 @@ public sealed class PgDiskUsageLiveTests
         await using var connection = new NpgsqlConnection(scratch.ConnectionString);
         await connection.OpenAsync(ct);
 
+        /* The directory sits beside the data directory: the server is surely on that volume, and a tablespace on another volume (a temp folder) was not sizeable on every host. */
+        var dataDirectory = (string)(await ScalarAsync(connection, "SELECT current_setting('data_directory')", ct))!;
+        var parent = Path.GetDirectoryName(dataDirectory.TrimEnd('/', '\\'));
+        Assert.SkipWhen(string.IsNullOrEmpty(parent) || !Directory.Exists(parent), "The server's data directory is not on a path this test can reach, so it cannot make a tablespace directory for it.");
+
+        /* A tablespace is cluster-wide: one a failed run left behind would break every later sizing read, so it goes first. */
+        await DropTestTablespacesAsync(scratch.ConnectionString);
+
         var name = "pm12186_ts_" + Guid.NewGuid().ToString("N")[..8];
-        var directory = Path.Combine(Path.GetTempPath(), name);
+        var directory = Path.Combine(parent!, name);
         Directory.CreateDirectory(directory);
-        var created = false;
         try
         {
             try
             {
                 await using var create = new NpgsqlCommand($"CREATE TABLESPACE {name} LOCATION '{directory.Replace("'", "''", StringComparison.Ordinal)}'", connection);
                 await create.ExecuteNonQueryAsync(ct);
-                created = true;
             }
             catch (PostgresException ex) when (ex.SqlState is "42501" or "58P01" or "58030" or "58P02" or "55000" or "0A000")
             {
-                Assert.Skip($"This server cannot create a tablespace on a temp directory ({ex.SqlState}: {ex.MessageText}), so the location arm has nothing to read.");
+                Assert.Skip($"This server cannot create a tablespace beside its data directory ({ex.SqlState}: {ex.MessageText}), so the location arm has nothing to read.");
             }
 
             var context = new CollectorContext
@@ -359,13 +366,33 @@ public sealed class PgDiskUsageLiveTests
         }
         finally
         {
-            if (created)
-            {
-                await using var drop = new NpgsqlCommand($"DROP TABLESPACE IF EXISTS {name}", connection);
-                await drop.ExecuteNonQueryAsync(CancellationToken.None);
-            }
-
+            await DropTestTablespacesAsync(scratch.ConnectionString);
             Directory.Delete(directory, recursive: true);
+        }
+    }
+
+    private static async Task<object?> ScalarAsync(NpgsqlConnection connection, string sql, CancellationToken ct)
+    {
+        await using var command = new NpgsqlCommand(sql, connection);
+        return await command.ExecuteScalarAsync(ct);
+    }
+
+    /// <summary>Drops this test's tablespaces on a connection of its own, since the one the test used may be gone after a failed read.</summary>
+    private static async Task DropTestTablespacesAsync(string connectionString)
+    {
+        await using var connection = new NpgsqlConnection(connectionString);
+        await connection.OpenAsync(CancellationToken.None);
+        var names = new List<string>();
+        await using (var list = new NpgsqlCommand("SELECT spcname FROM pg_catalog.pg_tablespace WHERE spcname LIKE 'pm12186\\_ts\\_%'", connection))
+        await using (var reader = await list.ExecuteReaderAsync(CancellationToken.None))
+        {
+            while (await reader.ReadAsync(CancellationToken.None)) names.Add(reader.GetString(0));
+        }
+
+        foreach (var leftover in names)
+        {
+            await using var drop = new NpgsqlCommand($"DROP TABLESPACE IF EXISTS {leftover}", connection);
+            await drop.ExecuteNonQueryAsync(CancellationToken.None);
         }
     }
 }
