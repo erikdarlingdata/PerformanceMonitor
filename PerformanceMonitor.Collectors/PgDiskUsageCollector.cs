@@ -69,16 +69,40 @@ public sealed class PgDiskUsageCollector : PostgresCollectorDefinitionBase<PgDis
         string? Tablespaces,
         bool? TablespacesReadable);
 
+    /// <summary>The first major with <c>pg_ls_tmpdir()</c> and <c>pg_ls_archive_statusdir()</c>. <c>pg_ls_waldir()</c> and <c>pg_ls_logdir()</c> are older (PostgreSQL 10).</summary>
+    internal const int DirectoryListingsMajorVersion = 12;
+
+    /// <summary>The statement for a current server (PostgreSQL 12 and later), for the live test that runs it against a real one.</summary>
+    internal static readonly string QueryText = BuildQueryText(DirectoryListingsMajorVersion);
+
     /* The timestamps are converted with AT TIME ZONE 'UTC' for the reason PgReplicationSlotsCollector gives: a bare timestamptz reads as Kind=Utc, which the
-       store's timestamp column refuses, and ::timestamp renders in the session's zone. The to_regprocedure lookups make a function a server lacks read as
-       "not readable" rather than raise. All four directory functions exist from PostgreSQL 12 and this product supports 13 and later. */
-    internal const string QueryText = @"
+       store's timestamp column refuses, and ::timestamp renders in the session's zone. The to_regprocedure lookups make a function that a server has but the
+       login may not run read as "not readable" rather than raise.
+       #12096: PostgreSQL resolves every function name at parse time, whatever CASE branch it sits in, so pg_ls_tmpdir() and pg_ls_archive_statusdir() (PostgreSQL 12)
+       make the whole statement fail with 42883 on PostgreSQL 10 and 11 even behind the privilege test. Below 12 the two parts are a typed NULL with the readable
+       flag false, and the rest of the row is stored. An unknown version (0) takes that shape too, the way the other version-gated collectors treat it. */
+    internal static string BuildQueryText(int postgresMajorVersion)
+    {
+        var listings = postgresMajorVersion >= DirectoryListingsMajorVersion;
+        var canArchive = listings
+            ? "coalesce(pg_catalog.has_function_privilege(pg_catalog.to_regprocedure('pg_catalog.pg_ls_archive_statusdir()')::oid, 'EXECUTE'), false)"
+            : "false";
+        var canTmp = listings
+            ? "coalesce(pg_catalog.has_function_privilege(pg_catalog.to_regprocedure('pg_catalog.pg_ls_tmpdir()')::oid, 'EXECUTE'), false)"
+            : "false";
+        var readyFiles = listings
+            ? "(SELECT count(*) FROM pg_catalog.pg_ls_archive_statusdir() AS s WHERE s.name LIKE '%.ready')"
+            : "NULL";
+        var tmpBytes = listings ? "(SELECT coalesce(sum(t.size), 0) FROM pg_catalog.pg_ls_tmpdir() AS t)" : "NULL";
+        var tmpFiles = listings ? "(SELECT count(*) FROM pg_catalog.pg_ls_tmpdir() AS t)" : "NULL";
+
+        return $@"
 WITH priv AS
 (
     SELECT
-        coalesce(pg_catalog.has_function_privilege(pg_catalog.to_regprocedure('pg_catalog.pg_ls_archive_statusdir()')::oid, 'EXECUTE'), false) AS can_archive,
+        {canArchive}                                                                                                                         AS can_archive,
         coalesce(pg_catalog.has_function_privilege(pg_catalog.to_regprocedure('pg_catalog.pg_ls_waldir()')::oid, 'EXECUTE'), false)           AS can_wal,
-        coalesce(pg_catalog.has_function_privilege(pg_catalog.to_regprocedure('pg_catalog.pg_ls_tmpdir()')::oid, 'EXECUTE'), false)          AS can_tmp,
+        {canTmp}                                                                                                                             AS can_tmp,
         coalesce(pg_catalog.has_function_privilege(pg_catalog.to_regprocedure('pg_catalog.pg_ls_logdir()')::oid, 'EXECUTE'), false)          AS can_log,
         pg_catalog.pg_has_role(current_user, 'pg_read_all_stats', 'USAGE')                                                                  AS can_tablespaces,
         (pg_catalog.current_setting('logging_collector') = 'on' AND pg_catalog.current_setting('log_directory') <> '')                       AS logging_on
@@ -92,13 +116,13 @@ SELECT
     (a.last_failed_time AT TIME ZONE 'UTC')                                                                 AS last_failed_time,
     (a.stats_reset AT TIME ZONE 'UTC')                                                                      AS archiver_stats_reset,
     CASE WHEN p.can_archive
-         THEN (SELECT count(*) FROM pg_catalog.pg_ls_archive_statusdir() AS s WHERE s.name LIKE '%.ready') END::bigint AS archive_ready_files,
+         THEN {readyFiles} END::bigint AS archive_ready_files,
     p.can_archive                                                                                           AS archive_status_readable,
     CASE WHEN p.can_wal THEN (SELECT coalesce(sum(w.size), 0) FROM pg_catalog.pg_ls_waldir() AS w) END::bigint    AS wal_dir_bytes,
     CASE WHEN p.can_wal THEN (SELECT count(*) FROM pg_catalog.pg_ls_waldir() AS w) END::bigint                    AS wal_dir_files,
     p.can_wal                                                                                               AS wal_readable,
-    CASE WHEN p.can_tmp THEN (SELECT coalesce(sum(t.size), 0) FROM pg_catalog.pg_ls_tmpdir() AS t) END::bigint    AS temp_dir_bytes,
-    CASE WHEN p.can_tmp THEN (SELECT count(*) FROM pg_catalog.pg_ls_tmpdir() AS t) END::bigint                    AS temp_dir_files,
+    CASE WHEN p.can_tmp THEN {tmpBytes} END::bigint    AS temp_dir_bytes,
+    CASE WHEN p.can_tmp THEN {tmpFiles} END::bigint                    AS temp_dir_files,
     p.can_tmp                                                                                               AS temp_readable,
     CASE WHEN p.can_log AND p.logging_on THEN (SELECT coalesce(sum(l.size), 0) FROM pg_catalog.pg_ls_logdir() AS l) END::bigint AS log_dir_bytes,
     CASE WHEN p.can_log AND p.logging_on THEN (SELECT count(*) FROM pg_catalog.pg_ls_logdir() AS l) END::bigint                 AS log_dir_files,
@@ -110,6 +134,7 @@ SELECT
     p.can_tablespaces                                                                                       AS tablespaces_readable
 FROM pg_catalog.pg_stat_archiver AS a
 CROSS JOIN priv AS p";
+    }
 
     public override string Name => "pg_disk_usage";
 
@@ -126,7 +151,7 @@ CROSS JOIN priv AS p";
 
     public override bool RunsPerDatabase(CollectorTargetInfo target) => false;
 
-    public override CollectorQuery BuildQuery(CollectorContext context) => new(QueryText);
+    public override CollectorQuery BuildQuery(CollectorContext context) => new(BuildQueryText(context.Target.PostgresMajorVersion));
 
     public override IReadOnlyList<CollectorColumn> PayloadColumns { get; } = new[]
     {

@@ -98,6 +98,8 @@ public sealed class DarlingMcpPgDiskUsageTools
                     cancellationToken, start);
             }
 
+            /* #12096: a server older than PostgreSQL 12 has no pg_ls_tmpdir() or pg_ls_archive_statusdir(), so the collector stores NULL for those two parts and this read says so. */
+            var (postgresMajor, _) = await DarlingEngineCapability.PostgresTargetFactsAsync(postgres, resolved.ServerId, cancellationToken);
             var newest = stored[^1];
             var previous = stored.Count >= 2 ? stored[^2] : null;
             var oldest = stored[0];
@@ -112,8 +114,8 @@ public sealed class DarlingMcpPgDiskUsageTools
                 window_truncated = notice.WindowTruncated,
                 truncation_note = notice.TruncationNote,
                 captured_at = Format(newest.CapturedAt),
-                archiving = Archiving(newest, previous),
-                disk = Disk(newest, oldest, growthHours),
+                archiving = Archiving(newest, previous, postgresMajor),
+                disk = Disk(newest, oldest, growthHours, postgresMajor),
                 snapshots = stored.Select(r => new
                 {
                     captured_at = Format(r.CapturedAt),
@@ -133,8 +135,14 @@ public sealed class DarlingMcpPgDiskUsageTools
         }
     }
 
+    /// <summary>True for a server that reports a major below 12. An unknown major (null or 0) makes no claim.</summary>
+    internal static bool TooOldForDirectoryListings(int? postgresMajor) => postgresMajor is > 0 and < 12;
+
+    private static string NeedsPostgres12Message(string function, int postgresMajor) =>
+        $"{function}() needs PostgreSQL 12, and this server runs PostgreSQL {postgresMajor}, so the collector does not read it.";
+
     /// <summary>The archiving part: off when <c>archive_mode</c> is off, otherwise the counters and the backlog (#12096).</summary>
-    internal static object Archiving(DarlingPgDiskUsageReader.PgDiskUsageRow newest, DarlingPgDiskUsageReader.PgDiskUsageRow? previous)
+    internal static object Archiving(DarlingPgDiskUsageReader.PgDiskUsageRow newest, DarlingPgDiskUsageReader.PgDiskUsageRow? previous, int? postgresMajor = null)
     {
         if (!DarlingPgDiskUsageReader.ArchivingOn(newest.ArchiveMode))
         {
@@ -150,6 +158,7 @@ public sealed class DarlingMcpPgDiskUsageTools
         var failures = previous is null ? null : DarlingPgDiskUsageReader.FailuresBetween(previous, newest);
         var currentlyFailing = newest.LastFailedTime is { } failed && (newest.LastArchivedTime is not { } archived || failed > archived);
         var backlogReadable = newest.ArchiveStatusReadable == true && newest.ArchiveReadyFiles is not null;
+        var tooOld = TooOldForDirectoryListings(postgresMajor);
         return new
         {
             status = "observed",
@@ -163,8 +172,10 @@ public sealed class DarlingMcpPgDiskUsageTools
             last_failed_wal = newest.LastFailedWal,
             statistics_reset_at = Format(newest.ArchiverStatsReset),
             ready_files = backlogReadable ? newest.ArchiveReadyFiles : null,
-            backlog_status = backlogReadable ? "observed" : "precondition",
-            backlog_message = backlogReadable
+            backlog_status = backlogReadable ? "observed" : tooOld ? "not_collected" : "precondition",
+            backlog_message = tooOld
+                ? NeedsPostgres12Message("pg_ls_archive_statusdir", postgresMajor!.Value) + " The backlog is unknown and is not zero."
+                : backlogReadable
                 ? "ready_files counts the .ready files in archive_status: WAL segments waiting for the archive_command. A healthy archiver keeps it near zero."
                 : "The login cannot list archive_status, so the backlog is unknown and is not zero. Run " + MonitorGrant + " (or GRANT EXECUTE ON FUNCTION pg_ls_archive_statusdir() TO <the monitoring login>;). pg_ls_archive_statusdir needs PostgreSQL 12 or later.",
             alert_backlog_files = PerformanceMonitor.Alerting.PostgresAlertEvaluator.ArchiveBacklogReadyFiles,
@@ -172,7 +183,7 @@ public sealed class DarlingMcpPgDiskUsageTools
     }
 
     /// <summary>The disk part: what PostgreSQL itself uses, each directory with its own status, and the free space the engine cannot report (#12097).</summary>
-    internal static object Disk(DarlingPgDiskUsageReader.PgDiskUsageRow newest, DarlingPgDiskUsageReader.PgDiskUsageRow oldest, double growthHours)
+    internal static object Disk(DarlingPgDiskUsageReader.PgDiskUsageRow newest, DarlingPgDiskUsageReader.PgDiskUsageRow oldest, double growthHours, int? postgresMajor = null)
     {
         object Dir(bool? readable, long? bytes, long? files, string function) => readable == true && bytes is not null
             ? new { status = "observed", bytes, files }
@@ -215,7 +226,15 @@ public sealed class DarlingMcpPgDiskUsageTools
         return new
         {
             wal,
-            temp = Dir(newest.TempReadable, newest.TempDirBytes, newest.TempDirFiles, "pg_ls_tmpdir"),
+            temp = TooOldForDirectoryListings(postgresMajor)
+                ? new
+                {
+                    status = "not_collected",
+                    bytes = (long?)null,
+                    files = (long?)null,
+                    message = NeedsPostgres12Message("pg_ls_tmpdir", postgresMajor!.Value) + " The size is unknown and is not zero.",
+                }
+                : Dir(newest.TempReadable, newest.TempDirBytes, newest.TempDirFiles, "pg_ls_tmpdir"),
             log,
             tablespaces = Tablespaces(newest),
             free_space = new { status = "not_collected", message = FreeSpaceNote },
