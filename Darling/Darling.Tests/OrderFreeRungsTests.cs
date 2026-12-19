@@ -126,7 +126,8 @@ public sealed class OrderFreeRungsTests
             await using (var denied = new ViewerDataService(roleConnectionString))
             {
                 Assert.Null(await denied.TryReadStoreRungsAsync(ct));
-                Assert.NotNull(await denied.GetStoreSchemaVersionAsync(ct));
+                /* The probe tops out at V385, this store is at V385, so the answer is unknown (null) and the gate lets the Viewer in. */
+                Assert.Null(await denied.GetStoreSchemaVersionAsync(ct));
             }
 
             await ExecAsync(owner, $"GRANT EXECUTE ON FUNCTION collect.darling_store_versions() TO {role}", ct);
@@ -168,6 +169,57 @@ public sealed class OrderFreeRungsTests
         await using var viewer = new ViewerDataService(scratch.ConnectionString);
         Assert.Null(await viewer.TryReadStoreRungsAsync(ct));
         Assert.Equal(PgHostStatsTable.Version, await viewer.GetStoreSchemaVersionAsync(ct));
+    }
+
+    /// <summary>
+    /// A store past a later rung whose function read failed (a timeout, a transient error, or a login with SELECT but no EXECUTE) falls to the sentinel probe,
+    /// which cannot see past V385. Its answer of V385 is reported as unknown so the connect gate does not refuse a fully upgraded store, while a store the
+    /// probe places below V385 keeps its answer and the gate still refuses it.
+    /// </summary>
+    [Fact]
+    public void TheSentinelProbeCeiling_IsReportedAsUnknown_AndALowerAnswerIsKept()
+    {
+        Assert.Null(ViewerDataService.FallbackStoreVersion(PgStoreVersionsFunction.Version));
+        Assert.Null(ViewerDataService.FallbackStoreVersion(PgStoreVersionsFunction.Version + 1));
+        Assert.Equal(PgHostStatsTable.Version, ViewerDataService.FallbackStoreVersion(PgHostStatsTable.Version));
+        Assert.True(PgHostStatsTable.Version < ViewerDataService.RequiredStoreSchemaVersion, "a store the probe places below the top must still be refused by the gate");
+    }
+
+    /// <summary>
+    /// #12180: the lock-wait give-up asks the applier's own question. A store that has V385 stamped but lacks a lower rung above V375 is behind, so the wait throws,
+    /// where the old maximum rule read it as current and skipped the migration. A store with every rung reports up to date.
+    /// </summary>
+    [Fact]
+    public async Task LockWaitExpiry_ThrowsForAStoreAtTheTopIdThatLacksALowerRung_AndReturnsFalseForACompleteStore()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(ConnectionString), SkipText);
+        var ct = TestContext.Current.CancellationToken;
+
+        await using var scratch = await ScratchPostgres.CreateAsync(ConnectionString!, ct, emptyStore: true);
+        await using var holder = new NpgsqlConnection(scratch.ConnectionString);
+        await holder.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(holder, ct);
+        var lowerRung = PgMigrations.Scripts.Where(m => m.Version > PgMigrations.DenseLadderTop).Min(m => m.Version);
+        Assert.True(lowerRung < StorageVersion.SchemaVersion, "the ladder needs a rung above V375 below its top id");
+
+        await using var waiter = new NpgsqlConnection(scratch.ConnectionString);
+        await waiter.OpenAsync(ct);
+
+        await using (var take = new NpgsqlCommand("SELECT pg_try_advisory_lock($1)", holder))
+        {
+            take.Parameters.AddWithValue(PgMigrations.MigrationLockKeyForTests);
+            Assert.True(await take.ExecuteScalarAsync(ct) is true, "could not take the migration advisory lock to set up contention");
+        }
+
+        /* Every rung stamped: nothing to apply, so the give-up returns false instead of throwing. */
+        Assert.False(await PgMigrations.TryAcquireMigrationLockForTestsAsync(waiter, logger: null, 1, ct));
+
+        /* The top id stays stamped and one lower rung goes: the maximum is still the top, so only the set check sees the store is behind. */
+        await ExecAsync(holder, $"DELETE FROM collect.darling_schema_version WHERE version = {lowerRung}", ct);
+        var stamped = await ReadStampedAsync(holder, ct);
+        Assert.Contains(StorageVersion.SchemaVersion, stamped);
+        Assert.DoesNotContain(lowerRung, stamped);
+        await Assert.ThrowsAsync<TimeoutException>(() => PgMigrations.TryAcquireMigrationLockForTestsAsync(waiter, logger: null, 1, ct));
     }
 
     private static async Task<List<int>> ReadStampedAsync(NpgsqlConnection connection, CancellationToken ct)
