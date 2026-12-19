@@ -17,7 +17,7 @@ using Amazon.CloudWatch.Model;
 namespace PerformanceMonitor.Darling.Service.Targets;
 
 /// <summary>One CloudWatch datapoint of an instance signal: the newest one the window held for its metric.</summary>
-public sealed record RdsMetricPoint(string MetricName, string Unit, DateTime TimestampUtc, double Value);
+public sealed record RdsMetricPoint(string MetricName, string Unit, DateTime TimestampUtc, double Value, string? MemberId = null);
 
 /// <summary>
 /// Reads the newest CloudWatch datapoint of each instance signal of an Aurora or RDS PostgreSQL instance with <c>GetMetricData</c> (#12056).
@@ -92,9 +92,16 @@ public static class RdsCloudWatchReader
     /// <param name="isCluster">True for an Aurora cluster identifier (a writer endpoint), false for an instance identifier.</param>
     /// <param name="identifier">The instance or cluster identifier.</param>
     /// <param name="nowUtc">The window's end.</param>
-    /// <returns>The newest datapoint of each signal that had one in the window, in <see cref="Signals"/> order.</returns>
+    /// <param name="memberInstanceIds">
+    /// The instances of an Aurora cluster (#12119). The cluster's writer-role series averages the members away, so a single hot reader hides:
+    /// each member is also asked its own per-instance signals, in the same <c>GetMetricData</c> call (a call takes up to 500 queries and an
+    /// Aurora cluster has at most 16 members), so the call count is unchanged. A member's points carry its identifier in <see cref="RdsMetricPoint.MemberId"/>.
+    /// A member named like the cluster itself is not asked: its points would share the cluster's source id with the writer-role series (#12119).
+    /// </param>
+    /// <returns>The newest datapoint of each signal that had one in the window, in <see cref="Signals"/> order, then each member's.</returns>
     public static async Task<IReadOnlyList<RdsMetricPoint>> ReadNewestAsync(
-        IAmazonCloudWatch cloudWatch, bool isCluster, string identifier, DateTime nowUtc, CancellationToken cancellationToken)
+        IAmazonCloudWatch cloudWatch, bool isCluster, string identifier, DateTime nowUtc, CancellationToken cancellationToken,
+        IReadOnlyList<string>? memberInstanceIds = null)
     {
         ArgumentNullException.ThrowIfNull(cloudWatch);
         ArgumentException.ThrowIfNullOrEmpty(identifier);
@@ -104,7 +111,22 @@ public static class RdsCloudWatchReader
             SignalScope.Cluster => isCluster,
             SignalScope.InstanceOnly => !isCluster,
             _ => true,
-        }).ToList();
+        }).Select(s => (Signal: s, Member: (string?)null)).ToList();
+
+        if (isCluster)
+        {
+            /* AWS keeps cluster and instance identifiers in separate namespaces, so cluster x can have a member instance also named x. That
+               member's points would be stored under source_id x beside the writer-role points, two series under one (source_id, metric_name),
+               and the newest-time dedupe and the signals read would mix them (#12119). The member is not asked at all (it also saves its
+               billed metrics): the writer-role series is the one kept under the cluster's name. Identifiers compare ignoring case, as AWS's do. */
+            foreach (var member in (memberInstanceIds ?? [])
+                .Where(id => !string.IsNullOrEmpty(id) && !string.Equals(id, identifier, StringComparison.OrdinalIgnoreCase))
+                .Distinct(StringComparer.Ordinal))
+            {
+                asked.AddRange(Signals.Where(s => s.Scope != SignalScope.Cluster).Select(s => (Signal: s, Member: (string?)member)));
+            }
+        }
+
         var queries = new List<MetricDataQuery>();
 
         for (var i = 0; i < asked.Count; i++)
@@ -112,15 +134,17 @@ public static class RdsCloudWatchReader
             queries.Add(new MetricDataQuery
             {
                 Id = "m" + i,
-                Label = asked[i].Name,
+                Label = asked[i].Signal.Name,
                 ReturnData = true,
                 MetricStat = new MetricStat
                 {
                     Metric = new Metric
                     {
                         Namespace = RdsNamespace,
-                        MetricName = asked[i].Name,
-                        Dimensions = DimensionsFor(asked[i], isCluster, identifier),
+                        MetricName = asked[i].Signal.Name,
+                        Dimensions = asked[i].Member is { } own
+                            ? [new Dimension { Name = "DBInstanceIdentifier", Value = own }]
+                            : DimensionsFor(asked[i].Signal, isCluster, identifier),
                     },
                     Period = PeriodSeconds,
                     Stat = "Average",
@@ -128,7 +152,7 @@ public static class RdsCloudWatchReader
             });
         }
 
-        var newest = new Dictionary<string, (DateTime At, double Value)>(StringComparer.Ordinal);
+        var newest = new Dictionary<int, (DateTime At, double Value)>();
 
         try
         {
@@ -158,7 +182,6 @@ public static class RdsCloudWatchReader
                         continue;
                     }
 
-                    var name = asked[index].Name;
                     var timestamps = result.Timestamps ?? [];
                     var values = result.Values ?? [];
 
@@ -168,9 +191,9 @@ public static class RdsCloudWatchReader
                         var value = values[p];
 
                         /* The order a page comes in is not relied on, and a series split over pages keeps its newest point. */
-                        if (!newest.TryGetValue(name, out var held) || at > held.At)
+                        if (!newest.TryGetValue(index, out var held) || at > held.At)
                         {
-                            newest[name] = (at, value);
+                            newest[index] = (at, value);
                         }
                     }
                 }
@@ -187,9 +210,10 @@ public static class RdsCloudWatchReader
                 refused ? ex.Message : $"CloudWatch GetMetricData failed: {ex.Message}", refused, s_requiredActions, ex);
         }
 
-        return asked
-            .Where(s => newest.ContainsKey(s.Name))
-            .Select(s => new RdsMetricPoint(s.Name, s.Unit, DateTime.SpecifyKind(newest[s.Name].At, DateTimeKind.Utc), newest[s.Name].Value))
+        return Enumerable.Range(0, asked.Count)
+            .Where(newest.ContainsKey)
+            .Select(i => new RdsMetricPoint(
+                asked[i].Signal.Name, asked[i].Signal.Unit, DateTime.SpecifyKind(newest[i].At, DateTimeKind.Utc), newest[i].Value, asked[i].Member))
             .ToList();
     }
 

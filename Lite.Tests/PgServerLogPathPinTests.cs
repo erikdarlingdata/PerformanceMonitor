@@ -178,7 +178,8 @@ public sealed class PgServerLogPathPinTests
            here means somebody copied the CTE back inline — the drift this pin's "third log reader" clause
            was written to force into the list is now a drift it forces OUT of it. */
         Assert.Equal(
-            new[] { "PgServerLogTail.cs" },
+            /* PgDiskUsageCollector (#12097) sizes the log directory with pg_ls_logdir() behind a logging_collector gate and reads log_directory for it. It reads no log text, so it is no log reader. */
+            new[] { "PgDiskUsageCollector.cs", "PgServerLogTail.cs" },
             files);
 
         Assert.True(

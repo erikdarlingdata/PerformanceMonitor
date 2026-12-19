@@ -79,6 +79,12 @@ internal static class PgTargetToolRecommendations
         [
             new("get_pg_replication_slots", "On the publisher, the slot a stalled subscription leaves holding WAL"),
         ],
+        /* #12097: get_pg_disk_usage is named in the advice text and not listed here: a recommendation adds it to the /core closure, which is then 91 tools and past the ruled 70 to 90 band. */
+        [PgTargetFactKeys.WalDirectoryGrowth] =
+        [
+            new("get_pg_replication_slots", "A slot that retains WAL because its consumer is behind or gone"),
+            new("get_pg_server_config", "max_wal_size, wal_keep_size and archive_command as configured"),
+        ],
         [PgTargetFactKeys.PendingRestart] =
         [
             new("get_pg_server_config", "Each setting marked pending_restart with the value the server is running now, and its source file and line"),

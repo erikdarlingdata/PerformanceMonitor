@@ -59,6 +59,13 @@ public interface IPostgresAlertReadAdapter
         int serverId, CancellationToken cancellationToken = default);
 
     /// <summary>
+    /// #12096: the WAL archiver judged on the two newest <c>pg_disk_usage</c> snapshots inside the Tier 0 freshness window, or null when the server does
+    /// not archive (<c>archive_mode</c> off), has no fresh snapshot, or reads the counters as unreadable.
+    /// </summary>
+    Task<PostgresArchiverAlertInfo?> GetWalArchiverAsync(
+        int serverId, CancellationToken cancellationToken = default);
+
+    /// <summary>
     /// Accumulated wait time per poison wait event over the alert's window (#2711) — an ACCUMULATION, the
     /// one departure from this interface's "current state" convention, because the poison condition is
     /// defined by recent accrual rather than a level (see
