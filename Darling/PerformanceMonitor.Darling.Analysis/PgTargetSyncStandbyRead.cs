@@ -47,13 +47,20 @@ public static class SyncStandbyFinding
         Off,
         SettingNotStored,
         SampleNotStored,
+        /// <summary>#12188: every row of the newest sample has a NULL <c>sync_state</c>, which is how a login without <c>pg_read_all_stats</c> sees <c>pg_stat_replication</c>. Nothing can be counted.</summary>
+        SampleRedacted,
         Unparseable,
     }
 
-    public sealed record Verdict(Status Status, int Required, int? Connected, bool Any, string? Setting)
+    /// <param name="Connected">Rows whose <c>sync_state</c> reads sync or quorum.</param>
+    /// <param name="Redacted">Rows whose <c>sync_state</c> is NULL (redacted): connected, with a sync state nobody can read. 0 unless the sample mixes redacted and readable rows.</param>
+    public sealed record Verdict(Status Status, int Required, int? Connected, bool Any, string? Setting, int Redacted = 0)
     {
-        /// <summary>How many required standbys are not connected. 0 unless the status is <see cref="Status.Fires"/>.</summary>
-        public int Missing => Status == Status.Fires && Connected is { } connected ? Required - connected : 0;
+        /// <summary>The connected standbys the check can account for: the readable sync or quorum rows plus the redacted rows that might be.</summary>
+        public int ConnectedOrUnknown => (Connected ?? 0) + Redacted;
+
+        /// <summary>How many required standbys are not connected even if every redacted row were a sync standby. 0 unless the status is <see cref="Status.Fires"/>.</summary>
+        public int Missing => Status == Status.Fires && Connected is not null ? Required - ConnectedOrUnknown : 0;
     }
 
     /* num_sync ( names ), optionally after FIRST or ANY. The names are not split by the pattern: they may be double-quoted and hold commas or parentheses. */
@@ -122,8 +129,10 @@ public static class SyncStandbyFinding
     /// <summary>
     /// The verdict from the setting's stored text (<c>null</c> when no snapshot holds it) and the number of connected standbys whose <c>sync_state</c> is <c>sync</c> or
     /// <c>quorum</c> in the newest sample (<c>null</c> when no sample is stored). Order matters: a setting that is off needs no sample, and a missing sample is never read as zero.
+    /// <paramref name="redactedRows"/> of the sample's <paramref name="sampleRows"/> have a NULL <c>sync_state</c> (a login without <c>pg_read_all_stats</c>): a sample of only those says
+    /// nothing, and in a mixed sample they count as possibly in sync, so the verdict fires only when even they cannot make up the requirement.
     /// </summary>
-    public static Verdict Decide(string? settingText, int? connectedSyncOrQuorum)
+    public static Verdict Decide(string? settingText, int? connectedSyncOrQuorum, int redactedRows = 0, int sampleRows = 0)
     {
         if (settingText is null)
             return new Verdict(Status.SettingNotStored, 0, connectedSyncOrQuorum, false, null);
@@ -135,8 +144,10 @@ public static class SyncStandbyFinding
             return new Verdict(Status.Unparseable, 0, connectedSyncOrQuorum, false, settingText);
         if (connectedSyncOrQuorum is not { } connected)
             return new Verdict(Status.SampleNotStored, parsed.Required, null, parsed.Any, settingText);
+        if (sampleRows > 0 && redactedRows >= sampleRows)
+            return new Verdict(Status.SampleRedacted, parsed.Required, connected, parsed.Any, settingText, redactedRows);
 
-        return new Verdict(connected < parsed.Required ? Status.Fires : Status.Clear, parsed.Required, connected, parsed.Any, settingText);
+        return new Verdict(connected + redactedRows < parsed.Required ? Status.Fires : Status.Clear, parsed.Required, connected, parsed.Any, settingText, redactedRows);
     }
 
     /// <summary>
@@ -167,7 +178,7 @@ public static class SyncStandbyFinding
             ObjectName = text.Length > 200 ? text[..200] : text,
         };
         fact.Metadata[PgTargetAdvice.SyncRequiredKey] = verdict.Required;
-        fact.Metadata[PgTargetAdvice.SyncConnectedKey] = verdict.Connected ?? 0;
+        fact.Metadata[PgTargetAdvice.SyncConnectedKey] = verdict.ConnectedOrUnknown;
         return fact;
     }
 }
@@ -204,17 +215,24 @@ public sealed partial class PgTargetFactCollector
             /* A snapshot that lacks the setting is as unknown as no snapshot: the setting exists on every server that reports pg_settings. */
             var setting = anySnapshot && settings.TryGetValue("synchronous_standby_names", out var text) ? text ?? string.Empty : null;
 
-            int? connected = null;
+            SyncSample? sample = null;
             if (setting is not null && SyncStandbyFinding.Parse(setting).Kind == SyncStandbyFinding.SettingKind.Required)
-                connected = await ReadConnectedSyncStandbysAsync(connection, context);
+                sample = await ReadConnectedSyncStandbysAsync(connection, context);
 
-            var verdict = SyncStandbyFinding.Decide(setting, connected);
+            var verdict = SyncStandbyFinding.Decide(setting, sample?.Connected, sample?.Redacted ?? 0, sample?.Rows ?? 0);
             if (SyncStandbyFinding.ToFact(verdict, context.ServerId) is { } fact)
             {
                 /* A snapshot without synchronous_commit leaves the key out and the advice states nothing about it. */
                 if (settings.TryGetValue("synchronous_commit", out var commit) && SyncStandbyFinding.CommitsWait(commit) is { } waits)
                     fact.Metadata[PgTargetAdvice.SyncCommitsWaitKey] = waits ? 1 : 0;
                 facts.Add(fact);
+            }
+            else if (verdict.Status == SyncStandbyFinding.Status.SampleRedacted)
+            {
+                /* #12188: the login sees pg_stat_replication with every column but pid blanked, so who is in sync cannot be read. Saying "missing" would be a guess. */
+                _logger?.LogDebug(
+                    "[PgTargetFactCollector] synchronous standby check on server {ServerId} ({ServerName}) says nothing: every pg_stat_replication row in the newest sample has a redacted sync_state. Grant the monitoring login pg_monitor or pg_read_all_stats to read it.",
+                    context.ServerId, context.ServerName);
             }
             else if (verdict.Status is SyncStandbyFinding.Status.SettingNotStored or SyncStandbyFinding.Status.SampleNotStored or SyncStandbyFinding.Status.Unparseable)
             {
@@ -250,8 +268,11 @@ SELECT coalesce(
     (SELECT s.is_in_recovery FROM servers AS s WHERE s.server_id = $1),
     EXISTS (SELECT 1 FROM pg_standby_stats AS p WHERE p.server_id = $1 AND p.collection_time > $3 AND p.collection_time <= $2))";
 
-    /// <summary>The standbys in sync or quorum state at the newest sample, 0 when a successful run after it stored no rows, <c>null</c> when neither a sample nor a run is recent.</summary>
-    private async Task<int?> ReadConnectedSyncStandbysAsync(NpgsqlConnection connection, AnalysisContext context)
+    /// <summary>The newest sample's rows: how many are sync or quorum, how many have a NULL (redacted) <c>sync_state</c>, and how many there are.</summary>
+    private sealed record SyncSample(int Connected, int Redacted, int Rows);
+
+    /// <summary>The standbys in sync or quorum state at the newest sample, none when a successful run after it stored no rows, <c>null</c> when neither a sample nor a run is recent.</summary>
+    private async Task<SyncSample?> ReadConnectedSyncStandbysAsync(NpgsqlConnection connection, AnalysisContext context)
     {
         using var cmd = new NpgsqlCommand(PgTargetSyncConnectedSql, connection) { CommandTimeout = FactCommandTimeoutSeconds };
         cmd.Parameters.AddWithValue(context.ServerId);
@@ -263,6 +284,8 @@ SELECT coalesce(
             return null;
 
         var count = reader.IsDBNull(0) ? 0 : (int)reader.GetInt64(0);
+        var redacted = reader.IsDBNull(4) ? 0 : (int)reader.GetInt64(4);
+        var rows = reader.IsDBNull(5) ? 0 : (int)reader.GetInt64(5);
         DateTime? sampleTime = reader.IsDBNull(1) ? null : reader.GetDateTime(1);
         DateTime? lastRun = reader.IsDBNull(2) ? null : reader.GetDateTime(2);
 
@@ -270,13 +293,13 @@ SELECT coalesce(
 
         /* The newest run produced the sample when its log time is within its own duration (and the slack) of the sample's time. A later run with no sample of its own stored no rows. */
         if (sampleTime is { } sample && (lastRun is not { } run || run - sample <= runDuration + s_syncRunSampleSlack))
-            return count;
-        return lastRun is not null ? 0 : null;
+            return new SyncSample(count, redacted, rows);
+        return lastRun is not null ? new SyncSample(0, 0, 0) : null;
     }
 
     /// <summary>
     /// #12188: for server $1 at or before $2 and after $3, the rows of the newest <c>pg_replication_stats</c> sample whose <c>sync_state</c> is sync or quorum (column 0), that
-    /// sample's time (1) and the time of the newest SUCCESS run of the collector (2). One row.
+    /// sample's time (1), the time of the newest SUCCESS run of the collector (2), its duration (3), and the rows of that sample with a NULL <c>sync_state</c> (4) and in all (5). One row.
     /// </summary>
     public const string PgTargetSyncConnectedSql = @"
 WITH newest AS (
@@ -294,7 +317,17 @@ SELECT
      AND   r.collection_time = newest.sample_time) AS connected,
     newest.sample_time,
     last_run.collection_time AS last_run,
-    last_run.duration_ms
+    last_run.duration_ms,
+    (SELECT count(*) FILTER (WHERE r.sync_state IS NULL)
+     FROM pg_replication_stats AS r
+     WHERE r.server_id = $1
+     AND   r.collection_time > $3
+     AND   r.collection_time = newest.sample_time) AS redacted,
+    (SELECT count(*)
+     FROM pg_replication_stats AS r
+     WHERE r.server_id = $1
+     AND   r.collection_time > $3
+     AND   r.collection_time = newest.sample_time) AS sample_rows
 FROM newest
 LEFT JOIN LATERAL (
     SELECT l.collection_time, l.duration_ms

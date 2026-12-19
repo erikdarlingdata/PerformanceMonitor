@@ -80,6 +80,10 @@ public sealed class SyncStandbyFindingTests
         Assert.Equal(SyncStandbyFinding.Status.SampleNotStored, SyncStandbyFinding.Decide("FIRST 1 (a)", null).Status);
         Assert.Equal(SyncStandbyFinding.Status.Unparseable, SyncStandbyFinding.Decide("FIRST 0 (a)", 1).Status);
 
+        Assert.Equal(SyncStandbyFinding.Status.SampleRedacted, SyncStandbyFinding.Decide("FIRST 1 (a)", 0, redactedRows: 1, sampleRows: 1).Status);
+        Assert.Equal(SyncStandbyFinding.Status.Clear, SyncStandbyFinding.Decide("FIRST 2 (a, b)", 1, redactedRows: 1, sampleRows: 2).Status);
+        Assert.Equal(1, SyncStandbyFinding.Decide("FIRST 3 (a, b, c)", 1, redactedRows: 1, sampleRows: 2).Missing);
+        Assert.Null(SyncStandbyFinding.ToFact(SyncStandbyFinding.Decide("FIRST 1 (a)", 0, redactedRows: 1, sampleRows: 1), 7));
         Assert.Null(SyncStandbyFinding.ToFact(SyncStandbyFinding.Decide("ANY 1 (a)", 1), 7));
         Assert.Null(SyncStandbyFinding.ToFact(SyncStandbyFinding.Decide("FIRST 1 (a)", null), 7));
         var fact = SyncStandbyFinding.ToFact(fires, 7)!;
@@ -256,11 +260,11 @@ public sealed class PgStandbyConflictsSyncStandbyLiveTests
             + "VALUES ($1, $2, $3, $4, $5, $6, NULL, 'Replication', 'sighup', 'string', 'configuration file', $6, $6, NULL, 0, false, NULL)",
             CollectionIdGenerator.Next(), rig.NaiveEnd.AddMinutes(-minutesAgo), rig.ServerId, rig.Name, setting, value);
 
-    private static Task ReplicaAsync(Rig rig, CancellationToken ct, int minutesAgo, string name, string syncState) =>
+    private static Task ReplicaAsync(Rig rig, CancellationToken ct, int minutesAgo, string name, string? syncState) =>
         ExecAsync(rig.Connection, ct,
             "INSERT INTO pg_replication_stats (collection_id, collection_time, server_id, server_name, application_name, client_addr, state, sync_state, sync_priority, sent_bytes_behind, write_bytes_behind, flush_bytes_behind, replay_bytes_behind, write_lag_ms, flush_lag_ms, replay_lag_ms, backend_start) "
             + "VALUES ($1, $2, $3, $4, $5, '10.0.0.2', 'streaming', $6, 1, 0, 0, 0, 0, 1.0, 1.0, 1.0, $2)",
-            CollectionIdGenerator.Next(), rig.NaiveEnd.AddMinutes(-minutesAgo), rig.ServerId, rig.Name, name, syncState);
+            CollectionIdGenerator.Next(), rig.NaiveEnd.AddMinutes(-minutesAgo), rig.ServerId, rig.Name, name, (object?)syncState ?? DBNull.Value);
 
     private static Task RunLoggedAsync(Rig rig, CancellationToken ct, int minutesAgo, int secondsLate = 0) =>
         ExecAsync(rig.Connection, ct,
@@ -313,6 +317,31 @@ public sealed class PgStandbyConflictsSyncStandbyLiveTests
             Assert.Equal(2, fact.Metadata[PgTargetAdvice.SyncRequiredKey]);
             Assert.Equal(1, fact.Metadata[PgTargetAdvice.SyncConnectedKey]);
             Assert.Equal("FIRST 2 (s1, s2)", fact.ObjectName);
+        });
+
+    [Fact]
+    public Task TheSyncFact_ASampleWhoseSyncStatesAreRedacted_SaysNothing_AndAMixedSampleCountsTheRedactedRowsAsUnknown() =>
+        WithRigAsync("darling-pg-sync-standby-redacted", async (rig, ct) =>
+        {
+            /* A login without pg_read_all_stats sees sync_state as NULL (#12188). A healthy standby behind it must not read as missing. */
+            await SettingAsync(rig, ct, "synchronous_standby_names", "FIRST 1 (s1)");
+            await ReplicaAsync(rig, ct, 2, "s1", null);
+            Assert.DoesNotContain(await CollectAsync(rig, ct), f => f.Key == PgTargetFactKeys.SyncStandbyMissing);
+
+            /* Every row redacted says nothing even when more are required than rows exist. */
+            await SettingAsync(rig, ct, "synchronous_standby_names", "FIRST 3 (s1, s2, s3)", minutesAgo: 20);
+            Assert.DoesNotContain(await CollectAsync(rig, ct), f => f.Key == PgTargetFactKeys.SyncStandbyMissing);
+
+            /* Mixed: one readable sync row and one redacted row can make up 2, so no fact. */
+            await SettingAsync(rig, ct, "synchronous_standby_names", "FIRST 2 (s1, s2)", minutesAgo: 10);
+            await ReplicaAsync(rig, ct, 2, "s2", "sync");
+            Assert.DoesNotContain(await CollectAsync(rig, ct), f => f.Key == PgTargetFactKeys.SyncStandbyMissing);
+
+            /* Mixed, 3 required: one sync and one redacted cannot make up 3, so it fires with the redacted row counted as possibly connected. */
+            await SettingAsync(rig, ct, "synchronous_standby_names", "FIRST 3 (s1, s2, s3)", minutesAgo: 5);
+            var fact = Assert.Single(await CollectAsync(rig, ct), f => f.Key == PgTargetFactKeys.SyncStandbyMissing);
+            Assert.Equal(1, fact.Value);
+            Assert.Equal(2, fact.Metadata[PgTargetAdvice.SyncConnectedKey]);
         });
 
     [Fact]
