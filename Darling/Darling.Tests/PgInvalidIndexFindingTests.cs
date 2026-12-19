@@ -176,7 +176,9 @@ VALUES ($1,$2,$3,$4,$5,'public','orders',$6, 0, 0,0,0,0, 1000000, 20000000, fals
 
                 var fact = Assert.Single(await collector.CollectFactsAsync(context), f => f.Key == PgTargetFactKeys.InvalidIndex);
                 Assert.Equal(4, fact.Value);
-                Assert.Equal(["public.failed_a_little_under_a_day", "public.failed_not_ready", "public.failed_ready", "public.other_db_failed"], Names(fact));
+                /* The fact ranks three, so the full list comes from the read itself (the daily window is two days). */
+                var daily = await DarlingPgIndexUsageReader.GetInvalidIndexesAsync(postgres, serverId, windowEnd.AddDays(-2), windowEnd, 1440, ct);
+                Assert.Equal(["failed_a_little_under_a_day", "failed_not_ready", "failed_ready", "other_db_failed"], daily.Select(r => r.IndexName!).Order(StringComparer.Ordinal).ToArray());
                 Assert.Equal(1, fact.Metadata[PgTargetAdvice.InvalidIndexNotReadyKey]);
                 Assert.Equal(3, fact.Metadata[PgTargetAdvice.InvalidIndexReadyKey]);
 
