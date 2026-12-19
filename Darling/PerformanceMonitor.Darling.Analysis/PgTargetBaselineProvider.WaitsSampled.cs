@@ -56,7 +56,7 @@ series AS (
            coalesce(LAG(w.sample_count) OVER (PARTITION BY w.event_type, w.event, w.query_id ORDER BY w.collection_time), " + DarlingPgWaitSamplingReader.FirstSightingBaseSql + @") AS prev_count
     FROM pg_wait_sampling AS w
     CROSS JOIN first_snapshot AS f
-    WHERE w.server_id = $1 AND w.collection_time >= $2 AND w.collection_time < $3
+    WHERE server_id = $1 AND collection_time >= $2 AND collection_time < $3
 ),
 per_collection AS (
     SELECT collection_time,
