@@ -508,7 +508,10 @@ WITH differenced AS (
         blks_hit  - LAG(blks_hit)  OVER series AS raw_hit,
         blks_read - LAG(blks_read) OVER series AS raw_read,
         extract(epoch FROM (collection_time - LAG(collection_time) OVER series)) AS interval_sec,
-        (false) AS reset_here
+        (ROW_NUMBER() OVER series > 1
+         AND (stats_reset IS DISTINCT FROM LAG(stats_reset) OVER series
+              OR blks_hit < LAG(blks_hit) OVER series
+              OR blks_read < LAG(blks_read) OVER series)) AS reset_here
     FROM pg_slru_stats
     WHERE server_id = $1
     AND   collection_time >= $2
