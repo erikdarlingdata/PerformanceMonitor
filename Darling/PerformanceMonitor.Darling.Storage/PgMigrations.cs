@@ -4353,6 +4353,8 @@ END $$;";
         new Migration(PgCronJobRunsTable.Version, "pg-cron-job-runs", PgCronJobRunsTable.MigrationSql),
         /* V375 (#12099): collect.pg_standby_stats, a new empty table with its (server, time) index. Nothing is scanned and no existing table is altered. An older build never reads or writes it, so a rollback reads nothing differently. */
         new Migration(PgStandbyStatsTable.Version, "pg-standby-stats", PgStandbyStatsTable.MigrationSql),
+        /* V382 (#12134): four nullable gauge columns, no default and no backfill, on collect.pg_database_stats (lock table entries, background worker slots, prepared transactions and the age of the oldest). No new table. V376 to V381 belong to open pull requests and this number renumbers when they merge. An older build never names the columns and its COPY lists the older ones, so a rollback reads nothing differently. */
+        new Migration(PgCapacityGaugeColumns.Version, "pg-capacity-gauge-columns", PgCapacityGaugeColumns.MigrationSql),
     };
 
     /// <summary>
@@ -9210,7 +9212,11 @@ CREATE TABLE IF NOT EXISTS collect.pg_database_stats (
     sessions bigint,
     sessions_abandoned bigint,
     sessions_fatal bigint,
-    sessions_killed bigint
+    sessions_killed bigint,
+    lock_table_entries integer,
+    background_worker_count integer,
+    prepared_xact_count integer,
+    oldest_prepared_xact_seconds bigint
 );
 
 CREATE INDEX IF NOT EXISTS idx_pg_database_stats_time

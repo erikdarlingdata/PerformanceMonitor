@@ -53,6 +53,10 @@ public static partial class PgTargetAdvice
             PgTargetFactKeys.WalDirectoryGrowth => ComposeWalDirectoryGrowth(factsByKey),
             PgTargetFactKeys.WalSenderHeadroom => ComposeCapacityHeadroom(PgTargetFactKeys.WalSenderHeadroom, factsByKey),
             PgTargetFactKeys.ReplicationSlotHeadroom => ComposeCapacityHeadroom(PgTargetFactKeys.ReplicationSlotHeadroom, factsByKey),
+            PgTargetFactKeys.LockTableHeadroom => ComposeCapacityHeadroom(PgTargetFactKeys.LockTableHeadroom, factsByKey),
+            PgTargetFactKeys.BackgroundWorkerHeadroom => ComposeCapacityHeadroom(PgTargetFactKeys.BackgroundWorkerHeadroom, factsByKey),
+            PgTargetFactKeys.PreparedTransactionHeadroom => ComposeCapacityHeadroom(PgTargetFactKeys.PreparedTransactionHeadroom, factsByKey),
+            PgTargetFactKeys.PreparedTransactionAge => ComposePreparedTransactionAge(factsByKey),
             _ => null,
         };
     }
@@ -350,71 +354,97 @@ public static partial class PgTargetAdvice
                 "Counter-objective: a bigint key is 4 bytes wider in every row and index that holds it.");
     }
 
-    /// <summary>The fact metadata keys <see cref="ComposeCapacityHeadroom"/> reads (#12134): rows in use at the newest sample, the limit, 1 when the limit is waiting for a restart, 1 on Aurora, the sample's age in seconds.</summary>
+    /// <summary>The fact metadata keys <see cref="ComposeCapacityHeadroom"/> reads (#12134): rows in use at the newest sample, the limit, 1 when the limit is waiting for a restart, 1 on Aurora, the sample's age in seconds, and the value of the setting the advice raises (for the lock table that is <c>max_locks_per_transaction</c>, whose product with the connection limits is the limit).</summary>
     public const string CapacityUsedKey = "used";
     public const string CapacityLimitKey = "limit";
     public const string CapacityPendingRestartKey = "limit_pending_restart";
     public const string CapacityIsAuroraKey = "is_aurora";
     public const string CapacitySampleAgeKey = "sample_age_s";
+    public const string CapacitySettingValueKey = "setting_value";
+    /// <summary>The fact metadata key of <see cref="PgTargetFactKeys.PreparedTransactionAge"/> that carries how many prepared transactions the capture held.</summary>
+    public const string PreparedCountKey = "prepared_count";
 
     /// <summary>
-    /// #12134: <c>max_wal_senders</c> and <c>max_replication_slots</c> are fixed at server start, so the advice says that, what the server answers at the limit, the value
-    /// now and the line that raises it. On Aurora the setting is a parameter group's and <c>ALTER SYSTEM</c> is not available, so the line is replaced by the parameter group.
+    /// #12134: the fixed-capacity limits (<c>max_wal_senders</c>, <c>max_replication_slots</c>, the shared lock table, <c>max_worker_processes</c>, <c>max_prepared_transactions</c>)
+    /// are fixed at server start, so the advice says that, what the server answers at the limit, the value now and the line that raises it. On Aurora the setting is a parameter
+    /// group's and <c>ALTER SYSTEM</c> is not available, so the line is replaced by the parameter group.
     /// </summary>
     private static AdviceBlock ComposeCapacityHeadroom(string key, IReadOnlyDictionary<string, Fact> facts)
     {
-        var walSenders = key == PgTargetFactKeys.WalSenderHeadroom;
         facts.TryGetValue(key, out var fact);
         double Meta(string name) => fact is not null && fact.Metadata.TryGetValue(name, out var v) ? v : 0;
         var used = Meta(CapacityUsedKey);
         var limit = Meta(CapacityLimitKey);
         var aurora = Meta(CapacityIsAuroraKey) > 0;
         var pending = Meta(CapacityPendingRestartKey) > 0;
-        var setting = walSenders ? "max_wal_senders" : "max_replication_slots";
-        var noun = walSenders ? "WAL sender" : "replication slot";
-        var plural = walSenders ? "WAL senders (one per standby, pg_basebackup run or logical subscriber)" : "replication slots (physical and logical, active or not)";
-        var error = walSenders
-            ? "number of requested standby connections exceeds max_wal_senders"
-            : "all replication slots are in use";
+        string F0(double v) => v.ToString("0", CultureInfo.InvariantCulture);
 
-        /* #12150: with no fact there is no used count, limit or restart state to state, so the block names the setting and the reads for the current numbers and
-           carries no ALTER SYSTEM line, whose value would be invented. */
-        if (fact is null)
+        // setting: the one the DBA raises. what: the noun for the headline and the investigation. error: what the server answers at the limit. extra: the cause-specific lines.
+        var (setting, what, plural, error, extra) = key switch
         {
-            var reads = walSenders ? "get_pg_replication_stats and get_pg_server_config" : "get_pg_replication_slots and get_pg_server_config";
-            return new AdviceBlock(
-                Headline: $"{setting} is close to its limit",
-                Investigation:
-                    $"The server holds nearly as many {plural} as {setting} allows. When the limit is reached the next {noun} is refused with: \"{error}\". " +
-                    $"{setting} can only change at a restart, so the headroom does not grow on its own. The numbers were not stored with this finding: " +
-                    $"{reads} show the rows in use and the limit now." + (walSenders ? string.Empty : " An inactive slot still counts, and still holds WAL back."),
-                Remediation:
-                    $"Read the current {setting} and the rows in use, then raise {setting} with room for the next standby or consumer rather than by one. " +
-                    $"It is read at server start, so a restart applies it and a reload does not. On a self-managed server that is `ALTER SYSTEM SET {setting}` and a restart. " +
-                    "On a managed service such as RDS or Aurora, change it in the parameter group instead, where ALTER SYSTEM is not available. " +
-                    "Counter-objective: a restart drops every connection and empties shared_buffers, so plan it for a window.");
-        }
+            PgTargetFactKeys.WalSenderHeadroom => ("max_wal_senders", "WAL sender", "WAL senders (one per standby, pg_basebackup run or logical subscriber)",
+                "number of requested standby connections exceeds max_wal_senders", string.Empty),
+            PgTargetFactKeys.ReplicationSlotHeadroom => ("max_replication_slots", "replication slot", "replication slots (physical and logical, active or not)",
+                "all replication slots are in use",
+                " An inactive slot still counts, and still holds WAL back, so drop one nobody consumes (get_pg_replication_slots lists them) before raising the limit."),
+            PgTargetFactKeys.LockTableHeadroom => ("max_locks_per_transaction", "shared lock table entry", "entries in the shared lock table (pg_locks rows that are not fast-path)",
+                "out of shared memory (HINT: You might need to increase max_locks_per_transaction)",
+                $" The table holds max_locks_per_transaction ({F0(Meta(CapacitySettingValueKey))}) x (max_connections + max_prepared_transactions) = {F0(limit)} entries, the size the documentation gives. " +
+                "Before raising it, find what holds so many: a transaction that touches a very large number of tables or partitions takes one entry for each, and a long transaction keeps them (get_pg_lock_stats lists the locks by type and mode)."),
+            PgTargetFactKeys.BackgroundWorkerHeadroom => ("max_worker_processes", "background worker slot", "background worker slots in use (parallel workers, logical replication workers and extension workers)",
+                "could not register background process (HINT: You may need to increase max_worker_processes)",
+                " Each parallel worker, logical replication apply or table sync worker and extension worker (a scheduler launcher, for example) holds one slot, and the autovacuum launcher and workers do not. " +
+                "A standby needs a max_worker_processes at least as high as the primary's, so raise it on the primary and then on every standby."),
+            _ => ("max_prepared_transactions", "prepared transaction", "prepared transactions (pg_prepared_xacts)",
+                "maximum number of prepared transactions reached (HINT: Increase max_prepared_transactions)",
+                " A prepared transaction waits for a COMMIT PREPARED or ROLLBACK PREPARED and survives a restart, so a coordinator that crashed leaves it there. " +
+                "List them with SELECT gid, prepared, owner, database FROM pg_prepared_xacts ORDER BY prepared; and finish any that belong to nobody before raising the limit."),
+        };
 
+        var raisedFrom = key == PgTargetFactKeys.LockTableHeadroom ? Meta(CapacitySettingValueKey) : limit;
         var share = limit > 0 ? Math.Round(100.0 * used / limit, 1).ToString("0.#", CultureInfo.InvariantCulture) : "?";
-        var raised = limit > 0 ? Math.Max(limit * 2, used + 2) : 20;
+        var raised = raisedFrom > 0 ? Math.Max(raisedFrom * 2, 2) : 20;
         var change = aurora
             ? $"On Aurora this is a DB cluster parameter group setting: raise {setting} in the parameter group the cluster uses (it is a static parameter, so it applies at the next reboot of the instance)."
-            : $"Raise it with ALTER SYSTEM SET {setting} = {raised.ToString("0", CultureInfo.InvariantCulture)}; and restart PostgreSQL, because {setting} is read at server start and a reload does not apply it. " +
+            : $"Raise it with ALTER SYSTEM SET {setting} = {F0(raised)}; and restart PostgreSQL, because {setting} is read at server start and a reload does not apply it. " +
               "On a managed service such as RDS, change it in the parameter group instead, where ALTER SYSTEM is not available.";
         var pendingLine = pending ? $" A change to {setting} is already waiting for a restart (pending_restart), so check that value before changing it again." : string.Empty;
-        var slotsLine = walSenders
-            ? string.Empty
-            : " An inactive slot still counts, and still holds WAL back, so drop one nobody consumes (get_pg_replication_slots lists them) before raising the limit.";
+        var lockTable = key == PgTargetFactKeys.LockTableHeadroom;
 
         return new AdviceBlock(
-            Headline: $"{used.ToString("0", CultureInfo.InvariantCulture)} of {limit.ToString("0", CultureInfo.InvariantCulture)} {setting} are in use ({share} percent)",
+            Headline: lockTable
+                ? $"{F0(used)} of {F0(limit)} shared lock table entries are in use ({share} percent)"
+                : $"{F0(used)} of {F0(limit)} {setting} are in use ({share} percent)",
             Investigation:
-                $"At the newest sample the server holds {used.ToString("0", CultureInfo.InvariantCulture)} {plural} against {setting} = {limit.ToString("0", CultureInfo.InvariantCulture)}. " +
-                $"When the limit is reached the next {noun} is refused with: \"{error}\". " +
-                $"{setting} can only change at a restart, so the headroom does not grow on its own." + pendingLine + slotsLine,
+                $"At the newest sample the server holds {F0(used)} {plural} against {(lockTable ? "a limit of" : setting + " =")} {F0(limit)}. " +
+                $"When the limit is reached the next {what} is refused with: \"{error}\". " +
+                $"{setting} can only change at a restart, so the headroom does not grow on its own." + pendingLine + extra,
             Remediation:
                 change + " " +
-                "Counter-objective: a restart drops every connection and empties shared_buffers, so plan it for a window, and raise the limit with room for the next standby or consumer rather than by one.");
+                "Counter-objective: a restart drops every connection and empties shared_buffers, so plan it for a window, and raise the limit with room for the next standby or consumer rather than by one." +
+                (lockTable ? " The lock table is shared memory sized from max_locks_per_transaction, so a larger value also takes more of it at start." : string.Empty));
+    }
+
+    /// <summary>
+    /// #12134: a prepared transaction older than <see cref="PgTargetScorer.PreparedTransactionAgeWarningSeconds"/>. It keeps its locks and pins the xmin horizon (so vacuum cannot remove
+    /// the rows it could still see) until a COMMIT PREPARED or ROLLBACK PREPARED, and it survives a restart. The advice gives the query that names it and the two ways to end it.
+    /// </summary>
+    private static AdviceBlock ComposePreparedTransactionAge(IReadOnlyDictionary<string, Fact> facts)
+    {
+        facts.TryGetValue(PgTargetFactKeys.PreparedTransactionAge, out var fact);
+        var seconds = fact?.Value ?? 0;
+        var count = fact is not null && fact.Metadata.TryGetValue(PreparedCountKey, out var c) ? c : 0;
+        var hours = Math.Round(seconds / 3600.0, 1).ToString("0.#", CultureInfo.InvariantCulture);
+
+        return new AdviceBlock(
+            Headline: $"A prepared transaction has been waiting {hours} hours",
+            Investigation:
+                $"At the newest sample the server holds {count.ToString("0", CultureInfo.InvariantCulture)} prepared transaction(s), the oldest prepared {hours} hours ago. " +
+                "A prepared transaction keeps every lock it took and holds the xmin horizon back, so vacuum cannot remove rows it could still see, and it survives a restart: only a COMMIT PREPARED or ROLLBACK PREPARED from its coordinator ends it.",
+            Remediation:
+                "Name it with SELECT gid, prepared, owner, database FROM pg_prepared_xacts ORDER BY prepared; then ask whatever coordinates two-phase commits (a transaction manager, an XA client) for its outcome. " +
+                "COMMIT PREPARED 'gid'; applies it and ROLLBACK PREPARED 'gid'; discards its work, and either releases the locks and the horizon at once. A coordinator that is gone for good leaves only that choice, and a rollback cannot be undone. " +
+                "Counter-objective: guessing wrong loses the transaction's work or applies half of a distributed change, so confirm the outcome with the other participants first.");
     }
 
     private static AdviceBlock ComposePendingRestart(IReadOnlyDictionary<string, Fact> facts)

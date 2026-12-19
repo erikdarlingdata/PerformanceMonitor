@@ -1252,6 +1252,10 @@ ALTER TABLE collect.pg_statement_text DROP COLUMN IF EXISTS statement_fingerprin
         // V375 (#12099): the standby state table, the probe's sentinel (its index in the catalog). The rewind drops the table and its index with it, so a re-run of V375 creates both again, empty.
         new(375, "hasPgStandbyStats",
             @"DROP TABLE IF EXISTS collect.pg_standby_stats;"),
+        // V382 (#12134): the four gauge columns on pg_database_stats, the probe's sentinel (oldest_prepared_xact_seconds, in the catalog). The rewind drops them, so a re-run of V382 adds them again, empty.
+        new(382, "hasPgCapacityGaugeColumns",
+            @"ALTER TABLE collect.pg_database_stats
+    DROP COLUMN IF EXISTS lock_table_entries, DROP COLUMN IF EXISTS background_worker_count, DROP COLUMN IF EXISTS prepared_xact_count, DROP COLUMN IF EXISTS oldest_prepared_xact_seconds;"),
     ];
 
     /// <summary>

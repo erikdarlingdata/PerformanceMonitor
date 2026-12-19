@@ -68,6 +68,12 @@ public static partial class PgTargetScorer
     public const double CapacityHeadroomWarning = ConnectionSaturationWarning;
     public const double CapacityHeadroomCritical = ConnectionSaturationCritical;
 
+    /// <summary>#12134: the age of the oldest prepared transaction at which the age fact warns (one hour) and at which it is critical (one day). A two-phase commit coordinator
+    /// finishes a prepared transaction in seconds to minutes, so an hour is long past any normal gap, and a day has held its locks and the xmin horizon across a whole business
+    /// day. Chosen to read a transaction nobody is finishing, not measured on a server.</summary>
+    public const double PreparedTransactionAgeWarningSeconds = 3600;
+    public const double PreparedTransactionAgeCriticalSeconds = 86400;
+
     /* engine-defined: shared_buffers = 128MB is the line initdb writes into every new cluster's postgresql.conf
        (src/bin/initdb/initdb.c test_config_settings, falling back to the 8 MB boot_val only where the platform
        refuses the shared segment). At or below it means nobody sized the cache for this host. */
@@ -195,7 +201,14 @@ public static partial class PgTargetScorer
             /* #12134: Value is used / limit. The connection saturation ramp: 0 below the warning share, 0.5 at it, 1.0 at the critical share. */
             case PgTargetFactKeys.WalSenderHeadroom:
             case PgTargetFactKeys.ReplicationSlotHeadroom:
+            case PgTargetFactKeys.LockTableHeadroom:
+            case PgTargetFactKeys.BackgroundWorkerHeadroom:
+            case PgTargetFactKeys.PreparedTransactionHeadroom:
                 return fact.Value < CapacityHeadroomWarning ? 0.0 : FactScorer.ApplyThresholdFormula(fact.Value, CapacityHeadroomWarning, CapacityHeadroomCritical);
+
+            /* #12134: Value is the age in seconds of the oldest prepared transaction: 0 below the warning age, 0.5 at it, 1.0 at the critical age. */
+            case PgTargetFactKeys.PreparedTransactionAge:
+                return fact.Value < PreparedTransactionAgeWarningSeconds ? 0.0 : FactScorer.ApplyThresholdFormula(fact.Value, PreparedTransactionAgeWarningSeconds, PreparedTransactionAgeCriticalSeconds);
 
             /* ── owner: vacuum (lane 4) ── */
 
