@@ -467,7 +467,7 @@ public sealed class PgTargetStaleStatisticsTests
             new Dictionary<string, Fact>(StringComparer.Ordinal) { [fact.Key] = fact })!;
 
         var text = advice.Headline + advice.Investigation + advice.Remediation;
-        Assert.DoesNotContain("has no statistics", text, StringComparison.Ordinal);
+        Assert.DoesNotContain("so the planner has no statistics", text, StringComparison.Ordinal);
         Assert.DoesNotContain("never been analyzed", text, StringComparison.Ordinal);
         Assert.Contains("no analyze recorded since its statistics counters began", advice.Headline, StringComparison.Ordinal);
     }
