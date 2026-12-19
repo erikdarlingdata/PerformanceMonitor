@@ -162,7 +162,7 @@ public sealed class DarlingMcpPgIndexGapsTools
                         schema = r.SchemaName,
                         table = r.TableName,
                         index = r.IndexName,
-                        index_columns = r.IndexColumns,
+                        columns = r.IndexColumns,
                         index_bytes = r.IndexBytes,
                         covering_index = r.CoveringIndexName,
                         covering_columns = r.CoveringColumns,
