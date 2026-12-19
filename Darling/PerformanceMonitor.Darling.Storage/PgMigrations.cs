@@ -4347,6 +4347,8 @@ END $$;";
         new Migration(PgStatementFingerprint.Version, "pg-statement-fingerprint", PgStatementFingerprint.MigrationSql),
         /* V372 (#12101): collect.pg_subscription_stats, a new empty table with its (server, time) index. Nothing is scanned and no existing table is altered. An older build never reads or writes it, so a rollback reads nothing differently. */
         new Migration(PgSubscriptionStatsTable.Version, "pg-subscription-stats", PgSubscriptionStatsTable.MigrationSql),
+        /* V373 (#12096, #12097): collect.pg_disk_usage, a new empty plain table with its (server, time) index. Nothing is scanned and no existing table is altered. An older build never reads or writes it, so a rollback reads nothing differently. */
+        new Migration(PgDiskUsageTable.Version, "pg-disk-usage", PgDiskUsageTable.MigrationSql),
     };
 
     /// <summary>

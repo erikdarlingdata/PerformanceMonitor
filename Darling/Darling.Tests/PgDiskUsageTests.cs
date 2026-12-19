@@ -1,0 +1,296 @@
+/*
+ * Copyright (c) 2026 Erik Darling, Darling Data LLC
+ *
+ * This file is part of the SQL Server Performance Monitor.
+ *
+ * Licensed under the MIT License. See LICENSE file in the project root for full license information.
+ */
+
+using System;
+using System.Data;
+using System.Text.Json;
+using System.Threading.Tasks;
+using Npgsql;
+using PerformanceMonitor.Alerting;
+using PerformanceMonitor.Collectors;
+using PerformanceMonitor.Darling.Service;
+using PerformanceMonitor.Notifications;
+using PerformanceMonitor.Darling.Service.Mcp;
+using PerformanceMonitor.Darling.Storage;
+using Xunit;
+
+namespace Darling.Tests;
+
+/// <summary>#12096, #12097: WAL archiving health and the disk PostgreSQL itself uses, without a store.</summary>
+public sealed class PgDiskUsageTests
+{
+    private static readonly DateTime s_now = new(2026, 12, 1, 12, 0, 0, DateTimeKind.Utc);
+
+    private static DarlingPgDiskUsageReader.PgDiskUsageRow Row(
+        DateTime at, string? mode = "on", long? failed = 0, long? ready = 0, DateTime? reset = null, bool statusReadable = true,
+        long? wal = 100, bool walReadable = true, bool? loggingCollector = true) =>
+        new(at, mode, 10, failed, at.AddMinutes(-1), "000000010000000000000001", at.AddMinutes(-30), reset, ready, statusReadable,
+            wal, 6, walReadable, 0, 0, true, 5, 1, true, loggingCollector, "[{\"name\":\"pg_default\",\"bytes\":1000}]", true, at.AddMinutes(-20));
+
+    [Fact]
+    public void Failures_AreTheDifferenceBetweenTwoSnapshots_AndUnstatedAcrossAReset()
+    {
+        var earlier = Row(s_now.AddMinutes(-5), failed: 3);
+        Assert.Equal(4, DarlingPgDiskUsageReader.FailuresBetween(earlier, Row(s_now, failed: 7)));
+        Assert.Null(DarlingPgDiskUsageReader.FailuresBetween(null, Row(s_now, failed: 7)));
+        Assert.Null(DarlingPgDiskUsageReader.FailuresBetween(earlier, Row(s_now, failed: 7, reset: s_now.AddMinutes(-1))));
+        Assert.Null(DarlingPgDiskUsageReader.FailuresBetween(earlier, Row(s_now, failed: 1)));
+    }
+
+    [Fact]
+    public void TheAlertJudgesTheNewestTwoSnapshots_AndIgnoresAServerThatDoesNotArchive()
+    {
+        var grade = DarlingPostgresAlertReadAdapter.GradeArchiver(new[] { Row(s_now.AddMinutes(-5), failed: 3, ready: 4), Row(s_now, failed: 5, ready: 4) });
+        Assert.NotNull(grade);
+        Assert.Equal(2, grade!.FailuresSinceLast);
+        Assert.Equal(4, grade.ReadyFiles);
+        Assert.Equal(4, grade.PreviousReadyFiles);
+
+        Assert.Null(DarlingPostgresAlertReadAdapter.GradeArchiver(new[] { Row(s_now, mode: "off", failed: 9, ready: 500) }));
+        Assert.Null(DarlingPostgresAlertReadAdapter.GradeArchiver(Array.Empty<DarlingPgDiskUsageReader.PgDiskUsageRow>()));
+    }
+
+    [Fact]
+    public void TheAlert_FiresOnFailuresOrABacklog_AndIsCriticalOnlyForBoth()
+    {
+        Assert.Null(PostgresAlertEvaluator.EvaluateArchiver(null));
+        Assert.Null(PostgresAlertEvaluator.EvaluateArchiver(new PostgresArchiverAlertInfo(0, 99, null, null, null)));
+
+        var failing = PostgresAlertEvaluator.EvaluateArchiver(new PostgresArchiverAlertInfo(2, 3, "000000010000000000000009", s_now, null));
+        Assert.Equal(AlertSeverityLevel.Warning, failing!.Severity);
+        Assert.Equal(PostgresAlertEvaluator.WalArchivingMetric, failing.MetricName);
+
+        const int Line = PostgresAlertEvaluator.ArchiveBacklogReadyFiles;
+        var backlog = PostgresAlertEvaluator.EvaluateArchiver(new PostgresArchiverAlertInfo(0, Line, null, null, null, null, Line));
+        Assert.Equal(AlertSeverityLevel.Warning, backlog!.Severity);
+
+        var both = PostgresAlertEvaluator.EvaluateArchiver(new PostgresArchiverAlertInfo(1, 500, null, null, null, null, 400));
+        Assert.Equal(AlertSeverityLevel.Critical, both!.Severity);
+
+        var unreadableBacklog = PostgresAlertEvaluator.EvaluateArchiver(new PostgresArchiverAlertInfo(1, null, null, null, null));
+        Assert.Equal(AlertSeverityLevel.Warning, unreadableBacklog!.Severity);
+    }
+
+    /// <summary>#12096: a write burst that piles <c>.ready</c> files up and drains by the next snapshot is not an outage, so a backlog pages only when the snapshot before it was at the line too.</summary>
+    [Fact]
+    public void ABacklog_PagesOnlyWhenItHoldsOnTwoSnapshots_AndAFailureStillPagesOnItsOwn()
+    {
+        const int Line = PostgresAlertEvaluator.ArchiveBacklogReadyFiles;
+
+        /* One snapshot at the line, the one before it quiet or unreadable or absent: a burst, no page. */
+        Assert.Null(PostgresAlertEvaluator.EvaluateArchiver(new PostgresArchiverAlertInfo(0, 500, null, null, null, null, 5)));
+        Assert.Null(PostgresAlertEvaluator.EvaluateArchiver(new PostgresArchiverAlertInfo(0, 500, null, null, null, null, Line - 1)));
+        Assert.Null(PostgresAlertEvaluator.EvaluateArchiver(new PostgresArchiverAlertInfo(0, 500, null, null, null, null, null)));
+
+        /* The earlier snapshot at the line and the newest below it: the backlog is draining, no page. */
+        Assert.Null(PostgresAlertEvaluator.EvaluateArchiver(new PostgresArchiverAlertInfo(0, Line - 1, null, null, null, null, 500)));
+
+        /* Two snapshots at the line: the backlog holds. */
+        Assert.Equal(AlertSeverityLevel.Warning,
+            PostgresAlertEvaluator.EvaluateArchiver(new PostgresArchiverAlertInfo(0, Line, null, null, null, null, Line))!.Severity);
+
+        /* A failure pages as before, and a burst on top of it does not make it Critical until the backlog holds. */
+        Assert.Equal(AlertSeverityLevel.Warning,
+            PostgresAlertEvaluator.EvaluateArchiver(new PostgresArchiverAlertInfo(1, 500, null, null, null, null, 5))!.Severity);
+        Assert.Equal(AlertSeverityLevel.Critical,
+            PostgresAlertEvaluator.EvaluateArchiver(new PostgresArchiverAlertInfo(1, 500, null, null, null, null, Line))!.Severity);
+    }
+
+    [Fact]
+    public void Archiving_SaysOffWhenArchiveModeIsOff_AndNamesTheGrantWhenTheBacklogIsUnreadable()
+    {
+        var off = JsonSerializer.Serialize(DarlingMcpPgDiskUsageTools.Archiving(Row(s_now, mode: "off"), null));
+        Assert.Contains("\"status\":\"off\"", off, StringComparison.Ordinal);
+
+        var blind = JsonSerializer.Serialize(DarlingMcpPgDiskUsageTools.Archiving(Row(s_now, ready: null, statusReadable: false), Row(s_now.AddMinutes(-5))));
+        Assert.Contains("\"backlog_status\":\"precondition\"", blind, StringComparison.Ordinal);
+        Assert.Contains("GRANT pg_monitor", blind, StringComparison.Ordinal);
+        Assert.Contains("\"ready_files\":null", blind, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Disk_MeasuresWalGrowth_NeverInventsFreeSpace_AndSaysWhyTheLogDirectoryIsAbsent()
+    {
+        var oldest = Row(s_now.AddHours(-24), wal: 100);
+        var newest = Row(s_now, wal: 700, loggingCollector: false);
+        var disk = JsonSerializer.Serialize(DarlingMcpPgDiskUsageTools.Disk(newest, oldest, 24));
+        using var json = JsonDocument.Parse(disk);
+        var wal = json.RootElement.GetProperty("wal");
+        Assert.Equal(600, wal.GetProperty("growth_bytes").GetInt64());
+        Assert.Equal("not_collected", json.RootElement.GetProperty("free_space").GetProperty("status").GetString());
+        Assert.Equal("not_collected", json.RootElement.GetProperty("log").GetProperty("status").GetString());
+
+        var unreadable = JsonSerializer.Serialize(DarlingMcpPgDiskUsageTools.Disk(Row(s_now, wal: null, walReadable: false), oldest, 24));
+        Assert.Contains("\"status\":\"precondition\"", unreadable, StringComparison.Ordinal);
+        Assert.Contains("pg_ls_waldir", unreadable, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Disk_SaysWhenTheTablespacesWereMeasured_AndWhenNoneIsStoredYet()
+    {
+        var measured = JsonSerializer.Serialize(DarlingMcpPgDiskUsageTools.Disk(Row(s_now), Row(s_now.AddHours(-1)), 24));
+        using (var json = JsonDocument.Parse(measured))
+        {
+            var spaces = json.RootElement.GetProperty("tablespaces");
+            Assert.Equal("observed", spaces.GetProperty("status").GetString());
+            Assert.Equal(s_now.AddMinutes(-20), spaces.GetProperty("measured_at").GetDateTime().ToUniversalTime());
+        }
+
+        var none = Row(s_now) with { Tablespaces = null, TablespaceMeasuredAt = null };
+        using var unmeasured = JsonDocument.Parse(JsonSerializer.Serialize(DarlingMcpPgDiskUsageTools.Disk(none, Row(s_now.AddHours(-1)), 24)));
+        Assert.Equal("unavailable", unmeasured.RootElement.GetProperty("tablespaces").GetProperty("status").GetString());
+    }
+
+    private static CollectorContext Context(int serverId, DateTime at) => new()
+    {
+        CollectionTime = at,
+        ServerId = serverId,
+        ServerName = "pg-disk-usage-test",
+        Deltas = new CollectorDeltaCalculator(),
+        Target = new CollectorTargetInfo { PostgresMajorVersion = 17 },
+    };
+
+    /// <summary>The one row the main statement returns, in its column order, with the tablespace flag as given.</summary>
+    private static System.Data.Common.DbDataReader MainStatementReader(bool tablespacesReadable)
+    {
+        var table = new DataTable();
+        foreach (var (name, type) in new (string, Type)[]
+        {
+            ("archive_mode", typeof(string)), ("archived_count", typeof(long)), ("failed_count", typeof(long)), ("last_archived_time", typeof(DateTime)),
+            ("last_failed_wal", typeof(string)), ("last_failed_time", typeof(DateTime)), ("archiver_stats_reset", typeof(DateTime)), ("archive_ready_files", typeof(long)),
+            ("archive_status_readable", typeof(bool)), ("wal_dir_bytes", typeof(long)), ("wal_dir_files", typeof(long)), ("wal_readable", typeof(bool)),
+            ("temp_dir_bytes", typeof(long)), ("temp_dir_files", typeof(long)), ("temp_readable", typeof(bool)), ("log_dir_bytes", typeof(long)),
+            ("log_dir_files", typeof(long)), ("log_readable", typeof(bool)), ("logging_collector", typeof(bool)), ("tablespaces_readable", typeof(bool)),
+        })
+        {
+            table.Columns.Add(name, type);
+        }
+
+        table.Rows.Add("on", 10L, 0L, s_now, null, null, null, 0L, true, 100L, 6L, true, 0L, 0L, true, DBNull.Value, DBNull.Value, false, false, tablespacesReadable);
+        return table.CreateDataReader();
+    }
+
+    private static System.Data.Common.DbDataReader TablespaceStatementReader(string? json)
+    {
+        var table = new DataTable();
+        table.Columns.Add("tablespaces", typeof(string));
+        table.Rows.Add(json ?? (object)DBNull.Value);
+        return table.CreateDataReader();
+    }
+
+    /// <summary>One collection the way the runner makes it: the main statement, then the tablespace statement when the collector asks for it. Counts the ones it asks for.</summary>
+    private static async Task<(PgDiskUsageCollector.Row Row, bool Asked)> CollectAsync(int serverId, DateTime at, string measuredNow, bool readable = true)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var collector = PgDiskUsageCollector.Instance;
+        var context = Context(serverId, at);
+        var rows = await collector.ReadAsync(MainStatementReader(readable), context, ct);
+        var supplemental = collector.BuildSupplementalQuery(context);
+        if (supplemental is not null)
+        {
+            Assert.Equal(PgDiskUsageCollector.TablespaceQueryText, supplemental.Text);
+            await collector.ApplySupplementalAsync(rows, TablespaceStatementReader(readable ? measuredNow : null), context, ct);
+        }
+
+        return (Assert.Single(rows), supplemental is not null);
+    }
+
+    [Fact]
+    public async Task TheTablespaceStatement_RunsOncePerHourPerTarget_AndEveryRowInBetweenStillHasTheSizes()
+    {
+        const int server = 912_001;
+        const string first = "[{\"name\":\"pg_default\",\"bytes\":1000}]";
+        const string later = "[{\"name\":\"pg_default\",\"bytes\":2000}]";
+        var t0 = s_now;
+
+        var one = await CollectAsync(server, t0, first);
+        Assert.True(one.Asked);
+        Assert.Equal(first, one.Row.Tablespaces);
+        Assert.Equal(t0, one.Row.TablespaceMeasuredAt);
+
+        /* Within the hour: the statement is not sent, and the row still carries the sizes and the time they were measured. */
+        foreach (var minutes in new[] { 5, 30, 59 })
+        {
+            var between = await CollectAsync(server, t0.AddMinutes(minutes), later);
+            Assert.False(between.Asked);
+            Assert.Equal(first, between.Row.Tablespaces);
+            Assert.Equal(true, between.Row.TablespacesReadable);
+            Assert.Equal(t0, between.Row.TablespaceMeasuredAt);
+        }
+
+        /* Another target has its own clock. */
+        Assert.True((await CollectAsync(server + 1, t0.AddMinutes(5), first)).Asked);
+
+        /* An hour on, it is sent again and the new sizes replace the old. */
+        var again = await CollectAsync(server, t0.AddMinutes(60), later);
+        Assert.True(again.Asked);
+        Assert.Equal(later, again.Row.Tablespaces);
+        Assert.Equal(t0.AddMinutes(60), again.Row.TablespaceMeasuredAt);
+    }
+
+    [Fact]
+    public async Task ALoginThatMayNotSizeTablespaces_StoresNoSizes_AndAsksAgainOnEveryRun()
+    {
+        const int server = 912_003;
+        var first = await CollectAsync(server, s_now, "[]", readable: false);
+        var second = await CollectAsync(server, s_now.AddMinutes(5), "[]", readable: false);
+
+        Assert.True(first.Asked);
+        Assert.True(second.Asked);
+        Assert.Null(second.Row.Tablespaces);
+        Assert.Null(second.Row.TablespaceMeasuredAt);
+        Assert.Equal(false, second.Row.TablespacesReadable);
+    }
+}
+
+/// <summary>#12096, #12097: the collector's one statement, run on a real server.</summary>
+[Collection("live-postgres")]
+public sealed class PgDiskUsageLiveTests
+{
+    [Fact]
+    public async Task TheCollectorQuery_ReadsTheArchiverAndTheDirectories_InOneRow()
+    {
+        var connectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(connectionString), "Set DARLING_TEST_PG to run the disk usage live tests.");
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(connectionString!, ct, plainPostgres: true);
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+
+        await using var command = new NpgsqlCommand(PgDiskUsageCollector.QueryText, connection);
+        await using var reader = await command.ExecuteReaderAsync(ct);
+        var context = new CollectorContext
+        {
+            CollectionTime = DateTime.UtcNow, ServerId = 912_010, ServerName = "pg-disk-usage-live", Deltas = new CollectorDeltaCalculator(),
+            Target = new CollectorTargetInfo { PostgresMajorVersion = 17 },
+        };
+        var rows = await PgDiskUsageCollector.Instance.ReadAsync(reader, context, ct);
+        await reader.CloseAsync();
+
+        var supplemental = PgDiskUsageCollector.Instance.BuildSupplementalQuery(context);
+        Assert.NotNull(supplemental);
+        await using (var tablespaceCommand = new NpgsqlCommand(supplemental.Text, connection))
+        await using (var tablespaceReader = await tablespaceCommand.ExecuteReaderAsync(ct))
+        {
+            await PgDiskUsageCollector.Instance.ApplySupplementalAsync(rows, tablespaceReader, context, ct);
+        }
+
+        var row = Assert.Single(rows);
+        Assert.NotNull(row.ArchiveMode);
+        if (row.WalReadable == true)
+        {
+            Assert.True(row.WalDirBytes > 0);
+            Assert.True(row.WalDirFiles >= 1);
+        }
+
+        Assert.NotNull(row.Tablespaces);
+        Assert.Equal(context.CollectionTime, row.TablespaceMeasuredAt);
+        using var spaces = JsonDocument.Parse(row.Tablespaces!);
+        Assert.True(spaces.RootElement.GetArrayLength() >= 2);
+    }
+}
