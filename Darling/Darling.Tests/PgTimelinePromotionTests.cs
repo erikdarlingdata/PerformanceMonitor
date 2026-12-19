@@ -187,7 +187,7 @@ VALUES ($1,$2,$3,$4,$5,0,$5,$6,$7,false)",
                 await connection.OpenAsync(ct);
                 PgControlCheckpointCapability.Reset();
                 var granted = await PgControlCheckpointCapability.IsGrantedAsync(connection, role, ct);
-                Assert.False(granted);
+                await using (var acl = new NpgsqlCommand("SELECT coalesce(proacl::text,'NULL') || ' ' || version() FROM pg_proc WHERE proname='pg_control_checkpoint'", connection)) { Assert.False(granted, "ACL:" + (string?)await acl.ExecuteScalarAsync(ct)); }
 
                 /* The statement the probe's answer picks runs for this login: one row, a NULL timeline, a known recovery state. */
                 var (timeline, inRecovery) = await RunWriteStatsAsync(connection, major, granted, ct);
