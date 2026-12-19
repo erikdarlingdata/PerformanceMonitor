@@ -218,7 +218,7 @@ public sealed class PgRegistryPanelPlacementTests
            is named here rather than silently skipped, and it leaves this list in the same PR as its
            LoadPg…Async loader. Do not let a second collector join it: a series landing ahead of its screen is
            a sequencing choice a PR states, not a category. */
-        var placedNotDrawn = new HashSet<string>(StringComparer.Ordinal) { "pg_database_size_stats", "pg_autovacuum_workers" }; /* pg_autovacuum_workers (V379, #12132): the panel is the next part of the issue. get_pg_autovacuum_workers serves the table until then. */
+        var placedNotDrawn = new HashSet<string>(StringComparer.Ordinal) { "pg_database_size_stats" };
         Assert.All(placedNotDrawn, c => Assert.Contains(c, chain.Collectors));
 
         var unresolved = chain.Collectors

@@ -650,6 +650,15 @@ LIMIT 1";
     public Task<List<DarlingPgSubscriptionReader.PgSubscriptionRow>> GetPgSubscriptionsAsync(
         int serverId, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken = default) =>
         DarlingPgSubscriptionReader.ReadAsync(_dataSource, serverId, startUtc, endUtc, null, cancellationToken);
+    /// <summary>The workers of the newest autovacuum sample in the window and the window's saturation counts (#12132), the same reads <c>get_pg_autovacuum_workers</c> serves.</summary>
+    public async Task<(List<DarlingPgAutovacuumWorkersReader.PgAutovacuumWorkerRow> Newest, DarlingPgAutovacuumWorkersReader.PgAutovacuumWindow Window)> GetPgAutovacuumWorkersAsync(
+        int serverId, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken = default)
+    {
+        var newest = await DarlingPgAutovacuumWorkersReader.ReadNewestAsync(_dataSource, serverId, startUtc, endUtc, cancellationToken);
+        var window = await DarlingPgAutovacuumWorkersReader.ReadWindowAsync(_dataSource, serverId, startUtc, endUtc, cancellationToken);
+        return (newest, window);
+    }
+
     /// <summary>The oldest, the second newest and the newest stored disk usage snapshot of the window (#12096), the same read <c>get_pg_disk_usage</c> serves.</summary>
     public Task<List<DarlingPgDiskUsageReader.PgDiskUsageRow>> GetPgDiskUsageAsync(
         int serverId, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken = default) =>
