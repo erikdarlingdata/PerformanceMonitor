@@ -4343,6 +4343,8 @@ END $$;";
            idx_pg_instance_metrics_time) and collect.pg_instance_cluster (the cluster members and queued maintenance, idx_pg_instance_cluster_time). An older build never reads
            or writes any of them, so a rollback reads nothing differently. */
         new Migration(PgInstanceEventsTable.Version, "pg-instance-events", PgInstanceEventsTable.MigrationSql),
+        /* V371 (#12091): a partial index on collect.pg_statement_text (server_id, queryid) WHERE own_entries IS NOT NULL, for the sampler-sleep filter. A plain CREATE INDEX IF NOT EXISTS, one read of the heap that blocks the text upsert while it builds. An index changes no read result, and an older build never names it, so a rollback reads nothing differently. */
+        new Migration(PgStatementTextOwnEntriesIndex.Version, "pg-statement-text-own-entries-index", PgStatementTextOwnEntriesIndex.MigrationSql),
     };
 
     /// <summary>
