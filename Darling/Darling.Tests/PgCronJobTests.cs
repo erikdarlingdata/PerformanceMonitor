@@ -557,7 +557,7 @@ public sealed class PgCronJobLiveTests
         Assert.Equal(new long[] { 1, 2 }, past.Select(r => r.JobId).Order().ToArray());
         Assert.All(past, r => Assert.True(r.InJobList));
 
-        /* A window ending 2 hours on, with the job still within its 70 minutes of the heartbeat bound? No: job 2 last wrote at t0, so it is gone from this window. */
+        /* A window ending 2 hours on: job 2 was last stored at t0, more than 70 minutes before the window end, so only job 1 is listed. */
         var later = await DarlingPgCronJobReader.ReadJobsAsync(source, ServerId, t0.AddMinutes(100), t0.AddMinutes(120), ct);
         Assert.Equal(new long[] { 1 }, later.Select(r => r.JobId).ToArray());
     }
@@ -586,7 +586,7 @@ public sealed class PgCronJobLiveTests
             Assert.True(droppedListed == jobs.Exists(r => r.JobId == 2), $"dropped job at minute {minute}");
         }
 
-        /* The dropped job stored 2 rows or fewer: the collector wrote it once, then the unchanged-row check and its own absence wrote nothing. */
+        /* The dropped job was stored once. The kept job is stored at t0 and at each hourly heartbeat after it. */
         Assert.Equal(1, await JobRowsAsync(connection, 2, ct));
         Assert.Equal(1 + 240 / 60, await JobRowsAsync(connection, 1, ct));
     }

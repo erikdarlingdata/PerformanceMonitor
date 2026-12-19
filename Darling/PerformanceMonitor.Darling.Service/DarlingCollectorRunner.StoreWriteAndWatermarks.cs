@@ -142,7 +142,7 @@ public sealed partial class DarlingCollectorRunner
             && (object)rows is List<PgCronJobRunsCollector.Row> cronRows)
         {
             var cronKept = await PgCronJobChangeGate.FilterAsync(
-                pgConnection, server.ServerId, cronRows, DateTime.UtcNow, CommandTimeoutSeconds, cancellationToken);
+                pgConnection, server.ServerId, cronRows, collectionTime, CommandTimeoutSeconds, cancellationToken);
             if (cronKept.Count == 0)
             {
                 return 0;
