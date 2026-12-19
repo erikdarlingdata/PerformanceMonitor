@@ -9,6 +9,7 @@
 // #1776 own-store: this class never touches the shared store. It reads a separate TARGET server
 // (started with logging_collector = on) and runs the shared stderr tail's file pick against it.
 using System;
+using System.Threading;
 using System.Threading.Tasks;
 using Npgsql;
 using NpgsqlTypes;
