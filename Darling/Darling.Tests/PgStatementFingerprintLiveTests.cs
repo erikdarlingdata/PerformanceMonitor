@@ -136,6 +136,62 @@ public sealed class PgStatementFingerprintLiveTests
         Assert.NotEqual(expected, Sha256(Literal));
     }
 
+    /// <summary>
+    /// #12121: PostgreSQL nests block comments, so <c>/* a /* b */ c */</c> is ONE comment. The first cut ended a comment at the first
+    /// <c>*/</c>, which left <c> c */</c> in the hashed text. A comment that never closes runs to the end of the text, and a marker inside a
+    /// string literal or a dollar-quoted body is not a comment.
+    /// </summary>
+    [Fact]
+    public async Task NestedAndUnterminatedBlockComments_AreRemoved_ButMarkersInLiteralsAndDollarBodiesAreKept()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(BaseConnectionString), SkipText);
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct, emptyStore: true);
+        await using var store = await OpenStoreAsync(scratch, ct);
+        await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
+
+        const string Literal = "SELECT '/* a /* b */ c */' FROM t WHERE id = $1";
+        const string Anonymous = "DO $$ BEGIN /* keep /* this */ */ END $$";
+        const string Tagged = "DO $body$ x /* keep */ y $body$";
+        var tooDeep = new string('x', 0);
+        for (var i = 0; i < 40; i++)
+        {
+            tooDeep += "/* " + i + " ";
+        }
+
+        await WriteAsync(postgres, 1,
+            [201, 202, 203, 204, 205, 206, 207, 208, 209, 210, 211, 212, 213],
+            [
+                "/* a /* b */ c */ " + Shared,
+                "/* a /* b /* c */ */ */ " + Shared,
+                Shared + " /* tag /* nested */ more */",
+                Shared + " /* never closed",
+                Shared + " /* a /* b */ still open",
+                "/* x */ /* y /* z */ */ " + Shared,
+                Literal,
+                Anonymous,
+                Anonymous + " /* tag /* nested */ */",
+                Tagged + " /* tag /* nested */ */",
+                Shared + " /* ends with a star *",
+                "/* " + new string('p', 3000) + " /* q */ " + new string('r', 3000) + " */ " + Shared,
+                tooDeep + Shared,
+            ], T0, ct);
+
+        var expected = Sha256(Shared);
+        foreach (var queryId in new long[] { 201, 202, 203, 204, 205, 206, 211, 212 })
+        {
+            Assert.Equal(expected, await FingerprintAsync(store, 1, queryId, ct));
+        }
+
+        Assert.Equal(Sha256(Literal), await FingerprintAsync(store, 1, 207, ct));
+        Assert.Equal(Sha256(Anonymous), await FingerprintAsync(store, 1, 208, ct));
+        Assert.Equal(Sha256(Anonymous), await FingerprintAsync(store, 1, 209, ct));
+        Assert.Equal(Sha256(Tagged), await FingerprintAsync(store, 1, 210, ct));
+
+        /* Nesting beyond what the pattern follows is not an error: the text stores, with a fingerprint. */
+        Assert.NotNull(await FingerprintAsync(store, 1, 213, ct));
+    }
+
     [Fact]
     public async Task ATextThatChanges_ChangesItsFingerprintWithIt()
     {

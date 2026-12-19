@@ -424,6 +424,11 @@ internal static class DarlingTriageEndpoint
             {
                 S("Sequence capacity", "get_pg_sequence_capacity", ("hours", "168"), ("limit", "25")),
             },
+            ["PostgreSQL WAL Archiving Failing"] = new[]
+            {
+                S("WAL archiving and disk", "get_pg_disk_usage", ("hours", "24")),
+                S("Replication slots", "get_pg_replication_slots", ("hours", "24")),
+            },
         };
 
         /* Alias AFTER the literals so each resolution title shares its firing metric's exact list. A

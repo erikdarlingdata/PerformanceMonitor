@@ -272,7 +272,8 @@ public sealed partial class DarlingWorker
         IReadOnlyList<PostgresWraparoundAlertInfo>? wraparound,
         PostgresXminHorizonAlertInfo? xmin,
         IReadOnlyList<PostgresSlotAlertInfo>? slots,
-        IReadOnlyList<PostgresSequenceAlertInfo>? sequences = null) =>
+        IReadOnlyList<PostgresSequenceAlertInfo>? sequences = null,
+        PostgresArchiverAlertInfo? archiver = null) =>
         finding.MetricName switch
         {
             PostgresAlertEvaluator.WraparoundMetric =>
@@ -283,6 +284,7 @@ public sealed partial class DarlingWorker
             PostgresAlertEvaluator.SequenceExhaustionMetric =>
                 sequences?.FirstOrDefault(sq => string.Equals(
                     $"{sq.DatabaseName}.{sq.SchemaName}.{sq.SequenceName}", finding.Subject, StringComparison.Ordinal))?.NewestSampleUtc,
+            PostgresAlertEvaluator.WalArchivingMetric => archiver?.NewestSampleUtc,
             _ => null,
         };
 
@@ -356,6 +358,31 @@ public sealed partial class DarlingWorker
         else
         {
             collectionTimes.TryRemove(key, out _);
+        }
+    }
+
+    /// <summary>
+    /// #12096: the WAL archiver read of the PostgreSQL predictor group, failure-isolated like the sequence read: a failed or cut-off read records its own elapsed
+    /// time and returns null, so the findings read before it still evaluate and deliver.
+    /// </summary>
+    private async Task<PostgresArchiverAlertInfo?> ReadPgWalArchiverIsolatedAsync(
+        DarlingPostgresAlertReadAdapter adapter, ServerRuntime runtime, AlertServerSnapshot snapshot, CancellationToken cancellationToken)
+    {
+        var readClock = Stopwatch.StartNew();
+        try
+        {
+            return await adapter.GetWalArchiverAsync(runtime.ServerId, cancellationToken);
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "[{Server}] PostgreSQL WAL archiver read failed after {ElapsedMs} ms: {Message}",
+                runtime.Config.DisplayName, readClock.ElapsedMilliseconds, ex.Message);
+            _readFailures.RecordReadFailure(snapshot.ServerKey, "PostgreSQL WAL archiver read", readClock.ElapsedMilliseconds);
+            return null;
         }
     }
 
@@ -466,8 +493,11 @@ public sealed partial class DarlingWorker
                wraparound, horizon and slot findings above their sweep: it fails alone, in its own helper. */
             var sequences = await ReadPgSequenceHeadroomIsolatedAsync(adapter, runtime, snapshot, cancellationToken);
             readClock.Restart();
+            /* #12096: the archiver read fails alone too, and returns null for a server with archiving off. An Aurora target collects no pg_disk_usage rows, so its read is skipped here (#12107). */
+            var archiver = runtime.Target.IsAurora ? null : await ReadPgWalArchiverIsolatedAsync(adapter, runtime, snapshot, cancellationToken);
+            readClock.Restart();
 
-            var findings = PostgresAlertEvaluator.Evaluate(wraparound, xmin, slots, sequences);
+            var findings = PostgresAlertEvaluator.Evaluate(wraparound, xmin, slots, sequences, archiver);
 
             var now = DateTime.UtcNow;
             var cooldown = TimeSpan.FromMinutes(Math.Max(1, _alertCooldownMinutes));
@@ -500,10 +530,10 @@ public sealed partial class DarlingWorker
                     if (seeded.HasValue)
                     {
                         _lastPostgresAlert[cooldownKey] = seeded.Value;
-                        if (finding.MetricName == PostgresAlertEvaluator.SequenceExhaustionMetric)
+                        if (finding.MetricName is PostgresAlertEvaluator.SequenceExhaustionMetric or PostgresAlertEvaluator.WalArchivingMetric)
                         {
-                            /* #12052: the capture the recorded fire judged is not older than the fire, so a restart that
-                               reads the same daily capture back does not page it a second time. */
+                            /* #12052, #12096: the capture the recorded fire judged is not older than the fire, so a restart that
+                               reads the same capture back does not page it a second time. */
                             _lastPgSequenceCollectionTime[cooldownKey] = LastFiredStamp.Settle(seeded.Value, now);
                         }
                     }
@@ -512,13 +542,15 @@ public sealed partial class DarlingWorker
                 /* #12052: a sequence finding is judged on one daily capture and the cache hands the same rows back every sweep, so the
                    cooldown alone would page it again at every expiry. It pages once per capture: again only when a newer capture still
                    shows it. The same collection-time guard the poison wait pass keeps (#2704). */
-                var isSequence = finding.MetricName == PostgresAlertEvaluator.SequenceExhaustionMetric;
+                /* #12096: the archiver finding is judged on the newest pair of five-minute snapshots, so a cooldown under five minutes would
+                   page the same pair again at every expiry. It keeps the same guard: it pages again only when a newer snapshot still shows it. */
+                var isSequence = finding.MetricName is PostgresAlertEvaluator.SequenceExhaustionMetric or PostgresAlertEvaluator.WalArchivingMetric;
                 var sequenceCapture = DateTime.MinValue;
                 var hadPriorSequenceCapture = false;
                 var lastSequenceCapture = DateTime.MinValue;
                 if (isSequence)
                 {
-                    sequenceCapture = Tier0NewestSample(finding, wraparound, xmin, slots, sequences) ?? DateTime.MinValue;
+                    sequenceCapture = Tier0NewestSample(finding, wraparound, xmin, slots, sequences, archiver) ?? DateTime.MinValue;
                     hadPriorSequenceCapture = _lastPgSequenceCollectionTime.TryGetValue(cooldownKey, out lastSequenceCapture);
                     if (hadPriorSequenceCapture && sequenceCapture <= lastSequenceCapture)
                     {
@@ -577,7 +609,7 @@ public sealed partial class DarlingWorker
                                time. Wraparound and slot findings are keyed by their own subject (database, slot);
                                the horizon finding comes from the one winning row. */
                             "collection",
-                            Tier0NewestSample(finding, wraparound, xmin, slots, sequences), now),
+                            Tier0NewestSample(finding, wraparound, xmin, slots, sequences, archiver), now),
                         DetailText: null,
                         finding.NumericCurrentValue,
                         finding.NumericThresholdValue,

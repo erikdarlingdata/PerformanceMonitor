@@ -186,8 +186,9 @@ internal static class ViewerPostgresTabs
                with the object-growth slice. Placing it now keeps the placement census truthful about which
                screen owns it. The tab's note does not mention it (#8564: a development note read as noise
                above the grids). */
+            /* pg_disk_usage (V372, #12096, #12097) is the WAL archiver and the disk PostgreSQL itself uses. It is drawn at the bottom of this tab as the Disk Usage grid (LoadPgDiskUsageAsync), and get_pg_disk_usage serves it over MCP. */
             /* pg_sequence_capacity (V368, #12052) is drawn at the bottom of this tab as the Sequence Capacity grid (LoadPgSequenceCapacityAsync). The web Activity tab and get_pg_sequence_capacity serve it too. */
-            new[] { "pg_table_bloat_stats", "pg_index_usage_stats", "pg_index_bloat", "pg_column_stats", "pg_predicate_stats", "pg_database_size_stats", "pg_sequence_capacity" },
+            new[] { "pg_table_bloat_stats", "pg_index_usage_stats", "pg_index_bloat", "pg_column_stats", "pg_predicate_stats", "pg_database_size_stats", "pg_sequence_capacity", "pg_disk_usage" },
             /* One tab, because both panels answer the same question — where is the space going and is it
                earning its keep — and the two remedies compete for the same maintenance window. Bloat is
                deliberately NOT on the Vacuum tab despite being what vacuum lag costs: that tab is the

@@ -163,6 +163,68 @@ public class RdsCloudWatchReaderTests
         Assert.Contains("Rate exceeded", fault.Message, StringComparison.Ordinal);
     }
 
+    /// <summary>Answers a metric only for the instance whose DBInstanceIdentifier dimension it was asked with, so a member's series is its own.</summary>
+    private sealed class PerInstanceCloudWatch : AmazonCloudWatchClient
+    {
+        public PerInstanceCloudWatch() : base(new BasicAWSCredentials("a", "b"), Amazon.RegionEndpoint.USEast1) { }
+
+        public Dictionary<(string Instance, string Metric), double> Values { get; } = [];
+
+        public int Calls { get; private set; }
+
+        public override Task<GetMetricDataResponse> GetMetricDataAsync(GetMetricDataRequest request, CancellationToken cancellationToken = default)
+        {
+            Calls++;
+
+            return Task.FromResult(new GetMetricDataResponse
+            {
+                MetricDataResults = request.MetricDataQueries.Select(q =>
+                {
+                    var instance = q.MetricStat.Metric.Dimensions.FirstOrDefault(d => d.Name == "DBInstanceIdentifier")?.Value ?? string.Empty;
+                    var found = Values.TryGetValue((instance, q.MetricStat.Metric.MetricName), out var value);
+
+                    return new MetricDataResult
+                    {
+                        Id = q.Id,
+                        Timestamps = found ? [Now.AddMinutes(-2)] : [],
+                        Values = found ? [value] : [],
+                    };
+                }).ToList(),
+            });
+        }
+    }
+
+    [Fact]
+    public async Task AClusterReadsEachMembersOwnSignals_InTheSameCall_SoOneHotReaderIsNotAveragedAway()
+    {
+        /* #12119: the writer-role series says nothing of one reader. A member is asked by its own instance identifier, in the one request. */
+        var cloudWatch = new PerInstanceCloudWatch();
+        cloudWatch.Values[("", "FreeLocalStorage")] = 900;
+        cloudWatch.Values[("reader-1", "FreeLocalStorage")] = 50;
+        cloudWatch.Values[("reader-2", "FreeLocalStorage")] = 800;
+        cloudWatch.Values[("reader-1", "AuroraReplicaLag")] = 4000;
+
+        var points = await RdsCloudWatchReader.ReadNewestAsync(
+            cloudWatch, isCluster: true, "pg-cluster", Now, CancellationToken.None, ["writer-1", "reader-1", "reader-2"]);
+
+        Assert.Equal(1, cloudWatch.Calls);
+        Assert.Equal(900, points.Single(p => p.MemberId is null && p.MetricName == "FreeLocalStorage").Value);
+        Assert.Equal(50, points.Single(p => p.MemberId == "reader-1" && p.MetricName == "FreeLocalStorage").Value);
+        Assert.Equal(800, points.Single(p => p.MemberId == "reader-2" && p.MetricName == "FreeLocalStorage").Value);
+        Assert.Equal(4000, points.Single(p => p.MemberId == "reader-1" && p.MetricName == "AuroraReplicaLag").Value);
+        Assert.DoesNotContain(points, p => p.MemberId == "writer-1");
+    }
+
+    [Fact]
+    public async Task AnInstanceEndpoint_IgnoresMembers_AndAsksOnlyItself()
+    {
+        var cloudWatch = new FakeCloudWatch();
+
+        await RdsCloudWatchReader.ReadNewestAsync(cloudWatch, isCluster: false, "solo", Now, CancellationToken.None, ["other"]);
+
+        Assert.All(cloudWatch.Requests.Single().MetricDataQueries, q => Assert.Equal(["DBInstanceIdentifier=solo"], Dimensions(q)));
+    }
+
     private static MetricDataQuery Query(IEnumerable<MetricDataQuery> queries, string metric) =>
         queries.Single(q => q.MetricStat.Metric.MetricName == metric);
 

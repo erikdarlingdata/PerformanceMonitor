@@ -187,6 +187,33 @@ public class RdsEventsReaderTests
     }
 
     [Fact]
+    public void An_error_run_stored_before_classes_were_recorded_reads_as_that_not_as_unclassified()
+    {
+        /* #12119: the stored text of a run written before the bracketed class. Its class was never recorded, and it was a failed AWS call. */
+        Assert.Equal(
+            RdsControlPlaneUnavailableException.RecordedBeforeClassesClass,
+            RdsControlPlaneUnavailableException.ClassOfStoredMessage("RDS DescribeEvents failed: Rate exceeded for account"));
+
+        var throttle = new AmazonServiceException("Rate exceeded", (Exception?)null, ErrorType.Sender, "Throttling", "req", HttpStatusCode.BadRequest);
+        Assert.Equal("Throttling", RdsControlPlaneUnavailableException.ClassOfStoredMessage(RdsControlPlaneUnavailableException.FailureMessage("RDS DescribeEvents", throttle)));
+        Assert.Equal(RdsControlPlaneUnavailableException.UnclassifiedClass, RdsControlPlaneUnavailableException.ClassOfStoredMessage("boom"));
+        Assert.Equal(RdsControlPlaneUnavailableException.UnclassifiedClass, RdsControlPlaneUnavailableException.ClassOfStoredMessage(null));
+    }
+
+    [Fact]
+    public async Task A_late_event_stamped_hours_before_the_newest_stored_one_is_still_asked_for()
+    {
+        /* #12119: at a one hour overlap this event, five hours behind the newest stored one, was never asked for. */
+        var watermark = Now.AddHours(-2);
+        var fake = new FakeRds { Pages = [[Ev(Now.AddHours(-7), "late backup finished", "backup")]] };
+
+        var events = await RdsEventsReader.ReadAsync(fake, false, "db-a", watermark, Now, CancellationToken.None);
+
+        Assert.True((DateTime)fake.Requests[0].StartTime! <= Now.AddHours(-7));
+        Assert.Equal(["late backup finished"], events.Select(e => e.Message).ToArray());
+    }
+
+    [Fact]
     public async Task A_refused_call_is_a_precondition_naming_the_exact_action()
     {
         var fake = new FakeRds
