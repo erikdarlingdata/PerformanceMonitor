@@ -188,7 +188,7 @@ public static class DarlingPgStatementReader
     /// <para>$1 server_id, $2/$3 window (naive UTC), $4 row cap — a PARAMETER, bound to the caller's limit by
     /// the page read and to <see cref="PgTopQueriesGridRowCap"/> by the unpaged one.</para>
     /// </summary>
-    public const string PgTopQueriesSql = $"""
+    public static readonly string PgTopQueriesSql = $"""
         /* #10418: rank first. The rank reads only the stored delta_total_exec_time_ms, which needs no LAG, so the group pass and the cap run
            over four narrow columns of the window's rows, and the keys that survive the cap (top, one row per kept key, with the window total
            over every kept key before the cap) are all the seed, the seven LAG differences and the database-name aggregate below ever read.
@@ -203,7 +203,11 @@ public static class DarlingPgStatementReader
                   FROM pg_statement_stats
                   WHERE server_id = $1
                   AND   collection_time > $2
-                  AND   collection_time <= $3) AS differenced
+                  AND   collection_time <= $3
+                  /* #12088: the wait sampler's own sleep is idle time, not load, so it is out of the page and out of the window total
+                     ($5 true keeps every other service statement). Per entry, so an application's own pg_sleep stays. in_window and seed
+                     carry the same test, so a key's figures never include the sleep. */
+                  AND   {PerformanceMonitor.Collectors.PgWaitSamplingCollector.NotSamplerSleepOnStats("pg_statement_stats")}) AS differenced
             LEFT JOIN collect.pg_statement_text AS t
                    ON  t.server_id = $1
                    AND t.queryid = differenced.queryid
@@ -248,6 +252,7 @@ public static class DarlingPgStatementReader
             WHERE server_id = $1
             AND   collection_time > $2
             AND   collection_time <= $3
+            AND   {PerformanceMonitor.Collectors.PgWaitSamplingCollector.NotSamplerSleepOnStats("p")}
             /* #10418: only the ranked keys. A semi-join with IS NOT DISTINCT FROM, so a NULL database_id key keeps its rows. */
             AND   EXISTS (SELECT 1 FROM top AS k WHERE k.queryid = p.queryid AND k.database_id IS NOT DISTINCT FROM p.database_id)
         ),
@@ -289,6 +294,7 @@ public static class DarlingPgStatementReader
             WHERE p.server_id = $1
             AND   p.collection_time <= $2
             AND   p.collection_time >= $2 - {SeedLookbackSql}
+            AND   {PerformanceMonitor.Collectors.PgWaitSamplingCollector.NotSamplerSleepOnStats("p")}
             AND   EXISTS (SELECT 1 FROM top AS k WHERE k.queryid = p.queryid AND k.database_id IS NOT DISTINCT FROM p.database_id)
             AND   EXISTS (SELECT 1
                           FROM in_window AS w
