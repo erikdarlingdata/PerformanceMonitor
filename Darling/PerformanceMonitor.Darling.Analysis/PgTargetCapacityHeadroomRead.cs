@@ -136,7 +136,7 @@ public sealed partial class PgTargetFactCollector
 
             /* #12134: the gauges of the newest pg_database_stats capture. A NULL gauge (the login could not count it, or a row written before the rung) is not a count of
                zero, so it emits nothing, and a missing limit emits nothing: "not read" stays apart from "below the line". */
-            if (gauges is { } g)
+            if (gauges is { } g && g.SampleAgeSeconds < 0)
             {
                 if (g.LockTableEntries is { } locks && PgCapacityHeadroomFinding.LockTableLimit(limits) is { } lockLimit
                     && PgCapacityHeadroomFinding.ToFact(
