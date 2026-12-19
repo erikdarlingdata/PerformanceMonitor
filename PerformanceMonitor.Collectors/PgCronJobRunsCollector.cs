@@ -20,8 +20,10 @@ namespace PerformanceMonitor.Collectors;
 /// <c>cron.job_run_details</c>, which nothing read until now. Two kinds of row land in one table, told apart by <c>run_id</c>:
 ///
 /// <para><b>A job row</b> (<c>run_id</c> NULL) is the job as <c>cron.job</c> lists it now: id, name, schedule, the database it runs in, the role it
-/// runs as and whether it is active. One per job per run of the collector, so the newest capture is the current job list and a job that was
-/// unscheduled drops out of it. <b>A run row</b> carries those job columns again and the outcome of one finished run: status, a bounded first line of
+/// runs as and whether it is active. #12116: the whole job list is stored as one snapshot when it differs from the newest stored snapshot (a job
+/// added, dropped or changed), or when that snapshot is <see cref="JobHeartbeat"/> old or more, not on every run (a job definition changes rarely, and a
+/// row per job every five minutes was most of the table). The job list at a moment is the newest snapshot at or before it, whatever the collector's
+/// frequency, and a job that was unscheduled leaves the list at the next stored snapshot. The host adds one marker row to each stored snapshot (job_id and run_id NULL, nothing else set), so a list with no job in it is a stored snapshot too and reads as empty. <b>A run row</b> carries those job columns again and the outcome of one finished run: status, a bounded first line of
 /// the return message, start and end time.</para>
 ///
 /// <para><b>The command text is never read.</b> <c>cron.job.command</c> is the statement the job runs and can hold literals, so the query does not
@@ -57,6 +59,9 @@ public sealed class PgCronJobRunsCollector : PostgresCollectorDefinitionBase<PgC
 
     /// <summary>The most finished runs one collection reads. A backlog older than this is read on the following runs, oldest first.</summary>
     public const int MaxRunsPerCollection = 1000;
+
+    /// <summary>#12116: how old the newest stored job snapshot may get before the collector stores the job list again whether or not it changed.</summary>
+    public static readonly TimeSpan JobHeartbeat = TimeSpan.FromHours(1);
 
     /// <summary>How far back the first collection of a server reads, and a collection whose high-water mark could not be read.</summary>
     public static readonly TimeSpan FirstCollectionWindow = TimeSpan.FromHours(24);

@@ -1262,7 +1262,8 @@ public sealed partial class DarlingCollectorRunner
 
                     /* Flush this database before reading the next — peak memory is one database's rows. */
                     long dbStorageMs = 0;
-                    if (batch.Count > 0)
+                    /* #12116: an empty pg_cron read is a job list with no job in it, which the change gate stores as an empty snapshot. */
+                    if (batch.Count > 0 || StoresEmptyBatch(definition))
                     {
                         var storageSlice = Stopwatch.StartNew();
                         PerDatabaseWriteFaultForTests?.Invoke(databaseName);
