@@ -227,6 +227,15 @@ public static class PgTargetFactKeys
     /// the growth in bytes (newest minus oldest), <c>Metadata</c> carries both sizes and the span. Never emitted from a snapshot the role could not
     /// read (<c>pg_ls_waldir()</c> needs <c>pg_monitor</c>) or from a window with fewer than two snapshots.</summary>
     public const string WalDirectoryGrowth = "PG_WAL_DIRECTORY_GROWTH";
+    /// <summary>#12134: the newest <c>pg_replication_stats</c> sample holds at least <see cref="PgTargetScorer.CapacityHeadroomWarning"/> of <c>max_wal_senders</c> rows,
+    /// the share of the limit that a new standby, <c>pg_basebackup</c> or logical subscriber has no walsender slot left past. A measured finding and not a setting check, so
+    /// the key has no CONFIG_PG_ prefix (that prefix makes <c>audit_config</c> list the key as a setting row) and it is graded on the connection saturation ramp. Value = rows /
+    /// <c>max_wal_senders</c>, <c>Metadata</c> carries <c>used</c>, <c>limit</c>, whether the setting is <c>pending_restart</c> and the age of the sample. Never emitted when
+    /// <c>max_wal_senders</c> is 0 or not in the config snapshot, or when the newest sample is below the warning share.</summary>
+    public const string WalSenderHeadroom = "PG_WAL_SENDER_HEADROOM";
+    /// <summary>#12134: the newest <c>pg_replication_slot_stats</c> sample holds at least <see cref="PgTargetScorer.CapacityHeadroomWarning"/> of <c>max_replication_slots</c>
+    /// slots. Same shape as <see cref="WalSenderHeadroom"/>: Value = slots / <c>max_replication_slots</c>, a measured finding with no CONFIG_PG_ prefix.</summary>
+    public const string ReplicationSlotHeadroom = "PG_REPLICATION_SLOT_HEADROOM";
     /// <summary>Context facts (value-bearing, base 0) lane 3's saturation fact reads at SCORE time.</summary>
     public const string ConfigMaxConnections = "CONFIG_PG_MAX_CONNECTIONS";
     public const string ConfigSuperuserReserved = "CONFIG_PG_SUPERUSER_RESERVED";
@@ -239,11 +248,23 @@ public static class PgTargetFactKeys
     /// base-0 fact is never in the fired set, so an edge from it can never open (the #3691 between-waves lesson,
     /// pinned in <c>PgTargetWriteTests</c> and <c>PgTargetReplicationTests</c>).</summary>
     public const string WalVolumeShift = "PG_WAL_VOLUME_SHIFT";
+    /// <summary>#12136: backends wrote WAL themselves because <c>wal_buffers</c> filled (<c>pg_stat_wal.wal_buffers_full</c>, PostgreSQL 14+). Value = the rate
+    /// per hour over the window, <c>Metadata</c> carries the count, the WAL records written beside it, the intervals it rose in and the sync-time evidence. A
+    /// measured finding, graded by <c>PgTargetScorer.ScoreWriteFact</c>. Never emitted below 14, on a window where the counter did not rise, or with fewer than two samples.</summary>
+    public const string WalBuffersFull = "PG_WAL_BUFFERS_FULL";
+    /// <summary>#12136: a backend ran its own <c>fsync</c> because the checkpointer's request queue overflowed (<c>pg_stat_bgwriter.buffers_backend_fsync</c>, PostgreSQL
+    /// before 17). Value = the fsyncs counted over the window. Any rise grades at 1.0. Never emitted on 17+ (the column is gone) or when the counter did not rise.</summary>
+    public const string BackendFsync = "PG_BACKEND_FSYNC";
     /// <summary>The one <c>pg_database_stats</c> read (lane 2's <c>Database.cs</c>) emits these four.</summary>
     public const string Tps = "PG_TPS";
     public const string HitRatio = "PG_HIT_RATIO";
     public const string DeadlockRate = "PG_DEADLOCK_RATE";
     public const string TempSpill = "PG_TEMP_SPILL";
+    /// <summary>#12130: pages that failed their checksum on a read, summed over the window's increases of <c>pg_stat_database.checksum_failures</c>
+    /// (PostgreSQL 12+, NULL when checksums are off). Value = the failures in the window, <c>DatabaseName</c> the database with the most (NULL when
+    /// that is the shared catalogs), <c>Metadata["databases_affected"]</c> how many databases had any. A counter reset or restart inside the window
+    /// is never read as failures, and a NULL counter never fires. Scores <see cref="PgTargetScorer.ChecksumFailuresBand"/>, the CRITICAL band.</summary>
+    public const string ChecksumFailures = "PG_CHECKSUM_FAILURES";
     /// <summary>
     /// The newest CloudWatch <c>FreeLocalStorage</c> reading of an Aurora instance, in bytes (#12056). Source <c>pg_temp</c>,
     /// because Aurora keeps temp files and sort spill on local storage and the advice is about them. It reads the stored
@@ -326,6 +347,9 @@ public static class PgTargetFactKeys
     public const string PostureFsync = "PG_POSTURE_FSYNC";
     public const string PostureFullPageWrites = "PG_POSTURE_FULL_PAGE_WRITES";
     public const string PostureSynchronousCommit = "PG_POSTURE_SYNCHRONOUS_COMMIT";
+    /// <summary>#12130: <c>data_checksums = off</c> from the config snapshot. A cluster without page checksums cannot detect silent page corruption.
+    /// Advisory band, and PostgreSQL 18's <c>initdb</c> turns checksums on by default.</summary>
+    public const string PostureDataChecksums = "PG_POSTURE_DATA_CHECKSUMS";
 
     /* ── Lane 9 — baselines and anomalies. ── */
 
@@ -650,6 +674,7 @@ public static class PgTargetFactKeys
         PostureFsync,
         PostureFullPageWrites,
         PostureSynchronousCommit,
+        PostureDataChecksums,
         /* v3 (#3691) plumbing: the §4b composition check is a CONVENTION reading of five knobs against the host —
            it may root a card on a quiet server at the 0.4 advisory base, and only a workload co-fire lifts it (D5).
            Lane 32 fills the bar; membership is routing, decided here so the lane never edits this file. */

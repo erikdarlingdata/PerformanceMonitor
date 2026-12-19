@@ -61,6 +61,8 @@ public static partial class PgTargetScorer
     /// </summary>
     private static partial double ScoreWriteFact(Fact fact)
     {
+        if (fact.Key == PgTargetFactKeys.WalBuffersFull) return ScoreWalBuffersFull(fact);
+        if (fact.Key == PgTargetFactKeys.BackendFsync) return ScoreBackendFsync(fact);
         if (fact.Key != PgTargetFactKeys.CheckpointPressure) return 0.0;
 
         /* Lane 15 (#3691 §A4): not_applicable on Aurora — nothing to grade, no lineage to stamp (class summary). */
@@ -78,6 +80,44 @@ public static partial class PgTargetScorer
         fact.Metadata["threshold_lineage"] = 0;
         if (fact.Value < CheckpointRequestedShareConcerning) return 0.0;
         return FactScorer.ApplyThresholdFormula(fact.Value, CheckpointRequestedShareConcerning, CheckpointRequestedShareCritical);
+    }
+
+    /* The auto-tune cap: wal_buffers = -1 sizes the buffers at shared_buffers / 32, capped at one 16 MB WAL segment. Healthy
+       servers at the cap fill it routinely under heavy WAL, and the count follows WAL volume rather than trouble, so a server
+       at or above the cap is not graded: the fact does not score there (and the collector does not emit it). Only a buffer
+       below the cap is a finding, because the default would have given it more. */
+    public const double WalBuffersAutoTuneCapBytes = 16.0 * 1024 * 1024;
+
+    /* unmeasured: chosen, not measured - calibrate against pg_write_stats before the next release (#12136). A single
+       full-buffer flush is routine on any busy server, so the finding needs the counter to have risen in at least this
+       many collection intervals: sustained, not one burst. */
+    public const double WalBuffersFullMinimumIntervals = 3;
+
+    /* unmeasured: chosen, not measured - the per-hour ramp for wal_buffers_full (#12136): one a minute is the
+       concerning line, one a second is critical. */
+    public const double WalBuffersFullPerHourConcerning = 60;
+    public const double WalBuffersFullPerHourCritical = 3600;
+
+    /// <summary><c>PG_WAL_BUFFERS_FULL</c> (#12136): 0 unless the snapshot's <c>wal_buffers_bytes</c> is below
+    /// <see cref="WalBuffersAutoTuneCapBytes"/> (at the cap, or with no snapshot value, the count is not graded). Below the cap, 0
+    /// until the counter rose in <see cref="WalBuffersFullMinimumIntervals"/> intervals, then the per-hour rate through the shared
+    /// ramp. Like the checkpoint share, below the concerning line the fact scores 0 so "fired" means "at least concerning". The bars
+    /// are unmeasured and the fact says so.</summary>
+    private static double ScoreWalBuffersFull(Fact fact)
+    {
+        fact.Metadata["threshold_lineage"] = 0;
+        if (!fact.Metadata.TryGetValue("wal_buffers_bytes", out var walBuffersBytes) || walBuffersBytes >= WalBuffersAutoTuneCapBytes) return 0.0;
+        if (fact.Metadata.GetValueOrDefault("full_intervals") < WalBuffersFullMinimumIntervals) return 0.0;
+        if (fact.Value < WalBuffersFullPerHourConcerning) return 0.0;
+        return FactScorer.ApplyThresholdFormula(fact.Value, WalBuffersFullPerHourConcerning, WalBuffersFullPerHourCritical);
+    }
+
+    /// <summary><c>PG_BACKEND_FSYNC</c> (#12136): the engine draws this line. A backend only fsyncs for itself when the
+    /// checkpointer's request queue is full, so any rise scores 1.0 and the fact carries <c>threshold_lineage = 1</c>.</summary>
+    private static double ScoreBackendFsync(Fact fact)
+    {
+        fact.Metadata["threshold_lineage"] = 1;
+        return fact.Value > 0 ? 1.0 : 0.0;
     }
 
     /* unmeasured: chosen, not measured — the boost that lifts the 0.4 advisory to exactly the 0.5 incident line

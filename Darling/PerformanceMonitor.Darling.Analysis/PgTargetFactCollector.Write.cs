@@ -251,6 +251,7 @@ SELECT
 
             var checkpointBuffers = await ReadCheckpointPressureAsync(context, facts, connection, isAurora, major);
             await ReadWalVolumeAsync(context, facts, connection, isAurora, major, checkpointBuffers);
+            await ReadWalPressureAsync(context, facts, connection, major);
         }
         catch (Exception ex) when (!AnalysisShutdown.IsExpectedAbandon(ex, context.CancellationToken))
         {
@@ -258,6 +259,262 @@ SELECT
                classifies quiet. An abandonment is NOT swallowed (#2443). */
             ReportCollectionFailure(ex, context);
         }
+    }
+
+    /// <summary>
+    /// #12136: the two write-pressure counters the checkpoint fact does not grade, differenced over the window the way
+    /// <see cref="PgTargetCheckpointSql"/> differences its families: per-sample <c>LAG</c>, <c>GREATEST(raw, 0)</c>, a
+    /// reset stamp guard (<c>wal_stats_reset</c> for the WAL family, <c>bgwriter_stats_reset</c> for the fsync counter, because
+    /// <c>pg_stat_reset_shared</c> resets them separately) and the restart guard (<see cref="PostmasterRestart.SpansSql"/>).
+    /// A reset or restart interval contributes nothing to any sum here, so a counter rewind can never read as pressure and the
+    /// sums are a floor. An interval longer than the gap policy (<c>$4</c>) spans a collector outage and is left out as well.
+    ///
+    /// <para><c>full_reported</c> and <c>fsync_reported</c> are whether ANY in-window row carried the column: NULL is "this
+    /// major has no such column" (<c>wal_buffers_full</c> below 14 and on Aurora, <c>buffers_backend_fsync</c> from 17), never
+    /// zero. <c>timing_reported</c> says the same for the WAL write and sync times, which PostgreSQL 18 moved out of
+    /// <c>pg_stat_wal</c>. <c>records</c> is the WAL records written over the same intervals the full-buffer count covers.</para>
+    /// </summary>
+    public const string PgTargetWalPressureSql = $@"
+WITH differenced AS (
+    SELECT
+        collection_time,
+        wal_buffers_full      - LAG(wal_buffers_full)      OVER series AS raw_full,
+        buffers_backend_fsync - LAG(buffers_backend_fsync) OVER series AS raw_fsync,
+        wal_records           - LAG(wal_records)           OVER series AS raw_records,
+        wal_sync              - LAG(wal_sync)              OVER series AS raw_sync,
+        wal_sync_time_ms      - LAG(wal_sync_time_ms)      OVER series AS raw_sync_ms,
+        wal_write_time_ms     - LAG(wal_write_time_ms)     OVER series AS raw_write_ms,
+        extract(epoch FROM (collection_time - LAG(collection_time) OVER series)) AS interval_sec,
+        (ROW_NUMBER() OVER series > 1
+         AND wal_stats_reset IS DISTINCT FROM LAG(wal_stats_reset) OVER series) AS wal_reset_here,
+        (ROW_NUMBER() OVER series > 1
+         AND bgwriter_stats_reset IS DISTINCT FROM LAG(bgwriter_stats_reset) OVER series) AS bg_reset_here,
+        {PostmasterRestart.SpansSql} AS restart_here
+    FROM pg_write_stats
+    WHERE server_id = $1
+    AND   collection_time >= $2
+    AND   collection_time <= $3
+    WINDOW series AS (ORDER BY collection_time)
+),
+sampled AS (
+    SELECT
+        wal_reset_here,
+        bg_reset_here,
+        restart_here,
+        interval_sec <= $4 AS in_gap_policy,
+        raw_full, raw_fsync, raw_records, raw_sync, raw_sync_ms, raw_write_ms
+    FROM differenced
+)
+SELECT
+    CAST(coalesce(SUM(GREATEST(raw_full, 0)) FILTER (WHERE in_gap_policy AND NOT wal_reset_here AND NOT restart_here), 0) AS bigint) AS full_total,
+    CAST(count(*) FILTER (WHERE in_gap_policy AND NOT wal_reset_here AND NOT restart_here AND raw_full > 0) AS integer) AS full_intervals,
+    CAST(coalesce(SUM(GREATEST(raw_records, 0)) FILTER (WHERE in_gap_policy AND NOT wal_reset_here AND NOT restart_here), 0) AS bigint) AS records,
+    CAST(coalesce(SUM(GREATEST(raw_fsync, 0)) FILTER (WHERE in_gap_policy AND NOT bg_reset_here AND NOT restart_here), 0) AS bigint) AS fsync_total,
+    CAST(count(*) FILTER (WHERE in_gap_policy AND NOT bg_reset_here AND NOT restart_here AND raw_fsync > 0) AS integer) AS fsync_intervals,
+    CAST(coalesce(SUM(GREATEST(raw_sync, 0)) FILTER (WHERE in_gap_policy AND NOT wal_reset_here AND NOT restart_here), 0) AS bigint) AS sync_count,
+    coalesce(SUM(GREATEST(raw_sync_ms, 0)) FILTER (WHERE in_gap_policy AND NOT wal_reset_here AND NOT restart_here), 0) AS sync_ms,
+    coalesce(SUM(GREATEST(raw_write_ms, 0)) FILTER (WHERE in_gap_policy AND NOT wal_reset_here AND NOT restart_here), 0) AS write_ms,
+    coalesce(bool_or(raw_full IS NOT NULL), false)       AS full_reported,
+    coalesce(bool_or(raw_fsync IS NOT NULL), false)      AS fsync_reported,
+    coalesce(bool_or(raw_sync_ms IS NOT NULL), false)    AS timing_reported,
+    CAST(count(*) FILTER (WHERE wal_reset_here) AS integer)  AS wal_reset_count,
+    CAST(count(*) FILTER (WHERE bg_reset_here) AS integer)   AS bgwriter_reset_count,
+    CAST(count(*) FILTER (WHERE restart_here) AS integer)    AS postmaster_restart_count,
+    CAST(count(*) AS integer)                                AS sample_count
+FROM sampled";
+
+    /// <summary>
+    /// #12136: the server-wide <c>wal_buffers</c> and <c>track_wal_io_timing</c> (the wal-buffers fact), and
+    /// <c>checkpoint_completion_target</c>, <c>checkpoint_flush_after</c> and <c>bgwriter_flush_after</c> (the backend-fsync
+    /// advice, which gives a line only for a setting that differs), in the newest <c>pg_server_config</c> snapshot
+    /// (<c>$1</c> server, <c>$2</c> window end, <c>$3</c> the lower bound <see cref="ConfigSnapshotLowerBounds"/> hands it, #3928).
+    /// <c>collection_time</c> is projected so the fact can say how old the snapshot is.
+    /// </summary>
+    public const string PgTargetWalSettingsSql = @"
+SELECT
+    c.name,
+    c.setting,
+    c.unit,
+    c.collection_time
+FROM pg_server_config AS c
+WHERE c.server_id = $1
+AND   c.collection_time >= $3
+AND   c.collection_time = (
+          SELECT MAX(collection_time)
+          FROM pg_server_config
+          WHERE server_id = $1
+          AND   collection_time >= $3
+          AND   collection_time <= $2)
+AND   coalesce(c.source, '') NOT IN ('client', 'session', 'override')
+AND   c.database_name IS NULL
+AND   c.role_name IS NULL
+AND   c.name IN ('wal_buffers', 'track_wal_io_timing', 'checkpoint_completion_target', 'checkpoint_flush_after', 'bgwriter_flush_after')";
+
+    /// <summary>
+    /// #12136: <c>PG_WAL_BUFFERS_FULL</c> and <c>PG_BACKEND_FSYNC</c> from <see cref="PgTargetWalPressureSql"/>. Each is emitted
+    /// only when its counter ROSE inside the window: a column the major does not have (NULL on every row) and a counter that
+    /// stayed flat both emit nothing, so a PostgreSQL 17+ target never gets a backend-fsync fact and a PostgreSQL below 14
+    /// never gets a wal-buffers one. Fewer than two samples emit nothing (a difference needs two rows). The wal-buffers fact also
+    /// needs a <c>wal_buffers</c> below the 16 MB auto-tune cap in the config snapshot: at the cap, or with no snapshot value, it is
+    /// not emitted, because healthy servers at the cap fill the buffers routinely under heavy WAL and the count tracks WAL volume.
+    ///
+    /// <para><b>Evidence on <c>PG_WAL_BUFFERS_FULL</c>.</b> The count, the per-hour rate, the WAL records written over the same
+    /// intervals (<c>full_per_million_records</c> when any), the intervals it rose in, and the current <c>wal_buffers</c> in bytes
+    /// (always present: it is the gate). The sync time per WAL sync is stated only when it is measured: <c>wal_io_timing_off</c> = 1
+    /// when <c>track_wal_io_timing</c> is off (the snapshot says so, or the counts moved with every time at zero and the snapshot
+    /// is absent), <c>wal_io_timing_in_pg_stat_io</c> = 1 on PostgreSQL 18+ where the times left <c>pg_stat_wal</c>, and
+    /// <c>avg_wal_sync_ms</c> only otherwise. Never a number invented where the server did not time the syncs.</para>
+    /// </summary>
+    private async Task ReadWalPressureAsync(AnalysisContext context, List<Fact> facts, NpgsqlConnection connection, int major)
+    {
+        using var cmd = new NpgsqlCommand(PgTargetWalPressureSql, connection) { CommandTimeout = FactCommandTimeoutSeconds };
+        cmd.Parameters.AddWithValue(context.ServerId);
+        cmd.Parameters.AddWithValue(AsNaive(context.TimeRangeStart));
+        cmd.Parameters.AddWithValue(AsNaive(context.TimeRangeEnd));
+        cmd.Parameters.AddWithValue(CollectorDeltaCalculator.DefaultMaxGapSeconds);
+
+        long fullTotal, records, fsyncTotal, syncCount;
+        int fullIntervals, fsyncIntervals, walResets, bgResets, restarts, sampleCount;
+        double syncMs, writeMs;
+        bool fullReported, fsyncReported, timingReported;
+        using (var reader = await cmd.ExecuteReaderAsync(context.CancellationToken))
+        {
+            if (!await reader.ReadAsync(context.CancellationToken)) return;
+            fullTotal = ToInt64(reader.GetValue(0));
+            fullIntervals = Convert.ToInt32(reader.GetValue(1));
+            records = ToInt64(reader.GetValue(2));
+            fsyncTotal = ToInt64(reader.GetValue(3));
+            fsyncIntervals = Convert.ToInt32(reader.GetValue(4));
+            syncCount = ToInt64(reader.GetValue(5));
+            syncMs = Convert.ToDouble(reader.GetValue(6));
+            writeMs = Convert.ToDouble(reader.GetValue(7));
+            fullReported = reader.GetBoolean(8);
+            fsyncReported = reader.GetBoolean(9);
+            timingReported = reader.GetBoolean(10);
+            walResets = Convert.ToInt32(reader.GetValue(11));
+            bgResets = Convert.ToInt32(reader.GetValue(12));
+            restarts = Convert.ToInt32(reader.GetValue(13));
+            sampleCount = Convert.ToInt32(reader.GetValue(14));
+        }
+
+        if (sampleCount < 2) return;
+        var emitFull = fullReported && fullTotal > 0;
+        var emitFsync = fsyncReported && fsyncTotal > 0;
+        if (!emitFull && !emitFsync) return;
+
+        var observedHours = context.ObservedDurationMs / 1000.0 / 3600.0;
+        var (settings, snapshotAgeMinutes) = await ReadWalSettingsAsync(context, connection);
+
+        /* Only a wal_buffers below the auto-tune cap is graded: at the cap healthy servers fill it routinely under heavy WAL, so
+           the fact is not emitted there, nor when the snapshot has no value to compare. */
+        double? walBuffersBytes = settings.TryGetValue("wal_buffers", out var walBuffers) && PgSettingValue.ToBytes(walBuffers.Setting, walBuffers.Unit) is { } parsedBytes && parsedBytes > 0
+            ? parsedBytes : null;
+        if (walBuffersBytes is not { } belowCapBytes || belowCapBytes >= PgTargetScorer.WalBuffersAutoTuneCapBytes) emitFull = false;
+        if (!emitFull && !emitFsync) return;
+
+        if (emitFull)
+        {
+            var fact = new Fact
+            {
+                Source = PgTargetSources.WriteSource,
+                Key = PgTargetFactKeys.WalBuffersFull,
+                Value = fullTotal / observedHours,
+                ServerId = context.ServerId,
+                Metadata =
+                {
+                    ["wal_buffers_full"] = fullTotal,
+                    ["full_per_hour"] = fullTotal / observedHours,
+                    ["full_intervals"] = fullIntervals,
+                    ["wal_records"] = records,
+                    ["wal_reset_count"] = walResets,
+                    ["postmaster_restart_count"] = restarts,
+                    ["sample_count"] = sampleCount,
+                    ["observed_ms"] = context.ObservedDurationMs,
+                },
+            };
+            if (records > 0) fact.Metadata["full_per_million_records"] = fullTotal * 1_000_000.0 / records;
+
+            if (snapshotAgeMinutes is { } fullSnapshotAge) fact.Metadata["snapshot_age_minutes"] = fullSnapshotAge;
+            fact.Metadata["wal_buffers_bytes"] = walBuffersBytes!.Value;
+            bool? timingOn = settings.TryGetValue("track_wal_io_timing", out var track) && track.Setting is { } trackText
+                ? string.Equals(trackText, "on", StringComparison.OrdinalIgnoreCase) : null;
+
+            /* The sync time per WAL sync is evidence only where the server timed it. 18+ moved the times to pg_stat_io. */
+            if (major >= 18)
+                fact.Metadata["wal_io_timing_in_pg_stat_io"] = 1;
+            else if (timingReported && syncCount > 0)
+            {
+                fact.Metadata["wal_sync_count"] = syncCount;
+                if (timingOn == false || (timingOn is null && syncMs <= 0 && writeMs <= 0))
+                    fact.Metadata["wal_io_timing_off"] = 1;
+                else
+                {
+                    fact.Metadata["wal_sync_time_ms"] = syncMs;
+                    fact.Metadata["avg_wal_sync_ms"] = syncMs / syncCount;
+                }
+            }
+            else if (timingReported && timingOn == false)
+                fact.Metadata["wal_io_timing_off"] = 1;
+
+            facts.Add(fact);
+        }
+
+        if (emitFsync)
+        {
+            var fsyncFact = new Fact
+            {
+                Source = PgTargetSources.WriteSource,
+                Key = PgTargetFactKeys.BackendFsync,
+                Value = fsyncTotal,
+                ServerId = context.ServerId,
+                Metadata =
+                {
+                    ["backend_fsync"] = fsyncTotal,
+                    ["fsync_per_hour"] = fsyncTotal / observedHours,
+                    ["fsync_intervals"] = fsyncIntervals,
+                    ["bgwriter_reset_count"] = bgResets,
+                    ["postmaster_restart_count"] = restarts,
+                    ["sample_count"] = sampleCount,
+                    ["observed_ms"] = context.ObservedDurationMs,
+                },
+            };
+
+            /* The three flush-spreading settings as the snapshot holds them, so the advice names a line only for one that differs
+               from the value it suggests. A setting the snapshot lacks is left off the fact: the advice treats it as unknown. */
+            if (snapshotAgeMinutes is { } fsyncSnapshotAge) fsyncFact.Metadata["snapshot_age_minutes"] = fsyncSnapshotAge;
+            if (settings.TryGetValue("checkpoint_completion_target", out var completion) && PgSettingValue.ToNumber(completion.Setting) is { } completionTarget)
+                fsyncFact.Metadata["checkpoint_completion_target"] = completionTarget;
+            if (settings.TryGetValue("checkpoint_flush_after", out var checkpointFlush) && PgSettingValue.ToBytes(checkpointFlush.Setting, checkpointFlush.Unit) is { } checkpointFlushBytes)
+                fsyncFact.Metadata["checkpoint_flush_after_bytes"] = checkpointFlushBytes;
+            if (settings.TryGetValue("bgwriter_flush_after", out var bgwriterFlush) && PgSettingValue.ToBytes(bgwriterFlush.Setting, bgwriterFlush.Unit) is { } bgwriterFlushBytes)
+                fsyncFact.Metadata["bgwriter_flush_after_bytes"] = bgwriterFlushBytes;
+            facts.Add(fsyncFact);
+        }
+    }
+
+    /// <summary>The WAL and flush-spreading settings of the newest config snapshot and its age in minutes against the window end, the
+    /// day first and every retained snapshot only when that found nothing (#3928). Empty and no age when the config collector never ran.</summary>
+    private async Task<(Dictionary<string, (string? Setting, string? Unit)> Settings, double? AgeMinutes)> ReadWalSettingsAsync(AnalysisContext context, NpgsqlConnection connection)
+    {
+        var settings = new Dictionary<string, (string? Setting, string? Unit)>(StringComparer.Ordinal);
+        DateTime? snapshotTime = null;
+        foreach (var lowerBound in ConfigSnapshotLowerBounds(context.TimeRangeEnd))
+        {
+            using var cmd = new NpgsqlCommand(PgTargetWalSettingsSql, connection) { CommandTimeout = FactCommandTimeoutSeconds };
+            cmd.Parameters.AddWithValue(context.ServerId);
+            cmd.Parameters.AddWithValue(AsNaive(context.TimeRangeEnd));
+            cmd.Parameters.AddWithValue(lowerBound);
+            using var reader = await cmd.ExecuteReaderAsync(context.CancellationToken);
+            while (await reader.ReadAsync(context.CancellationToken))
+            {
+                if (reader.IsDBNull(0)) continue;
+                settings[reader.GetString(0)] = (reader.IsDBNull(1) ? null : reader.GetString(1), reader.IsDBNull(2) ? null : reader.GetString(2));
+                snapshotTime ??= reader.IsDBNull(3) ? null : reader.GetDateTime(3);
+            }
+            if (settings.Count > 0) break;
+        }
+        double? ageMinutes = snapshotTime is { } at ? Math.Max(0, (AsNaive(context.TimeRangeEnd) - AsNaive(at)).TotalMinutes) : null;
+        return (settings, ageMinutes);
     }
 
     /// <summary>The checkpoint read and the <c>PG_CHECKPOINT_PRESSURE</c> fact — the body documented on
