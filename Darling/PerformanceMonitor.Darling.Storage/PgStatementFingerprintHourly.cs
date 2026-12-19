@@ -88,26 +88,46 @@ CREATE TABLE IF NOT EXISTS collect.pg_statement_fingerprint_hourly_state
 """;
 
     /// <summary>
-    /// The first CTE every fleet read starts with: per server, the instant where the rollup stops and the raw rows take over ($1 window start rounded
-    /// down to the hour, $2 window end). A server with a state row is read from the rollup up to its watermark. A server with NO state row has no built
-    /// hour, so it is read from the raw rows for the whole window (#12050): the first fill builds one server at a time, oldest hour first, and a
-    /// statement that runs only on a server not built yet must still come back.
+    /// How many hours before the window's end hour the fleet read takes raw rows for a server whose rollup does not reach them (#12050). In steady
+    /// state the watermark trails the window end by one to two hours (the tick is hourly and an hour closes 5 minutes after its end), so a server
+    /// that is built reads at most this tail from the raw rows. It is a text constant so the SQL below stays a compile-time constant.
     /// </summary>
-    internal const string CutCteSql = """
+    public const string FleetTailHoursText = "4";
+
+    /// <summary><see cref="FleetTailHoursText"/> as a number.</summary>
+    public static readonly int FleetTailHours = int.Parse(FleetTailHoursText, System.Globalization.CultureInfo.InvariantCulture);
+
+    /// <summary>
+    /// The first CTE every fleet read starts with: per server, the three instants that say where each source is read ($1 window start rounded down
+    /// to the hour, $2 window end). The rollup is read for hours from <c>roll_from</c> (the server's oldest built hour, no earlier than the window
+    /// start) up to <c>cut_at</c> (its watermark, clamped into the window). The raw rows are read from <c>raw_from</c>: the watermark, but no earlier than
+    /// <see cref="FleetTailHoursText"/> hours before the window's end hour (#12050).
+    ///
+    /// <para>The fill builds a server newest hour first, so the state row is the block of built hours [first_hour, built_through). Hours of the window
+    /// before first_hour are not built yet, and so are hours between a stale watermark and the raw tail. They are LEFT OUT of the answer, not read from the
+    /// raw rows (at a week-wide window that read ran past the tool's time bar), and <see cref="UnbuiltServersSql"/> counts the servers that has happened
+    /// to. A server with no state row has no built hour: only its raw tail is read.</para>
+    /// </summary>
+    internal const string CutCteSql = $"""
 cut AS (
-            SELECT sv.server_id,
-                   CASE WHEN st.server_id IS NULL THEN $1::timestamp
-                        ELSE greatest(least(st.built_through, date_trunc('hour', $2::timestamp)), $1::timestamp) END AS cut_at
-            FROM collect.servers AS sv
-            LEFT JOIN collect.pg_statement_fingerprint_hourly_state AS st ON st.server_id = sv.server_id
+            SELECT c.server_id, c.roll_from, c.cut_at, greatest(c.cut_at, c.tail_from) AS raw_from
+            FROM (
+                SELECT sv.server_id,
+                       CASE WHEN st.server_id IS NULL THEN $1::timestamp ELSE greatest(st.first_hour, $1::timestamp) END AS roll_from,
+                       CASE WHEN st.server_id IS NULL THEN $1::timestamp
+                            ELSE greatest(least(st.built_through, date_trunc('hour', $2::timestamp)), $1::timestamp) END AS cut_at,
+                       greatest($1::timestamp, date_trunc('hour', $2::timestamp) - interval '{FleetTailHoursText} hours') AS tail_from
+                FROM collect.servers AS sv
+                LEFT JOIN collect.pg_statement_fingerprint_hourly_state AS st ON st.server_id = sv.server_id
+            ) AS c
         )
 """;
 
     /// <summary>
     /// One fingerprint across the fleet: $1 window start (rounded down to the hour by the caller), $2 window end, $3 the fingerprint. Per
-    /// server, whole built hours come from the rollup and the rest (the hours the tick has not built, and the hour that holds the window's end)
-    /// from the raw rows, so no hour is counted twice and none is left out. A server with no state row has no built hour, and its whole window is read
-    /// from the raw rows (#12050, a first fill builds one server at a time, so a server not built yet must not read as empty).
+    /// server, the built hours of the window come from the rollup and the recent tail (the hours the tick has not built, and the hour that holds
+    /// the window's end) from the raw rows, so no hour is counted twice. Hours of the window that are not built and are older than the tail are left
+    /// out (see <see cref="CutCteSql"/>), and <see cref="UnbuiltServersSql"/> says how many servers that is.
     /// Rows: server_name, display_name, database_id, database_name, calls, total_exec_time_ms, first_hour, last_hour.
     /// </summary>
     public const string FingerprintRowsSql = $"""
@@ -116,11 +136,11 @@ cut AS (
             SELECT r.server_id, r.database_id, r.database_name, r.hour_start AS hr, r.calls, r.total_exec_time_ms
             FROM cut
             JOIN collect.pg_statement_fingerprint_hourly AS r ON r.server_id = cut.server_id
-            WHERE r.statement_fingerprint = $3::uuid AND r.hour_start >= $1::timestamp AND r.hour_start < cut.cut_at
+            WHERE r.statement_fingerprint = $3::uuid AND r.hour_start >= cut.roll_from AND r.hour_start < cut.cut_at
             UNION ALL
             SELECT s.server_id, s.database_id, s.database_name, date_trunc('hour', s.collection_time), s.delta_calls, coalesce(s.delta_total_exec_time_ms, 0)
             FROM cut
-            JOIN collect.pg_statement_stats AS s ON s.server_id = cut.server_id AND s.collection_time >= cut.cut_at AND s.collection_time <= $2::timestamp
+            JOIN collect.pg_statement_stats AS s ON s.server_id = cut.server_id AND s.collection_time >= cut.raw_from AND s.collection_time <= $2::timestamp
             JOIN collect.pg_statement_text AS t ON t.server_id = s.server_id AND t.queryid = s.queryid AND t.statement_fingerprint = $3::uuid
             WHERE s.delta_calls > 0 AND {NotServiceStatementSql}
         )
@@ -149,11 +169,11 @@ cut AS (
             SELECT r.statement_fingerprint, r.database_id, r.calls, r.total_exec_time_ms
             FROM cut
             JOIN collect.pg_statement_fingerprint_hourly AS r ON r.server_id = cut.server_id
-            WHERE cut.server_id = $3::integer AND r.statement_fingerprint IS NOT NULL AND r.hour_start >= $1::timestamp AND r.hour_start < cut.cut_at
+            WHERE cut.server_id = $3::integer AND r.statement_fingerprint IS NOT NULL AND r.hour_start >= cut.roll_from AND r.hour_start < cut.cut_at
             UNION ALL
             SELECT t.statement_fingerprint, s.database_id, s.delta_calls, coalesce(s.delta_total_exec_time_ms, 0)
             FROM cut
-            JOIN collect.pg_statement_stats AS s ON s.server_id = cut.server_id AND s.collection_time >= cut.cut_at AND s.collection_time <= $2::timestamp
+            JOIN collect.pg_statement_stats AS s ON s.server_id = cut.server_id AND s.collection_time >= cut.raw_from AND s.collection_time <= $2::timestamp
             JOIN collect.pg_statement_text AS t ON t.server_id = s.server_id AND t.queryid = s.queryid AND t.statement_fingerprint IS NOT NULL
             WHERE cut.server_id = $3::integer AND s.delta_calls > 0 AND {NotServiceStatementSql}
         ),
@@ -180,11 +200,11 @@ cut AS (
             SELECT r.statement_fingerprint, r.server_id, r.database_id, r.database_name, r.hour_start AS hr, r.calls, r.total_exec_time_ms
             FROM cut
             JOIN collect.pg_statement_fingerprint_hourly AS r ON r.server_id = cut.server_id
-            WHERE r.statement_fingerprint IN (SELECT statement_fingerprint FROM candidates) AND r.hour_start >= $1::timestamp AND r.hour_start < cut.cut_at
+            WHERE r.statement_fingerprint IN (SELECT statement_fingerprint FROM candidates) AND r.hour_start >= cut.roll_from AND r.hour_start < cut.cut_at
             UNION ALL
             SELECT t.statement_fingerprint, s.server_id, s.database_id, s.database_name, date_trunc('hour', s.collection_time), s.delta_calls, coalesce(s.delta_total_exec_time_ms, 0)
             FROM cut
-            JOIN collect.pg_statement_stats AS s ON s.server_id = cut.server_id AND s.collection_time >= cut.cut_at AND s.collection_time <= $2::timestamp
+            JOIN collect.pg_statement_stats AS s ON s.server_id = cut.server_id AND s.collection_time >= cut.raw_from AND s.collection_time <= $2::timestamp
             JOIN collect.pg_statement_text AS t ON t.server_id = s.server_id AND t.queryid = s.queryid
                  AND t.statement_fingerprint IN (SELECT statement_fingerprint FROM candidates)
             WHERE s.delta_calls > 0 AND {NotServiceStatementSql}
@@ -208,11 +228,11 @@ cut AS (
             SELECT r.calls, r.total_exec_time_ms
             FROM cut
             JOIN collect.pg_statement_fingerprint_hourly AS r ON r.server_id = cut.server_id
-            WHERE r.statement_fingerprint IS NULL AND r.hour_start >= $1::timestamp AND r.hour_start < cut.cut_at
+            WHERE r.statement_fingerprint IS NULL AND r.hour_start >= cut.roll_from AND r.hour_start < cut.cut_at
             UNION ALL
             SELECT s.delta_calls, coalesce(s.delta_total_exec_time_ms, 0)
             FROM cut
-            JOIN collect.pg_statement_stats AS s ON s.server_id = cut.server_id AND s.collection_time >= cut.cut_at AND s.collection_time <= $2::timestamp
+            JOIN collect.pg_statement_stats AS s ON s.server_id = cut.server_id AND s.collection_time >= cut.raw_from AND s.collection_time <= $2::timestamp
             LEFT JOIN collect.pg_statement_text AS t ON t.server_id = s.server_id AND t.queryid = s.queryid
             WHERE s.delta_calls > 0 AND t.statement_fingerprint IS NULL AND {NotServiceStatementSql}
         )
@@ -223,14 +243,26 @@ cut AS (
     public const string FirstHourSql = "SELECT min(first_hour) FROM collect.pg_statement_fingerprint_hourly_state";
 
     /// <summary>
-    /// The servers the first fill has not reached (#12050): enabled, with raw statement rows and no state row. Their window is read from the raw
-    /// rows, which is complete but slower, so the fleet answer says how many there are. One row: the count.
+    /// The enabled servers with raw statement rows whose rollup does not cover the requested window (#12050): $1 window start (rounded down to the hour),
+    /// $2 window end. A server counts when it has no built hour, or its oldest built hour (the fill goes newest first, so the state row is the block
+    /// [first_hour, built_through)) is newer than the oldest hour the window can hold (the window start, the oldest raw row, and the fill's
+    /// <see cref="PgStatementFingerprintHourlyBuilder.FillDays"/> reach back from the window end, whichever is latest), or its watermark is behind the raw tail
+    /// of <see cref="FleetTailHoursText"/> hours. The fleet read leaves those hours out, and the answer says so. A server whose only rows are inside the
+    /// tail is read whole, so it does not count. One row: the count.
     /// </summary>
-    public const string UnbuiltServersSql = """
+    public static readonly string UnbuiltServersSql = $"""
 SELECT count(*)::bigint
 FROM collect.servers AS sv
+LEFT JOIN collect.pg_statement_fingerprint_hourly_state AS st ON st.server_id = sv.server_id
+CROSS JOIN LATERAL (
+    SELECT greatest($1::timestamp,
+                    date_trunc('hour', (SELECT min(m.collection_time) FROM collect.pg_statement_stats AS m WHERE m.server_id = sv.server_id)),
+                    date_trunc('hour', $2::timestamp - interval '{PgStatementFingerprintHourlyBuilder.FillDays} days')) AS needed_from,
+           greatest($1::timestamp, date_trunc('hour', $2::timestamp) - interval '{FleetTailHoursText} hours') AS tail_from
+) AS w
 WHERE sv.is_enabled
-AND   NOT EXISTS (SELECT 1 FROM collect.pg_statement_fingerprint_hourly_state AS st WHERE st.server_id = sv.server_id)
 AND   EXISTS (SELECT 1 FROM collect.pg_statement_stats AS s WHERE s.server_id = sv.server_id)
+AND   CASE WHEN st.server_id IS NULL THEN w.needed_from < w.tail_from
+           ELSE st.first_hour > w.needed_from OR greatest(st.built_through, w.needed_from) < w.tail_from END
 """;
 }

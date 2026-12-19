@@ -23,9 +23,14 @@ namespace PerformanceMonitor.Darling.Storage;
 /// <c>statement_timeout</c> on the build, a per-tick time bound (<see cref="TickBudget"/>: no new build starts after it and the next tick
 /// continues from the watermark), and a failed build that is logged and retried by the next tick.
 ///
-/// <para><b>Order and watermark.</b> Hours are built oldest first from <c>first_hour</c>, and <c>built_through</c> (exclusive) moves to the end of
-/// the batch in the same transaction as its rows. An hour is closed <see cref="CloseMarginMinutes"/> after its end. The first fill starts at the first
-/// whole hour after the server's oldest raw row, no earlier than <see cref="FillDays"/> back.</para>
+/// <para><b>Order and the state row.</b> The first fill builds NEWEST hour first (#12050): a read of the last week (the tool's default window) is
+/// then covered after a fraction of a 31 day fill. The state row is the block of consecutive built hours [<c>first_hour</c>, <c>built_through</c>):
+/// the newest hour creates it, each older hour moves <c>first_hour</c> back and each newer hour moves <c>built_through</c> (exclusive) to the end of
+/// the batch, in the same transaction as its rows. So a server's older hours are never read as built before they are, and the fleet read leaves a
+/// window's hours before <c>first_hour</c> out and says so. An hour is closed <see cref="CloseMarginMinutes"/> after its end. A tick works in three
+/// phases over every enabled server, so one slow server cannot starve the others: (1) the hours after the watermark (less the rebuild span), and the
+/// newest closed hour of a server with no state row, (2) older hours back to <see cref="RecentHours"/> before the newest closed hour, (3) older hours
+/// back to the fill floor, the oldest raw row but no earlier than <see cref="FillDays"/> back. The per-tick budget ends all three.</para>
 ///
 /// <para><b>Why every tick rebuilds the last hours.</b> The fingerprint of a statement comes from the text table, which the hourly text fetch fills after
 /// the stats of the same hour (and, for rows older than V367, at the first fetch after the upgrade). The last <see cref="RebuildHours"/> built hours are
@@ -45,6 +50,9 @@ public static class PgStatementFingerprintHourlyBuilder
     /// has its text by the end of the next hour, and the tick after that still has the hour in its span.
     /// </summary>
     public const int RebuildHours = 3;
+
+    /// <summary>The first fill builds this many of the newest hours of every server before it builds an older hour: the get_query_fleet_summary default window (7 days).</summary>
+    public const int RecentHours = 168;
 
     /// <summary>No new build starts once a tick has run this long (the next tick continues from the watermark), so the first fill never holds the tick.</summary>
     public static readonly TimeSpan TickBudget = TimeSpan.FromMinutes(2);
@@ -71,11 +79,14 @@ ORDER BY sv.server_id;
 
     public const string DeleteHourSql = "DELETE FROM collect.pg_statement_fingerprint_hourly WHERE server_id = $1::integer AND hour_start = $2::timestamp;";
 
-    /// <summary>Moves the watermark: `$1` server_id, `$2` first_hour (kept when the row exists), `$3` built_through.</summary>
+    /// <summary>
+    /// Moves the built block: `$1` server_id, `$2` the oldest hour of the block, `$3` built_through. The block only grows: first_hour moves back
+    /// and built_through moves forward (#12050, the fill builds newest first), and a batch inside the block changes neither.
+    /// </summary>
     public const string MarkBuiltSql = """
 INSERT INTO collect.pg_statement_fingerprint_hourly_state AS s (server_id, first_hour, built_through)
 VALUES ($1::integer, $2::timestamp, $3::timestamp)
-ON CONFLICT (server_id) DO UPDATE SET built_through = EXCLUDED.built_through;
+ON CONFLICT (server_id) DO UPDATE SET first_hour = least(s.first_hour, EXCLUDED.first_hour), built_through = greatest(s.built_through, EXCLUDED.built_through);
 """;
 
     /// <summary>Removes the rollup and state rows of servers that are not enabled in one statement (see <see cref="PgIoStatsHourlyBuilder.GcSql"/>).</summary>
@@ -97,8 +108,9 @@ DELETE FROM collect.pg_statement_fingerprint_hourly WHERE server_id IN (SELECT s
     private static DateTime FloorHour(DateTime value) => new(value.Year, value.Month, value.Day, value.Hour, 0, 0, DateTimeKind.Unspecified);
 
     /// <summary>
-    /// Builds the given consecutive hours of one server, oldest first, in ONE transaction and moves the watermark to the last hour's end (never back
-    /// past an hour already built). Returns the rows inserted, or null when the lock was not free.
+    /// Builds the given consecutive hours of one server, oldest first, in ONE transaction and widens the built block to include them
+    /// (<paramref name="firstHour"/> is the oldest hour of the block and <paramref name="builtThrough"/> its end as the caller knows it, and neither
+    /// moves inward). Returns the rows inserted, or null when the lock was not free.
     /// </summary>
     public static async Task<long?> BuildHoursAsync(
         NpgsqlConnection connection, int serverId, IReadOnlyList<DateTime> hours, DateTime firstHour, DateTime builtThrough, CancellationToken cancellationToken)
