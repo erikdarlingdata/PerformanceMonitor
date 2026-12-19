@@ -96,9 +96,16 @@ public sealed class AnalyzeServerBesideEachOtherTests : IClassFixture<SharedDuck
         [.. context.CollectionFailures.Select(f => f.Family + "|" + f.Read + "|" + f.Outcome)];
 
     /// <summary>A hook for a pass's start event: the first part to start waits for a second to start, and the answer says whether one did.
-    /// A pass that runs its parts one after another never starts a second while the first waits, so the wait ends at its limit.</summary>
+    /// A pass that runs its parts one after another never starts a second while the first waits, so the wait ends at its limit.
+    ///
+    /// <para>#12084: the limit is a bound on how long the runner may take to give the second part a thread, not on the pass. The first
+    /// part holds a pool thread for the whole wait, and between its start and the second part's start the only wait is for another
+    /// pool thread. On dev's full suite (parallel classes sharing the pool) the second part had not started within the 10 seconds
+    /// this wait used to allow, and the test failed on a pass that runs its parts beside each other. A pass that runs its parts one
+    /// after another still fails every time, at the limit, so the limit only has to be longer than a loaded runner's wait for a thread.</para></summary>
     private sealed class Overlap
     {
+        private static readonly TimeSpan SecondMustStartWithin = TimeSpan.FromSeconds(90);
         private readonly ManualResetEventSlim _second = new(false);
         private int _started;
         private int _overlapped;
@@ -109,7 +116,7 @@ public sealed class AnalyzeServerBesideEachOtherTests : IClassFixture<SharedDuck
         {
             if (Interlocked.Increment(ref _started) == 1)
             {
-                if (_second.Wait(TimeSpan.FromSeconds(10)))
+                if (_second.Wait(SecondMustStartWithin))
                     Volatile.Write(ref _overlapped, 1);
             }
             else
