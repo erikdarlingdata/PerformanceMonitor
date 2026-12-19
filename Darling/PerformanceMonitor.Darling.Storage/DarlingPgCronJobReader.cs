@@ -16,12 +16,12 @@ namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
 /// #12103: the stored pg_cron jobs and their runs, read from <c>collect.pg_cron_job_runs</c> for <c>get_pg_cron_jobs</c> and the pg_cron job failure alert. A job row
-/// (<c>run_id</c> NULL) is the job list as of one capture and a run row is one finished run. A run can be stored twice when a collection's high-water mark could not be
+/// (<c>run_id</c> NULL) is the job list as of one capture, stored as one snapshot of the whole list when it changes and at least hourly (#12116), and a run row is one finished run. A run can be stored twice when a collection's high-water mark could not be
 /// read, so every read takes the newest copy of each (job, run).
 /// </summary>
 public static class DarlingPgCronJobReader
 {
-    /// <param name="InJobList">Whether the job is in the newest job list of the window. False for a job that was unscheduled while its runs are still stored.</param>
+    /// <param name="InJobList">Whether the job is in the newest stored job list at or before the window end. False for a job that was unscheduled while its runs are still stored.</param>
     /// <param name="LastRunStatus">Null when the job has no finished run in the window.</param>
     public sealed record PgCronJobRow(
         string? DatabaseName, long JobId, string? JobName, string? Schedule, string? JobDatabase, string? JobUsername, bool? Active, bool InJobList,
@@ -29,8 +29,11 @@ public static class DarlingPgCronJobReader
         long? LastRunId, string? LastRunStatus, DateTime? LastRunStart, DateTime? LastRunEnd, string? LastRunMessage,
         DateTime? LastFailureEnd, string? LastFailureMessage, DateTime? JobListCapturedAt);
 
-    /* One row per job: the newest job list in the window (a capture that holds no run), joined to the aggregates of the finished runs whose end falls in the
-       window. A job with runs and no entry in the job list (it was unscheduled) keeps its row with in_job_list false, taking its name and schedule from its newest run.
+    /* One row per job: the newest stored job list at or before the window end (the job rows, run_id NULL, of the newest such collection_time), joined to the
+       aggregates of the finished runs whose end falls in the window. #12116: the collector stores the whole job list as one snapshot, when it differs from the
+       newest one and at least hourly, so the list at a moment is the newest snapshot at or before it. It does not depend on the collector's frequency, and a
+       collection outage keeps the last list. A job dropped from cron.job leaves the list at the next stored snapshot. A job with runs and no entry in the list
+       (it was unscheduled) keeps its row with in_job_list false, taking its name and schedule from its newest run.
        NULL job metadata on a run (cron.job had no row at collection) leaves the job list's values. $1 server_id, $2 window start, $3 window end. */
     public const string CronJobsSql = """
         WITH runs AS (
@@ -50,7 +53,6 @@ public static class DarlingPgCronJobReader
             FROM pg_cron_job_runs
             WHERE server_id = $1
             AND   run_id IS NULL
-            AND   collection_time > $2
             AND   collection_time <= $3
         ),
         listed AS (
@@ -109,7 +111,8 @@ public static class DarlingPgCronJobReader
     /* #12103: the runs CTEs also bound collection_time from below, by the window start less 5 minutes. A run row is stored after the run ended, so none is lost
        (the 5 minutes covers clock skew), and with no upper bound on collection_time. The index is (server_id, collection_time): an end_time filter alone reads every
        stored row of the server on each pass, and the bound turns that into an index range. The newest CTE is MATERIALIZED because without table statistics the
-       planner estimates one job-list row and re-runs the aggregate per row, which on a freshly loaded table runs far past the statement timeout. */
+       planner estimates one job-list row and re-runs the aggregate per row, which on a freshly loaded table runs far past the statement timeout. #12116: its
+       max() walks the index backward from the window end to the newest job row, and the snapshot is stored at least hourly, so the walk is short. */
     /* The failed runs of the alert's lookback, one row per job with the newest failure and how many failed. $1 server_id, $2 window start, $3 window end. */
     public const string CronFailuresSql = """
         WITH runs AS (

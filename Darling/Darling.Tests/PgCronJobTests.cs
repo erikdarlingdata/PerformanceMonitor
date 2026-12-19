@@ -429,6 +429,212 @@ public sealed class PgCronJobLiveTests
         Assert.Equal(1, job.Failures);
     }
 
+    private static readonly MethodInfo WriteBatchMethod = typeof(DarlingCollectorRunner)
+        .GetMethod("WriteBatchAsync", BindingFlags.NonPublic | BindingFlags.Instance)!;
+
+    /// <summary>One collection's rows through the runner's store write, the path that decides which job rows are stored (#12116).</summary>
+    private static async Task<int> StoreAsync(string connectionString, List<PgCronJobRunsCollector.Row> rows, DateTime at, CancellationToken ct)
+    {
+        var deltas = new CollectorDeltaCalculator();
+        await using var dataSource = NpgsqlDataSource.Create(connectionString);
+        await using var connection = await dataSource.OpenConnectionAsync(ct);
+        var runner = new DarlingCollectorRunner(dataSource, deltas);
+        var server = new ServerRuntime
+        {
+            Config = new MonitoredServer { Name = ServerName, Host = ServerName },
+            ConnectionString = "Server=" + ServerName,
+            Target = new CollectorTargetInfo(),
+            StorageName = ServerName,
+            ServerId = ServerId,
+        };
+        var context = new CollectorContext { ServerId = ServerId, ServerName = ServerName, CollectionTime = at, Deltas = deltas, Target = server.Target };
+        var task = (Task)WriteBatchMethod.MakeGenericMethod(typeof(PgCronJobRunsCollector.Row)).Invoke(
+            runner, new object?[] { connection, PgCronJobRunsCollector.Instance, rows, server, at, context, ct })!;
+        await task;
+        return (int)task.GetType().GetProperty("Result")!.GetValue(task)!;
+    }
+
+    private static PgCronJobRunsCollector.Row JobRow(long jobId, string? name, string schedule, bool? active = true) =>
+        new("postgres", jobId, name, schedule, "appdb", "app", active, null, null, null, null, null);
+
+    private static async Task<long> JobRowsAsync(NpgsqlConnection connection, long jobId, CancellationToken ct)
+    {
+        await using var command = new NpgsqlCommand("SELECT count(*) FROM pg_cron_job_runs WHERE server_id = $1 AND run_id IS NULL AND job_id = $2", connection);
+        command.Parameters.AddWithValue(ServerId);
+        command.Parameters.AddWithValue(jobId);
+        return (long)(await command.ExecuteScalarAsync(ct))!;
+    }
+
+    private static async Task<(NpgsqlConnection Connection, ScratchPostgres Scratch)> OpenStoreAsync(CancellationToken ct)
+    {
+        var scratch = await ScratchPostgres.CreateAsync(RequireLivePostgres(), ct);
+        var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        await DarlingMcpTestData.RegisterServerAsync(connection, ServerId, ServerName, ct);
+        return (connection, scratch);
+    }
+
+    private static DateTime Naive(DateTime utc) => DateTime.SpecifyKind(utc, DateTimeKind.Unspecified);
+
+    private static async Task<List<DarlingPgCronJobReader.PgCronJobRow>> ReadAtAsync(NpgsqlDataSource source, DateTime end, CancellationToken ct) =>
+        await DarlingPgCronJobReader.ReadJobsAsync(source, ServerId, end.AddHours(-1), end, ct);
+
+    [Fact]
+    public async Task UnchangedJobs_StoreOneSnapshotUntilTheHourlyHeartbeat_AndAChangedDefinitionStoresTheWholeListAgain()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var (connection, scratch) = await OpenStoreAsync(ct);
+        await using var _ = scratch;
+        await using var __ = connection;
+        var t0 = Naive(DateTime.UtcNow.AddHours(-6));
+
+        /* Job 3 has no name and no active flag (an old pg_cron): a NULL compares equal to a NULL, so it is not stored again at every run. */
+        List<PgCronJobRunsCollector.Row> Jobs(string schedule1 = "*/5 * * * *") => new()
+        {
+            JobRow(1, "nightly", schedule1), JobRow(2, "hourly", "0 * * * *"), JobRow(3, null, "30 4 * * *", active: null),
+        };
+
+        for (var minute = 0; minute < 60; minute += 5)
+        {
+            var batch = Jobs();
+            if (minute == 15)
+            {
+                batch.Add(new("postgres", 1, "nightly", "*/5 * * * *", "appdb", "app", true, 500, "failed", "ERROR:  boom", Naive(t0.AddMinutes(14)), Naive(t0.AddMinutes(15))));
+            }
+
+            await StoreAsync(scratch.ConnectionString, batch, t0.AddMinutes(minute), ct);
+        }
+
+        foreach (var jobId in new long[] { 1, 2, 3 })
+        {
+            Assert.Equal(1, await JobRowsAsync(connection, jobId, ct));
+        }
+
+        /* A run row is never held back by the comparison. */
+        await using (var runs = new NpgsqlCommand("SELECT count(*) FROM pg_cron_job_runs WHERE server_id = $1 AND run_id = 500", connection))
+        {
+            runs.Parameters.AddWithValue(ServerId);
+            Assert.Equal(1L, (long)(await runs.ExecuteScalarAsync(ct))!);
+        }
+
+        /* The heartbeat: the newest snapshot is an hour old, so the whole list is stored again. */
+        await StoreAsync(scratch.ConnectionString, Jobs(), t0.AddMinutes(60), ct);
+        foreach (var jobId in new long[] { 1, 2, 3 })
+        {
+            Assert.Equal(2, await JobRowsAsync(connection, jobId, ct));
+        }
+
+        /* A changed schedule stores the whole list, the jobs that did not change included. */
+        await StoreAsync(scratch.ConnectionString, Jobs("0 3 * * *"), t0.AddMinutes(65), ct);
+        foreach (var jobId in new long[] { 1, 2, 3 })
+        {
+            Assert.Equal(3, await JobRowsAsync(connection, jobId, ct));
+        }
+    }
+
+    [Fact]
+    public async Task ADroppedJob_IsListedBeforeTheNextStore_AndGoneAfterIt_AndAJobAddedLaterIsNotListedBeforeIt()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var (connection, scratch) = await OpenStoreAsync(ct);
+        await using var _ = scratch;
+        await using var __ = connection;
+        await using var source = NpgsqlDataSource.Create(scratch.ConnectionString);
+        var t0 = Naive(DateTime.UtcNow.AddHours(-10));
+
+        /* Jobs 1 and 2 at t0. Job 2 is dropped at minute 5, and job 3 is added at minute 180. */
+        await StoreAsync(scratch.ConnectionString, new() { JobRow(1, "nightly", "0 3 * * *"), JobRow(2, "weekly", "0 5 * * 0") }, t0, ct);
+        for (var minute = 5; minute <= 360; minute += 5)
+        {
+            var batch = new List<PgCronJobRunsCollector.Row> { JobRow(1, "nightly", "0 3 * * *") };
+            if (minute >= 180)
+            {
+                batch.Add(JobRow(3, "late", "* * * * *"));
+            }
+
+            await StoreAsync(scratch.ConnectionString, batch, t0.AddMinutes(minute), ct);
+        }
+
+        /* Before the next store the dropped job is listed, and the job added later is not. */
+        var before = await ReadAtAsync(source, t0.AddMinutes(4), ct);
+        Assert.Equal(new long[] { 1, 2 }, before.Select(r => r.JobId).Order().ToArray());
+        Assert.All(before, r => Assert.True(r.InJobList));
+
+        /* From that store on the dropped job is gone, however long after. */
+        Assert.Equal(new long[] { 1 }, (await ReadAtAsync(source, t0.AddMinutes(5), ct)).Select(r => r.JobId).ToArray());
+        Assert.Equal(new long[] { 1 }, (await ReadAtAsync(source, t0.AddMinutes(170), ct)).Select(r => r.JobId).ToArray());
+
+        /* The added job is listed from its store on. */
+        Assert.Equal(new long[] { 1, 3 }, (await ReadAtAsync(source, t0.AddMinutes(181), ct)).Select(r => r.JobId).Order().ToArray());
+
+        /* Stored: the t0 list, the list without job 2, the list with job 3, and the hourly heartbeats of the last. */
+        Assert.Equal(1, await JobRowsAsync(connection, 2, ct));
+    }
+
+    [Fact]
+    public async Task AReadLongAfterTheLastStore_AfterACollectionOutage_StillListsEveryJobAsInTheJobList()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var (connection, scratch) = await OpenStoreAsync(ct);
+        await using var _ = scratch;
+        await using var __ = connection;
+        await using var source = NpgsqlDataSource.Create(scratch.ConnectionString);
+        var t0 = Naive(DateTime.UtcNow.AddHours(-9));
+
+        /* Two hours of collections, one job with a finished run, then nothing: the target went down, a grant was revoked or the service stopped. */
+        for (var minute = 0; minute <= 120; minute += 5)
+        {
+            var batch = new List<PgCronJobRunsCollector.Row> { JobRow(1, "nightly", "0 3 * * *"), JobRow(2, "weekly", "0 5 * * 0") };
+            if (minute == 100)
+            {
+                batch.Add(new("postgres", 1, "nightly", "0 3 * * *", "appdb", "app", true, 700, "failed", "ERROR:  boom", Naive(t0.AddMinutes(99)), Naive(t0.AddMinutes(100))));
+            }
+
+            await StoreAsync(scratch.ConnectionString, batch, t0.AddMinutes(minute), ct);
+        }
+
+        /* A window ending five hours after the last store, and a window that holds the run. */
+        var outage = await ReadAtAsync(source, t0.AddMinutes(120 + 300), ct);
+        Assert.Equal(new long[] { 1, 2 }, outage.Select(r => r.JobId).Order().ToArray());
+        Assert.All(outage, r => Assert.True(r.InJobList, $"job {r.JobId} in the list five hours after the last store"));
+
+        var withRun = await DarlingPgCronJobReader.ReadJobsAsync(source, ServerId, t0.AddMinutes(90), t0.AddMinutes(120 + 300), ct);
+        var job1 = Assert.Single(withRun, r => r.JobId == 1);
+        Assert.True(job1.InJobList);
+        Assert.Equal(1, job1.Failures);
+    }
+
+    [Fact]
+    public async Task ACollectorFrequencyOverride_OfFortyFiveMinutes_NeverEmptiesTheJobList()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var (connection, scratch) = await OpenStoreAsync(ct);
+        await using var _ = scratch;
+        await using var __ = connection;
+        await using var source = NpgsqlDataSource.Create(scratch.ConnectionString);
+        var t0 = Naive(DateTime.UtcNow.AddHours(-9));
+
+        /* Collected every 45 minutes: the first run past the one-hour heartbeat stores the list, which makes the gap between stores 90 minutes. */
+        var minutes = new List<int>();
+        for (var minute = 0; minute <= 360; minute += 45)
+        {
+            minutes.Add(minute);
+            await StoreAsync(scratch.ConnectionString, new() { JobRow(1, "nightly", "0 3 * * *"), JobRow(2, "weekly", "0 5 * * 0") }, t0.AddMinutes(minute), ct);
+        }
+
+        Assert.Equal(1 + 360 / 90, await JobRowsAsync(connection, 1, ct));
+        foreach (var minute in minutes)
+        {
+            foreach (var at in new[] { minute, minute + 44 })
+            {
+                var jobs = await ReadAtAsync(source, t0.AddMinutes(at), ct);
+                Assert.True(new long[] { 1, 2 }.SequenceEqual(jobs.Select(r => r.JobId).Order()), $"both jobs listed at minute {at}");
+                Assert.All(jobs, r => Assert.True(r.InJobList, $"in the list at minute {at}"));
+            }
+        }
+    }
+
     [Fact]
     public async Task AFailedRun_PagesOnce_NotAtEveryCooldownExpiry_AndAgainForALaterFailureOrAnotherJob_ButNotForASuccess()
     {
