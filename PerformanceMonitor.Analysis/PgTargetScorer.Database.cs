@@ -118,6 +118,8 @@ public static partial class PgTargetScorer
     public const string LogSettingMaintenanceWorkMemKbKey = "set_maintenance_work_mem_kb";
     public const string LogSettingMaxConnectionsKey = "set_max_connections";
     public const string LogSettingReservedConnectionsKey = "set_superuser_reserved_connections";
+    /// <summary><c>reserved_connections</c>, PostgreSQL 16 and later: slots held back for <c>pg_use_reserved_connections</c> members, taken off the application's share too. Absent below 16.</summary>
+    public const string LogSettingReservedConnectionsPg16Key = "set_reserved_connections";
 
     /// <summary>
     /// <c>PG_DEADLOCK_RATE</c> through the shared formula on the alert band's two tiers; <c>PG_TPS</c> and any

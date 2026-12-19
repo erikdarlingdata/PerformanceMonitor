@@ -78,6 +78,26 @@ public sealed class PgLogExhaustionScoringTests
     }
 
     [Fact]
+    public void ARoleOrDatabaseConnectionLimit_NamesTheLimitColumns_AndDoesNotAdviseMaxConnections_AndSaysWhenItCannotBeTold()
+    {
+        var scoped = Advise(Make(PgTargetFactKeys.PgLogTooManyConnections, 4, ("scoped_events", 4), ("server_wide_events", 0),
+            (PgTargetScorer.LogSettingMaxConnectionsKey, 100)));
+        Assert.Contains("rolconnlimit", scoped.Remediation, StringComparison.Ordinal);
+        Assert.Contains("datconnlimit", scoped.Remediation, StringComparison.Ordinal);
+        Assert.Contains("ALTER ROLE <role> CONNECTION LIMIT", scoped.Remediation, StringComparison.Ordinal);
+        Assert.Contains("would not help", scoped.Remediation, StringComparison.Ordinal);
+        Assert.DoesNotContain("last lever", scoped.Remediation, StringComparison.Ordinal);
+
+        var mixed = Advise(Make(PgTargetFactKeys.PgLogTooManyConnections, 6, ("scoped_events", 2), ("server_wide_events", 3)));
+        Assert.Contains("rolconnlimit", mixed.Remediation, StringComparison.Ordinal);
+        Assert.Contains("PgBouncer", mixed.Remediation, StringComparison.Ordinal);
+        Assert.Contains("1 carry only the SQLSTATE", mixed.Investigation, StringComparison.Ordinal);
+
+        var codeOnly = Advise(Make(PgTargetFactKeys.PgLogTooManyConnections, 3));
+        Assert.Contains("cannot be told", codeOnly.Investigation, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void EachClassAdvice_NamesItsLevers_AndTheTimesSeen()
     {
         var seen = new[] { ("first_seen_unix", 1_790_000_000.0), ("last_seen_unix", 1_790_003_600.0) };
@@ -90,6 +110,10 @@ public sealed class PgLogExhaustionScoringTests
         var diskLimited = Advise(Make(PgTargetFactKeys.PgLogDiskFull, 3, (PgTargetScorer.LogSettingTempFileLimitKbKey, 52428800)));
         Assert.Contains("temp_file_limit is already 50GB", diskLimited.Remediation, StringComparison.Ordinal);
         Assert.DoesNotContain("ALTER SYSTEM SET temp_file_limit", diskLimited.Remediation, StringComparison.Ordinal);
+        /* temp_file_limit caps each process, so it never rules temp files out as what filled the volume (review of #12187). */
+        Assert.Contains("per session", diskLimited.Remediation, StringComparison.Ordinal);
+        Assert.Contains("temp files stay a suspect", diskLimited.Remediation, StringComparison.Ordinal);
+        Assert.DoesNotContain("not what filled the volume", diskLimited.Remediation, StringComparison.Ordinal);
 
         var oom = Advise(Make(PgTargetFactKeys.PgLogOutOfMemory, 2, (PgTargetScorer.LogSettingWorkMemKbKey, 65536)));
         Assert.Contains("work_mem is 64MB", oom.Investigation, StringComparison.Ordinal);
@@ -98,14 +122,25 @@ public sealed class PgLogExhaustionScoringTests
         Assert.Contains("vm.overcommit_memory", oom.Remediation, StringComparison.Ordinal);
 
         var conns = Advise(Make(PgTargetFactKeys.PgLogTooManyConnections, 5,
-            (PgTargetScorer.LogSettingMaxConnectionsKey, 100), (PgTargetScorer.LogSettingReservedConnectionsKey, 3)));
+            (PgTargetScorer.LogSettingMaxConnectionsKey, 100), (PgTargetScorer.LogSettingReservedConnectionsKey, 3),
+            (PgTargetScorer.LogSettingReservedConnectionsPg16Key, 5), ("server_wide_events", 5)));
         Assert.Contains("max_connections is 100", conns.Investigation, StringComparison.Ordinal);
         Assert.Contains("superuser_reserved_connections (3)", conns.Investigation, StringComparison.Ordinal);
+        Assert.Contains("reserved_connections (5, PostgreSQL 16 and later)", conns.Investigation, StringComparison.Ordinal);
+        Assert.Contains("an application can use 92", conns.Investigation, StringComparison.Ordinal);
+        Assert.DoesNotContain("rolconnlimit", conns.Remediation, StringComparison.Ordinal);
         Assert.Contains("PgBouncer", conns.Remediation, StringComparison.Ordinal);
 
         var fork = Advise(Make(PgTargetFactKeys.PgLogForkFailed, 1));
         Assert.Contains("ulimit -u", fork.Remediation, StringComparison.Ordinal);
         Assert.Contains("English message text only", fork.Investigation, StringComparison.Ordinal);
+
+        /* The fork line is LOG (SQLSTATE 00000): %e cannot make it exact, so the unmeasured text says English messages, not %e. */
+        var forkUnmeasured = Advise(Make(PgTargetFactKeys.PgLogForkFailed, 0, ("unavailable", 1)));
+        Assert.Contains("needs English messages", forkUnmeasured.Remediation, StringComparison.Ordinal);
+        Assert.DoesNotContain("Add %e", forkUnmeasured.Remediation, StringComparison.Ordinal);
+        var diskUnmeasured = Advise(Make(PgTargetFactKeys.PgLogDiskFull, 0, ("unavailable", 1)));
+        Assert.Contains("Add %e", diskUnmeasured.Remediation, StringComparison.Ordinal);
 
         var text = Advise(Make(PgTargetFactKeys.PgLogOutOfMemory, 4)).Investigation;
         Assert.DoesNotContain("English-only", text, StringComparison.Ordinal);
@@ -264,6 +299,105 @@ public sealed class PgLogExhaustionFactLiveTests
     }
 
     [Fact]
+    public async Task ANonEnglishLog_WithNoErrorRowThatCarriesASqlState_ReadsUnmeasured_NotClear()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var (connection, postgres, cs) = await OpenAsync(ct);
+        await using var _ = postgres;
+        var ok = false;
+        try
+        {
+            var end = LiveClock.AnchoredEnd();
+            var start = end.AddHours(-6);
+            await PlantSettingAsync(connection, end.AddMinutes(-5), "lc_messages", "de_DE.UTF-8", ct);
+
+            /* stderr translates the severity word (FEHLER), so no error row was stored: the window holds a lifecycle row and nothing else. */
+            await PlantAsync(connection, start.AddHours(1), null, "LOG", "Datenbanksystem ist bereit", "l1", ct, family: "lifecycle");
+
+            var logFacts = (await CollectAsync(postgres, start, end)).Where(f => f.Key.StartsWith("PG_LOG_", StringComparison.Ordinal)).ToList();
+            Assert.Equal(5, logFacts.Count);
+            Assert.All(logFacts, f =>
+            {
+                Assert.Equal(1, f.Metadata["unavailable"]);
+                Assert.Equal(0.0, PgTargetScorer.ScoreBase(f));
+            });
+
+            /* One error row with a SQLSTATE means the code is being read: the four classes are measured again (clear), only the fork line stays text-only. */
+            await PlantAsync(connection, start.AddHours(2), "42P01", "ERROR", "Relation existiert nicht", "o1", ct);
+            var afterFacts = (await CollectAsync(postgres, start, end)).Where(f => f.Key.StartsWith("PG_LOG_", StringComparison.Ordinal)).ToList();
+            Assert.Equal(PgTargetFactKeys.PgLogForkFailed, Assert.Single(afterFacts).Key);
+            ok = true;
+        }
+        finally
+        {
+            await connection.DisposeAsync();
+            await LiveStoreCleanup.RunAsync(cs, ok, async (cleanup, cleanupCt) => await DeleteRowsAsync(cleanup, cleanupCt));
+        }
+    }
+
+    [Fact]
+    public async Task ARoleOrDatabaseConnectionLimit_IsCountedApartFromTheServerWideSlots_AndReservedConnectionsIsCarried()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var (connection, postgres, cs) = await OpenAsync(ct);
+        await using var _ = postgres;
+        var ok = false;
+        try
+        {
+            var end = LiveClock.AnchoredEnd();
+            var start = end.AddHours(-6);
+            await PlantSettingAsync(connection, end.AddMinutes(-5), "max_connections", "100", ct);
+            await PlantSettingAsync(connection, end.AddMinutes(-5), "superuser_reserved_connections", "3", ct);
+            await PlantSettingAsync(connection, end.AddMinutes(-5), "reserved_connections", "5", ct);
+
+            await PlantAsync(connection, start.AddHours(1), "53300", "FATAL", "too many connections for role \"app\"", "r1", ct);
+            await PlantAsync(connection, start.AddHours(1).AddMinutes(1), "53300", "FATAL", "too many connections for database \"sales\"", "r2", ct);
+            await PlantAsync(connection, start.AddHours(2), "53300", "FATAL", "sorry, too many clients already", "s1", ct);
+            await PlantAsync(connection, start.AddHours(3), "53300", "FATAL", null, "u1", ct);
+
+            var conns = Assert.Single(await CollectAsync(postgres, start, end), f => f.Key == PgTargetFactKeys.PgLogTooManyConnections);
+            Assert.Equal(4, conns.Value);
+            Assert.Equal(2, conns.Metadata["scoped_events"]);
+            Assert.Equal(1, conns.Metadata["server_wide_events"]);
+            Assert.Equal(5, conns.Metadata[PgTargetScorer.LogSettingReservedConnectionsPg16Key]);
+            Assert.Equal(3, conns.Metadata[PgTargetScorer.LogSettingReservedConnectionsKey]);
+            ok = true;
+        }
+        finally
+        {
+            await connection.DisposeAsync();
+            await LiveStoreCleanup.RunAsync(cs, ok, async (cleanup, cleanupCt) => await DeleteRowsAsync(cleanup, cleanupCt));
+        }
+    }
+
+    [Fact]
+    public async Task TheAuthBurstMinute_IsHalfOpen_SoSixtySecondsApartIsNotTheSameMinute()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var (connection, postgres, cs) = await OpenAsync(ct);
+        await using var _ = postgres;
+        var ok = false;
+        try
+        {
+            var end = LiveClock.AnchoredEnd();
+            var start = end.AddHours(-6);
+
+            /* 19 inside the first 54 s, and the twentieth exactly 60 s after the first: a closed minute counted 20, the minute is 60 s long, not 61. */
+            for (var i = 0; i < 19; i++)
+                await PlantAsync(connection, start.AddHours(1).AddSeconds(i * 3), "28P01", "FATAL", "password authentication failed for user \"app\"", "a" + i, ct);
+            await PlantAsync(connection, start.AddHours(1).AddSeconds(60), "28P01", "FATAL", "password authentication failed for user \"app\"", "a19", ct);
+
+            Assert.DoesNotContain(await CollectAsync(postgres, start, end), f => f.Key == PgTargetFactKeys.PgLogAuthBurst);
+            ok = true;
+        }
+        finally
+        {
+            await connection.DisposeAsync();
+            await LiveStoreCleanup.RunAsync(cs, ok, async (cleanup, cleanupCt) => await DeleteRowsAsync(cleanup, cleanupCt));
+        }
+    }
+
+    [Fact]
     public async Task WithNoSqlStateStored_TheEnglishMessageMatches_AndNoRowsGiveNoFact()
     {
         var ct = TestContext.Current.CancellationToken;
@@ -312,11 +446,11 @@ public sealed class PgLogExhaustionFactLiveTests
 
     /* collection_time is the event's time plus a minute: inside the window for every planted row. */
     private static async Task PlantAsync(
-        NpgsqlConnection connection, DateTime at, string? sqlState, string severity, string message, string hash, CancellationToken ct)
+        NpgsqlConnection connection, DateTime at, string? sqlState, string severity, string? message, string hash, CancellationToken ct, string family = "error")
     {
         using var command = new NpgsqlCommand(
             @"INSERT INTO pg_log_events (collection_id, collection_time, server_id, server_name, occurred_at, family, severity, sqlstate, message, raw_line_hash)
-VALUES ($1,$2,$3,$4,$5,'error',$6,$7,$8,$9)", connection);
+VALUES ($1,$2,$3,$4,$5,$10,$6,$7,$8,$9)", connection);
         command.Parameters.AddWithValue(CollectionIdGenerator.Next());
         command.Parameters.AddWithValue(at.AddMinutes(1));
         command.Parameters.AddWithValue(ServerId);
@@ -324,8 +458,9 @@ VALUES ($1,$2,$3,$4,$5,'error',$6,$7,$8,$9)", connection);
         command.Parameters.AddWithValue(at);
         command.Parameters.AddWithValue(severity);
         command.Parameters.Add(new NpgsqlParameter { Value = (object?)sqlState ?? DBNull.Value, NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Text });
-        command.Parameters.AddWithValue(message);
+        command.Parameters.Add(new NpgsqlParameter { Value = (object?)message ?? DBNull.Value, NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Text });
         command.Parameters.AddWithValue(hash);
+        command.Parameters.AddWithValue(family);
         await command.ExecuteNonQueryAsync(ct);
     }
 

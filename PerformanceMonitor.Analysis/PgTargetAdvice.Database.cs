@@ -170,12 +170,23 @@ public static partial class PgTargetAdvice
 
         if (fact.Metadata.GetValueOrDefault("unavailable") > 0)
         {
+            if (key == PgTargetFactKeys.PgLogForkFailed)
+            {
+                /* The fork line is LOG, whose SQLSTATE is 00000, so %e or csvlog cannot make it exact: only English text can. */
+                return new AdviceBlock(
+                    Headline: $"{label}: not measured, because lc_messages is not English",
+                    Investigation:
+                        $"The postmaster's \"could not fork\" line is written at LOG, which carries the SQLSTATE 00000 for every LOG line, so it can only be recognised by its English wording, and the lc_messages snapshot is not English. A count of zero over {hours} hours therefore says nothing.",
+                    Remediation:
+                        "The match needs English messages: set lc_messages to an English locale (for example ALTER SYSTEM SET lc_messages = 'C'; SELECT pg_reload_conf();, no restart) and the line is read from then on. Adding %e to log_line_prefix does not help this line.");
+            }
+
             return new AdviceBlock(
                 Headline: $"{label}: not measured, because lc_messages is not English and this log carries no SQLSTATE for it",
                 Investigation:
-                    $"The server log stores no SQLSTATE for these entries (stderr without %e in log_line_prefix, and log_error_verbosity is not verbose), so {code} can only be recognised by its English wording, and the lc_messages snapshot is not English. A count of zero over {hours} hours therefore says nothing.",
+                    $"The window holds no error entry that carries a SQLSTATE (stderr without %e in log_line_prefix, and log_error_verbosity is not verbose), so {code} can only be recognised by its English wording, and the lc_messages snapshot is not English. A non-English stderr log also translates the severity word the log reader keys on, so the entries may not have been stored at all. A count of zero over {hours} hours therefore says nothing.",
                 Remediation:
-                    "Add %e to log_line_prefix (for example '%m [%p] %e %q%u@%d ') and reload, or switch the log to csvlog or jsonlog, which always carry the SQLSTATE. The match then reads the code and any lc_messages counts.");
+                    "Add %e to log_line_prefix (for example '%m [%p] %e %q%u@%d ') and reload, or switch the log to csvlog or jsonlog, which always carry the SQLSTATE. The match then reads the code and any lc_messages counts. If the entries still do not arrive, set lc_messages to an English locale so the severity word is read.");
         }
 
         var events = (long)fact.Value;
@@ -201,7 +212,7 @@ public static partial class PgTargetAdvice
                 var limitLine = limit is null
                     ? "temp_file_limit is not in the config snapshot."
                     : limit.Value >= 0
-                        ? $"temp_file_limit is already {LogSettingKb(limit.Value)}, so a runaway query is stopped at that size and the temp files are not what filled the volume: look at WAL (a stuck replication slot or failing archive_command), then table and index growth."
+                        ? $"temp_file_limit is already {LogSettingKb(limit.Value)}, but it is a limit per session (each process's temp files, not a total), so one runaway query is stopped at that size and many sessions at the cap can still fill the volume: temp files stay a suspect (temp_bytes in get_pg_database_stats, and log_temp_files shows each one). Also look at WAL (a stuck replication slot or failing archive_command), then table and index growth."
                         : "temp_file_limit is unlimited (-1), so one runaway query can fill the volume with temp files. ALTER SYSTEM SET temp_file_limit = '50GB'; SELECT pg_reload_conf(); caps each session (size it under the free space; a query over the cap fails with SQLSTATE 53400 instead of filling the disk).";
                 return new AdviceBlock(
                     Headline: $"{LogN(events)} disk full error{plural} in the server log over {hours} hours ({seen})",
@@ -222,15 +233,33 @@ public static partial class PgTargetAdvice
             {
                 var max = Setting(PgTargetScorer.LogSettingMaxConnectionsKey);
                 var reserved = Setting(PgTargetScorer.LogSettingReservedConnectionsKey);
-                var slots = max is null ? "max_connections is not in the config snapshot." : reserved is null
+                var reserved16 = Setting(PgTargetScorer.LogSettingReservedConnectionsPg16Key);
+                var held = (reserved ?? 0) + (reserved16 ?? 0);
+                var slots = max is null ? "max_connections is not in the config snapshot." : reserved is null && reserved16 is null
                     ? $"max_connections is {Plain(max.Value)}."
-                    : $"max_connections is {Plain(max.Value)}, of which superuser_reserved_connections ({Plain(reserved.Value)}) are held back for superusers and the rest are what an application can use.";
+                    : $"max_connections is {Plain(max.Value)}, of which {(reserved is { } r ? $"superuser_reserved_connections ({Plain(r)})" : string.Empty)}{(reserved is not null && reserved16 is not null ? " and " : string.Empty)}{(reserved16 is { } r16 ? $"reserved_connections ({Plain(r16)}, PostgreSQL 16 and later)" : string.Empty)} are held back, so an application can use {Plain(Math.Max(0, max.Value - held))}.";
+
+                /* 53300 is raised by the server-wide slots AND by a role or database CONNECTION LIMIT, and only the message tells them apart. */
+                var scoped = (long)fact.Metadata.GetValueOrDefault("scoped_events");
+                var serverWide = (long)fact.Metadata.GetValueOrDefault("server_wide_events");
+                var unknown = Math.Max(0, events - scoped - serverWide);
+                var split = scoped == 0 && serverWide == 0
+                    ? $"The message text of these {LogN(events)} was not stored or is not English, so whether it is the server-wide slots or a role or database CONNECTION LIMIT cannot be told."
+                    : $"{LogN(serverWide)} were the server-wide slots (too many clients, or remaining connection slots reserved), {LogN(scoped)} were a role or database CONNECTION LIMIT (too many connections for role or database)"
+                        + (unknown > 0 ? $", and {LogN(unknown)} carry only the SQLSTATE, so which of the two they were cannot be told." : ".");
+                var scopedRemediation = "A role or database limit is not max_connections: read rolconnlimit in pg_roles and datconnlimit in pg_database (-1 is no limit), name the role or database from the log line, and raise that one (ALTER ROLE <role> CONNECTION LIMIT <n>; or ALTER DATABASE <db> CONNECTION LIMIT <n>;, no restart) or find why that role or database holds so many sessions (get_pg_session_states).";
+                var serverWideRemediation =
+                    "Put a pooler (PgBouncer in transaction mode, or the driver's pool sized to the database) between the application and the server before raising anything: each backend costs memory and a process, and most applications need far fewer connections than they open. See get_pg_session_states for who holds the slots and whether they are idle or idle in transaction. Raising max_connections is the last lever (ALTER SYSTEM SET max_connections = ...; it needs a restart, and a larger value raises shared memory and lock-table size). Keep superuser_reserved_connections (and reserved_connections on PostgreSQL 16+) so an administrator can still log in during a spike.";
+                var remediation = scoped == events
+                    ? scopedRemediation + " Raising max_connections would not help these."
+                    : scoped + unknown > 0
+                        ? scopedRemediation + " For the server-wide slots: " + serverWideRemediation
+                        : serverWideRemediation;
                 return new AdviceBlock(
                     Headline: $"{LogN(events)} too many connections error{plural} in the server log over {hours} hours ({seen})",
                     Investigation:
-                        $"The server refused {LogN(events)} connection{plural} with {code} ({seen}) because every slot was taken. {how} {slots}",
-                    Remediation:
-                        "Put a pooler (PgBouncer in transaction mode, or the driver's pool sized to the database) between the application and the server before raising anything: each backend costs memory and a process, and most applications need far fewer connections than they open. See get_pg_session_states for who holds the slots and whether they are idle or idle in transaction. Raising max_connections is the last lever (ALTER SYSTEM SET max_connections = ...; it needs a restart, and a larger value raises shared memory and lock-table size). Keep superuser_reserved_connections (and reserved_connections on PostgreSQL 16+) so an administrator can still log in during a spike.");
+                        $"The server refused {LogN(events)} connection{plural} with {code} ({seen}). {split} {how} {slots}",
+                    Remediation: remediation);
             }
             case PgTargetFactKeys.PgLogForkFailed:
                 return new AdviceBlock(
