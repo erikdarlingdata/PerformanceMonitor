@@ -114,6 +114,7 @@ This page lists every Darling MCP tool and the store objects that its SQL uses. 
 | `get_pg_database_trend` | `collect.pg_database_stats` |
 | `get_pg_deadlock_detail` | `collect.pg_deadlocks` |
 | `get_pg_deadlocks` | `collect.pg_deadlocks` |
+| `get_pg_disk_usage` | `collect.pg_disk_usage`<br>`collect.collection_log` |
 | `get_pg_extensions` | `collect.pg_extension_availability` |
 | `get_pg_index_bloat` | `collect.pg_index_bloat`<br>`collect.collection_log` |
 | `get_pg_index_usage` | `collect.pg_index_usage_stats` |

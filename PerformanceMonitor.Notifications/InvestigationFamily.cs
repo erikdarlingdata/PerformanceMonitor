@@ -106,6 +106,8 @@ public static class InvestigationFamily
         ["PostgreSQL Replication Slot Retention"] = Availability,
         /* #12052: a key that runs out stops every insert into its table, an outage on a date. */
         ["PostgreSQL Sequence Exhaustion"] = Availability,
+        /* #12096: an archiver that cannot ship WAL fills pg_wal until the server stops. */
+        ["PostgreSQL WAL Archiving Failing"] = Availability,
         /* Not in the draft: the target cannot be reached. */
         ["Server Unreachable"] = Availability,
 

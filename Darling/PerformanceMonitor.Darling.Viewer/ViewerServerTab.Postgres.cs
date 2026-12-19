@@ -1785,6 +1785,7 @@ public partial class ViewerServerTab
         await LoadPgIndexBloatAsync(startUtc, endUtc, timer);
         await LoadPgPredicateStatsAsync(startUtc, endUtc, timer);
         await LoadPgSequenceCapacityAsync(startUtc, endUtc, timer);
+        await LoadPgDiskUsageAsync(startUtc, endUtc, timer);
     }
 
     /// <summary>
@@ -1820,6 +1821,32 @@ public partial class ViewerServerTab
               + (unreadable == 0 ? "" : $", {unreadable} not readable by the monitoring login (never healthy: the Note column names the grant)")
               + ". Percent is measured from the sequence's minimum, and an int4 key on a bigint sequence ends at the column's own limit. "
               + "Days left needs two stored samples at least 12 hours apart and uses the pace between the oldest and newest.", null));
+    }
+
+    /// <summary>
+    /// What a self-hosted server uses on its own disk and whether its WAL archiver keeps up (#12096, #12097): the newest snapshot as one line per part.
+    /// The collector runs every five minutes and skips Aurora, which has no local WAL volume.
+    /// </summary>
+    private async Task LoadPgDiskUsageAsync(DateTime startUtc, DateTime endUtc, ViewerLoadTimer? timer = null)
+    {
+        if (PgCollectorIsGatedOff("pg_disk_usage"))
+        {
+            PgDiskUsageGrid.ItemsSource = null;
+            ShowNote(PgDiskUsageNote, PanelNoteParts("pg_disk_usage", 0, string.Empty, string.Empty));
+            return;
+        }
+
+        var stored = await Timed(timer, "PostgreSQL disk usage read", _dataService.GetPgDiskUsageAsync(_server.ServerId, startUtc, endUtc));
+        var rows = PgDisplay.DiskUsage(stored);
+
+        ClientStep(timer, "PostgreSQL disk usage grid build", () => PgDiskUsageGrid.ItemsSource = rows);
+
+        ShowNote(PgDiskUsageNote, rows.Count == 0
+            ? PanelNoteParts("pg_disk_usage", 0,
+                "No disk usage snapshot was collected for this server in this window.",
+                "No disk usage snapshot was collected for this server in this window. The collector runs every five minutes, so a server it has not reached yet has none.")
+            : new PanelNoteText("The newest snapshot. A part the monitoring login cannot read is blank and says why: it is unknown, never zero. "
+              + "Free space on the volume is not shown because core PostgreSQL has no function that returns it.", null));
     }
 
     /// <summary>The empty-panel sentence for the 1 MB table bloat panel when its collector ran for this server in the window.</summary>
