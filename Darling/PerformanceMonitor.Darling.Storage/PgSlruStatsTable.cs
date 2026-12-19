@@ -28,6 +28,7 @@ public static class PgSlruStatsTable
     /// </summary>
     public const string ResetGuardSql = @"(ROW_NUMBER() OVER series > 1
          AND (stats_reset IS DISTINCT FROM LAG(stats_reset) OVER series
+              OR postmaster_start_time IS DISTINCT FROM LAG(postmaster_start_time) OVER series
               OR blks_hit < LAG(blks_hit) OVER series
               OR blks_read < LAG(blks_read) OVER series))";
 
