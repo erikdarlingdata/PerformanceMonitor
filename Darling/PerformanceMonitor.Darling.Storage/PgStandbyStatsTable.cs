@@ -10,7 +10,7 @@ namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
 /// V375 (#12099): <c>collect.pg_standby_stats</c>, one row per minute per PostgreSQL standby with the standby's own view of replication (WAL receiver status,
-/// the written, flushed and replayed positions, the replay pause state, replay lag in bytes and seconds, and the recovery-conflict cancel counters, cumulative).
+/// the written, flushed and replayed positions, the replay pause state, replay lag in bytes and seconds, and the recovery-conflict cancel counters, cumulative, and the standby's recovery_min_apply_delay in seconds).
 /// A new empty table and its (server, time) index, nothing scanned and no existing table altered. An older build never reads or writes it, so a rollback
 /// reads nothing differently. The text of the CREATE is what <c>PgSchemaGenerator</c> emits from the collector's payload columns, which
 /// <c>PgSchemaGeneratorTests.EveryPostgresRung_IsIdenticalToTheGeneratedSchema</c> asserts.
@@ -46,7 +46,8 @@ CREATE TABLE IF NOT EXISTS collect.pg_standby_stats (
     confl_snapshot bigint,
     confl_bufferpin bigint,
     confl_deadlock bigint,
-    confl_logicalslot bigint
+    confl_logicalslot bigint,
+    apply_delay_seconds double precision
 );
 
 CREATE INDEX IF NOT EXISTS idx_pg_standby_stats_time

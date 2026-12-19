@@ -52,6 +52,50 @@ public sealed class StandbyStalledDecideTests
         Assert.Null(StandbyStalledFinding.Decide(null, "not paused", null, null));
         Assert.Null(StandbyStalledFinding.Decide("streaming", "not paused", 4096, StandbyStalledFinding.ReplayLagSecondsThreshold));
     }
+
+    [Fact]
+    public void ADelayedStandby_IsBehindOnPurpose_AndIsStalledOnlyPastTheThresholdPlusTheDelay()
+    {
+        /* recovery_min_apply_delay = 1 hour: the last replayed transaction is always at least an hour old and WAL is always waiting, which is the setting, not a stall. */
+        const double delay = 3600;
+        Assert.Null(StandbyStalledFinding.Decide("streaming", "not paused", 4096, delay + 100, delay));
+        Assert.Null(StandbyStalledFinding.Decide("streaming", "not paused", 4096, delay + StandbyStalledFinding.ReplayLagSecondsThreshold, delay));
+
+        var stalled = StandbyStalledFinding.Decide("streaming", "not paused", 4096, delay + StandbyStalledFinding.ReplayLagSecondsThreshold + 1, delay);
+        Assert.NotNull(stalled);
+        Assert.True(stalled!.ReplayLagging);
+
+        /* No stored delay (PostgreSQL 10 and 11, or a row from before it was collected) is no delay. */
+        Assert.True(StandbyStalledFinding.Decide("streaming", "not paused", 4096, StandbyStalledFinding.ReplayLagSecondsThreshold + 1, null)!.ReplayLagging);
+    }
+
+    private static DarlingPgStandbyStatsReader.PgStandbySample Healthy() => new("streaming", "not paused", 0, 1, 0);
+
+    private static DarlingPgStandbyStatsReader.PgStandbySample Lagging() => new("streaming", "not paused", 4096, StandbyStalledFinding.ReplayLagSecondsThreshold + 60, 0);
+
+    [Fact]
+    public void ACauseMustHoldOnEachOfTheNewestThreeSamples_OneStalledSampleBetweenHealthyOnesDoesNotFire()
+    {
+        /* Newest first. An idle primary that catches a few bytes of in-flight WAL for one sample is the case the count exists for. */
+        Assert.Null(StandbyStalledFinding.Decide(new[] { Healthy(), Lagging(), Healthy() }));
+        Assert.Null(StandbyStalledFinding.Decide(new[] { Lagging(), Healthy(), Healthy() }));
+        Assert.Null(StandbyStalledFinding.Decide(new[] { Lagging(), Lagging(), Healthy() }));
+        Assert.Null(StandbyStalledFinding.Decide(new[] { Lagging(), Lagging() }));
+
+        var three = StandbyStalledFinding.Decide(new[] { Lagging(), Lagging(), Lagging() });
+        Assert.NotNull(three);
+        Assert.True(three!.ReplayLagging);
+
+        /* Only the newest three count: an older healthy sample does not hold a stall back. */
+        Assert.NotNull(StandbyStalledFinding.Decide(new[] { Lagging(), Lagging(), Lagging(), Healthy() }));
+
+        /* A cause is judged on its own: paused on all three is a verdict even while the lag cause is not. */
+        var paused = new DarlingPgStandbyStatsReader.PgStandbySample("streaming", "paused", 0, 1, 0);
+        var onlyPaused = StandbyStalledFinding.Decide(new[] { paused, paused, paused });
+        Assert.NotNull(onlyPaused);
+        Assert.Equal((false, true, false, 1), (onlyPaused!.ReceiverNotStreaming, onlyPaused.ReplayPaused, onlyPaused.ReplayLagging, onlyPaused.Reasons));
+        Assert.Null(StandbyStalledFinding.Decide(new[] { paused, Healthy(), paused }));
+    }
 }
 
 /// <summary>
@@ -91,12 +135,15 @@ public sealed class PgStandbyLiveTests
 INSERT INTO pg_standby_stats
     (collection_id, collection_time, server_id, server_name, receiver_status, sender_host, slot_name, written_lsn, flushed_lsn, replay_lsn,
      last_msg_receipt_time, latest_end_time, last_replay_time, replay_pause_state, replay_lag_bytes, replay_lag_seconds,
-     confl_tablespace, confl_lock, confl_snapshot, confl_bufferpin, confl_deadlock, confl_logicalslot)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22)",
+     confl_tablespace, confl_lock, confl_snapshot, confl_bufferpin, confl_deadlock, confl_logicalslot, apply_delay_seconds)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23)",
             CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(at), serverId, serverName, row.ReceiverStatus, row.SenderHost, row.SlotName,
             row.WrittenLsn, row.FlushedLsn, row.ReplayLsn, row.LastMsgReceiptTime, row.LatestEndTime, row.LastReplayTime, row.ReplayPauseState,
             row.ReplayLagBytes, row.ReplayLagSeconds, row.ConflTablespace, row.ConflLock, row.ConflSnapshot, row.ConflBufferpin, row.ConflDeadlock,
-            row.ConflLogicalSlot);
+            row.ConflLogicalSlot, row.ApplyDelaySeconds);
+
+    private static PgStandbyStatsCollector.Row Sampled(string? receiver, string pause, long? bytes, double? seconds, double? delay) =>
+        new(receiver, null, null, null, null, "0/3000000", null, null, null, pause, bytes, seconds, 0, 0, 0, 0, 0, null, delay);
 
     private static async Task<JsonDocument> ReadToolAsync(string storeConnectionString, string serverName, CancellationToken ct)
     {
@@ -129,6 +176,8 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $
         Assert.NotNull(row.ConflDeadlock);
         Assert.Equal(standby.PostgreSqlVersion.Major >= 16, row.ConflLogicalSlot is not null);
         Assert.Equal(standby.PostgreSqlVersion.Major >= 13, row.WrittenLsn is not null);
+        /* recovery_min_apply_delay is a setting from 12 (a recovery.conf parameter before, read as NULL), and 0 when unset. */
+        Assert.Equal(standby.PostgreSqlVersion.Major >= 12, row.ApplyDelaySeconds is not null);
 
         await using var scratch = await ScratchPostgres.CreateAsync(RequireStore(), ct);
         await using var store = new NpgsqlConnection(scratch.ConnectionString);
@@ -170,14 +219,18 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $
             await store.OpenAsync(ct);
             await PgMigrations.MigrateAsync(store, ct);
             await DarlingMcpTestData.RegisterServerAsync(store, 912099, "standby-srv", ct);
-            await StoreAsync(store, 912099, "standby-srv", paused, DateTime.UtcNow.AddMinutes(-1), ct);
+            /* The verdict needs the cause on each of the newest three samples. */
+            for (var minutesAgo = 3; minutesAgo >= 1; minutesAgo--)
+            {
+                await StoreAsync(store, 912099, "standby-srv", paused, DateTime.UtcNow.AddMinutes(-minutesAgo), ct);
+            }
 
             using var doc = await ReadToolAsync(scratch.ConnectionString, "standby-srv", ct);
             var verdict = doc.RootElement.GetProperty("stalled");
             Assert.True(verdict.GetProperty("stalled").GetBoolean());
             Assert.True(verdict.GetProperty("replay_paused").GetBoolean());
             Assert.False(verdict.GetProperty("receiver_not_streaming").GetBoolean());
-            Assert.Equal(1, doc.RootElement.GetProperty("window").GetProperty("samples_replay_paused").GetInt32());
+            Assert.Equal(3, doc.RootElement.GetProperty("window").GetProperty("samples_replay_paused").GetInt32());
         }
         finally
         {
@@ -247,7 +300,7 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $
 
         var now = DarlingMcpTestData.TruncateToSeconds(DateTime.UtcNow);
         static PgStandbyStatsCollector.Row Sample(string? receiver, long lockCancels, long snapshotCancels) =>
-            new(receiver, null, null, null, null, "0/3000000", null, null, null, "not paused", 0, 1.0, 0, lockCancels, snapshotCancels, 0, 0, null);
+            new(receiver, null, null, null, null, "0/3000000", null, null, null, "not paused", 0, 1.0, 0, lockCancels, snapshotCancels, 0, 0, null, 0);
 
         /* confl_lock: 5, 8, then 2 (a reset or a dropped database lowers the sum), then 6. Steps are +3, the dropped negative, +4: 7, never -3 and never 4 + 3 + 2. */
         await StoreAsync(store, 912099, "standby-srv", Sample("streaming", 5, 1), now.AddMinutes(-4), ct);
@@ -267,6 +320,85 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $
         /* The newest sample has no WAL receiver (an archive standby), which counts as not streaming but is not itself a stalled verdict. */
         Assert.Equal(1, window.GetProperty("samples_receiver_not_streaming").GetInt32());
         Assert.False(doc.RootElement.GetProperty("stalled").GetProperty("stalled").GetBoolean());
+    }
+
+    [Fact]
+    public async Task TheCollectorQuery_OnAServerNotInRecovery_ReturnsNoRows_ForEveryVersionBranch()
+    {
+        /* #12099 review: a standby promoted by pg_promote() does not reconnect, so the collector keeps running against a primary. The pause-state functions raise
+           'recovery is not in progress' there, so the query must answer zero rows instead of an error. */
+        var ct = TestContext.Current.CancellationToken;
+        await using var primary = new NpgsqlConnection(RequireStore());
+        await primary.OpenAsync(ct);
+        var serverMajor = primary.PostgreSqlVersion.Major;
+
+        await using (var check = new NpgsqlCommand("SELECT pg_catalog.pg_is_in_recovery()", primary))
+        {
+            Assert.False((bool)(await check.ExecuteScalarAsync(ct))!, "DARLING_TEST_PG must be a primary for this check.");
+        }
+
+        /* A branch is run only on a server it can name every column on: below 13 the receiver column is received_lsn, from 13 flushed_lsn, and 16 adds a conflicts column. */
+        var ran = new List<int>();
+        foreach (var major in new[] { 10, 11, 13, 14, 16, 17 })
+        {
+            if (major > serverMajor || (serverMajor >= 13 && major < 13)) continue;
+
+            await using var command = new NpgsqlCommand(PgStandbyStatsCollector.BuildQueryText(major), primary);
+            await using var reader = await command.ExecuteReaderAsync(ct);
+            var rows = await PgStandbyStatsCollector.Instance.ReadAsync(reader, null!, ct);
+            Assert.Empty(rows);
+            ran.Add(major);
+        }
+
+        Assert.NotEmpty(ran);
+    }
+
+    [Fact]
+    public async Task ADelayedStandby_IsNotStalled_UntilPastTheThresholdPlusItsDelay_AndOneStalledSampleDoesNotFire()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(RequireStore(), ct);
+        await using var store = new NpgsqlConnection(scratch.ConnectionString);
+        await store.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(store, ct);
+        await DarlingMcpTestData.RegisterServerAsync(store, 912099, "standby-srv", ct);
+
+        var now = DarlingMcpTestData.TruncateToSeconds(DateTime.UtcNow);
+        const double delay = 3600;
+        var threshold = StandbyStalledFinding.ReplayLagSecondsThreshold;
+
+        /* recovery_min_apply_delay of an hour: WAL is always waiting and the last replayed transaction is an hour and a bit old, on every sample. */
+        for (var minutesAgo = 4; minutesAgo >= 1; minutesAgo--)
+        {
+            await StoreAsync(store, 912099, "standby-srv", Sampled("streaming", "not paused", 4096, delay + 100, delay), now.AddMinutes(-minutesAgo), ct);
+        }
+
+        using (var doc = await ReadToolAsync(scratch.ConnectionString, "standby-srv", ct))
+        {
+            Assert.Equal(delay, doc.RootElement.GetProperty("standby").GetProperty("apply_delay_seconds").GetDouble());
+            Assert.False(doc.RootElement.GetProperty("stalled").GetProperty("stalled").GetBoolean());
+        }
+
+        /* One sample past the threshold plus the delay, between healthy ones, does not fire. */
+        await StoreAsync(store, 912099, "standby-srv", Sampled("streaming", "not paused", 4096, delay + threshold + 60, delay), now.AddSeconds(-30), ct);
+        await StoreAsync(store, 912099, "standby-srv", Sampled("streaming", "not paused", 4096, delay + 100, delay), now.AddSeconds(-20), ct);
+        using (var doc = await ReadToolAsync(scratch.ConnectionString, "standby-srv", ct))
+        {
+            Assert.False(doc.RootElement.GetProperty("stalled").GetProperty("stalled").GetBoolean());
+        }
+
+        /* Three in a row past it do. */
+        for (var i = 3; i >= 1; i--)
+        {
+            await StoreAsync(store, 912099, "standby-srv", Sampled("streaming", "not paused", 4096, delay + threshold + 60, delay), now.AddSeconds(-i), ct);
+        }
+
+        using (var doc = await ReadToolAsync(scratch.ConnectionString, "standby-srv", ct))
+        {
+            var verdict = doc.RootElement.GetProperty("stalled");
+            Assert.True(verdict.GetProperty("stalled").GetBoolean());
+            Assert.True(verdict.GetProperty("replay_lagging").GetBoolean());
+        }
     }
 
     [Fact]

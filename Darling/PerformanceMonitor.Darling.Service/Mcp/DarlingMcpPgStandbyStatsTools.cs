@@ -49,7 +49,7 @@ public sealed class DarlingMcpPgStandbyStatsTools
         "Reads the pg_standby_stats collector (every minute, only while the server is in recovery). standby holds the newest sample: receiver_status (streaming is healthy, null means no WAL receiver process), replay_pause_state, replay_lag_bytes (WAL received and not yet replayed) and replay_lag_seconds (age of the last replayed transaction), each beside its worst value in the window. " +
         "Seconds grow on a primary with no writes, so read them with the bytes: a large age with zero bytes is an idle primary, not a stall. A paused replay leaves the receiver streaming, and the primary still shows the standby as streaming. " +
         "conflict_cancels counts the queries recovery cancelled inside the window, by kind (tablespace, lock, snapshot, bufferpin, deadlock, logical_slot), summed over every database. The first sample in the window has no earlier one to difference against, so cancels before it are not counted. " +
-        "stalled.stalled is true when the receiver is not streaming, replay is paused, or received WAL has waited longer than the 300 second threshold, which is a chosen value and not a measured one. " +
+        "stalled.stalled is true when the receiver is not streaming, replay is paused, or received WAL has waited longer than the 300 second threshold plus the standby's recovery_min_apply_delay (a delayed standby is behind on purpose), which is a chosen value and not a measured one. A cause must show on each of the newest 3 samples, so fewer than 3 stored samples is never stalled. " +
         "Fields a server's version lacks are null: sender_host below PostgreSQL 11, written_lsn below 13, a requested pause below 14, logical_slot cancels below 16. Status words: not_collected (this server is a primary, or an Aurora target, which has no WAL receiver), unavailable (no sample in the window), precondition (the collector's latest run was refused or denied).")]
     public static async Task<string> GetPgStandbyStats(
         NpgsqlDataSource postgres,
@@ -91,7 +91,7 @@ public sealed class DarlingMcpPgStandbyStatsTools
                     cancellationToken, start);
             }
 
-            var verdict = StandbyStalledFinding.Decide(row.ReceiverStatus, row.ReplayPauseState, row.ReplayLagBytes, row.ReplayLagSeconds);
+            var verdict = StandbyStalledFinding.Decide(row.Recent);
             long? cancelsTotal = row.CancelsTablespace is null && row.CancelsLock is null && row.CancelsSnapshot is null
                 && row.CancelsBufferpin is null && row.CancelsDeadlock is null && row.CancelsLogicalSlot is null
                 ? null
@@ -122,6 +122,7 @@ public sealed class DarlingMcpPgStandbyStatsTools
                     replay_pause_state = row.ReplayPauseState,
                     replay_lag_bytes = row.ReplayLagBytes,
                     replay_lag_seconds = row.ReplayLagSeconds is { } s ? Math.Round(s, 3) : (double?)null,
+                    apply_delay_seconds = row.ApplyDelaySeconds,
                     worst_replay_lag_bytes = row.WorstReplayLagBytes,
                     worst_replay_lag_seconds = row.WorstReplayLagSeconds is { } w ? Math.Round(w, 3) : (double?)null,
                 },
@@ -148,9 +149,10 @@ public sealed class DarlingMcpPgStandbyStatsTools
                     replay_paused = verdict?.ReplayPaused ?? false,
                     replay_lagging = verdict?.ReplayLagging ?? false,
                     replay_lag_seconds_threshold = StandbyStalledFinding.ReplayLagSecondsThreshold,
+                    consecutive_samples_required = StandbyStalledFinding.PersistSamples,
                 },
                 note = "Times are UTC. receiver_status null means the standby has no WAL receiver (it may replay from an archive), which is not judged as a stop on its own. " +
-                       "replay_lag_seconds is the age of the last replayed transaction and grows when the primary is idle, so it counts toward stalled only while replay_lag_bytes is above zero. " +
+                       "replay_lag_seconds is the age of the last replayed transaction and grows when the primary is idle, so it counts toward stalled only while replay_lag_bytes is above zero, and only past the threshold plus apply_delay_seconds. " +
                        "conflict_cancels are differenced between neighbouring samples, and a step down (a stats reset, a dropped database) is ignored.",
             }, McpHelpers.JsonOptions), notice);
         }

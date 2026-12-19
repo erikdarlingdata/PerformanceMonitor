@@ -59,6 +59,9 @@ public sealed class PgStandbyStatsCollector : PostgresCollectorDefinitionBase<Pg
     /// last exist (<c>pg_is_wal_replay_paused</c>).</param>
     /// <param name="ReplayLagBytes">WAL received and not yet replayed. NULL when nothing has been received (an archive standby).</param>
     /// <param name="ReplayLagSeconds">Age of the last replayed transaction. NULL until one has been replayed. Grows on an idle primary.</param>
+    /// <param name="ApplyDelaySeconds"><c>recovery_min_apply_delay</c> in seconds (#12099): how long the standby deliberately waits before applying WAL, so
+    /// the age of its last replayed transaction is at least this much on a healthy delayed standby. 0 when unset. NULL on PostgreSQL 10 and 11, where the
+    /// setting lives in <c>recovery.conf</c> and is not readable.</param>
     /// <param name="ConflRecordedAll">The six cancel counters summed over every database, cumulative. <c>ConflLogicalSlot</c> is NULL
     /// below PostgreSQL 16, where the column does not exist.</param>
     public readonly record struct Row(
@@ -79,7 +82,8 @@ public sealed class PgStandbyStatsCollector : PostgresCollectorDefinitionBase<Pg
         long? ConflSnapshot,
         long? ConflBufferpin,
         long? ConflDeadlock,
-        long? ConflLogicalSlot);
+        long? ConflLogicalSlot,
+        double? ApplyDelaySeconds);
 
     /* #12099: pg_get_wal_replay_pause_state() arrived in 14 and distinguishes a requested pause from a reached one. 13 has only
        pg_is_wal_replay_paused(). confl_active_logicalslot arrived in 16. Each is a typed NULL or the older form below its version, never
@@ -88,7 +92,15 @@ public sealed class PgStandbyStatsCollector : PostgresCollectorDefinitionBase<Pg
        The base row is a constant so a standby with no WAL receiver still produces a row (see the type header). pg_stat_wal_receiver holds
        at most one row (it exists from 9.6, and the functions used here from 10). pg_stat_database_conflicts has one row per database plus the shared-objects row, and sum() over it is cumulative since
        each database's stats reset. written_lsn and flushed_lsn are the 13+ names. The timestamps are converted to naive UTC, the
-       store contract. */
+       store contract.
+
+       The WHERE at the end makes the query safe on a server that is no longer in recovery (#12099 review). pg_get_wal_replay_pause_state() and
+       pg_is_wal_replay_paused() raise 'recovery is not in progress' on a primary, the gate reads a role probed at connect, and pg_promote() does not
+       reconnect, so a promoted standby would error every cycle until the next connect. A filtered-out row never evaluates its select list, so the
+       promoted server answers zero rows.
+
+       recovery_min_apply_delay is a setting from 12 (a recovery.conf parameter before, so absent from pg_settings and read as NULL). pg_settings
+       reports it in milliseconds. */
     internal static string BuildQueryText(int major)
     {
         var pause = major >= 14
@@ -115,7 +127,8 @@ SELECT
     " + pause + @"                                                                         AS replay_pause_state,
     pg_catalog.pg_wal_lsn_diff(pg_catalog.pg_last_wal_receive_lsn(), pg_catalog.pg_last_wal_replay_lsn())::bigint AS replay_lag_bytes,
     EXTRACT(EPOCH FROM (pg_catalog.now() - pg_catalog.pg_last_xact_replay_timestamp()))::float8 AS replay_lag_seconds,
-    c.confl_tablespace, c.confl_lock, c.confl_snapshot, c.confl_bufferpin, c.confl_deadlock, c.confl_logicalslot
+    c.confl_tablespace, c.confl_lock, c.confl_snapshot, c.confl_bufferpin, c.confl_deadlock, c.confl_logicalslot,
+    (SELECT s.setting::float8 / 1000.0 FROM pg_catalog.pg_settings AS s WHERE s.name = 'recovery_min_apply_delay') AS apply_delay_seconds
 FROM (SELECT 1) AS base
 LEFT JOIN pg_catalog.pg_stat_wal_receiver AS w
   ON true
@@ -128,7 +141,8 @@ CROSS JOIN
            sum(confl_deadlock)::bigint   AS confl_deadlock,
            " + logical + @"             AS confl_logicalslot
     FROM pg_catalog.pg_stat_database_conflicts
-) AS c";
+) AS c
+WHERE pg_catalog.pg_is_in_recovery()";
     }
 
     public override string Name => "pg_standby_stats";
@@ -142,8 +156,8 @@ CROSS JOIN
     public override bool IsDarlingOnly => true;
 
     /// <summary>
-    /// A server that is in recovery and is not Aurora (#12099). The role is a fact that changes on a failover, so the gate is the stored role
-    /// and a promoted standby stops collecting here at its next connect. Aurora reports recovery on every reader, but a reader has no WAL
+    /// A server that is in recovery and is not Aurora (#12099). The role is a fact that changes on a failover and is probed at connect, so a standby
+    /// promoted since then still passes this gate until its next connect. The query itself returns no rows once the server is out of recovery. Aurora reports recovery on every reader, but a reader has no WAL
     /// receiver by design, so it is left out and the read says so.
     /// </summary>
     public override bool AppliesTo(CollectorTargetInfo target) => target.IsInRecovery && !target.IsAurora;
@@ -171,6 +185,7 @@ CROSS JOIN
         new CollectorColumn("confl_bufferpin", CollectorColumnType.BigInt),
         new CollectorColumn("confl_deadlock", CollectorColumnType.BigInt),
         new CollectorColumn("confl_logicalslot", CollectorColumnType.BigInt),
+        new CollectorColumn("apply_delay_seconds", CollectorColumnType.Double),
     };
 
     public override async ValueTask<List<Row>> ReadAsync(DbDataReader reader, CollectorContext context, CancellationToken cancellationToken)
@@ -197,7 +212,8 @@ CROSS JOIN
                 ConflSnapshot: Long(reader, 14),
                 ConflBufferpin: Long(reader, 15),
                 ConflDeadlock: Long(reader, 16),
-                ConflLogicalSlot: Long(reader, 17)));
+                ConflLogicalSlot: Long(reader, 17),
+                ApplyDelaySeconds: reader.IsDBNull(18) ? null : reader.GetDouble(18)));
         }
 
         return rows;
@@ -228,6 +244,7 @@ CROSS JOIN
             .Value(row.ConflSnapshot)
             .Value(row.ConflBufferpin)
             .Value(row.ConflDeadlock)
-            .Value(row.ConflLogicalSlot);
+            .Value(row.ConflLogicalSlot)
+            .Value(row.ApplyDelaySeconds);
     }
 }
