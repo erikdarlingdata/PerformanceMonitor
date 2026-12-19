@@ -361,6 +361,8 @@ public static partial class PgTargetAdvice
     public const string CapacityIsAuroraKey = "is_aurora";
     public const string CapacitySampleAgeKey = "sample_age_s";
     public const string CapacitySettingValueKey = "setting_value";
+    /// <summary>1 when the stated limit is a lower bound, because a setting the true limit adds was not in the snapshot (#12134).</summary>
+    public const string CapacityLimitLowerBoundKey = "limit_is_lower_bound";
     /// <summary>The fact metadata key of <see cref="PgTargetFactKeys.PreparedTransactionAge"/> that carries how many prepared transactions the capture held.</summary>
     public const string PreparedCountKey = "prepared_count";
 
@@ -390,7 +392,11 @@ public static partial class PgTargetAdvice
                 "get_pg_replication_slots and get_pg_server_config"),
             PgTargetFactKeys.LockTableHeadroom => ("max_locks_per_transaction", "shared lock table entry", "entries in the shared lock table (pg_locks rows that are not fast-path)",
                 "out of shared memory (HINT: You might need to increase max_locks_per_transaction)",
-                $" The table holds max_locks_per_transaction ({F0(Meta(CapacitySettingValueKey))}) x (max_connections + max_prepared_transactions) = {F0(limit)} entries, the size the documentation gives. " +
+                /* The table is sized as max_locks_per_transaction x (MaxBackends + max_prepared_transactions), MaxBackends being max_connections + the autovacuum workers + the special
+                   worker processes + max_worker_processes + max_wal_senders, so the documentation's shorter product understates it (#12134). */
+                (Meta(CapacityLimitLowerBoundKey) > 0
+                    ? $" The table holds at least max_locks_per_transaction ({F0(Meta(CapacitySettingValueKey))}) x (max_connections + max_prepared_transactions) = {F0(limit)} entries. It is larger than that, because PostgreSQL also counts the autovacuum workers, max_worker_processes and max_wal_senders, and one of those settings was not in the stored snapshot, so the share above is an upper bound. "
+                    : $" The table holds max_locks_per_transaction ({F0(Meta(CapacitySettingValueKey))}) x (max_connections + autovacuum workers + max_worker_processes + max_wal_senders + max_prepared_transactions, with the special worker processes) = {F0(limit)} entries, the size PostgreSQL allocates. ") +
                 "Before raising it, find what holds so many: a transaction that touches a very large number of tables or partitions takes one entry for each, and a long transaction keeps them (get_pg_lock_stats lists the locks by type and mode).",
                 "get_pg_lock_stats and get_pg_server_config"),
             PgTargetFactKeys.BackgroundWorkerHeadroom => ("max_worker_processes", "background worker slot", "background worker slots in use (parallel workers, logical replication workers and extension workers)",

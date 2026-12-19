@@ -31,7 +31,7 @@ public sealed class PgLockWorkerPreparedHeadroomTests
     private static Dictionary<string, Fact> Lookup(Fact fact) => new(StringComparer.Ordinal) { [fact.Key] = fact };
 
     [Fact]
-    public void TheLockTableLimit_IsTheDocumentedProduct_AndIsNotReadWhenASettingIsMissing()
+    public void TheLockTableLimit_IsTheMaxBackendsProduct_FallsBackToALowerBound_AndIsNotReadWhenASettingIsMissing()
     {
         var limits = new Dictionary<string, (long Limit, bool PendingRestart)>(StringComparer.Ordinal)
         {
@@ -39,13 +39,57 @@ public sealed class PgLockWorkerPreparedHeadroomTests
             ["max_connections"] = (100, false),
             ["max_prepared_transactions"] = (0, true),
         };
-        var limit = PgCapacityHeadroomFinding.LockTableLimit(limits)!.Value;
-        Assert.Equal(6400, limit.Limit);
-        Assert.True(limit.PendingRestart);
-        Assert.Equal(64, limit.LocksPerTransaction);
+
+        /* A term of MaxBackends is not in the snapshot: the documented product, flagged as a lower bound. */
+        var bound = PgCapacityHeadroomFinding.LockTableLimit(limits)!.Value;
+        Assert.Equal(6400, bound.Limit);
+        Assert.True(bound.LowerBound);
+        Assert.True(bound.PendingRestart);
+        Assert.Equal(64, bound.LocksPerTransaction);
+
+        /* The defaults, PostgreSQL 16: MaxBackends = 100 + 3 autovacuum workers + 1 launcher + 8 worker processes + 10 WAL senders = 122, so 64 x 122. */
+        limits["autovacuum_max_workers"] = (3, false);
+        limits["max_worker_processes"] = (8, false);
+        limits["max_wal_senders"] = (10, false);
+        var full = PgCapacityHeadroomFinding.LockTableLimit(limits, 16)!.Value;
+        Assert.Equal(7808, full.Limit);
+        Assert.False(full.LowerBound);
+
+        /* From 17 the slot sync worker is a second special process, and 18 counts autovacuum_worker_slots in place of autovacuum_max_workers. */
+        Assert.Equal(7872, PgCapacityHeadroomFinding.LockTableLimit(limits, 17)!.Value.Limit);
+        limits["autovacuum_worker_slots"] = (16, false);
+        Assert.Equal(64 * (100 + 16 + 2 + 8 + 10), PgCapacityHeadroomFinding.LockTableLimit(limits, 18)!.Value.Limit);
 
         limits.Remove("max_prepared_transactions");
         Assert.Null(PgCapacityHeadroomFinding.LockTableLimit(limits));
+    }
+
+    [Fact]
+    public void ALockCountBetweenTheDocumentedAndTheRealLine_DoesNotFire_OnTheDefaults()
+    {
+        var limits = new Dictionary<string, (long Limit, bool PendingRestart)>(StringComparer.Ordinal)
+        {
+            ["max_locks_per_transaction"] = (64, false),
+            ["max_connections"] = (100, false),
+            ["max_prepared_transactions"] = (0, false),
+            ["autovacuum_max_workers"] = (3, false),
+            ["max_worker_processes"] = (8, false),
+            ["max_wal_senders"] = (10, false),
+        };
+        var limit = PgCapacityHeadroomFinding.LockTableLimit(limits, 16)!.Value;
+
+        /* 5800 entries: 0.91 of the 6400 the documentation's product gives, 0.74 of the 7808 PostgreSQL allocates. */
+        Assert.Null(PgCapacityHeadroomFinding.ToFact(new(PgTargetFactKeys.LockTableHeadroom, 5800, 30, limit.Limit, false, limit.LocksPerTransaction, limit.LowerBound), 7, false));
+        Assert.NotNull(PgCapacityHeadroomFinding.ToFact(new(PgTargetFactKeys.LockTableHeadroom, 6300, 30, limit.Limit, false, limit.LocksPerTransaction, limit.LowerBound), 7, false));
+    }
+
+    [Fact]
+    public void TheLockTableAdvice_SaysAtLeast_WhenTheLimitIsALowerBound()
+    {
+        var fact = PgCapacityHeadroomFinding.ToFact(new(PgTargetFactKeys.LockTableHeadroom, 5800, 30, 6400, false, 64, LimitIsLowerBound: true), 7, false)!;
+        var advice = PgTargetAdvice.Compose(PgTargetFactKeys.LockTableHeadroom, Lookup(fact))!;
+        Assert.Contains("holds at least max_locks_per_transaction (64) x (max_connections + max_prepared_transactions) = 6400", advice.Investigation);
+        Assert.Contains("upper bound", advice.Investigation);
     }
 
     [Fact]
@@ -76,7 +120,7 @@ public sealed class PgLockWorkerPreparedHeadroomTests
         var locks = PgTargetAdvice.Compose(PgTargetFactKeys.LockTableHeadroom, Lookup(Capacity(PgTargetFactKeys.LockTableHeadroom, 5800, 6400, 64)))!;
         Assert.Equal("5800 of 6400 shared lock table entries are in use (90.6 percent)", locks.Headline);
         Assert.Contains("out of shared memory", locks.Investigation);
-        Assert.Contains("max_locks_per_transaction (64) x (max_connections + max_prepared_transactions) = 6400", locks.Investigation);
+        Assert.Contains("max_locks_per_transaction (64) x (max_connections + autovacuum workers + max_worker_processes + max_wal_senders + max_prepared_transactions, with the special worker processes) = 6400", locks.Investigation);
         Assert.Contains("ALTER SYSTEM SET max_locks_per_transaction = 128;", locks.Remediation);
         Assert.Contains("restart", locks.Remediation);
 
@@ -175,6 +219,8 @@ public sealed class PgLockWorkerPreparedHeadroomLiveTests
                 Assert.Equal(6000.0 / 6720.0, lockFact.Value, 6);
                 Assert.Equal(6720, lockFact.Metadata[PgTargetAdvice.CapacityLimitKey]);
                 Assert.Equal(64, lockFact.Metadata[PgTargetAdvice.CapacitySettingValueKey]);
+                /* The snapshot holds no autovacuum, WAL sender term: the limit is the documented product and says so. */
+                Assert.Equal(1, lockFact.Metadata[PgTargetAdvice.CapacityLimitLowerBoundKey]);
                 Assert.Equal(1.0, Assert.Single(full, f => f.Key == workerKey).Value, 6);
                 Assert.Equal(1.0, Assert.Single(full, f => f.Key == preparedKey).Value, 6);
                 var age = Assert.Single(full, f => f.Key == ageKey);

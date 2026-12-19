@@ -31,7 +31,7 @@ public static class PgCapacityHeadroomFinding
     public static readonly TimeSpan MaxSampleAge = TimeSpan.FromMinutes(15);
 
     /// <summary>One limit as the stored data states it: the rows at the newest sample, that sample's age, the limit and whether the limit waits for a restart.</summary>
-    public sealed record Reading(string Key, long Used, double SampleAgeSeconds, long Limit, bool LimitPendingRestart, long SettingValue = 0);
+    public sealed record Reading(string Key, long Used, double SampleAgeSeconds, long Limit, bool LimitPendingRestart, long SettingValue = 0, bool LimitIsLowerBound = false);
 
     /// <summary>The fact for <paramref name="reading"/>, or null when the limit is off (0 or less), nothing is in use, or the share is under the warning share.</summary>
     public static Fact? ToFact(Reading reading, int serverId, bool isAurora)
@@ -58,6 +58,8 @@ public static class PgCapacityHeadroomFinding
         fact.Metadata[PgTargetAdvice.CapacitySampleAgeKey] = Math.Max(0, Math.Round(reading.SampleAgeSeconds, 0));
         if (reading.SettingValue > 0)
             fact.Metadata[PgTargetAdvice.CapacitySettingValueKey] = reading.SettingValue;
+        if (reading.LimitIsLowerBound)
+            fact.Metadata[PgTargetAdvice.CapacityLimitLowerBoundKey] = 1;
         return fact;
     }
 
@@ -65,10 +67,14 @@ public static class PgCapacityHeadroomFinding
     public sealed record Gauges(long? LockTableEntries, long? BackgroundWorkers, long? PreparedCount, long? OldestPreparedSeconds, double SampleAgeSeconds);
 
     /// <summary>
-    /// The lock table limit: <c>max_locks_per_transaction</c> x (<c>max_connections</c> + <c>max_prepared_transactions</c>), as the documentation states the table's size, and
-    /// whether any of the three waits for a restart. Null when one of the three is not in the snapshot, so a missing setting is "limit not read" and never a small limit.
+    /// The lock table limit: <c>max_locks_per_transaction</c> x (MaxBackends + <c>max_prepared_transactions</c>), the product PostgreSQL's <c>InitLocks</c> sizes the table with (#12134).
+    /// MaxBackends is <c>max_connections</c> + the autovacuum workers (<c>autovacuum_worker_slots</c> on 18, else <c>autovacuum_max_workers</c>) + the special worker processes (the
+    /// autovacuum launcher, plus the slot sync worker from 17: 1 before 17, 2 from 17) + <c>max_worker_processes</c> + <c>max_wal_senders</c>. The documentation states the table's size
+    /// as the product with <c>max_connections</c> alone, which is about a fifth short on the defaults. When a MaxBackends term is not in the snapshot the limit falls back to that
+    /// documented product and is flagged <c>LowerBound</c>, because the true table is at least that big. Also whether any term waits for a restart. Null when
+    /// <c>max_locks_per_transaction</c>, <c>max_connections</c> or <c>max_prepared_transactions</c> is not in the snapshot, so a missing setting is "limit not read" and never a small limit.
     /// </summary>
-    public static (long Limit, bool PendingRestart, long LocksPerTransaction)? LockTableLimit(IReadOnlyDictionary<string, (long Limit, bool PendingRestart)> limits)
+    public static (long Limit, bool PendingRestart, long LocksPerTransaction, bool LowerBound)? LockTableLimit(IReadOnlyDictionary<string, (long Limit, bool PendingRestart)> limits, int? serverMajor = null)
     {
         ArgumentNullException.ThrowIfNull(limits);
         if (!limits.TryGetValue("max_locks_per_transaction", out var perXact)
@@ -76,7 +82,17 @@ public static class PgCapacityHeadroomFinding
             || !limits.TryGetValue("max_prepared_transactions", out var prepared))
             return null;
 
-        return (checked(perXact.Limit * (connections.Limit + prepared.Limit)), perXact.PendingRestart || connections.PendingRestart || prepared.PendingRestart, perXact.Limit);
+        var pending = perXact.PendingRestart || connections.PendingRestart || prepared.PendingRestart;
+        var hasSlots = limits.TryGetValue("autovacuum_worker_slots", out var autovacuum);
+        if (!hasSlots && !limits.TryGetValue("autovacuum_max_workers", out autovacuum)
+            || !limits.TryGetValue("max_worker_processes", out var workers)
+            || !limits.TryGetValue("max_wal_senders", out var senders))
+            return (checked(perXact.Limit * (connections.Limit + prepared.Limit)), pending, perXact.Limit, true);
+
+        var special = hasSlots || serverMajor >= 17 ? 2 : 1;
+        var maxBackends = connections.Limit + autovacuum.Limit + special + workers.Limit + senders.Limit;
+        return (checked(perXact.Limit * (maxBackends + prepared.Limit)),
+            pending || autovacuum.PendingRestart || workers.PendingRestart || senders.PendingRestart, perXact.Limit, false);
     }
 
     /// <summary>The age fact (#12134) for the oldest prepared transaction, or null when none is older than the warning age.</summary>
@@ -138,9 +154,10 @@ public sealed partial class PgTargetFactCollector
                zero, so it emits nothing, and a missing limit emits nothing: "not read" stays apart from "below the line". */
             if (gauges is { } g)
             {
-                if (g.LockTableEntries is { } locks && PgCapacityHeadroomFinding.LockTableLimit(limits) is { } lockLimit
+                var major = facts.Find(f => f.Key == PgTargetFactKeys.ServerMajorVersion) is { } majorFact ? (int?)majorFact.Value : null;
+                if (g.LockTableEntries is { } locks && PgCapacityHeadroomFinding.LockTableLimit(limits, major) is { } lockLimit
                     && PgCapacityHeadroomFinding.ToFact(
-                        new PgCapacityHeadroomFinding.Reading(PgTargetFactKeys.LockTableHeadroom, locks, g.SampleAgeSeconds, lockLimit.Limit, lockLimit.PendingRestart, lockLimit.LocksPerTransaction),
+                        new PgCapacityHeadroomFinding.Reading(PgTargetFactKeys.LockTableHeadroom, locks, g.SampleAgeSeconds, lockLimit.Limit, lockLimit.PendingRestart, lockLimit.LocksPerTransaction, lockLimit.LowerBound),
                         context.ServerId, isAurora) is { } lockFact)
                     facts.Add(lockFact);
 
@@ -295,7 +312,8 @@ LEFT JOIN pg_server_config AS c
   ON  c.server_id = $1
   AND c.collection_time = snap.collection_time
   AND c.collection_time >= $3
-  AND c.name IN ('max_wal_senders', 'max_replication_slots', 'max_locks_per_transaction', 'max_connections', 'max_prepared_transactions', 'max_worker_processes')
+  AND c.name IN ('max_wal_senders', 'max_replication_slots', 'max_locks_per_transaction', 'max_connections', 'max_prepared_transactions', 'max_worker_processes',
+                   'autovacuum_max_workers', 'autovacuum_worker_slots')
   AND coalesce(c.source, '') NOT IN ('client', 'session', 'override')
   AND c.database_name IS NULL
   AND c.role_name IS NULL
