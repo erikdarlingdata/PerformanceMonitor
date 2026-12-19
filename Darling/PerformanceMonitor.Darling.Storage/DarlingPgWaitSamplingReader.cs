@@ -8,6 +8,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Npgsql;
@@ -263,5 +264,82 @@ public static class DarlingPgWaitSamplingReader
         }
 
         return new PgWaitSamplingPage(rows, windowTotalSamples);
+    }
+
+    /// <summary>One (event type, event) of one statement: samples observed in the window, already differenced.</summary>
+    public sealed record StatementWait(string? EventType, string? Event, long SampleCount);
+
+    /* #12055: the drill-down on get_pg_top_queries asks for the waits of the page's statements only (query_id = ANY($4)), not of the window. Same
+       differencing as PgWaitSamplingSql, newest reading after the start edge against the oldest at or after it, whole newest when the counter went
+       backwards (a reset), so a statement's waits here equal what get_pg_wait_sampling reports for it. The table has no database_name (see above),
+       so the key is the query id alone: a queryid that two databases share reads the same waits on both of its rows. */
+    public const string StatementWaitsSql = """
+        SELECT event_type, event, query_id,
+               CASE WHEN newest_sample_count < oldest_sample_count
+                    THEN newest_sample_count
+                    ELSE newest_sample_count - coalesce(oldest_sample_count, 0)
+               END AS sample_count
+        FROM (
+            SELECT event_type, event, query_id,
+                   (array_agg(sample_count ORDER BY collection_time DESC, sample_count DESC) FILTER (WHERE collection_time > $2))[1] AS newest_sample_count,
+                   (array_agg(sample_count ORDER BY collection_time ASC, sample_count ASC))[1] AS oldest_sample_count
+            FROM pg_wait_sampling
+            WHERE server_id = $1
+            AND   collection_time >= $2
+            AND   collection_time <= $3
+            AND   query_id = ANY($4)
+            GROUP BY event_type, event, query_id
+        ) AS edges
+        /* A key with no sample after the start edge has no newest reading, and a series that did not move is not a wait that happened in the window. */
+        WHERE newest_sample_count IS NOT NULL
+        """;
+
+    /// <summary>
+    /// The sampled waits of <paramref name="queryIds"/> in the window, every (event type, event) a statement was seen in with its samples, keyed by query
+    /// id. A statement with no moved series is absent from the dictionary: the caller reads that as "no samples", never as an empty list of waits.
+    /// </summary>
+    public static async Task<Dictionary<long, List<StatementWait>>> GetStatementWaitsAsync(
+        NpgsqlDataSource postgres, int serverId, DateTime startUtc, DateTime endUtc, IReadOnlyCollection<long> queryIds,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(postgres);
+        ArgumentNullException.ThrowIfNull(queryIds);
+
+        var byQuery = new Dictionary<long, List<StatementWait>>();
+        if (queryIds.Count == 0)
+        {
+            return byQuery;
+        }
+
+        await using var command = postgres.CreateCommand(StatementWaitsSql);
+        command.CommandTimeout = StorageCommandDeadlines.McpReadSeconds;
+        command.Parameters.AddWithValue(serverId);
+        command.Parameters.AddWithValue(DateTime.SpecifyKind(startUtc, DateTimeKind.Unspecified));
+        command.Parameters.AddWithValue(DateTime.SpecifyKind(endUtc, DateTimeKind.Unspecified));
+        command.Parameters.AddWithValue(queryIds.ToArray());
+
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            var samples = reader.IsDBNull(3) ? 0 : reader.GetInt64(3);
+            if (samples <= 0)
+            {
+                continue;
+            }
+
+            var queryId = reader.GetInt64(2);
+            if (!byQuery.TryGetValue(queryId, out var list))
+            {
+                list = [];
+                byQuery[queryId] = list;
+            }
+
+            list.Add(new StatementWait(
+                reader.IsDBNull(0) ? null : reader.GetString(0),
+                reader.IsDBNull(1) ? null : reader.GetString(1),
+                samples));
+        }
+
+        return byQuery;
     }
 }
