@@ -88,15 +88,18 @@ WHERE server_id = $1
         await using var connection = await postgres.OpenConnectionAsync(StoreSessionNames.CollectorState, cancellationToken).ConfigureAwait(false);
         await using var command = new NpgsqlCommand(UpsertSql, connection);
         command.Parameters.AddWithValue(serverId);
-        command.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.Timestamp, seenUtc);
+        command.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.Timestamp, Naive(seenUtc));
         command.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.Text, state);
-        command.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.Timestamp, (object?)certificate?.NotBeforeUtc ?? DBNull.Value);
-        command.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.Timestamp, (object?)certificate?.NotAfterUtc ?? DBNull.Value);
+        command.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.Timestamp, certificate is null ? DBNull.Value : Naive(certificate.NotBeforeUtc));
+        command.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.Timestamp, certificate is null ? DBNull.Value : Naive(certificate.NotAfterUtc));
         command.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.Text, (object?)certificate?.Subject ?? DBNull.Value);
         command.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.Text, (object?)certificate?.Issuer ?? DBNull.Value);
         command.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.Text, (object?)certificate?.Thumbprint ?? DBNull.Value);
         await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
     }
+
+    /* The store's timestamp columns are naive UTC, and Npgsql refuses a Utc-kind value for them. */
+    private static DateTime Naive(DateTime utc) => DateTime.SpecifyKind(utc, DateTimeKind.Unspecified);
 
     /// <summary>The server's row, or null when none was written.</summary>
     public static async Task<Row?> ReadAsync(NpgsqlDataSource postgres, int serverId, CancellationToken cancellationToken)
