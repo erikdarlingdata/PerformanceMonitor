@@ -104,6 +104,7 @@ public sealed class PgDiskUsageTests
 }
 
 /// <summary>#12096, #12097: the collector's one statement, run on a real server.</summary>
+[Collection("live-postgres")]
 public sealed class PgDiskUsageLiveTests
 {
     [Fact]
