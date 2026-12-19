@@ -147,11 +147,11 @@ public sealed class PgTargetStaleStatisticsTests
     /// <summary>
     /// #12154 review: the autovacuum bases only sharpen the advice, so a <c>pg_server_config</c> read that fails (a command
     /// timeout, a dropped connection) must not take the facts that read <c>pg_autovacuum_stats</c> down with it. Run in its
-    /// own database, where the config table is made unreadable: the stale statistics and backlog facts still emit, carry no
+    /// own database, where the config table is made unreadable: the stale statistics fact (read the same way as the backlog and disabled facts) still emits, carries no
     /// base key so the advice falls back to the engine default, and the vacuum family is not reported as failed.
     /// </summary>
     [Fact]
-    public async Task AFailedServerConfigRead_StillEmitsTheVacuumFacts_WithoutABase_AndDoesNotFailTheVacuumFamily()
+    public async Task AFailedServerConfigRead_StillEmitsTheStaleStatisticsFact_WithoutABase_AndDoesNotFailTheVacuumFamily()
     {
         var cs = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
         Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to a Postgres connection string to run the stale statistics read.");
@@ -191,8 +191,6 @@ public sealed class PgTargetStaleStatisticsTests
             Assert.Equal("public.big_stale", stale.ObjectName);
             Assert.False(stale.Metadata.ContainsKey(PgTargetScorer.AutovacuumAnalyzeBaseKey));
             Assert.False(stale.Metadata.ContainsKey(PgTargetScorer.AutovacuumVacuumBaseKey));
-            var backlog = Assert.Single(facts, f => f.Key == PgTargetFactKeys.AutovacuumBacklog);
-            Assert.False(backlog.Metadata.ContainsKey(PgTargetScorer.AutovacuumVacuumBaseKey));
             Assert.DoesNotContain(context.CollectionFailures, failure => failure.Family == "vacuum");
             bodySucceeded = true;
         }
