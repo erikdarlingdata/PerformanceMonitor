@@ -144,6 +144,64 @@ public sealed class PgTargetStaleStatisticsTests
         }
     }
 
+    /// <summary>
+    /// #12154 review: the autovacuum bases only sharpen the advice, so a <c>pg_server_config</c> read that fails (a command
+    /// timeout, a dropped connection) must not take the facts that read <c>pg_autovacuum_stats</c> down with it. Run in its
+    /// own database, where the config table is made unreadable: the stale statistics and backlog facts still emit, carry no
+    /// base key so the advice falls back to the engine default, and the vacuum family is not reported as failed.
+    /// </summary>
+    [Fact]
+    public async Task AFailedServerConfigRead_StillEmitsTheVacuumFacts_WithoutABase_AndDoesNotFailTheVacuumFamily()
+    {
+        var cs = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to a Postgres connection string to run the stale statistics read.");
+
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(cs!, ct);
+        await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
+
+        var bodySucceeded = false;
+        try
+        {
+            await using (var connection = new NpgsqlConnection(scratch.ConnectionString))
+            {
+                await connection.OpenAsync(ct);
+                await PgTargetFactCollectorTests.RegisterServerAsync(connection, ServerId, ServerName, MonitoredEngineKind.Postgres, 18, ct);
+                var planted = DateTime.SpecifyKind(new DateTime(DateTime.UtcNow.Ticks - (DateTime.UtcNow.Ticks % TimeSpan.TicksPerMinute)), DateTimeKind.Unspecified).AddMinutes(-1);
+                for (var h = 0; h < 5; h++)
+                    await PlantAsync(connection, planted.AddHours(-4 + h), "big_stale", live: 10_000, mods: 5_000 + 1_000 * h, threshold: 1_050, analyzed: true, ct);
+
+                /* The read the bases make now raises 42P01 instead of returning rows. */
+                using var rename = new NpgsqlCommand("ALTER TABLE pg_server_config RENAME TO pg_server_config_unreadable", connection);
+                await rename.ExecuteNonQueryAsync(ct);
+            }
+
+            var windowEnd = DateTime.SpecifyKind(new DateTime(DateTime.UtcNow.Ticks - (DateTime.UtcNow.Ticks % TimeSpan.TicksPerMinute)), DateTimeKind.Unspecified).AddMinutes(-1);
+            var context = new AnalysisContext
+            {
+                ServerId = ServerId,
+                ServerName = ServerName,
+                TimeRangeStart = windowEnd.AddHours(-4),
+                TimeRangeEnd = windowEnd,
+                ServerUtcOffset = TimeSpan.Zero,
+            };
+            var facts = await new PgTargetFactCollector(postgres).CollectFactsAsync(context);
+
+            var stale = Assert.Single(facts, f => f.Key == PgTargetFactKeys.StaleStatistics);
+            Assert.Equal("public.big_stale", stale.ObjectName);
+            Assert.False(stale.Metadata.ContainsKey(PgTargetScorer.AutovacuumAnalyzeBaseKey));
+            Assert.False(stale.Metadata.ContainsKey(PgTargetScorer.AutovacuumVacuumBaseKey));
+            var backlog = Assert.Single(facts, f => f.Key == PgTargetFactKeys.AutovacuumBacklog);
+            Assert.False(backlog.Metadata.ContainsKey(PgTargetScorer.AutovacuumVacuumBaseKey));
+            Assert.DoesNotContain(context.CollectionFailures, failure => failure.Family == "vacuum");
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, (_, _) => Task.CompletedTask);
+        }
+    }
+
     [Fact]
     public async Task ATableWithNoRowsPastItsLineOrNeverAnalyzed_EmitsNoFact()
     {
