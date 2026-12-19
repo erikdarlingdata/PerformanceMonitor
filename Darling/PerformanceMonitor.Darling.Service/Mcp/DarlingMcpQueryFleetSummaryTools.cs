@@ -1115,7 +1115,7 @@ public sealed class DarlingMcpQueryFleetSummaryTools
         {
             var window = $"in the {hoursBack} hours ending {windowEnd:yyyy-MM-ddTHH:mm:ssZ}";
             var unbuiltSentence = read.UnbuiltServers > 0
-                ? $" {read.UnbuiltServers} server(s) are not in the hourly rollup yet and were read from their raw rows."
+                ? $" {read.UnbuiltServers} server(s) have not built the hourly rollup for the whole window yet: their hours older than the last {PgStatementFingerprintHourly.FleetTailHours} hours are left out until the first fill reaches them."
                 : string.Empty;
             if (read.RollupFirstHour is null)
             {
@@ -1147,7 +1147,8 @@ public sealed class DarlingMcpQueryFleetSummaryTools
             /* The rollup keeps whole hours, so the first partial hour is read whole. */
             window_start = McpHelpers.FormatUtcInstant(new DateTime(start.Year, start.Month, start.Day, start.Hour, 0, 0, DateTimeKind.Utc)),
             rollup_first_hour = McpHelpers.FormatUtcInstant(read.RollupFirstHour),
-            /* #12050: servers the first fill has not built. Their window is read from the raw rows, so they are in the entries, and the read is slower. */
+            /* #12050: servers whose rollup does not cover the whole window (the first fill builds newest hours first and is still on its way back). The read takes their built hours and
+               the last few hours from the raw rows, and leaves the older hours out, so their entries can be low until the fill reaches the window start. */
             servers_rollup_not_built = read.UnbuiltServers,
             source = "hourly",
             sources = new[] { PgStatementSource },

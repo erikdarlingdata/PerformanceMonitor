@@ -20,7 +20,8 @@ namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
 /// The PostgreSQL arm of <c>get_query_fleet_summary</c> (#12050): where one statement fingerprint runs across databases and servers, from
-/// <see cref="PgStatementFingerprintHourly"/> plus the raw rows of the hours it has not built.
+/// <see cref="PgStatementFingerprintHourly"/> plus the raw rows of the recent hours it has not built. A server whose older hours are not built yet is
+/// read for its built hours and its raw tail only, and counted in <see cref="PgFingerprintFleetResult.UnbuiltServers"/> (#12050).
 ///
 /// <para>The fingerprint is a lowercase UUID string (the first 16 bytes of a sha256) (<see cref="PgStatementFingerprint"/>). A SQL Server <c>query_hash</c> is <c>0x</c> and 16
 /// hex digits, so <see cref="IsFingerprint"/> cannot take one for the other.</para>
@@ -38,7 +39,7 @@ public static class DarlingPgFingerprintFleetReader
     private const string FingerprintRowsSql = PgStatementFingerprintHourly.FingerprintRowsSql;
     private const string WithheldSql = PgStatementFingerprintHourly.WithheldSql;
     private static readonly string SlowerDatabaseFleetRowsSql = PgStatementFingerprintHourly.SlowerDatabaseFleetRowsSql;
-    private const string UnbuiltServersSql = PgStatementFingerprintHourly.UnbuiltServersSql;
+    private static readonly string UnbuiltServersSql = PgStatementFingerprintHourly.UnbuiltServersSql;
 
     /// <summary>True when <paramref name="value"/> has the shape of a statement fingerprint (a lowercase UUID string).</summary>
     public static bool IsFingerprint(string value) => FingerprintShape.IsMatch(value);
@@ -49,7 +50,8 @@ public static class DarlingPgFingerprintFleetReader
 
     /// <summary>
     /// The rows (heaviest first), the window's activity with no fingerprint, the oldest hour the rollup starts at (NULL when it has built nothing),
-    /// and how many servers the rollup has not reached yet (#12050): their window is read from the raw rows, so they are in the rows, but slower.
+    /// and how many servers the rollup does not cover for the window yet (#12050): the hours of theirs that are not built and are older than the raw tail
+    /// are left out of the rows, so the count is what the answer left out.
     /// </summary>
     public sealed record PgFingerprintFleetResult(
         IReadOnlyList<PgFingerprintFleetRow> Rows, long WithheldCalls, long WithheldTotalExecTimeMs, DateTime? RollupFirstHour, int UnbuiltServers = 0);
@@ -90,6 +92,8 @@ public static class DarlingPgFingerprintFleetReader
         long unbuilt;
         await using (var command = new NpgsqlCommand(UnbuiltServersSql, connection, transaction) { CommandTimeout = StorageCommandDeadlines.McpReadSeconds })
         {
+            command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = from });
+            command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = to });
             unbuilt = Convert.ToInt64(await command.ExecuteScalarAsync(cancellationToken), System.Globalization.CultureInfo.InvariantCulture);
         }
 
@@ -140,7 +144,7 @@ public static class DarlingPgFingerprintFleetReader
     /// <see cref="ReadAsync"/> returns, across every server, and applies <see cref="PgFingerprintSignal.Evaluate"/> to them, so the answer and the
     /// tool's <c>slower_than_median_x</c> agree. The candidates and every entry come from ONE statement
     /// (<see cref="PgStatementFingerprintHourly.SlowerDatabaseFleetRowsSql"/>), so a pass over many servers costs one read each, not up to 101.
-    /// A server with no built rollup hour is read from its raw rows, as the fleet tool reads it.
+    /// A server with no built rollup hour is read from its raw tail only, as the fleet tool reads it.
     /// </summary>
     public static async Task<IReadOnlyList<PgSlowerDatabase>> ReadSlowerDatabasesAsync(
         NpgsqlDataSource postgres, int serverId, DateTime start, DateTime end, CancellationToken cancellationToken)
