@@ -98,6 +98,64 @@ public sealed class PgHostMountLowTests
         Assert.Contains("tablespace", advice.Investigation, StringComparison.Ordinal);
     }
 
+    /// <summary>#12186: an NFS or CIFS backup share is nobody's pg_wal, so a full one is not a warning with the pg_wal advice. A tablespace on it is the operator's choice and is graded.</summary>
+    [Theory]
+    [InlineData("nfs")]
+    [InlineData("nfs4")]
+    [InlineData("cifs")]
+    [InlineData("smb3")]
+    [InlineData("smbfs")]
+    public void ANetworkShareAtNinetyFivePercent_IsIgnored_UnlessATablespaceLivesOnIt(string fs)
+    {
+        var disks = PgTargetHostMounts.Parse(Disks(("/data", "ext4", 100, 50), ("/mnt/backup", fs, 200, 10)));
+
+        Assert.Null(PgTargetHostMounts.ToFact(disks, "/data", NoTablespaces, ServerId));
+
+        var withTablespace = new List<(string Name, string Location)> { ("archive", "/mnt/backup/pg") };
+        var fact = PgTargetHostMounts.ToFact(disks, "/data", withTablespace, ServerId)!;
+        Assert.Equal("/mnt/backup (tablespace archive)", fact.ObjectName);
+        Assert.True(PgTargetScorer.ScoreBase(fact) > 0);
+    }
+
+    [Fact]
+    public void BootAtNinetyFivePercent_IsIgnored_AndSoIsTheEfiPartition()
+    {
+        var disks = PgTargetHostMounts.Parse(Disks(("/", "ext4", 100, 50), ("/boot", "ext4", 1, 0), ("/boot/efi", "vfat", 1, 0)));
+
+        Assert.Null(PgTargetHostMounts.ToFact(disks, "/", NoTablespaces, ServerId));
+
+        /* A volume that only starts like /boot is a real mount. */
+        var lookalike = PgTargetHostMounts.Parse(Disks(("/", "ext4", 100, 50), ("/bootdata", "ext4", 10, 0)));
+        Assert.NotNull(PgTargetHostMounts.ToFact(lookalike, "/", NoTablespaces, ServerId));
+    }
+
+    /// <summary>#12186: in a container /etc/hosts and /etc/resolv.conf are bind mounts of the data volume's file system, so they read the data directory's bytes and are the same finding as PG_HOST_DISK_LOW.</summary>
+    [Fact]
+    public void ABindMountWithTheDataDirectorysBytes_IsNotASecondFinding_EvenWhenTheDataMountIsNotListed()
+    {
+        var listed = PgTargetHostMounts.Parse(Disks(("/var/lib/postgresql/data", "ext4", 100, 3), ("/etc/hosts", "ext4", 100, 3), ("/etc/resolv.conf", "ext4", 100, 3)));
+        Assert.Null(PgTargetHostMounts.ToFact(listed, "/var/lib/postgresql/data", NoTablespaces, ServerId));
+
+        /* The data directory sits on the container's overlay root, which the collector no longer lists: its reading comes from the stored data_dir_* columns. */
+        var unlisted = PgTargetHostMounts.Parse(Disks(("/etc/hosts", "ext4", 100, 3), ("/pgwal", "xfs", 50, 2)));
+        var fact = PgTargetHostMounts.ToFact(unlisted, "/", NoTablespaces, ServerId, 100.0 * GiB, 3.0 * GiB)!;
+        Assert.Equal("/pgwal", fact.ObjectName);
+        Assert.Equal(1, fact.Metadata[PgTargetAdvice.HostMountsGradedKey]);
+    }
+
+    [Fact]
+    public void MountsThatAreOneFileSystem_CollapseToTheShortestPath_AndNameTheOthers()
+    {
+        var disks = PgTargetHostMounts.Parse(Disks(("/", "ext4", 200, 150), ("/srv/pg/wal/deeper", "xfs", 50, 2), ("/srv/pg", "xfs", 50, 2), ("/mnt/alias", "xfs", 50, 2)));
+        var tablespaces = new List<(string Name, string Location)> { ("ts", "/srv/pg/wal/deeper/ts") };
+
+        var fact = PgTargetHostMounts.ToFact(disks, "/", tablespaces, ServerId)!;
+
+        Assert.Equal("/srv/pg (tablespace ts) (also /mnt/alias, /srv/pg/wal/deeper)", fact.ObjectName);
+        Assert.Equal(1, fact.Metadata[PgTargetAdvice.HostMountsGradedKey]);
+        Assert.Equal(1, fact.Metadata[PgTargetAdvice.HostMountsLowKey]);
+    }
+
     private static async Task<(NpgsqlConnection Connection, ScratchPostgres Scratch, AnalysisContext Context, DateTime Now)> OpenAsync(string cs, System.Threading.CancellationToken ct)
     {
         var scratch = await ScratchPostgres.CreateAsync(cs, ct);

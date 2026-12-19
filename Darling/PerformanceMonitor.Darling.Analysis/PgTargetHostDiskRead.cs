@@ -85,7 +85,9 @@ LIMIT 1";
     public const string PgTargetHostMountsSql = @"
 SELECT
     w.data_dir_mount,
-    w.disks
+    w.disks,
+    w.data_dir_total_bytes,
+    w.data_dir_free_bytes
 FROM pg_host_stats AS w
 WHERE w.server_id = $1
 AND   w.collection_time >= $2
@@ -104,6 +106,8 @@ LIMIT 1";
     {
         string? dataDirMount = null;
         string? disks = null;
+        double? dataTotal = null;
+        double? dataFree = null;
         try
         {
             await using var connection = await _postgres.OpenConnectionAsync(StoreSessionNames.AnalysisFacts, context.CancellationToken);
@@ -116,6 +120,8 @@ LIMIT 1";
             {
                 dataDirMount = reader.IsDBNull(0) ? null : reader.GetString(0);
                 disks = reader.IsDBNull(1) ? null : reader.GetString(1);
+                dataTotal = reader.IsDBNull(2) ? null : Convert.ToDouble(reader.GetValue(2));
+                dataFree = reader.IsDBNull(3) ? null : Convert.ToDouble(reader.GetValue(3));
             }
         }
         catch (Exception ex) when (!AnalysisShutdown.IsExpectedAbandon(ex, context.CancellationToken))
@@ -151,7 +157,7 @@ LIMIT 1";
                     $"The host's mount list is full at {PgHostStatsCollector.MaxDisks} mounts, largest first, so a small volume past the cap is not graded.");
             }
 
-            if (PgTargetHostMounts.ToFact(mounts, dataDirMount, tablespaces, context.ServerId) is { } fact)
+            if (PgTargetHostMounts.ToFact(mounts, dataDirMount, tablespaces, context.ServerId, dataTotal, dataFree) is { } fact)
                 facts.Add(fact);
         }
         catch (Exception ex) when (!AnalysisShutdown.IsExpectedAbandon(ex, context.CancellationToken))
@@ -197,17 +203,20 @@ public static class PgTargetHostMounts
     /// <summary>One entry of the stored <c>disks</c> list.</summary>
     public sealed record Mount(string Path, string? FsType, double TotalBytes, double FreeBytes);
 
-    /// <summary>File system types that are never a volume PostgreSQL writes to: images and snaps read 100 % full by design, and the rest are not storage.</summary>
-    private static readonly HashSet<string> s_notRealFileSystems = new(StringComparer.OrdinalIgnoreCase)
-    {
-        "squashfs", "iso9660", "udf", "tmpfs", "devtmpfs", "overlay", "proc", "sysfs", "cgroup", "cgroup2", "devpts", "autofs", "nsfs", "ramfs",
-    };
+    /// <summary>File system types that are never a volume PostgreSQL writes to: the collector's own list, which its query already drops before its mount cap (#12186).</summary>
+    private static readonly HashSet<string> s_notRealFileSystems = new(PgHostStatsCollector.NotRealFileSystems, StringComparer.OrdinalIgnoreCase);
 
-    /// <summary>True for a file system that can hold data. An entry with no type is graded: a type the extension did not report is not evidence of a pseudo file system.</summary>
-    public static bool IsRealFileSystem(string? fsType) =>
-        string.IsNullOrEmpty(fsType)
-        || !(s_notRealFileSystems.Contains(fsType) || fsType.StartsWith("fuse.", StringComparison.OrdinalIgnoreCase)
-             || fsType.Equals("fuse", StringComparison.OrdinalIgnoreCase));
+    /// <summary>
+    /// Network shares are somebody's backup or archive target and not the host's own storage, and a full one does not take the server down with a PANIC (#12186). They are
+    /// graded only when a tablespace lives on them, which is the operator's choice.
+    /// </summary>
+    private static readonly HashSet<string> s_networkFileSystems = new(StringComparer.OrdinalIgnoreCase) { "nfs", "nfs4", "cifs", "smb3", "smbfs" };
+
+    /// <summary>The boot partitions fill with old kernels and are never written to by PostgreSQL, unless a tablespace was put there (#12186).</summary>
+    private static readonly HashSet<string> s_bootPaths = new(StringComparer.Ordinal) { "/boot", "/boot/efi" };
+
+    private static bool IsNetworkOrBoot(Mount m) =>
+        (!string.IsNullOrEmpty(m.FsType) && s_networkFileSystems.Contains(m.FsType)) || s_bootPaths.Contains(Normalize(m.Path));
 
     /// <summary>The collector's own path normalization (PgHostStatsCollector): forward slashes, lower case, no trailing slash, so a root mount is the empty string.</summary>
     public static string Normalize(string path) => path.Replace('\\', '/').ToLowerInvariant().TrimEnd('/');
@@ -234,17 +243,20 @@ public static class PgTargetHostMounts
 
     /// <summary>
     /// The fact for the mounts, or null when no real mount other than the data directory's has a reading. Tablespaces are named on the mount whose point is the
-    /// longest prefix of their location, over every listed mount.
+    /// longest prefix of their location, over every listed mount. A mount that reads the same total and free bytes as the data directory's in the same sample is the
+    /// same file system (a container's bind mount of /etc/hosts), so it is not a second finding. Other mounts that are one file system collapse to the shortest path
+    /// and name the rest. <paramref name="dataTotal"/> and <paramref name="dataFree"/> are the data directory reading, which the list may not carry when its mount is
+    /// a pseudo file system (#12186).
     /// </summary>
-    public static Fact? ToFact(IReadOnlyList<Mount> mounts, string? dataDirMount, IReadOnlyList<(string Name, string Location)> tablespaces, int serverId)
+    public static Fact? ToFact(IReadOnlyList<Mount> mounts, string? dataDirMount, IReadOnlyList<(string Name, string Location)> tablespaces, int serverId,
+        double? dataTotal = null, double? dataFree = null)
     {
         var dataNorm = dataDirMount is null ? null : Normalize(dataDirMount);
-        var graded = mounts
-            .Where(m => IsRealFileSystem(m.FsType) && (dataNorm is null || Normalize(m.Path) != dataNorm))
-            .OrderBy(m => m.FreeBytes / m.TotalBytes)
-            .ThenBy(m => m.Path, StringComparer.Ordinal)
-            .ToList();
-        if (graded.Count == 0) return null;
+        if (dataNorm is not null && (dataTotal is null || dataFree is null) && mounts.FirstOrDefault(m => Normalize(m.Path) == dataNorm) is { } dataEntry)
+        {
+            dataTotal = dataEntry.TotalBytes;
+            dataFree = dataEntry.FreeBytes;
+        }
 
         var holders = new Dictionary<string, List<string>>(StringComparer.Ordinal);
         foreach (var (name, location) in tablespaces)
@@ -256,29 +268,50 @@ public static class PgTargetHostMounts
             names.Add(name);
         }
 
-        string Label(Mount m) => holders.TryGetValue(m.Path, out var names) && names.Count > 0
-            ? $"{m.Path} (tablespace {string.Join(", ", names.Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal))})"
-            : m.Path;
+        var candidates = mounts
+            .Where(m => IsRealFileSystem(m.FsType) && (dataNorm is null || Normalize(m.Path) != dataNorm))
+            .Where(m => !(dataTotal is { } dt && dataFree is { } df && m.TotalBytes == dt && m.FreeBytes == df))
+            .Where(m => !IsNetworkOrBoot(m) || holders.ContainsKey(m.Path))
+            .ToList();
 
-        var low = graded.Where(m => m.FreeBytes / m.TotalBytes < PgTargetScorer.LocalStorageLowFreeShare).ToList();
+        /* One entry per file system: the shortest path keeps it, the others are named on it. */
+        var graded = candidates
+            .GroupBy(m => (m.TotalBytes, m.FreeBytes))
+            .Select(g => g.OrderBy(m => Normalize(m.Path).Length).ThenBy(m => m.Path, StringComparer.Ordinal).ToList())
+            .OrderBy(g => g[0].FreeBytes / g[0].TotalBytes)
+            .ThenBy(g => g[0].Path, StringComparer.Ordinal)
+            .ToList();
+        if (graded.Count == 0) return null;
+
+        string Label(List<Mount> fileSystem)
+        {
+            var names = fileSystem.SelectMany(m => holders.TryGetValue(m.Path, out var held) ? held : []).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToList();
+            var label = names.Count > 0 ? $"{fileSystem[0].Path} (tablespace {string.Join(", ", names)})" : fileSystem[0].Path;
+            return fileSystem.Count > 1 ? $"{label} (also {string.Join(", ", fileSystem.Skip(1).Select(m => m.Path))})" : label;
+        }
+
+        int Holding(List<Mount> fileSystem) =>
+            fileSystem.SelectMany(m => holders.TryGetValue(m.Path, out var held) ? held : []).Distinct(StringComparer.Ordinal).Count();
+
+        var low = graded.Where(g => g[0].FreeBytes / g[0].TotalBytes < PgTargetScorer.LocalStorageLowFreeShare).ToList();
         var subject = graded[0];
         var fact = new Fact
         {
             Source = PgTargetSources.KernelSource,
             Key = PgTargetFactKeys.HostMountLow,
-            Value = subject.FreeBytes,
+            Value = subject[0].FreeBytes,
             ServerId = serverId,
             ObjectName = Label(subject),
         };
-        fact.Metadata[PgTargetScorer.LocalStorageTotalBytesKey] = subject.TotalBytes;
-        fact.Metadata[PgTargetAdvice.HostMountHoldersKey] = holders.TryGetValue(subject.Path, out var held) ? held.Count : 0;
+        fact.Metadata[PgTargetScorer.LocalStorageTotalBytesKey] = subject[0].TotalBytes;
+        fact.Metadata[PgTargetAdvice.HostMountHoldersKey] = Holding(subject);
         fact.Metadata[PgTargetAdvice.HostMountsGradedKey] = graded.Count;
         fact.Metadata[PgTargetAdvice.HostMountsLowKey] = low.Count;
         foreach (var m in low.Take(FactRanked.MaxObjects))
         {
             fact.Ranked.Add(new RankedObject(
-                Label(m), null, m.FreeBytes,
-                new Dictionary<string, double> { [PgTargetScorer.LocalStorageTotalBytesKey] = m.TotalBytes }));
+                Label(m), null, m[0].FreeBytes,
+                new Dictionary<string, double> { [PgTargetScorer.LocalStorageTotalBytesKey] = m[0].TotalBytes }));
         }
 
         return fact;

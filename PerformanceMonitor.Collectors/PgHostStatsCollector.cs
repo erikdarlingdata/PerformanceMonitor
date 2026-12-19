@@ -9,6 +9,7 @@
 using System;
 using System.Collections.Generic;
 using System.Data.Common;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -48,6 +49,14 @@ public sealed class PgHostStatsCollector : PostgresCollectorDefinitionBase<PgHos
 
     /// <summary>The most mounts the <c>disks</c> array lists.</summary>
     public const int MaxDisks = 32;
+
+    /// <summary>
+    /// File system types that are never a volume PostgreSQL writes to: images and snaps read 100 % full by design, the rest are not storage (#12186). One list for both
+    /// readers: the query drops them before <see cref="MaxDisks"/> cuts the list (every Docker container overlay reports the root file system's size, so with 32 or more
+    /// containers a small pg_wal volume would fall off the list), and the mount grading drops them again. <c>fuse</c> and <c>fuse.*</c> are dropped by prefix on both sides.
+    /// </summary>
+    public static IReadOnlyList<string> NotRealFileSystems { get; } =
+        ["squashfs", "iso9660", "udf", "tmpfs", "devtmpfs", "overlay", "proc", "sysfs", "cgroup", "cgroup2", "devpts", "autofs", "nsfs", "ramfs"];
 
     /// <param name="CpuBusyPercent">Percent of the sample the processors were busy, I/O wait counted as idle. NULL when the extension returned no CPU row.</param>
     /// <param name="CpuIowaitPercent">Percent of the sample spent waiting on I/O. NULL on Windows, which does not report it.</param>
@@ -129,7 +138,10 @@ SELECT
                 'mount', x.mount, 'fs_type', x.file_system_type,
                 'total_bytes', x.total_space, 'used_bytes', x.used_space, 'free_bytes', x.free_space)
             ORDER BY x.total_space DESC, x.mount)::text
-       FROM (SELECT * FROM disks ORDER BY total_space DESC, mount LIMIT @@MAXDISKS@@) AS x)                 AS disks
+       FROM (SELECT * FROM disks
+             WHERE coalesce(lower(file_system_type), '') NOT IN (@@PSEUDOFS@@)
+               AND coalesce(lower(file_system_type), '') !~ '^fuse([.]|$)'
+             ORDER BY total_space DESC, mount LIMIT @@MAXDISKS@@) AS x)                 AS disks
 FROM cpu
 CROSS JOIN info
 CROSS JOIN mem
@@ -175,7 +187,8 @@ LEFT JOIN LATERAL
     /// <summary>The statement with the extension's schema spliced in, for the live test that runs it against a server.</summary>
     internal static string BuildQueryText(string extensionSchema) => QueryText
         .Replace("@@S@@", extensionSchema, StringComparison.Ordinal)
-        .Replace("@@MAXDISKS@@", MaxDisks.ToString(System.Globalization.CultureInfo.InvariantCulture), StringComparison.Ordinal);
+        .Replace("@@MAXDISKS@@", MaxDisks.ToString(System.Globalization.CultureInfo.InvariantCulture), StringComparison.Ordinal)
+        .Replace("@@PSEUDOFS@@", string.Join(", ", NotRealFileSystems.Select(t => "'" + t + "'")), StringComparison.Ordinal);
 
     public override IReadOnlyList<CollectorColumn> PayloadColumns { get; } = new[]
     {
