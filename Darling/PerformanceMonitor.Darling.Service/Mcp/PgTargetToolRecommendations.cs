@@ -69,6 +69,12 @@ internal static class PgTargetToolRecommendations
         [
             new("get_pg_sequence_capacity", "Every sequence and key column by percent used, with the days left at the recent rate and the grant for one the monitoring role cannot read"),
         ],
+        /* #12099: get_pg_standby_stats is named in the advice text and not listed on this row: a recommendation adds it to the /core closure, which would then pass the ruled 70 to 90 band. */
+        [PgTargetFactKeys.StandbyStalled] =
+        [
+            new("get_pg_replication_stats", "The primary's view of the same standby, which keeps reading streaming while a paused replay applies nothing"),
+            new("get_pg_server_config", "max_standby_streaming_delay and hot_standby_feedback, which decide how long replay waits for a query and whether it cancels it"),
+        ],
         [PgTargetFactKeys.JitShare] =
         [
             new("get_pg_top_queries", "jit_time_ms and jit_pct_of_exec_time for each statement in the window, to see which ones compile"),

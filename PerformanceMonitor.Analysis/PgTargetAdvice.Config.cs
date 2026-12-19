@@ -47,6 +47,7 @@ public static partial class PgTargetAdvice
             PgTargetFactKeys.SequenceHeadroom => ComposeSequenceHeadroom(factsByKey),
             PgTargetFactKeys.PendingRestart => ComposePendingRestart(factsByKey),
             PgTargetFactKeys.JitShare => ComposeJitShare(factsByKey),
+            PgTargetFactKeys.StandbyStalled => ComposeStandbyStalled(factsByKey),
             PgTargetFactKeys.SubscriptionStalled => ComposeSubscriptionStalled(factsByKey),
             PgTargetFactKeys.InvalidIndex => ComposeInvalidIndex(factsByKey),
             PgTargetFactKeys.WalDirectoryGrowth => ComposeWalDirectoryGrowth(factsByKey),
@@ -54,6 +55,40 @@ public static partial class PgTargetAdvice
             PgTargetFactKeys.ReplicationSlotHeadroom => ComposeCapacityHeadroom(PgTargetFactKeys.ReplicationSlotHeadroom, factsByKey),
             _ => null,
         };
+    }
+
+    /// <summary>The fact metadata keys <see cref="ComposeStandbyStalled"/> reads (#12099). <c>StandbyStalledFinding</c> in the service-side analysis project stamps the fact with them.</summary>
+    public const string StandbyReceiverNotStreamingKey = "receiver_not_streaming";
+    public const string StandbyReplayPausedKey = "replay_paused";
+    public const string StandbyReplayLaggingKey = "replay_lagging";
+    public const string StandbyReplayLagSecondsKey = "replay_lag_seconds";
+
+    private static AdviceBlock ComposeStandbyStalled(IReadOnlyDictionary<string, Fact> facts)
+    {
+        facts.TryGetValue(PgTargetFactKeys.StandbyStalled, out var fact);
+        bool Holds(string key) => fact is not null && fact.Metadata.TryGetValue(key, out var v) && v > 0;
+        var notStreaming = Holds(StandbyReceiverNotStreamingKey);
+        var paused = Holds(StandbyReplayPausedKey);
+        var lagging = Holds(StandbyReplayLaggingKey);
+        var seconds = fact is not null && fact.Metadata.TryGetValue(StandbyReplayLagSecondsKey, out var s) ? s : (double?)null;
+
+        var causes = new List<string>();
+        if (notStreaming) causes.Add("its WAL receiver is not streaming");
+        if (paused) causes.Add("WAL replay is paused");
+        if (lagging) causes.Add("received WAL has waited " + (seconds is { } age ? $"about {Math.Round(age).ToString("0", CultureInfo.InvariantCulture)} seconds" : "a long time") + " to be replayed");
+        var cause = causes.Count == 0 ? "it is not replaying" : string.Join(" and ", causes);
+
+        return new AdviceBlock(
+            Headline: $"A standby has stopped replaying: {cause}",
+            Investigation:
+                "A standby can look healthy from the primary while it applies nothing: a paused replay leaves the receiver streaming, so pg_stat_replication still reads streaming. " +
+                "Read get_pg_standby_stats for the receiver status, the pause state, the replay lag in bytes and seconds, and the queries recovery cancelled. " +
+                "Seconds behind also grows on a primary with no writes, so it counts here only while received WAL is waiting to be replayed.",
+            Remediation:
+                (paused ? "Resume replay with pg_wal_replay_resume() if the pause was not intended. " : string.Empty) +
+                (notStreaming ? "Check the standby's log for why the receiver stopped, the network path to the primary, and that the primary still has the WAL it needs (a replication slot, or wal_keep_size). " : string.Empty) +
+                (lagging ? "If queries on the standby keep cancelling or delaying replay, see the conflict counts in get_pg_standby_stats and the settings max_standby_streaming_delay and hot_standby_feedback. " : string.Empty) +
+                "Counter-objective: hot_standby_feedback stops cancels but holds back vacuum on the primary.");
     }
 
     private static AdviceBlock ComposeJitShare(IReadOnlyDictionary<string, Fact> facts)
