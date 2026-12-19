@@ -1607,6 +1607,36 @@ public partial class ViewerServerTab
             ClearedRows.Slot(rows.Count - current.Count)));
 
         await LoadPgReplicationStatsAsync(startUtc, endUtc, timer);
+        await LoadPgSubscriptionsAsync(startUtc, endUtc, timer);
+    }
+
+    /// <summary>
+    /// The subscriber side of logical replication (#12101), beneath the standbys grid: each subscription's state, lag and the errors that accrued in the window.
+    /// A server with no subscription is the common case and the note says so. The collector runs every five minutes on a server that is not an Aurora target.
+    /// </summary>
+    private async Task LoadPgSubscriptionsAsync(DateTime startUtc, DateTime endUtc, ViewerLoadTimer? timer = null)
+    {
+        if (PgCollectorIsGatedOff("pg_subscription_stats"))
+        {
+            PgSubscriptionsGrid.ItemsSource = null;
+            ShowNote(PgSubscriptionsNote, PanelNoteParts("pg_subscription_stats", 0, string.Empty, string.Empty));
+            return;
+        }
+
+        var stored = await Timed(timer, "PostgreSQL subscriptions read", _dataService.GetPgSubscriptionsAsync(_server.ServerId, startUtc, endUtc));
+        var rows = PgDisplay.Subscriptions(stored);
+
+        ClientStep(timer, "PostgreSQL subscriptions grid build", () => PgSubscriptionsGrid.ItemsSource = rows);
+
+        var stalled = rows.Count(r => r.IsStalled);
+        ShowNote(PgSubscriptionsNote, rows.Count == 0
+            ? PanelNoteParts("pg_subscription_stats", 0,
+                "This server has no logical replication subscription in this window.",
+                "This server has no logical replication subscription in this window, so there is no subscriber to fall behind. Zero rows is the healthy answer here, not a missing read.")
+            : new PanelNoteText($"{CountText.Plural(rows.Count, "subscription")}, {stalled} with no apply worker or with errors in the window"
+              + (stalled == 0 ? "" : " (tinted, listed first)")
+              + ". Errors are counted across the window from the cumulative counters, and a blank error cell is a server older than PostgreSQL 15, which has no counters: unknown, not zero. "
+              + "A disabled subscription is its owner's choice and is not flagged unless it logged errors.", null));
     }
 
     /// <summary>

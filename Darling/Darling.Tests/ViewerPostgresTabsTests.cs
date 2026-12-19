@@ -457,7 +457,7 @@ public sealed class ViewerPostgresTabsTests
            PLACED on the Storage tab (the placement census above has no exemption path, deliberately) and the
            tab's note tells the operator it is collected and not yet drawn; PgRegistryPanelPlacementTests carries
            the matching entry. Both come off in the panel's PR. */
-        var placedNotDrawn = new HashSet<string>(StringComparer.Ordinal) { "pg_database_size_stats", "pg_subscription_stats" }; /* #12101: pg_subscription_stats is read by get_pg_subscriptions and drawn on the web Replication tab, and the WPF Viewer draws no panel for it yet. */
+        var placedNotDrawn = new HashSet<string>(StringComparer.Ordinal) { "pg_database_size_stats" };
 
         var unasked = ViewerPostgresTabs.All
             .SelectMany(t => t.Collectors)

@@ -101,8 +101,8 @@ public static partial class PgTargetAdvice
             /* #12050: a measured symptom of statement timing on the queries source, so it has its own composer and not the config one. */
             PgTargetFactKeys.SlowerDatabase
                 => ComposeSlowerDatabase(factsByKey),
-            /* #12052, #12054: sequence headroom and the JIT share are PG_ keys on the config source (no CONFIG_PG_ prefix, so audit_config lists no setting row for them), composed beside the eviction card. */
-            PgTargetFactKeys.SequenceHeadroom or PgTargetFactKeys.JitShare
+            /* #12052, #12054, #12101: sequence headroom, the JIT share and a stalled subscription are PG_ keys on the config source (no CONFIG_PG_ prefix, so audit_config lists no setting row for them), composed beside the eviction card. */
+            PgTargetFactKeys.SequenceHeadroom or PgTargetFactKeys.JitShare or PgTargetFactKeys.SubscriptionStalled
                 => ComposeConfig(rootFactKey, factsByKey),
             _ when rootFactKey.StartsWith(PgTargetFactKeys.ConfigPrefix, StringComparison.Ordinal)
                 => ComposeConfig(rootFactKey, factsByKey),
