@@ -44,8 +44,8 @@ public sealed class PgTlsCertificateExpiryTests
     [Theory]
     [InlineData(40.0, false, 0.0)]
     [InlineData(20.0, false, 0.6)]
-    [InlineData(5.0, false, 1.0)]
-    [InlineData(-2.0, false, 1.0)]
+    [InlineData(5.0, false, 1.5)]
+    [InlineData(-2.0, false, 1.5)]
     [InlineData(5.0, true, 0.0)]
     public void TheDaysLeft_Grade_ClearWarningCriticalExpiredAndStale(double days, bool stale, double expected) =>
         Assert.Equal(expected, PgTargetScorer.ScoreBase(Fact(days, stale)));

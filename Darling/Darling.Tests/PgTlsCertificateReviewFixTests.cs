@@ -147,7 +147,7 @@ public sealed class PgTlsCertificateReviewFixTests
     [Fact]
     public void ACertificateThatStartsInTheFuture_GradesCritical_AndTheBlockSaysNotYetValid()
     {
-        Assert.Equal(1.0, PgTargetScorer.ScoreBase(Fact(200, notYetValid: true)));
+        Assert.Equal(PgTargetScorer.TlsCertCriticalScore, PgTargetScorer.ScoreBase(Fact(200, notYetValid: true)));
         Assert.Equal(0.0, PgTargetScorer.ScoreBase(Fact(200, notYetValid: false)));
 
         var advice = PgTargetAdvice.Compose(
@@ -301,43 +301,50 @@ public sealed class PgTlsCertificateReviewFixTests
     }
 
     /// <summary>
-    /// Item 7: the finding of the certificate fact reaches the sender through the analysis notification service. A finding at the severity the scorer
-    /// gives a certificate within seven days (1.0) is sent when analysis.notify_severity is at or below it and the uncorroborated route is page, and
-    /// held back at the 1.5 notify default, the same gates every analysis finding meets.
+    /// #12189 alert: the finding of the certificate fact goes through the real routing gate and the analysis notification service at the shipped settings
+    /// (notify bar 1.5, uncorroborated route digest). An expired certificate, one not yet valid and one 5 days from expiry page, because client connections
+    /// fail. One 20 days out is the 30-day warning and stays in the digest, and so does the warning when an operator lowers the notify bar under its score.
     /// </summary>
-    [Fact]
-    public async Task ACertificateFinding_ReachesTheSender_WhenItsSeverityClearsTheNotifyThreshold()
+    [Theory]
+    [InlineData(-2.0, false, 1)]
+    [InlineData(200.0, true, 1)]
+    [InlineData(5.0, false, 1)]
+    [InlineData(20.0, false, 0)]
+    public async Task ACertificateFinding_PagesAtDefaultSettings_OnlyWhenConnectionsFail(double days, bool notYetValid, int expectedPages)
     {
-        var critical = PgTargetScorer.ScoreBase(Fact(5, notYetValid: false));
-        Assert.Equal(1.0, critical);
+        var severity = PgTargetScorer.ScoreBase(Fact(days, notYetValid));
 
-        static AnalysisFinding Finding(double severity) => new()
+        static AnalysisFinding Finding(double severity, double days) => new()
         {
             ServerId = 1, ServerName = "PG01", Category = "pg_kernel", StoryPath = "PG_TLS_CERT_EXPIRY", StoryPathHash = "tlscert000000001",
-            IncidentId = string.Empty, Severity = severity, Confidence = 1.0, FactCount = 1, RootFactKey = PgTargetFactKeys.TlsCertificateExpiry, RootFactValue = 5,
+            IncidentId = string.Empty, Severity = severity, Confidence = 0.2, FactCount = 1, RootFactKey = PgTargetFactKeys.TlsCertificateExpiry, RootFactValue = days,
             TimeRangeStart = new DateTime(2026, 12, 19, 1, 0, 0, DateTimeKind.Utc), TimeRangeEnd = new DateTime(2026, 12, 19, 2, 0, 0, DateTimeKind.Utc),
         };
 
-        async Task<int> DeliveredAsync(double notifySeverity)
+        async Task<int> DeliveredAsync(double? notifySeverity)
         {
             using var endpoint = new CapturingWebhookEndpoint();
             var config = new DarlingConfig();
             config.Webhooks.GenericUrl = endpoint.Url;
-            config.Analysis.NotifySeverity = notifySeverity;
-            /* A certificate is one fact with nothing corroborating it, which the default route sends to the digest and not to a page. */
-            config.Analysis.UncorroboratedRoute = "page";
+            if (notifySeverity is { } bar) config.Analysis.NotifySeverity = bar;
             var settings = new DarlingAlertSettings(config);
             var sender = new DarlingFindingAlertSender(
                 settings, new DiscardingHistoryStore(),
                 new WebhookAlertService(settings, DarlingAlertDeliverer.Branding, NullLogger<WebhookAlertService>.Instance, new DiscardingHistoryStore()),
                 NullLogger.Instance);
             var notifier = new AnalysisNotificationService(sender, settings, f => f.ServerId.ToString(), NullLogger<AnalysisNotificationService>.Instance);
-            await notifier.NotifyAsync([Finding(critical)]);
+            await notifier.NotifyAsync([Finding(severity, days)]);
             await notifier.FlushPendingAsync();
             return endpoint.Bodies.Count;
         }
 
-        Assert.Equal(1, await DeliveredAsync(0.5));
-        Assert.Equal(0, await DeliveredAsync(1.5));
+        Assert.Equal(expectedPages, await DeliveredAsync(null));
+
+        var route = FindingRouting.Classify(Finding(severity, days), FindingRoute.Digest, 0.5).Route;
+        var persisted = FindingRouting.ClassifyPersisted(PgTargetFactKeys.TlsCertificateExpiry, 0.2, 1, FindingRoute.Digest, severity, 0.5, null).Route;
+        Assert.Equal(expectedPages == 1 ? FindingRoute.Page : FindingRoute.Digest, route);
+        Assert.Equal(route, persisted);
+        /* A lowered notify bar lets the 30-day warning reach the gate, and it still does not page. */
+        Assert.Equal(expectedPages, await DeliveredAsync(0.5));
     }
 }

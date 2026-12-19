@@ -118,9 +118,14 @@ public static partial class PgTargetScorer
        repeated (every collection cycle that opens a connection renews it), so it grades 0 and the fact says it is stale. */
     public const double TlsCertStaleHours = 48.0;
 
+    /* unmeasured: chosen, not measured. The score of the three states that fail client connections (expired, not yet valid, within TlsCertCriticalDays):
+       the shipped notify bar (analysis.notify_severity 1.5), so they page at default settings. The 30-day warning scores 0.6 and stays in the digest.
+       FindingRouting reads this to let only these states past the lone-fact gate (#12189). */
+    public const double TlsCertCriticalScore = 1.5;
+
     /// <summary>
-    /// <c>PG_TLS_CERT_EXPIRY</c> (#12189): 0 beyond <see cref="TlsCertWarnDays"/> or when the reading is stale, 1.0 when <c>NotBefore</c> is still ahead, 0.6 from the warning bar, 1.0 from
-    /// <see cref="TlsCertCriticalDays"/> and once expired. Stamps <c>threshold_lineage = 0</c>, both bars are chosen.
+    /// <c>PG_TLS_CERT_EXPIRY</c> (#12189): 0 beyond <see cref="TlsCertWarnDays"/> or when the reading is stale, <see cref="TlsCertCriticalScore"/> when <c>NotBefore</c> is still ahead,
+    /// 0.6 from the warning bar, <see cref="TlsCertCriticalScore"/> from <see cref="TlsCertCriticalDays"/> and once expired. Stamps <c>threshold_lineage = 0</c>, both bars are chosen.
     /// </summary>
     private static double ScoreTlsCertificateExpiry(Fact fact)
     {
