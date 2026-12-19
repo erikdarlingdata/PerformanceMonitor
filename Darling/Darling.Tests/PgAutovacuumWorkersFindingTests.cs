@@ -218,7 +218,7 @@ public sealed class PgAutovacuumWorkersFindingTests
             return fact;
         }
 
-        static Fact Major(double major) => new() { Source = PgTargetSources.MetadataSource, Key = PgTargetFactKeys.ServerMajorVersion, Value = major };
+        static Fact Major(double major) => new() { Source = PgTargetSources.ConfigSource, Key = PgTargetFactKeys.ServerMajorVersion, Value = major };
         static IReadOnlyDictionary<string, Fact> Of(params Fact[] facts) => facts.ToFactLookup();
 
         /* The current value is stated, the raise differs from it, and the restart is named below PostgreSQL 18 and not from it. */
