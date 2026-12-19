@@ -434,6 +434,8 @@ public static class CollectorScheduleDefaults
         ["pg_index_bloat"] = new(1440, 90),
         /* #12052 sequence headroom. DAILY and 90 days: a sequence moves slowly, and the days-to-exhaustion estimate compares two daily values, so a quarter of days is the history it reads. */
         ["pg_sequence_capacity"] = new(1440, 90),
+        /* #12137 duplicate indexes and foreign keys without an index. DAILY, like pg_sequence_capacity: both change only with DDL, the read takes the newest run, and one run per database per day is one catalog read per connection. 30 days keeps a month of runs to show when a finding appeared. */
+        ["pg_index_gaps"] = new(1440, 30),
         /* #12101 logical replication subscribers. FIVE MINUTES and 90 days, the cadence of pg_replication_stats: a dead apply worker or a run of apply errors is worth minutes, not a day, and a few rows a run is nothing to store. */
         ["pg_subscription_stats"] = new(5, 90),
         /* #2719 instance CPU. FIVE MINUTES, deliberately looser than the 1-minute cadence the SQL Server
