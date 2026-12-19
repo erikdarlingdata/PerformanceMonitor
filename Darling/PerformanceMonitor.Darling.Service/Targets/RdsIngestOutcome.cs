@@ -74,7 +74,7 @@ namespace PerformanceMonitor.Darling.Service.Targets;
 /// so the runner asks the target for the setting again on its next cycle, at most once in the cache's lifetime. Always false
 /// for every transport but the stderr route of <see cref="RdsLogEventIngestor"/>.</param>
 /// <param name="SlowStatementsDropped">#12049: slow-statement rows the log-event ingestor read and left out under
-/// <see cref="PerformanceMonitor.Collectors.PgSlowStatementCap"/> (the cap applies to each read pass), the managed-route twin of
+/// <see cref="PerformanceMonitor.Collectors.PgSlowStatementCap"/> (the cap is the cycle's: the passes of one cycle share it, #12120), the managed-route twin of
 /// <see cref="PerformanceMonitor.Collectors.PgLogEventsCollector.SlowStatementsDroppedMeasurement"/>. Always 0 for every other ingestor.
 /// The last member, so callers that pass the earlier members by position are unaffected.</param>
 public readonly record struct RdsIngestOutcome(
