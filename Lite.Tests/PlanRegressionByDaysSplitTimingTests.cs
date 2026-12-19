@@ -22,7 +22,7 @@ using PerformanceMonitorLite.Database;
 using PerformanceMonitorLite.Services;
 using Xunit;
 
-namespace Lite.Tests;
+namespace PerformanceMonitorLite.Tests;
 
 /// <summary>
 /// #9994: the time of a compare's read by day split into its parts, on a store seeded to the shape of a busy server's Query Store: about
