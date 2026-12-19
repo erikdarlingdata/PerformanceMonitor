@@ -68,6 +68,8 @@ public sealed class ServerPageTabsTests
     private static readonly Dictionary<string, string[]> AlsoReadBy = new(StringComparer.Ordinal)
     {
         ["get_pg_instance_events"] = ["pg_instance_metrics", "pg_instance_cluster"],
+        /* #12055: Aurora waits by statement answer get_pg_wait_sampling when they hold rows in the window. */
+        ["get_pg_wait_sampling"] = ["pg_wait_insights"],
     };
 
     /// <summary>
