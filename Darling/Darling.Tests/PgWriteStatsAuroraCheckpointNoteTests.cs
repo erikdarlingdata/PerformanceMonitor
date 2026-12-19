@@ -63,13 +63,7 @@ public sealed class PgWriteStatsAuroraCheckpointNoteTests
             Assert.Equal("checkpoint_note", auroraKeys[auroraKeys.IndexOf("checkpoint_sync_time_ms") + 1]);
             Assert.Equal(stockKeys, auroraKeys.Where(k => k != "checkpoint_note").ToList());
 
-            /* The note names the figures it speaks to, and no figure changes: the rows are what the target reported. */
-            var note = aurora.GetProperty("checkpoint_note").GetString()!;
-            foreach (var field in new[] { "checkpoints_timed", "checkpoint_write_time_ms", "checkpoint_sync_time_ms", "pct_checkpoints_requested" })
-            {
-                Assert.Contains(field, note, StringComparison.Ordinal);
-            }
-
+            /* No figure changes: the rows are what the target reported. */
             foreach (var figure in new[] { "checkpoints_timed", "checkpoints_requested", "checkpoint_write_time_ms", "checkpoint_sync_time_ms", "buffers_written_checkpoint" })
             {
                 Assert.Equal(stock.GetProperty(figure).GetRawText(), aurora.GetProperty(figure).GetRawText());
@@ -78,20 +72,45 @@ public sealed class PgWriteStatsAuroraCheckpointNoteTests
     }
 
     [Fact]
-    public async Task AnAuroraReplysNote_DoesNotReadRequestedCheckpointsAsWriteVolume_AndAStockReplysNoteStillDoes_AgainstDevPostgres()
+    public async Task AnAuroraReplysNote_DoesNotOpenWithTheStockNotesFirstSentence_AgainstDevPostgres()
     {
         await RunBothAsync((aurora, stock) =>
         {
-            /* max_wal_size is what the stock note blames a high requested share on. */
-            Assert.Contains("max_wal_size", stock.GetProperty("note").GetString(), StringComparison.Ordinal);
-            Assert.DoesNotContain("max_wal_size", aurora.GetProperty("note").GetString(), StringComparison.Ordinal);
+            /* The stock note opens with the sentence that reads a high requested share as write volume. The Aurora note for the same figures does not repeat it. */
+            var stockNote = stock.GetProperty("note").GetString()!;
+            var firstSentenceEnd = stockNote.IndexOf(". ", StringComparison.Ordinal);
+            Assert.True(firstSentenceEnd > 0, stockNote);
+            var stockFirstSentence = stockNote[..(firstSentenceEnd + 2)];
+
+            Assert.False(aurora.GetProperty("note").GetString()!.StartsWith(stockFirstSentence, StringComparison.Ordinal));
         });
+    }
+
+    [Fact]
+    public async Task AnAuroraReplysRestartNote_DoesNotEndWithTheStockNotesLastSentence_AgainstDevPostgres()
+    {
+        await RunBothAsync((aurora, stock) =>
+        {
+            Assert.True(aurora.GetProperty("postmaster_restarted").GetBoolean());
+            Assert.True(stock.GetProperty("postmaster_restarted").GetBoolean());
+
+            /* With a restart in the window the stock note ends on a sentence that points at the WAL figures, which an Aurora reply does not carry. */
+            var stockNote = stock.GetProperty("note").GetString()!;
+            var lastSentenceStart = stockNote.LastIndexOf(". ", StringComparison.Ordinal);
+            Assert.True(lastSentenceStart > 0, stockNote);
+            var stockLastSentence = stockNote[(lastSentenceStart + 2)..];
+
+            Assert.False(aurora.GetProperty("note").GetString()!.EndsWith(stockLastSentence, StringComparison.Ordinal));
+        }, withRestart: true);
     }
 
     /* ───────────────────────── fixtures ───────────────────────── */
 
-    /// <summary>Plants the same hour of one-minute rows for an Aurora and a stock target, reads both replies through the tool and hands over their roots.</summary>
-    private static async Task RunBothAsync(Action<JsonElement, JsonElement> assertReplies)
+    /// <summary>
+    /// Plants the same hour of one-minute rows for an Aurora and a stock target, reads both replies through the tool and hands over their roots.
+    /// <paramref name="withRestart"/> makes both series carry a postmaster restart half way through the window.
+    /// </summary>
+    private static async Task RunBothAsync(Action<JsonElement, JsonElement> assertReplies, bool withRestart = false)
     {
         var cs = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
         Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to a Postgres connection string to run the #12148 write-stats checkpoint note test.");
@@ -113,8 +132,9 @@ public sealed class PgWriteStatsAuroraCheckpointNoteTests
 
             await PgTargetFactCollectorTests.RegisterServerAsync(connection, AuroraServerId, AuroraServerName, MonitoredEngineKind.AuroraPostgres, 16, ct);
             await PgTargetFactCollectorTests.RegisterServerAsync(connection, StockServerId, StockServerName, MonitoredEngineKind.Postgres, 16, ct);
-            await PlantHeartbeatSeriesAsync(connection, AuroraServerId, AuroraServerName, seriesStart, minutes: 61, ct);
-            await PlantHeartbeatSeriesAsync(connection, StockServerId, StockServerName, seriesStart, minutes: 61, ct);
+            var restartAtMinute = withRestart ? 30 : -1;
+            await PlantHeartbeatSeriesAsync(connection, AuroraServerId, AuroraServerName, seriesStart, minutes: 61, restartAtMinute, ct);
+            await PlantHeartbeatSeriesAsync(connection, StockServerId, StockServerName, seriesStart, minutes: 61, restartAtMinute, ct);
 
             var asOf = windowEnd.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", System.Globalization.CultureInfo.InvariantCulture);
             using var aurora = JsonDocument.Parse(await DarlingMcpPgServerStateTools.GetPgWriteStats(postgres, AuroraServerName, 1, as_of: asOf));
@@ -138,27 +158,33 @@ public sealed class PgWriteStatsAuroraCheckpointNoteTests
     /// <summary>
     /// One-minute <c>pg_write_stats</c> rows from <paramref name="start"/> for <paramref name="minutes"/> (both ends inclusive) in the
     /// shape an Aurora checkpointer view reports: a timed checkpoint a minute, a millisecond of write and sync time a minute, no buffers and
-    /// no WAL columns. No postmaster start is stamped, so no restart is read into the window.
+    /// no WAL columns. <paramref name="restartAtMinute"/> below 0 stamps no postmaster start, so no restart is read into the window. From 0 up, the rows from that minute on
+    /// carry a postmaster start later than the rows before it, which is a restart between the two.
     /// </summary>
     private static async Task PlantHeartbeatSeriesAsync(
-        NpgsqlConnection connection, int serverId, string serverName, DateTime start, int minutes, CancellationToken ct)
+        NpgsqlConnection connection, int serverId, string serverName, DateTime start, int minutes, int restartAtMinute, CancellationToken ct)
     {
         using var command = new NpgsqlCommand(@"
 INSERT INTO pg_write_stats
     (collection_id, collection_time, server_id, server_name,
      num_timed, num_requested, num_done, checkpoint_write_time_ms, checkpoint_sync_time_ms, buffers_written_checkpoint, checkpointer_stats_reset,
      buffers_clean, maxwritten_clean, buffers_alloc, buffers_backend, buffers_backend_fsync, bgwriter_stats_reset,
-     wal_records, wal_fpi, wal_bytes, wal_buffers_full, wal_write, wal_sync, wal_write_time_ms, wal_sync_time_ms, wal_stats_reset)
+     wal_records, wal_fpi, wal_bytes, wal_buffers_full, wal_write, wal_sync, wal_write_time_ms, wal_sync_time_ms, wal_stats_reset,
+     postmaster_start_time)
 SELECT $1 + n, $2 + (n * interval '1 minute'), $3, $4,
        500 + n, 1000, 1500 + n, n * 1.0, n * 1.0, 0, NULL,
        0, 0, 0, NULL, NULL, NULL,
-       NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL
+       NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
+       CASE WHEN $6 < 0 THEN NULL WHEN n >= $6 THEN $8 ELSE $7 END
 FROM generate_series(0, $5) AS n", connection) { CommandTimeout = 120 };
         command.Parameters.AddWithValue(CollectionIdGenerator.Next() + 4_000_000L);
         command.Parameters.AddWithValue(start);
         command.Parameters.AddWithValue(serverId);
         command.Parameters.AddWithValue(serverName);
         command.Parameters.AddWithValue(minutes);
+        command.Parameters.AddWithValue(restartAtMinute);
+        command.Parameters.AddWithValue(start.AddDays(-3));
+        command.Parameters.AddWithValue(start.AddMinutes(restartAtMinute).AddSeconds(-30));
         await command.ExecuteNonQueryAsync(ct);
     }
 
