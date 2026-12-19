@@ -132,6 +132,7 @@ public sealed class PgCardRestartConnectionsTests
 }
 
 /// <summary>#12094, #12095 against the store: one statement gives the backend count at the newest instant, the newest snapshot's max_connections and pending settings, and the uptime.</summary>
+[Collection("live-postgres")]
 public sealed class PgCardRestartConnectionsLiveTests
 {
     private const string Name = "pg-card-restart-live";
