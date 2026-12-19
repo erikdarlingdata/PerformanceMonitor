@@ -7,14 +7,11 @@
  */
 
 using System;
-using System.Collections.Generic;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Npgsql;
-using Microsoft.Extensions.Logging;
 using PerformanceMonitor.Analysis;
-using PerformanceMonitor.Analysis.Baselines;
 using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Common;
 using PerformanceMonitor.Darling.Analysis;
@@ -78,28 +75,16 @@ public sealed class PgMaintenanceShapeShiftTests
             /* No history at all: the same busy window with no baseline to depart from is silent. */
             await PlantAsync(connection, young, windowStart, windowEnd.AddMinutes(1), "3", true, ct);
 
-            var baselines = new PgTargetBaselineProvider(postgres);
-            var log = new CaptureLogger();
-            var detector = new PgTargetAnomalyDetector(postgres, baselines, log);
+            /* The detector's whole-pass gate (PgTargetAnomalyDetector.HasBaselineDataSql) asks whether pg_database_stats holds a row in the 30 days
+               before the window and sits the whole pass out, with no error, when it does not. Every server here gets that one canary row, so the
+               silence the idle, unreadable and no-history servers are asserted to keep is the detector's own and not the gate's. */
+            foreach (var (id, suffix) in new[] { (jump, "jump"), (idle, "idle"), (blind, "blind"), (young, "young") })
+                await PlantGateCanaryAsync(connection, id, Ns + "-" + suffix, windowStart.AddDays(-1), ct);
 
-            var bucket = await baselines.GetBaselineAsync(jump, MetricNames.PgAutovacuumWorkers, windowStart, ct);
-            Assert.True(bucket.SampleCount > 0, $"no baseline samples (arm sql null? {PgTargetBaselineProvider.GetPgTargetBaselineQuery(MetricNames.PgAutovacuumWorkers) is null})");
-            await using (var diag = new NpgsqlCommand(PgTargetAnomalyDetector.MaintenanceShapeWindowSql.Replace("$4", "$4::timestamp").Replace("$5", "$5::int").Replace("$6", "$6::int"), connection))
-            {
-                diag.Parameters.AddWithValue(jump);
-                diag.Parameters.AddWithValue(DateTime.SpecifyKind(windowStart, DateTimeKind.Unspecified));
-                diag.Parameters.AddWithValue(DateTime.SpecifyKind(windowEnd, DateTimeKind.Unspecified));
-                diag.Parameters.AddWithValue(DateTime.SpecifyKind(windowStart.AddYears(-1), DateTimeKind.Unspecified));
-                diag.Parameters.AddWithValue(0);
-                diag.Parameters.AddWithValue(0);
-                await using var dr = await diag.ExecuteReaderAsync(ct);
-                var n = 0;
-                while (await dr.ReadAsync(ct)) n++;
-                Assert.True(n >= 4, $"window tiles {n}");
-            }
+            var baselines = new PgTargetBaselineProvider(postgres);
+            var detector = new PgTargetAnomalyDetector(postgres, baselines);
 
             var fired = (await detector.DetectAnomaliesAsync(Context(jump, windowStart, windowEnd))).Where(a => a.Key == PgTargetFactKeys.MaintenanceShapeShift).ToList();
-            Assert.True(fired.Count == 1, "no fire; log: " + string.Join(" | ", log.Lines));
             var shift = Assert.Single(fired);
             Assert.Equal(1.0, shift.Value, precision: 9);
             Assert.Equal(1.0, shift.Metadata["peak_busy_share"], precision: 9);
@@ -153,12 +138,18 @@ CROSS JOIN LATERAL (SELECT ({runningExpr})::int AS running) AS r";
         await command.ExecuteNonQueryAsync(ct);
     }
 
-    private sealed class CaptureLogger : ILogger
+    /// <summary>One <c>pg_database_stats</c> row: the coverage witness the detector's whole-pass gate reads.</summary>
+    private static async Task PlantGateCanaryAsync(NpgsqlConnection connection, int serverId, string serverName, DateTime at, CancellationToken ct)
     {
-        public List<string> Lines { get; } = [];
-        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
-        public bool IsEnabled(LogLevel logLevel) => true;
-        public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter) =>
-            Lines.Add(logLevel + ": " + formatter(state, exception));
+        await using var command = new NpgsqlCommand(@"
+INSERT INTO pg_database_stats
+    (collection_id, collection_time, server_id, server_name, database_name,
+     xact_commit, xact_rollback, blks_read, blks_hit, temp_files, temp_bytes, deadlocks, stats_reset)
+VALUES ($1, $2, $3, $4, 'appdb', 1000, 10, 100, 9000, 0, 0, 0, NULL)", connection);
+        command.Parameters.AddWithValue(CollectionIdGenerator.Next());
+        command.Parameters.AddWithValue(DateTime.SpecifyKind(at, DateTimeKind.Unspecified));
+        command.Parameters.AddWithValue(serverId);
+        command.Parameters.AddWithValue(serverName);
+        await command.ExecuteNonQueryAsync(ct);
     }
 }
