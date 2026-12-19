@@ -131,6 +131,7 @@ public static class CollectorEngineCapability
             ["pg_cron_job_runs"] = "the pg_cron job tables (cron.job and cron.job_run_details)",
             ["pg_subscription_stats"] = "the pg_stat_subscription logical replication subscriber states",
             ["pg_disk_usage"] = "the WAL archiver and the local pg_wal, temp and log directories of a self-hosted or RDS PostgreSQL server (an Aurora cluster has no local WAL volume or archiver to read)",
+            ["pg_host_stats"] = "the host CPU, memory, load and disk of a self-hosted PostgreSQL server, read through the system_stats extension (an Aurora cluster does not allow the extension)",
             ["server_config"] = "the sys.configurations instance settings",
             ["trace_flags"] = "the DBCC TRACESTATUS trace-flag list",
             ["default_trace_events"] = "the built-in default trace",

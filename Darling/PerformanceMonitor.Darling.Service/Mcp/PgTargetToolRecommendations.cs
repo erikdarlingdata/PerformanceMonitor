@@ -170,6 +170,12 @@ internal static class PgTargetToolRecommendations
             new("get_pg_instance_events", "The newest FreeLocalStorage reading with the time it was published"),
             new("get_pg_server_config", "work_mem as configured"),
         ],
+        /* #12100: free space on the data directory mount of a self-hosted target. */
+        [PgTargetFactKeys.HostDiskLow] =
+        [
+            new("get_pg_replication_slots", "Retained WAL per slot, when an inactive slot is holding it"),
+            new("get_pg_table_bloat", "The relations whose rebuild would give space back"),
+        ],
         [PgTargetFactKeys.ConnectionSaturation] =
         [
             new("get_pg_session_states", "Sessions by state over the window, and the redacted share"),

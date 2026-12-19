@@ -21,6 +21,29 @@ export function momentStat(title, read, params, stats, subtitle, span = 1, empty
 /* Stays local: the PostgreSQL CPU read draws one series, where the catalog entry for the SQL Server read draws three. */
 export const PG_CPU_SERIES = [{ key: "cpu_percent", label: "CPU %" }];
 
+/* #12100: the host of a self-hosted server, read through the optional system_stats extension. The tiles are the newest snapshot (latest.*), the
+   chart is the thinned series of the window. A figure the host does not report is null and draws as a dash, never zero: load is null on Windows and
+   data_dir is null when the login cannot read data_directory. */
+export const PG_HOST_STATS = [
+  { key: "latest.cpu.busy_percent", label: "CPU busy", format: "pct", hint: "A sample of a fraction of a second taken when the collector ran, with I/O wait counted as idle. Read the trend in the chart, not one tile." },
+  { key: "latest.memory.used_percent", label: "Memory used", format: "pct" },
+  { key: "latest.memory.used_bytes", label: "Memory in use", format: "bytes" },
+  { key: "latest.memory.total_bytes", label: "Memory total", format: "bytes" },
+  { key: "latest.load.avg_1m", label: "Load 1 min", format: "num2", hint: "Not reported on Windows." },
+  { key: "latest.load.avg_5m", label: "Load 5 min", format: "num2" },
+  { key: "latest.load.avg_15m", label: "Load 15 min", format: "num2" },
+  { key: "latest.load.load_per_cpu", label: "Load per CPU", format: "num2" },
+  { key: "latest.data_dir.free_bytes", label: "Data directory free", format: "bytes", hint: "Free space on the mount that holds data_directory." },
+  { key: "latest.data_dir.free_percent", label: "Data directory free %", format: "pct" },
+  { key: "latest.data_dir.mount", label: "Data directory mount", format: "text", small: true, hideWhenEmpty: true },
+  { key: "latest.collected_at", label: "Measured", format: "time", small: true },
+];
+
+export const PG_HOST_SERIES = [
+  { key: "cpu_busy_percent", label: "CPU busy %" },
+  { key: "memory_used_percent", label: "Memory used %" },
+];
+
 /* State first: it is the only column anyone scans for, and "available" is the one that means a one-line fix
    is waiting. */
 /* The install census (#3425), which is why this panel exists beside the row list rather than instead of it:

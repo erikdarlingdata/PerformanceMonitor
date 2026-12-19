@@ -741,6 +741,10 @@ public sealed class ViewerSchemaVersionGateTests
         var allTrue = Enumerable.Repeat((object)true, map.GetParameters().Length).ToArray();
         Assert.Equal(ViewerDataService.RequiredStoreSchemaVersion, (int)map.Invoke(null, allTrue)!);
 
+        /* #12100: a store that has every sentinel but V376's (the host stats table's index) is a V375 store and maps to 375, not 376. */
+        var allButV376 = AllTrueExcept(map, "hasPgHostStats");
+        Assert.Equal(375, (int)map.Invoke(null, allButV376)!);
+
         /* #12099: a store that has every sentinel but V375's (the standby stats table's index) is a V374 store and maps to 374, not 375. */
         var allButV375 = AllTrueExcept(map, "hasPgStandbyStats");
         Assert.Equal(374, (int)map.Invoke(null, allButV375)!);

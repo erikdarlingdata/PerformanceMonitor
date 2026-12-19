@@ -468,6 +468,48 @@ LIMIT 1";
             .ToList();
     }
 
+    /// <summary>Overview tab - the host of a self-hosted PostgreSQL server (#12100): CPU busy, memory, load average and the free space of the mount that
+    /// holds data_directory, one row per snapshot of <c>pg_host_stats</c>, newest first. A figure the host or the extension does not report is null and shows
+    /// as an empty cell, never as zero (load is null on Windows, the data directory is null when the login cannot read data_directory).</summary>
+    public sealed record PgHostStatsViewRow
+    {
+        public required string Time { get; init; }
+        /// <summary>The UTC instant <see cref="Time"/> is formatted from. The column sorts by it, not by that text.</summary>
+        public DateTime CollectionTimeUtc { get; init; }
+        public double? CpuBusyPercent { get; init; }
+        public double? MemoryUsedPercent { get; init; }
+        public long? MemoryUsedBytes { get; init; }
+        public long? MemoryTotalBytes { get; init; }
+        public double? Load1M { get; init; }
+        public double? Load5M { get; init; }
+        public double? Load15M { get; init; }
+        public string? DataDirMount { get; init; }
+        public long? DataDirFreeBytes { get; init; }
+        public double? DataDirFreePercent { get; init; }
+    }
+
+    public async Task<List<PgHostStatsViewRow>> GetPgHostStatsAsync(
+        int serverId, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken = default) =>
+        MapPgHostStats(await DarlingPgHostStatsReader.ReadAsync(_dataSource, serverId, startUtc, endUtc, cancellationToken: cancellationToken));
+
+    /// <summary>Maps stored host rows (already newest first) to the grid's rows. Percentages are over the stored byte figures, null when the whole is null or zero.</summary>
+    internal static List<PgHostStatsViewRow> MapPgHostStats(IEnumerable<DarlingPgHostStatsReader.PgHostStatsRow> rows) =>
+        rows.Select(r => new PgHostStatsViewRow
+        {
+            Time = ViewerTimeHelper.FormatForDisplay(r.CollectionTime, "yyyy-MM-dd HH:mm"),
+            CollectionTimeUtc = r.CollectionTime,
+            CpuBusyPercent = r.CpuBusyPercent,
+            MemoryUsedPercent = r.MemoryUsedBytes is { } used && r.MemoryTotalBytes is > 0 and var total ? Math.Round(used * 100.0 / total, 2) : null,
+            MemoryUsedBytes = r.MemoryUsedBytes,
+            MemoryTotalBytes = r.MemoryTotalBytes,
+            Load1M = r.LoadAvg1M,
+            Load5M = r.LoadAvg5M,
+            Load15M = r.LoadAvg15M,
+            DataDirMount = r.DataDirMount,
+            DataDirFreeBytes = r.DataDirFreeBytes,
+            DataDirFreePercent = r.DataDirFreeBytes is { } free && r.DataDirTotalBytes is > 0 and var dirTotal ? Math.Round(free * 100.0 / dirTotal, 2) : null,
+        }).ToList();
+
     /// <summary>The newest-first row cap of the Activity tab's deadlocks grid (#4966): <see cref="GetPgDeadlocksAsync"/>'s default.</summary>
     public const int PgDeadlocksRowCap = 100;
 

@@ -122,6 +122,7 @@ public static partial class CustomViewValidation
         "get_pg_extensions",
         "get_pg_lock_stats",
         "get_pg_write_stats",
+        "get_pg_host_stats",
         "get_pg_server_config",
         "get_pg_server_config_changes",
         "get_pg_deadlocks",
