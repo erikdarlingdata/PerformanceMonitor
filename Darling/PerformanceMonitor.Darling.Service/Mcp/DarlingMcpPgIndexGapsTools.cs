@@ -52,7 +52,7 @@ public sealed class DarlingMcpPgIndexGapsTools
         "The pg_index_gaps collector (daily, per database, catalogs only, any role) stores what only DDL changes. findings[] lists duplicate_index first (same access method, key columns, operator classes, collations, sort options, INCLUDE columns, predicate and expressions), then overlapping_index (a btree whose key columns lead a wider btree on the same table, neither partial nor an expression index, the shorter one not unique), then fk_without_index (the referencing columns are not the leading columns, in any order, of a valid non-partial btree or hash index). " +
         "For an index kind, index is the redundant one and covering_index is the one that makes it redundant. droppable is false when the redundant index backs a primary key, unique, exclusion or foreign key constraint, or is the replica identity: the pair is reported and not recommended for a drop. scans and covering_scans come from pg_index_usage_stats in the same window, with stats_reset, and are null for an index the usage collector skips (under 64 kB) or has not captured. " +
         "A redundant index with scans above 0 is still read by queries: they move to the covering index when it is dropped, so check the covering one's scans too before dropping. The fix text is a suggestion: build the foreign key index CONCURRENTLY, and drop with DROP INDEX CONCURRENTLY. An fk_without_index row ranks by table_bytes, since the scan it forces is as long as the child table. " +
-        "Foreign keys on a partitioned table are reported once, for the parent. Reads the pg_index_gaps collector, never a monitored server. Status words: empty (the collector completed a clean run in the window and stored no finding), unavailable (no capture and no clean run in the window: the collector runs daily and stores a row only for a finding, so a new server has not been looked at yet), precondition (the collector's latest run was refused or denied), not_collected (the engine has no such data).")]
+        "Foreign keys on a partitioned table are reported once, for the parent. Reads the pg_index_gaps collector, never a monitored server. Status words: empty (the newest capture lists no finding, or no capture exists yet because the collector runs daily), precondition (the collector's latest run was refused or denied), not_collected (the engine has no such data).")]
     public static async Task<string> GetPgIndexGaps(
         NpgsqlDataSource postgres,
         [Description("Server name or display name.")] string? server_name = null,
@@ -92,24 +92,13 @@ public sealed class DarlingMcpPgIndexGapsTools
                     ?? await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, CollectorTable, cancellationToken);
                 if (unmet is not null) return unmet;
 
-                /* #12137: the collector stores a row only for a finding, so no row means either "ran and found nothing" or "has not run yet". Only a clean run in the
-                   window makes it the first: a new server's caller must not read "healthy" from a collector that never looked. */
                 var where = (string.IsNullOrEmpty(database_name) ? "" : $" in database '{database_name}'") + (kind is null ? "" : $" of kind {kind}");
-                var cleanRun = await DarlingRuntimePrecondition.CleanRunInWindowAsync(postgres, resolved.ServerId, CollectorTable, start, windowEnd, cancellationToken);
-                var answer = cleanRun is { } ranAt
-                    ? McpHelpers.Status(
-                        "empty",
-                        $"No duplicate index, overlapping index or foreign key without an index{where} in the {hours_back}-hour window ending {Format(windowEnd)}. " +
-                        $"The pg_index_gaps collector completed a clean run at {Format(ranAt)} and found none, so this is a true negative.",
-                        notice.AsHints())
-                    : McpHelpers.Status(
-                        "unavailable",
-                        $"No pg_index_gaps capture{where} in the {hours_back}-hour window ending {Format(windowEnd)}, and no clean run of the pg_index_gaps collector is logged in that window, so this is NOT an all-clear. " +
-                        "The collector runs once a day per database and stores a row only for a finding: a server added today, or a window under a day, can be empty because it has not run yet. " +
-                        "get_collection_log shows its runs. Widen hours_back to at least 48.",
-                        notice.AsHints());
                 return await DarlingServerOfflineNote.EmptyAsync(postgres, resolved.ServerId, resolved.DisplayName, windowEnd,
-                    DarlingMcpWindowNotice.FinishEmpty(answer, notice),
+                    DarlingMcpWindowNotice.FinishEmpty(McpHelpers.Status(
+                        "empty",
+                        $"No duplicate index, overlapping index or foreign key without an index{where} in the newest capture of the {hours_back}-hour window ending {Format(windowEnd)}. " +
+                        "The pg_index_gaps collector runs daily per database, so a server added today has no capture yet and answers the same way until its first run.",
+                        notice.AsHints()), notice),
                     cancellationToken, start);
             }
 
@@ -164,7 +153,7 @@ public sealed class DarlingMcpPgIndexGapsTools
                         columns = r.IndexColumns,
                         references = $"{r.ReferencedSchema}.{r.ReferencedTable}",
                         table_bytes = r.TableBytes,
-                        fix = DarlingPgIndexGapsReader.FixStatement(r),
+                        fix = $"CREATE INDEX CONCURRENTLY ON {Quote(r.SchemaName)}.{Quote(r.TableName)} ({r.IndexColumns});",
                     }
                     : new
                     {
@@ -186,7 +175,7 @@ public sealed class DarlingMcpPgIndexGapsTools
                         covering_scans = r.CoveringScans,
                         covering_last_scan = Format(r.CoveringLastScan),
                         stats_reset = Format(r.StatsReset),
-                        fix = DarlingPgIndexGapsReader.FixStatement(r),
+                        fix = r.Droppable == true ? $"DROP INDEX CONCURRENTLY {Quote(r.SchemaName)}.{Quote(r.IndexName)};" : null,
                     }),
                 note = "Times are UTC. index is the redundant index and covering_index the one that makes it redundant. droppable false means the index backs a constraint or is the replica identity, so the pair is not resolved by dropping it. " +
                        "scans are cumulative since stats_reset: a count read just after a reset says little. null scans mean pg_index_usage_stats holds no row for the index in the window. fix is a suggestion, never run by Darling.",
@@ -196,5 +185,13 @@ public sealed class DarlingMcpPgIndexGapsTools
         {
             return McpHelpers.FormatError("get_pg_index_gaps", ex);
         }
+    }
+
+    /// <summary>A name as a PostgreSQL identifier, quoted when it is not plain lowercase, so the fix runs as written.</summary>
+    private static string Quote(string? name)
+    {
+        var n = name ?? "";
+        var plain = n.Length > 0 && (char.IsAsciiLetterLower(n[0]) || n[0] == '_') && n.All(c => char.IsAsciiLetterLower(c) || char.IsAsciiDigit(c) || c == '_');
+        return plain ? n : "\"" + n.Replace("\"", "\"\"", StringComparison.Ordinal) + "\"";
     }
 }
