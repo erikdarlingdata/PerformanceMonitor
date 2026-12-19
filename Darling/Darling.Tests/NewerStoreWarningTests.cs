@@ -69,7 +69,7 @@ public sealed class NewerStoreWarningTests
     public void A_store_holding_an_unknown_id_below_its_highest_known_one_gets_one_warning_naming_it()
     {
         var logger = new CapturingTestLogger();
-        var unknownBelowTop = PgMigrations.DenseLadderTop + 2;
+        var unknownBelowTop = Enumerable.Range(PgMigrations.DenseLadderTop + 1, BuildTop - PgMigrations.DenseLadderTop).First(v => PgMigrations.Scripts.All(m => m.Version != v));
         Assert.DoesNotContain(unknownBelowTop, PgMigrations.Scripts.Select(m => m.Version));
         var store = PgMigrations.Scripts.Select(m => m.Version).Append(unknownBelowTop).ToList();
 
