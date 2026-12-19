@@ -375,7 +375,7 @@ public sealed class RdsLogEventIngestor
 
         /* #12049: the slowest slow-statement rows of this read, up to the cycle's remaining allowance, are stored; the count left out reaches
            the run's collection-log row under PgLogEventsCollector.SlowStatementsDroppedMeasurement, as on the self-hosted route. */
-        var slowDropped = PgSlowStatementCap.Apply(events, slowAllowance.Value);
+        var slowDropped = PgSlowStatementCap.Apply(events);
 
         /* #12120: what this pass keeps comes off the cycle's balance, so a later pass of the same cycle starts with the rest (and
            with none once the cap is spent, when every slow row it reads is counted as left out). */
