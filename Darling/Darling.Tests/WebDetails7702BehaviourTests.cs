@@ -104,6 +104,17 @@ public sealed class WebDetails7702BehaviourTests
     }
 
     [Fact]
+    public void TheCheckpointsAndWalTab_ShowsAnAuroraRepliesCheckpointNote_AndNothingForAReplyWithout()
+    {
+        var notes = Strings(Run().GetProperty("writeStatsNotes"));
+        Assert.Equal("Aurora checkpoint note.", notes[0]);
+        Assert.Null(notes[1]);
+        /* A restart's own blank-tile reason keeps its place beside the note. */
+        Assert.StartsWith("Aurora checkpoint note.", notes[2], StringComparison.Ordinal);
+        Assert.True(notes[2].Length > notes[0].Length);
+    }
+
+    [Fact]
     public void Admin_PrintsTheEngineInWords_OnTheServersAndServerActionsTabs()
     {
         var run = Run();

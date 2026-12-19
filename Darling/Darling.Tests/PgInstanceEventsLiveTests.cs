@@ -246,6 +246,34 @@ public sealed class PgInstanceEventsLiveTests
     }
 
     [Fact]
+    public async Task AnEventPublishedHoursAfterANewerStoredOne_IsStored_AndARepeatIsNot()
+    {
+        var cs = ConnectionString;
+        Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to a Postgres connection string to run the live instance events test.");
+
+        await WithStoreAsync(cs!, async (postgres, connection, ct) =>
+        {
+            var rds = new FakeRds { Events = [Ev(20, "DB instance restarted", "availability")] };
+
+            var runner = NewRunner(postgres, rds);
+            var runtime = Runtime();
+            var worker = NewWorker(postgres);
+
+            await RunAsync(worker, runtime, runner, Collector, ct);
+            Assert.Equal(1, await CountEventsAsync(connection, ct));
+
+            /* #12119: AWS publishes an event stamped five hours before the newest stored one. The one hour overlap never asked for it. */
+            rds.Events.Add(Ev(320, "Backup finished late", "backup"));
+
+            await RunAsync(worker, runtime, runner, Collector, ct);
+            Assert.Equal(2, await CountEventsAsync(connection, ct));
+
+            await RunAsync(worker, runtime, runner, Collector, ct);
+            Assert.Equal(2, await CountEventsAsync(connection, ct));
+        });
+    }
+
+    [Fact]
     public async Task ARoleThatCannotBeRefreshedDuringTheEventsCall_ReachesTheWorkerAsTheRoleFault_NotAMissingGrant()
     {
         var cs = ConnectionString;

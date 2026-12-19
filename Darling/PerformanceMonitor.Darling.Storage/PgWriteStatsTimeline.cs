@@ -9,7 +9,7 @@
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// V372 (#12106): the timeline id and the recovery state on <c>collect.pg_write_stats</c>. Two nullable columns, no default and no backfill, a
+/// V377 (#12106): the timeline id and the recovery state on <c>collect.pg_write_stats</c>. Two nullable columns, no default and no backfill, a
 /// catalog change only (V139's shape on this table). <c>timeline_id</c> is <c>pg_control_checkpoint().timeline_id</c>, NULL when the login holds no
 /// EXECUTE on it or the target is Aurora, and <c>in_recovery</c> is <c>pg_is_in_recovery()</c>. A promotion raises the first and turns the second
 /// from true to false without moving the postmaster start time, so the restart list reads both across consecutive samples. NULL is the honest value
@@ -19,14 +19,14 @@ namespace PerformanceMonitor.Darling.Storage;
 public static class PgWriteStatsTimeline
 {
     /// <summary>The store schema version that has these columns.</summary>
-    public const int Version = 372;
+    public const int Version = 377;
 
     /// <summary>The column the schema probe looks for: the last one the rung adds.</summary>
     public const string SentinelColumnName = "in_recovery";
 
     /// <summary>The rung's script: two nullable columns appended in the order the collector's payload gives them.</summary>
     public const string MigrationSql = """
-/* V372 (#12106): the timeline id and the recovery state of each pg_write_stats sample. NULL for a row written before this rung. */
+/* V377 (#12106): the timeline id and the recovery state of each pg_write_stats sample. NULL for a row written before this rung. */
 ALTER TABLE collect.pg_write_stats
     ADD COLUMN IF NOT EXISTS timeline_id integer,
     ADD COLUMN IF NOT EXISTS in_recovery boolean;

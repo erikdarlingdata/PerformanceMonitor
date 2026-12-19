@@ -47,8 +47,48 @@ public static partial class PgTargetAdvice
             PgTargetFactKeys.SequenceHeadroom => ComposeSequenceHeadroom(factsByKey),
             PgTargetFactKeys.PendingRestart => ComposePendingRestart(factsByKey),
             PgTargetFactKeys.JitShare => ComposeJitShare(factsByKey),
+            PgTargetFactKeys.StandbyStalled => ComposeStandbyStalled(factsByKey),
+            PgTargetFactKeys.SubscriptionStalled => ComposeSubscriptionStalled(factsByKey),
+            PgTargetFactKeys.InvalidIndex => ComposeInvalidIndex(factsByKey),
+            PgTargetFactKeys.WalDirectoryGrowth => ComposeWalDirectoryGrowth(factsByKey),
+            PgTargetFactKeys.WalSenderHeadroom => ComposeCapacityHeadroom(PgTargetFactKeys.WalSenderHeadroom, factsByKey),
+            PgTargetFactKeys.ReplicationSlotHeadroom => ComposeCapacityHeadroom(PgTargetFactKeys.ReplicationSlotHeadroom, factsByKey),
             _ => null,
         };
+    }
+
+    /// <summary>The fact metadata keys <see cref="ComposeStandbyStalled"/> reads (#12099). <c>StandbyStalledFinding</c> in the service-side analysis project stamps the fact with them.</summary>
+    public const string StandbyReceiverNotStreamingKey = "receiver_not_streaming";
+    public const string StandbyReplayPausedKey = "replay_paused";
+    public const string StandbyReplayLaggingKey = "replay_lagging";
+    public const string StandbyReplayLagSecondsKey = "replay_lag_seconds";
+
+    private static AdviceBlock ComposeStandbyStalled(IReadOnlyDictionary<string, Fact> facts)
+    {
+        facts.TryGetValue(PgTargetFactKeys.StandbyStalled, out var fact);
+        bool Holds(string key) => fact is not null && fact.Metadata.TryGetValue(key, out var v) && v > 0;
+        var notStreaming = Holds(StandbyReceiverNotStreamingKey);
+        var paused = Holds(StandbyReplayPausedKey);
+        var lagging = Holds(StandbyReplayLaggingKey);
+        var seconds = fact is not null && fact.Metadata.TryGetValue(StandbyReplayLagSecondsKey, out var s) ? s : (double?)null;
+
+        var causes = new List<string>();
+        if (notStreaming) causes.Add("its WAL receiver is not streaming");
+        if (paused) causes.Add("WAL replay is paused");
+        if (lagging) causes.Add("received WAL has waited " + (seconds is { } age ? $"about {Math.Round(age).ToString("0", CultureInfo.InvariantCulture)} seconds" : "a long time") + " to be replayed");
+        var cause = causes.Count == 0 ? "it is not replaying" : string.Join(" and ", causes);
+
+        return new AdviceBlock(
+            Headline: $"A standby has stopped replaying: {cause}",
+            Investigation:
+                "A standby can look healthy from the primary while it applies nothing: a paused replay leaves the receiver streaming, so pg_stat_replication still reads streaming. " +
+                "Read get_pg_standby_stats for the receiver status, the pause state, the replay lag in bytes and seconds, and the queries recovery cancelled. " +
+                "Seconds behind also grows on a primary with no writes, so it counts here only while received WAL is waiting to be replayed.",
+            Remediation:
+                (paused ? "Resume replay with pg_wal_replay_resume() if the pause was not intended. " : string.Empty) +
+                (notStreaming ? "Check the standby's log for why the receiver stopped, the network path to the primary, and that the primary still has the WAL it needs (a replication slot, or wal_keep_size). " : string.Empty) +
+                (lagging ? "If queries on the standby keep cancelling or delaying replay, see the conflict counts in get_pg_standby_stats and the settings max_standby_streaming_delay and hot_standby_feedback. " : string.Empty) +
+                "Counter-objective: hot_standby_feedback stops cancels but holds back vacuum on the primary.");
     }
 
     private static AdviceBlock ComposeJitShare(IReadOnlyDictionary<string, Fact> facts)
@@ -61,11 +101,17 @@ public static partial class PgTargetAdvice
         var queryId = fact?.ObjectName is { Length: > 0 } named ? named : "unknown";
         var others = statements > 1 ? $" and {(statements - 1).ToString("#,0", CultureInfo.InvariantCulture)} other " + (statements == 2 ? "statement" : "statements") + " over the same bars" : string.Empty;
 
+        /* #12150: with no fact there is no share, query id or time to state, so the opening names none. */
         return new AdviceBlock(
-            Headline: $"JIT compilation takes at least {(share * 100).ToString("0", CultureInfo.InvariantCulture)}% of one statement's time",
+            Headline: fact is null
+                ? "JIT compilation takes a large share of one statement's time"
+                : $"JIT compilation takes at least {(share * 100).ToString("0", CultureInfo.InvariantCulture)}% of one statement's time",
             Investigation:
-                $"Statement queryid {queryId} spent {jitMs.ToString("#,0", CultureInfo.InvariantCulture)} ms compiling with JIT out of " +
-                $"{totalMs.ToString("#,0", CultureInfo.InvariantCulture)} ms of execution in the window{others}. JIT is on by default through " +
+                (fact is null
+                    ? "A statement spent a large share of its execution time compiling with JIT in the window. "
+                    : $"Statement queryid {queryId} spent {jitMs.ToString("#,0", CultureInfo.InvariantCulture)} ms compiling with JIT out of " +
+                      $"{totalMs.ToString("#,0", CultureInfo.InvariantCulture)} ms of execution in the window{others}. ") +
+                "JIT is on by default through " +
                 "PostgreSQL 18 and compiles a statement whose planner cost passes `jit_above_cost`, so a short statement with a large cost estimate " +
                 "pays the compile time on every execution and nothing else in the statistics shows it. `get_pg_top_queries` gives each statement's " +
                 $"`jit_time_ms` and `jit_pct_of_exec_time`. The bars ({(JitShareFinding.MinShare * 100).ToString("0", CultureInfo.InvariantCulture)}% of execution time and at least " +
@@ -92,13 +138,174 @@ public static partial class PgTargetAdvice
         return new AdviceBlock(
             Headline: $"pg_stat_statements is evicting statements ({stated})",
             Investigation:
-                $"The module dropped its least-used entries in {hours} of the last {EvictionFinding.WindowHours} hours. Each " +
+                (fact is null
+                    ? $"The module dropped its least-used entries in some of the last {EvictionFinding.WindowHours} hours. "
+                    : $"The module dropped its least-used entries in {hours} of the last {EvictionFinding.WindowHours} hours. ") + "Each " +
                 "eviction pass removes about 5% of the entries, so rarely-run statements can be missing from Darling's " +
                 "totals, and a statement that is evicted and re-admitted counts only from when it came back.",
             Remediation:
                 $"Raise `pg_stat_statements.max`{example}. It is a postmaster setting, so it needs a restart. " +
                 "On Amazon RDS or Aurora it is a parameter-group change plus a reboot. Counter-objective: the module holds " +
                 "its entries in shared memory, so a larger value costs a little more of it.");
+    }
+
+    /// <summary>The fact metadata keys <see cref="ComposeSubscriptionStalled"/> reads (#12101): how many subscriptions have no apply worker, and the apply and sync errors that rose in the window.</summary>
+    public const string SubscriptionNoWorkerKey = "no_worker";
+    public const string SubscriptionApplyErrorsKey = "apply_errors";
+    public const string SubscriptionSyncErrorsKey = "sync_errors";
+
+    private static AdviceBlock ComposeSubscriptionStalled(IReadOnlyDictionary<string, Fact> facts)
+    {
+        facts.TryGetValue(PgTargetFactKeys.SubscriptionStalled, out var fact);
+        double Meta(string key) => fact is not null && fact.Metadata.TryGetValue(key, out var v) ? v : 0;
+        var stalled = Math.Max(1, (int)(fact?.Value ?? 1));
+        var noWorker = (int)Meta(SubscriptionNoWorkerKey);
+        var applyErrors = (long)Meta(SubscriptionApplyErrorsKey);
+        var syncErrors = (long)Meta(SubscriptionSyncErrorsKey);
+        var name = string.IsNullOrEmpty(fact?.ObjectName) ? "A subscription" : $"Subscription {fact!.ObjectName}";
+        var where = string.IsNullOrEmpty(fact?.DatabaseName) ? string.Empty : $" in database {fact!.DatabaseName}";
+        var others = stalled > 1 ? $", and {stalled - 1} more {(stalled - 1 == 1 ? "is" : "are")} also affected" : string.Empty;
+
+        var reasons = new List<string>();
+        if (noWorker > 0)
+            reasons.Add($"{noWorker.ToString("0", CultureInfo.InvariantCulture)} enabled with no apply worker running");
+        if (applyErrors > 0)
+            reasons.Add($"{applyErrors.ToString("0", CultureInfo.InvariantCulture)} apply error{(applyErrors == 1 ? string.Empty : "s")} in the window");
+        if (syncErrors > 0)
+            reasons.Add($"{syncErrors.ToString("0", CultureInfo.InvariantCulture)} table-sync error{(syncErrors == 1 ? string.Empty : "s")} in the window");
+        var why = reasons.Count > 0 ? " (" + string.Join(", ", reasons) + ")" : string.Empty;
+
+        return new AdviceBlock(
+            Headline: $"{name}{where} is not applying changes{why}{others}",
+            Investigation:
+                "A logical subscription applies the publisher's changes through an apply worker. With no worker the subscriber falls behind and the publisher's replication slot " +
+                "keeps WAL until the subscriber returns. A worker restarts after an error and fails again on the same change, which counts an apply error each time, and a table " +
+                "that cannot finish its initial copy counts a sync error. Typical causes are a row that violates a constraint on the subscriber, a missing table or column, " +
+                "a changed password or pg_hba rule, or a publisher that is down. The error counters exist from PostgreSQL 15, so on an older subscriber only the missing worker shows.",
+            Remediation:
+                "Read get_pg_subscriptions for each subscription's state, lag and error counts, then the subscriber's server log for the failing change. Fix the cause on the subscriber, " +
+                "or skip the transaction with ALTER SUBSCRIPTION ... SKIP only when you accept losing it. A subscription that stays down holds WAL on the publisher, so check " +
+                "get_pg_replication_slots on the publisher and drop the slot of a subscription that is gone for good. Counter-objective: re-enabling a subscription that failed with " +
+                "disable_on_error set without fixing the cause only repeats the error.");
+    }
+
+    /// <summary>The fact metadata keys <see cref="ComposeInvalidIndex"/> reads (#12131): how many invalid indexes are not ready and how many are ready but invalid.</summary>
+    public const string InvalidIndexNotReadyKey = "not_ready";
+    public const string InvalidIndexReadyKey = "ready_but_invalid";
+    /// <summary>A ranked invalid index's own figures (#12131): 1 when it is not ready, and its size in bytes.</summary>
+    public const string InvalidIndexFigureNotReady = "not_ready";
+    public const string InvalidIndexFigureBytes = "index_bytes";
+    /// <summary>What a ranked invalid index's <see cref="RankedObject.ObjectName"/> puts between the index and its table (#12131): <c>schema.index ON table</c>.</summary>
+    public const string InvalidIndexTableSeparator = " ON ";
+
+    private static AdviceBlock ComposeInvalidIndex(IReadOnlyDictionary<string, Fact> facts)
+    {
+        facts.TryGetValue(PgTargetFactKeys.InvalidIndex, out var fact);
+        double Meta(string key) => fact is not null && fact.Metadata.TryGetValue(key, out var v) ? v : 0;
+        var invalid = Math.Max(1, (int)(fact?.Value ?? 1));
+        var notReady = (int)Meta(InvalidIndexNotReadyKey);
+        var readyInvalid = (int)Meta(InvalidIndexReadyKey);
+        var first = string.IsNullOrEmpty(fact?.ObjectName) ? "An index" : fact!.ObjectName!;
+        var where = string.IsNullOrEmpty(fact?.DatabaseName) ? string.Empty : $" in database {fact!.DatabaseName}";
+        var split = new List<string>();
+        if (notReady > 0)
+            split.Add($"{notReady.ToString("0", CultureInfo.InvariantCulture)} not ready");
+        if (readyInvalid > 0)
+            split.Add($"{readyInvalid.ToString("0", CultureInfo.InvariantCulture)} ready but invalid");
+        var why = split.Count > 0 ? " (" + string.Join(", ", split) + ")" : string.Empty;
+        var headline = invalid == 1
+            ? $"Index {first}{where} is invalid, left behind by a CREATE INDEX CONCURRENTLY that did not finish{why}"
+            : $"{invalid.ToString("0", CultureInfo.InvariantCulture)} indexes are invalid, left behind by CREATE INDEX CONCURRENTLY runs that did not finish{why}, the largest being {first}{where}";
+
+        var named = new List<string>();
+        var dropTargets = new List<string>();
+        if (fact is not null)
+        {
+            foreach (var o in fact.Ranked)
+            {
+                var ready = o.Figures is not null && o.Figures.TryGetValue(InvalidIndexFigureNotReady, out var nr) && nr >= 1
+                    ? "not ready, still being built or dead"
+                    : "ready but invalid";
+                var bytes = o.Figures is not null && o.Figures.TryGetValue(InvalidIndexFigureBytes, out var b) && b >= 0 ? $", {FmtBytes(b)}" : string.Empty;
+                named.Add($"{o.DatabaseName ?? "(unknown database)"}: {o.ObjectName} ({ready}{bytes})");
+                var cut = o.ObjectName.IndexOf(InvalidIndexTableSeparator, StringComparison.Ordinal);
+                dropTargets.Add($"{(string.IsNullOrEmpty(o.DatabaseName) ? string.Empty : $"In {o.DatabaseName}: ")}DROP INDEX CONCURRENTLY {(cut > 0 ? o.ObjectName[..cut] : o.ObjectName)};");
+            }
+        }
+
+        var more = fact is not null && invalid > fact.Ranked.Count && fact.Ranked.Count > 0
+            ? $" {(invalid - fact.Ranked.Count).ToString("0", CultureInfo.InvariantCulture)} more are invalid too: get_pg_index_usage lists every one."
+            : string.Empty;
+        var list = named.Count > 0 ? " Named: " + string.Join("; ", named) + "." : string.Empty;
+
+        return new AdviceBlock(
+            Headline: headline,
+            Investigation:
+                "An index built with CREATE INDEX CONCURRENTLY is marked invalid until the build finishes. When the build fails or is cancelled (a deadlock, a unique violation, " +
+                "a lost connection) the index stays behind invalid. The planner never uses it, yet every INSERT, UPDATE and DELETE on the table still maintains it and it still holds " +
+                "its disk, so it costs writes and space and returns nothing. A retry of the same CREATE INDEX name fails while it exists. Not ready means the index is not " +
+                "accepting new rows yet, so it is still being built or a failed build left it dead. Ready but invalid means it is taking writes but the build never completed " +
+                "its validation pass. It counts only when it was invalid in the newest stored sample and in an older sample at least half a collection interval before it, " +
+                "so a build that is still running is not reported." + list + more,
+            Remediation:
+                "First check pg_stat_progress_create_index (and pg_stat_activity) for a CREATE INDEX CONCURRENTLY that is still running on the table: a live build looks the same " +
+                "and must be left to finish. Otherwise, in each database, drop the index without blocking writes: DROP INDEX CONCURRENTLY <schema>.<index>; then re-run the original " +
+                "CREATE INDEX CONCURRENTLY. Counter-objective: DROP INDEX CONCURRENTLY cannot run inside a transaction block and waits for transactions that hold the table open, " +
+                "and the rebuild scans the whole table again and takes a full build's I/O. Confirm nothing is waiting on the index it was meant to become." +
+                (dropTargets.Count > 0 ? " The named indexes: " + string.Join(" ", dropTargets) : string.Empty));
+    }
+
+    /// <summary>Growth in bytes of the WAL directory, newest <c>pg_disk_usage</c> snapshot minus the oldest in the window, below which <c>PG_WAL_DIRECTORY_GROWTH</c> does not fire. unmeasured: chosen, one GiB, the size of the default <c>max_wal_size</c>.</summary>
+    public const long WalGrowthMinBytes = 1024L * 1024 * 1024;
+
+    /// <summary>Growth as a fraction of the oldest size below which <c>PG_WAL_DIRECTORY_GROWTH</c> does not fire. unmeasured: chosen, half again, so a large directory that swings with its checkpoint cycle stays quiet.</summary>
+    public const double WalGrowthMinFraction = 0.5;
+
+    /// <summary>The fact metadata keys <see cref="ComposeWalDirectoryGrowth"/> reads (#12097): the oldest and newest directory size in bytes, the hours between them, the archiver's <c>.ready</c> backlog (absent when unread) and 1 when the server archives.</summary>
+    public const string WalFirstBytesKey = "first_bytes";
+    public const string WalLatestBytesKey = "latest_bytes";
+    public const string WalSpanHoursKey = "span_hours";
+    public const string WalArchiveReadyFilesKey = "archive_ready_files";
+    public const string WalArchivingKey = "archiving";
+
+    private static AdviceBlock ComposeWalDirectoryGrowth(IReadOnlyDictionary<string, Fact> facts)
+    {
+        facts.TryGetValue(PgTargetFactKeys.WalDirectoryGrowth, out var fact);
+        double Meta(string key) => fact is not null && fact.Metadata.TryGetValue(key, out var v) ? v : 0;
+        var growth = fact?.Value ?? 0;
+        var first = Meta(WalFirstBytesKey);
+        var latest = Meta(WalLatestBytesKey);
+        var hours = Meta(WalSpanHoursKey);
+        var archiving = Meta(WalArchivingKey) > 0;
+        var backlog = fact is not null && fact.Metadata.TryGetValue(WalArchiveReadyFilesKey, out var ready) ? ready : (double?)null;
+
+        var span = hours > 0 ? $" over {hours.ToString("0.#", CultureInfo.InvariantCulture)} hours" : string.Empty;
+        /* #12150: with no fact there are no sizes and no archiver state to state, so the headline names no figure and the archiver line says where to read it. */
+        var archiveLine = fact is null
+            ? "Whether the archiver is the cause is not stored with this finding: get_pg_disk_usage shows its backlog and last failure."
+            : !archiving
+            ? "Archiving is off, so the archiver is not the cause."
+            : backlog is { } files && files > 0
+                ? $"The archiver has {files.ToString("0", CultureInfo.InvariantCulture)} segments waiting (.ready files), so it is not keeping up: check get_pg_disk_usage for the last failure."
+                : "The archiver has no .ready backlog, so it is keeping up.";
+
+        /* #12157: the sentence about the two figures is kept only when the block has figures to read, so the no-fact block does not describe numbers it does not print. */
+        var figuresNote = fact is null
+            ? string.Empty
+            : " The two figures are single snapshots, and the directory also swings with the checkpoint cycle, so read the other signals before acting on one pair.";
+
+        return new AdviceBlock(
+            Headline: fact is null
+                ? $"The WAL directory grew past the line: at least {FmtBytes(WalGrowthMinBytes)} and at least {(WalGrowthMinFraction * 100).ToString("0", CultureInfo.InvariantCulture)}% of its oldest size"
+                : $"The WAL directory grew by {FmtBytes(growth)}{span}, from {FmtBytes(first)} to {FmtBytes(latest)}",
+            Investigation:
+                "PostgreSQL keeps WAL segments until a checkpoint has passed them and nothing still needs them. A directory that keeps growing means " +
+                "something holds segments back: a failing or slow archive_command, a replication slot whose consumer is behind or gone, a large wal_keep_size, " +
+                "checkpoints that cannot finish, or a burst of writes under a big max_wal_size. " + archiveLine + figuresNote,
+            Remediation:
+                "Check get_pg_disk_usage for the archiver's failures and backlog, get_pg_replication_slots for a slot that retains WAL, and get_pg_server_config " +
+                "for max_wal_size and wal_keep_size. Fix the archive_command or drop an abandoned slot rather than deleting files from pg_wal, which corrupts " +
+                "recovery. Counter-objective: lowering max_wal_size or wal_keep_size to cap the directory makes checkpoints more frequent and leaves a standby less room to catch up.");
     }
 
     /// <summary>The fact metadata keys <see cref="ComposeSequenceHeadroom"/> reads (#12052).</summary>
@@ -141,6 +348,73 @@ public static partial class PgTargetAdvice
                       "which rewrites the table and takes a lock, so plan it for a quiet window and widen any foreign keys that reference it too. "
                     : "The sequence's own maximum is the limit. Move it with ALTER SEQUENCE ... AS bigint, then raise MAXVALUE with ALTER SEQUENCE ... MAXVALUE if the type change leaves it at the old bound. ") +
                 "Counter-objective: a bigint key is 4 bytes wider in every row and index that holds it.");
+    }
+
+    /// <summary>The fact metadata keys <see cref="ComposeCapacityHeadroom"/> reads (#12134): rows in use at the newest sample, the limit, 1 when the limit is waiting for a restart, 1 on Aurora, the sample's age in seconds.</summary>
+    public const string CapacityUsedKey = "used";
+    public const string CapacityLimitKey = "limit";
+    public const string CapacityPendingRestartKey = "limit_pending_restart";
+    public const string CapacityIsAuroraKey = "is_aurora";
+    public const string CapacitySampleAgeKey = "sample_age_s";
+
+    /// <summary>
+    /// #12134: <c>max_wal_senders</c> and <c>max_replication_slots</c> are fixed at server start, so the advice says that, what the server answers at the limit, the value
+    /// now and the line that raises it. On Aurora the setting is a parameter group's and <c>ALTER SYSTEM</c> is not available, so the line is replaced by the parameter group.
+    /// </summary>
+    private static AdviceBlock ComposeCapacityHeadroom(string key, IReadOnlyDictionary<string, Fact> facts)
+    {
+        var walSenders = key == PgTargetFactKeys.WalSenderHeadroom;
+        facts.TryGetValue(key, out var fact);
+        double Meta(string name) => fact is not null && fact.Metadata.TryGetValue(name, out var v) ? v : 0;
+        var used = Meta(CapacityUsedKey);
+        var limit = Meta(CapacityLimitKey);
+        var aurora = Meta(CapacityIsAuroraKey) > 0;
+        var pending = Meta(CapacityPendingRestartKey) > 0;
+        var setting = walSenders ? "max_wal_senders" : "max_replication_slots";
+        var noun = walSenders ? "WAL sender" : "replication slot";
+        var plural = walSenders ? "WAL senders (one per standby, pg_basebackup run or logical subscriber)" : "replication slots (physical and logical, active or not)";
+        var error = walSenders
+            ? "number of requested standby connections exceeds max_wal_senders"
+            : "all replication slots are in use";
+
+        /* #12150: with no fact there is no used count, limit or restart state to state, so the block names the setting and the reads for the current numbers and
+           carries no ALTER SYSTEM line, whose value would be invented. */
+        if (fact is null)
+        {
+            var reads = walSenders ? "get_pg_replication_stats and get_pg_server_config" : "get_pg_replication_slots and get_pg_server_config";
+            return new AdviceBlock(
+                Headline: $"{setting} is close to its limit",
+                Investigation:
+                    $"The server holds nearly as many {plural} as {setting} allows. When the limit is reached the next {noun} is refused with: \"{error}\". " +
+                    $"{setting} can only change at a restart, so the headroom does not grow on its own. The numbers were not stored with this finding: " +
+                    $"{reads} show the rows in use and the limit now." + (walSenders ? string.Empty : " An inactive slot still counts, and still holds WAL back."),
+                Remediation:
+                    $"Read the current {setting} and the rows in use, then raise {setting} with room for the next standby or consumer rather than by one. " +
+                    $"It is read at server start, so a restart applies it and a reload does not. On a self-managed server that is `ALTER SYSTEM SET {setting}` and a restart. " +
+                    "On a managed service such as RDS or Aurora, change it in the parameter group instead, where ALTER SYSTEM is not available. " +
+                    "Counter-objective: a restart drops every connection and empties shared_buffers, so plan it for a window.");
+        }
+
+        var share = limit > 0 ? Math.Round(100.0 * used / limit, 1).ToString("0.#", CultureInfo.InvariantCulture) : "?";
+        var raised = limit > 0 ? Math.Max(limit * 2, used + 2) : 20;
+        var change = aurora
+            ? $"On Aurora this is a DB cluster parameter group setting: raise {setting} in the parameter group the cluster uses (it is a static parameter, so it applies at the next reboot of the instance)."
+            : $"Raise it with ALTER SYSTEM SET {setting} = {raised.ToString("0", CultureInfo.InvariantCulture)}; and restart PostgreSQL, because {setting} is read at server start and a reload does not apply it. " +
+              "On a managed service such as RDS, change it in the parameter group instead, where ALTER SYSTEM is not available.";
+        var pendingLine = pending ? $" A change to {setting} is already waiting for a restart (pending_restart), so check that value before changing it again." : string.Empty;
+        var slotsLine = walSenders
+            ? string.Empty
+            : " An inactive slot still counts, and still holds WAL back, so drop one nobody consumes (get_pg_replication_slots lists them) before raising the limit.";
+
+        return new AdviceBlock(
+            Headline: $"{used.ToString("0", CultureInfo.InvariantCulture)} of {limit.ToString("0", CultureInfo.InvariantCulture)} {setting} are in use ({share} percent)",
+            Investigation:
+                $"At the newest sample the server holds {used.ToString("0", CultureInfo.InvariantCulture)} {plural} against {setting} = {limit.ToString("0", CultureInfo.InvariantCulture)}. " +
+                $"When the limit is reached the next {noun} is refused with: \"{error}\". " +
+                $"{setting} can only change at a restart, so the headroom does not grow on its own." + pendingLine + slotsLine,
+            Remediation:
+                change + " " +
+                "Counter-objective: a restart drops every connection and empties shared_buffers, so plan it for a window, and raise the limit with room for the next standby or consumer rather than by one.");
     }
 
     private static AdviceBlock ComposePendingRestart(IReadOnlyDictionary<string, Fact> facts)

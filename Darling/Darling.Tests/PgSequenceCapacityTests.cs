@@ -319,6 +319,39 @@ VALUES ($1, $2, 912053, 'seqcap-srv2', $3, 'public', $4, 'public', 't', 'id', 's
     }
 
     [Fact]
+    public async Task TheRead_DoesNotGradeADatabaseTheServersNewestCaptureNoLongerHas()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(RequireLivePostgres(), ct);
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        await DarlingMcpTestData.RegisterServerAsync(connection, 912053, "seqcap-srv2", ct);
+
+        var now = DarlingMcpTestData.TruncateToSeconds(DateTime.UtcNow);
+        /* A database dropped (or taken out of collection) after the older run: the older run listed both databases, the newest run only appdb (#12118).
+           Its stale row is near the end of its type, so it would grade as a warning for the rest of the week if the read kept it. */
+        await InsertCaptureAsync(connection, ct, "gonedb", "gone_seq", "integer", 2_140_000_000, long.MaxValue, 1, now.AddDays(-3));
+        await InsertCaptureAsync(connection, ct, "appdb", "kept_seq", "integer", 1_900_000_000, long.MaxValue, 1, now.AddDays(-3));
+        await InsertCaptureAsync(connection, ct, "appdb", "kept_seq", "integer", 2_000_000_000, long.MaxValue, 1, now.AddMinutes(-5));
+
+        await using var dataSource = NpgsqlDataSource.Create(scratch.ConnectionString);
+        var rows = await DarlingPgSequenceCapacityReader.ReadAsync(dataSource, 912053, now.AddHours(-168), now, null, ct);
+        var kept = Assert.Single(rows);
+        Assert.Equal("appdb", kept.DatabaseName);
+        Assert.Equal(1_900_000_000L, kept.FirstValue);
+
+        /* Asking for the dropped database by name finds nothing: the filter narrows the rows, never the newest run they are judged against. */
+        Assert.Empty(await DarlingPgSequenceCapacityReader.ReadAsync(dataSource, 912053, now.AddHours(-168), now, "gonedb", ct));
+
+        /* The tool, the alert sweep and the analysis fact all grade what this read returns, so the tool shows the dropped database's sequence as gone too. */
+        using var doc = JsonDocument.Parse(await DarlingMcpPgSequenceCapacityTools.GetPgSequenceCapacity(
+            dataSource, "seqcap-srv2", min_percent_used: 0, cancellationToken: ct));
+        var listed = Assert.Single(doc.RootElement.GetProperty("sequences").EnumerateArray());
+        Assert.Equal("kept_seq", listed.GetProperty("sequence").GetString());
+    }
+
+    [Fact]
     public async Task TheRead_ListsASequenceInTheCriticalBand_WhateverMinPercentUsedSays()
     {
         var ct = TestContext.Current.CancellationToken;

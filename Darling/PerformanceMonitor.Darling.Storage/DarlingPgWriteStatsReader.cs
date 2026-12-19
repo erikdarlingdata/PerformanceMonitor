@@ -247,7 +247,7 @@ public static class DarlingPgWriteStatsReader
 
     /// <summary>
     /// The promotions in <c>pg_write_stats</c> between <c>$2</c> and <c>$3</c>, newest first (#12106): a sample whose timeline id differs from the sample before it
-    /// (both known), or whose recovery state went from true to false. A NULL on either side is no evidence, so a sample written before V372 or by a login without
+    /// (both known), or whose recovery state went from true to false. A NULL on either side is no evidence, so a sample written before V377 or by a login without
     /// EXECUTE on <c>pg_control_checkpoint()</c> never lists one. This is a read of its own and is not a restart: the Instance Restarted alert reads
     /// <see cref="PgRestartsSql"/>, so a promotion, which moves no postmaster start time, never fires it. The first row of the window has no predecessor in it,
     /// the same edge the restart list has. <c>$1</c> server_id, <c>$4</c> row cap.

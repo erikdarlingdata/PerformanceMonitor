@@ -193,6 +193,11 @@ public static class PgTargetFactKeys
     /// it is not a setting, so <c>audit_config</c> never projects it. <c>ObjectName</c> names the worst sequence
     /// and <c>DatabaseName</c> its database.</summary>
     public const string SequenceHeadroom = "PG_SEQUENCE_HEADROOM";
+    /// <summary>#12099: a PostgreSQL standby has stopped replaying: its WAL receiver is not streaming, replay is paused, or WAL has been received and not replayed
+    /// for longer than <c>StandbyStalledFinding.ReplayLagSecondsThreshold</c>. Presence-based like the sequence fact: it exists only when the newest
+    /// <c>pg_standby_stats</c> sample shows one of the three, and Value = how many of them hold (1 to 3). Not a <c>CONFIG_PG_</c> key (it is not a setting), and it
+    /// scores <see cref="PgTargetScorer.StandbyStalledSeverity"/>, past the 0.5 line, so it roots a card.</summary>
+    public const string StandbyStalled = "PG_STANDBY_STALLED";
     /// <summary>#12094: settings the newest <c>pg_server_config</c> snapshot marks <c>pending_restart</c>, the configuration file and the
     /// running server disagreeing until the next restart. Presence-based: it exists only when at least one is pending, with Value = how many.
     /// <c>ObjectName</c> lists the settings with the value each is running now (the pending file value is not collected). A
@@ -206,6 +211,36 @@ public static class PgTargetFactKeys
     /// so it roots a card like any other measured finding. Value = the worst statement's JIT share (a fraction, never above 1), <c>ObjectName</c> = its
     /// queryid, <c>Metadata["statements"]</c> = how many statements met the bars. Never emitted from a window with no JIT figure.</summary>
     public const string JitShare = "PG_JIT_SHARE";
+    /// <summary>#12101: a logical replication subscription is enabled with no apply worker running, or its apply or table-sync errors rose in the last day. A measured
+    /// finding and not a setting check, so the key has no CONFIG_PG_ prefix (that prefix makes <c>audit_config</c> list the key as a setting row) and it scores
+    /// <see cref="PgTargetScorer.SubscriptionStalledSeverity"/>, past the 0.5 line, so it roots a card like any other measured finding. Value = how many subscriptions
+    /// met a trigger, <c>ObjectName</c> = the first of them, <c>DatabaseName</c> its database, <c>Metadata</c> carries how many have no worker and the errors that rose. A
+    /// disabled subscription with no new errors is its owner's choice and never fires. Never emitted when no subscription was captured.</summary>
+    public const string SubscriptionStalled = "PG_SUBSCRIPTION_STALLED";
+    /// <summary>#12131: an index is invalid (<c>pg_index.indisvalid</c> false), what a failed <c>CREATE INDEX CONCURRENTLY</c> leaves behind. It must be invalid in the newest
+    /// stored sample and in an older sample at least half a collection interval before it, so a build still running never fires. A measured finding on the config source like
+    /// <see cref="SubscriptionStalled"/> (no CONFIG_PG_ prefix, so <c>audit_config</c> lists no setting row), scoring <see cref="PgTargetScorer.InvalidIndexSeverity"/>, the
+    /// Critical band <c>get_pg_index_usage</c> ranks the same rows in. Value = how many indexes are invalid, <c>ObjectName</c> = the largest as <c>schema.index ON table</c>,
+    /// <c>DatabaseName</c> its database, <c>Ranked</c> the largest three, <c>Metadata</c> how many are not ready and how many are ready but invalid, and their bytes. Never
+    /// emitted when no index is invalid in two samples.</summary>
+    public const string InvalidIndex = "PG_INVALID_INDEX";
+
+    /// <summary>#12097: the WAL directory (<c>pg_wal</c>) is at least <see cref="PgTargetAdvice.WalGrowthMinBytes"/> bigger at the newest
+    /// <c>pg_disk_usage</c> snapshot of the last day than at the oldest one, and at least half again its starting size. A measured trend and not a
+    /// setting check, so the key has no CONFIG_PG_ prefix (that prefix makes <c>audit_config</c> list the key as a setting row) and it scores
+    /// <see cref="PgTargetScorer.WalDirectoryGrowthSeverity"/>, past the 0.5 line, so it roots a card like any other measured finding. Value =
+    /// the growth in bytes (newest minus oldest), <c>Metadata</c> carries both sizes and the span. Never emitted from a snapshot the role could not
+    /// read (<c>pg_ls_waldir()</c> needs <c>pg_monitor</c>) or from a window with fewer than two snapshots.</summary>
+    public const string WalDirectoryGrowth = "PG_WAL_DIRECTORY_GROWTH";
+    /// <summary>#12134: the newest <c>pg_replication_stats</c> sample holds at least <see cref="PgTargetScorer.CapacityHeadroomWarning"/> of <c>max_wal_senders</c> rows,
+    /// the share of the limit that a new standby, <c>pg_basebackup</c> or logical subscriber has no walsender slot left past. A measured finding and not a setting check, so
+    /// the key has no CONFIG_PG_ prefix (that prefix makes <c>audit_config</c> list the key as a setting row) and it is graded on the connection saturation ramp. Value = rows /
+    /// <c>max_wal_senders</c>, <c>Metadata</c> carries <c>used</c>, <c>limit</c>, whether the setting is <c>pending_restart</c> and the age of the sample. Never emitted when
+    /// <c>max_wal_senders</c> is 0 or not in the config snapshot, or when the newest sample is below the warning share.</summary>
+    public const string WalSenderHeadroom = "PG_WAL_SENDER_HEADROOM";
+    /// <summary>#12134: the newest <c>pg_replication_slot_stats</c> sample holds at least <see cref="PgTargetScorer.CapacityHeadroomWarning"/> of <c>max_replication_slots</c>
+    /// slots. Same shape as <see cref="WalSenderHeadroom"/>: Value = slots / <c>max_replication_slots</c>, a measured finding with no CONFIG_PG_ prefix.</summary>
+    public const string ReplicationSlotHeadroom = "PG_REPLICATION_SLOT_HEADROOM";
     /// <summary>Context facts (value-bearing, base 0) lane 3's saturation fact reads at SCORE time.</summary>
     public const string ConfigMaxConnections = "CONFIG_PG_MAX_CONNECTIONS";
     public const string ConfigSuperuserReserved = "CONFIG_PG_SUPERUSER_RESERVED";
@@ -218,11 +253,29 @@ public static class PgTargetFactKeys
     /// base-0 fact is never in the fired set, so an edge from it can never open (the #3691 between-waves lesson,
     /// pinned in <c>PgTargetWriteTests</c> and <c>PgTargetReplicationTests</c>).</summary>
     public const string WalVolumeShift = "PG_WAL_VOLUME_SHIFT";
+    /// <summary>#12136: backends wrote WAL themselves because <c>wal_buffers</c> filled (<c>pg_stat_wal.wal_buffers_full</c>, PostgreSQL 14+). Value = the rate
+    /// per hour over the window, <c>Metadata</c> carries the count, the WAL records written beside it, the intervals it rose in and the sync-time evidence. A
+    /// measured finding, graded by <c>PgTargetScorer.ScoreWriteFact</c>. Never emitted below 14, on a window where the counter did not rise, or with fewer than two samples.</summary>
+    public const string WalBuffersFull = "PG_WAL_BUFFERS_FULL";
+    /// <summary>#12136: a backend ran its own <c>fsync</c> because the checkpointer's request queue overflowed (<c>pg_stat_bgwriter.buffers_backend_fsync</c>, PostgreSQL
+    /// before 17). Value = the fsyncs counted over the window. Any rise grades at 1.0. Never emitted on 17+ (the column is gone) or when the counter did not rise.</summary>
+    public const string BackendFsync = "PG_BACKEND_FSYNC";
     /// <summary>The one <c>pg_database_stats</c> read (lane 2's <c>Database.cs</c>) emits these four.</summary>
     public const string Tps = "PG_TPS";
     public const string HitRatio = "PG_HIT_RATIO";
     public const string DeadlockRate = "PG_DEADLOCK_RATE";
     public const string TempSpill = "PG_TEMP_SPILL";
+    /// <summary>#12130: pages that failed their checksum on a read, summed over the window's increases of <c>pg_stat_database.checksum_failures</c>
+    /// (PostgreSQL 12+, NULL when checksums are off). Value = the failures in the window, <c>DatabaseName</c> the database with the most (NULL when
+    /// that is the shared catalogs), <c>Metadata["databases_affected"]</c> how many databases had any. A counter reset or restart inside the window
+    /// is never read as failures, and a NULL counter never fires. Scores <see cref="PgTargetScorer.ChecksumFailuresBand"/>, the CRITICAL band.</summary>
+    public const string ChecksumFailures = "PG_CHECKSUM_FAILURES";
+    /// <summary>#12130: errors the server logged with SQLSTATE <c>XX001</c> (data_corrupted) or <c>XX002</c> (index_corrupted), the <c>corruption</c> family of
+    /// <c>pg_log_events</c>, counted once each over the window. Value = the events, <c>DatabaseName</c> the database with the most, <c>ObjectName</c> the relation
+    /// file, index or file the newest message names (null when it names none, or in a language the lift does not read), <c>Metadata["block"]</c> its block number
+    /// when it names one. Needs a log that carries the SQLSTATE (csvlog, jsonlog, <c>%e</c>, verbose), otherwise nothing is classified and the fact never fires.
+    /// Scores <see cref="PgTargetScorer.CorruptionLogEventsBand"/>, the CRITICAL band.</summary>
+    public const string CorruptionLogEvents = "PG_CORRUPTION_LOG_EVENTS";
     /// <summary>
     /// The newest CloudWatch <c>FreeLocalStorage</c> reading of an Aurora instance, in bytes (#12056). Source <c>pg_temp</c>,
     /// because Aurora keeps temp files and sort spill on local storage and the advice is about them. It reads the stored
@@ -244,6 +297,12 @@ public static class PgTargetFactKeys
     public const string AutovacuumBacklog = "PG_AUTOVACUUM_BACKLOG";
     public const string WraparoundTrend = "PG_WRAPAROUND_TREND";
     public const string XminHold = "PG_XMIN_HOLD";
+    /// <summary>
+    /// A table whose planner statistics are stale (#12135): modifications since its last ANALYZE sit past the
+    /// table's own analyze trigger line for consecutive hourly samples, or it holds rows and has never been
+    /// analyzed. Source <c>pg_vacuum</c> (the same <c>pg_autovacuum_stats</c> read), no co-fire edges.
+    /// </summary>
+    public const string StaleStatistics = "PG_STALE_STATISTICS";
     public const string ConfigAutovacuumOff = "CONFIG_PG_AUTOVACUUM_OFF";
     /// <summary>Evidence-gated on <see cref="AutovacuumBacklog"/> (D5); NOT an advisory root.</summary>
     public const string ConfigMaintWorkMem = "CONFIG_PG_MAINT_WORK_MEM";
@@ -305,6 +364,9 @@ public static class PgTargetFactKeys
     public const string PostureFsync = "PG_POSTURE_FSYNC";
     public const string PostureFullPageWrites = "PG_POSTURE_FULL_PAGE_WRITES";
     public const string PostureSynchronousCommit = "PG_POSTURE_SYNCHRONOUS_COMMIT";
+    /// <summary>#12130: <c>data_checksums = off</c> from the config snapshot. A cluster without page checksums cannot detect silent page corruption.
+    /// Advisory band, and PostgreSQL 18's <c>initdb</c> turns checksums on by default.</summary>
+    public const string PostureDataChecksums = "PG_POSTURE_DATA_CHECKSUMS";
 
     /* ── Lane 9 — baselines and anomalies. ── */
 
@@ -629,6 +691,7 @@ public static class PgTargetFactKeys
         PostureFsync,
         PostureFullPageWrites,
         PostureSynchronousCommit,
+        PostureDataChecksums,
         /* v3 (#3691) plumbing: the §4b composition check is a CONVENTION reading of five knobs against the host —
            it may root a card on a quiet server at the 0.4 advisory base, and only a workload co-fire lifts it (D5).
            Lane 32 fills the bar; membership is routing, decided here so the lane never edits this file. */

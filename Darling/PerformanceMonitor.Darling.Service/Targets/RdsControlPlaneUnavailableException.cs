@@ -113,6 +113,30 @@ public sealed class RdsControlPlaneUnavailableException : Exception
         return close > start ? message[start..close] : null;
     }
 
+    /// <summary>The class a read names for an ERROR run stored before error classes were recorded (#12119).</summary>
+    public const string RecordedBeforeClassesClass = "recorded_before_error_classes";
+
+    /// <summary>The class a read names for a stored message that is not a control-plane failure at all.</summary>
+    public const string UnclassifiedClass = "unclassified";
+
+    /// <summary>
+    /// The class to name for the stored message of an ERROR run (#12119). A run stored after <see cref="FailureMessage"/> carries its bracketed class.
+    /// A run stored before it holds <c>RDS DescribeEvents failed: &lt;AWS text&gt;</c> with no class, so it reads as the explicit
+    /// <see cref="RecordedBeforeClassesClass"/> and the reader still knows it was a failed AWS call, not an unknown fault. Any other text is
+    /// <see cref="UnclassifiedClass"/>.
+    /// </summary>
+    public static string ClassOfStoredMessage(string? message)
+    {
+        if (ClassFromMessage(message) is { } recorded)
+        {
+            return recorded;
+        }
+
+        return message is not null && message.StartsWith("RDS DescribeEvents failed: ", StringComparison.Ordinal)
+            ? RecordedBeforeClassesClass
+            : UnclassifiedClass;
+    }
+
     /// <summary>The actions as one distinct, ordered list, for a read that needs several.</summary>
     internal static IReadOnlyList<string> Actions(params string[] actions) => actions.Distinct(StringComparer.Ordinal).ToArray();
 }

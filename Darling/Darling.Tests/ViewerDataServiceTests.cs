@@ -741,8 +741,24 @@ public sealed class ViewerSchemaVersionGateTests
         var allTrue = Enumerable.Repeat((object)true, map.GetParameters().Length).ToArray();
         Assert.Equal(ViewerDataService.RequiredStoreSchemaVersion, (int)map.Invoke(null, allTrue)!);
 
-        /* #12106: a store that has every sentinel but V372's (the write stats' timeline and recovery columns) is a V371 store and maps to 371, not 372. */
-        var allButV372 = AllTrueExcept(map, "hasPgWriteStatsTimeline");
+        /* #12106: a store that has every sentinel but V377's (the write stats' timeline and recovery columns) maps to 375, the rung before it that has a sentinel (V376 is reserved by another change and holds no sentinel yet), not 377. */
+        var allButV377 = AllTrueExcept(map, "hasPgWriteStatsTimeline");
+        Assert.Equal(375, (int)map.Invoke(null, allButV377)!);
+
+        /* #12099: a store that has every sentinel but V375's (the standby stats table's index) is a V374 store and maps to 374, not 375. */
+        var allButV375 = AllTrueExcept(map, "hasPgStandbyStats");
+        Assert.Equal(374, (int)map.Invoke(null, allButV375)!);
+
+        /* #12103: a store that has every sentinel but V374's (the pg_cron job runs table's index) is a V373 store and maps to 373, not 374. */
+        var allButV374 = AllTrueExcept(map, "hasPgCronJobRuns");
+        Assert.Equal(373, (int)map.Invoke(null, allButV374)!);
+
+        /* #12096: a store that has every sentinel but V373's (the disk usage table's index) is a V372 store and maps to 372, not 373. */
+        var allButV373 = AllTrueExcept(map, "hasPgDiskUsage");
+        Assert.Equal(372, (int)map.Invoke(null, allButV373)!);
+
+        /* #12101: a store that has every sentinel but V372's (the subscriber table's index) is a V371 store and maps to 371, not 372. */
+        var allButV372 = AllTrueExcept(map, "hasPgSubscriptionStats");
         Assert.Equal(371, (int)map.Invoke(null, allButV372)!);
 
         /* #12050: a store that has every sentinel but V371's (the statement text table's fingerprint column) is a V370 store and maps to 370, not 371. */

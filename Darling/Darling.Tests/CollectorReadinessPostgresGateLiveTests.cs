@@ -32,7 +32,10 @@ namespace Darling.Tests;
 /// </summary>
 public sealed class CollectorReadinessPostgresGateLiveTests
 {
-    private static readonly string[] WriterOnly = { "pg_autovacuum_stats", "pg_index_bloat", "pg_index_usage_stats", "pg_table_bloat_stats" };
+    private static readonly string[] WriterOnly = { "pg_autovacuum_stats", "pg_index_bloat", "pg_index_usage_stats", "pg_table_bloat_stats", "pg_subscription_stats" };
+
+    /* #12099: the opposite gate. A standby collects pg_standby_stats and a writer does not, so the writer's gated set holds it and the standby's does not. */
+    private const string StandbyOnly = "pg_standby_stats";
 
     private static string? ConnectionString => Environment.GetEnvironmentVariable("DARLING_TEST_PG");
 
@@ -53,16 +56,18 @@ public sealed class CollectorReadinessPostgresGateLiveTests
         var reader = Gated(16, true);
         Assert.All(WriterOnly, name => Assert.Contains(name, reader));
         Assert.DoesNotContain("pg_io_stats", reader);
+        Assert.DoesNotContain(StandbyOnly, reader);
 
         var oldWriter = Gated(15, false);
         Assert.Contains("pg_io_stats", oldWriter);
+        Assert.Contains(StandbyOnly, oldWriter);
         Assert.All(WriterOnly, name => Assert.DoesNotContain(name, oldWriter));
 
         /* 10 to 12 are supported targets the sweep does not name: they skip what 15 skips, and nothing more. */
         foreach (var old in new[] { 10, 11, 12 })
         {
             Assert.Equal(oldWriter.OrderBy(n => n), Gated(old, false).OrderBy(n => n));
-            Assert.Equal(oldWriter.Union(WriterOnly).OrderBy(n => n), Gated(old, true).OrderBy(n => n));
+            Assert.Equal(oldWriter.Union(WriterOnly).Where(n => n != StandbyOnly).OrderBy(n => n), Gated(old, true).OrderBy(n => n));
         }
 
         Assert.Contains("runs PostgreSQL 12.", CollectorEngineCapability.PostgresGapMessage("srv", MonitoredEngineKind.Postgres, PgIoStatsCollector.Instance, 12, false), StringComparison.Ordinal);
@@ -74,6 +79,7 @@ public sealed class CollectorReadinessPostgresGateLiveTests
         /* Nothing reported yet: the collectors stay due. */
         var unknown = Gated(0, null);
         Assert.DoesNotContain("pg_io_stats", unknown);
+        Assert.DoesNotContain(StandbyOnly, unknown);
         Assert.All(WriterOnly, name => Assert.DoesNotContain(name, unknown));
     }
 

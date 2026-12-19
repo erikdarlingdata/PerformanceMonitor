@@ -2344,6 +2344,188 @@ internal static class PgDisplay
             .ThenBy(r => r.Sequence, StringComparer.Ordinal)
             .ToList();
 
+    /// <summary>One line of the pg_cron Jobs grid (#12103): a job with the outcome of the runs that finished in the window.</summary>
+    internal sealed class PgCronJobDisplayRow
+    {
+        public string Job { get; init; } = "";
+        public string Database { get; init; } = "";
+        public string Schedule { get; init; } = "";
+        public string Active { get; init; } = "";
+        public long Runs { get; init; }
+        public long Failures { get; init; }
+        public double? AvgSeconds { get; init; }
+        public double? MaxSeconds { get; init; }
+        public string Outcome { get; init; } = "";
+        public string LastRunEnded { get; init; } = "";
+        public DateTime? LastRunEndedUtc { get; init; }
+        /// <summary>The newest failure's message, or the reason a job shows no run.</summary>
+        public string Detail { get; init; } = "";
+    }
+
+    /// <summary>The rows of the pg_cron Jobs grid, failing jobs first then the job name, as <c>get_pg_cron_jobs</c> lists them (#12103).</summary>
+    internal static List<PgCronJobDisplayRow> PgCronJobs(IEnumerable<DarlingPgCronJobReader.PgCronJobRow> rows) =>
+        rows.OrderByDescending(r => r.Failures > 0)
+            .ThenByDescending(r => r.LastFailureEnd ?? DateTime.MinValue)
+            .ThenBy(r => r.JobName ?? "", StringComparer.Ordinal)
+            .Select(r => new PgCronJobDisplayRow
+            {
+                Job = r.JobName ?? r.JobId.ToString(CultureInfo.InvariantCulture),
+                Database = r.DatabaseName ?? "",
+                Schedule = r.Schedule ?? "",
+                Active = r.Active is bool active ? (active ? "Yes" : "No") : "",
+                Runs = r.Runs,
+                Failures = r.Failures,
+                AvgSeconds = r.AvgDurationSeconds,
+                MaxSeconds = r.MaxDurationSeconds,
+                Outcome = r.LastRunStatus ?? "",
+                LastRunEnded = SnapshotTime(r.LastRunEnd),
+                LastRunEndedUtc = r.LastRunEnd,
+                Detail = r.LastFailureMessage
+                    ?? (!r.InJobList ? "Unscheduled: no longer in cron.job, its stored runs remain." : r.LastRunStatus is null ? "No finished run in this window." : ""),
+            })
+            .ToList();
+    /// <summary>One line of the Logical Subscriptions grid (#12101): a subscription's state, lag and the errors that accrued in the window.</summary>
+    internal sealed class SubscriptionRow
+    {
+        public string? DatabaseName { get; init; }
+        public string? SubscriptionName { get; init; }
+        /// <summary>streaming, no_worker or disabled, the same words <c>get_pg_subscriptions</c> returns.</summary>
+        public string State { get; init; } = "";
+        public string SyncWorkers { get; init; } = "";
+        /// <summary>Seconds since the publisher last reported an end position. Blank when the subscription has reported none, never drawn as zero.</summary>
+        public string Lag { get; init; } = "";
+        public double LagSort { get; init; }
+        /// <summary>Blank below PostgreSQL 15, which has no error counters. It is unknown there, not zero.</summary>
+        public string ApplyErrors { get; init; } = "";
+        public long ApplyErrorsSort { get; init; }
+        public string SyncErrors { get; init; } = "";
+        public long SyncErrorsSort { get; init; }
+        public string CaptureTime { get; init; } = "";
+        public DateTime CaptureTimeUtc { get; init; }
+        /// <summary>True for a subscription the analysis flags: enabled with no apply worker, or with errors in the window. The row is tinted.</summary>
+        public bool IsStalled { get; init; }
+    }
+
+    /// <summary>The Logical Subscriptions grid's rows, stalled ones first and then by name, from the reader <c>get_pg_subscriptions</c> shares.</summary>
+    internal static List<SubscriptionRow> Subscriptions(IEnumerable<DarlingPgSubscriptionReader.PgSubscriptionRow> rows) =>
+        rows.Select(r => new SubscriptionRow
+        {
+            DatabaseName = r.DatabaseName,
+            SubscriptionName = r.SubscriptionName,
+            State = r.State,
+            SyncWorkers = r.SyncWorkerCount is int w ? w.ToString("N0", CultureInfo.CurrentCulture) : "",
+            Lag = r.LagSeconds is double lag ? lag.ToString("N1", CultureInfo.CurrentCulture) + " s" : "",
+            LagSort = r.LagSeconds ?? -1,
+            ApplyErrors = r.ApplyErrorsInWindow is long a ? a.ToString("N0", CultureInfo.CurrentCulture) : "",
+            ApplyErrorsSort = r.ApplyErrorsInWindow ?? -1,
+            SyncErrors = r.SyncErrorsInWindow is long s ? s.ToString("N0", CultureInfo.CurrentCulture) : "",
+            SyncErrorsSort = r.SyncErrorsInWindow ?? -1,
+            CaptureTime = SnapshotTime(r.CapturedAt),
+            CaptureTimeUtc = r.CapturedAt,
+            IsStalled = PerformanceMonitor.Darling.Analysis.PgTargetSubscriptionStalledFinding.Decide([r]) is not null,
+        })
+        .OrderByDescending(r => r.IsStalled)
+        .ThenBy(r => r.DatabaseName, StringComparer.Ordinal)
+        .ThenBy(r => r.SubscriptionName, StringComparer.Ordinal)
+        .ToList();
+
+    /// <summary>One line of the Disk Usage grid (#12096, #12097): the WAL archiver, its backlog, or a directory or tablespace PostgreSQL itself uses.</summary>
+    internal sealed class DiskUsageRow
+    {
+        public string Item { get; init; } = "";
+        public string Size { get; init; } = "";
+        public long? SizeBytes { get; init; }
+        public long? Files { get; init; }
+        /// <summary>What the figure means, or why there is none. An unreadable part says so and is never drawn as zero.</summary>
+        public string Detail { get; init; } = "";
+        public string CaptureTime { get; init; } = "";
+        public DateTime CaptureTimeUtc { get; init; }
+    }
+
+    /// <summary>The newest stored snapshot of the Disk Usage grid as one line per part. <paramref name="rows"/> is oldest first, as the reader returns it; the oldest row is the baseline of the pg_wal growth.</summary>
+    internal static List<DiskUsageRow> DiskUsage(IReadOnlyList<DarlingPgDiskUsageReader.PgDiskUsageRow> rows)
+    {
+        if (rows.Count == 0)
+        {
+            return new List<DiskUsageRow>();
+        }
+
+        var newest = rows[^1];
+        var oldest = rows[0];
+        var list = new List<DiskUsageRow>();
+
+        DiskUsageRow Line(string item, long? bytes, long? files, string detail) => new()
+        {
+            Item = item,
+            SizeBytes = bytes,
+            Size = bytes is long b ? Bytes(b) : "",
+            Files = files,
+            Detail = detail,
+            CaptureTime = SnapshotTime(newest.CapturedAt),
+            CaptureTimeUtc = newest.CapturedAt,
+        };
+
+        const string Unreadable = "Not readable by the monitoring login, or the server is older than PostgreSQL 12 for this part. It is unknown, not zero. GRANT pg_monitor TO <login> opens it.";
+
+        if (!DarlingPgDiskUsageReader.ArchivingOn(newest.ArchiveMode))
+        {
+            list.Add(Line("WAL archiver", null, null, "archive_mode is off, so this server does not archive WAL. A choice, not a failing archiver."));
+        }
+        else
+        {
+            var failing = newest.LastFailedTime is { } failed && (newest.LastArchivedTime is not { } archived || failed > archived);
+            list.Add(Line("WAL archiver", null, null,
+                $"{newest.ArchivedCount:N0} archived, {newest.FailedCount:N0} failed since the statistics reset"
+                + (failing ? $". Failing now: the last failure ({newest.LastFailedWal}) is newer than the last success." : ".")));
+            list.Add(Line("Archive backlog (.ready files)", null,
+                newest.ArchiveStatusReadable == true ? newest.ArchiveReadyFiles : null,
+                newest.ArchiveStatusReadable == true && newest.ArchiveReadyFiles is not null
+                    ? "WAL segments waiting for archive_command. A healthy archiver keeps this near zero."
+                    : Unreadable));
+        }
+
+        string Growth() => ReferenceEquals(oldest, newest) || oldest.WalDirBytes is not long before || newest.WalDirBytes is not long after
+            ? ""
+            : after >= before ? $" Grew by {Bytes(after - before)} over the window." : $" Shrank by {Bytes(before - after)} over the window.";
+        list.Add(Line("pg_wal directory",
+            newest.WalReadable == true ? newest.WalDirBytes : null,
+            newest.WalReadable == true ? newest.WalDirFiles : null,
+            newest.WalReadable == true && newest.WalDirBytes is not null ? "A failing archive_command piles WAL up here." + Growth() : Unreadable));
+        list.Add(Line("Temp files (default tablespace)",
+            newest.TempReadable == true ? newest.TempDirBytes : null,
+            newest.TempReadable == true ? newest.TempDirFiles : null,
+            newest.TempReadable == true && newest.TempDirBytes is not null ? "pgsql_tmp of the default tablespace." : Unreadable));
+        if (newest.LoggingCollector == false)
+        {
+            list.Add(Line("Log directory", null, null, "logging_collector is off, so there is no log directory to size."));
+        }
+        else
+        {
+            list.Add(Line("Log directory",
+                newest.LogReadable == true ? newest.LogDirBytes : null,
+                newest.LogReadable == true ? newest.LogDirFiles : null,
+                newest.LogReadable == true && newest.LogDirBytes is not null ? "The server log directory." : Unreadable));
+        }
+
+        if (newest.TablespacesReadable == true && newest.Tablespaces is not null)
+        {
+            using var json = System.Text.Json.JsonDocument.Parse(newest.Tablespaces);
+            foreach (var item in json.RootElement.EnumerateArray())
+            {
+                list.Add(Line("Tablespace " + item.GetProperty("name").GetString(), item.GetProperty("bytes").GetInt64(), null,
+                    newest.TablespaceMeasuredAt is { } measured
+                        ? "Size of the tablespace, measured hourly (last " + measured.ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture) + " UTC)."
+                        : "Size of the tablespace, measured hourly."));
+            }
+        }
+        else
+        {
+            list.Add(Line("Tablespaces", null, null, "Not readable by the monitoring login. GRANT pg_read_all_stats TO <login> opens it (pg_monitor includes it)."));
+        }
+
+        return list;
+    }
+
     /// <summary>One facet of the Plan-capture readiness grid: the check's answer as words, with the time it was last observed.</summary>
     internal sealed class PlanCaptureRow
     {

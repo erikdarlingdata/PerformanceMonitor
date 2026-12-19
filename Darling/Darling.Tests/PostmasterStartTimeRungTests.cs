@@ -121,7 +121,7 @@ public sealed class PostmasterStartTimeRungTests
     }
 
     /// <summary>
-    /// The censuses did not move: no hypertable, no collector. The write stats payload holds 29 columns since #12106 (V372 adds two after this rung's).
+    /// The censuses did not move: no hypertable, no collector. The write stats payload holds 29 columns since #12106 (V377 adds two after this rung's).
     /// </summary>
     [Fact]
     public void NoCensusMoved()

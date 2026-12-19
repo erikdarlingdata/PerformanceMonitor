@@ -4,6 +4,7 @@
 - Never commit to `dev` or `main`. Work on a branch named `fix/{issue}-{slug}` made from `origin/dev`, and reach `dev` through a pull request. Only `dev` merges to `main`, at a release.
 - Stage only the files you changed. Other changed or untracked files can belong to another session working in parallel.
 - Don't edit `CHANGELOG.md` in a fix. Release notes are written at release.
+- File every issue with an `owner:` label for the agent session that will work it. An issue with no owner looks free, and two sessions then build the same fix.
 
 ## What is where
 - `Lite/`: the desktop app with its own DuckDB store. See `Lite/CLAUDE.md`.
