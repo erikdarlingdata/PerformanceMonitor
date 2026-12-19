@@ -99,10 +99,10 @@ public sealed class PgDatabaseStatsCollector : PostgresCollectorDefinitionBase<P
         long? SessionsAbandoned,
         long? SessionsFatal,
         long? SessionsKilled,
-        int? LockTableEntries,
-        int? BackgroundWorkerCount,
-        int? PreparedXactCount,
-        long? OldestPreparedXactSeconds);
+        int? LockTableEntries = null,
+        int? BackgroundWorkerCount = null,
+        int? PreparedXactCount = null,
+        long? OldestPreparedXactSeconds = null);
 
     /* VERSION FLOORS, checked column by column rather than assumed, because getting one wrong takes the
        whole collection down every cycle with "column does not exist":
