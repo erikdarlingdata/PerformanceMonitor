@@ -5127,6 +5127,11 @@
                                 <RowDefinition Height="Auto"/>
                             </Grid.RowDefinitions>
                             <StackPanel Grid.Row="0">
+                                <!-- #12050: swaps the statement grid between the per-query rows and one row per statement fingerprint, summed over the server's databases. Off by default. -->
+                                <CheckBox x:Name="PgTopByStatementCheckBox" Content="By statement" Margin="0,0,0,6"
+                                          Foreground="{DynamicResource ForegroundBrush}"
+                                          ToolTip="Off: one row per query ID and database. On: one row per statement fingerprint (the first 16 bytes of the sha256 of the normalized text), summed over this server's databases, with the spread between the fastest and slowest database."
+                                          Checked="PgTopByStatementCheckBox_Changed" Unchecked="PgTopByStatementCheckBox_Changed"/>
                                 <TextBlock x:Name="PgStatementsNote" FontSize="12" Margin="0,0,0,6" TextWrapping="Wrap"
                                            Foreground="{DynamicResource ForegroundMutedBrush}"/>
                                 <TextBlock x:Name="PgStatementsDataStartBanner" Visibility="Collapsed" Margin="0,0,0,6" TextWrapping="Wrap"
@@ -5140,6 +5145,7 @@
                                 <DataGrid.Columns>
                                     <DataGridTextColumn Header="Query ID" Binding="{Binding QueryId}" SortMemberPath="QueryIdSort" Width="170"/>
                                     <DataGridTextColumn Header="Database" Binding="{Binding DatabaseId}" Width="140"/>
+                                    <DataGridTextColumn Header="Fingerprint" Binding="{Binding StatementFingerprint}" Width="250"/>
                                     <DataGridTextColumn Header="Calls" Binding="{Binding Calls}" SortMemberPath="CallsSort" ElementStyle="{StaticResource NumericCell}" Width="90"/>
                                     <DataGridTextColumn Header="Total (ms)" Binding="{Binding TotalExecTimeMs}" SortMemberPath="TotalExecTimeMsSort" ElementStyle="{StaticResource NumericCell}" Width="110"/>
                                     <DataGridTextColumn Header="Avg (ms)" Binding="{Binding AvgExecTimeMs}" SortMemberPath="AvgExecTimeMsSort" ElementStyle="{StaticResource NumericCell}" Width="100"/>
@@ -5153,6 +5159,30 @@
                                     <DataGridTextColumn Header="JIT (ms)" Binding="{Binding JitTimeMs}" SortMemberPath="JitTimeMsSort" ElementStyle="{StaticResource NumericCell}" Width="100"/>
                                     <DataGridTextColumn Header="JIT Functions" Binding="{Binding JitFunctions}" SortMemberPath="JitFunctionsSort" ElementStyle="{StaticResource NumericCell}" Width="110"/>
                                     <DataGridTextColumn Header="Std Dev (ms)" Binding="{Binding StddevExecTimeMs}" SortMemberPath="StddevExecTimeMsSort" ElementStyle="{StaticResource NumericCell}" Width="110"/>
+                                    <DataGridTemplateColumn Header="Statement" Width="*">
+                                        <DataGridTemplateColumn.CellTemplate>
+                                            <DataTemplate>
+                                                <TextBlock Text="{Binding QueryText, Converter={StaticResource OneLine}}" TextTrimming="CharacterEllipsis" MaxHeight="90" ToolTip="{Binding QueryText}"/>
+                                            </DataTemplate>
+                                        </DataGridTemplateColumn.CellTemplate>
+                                    </DataGridTemplateColumn>
+                                </DataGrid.Columns>
+                            </DataGrid>
+                            <DataGrid Grid.Row="1" x:Name="PgTopFingerprintsGrid" Style="{StaticResource DarkGrid}" Visibility="Collapsed"
+                                      MinHeight="200" MaxHeight="360"
+                                      HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto" CanUserSortColumns="True">
+                                <DataGrid.Columns>
+                                    <DataGridTextColumn Header="Fingerprint" Binding="{Binding Fingerprint}" Width="250"/>
+                                    <DataGridTextColumn Header="Databases" Binding="{Binding DatabaseCount}" ElementStyle="{StaticResource NumericCell}" Width="90"/>
+                                    <DataGridTextColumn Header="Calls" Binding="{Binding Calls}" SortMemberPath="CallsSort" ElementStyle="{StaticResource NumericCell}" Width="90"/>
+                                    <DataGridTextColumn Header="Total (ms)" Binding="{Binding TotalExecTimeMs}" SortMemberPath="TotalExecTimeMsSort" ElementStyle="{StaticResource NumericCell}" Width="110"/>
+                                    <DataGridTextColumn Header="Avg (ms)" Binding="{Binding AvgExecTimeMs}" SortMemberPath="AvgExecTimeMsSort" ElementStyle="{StaticResource NumericCell}" Width="100"/>
+                                    <DataGridTextColumn Header="Max (ms)" Binding="{Binding MaxExecTimeMs}" ElementStyle="{StaticResource NumericCell}" Width="100"/>
+                                    <DataGridTextColumn Header="% of Time" Binding="{Binding PctOfTime}" SortMemberPath="PctOfTimeSort" ElementStyle="{StaticResource NumericCell}" Width="100"/>
+                                    <DataGridTextColumn Header="Rows" Binding="{Binding RowsReturned}" SortMemberPath="RowsReturnedSort" ElementStyle="{StaticResource NumericCell}" Width="100"/>
+                                    <DataGridTextColumn Header="Fastest DB Avg (ms)" Binding="{Binding FastestDatabaseAvg}" ElementStyle="{StaticResource NumericCell}" Width="140"/>
+                                    <DataGridTextColumn Header="Slowest DB Avg (ms)" Binding="{Binding SlowestDatabaseAvg}" ElementStyle="{StaticResource NumericCell}" Width="140"/>
+                                    <DataGridTextColumn Header="Slowest / Fastest" Binding="{Binding SlowestToFastest}" SortMemberPath="SlowestToFastestSort" ElementStyle="{StaticResource NumericCell}" Width="130"/>
                                     <DataGridTemplateColumn Header="Statement" Width="*">
                                         <DataGridTemplateColumn.CellTemplate>
                                             <DataTemplate>
