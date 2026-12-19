@@ -219,6 +219,15 @@ public static class PgTargetFactKeys
     /// the growth in bytes (newest minus oldest), <c>Metadata</c> carries both sizes and the span. Never emitted from a snapshot the role could not
     /// read (<c>pg_ls_waldir()</c> needs <c>pg_monitor</c>) or from a window with fewer than two snapshots.</summary>
     public const string WalDirectoryGrowth = "PG_WAL_DIRECTORY_GROWTH";
+    /// <summary>#12134: the newest <c>pg_replication_stats</c> sample holds at least <see cref="PgTargetScorer.CapacityHeadroomWarning"/> of <c>max_wal_senders</c> rows,
+    /// the share of the limit that a new standby, <c>pg_basebackup</c> or logical subscriber has no walsender slot left past. A measured finding and not a setting check, so
+    /// the key has no CONFIG_PG_ prefix (that prefix makes <c>audit_config</c> list the key as a setting row) and it is graded on the connection saturation ramp. Value = rows /
+    /// <c>max_wal_senders</c>, <c>Metadata</c> carries <c>used</c>, <c>limit</c>, whether the setting is <c>pending_restart</c> and the age of the sample. Never emitted when
+    /// <c>max_wal_senders</c> is 0 or not in the config snapshot, or when the newest sample is below the warning share.</summary>
+    public const string WalSenderHeadroom = "PG_WAL_SENDER_HEADROOM";
+    /// <summary>#12134: the newest <c>pg_replication_slot_stats</c> sample holds at least <see cref="PgTargetScorer.CapacityHeadroomWarning"/> of <c>max_replication_slots</c>
+    /// slots. Same shape as <see cref="WalSenderHeadroom"/>: Value = slots / <c>max_replication_slots</c>, a measured finding with no CONFIG_PG_ prefix.</summary>
+    public const string ReplicationSlotHeadroom = "PG_REPLICATION_SLOT_HEADROOM";
     /// <summary>Context facts (value-bearing, base 0) lane 3's saturation fact reads at SCORE time.</summary>
     public const string ConfigMaxConnections = "CONFIG_PG_MAX_CONNECTIONS";
     public const string ConfigSuperuserReserved = "CONFIG_PG_SUPERUSER_RESERVED";

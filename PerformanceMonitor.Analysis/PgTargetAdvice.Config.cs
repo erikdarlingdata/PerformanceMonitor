@@ -49,6 +49,8 @@ public static partial class PgTargetAdvice
             PgTargetFactKeys.JitShare => ComposeJitShare(factsByKey),
             PgTargetFactKeys.SubscriptionStalled => ComposeSubscriptionStalled(factsByKey),
             PgTargetFactKeys.WalDirectoryGrowth => ComposeWalDirectoryGrowth(factsByKey),
+            PgTargetFactKeys.WalSenderHeadroom => ComposeCapacityHeadroom(PgTargetFactKeys.WalSenderHeadroom, factsByKey),
+            PgTargetFactKeys.ReplicationSlotHeadroom => ComposeCapacityHeadroom(PgTargetFactKeys.ReplicationSlotHeadroom, factsByKey),
             _ => null,
         };
     }
@@ -227,6 +229,54 @@ public static partial class PgTargetAdvice
                       "which rewrites the table and takes a lock, so plan it for a quiet window and widen any foreign keys that reference it too. "
                     : "The sequence's own maximum is the limit. Move it with ALTER SEQUENCE ... AS bigint, then raise MAXVALUE with ALTER SEQUENCE ... MAXVALUE if the type change leaves it at the old bound. ") +
                 "Counter-objective: a bigint key is 4 bytes wider in every row and index that holds it.");
+    }
+
+    /// <summary>The fact metadata keys <see cref="ComposeCapacityHeadroom"/> reads (#12134): rows in use at the newest sample, the limit, 1 when the limit is waiting for a restart, 1 on Aurora, the sample's age in seconds.</summary>
+    public const string CapacityUsedKey = "used";
+    public const string CapacityLimitKey = "limit";
+    public const string CapacityPendingRestartKey = "limit_pending_restart";
+    public const string CapacityIsAuroraKey = "is_aurora";
+    public const string CapacitySampleAgeKey = "sample_age_s";
+
+    /// <summary>
+    /// #12134: <c>max_wal_senders</c> and <c>max_replication_slots</c> are fixed at server start, so the advice says that, what the server answers at the limit, the value
+    /// now and the line that raises it. On Aurora the setting is a parameter group's and <c>ALTER SYSTEM</c> is not available, so the line is replaced by the parameter group.
+    /// </summary>
+    private static AdviceBlock ComposeCapacityHeadroom(string key, IReadOnlyDictionary<string, Fact> facts)
+    {
+        var walSenders = key == PgTargetFactKeys.WalSenderHeadroom;
+        facts.TryGetValue(key, out var fact);
+        double Meta(string name) => fact is not null && fact.Metadata.TryGetValue(name, out var v) ? v : 0;
+        var used = Meta(CapacityUsedKey);
+        var limit = Meta(CapacityLimitKey);
+        var aurora = Meta(CapacityIsAuroraKey) > 0;
+        var pending = Meta(CapacityPendingRestartKey) > 0;
+        var setting = walSenders ? "max_wal_senders" : "max_replication_slots";
+        var noun = walSenders ? "WAL sender" : "replication slot";
+        var plural = walSenders ? "WAL senders (one per standby, pg_basebackup run or logical subscriber)" : "replication slots (physical and logical, active or not)";
+        var error = walSenders
+            ? "number of requested standby connections exceeds max_wal_senders"
+            : "all replication slots are in use";
+        var share = limit > 0 ? Math.Round(100.0 * used / limit, 1).ToString("0.#", CultureInfo.InvariantCulture) : "?";
+        var raised = limit > 0 ? Math.Max(limit * 2, used + 2) : 20;
+        var change = aurora
+            ? $"On Aurora this is a DB cluster parameter group setting: raise {setting} in the parameter group the cluster uses (it is a static parameter, so it applies at the next reboot of the instance)."
+            : $"Raise it with ALTER SYSTEM SET {setting} = {raised.ToString("0", CultureInfo.InvariantCulture)}; and restart PostgreSQL, because {setting} is read at server start and a reload does not apply it. " +
+              "On a managed service such as RDS, change it in the parameter group instead, where ALTER SYSTEM is not available.";
+        var pendingLine = pending ? $" A change to {setting} is already waiting for a restart (pending_restart), so check that value before changing it again." : string.Empty;
+        var slotsLine = walSenders
+            ? string.Empty
+            : " An inactive slot still counts, and still holds WAL back, so drop one nobody consumes (get_pg_replication_slots lists them) before raising the limit.";
+
+        return new AdviceBlock(
+            Headline: $"{used.ToString("0", CultureInfo.InvariantCulture)} of {limit.ToString("0", CultureInfo.InvariantCulture)} {setting} are in use ({share} percent)",
+            Investigation:
+                $"At the newest sample the server holds {used.ToString("0", CultureInfo.InvariantCulture)} {plural} against {setting} = {limit.ToString("0", CultureInfo.InvariantCulture)}. " +
+                $"When the limit is reached the next {noun} is refused with: \"{error}\". " +
+                $"{setting} can only change at a restart, so the headroom does not grow on its own." + pendingLine + slotsLine,
+            Remediation:
+                change + " " +
+                "Counter-objective: a restart drops every connection and empties shared_buffers, so plan it for a window, and raise the limit with room for the next standby or consumer rather than by one.");
     }
 
     private static AdviceBlock ComposePendingRestart(IReadOnlyDictionary<string, Fact> facts)

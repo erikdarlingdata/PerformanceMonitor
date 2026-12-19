@@ -54,6 +54,12 @@ public static partial class PgTargetScorer
     /// fact is measured evidence and not a convention check, so it is not an advisory root.</summary>
     public const double WalDirectoryGrowthSeverity = 0.6;
 
+    /// <summary>#12134: the share of a fixed-capacity limit (<c>max_wal_senders</c>, <c>max_replication_slots</c>) in use at which the headroom fact warns and at which
+    /// it is critical. The same 0.8 and 0.9 bands as <see cref="ConnectionSaturationWarning"/> and <see cref="ConnectionSaturationCritical"/> and the same ramp: a limit
+    /// that needs a restart to raise leaves one burst of headroom at 0.8 and none at 0.9. Chosen to match the connection ceiling, not measured on these two limits.</summary>
+    public const double CapacityHeadroomWarning = ConnectionSaturationWarning;
+    public const double CapacityHeadroomCritical = ConnectionSaturationCritical;
+
     /* engine-defined: shared_buffers = 128MB is the line initdb writes into every new cluster's postgresql.conf
        (src/bin/initdb/initdb.c test_config_settings, falling back to the 8 MB boot_val only where the platform
        refuses the shared segment). At or below it means nobody sized the cache for this host. */
@@ -171,6 +177,11 @@ public static partial class PgTargetScorer
             /* #12097, presence-based: the fact exists only when the WAL directory grew past both bars, so a positive value is the evidence. */
             case PgTargetFactKeys.WalDirectoryGrowth:
                 return fact.Value > 0 ? WalDirectoryGrowthSeverity : 0.0;
+
+            /* #12134: Value is used / limit. The connection saturation ramp: 0 below the warning share, 0.5 at it, 1.0 at the critical share. */
+            case PgTargetFactKeys.WalSenderHeadroom:
+            case PgTargetFactKeys.ReplicationSlotHeadroom:
+                return fact.Value < CapacityHeadroomWarning ? 0.0 : FactScorer.ApplyThresholdFormula(fact.Value, CapacityHeadroomWarning, CapacityHeadroomCritical);
 
             /* ── owner: vacuum (lane 4) ── */
 
