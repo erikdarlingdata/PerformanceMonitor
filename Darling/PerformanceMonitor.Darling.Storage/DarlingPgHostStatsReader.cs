@@ -16,11 +16,13 @@ namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
 /// #12100: reads the stored host facts (<c>pg_host_stats</c>, the optional <c>system_stats</c> extension's CPU, memory, load and disk) for <c>get_pg_host_stats</c>: every snapshot of
-/// the window, newest first. The collector writes one row per server per five minutes, so a week is about two thousand rows, which is the fetch cap.
+/// the window, newest first, capped at <see cref="MaxRows"/>. The collector writes one row per server per <c>frequency_minutes</c> (5 by default, as low as 1), so a week is
+/// about two thousand rows at the default and about ten thousand at one minute: the cap is a page of the newest rows, never the window. The window's own figures come from
+/// <see cref="ReadSummaryAsync"/>, one aggregate over every row, so a short page never understates them (#12100 review).
 /// </summary>
 public static class DarlingPgHostStatsReader
 {
-    /// <summary>The most snapshots one read returns: seven days of five-minute snapshots, rounded up.</summary>
+    /// <summary>The most snapshots one read returns: seven days of five-minute snapshots, rounded up. A window collected faster holds more, and the caller says so.</summary>
     public const int MaxRows = 2100;
 
     /// <param name="Disks">The JSON array of every mount the extension listed, null when the row has none.</param>
@@ -48,6 +50,66 @@ public static class DarlingPgHostStatsReader
         ORDER BY collection_time DESC
         LIMIT $4
         """;
+
+    /// <summary>
+    /// The window's figures over EVERY row in it, not the fetched page (#12100 review): at a one-minute cadence a week holds about ten thousand rows and the page keeps
+    /// the newest <see cref="MaxRows"/>. <paramref name="Samples"/> is 0 when the window has no row, and every other figure is then null.
+    /// </summary>
+    public sealed record PgHostStatsSummary(
+        long Samples, DateTime? FirstSampleAt, DateTime? LastSampleAt,
+        double? CpuBusyAvgPercent, double? CpuBusyMaxPercent, double? LoadPerCpuMax, double? MemoryUsedMaxPercent,
+        long? DataDirFreeMinBytes, long? DataDirFreeMinTotalBytes, DateTime? DataDirFreeMinAt);
+
+    /// <summary>$1 server_id, $2 window start (exclusive), $3 window end (inclusive). One row: the aggregate figures, then the window's lowest data-directory free row (newest on a tie).</summary>
+    public const string SummarySql = """
+        WITH win AS (
+            SELECT collection_time, cpu_busy_percent, load_avg_1m, cpu_count, memory_used_bytes, memory_total_bytes,
+                   data_dir_free_bytes, data_dir_total_bytes
+            FROM pg_host_stats
+            WHERE server_id = $1
+            AND   collection_time > $2
+            AND   collection_time <= $3
+        ),
+        worst AS (
+            SELECT collection_time, data_dir_free_bytes, data_dir_total_bytes
+            FROM win
+            WHERE data_dir_free_bytes IS NOT NULL
+            ORDER BY data_dir_free_bytes, collection_time DESC
+            LIMIT 1
+        )
+        SELECT a.samples, a.first_at, a.last_at, a.cpu_avg, a.cpu_max, a.load_max, a.mem_max,
+               w.data_dir_free_bytes, w.data_dir_total_bytes, w.collection_time
+        FROM (
+            SELECT count(*) AS samples,
+                   min(collection_time) AS first_at,
+                   max(collection_time) AS last_at,
+                   avg(cpu_busy_percent)::float8 AS cpu_avg,
+                   max(cpu_busy_percent)::float8 AS cpu_max,
+                   max(load_avg_1m / cpu_count) FILTER (WHERE load_avg_1m IS NOT NULL AND cpu_count > 0)::float8 AS load_max,
+                   max(memory_used_bytes * 100.0 / memory_total_bytes) FILTER (WHERE memory_used_bytes IS NOT NULL AND memory_total_bytes > 0)::float8 AS mem_max
+            FROM win
+        ) a
+        LEFT JOIN worst w ON true
+        """;
+
+    public static async Task<PgHostStatsSummary> ReadSummaryAsync(
+        NpgsqlDataSource postgres, int serverId, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(postgres);
+
+        await using var command = postgres.CreateCommand(SummarySql);
+        command.CommandTimeout = StorageCommandDeadlines.McpReadSeconds;
+        command.Parameters.AddWithValue(serverId);
+        command.Parameters.AddWithValue(DateTime.SpecifyKind(startUtc, DateTimeKind.Unspecified));
+        command.Parameters.AddWithValue(DateTime.SpecifyKind(endUtc, DateTimeKind.Unspecified));
+
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        await reader.ReadAsync(cancellationToken);
+        DateTime? T(int i) => reader.IsDBNull(i) ? null : DateTime.SpecifyKind(reader.GetDateTime(i), DateTimeKind.Utc);
+        double? D(int i) => reader.IsDBNull(i) ? null : reader.GetDouble(i);
+        long? L(int i) => reader.IsDBNull(i) ? null : reader.GetInt64(i);
+        return new PgHostStatsSummary(reader.GetInt64(0), T(1), T(2), D(3), D(4), D(5), D(6), L(7), L(8), T(9));
+    }
 
     public static async Task<List<PgHostStatsRow>> ReadAsync(
         NpgsqlDataSource postgres, int serverId, DateTime startUtc, DateTime endUtc, int maxRows = MaxRows,

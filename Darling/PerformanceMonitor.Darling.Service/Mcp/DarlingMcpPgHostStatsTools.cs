@@ -34,7 +34,7 @@ public sealed class DarlingMcpPgHostStatsTools
     /// <summary>The default window: a day of five-minute snapshots.</summary>
     internal const int DefaultHoursBack = 24;
 
-    /// <summary>The longest window: a week, which is what <see cref="DarlingPgHostStatsReader.MaxRows"/> holds.</summary>
+    /// <summary>The longest window: a week, which <see cref="DarlingPgHostStatsReader.MaxRows"/> holds at the default five-minute cadence. A server collected every minute holds more, so the series is a page of the newest rows and the summary covers the whole window.</summary>
     internal const int MaxHoursBack = 168;
 
     /// <summary>The most points the series lists, newest last. A longer window is thinned to this many evenly spaced snapshots.</summary>
@@ -52,7 +52,8 @@ public sealed class DarlingMcpPgHostStatsTools
     [DarlingToolAccess(ToolAccess.Read)]
     [McpServerTool(Name = "get_pg_host_stats"), Description(
         "Host CPU, memory, load average and free disk of a self-hosted PostgreSQL server, read through the optional system_stats extension. <<GUIDE>> " +
-        "Core PostgreSQL reports none of these. The pg_host_stats collector (every 5 minutes) stores one row per snapshot: latest is the newest, summary covers the window, series lists up to 48 points oldest first. " +
+        "Core PostgreSQL reports none of these. The pg_host_stats collector (every 5 minutes) stores one row per snapshot: latest is the newest, summary covers every snapshot in the window, series lists up to 48 points oldest first. " +
+        "At a collection interval of a minute or two a week holds more snapshots than one read returns: the series is then drawn from the newest 2100 only and series_truncated is true with series_oldest_at naming its first point, while summary still covers the whole window. " +
         "cpu busy_percent is a sample of a fraction of a second taken when the collector ran, with I/O wait counted as idle, not an average over the five minutes: judge a trend, not one point. " +
         "load_per_cpu is the 1-minute load average over cpu_count, and is null on Windows, which has no load average. memory used_percent is used over total as the extension reports it, and cache_bytes is stored beside it because whether used includes cache is the operating system's definition. " +
         "data_dir is the mount that holds data_directory (null when the login cannot see that setting), the figure to watch for free space, and disks[] lists every mount, largest first, with free_percent. " +
@@ -74,7 +75,11 @@ public sealed class DarlingMcpPgHostStatsTools
 
         try
         {
-            var stored = await DarlingPgHostStatsReader.ReadAsync(postgres, resolved.ServerId, start, windowEnd, cancellationToken: cancellationToken);
+            var stored = await DarlingPgHostStatsReader.ReadAsync(postgres, resolved.ServerId, start, windowEnd, DarlingPgHostStatsReader.MaxRows + 1, cancellationToken);
+            /* One row over the page proves the window holds more than the page: drop it and say so. The summary is its own aggregate over every row (#12100 review). */
+            var seriesTruncated = stored.Count > DarlingPgHostStatsReader.MaxRows;
+            if (seriesTruncated) stored.RemoveAt(stored.Count - 1);
+            var stats = await DarlingPgHostStatsReader.ReadSummaryAsync(postgres, resolved.ServerId, start, windowEnd, cancellationToken);
             ReadScope.NoteSource(ReadScope.SourceRaw);
 
             var notice = await DarlingMcpWindowNotice.ReadAsync(
@@ -109,14 +114,6 @@ public sealed class DarlingMcpPgHostStatsTools
                 load_avg_1m = r.LoadAvg1M,
                 data_dir_free_bytes = r.DataDirFreeBytes,
             }).ToList();
-
-            var loadPerCpuMax = stored.Where(r => r.LoadAvg1M is not null && r.CpuCount is > 0)
-                .Select(r => r.LoadAvg1M!.Value / r.CpuCount!.Value).DefaultIfEmpty().Max();
-            var hasLoad = stored.Any(r => r.LoadAvg1M is not null && r.CpuCount is > 0);
-            var cpuValues = stored.Where(r => r.CpuBusyPercent is not null).Select(r => r.CpuBusyPercent!.Value).ToList();
-            var memValues = stored.Select(r => Percent(r.MemoryUsedBytes, r.MemoryTotalBytes)).Where(p => p is not null).Select(p => p!.Value).ToList();
-            var freeValues = stored.Where(r => r.DataDirFreeBytes is not null).ToList();
-            var worstFree = freeValues.OrderBy(r => r.DataDirFreeBytes).FirstOrDefault();
 
             return DarlingMcpWindowNotice.Finish(JsonSerializer.Serialize(new
             {
@@ -167,18 +164,22 @@ public sealed class DarlingMcpPgHostStatsTools
                 },
                 summary = new
                 {
-                    samples = stored.Count,
-                    cpu_busy_avg_percent = cpuValues.Count == 0 ? (double?)null : Math.Round(cpuValues.Average(), 2),
-                    cpu_busy_max_percent = cpuValues.Count == 0 ? (double?)null : Math.Round(cpuValues.Max(), 2),
-                    load_per_cpu_max = hasLoad ? Math.Round(loadPerCpuMax, 3) : (double?)null,
-                    memory_used_max_percent = memValues.Count == 0 ? (double?)null : Math.Round(memValues.Max(), 2),
-                    data_dir_free_min_bytes = worstFree?.DataDirFreeBytes,
-                    data_dir_free_min_percent = worstFree is null ? null : Percent(worstFree.DataDirFreeBytes, worstFree.DataDirTotalBytes),
-                    data_dir_free_min_at = Format(worstFree?.CollectionTime),
+                    samples = stats.Samples,
+                    first_sample_at = Format(stats.FirstSampleAt),
+                    last_sample_at = Format(stats.LastSampleAt),
+                    cpu_busy_avg_percent = stats.CpuBusyAvgPercent is { } avg ? Math.Round(avg, 2) : (double?)null,
+                    cpu_busy_max_percent = stats.CpuBusyMaxPercent is { } max ? Math.Round(max, 2) : (double?)null,
+                    load_per_cpu_max = stats.LoadPerCpuMax is { } load ? Math.Round(load, 3) : (double?)null,
+                    memory_used_max_percent = stats.MemoryUsedMaxPercent is { } mem ? Math.Round(mem, 2) : (double?)null,
+                    data_dir_free_min_bytes = stats.DataDirFreeMinBytes,
+                    data_dir_free_min_percent = Percent(stats.DataDirFreeMinBytes, stats.DataDirFreeMinTotalBytes),
+                    data_dir_free_min_at = Format(stats.DataDirFreeMinAt),
                 },
+                series_truncated = seriesTruncated,
+                series_oldest_at = seriesTruncated ? Format(oldestFirst[0].CollectionTime) : null,
                 series_points = series.Count,
                 series,
-                note = "Times are UTC and sizes are bytes. cpu busy_percent is a short sample, not a five-minute average, and counts I/O wait as idle. A null is a figure the host or the extension " +
+                note = "Times are UTC and sizes are bytes. summary covers every snapshot in the window, series only the newest rows when series_truncated is true. cpu busy_percent is a short sample, not a five-minute average, and counts I/O wait as idle. A null is a figure the host or the extension " +
                        "does not report (load on Windows, I/O wait on Windows, data_dir when the login cannot read data_directory), never zero.",
             }, McpHelpers.JsonOptions), notice);
         }
