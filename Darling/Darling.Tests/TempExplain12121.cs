@@ -23,6 +23,9 @@ SELECT g, 'pg-' || g, 'S' || g, TRUE, 16, now() AT TIME ZONE 'UTC', now() AT TIM
         await ExecAsync(store, @"INSERT INTO collect.pg_statement_text (server_id, queryid, query_text, first_seen, last_seen, own_entries, statement_fingerprint)
 SELECT s, q, 'q' || q, timestamp '2026-11-18 00:00', timestamp '2026-11-18 08:00', NULL, md5('fp' || (q % 50))::uuid
 FROM generate_series(1, 3) s, generate_series(1, 300) q", ct);
+        await ExecAsync(store, @"INSERT INTO collect.pg_statement_text (server_id, queryid, query_text, first_seen, last_seen, own_entries, statement_fingerprint)
+SELECT s, q, 'q' || q, timestamp '2026-10-18 00:00', timestamp '2026-10-18 08:00', NULL, md5('fp' || q)::uuid
+FROM generate_series(1, 3) s, generate_series(1001, 80000) q", ct);
         await ExecAsync(store, @"INSERT INTO collect.pg_statement_stats
     (collection_id, collection_time, server_id, server_name, queryid, database_id, user_id, toplevel, calls, total_exec_time_ms, rows_returned,
      delta_calls, delta_total_exec_time_ms, delta_rows, database_name)
