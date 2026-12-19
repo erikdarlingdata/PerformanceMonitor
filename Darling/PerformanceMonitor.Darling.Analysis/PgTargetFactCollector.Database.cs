@@ -160,7 +160,7 @@ WITH differenced AS (
 )
 SELECT
     database_name,
-    CAST(coalesce(SUM(GREATEST(raw_failures, 0)), 0) AS bigint) AS failures,
+    CAST(coalesce(SUM(raw_failures) FILTER (WHERE raw_failures IS NOT NULL), 0) AS bigint) AS failures,
     CAST(count(*) FILTER (WHERE reset_here) AS integer) AS stats_reset_count
 FROM differenced
 GROUP BY database_name";
