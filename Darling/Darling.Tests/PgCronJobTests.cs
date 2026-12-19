@@ -477,8 +477,11 @@ public sealed class PgCronJobLiveTests
 
     private static DateTime Naive(DateTime utc) => DateTime.SpecifyKind(utc, DateTimeKind.Unspecified);
 
+    private static async Task<List<DarlingPgCronJobReader.PgCronJobRow>> ReadAtAsync(NpgsqlDataSource source, DateTime end, CancellationToken ct) =>
+        await DarlingPgCronJobReader.ReadJobsAsync(source, ServerId, end.AddHours(-1), end, ct);
+
     [Fact]
-    public async Task UnchangedJobs_StoreOneRowEachUntilTheHourlyHeartbeat_AndAChangedDefinitionStoresAgain()
+    public async Task UnchangedJobs_StoreOneSnapshotUntilTheHourlyHeartbeat_AndAChangedDefinitionStoresTheWholeListAgain()
     {
         var ct = TestContext.Current.CancellationToken;
         var (connection, scratch) = await OpenStoreAsync(ct);
@@ -515,22 +518,23 @@ public sealed class PgCronJobLiveTests
             Assert.Equal(1L, (long)(await runs.ExecuteScalarAsync(ct))!);
         }
 
-        /* The heartbeat: the newest row of each job is an hour old. */
+        /* The heartbeat: the newest snapshot is an hour old, so the whole list is stored again. */
         await StoreAsync(scratch.ConnectionString, Jobs(), t0.AddMinutes(60), ct);
         foreach (var jobId in new long[] { 1, 2, 3 })
         {
             Assert.Equal(2, await JobRowsAsync(connection, jobId, ct));
         }
 
-        /* A changed schedule stores that job and no other. */
+        /* A changed schedule stores the whole list, the jobs that did not change included. */
         await StoreAsync(scratch.ConnectionString, Jobs("0 3 * * *"), t0.AddMinutes(65), ct);
-        Assert.Equal(3, await JobRowsAsync(connection, 1, ct));
-        Assert.Equal(2, await JobRowsAsync(connection, 2, ct));
-        Assert.Equal(2, await JobRowsAsync(connection, 3, ct));
+        foreach (var jobId in new long[] { 1, 2, 3 })
+        {
+            Assert.Equal(3, await JobRowsAsync(connection, jobId, ct));
+        }
     }
 
     [Fact]
-    public async Task TheJobRead_OverAPastWindow_ListsAJobThatWasDroppedLater_AndNotOneAddedAfterTheWindow()
+    public async Task ADroppedJob_IsListedBeforeTheNextStore_AndGoneAfterIt_AndAJobAddedLaterIsNotListedBeforeIt()
     {
         var ct = TestContext.Current.CancellationToken;
         var (connection, scratch) = await OpenStoreAsync(ct);
@@ -539,56 +543,96 @@ public sealed class PgCronJobLiveTests
         await using var source = NpgsqlDataSource.Create(scratch.ConnectionString);
         var t0 = Naive(DateTime.UtcNow.AddHours(-10));
 
-        /* Jobs 1 and 2 are stored once at t0. Job 2 is dropped from cron.job, and job 3 is added three hours on. Job 1 is stored again each hour. */
+        /* Jobs 1 and 2 at t0. Job 2 is dropped at minute 5, and job 3 is added at minute 180. */
         await StoreAsync(scratch.ConnectionString, new() { JobRow(1, "nightly", "0 3 * * *"), JobRow(2, "weekly", "0 5 * * 0") }, t0, ct);
-        for (var hour = 1; hour <= 6; hour++)
+        for (var minute = 5; minute <= 360; minute += 5)
         {
             var batch = new List<PgCronJobRunsCollector.Row> { JobRow(1, "nightly", "0 3 * * *") };
-            if (hour >= 3)
+            if (minute >= 180)
             {
                 batch.Add(JobRow(3, "late", "* * * * *"));
             }
 
-            await StoreAsync(scratch.ConnectionString, batch, t0.AddHours(hour), ct);
+            await StoreAsync(scratch.ConnectionString, batch, t0.AddMinutes(minute), ct);
         }
 
-        /* A window ending 30 minutes after t0: jobs 1 and 2, whose newest rows are the t0 capture. Job 3 does not exist yet. */
-        var past = await DarlingPgCronJobReader.ReadJobsAsync(source, ServerId, t0.AddMinutes(-30), t0.AddMinutes(30), ct);
-        Assert.Equal(new long[] { 1, 2 }, past.Select(r => r.JobId).Order().ToArray());
-        Assert.All(past, r => Assert.True(r.InJobList));
+        /* Before the next store the dropped job is listed, and the job added later is not. */
+        var before = await ReadAtAsync(source, t0.AddMinutes(4), ct);
+        Assert.Equal(new long[] { 1, 2 }, before.Select(r => r.JobId).Order().ToArray());
+        Assert.All(before, r => Assert.True(r.InJobList));
 
-        /* A window ending 2 hours on: job 2 was last stored at t0, more than 70 minutes before the window end, so only job 1 is listed. */
-        var later = await DarlingPgCronJobReader.ReadJobsAsync(source, ServerId, t0.AddMinutes(100), t0.AddMinutes(120), ct);
-        Assert.Equal(new long[] { 1 }, later.Select(r => r.JobId).ToArray());
+        /* From that store on the dropped job is gone, however long after. */
+        Assert.Equal(new long[] { 1 }, (await ReadAtAsync(source, t0.AddMinutes(5), ct)).Select(r => r.JobId).ToArray());
+        Assert.Equal(new long[] { 1 }, (await ReadAtAsync(source, t0.AddMinutes(170), ct)).Select(r => r.JobId).ToArray());
+
+        /* The added job is listed from its store on. */
+        Assert.Equal(new long[] { 1, 3 }, (await ReadAtAsync(source, t0.AddMinutes(181), ct)).Select(r => r.JobId).Order().ToArray());
+
+        /* Stored: the t0 list, the list without job 2, the list with job 3, and the hourly heartbeats of the last. */
+        Assert.Equal(1, await JobRowsAsync(connection, 2, ct));
     }
 
     [Fact]
-    public async Task ADroppedJob_StopsReadingAsCurrent_OnceItsNewestRowIsOlderThanTheHeartbeatBound()
+    public async Task AReadLongAfterTheLastStore_AfterACollectionOutage_StillListsEveryJobAsInTheJobList()
     {
         var ct = TestContext.Current.CancellationToken;
         var (connection, scratch) = await OpenStoreAsync(ct);
         await using var _ = scratch;
         await using var __ = connection;
         await using var source = NpgsqlDataSource.Create(scratch.ConnectionString);
-        var t0 = Naive(DateTime.UtcNow.AddHours(-6));
+        var t0 = Naive(DateTime.UtcNow.AddHours(-9));
 
-        await StoreAsync(scratch.ConnectionString, new() { JobRow(1, "kept", "0 3 * * *"), JobRow(2, "dropped", "0 5 * * 0") }, t0, ct);
-        for (var minute = 5; minute <= 240; minute += 5)
+        /* Two hours of collections, one job with a finished run, then nothing: the target went down, a grant was revoked or the service stopped. */
+        for (var minute = 0; minute <= 120; minute += 5)
         {
-            await StoreAsync(scratch.ConnectionString, new() { JobRow(1, "kept", "0 3 * * *") }, t0.AddMinutes(minute), ct);
+            var batch = new List<PgCronJobRunsCollector.Row> { JobRow(1, "nightly", "0 3 * * *"), JobRow(2, "weekly", "0 5 * * 0") };
+            if (minute == 100)
+            {
+                batch.Add(new("postgres", 1, "nightly", "0 3 * * *", "appdb", "app", true, 700, "failed", "ERROR:  boom", Naive(t0.AddMinutes(99)), Naive(t0.AddMinutes(100))));
+            }
+
+            await StoreAsync(scratch.ConnectionString, batch, t0.AddMinutes(minute), ct);
         }
 
-        /* The kept job is stored at least hourly, so it is listed at every moment. The dropped job is listed for 70 minutes (an hour of heartbeat and 10 minutes of grace). */
-        foreach (var (minute, droppedListed) in new[] { (30, true), (69, true), (71, false), (200, false) })
+        /* A window ending five hours after the last store, and a window that holds the run. */
+        var outage = await ReadAtAsync(source, t0.AddMinutes(120 + 300), ct);
+        Assert.Equal(new long[] { 1, 2 }, outage.Select(r => r.JobId).Order().ToArray());
+        Assert.All(outage, r => Assert.True(r.InJobList, $"job {r.JobId} in the list five hours after the last store"));
+
+        var withRun = await DarlingPgCronJobReader.ReadJobsAsync(source, ServerId, t0.AddMinutes(90), t0.AddMinutes(120 + 300), ct);
+        var job1 = Assert.Single(withRun, r => r.JobId == 1);
+        Assert.True(job1.InJobList);
+        Assert.Equal(1, job1.Failures);
+    }
+
+    [Fact]
+    public async Task ACollectorFrequencyOverride_OfFortyFiveMinutes_NeverEmptiesTheJobList()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var (connection, scratch) = await OpenStoreAsync(ct);
+        await using var _ = scratch;
+        await using var __ = connection;
+        await using var source = NpgsqlDataSource.Create(scratch.ConnectionString);
+        var t0 = Naive(DateTime.UtcNow.AddHours(-9));
+
+        /* Collected every 45 minutes: the first run past the one-hour heartbeat stores the list, which makes the gap between stores 90 minutes. */
+        var minutes = new List<int>();
+        for (var minute = 0; minute <= 360; minute += 45)
         {
-            var jobs = await DarlingPgCronJobReader.ReadJobsAsync(source, ServerId, t0.AddMinutes(minute - 60), t0.AddMinutes(minute), ct);
-            Assert.True(jobs.Exists(r => r.JobId == 1 && r.InJobList), $"kept job at minute {minute}");
-            Assert.True(droppedListed == jobs.Exists(r => r.JobId == 2), $"dropped job at minute {minute}");
+            minutes.Add(minute);
+            await StoreAsync(scratch.ConnectionString, new() { JobRow(1, "nightly", "0 3 * * *"), JobRow(2, "weekly", "0 5 * * 0") }, t0.AddMinutes(minute), ct);
         }
 
-        /* The dropped job was stored once. The kept job is stored at t0 and at each hourly heartbeat after it. */
-        Assert.Equal(1, await JobRowsAsync(connection, 2, ct));
-        Assert.Equal(1 + 240 / 60, await JobRowsAsync(connection, 1, ct));
+        Assert.Equal(1 + 360 / 90, await JobRowsAsync(connection, 1, ct));
+        foreach (var minute in minutes)
+        {
+            foreach (var at in new[] { minute, minute + 44 })
+            {
+                var jobs = await ReadAtAsync(source, t0.AddMinutes(at), ct);
+                Assert.True(new long[] { 1, 2 }.SequenceEqual(jobs.Select(r => r.JobId).Order()), $"both jobs listed at minute {at}");
+                Assert.All(jobs, r => Assert.True(r.InJobList, $"in the list at minute {at}"));
+            }
+        }
     }
 
     [Fact]
