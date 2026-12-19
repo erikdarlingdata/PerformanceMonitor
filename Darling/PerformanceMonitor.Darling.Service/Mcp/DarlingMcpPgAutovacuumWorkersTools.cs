@@ -95,7 +95,7 @@ public sealed class DarlingMcpPgAutovacuumWorkersTools
             }
 
             var captured = newest[0].CapturedAt;
-            if (newest[0].Readable == false && false)
+            if (newest[0].Readable == false)
             {
                 return McpHelpers.Status("precondition",
                     "The monitoring login cannot see other backends' type, so the autovacuum worker count is unknown and is not zero. Run " + MonitorGrant + " (pg_read_all_stats is enough).",
