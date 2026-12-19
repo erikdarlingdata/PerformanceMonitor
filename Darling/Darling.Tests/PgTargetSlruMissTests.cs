@@ -234,12 +234,10 @@ VALUES ($1, $2, $3, $4, $5, $6, '8kB', 'Resource Usage / Memory', 'postmaster', 
                 await insert.ExecuteNonQueryAsync(ct);
             }
 
-            using (var probe = new NpgsqlCommand(PgTargetFactCollector.PgTargetSlruSql, connection))
-            {
-                probe.Parameters.AddWithValue(serverId); probe.Parameters.AddWithValue(windowStart); probe.Parameters.AddWithValue(windowEnd); probe.Parameters.AddWithValue(3600);
-                using var pr = await probe.ExecuteReaderAsync(ct); var seen = 0; while (await pr.ReadAsync(ct)) seen++;
-                Assert.True(seen > 0, "probe saw no cache");
-            }
+            /* The fact collector reads the window's database-stats samples for its coverage, as the WAL pressure tests plant them. */
+            for (var minute = 0; minute <= 4 * 60 + 1; minute += 1)
+                await PgTargetFactCollectorTests.PlantDatabaseStatsAsync(connection, serverId, serverName, windowStart.AddMinutes(minute - 1), ct);
+
             var facts = await new PgTargetFactCollector(postgres).CollectFactsAsync(new AnalysisContext
             {
                 ServerId = serverId, ServerName = serverName, TimeRangeStart = windowStart, TimeRangeEnd = windowEnd, ServerUtcOffset = TimeSpan.Zero,
@@ -259,6 +257,7 @@ VALUES ($1, $2, $3, $4, $5, $6, '8kB', 'Resource Usage / Memory', 'postmaster', 
     {
         var ids = string.Join(", ", AllIds);
         using var cleanup = new NpgsqlCommand(
+            $"DELETE FROM pg_database_stats WHERE server_id IN ({ids}); " +
             $"DELETE FROM pg_slru_stats WHERE server_id IN ({ids}); " +
             $"DELETE FROM pg_server_config WHERE server_id IN ({ids}); " +
             $"DELETE FROM servers WHERE server_id IN ({ids});", connection);
