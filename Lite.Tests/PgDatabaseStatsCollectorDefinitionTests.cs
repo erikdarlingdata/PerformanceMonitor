@@ -199,7 +199,7 @@ public class PgDatabaseStatsCollectorDefinitionTests
     {
         var columns = PgDatabaseStatsCollector.Instance.PayloadColumns;
 
-        Assert.Equal(24, columns.Count);
+        Assert.Equal(28, columns.Count);
         Assert.Equal(
             new[]
             {
@@ -208,6 +208,7 @@ public class PgDatabaseStatsCollectorDefinitionTests
                 "conflicts", "checksum_failures", "tup_returned", "tup_fetched", "tup_inserted",
                 "tup_updated", "tup_deleted", "session_time", "active_time", "idle_in_transaction_time",
                 "sessions", "sessions_abandoned", "sessions_fatal", "sessions_killed",
+                "lock_table_entries", "background_worker_count", "prepared_xact_count", "oldest_prepared_xact_seconds",
             },
             columns.Select(c => c.Name).ToArray());
 
@@ -249,6 +250,7 @@ public class PgDatabaseStatsCollectorDefinitionTests
                 900_001L, 450_002L, 31L, 22L, 11L,          // tup_returned, tup_fetched, tup_inserted, tup_updated, tup_deleted
                 86_400_000.5, 3_600_000.25, 1_500.75,       // session_time, active_time, idle_in_transaction_time (ms)
                 1_204L, 7L, 3L, 1L,                         // sessions, abandoned, fatal, killed
+                DBNull.Value, DBNull.Value, DBNull.Value, DBNull.Value, // lock_table_entries, background_worker_count, prepared_xact_count, oldest_prepared_xact_seconds (V382)
             });
 
         var rows = await new PgDatabaseStatsCollector().ReadAsync(reader, MakeContext(), CancellationToken.None);
@@ -300,6 +302,7 @@ public class PgDatabaseStatsCollectorDefinitionTests
                     5L, 2L, 900L, 450L, 31L, 22L, 11L,
                     86_400.5, 3_600.25, 1_500.75,
                     1_204L, 7L, 3L, 1L,
+                    DBNull.Value, DBNull.Value, DBNull.Value, DBNull.Value, // lock_table_entries, background_worker_count, prepared_xact_count, oldest_prepared_xact_seconds (V382)
                 });
             var rows = await collector.ReadAsync(reader, MakeContext(17, null, at, serverId), CancellationToken.None);
             return Assert.Single(rows);
@@ -346,6 +349,7 @@ public class PgDatabaseStatsCollectorDefinitionTests
                 0L, 0L, 10L, 9L, 8L, 7L, 6L,
                 DBNull.Value, DBNull.Value, DBNull.Value,
                 DBNull.Value, DBNull.Value, DBNull.Value, DBNull.Value,
+                DBNull.Value, DBNull.Value, DBNull.Value, DBNull.Value, // lock_table_entries, background_worker_count, prepared_xact_count, oldest_prepared_xact_seconds (V382)
             });
 
         var rows = await new PgDatabaseStatsCollector().ReadAsync(reader, MakeContext(13), CancellationToken.None);
@@ -384,6 +388,7 @@ public class PgDatabaseStatsCollectorDefinitionTests
                 DBNull.Value, DBNull.Value, DBNull.Value, DBNull.Value, DBNull.Value,
                 DBNull.Value, DBNull.Value, DBNull.Value,
                 DBNull.Value, DBNull.Value, DBNull.Value, DBNull.Value,
+                DBNull.Value, DBNull.Value, DBNull.Value, DBNull.Value, // lock_table_entries, background_worker_count, prepared_xact_count, oldest_prepared_xact_seconds (V382)
             });
 
         var rows = await new PgDatabaseStatsCollector().ReadAsync(reader, MakeContext(), CancellationToken.None);
@@ -475,7 +480,7 @@ public class PgDatabaseStatsCollectorDefinitionTests
             writer,
             MakeContext());
 
-        Assert.Equal(24, writer.Values.Count);
+        Assert.Equal(28, writer.Values.Count);
         Assert.Null(writer.Values[9]);
         Assert.All(writer.Values.Skip(10), Assert.Null);
     }
