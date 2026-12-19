@@ -393,7 +393,7 @@ export const READ_FIELDS = {
       ],
     },
   },
-  /* #12101: the logical replication subscribers, worst state first. */
+  /* #12101: the logical replication subscribers, stalled ones first. */
   get_pg_subscriptions: {
     table: {
       rowsKey: "subscriptions",

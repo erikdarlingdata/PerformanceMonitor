@@ -19,7 +19,8 @@ namespace PerformanceMonitor.Darling.Storage;
 /// each subscription in the window's newest capture, with the apply and sync errors that accrued across the window. The error counters are stored cumulative since
 /// <c>stats_reset</c>, so each interval is the difference from the capture before it, and a counter that went backwards or a changed <c>stats_reset</c> is a reset, which
 /// counts the whole new value (the activity since the reset). The window's first capture is the baseline and counts nothing. A subscription missing from the newest capture
-/// was dropped and is not reported.
+/// was dropped and is not reported. A run that finds no subscription at all stores no row, so the newest stored capture alone would keep the last dropped subscription current for the
+/// whole window: the collector's own latest SUCCESS in <c>collection_log</c> with <c>rows_collected = 0</c>, logged after the newest stored capture, ends every subscription before it.
 /// </summary>
 public static class DarlingPgSubscriptionReader
 {
@@ -42,8 +43,36 @@ public static class DarlingPgSubscriptionReader
     }
 
     /* $1 server_id, $2 window start, $3 window end, $4 subscription name or NULL for all. The windowed sums run over every row of the subscription, then the newest row
-       of the newest capture is kept. A reset is a counter below the previous one or a different stats_reset. */
+       of the newest capture is kept. A reset is a counter below the previous one or a different stats_reset.
+
+       The newest capture is the server's, not the named subscription's, so a subscription dropped while others stay is not current under a name filter either.
+       #12101: a run that finds no subscription writes no row, so a dropped last subscription stays the newest stored capture. collection_log records that run as a
+       SUCCESS with rows_collected = 0 (the same source pg_lock_stats and pg_session_states count their quiet runs from), logged AFTER the data's own capture time,
+       so a zero-row run later than the newest stored capture means nothing is subscribed now. A run that stored rows is logged after them and changes nothing. */
     public const string SubscriptionSql = """
+        WITH newest AS (
+            SELECT max(collection_time) AS at
+            FROM pg_subscription_stats
+            WHERE server_id = $1
+            AND   collection_time > $2
+            AND   collection_time <= $3
+        ),
+        last_run AS (
+            SELECT l.collection_time, l.rows_collected
+            FROM collection_log AS l
+            WHERE l.server_id = $1
+            AND   l.collector_name = 'pg_subscription_stats'
+            AND   l.status = 'SUCCESS'
+            AND   l.collection_time > $2
+            AND   l.collection_time <= $3
+            ORDER BY l.collection_time DESC
+            LIMIT 1
+        ),
+        current_capture AS (
+            SELECT n.at
+            FROM newest AS n
+            WHERE NOT EXISTS (SELECT 1 FROM last_run AS r WHERE r.rows_collected = 0 AND r.collection_time > n.at)
+        )
         SELECT database_name, subscription_name, enabled, apply_pid, sync_worker_count, received_lsn, latest_end_lsn,
                last_msg_receipt_time, latest_end_time, lag_seconds, apply_errors, sync_errors, stats_reset, collection_time, samples
         FROM (
@@ -52,8 +81,7 @@ public static class DarlingPgSubscriptionReader
                    sum(apply_delta) OVER per_sub AS apply_errors,
                    sum(sync_delta) OVER per_sub AS sync_errors,
                    count(*) OVER per_sub AS samples,
-                   row_number() OVER (PARTITION BY database_name, subscription_name ORDER BY collection_time DESC) AS rn,
-                   max(collection_time) OVER () AS newest
+                   row_number() OVER (PARTITION BY database_name, subscription_name ORDER BY collection_time DESC) AS rn
             FROM (
                 SELECT *,
                        CASE WHEN apply_error_count IS NULL THEN NULL
@@ -77,7 +105,7 @@ public static class DarlingPgSubscriptionReader
                                ORDER BY collection_time ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING)
         ) AS ranked
         WHERE rn = 1
-        AND   collection_time = newest
+        AND   collection_time = (SELECT at FROM current_capture)
         ORDER BY database_name, subscription_name
         """;
 

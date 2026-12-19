@@ -20,6 +20,29 @@ using Xunit;
 
 namespace Darling.Tests;
 
+public sealed class PgSubscriptionStatsGateTests
+{
+    /* #12101: a standby or an Aurora reader replicates pg_subscription with subenabled true and runs no apply worker, so the collector would read every
+       subscription as no_worker and PG_SUBSCRIPTION_STALLED would fire. It collects on a writer only. */
+    [Theory]
+    [InlineData(17, false, true)]
+    [InlineData(17, true, false)]
+    [InlineData(10, false, true)]
+    [InlineData(10, true, false)]
+    public void TheCollector_RunsOnAWriter_AndNotOnAStandby(int major, bool inRecovery, bool applies)
+    {
+        var target = new CollectorTargetInfo
+        {
+            Engine = CollectorTargetEngine.PostgreSql,
+            PostgresMajorVersion = major,
+            PostgresVersionNum = (major * 10000) + 5,
+            IsInRecovery = inRecovery,
+        };
+
+        Assert.Equal(applies, CollectorCatalog.AppliesTo(PgSubscriptionStatsCollector.Instance, target));
+    }
+}
+
 /* #1776 own-store: each test mints its own scratch database through ScratchPostgres. */
 public sealed class PgSubscriptionStatsLiveTests
 {
@@ -121,10 +144,65 @@ VALUES ($1, $2, 912101, 'subs-srv', $3, 'appdb', $4, $5, 0, $6, $7, $8, $9)",
         var summary = doc.RootElement.GetProperty("summary");
         Assert.Equal(4, summary.GetProperty("subscriptions").GetInt32());
         Assert.Equal(1, summary.GetProperty("no_worker").GetInt32());
-        Assert.Equal("stalled", doc.RootElement.GetProperty("subscriptions")[0].GetProperty("subscription").GetString());
+        var listed = doc.RootElement.GetProperty("subscriptions").EnumerateArray().Select(e => e.GetProperty("subscription").GetString()).ToList();
+        Assert.Equal("stalled", listed[0]);
+        /* Stalled first, as the Viewer lists them: the streaming subscription with rising errors outranks the healthy disabled one. */
+        Assert.True(listed.IndexOf("streamer") < listed.IndexOf("parked"));
 
         /* A server with no subscriptions answers empty, never not_collected. */
         using var empty = JsonDocument.Parse(await DarlingMcpPgSubscriptionTools.GetPgSubscriptions(dataSource, "subs-empty", cancellationToken: ct));
         Assert.Equal("empty", empty.RootElement.GetProperty("status").GetString());
+    }
+
+    [Fact]
+    public async Task DroppingTheOnlySubscription_EndsItAtTheNextSuccessfulRun_InTheReadTheToolAndTheFact()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(RequireLivePostgres(), ct);
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        await DarlingMcpTestData.RegisterServerAsync(connection, 912103, "subs-last", ct);
+
+        var now = DarlingMcpTestData.TruncateToSeconds(DateTime.UtcNow);
+        async Task RunAsync(DateTime at, int rows, bool storeRow)
+        {
+            if (storeRow)
+            {
+                await DarlingMcpTestData.ExecAsync(connection, ct, @"
+INSERT INTO pg_subscription_stats
+    (collection_id, collection_time, server_id, server_name, subscription_name, database_name, enabled, apply_pid, sync_worker_count, apply_error_count, sync_error_count)
+VALUES ($1, $2, 912103, 'subs-last', 'only', 'appdb', true, NULL, 0, 0, 0)",
+                    CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(at));
+            }
+
+            /* The runner logs the run after it stored the rows, so the log's time is later than the capture's. */
+            await DarlingMcpTestData.ExecAsync(connection, ct,
+                @"INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected)
+                  VALUES ($1, 912103, 'subs-last', 'pg_subscription_stats', $2, 12, 'SUCCESS', $3)",
+                CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(at.AddSeconds(1)), rows);
+        }
+
+        await using var dataSource = NpgsqlDataSource.Create(scratch.ConnectionString);
+        async Task<List<DarlingPgSubscriptionReader.PgSubscriptionRow>> ReadAsync(string? name = null) =>
+            await DarlingPgSubscriptionReader.ReadAsync(dataSource, 912103, now.AddHours(-1), now, name, ct);
+
+        await RunAsync(now.AddMinutes(-20), 1, storeRow: true);
+        var before = Assert.Single(await ReadAsync());
+        Assert.Equal("only", before.SubscriptionName);
+        Assert.NotNull(PerformanceMonitor.Darling.Analysis.PgTargetSubscriptionStalledFinding.Decide(new[] { before }));
+
+        /* The next successful run finds nothing: it stores no row and logs rows_collected = 0. */
+        await RunAsync(now.AddMinutes(-10), 0, storeRow: false);
+        var after = await ReadAsync();
+        Assert.Empty(after);
+        Assert.Null(PerformanceMonitor.Darling.Analysis.PgTargetSubscriptionStalledFinding.Decide(after));
+        Assert.Empty(await ReadAsync("only"));
+        using var tool = JsonDocument.Parse(await DarlingMcpPgSubscriptionTools.GetPgSubscriptions(dataSource, "subs-last", cancellationToken: ct));
+        Assert.Equal("empty", tool.RootElement.GetProperty("status").GetString());
+
+        /* A subscription that appears again is current again. */
+        await RunAsync(now.AddMinutes(-5), 1, storeRow: true);
+        Assert.Single(await ReadAsync());
     }
 }

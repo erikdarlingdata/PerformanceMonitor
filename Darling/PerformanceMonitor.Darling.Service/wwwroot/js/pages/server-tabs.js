@@ -1976,7 +1976,7 @@ export const POSTGRES_TABS = [
         { server, hours: ctx.hours, limit: 25 },
         "subscriptions",
         PG_SUBSCRIPTION_COLUMNS,
-        ctx.label + ", worst state first; no_worker is an enabled subscription with nothing applying",
+        ctx.label + ", stalled first; no_worker is an enabled subscription with nothing applying",
         "No logical replication subscription on this server. That is expected unless this server subscribes to a publisher."
       ),
       tablePanel(

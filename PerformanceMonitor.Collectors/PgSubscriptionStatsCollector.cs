@@ -67,7 +67,8 @@ public sealed class PgSubscriptionStatsCollector : PostgresCollectorDefinitionBa
         DateTime? StatsReset);
 
     /* leader_pid arrived in 16 with parallel apply, and pg_stat_subscription_stats in 15. Below those majors each is
-       gated out as a typed NULL or an absent predicate, so the one statement runs on 13 through 18. The apply worker is
+       gated out as a typed NULL or an absent predicate, so the one statement runs on 10 and later (PgCollectorsOnOldTargetsLiveTests
+       runs it on 10, 13, 14, 16, 17, 18 and 19). pg_stat_subscription_stats and its three columns are 15 and later. The apply worker is
        the row with no relid (not a sync worker) and no leader (not a parallel apply worker). A subscription with no
        worker still has that row, with a NULL pid. subconninfo is never named. */
     internal static string BuildQueryText(int postgresMajorVersion)
@@ -114,8 +115,12 @@ ORDER BY s.subname";
     /// <summary>Darling only: Lite does not collect it (#12101).</summary>
     public override bool IsDarlingOnly => true;
 
-    /// <summary>Every PostgreSQL target: a server with no subscriptions returns no rows, which is the answer.</summary>
-    public override bool AppliesTo(CollectorTargetInfo target) => true;
+    /// <summary>
+    /// A writer only (#12101). A server with no subscriptions returns no rows, which is the answer, but a physical standby or an Aurora reader replicates
+    /// <c>pg_subscription</c> from the writer with <c>subenabled</c> true while it runs no apply worker, so every subscription would read as having no worker and
+    /// <c>PG_SUBSCRIPTION_STALLED</c> would fire on a healthy cluster. The writer is the server whose workers these rows describe, and it is collected there.
+    /// </summary>
+    public override bool AppliesTo(CollectorTargetInfo target) => !target.IsInRecovery;
 
     public override CollectorQuery BuildQuery(CollectorContext context)
         => new(BuildQueryText(context.Target.PostgresMajorVersion));

@@ -1612,7 +1612,7 @@ public partial class ViewerServerTab
 
     /// <summary>
     /// The subscriber side of logical replication (#12101), beneath the standbys grid: each subscription's state, lag and the errors that accrued in the window.
-    /// A server with no subscription is the common case and the note says so. The collector runs every five minutes on a server that is not an Aurora target.
+    /// A server with no subscription is the common case and the note says so. The collector runs every five minutes on a writer, so a standby or an Aurora reader (where the subscriptions are replicated and no worker runs) shows the role note.
     /// </summary>
     private async Task LoadPgSubscriptionsAsync(DateTime startUtc, DateTime endUtc, ViewerLoadTimer? timer = null)
     {

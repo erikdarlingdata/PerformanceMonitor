@@ -34,7 +34,7 @@ public sealed class PerServerReplicaGateLiveTests
     private const int ServerId = 12_027_001;
     private const string ServerName = "pg-failover";
     private const int Major = 17;
-    private static readonly string[] WriterOnly = { "pg_autovacuum_stats", "pg_index_bloat", "pg_index_usage_stats", "pg_table_bloat_stats" };
+    private static readonly string[] WriterOnly = { "pg_autovacuum_stats", "pg_index_bloat", "pg_index_usage_stats", "pg_table_bloat_stats", "pg_subscription_stats" };
 
     private static string? ConnectionString => Environment.GetEnvironmentVariable("DARLING_TEST_PG");
 

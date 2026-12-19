@@ -16,6 +16,7 @@ using System.Threading.Tasks;
 using ModelContextProtocol.Server;
 using Npgsql;
 using PerformanceMonitor.Common;
+using PerformanceMonitor.Darling.Analysis;
 using PerformanceMonitor.Darling.Storage;
 
 #pragma warning disable CA1707 // MCP tools use snake_case naming convention
@@ -51,7 +52,7 @@ public sealed class DarlingMcpPgSubscriptionTools
         [Description("Server name or display name.")] string? server_name = null,
         [Description("Hours of captures ending at as_of (default 24). Error counts are summed over this window.")] int hours_back = 24,
         [Description("Limit to one subscription by name. Omit for all.")] string? subscription_name = null,
-        [Description("Maximum subscriptions to list, worst state first. Default and most 200.")] int limit = MaxListed,
+        [Description("Maximum subscriptions to list, stalled ones (no apply worker, or errors in the window) first. Default and most 200.")] int limit = MaxListed,
         [Description(McpHelpers.AsOfDescription)] string? as_of = null,
         CancellationToken cancellationToken = default)
     {
@@ -92,8 +93,10 @@ public sealed class DarlingMcpPgSubscriptionTools
                     cancellationToken, start);
             }
 
+            /* The subscriptions PG_SUBSCRIPTION_STALLED counts come first, as the Viewer's grid lists them, so a streaming subscription with rising errors outranks a healthy disabled one. */
             var ranked = stored
-                .OrderByDescending(r => r.State == DarlingPgSubscriptionReader.StateNoWorker ? 2 : r.State == DarlingPgSubscriptionReader.StateDisabled ? 1 : 0)
+                .OrderByDescending(r => PgTargetSubscriptionStalledFinding.Decide([r]) is not null)
+                .ThenByDescending(r => r.State == DarlingPgSubscriptionReader.StateNoWorker ? 2 : r.State == DarlingPgSubscriptionReader.StateDisabled ? 1 : 0)
                 .ThenByDescending(r => r.ApplyErrorsInWindow ?? 0)
                 .ThenByDescending(r => r.LagSeconds ?? -1)
                 .ThenBy(r => r.DatabaseName, StringComparer.Ordinal)
