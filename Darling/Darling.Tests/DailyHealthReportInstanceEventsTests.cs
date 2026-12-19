@@ -142,6 +142,60 @@ public sealed class DailyHealthReportInstanceEventsTests
         }
     }
 
+    [Fact]
+    public async Task Build_LeavesOutTheRoutineOtherEvents_SoAServerWithOnlyTheDailyBackupIsStillQuiet()
+    {
+        var connectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(connectionString),
+            "Set DARLING_TEST_PG to a Postgres connection string to run the #12056 Daily Health Report live test.");
+
+        var ct = TestContext.Current.CancellationToken;
+        using var connection = new NpgsqlConnection(connectionString);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        await CleanupAsync(connection, ct);
+
+        await using var dataSource = NpgsqlDataSource.Create(connectionString!);
+        var bodySucceeded = false;
+        try
+        {
+            await DarlingMcpTestData.RegisterServerAsync(connection, PgServerId, PgServerName, ct);
+            await DarlingMcpTestData.ExecAsync(connection, ct, "UPDATE servers SET engine_kind = 'aurora-postgres' WHERE server_id = $1", PgServerId);
+
+            var now = DarlingMcpTestData.TruncateToSeconds(DateTime.UtcNow);
+            /* A server that is collecting, so nothing but its events can make the day non-quiet. */
+            await DarlingMcpTestData.ExecAsync(connection, ct,
+                @"INSERT INTO collect.collection_log (log_id, server_id, server_name, collector_name, collection_time, status, duration_ms, rows_collected)
+                  VALUES ($1, $2, $3, 'pg_wait_stats', $4, 'SUCCESS', 10, 5)",
+                CollectionIdGenerator.Next(), PgServerId, PgServerName, DarlingMcpTestData.Naive(now.AddMinutes(-1)));
+
+            /* The automated backup RDS reports every day, which Classify files under other. */
+            await InsertEventAsync(connection, ct, PgServerId, PgServerName, now.AddHours(-3), "other", "Backing up DB instance");
+            await InsertEventAsync(connection, ct, PgServerId, PgServerName, now.AddHours(-2), "other", "Finished DB instance backup");
+
+            var builder = new DailyHealthReportBuilder(dataSource);
+            var day = await builder.BuildDataAsync(now, ct);
+            var onlyBackups = Assert.Single(day.Servers, s => s.ServerId == PgServerId);
+            Assert.Empty(onlyBackups.InstanceEvents);
+            Assert.Equal(0, onlyBackups.InstanceEventTotal);
+            Assert.True(onlyBackups.IsQuiet);
+            Assert.DoesNotContain("Instance events", DailyHealthReportBuilder.Render(day).Html, StringComparison.Ordinal);
+
+            /* A failover beside them is listed alone, and the other events do not count in the total. */
+            await InsertEventAsync(connection, ct, PgServerId, PgServerName, now.AddHours(-1), "failover", "A failover is complete.");
+            var withFailover = Assert.Single((await builder.BuildDataAsync(now, ct)).Servers, s => s.ServerId == PgServerId);
+            Assert.Equal(new[] { "failover" }, withFailover.InstanceEvents.Select(e => e.Kind).ToArray());
+            Assert.Equal(1, withFailover.InstanceEventTotal);
+            Assert.False(withFailover.IsQuiet);
+
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(connectionString!, bodySucceeded, CleanupAsync);
+        }
+    }
+
     private static DailyHealthReportData Data(params DailyHealthServerReport[] servers) =>
         new("Daily Health Report", End.AddHours(-24), End, new DateOnly(2026, 10, 31), "UTC", servers);
 
@@ -160,6 +214,7 @@ public sealed class DailyHealthReportInstanceEventsTests
         foreach (var serverId in new[] { PgServerId, SqlServerId })
         {
             await DarlingMcpTestData.ExecAsync(connection, ct, "DELETE FROM collect.pg_instance_events WHERE server_id = $1", serverId);
+            await DarlingMcpTestData.ExecAsync(connection, ct, "DELETE FROM collect.collection_log WHERE server_id = $1", serverId);
             await DarlingMcpTestData.ExecAsync(connection, ct, "DELETE FROM servers WHERE server_id = $1", serverId);
         }
     }

@@ -186,6 +186,37 @@ public sealed class PgInstanceEventsReadLiveTests
             CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(DateTime.UtcNow), ServerId, ServerName,
             DarlingMcpTestData.Naive(DateTime.UtcNow.AddMinutes(-minutesAgo)), kind, message);
 
+    [Fact]
+    public async Task AStockTargetCheck_ReadsOnlyTheLastTwoDaysOfTheLog_ARunFiveDaysOldDoesNotMakeItAnRdsTarget()
+    {
+        var cs = ConnectionString;
+        Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to a Postgres connection string to run the live instance events read test.");
+
+        await WithStoreAsync(cs!, async (postgres, connection, ct) =>
+        {
+            await DarlingMcpTestData.ExecAsync(connection, ct, "UPDATE servers SET engine_kind = 'postgres' WHERE server_id = $1", ServerId);
+
+            /* The only run on record is five days old, outside the floor the check reads: the target answers as not collected, and the text
+               does not claim the collector never ran. */
+            await InsertRunAtAsync(connection, ct, DateTime.UtcNow.AddDays(-5));
+            var old = Parse(await DarlingMcpPgInstanceEventsTools.GetPgInstanceEvents(postgres, ServerName, cancellationToken: ct));
+            Assert.Equal("not_collected", old.GetProperty("status").GetString());
+            Assert.Contains("in the last two days", old.GetProperty("message").GetString(), StringComparison.Ordinal);
+
+            /* A run a few minutes old is inside the floor: an RDS target with nothing stored answers empty. */
+            await InsertRunAtAsync(connection, ct, DateTime.UtcNow.AddMinutes(-5));
+            var recent = Parse(await DarlingMcpPgInstanceEventsTools.GetPgInstanceEvents(postgres, ServerName, cancellationToken: ct));
+            Assert.Equal("empty", recent.GetProperty("status").GetString());
+        });
+    }
+
+    private static Task InsertRunAtAsync(NpgsqlConnection connection, CancellationToken ct, DateTime atUtc) =>
+        DarlingMcpTestData.ExecAsync(
+            connection, ct,
+            @"INSERT INTO collect.collection_log (log_id, server_id, server_name, collector_name, collection_time, status, error_message)
+              VALUES ($1, $2, $3, $4, $5, 'SUCCESS', NULL)",
+            CollectionIdGenerator.Next(), ServerId, ServerName, Collector, DarlingMcpTestData.Naive(atUtc));
+
     private static Task InsertRunAsync(NpgsqlConnection connection, CancellationToken ct, string status, string? errorMessage) =>
         DarlingMcpTestData.ExecAsync(
             connection, ct,

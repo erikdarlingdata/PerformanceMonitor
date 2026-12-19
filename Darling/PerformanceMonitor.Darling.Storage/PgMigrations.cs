@@ -4332,8 +4332,10 @@ END $$;";
         new Migration(QueryStoreComparisonDaily.Version, "query-store-comparison-daily", QueryStoreComparisonDaily.MigrationSql),
         /* V366 (#12021): collect.servers.is_in_recovery, one nullable column, no default and no backfill. An older build never reads or writes it, so a rollback reads nothing differently. */
         new Migration(ServersIsInRecovery.Version, "servers-is-in-recovery", ServersIsInRecovery.MigrationSql),
-        /* V367 (#12056): collect.pg_instance_events, the control-plane events of an Aurora or RDS PostgreSQL instance, a new plain table with its (server_id, collection_time) index, created empty on every store.
-           An older build never reads or writes either, so a rollback reads nothing differently. */
+        /* V367 (#12056): three new plain tables for an Aurora or RDS PostgreSQL instance, each with its own (server_id, collection_time) index, created empty on every store:
+           collect.pg_instance_events (the control-plane events, idx_pg_instance_events_time), collect.pg_instance_metrics (the newest CloudWatch datapoint of each signal,
+           idx_pg_instance_metrics_time) and collect.pg_instance_cluster (the cluster members and queued maintenance, idx_pg_instance_cluster_time). An older build never reads
+           or writes any of them, so a rollback reads nothing differently. */
         new Migration(PgInstanceEventsTable.Version, "pg-instance-events", PgInstanceEventsTable.MigrationSql),
     };
 

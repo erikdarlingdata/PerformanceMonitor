@@ -177,7 +177,8 @@ public sealed class RdsInstanceEventsIngestor
             "SELECT event_time, source_id, message FROM collect.pg_instance_events WHERE server_id = $1 AND event_time >= $2", connection);
         command.CommandTimeout = ServiceCommandDeadlines.CollectionSweepSeconds;
         command.Parameters.AddWithValue(serverId);
-        command.Parameters.Add(new NpgsqlParameter { Value = fromUtc, NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.TimestampTz });
+        /* event_time is a naive UTC timestamp: bound naive, so the compare never goes through the session's TimeZone. */
+        command.Parameters.Add(new NpgsqlParameter { Value = DateTime.SpecifyKind(fromUtc, DateTimeKind.Unspecified), NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Timestamp });
 
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
 

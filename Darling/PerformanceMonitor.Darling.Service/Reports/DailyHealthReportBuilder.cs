@@ -396,7 +396,8 @@ ORDER BY jh.server_id, lower(jh.job_name), jh.run_datetime DESC, jh.instance_id 
     /// <summary>
     /// The period's Aurora and RDS control-plane events per server (#12056), through <see cref="DarlingPgInstanceEventsReader"/>, the
     /// read <c>get_pg_instance_events</c> serves, so the report and the tool agree about a day. Each list is oldest first, and a server
-    /// with no event in the period has no entry.
+    /// with no event in the period has no entry. Events of kind <c>other</c> are left out: RDS emits routine ones every day (the automated
+    /// backup), and listing them would make every RDS server with backups non-quiet. The tool keeps them, labelled.
     /// </summary>
     internal async Task<Dictionary<int, (IReadOnlyList<DailyHealthInstanceEvent> Events, int Total)>> ReadInstanceEventsAsync(
         IReadOnlyList<int> postgresServerIds, DateTime start, DateTime end, CancellationToken ct)
@@ -405,7 +406,7 @@ ORDER BY jh.server_id, lower(jh.job_name), jh.run_datetime DESC, jh.instance_id 
         foreach (var serverId in postgresServerIds)
         {
             var page = await DarlingPgInstanceEventsReader
-                .GetEventsAsync(_postgres, serverId, start, end, eventKind: null, InstanceEventLimit, ct).ConfigureAwait(false);
+                .GetEventsAsync(_postgres, serverId, start, end, eventKind: null, InstanceEventLimit, excludeOther: true, cancellationToken: ct).ConfigureAwait(false);
             if (page.Rows.Count == 0)
             {
                 continue;

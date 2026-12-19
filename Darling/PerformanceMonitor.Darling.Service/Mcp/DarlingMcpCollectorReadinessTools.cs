@@ -137,7 +137,7 @@ public sealed class DarlingMcpCollectorReadinessTools
             /* #12056: a stock-kind PostgreSQL server may be RDS or self-hosted and the registry cannot say which, so a collector that runs only on an
                RDS endpoint is due there once it has logged a run, which only an RDS endpoint does. Waiting on it before then would hold a
                self-hosted server's first full cycle for ever. */
-            var endpointGated = await ReadLoggedEndpointGatedAsync(postgres, cancellationToken);
+            var endpointGated = await ReadLoggedEndpointGatedAsync(postgres, servers.Select(sv => sv.ServerId).ToArray(), startUtc - DarlingWorker.WatermarkFloorLookback, cancellationToken);
             var needsEndpointByKind = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
             HashSet<string> NeedsEndpoint(string? kind)
             {
@@ -203,22 +203,45 @@ public sealed class DarlingMcpCollectorReadinessTools
         }
     }
 
-    /// <summary>The (server, collector) pairs of the RDS-endpoint collectors that have logged any run, the evidence that the server is on an RDS endpoint.</summary>
-    private static async Task<HashSet<(int ServerId, string Collector)>> ReadLoggedEndpointGatedAsync(NpgsqlDataSource postgres, CancellationToken cancellationToken)
+    /// <summary>
+    /// The (server, collector) pairs of the RDS-endpoint collectors that have logged a run since <paramref name="fromUtc"/>, the evidence that the
+    /// server is on an RDS endpoint (#12056). One keyed probe per (server, collector) on <c>idx_collection_log_watermark (server_id, collector_name,
+    /// collection_time DESC)</c> with a <c>collection_time</c> floor for chunk exclusion, so the cost follows the number of pairs and not how many rows
+    /// the 60-day hypertable holds. The caller passes the same floor the last-run-before-start read uses, two days before the start
+    /// (<see cref="DarlingWorker.WatermarkFloorLookback"/>), and these collectors run every 5 to 15 minutes, so an RDS server has a row inside it.
+    /// A server whose RDS collectors last ran before that floor and not since has no evidence left, so it counts as not collected instead of waiting
+    /// for a first good cycle that nothing is going to produce: a collector that has been silent for days is not one an install check can wait on.
+    /// </summary>
+    internal static readonly string LoggedEndpointGatedSql = @"
+SELECT s.server_id, n.collector_name
+FROM unnest($1::int[]) AS s(server_id)
+CROSS JOIN unnest($2::text[]) AS n(collector_name)
+WHERE EXISTS (
+    SELECT 1
+    FROM collection_log x
+    WHERE x.server_id = s.server_id
+    AND   x.collector_name = n.collector_name
+    AND   x.collection_time >= $3
+)";
+
+    private static async Task<HashSet<(int ServerId, string Collector)>> ReadLoggedEndpointGatedAsync(
+        NpgsqlDataSource postgres, int[] serverIds, DateTime fromUtc, CancellationToken cancellationToken)
     {
         var names = CollectorCatalog.All
             .Where(d => CollectorEngineCapability.NeedsAwsRdsEndpoint(d, MonitoredEngineKind.Postgres))
             .Select(d => d.Name)
             .ToArray();
         var logged = new HashSet<(int, string)>();
-        if (names.Length == 0)
+        if (names.Length == 0 || serverIds.Length == 0)
         {
             return logged;
         }
 
-        await using var command = postgres.CreateCommand("SELECT DISTINCT server_id, collector_name FROM collection_log WHERE collector_name = ANY($1)");
+        await using var command = postgres.CreateCommand(LoggedEndpointGatedSql);
         command.CommandTimeout = McpCommandDeadlines.ReadSeconds;
-        command.Parameters.Add(new NpgsqlParameter { Value = names });
+        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Integer, Value = serverIds });
+        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, Value = names });
+        DarlingMcpReadParameters.AddTimestamp(command, fromUtc);
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         while (await reader.ReadAsync(cancellationToken))
         {

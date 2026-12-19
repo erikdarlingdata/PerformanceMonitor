@@ -191,6 +191,22 @@ Add a second statement for Performance Insights:
 }
 ```
 
+Add a third statement for the Aurora and RDS instance collectors (`pg_instance_events`, `pg_instance_metrics` and `pg_instance_cluster`, #12056). `cloudwatch:GetMetricData` and `rds:DescribeEvents` take no resource ARN, so one `*` resource covers the three:
+
+```json
+{
+  "Effect": "Allow",
+  "Action": [
+    "rds:DescribeEvents",
+    "rds:DescribePendingMaintenanceActions",
+    "cloudwatch:GetMetricData"
+  ],
+  "Resource": "*"
+}
+```
+
+Cost: `pg_instance_metrics` runs every 5 minutes and asks CloudWatch for 5 to 7 metrics per target (5 for an instance, 7 for an Aurora cluster endpoint), which is 1,440 to 2,016 metrics per target per day. CloudWatch bills `GetMetricData` per metric requested, so the monitored-target count and the 5 minute schedule set that line on the AWS bill. See [CloudWatch pricing](https://aws.amazon.com/cloudwatch/pricing/) for the current rate.
+
 `DescribeDBClusters` resolves an Aurora cluster to its current writer instance; the log actions list and
 read the log file itself. `DescribeDBInstances` looks up the instance's `DbiResourceId`, the identifier that
 Performance Insights uses. `pi:GetResourceMetrics` reads the CPU and host-memory series from Performance

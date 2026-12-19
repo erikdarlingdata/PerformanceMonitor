@@ -69,7 +69,7 @@ public sealed class DarlingMcpPgInstanceEventsTools
             var windowStart = windowEnd.AddHours(-hours_back);
             /* limit + 1 so truncation is observed from the extra row, not inferred from the count reaching the cap. */
             var page = await DarlingPgInstanceEventsReader.GetEventsAsync(
-                postgres, resolved.ServerId, windowStart, windowEnd, kindFilter, limit + 1, cancellationToken);
+                postgres, resolved.ServerId, windowStart, windowEnd, kindFilter, limit + 1, cancellationToken: cancellationToken);
 
             /* #12056: the newest CloudWatch datapoint per signal in the same window, a sibling field of the events. */
             var signals = await DarlingPgInstanceEventsReader.GetSignalsAsync(postgres, resolved.ServerId, windowStart, windowEnd, cancellationToken);
@@ -371,6 +371,11 @@ public sealed class DarlingMcpPgInstanceEventsTools
     /// never stored (V225 is SQL Server only). So the kind axis alone cannot tell stock PostgreSQL from RDS, and what the store does hold is whether
     /// the collector ever ran: the worker dispatches it on an RDS endpoint and never otherwise, so a <c>postgres</c> target with no run of it on
     /// record is one the gate shut out. Answered as not collected, naming the engine, never as an empty timeline.
+    ///
+    /// <para>The look is bounded to <see cref="DarlingWorker.WatermarkFloorLookback"/> (two days) on the server's own rows, a keyed probe on
+    /// <c>idx_collection_log_watermark</c> with chunk exclusion, so an empty read on a stock server does not walk that server's whole 60-day log.
+    /// The collector runs every 5 to 15 minutes on an RDS endpoint, so a live one has a row inside the floor. A target whose collector last ran
+    /// longer ago than that answers as not collected too, and the text says "in the last two days", never "never".</para>
     /// </summary>
     private static async Task<string?> StockPostgresStatusAsync(
         NpgsqlDataSource postgres, int serverId, string serverName, CancellationToken cancellationToken)
@@ -384,9 +389,10 @@ public sealed class DarlingMcpPgInstanceEventsTools
             }
 
             await using var command = postgres.CreateCommand(
-                "SELECT EXISTS (SELECT 1 FROM collection_log WHERE server_id = $1 AND collector_name = 'pg_instance_events')");
+                "SELECT EXISTS (SELECT 1 FROM collection_log WHERE server_id = $1 AND collector_name = 'pg_instance_events' AND collection_time >= $2)");
             command.CommandTimeout = McpCommandDeadlines.ReadSeconds;
             DarlingMcpReadParameters.AddInt(command, serverId);
+            DarlingMcpReadParameters.AddTimestamp(command, DateTime.UtcNow - DarlingWorker.WatermarkFloorLookback);
             if ((bool)(await command.ExecuteScalarAsync(cancellationToken))!)
             {
                 return null;
@@ -394,12 +400,13 @@ public sealed class DarlingMcpPgInstanceEventsTools
 
             return McpHelpers.Status(
                 "not_collected",
-                $"{serverName} runs {MonitoredEngineKind.DescribeEngineKind(engineKind)}, and the pg_instance_events collector has never run for it. "
+                $"{serverName} runs {MonitoredEngineKind.DescribeEngineKind(engineKind)}, and the pg_instance_events collector has not run for it in the last two days. "
                 + "That collector reads the AWS control plane, which only an Aurora or Amazon RDS instance has, and the service sends it only to a "
                 + "target whose connection host is an Aurora or RDS endpoint. So this server does not collect "
-                + "the failover, restart, parameter-change and maintenance events AWS reports for an Aurora or RDS instance, and never will. "
-                + "This is a permanent engine capability gap, not a collection outage: checking collection health or enabling a collector cannot change it, with one exception."
-                + " The exception is an RDS instance reached through a custom DNS name or a proxy: monitor it by its own RDS endpoint.");
+                + "the failover, restart, parameter-change and maintenance events AWS reports for an Aurora or RDS instance. "
+                + "That is an engine capability gap, not a collection outage: checking collection health or enabling a collector cannot change it, with two exceptions."
+                + " One is an RDS instance reached through a custom DNS name or a proxy: monitor it by its own RDS endpoint."
+                + " The other is an RDS endpoint whose collector stopped more than two days ago: get_collector_schedules and get_collection_log show why.");
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {

@@ -86,6 +86,7 @@ public static class DarlingPgInstanceEventsReader
         AND   e.event_time <= $3
         AND   e.collection_time >= $2
         AND   ($4::text IS NULL OR e.event_kind = $4)
+        AND   (NOT $6::boolean OR COALESCE(e.event_kind, 'other') <> 'other')
         ORDER BY e.event_time DESC, e.source_id
         LIMIT $5
         """;
@@ -220,6 +221,11 @@ public static class DarlingPgInstanceEventsReader
         return rows;
     }
 
+    /// <summary>
+    /// The events of the window, newest first. <paramref name="excludeOther"/> leaves out the routine events <c>RdsEventsReader.Classify</c> sorts
+    /// into <c>other</c> (the daily automated backup, for one): the Daily Health Report asks for that, and <c>get_pg_instance_events</c> does not,
+    /// because it labels each row with its kind (#12056).
+    /// </summary>
     public static async Task<PgInstanceEventsPage> GetEventsAsync(
         NpgsqlDataSource dataSource,
         int serverId,
@@ -227,6 +233,7 @@ public static class DarlingPgInstanceEventsReader
         DateTime endUtc,
         string? eventKind,
         int limit,
+        bool excludeOther = false,
         CancellationToken cancellationToken = default)
     {
         var rows = new List<PgInstanceEventRow>();
@@ -243,6 +250,7 @@ public static class DarlingPgInstanceEventsReader
             NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Text,
         });
         command.Parameters.AddWithValue(limit);
+        command.Parameters.AddWithValue(excludeOther);
 
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
 

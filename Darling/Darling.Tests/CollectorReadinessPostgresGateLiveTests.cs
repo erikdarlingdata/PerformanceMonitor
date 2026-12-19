@@ -224,6 +224,50 @@ public sealed class CollectorReadinessPostgresGateLiveTests
         }
     }
 
+    [Fact]
+    public async Task TheRdsEvidenceRead_StopsAtTheLookbackFloor_ASilentServerIsNotCollected_AndARecentOneIsStillWaiting()
+    {
+        var baseConnectionString = ConnectionString;
+        Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString), "Set DARLING_TEST_PG to run the live get_collector_readiness test.");
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
+        var bodySucceeded = false;
+        try
+        {
+            await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+            await connection.OpenAsync(ct);
+            await PgMigrations.MigrateAsync(connection, ct);
+            await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
+
+            var now = DateTime.UtcNow;
+            var start = now.AddMinutes(-10);
+            await RegisterServerAsync(connection, 12056001, "rds-recent", 16, false, ct);
+            await RegisterServerAsync(connection, 12056002, "rds-silent", 16, false, ct);
+            await RegisterServerAsync(connection, 12056003, "stock-none", 16, false, ct);
+
+            /* The RDS collector ran an hour before the start on one server (inside the two-day floor), and five days before it on the other
+               (outside it), with no run since on either. A third server never ran it. */
+            await InsertSuccessAsync(connection, 12056001, "rds-recent", "pg_instance_events", start.AddHours(-1), ct);
+            await InsertSuccessAsync(connection, 12056002, "rds-silent", "pg_instance_events", start.AddDays(-5), ct);
+
+            Assert.Contains("pg_instance_events", await WaitingOnAsync(postgres, "rds-recent", start, now, ct));
+            Assert.DoesNotContain("pg_instance_events", await WaitingOnAsync(postgres, "rds-silent", start, now, ct));
+            Assert.DoesNotContain("pg_instance_events", await WaitingOnAsync(postgres, "stock-none", start, now, ct));
+
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, static (_, _) => Task.CompletedTask);
+        }
+    }
+
+    private static async Task<HashSet<string>> WaitingOnAsync(NpgsqlDataSource postgres, string server, DateTime start, DateTime now, CancellationToken ct)
+    {
+        using var doc = JsonDocument.Parse(await DarlingMcpCollectorReadinessTools.GetCollectorReadiness(postgres, server, start, now, ct));
+        return doc.RootElement.GetProperty("waiting").EnumerateArray().Select(w => w.GetProperty("collector").GetString()!).ToHashSet(StringComparer.Ordinal);
+    }
+
     private static async Task RegisterServerAsync(NpgsqlConnection connection, int serverId, string name, int? postgresMajor, bool? inRecovery, CancellationToken ct)
     {
         using var command = new NpgsqlCommand(@"
