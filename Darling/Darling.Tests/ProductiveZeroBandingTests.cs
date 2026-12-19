@@ -516,6 +516,22 @@ public sealed class ProductiveZeroBandingTests
     }
 
     /// <summary>
+    /// #12144: the RDS event collector stores a row only when AWS reports an event, and the subscription
+    /// collector only where a subscription exists, so empty runs after a productive one are rest. A dense
+    /// collector with the same streak still reads as a stop.
+    /// </summary>
+    [Fact]
+    public void TheRdsEventAndSubscriptionCollectors_AtRestAfterAProductiveRun_AreNotAStop()
+    {
+        var nowUtc = new DateTime(2026, 3, 2, 12, 0, 0, DateTimeKind.Utc);
+        var lastProductive = nowUtc.AddHours(-9);
+
+        Assert.False(CollectorHealthClassifier.ProducedThenStopped("pg_instance_events", 35, lastProductive, nowUtc, frequencyMinutes: 15));
+        Assert.False(CollectorHealthClassifier.ProducedThenStopped("pg_subscription_stats", 108, lastProductive, nowUtc, frequencyMinutes: 5));
+        Assert.True(CollectorHealthClassifier.ProducedThenStopped("pg_instance_metrics", 108, lastProductive, nowUtc, frequencyMinutes: 5));
+    }
+
+    /// <summary>
     /// The set itself: <c>query_store</c> is interval-sourced, and an ordinary collector is not. Pinned by
     /// name so a rename or a typo in the set fails loud rather than silently widening the exemption.
     /// </summary>
