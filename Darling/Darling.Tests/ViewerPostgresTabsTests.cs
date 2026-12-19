@@ -457,8 +457,7 @@ public sealed class ViewerPostgresTabsTests
            PLACED on the Storage tab (the placement census above has no exemption path, deliberately) and the
            tab's note tells the operator it is collected and not yet drawn; PgRegistryPanelPlacementTests carries
            the matching entry. Both come off in the panel's PR. */
-        /* #12137: pg_index_gaps is placed and not yet drawn: the Viewer panel arrives in the same issue's second part, and this entry leaves with it. */
-        var placedNotDrawn = new HashSet<string>(StringComparer.Ordinal) { "pg_database_size_stats", "pg_index_gaps" };
+        var placedNotDrawn = new HashSet<string>(StringComparer.Ordinal) { "pg_database_size_stats" };
 
         var unasked = ViewerPostgresTabs.All
             .SelectMany(t => t.Collectors)

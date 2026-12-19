@@ -103,6 +103,16 @@ internal static class PgTargetToolRecommendations
         [
             new("get_pg_index_usage", "Each invalid index, whether it is ready, its size and its table, ranked Critical"),
         ],
+        [PgTargetFactKeys.DuplicateIndex] =
+        [
+            new("get_pg_index_gaps", "Each duplicate and overlapping index with the index that covers it, both sizes, both scan counts since the statistics reset, and whether a drop is suggested"),
+            new("get_pg_index_usage", "The scan counts and last scan of every index on the table, to check that nothing reads the redundant one"),
+        ],
+        [PgTargetFactKeys.FkWithoutIndex] =
+        [
+            new("get_pg_index_gaps", "Each foreign key with no supporting index: its columns in key order, the referenced table, the referencing table's size and the CREATE INDEX CONCURRENTLY line"),
+            new("get_pg_lock_stats", "Lock waits on the referencing table"),
+        ],
         [PgTargetFactKeys.PostureFsync] = ConfigReads(),
         [PgTargetFactKeys.PostureFullPageWrites] = ConfigReads(),
         [PgTargetFactKeys.PostureSynchronousCommit] = ConfigReads(),

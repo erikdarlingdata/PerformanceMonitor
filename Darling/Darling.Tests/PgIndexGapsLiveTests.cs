@@ -123,7 +123,7 @@ CREATE TABLE public.part_t_2 PARTITION OF public.part_t FOR VALUES FROM ('2026-0
     }
 
     [Fact]
-    public async Task TheRead_ListsTheNewestCapture_WithTheUsageScansOfBothIndexes_AndAnEmptyStoreAnswersEmpty()
+    public async Task TheRead_ListsTheNewestCapture_WithTheUsageScansOfBothIndexes_AndAnEmptyStoreWithNoRunAnswersUnavailable()
     {
         var ct = TestContext.Current.CancellationToken;
         await using var scratch = await ScratchPostgres.CreateAsync(RequireLivePostgres(), ct);
@@ -134,7 +134,7 @@ CREATE TABLE public.part_t_2 PARTITION OF public.part_t FOR VALUES FROM ('2026-0
         await using var dataSource = NpgsqlDataSource.Create(scratch.ConnectionString);
 
         using (var none = JsonDocument.Parse(await DarlingMcpPgIndexGapsTools.GetPgIndexGaps(dataSource, "idxgap-srv", cancellationToken: ct)))
-            Assert.Equal("empty", none.RootElement.GetProperty("status").GetString());
+            Assert.Equal("unavailable", none.RootElement.GetProperty("status").GetString());
 
         var now = DarlingMcpTestData.TruncateToSeconds(DateTime.UtcNow);
         async Task GapAsync(DateTime at, string kind, string? index, string? covering, string? constraint, bool? droppable, long? indexBytes, long tableBytes) =>
@@ -192,5 +192,45 @@ VALUES ($1, $2, 912137, 'idxgap-srv', 'appdb', 'public', 'orders', $3, $4, 0, 0,
 
         using var onlyFk = JsonDocument.Parse(await DarlingMcpPgIndexGapsTools.GetPgIndexGaps(dataSource, "idxgap-srv", kind: PgIndexGapsCollector.KindForeignKey, cancellationToken: ct));
         Assert.Equal(1, onlyFk.RootElement.GetProperty("findings").GetArrayLength());
+    }
+
+    /// <summary>#12137: a run that finds nothing stores no row, so only the collection log tells "looked and found nothing" from "has not looked yet".</summary>
+    [Fact]
+    public async Task TheRead_AnswersEmptyOnlyWhenACleanRunIsLoggedInTheWindow_AndUnavailableOtherwise()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(RequireLivePostgres(), ct);
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        await DarlingMcpTestData.RegisterServerAsync(connection, 912138, "idxgap-run", ct);
+        await using var dataSource = NpgsqlDataSource.Create(scratch.ConnectionString);
+
+        async Task<string> StatusAsync()
+        {
+            using var doc = JsonDocument.Parse(await DarlingMcpPgIndexGapsTools.GetPgIndexGaps(dataSource, "idxgap-run", hours_back: 48, cancellationToken: ct));
+            return doc.RootElement.GetProperty("status").GetString()!;
+        }
+        async Task RunAsync(DateTime at, string status, string? note, string collector = "pg_index_gaps") =>
+            await DarlingMcpTestData.ExecAsync(connection, ct,
+                @"INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, error_message, rows_collected)
+                  VALUES ($1, 912138, 'idxgap-run', $2, $3, 12, $4, $5, 0)",
+                CollectionIdGenerator.Next(), collector, DarlingMcpTestData.Naive(at), status, note);
+
+        var now = DarlingMcpTestData.TruncateToSeconds(DateTime.UtcNow);
+
+        /* A new server: no capture and no run. */
+        Assert.Equal("unavailable", await StatusAsync());
+
+        /* A run of another collector, a failed run, a run with a note and a clean run older than the window prove nothing about this one. */
+        await RunAsync(now.AddHours(-2), "SUCCESS", null, collector: "pg_sequence_capacity");
+        await RunAsync(now.AddHours(-3), "FAILED", "canceling statement due to statement timeout");
+        await RunAsync(now.AddHours(-4), "SUCCESS", "no databases were accessible");
+        await RunAsync(now.AddHours(-60), "SUCCESS", null);
+        Assert.Equal("unavailable", await StatusAsync());
+
+        /* A clean run in the window with no finding stored: the collector looked and found nothing. */
+        await RunAsync(now.AddHours(-5), "SUCCESS", null);
+        Assert.Equal("empty", await StatusAsync());
     }
 }

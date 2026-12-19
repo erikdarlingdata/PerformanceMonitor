@@ -218,8 +218,7 @@ public sealed class PgRegistryPanelPlacementTests
            is named here rather than silently skipped, and it leaves this list in the same PR as its
            LoadPg…Async loader. Do not let a second collector join it: a series landing ahead of its screen is
            a sequencing choice a PR states, not a category. */
-        /* #12137: pg_index_gaps is placed and not yet drawn: the Viewer panel arrives in the same issue's second part, and this entry leaves with it. */
-        var placedNotDrawn = new HashSet<string>(StringComparer.Ordinal) { "pg_database_size_stats", "pg_index_gaps" };
+        var placedNotDrawn = new HashSet<string>(StringComparer.Ordinal) { "pg_database_size_stats" };
         Assert.All(placedNotDrawn, c => Assert.Contains(c, chain.Collectors));
 
         var unresolved = chain.Collectors

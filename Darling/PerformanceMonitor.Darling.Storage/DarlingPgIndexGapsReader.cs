@@ -8,9 +8,11 @@
 
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Npgsql;
+using PerformanceMonitor.Collectors;
 
 namespace PerformanceMonitor.Darling.Storage;
 
@@ -96,4 +98,21 @@ public static class DarlingPgIndexGapsReader
 
         return rows;
     }
+
+    /// <summary>A name as a PostgreSQL identifier, quoted when it is not plain lowercase, so a suggested statement runs as written.</summary>
+    public static string QuoteIdentifier(string? name)
+    {
+        var n = name ?? "";
+        var plain = n.Length > 0 && (char.IsAsciiLetterLower(n[0]) || n[0] == '_') && n.All(c => char.IsAsciiLetterLower(c) || char.IsAsciiDigit(c) || c == '_');
+        return plain ? n : "\"" + n.Replace("\"", "\"\"", StringComparison.Ordinal) + "\"";
+    }
+
+    /// <summary>
+    /// The statement a DBA could run for a finding: <c>CREATE INDEX CONCURRENTLY</c> on the foreign key columns (stored quoted and in key order), or <c>DROP INDEX CONCURRENTLY</c> for an index the
+    /// collector marked droppable. Null for an index that backs a constraint or is the replica identity, which is never suggested for a drop. A suggestion only, never run by Darling.
+    /// </summary>
+    public static string? FixStatement(PgIndexGapRow r) =>
+        r.Kind == PgIndexGapsCollector.KindForeignKey
+            ? $"CREATE INDEX CONCURRENTLY ON {QuoteIdentifier(r.SchemaName)}.{QuoteIdentifier(r.TableName)} ({r.IndexColumns});"
+            : r.Droppable == true ? $"DROP INDEX CONCURRENTLY {QuoteIdentifier(r.SchemaName)}.{QuoteIdentifier(r.IndexName)};" : null;
 }

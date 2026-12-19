@@ -1785,6 +1785,7 @@ public partial class ViewerServerTab
         await LoadPgIndexBloatAsync(startUtc, endUtc, timer);
         await LoadPgPredicateStatsAsync(startUtc, endUtc, timer);
         await LoadPgSequenceCapacityAsync(startUtc, endUtc, timer);
+        await LoadPgIndexGapsAsync(startUtc, endUtc, timer);
         await LoadPgDiskUsageAsync(startUtc, endUtc, timer);
     }
 
@@ -1821,6 +1822,39 @@ public partial class ViewerServerTab
               + (unreadable == 0 ? "" : $", {unreadable} not readable by the monitoring login (never healthy: the Note column names the grant)")
               + ". Percent is measured from the sequence's minimum, and an int4 key on a bigint sequence ends at the column's own limit. "
               + "Days left needs two stored samples at least 12 hours apart and uses the pace between the oldest and newest.", null));
+    }
+
+    /// <summary>
+    /// Duplicate and overlapping indexes and foreign keys with no supporting index (#12137), from the newest stored capture in the window.
+    ///
+    /// <para>The collector runs once a day and stores a row only for a finding, so an empty list means either a clean schema or a collector that has not run yet. The note says
+    /// so and points at Collection Health, which shows the runs, rather than calling a quiet window healthy.</para>
+    /// </summary>
+    private async Task LoadPgIndexGapsAsync(DateTime startUtc, DateTime endUtc, ViewerLoadTimer? timer = null)
+    {
+        if (PgCollectorIsGatedOff("pg_index_gaps"))
+        {
+            PgIndexGapsGrid.ItemsSource = null;
+            ShowNote(PgIndexGapsNote, PanelNoteParts("pg_index_gaps", 0, string.Empty, string.Empty));
+            return;
+        }
+
+        var stored = await Timed(timer, "PostgreSQL index gaps read", _dataService.GetPgIndexGapsAsync(_server.ServerId, startUtc, endUtc));
+        var rows = PgDisplay.IndexGaps(stored).Take(PgGridRowLimit).ToList();
+
+        ClientStep(timer, "PostgreSQL index gaps grid build", () => PgIndexGapsGrid.ItemsSource = rows);
+
+        var droppable = rows.Count(r => r.CanItGo == "Yes");
+        var foreignKeys = rows.Count(r => r.Kind == "Foreign key");
+
+        ShowNote(PgIndexGapsNote, rows.Count == 0
+            ? PanelNoteParts("pg_index_gaps", 0,
+                "No duplicate index, overlapping index or foreign key without an index was stored in this window.",
+                "No finding was stored in this window. The collector runs once a day and stores a row only for a finding, so an empty list is either a schema with none or a collector "
+                + "that has not run yet: Collection Health shows its runs.")
+            : new PanelNoteText($"{CountText.Plural(rows.Count - foreignKeys, "redundant index")} ({droppable} droppable), {CountText.Plural(foreignKeys, "foreign key")} without an index"
+              + ". Scans are cumulative since each database's statistics were reset, so a count of 0 right after a reset says little, and a blank count means the usage collector has no row for the index. "
+              + "Check which queries use an index before dropping it, and drop with DROP INDEX CONCURRENTLY.", null));
     }
 
     /// <summary>

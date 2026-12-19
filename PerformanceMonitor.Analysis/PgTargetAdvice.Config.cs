@@ -9,6 +9,7 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.Linq;
 
 namespace PerformanceMonitor.Analysis;
 
@@ -49,6 +50,8 @@ public static partial class PgTargetAdvice
             PgTargetFactKeys.JitShare => ComposeJitShare(factsByKey),
             PgTargetFactKeys.SubscriptionStalled => ComposeSubscriptionStalled(factsByKey),
             PgTargetFactKeys.InvalidIndex => ComposeInvalidIndex(factsByKey),
+            PgTargetFactKeys.DuplicateIndex => ComposeDuplicateIndex(factsByKey),
+            PgTargetFactKeys.FkWithoutIndex => ComposeFkWithoutIndex(factsByKey),
             PgTargetFactKeys.WalDirectoryGrowth => ComposeWalDirectoryGrowth(factsByKey),
             PgTargetFactKeys.WalSenderHeadroom => ComposeCapacityHeadroom(PgTargetFactKeys.WalSenderHeadroom, factsByKey),
             PgTargetFactKeys.ReplicationSlotHeadroom => ComposeCapacityHeadroom(PgTargetFactKeys.ReplicationSlotHeadroom, factsByKey),
@@ -254,6 +257,200 @@ public static partial class PgTargetAdvice
                 "Check get_pg_disk_usage for the archiver's failures and backlog, get_pg_replication_slots for a slot that retains WAL, and get_pg_server_config " +
                 "for max_wal_size and wal_keep_size. Fix the archive_command or drop an abandoned slot rather than deleting files from pg_wal, which corrupts " +
                 "recovery. Counter-objective: lowering max_wal_size or wal_keep_size to cap the directory makes checkpoints more frequent and leaves a standby less room to catch up.");
+    }
+
+    /// <summary>The metadata and ranked figure keys of the index gap facts (#12137). A figure the store did not have is absent, never zero.</summary>
+    public const string IndexGapIndexBytesKey = "index_bytes";
+    public const string IndexGapCoveringBytesKey = "covering_bytes";
+    public const string IndexGapScansKey = "scans";
+    public const string IndexGapCoveringScansKey = "covering_scans";
+    public const string IndexGapWritesPerDayKey = "writes_per_day";
+    public const string IndexGapStatsResetDaysKey = "stats_reset_age_days";
+    public const string IndexGapOverlappingKey = "overlapping";
+    public const string IndexGapReclaimableBytesKey = "reclaimable_bytes";
+    public const string IndexGapTableBytesKey = "table_bytes";
+    public const string IndexGapParentChurnKey = "parent_churn_per_day";
+    public const string IndexGapLockWaitCapturesKey = "lock_wait_captures";
+    public const string IndexGapLockMaxWaitMsKey = "lock_max_wait_ms";
+    /// <summary>What a ranked redundant index's name puts between the index and its table, and between the table and the index that covers it (#12137): <c>schema.index ON table COVERED BY covering</c>.</summary>
+    public const string IndexGapTableSeparator = " ON ";
+    public const string IndexGapCoverSeparator = " COVERED BY ";
+    /// <summary>What a ranked foreign key's name puts between its table, its columns and the referenced table (#12137): <c>schema.table (a, b) -&gt; schema.parent</c>.</summary>
+    public const string IndexGapColumnsOpen = " (";
+    public const string IndexGapReferenceSeparator = ") -> ";
+
+    /// <summary>A name as a PostgreSQL identifier, quoted when it is not plain lowercase, so a suggested statement runs as written.</summary>
+    private static string QuoteIdentifier(string name)
+    {
+        var plain = name.Length > 0 && (name[0] is (>= 'a' and <= 'z') or '_') && name.All(c => c is (>= 'a' and <= 'z') or (>= '0' and <= '9') or '_');
+        return plain ? name : "\"" + name.Replace("\"", "\"\"", StringComparison.Ordinal) + "\"";
+    }
+
+    /// <summary><c>schema.name</c> as two quoted identifiers.</summary>
+    private static string QuoteQualified(string qualified)
+    {
+        var dot = qualified.IndexOf('.', StringComparison.Ordinal);
+        return dot < 0 ? QuoteIdentifier(qualified) : QuoteIdentifier(qualified[..dot]) + "." + QuoteIdentifier(qualified[(dot + 1)..]);
+    }
+
+    private static double? Figure(RankedObject o, string key) =>
+        o.Figures is not null && o.Figures.TryGetValue(key, out var v) ? v : null;
+
+    private static string Plural(double count, string one, string many) =>
+        count == 1 ? $"1 {one}" : $"{count.ToString("0", CultureInfo.InvariantCulture)} {many}";
+
+    private static AdviceBlock ComposeDuplicateIndex(IReadOnlyDictionary<string, Fact> facts)
+    {
+        facts.TryGetValue(PgTargetFactKeys.DuplicateIndex, out var fact);
+        var total = Math.Max(1, (int)(fact?.Value ?? 1));
+        var reclaimable = fact is not null && fact.Metadata.TryGetValue(IndexGapReclaimableBytesKey, out var rb) ? rb : (double?)null;
+        var first = string.IsNullOrEmpty(fact?.ObjectName) ? "an index" : Humanize(fact!.ObjectName!);
+        var where = string.IsNullOrEmpty(fact?.DatabaseName) ? string.Empty : $" in database {fact!.DatabaseName}";
+        var headline = fact is null
+            ? "An index on a table is redundant: another index there does its job"
+            : total == 1
+            ? $"Index {first}{where} is redundant: another index on the table does its job"
+            : $"{total.ToString("0", CultureInfo.InvariantCulture)} indexes are redundant{(reclaimable is { } r ? $" ({FmtBytes(r)} in all)" : string.Empty)}, the highest scoring being {first}{where}";
+
+        var described = new List<string>();
+        var actions = new List<string>();
+        if (fact is not null)
+        {
+            foreach (var o in fact.Ranked)
+            {
+                var (index, table, covering) = SplitDuplicate(o.ObjectName);
+                var db = string.IsNullOrEmpty(o.DatabaseName) ? "(unknown database)" : o.DatabaseName;
+                var bytes = Figure(o, IndexGapIndexBytesKey);
+                var coverBytes = Figure(o, IndexGapCoveringBytesKey);
+                var scans = Figure(o, IndexGapScansKey);
+                var coverScans = Figure(o, IndexGapCoveringScansKey);
+                var writes = Figure(o, IndexGapWritesPerDayKey);
+                var age = Figure(o, IndexGapStatsResetDaysKey);
+                var resetText = age is { } a ? $" since the statistics were reset {FmtDaysAgo(a)}" : " since the statistics were reset";
+                var kind = Figure(o, IndexGapOverlappingKey) is >= 1 ? "its key columns are the leading columns of" : "it has the same definition as";
+                string Scans(double? n) => n is { } v ? $"{Fmt(v)} scans{resetText}" : "no scan count stored";
+                var write = writes is { } w ? $"; its table takes about {Fmt(w)} index-maintaining row changes a day" : string.Empty;
+                described.Add(
+                    $"{db}: {index} ON {table} ({(bytes is { } b ? FmtBytes(b) : "size unknown")}, {Scans(scans)}{write}) - {kind} {covering} " +
+                    $"({(coverBytes is { } cb ? FmtBytes(cb) : "size unknown")}, {Scans(coverScans)})");
+
+                var target = QuoteQualified(index);
+                if (scans is 0)
+                {
+                    var young = age is { } ya && ya < 7 ? $" The statistics were reset only {FmtDaysAgo(ya)}, so confirm a full business cycle has run since before you rely on the zero." : string.Empty;
+                    actions.Add($"{(string.IsNullOrEmpty(o.DatabaseName) ? string.Empty : $"In {o.DatabaseName}: ")}DROP INDEX CONCURRENTLY {target};{young}");
+                }
+                else if (scans is > 0)
+                {
+                    actions.Add(
+                        $"{index} has {Fmt(scans.Value)} scans, so queries read it: check which queries use it first (pg_stat_statements with EXPLAIN, or auto_explain) before any drop, " +
+                        $"because they move to {covering} when it goes. No DROP is suggested while it is read.");
+                }
+                else
+                {
+                    actions.Add(
+                        $"{index} has no scan count stored: check idx_scan of {index} and {covering} in pg_stat_user_indexes{(string.IsNullOrEmpty(o.DatabaseName) ? string.Empty : $" in database {o.DatabaseName}")}, " +
+                        "and which queries use it, before any drop. No DROP is suggested until its scans are known.");
+                }
+            }
+        }
+
+        var more = fact is not null && total > fact.Ranked.Count && fact.Ranked.Count > 0
+            ? $" {(total - fact.Ranked.Count).ToString("0", CultureInfo.InvariantCulture)} more are redundant too: get_pg_index_gaps lists every one."
+            : string.Empty;
+        return new AdviceBlock(
+            Headline: headline,
+            Investigation:
+                "Two indexes on one table that serve the same lookups both cost a write on every INSERT, DELETE and non-HOT UPDATE, both hold their own disk and cache, and VACUUM works through both. " +
+                "The stored capture marks the redundant one droppable only when it backs no primary key, unique, exclusion or foreign key target constraint and is not the replica identity: an index that does is never named here. " +
+                "Scans are counted since the last statistics reset, so a count read soon after one says little." +
+                (described.Count > 0 ? " Named: " + string.Join("; ", described) + "." : string.Empty) + more,
+            Remediation:
+                (actions.Count > 0 ? string.Join(" ", actions) + " " : string.Empty) +
+                "DROP INDEX CONCURRENTLY takes no lock that blocks reads or writes but waits for transactions that hold the table open, cannot run inside a transaction block, and cannot be undone except by rebuilding the index, " +
+                "which scans the whole table. Counter-objective: a query that used the dropped index runs on the one that covers it, and a plan that depended on the narrower index's size can change.");
+    }
+
+    /// <summary><c>schema.index ON table COVERED BY covering</c> into its three parts; a name that does not carry the separators comes back whole.</summary>
+    private static (string Index, string Table, string Covering) SplitDuplicate(string name)
+    {
+        var on = name.IndexOf(IndexGapTableSeparator, StringComparison.Ordinal);
+        var by = name.IndexOf(IndexGapCoverSeparator, StringComparison.Ordinal);
+        return on > 0 && by > on
+            ? (name[..on], name[(on + IndexGapTableSeparator.Length)..by], name[(by + IndexGapCoverSeparator.Length)..])
+            : (name, string.Empty, string.Empty);
+    }
+
+    /// <summary>A ranked name as a sentence subject: <c>schema.index ON table COVERED BY covering</c> reads as <c>schema.index on table</c>.</summary>
+    private static string Humanize(string name)
+    {
+        var (index, table, _) = SplitDuplicate(name);
+        return table.Length == 0 ? name : $"{index} on {table}";
+    }
+
+    private static string FmtDaysAgo(double days) => days < 1 ? "less than a day ago" : $"{days.ToString("0", CultureInfo.InvariantCulture)} days ago";
+
+    private static AdviceBlock ComposeFkWithoutIndex(IReadOnlyDictionary<string, Fact> facts)
+    {
+        facts.TryGetValue(PgTargetFactKeys.FkWithoutIndex, out var fact);
+        var total = Math.Max(1, (int)(fact?.Value ?? 1));
+        var first = string.IsNullOrEmpty(fact?.ObjectName) ? "a foreign key" : fact!.ObjectName!;
+        var where = string.IsNullOrEmpty(fact?.DatabaseName) ? string.Empty : $" in database {fact!.DatabaseName}";
+        var headline = fact is null
+            ? "A foreign key has no index on its referencing columns"
+            : total == 1
+            ? $"Foreign key {first}{where} has no index on its referencing columns"
+            : $"{total.ToString("0", CultureInfo.InvariantCulture)} foreign keys have no index on their referencing columns, the highest scoring being {first}{where}";
+
+        var described = new List<string>();
+        var creates = new List<string>();
+        if (fact is not null)
+        {
+            foreach (var o in fact.Ranked)
+            {
+                var db = string.IsNullOrEmpty(o.DatabaseName) ? "(unknown database)" : o.DatabaseName;
+                var bytes = Figure(o, IndexGapTableBytesKey);
+                var churn = Figure(o, IndexGapParentChurnKey);
+                var waits = Figure(o, IndexGapLockWaitCapturesKey);
+                var maxWait = Figure(o, IndexGapLockMaxWaitMsKey);
+                var parts = new List<string> { bytes is { } b ? $"referencing table {FmtBytes(b)}" : "referencing table size unknown" };
+                parts.Add(churn is { } c ? $"parent takes about {Fmt(c)} updates and deletes a day" : "no parent write rate stored");
+                if (waits is > 0)
+                    parts.Add($"lock waits on the referencing table in {Fmt(waits.Value)} captures" + (maxWait is { } m ? $", the longest {Fmt(m)} ms" : string.Empty));
+                described.Add($"{db}: {o.ObjectName} ({string.Join(", ", parts)})");
+
+                var (table, columns) = SplitForeignKey(o.ObjectName);
+                if (columns.Length > 0)
+                    creates.Add($"{(string.IsNullOrEmpty(o.DatabaseName) ? string.Empty : $"In {o.DatabaseName}: ")}CREATE INDEX CONCURRENTLY ON {QuoteQualified(table)} ({columns});");
+            }
+        }
+
+        var more = fact is not null && total > fact.Ranked.Count && fact.Ranked.Count > 0
+            ? $" {(total - fact.Ranked.Count).ToString("0", CultureInfo.InvariantCulture)} more have no index too: get_pg_index_gaps lists every one."
+            : string.Empty;
+        return new AdviceBlock(
+            Headline: headline,
+            Investigation:
+                "PostgreSQL does not index the referencing side of a foreign key. Each DELETE of a parent row, and each UPDATE of its key, checks the referencing table for rows that point at it, " +
+                "and with no index leading on the referencing columns that check scans the whole referencing table, once per parent row changed, holding locks while it does. A cascading delete multiplies it. " +
+                "Only a valid btree or hash index that leads with the foreign key columns counts: a GiST or GIN index on those columns is not counted, because it cannot serve the equality lookup the check runs. " +
+                "A bigger referencing table, a busier parent and lock waits on the referencing table all make it worse." +
+                (described.Count > 0 ? " Named: " + string.Join("; ", described) + "." : string.Empty) + more,
+            Remediation:
+                (creates.Count > 0 ? string.Join(" ", creates) + " " : string.Empty) +
+                "The columns are in the foreign key's own order, which the lookup reads left to right. CREATE INDEX CONCURRENTLY does not block writes but scans the table twice, cannot run inside a transaction block, " +
+                "and leaves an invalid index that has to be dropped if it fails. Counter-objective: the new index costs a write on every INSERT and UPDATE of those columns on the referencing table and holds disk, so skip it " +
+                "for a foreign key whose parent rows are never deleted or re-keyed and whose referencing table is small.");
+    }
+
+    /// <summary><c>schema.table (a, b) -&gt; schema.parent</c> into the table and its column list.</summary>
+    private static (string Table, string Columns) SplitForeignKey(string name)
+    {
+        var open = name.IndexOf(IndexGapColumnsOpen, StringComparison.Ordinal);
+        var close = name.LastIndexOf(IndexGapReferenceSeparator, StringComparison.Ordinal);
+        return open > 0 && close > open
+            ? (name[..open], name[(open + IndexGapColumnsOpen.Length)..close])
+            : (name, string.Empty);
     }
 
     /// <summary>The fact metadata keys <see cref="ComposeSequenceHeadroom"/> reads (#12052).</summary>
