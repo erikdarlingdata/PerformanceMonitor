@@ -190,6 +190,7 @@ WITH settings AS (
         {{IS_SELF_HOSTED}}::boolean                                              AS self_hosted,
         current_setting('logging_collector', true)                               AS logging_collector,
         coalesce(pg_catalog.has_function_privilege('pg_catalog.pg_read_file(text, bigint, bigint)', 'EXECUTE'), false) AS read_file_granted,
+        coalesce(pg_catalog.has_function_privilege('pg_catalog.pg_current_logfile(text)', 'EXECUTE'), false) AS current_logfile_granted,
         pg_catalog.quote_ident(current_user)                                     AS login_name
 ),
 probe AS (
@@ -204,6 +205,7 @@ probe AS (
         s.logging_collector,
         s.log_dest,
         s.read_file_granted,
+        s.current_logfile_granted,
         s.login_name,
         " + /* BOUNDARY-AWARE, not a substring. shared_preload_libraries is a comma-separated list, and a plain
            substring test reports true for any library whose name merely CONTAINS this one (measured: both
@@ -567,11 +569,13 @@ SELECT
     p.collector_on AND p.dest_readable AND p.read_file_granted,
     'logging_collector=' || coalesce(p.logging_collector, '(unreadable)')
         || '; log_destination=' || coalesce(nullif(p.log_dest, ''), '(unreadable)')
-        || '; pg_read_file EXECUTE=' || CASE WHEN p.read_file_granted THEN 'granted' ELSE 'missing' END,
+        || '; pg_read_file EXECUTE=' || CASE WHEN p.read_file_granted THEN 'granted' ELSE 'missing' END
+        || '; pg_current_logfile EXECUTE=' || CASE WHEN p.current_logfile_granted THEN 'granted' ELSE 'missing' END,
     CASE
         WHEN p.collector_on AND p.dest_readable AND p.read_file_granted
             THEN 'logging_collector is on, log_destination lists stderr, csvlog or jsonlog, and the monitoring login can execute '
                  || 'pg_read_file(text, bigint, bigint). That is a precondition being met, not a claim that anything was read.'
+                 || CASE WHEN NOT p.current_logfile_granted THEN ' ' || {{CURRENT_LOGFILE_ADVISORY}} ELSE '' END
         ELSE 'This self-hosted target cannot have its server log read, so the deadlock, plan and log-event reads have nothing to take. Missing: '
              || concat_ws(' ',
                   CASE WHEN NOT p.collector_on
@@ -583,6 +587,7 @@ SELECT
                   CASE WHEN NOT p.read_file_granted
                        THEN '(3) the monitoring login cannot execute pg_read_file(text, bigint, bigint), which pg_monitor does not carry. '
                             || 'Run GRANT EXECUTE ON FUNCTION pg_catalog.pg_read_file(text, bigint, bigint) TO ' || p.login_name || '.' END)
+             || CASE WHEN NOT p.current_logfile_granted THEN ' ' || {{CURRENT_LOGFILE_ADVISORY}} ELSE '' END
     END
 FROM probe AS p
 WHERE p.self_hosted";
@@ -606,6 +611,17 @@ WHERE p.self_hosted";
     /// </summary>
     public const string AuroraPlanAttributionLimitPrefix = "Engine limit on Aurora PostgreSQL, not a setting you can change. ";
 
+    /// <summary>
+    /// #12102: the advisory (not a failure) for a login that cannot execute <c>pg_current_logfile(text)</c>. The log tail works
+    /// without it and picks the file by modification time, so it never turns the facet unsatisfied. It names the login and
+    /// the GRANT, and says what the grant buys: the file the server says it is writing, which the guess gets wrong for a
+    /// <c>log_filename</c> pattern that does not sort by time.
+    /// </summary>
+    public const string CurrentLogFileAdvisorySql =
+        "'Advisory: the monitoring login cannot execute pg_current_logfile(text), which pg_monitor carries, so the log read picks the file by '"
+        + " || 'modification time instead of the file the server says it is writing. That is wrong for a log_filename pattern that does not sort by time. '"
+        + " || 'Run GRANT EXECUTE ON FUNCTION pg_catalog.pg_current_logfile(text) TO ' || p.login_name || '.'";
+
     public override CollectorQuery BuildQuery(CollectorContext context)
     {
         ArgumentNullException.ThrowIfNull(context);
@@ -613,7 +629,8 @@ WHERE p.self_hosted";
         var selfHosted = !context.Target.IsAurora && !context.Target.IsAwsRds;
         return new(QueryText
             .Replace("{{IS_AURORA}}", context.Target.IsAurora ? "true" : "false", StringComparison.Ordinal)
-            .Replace("{{IS_SELF_HOSTED}}", selfHosted ? "true" : "false", StringComparison.Ordinal));
+            .Replace("{{IS_SELF_HOSTED}}", selfHosted ? "true" : "false", StringComparison.Ordinal)
+            .Replace("{{CURRENT_LOGFILE_ADVISORY}}", CurrentLogFileAdvisorySql, StringComparison.Ordinal));
     }
 
     public override IReadOnlyList<CollectorColumn> PayloadColumns { get; } = new[]

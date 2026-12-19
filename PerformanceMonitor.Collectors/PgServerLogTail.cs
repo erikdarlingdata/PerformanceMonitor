@@ -67,8 +67,9 @@ namespace PerformanceMonitor.Collectors;
 /// <c>jsonlog</c>. The <c>cur</c> CTE reads it, drops the directory part, and <c>newest</c> orders that name first. The modification-time
 /// guess stays as the fallback: it decides when the function answers NULL and when the named file is not in the listing. The call sits
 /// inside a <c>CASE</c> on <c>logging_collector</c>, but PostgreSQL checks EXECUTE when the statement starts, not when the branch runs
-/// (measured: a login without it gets 42501 with <c>has_function_privilege</c> as the guard), so a login without <c>pg_monitor</c> must be
-/// granted EXECUTE on <c>pg_current_logfile(text)</c> beside <c>pg_ls_logdir()</c>. The guess is wrong for a file name pattern that does not sort by time, or when an older file was written to after the
+/// (measured: a login without it gets 42501 with <c>has_function_privilege</c> as the guard). So <see cref="WithResume"/> sends this text only
+/// when <see cref="CollectorContext.PgCurrentLogFileGranted"/> is true (<see cref="PgCurrentLogFileCapability"/>, its own probe statement),
+/// and otherwise swaps each call for a NULL, which is the listing-only pick the tail used before #12102. The guess is wrong for a file name pattern that does not sort by time, or when an older file was written to after the
 /// current one, because the newest mtime is then not the current file.</para>
 ///
 /// <para><b>And <c>newest</c> lists nothing unless <c>log_destination</c> includes <c>stderr</c></b> (#4019).
@@ -242,6 +243,12 @@ public static class PgServerLogTail
     public static CollectorQuery WithResume(string text, CollectorContext context, string stateKey = ResumeStateKey)
     {
         ArgumentNullException.ThrowIfNull(context);
+
+        /* #12102: a login that cannot execute pg_current_logfile(text) is sent the listing-only pick, never the call. */
+        if (!context.PgCurrentLogFileGranted)
+        {
+            text = PgCurrentLogFileCapability.WithoutCurrentFile(text);
+        }
 
         string? file = null;
         long? offset = null;

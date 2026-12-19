@@ -55,7 +55,7 @@ public sealed class PgPlanCaptureReadinessLogCaptureLiveTests
     }
 
     private static async Task<Dictionary<string, (bool Satisfied, string Observed, string Detail)>> RunAsync(
-        string collector, string destination, bool asBareRole = false, bool aurora = false, bool rds = false)
+        string collector, string destination, bool asBareRole = false, bool aurora = false, bool rds = false, bool withoutMonitor = false)
     {
         var cs = ConnectionString;
         Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to a throwaway PostgreSQL to run the live readiness test.");
@@ -68,7 +68,11 @@ public sealed class PgPlanCaptureReadinessLogCaptureLiveTests
         {
             if (asBareRole)
             {
-                foreach (var statement in new[] { $"DROP ROLE IF EXISTS {BareRole}", $"CREATE ROLE {BareRole} NOLOGIN", $"GRANT pg_monitor TO {BareRole}", $"SET ROLE {BareRole}" })
+                /* #12102: withoutMonitor is the login that was granted pg_read_file by itself, so it holds no EXECUTE on pg_current_logfile. */
+                var grant = withoutMonitor
+                    ? $"GRANT EXECUTE ON FUNCTION pg_catalog.pg_read_file(text, bigint, bigint) TO {BareRole}"
+                    : $"GRANT pg_monitor TO {BareRole}";
+                foreach (var statement in new[] { $"DROP ROLE IF EXISTS {BareRole}", $"CREATE ROLE {BareRole} NOLOGIN", grant, $"SET ROLE {BareRole}" })
                 {
                     await using var setup = new NpgsqlCommand(statement, connection);
                     await setup.ExecuteNonQueryAsync(ct);
@@ -92,7 +96,7 @@ public sealed class PgPlanCaptureReadinessLogCaptureLiveTests
         {
             if (asBareRole)
             {
-                foreach (var statement in new[] { "RESET ROLE", $"DROP ROLE IF EXISTS {BareRole}" })
+                foreach (var statement in new[] { "RESET ROLE", $"DO $$ BEGIN IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = '{BareRole}') THEN EXECUTE 'DROP OWNED BY {BareRole}'; END IF; END $$", $"DROP ROLE IF EXISTS {BareRole}" })
                 {
                     try
                     {
@@ -155,6 +159,25 @@ public sealed class PgPlanCaptureReadinessLogCaptureLiveTests
         Assert.False(facets["log_capture"].Satisfied);
         Assert.Contains($"GRANT EXECUTE ON FUNCTION pg_catalog.pg_read_file(text, bigint, bigint) TO {BareRole}.", facets["log_capture"].Detail, StringComparison.Ordinal);
         Assert.Contains("pg_read_file EXECUTE=missing", facets["log_capture"].Observed, StringComparison.Ordinal);
+    }
+
+    /// <summary>#12102: the tail falls back to the listing without the grant, so the missing EXECUTE is advice and never turns the facet unsatisfied.</summary>
+    [Fact]
+    public async Task ALoginWithoutPgCurrentLogfile_IsStillSatisfied_AndIsAdvisedOfTheGrant()
+    {
+        var facets = await RunAsync("on", "stderr", asBareRole: true, withoutMonitor: true);
+
+        Assert.True(facets["log_capture"].Satisfied, facets["log_capture"].Detail);
+        Assert.Contains($"GRANT EXECUTE ON FUNCTION pg_catalog.pg_current_logfile(text) TO {BareRole}.", facets["log_capture"].Detail, StringComparison.Ordinal);
+        Assert.Contains("pg_current_logfile EXECUTE=missing", facets["log_capture"].Observed, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task ALoginWithPgMonitor_IsGivenNoPgCurrentLogfileAdvice()
+    {
+        var facets = await RunAsync("on", "stderr", asBareRole: false);
+
+        Assert.DoesNotContain("pg_current_logfile(text) TO", facets["log_capture"].Detail, StringComparison.Ordinal);
     }
 
     [Fact]

@@ -1069,6 +1069,10 @@ LIMIT 1";
             context.PgReadBinaryFileGranted = await PgReadBinaryFileCapability.IsGrantedAsync(
                 targetConnection, targetKey, cancellationToken);
 
+            /* #12102: the same shape for pg_current_logfile, so a login without it is sent the listing-only tail. */
+            context.PgCurrentLogFileGranted = await PgCurrentLogFileCapability.IsGrantedAsync(
+                targetConnection, targetKey, cancellationToken);
+
             /* #4062: the binary route decodes in the connected database's own server_encoding, never a
                default, so PgLogEncoding is only ever set alongside a true grant — see the property's own
                remarks on CollectorContext. */
@@ -1401,6 +1405,12 @@ AND p.proname::text OPERATOR(pg_catalog.=) '" + PgBufferUsageCollector.SummaryFu
         }
 
         var targetKey = ReadBinaryFileCacheKey(server);
+
+        /* #12102: a 42501 while pg_current_logfile was cached as granted means it was revoked since the check. */
+        if (pg.SqlState == "42501")
+        {
+            PgCurrentLogFileCapability.InvalidateIfGranted(targetKey);
+        }
 
         if ((pg.SqlState == "22021" && !PgReadBinaryFileCapability.IsCachedAsUnsupportedEncoding(targetKey))
             || (pg.SqlState == "42501" && PgReadBinaryFileCapability.TryGetCachedVerdict(targetKey, out var granted) && granted))
