@@ -45,6 +45,12 @@ LIMIT 1";
     /// </summary>
     private async Task ReadHostDiskFactAsync(AnalysisContext context, List<Fact> facts)
     {
+        await ReadDataDirDiskFactAsync(context, facts);
+        await ReadHostMountFactAsync(context, facts);
+    }
+
+    private async Task ReadDataDirDiskFactAsync(AnalysisContext context, List<Fact> facts)
+    {
         try
         {
             await using var connection = await _postgres.OpenConnectionAsync(StoreSessionNames.AnalysisFacts, context.CancellationToken);
@@ -70,8 +76,6 @@ LIMIT 1";
         {
             ReportCollectionFailure(ex, context);
         }
-
-        await ReadHostMountFactAsync(context, facts);
     }
 
     /// <summary>
