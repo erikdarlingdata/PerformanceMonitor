@@ -29,7 +29,7 @@ namespace PerformanceMonitorLite.Tests;
 /// <c>PM_QS_KEYS</c> plan keys (default 46,600), each active in 6 hours of a day, so about 280,000 intervals and 600,000 snapshots a day, over
 /// <c>PM_QS_DAYS</c> days (default 18) with <c>PM_QS_HOT_HOURS</c> hours (default 6) still in the hot table. The read is the compare of the last 24
 /// hours against the last 48 hours. The cheap plan of a flagged query runs through the day before the last and the costly plan from that day on, so
-/// both plans are in a 24 or 48 hour window and the compare has candidates. The timing fact runs only when <c>PM_TIMING_HARNESS</c> is <c>1</c>. <c>PM_QS_DIR</c> keeps the seeded store between runs, so each run is a fresh
+/// both plans are in a 24 or 48 hour window, and the plans of one query share a database (the compare pairs plans of one database and query), so the compare has candidates. The timing fact runs only when <c>PM_TIMING_HARNESS</c> is <c>1</c>. <c>PM_QS_DIR</c> keeps the seeded store between runs, so each run is a fresh
 /// process over the same store; <c>PM_RUNS</c> is the tries in one process (default 5), <c>PM_QS_MODE</c> is <c>before</c> (the day files built from the hot rows are moved aside and the read does not build) or <c>after</c> (they are built first and kept).
 /// </summary>
 [Collection("timing")]
@@ -143,7 +143,7 @@ public sealed class PlanRegressionByDaysSplitTimingTests : IDisposable
     (collection_id, collection_time, server_id, server_name, database_name, query_id, plan_id, execution_type_desc,
      first_execution_time, last_execution_time, interval_end_time_utc, runtime_stats_interval_id, query_text, query_hash,
      execution_count, avg_cpu_time_us, avg_duration_us, avg_logical_io_reads, query_plan_hash, is_forced_plan, force_failure_count)
-SELECT CAST({d} AS BIGINT) * 1000000000 + (h * 4 + c) * 10000000 + p, ts, {ServerId}, '{ServerName}', 'Db' || (p % 5), p // 3 + 1, p + 1, 'Regular',
+SELECT CAST({d} AS BIGINT) * 1000000000 + (h * 4 + c) * 10000000 + p, ts, {ServerId}, '{ServerName}', 'Db' || ((p // 3) % 5), p // 3 + 1, p + 1, 'Regular',
        date_trunc('hour', ts), ts - to_minutes((p * 13 + c) % 14), date_trunc('hour', ts) + INTERVAL 1 HOUR,
        CAST(epoch(date_trunc('hour', ts)) // 3600 AS BIGINT),
        'SELECT o.OrderId FROM dbo.Orders AS o WHERE o.Q = ' || (p // 3 + 1) || ' /* ' || repeat('x', 60) || ' */',
