@@ -44,6 +44,7 @@ public static partial class PgTargetAdvice
             PgTargetFactKeys.PostureFsync => "fsync",
             PgTargetFactKeys.PostureFullPageWrites => "full_page_writes",
             PgTargetFactKeys.PostureSynchronousCommit => "synchronous_commit",
+            PgTargetFactKeys.PostureDataChecksums => "data_checksums",
             _ => null,
         };
         if (settingName is null)
@@ -62,6 +63,18 @@ public static partial class PgTargetAdvice
                     "Nothing to change here. Durability on Aurora is a property of the storage service; the one durability setting the operator does own on Aurora is synchronous_commit, which has its own posture fact.");
         }
 
+        if (fact.Value != 1 && key == PgTargetFactKeys.PostureDataChecksums)
+        {
+            /* #12130: on is not the shipped default before PostgreSQL 18, so the "default" sentence below would be wrong. */
+            return new AdviceBlock(
+                Headline:
+                    "data_checksums is on: a corrupted data page is detected when it is read",
+                Investigation:
+                    $"The configuration snapshot{snapshot} reports data_checksums = on. This is a statement of posture, not a finding.",
+                Remediation:
+                    "No action.");
+        }
+
         if (fact.Value != 1)
         {
             return new AdviceBlock(
@@ -78,6 +91,7 @@ public static partial class PgTargetAdvice
             PgTargetFactKeys.PostureFsync => ComposeFsyncOff(fact, snapshot),
             PgTargetFactKeys.PostureFullPageWrites => ComposeFullPageWritesOff(fact, snapshot),
             PgTargetFactKeys.PostureSynchronousCommit => ComposeSynchronousCommitOff(fact, snapshot),
+            PgTargetFactKeys.PostureDataChecksums => ComposeDataChecksumsOff(snapshot),
             _ => null,
         };
     }
@@ -105,6 +119,20 @@ public static partial class PgTargetAdvice
             $"The configuration snapshot{snapshot} reports synchronous_commit = off; PostgreSQL's default is on. The server acknowledges a commit before that commit's WAL has reached disk, and the WAL writer flushes on its own cycle, so a crash between the acknowledgement and the flush discards transactions the client was told had succeeded: a window of at most three times wal_writer_delay, 600 ms at the shipped 200 ms. The database stays consistent: this is a bounded loss of the newest commits, not corruption, which is why it is an advisory posture and not a critical one. {SessionScopeSentence(fact)}",
         Remediation:
             $"Decide this as policy, not as tuning: it is the operator's call, and the durable choice is the default. If every acknowledged commit on this server must survive a crash, set the server default back: ALTER SYSTEM SET synchronous_commit = on; then SELECT pg_reload_conf();, {ChangeMechanism(fact)}. If a bounded loss of the newest commits is acceptable for this server's data, leave it and write the decision down. A middle path is to keep the server default on and make the durability choice per transaction (SET LOCAL synchronous_commit = off) only for work whose loss has been accepted, so the exception is visible in the code that takes it.");
+
+    /// <summary>#12130. data_checksums is fixed when the cluster is initialised (<c>pg_settings.context = internal</c>), so the
+    /// reload-or-restart sentence the other three use does not apply and is not read here.</summary>
+    private static AdviceBlock ComposeDataChecksumsOff(string snapshot) => new(
+        Headline:
+            "data_checksums is off: this cluster cannot detect a corrupted data page",
+        Investigation:
+            $"The configuration snapshot{snapshot} reports data_checksums = off. Without page checksums the server cannot notice that a page read back from storage differs from the page it wrote, so damage from a failing disk, controller, memory or filesystem is passed to queries as good data and copied into backups and replicas. " +
+            "pg_stat_database.checksum_failures stays NULL on this cluster, so no counter can raise the alarm either. PostgreSQL 18 initdb turns checksums on by default, so a cluster initialised before 18 without --data-checksums is the usual cause.",
+        Remediation:
+            "This is the operator's policy to own, and checksums are the safer choice. On PostgreSQL 12 and later, stop the cluster cleanly (pg_ctl stop -m fast, with no crash recovery pending), run pg_checksums --enable -D <data directory>, and start it again. " +
+            "pg_checksums rewrites every data file to add the checksum, so the cluster stays down for a time proportional to the data size, and a standby must be rebuilt or enabled the same way. " +
+            "Test the time on a copy first. The other route is a rebuild with initdb --data-checksums and a dump and restore, or logical replication to the new cluster. " +
+            "Enabling checksums adds a small cost to every page write, and it gives pg_stat_database.checksum_failures something to count.");
 
     /// <summary>The snapshot's age against the window end, from the fact — the collector stamps it off
     /// <c>TimeRangeEnd</c>, never the wall clock.</summary>

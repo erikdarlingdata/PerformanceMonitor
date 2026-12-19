@@ -82,7 +82,7 @@ public sealed partial class PgTargetFactCollector
            to be overridable is a read nobody can check. The inner MAX(collection_time) is per SERVER. */
         AND   c.database_name IS NULL
         AND   c.role_name IS NULL
-        AND   c.name IN ('fsync', 'full_page_writes', 'synchronous_commit')
+        AND   c.name IN ('fsync', 'full_page_writes', 'synchronous_commit', 'data_checksums')
         """;
 
     /// <summary>
@@ -173,13 +173,14 @@ public sealed partial class PgTargetFactCollector
         }
     }
 
-    /// <summary>The setting name → posture key map, closed over the three names the SQL selects; a name the SQL
+    /// <summary>The setting name → posture key map, closed over the four names the SQL selects; a name the SQL
     /// grew that this map did not is dropped rather than emitted under a guessed key.</summary>
     private static string? PostureKeyFor(string settingName) => settingName switch
     {
         "fsync" => PgTargetFactKeys.PostureFsync,
         "full_page_writes" => PgTargetFactKeys.PostureFullPageWrites,
         "synchronous_commit" => PgTargetFactKeys.PostureSynchronousCommit,
+        "data_checksums" => PgTargetFactKeys.PostureDataChecksums,
         _ => null,
     };
 

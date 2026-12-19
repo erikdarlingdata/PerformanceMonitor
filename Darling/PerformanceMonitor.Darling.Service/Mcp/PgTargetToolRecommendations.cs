@@ -86,6 +86,7 @@ internal static class PgTargetToolRecommendations
         [PgTargetFactKeys.PostureFsync] = ConfigReads(),
         [PgTargetFactKeys.PostureFullPageWrites] = ConfigReads(),
         [PgTargetFactKeys.PostureSynchronousCommit] = ConfigReads(),
+        [PgTargetFactKeys.PostureDataChecksums] = ConfigReads(),
         [PgTargetFactKeys.CheckpointPressure] =
         [
             new("get_pg_write_stats", "Checkpoint counts, WAL bytes and bgwriter activity over the window"),
@@ -110,6 +111,10 @@ internal static class PgTargetToolRecommendations
             new("get_pg_database_stats", "The engine's per-database deadlock counter the rate is derived from"),
             new("get_pg_deadlocks", "The deadlock graphs the log captured: exemplars, not the count"),
             new("get_pg_deadlock_detail", "One captured deadlock's full graph and statements"),
+        ],
+        [PgTargetFactKeys.ChecksumFailures] =
+        [
+            new("get_pg_database_stats", "The per-database checksum_failures counter and the window it rose in"),
         ],
         [PgTargetFactKeys.TempSpill] =
         [
