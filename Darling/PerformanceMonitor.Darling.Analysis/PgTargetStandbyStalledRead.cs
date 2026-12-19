@@ -72,7 +72,7 @@ public static class StandbyStalledFinding
     {
         var notStreaming = receiverStatus is { Length: > 0 } status && !string.Equals(status, "streaming", StringComparison.OrdinalIgnoreCase);
         var paused = replayPauseState is "paused" or "pause requested";
-        var lagging = replayLagBytes is > 0 && replayLagSeconds is { } seconds && seconds > ReplayLagSecondsThreshold;
+        var lagging = replayLagBytes is > 0 && replayLagSeconds is { } seconds && seconds > ReplayLagSecondsThreshold + Math.Max(0, applyDelaySeconds ?? 0);
         var reasons = (notStreaming ? 1 : 0) + (paused ? 1 : 0) + (lagging ? 1 : 0);
         return reasons == 0 ? null : new Verdict(notStreaming, paused, lagging, reasons);
     }
