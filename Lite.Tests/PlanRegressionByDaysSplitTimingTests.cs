@@ -185,11 +185,11 @@ WHERE ts <= TIMESTAMP '{dataEnd}'";
     private sealed record Answer(List<string> Rows, int DaysFromFiles, int DaysAsIntervals, long Ms);
 
     /// <summary>The compare's pair read of the last 24 and 48 hours, then each window's rows, from one collector: the first call of a process when the store was just opened.</summary>
-    private static async Task<Answer> ReadAsync(DuckDbInitializer store, DateTime now, Action<DuckDbFactCollector> configure)
+    private static async Task<Answer> ReadAsync(DuckDbInitializer store, DateTime now, Action<DuckDbFactCollector> configure, int firstHours = 24, int secondHours = 48)
     {
         var token = TestContext.Current.CancellationToken;
-        var first = Context(now, 24);
-        var second = Context(now, 48);
+        var first = Context(now, firstHours);
+        var second = Context(now, secondHours);
         var collector = new DuckDbFactCollector(store) { CostKeep = new PlanRegressionCostKeep() };
         configure(collector);
         var started = System.Diagnostics.Stopwatch.GetTimestamp();
@@ -223,7 +223,12 @@ WHERE ts <= TIMESTAMP '{dataEnd}'";
         var now = await SeedAsync(days: 8, keys: 1500, hotHours: 150);
         var store = _store!;
         var asIntervals = await ReadAsync(store, now, c => c.PlanRegressionHotDayFilesOffForTests = true);
-        if (asIntervals.Rows.Count <= 2) Assert.Fail($"the seed has no regression candidates: {asIntervals.Rows.Count - 2} rows in both windows; now {now:o}; {await DescribeAsync(store)}");
+        if (asIntervals.Rows.Count <= 2)
+        {
+            var keyedWide = await ReadAsync(store, now, c => c.PlanRegressionByDaysOffForTests = true, 96, 168);
+            var keyedNow = await ReadAsync(store, now, c => c.PlanRegressionByDaysOffForTests = true);
+            Assert.Fail($"the seed has no regression candidates: {asIntervals.Rows.Count - 2} rows in both windows; keyed 24/48 {keyedNow.Rows.Count - 2}, keyed 96/168 {keyedWide.Rows.Count - 2}; now {now:o}; {await DescribeAsync(store)}");
+        }
 
         var built = await QueryStoreHotDayFiles.BuildAsync(store, store.ArchivePath!, null, maxDays: 30, waitForGate: true, today: null, TestContext.Current.CancellationToken);
         Assert.True(built >= 2, $"{built} hot day files were built");
