@@ -54,6 +54,10 @@ public static partial class PgTargetScorer
     /// fact is measured evidence and not a convention check, so it is not an advisory root.</summary>
     public const double WalDirectoryGrowthSeverity = 0.6;
 
+    /// <summary>#12131: severity of an invalid index seen in two samples at least half a collection interval apart. 0.8 is the Critical band <c>get_pg_index_usage</c> ranks an invalid index in: the
+    /// planner never uses it while every write still maintains it.</summary>
+    public const double InvalidIndexSeverity = 0.8;
+
     /// <summary>#12134: the share of a fixed-capacity limit (<c>max_wal_senders</c>, <c>max_replication_slots</c>) in use at which the headroom fact warns and at which
     /// it is critical. The same 0.8 and 0.9 bands as <see cref="ConnectionSaturationWarning"/> and <see cref="ConnectionSaturationCritical"/> and the same ramp: a limit
     /// that needs a restart to raise leaves one burst of headroom at 0.8 and none at 0.9. Chosen to match the connection ceiling, not measured on these two limits.</summary>
@@ -174,6 +178,9 @@ public static partial class PgTargetScorer
             /* #12101, presence-based: the fact exists only when a subscription met a trigger, so a positive value is the evidence. */
             case PgTargetFactKeys.SubscriptionStalled:
                 return fact.Value > 0 ? SubscriptionStalledSeverity : 0.0;
+            /* #12131, presence-based: the fact exists only when an index was invalid in two samples at least half a collection interval apart. */
+            case PgTargetFactKeys.InvalidIndex:
+                return fact.Value > 0 ? InvalidIndexSeverity : 0.0;
             /* #12097, presence-based: the fact exists only when the WAL directory grew past both bars, so a positive value is the evidence. */
             case PgTargetFactKeys.WalDirectoryGrowth:
                 return fact.Value > 0 ? WalDirectoryGrowthSeverity : 0.0;
