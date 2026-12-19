@@ -135,6 +135,41 @@ public static class DarlingPgHostStatsReader
         return samples;
     }
 
+    /// <summary>$1 server_id, $2 the oldest collection_time that still counts as current. The newest host CPU row with its total memory, for the
+    /// Viewer's fleet card (#12100): the same row and bound the service's <c>FleetPgHostSql</c> reads for every server, so the two cards agree.</summary>
+    internal const string LatestHostSql = """
+        SELECT cpu_busy_percent, memory_total_bytes
+        FROM pg_host_stats
+        WHERE server_id = $1
+        AND   collection_time >= $2
+        AND   cpu_busy_percent IS NOT NULL
+        ORDER BY collection_time DESC
+        LIMIT 1
+        """;
+
+    /// <summary>A self-hosted target's newest host CPU busy percent and total host memory in MB (null when the row carries none).</summary>
+    public readonly record struct LatestHost(double CpuBusyPercent, double? MemoryTotalMb);
+
+    /// <summary>The newest host row no older than <see cref="DarlingPgCpuUtilizationReader.Freshness"/>, or null (#12100). The Viewer card's read: a
+    /// target with no row stays on <c>NoSourceForEngine</c>.</summary>
+    public static async Task<LatestHost?> GetLatestHostAsync(
+        NpgsqlDataSource postgres, int serverId, DateTime nowUtc, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(postgres);
+
+        await using var command = postgres.CreateCommand(LatestHostSql);
+        command.CommandTimeout = StorageCommandDeadlines.McpReadSeconds;
+        command.Parameters.AddWithValue(serverId);
+        command.Parameters.AddWithValue(DateTime.SpecifyKind(nowUtc - DarlingPgCpuUtilizationReader.Freshness, DateTimeKind.Unspecified));
+
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        if (!await reader.ReadAsync(cancellationToken)) return null;
+
+        return new LatestHost(
+            reader.GetDouble(0),
+            reader.IsDBNull(1) ? null : reader.GetInt64(1) / (1024.0 * 1024.0));
+    }
+
     /// <summary>The newest host CPU reading no older than <see cref="DarlingPgCpuUtilizationReader.Freshness"/>, or null (#12100).</summary>
     public static async Task<DarlingPgCpuUtilizationReader.CpuSample?> GetLatestCpuAsync(
         NpgsqlDataSource postgres, int serverId, DateTime nowUtc, CancellationToken cancellationToken = default)

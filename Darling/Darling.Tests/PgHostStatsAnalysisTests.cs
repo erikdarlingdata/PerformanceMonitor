@@ -16,6 +16,7 @@ using PerformanceMonitor.Common;
 using PerformanceMonitor.Darling.Analysis;
 using PerformanceMonitor.Darling.Service.Mcp;
 using PerformanceMonitor.Darling.Storage;
+using PerformanceMonitor.Darling.Viewer;
 using Xunit;
 
 namespace Darling.Tests;
@@ -156,5 +157,45 @@ VALUES ($1, $2, $3, $4, $5, 8, $6, $7, $8, $9, '/data', $10, $11, $12)",
         Assert.Equal(100.0, card.TotalCpuPercent);
         Assert.Equal(HealthSeverity.Critical, card.CpuSeverity);
         Assert.Equal(16 * 1024.0, card.MemoryMb);
+    }
+
+    /// <summary>#12100: the Viewer's fleet card reads the same host row the service's does. A self-hosted target with a stored host row shows
+    /// HostStats, its busy percent and the host's memory, and one without a row stays NoSourceForEngine with no memory figure.</summary>
+    [Fact]
+    public async Task TheViewerCard_OfASelfHostedTarget_ReadsHostStats_AndStaysNoSourceWithoutARow()
+    {
+        var cs = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to run the Viewer host stats card live test.");
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(cs!, ct);
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        await PgTargetFactCollectorTests.RegisterServerAsync(connection, ServerId, ServerName, MonitoredEngineKind.Postgres, 17, ct);
+        await PgTargetFactCollectorTests.RegisterServerAsync(connection, ServerId + 1, ServerName + "-silent", MonitoredEngineKind.Postgres, 17, ct);
+
+        var now = DarlingMcpTestData.TruncateToSeconds(DateTime.UtcNow);
+        /* An older row with another figure, then the newest: the card reads the newest. */
+        foreach (var (minutesAgo, busy) in new[] { (20, 15.0), (2, 88.0) })
+        {
+            await DarlingMcpTestData.ExecAsync(connection, ct, @"
+INSERT INTO pg_host_stats (collection_id, collection_time, server_id, server_name, cpu_busy_percent, cpu_count, memory_total_bytes)
+VALUES ($1, $2, $3, $4, $5, 8, $6)",
+                CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(now.AddMinutes(-minutesAgo)), ServerId, ServerName, busy, 16 * GiB);
+        }
+
+        await using var viewer = new ViewerDataService(scratch.ConnectionString);
+        var card = await viewer.GetServerSummaryAsync(ServerId, ServerName, null, ct);
+        card.IsPostgres = true;
+        Assert.Equal(FleetCpuSource.HostStats, card.CpuSource);
+        Assert.Equal(88.0, card.TotalCpuPercent);
+        Assert.Equal(16 * 1024.0, card.MemoryMb);
+        Assert.Equal(HealthSeverity.Warning, card.CpuSeverity);
+
+        var silent = await viewer.GetServerSummaryAsync(ServerId + 1, ServerName + "-silent", null, ct);
+        silent.IsPostgres = true;
+        Assert.Equal(FleetCpuSource.NoSourceForEngine, silent.CpuSource);
+        Assert.Null(silent.TotalCpuPercent);
+        Assert.Null(silent.MemoryMb);
     }
 }
