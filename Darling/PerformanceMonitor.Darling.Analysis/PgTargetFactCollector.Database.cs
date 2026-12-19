@@ -197,7 +197,6 @@ AND   collection_time >= $4";
         /* #12130: before the rate arms' early returns, which need observed seconds this fact does not. */
         await AddChecksumFailuresFactAsync(context, facts);
         await AddCorruptionLogEventsFactAsync(context, facts);
-        await AddLogExhaustionFactsAsync(context, facts);
 
         if (context.ObservedDurationMs <= 0) return;
 

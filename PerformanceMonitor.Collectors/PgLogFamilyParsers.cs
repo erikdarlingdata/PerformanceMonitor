@@ -78,7 +78,7 @@ public sealed class PgErrorEventParser : IPgLogFamilyParser
            is the only thing that names why. Matched on the English text (the line carries no SQLSTATE: LOG is 00000). */
         if (PgLogEntry.RankOf(entry.Severity) < PgLogEntry.RankOf("WARNING")
             && !(string.Equals(entry.Severity, "LOG", StringComparison.Ordinal)
-                 && entry.Message.StartsWith("could not fork", StringComparison.Ordinal)))
+                 && false))
         {
             logEvent = default;
             return false;
