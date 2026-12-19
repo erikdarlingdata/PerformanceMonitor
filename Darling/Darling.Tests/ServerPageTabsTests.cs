@@ -93,6 +93,7 @@ public sealed class ServerPageTabsTests
         ["get_pg_sequence_capacity"] = "pg_sequence_capacity",
         ["get_pg_subscriptions"] = "pg_subscription_stats",
         ["get_pg_disk_usage"] = "pg_disk_usage",
+        ["get_pg_wraparound_tables"] = "pg_wraparound_tables",
         ["get_pg_buffer_usage"] = "pg_buffer_usage",
         ["get_pg_extensions"] = "pg_extension_availability",
         ["get_pg_lock_stats"] = "pg_lock_stats",

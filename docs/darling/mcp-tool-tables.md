@@ -142,6 +142,7 @@ This page lists every Darling MCP tool and the store objects that its SQL uses. 
 | `get_pg_wait_stats` | `collect.pg_wait_stats` |
 | `get_pg_wait_trend` | `collect.pg_wait_sampling`<br>`collect.pg_wait_stats`<br>`collect.collector_state` |
 | `get_pg_wraparound_risk` | `collect.pg_wraparound_stats` |
+| `get_pg_wraparound_tables` | `collect.pg_wraparound_tables`<br>`collect.collection_log` |
 | `get_pg_write_stats` | `collect.pg_write_stats` |
 | `get_pg_xmin_horizon` | `collect.pg_xmin_horizon`<br>`collect.collection_log` |
 | `get_plan_cache_bloat` | `collect.plan_cache_stats` (through the view `collect.v_plan_cache_stats`) |

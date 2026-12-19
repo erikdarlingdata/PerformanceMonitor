@@ -111,6 +111,8 @@ public static class CollectorCatalog
         PgIndexBloatCollector.Instance,
         PgSequenceCapacityCollector.Instance,
         PgSubscriptionStatsCollector.Instance,
+        /* #12133: the relations that hold each database's wraparound floor, a plain hourly per-database read of pg_class. */
+        PgWraparoundTablesCollector.Instance,
         PgCpuUtilizationCollector.Instance,
         /* #3691 (V136): the per-database size series — a plain hourly read of the shared catalog. Its table
            is generated from PayloadColumns like every other, and V136 is pinned to be identical to that
