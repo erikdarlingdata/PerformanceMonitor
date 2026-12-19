@@ -117,7 +117,7 @@ public class DuckDbSentinelResetRaceTests : IDisposable
         for (var i = 0; i < 1000; i++)
             racingState[$"key_{i}"] = $"value_{i}";
 
-        var writeTask = Task.Run(() => writer.SaveAsync(serverId: 1, "racer", racingState));
+        var writeTask = Task.Run(async () => { await Task.Delay(300); await writer.SaveAsync(serverId: 1, "racer", racingState); });
 
         /* The reset starts only once the write is inside its loop with its connection open (#12125). The poll
            reads through a connection of its own that takes no lock, so it neither waits behind the writer's
@@ -153,6 +153,26 @@ public class DuckDbSentinelResetRaceTests : IDisposable
         Assert.True(readBack.TryGetValue("k", out var value) && value == "v",
             "The write issued after ResetDatabaseAsync settled did not land in the new file.");
 
+        initializer.Dispose();
+    }
+
+    [Fact]
+    public async Task TempOldShapeWithALateWriter()
+    {
+        using var initializer = new DuckDbInitializer(_dbPath);
+        await initializer.InitializeAsync();
+        var writer = new CollectorStateAccess(initializer);
+        var racingState = new Dictionary<string, string>(StringComparer.Ordinal);
+        for (var i = 0; i < 1000; i++)
+            racingState[$"key_{i}"] = $"value_{i}";
+
+        var writeTask = Task.Run(async () => { await Task.Delay(300); await writer.SaveAsync(serverId: 1, "racer", racingState); });
+        await Task.Delay(25);
+        var resetTask = Task.Run(() => initializer.ResetDatabaseAsync());
+        await Task.WhenAll(writeTask, resetTask);
+
+        var racerState = await writer.LoadAsync(1, "racer");
+        Assert.True(racerState.Count == 0, $"OLD SHAPE LATE WRITER: found {racerState.Count} key(s)");
         initializer.Dispose();
     }
 
