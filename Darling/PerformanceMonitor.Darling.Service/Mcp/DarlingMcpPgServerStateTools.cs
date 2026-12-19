@@ -598,14 +598,9 @@ public sealed class DarlingMcpPgServerStateTools
     /// <summary>The most restarts and promotions the write stats reply lists together, newest first (#12098): a window with more has a server that is crash looping, and the newest are the ones that matter. <c>restarts_truncated</c> says when the list was cut.</summary>
     private const int MaxRestartsListed = 20;
 
-    /// <summary>The sentence an Aurora target's <c>get_pg_write_stats</c> reply carries as <c>checkpoint_note</c> (#12148). Aurora storage does not checkpoint the way stock PostgreSQL does, so its checkpointer view counts time, not write work.</summary>
-    internal const string AuroraCheckpointNote =
-        "On Aurora the checkpointer counters tick about once a minute whatever the load and carry no buffers, so no checkpoint figure in this reply "
-        + "(the timed and requested counts, the requested share, the checkpoint buffers and the two checkpoint times) says anything about write pressure.";
-
     /// <summary>
-    /// The reply with <c>checkpoint_note</c> placed after <c>checkpoint_sync_time_ms</c>, or last when that key is absent (#12148). The key is present only for an Aurora target,
-    /// so a stock target's reply is the serialized payload untouched.
+    /// The reply with <c>checkpoint_note</c> (<see cref="PgWriteStatsText.AuroraCheckpointNote"/>, shared with the Viewer) placed after <c>checkpoint_sync_time_ms</c>, or last when that key is absent (#12148).
+    /// The key is present only for an Aurora target, so a stock target's reply is the serialized payload untouched.
     /// </summary>
     internal static string WithCheckpointNote(string json)
     {
@@ -613,11 +608,11 @@ public sealed class DarlingMcpPgServerStateTools
         var at = node.IndexOf("checkpoint_sync_time_ms");
         if (at < 0)
         {
-            node.Add("checkpoint_note", AuroraCheckpointNote);
+            node.Add("checkpoint_note", PgWriteStatsText.AuroraCheckpointNote);
         }
         else
         {
-            node.Insert(at + 1, "checkpoint_note", AuroraCheckpointNote);
+            node.Insert(at + 1, "checkpoint_note", PgWriteStatsText.AuroraCheckpointNote);
         }
 
         return node.ToJsonString(McpHelpers.JsonOptions);
@@ -766,8 +761,8 @@ public sealed class DarlingMcpPgServerStateTools
                     ? "not_collected: Aurora does not implement pg_stat_wal, so the CLUSTER-WIDE WAL "
                       + "volume and timing are not available on this server - pg_stat_get_wal() raises "
                       + "0A000 there. Per-statement WAL volume is collected from pg_stat_statements and "
-                      + "read by get_pg_top_queries, and the checkpointer and background-writer counters "
-                      + "beside these are collected normally."
+                      + "read by get_pg_top_queries, and the background-writer counters beside these are "
+                      + "collected, while checkpoint_note says what the checkpoint figures mean."
                     : null,
                 counter_reset = row.ResetDuringWindow,
                 /* #3955: a restart inside the window, found from consecutive rows' postmaster start times; it is
@@ -796,7 +791,7 @@ public sealed class DarlingMcpPgServerStateTools
                            + "distributed storage. The cluster-wide total is unavailable here, but "
                            + "per-statement WAL volume is collected and get_pg_top_queries reads it, so "
                            + "which statement is generating WAL is still answerable. The "
-                           + "background-writer figures above are unaffected."
+                           + "background-writer figures above are collected, and checkpoint_note says what the checkpoint figures mean."
                          : "wal_fpi counts full-page images, which is why WAL volume spikes just after "
                            + "each checkpoint.")
                      + (row.ResetDuringWindow
@@ -809,16 +804,18 @@ public sealed class DarlingMcpPgServerStateTools
                                ? " (its postmaster started at "
                                  + started.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture) + " UTC)"
                                : string.Empty)
-                           + ". A shutdown checkpoint is counted as REQUESTED and the count survives the restart, and "
-                           + "its own write and sync phases and the buffers it flushed land in the same counters, where "
-                           + "nothing can separate them from the workload's checkpoints. So checkpoints_requested, "
-                           + "pct_checkpoints_requested, checkpoint_write_time_ms, checkpoint_sync_time_ms and "
-                           + "buffers_written_checkpoint are null rather than figures that would read "
-                           + "the restart as write pressure. Set hours_back (or as_of) so the window starts after that "
-                           + "restart to see them. The timed count (which a restart does not move)"
                            + (walAbsentOnAurora
-                               ? " is still stated."
-                               : " and the WAL figures are still stated.")
+                               /* #12169: an Aurora target's checkpoint figures are no write signal, so its note neither explains the shutdown checkpoint nor sends the reader to a later window to see them. */
+                               ? ". Across the restart, checkpoints_requested, pct_checkpoints_requested, checkpoint_write_time_ms, "
+                                 + "checkpoint_sync_time_ms and buffers_written_checkpoint are null, because a checkpoint figure is not stated across a restart. "
+                                 + "The timed count (which a restart does not move) is still stated."
+                               : ". A shutdown checkpoint is counted as REQUESTED and the count survives the restart, and "
+                                 + "its own write and sync phases and the buffers it flushed land in the same counters, where "
+                                 + "nothing can separate them from the workload's checkpoints. So checkpoints_requested, "
+                                 + "pct_checkpoints_requested, checkpoint_write_time_ms, checkpoint_sync_time_ms and "
+                                 + "buffers_written_checkpoint are null rather than figures that would read "
+                                 + "the restart as write pressure. Set hours_back (or as_of) so the window starts after that "
+                                 + "restart to see them. The timed count (which a restart does not move) and the WAL figures are still stated.")
                          : string.Empty),
             }, McpHelpers.JsonOptions);
 

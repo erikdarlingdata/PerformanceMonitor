@@ -1592,7 +1592,7 @@ public partial class ViewerServerTab
 
         var row = await Timed(timer, "PostgreSQL write stats read", _dataService.GetPgWriteStatsAsync(_server.ServerId, startUtc, endUtc));
 
-        ClientStep(timer, "PostgreSQL write stats grid build", () => PgWriteStatsGrid.ItemsSource = row is null ? null : PgDisplay.WriteStatsRows(row));
+        ClientStep(timer, "PostgreSQL write stats grid build", () => PgWriteStatsGrid.ItemsSource = row is null ? null : PgDisplay.WriteStatsRows(row, _server.EngineKind));
         /* #4966: the row already holds the window's first sample (WindowStartUtc), so it is the coverage start and needs no probe. */
         UpdateTruncationBanner(PgWriteStatsDataStartBanner, row?.WindowStartUtc, startUtc);
         PgWriteStatsNote.Text = row is null
@@ -1600,20 +1600,11 @@ public partial class ViewerServerTab
               + "added in the last cycle has nothing here yet. This is not the same as a quiet server, "
               + "which would show zeroes."
             : (row.ResetDuringWindow
-                ? "At least one statistics family was RESET inside this window, so its counters went "
-                  + "backwards. Those metrics are left blank rather than differenced across the reset: a "
-                  + "difference taken across one reports an enormous number that looks like a catastrophe "
-                  + "and means nothing. The families reset independently, so the untouched ones below are "
-                  + "still accurate."
-                : "Change across the window, not the counters' cumulative levels. Requested checkpoints "
-                  + "climbing against timed ones is the max_wal_size-too-small signal; full-page images "
-                  + "spiking right after each checkpoint points at checkpoint_timeout instead. A blank "
-                  + "value is a metric this PostgreSQL version does not expose, which is not zero.")
+                ? PgDisplay.WriteStatsResetCaption(_server.EngineKind)
+                : PgDisplay.WriteStatsCaption(_server.EngineKind))
               + (row.PostmasterRestartedDuringWindow
                   /* #3955: a restart leaves the reset stamps alone, so it needs its own sentence. */
-                  ? " PostgreSQL RESTARTED inside this window: the shutdown checkpoint is counted as requested and its "
-                    + "own write, sync and buffer work lands in the same counters, so the checkpoint Requested, Write "
-                    + "Time, Sync Time and buffer figures are left blank rather than read as the workload's."
+                  ? " " + PgDisplay.WriteStatsRestartCaption(_server.EngineKind)
                   : string.Empty);
     }
 
