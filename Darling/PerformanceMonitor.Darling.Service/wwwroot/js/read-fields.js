@@ -394,6 +394,20 @@ export const READ_FIELDS = {
       ],
     },
   },
+  /* #12103: the pg_cron jobs, failing first. */
+  get_pg_cron_jobs: {
+    table: {
+      rowsKey: "jobs",
+      emptyText: "No pg_cron job or finished run in this window.",
+      columns: [
+        { key: "job_name", label: "Job" },
+        { key: "cron_database", label: "Database" },
+        { key: "schedule", label: "Schedule" },
+        { key: "runs", label: "Runs", format: "int" },
+        { key: "failures", label: "Failures", format: "int" },
+      ],
+    },
+  },
   /* #12096, #12097: the stored snapshots behind the archiving and disk figures. */
   get_pg_disk_usage: {
     table: {

@@ -4349,6 +4349,14 @@ END $$;";
         new Migration(PgSubscriptionStatsTable.Version, "pg-subscription-stats", PgSubscriptionStatsTable.MigrationSql),
         /* V373 (#12096, #12097): collect.pg_disk_usage, a new empty plain table with its (server, time) index. Nothing is scanned and no existing table is altered. An older build never reads or writes it, so a rollback reads nothing differently. */
         new Migration(PgDiskUsageTable.Version, "pg-disk-usage", PgDiskUsageTable.MigrationSql),
+        /* V374 (#12103): collect.pg_cron_job_runs, a new empty plain table with its (server, time) index. Nothing is scanned and no existing table is altered. An older build never reads or writes it, so a rollback reads nothing differently. */
+        new Migration(PgCronJobRunsTable.Version, "pg-cron-job-runs", PgCronJobRunsTable.MigrationSql),
+        /* V375 (#12099): collect.pg_standby_stats, a new empty table with its (server, time) index. Nothing is scanned and no existing table is altered. An older build never reads or writes it, so a rollback reads nothing differently. */
+        new Migration(PgStandbyStatsTable.Version, "pg-standby-stats", PgStandbyStatsTable.MigrationSql),
+        /* V376 (#12100): collect.pg_host_stats, a new empty plain table with its (server, time) index. Nothing is scanned and no existing table is altered. An older build never reads or writes it, so a rollback reads nothing differently. */
+        new Migration(PgHostStatsTable.Version, "pg-host-stats", PgHostStatsTable.MigrationSql),
+        /* V377 (#12106): collect.pg_write_stats.timeline_id and in_recovery, two nullable columns with no default and no backfill, a catalog change only. An older build writes its own column list and leaves them NULL, so a rollback reads nothing differently. */
+        new Migration(PgWriteStatsTimeline.Version, "pg-write-stats-timeline", PgWriteStatsTimeline.MigrationSql),
         /* V378 (#12133): collect.pg_wraparound_tables, a new empty plain table with its (server, time) index. Nothing is scanned and no existing table is altered. An older build never reads or writes it, so a rollback reads nothing differently. */
         new Migration(PgWraparoundTablesTable.Version, "pg-wraparound-tables", PgWraparoundTablesTable.MigrationSql),
     };
@@ -9505,7 +9513,9 @@ CREATE TABLE IF NOT EXISTS collect.pg_write_stats (
     wal_write_time_ms double precision,
     wal_sync_time_ms double precision,
     wal_stats_reset timestamp,
-    postmaster_start_time timestamp
+    postmaster_start_time timestamp,
+    timeline_id integer,
+    in_recovery boolean
 );
 
 CREATE INDEX IF NOT EXISTS idx_pg_write_stats_time

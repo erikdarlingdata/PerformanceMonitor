@@ -46,8 +46,48 @@ public static partial class PgTargetAdvice
         {
             PgTargetFactKeys.CpuBurnCores => ComposeCpuBurnCores(factsByKey),
             PgTargetFactKeys.CpuDecomposition => ComposeCpuDecomposition(factsByKey),
+            PgTargetFactKeys.HostDiskLow => ComposeHostDiskLow(factsByKey),
             _ => null,
         };
+
+    /// <summary>
+    /// Advice for <c>PG_HOST_DISK_LOW</c> (#12100): free space on the mount that holds the data directory, read through system_stats. Names the
+    /// get_pg_* tools that find what fills the volume, states the bar it was graded on and that the bar is chosen, not measured.
+    /// </summary>
+    private static AdviceBlock ComposeHostDiskLow(IReadOnlyDictionary<string, Fact> facts)
+    {
+        var fact = KnobFact(facts, PgTargetFactKeys.HostDiskLow);
+
+        const string Where =
+            "The mount that holds the data directory is running out of room, and PostgreSQL stops accepting writes when its volume is full. " +
+            "Three things fill it: table and index growth (get_pg_table_bloat and get_pg_index_bloat show what a rebuild gives back), WAL kept for a " +
+            "replication slot that is not consuming it (get_pg_replication_slots shows retained WAL per slot), and temp files from large sorts " +
+            "(get_pg_log_events with family temp_file). get_pg_host_stats lists every mount with its free bytes. ";
+
+        const string Fix =
+            "Remove the cause before adding space: drop an inactive replication slot you do not need, or fix the standby that stopped " +
+            "reading it, then look at the largest relations for bloat that a vacuum or a rebuild gives back. Growing the volume is the fast " +
+            "lever and it keeps whatever is filling it in place.";
+
+        if (fact is null)
+        {
+            return new AdviceBlock(
+                Headline: "Free space on the data directory mount is low",
+                Investigation: Where + "The reading was not frozen into this finding. get_pg_host_stats carries the newest free bytes with the time they were read.",
+                Remediation: Fix);
+        }
+
+        var free = KnobBytes(fact.Value);
+        var hasTotal = fact.Metadata.TryGetValue(PgTargetScorer.LocalStorageTotalBytesKey, out var total) && total > 0;
+        var bar = hasTotal
+            ? $"{PercentText.Of(PgTargetScorer.LocalStorageLowFreeShare)} of the {KnobBytes(total)} mount"
+            : $"the {KnobBytes(PgTargetScorer.LocalStorageLowFreeBytes)} floor used when the total is not known";
+
+        return new AdviceBlock(
+            Headline: $"Free space on the data directory mount is low: {free} free",
+            Investigation: Where + $"The newest reading is {free} free, under {bar}. Both bars are chosen, not measured (threshold_lineage = 0).",
+            Remediation: Fix);
+    }
 
     /// <summary>
     /// <c>PG_CPU_BURN_CORES</c>: the context fact's own block — the window's cores busy (peak, mean), the user/system and

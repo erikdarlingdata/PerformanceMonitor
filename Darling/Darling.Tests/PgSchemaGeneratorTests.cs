@@ -73,8 +73,11 @@ public sealed class PgSchemaGeneratorTests
         /* 87 since #12056: pg_instance_events, pg_instance_metrics and pg_instance_cluster (V370), also plain tables, so the hypertable count is unchanged. */
         /* 88 since #12101: pg_subscription_stats (V372), also a plain table, so the hypertable count is unchanged. */
         /* 89 since #12096 and #12097: pg_disk_usage (V373), also a plain table, so the hypertable count is unchanged. */
-        /* 90 since #12133: pg_wraparound_tables (V378), also a plain table, so the hypertable count is unchanged. */
-        Assert.Equal(90, CollectorCatalog.All.Count);
+        /* 90 since #12103: pg_cron_job_runs (V374), also a plain table, so the hypertable count is unchanged. */
+        /* 91 since #12099: pg_standby_stats (V375), also a plain table, so the hypertable count is unchanged. */
+        /* 92 since #12100: pg_host_stats (V376), also a plain table, so the hypertable count is unchanged. */
+        /* 93 since #12133: pg_wraparound_tables (V378), also a plain table, so the hypertable count is unchanged. */
+        Assert.Equal(93, CollectorCatalog.All.Count);
 
         /* Uniqueness is asserted AGAINST THE COUNT rather than against a second literal. The literals here
            had drifted to 45 while the real figure tracked the count, so the test that exists to catch a
@@ -724,6 +727,9 @@ public sealed class PgSchemaGeneratorTests
             (370, PgInstanceClusterCollector.Instance),
             (372, PgSubscriptionStatsCollector.Instance),
             (373, PgDiskUsageCollector.Instance),
+            (374, PgCronJobRunsCollector.Instance),
+            (375, PgStandbyStatsCollector.Instance),
+            (376, PgHostStatsCollector.Instance),
             (378, PgWraparoundTablesCollector.Instance),
         };
 

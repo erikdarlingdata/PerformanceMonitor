@@ -194,6 +194,10 @@ AND   collection_time >= $4";
     /// </summary>
     private async partial Task CollectDatabaseFactsAsync(AnalysisContext context, List<Fact> facts)
     {
+        /* #12130: before the rate arms' early returns, which need observed seconds this fact does not. */
+        await AddChecksumFailuresFactAsync(context, facts);
+        await AddCorruptionLogEventsFactAsync(context, facts);
+
         if (context.ObservedDurationMs <= 0) return;
 
         long xactCommit = 0, xactRollback = 0, tempFiles = 0, tempBytes = 0, deadlocks = 0, xactSecondHalf = 0;

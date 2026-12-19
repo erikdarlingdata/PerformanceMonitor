@@ -78,6 +78,10 @@ public static partial class PgTargetScorer
             /* engine-defined: default on; documented consequence is a bounded loss window, no corruption —
                see PostureAdvisoryBand. */
             PgTargetFactKeys.PostureSynchronousCommit => PostureAdvisoryBand,
+            /* #12130, engine-defined: data_checksums is off when the cluster was initialised without page checksums
+               (PostgreSQL 18's initdb turns them on). Off costs no data by itself: it removes the engine's ability
+               to DETECT a corrupted page, so it is a posture statement at the advisory band. */
+            PgTargetFactKeys.PostureDataChecksums => PostureAdvisoryBand,
             _ => 0.0,
         };
     }

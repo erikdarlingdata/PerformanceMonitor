@@ -165,6 +165,7 @@ public sealed class ViewerGridTimeColumnSortMemberTests
            instant its text is formatted from. */
         { "ViewerServerTab.xaml", "PgCollectorHealthGrid", "LastRun", Name(typeof(ViewerDataService.PostgresCollectorHealthRow)), "LastRunUtc" },
         { "ViewerServerTab.xaml", "PgCpuGrid", "Time", Name(typeof(ViewerDataService.PgCpuUtilizationRow)), "SampleTimeUtc" },
+        { "ViewerServerTab.xaml", "PgHostStatsGrid", "Time", Name(typeof(ViewerDataService.PgHostStatsViewRow)), "CollectionTimeUtc" },
         { "ViewerServerTab.xaml", "PgBlockingChainsGrid", "CapturedAt", Name(typeof(PgDisplay.ChainRow)), "CapturedAtUtc" },
         { "ViewerServerTab.xaml", "PgBlockingCyclesGrid", "CapturedAt", Name(typeof(PgDisplay.CycleRow)), "CapturedAtUtc" },
         { "ViewerServerTab.xaml", "PgSessionStatesGrid", "FirstSeenAt", Name(typeof(PgDisplay.SessionStateRow)), "FirstSeenAtUtc" },
@@ -198,6 +199,7 @@ public sealed class ViewerGridTimeColumnSortMemberTests
         { "ViewerServerTab.xaml", "PgPredicateStatsGrid", "CaptureTime", Name(typeof(PgDisplay.PredicateStatRow)), "CaptureTimeUtc" },
         { "ViewerServerTab.xaml", "PgSequenceCapacityGrid", "CaptureTime", Name(typeof(PgDisplay.SequenceCapacityRow)), "CaptureTimeUtc" },
         { "ViewerServerTab.xaml", "PgWraparoundTablesGrid", "CaptureTime", Name(typeof(PgDisplay.WraparoundTableRow)), "CaptureTimeUtc" },
+        { "ViewerServerTab.xaml", "PgCronJobsGrid", "LastRunEnded", Name(typeof(PgDisplay.PgCronJobDisplayRow)), "LastRunEndedUtc" },
         { "ViewerServerTab.xaml", "PgSubscriptionsGrid", "CaptureTime", Name(typeof(PgDisplay.SubscriptionRow)), "CaptureTimeUtc" },
         { "ViewerServerTab.xaml", "PgDiskUsageGrid", "CaptureTime", Name(typeof(PgDisplay.DiskUsageRow)), "CaptureTimeUtc" },
         { "ViewerServerTab.xaml", "PgPlanCaptureGrid", "CaptureTime", Name(typeof(PgDisplay.PlanCaptureRow)), "CaptureTimeUtc" },

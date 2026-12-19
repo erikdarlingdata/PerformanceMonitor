@@ -741,9 +741,25 @@ public sealed class ViewerSchemaVersionGateTests
         var allTrue = Enumerable.Repeat((object)true, map.GetParameters().Length).ToArray();
         Assert.Equal(ViewerDataService.RequiredStoreSchemaVersion, (int)map.Invoke(null, allTrue)!);
 
-        /* #12133: a store that has every sentinel but V378's (the wraparound relations table's index) is a V373 store and maps to 373, not 378. */
+        /* #12133: a store that has every sentinel but V378's (the wraparound relations table's index) is a V377 store and maps to 377, not 378. */
         var allButV378 = AllTrueExcept(map, "hasPgWraparoundTables");
-        Assert.Equal(373, (int)map.Invoke(null, allButV378)!);
+        Assert.Equal(377, (int)map.Invoke(null, allButV378)!);
+
+        /* #12106: a store that has every sentinel but V377's (the write stats' timeline and recovery columns) is a V376 store and maps to 376, not 377. */
+        var allButV377 = AllTrueExcept(map, "hasPgWriteStatsTimeline");
+        Assert.Equal(376, (int)map.Invoke(null, allButV377)!);
+
+        /* #12100: a store that has every sentinel but V376's (the host stats table's index) is a V375 store and maps to 375, not 376. */
+        var allButV376 = AllTrueExcept(map, "hasPgHostStats");
+        Assert.Equal(375, (int)map.Invoke(null, allButV376)!);
+
+        /* #12099: a store that has every sentinel but V375's (the standby stats table's index) is a V374 store and maps to 374, not 375. */
+        var allButV375 = AllTrueExcept(map, "hasPgStandbyStats");
+        Assert.Equal(374, (int)map.Invoke(null, allButV375)!);
+
+        /* #12103: a store that has every sentinel but V374's (the pg_cron job runs table's index) is a V373 store and maps to 373, not 374. */
+        var allButV374 = AllTrueExcept(map, "hasPgCronJobRuns");
+        Assert.Equal(373, (int)map.Invoke(null, allButV374)!);
 
         /* #12096: a store that has every sentinel but V373's (the disk usage table's index) is a V372 store and maps to 372, not 373. */
         var allButV373 = AllTrueExcept(map, "hasPgDiskUsage");

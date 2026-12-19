@@ -214,16 +214,16 @@ public sealed class RollupChunkVisibilityLiveTests
             await Refresh(c, TimescaleSupport.QueryStoreStatsIntervalHourlyView, from.AddDays(-1), end, ct);
         }
 
-        /* The rollups' chunks stay out of autovacuum so only the vacuums this test issues touch them. */
+        /* The rollups' chunks stay out of autovacuum so only the vacuums this test issues touch them. The hourly rollup is included even when the seed leaves
+           it alone (#12171): its chunk is never vacuumed, so its relpages stays 0 and the step's read cannot list it until an autovacuum's analyze fills the
+           page counts in. That analyze comes on the launcher's own clock, so a run that reached it between two reads saw a second lagging chunk (the hourly
+           one, no page all-visible, its range older than its refresh window) and failed on a count the test never changed. */
         var daily = await Scalar<string>(c,
             $"SELECT format('%I.%I', materialization_hypertable_schema, materialization_hypertable_name) FROM timescaledb_information.continuous_aggregates WHERE view_name = '{TimescaleSupport.QueryStoreStatsCorrectedDailyView}'", ct);
         var hourly = await Scalar<string>(c,
             $"SELECT format('%I.%I', materialization_hypertable_schema, materialization_hypertable_name) FROM timescaledb_information.continuous_aggregates WHERE view_name = '{TimescaleSupport.QueryStoreStatsIntervalHourlyView}'", ct);
         await Exec(c, $"ALTER TABLE {daily} SET (autovacuum_enabled = false)", ct);
-        if (stuckHourly)
-        {
-            await Exec(c, $"ALTER TABLE {hourly} SET (autovacuum_enabled = false)", ct);
-        }
+        await Exec(c, $"ALTER TABLE {hourly} SET (autovacuum_enabled = false)", ct);
 
         /* The stuck state: a snapshot that began before the refresh commits is still open when the one vacuum runs, so that vacuum marks no page. */
         var snapshot = new NpgsqlConnection(scratch.ConnectionString);
@@ -262,6 +262,13 @@ public sealed class RollupChunkVisibilityLiveTests
             await tx.DisposeAsync();
             await snapshot.DisposeAsync();
         }
+
+        /* Every chunk of both rollups, the ones that existed before the ALTER above and the ones created after it, is out of autovacuum. */
+        Assert.Equal(0L, await Scalar<long>(c,
+            $@"SELECT count(*) FROM timescaledb_information.chunks AS ch
+               JOIN pg_class AS k ON k.oid = format('%I.%I', ch.chunk_schema, ch.chunk_name)::regclass
+               WHERE format('%I.%I', ch.hypertable_schema, ch.hypertable_name) IN ('{daily}', '{hourly}')
+               AND   NOT (coalesce(k.reloptions, '{{}}'::text[]) @> ARRAY['autovacuum_enabled=false'])", ct));
 
         if (keepSnapshotOpen)
         {

@@ -598,8 +598,79 @@ public sealed class DarlingMcpPgServerStateTools
     /// <summary>The most restarts and promotions the write stats reply lists together, newest first (#12098): a window with more has a server that is crash looping, and the newest are the ones that matter. <c>restarts_truncated</c> says when the list was cut.</summary>
     private const int MaxRestartsListed = 20;
 
+    /// <summary>
+    /// The promotion entries of the restart reply (#12106): one per stored promotion, then one per log promotion line that no stored promotion took. A log line
+    /// inside a stored promotion's gap is merged into it, and a line already merged into one stored promotion is never merged into a second, so two promotions
+    /// whose gaps share a sample time each keep their own line.
+    /// </summary>
+    internal static List<(DateTime At, object Entry)> MergePromotionEntries(
+        IReadOnlyList<DarlingPgWriteStatsReader.PgStoredPromotionRow> storedPromotions,
+        IReadOnlyList<DarlingPgWriteStatsReader.PgPromotionRow> logPromotions)
+    {
+        var mergedLogPromotions = new HashSet<DateTime>();
+        var promotionEntries = new List<(DateTime At, object Entry)>();
+        foreach (var stored in storedPromotions)
+        {
+            var fromLog = logPromotions.FirstOrDefault(l => l.RequestedUtc >= stored.PreviousSampleUtc && l.RequestedUtc <= stored.TimeUtc
+                && !mergedLogPromotions.Contains(l.RequestedUtc));
+            if (fromLog is not null)
+            {
+                mergedLogPromotions.Add(fromLog.RequestedUtc);
+            }
+
+            promotionEntries.Add((stored.TimeUtc, new
+            {
+                kind = "promotion",
+                detected_at = stored.TimeUtc,
+                last_sample_before = stored.PreviousSampleUtc,
+                previous_timeline_id = stored.PreviousTimelineId,
+                new_timeline_id = stored.TimelineId ?? fromLog?.NewTimelineId,
+                in_recovery_before = stored.InRecoveryBefore,
+                in_recovery_after = stored.InRecoveryAfter,
+                promote_requested_at = fromLog?.RequestedUtc,
+                completed_at = fromLog?.CompletedUtc,
+                source = "stored_samples",
+            }));
+        }
+
+        foreach (var fromLog in logPromotions.Where(l => !mergedLogPromotions.Contains(l.RequestedUtc)))
+        {
+            promotionEntries.Add((fromLog.RequestedUtc, new
+            {
+                kind = "promotion",
+                detected_at = fromLog.RequestedUtc,
+                promote_requested_at = fromLog.RequestedUtc,
+                completed_at = fromLog.CompletedUtc,
+                new_timeline_id = fromLog.NewTimelineId,
+                source = "server_log",
+            }));
+        }
+
+        return promotionEntries;
+    }
+
+    /// <summary>
+    /// The reply with <c>checkpoint_note</c> (<see cref="PgWriteStatsText.AuroraCheckpointNote"/>, shared with the Viewer) placed after <c>checkpoint_sync_time_ms</c>, or last when that key is absent (#12148).
+    /// The key is present only for an Aurora target, so a stock target's reply is the serialized payload untouched.
+    /// </summary>
+    internal static string WithCheckpointNote(string json)
+    {
+        var node = JsonNode.Parse(json)!.AsObject();
+        var at = node.IndexOf("checkpoint_sync_time_ms");
+        if (at < 0)
+        {
+            node.Add("checkpoint_note", PgWriteStatsText.AuroraCheckpointNote);
+        }
+        else
+        {
+            node.Insert(at + 1, "checkpoint_note", PgWriteStatsText.AuroraCheckpointNote);
+        }
+
+        return node.ToJsonString(McpHelpers.JsonOptions);
+    }
+
     [DarlingToolAccess(ToolAccess.Read)]
-    [McpServerTool(Name = "get_pg_write_stats"), Description("Gets PostgreSQL checkpoint and WAL activity for the window ending at as_of, as ONE row, not a series. checkpoints_requested is the signal: a high share means max_wal_size filled early, forcing checkpoints. buffers_backend/buffers_backend_fsync are NULL on PostgreSQL 17+ (moved to pg_stat_io; see get_pg_io_stats), not unmeasured. wal_* columns are NULL on Aurora (no pg_stat_wal); get_pg_top_queries has per-statement WAL. A restart inside the window nulls checkpoints_requested, its percent, both checkpoint times and buffers_written_checkpoint. restarts: restarts and promotions. <<GUIDE>> Gets PostgreSQL checkpoint and WAL write activity across the window: how many checkpoints were timed versus REQUESTED, how long they spent writing and syncing, how many buffers were written by checkpoints, by the background writer and by backends themselves, and the WAL record, full-page-image and byte totals. Requested checkpoints are the signal to look for - a timed checkpoint is the scheduled one, while a requested checkpoint means WAL filled max_wal_size before the interval elapsed, so a high requested share means checkpoints are being forced by write volume. buffers_backend counts writes a query had to do itself because no clean buffer was available, which is backpressure landing on user queries - PostgreSQL 17 removed that column from pg_stat_bgwriter, so it is null on 17 and later and the note says so. wal_fpi counts full-page images, which is why write volume spikes immediately after each checkpoint. restarts lists up to 20 restarts and promotions the window holds, newest first, and restarts_truncated is true when the window held more than were listed (restarts_returned is the count listed): a server that is crash looping can hold more, so read restarts_truncated before counting them. It lists each restart the window holds (found from the postmaster start time every sample carries, so any PostgreSQL target has it) and each standby promotion, told apart by kind (restart or promotion). A restart has detected_at (the first sample after it), postmaster_start_time, previous_postmaster_start_time and cause, which is read from the server log lifecycle lines in that gap (signal 9 is the Linux out-of-memory killer, not properly shut down is crash recovery, a shutdown request is an asked-for stop) and is null when the log is off or not English, never a claim of a clean restart. A promotion does not move the start time, so it is read from the same lifecycle log lines instead: detected_at is the 'received promote request' line, completed_at the 'archive recovery complete' or 'ready to accept connections' line after it (null while none was logged) and new_timeline_id the 'selected new timeline ID' line's number (null when not logged). A promotion is listed, never alerted: Instance Restarted fires on restarts only. Both the promotion list and a restart's cause need the English log text, so on a server whose lc_messages is not English promotions are not listed at all, which is not the same as none happening. A restart inside the window leaves checkpoints_requested, pct_checkpoints_requested, checkpoint_write_time_ms, checkpoint_sync_time_ms and buffers_written_checkpoint null, with postmaster_restarted true: PostgreSQL counts a shutdown checkpoint as requested and keeps the count across the restart, and that checkpoint's own write and sync work lands in the same counters, so across one those figures cannot be told from the workload's (postmaster_start_time says when the server last started, so a window after it can be chosen). Returns one row describing the whole window, not a series.")]
+    [McpServerTool(Name = "get_pg_write_stats"), Description("Gets PostgreSQL checkpoint and WAL activity for the window ending at as_of, as ONE row, not a series. checkpoints_requested is the signal (not on Aurora, see checkpoint_note): a high share means max_wal_size filled early. buffers_backend/buffers_backend_fsync are NULL on PostgreSQL 17+ (now in pg_stat_io; see get_pg_io_stats), not unmeasured. wal_* columns are NULL on Aurora (no pg_stat_wal); get_pg_top_queries has per-statement WAL. A restart inside the window nulls checkpoints_requested, its percent, checkpoint times and buffers_written_checkpoint. restarts: restarts, promotions. <<GUIDE>> Gets PostgreSQL checkpoint and WAL write activity across the window: how many checkpoints were timed versus REQUESTED, how long they spent writing and syncing, how many buffers were written by checkpoints, by the background writer and by backends themselves, and the WAL record, full-page-image and byte totals. Requested checkpoints are the signal to look for - a timed checkpoint is the scheduled one, while a requested checkpoint means WAL filled max_wal_size before the interval elapsed, so a high requested share means checkpoints are being forced by write volume. On Aurora the checkpointer counters tick on a clock and carry no buffers, so the reply adds checkpoint_note after the checkpoint figures and no checkpoint figure is a write signal there. buffers_backend counts writes a query had to do itself because no clean buffer was available, which is backpressure landing on user queries - PostgreSQL 17 removed that column from pg_stat_bgwriter, so it is null on 17 and later and the note says so. wal_fpi counts full-page images, which is why write volume spikes immediately after each checkpoint. restarts lists up to 20 restarts and promotions the window holds, newest first, and restarts_truncated is true when the window held more than were listed (restarts_returned is the count listed): a server that is crash looping can hold more, so read restarts_truncated before counting them. It lists each restart the window holds (found from the postmaster start time every sample carries, so any PostgreSQL target has it) and each standby promotion, told apart by kind (restart or promotion). A restart has detected_at (the first sample after it), postmaster_start_time, previous_postmaster_start_time and cause, which is read from the server log lifecycle lines in that gap (signal 9 is the Linux out-of-memory killer, not properly shut down is crash recovery, a shutdown request is an asked-for stop) and is null when the log is off or not English, never a claim of a clean restart. A promotion does not move the start time, so it is found from two stored values every sample carries: the timeline id (pg_control_checkpoint, stored only when the login can execute it, otherwise null) and pg_is_in_recovery. A promotion is a sample whose recovery state went from true to false on the same postmaster as the sample before it (source stored_samples). A timeline change alone is not one, because a following standby, a re-point or a rewind also moves it. detected_at is the first sample after it, last_sample_before the one before. new_timeline_id is the first different id seen at or after detected_at: null until a checkpoint moves it, or when it is not stored. previous_timeline_id is the id before (null when not stored). in_recovery_before and in_recovery_after the two states. That needs no readable log and works with any lc_messages. The server log only adds the cause: promote_requested_at is the 'received promote request' line and completed_at the 'archive recovery complete' or 'ready to accept connections' line after it, null when none was logged. A promotion the stored samples cannot show (a window edge, or samples stored before the upgrade) is still listed from the log lines alone (source server_log, English text only). A promotion is listed, never alerted: Instance Restarted fires on restarts only. A restart inside the window leaves checkpoints_requested, pct_checkpoints_requested, checkpoint_write_time_ms, checkpoint_sync_time_ms and buffers_written_checkpoint null, with postmaster_restarted true: PostgreSQL counts a shutdown checkpoint as requested and keeps the count across the restart, and that checkpoint's own write and sync work lands in the same counters, so across one those figures cannot be told from the workload's (postmaster_start_time says when the server last started, so a window after it can be chosen). Returns one row describing the whole window, not a series.")]
     public static async Task<string> GetPgWriteStats(
         NpgsqlDataSource postgres,
         [Description("Server name or display name.")] string? server_name = null,
@@ -666,6 +737,13 @@ public sealed class DarlingMcpPgServerStateTools
                 ? await DarlingPgWriteStatsReader.GetPgRestartsAsync(postgres, resolved.ServerId, requestedStart, windowEnd, MaxRestartsListed + 1, cancellationToken)
                 : new List<DarlingPgWriteStatsReader.PgRestartRow>();
             var causeLines = await DarlingPgWriteStatsReader.GetPgRestartCauseLinesAsync(postgres, resolved.ServerId, requestedStart, windowEnd, cancellationToken);
+            /* #12106: the promotions the stored samples hold (the recovery state going true to false between two samples of one postmaster), which need no
+               readable log. The log's promotion lines give the cause: one inside a stored promotion's gap is merged into it, and one with no stored promotion (a
+               sample written before V377, or a window edge) still lists as before. */
+            var storedPromotions = await DarlingPgWriteStatsReader.GetPgStoredPromotionsAsync(postgres, resolved.ServerId, requestedStart, windowEnd, MaxRestartsListed + 1, cancellationToken);
+            var logPromotions = DarlingPgWriteStatsReader.Promotions(causeLines);
+            var promotionEntries = MergePromotionEntries(storedPromotions, logPromotions);
+
             var listed = restartRows.Select(r => (At: r.TimeUtc, Entry: (object)new
             {
                 kind = "restart",
@@ -676,13 +754,7 @@ public sealed class DarlingMcpPgServerStateTools
                 cause = DarlingPgWriteStatsReader.RestartCause(
                     causeLines.Where(l => l.OccurredAtUtc >= r.PreviousSampleUtc && l.OccurredAtUtc <= r.TimeUtc).Select(l => l.Message)),
             }))
-            .Concat(DarlingPgWriteStatsReader.Promotions(causeLines).Select(p => (At: p.RequestedUtc, Entry: (object)new
-            {
-                kind = "promotion",
-                detected_at = p.RequestedUtc,
-                completed_at = p.CompletedUtc,
-                new_timeline_id = p.NewTimelineId,
-            })));
+            .Concat(promotionEntries);
             /* The restart read fetched one past the cap, so this page is cut only when the window held more entries than it lists, and the reply says so:
                a crash loop of 48 restarts in a day must not read as 20. */
             var (restarts, restartsTruncated) = McpHelpers.BoundPage(
@@ -693,7 +765,7 @@ public sealed class DarlingMcpPgServerStateTools
             var backendCountersRemoved = postgresMajor >= BuffersBackendRemovedInMajor;
             var walAbsentOnAurora = MonitoredEngineKind.IsAurora(engineKind);
 
-            return JsonSerializer.Serialize(new
+            var payload = JsonSerializer.Serialize(new
             {
                 server = resolved.DisplayName,
                 hours_back,
@@ -741,8 +813,8 @@ public sealed class DarlingMcpPgServerStateTools
                     ? "not_collected: Aurora does not implement pg_stat_wal, so the CLUSTER-WIDE WAL "
                       + "volume and timing are not available on this server - pg_stat_get_wal() raises "
                       + "0A000 there. Per-statement WAL volume is collected from pg_stat_statements and "
-                      + "read by get_pg_top_queries, and the checkpointer and background-writer counters "
-                      + "beside these are collected normally."
+                      + "read by get_pg_top_queries, and the background-writer counters beside these are "
+                      + "collected, while checkpoint_note says what the checkpoint figures mean."
                     : null,
                 counter_reset = row.ResetDuringWindow,
                 /* #3955: a restart inside the window, found from consecutive rows' postmaster start times; it is
@@ -753,8 +825,11 @@ public sealed class DarlingMcpPgServerStateTools
                 restarts,
                 restarts_returned = restarts.Count,
                 restarts_truncated = restartsTruncated,
-                note = "Requested checkpoints mean max_wal_size filled before the scheduled interval, so a "
-                     + "high requested share means write volume is forcing them. "
+                /* #12148: an Aurora target's checkpoint counters are no write-pressure signal (checkpoint_note says so), so its note does not read them as one. */
+                note = (walAbsentOnAurora
+                         ? string.Empty
+                         : "Requested checkpoints mean max_wal_size filled before the scheduled interval, so a "
+                           + "high requested share means write volume is forcing them. ")
                      + (backendCountersRemoved
                          ? "buffers_backend and buffers_backend_fsync are NULL because PostgreSQL 17 removed "
                            + "them from pg_stat_bgwriter, not because nothing was measured: the question they "
@@ -767,8 +842,8 @@ public sealed class DarlingMcpPgServerStateTools
                            + "because no WAL was written: Aurora replaced the WAL layer with its own "
                            + "distributed storage. The cluster-wide total is unavailable here, but "
                            + "per-statement WAL volume is collected and get_pg_top_queries reads it, so "
-                           + "which statement is generating WAL is still answerable. The checkpointer and "
-                           + "background-writer figures above are unaffected."
+                           + "which statement is generating WAL is still answerable. The "
+                           + "background-writer figures above are collected, and checkpoint_note says what the checkpoint figures mean."
                          : "wal_fpi counts full-page images, which is why WAL volume spikes just after "
                            + "each checkpoint.")
                      + (row.ResetDuringWindow
@@ -781,16 +856,22 @@ public sealed class DarlingMcpPgServerStateTools
                                ? " (its postmaster started at "
                                  + started.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture) + " UTC)"
                                : string.Empty)
-                           + ". A shutdown checkpoint is counted as REQUESTED and the count survives the restart, and "
-                           + "its own write and sync phases and the buffers it flushed land in the same counters, where "
-                           + "nothing can separate them from the workload's checkpoints. So checkpoints_requested, "
-                           + "pct_checkpoints_requested, checkpoint_write_time_ms, checkpoint_sync_time_ms and "
-                           + "buffers_written_checkpoint are null rather than figures that would read "
-                           + "the restart as write pressure. Set hours_back (or as_of) so the window starts after that "
-                           + "restart to see them. The timed count (which a restart does not move) and the WAL figures "
-                           + "are still stated."
+                           + (walAbsentOnAurora
+                               /* #12169: an Aurora target's checkpoint figures are no write signal, so its note neither explains the shutdown checkpoint nor sends the reader to a later window to see them. */
+                               ? ". Across the restart, checkpoints_requested, pct_checkpoints_requested, checkpoint_write_time_ms, "
+                                 + "checkpoint_sync_time_ms and buffers_written_checkpoint are null, because a checkpoint figure is not stated across a restart. "
+                                 + "The timed count (which a restart does not move) is still stated."
+                               : ". A shutdown checkpoint is counted as REQUESTED and the count survives the restart, and "
+                                 + "its own write and sync phases and the buffers it flushed land in the same counters, where "
+                                 + "nothing can separate them from the workload's checkpoints. So checkpoints_requested, "
+                                 + "pct_checkpoints_requested, checkpoint_write_time_ms, checkpoint_sync_time_ms and "
+                                 + "buffers_written_checkpoint are null rather than figures that would read "
+                                 + "the restart as write pressure. Set hours_back (or as_of) so the window starts after that "
+                                 + "restart to see them. The timed count (which a restart does not move) and the WAL figures are still stated.")
                          : string.Empty),
             }, McpHelpers.JsonOptions);
+
+            return walAbsentOnAurora ? WithCheckpointNote(payload) : payload;
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
