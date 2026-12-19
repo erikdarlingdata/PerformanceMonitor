@@ -148,13 +148,16 @@ LIMIT 1";
         try
         {
             var tablespaces = await ReadTablespaceLocationsAsync(context);
-            var mounts = PgTargetHostMounts.Parse(disks);
-            if (mounts.Count >= PgHostStatsCollector.MaxDisks)
+            /* The collector fetches one more than the cap and stores it, so the list is past the cap only when it holds more raw entries than the cap. A list of exactly
+               the cap lost nothing. A row stored before this change was cut at the cap with no extra entry, so an old row of exactly the cap reads as complete and gets no
+               caveat: it cannot be told from a host with that many mounts, and the next collection replaces it (#12186). */
+            var mounts = PgTargetHostMounts.Parse(disks, PgHostStatsCollector.MaxDisks, out var pastCap);
+            if (pastCap)
             {
                 context.RecordCollectionCaveat(
                     "hostdisk",
                     "mounts",
-                    $"The host's mount list is full at {PgHostStatsCollector.MaxDisks} mounts, largest first, so a small volume past the cap is not graded.");
+                    $"The host has more than {PgHostStatsCollector.MaxDisks} mounts after the pseudo file systems are dropped, largest first, so a small volume past the cap is not graded.");
             }
 
             if (PgTargetHostMounts.ToFact(mounts, dataDirMount, tablespaces, context.ServerId, dataTotal, dataFree) is { } fact)
@@ -231,12 +234,26 @@ public static class PgTargetHostMounts
     private static bool Holds(string mountNorm, string pathNorm) =>
         mountNorm.Length == 0 || pathNorm == mountNorm || pathNorm.StartsWith(mountNorm + "/", StringComparison.Ordinal);
 
-    public static List<Mount> Parse(string disksJson)
+    public static List<Mount> Parse(string disksJson) => Parse(disksJson, int.MaxValue, out _);
+
+    /// <summary>
+    /// The first <paramref name="cap"/> raw entries of the list, graded in stored order (largest first). <paramref name="pastCap"/> is true when the list holds more raw
+    /// entries than the cap, counted before an entry without a usable reading is skipped, so a cut list is reported even when its entries do not all parse (#12186).
+    /// </summary>
+    public static List<Mount> Parse(string disksJson, int cap, out bool pastCap)
     {
         var mounts = new List<Mount>();
+        pastCap = false;
+        var seen = 0;
         using var doc = JsonDocument.Parse(disksJson);
         foreach (var item in doc.RootElement.EnumerateArray())
         {
+            if (seen++ >= cap)
+            {
+                pastCap = true;
+                break;
+            }
+
             if (!item.TryGetProperty("mount", out var mount) || mount.GetString() is not { Length: > 0 } path) continue;
             if (!item.TryGetProperty("total_bytes", out var total) || total.ValueKind != JsonValueKind.Number || total.GetDouble() <= 0) continue;
             if (!item.TryGetProperty("free_bytes", out var free) || free.ValueKind != JsonValueKind.Number) continue;

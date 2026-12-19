@@ -224,8 +224,14 @@ VALUES ($1, $2, $3, $4, $5, true)",
         Assert.Contains(context.CollectionFailures, f => f.Outcome == CollectionFailureOutcome.Caveat && f.Message.Contains("other than the data directory's are not graded", StringComparison.Ordinal));
     }
 
-    [Fact]
-    public async Task AFullMountList_SaysTheCapWasReached()
+    /// <summary>
+    /// #12186: the collector stores one entry past the cap, so a list is cut only when it holds more than the cap. A host with exactly the cap's worth of mounts lost
+    /// nothing and gets no caveat, and a stored list one past the cap does.
+    /// </summary>
+    [Theory]
+    [InlineData(0, false)]
+    [InlineData(1, true)]
+    public async Task TheCapCaveat_IsSaidOnlyWhenTheStoredListIsPastTheCap(int pastTheCap, bool caveat)
     {
         var cs = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
         Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to run the host mount live test.");
@@ -234,12 +240,28 @@ VALUES ($1, $2, $3, $4, $5, true)",
         await using var _1 = scratch;
         await using var _2 = connection;
 
-        var mounts = Enumerable.Range(0, PgHostStatsCollector.MaxDisks).Select(i => ($"/vol{i:00}", "ext4", 100L, 50L)).ToArray();
+        var mounts = Enumerable.Range(0, PgHostStatsCollector.MaxDisks + pastTheCap).Select(i => ($"/vol{i:00}", "ext4", 100L, 50L)).ToArray();
         await PlantHostRowAsync(connection, now, Disks(mounts), ct);
 
         await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
         await new PgTargetFactCollector(postgres).CollectFactsAsync(context);
 
-        Assert.Contains(context.CollectionFailures, f => f.Outcome == CollectionFailureOutcome.Caveat && f.Message.Contains("mount list is full", StringComparison.Ordinal));
+        Assert.Equal(caveat, context.CollectionFailures.Any(f => f.Outcome == CollectionFailureOutcome.Caveat && f.Message.Contains("more than 32 mounts", StringComparison.Ordinal)));
+    }
+
+    /// <summary>A cut list whose entries do not all carry a reading is still reported as cut: the count is of raw entries, before Parse skips any.</summary>
+    [Fact]
+    public void ACutListWithUnparseableEntries_IsStillPastTheCap()
+    {
+        var entries = Enumerable.Range(0, PgHostStatsCollector.MaxDisks + 1).Select(i => i % 2 == 0
+            ? $"{{\"mount\":\"/vol{i:00}\",\"fs_type\":\"ext4\",\"total_bytes\":100,\"free_bytes\":50}}"
+            : $"{{\"mount\":\"/vol{i:00}\",\"fs_type\":\"ext4\",\"total_bytes\":100,\"free_bytes\":null}}");
+        var json = "[" + string.Join(",", entries) + "]";
+
+        var mounts = PgTargetHostMounts.Parse(json, PgHostStatsCollector.MaxDisks, out var pastCap);
+
+        Assert.True(pastCap);
+        Assert.True(mounts.Count < PgHostStatsCollector.MaxDisks);
+        Assert.DoesNotContain(mounts, m => m.Path == $"/vol{PgHostStatsCollector.MaxDisks:00}");
     }
 }

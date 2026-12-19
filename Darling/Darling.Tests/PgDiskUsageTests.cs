@@ -8,7 +8,10 @@
 
 using System;
 using System.Data;
+using System.IO;
+using System.Linq;
 using System.Text.Json;
+using System.Threading;
 using System.Threading.Tasks;
 using Npgsql;
 using PerformanceMonitor.Alerting;
@@ -292,5 +295,77 @@ public sealed class PgDiskUsageLiveTests
         Assert.Equal(context.CollectionTime, row.TablespaceMeasuredAt);
         using var spaces = JsonDocument.Parse(row.Tablespaces!);
         Assert.True(spaces.RootElement.GetArrayLength() >= 2);
+    }
+
+    /// <summary>
+    /// #12186: a scratch server has only pg_default and pg_global, whose location is empty, so the collector's location arm never produced a key. This creates a real
+    /// tablespace on a temp directory (the test user is the superuser initdb made, and the server runs as the same OS user) and asserts the item carries its location
+    /// and the built-in ones carry none. A server that cannot create the tablespace skips the test with that reason.
+    /// </summary>
+    [Fact]
+    public async Task TheTablespaceQuery_NamesTheLocationOfARealTablespace_AndNoneForTheBuiltInOnes()
+    {
+        var connectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(connectionString), "Set DARLING_TEST_PG to run the disk usage live tests.");
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(connectionString!, ct, plainPostgres: true);
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+
+        var name = "pm12186_ts_" + Guid.NewGuid().ToString("N")[..8];
+        var directory = Path.Combine(Path.GetTempPath(), name);
+        Directory.CreateDirectory(directory);
+        var created = false;
+        try
+        {
+            try
+            {
+                await using var create = new NpgsqlCommand($"CREATE TABLESPACE {name} LOCATION '{directory.Replace("'", "''", StringComparison.Ordinal)}'", connection);
+                await create.ExecuteNonQueryAsync(ct);
+                created = true;
+            }
+            catch (PostgresException ex) when (ex.SqlState is "42501" or "58P01" or "58030" or "58P02" or "55000" or "0A000")
+            {
+                Assert.Skip($"This server cannot create a tablespace on a temp directory ({ex.SqlState}: {ex.MessageText}), so the location arm has nothing to read.");
+            }
+
+            var context = new CollectorContext
+            {
+                CollectionTime = DateTime.UtcNow, ServerId = 912_011, ServerName = "pg-disk-usage-live", Deltas = new CollectorDeltaCalculator(),
+                Target = new CollectorTargetInfo { PostgresMajorVersion = 17 },
+            };
+            await using var command = new NpgsqlCommand(PgDiskUsageCollector.QueryText, connection);
+            await using var reader = await command.ExecuteReaderAsync(ct);
+            var rows = await PgDiskUsageCollector.Instance.ReadAsync(reader, context, ct);
+            await reader.CloseAsync();
+
+            var supplemental = PgDiskUsageCollector.Instance.BuildSupplementalQuery(context);
+            Assert.NotNull(supplemental);
+            await using (var tablespaceCommand = new NpgsqlCommand(supplemental.Text, connection))
+            await using (var tablespaceReader = await tablespaceCommand.ExecuteReaderAsync(ct))
+            {
+                await PgDiskUsageCollector.Instance.ApplySupplementalAsync(rows, tablespaceReader, context, ct);
+            }
+
+            var row = Assert.Single(rows);
+            Assert.NotNull(row.Tablespaces);
+            using var spaces = JsonDocument.Parse(row.Tablespaces!);
+            var items = spaces.RootElement.EnumerateArray().ToList();
+
+            var ours = Assert.Single(items, i => i.GetProperty("name").GetString() == name);
+            Assert.True(ours.TryGetProperty("location", out var location));
+            Assert.Equal(directory.Replace('\\', '/').TrimEnd('/'), location.GetString()!.Replace('\\', '/').TrimEnd('/'), ignoreCase: true);
+            Assert.All(items.Where(i => i.GetProperty("name").GetString() is "pg_default" or "pg_global"), i => Assert.False(i.TryGetProperty("location", out _)));
+        }
+        finally
+        {
+            if (created)
+            {
+                await using var drop = new NpgsqlCommand($"DROP TABLESPACE IF EXISTS {name}", connection);
+                await drop.ExecuteNonQueryAsync(CancellationToken.None);
+            }
+
+            Directory.Delete(directory, recursive: true);
+        }
     }
 }
