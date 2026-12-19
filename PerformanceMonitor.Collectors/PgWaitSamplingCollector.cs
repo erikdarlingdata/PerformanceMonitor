@@ -264,6 +264,13 @@ WHERE a.pid <> pg_backend_pid()
     public static string SamplerSleepStoredText { get; } = SamplerSleepPrefix + "$1) " + PgOwnStatement.Marker;
 
     /// <summary>
+    /// The sleep statement as the target's log writes it (#12086): <see cref="SamplerSleepSql"/> carrying the own-statement marker,
+    /// built by the method <see cref="SamplerBatchSql"/> marks each statement with. A line of <c>log_min_duration_statement</c> whose
+    /// statement text is exactly this is the service's own sleep, not a slow statement of the target.
+    /// </summary>
+    public static string SamplerSleepLoggedText { get; } = PgOwnStatement.Mark(SamplerSleepSql);
+
+    /// <summary>
     /// A SQL predicate (#12088), true when the <c>pg_statement_stats</c> row, referenced as <paramref name="statsAlias"/>, is NOT the sampler's
     /// own sleep: its <c>(user_id, database_id)</c> is not an own entry (<see cref="PgOwnStatement.NotOwnOnStats"/>'s test) of a queryid whose stored
     /// text is <see cref="SamplerSleepStoredText"/>, compared whole after collapsing whitespace. The sleep is idle time that
