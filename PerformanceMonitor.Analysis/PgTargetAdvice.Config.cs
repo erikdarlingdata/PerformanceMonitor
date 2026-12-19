@@ -200,7 +200,7 @@ public static partial class PgTargetAdvice
                 "a lost connection) the index stays behind invalid. The planner never uses it, yet every INSERT, UPDATE and DELETE on the table still maintains it and it still holds " +
                 "its disk, so it costs writes and space and returns nothing. A retry of the same CREATE INDEX name fails while it exists. Not ready means the index is not " +
                 "accepting new rows yet, so it is still being built or a failed build left it dead. Ready but invalid means it is taking writes but the build never completed " +
-                "its validation pass. It counts only when it was invalid in the newest stored sample and in an older sample at least one collection interval before it, " +
+                "its validation pass. It counts only when it was invalid in the newest stored sample and in an older sample at least half a collection interval before it, " +
                 "so a build that is still running is not reported." + list + more,
             Remediation:
                 "First check pg_stat_progress_create_index (and pg_stat_activity) for a CREATE INDEX CONCURRENTLY that is still running on the table: a live build looks the same " +

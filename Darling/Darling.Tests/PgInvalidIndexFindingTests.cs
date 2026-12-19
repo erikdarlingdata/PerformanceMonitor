@@ -26,7 +26,7 @@ namespace Darling.Tests;
 
 /// <summary>
 /// #12131: <c>PG_INVALID_INDEX</c>. An index a failed <c>CREATE INDEX CONCURRENTLY</c> left invalid is a finding only when it is invalid in the newest sample and in an
-/// older sample at least one collection interval before it, so a build that is still running never fires. The window is the collector's latest-value lookback, so under an
+/// older sample at least half a collection interval before it, so a build that is still running never fires. The window is the collector's latest-value lookback, so under an
 /// hourly schedule a sample more than a day old does not count.
 /// </summary>
 public sealed class PgInvalidIndexFindingTests
@@ -147,6 +147,10 @@ VALUES ($1,$2,$3,$4,$5,'public','orders',$6, 0, 0,0,0,0, 1000000, 20000000, fals
             await InsertAsync(connection, ct, serverId, name, dayOld, "failed_ready", false);
             await InsertAsync(connection, ct, serverId, name, hourOld, "failed_ready", false);
             await InsertAsync(connection, ct, serverId, name, newest, "failed_ready", false);
+            /* The scheduler keeps due times on a grid but stamps the real start time, so two daily samples are often a little under a day apart: this one
+               is 24 hours less 30 seconds before the newest, and must fire under the daily schedule (a whole-interval gap dropped it on those days). */
+            await InsertAsync(connection, ct, serverId, name, newest.AddHours(-24).AddSeconds(30), "failed_a_little_under_a_day", false);
+            await InsertAsync(connection, ct, serverId, name, newest, "failed_a_little_under_a_day", false);
             /* A build running now: invalid in the newest sample only, and a second one invalid an hour before it. */
             await InsertAsync(connection, ct, serverId, name, newest, "building_now", false, ready: false);
             await InsertAsync(connection, ct, serverId, name, hourOld, "building_an_hour", false, ready: false);
@@ -171,10 +175,10 @@ VALUES ($1,$2,$3,$4,$5,'public','orders',$6, 0, 0,0,0,0, 1000000, 20000000, fals
                 };
 
                 var fact = Assert.Single(await collector.CollectFactsAsync(context), f => f.Key == PgTargetFactKeys.InvalidIndex);
-                Assert.Equal(3, fact.Value);
-                Assert.Equal(["public.failed_not_ready", "public.failed_ready", "public.other_db_failed"], Names(fact));
+                Assert.Equal(4, fact.Value);
+                Assert.Equal(["public.failed_a_little_under_a_day", "public.failed_not_ready", "public.failed_ready", "public.other_db_failed"], Names(fact));
                 Assert.Equal(1, fact.Metadata[PgTargetAdvice.InvalidIndexNotReadyKey]);
-                Assert.Equal(2, fact.Metadata[PgTargetAdvice.InvalidIndexReadyKey]);
+                Assert.Equal(3, fact.Metadata[PgTargetAdvice.InvalidIndexReadyKey]);
 
                 /* The operator sets the collector to hourly: an index invalid an hour before the newest sample now has the older sample the rule asks for, and a sample a day
                    old is outside the hourly lookback. */

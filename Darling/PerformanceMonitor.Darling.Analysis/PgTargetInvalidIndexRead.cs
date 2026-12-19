@@ -20,7 +20,7 @@ namespace PerformanceMonitor.Darling.Analysis;
 /// <summary>
 /// #12131: the decision behind <see cref="PgTargetFactKeys.InvalidIndex"/>. It takes the invalid indexes
 /// <see cref="DarlingPgIndexUsageReader.GetInvalidIndexesAsync"/> returns, which read <c>is_valid</c> and <c>is_ready</c> as <c>get_pg_index_usage</c> does, so the tool and the
-/// finding name the same indexes. The two-sample rule (invalid in the newest sample and in one at least a collection interval older) is the read's, because only it sees both samples.
+/// finding name the same indexes. The two-sample rule (invalid in the newest sample and in one at least half a collection interval older) is the read's, because only it sees both samples.
 /// </summary>
 public static class PgTargetInvalidIndexFinding
 {
@@ -79,9 +79,9 @@ WHERE collector_name = $1
 AND   (server_id = $2 OR server_id IS NULL)";
 
     /// <summary>
-    /// #12131: <c>PG_INVALID_INDEX</c>. The rule is two samples: an index must be invalid in the newest stored sample of its database and in an older sample at least one collection
+    /// #12131: <c>PG_INVALID_INDEX</c>. The rule is two samples: an index must be invalid in the newest stored sample of its database and in an older sample at least half a collection
     /// interval before it. A <c>CREATE INDEX CONCURRENTLY</c> that is still running leaves an invalid index too, and one sample cannot tell a build from a failure, so a build counts
-    /// only once it has outlived a whole interval, and a dropped or finished index is absent from the newest sample and never counts. The interval is the collector's effective
+    /// only once it has outlived half an interval (the schedule runs on a grid but each sample is stamped with its real start time, so two daily samples are often a little under a day apart), and a dropped or finished index is absent from the newest sample and never counts. The interval is the collector's effective
     /// schedule (the server's override, else the fleet's, else the shipped daily default), and both samples lie inside the latest-value lookback of that schedule, a day or twice the interval.
     /// A target with no sample in that lookback, or no invalid index, emits nothing.
     /// </summary>

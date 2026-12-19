@@ -376,7 +376,7 @@ public static class DarlingPgIndexUsageReader
     }
 
     /// <summary>
-    /// #12131: an index that is invalid in its database's newest sample AND in an older sample at least one collection interval before it. <c>CollectedAt</c> is the
+    /// #12131: an index that is invalid in its database's newest sample AND in an older sample at least half a collection interval before it. <c>CollectedAt</c> is the
     /// newest sample, <c>InvalidSince</c> the oldest invalid sample inside the window, <c>IsReady</c> is read from the newest sample.
     /// </summary>
     public sealed record PgInvalidIndexRow(
@@ -388,9 +388,14 @@ public static class DarlingPgIndexUsageReader
     ///
     /// <para><b>Why two samples.</b> A <c>CREATE INDEX CONCURRENTLY</c> that is still running leaves an invalid index until it finishes, and the collector can sample in the
     /// middle of it. One invalid sample cannot tell a build from a failure, so an index counts only when it is invalid in the newest sample of its database and also in
-    /// an older sample at least <c>$4</c> minutes (one collection interval) before it. The newest sample is the newest one of the same database, because the collector
+    /// an older sample at least half of <c>$4</c> minutes (half a collection interval) before it. The newest sample is the newest one of the same database, because the collector
     /// samples each database on its own connection, and an index dropped since is absent from that sample and so never counts. Both samples lie inside the window
     /// ($2 start, $3 end), the lookback the analysis gives a latest-value read.</para>
+    ///
+    /// <para><b>Why half an interval, not a whole one (#12131 review).</b> The scheduler keeps due times on a fixed grid (<c>CollectorCadence.NextDue</c>) but
+    /// <c>collection_time</c> is the real start time, so two consecutive samples are often a little under one interval apart. A whole-interval gap then rejects yesterday's
+    /// daily sample on some days and the finding would turn on and off while the index stays invalid. Half an interval is still far longer than the build one sample caught,
+    /// and the older sample is always an earlier capture, never the newest one's own.</para>
     ///
     /// <para>$1 server_id, $2/$3 window (naive UTC), $4 the collection interval in minutes.</para>
     /// </summary>
@@ -424,7 +429,7 @@ public static class DarlingPgIndexUsageReader
             AND   i.schema_name   IS NOT DISTINCT FROM c.schema_name
             AND   i.table_name    IS NOT DISTINCT FROM c.table_name
             AND   i.index_name    IS NOT DISTINCT FROM c.index_name
-            AND   i.collection_time <= c.collection_time - make_interval(mins => $4)
+            AND   i.collection_time <= c.collection_time - make_interval(mins => $4) / 2
         ) AS o
         WHERE o.invalid_since IS NOT NULL
         ORDER BY c.index_bytes DESC NULLS LAST, c.database_name, c.schema_name, c.table_name, c.index_name
