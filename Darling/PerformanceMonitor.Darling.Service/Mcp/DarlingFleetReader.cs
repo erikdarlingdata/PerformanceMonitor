@@ -256,6 +256,19 @@ AND   sample_time >= $1
 AND   cpu_percent IS NOT NULL
 ORDER BY server_id, collection_time DESC, sample_time DESC";
 
+    /// <summary>Latest host CPU and memory per self-hosted PostgreSQL target, from <c>pg_host_stats</c> (#12100): the newest row
+    /// within the freshness bound that carries a CPU reading. $1 the freshness cutoff (naive UTC). A server with a Performance Insights
+    /// row is read from <see cref="FleetPgCpuSql"/> and this row is ignored for it.</summary>
+    public const string FleetPgHostSql = @"
+SELECT DISTINCT ON (server_id)
+    server_id,
+    cpu_busy_percent,
+    memory_total_bytes
+FROM pg_host_stats
+WHERE collection_time >= $1
+AND   cpu_busy_percent IS NOT NULL
+ORDER BY server_id, collection_time DESC";
+
     /// <summary>Latest total server memory + buffer pool (MB) per server. $ none. The per-server probe
     /// <see cref="FleetCpuSql"/> describes (#3895): 48.5 ms plus 42.4 ms of planning on DARLING01 as a
     /// <c>DISTINCT ON</c> over every retained row, one index descent per collecting server now.</summary>
@@ -1321,8 +1334,8 @@ AND   c.column_name IS NOT NULL";
            total, so there is no per-process split to claim, and cpu_source says which arm answered rather
            than leaving a consumer to infer it from which fields are null. */
         var instanceCpuPercent = pgCpu.InstanceCpuPercent;
-        var totalCpu = FleetCpuProvenance.TotalNonIdleCpuPercent(cpuPercent, otherCpu, instanceCpuPercent);
-        var cpuSource = FleetCpuProvenance.ClassifyCpuSource(cpuPercent, instanceCpuPercent, isPostgres, isAurora);
+        var totalCpu = FleetCpuProvenance.TotalNonIdleCpuPercent(cpuPercent, otherCpu, instanceCpuPercent ?? (isPostgres ? pgCpu.HostCpuPercent : null));
+        var cpuSource = FleetCpuProvenance.ClassifyCpuSource(cpuPercent, instanceCpuPercent, isPostgres, isAurora, isPostgres ? pgCpu.HostCpuPercent : null);
         var cpuForAlert = totalCpu ?? cpuPercent;
 
         /* Never below 0: current workers include idle pooled workers and the workers of system tasks, which the
@@ -1462,7 +1475,8 @@ AND   c.column_name IS NOT NULL";
             AcuUtilizationPercent = pgCpu.AcuUtilizationPercent,
             MaxConfiguredAcu = pgCpu.MaxConfiguredAcu,
             CpuSource = cpuSource,
-            MemoryMb = memory.MemoryMb,
+            /* #12100: a self-hosted target's host memory, where no SQL Server DMV figure exists. */
+            MemoryMb = memory.MemoryMb ?? (isPostgres ? pgCpu.HostMemoryMb : null),
             BufferPoolMb = memory.BufferPoolMb,
             GrantedMemoryMb = pressure.GrantedMemoryMb,
             MemoryWaiterCount = ServerMetricSources.DmvSourced(pressure.WaiterCount, isPostgres),
@@ -2219,6 +2233,22 @@ FROM (
                 reader.IsDBNull(3) ? null : Convert.ToDouble(reader.GetValue(3)));
         }
 
+        /* #12100: a self-hosted target has no Performance Insights row; its host CPU and memory come from pg_host_stats. */
+        await using var hostCommand = postgres.CreateCommand(FleetPgHostSql);
+        hostCommand.CommandTimeout = McpCommandDeadlines.ReadSeconds;
+        hostCommand.Parameters.AddWithValue(
+            DateTime.SpecifyKind(nowUtc - DarlingPgCpuUtilizationReader.Freshness, DateTimeKind.Unspecified));
+        await using var hostReader = await hostCommand.ExecuteReaderAsync(cancellationToken);
+        while (await hostReader.ReadAsync(cancellationToken))
+        {
+            var serverId = hostReader.GetInt32(0);
+            if (map.ContainsKey(serverId)) continue;
+            map[serverId] = new PgCpuRow(
+                null, null, null,
+                hostReader.IsDBNull(1) ? null : Convert.ToDouble(hostReader.GetValue(1)),
+                hostReader.IsDBNull(2) ? null : Convert.ToDouble(hostReader.GetValue(2)) / (1024.0 * 1024.0));
+        }
+
         return map;
     }
 
@@ -2898,8 +2928,11 @@ FROM (
     /// <param name="AcuUtilizationPercent">Percent of the CONFIGURED ceiling — the figure the band
     /// reads.</param>
     /// <param name="MaxConfiguredAcu">The configured ACU ceiling, for the card's detail line.</param>
+    /// <param name="HostCpuPercent">A self-hosted target's host busy percent from <c>pg_host_stats</c> (#12100), null for Aurora.</param>
+    /// <param name="HostMemoryMb">That row's total host memory in MB, or null.</param>
     internal readonly record struct PgCpuRow(
-        double? InstanceCpuPercent, double? AcuUtilizationPercent, double? MaxConfiguredAcu);
+        double? InstanceCpuPercent, double? AcuUtilizationPercent, double? MaxConfiguredAcu,
+        double? HostCpuPercent = null, double? HostMemoryMb = null);
     internal readonly record struct MemoryRow(double? MemoryMb, double? BufferPoolMb);
     internal readonly record struct MemoryPressureRow(long WaiterCount, long TimeoutCount, long ForcedCount, double? GrantedMemoryMb);
     internal readonly record struct ThreadsRow(int? TotalThreads, int? CurrentWorkers, int RunnableTasks, long WorkQueue);

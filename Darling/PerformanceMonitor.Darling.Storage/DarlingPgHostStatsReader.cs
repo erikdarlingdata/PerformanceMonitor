@@ -81,4 +81,76 @@ public static class DarlingPgHostStatsReader
 
         return rows;
     }
+
+    /// <summary>$1 server_id, $2 after (exclusive), $3 the most rows. The High CPU alert's batch read of host CPU for a self-hosted target (#12100).</summary>
+    internal const string CpuSamplesSinceSql = """
+        SELECT collection_time, cpu_busy_percent
+        FROM pg_host_stats
+        WHERE server_id = $1
+        AND   collection_time > $2
+        AND   cpu_busy_percent IS NOT NULL
+        ORDER BY collection_time
+        LIMIT $3
+        """;
+
+    /// <summary>$1 server_id, $2 the oldest collection_time that still counts as current. The newest host CPU reading, for the alert's standing-condition check.</summary>
+    internal const string LatestCpuSql = """
+        SELECT collection_time, cpu_busy_percent
+        FROM pg_host_stats
+        WHERE server_id = $1
+        AND   collection_time >= $2
+        AND   cpu_busy_percent IS NOT NULL
+        ORDER BY collection_time DESC
+        LIMIT 1
+        """;
+
+    /// <summary>
+    /// Host CPU readings newer than <paramref name="afterUtc"/>, oldest first, in the shape the PostgreSQL High CPU gate reads (#12100). The host's
+    /// busy percent is a share of every processor the host has, so it is both the raw and the capacity figure: it goes in both columns and the
+    /// gate thresholds it as it does a capacity percent. Floored at <see cref="DarlingPgCpuUtilizationReader.Freshness"/>, as the Aurora read is.
+    /// </summary>
+    public static async Task<List<DarlingPgCpuUtilizationReader.CpuSample>> GetCpuSamplesSinceAsync(
+        NpgsqlDataSource postgres, int serverId, DateTime? afterUtc, DateTime nowUtc, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(postgres);
+
+        var floor = nowUtc - DarlingPgCpuUtilizationReader.Freshness;
+        var after = afterUtc.HasValue && afterUtc.Value > floor ? afterUtc.Value : floor;
+
+        var samples = new List<DarlingPgCpuUtilizationReader.CpuSample>();
+        await using var command = postgres.CreateCommand(CpuSamplesSinceSql);
+        command.CommandTimeout = StorageCommandDeadlines.McpReadSeconds;
+        command.Parameters.AddWithValue(serverId);
+        command.Parameters.AddWithValue(DateTime.SpecifyKind(after, DateTimeKind.Unspecified));
+        command.Parameters.AddWithValue(DarlingPgCpuUtilizationReader.GateBatchLimit);
+
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            var busy = reader.GetDouble(1);
+            samples.Add(new DarlingPgCpuUtilizationReader.CpuSample(
+                DateTime.SpecifyKind(reader.GetDateTime(0), DateTimeKind.Utc), busy, busy, null, null, Memory: null));
+        }
+
+        return samples;
+    }
+
+    /// <summary>The newest host CPU reading no older than <see cref="DarlingPgCpuUtilizationReader.Freshness"/>, or null (#12100).</summary>
+    public static async Task<DarlingPgCpuUtilizationReader.CpuSample?> GetLatestCpuAsync(
+        NpgsqlDataSource postgres, int serverId, DateTime nowUtc, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(postgres);
+
+        await using var command = postgres.CreateCommand(LatestCpuSql);
+        command.CommandTimeout = StorageCommandDeadlines.McpReadSeconds;
+        command.Parameters.AddWithValue(serverId);
+        command.Parameters.AddWithValue(DateTime.SpecifyKind(nowUtc - DarlingPgCpuUtilizationReader.Freshness, DateTimeKind.Unspecified));
+
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        if (!await reader.ReadAsync(cancellationToken)) return null;
+
+        var busy = reader.GetDouble(1);
+        return new DarlingPgCpuUtilizationReader.CpuSample(
+            DateTime.SpecifyKind(reader.GetDateTime(0), DateTimeKind.Utc), busy, busy, null, null, Memory: null);
+    }
 }

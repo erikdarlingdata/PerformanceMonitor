@@ -93,6 +93,26 @@ AND   w.collection_time >= $2
 AND   w.collection_time <= $3
 ORDER BY w.collection_time";
 
+    /// <summary>
+    /// The host's memory over the window from <c>pg_host_stats</c> (#12100), the self-hosted source, in the column order of
+    /// <see cref="PgTargetMemoryHostSql"/> so one reader maps both. <c>system_stats</c> reports no active, buffers or configured figure, so those
+    /// are NULL; <c>memory_cache_bytes</c> is the extension's cache total. <c>$1</c> server_id, <c>$2</c>/<c>$3</c> window (naive UTC).
+    /// </summary>
+    public const string PgTargetHostStatsMemorySql = @"
+SELECT
+    w.collection_time,
+    w.memory_total_bytes,
+    w.memory_free_bytes,
+    w.memory_cache_bytes,
+    CAST(NULL AS bigint) AS memory_active_bytes,
+    CAST(NULL AS bigint) AS configured_memory_bytes,
+    CAST(NULL AS bigint) AS memory_buffers_bytes
+FROM pg_host_stats AS w
+WHERE w.server_id = $1
+AND   w.collection_time >= $2
+AND   w.collection_time <= $3
+ORDER BY w.collection_time";
+
     /// <summary>One <c>pg_cpu_utilization</c> row's memory columns; every field nullable because a pre-V136 row (or a
     /// Performance Insights endpoint without <c>os.memory.*</c>) has them NULL.</summary>
     internal readonly record struct HostMemorySample(long? TotalBytes, long? FreeBytes, long? CachedBytes, long? ActiveBytes, long? ConfiguredBytes, long? BuffersBytes = null);
@@ -354,8 +374,11 @@ ORDER BY w.collection_time";
             await using var connection = await _postgres.OpenConnectionAsync(StoreSessionNames.AnalysisFacts, context.CancellationToken);
 
             var samples = new List<HostMemorySample>();
-            using (var cmd = new NpgsqlCommand(PgTargetMemoryHostSql, connection) { CommandTimeout = FactCommandTimeoutSeconds })
+            /* #12100: the Aurora source first; a window with no pg_cpu_utilization row (a self-hosted target) falls back to pg_host_stats. */
+            var fromHostStats = false;
+            foreach (var sql in new[] { PgTargetMemoryHostSql, PgTargetHostStatsMemorySql })
             {
+                using var cmd = new NpgsqlCommand(sql, connection) { CommandTimeout = FactCommandTimeoutSeconds };
                 cmd.Parameters.AddWithValue(context.ServerId);
                 cmd.Parameters.AddWithValue(AsNaive(context.TimeRangeStart));
                 cmd.Parameters.AddWithValue(AsNaive(context.TimeRangeEnd));
@@ -370,7 +393,12 @@ ORDER BY w.collection_time";
                         ConfiguredBytes: reader.IsDBNull(5) ? null : reader.GetInt64(5),
                         BuffersBytes: reader.IsDBNull(6) ? null : reader.GetInt64(6)));
                 }
+
+                if (samples.Count > 0) break;
+                fromHostStats = true;
             }
+
+            fromHostStats = fromHostStats && samples.Count > 0;
 
             /* Engine off the registry fact emitted first in the pass (emission order: Metadata before everything), through
                MonitoredEngineKind — never a column's presence (#2530). Null when the registry fact is absent: unknown. */
@@ -401,6 +429,9 @@ ORDER BY w.collection_time";
             }
 
             EmitMemoryFacts(context, facts, SummariseHostMemory(samples, PgTargetScorer.HostMemoryPressureSustainSamples), terms, snapshotAgeSeconds, isAurora);
+            if (fromHostStats)
+                foreach (var f in facts)
+                    if (f.Key == PgTargetFactKeys.HostMemoryPressure) f.Metadata[PgTargetScorer.HostSourceKey] = 1;
         }
         catch (Exception ex) when (!AnalysisShutdown.IsExpectedAbandon(ex, context.CancellationToken))
         {

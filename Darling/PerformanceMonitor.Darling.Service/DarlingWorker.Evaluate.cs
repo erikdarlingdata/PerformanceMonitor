@@ -775,8 +775,15 @@ public sealed partial class DarlingWorker
                five-minute collector, so roughly five samples arrive together; counting only the newest
                would discard four in five and make CpuBreachSamples take three batches (~15 minutes)
                instead of three minutes. See DarlingPgCpuUtilizationReader.GetSamplesSinceAsync. */
-            var samples = await DarlingPgCpuUtilizationReader.GetSamplesSinceAsync(
-                _postgres, runtime.ServerId, priorRecord.LastObservedSampleUtc, now, cancellationToken);
+            /* #12100: a self-hosted target has no Performance Insights rows. Its host CPU comes from pg_host_stats (the system_stats
+               extension), read into the same sample shape: the host's busy percent is a share of every processor it has, so it stands in
+               the capacity column and the gate thresholds it as it does an ACU percent. Aurora keeps pg_cpu_utilization. */
+            var hostCpu = !runtime.Target.IsAurora;
+            var samples = hostCpu
+                ? await DarlingPgHostStatsReader.GetCpuSamplesSinceAsync(
+                    _postgres, runtime.ServerId, priorRecord.LastObservedSampleUtc, now, cancellationToken)
+                : await DarlingPgCpuUtilizationReader.GetSamplesSinceAsync(
+                    _postgres, runtime.ServerId, priorRecord.LastObservedSampleUtc, now, cancellationToken);
             readClock.Restart();
 
             var record = priorRecord;
@@ -913,10 +920,19 @@ public sealed partial class DarlingWorker
                not leave the reminder firing forever on an hours-old reading. */
             if (lastCounted is null && record.State.Firing)
             {
-                var standing = await DarlingPgCpuUtilizationReader.GetLatestAsync(
-                    _postgres, runtime.ServerId, now, cancellationToken);
+                var standing = hostCpu
+                    ? null
+                    : await DarlingPgCpuUtilizationReader.GetLatestAsync(_postgres, runtime.ServerId, now, cancellationToken);
+                var standingHost = hostCpu
+                    ? await DarlingPgHostStatsReader.GetLatestCpuAsync(_postgres, runtime.ServerId, now, cancellationToken)
+                    : null;
                 readClock.Restart();
-                if (standing is not null)
+                if (standingHost is not null)
+                {
+                    lastCapacityPercent = standingHost.AcuUtilizationPercent;
+                    lastCounted = standingHost;
+                }
+                else if (standing is not null)
                 {
                     lastCapacityPercent = FleetCpuProvenance.CpuBandInputPercent(
                         standing.CpuPercent, standing.AcuUtilizationPercent, FleetCpuSource.PerformanceInsights);
@@ -996,7 +1012,11 @@ public sealed partial class DarlingWorker
                            #3282's: without it a reader cannot tell this from the single-sample alert that
                            used to arrive here, and "it has been this way for three samples" is most of
                            what makes the message worth acting on. */
-                        DetailText: lastCapacityPercent.HasValue
+                        DetailText: hostCpu
+                            ? $"  Host CPU: {reading.CpuPercent:F0}% busy across every processor (system_stats, a short two-sample reading)\n"
+                                + $"  Threshold: {alertSettings.CpuThresholdPercent}%\n"
+                                + $"  Sustained: {AlertEngine.CpuBreachSamples} consecutive samples"
+                            : lastCapacityPercent.HasValue
                             ? $"  Capacity: {lastCapacityPercent.Value:F0}% {FleetCpuProvenance.CapacityDenominator}\n"
                                 + allocation
                                 + $"  Instance CPU: {reading.CpuPercent:F0}% of currently allocated capacity (also at or over the threshold)\n"
@@ -1010,7 +1030,9 @@ public sealed partial class DarlingWorker
                         NumericThresholdValue: alertSettings.CpuThresholdPercent,
                         Muted: mute.Muted, Hold: mute.Hold,
                         Severity: grade,
-                        ShortMessage: lastCapacityPercent.HasValue
+                        ShortMessage: hostCpu
+                            ? $"Host CPU at {reading.CpuPercent:F0}% (threshold: {alertSettings.CpuThresholdPercent}%)"
+                            : lastCapacityPercent.HasValue
                             ? $"Capacity at {lastCapacityPercent.Value:F0}% {FleetCpuProvenance.CapacityDenominator} "
                                 + $"(threshold: {alertSettings.CpuThresholdPercent}%)"
                             : $"Instance CPU at {reading.CpuPercent:F0}% (threshold: {alertSettings.CpuThresholdPercent}%)"),
