@@ -74,7 +74,10 @@ public static class DarlingPgStatementReader
         double? MeanExecTimeMs = null,
         /* #12054: the execution time (milliseconds) of the intervals the JIT time was differenced over, the denominator of the JIT share. Equals
            TotalExecTimeMs when every sample carried JIT figures, smaller when the window straddles V369 or an older build's rows. NULL with JitTimeMs. */
-        long? JitMeasuredExecTimeMs = null);
+        long? JitMeasuredExecTimeMs = null,
+        /* #12050: the first 16 bytes of the sha256 of the statement text, as a UUID string (PgStatementFingerprint), the key that matches across databases and servers where
+           queryid does not. NULL when the text is not stored yet or the sensitive filter withheld it (a shared placeholder must not group). */
+        string? StatementFingerprint = null);
 
     /// <summary>
     /// One page of the top-queries read, plus the denominator its shares are taken over.
@@ -459,7 +462,9 @@ public static class DarlingPgStatementReader
             ranked.jit_functions,
             ranked.stddev_exec_time_ms,
             ranked.mean_exec_time_ms,
-            ranked.jit_measured_exec_time_ms
+            ranked.jit_measured_exec_time_ms,
+            /* #12050: NULL until the text fetch stores the statement, and for a statement the sensitive filter withholds. */
+            txt.statement_fingerprint::text AS statement_fingerprint
         FROM ranked
         LEFT JOIN collect.pg_statement_text AS txt
                ON  txt.server_id = $1
@@ -540,10 +545,134 @@ public static class DarlingPgStatementReader
                 reader.IsDBNull(19) ? null : reader.GetInt64(19),
                 reader.IsDBNull(20) ? null : reader.GetDouble(20),
                 reader.IsDBNull(21) ? null : reader.GetDouble(21),
-                reader.IsDBNull(22) ? null : reader.GetInt64(22)));
+                reader.IsDBNull(22) ? null : reader.GetInt64(22),
+                /* #12050: NULL until the text fetch stores the statement, and for a statement the sensitive filter withholds. */
+                reader.IsDBNull(23) ? null : reader.GetString(23)));
         }
 
         return new PgTopQueriesPage(rows, windowTotalExecTimeMs);
+    }
+
+    /// <summary>
+    /// #12050: one statement fingerprint summed across the databases of one server. <c>DatabaseCount</c> is the databases that ran it in the window. The
+    /// fastest and slowest mean are over the databases with at least <see cref="PgFingerprintSignal.MinCalls"/> calls (NULL when fewer than two such
+    /// databases), so a database that ran it once cannot set the spread.
+    /// </summary>
+    public sealed record PgFingerprintGroupRow(
+        string StatementFingerprint, int DatabaseCount, long Calls, long TotalExecTimeMs, long RowsReturned, double MaxExecTimeMs,
+        bool IsServiceStatement, double? FastestMeanMs, double? SlowestMeanMs, string? QueryText);
+
+    /// <summary>The grouped page, the window's whole execution time (every statement, with or without a fingerprint) and the part of it with no fingerprint.</summary>
+    public sealed record PgFingerprintGroupPage(List<PgFingerprintGroupRow> Rows, long WindowTotalExecTimeMs, long NoFingerprintExecTimeMs);
+
+    /// <summary>
+    /// #12050: the top-queries read grouped by fingerprint. $1 server_id, $2/$3 window (naive UTC), $4 row cap, $5 the calls a database needs to count in the spread (<see cref="PgFingerprintSignal.MinCalls"/>). Sums the stored deltas only (calls, time,
+    /// rows), the same columns the default read sums, so a figure matches the default read's sum over the same queryids. No block or WAL figures:
+    /// those need the per-series differencing the default read does. Statements with no fingerprint rank in no row. <c>window_total_exec_time_ms</c> is
+    /// the whole window and <c>no_fingerprint_exec_time_ms</c> the part of it with no fingerprint. The statement text is one primary key lookup per
+    /// returned row, through a queryid the group carries.
+    /// </summary>
+    public const string PgTopFingerprintsSql = $"""
+        WITH per_db AS (
+            SELECT
+                t.statement_fingerprint AS statement_fingerprint,
+                differenced.database_id AS database_id,
+                CAST(SUM(differenced.delta_calls) AS bigint) AS calls,
+                CAST(SUM(differenced.delta_total_exec_time_ms) AS bigint) AS total_ms,
+                CAST(SUM(differenced.delta_rows) AS bigint) AS rows_returned,
+                MAX(differenced.max_exec_time_ms) AS max_ms,
+                MIN(differenced.queryid) AS any_queryid,
+                {IsServiceStatementSql} AS is_service
+            FROM (SELECT queryid, database_id, user_id, delta_calls, delta_total_exec_time_ms, delta_rows, max_exec_time_ms
+                  FROM pg_statement_stats
+                  WHERE server_id = $1
+                  AND   collection_time > $2
+                  AND   collection_time <= $3) AS differenced
+            LEFT JOIN collect.pg_statement_text AS t
+                   ON  t.server_id = $1
+                   AND t.queryid = differenced.queryid
+            GROUP BY t.statement_fingerprint, differenced.database_id
+            HAVING SUM(differenced.delta_total_exec_time_ms) > 0
+        ),
+        totals AS (
+            SELECT
+                CAST(coalesce(SUM(total_ms), 0) AS bigint) AS window_total_exec_time_ms,
+                CAST(coalesce(SUM(total_ms) FILTER (WHERE statement_fingerprint IS NULL), 0) AS bigint) AS no_fingerprint_exec_time_ms
+            FROM per_db
+        ),
+        grouped AS (
+            SELECT
+                statement_fingerprint,
+                CAST(COUNT(*) AS integer) AS database_count,
+                CAST(SUM(calls) AS bigint) AS calls,
+                CAST(SUM(total_ms) AS bigint) AS total_exec_time_ms,
+                CAST(SUM(rows_returned) AS bigint) AS rows_returned,
+                MAX(max_ms) AS max_exec_time_ms,
+                bool_and(is_service) AS is_service_statement,
+                MIN(CAST(total_ms AS double precision) / calls) FILTER (WHERE calls >= $5) AS fastest_mean_ms,
+                MAX(CAST(total_ms AS double precision) / calls) FILTER (WHERE calls >= $5) AS slowest_mean_ms,
+                COUNT(*) FILTER (WHERE calls >= $5) AS compared,
+                MIN(any_queryid) AS any_queryid
+            FROM per_db
+            WHERE statement_fingerprint IS NOT NULL
+            GROUP BY statement_fingerprint
+            ORDER BY SUM(total_ms) DESC
+            LIMIT $4
+        )
+        SELECT
+            grouped.statement_fingerprint::text AS statement_fingerprint,
+            grouped.database_count,
+            grouped.calls,
+            grouped.total_exec_time_ms,
+            grouped.rows_returned,
+            grouped.max_exec_time_ms,
+            grouped.is_service_statement,
+            CASE WHEN grouped.compared >= 2 THEN grouped.fastest_mean_ms END,
+            CASE WHEN grouped.compared >= 2 THEN grouped.slowest_mean_ms END,
+            txt.query_text,
+            totals.window_total_exec_time_ms,
+            totals.no_fingerprint_exec_time_ms
+        FROM grouped
+        CROSS JOIN totals
+        LEFT JOIN collect.pg_statement_text AS txt
+               ON  txt.server_id = $1
+               AND txt.queryid = grouped.any_queryid
+        ORDER BY grouped.total_exec_time_ms DESC
+        """;
+
+    /// <summary>#12050: the page for <see cref="PgTopFingerprintsSql"/>, <paramref name="limit"/> fingerprints, heaviest first. Empty when none ranks.</summary>
+    public static async Task<PgFingerprintGroupPage> GetPgTopFingerprintsPageAsync(
+        NpgsqlDataSource postgres, int serverId, DateTime startUtc, DateTime endUtc, int limit,
+        CancellationToken cancellationToken = default)
+    {
+        var rows = new List<PgFingerprintGroupRow>();
+        long windowTotal = 0, noFingerprint = 0;
+        await using var command = postgres.CreateCommand(PgTopFingerprintsSql);
+        command.CommandTimeout = StorageCommandDeadlines.McpReadSeconds;
+        command.Parameters.AddWithValue(serverId);
+        command.Parameters.AddWithValue(DateTime.SpecifyKind(startUtc, DateTimeKind.Unspecified));
+        command.Parameters.AddWithValue(DateTime.SpecifyKind(endUtc, DateTimeKind.Unspecified));
+        command.Parameters.AddWithValue(limit);
+        command.Parameters.AddWithValue(PgFingerprintSignal.MinCalls);
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            windowTotal = reader.GetInt64(10);
+            noFingerprint = reader.GetInt64(11);
+            rows.Add(new PgFingerprintGroupRow(
+                reader.GetString(0),
+                reader.GetInt32(1),
+                reader.GetInt64(2),
+                reader.GetInt64(3),
+                reader.GetInt64(4),
+                reader.IsDBNull(5) ? 0 : reader.GetDouble(5),
+                !reader.IsDBNull(6) && reader.GetBoolean(6),
+                reader.IsDBNull(7) ? null : reader.GetDouble(7),
+                reader.IsDBNull(8) ? null : reader.GetDouble(8),
+                reader.IsDBNull(9) ? null : reader.GetString(9)));
+        }
+
+        return new PgFingerprintGroupPage(rows, windowTotal, noFingerprint);
     }
 
     /// <summary>

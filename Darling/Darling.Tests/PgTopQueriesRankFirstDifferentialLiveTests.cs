@@ -250,7 +250,9 @@ public sealed class PgTopQueriesRankFirstDifferentialLiveTests
             CAST(NULL AS bigint) AS jit_functions,
             CAST(NULL AS double precision) AS stddev_exec_time_ms,
             CAST(NULL AS double precision) AS mean_exec_time_ms,
-            CAST(NULL AS bigint) AS jit_measured_exec_time_ms
+            CAST(NULL AS bigint) AS jit_measured_exec_time_ms,
+            /* #12050: the one column added to the old text, so the two statements still return the same columns. */
+            txt.statement_fingerprint::text AS statement_fingerprint
         FROM ranked
         LEFT JOIN collect.pg_statement_text AS txt
                ON  txt.server_id = $1
@@ -502,7 +504,7 @@ public sealed class PgTopQueriesRankFirstDifferentialLiveTests
         await s.RowAsync(93, 1, Start168 - h(1), calls: 5, deltaCalls: 5, deltaMs: 99_000_000, hit: 10, read: 1);
 
         await DarlingMcpTestData.ExecAsync(connection, ct,
-            "INSERT INTO pg_statement_text (server_id, queryid, query_text, first_seen, last_seen) VALUES ($1, 81, 'SELECT service', $2, $2), ($1, 41, 'SELECT widget', $2, $2)",
+            "INSERT INTO pg_statement_text (server_id, queryid, query_text, first_seen, last_seen, statement_fingerprint) VALUES ($1, 81, 'SELECT service', $2, $2, NULL), ($1, 41, 'SELECT widget', $2, $2, 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa')",
             ServerId, DarlingMcpTestData.Naive(End));
         await DarlingMcpTestData.ExecAsync(connection, ct,
             "UPDATE pg_statement_text SET own_entries = '[{\"u\":10,\"d\":1}]'::jsonb WHERE server_id = $1 AND queryid = 81", ServerId);

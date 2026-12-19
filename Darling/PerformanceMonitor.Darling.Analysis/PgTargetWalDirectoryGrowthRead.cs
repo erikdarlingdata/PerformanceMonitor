@@ -75,7 +75,7 @@ public sealed partial class PgTargetFactCollector
     /// <summary>
     /// #12097: <c>PG_WAL_DIRECTORY_GROWTH</c>. Reads the stored <c>pg_disk_usage</c> snapshots of the last <see cref="PgTargetWalDirectoryGrowthFinding.WindowHours"/>
     /// hours ending at the analysis window's end through <see cref="DarlingPgDiskUsageReader"/> and emits one fact when the directory grew past the bars. No snapshot
-    /// (an Aurora target, a collector that has not run, a pre-V371 store) emits nothing.
+    /// (an Aurora target, a collector that has not run, a pre-V372 store) emits nothing.
     /// </summary>
     private async Task ReadWalDirectoryGrowthFactAsync(AnalysisContext context, List<Fact> facts)
     {

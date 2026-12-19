@@ -782,6 +782,9 @@ internal static class PgDisplay
         /// database it ran in, and two rows with the same statement text are not a duplicate.</summary>
         public string DatabaseId { get; init; } = "";
 
+        /// <summary>#12050: the first 16 bytes of the sha256 of the normalized text, the same in every database and on every server. Blank where the text is withheld or not stored yet.</summary>
+        public string StatementFingerprint { get; init; } = "";
+
         public string Calls { get; init; } = "";
         public string TotalExecTimeMs { get; init; } = "";
         public string AvgExecTimeMs { get; init; } = "";
@@ -838,6 +841,7 @@ internal static class PgDisplay
         QueryId = row.QueryId.ToString(CultureInfo.InvariantCulture),
         /* #7731: the name, else "database <id>" with no thousands separator on the id (an oid is an identifier, not a count). */
         DatabaseId = row.DatabaseName ?? string.Create(CultureInfo.InvariantCulture, $"database {row.DatabaseId}"),
+        StatementFingerprint = row.StatementFingerprint ?? string.Empty,
         Calls = Count(row.Calls),
         TotalExecTimeMs = Count(row.TotalExecTimeMs),
         AvgExecTimeMs = row.Calls <= 0
@@ -888,6 +892,75 @@ internal static class PgDisplay
         JitFunctionsSort = row.JitFunctions is { } jitFunctionsSort ? Raw(jitFunctionsSort) : null,
         StddevExecTimeMsSort = row.StddevExecTimeMs,
     };
+
+    /// <summary>#12050: one row of the "By statement" grid, a statement fingerprint summed over the server's databases (the web twin is <c>group_by=fingerprint</c>).</summary>
+    internal sealed class StatementFingerprintRow
+    {
+        public string Fingerprint { get; init; } = "";
+        public string DatabaseCount { get; init; } = "";
+        public string Calls { get; init; } = "";
+        public string TotalExecTimeMs { get; init; } = "";
+        public string AvgExecTimeMs { get; init; } = "";
+        public double MaxExecTimeMs { get; init; }
+        public string PctOfTime { get; init; } = "";
+        public string RowsReturned { get; init; } = "";
+        /// <summary>The databases with enough calls to count (<see cref="PgFingerprintSignal.MinCalls"/>), blank with fewer than two of them.</summary>
+        public string FastestDatabaseAvg { get; init; } = "";
+        public string SlowestDatabaseAvg { get; init; } = "";
+        public string SlowestToFastest { get; init; } = "";
+        public string QueryText { get; init; } = "";
+        public long? CallsSort { get; init; }
+        public long? TotalExecTimeMsSort { get; init; }
+        public double? AvgExecTimeMsSort { get; init; }
+        public double? PctOfTimeSort { get; init; }
+        public long? RowsReturnedSort { get; init; }
+        public double? SlowestToFastestSort { get; init; }
+    }
+
+    internal static List<StatementFingerprintRow> StatementFingerprints(DarlingPgStatementReader.PgFingerprintGroupPage page) =>
+        page.Rows.Select(row => StatementFingerprint(row, page.WindowTotalExecTimeMs)).ToList();
+
+    internal static StatementFingerprintRow StatementFingerprint(DarlingPgStatementReader.PgFingerprintGroupRow row, long windowTotalMs)
+    {
+        /* The spread is blank, not 0 and not 1, when fewer than two databases ran the statement enough times to compare: the same rule as the web read's null. */
+        var spread = row.FastestMeanMs is > 0 && row.SlowestMeanMs is { } slowest ? slowest / row.FastestMeanMs.Value : (double?)null;
+        return new StatementFingerprintRow
+        {
+            Fingerprint = row.StatementFingerprint,
+            DatabaseCount = Count(row.DatabaseCount),
+            Calls = Count(row.Calls),
+            TotalExecTimeMs = Count(row.TotalExecTimeMs),
+            AvgExecTimeMs = row.Calls <= 0
+                ? NotApplicableText
+                : string.Create(CultureInfo.CurrentCulture, $"{row.TotalExecTimeMs / (double)row.Calls:N1}"),
+            MaxExecTimeMs = Math.Round(row.MaxExecTimeMs, 1),
+            PctOfTime = Percent(row.TotalExecTimeMs, windowTotalMs),
+            RowsReturned = Count(row.RowsReturned),
+            FastestDatabaseAvg = row.FastestMeanMs is { } fast ? string.Create(CultureInfo.CurrentCulture, $"{fast:N1}") : string.Empty,
+            SlowestDatabaseAvg = row.SlowestMeanMs is { } slow ? string.Create(CultureInfo.CurrentCulture, $"{slow:N1}") : string.Empty,
+            SlowestToFastest = spread is { } x ? string.Create(CultureInfo.CurrentCulture, $"{x:N1}x") : string.Empty,
+            QueryText = row.IsServiceStatement
+                ? "[Performance Monitor's own statement] " + row.QueryText
+                : row.QueryText ?? "(statement text not captured yet)",
+            CallsSort = Raw(row.Calls),
+            TotalExecTimeMsSort = Raw(row.TotalExecTimeMs),
+            AvgExecTimeMsSort = row.Calls <= 0 ? null : row.TotalExecTimeMs / (double)row.Calls,
+            PctOfTimeSort = PercentValue(row.TotalExecTimeMs, windowTotalMs),
+            RowsReturnedSort = Raw(row.RowsReturned),
+            SlowestToFastestSort = spread,
+        };
+    }
+
+    /// <summary>
+    /// #12050: what the "By statement" grid says when it has no rows. Null when it has rows. When per-query rows exist but none carries a fingerprint
+    /// (the text is withheld by the sensitive filter or not stored yet), the grid is empty for that reason and the note says it and names the way back.
+    /// </summary>
+    internal static string? StatementFingerprintEmptyNote(DarlingPgStatementReader.PgFingerprintGroupPage page, int perQueryRowCount) =>
+        page.Rows.Count > 0
+            ? null
+            : perQueryRowCount > 0
+                ? "No statement with a fingerprint ran in this window: every statement's text is withheld by the sensitive filter or not stored yet (text is fetched hourly). Untick By statement to see them by query ID."
+                : null;
 
     internal sealed class DatabaseRow
     {

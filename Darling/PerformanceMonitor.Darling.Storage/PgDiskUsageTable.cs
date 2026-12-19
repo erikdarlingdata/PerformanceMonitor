@@ -9,7 +9,7 @@
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// V371 (#12096, #12097): <c>collect.pg_disk_usage</c>, one row per PostgreSQL server per five-minute snapshot with the WAL archiver's counters and backlog and the
+/// V372 (#12096, #12097): <c>collect.pg_disk_usage</c>, one row per PostgreSQL server per five-minute snapshot with the WAL archiver's counters and backlog and the
 /// size of what PostgreSQL itself keeps on disk (<c>pg_wal</c>, temp files, the log directory, tablespaces). A new empty table and its (server, time) index,
 /// nothing scanned and no existing table altered. An older build never reads or writes it, so a rollback reads nothing differently. The text of the CREATE is
 /// what <c>PgSchemaGenerator</c> emits from the collector's payload columns, which <c>PgSchemaGeneratorTests.EveryPostgresRung_IsIdenticalToTheGeneratedSchema</c> asserts.
@@ -17,7 +17,7 @@ namespace PerformanceMonitor.Darling.Storage;
 public static class PgDiskUsageTable
 {
     /// <summary>The store schema version that has <see cref="TableName"/>.</summary>
-    public const int Version = 371;
+    public const int Version = 372;
 
     public const string TableName = "pg_disk_usage";
 

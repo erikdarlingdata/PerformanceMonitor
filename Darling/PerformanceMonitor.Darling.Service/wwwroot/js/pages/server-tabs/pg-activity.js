@@ -7,9 +7,10 @@
  */
 
 import { fmtMs, el, disclosure, trendSubject } from "../../util.js";
-import { detailColumn, firstSentence, spillWord, cacheWord, rollbackWord } from "../../pg-grid-text.js";
+import { detailColumn, firstSentence, spillWord, cacheWord, rollbackWord, evictionNoteShort } from "../../pg-grid-text.js";
 import { plainText } from "../../plain-text.js";
-import { codeDisclosure, listCell, pgQueryIdText } from "./shared.js";
+import { setPanelSignal, getPanelSignal } from "../../panels.js";
+import { codeDisclosure, listCell, pgQueryIdText, fanout, pickerControl } from "./shared.js";
 
 /**
  * A duration cell that honours the PostgreSQL collectors' −1 "not applicable" sentinel.
@@ -414,6 +415,8 @@ export const PG_LOGGING_AUDIT_COLUMNS = [
 export const PG_TOP_QUERY_COLUMNS = [
   { key: "database_name", label: "Database" },
   { key: "queryid", label: "Query ID", mono: true },
+  /* #12050: the first 16 bytes of the sha256 of the normalized text, the same in every database and on every server. Null where the text is withheld or not stored yet. */
+  { key: "statement_fingerprint", label: "Fingerprint", mono: true },
   { key: "query_text", label: "Query", wrap: true, valueList: false, cellClass: () => "query-cell", render: (row) => codeDisclosure(row.service_statement && row.query_text ? "[Performance Monitor's own statement] " + row.query_text : row.query_text) },
   { key: "calls", label: "Calls", format: "int" },
   { key: "total_exec_time_ms", label: "Total", format: "ms" },
@@ -427,6 +430,88 @@ export const PG_TOP_QUERY_COLUMNS = [
   { key: "wal_bytes", label: "WAL", format: "bytes", hideWhenZero: true },
   { key: "max_exec_peakmem_bytes", label: "Peak Mem", format: "bytes", hideWhenZero: true },
 ];
+
+/* #12050: the "By statement" grid (get_pg_top_queries with group_by=fingerprint): one row per statement fingerprint, summed over the server's
+   databases. The three spread columns are blank unless two databases ran the statement at least 50 times each. No block or WAL columns: the grouping has none. */
+export const PG_TOP_FINGERPRINT_COLUMNS = [
+  { key: "statement_fingerprint", label: "Fingerprint", mono: true },
+  { key: "database_count", label: "Databases", format: "int" },
+  { key: "query_text", label: "Query", wrap: true, valueList: false, cellClass: () => "query-cell", render: (row) => codeDisclosure(row.service_statement && row.query_text ? "[Performance Monitor's own statement] " + row.query_text : row.query_text) },
+  { key: "calls", label: "Calls", format: "int" },
+  { key: "total_exec_time_ms", label: "Total", format: "ms" },
+  { key: "avg_exec_time_ms", label: "Avg", format: "ms" },
+  { key: "max_exec_time_ms", label: "Max (all time)", format: "ms" },
+  { key: "pct_of_total_time", label: "% of Time", format: "num1" },
+  { key: "rows_returned", label: "Rows", format: "int" },
+  { key: "fastest_database_mean_exec_time_ms", label: "Fastest Database Avg", format: "ms" },
+  { key: "slowest_database_mean_exec_time_ms", label: "Slowest Database Avg", format: "ms" },
+  { key: "slowest_to_fastest_x", label: "Slowest / Fastest", format: "num1" },
+];
+
+/* #12050: the pick, at MODULE scope so the 60 s rebuild of the tab (a new panel every time) keeps it. Off by default, so the grid is the per-query one. */
+let pgTopByStatement = false;
+
+/**
+ * The Statement Evictions tile and the Top Query Shapes grid over one `read` (get_pg_top_queries, named by the tab so its registry lists it), with a "By statement" switch on the grid. Off
+ * reads the default per-query rows. On sends group_by=fingerprint and draws the grouped columns. Both answers carry `queries` and `evictions`, so the
+ * tile and the note read the same keys either way. Returns the two panels. A pick builds two new ones and puts them where the old ones are, so
+ * the tab holds the same two siblings as before the switch existed. Each draw aborts the read before it (the same shape as tagFilteredCard).
+ */
+export function pgTopQueryPanels(read, server, ctx) {
+  let current = [];
+  let drawing = null;
+  /* The tab's signal, taken once: a pick comes long after the build, when the page's signal is no longer the one being set. */
+  const outer = getPanelSignal();
+  const build = () => {
+    if (drawing) drawing.abort();
+    const mine = new AbortController();
+    drawing = mine;
+    if (outer) outer.addEventListener("abort", () => mine.abort(), { once: true });
+    const prior = getPanelSignal();
+    setPanelSignal(mine.signal);
+    const byStatement = pgTopByStatement;
+    const control = pickerControl(
+      "Group by",
+      [{ value: "query", label: "Query" }, { value: "statement", label: "By statement" }],
+      (value) => {
+        pgTopByStatement = value === "statement";
+        redraw();
+      },
+      byStatement ? "statement" : "query"
+    );
+    const panels = fanout(read, { server, hours: ctx.hours, limit: 20, ...(byStatement ? { group_by: "fingerprint" } : {}) }, [
+      {
+        title: "Statement Evictions",
+        emptyLine: "No query statistics were stored for this server in this window.",
+        subtitle: ctx.label + ", pg_stat_statements passes",
+        viz: "stat",
+        stats: PG_EVICTION_STATS,
+        span: 1,
+        emptyText: "No eviction figures: the extension's eviction counter was not read in this window.",
+      },
+      {
+        title: "Top Query Shapes",
+        subtitle: ctx.label + (byStatement ? ", by total execution time, one row per statement across databases" : ", by total execution time"),
+        viz: "table",
+        rowsKey: "queries",
+        columns: byStatement ? PG_TOP_FINGERPRINT_COLUMNS : PG_TOP_QUERY_COLUMNS,
+        emptyText: "No query statistics in this window.",
+        noteKey: "evictions.note",
+        noteShort: evictionNoteShort,
+        control,
+      },
+    ]);
+    setPanelSignal(prior);
+    return panels;
+  };
+  const redraw = () => {
+    const next = build();
+    current.forEach((old, i) => old.replaceWith(next[i]));
+    current = next;
+  };
+  current = build();
+  return current;
+}
 
 export const PG_BLOCKING_CHAIN_COLUMNS = [
   { key: "captured_at", label: "When", format: "time" },

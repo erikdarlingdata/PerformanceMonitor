@@ -480,17 +480,20 @@ DO UPDATE SET state_value = EXCLUDED.state_value, updated_at = EXCLUDED.updated_
     /// across a fleet. Cheap to keep, expensive to rediscover.</para>
     /// </summary>
     public static readonly string UpsertSql = @"INSERT INTO collect.pg_statement_text
-    (server_id, queryid, query_text, first_seen, last_seen, own_entries)
-SELECT x.server_id, x.queryid, x.query_text, x.stamped, x.stamped, x.own_entries
+    (server_id, queryid, query_text, first_seen, last_seen, own_entries, statement_fingerprint)
+SELECT x.server_id, x.queryid, x.query_text, x.stamped, x.stamped, x.own_entries, x.statement_fingerprint
 FROM (
     SELECT batch.server_id, batch.queryid, batch.query_text, batch.stamped,
+           /* #12050 (V371): the sha256 of the text with comments removed, NULL for the withheld placeholder. A stored NULL on a real text is filled here by the next fetch. */
+           " + PgStatementFingerprint.Expression("batch.query_text") + @" AS statement_fingerprint,
            (SELECT jsonb_agg(DISTINCT e.entry)
             FROM (SELECT jsonb_array_elements(batch.own_entries::jsonb) AS entry
                   UNION ALL
                   SELECT k.entry FROM jsonb_array_elements(stored.own_entries) AS k(entry)
                   WHERE batch.candidates::jsonb @> jsonb_build_array(k.entry)) AS e) AS own_entries,
            stored.queryid AS stored_queryid, stored.query_text AS stored_text,
-           stored.own_entries AS stored_own_entries, stored.last_seen AS stored_last_seen
+           stored.own_entries AS stored_own_entries, stored.last_seen AS stored_last_seen,
+           stored.statement_fingerprint AS stored_fingerprint
     FROM unnest($1::integer[], $2::bigint[], $3::text[], $4::timestamp[], $5::text[], $6::text[])
          AS batch(server_id, queryid, query_text, stamped, own_entries, candidates)
     LEFT JOIN collect.pg_statement_text AS stored
@@ -499,15 +502,18 @@ FROM (
 WHERE x.stored_queryid IS NULL
    OR x.query_text IS DISTINCT FROM x.stored_text
    OR x.own_entries IS DISTINCT FROM x.stored_own_entries
+   OR x.statement_fingerprint IS DISTINCT FROM x.stored_fingerprint
    OR x.stored_last_seen < x.stamped - " + PayloadDimensions.LastSeenRefreshGuardInterval + @"
 ORDER BY server_id, queryid
 ON CONFLICT (server_id, queryid) DO UPDATE SET
     query_text = EXCLUDED.query_text,
     own_entries = EXCLUDED.own_entries,
+    statement_fingerprint = EXCLUDED.statement_fingerprint,
     last_seen = EXCLUDED.last_seen
 WHERE EXCLUDED.last_seen >= pg_statement_text.last_seen
 AND   (pg_statement_text.query_text IS DISTINCT FROM EXCLUDED.query_text
        OR pg_statement_text.own_entries IS DISTINCT FROM EXCLUDED.own_entries
+       OR pg_statement_text.statement_fingerprint IS DISTINCT FROM EXCLUDED.statement_fingerprint
        OR pg_statement_text.last_seen < EXCLUDED.last_seen - " + PayloadDimensions.LastSeenRefreshGuardInterval + @")";
 
     /// <summary>
