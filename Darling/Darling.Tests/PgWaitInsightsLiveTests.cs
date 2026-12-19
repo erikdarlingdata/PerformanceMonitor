@@ -95,10 +95,10 @@ public sealed class PgWaitInsightsLiveTests
             {
                 AlignedStartTime = request.StartTime,
                 AlignedEndTime = AlignedEnd,
-                PartitionKeys = new List<PiModel.ResponseResourceMetricKey>
+                PartitionKeys = new List<PiModel.ResponsePartitionKey>
                 {
-                    new() { Dimensions = new Dictionary<string, string> { ["db.wait_event.name"] = "DataFileRead", ["db.wait_event.type"] = "IO" } },
-                    new() { Dimensions = new Dictionary<string, string> { ["db.wait_event.name"] = "CPU", ["db.wait_event.type"] = "CPU" } },
+                    new PiModel.ResponsePartitionKey { Dimensions = new Dictionary<string, string> { ["db.wait_event.name"] = "DataFileRead", ["db.wait_event.type"] = "IO" } },
+                    new PiModel.ResponsePartitionKey { Dimensions = new Dictionary<string, string> { ["db.wait_event.name"] = "CPU", ["db.wait_event.type"] = "CPU" } },
                 },
                 Keys = new List<PiModel.DimensionKeyDescription>
                 {

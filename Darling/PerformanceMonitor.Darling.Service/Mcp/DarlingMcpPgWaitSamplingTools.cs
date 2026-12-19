@@ -86,6 +86,18 @@ public sealed class DarlingMcpPgWaitSamplingTools
 
         try
         {
+            /* #12055: on an Aurora target Performance Insights samples every second, all the time, so when it has rows in the window it answers and the sampler
+               (one second in thirty) is not read. The two are never added. A window it has no rows for (Performance Insights off, a grant refused, or a target that is
+               not Aurora) leaves the sampler's answer below, which then says what became of Performance Insights. */
+            var insightsPage = await DarlingPgWaitSamplingReader.GetPgWaitInsightsPageAsync(
+                postgres, resolved.ServerId, windowEnd.AddHours(-hours_back), windowEnd, limit + 1, cancellationToken);
+            if (insightsPage.Rows.Count > 0)
+            {
+                return BuildInsightsJson(resolved.DisplayName, hours_back, insightsPage, limit, full_text);
+            }
+
+            var insightsNote = InsightsNote(await DarlingRuntimePrecondition.LatestStatusAsync(postgres, resolved.ServerId, "pg_wait_insights", cancellationToken));
+
             /* #3541 A7: the caller's limit + 1 as the fetch, the extra row as the observed truncation
                signal - and the window's sample count rides on the same statement, so the shares below
                have a denominator the cap cannot shrink. */
@@ -150,7 +162,7 @@ public sealed class DarlingMcpPgWaitSamplingTools
             var windowStart = windowEnd.AddHours(-hours_back);
             var notice = await DarlingMcpWindowNotice.ReadForToolAsync(
                 postgres, "get_pg_wait_sampling", resolved.ServerName, windowStart, windowEnd, emptyAnswer: false, logger, cancellationToken);
-            return BuildWaitSamplingJson(resolved.DisplayName, hours_back, page, limit, instrument, notice, full_text);
+            return BuildWaitSamplingJson(resolved.DisplayName, hours_back, page, limit, instrument, notice, full_text, insightsNote);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -184,6 +196,55 @@ public sealed class DarlingMcpPgWaitSamplingTools
                 window_end = endText,
                 timeout_seconds = StorageCommandDeadlines.McpReadSeconds,
             });
+    }
+
+    /// <summary>
+    /// #12055: what the sampler's answer says about Performance Insights when that read has no rows: the setup state its newest run recorded, or null when it
+    /// recorded none (not an Aurora target, or no run yet), which claims nothing.
+    /// </summary>
+    internal static string? InsightsNote(string? latestStatus) => latestStatus switch
+    {
+        "PERMISSIONS" => "Performance Insights waits by statement are not read: the monitoring role lacks pi:DescribeDimensionKeys (a grant beside pi:GetResourceMetrics). These are the sampler's rows, one second in thirty.",
+        "EXTENSION_MISSING" => "Performance Insights waits by statement are not read: Performance Insights is off on this instance. These are the sampler's rows, one second in thirty.",
+        _ => null,
+    };
+
+    /// <summary>
+    /// #12055: the Aurora answer from Performance Insights. Each row is one tokenized statement and one wait, with its load in session-seconds (average active
+    /// sessions times seconds) and its share of the window's load. <c>statement_id</c> is Performance Insights' <c>db.sql_tokenized.id</c>, which is not the
+    /// <c>queryid</c> of the sampler's rows and is not joined to it.
+    /// </summary>
+    internal static string BuildInsightsJson(
+        string serverName, int hoursBack, DarlingPgWaitSamplingReader.PgWaitInsightsPage page, int limit, bool fullText)
+    {
+        var truncated = page.Rows.Count > limit;
+        var rows = truncated ? page.Rows.Take(limit).ToList() : page.Rows;
+        var total = page.WindowTotalSessionSeconds;
+
+        return JsonSerializer.Serialize(new
+        {
+            server = serverName,
+            hours_back = hoursBack,
+            source = "performance_insights",
+            waits_returned = rows.Count,
+            truncated,
+            order = "session_seconds_desc",
+            total_session_seconds = Math.Round(total, 3),
+            waits = rows.Select(r => new
+            {
+                statement_id = r.SqlId,
+                statement = fullText ? r.SqlText : McpHelpers.TruncateStatement(r.SqlText, DarlingMcpPgStatementTools.QueryTextPreviewLength),
+                event_type = r.EventType,
+                wait_event = r.Event,
+                session_seconds = Math.Round(r.SessionSeconds, 3),
+                pct_of_load = total > 0 ? Math.Round(r.SessionSeconds / total * 100, 1) : 0,
+            }).ToList(),
+            note = "AWS Performance Insights samples the instance's active sessions every second, all the time, so this sees statements the service's 30-second sampler misses. "
+                 + "session_seconds is average active sessions times the seconds of each collection window, summed over this read's window. "
+                 + "Only the 25 busiest statements of each collection window are kept. The statement is Performance Insights' tokenized text (literals removed) and "
+                 + "statement_id is its db.sql_tokenized.id. It is NOT the queryid that get_pg_top_queries and the sampler use, and the two are not joined. "
+                 + "This read does not add the sampler's rows to these.",
+        });
     }
 
     /// <summary>The instrument token a response echoes (#3604, #7876): the recorded arm when this build knows it,
@@ -235,7 +296,8 @@ public sealed class DarlingMcpPgWaitSamplingTools
         int limit,
         DarlingPgWaitSamplingReader.WaitInstrumentState? instrument = null,
         McpWindowNotice? notice = null,
-        bool fullText = false)
+        bool fullText = false,
+        string? insightsNote = null)
     {
         /* #3604: an unrecognised token is not echoed as an instrument - a future arm this build does not know
            reads as unknown, which is the honest word, rather than as a grain the caller might act on. */
@@ -289,6 +351,9 @@ public sealed class DarlingMcpPgWaitSamplingTools
             order = "samples_desc",
             /* #3604: the grain. Beside the page facts rather than buried in the note, because it changes what
                every number below means and a reader comparing two servers must see it first. */
+            /* #12055: which source answered, and what became of the other one when this is not it. */
+            source = "sampler",
+            performance_insights = insightsNote,
             instrument = instrumentToken,
             instrument_recorded_at = instrument?.RecordedAtUtc,
             instrument_note = instrumentToken switch
