@@ -32,7 +32,7 @@ namespace Darling.Tests;
 /// </summary>
 public sealed class CollectorReadinessPostgresGateLiveTests
 {
-    private static readonly string[] WriterOnly = { "pg_autovacuum_stats", "pg_index_bloat", "pg_index_usage_stats", "pg_table_bloat_stats", "pg_subscription_stats" };
+    private static readonly string[] WriterOnly = { "pg_autovacuum_stats", "pg_autovacuum_workers", "pg_index_bloat", "pg_index_usage_stats", "pg_table_bloat_stats", "pg_subscription_stats" };
 
     private static string? ConnectionString => Environment.GetEnvironmentVariable("DARLING_TEST_PG");
 
