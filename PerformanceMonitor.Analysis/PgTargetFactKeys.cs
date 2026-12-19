@@ -180,6 +180,12 @@ public static class PgTargetFactKeys
     /// is never emitted when the eviction count is unknown. <c>Metadata["max_entries"]</c> carries
     /// <c>pg_stat_statements.max</c> when recorded.</summary>
     public const string ConfigStatStatementsEviction = "CONFIG_PG_STAT_STATEMENTS_EVICTION";
+    /// <summary>#12050: a database of this server runs one statement (one fingerprint, across databases) at least twice as slow, by mean execution
+    /// time, as the median database does, with at least 50 calls on each side. Presence-based like the eviction fact: it exists only when the fleet read
+    /// flags such a database and scores past the 0.5 line (<see cref="PgTargetScorer.SlowerDatabaseSeverity"/>). Value = the worst flagged entry's multiple of the
+    /// median, <c>ObjectName</c> = the statement fingerprint, <c>DatabaseName</c> = the slow database, <c>Metadata</c> = <see cref="SlowerDatabaseFinding"/>'s keys.
+    /// Emitted on <see cref="PgTargetSources.QueriesSource"/> beside the bad actors, because it is a measured symptom of statement timing and not a setting: not a <c>CONFIG_PG_</c> key, so <c>audit_config</c> never projects it, and not an advisory root.</summary>
+    public const string SlowerDatabase = "PG_SLOWER_DATABASE";
     /// <summary>#12052: a sequence, or the integer key column it feeds, is at or past the warning band of
     /// <c>get_pg_sequence_capacity</c> (85 percent used, or under 30 days to exhaustion). Presence-based like the
     /// eviction fact: it exists only when a readable, non-cycling sequence is in that band (Value = 1 warning, 2
