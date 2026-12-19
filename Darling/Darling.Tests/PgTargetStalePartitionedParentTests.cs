@@ -71,6 +71,8 @@ public sealed class PgTargetStalePartitionedParentTests
                 await PlantAsync(connection, at, "drifted_parent", live: 10_000, reltuples: 1_000, threshold: 150, analyzed: true, ct);
                 /* Recently analyzed and matching: not named. */
                 await PlantAsync(connection, at, "fresh_parent", live: 1_020, reltuples: 1_000, threshold: 150, analyzed: true, ct);
+                /* A statistics reset or crash recovery cleared the stamp but the parent keeps the estimate its last ANALYZE left: not never analyzed, and not drifted (#12135 review). */
+                await PlantAsync(connection, at, "stamp_cleared_parent", live: 1_020, reltuples: 1_000, threshold: 150, analyzed: false, ct);
                 /* Drifted for three samples, then analyzed (reltuples catches up): the run ended. */
                 await PlantAsync(connection, at, "cleared_parent", live: 10_000, reltuples: h < 3 ? 1_000 : 10_000, threshold: h < 3 ? 150 : 1_050, analyzed: true, ct,
                     analyzedAt: StampedAnalyze.AddHours(h < 3 ? 0 : 3));

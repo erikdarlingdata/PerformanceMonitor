@@ -283,6 +283,7 @@ samples AS (
         r.*,
         COALESCE(rs.last_reset >= $2, FALSE) AS reset_in_window,
         COALESCE(r.partition_live_tuples > 0 AND r.analyzed_at IS NULL AND r.earlier_stamp IS NULL
+                 AND r.parent_reltuples < 0
                  AND NOT COALESCE(rs.last_reset >= $2, FALSE), FALSE) AS never_analyzed,
         COALESCE(r.partition_live_tuples > 0 AND r.parent_reltuples >= 0 AND r.analyze_threshold >= 0
                  AND NOT COALESCE(rs.last_reset >= $2, FALSE)
