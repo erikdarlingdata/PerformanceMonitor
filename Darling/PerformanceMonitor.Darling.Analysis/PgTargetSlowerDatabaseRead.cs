@@ -37,7 +37,7 @@ public sealed partial class PgTargetFactCollector
             {
                 /* A measured symptom of statement timing, so the source the bad actors use: on the config source the engine would treat it as a
                    setting (a config advisory, filed under "PostgreSQL settings", a standing state to the recurrence labeler). */
-                Source = PgTargetSources.ConfigSource,
+                Source = PgTargetSources.QueriesSource,
                 Key = PgTargetFactKeys.SlowerDatabase,
                 Value = worst.SlowerThanMedianX,
                 ObjectName = worst.Fingerprint,
