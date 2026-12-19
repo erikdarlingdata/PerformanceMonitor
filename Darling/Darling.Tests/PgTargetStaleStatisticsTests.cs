@@ -83,6 +83,9 @@ public sealed class PgTargetStaleStatisticsTests
                 await PlantAsync(connection, at, "just_started", live: 10_000, mods: h >= 3 ? 6_000 : 10, threshold: 1_050, analyzed: true, ct);
             }
 
+            /* #12154: the server's own analyze base, from the config snapshot, rides the fact to the advice. */
+            await PlantAnalyzeBaseAsync(connection, windowStart, "100", ct);
+
             var collector = new PgTargetFactCollector(postgres);
             var context = new AnalysisContext
             {
@@ -110,6 +113,8 @@ public sealed class PgTargetStaleStatisticsTests
             Assert.Equal(4.0, m[PgTargetScorer.BacklogHoursKey], precision: 6);
             Assert.Equal(3, m[PgTargetScorer.StaleStatsTablesKey]);
             Assert.True(m.ContainsKey(PgTargetScorer.StaleStatsHoursSinceAnalyzeKey));
+            Assert.Equal(100, m[PgTargetScorer.AutovacuumAnalyzeBaseKey]);
+            Assert.False(m.ContainsKey(PgTargetScorer.AutovacuumVacuumBaseKey));
 
             /* Ranked by modifications past the line: the two past-line tables first, the never-analyzed table
                (no excess) after them. Three tables, and only these three. */
@@ -127,7 +132,8 @@ public sealed class PgTargetStaleStatisticsTests
             Assert.NotNull(advice);
             Assert.Contains("ANALYZE public.big_stale;", advice!.Remediation, StringComparison.Ordinal);
             Assert.Contains("SHARE UPDATE EXCLUSIVE", advice.Remediation, StringComparison.Ordinal);
-            Assert.Contains("autovacuum_analyze_scale_factor", advice.Remediation, StringComparison.Ordinal);
+            Assert.Contains("autovacuum_analyze_scale_factor = 0.04", advice.Remediation, StringComparison.Ordinal);
+            Assert.Contains("this server's autovacuum_analyze_threshold of 100 rows", advice.Remediation, StringComparison.Ordinal);
 
             bodySucceeded = true;
         }
@@ -395,12 +401,17 @@ public sealed class PgTargetStaleStatisticsTests
     /// base. At 300 and 500 rows with the default base of 50 the old <c>threshold / live / 2</c> suggested 0.133 and
     /// 0.1 (the current factor or higher) while saying it halves it. The factor is worked out from the line less the
     /// base, and a small table gets no scale-factor change.
+    /// #12154: the base is the server's own autovacuum_analyze_threshold when the fact carries it. At 500 on a
+    /// 10,000-row table (line 1,500) the base is a third of the line, so there is no sentence (the default of 50 would
+    /// have halved a factor of 0.145). At 500 on 100,000 rows (line 10,500) the factor is 0.1 and halves to 0.05.
     /// </summary>
     [Theory]
-    [InlineData(300, 80, null)]
-    [InlineData(500, 100, null)]
-    [InlineData(10_000, 1_050, "0.05")]
-    public void TheAdvice_HalvesTheRealScaleFactor_AndSuggestsNothingWhenTheBaseIsMostOfTheLine(long live, long threshold, string? expected)
+    [InlineData(300, 80, null, null)]
+    [InlineData(500, 100, null, null)]
+    [InlineData(10_000, 1_050, null, "0.05")]
+    [InlineData(10_000, 1_500, 500.0, null)]
+    [InlineData(100_000, 10_500, 500.0, "0.05")]
+    public void TheAdvice_HalvesTheRealScaleFactor_AndSuggestsNothingWhenTheBaseIsMostOfTheLine(long live, long threshold, double? serverBase, string? expected)
     {
         var fact = new Fact
         {
@@ -423,6 +434,8 @@ public sealed class PgTargetStaleStatisticsTests
                 [PgTargetScorer.BacklogHoursKey] = 2,
             },
         };
+        if (serverBase is { } configured)
+            fact.Metadata[PgTargetScorer.AutovacuumAnalyzeBaseKey] = configured;
 
         var advice = FactAdvice.Compose(PgTargetFactKeys.StaleStatistics,
             new Dictionary<string, Fact>(StringComparer.Ordinal) { [fact.Key] = fact })!;
@@ -431,10 +444,14 @@ public sealed class PgTargetStaleStatisticsTests
         {
             Assert.DoesNotContain("autovacuum_analyze_scale_factor =", advice.Remediation, StringComparison.Ordinal);
             Assert.Contains("No per-table scale-factor change is indicated", advice.Remediation, StringComparison.Ordinal);
+            if (serverBase is { } skipped)
+                Assert.Contains($"autovacuum_analyze_threshold (this server's {skipped:0})", advice.Remediation, StringComparison.Ordinal);
         }
         else
         {
             Assert.Contains($"autovacuum_analyze_scale_factor = {expected});", advice.Remediation, StringComparison.Ordinal);
+            if (serverBase is { } used)
+                Assert.Contains($"this server's autovacuum_analyze_threshold of {used:0} rows", advice.Remediation, StringComparison.Ordinal);
         }
     }
 
@@ -508,11 +525,26 @@ VALUES ($1, $2, $3, $4, 'appdb', 'public', $5, $6, 0, $7, 0, 1000000, -1, $8, FA
         await command.ExecuteNonQueryAsync(ct);
     }
 
+    private static async Task PlantAnalyzeBaseAsync(NpgsqlConnection connection, DateTime at, string setting, CancellationToken ct)
+    {
+        using var command = new NpgsqlCommand(@"
+INSERT INTO pg_server_config
+    (collection_id, collection_time, server_id, server_name, name, setting, unit, category, context, vartype, source, boot_val, reset_val, sourcefile, sourceline, pending_restart, short_desc)
+VALUES ($1, $2, $3, $4, 'autovacuum_analyze_threshold', $5, NULL, 'Autovacuum', 'sighup', 'integer', 'configuration file', '50', $5, NULL, NULL, false, NULL)", connection);
+        command.Parameters.AddWithValue(CollectionIdGenerator.Next());
+        command.Parameters.AddWithValue(at);
+        command.Parameters.AddWithValue(ServerId);
+        command.Parameters.AddWithValue(ServerName);
+        command.Parameters.AddWithValue(setting);
+        await command.ExecuteNonQueryAsync(ct);
+    }
+
     private static async Task DeleteRowsAsync(NpgsqlConnection connection, CancellationToken ct)
     {
         using var cleanup = new NpgsqlCommand(
             $"DELETE FROM pg_autovacuum_stats WHERE server_id = {ServerId}; " +
             $"DELETE FROM pg_database_stats WHERE server_id = {ServerId}; " +
+            $"DELETE FROM pg_server_config WHERE server_id = {ServerId}; " +
             $"DELETE FROM analysis_findings WHERE server_id = {ServerId}; " +
             $"DELETE FROM analysis_muted WHERE server_id = {ServerId}; " +
             $"DELETE FROM servers WHERE server_id = {ServerId};", connection);

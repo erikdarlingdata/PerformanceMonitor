@@ -131,6 +131,12 @@ public static partial class PgTargetScorer
     /// <summary>Metadata key: the table's own analyze trigger line
     /// (<c>autovacuum_analyze_threshold + autovacuum_analyze_scale_factor × reltuples</c>, reloptions honoured).</summary>
     public const string StaleStatsThresholdKey = "analyze_threshold";
+    /// <summary>Metadata keys (#12154): the server's own <c>autovacuum_vacuum_threshold</c>, <c>autovacuum_analyze_threshold</c> and
+    /// <c>autovacuum_vacuum_insert_threshold</c> from the newest <c>pg_server_config</c> snapshot, the fixed base each trigger line
+    /// starts from. Absent when the snapshot holds no value: the advice then uses the engine default and names it as the default.</summary>
+    public const string AutovacuumVacuumBaseKey = "autovacuum_vacuum_threshold_setting";
+    public const string AutovacuumAnalyzeBaseKey = "autovacuum_analyze_threshold_setting";
+    public const string AutovacuumInsertBaseKey = "autovacuum_vacuum_insert_threshold_setting";
     /// <summary>Metadata key: modifications past the trigger line, floored at 0. The rank the read orders by.</summary>
     public const string StaleStatsExcessKey = "mods_past_threshold";
     /// <summary>Metadata key: 1 when the table holds rows and has no <c>last_analyze</c> and no <c>last_autoanalyze</c>.</summary>

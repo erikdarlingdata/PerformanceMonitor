@@ -626,6 +626,62 @@ LEFT JOIN modal_source AS ms ON true";
         await ReadXminHoldAsync(context, facts, freezeMaxAge);
     }
 
+    /// <summary>The three fixed bases of an autovacuum trigger line, by the <c>pg_server_config</c> setting that holds each and
+    /// the fact metadata key that carries it to the advice (#12154).</summary>
+    private static readonly (string Setting, string Key)[] AutovacuumBaseSettings =
+    [
+        ("autovacuum_vacuum_threshold", PgTargetScorer.AutovacuumVacuumBaseKey),
+        ("autovacuum_analyze_threshold", PgTargetScorer.AutovacuumAnalyzeBaseKey),
+        ("autovacuum_vacuum_insert_threshold", PgTargetScorer.AutovacuumInsertBaseKey),
+    ];
+
+    /// <summary>The server-wide autovacuum bases in the newest config snapshot, by metadata key. The stored line is base + scale ×
+    /// rows with the table's reloptions honoured, so the advice needs the server's own base to work the scale factor out of it
+    /// (#12154). A setting the snapshot does not hold, or holds as a negative (<c>-1</c> turns insert vacuums off), is left out
+    /// and the advice falls back to the engine default and says so. Read before the fact's own reader opens: one connection
+    /// cannot run two commands at once.</summary>
+    private async Task<Dictionary<string, double>> ReadAutovacuumBasesAsync(AnalysisContext context, NpgsqlConnection connection)
+    {
+        var (settings, _) = await ReadWalSettingsAsync(context, connection, PgTargetAutovacuumBasesSql);
+        var bases = new Dictionary<string, double>(StringComparer.Ordinal);
+        foreach (var (setting, key) in AutovacuumBaseSettings)
+        {
+            if (settings.TryGetValue(setting, out var row) && PgSettingValue.ToNumber(row.Setting) is { } value && value >= 0)
+                bases[key] = value;
+        }
+
+        return bases;
+    }
+
+    private static void StampAutovacuumBases(Fact fact, Dictionary<string, double> bases)
+    {
+        foreach (var (key, value) in bases)
+            fact.Metadata[key] = value;
+    }
+
+    /// <summary>#12154: the three autovacuum trigger-line bases, server-wide rows of the newest config snapshot
+    /// (<c>$1</c> server, <c>$2</c> window end, <c>$3</c> the lower bound <see cref="ConfigSnapshotLowerBounds"/> hands it).
+    /// Same shape as <see cref="PgTargetWalSettingsSql"/>.</summary>
+    public const string PgTargetAutovacuumBasesSql = @"
+SELECT
+    c.name,
+    c.setting,
+    c.unit,
+    c.collection_time
+FROM pg_server_config AS c
+WHERE c.server_id = $1
+AND   c.collection_time >= $3
+AND   c.collection_time = (
+          SELECT MAX(collection_time)
+          FROM pg_server_config
+          WHERE server_id = $1
+          AND   collection_time >= $3
+          AND   collection_time <= $2)
+AND   coalesce(c.source, '') NOT IN ('client', 'session', 'override')
+AND   c.database_name IS NULL
+AND   c.role_name IS NULL
+AND   c.name IN ('autovacuum_vacuum_threshold', 'autovacuum_analyze_threshold', 'autovacuum_vacuum_insert_threshold')";
+
     /// <summary>
     /// Emits <c>CONFIG_PG_AUTOVACUUM_DISABLED</c> for the worst table (by ratio to its own line) whose
     /// <c>autovacuum_enabled</c> reloption is off and which has sat past that line for
@@ -648,6 +704,8 @@ LEFT JOIN modal_source AS ms ON true";
         try
         {
             await using var connection = await _postgres.OpenConnectionAsync(StoreSessionNames.AnalysisFacts, context.CancellationToken);
+
+            var bases = await ReadAutovacuumBasesAsync(context, connection);
 
             using var cmd = new NpgsqlCommand(PgTargetAutovacuumDisabledSql, connection) { CommandTimeout = FactCommandTimeoutSeconds };
             cmd.Parameters.AddWithValue(context.ServerId);
@@ -757,7 +815,10 @@ LEFT JOIN modal_source AS ms ON true";
             }
 
             if (fact is not null)
+            {
+                StampAutovacuumBases(fact, bases);
                 facts.Add(fact);
+            }
         }
         catch (Exception ex) when (!AnalysisShutdown.IsExpectedAbandon(ex, context.CancellationToken))
         {
@@ -779,6 +840,8 @@ LEFT JOIN modal_source AS ms ON true";
         try
         {
             await using var connection = await _postgres.OpenConnectionAsync(StoreSessionNames.AnalysisFacts, context.CancellationToken);
+
+            var bases = await ReadAutovacuumBasesAsync(context, connection);
 
             using var cmd = new NpgsqlCommand(PgTargetStaleStatisticsSql, connection) { CommandTimeout = FactCommandTimeoutSeconds };
             cmd.Parameters.AddWithValue(context.ServerId);
@@ -857,7 +920,10 @@ LEFT JOIN modal_source AS ms ON true";
             }
 
             if (fact is not null)
+            {
+                StampAutovacuumBases(fact, bases);
                 facts.Add(fact);
+            }
         }
         catch (Exception ex) when (!AnalysisShutdown.IsExpectedAbandon(ex, context.CancellationToken))
         {
@@ -880,6 +946,8 @@ LEFT JOIN modal_source AS ms ON true";
         try
         {
             await using var connection = await _postgres.OpenConnectionAsync(StoreSessionNames.AnalysisFacts, context.CancellationToken);
+
+            var bases = await ReadAutovacuumBasesAsync(context, connection);
 
             using var cmd = new NpgsqlCommand(PgTargetAutovacuumBacklogSql, connection) { CommandTimeout = FactCommandTimeoutSeconds };
             cmd.Parameters.AddWithValue(context.ServerId);
@@ -1024,6 +1092,7 @@ LEFT JOIN modal_source AS ms ON true";
                     reader.IsDBNull(17) ? 0L : ToInt64(reader.GetValue(17)));
             }
 
+            StampAutovacuumBases(fact, bases);
             facts.Add(fact);
         }
         catch (Exception ex) when (!AnalysisShutdown.IsExpectedAbandon(ex, context.CancellationToken))
