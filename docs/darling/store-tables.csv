@@ -104,6 +104,7 @@ pg_replication_slot_stats,collected,yes,
 pg_replication_stats,collected,yes,
 pg_sequence_capacity,collected,yes,
 pg_server_config,collected,yes,
+pg_subscription_stats,collected,yes,
 pg_session_states,collected,yes,
 pg_statement_stats,collected,yes,
 pg_statement_text,collected,yes,statement text for pg_statement_stats
