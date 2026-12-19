@@ -76,17 +76,17 @@ public static partial class PgTargetAdvice
 
         var days = fact.Value;
         var when = KnobMeta(fact, PgTargetScorer.TlsCertNotAfterUnixKey) is { } unix
-            ? DateTimeOffset.FromUnixTimeSeconds((long)unix).UtcDateTime.ToString("u", System.Globalization.CultureInfo.InvariantCulture)
+            ? System.DateTimeOffset.FromUnixTimeSeconds((long)unix).UtcDateTime.ToString("u", System.Globalization.CultureInfo.InvariantCulture)
             : "an unknown date";
         var span = days <= 0
-            ? $"expired on {when} ({Math.Max(0, (int)Math.Floor(-days))} day(s) ago)"
-            : $"expires on {when}, in {Math.Max(0, (int)Math.Ceiling(days))} day(s)";
+            ? $"expired on {when} ({System.Math.Max(0, (int)System.Math.Floor(-days))} day(s) ago)"
+            : $"expires on {when}, in {System.Math.Max(0, (int)System.Math.Ceiling(days))} day(s)";
         var bars = $"The grade is a warning at {PgTargetScorer.TlsCertWarnDays:0} days or fewer and critical at {PgTargetScorer.TlsCertCriticalDays:0} or fewer and once expired, the bars Darling's own listener certificate uses (chosen, not measured, threshold_lineage = 0).";
 
         return new AdviceBlock(
             Headline: days <= 0
                 ? $"The server's TLS certificate has expired ({when})"
-                : $"The server's TLS certificate expires in {Math.Max(0, (int)Math.Ceiling(days))} day(s) ({when})",
+                : $"The server's TLS certificate expires in {System.Math.Max(0, (int)System.Math.Ceiling(days))} day(s) ({when})",
             Investigation: $"The certificate the server presents to the collector {span}. Past that date every client that verifies the certificate fails to connect. {bars}",
             Remediation: Fix);
     }
