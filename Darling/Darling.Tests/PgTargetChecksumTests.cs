@@ -162,7 +162,7 @@ public sealed class PgTargetChecksumTests
             Assert.Equal(1, stock.Value);
             Assert.Equal(0, stock.Metadata["managed_by_platform"]);
             Assert.Equal(0, stock.Metadata["requires_restart"]);
-            Assert.Equal(PgTargetScorer.ScoreBase(stock), 0.4);
+            Assert.Equal(0.4, PgTargetScorer.ScoreBase(stock));
 
             var block = PgTargetAdvice.Compose(PgTargetFactKeys.PostureDataChecksums, new Dictionary<string, Fact> { [stock.Key] = stock });
             Assert.NotNull(block);
