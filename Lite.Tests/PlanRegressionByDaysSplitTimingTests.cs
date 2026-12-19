@@ -240,6 +240,51 @@ WHERE ts <= TIMESTAMP '{dataEnd}'";
         Assert.Equal(keyed.Rows, fromFiles.Rows);
     }
 
+    private static async Task<List<string>> RowsAsync(DuckDbInitializer store, string sql)
+    {
+        using var readLock = store.AcquireReadLock();
+        using var connection = store.CreateConnection();
+        await connection.OpenAsync(TestContext.Current.CancellationToken);
+        using var cmd = connection.CreateCommand();
+        cmd.CommandText = sql;
+        using var reader = await cmd.ExecuteReaderAsync(TestContext.Current.CancellationToken);
+        var lines = new List<string>();
+        while (await reader.ReadAsync(TestContext.Current.CancellationToken))
+        {
+            lines.Add(string.Join(",", Enumerable.Range(0, reader.FieldCount).Select(i => Convert.ToString(reader.GetValue(i), CultureInfo.InvariantCulture))));
+        }
+
+        return lines;
+    }
+
+    [Fact]
+    public async Task DiagnoseTheGates()
+    {
+        Assert.SkipUnless(Environment.GetEnvironmentVariable("PM_DIAG") == "1", "diag");
+        var now = await SeedAsync(8, EnvInt("PM_QS_KEYS", 1500), 150);
+        var store = _store!;
+        foreach (var hours in new[] { 24, 48 })
+        {
+            var start = Ts(now.AddHours(-hours).AddDays(-14));
+            var end = Ts(now);
+            var b = $"FROM v_query_store_stats WHERE server_id = {ServerId} AND execution_type_desc = 'Regular' AND last_execution_time >= TIMESTAMP '{start}' AND collection_time <= TIMESTAMP '{end}'";
+            Keep($"window {hours} h scan {start}..{end}");
+            Keep("gate1 queries with two plan hashes: " + string.Join(" | ", await RowsAsync(store, $"SELECT count(*), count(*) FILTER (WHERE query_id IN (250, 500)) FROM (SELECT database_name, query_id {b} GROUP BY 1, 2 HAVING min(query_plan_hash) <> max(query_plan_hash))")));
+            var dd = $"SELECT database_name, query_id, plan_id, arg_max(query_plan_hash, (collection_time, execution_count, collection_id)) query_plan_hash, arg_max(execution_count, (collection_time, execution_count, collection_id)) execution_count, arg_max(avg_cpu_time_us, (collection_time, execution_count, collection_id)) avg_cpu_time_us, arg_max(avg_duration_us, (collection_time, execution_count, collection_id)) avg_duration_us, max(last_execution_time) last_execution_time {b} AND query_id IN (250, 500) GROUP BY database_name, query_id, plan_id, runtime_stats_interval_id, first_execution_time";
+            Keep("deduped per plan: " + string.Join(" | ", await RowsAsync(store, $"SELECT query_id, plan_id, database_name, count(*), sum(execution_count), min(last_execution_time), max(last_execution_time) FROM ({dd}) GROUP BY ALL ORDER BY 1, 2")));
+            var pa = $"SELECT database_name, query_id, query_plan_hash, sum(execution_count) execs, sum(avg_cpu_time_us * execution_count) / nullif(sum(execution_count), 0) cpu_per_exec, sum(avg_duration_us * execution_count) / nullif(sum(execution_count), 0) dur_per_exec, max(last_execution_time) last_exec FROM ({dd}) GROUP BY ALL HAVING sum(execution_count) >= 25";
+            var rk = $"SELECT *, row_number() OVER (PARTITION BY database_name, query_id ORDER BY last_exec DESC, query_plan_hash DESC) recency, row_number() OVER (PARTITION BY database_name, query_id ORDER BY cpu_per_exec ASC, query_plan_hash) cheapness FROM ({pa})";
+            Keep("compared: " + string.Join(" | ", await RowsAsync(store, $"WITH r AS ({rk}) SELECT l.query_id, l.query_plan_hash, b.query_plan_hash, l.execs, l.cpu_per_exec, b.cpu_per_exec, l.cpu_per_exec / nullif(b.cpu_per_exec, 0) factor, l.execs * l.cpu_per_exec total_cpu, (l.cpu_per_exec - b.cpu_per_exec) * l.execs lost FROM r l JOIN r b ON b.database_name = l.database_name AND b.query_id = l.query_id AND b.cheapness = 1 WHERE l.recency = 1 AND l.query_plan_hash <> b.query_plan_hash")));
+        }
+
+        var first = Context(now, 24);
+        var collector = new DuckDbFactCollector(store) { CostKeep = new PlanRegressionCostKeep() };
+        collector.PlanRegressionByDaysOffForTests = true;
+        var plan = await store.PlanArchiveReadAsync("query_store_stats", "last_execution_time", first.TimeRangeStart.AddDays(-15), TestContext.Current.CancellationToken);
+        var (read, time) = await collector.ReadPlanRegressionCostAsync(first, plan);
+        Keep($"keyed cost read 24 h (one window, by-days off): {read.Count} rows");
+    }
+
     [Fact]
     public async Task TheReadByDay_OfALargeStore_IsTimedBeforeAndAfterTheHotDayFiles()
     {
