@@ -218,7 +218,9 @@ AND   c.name IN (
             /* ── #12191: huge pages off beside a large shared_buffers. huge_pages_status is a PostgreSQL 17 setting, so a
                snapshot from an older server has no row and the fact is not emitted. An Aurora target is skipped by the
                registry flag (the parameter group owns the setting there, the same flag the knobs above read), and
-               'unknown' is the server's own word for "not reported yet", which is no claim either way. ── */
+               'unknown' is the server's own word for "not reported yet", which is no claim either way. #12205: no stored value names the
+               target's operating system (shared_memory_size_in_huge_pages reads -1 on every non-Linux host, Windows included), so a macOS or
+               BSD target still emits the fact and the advice says huge pages need Linux or Windows. ── */
             if (settings.TryGetValue("huge_pages_status", out var hugePagesStatus)
                 && string.Equals(hugePagesStatus.Setting?.Trim(), "off", StringComparison.OrdinalIgnoreCase)
                 && TryBytes(settings, "shared_buffers", out var hugePagesBuffers, out _)

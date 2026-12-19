@@ -96,6 +96,10 @@ public sealed class PgHugePagesLiveTests
         Assert.Contains("restart", text);
         Assert.Contains("refuses to start", text);
 
+        /* #12205: no stored signal names the target's operating system, so the fact fires on macOS and BSD hosts too. The advice
+           says who can act on it: huge pages need Linux or Windows, and other platforms cannot turn them on. */
+        Assert.Contains("only on Linux or Windows", advice.Remediation);
+
         /* Exactly 8 GB is the bar and fires, with no sizing figure stored the advice says where to read it. */
         var atBar = Assert.Single(results[Off8GbExactly.Name], f => f.Key == PgTargetFactKeys.ConfigHugePages);
         Assert.Equal(8192, atBar.Value, precision: 6);
