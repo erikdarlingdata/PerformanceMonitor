@@ -621,7 +621,7 @@ public sealed class MigrationDataMovingRungCensusPins
             + "smaller than the raw tables the floor-setting rungs read, and one sort of its key. It does not set the floor and does not move the "
             + "MigrationLockWaitTimeoutSeconds multiple. It runs under the default bound with V348's lock timeout."),
         new(
-            367,
+            371,
             SetsTheFloor: false,
             "#12050: CREATE INDEX (partial, WHERE statement_fingerprint IS NOT NULL) over collect.pg_statement_text (PgStatementText), "
             + "on the column the same rung adds. The rung moves no row: the ADD COLUMN is nullable with no default, so it is catalog-only, and there is no backfill "
