@@ -87,10 +87,16 @@ public sealed class CollectionHealthFleetTests : IDisposable
         Assert.Equal("ERROR", servers["fl-a"].GetProperty("last_failure_status").GetString());
         Assert.Equal("denied", servers["fl-a"].GetProperty("last_failure_message").GetString());
         Assert.NotEqual(JsonValueKind.Null, servers["fl-a"].GetProperty("last_success_at").ValueKind);
+        /* #12147: a succeeding row with no failure is compact and keeps its last success, and full_detail returns the other fields. */
         Assert.Equal("succeeding", servers["fl-b"].GetProperty("outcome").GetString());
-        Assert.Equal(JsonValueKind.Null, servers["fl-b"].GetProperty("last_failure_at").ValueKind);
-        Assert.Equal(JsonValueKind.Null, servers["fl-b"].GetProperty("last_failure_status").ValueKind);
-        Assert.Equal(JsonValueKind.Null, servers["fl-b"].GetProperty("last_failure_message").ValueKind);
+        Assert.NotEqual(JsonValueKind.Null, servers["fl-b"].GetProperty("last_success_at").ValueKind);
+        Assert.False(servers["fl-b"].TryGetProperty("last_failure_at", out _));
+        var full = JsonDocument.Parse(await McpHealthTools.GetCollectionHealth(service, serverManager, "*", full_detail: true, collector_name: "query_store")).RootElement;
+        var fullB = full.GetProperty("servers").EnumerateArray().Single(s => s.GetProperty("server_name").GetString() == "fl-b");
+        Assert.Equal(JsonValueKind.Null, fullB.GetProperty("last_failure_at").ValueKind);
+        Assert.Equal(JsonValueKind.Null, fullB.GetProperty("last_failure_status").ValueKind);
+        Assert.Equal(JsonValueKind.Null, fullB.GetProperty("last_failure_message").ValueKind);
+        Assert.NotEqual(JsonValueKind.Null, fullB.GetProperty("last_success_at").ValueKind);
         Assert.Equal("no_run_in_window", servers["fl-c"].GetProperty("outcome").GetString());
         Assert.Equal(2, root.GetProperty("servers_with_a_run").GetInt32());
         Assert.Equal(1, root.GetProperty("servers_with_no_run").GetInt32());
@@ -223,5 +229,67 @@ public sealed class CollectionHealthFleetTests : IDisposable
             var collector = one.GetProperty("collectors").EnumerateArray().Single(c => c.GetProperty("collector").GetString() == "wait_stats");
             Assert.Equal("EXTENSION_MISSING", collector.GetProperty("status").GetString());
         }
+    }
+
+    [Fact]
+    public async Task ACollectorThatStoppedProducing_ReadsRegressedOnTheFleetForm_AsItDoesOnTheOneServerRead()
+    {
+        using var initializer = new DuckDbInitializer(_dbPath);
+        await initializer.InitializeFromTemplateAsync();
+        var configDir = Path.Combine(_tempDir, "config");
+        Directory.CreateDirectory(configDir);
+        var serverManager = new ServerManager(configDir);
+        var stopped = new ServerConnection { ServerName = "fl-stopped", DisplayName = "Stopped" };
+        var ok = new ServerConnection { ServerName = "fl-ok", DisplayName = "Ok" };
+        serverManager.AddServer(stopped);
+        serverManager.AddServer(ok);
+        var now = DateTime.UtcNow;
+
+        /* stopped: rows 30 hours ago, outside the 24 hours, then three successes that stored nothing. The same runs for an event capture are rest. */
+        foreach (var collector in new[] { "wait_stats", "deadlocks" })
+        {
+            await RunAsync(stopped, collector, "SUCCESS", TimeSpan.FromHours(30), rows: 40);
+            await RunAsync(stopped, collector, "SUCCESS", TimeSpan.FromHours(3));
+            await RunAsync(stopped, collector, "SUCCESS", TimeSpan.FromMinutes(150));
+            await RunAsync(stopped, collector, "SUCCESS", TimeSpan.FromHours(2));
+        }
+
+        await RunAsync(ok, "wait_stats", "SUCCESS", TimeSpan.FromHours(1), rows: 5);
+
+        var service = new LocalDataService(initializer);
+        var storedId = RemoteCollectorService.GetDeterministicHashCode(RemoteCollectorService.GetServerNameForStorage(stopped));
+        var facts = (await service.GetCollectorFleetLivenessAsync("wait_stats", now.AddHours(-24), now)).Single(r => r.ServerId == storedId);
+
+        /* The streak is the three empty runs: one 27 hour gap from the productive run, then two of 30 minutes. The window's own last productive run stays empty. */
+        Assert.NotNull(facts.EmptySuccessStreak);
+        Assert.Equal(3, facts.EmptySuccessStreak.Runs);
+        Assert.InRange(facts.EmptySuccessStreak.ShortGapMinutes, 59, 61);
+        Assert.InRange(Assert.Single(facts.EmptySuccessStreak.LongGapMinutes), 27 * 60 - 1, 27 * 60 + 1);
+        Assert.Null(facts.LastProductiveUtc);
+        AssertNear(now - TimeSpan.FromHours(30), facts.StreakLastProductiveUtc, "the seven days' last productive run");
+
+        var root = JsonDocument.Parse(await McpHealthTools.GetCollectionHealth(service, serverManager, "*", collector_name: "wait_stats")).RootElement;
+        var rows = root.GetProperty("servers").EnumerateArray().ToDictionary(x => x.GetProperty("server_name").GetString()!);
+        Assert.Equal("stopped_producing", rows["fl-stopped"].GetProperty("outcome").GetString());
+        Assert.True(rows["fl-stopped"].GetProperty("regressed_from_productive").GetBoolean());
+        Assert.Equal(3, rows["fl-stopped"].GetProperty("empty_success_runs_since").GetInt64());
+        Assert.Equal("succeeding", rows["fl-ok"].GetProperty("outcome").GetString());
+        Assert.Equal(1, root.GetProperty("servers_stopped_producing").GetInt32());
+        Assert.Equal(0, root.GetProperty("servers_failing").GetInt32());
+
+        Assert.False(rows["fl-ok"].TryGetProperty("runs", out _));
+        Assert.Equal(1, root.GetProperty("servers_compacted").GetInt32());
+
+        /* The one-server read flags the same collector. */
+        var one = JsonDocument.Parse(await McpHealthTools.GetCollectionHealth(service, serverManager, "fl-stopped")).RootElement;
+        var waitStats = one.GetProperty("collectors").EnumerateArray().Single(c => c.GetProperty("collector").GetString() == "wait_stats");
+        Assert.True(waitStats.GetProperty("regressed_from_productive").GetBoolean());
+
+        /* An event capture at rest is not a stop, and its statement does not read the streak. */
+        var resting = JsonDocument.Parse(await McpHealthTools.GetCollectionHealth(service, serverManager, "*", collector_name: "deadlocks")).RootElement;
+        var restingRow = resting.GetProperty("servers").EnumerateArray().Single(x => x.GetProperty("server_name").GetString() == "fl-stopped");
+        Assert.Equal("succeeding", restingRow.GetProperty("outcome").GetString());
+        Assert.Equal(0, resting.GetProperty("servers_stopped_producing").GetInt32());
+        Assert.Null((await service.GetCollectorFleetLivenessAsync("deadlocks", now.AddHours(-24), now)).Single(r => r.ServerId == storedId).EmptySuccessStreak);
     }
 }

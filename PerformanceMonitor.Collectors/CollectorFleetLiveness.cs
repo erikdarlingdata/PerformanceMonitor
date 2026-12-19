@@ -42,8 +42,13 @@ public static class CollectorFleetLiveness
     /// the seven days). Every other server's seven values are the window's own, so the fleet scan stays on the window it was asked for. The last
     /// value, <c>total_runs</c>, is the run count of that same longer window: the band's empty-successes rung compares it with the success and
     /// EXTENSION_MISSING counts, so it has to come from the window they do, while the row's <c>runs</c> stays the <c>hours_back</c> count.
+    /// The last four values (#12147) are what the one-server read's stopped-producing check reads: the runs after the newest run that was
+    /// not an empty SUCCESS, the sum of the gaps between them of <see cref="ObservedQuietGaps.GapFloorMinutes"/> minutes or less, each longer
+    /// gap, comma separated, and the newest run that stored rows. They are read for a server whose newest run is an empty SUCCESS, over the
+    /// seven days, leaving that server's other values on the window, and only when <paramref name="countEmptySuccessStreak"/> is true: the caller passes
+    /// <see cref="CollectorHealthClassifier.CanProduceThenStop"/>, so an event capture at rest on every server does not read the longer window.
     /// </summary>
-    public static string LivenessSql(string logRelation) => $@"
+    public static string LivenessSql(string logRelation, bool countEmptySuccessStreak = true) => $@"
 WITH w AS (
     SELECT server_id, status, error_message, collection_time, rows_collected
     FROM {logRelation}
@@ -62,17 +67,16 @@ agg AS (
            COUNT(*) FILTER (WHERE status = 'EXTENSION_MISSING') AS extension_missing_runs,
            MAX(collection_time) AS last_run,
            MAX(collection_time) FILTER (WHERE status IS NULL OR status NOT IN ({CollectorRuntimePrecondition.NamedSkipStatusSqlList})) AS last_non_skip,
-           MAX(collection_time) FILTER (WHERE rows_collected > 0) AS last_productive
+           MAX(collection_time) FILTER (WHERE rows_collected > 0) AS last_productive,
+           MAX(collection_time) FILTER (WHERE NOT {EmptySuccessSql}) AS last_streak_break
     FROM w
     GROUP BY server_id
 ),
 cand AS (
-    SELECT server_id
+    SELECT server_id,
+           {BandCandidateSql} AS reads_band
     FROM agg
-    WHERE (error_runs = 0 AND extension_missing_runs > 0)
-    OR    (error_runs = 0 AND success_runs = 0)
-    OR    last_non_skip IS NULL
-    OR    last_non_skip < last_run
+    WHERE {BandCandidateSql}{(countEmptySuccessStreak ? StreakCandidateSql : "")}
 ),
 band AS (
     SELECT l.server_id,
@@ -82,13 +86,31 @@ band AS (
            COUNT(*) FILTER (WHERE l.status = 'EXTENSION_MISSING') AS extension_missing_runs,
            MAX(l.collection_time) AS last_run,
            MAX(l.collection_time) FILTER (WHERE l.status IS NULL OR l.status NOT IN ({CollectorRuntimePrecondition.NamedSkipStatusSqlList})) AS last_non_skip,
-           MAX(l.collection_time) FILTER (WHERE l.rows_collected > 0) AS last_productive
+           MAX(l.collection_time) FILTER (WHERE l.rows_collected > 0) AS last_productive,
+           MAX(l.collection_time) FILTER (WHERE NOT {EmptySuccessSql}) AS last_streak_break
     FROM {logRelation} l
     WHERE l.collector_name = $1
     AND   l.collection_time >= $4
     AND   l.collection_time <= $3
     AND   l.server_id IN (SELECT server_id FROM cand)
     GROUP BY l.server_id
+),
+streak AS (
+    SELECT g.server_id,
+           COUNT(*) AS runs,
+           COALESCE(SUM(g.gap_minutes) FILTER (WHERE g.gap_minutes <= {GapFloorSql}), 0) AS short_minutes,
+           string_agg(CAST(g.gap_minutes AS VARCHAR), ',') FILTER (WHERE g.gap_minutes > {GapFloorSql}) AS long_gaps
+    FROM (
+        SELECT l.server_id,
+               CAST(EXTRACT(EPOCH FROM (l.collection_time - COALESCE(LAG(l.collection_time) OVER (PARTITION BY l.server_id ORDER BY l.collection_time), k.last_streak_break))) AS FLOAT8) / 60.0 AS gap_minutes
+        FROM {logRelation} l
+        JOIN band k ON k.server_id = l.server_id
+        WHERE l.collector_name = $1
+        AND   l.collection_time >= $4
+        AND   l.collection_time <= $3
+        AND   l.collection_time > k.last_streak_break
+    ) g
+    GROUP BY g.server_id
 )
 SELECT a.server_id,
        a.last_success,
@@ -97,15 +119,21 @@ SELECT a.server_id,
        a.failures,
        f.status AS failure_status,
        f.error_message AS failure_message,
-       COALESCE(b.success_runs, a.success_runs) AS success_runs,
-       COALESCE(b.error_runs, a.error_runs) AS error_runs,
-       COALESCE(b.extension_missing_runs, a.extension_missing_runs) AS extension_missing_runs,
-       COALESCE(b.last_run, a.last_run) AS last_run,
-       COALESCE(b.last_non_skip, a.last_non_skip) AS last_non_skip,
-       COALESCE(b.last_productive, a.last_productive) AS last_productive,
-       COALESCE(b.total_runs, a.runs) AS total_runs
+       COALESCE(CASE WHEN c.reads_band THEN b.success_runs END, a.success_runs) AS success_runs,
+       COALESCE(CASE WHEN c.reads_band THEN b.error_runs END, a.error_runs) AS error_runs,
+       COALESCE(CASE WHEN c.reads_band THEN b.extension_missing_runs END, a.extension_missing_runs) AS extension_missing_runs,
+       COALESCE(CASE WHEN c.reads_band THEN b.last_run END, a.last_run) AS last_run,
+       COALESCE(CASE WHEN c.reads_band THEN b.last_non_skip END, a.last_non_skip) AS last_non_skip,
+       COALESCE(CASE WHEN c.reads_band THEN b.last_productive END, a.last_productive) AS last_productive,
+       COALESCE(CASE WHEN c.reads_band THEN b.total_runs END, a.runs) AS total_runs,
+       s.runs AS streak_runs,
+       s.short_minutes AS streak_short_minutes,
+       s.long_gaps AS streak_long_gaps,
+       COALESCE(b.last_productive, a.last_productive) AS streak_last_productive
 FROM agg a
+LEFT JOIN cand c ON c.server_id = a.server_id
 LEFT JOIN band b ON b.server_id = a.server_id
+LEFT JOIN streak s ON s.server_id = a.server_id
 LEFT JOIN LATERAL (
     SELECT x.status, x.error_message
     FROM {logRelation} x
@@ -117,6 +145,35 @@ LEFT JOIN LATERAL (
 ) f ON true
 ORDER BY a.server_id";
 
+    /// <summary>An empty SUCCESS as every health read defines it: a SUCCESS that stored nothing and is not an abandoned run by its note.</summary>
+    private const string EmptySuccessSql =
+        "(status = 'SUCCESS' AND COALESCE(rows_collected, 0) = 0 AND NOT " + EnumeratedCollectorDriver.AbandonedByNotePredicateSql + ")";
+
+    /// <summary>The servers whose band inputs come from the seven days: one that is currently skipping, or has no error and an EXTENSION_MISSING run, or has neither an error nor a success.</summary>
+    private const string BandCandidateSql =
+        "((error_runs = 0 AND extension_missing_runs > 0) OR (error_runs = 0 AND success_runs = 0) OR last_non_skip IS NULL OR last_non_skip < last_run)";
+
+    /// <summary>The candidate arm of the longer read for a server whose newest run is an empty SUCCESS. Only its streak values come from the seven days.</summary>
+    private const string StreakCandidateSql = @"
+    OR    last_streak_break IS NULL
+    OR    last_streak_break < last_run";
+
+    private static readonly string GapFloorSql = ObservedQuietGaps.GapFloorMinutes.ToString(CultureInfo.InvariantCulture);
+
+    /// <summary>
+    /// The streak columns of one <see cref="LivenessSql"/> row as the classifier reads them, or null when the row has no streak. The long gaps
+    /// arrive as text because one statement serves PostgreSQL and DuckDB.
+    /// </summary>
+    public static ObservedQuietGaps? ReadEmptySuccessStreak(long? runs, double? shortGapMinutes, string? longGaps) =>
+        runs is not > 0
+            ? null
+            : new ObservedQuietGaps(
+                runs.Value,
+                shortGapMinutes ?? 0,
+                string.IsNullOrEmpty(longGaps)
+                    ? []
+                    : longGaps.Split(',').Select(g => double.Parse(g, CultureInfo.InvariantCulture)).ToList());
+
     /// <summary>The start of the seven-day health window the one-server read bands over, ending at <paramref name="windowEndUtc"/>: the $4 of <see cref="LivenessSql"/>.</summary>
     public static DateTime BandWindowStart(DateTime windowEndUtc) => windowEndUtc.AddMinutes(-CollectorHealthClassifier.HealthWindowMinutes);
 
@@ -125,11 +182,14 @@ ORDER BY a.server_id";
 
     /// <summary>One row of <see cref="LivenessSql"/>. The last six fields (#9202) are what <see cref="CollectorHealthClassifier"/> bands a collector from,
     /// the same counts and instants the one-server read selects, over its seven-day window, and <paramref name="BandRuns"/> (#9213) is that window's run count.
-    /// A caller that leaves them at their defaults gets the plain outcomes; a null <paramref name="BandRuns"/> reads as <see cref="Runs"/>.</summary>
+    /// A caller that leaves them at their defaults gets the plain outcomes; a null <paramref name="BandRuns"/> reads as <see cref="Runs"/>.
+    /// <paramref name="EmptySuccessStreak"/> (#12147) is the trailing run of empty successes (<see cref="ReadEmptySuccessStreak"/>), null when the newest run is not one,
+    /// and <paramref name="StreakLastProductiveUtc"/> the newest run that stored rows in the seven days, null reading as <paramref name="LastProductiveUtc"/>.</summary>
     public sealed record RunFacts(
         int ServerId, DateTime? LastSuccessUtc, DateTime? LastFailureUtc, long Runs, long Failures, string? FailureStatus, string? FailureMessage,
         long SuccessRuns = 0, long ErrorRuns = 0, long ExtensionMissingRuns = 0,
-        DateTime? LastRunUtc = null, DateTime? LastNonSkipUtc = null, DateTime? LastProductiveUtc = null, long? BandRuns = null);
+        DateTime? LastRunUtc = null, DateTime? LastNonSkipUtc = null, DateTime? LastProductiveUtc = null, long? BandRuns = null,
+        ObservedQuietGaps? EmptySuccessStreak = null, DateTime? StreakLastProductiveUtc = null);
 
     /// <summary>The refusal for a collector name this build does not know, or null when it is known. A typo would otherwise read as "no run on any server".</summary>
     public static string? ValidateCollector(string? collectorName)
@@ -151,11 +211,13 @@ ORDER BY a.server_id";
     /// collector does not apply. <paramref name="noRunReasons"/> (#8361) names, by server id, a reason a server with no run in the window
     /// is not collected on this host, such as a Query Store collector on a readable secondary; such a server is listed under
     /// <c>not_applicable</c> with that reason, the way an engine gap is, instead of as a <c>no_run_in_window</c> row.
+    /// A succeeding row with no failure in the window carries only its names and outcome (#12147) unless <paramref name="fullDetail"/> is true,
+    /// so a healthy fleet's answer stays small and the rows that need a look stand out.
     /// </summary>
     public static string Build(
         string collectorName, int hoursBack, DateTime windowStartUtc, DateTime windowEndUtc,
         IReadOnlyList<ServerFacts> servers, IReadOnlyList<RunFacts> runs,
-        IReadOnlyDictionary<int, string>? noRunReasons = null)
+        IReadOnlyDictionary<int, string>? noRunReasons = null, bool fullDetail = false)
     {
         var byServer = runs.ToDictionary(r => r.ServerId);
         var applicable = new List<object>();
@@ -165,6 +227,8 @@ ORDER BY a.server_id";
         var noRunCount = 0;
         var needsSetupCount = 0;
         var failingCount = 0;
+        var stoppedProducingCount = 0;
+        var compactCount = 0;
 
         foreach (var server in servers.OrderBy(s => s.ServerName, StringComparer.OrdinalIgnoreCase))
         {
@@ -231,13 +295,47 @@ ORDER BY a.server_id";
                 : run.LastSuccessUtc is null ? "failing"
                 : run.LastFailureUtc is { } failure && failure > run.LastSuccessUtc ? "failing_since_last_success"
                 : "succeeding";
+
+            /* #12147: the one-server read's second regression class. The collector stored rows earlier in the seven days and its newest runs
+               are successes that stored nothing, past the bar that read applies. Its newest run is a success, so without this it reads succeeding. */
+            var emptyRuns = run.EmptySuccessStreak?.Runs ?? 0;
+            var lastProductive = run.StreakLastProductiveUtc ?? run.LastProductiveUtc;
+            var stoppedProducing = CollectorHealthClassifier.ProducedThenStopped(
+                collectorName, emptyRuns, lastProductive, windowEndUtc, frequencyMinutes, run.EmptySuccessStreak?.Minutes(frequencyMinutes));
+            if (stoppedProducing && outcome == "succeeding")
+            {
+                outcome = "stopped_producing";
+            }
+
             if (needsSetup)
             {
                 needsSetupCount++;
             }
+            else if (outcome == "stopped_producing")
+            {
+                stoppedProducingCount++;
+            }
             else if (outcome != "succeeding")
             {
                 failingCount++;
+            }
+
+            /* #9202: the one-server read's regressed_from_productive, either class: rows were stored earlier in the seven days and every run since
+               is a named skip, or (#12147) every run since is a success that stored nothing. */
+            var regressed = stoppedProducing
+                || CollectorHealthClassifier.RegressedFromProductive(run.LastRunUtc, run.LastNonSkipUtc, run.LastProductiveUtc);
+            /* The compact row keeps last_success_at: a collector that stopped running reads succeeding, and that instant is how its age shows. */
+            if (!fullDetail && outcome == "succeeding" && !regressed && run.Failures == 0)
+            {
+                compactCount++;
+                applicable.Add(new
+                {
+                    server_name = server.ServerName,
+                    display_name = Name(server.DisplayName, server.ServerName),
+                    outcome,
+                    last_success_at = Stamp(run.LastSuccessUtc),
+                });
+                continue;
             }
 
             applicable.Add(new
@@ -245,14 +343,16 @@ ORDER BY a.server_id";
                 server_name = server.ServerName,
                 display_name = Name(server.DisplayName, server.ServerName),
                 outcome,
-                /* #9202: the one-server read's regressed_from_productive: rows were stored earlier in the window and every run since is a named skip. */
-                regressed_from_productive = CollectorHealthClassifier.RegressedFromProductive(run.LastRunUtc, run.LastNonSkipUtc, run.LastProductiveUtc),
+                regressed_from_productive = regressed,
                 last_success_at = Stamp(run.LastSuccessUtc),
                 last_failure_at = Stamp(run.LastFailureUtc),
                 runs = run.Runs,
                 failures = run.Failures,
                 last_failure_status = run.FailureStatus,
                 last_failure_message = Cut(run.FailureMessage),
+                /* #12147: what a stopped_producing row is judged on; null on every other row. */
+                last_productive_at = stoppedProducing ? Stamp(lastProductive) : null,
+                empty_success_runs_since = stoppedProducing ? emptyRuns : (long?)null,
             });
         }
 
@@ -275,7 +375,9 @@ ORDER BY a.server_id";
                 servers_with_no_run = noRunCount,
                 servers_needing_setup = needsSetupCount,
                 servers_failing = failingCount,
+                servers_stopped_producing = stoppedProducingCount,
                 servers_not_applicable = notApplicable.Count,
+                servers_compacted = compactCount,
                 note = Note,
                 budget_truncated = cut,
                 budget_note = cut
@@ -294,9 +396,11 @@ ORDER BY a.server_id";
         "One row per enabled server. outcome: succeeding = the newest run in the window succeeded or no failure came after it; "
         + "failing_since_last_success = a failure is newer than the last success; failing = no success in the window; "
         + "needs_setup = the one-server collection health band is EXTENSION_MISSING, which that read decides over the last seven days whatever hours_back is: every run found an optional extension absent, or its successes stored nothing and every run after them did (a setup state with a remedy, not a fault); "
+        + "stopped_producing = the collector stored rows earlier in the last seven days, whatever hours_back is, and its newest runs are successes that stored nothing, past the bar the one-server read applies (three runs, and for a collector whose source is quiet on an idle server a longer quiet): last_productive_at and empty_success_runs_since say since when and for how many runs; "
         + "no_run_in_window = the collector did not run on this server in the window (a stopped service, a gate that is off, or a collector on a longer cadence than the window). "
-        + "regressed_from_productive is true when the collector stored rows earlier in the last seven days, whatever hours_back is, and every run since is a named skip such as EXTENSION_MISSING: that is a regression, not rest, and it reads failing_since_last_success, or failing when its last success is older than hours_back. "
-        + "servers_needing_setup counts the needs_setup rows apart from servers_failing, which counts failing and failing_since_last_success. "
+        + "regressed_from_productive is the one-server read's flag, true for a stopped_producing row and when the collector stored rows earlier in the last seven days, whatever hours_back is, and every run since is a named skip such as EXTENSION_MISSING: that is a regression, not rest, and it reads failing_since_last_success, or failing when its last success is older than hours_back. "
+        + "servers_needing_setup and servers_stopped_producing count those rows apart from servers_failing, which counts failing and failing_since_last_success. "
+        + "A succeeding row with no failure in the window carries only server_name, display_name, outcome and last_success_at (servers_compacted counts them); full_detail=true returns every field on every row. "
         + "last_failure_* and failures count every ERROR, PERMISSIONS, EXTENSION_MISSING, SESSION_MISSING or ABANDONED run, so a needs_setup row still shows its EXTENSION_MISSING runs there; SKIPPED, YIELDED and WARNING are not failures. "
         + "not_applicable lists the servers where this collector does not run: an engine that never runs it, or a PostgreSQL read replica for a collector that runs on the writer only.";
 
