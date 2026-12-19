@@ -1708,6 +1708,7 @@ public partial class ViewerServerTab
         await LoadPgIndexBloatAsync(startUtc, endUtc, timer);
         await LoadPgPredicateStatsAsync(startUtc, endUtc, timer);
         await LoadPgSequenceCapacityAsync(startUtc, endUtc, timer);
+        await LoadPgCronJobsAsync(startUtc, endUtc, timer);
     }
 
     /// <summary>
@@ -1743,6 +1744,35 @@ public partial class ViewerServerTab
               + (unreadable == 0 ? "" : $", {unreadable} not readable by the monitoring login (never healthy: the Note column names the grant)")
               + ". Percent is measured from the sequence's minimum, and an int4 key on a bigint sequence ends at the column's own limit. "
               + "Days left needs two stored samples at least 12 hours apart and uses the pace between the oldest and newest.", null));
+    }
+
+    /// <summary>
+    /// The pg_cron jobs with the outcome of the runs that finished in the window (#12103). Only finished runs are stored, so a job that hangs shows no failure until it ends.
+    /// The note names the empty reasons the grid cannot tell apart: pg_cron not installed, the monitoring login unable to read the cron schema, or a window with no run.
+    /// </summary>
+    private async Task LoadPgCronJobsAsync(DateTime startUtc, DateTime endUtc, ViewerLoadTimer? timer = null)
+    {
+        if (PgCollectorIsGatedOff("pg_cron_job_runs"))
+        {
+            PgCronJobsGrid.ItemsSource = null;
+            ShowNote(PgCronJobsNote, PanelNoteParts("pg_cron_job_runs", 0, string.Empty, string.Empty));
+            return;
+        }
+
+        var stored = await Timed(timer, "PostgreSQL pg_cron jobs read", _dataService.GetPgCronJobsAsync(_server.ServerId, startUtc, endUtc));
+        var rows = PgDisplay.PgCronJobs(stored).Take(PgGridRowLimit).ToList();
+
+        ClientStep(timer, "PostgreSQL pg_cron jobs grid build", () => PgCronJobsGrid.ItemsSource = rows);
+
+        var failing = rows.Count(r => r.Failures > 0);
+
+        ShowNote(PgCronJobsNote, rows.Count == 0
+            ? PanelNoteParts("pg_cron_job_runs", 0,
+                "No pg_cron job or finished run was collected for this server in this window.",
+                "No pg_cron job or finished run was collected for this server in this window. pg_cron may not be installed, or the monitoring login may lack "
+                + "GRANT USAGE ON SCHEMA cron and SELECT on cron.job and cron.job_run_details, which pg_monitor does not cover. The collector runs every five minutes.")
+            : new PanelNoteText($"{CountText.Plural(rows.Count, "job")}, {failing} with a failed run in this window, failing jobs first. "
+              + "Only finished runs are stored, so a job that hangs shows no failure until it ends.", null));
     }
 
     /// <summary>The empty-panel sentence for the 1 MB table bloat panel when its collector ran for this server in the window.</summary>

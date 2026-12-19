@@ -5848,6 +5848,8 @@
                     <RowDefinition Height="Auto"/>
                     <RowDefinition Height="Auto"/>
                     <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="Auto"/>
                 </Grid.RowDefinitions>
                 <TextBlock Grid.Row="0" x:Name="PgStorageNote" FontSize="12" Margin="0,0,0,8" TextWrapping="Wrap"
                            Foreground="{DynamicResource ForegroundMutedBrush}"/>
@@ -6100,6 +6102,33 @@
                             </DataGridTemplateColumn.CellTemplate>
                         </DataGridTemplateColumn>
                         <DataGridTextColumn Header="Collected" Binding="{Binding CaptureTime}" Width="150" SortMemberPath="CaptureTimeUtc"/>
+                    </DataGrid.Columns>
+                </DataGrid>
+
+                <!-- #12103 pg_cron jobs. Failing jobs first, with the outcome of the runs that finished in the window. -->
+                <TextBlock Grid.Row="15" Text="pg_cron jobs - the outcome of each scheduled job's runs" FontWeight="SemiBold" Margin="0,10,0,2"/>
+                <TextBlock Grid.Row="16" x:Name="PgCronJobsNote" FontSize="12" Margin="0,0,0,6" TextWrapping="Wrap"
+                           Foreground="{DynamicResource ForegroundMutedBrush}"/>
+                <DataGrid Grid.Row="17" x:Name="PgCronJobsGrid" Style="{StaticResource DarkGrid}" MinHeight="160" MaxHeight="420"
+                          HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto" CanUserSortColumns="True">
+                    <DataGrid.Columns>
+                        <DataGridTextColumn Header="Job" Binding="{Binding Job}" Width="200"/>
+                        <DataGridTextColumn Header="Database" Binding="{Binding Database}" Width="130"/>
+                        <DataGridTextColumn Header="Schedule" Binding="{Binding Schedule}" Width="120"/>
+                        <DataGridTextColumn Header="Active" Binding="{Binding Active}" Width="70"/>
+                        <DataGridTextColumn Header="Runs" Binding="{Binding Runs, StringFormat=N0}" ElementStyle="{StaticResource NumericCell}" Width="80"/>
+                        <DataGridTextColumn Header="Failures" Binding="{Binding Failures, StringFormat=N0}" ElementStyle="{StaticResource NumericCell}" Width="80"/>
+                        <DataGridTextColumn Header="Avg Seconds" Binding="{Binding AvgSeconds, StringFormat=N2}" ElementStyle="{StaticResource NumericCell}" Width="100"/>
+                        <DataGridTextColumn Header="Max Seconds" Binding="{Binding MaxSeconds, StringFormat=N2}" ElementStyle="{StaticResource NumericCell}" Width="100"/>
+                        <DataGridTextColumn Header="Last Run" Binding="{Binding LastRun}" Width="90"/>
+                        <DataGridTextColumn Header="Last Run Ended" Binding="{Binding LastRunEnded}" Width="150" SortMemberPath="LastRunEndedUtc"/>
+                        <DataGridTemplateColumn Header="Last Failure" Width="*" MinWidth="240">
+                            <DataGridTemplateColumn.CellTemplate>
+                                <DataTemplate>
+                                    <TextBlock Text="{Binding Detail}" TextTrimming="CharacterEllipsis" ToolTip="{Binding Detail}"/>
+                                </DataTemplate>
+                            </DataGridTemplateColumn.CellTemplate>
+                        </DataGridTemplateColumn>
                     </DataGrid.Columns>
                 </DataGrid>
             </Grid>

@@ -377,6 +377,22 @@ export const READ_FIELDS = {
       ],
     },
   },
+  /* #12103: the pg_cron jobs, failing first. */
+  get_pg_cron_jobs: {
+    table: {
+      rowsKey: "jobs",
+      emptyText: "No pg_cron job or finished run in this window.",
+      columns: [
+        { key: "job_name", label: "Job" },
+        { key: "cron_database", label: "Database" },
+        { key: "schedule", label: "Schedule" },
+        { key: "runs", label: "Runs", format: "int" },
+        { key: "failures", label: "Failures", format: "int" },
+        { key: "last_run.status", label: "Last Run" },
+        { key: "last_failure.message", label: "Last Failure" },
+      ],
+    },
+  },
   /* #12052: the fullest sequences first, the columns the Activity tab panel draws. */
   get_pg_sequence_capacity: {
     table: {

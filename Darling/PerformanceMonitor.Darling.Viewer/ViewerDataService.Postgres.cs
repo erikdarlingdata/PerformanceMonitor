@@ -641,6 +641,11 @@ LIMIT 1";
         int serverId, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken = default) =>
         DarlingPgSequenceCapacityReader.ReadAsync(_dataSource, serverId, startUtc, endUtc, null, cancellationToken);
 
+    /// <summary>The pg_cron jobs with the outcome of the runs that finished in the window (#12103), the same read <c>get_pg_cron_jobs</c> serves.</summary>
+    public Task<List<DarlingPgCronJobReader.PgCronJobRow>> GetPgCronJobsAsync(
+        int serverId, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken = default) =>
+        DarlingPgCronJobReader.ReadJobsAsync(_dataSource, serverId, startUtc, endUtc, cancellationToken);
+
     /// <summary>
     /// Plans captured by auto_explain (#2566), grouped by shape. The JSON is redacted at collection — there
     /// is no un-redacted copy in the store for this read to expose.
