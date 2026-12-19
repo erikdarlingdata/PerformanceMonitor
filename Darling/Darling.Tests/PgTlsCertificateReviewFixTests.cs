@@ -211,6 +211,68 @@ public sealed class PgTlsCertificateReviewFixTests
         Assert.Equal(PgServerCertificateTable.StateNone, (await PgServerCertificateTable.ReadAsync(postgres, ServerId, ct))!.State);
     }
 
+    /// <summary>
+    /// Review fix (round 1): a pooled session handshakes once, so a healthy server whose last handshake is older than the stale window must stay fresh
+    /// while the ticks keep finding its session encrypted. Without the tick's confirmation the same snapshot reads stale, and an unencrypted tick
+    /// (the test store speaks no TLS) moves nothing.
+    /// </summary>
+    [Fact]
+    public async Task AHealthyPooledServer_WhoseLastHandshakeIsOlderThanTheStaleWindow_IsNotStale_WhileTicksConfirmTls()
+    {
+        var cs = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to run the certificate staleness live test.");
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(cs!, ct);
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        await PgTargetFactCollectorTests.RegisterServerAsync(connection, ServerId, "tls-review", MonitoredEngineKind.Postgres, 17, ct);
+        await using (var register = new NpgsqlCommand(
+            $"INSERT INTO config.config_monitored_servers (server_id, name, host) VALUES ({ServerId}, 'tls-review', 'host-{ServerId}')", connection))
+        {
+            await register.ExecuteNonQueryAsync(ct);
+        }
+
+        await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
+        const string host = "pooled-healthy.invalid";
+        const int port = 5499;
+        var target = Runtime($"Host={host};Port={port};Database=x;Username=x;SSL Mode=Require");
+        var now = DateTime.UtcNow;
+        var handshake = new PostgresServerCertificateObserver.Snapshot(now.AddDays(-300), now.AddDays(20), "CN=db", "CN=ca", "AB12", now.AddHours(-49));
+
+        async Task<double> StaleAfterSweepAsync(DarlingWorker worker)
+        {
+            await worker.RecordServerCertificateAsync(target, ct);
+            var context = new AnalysisContext
+            {
+                ServerId = ServerId, ServerName = "tls-review", TimeRangeStart = DateTime.UtcNow.AddHours(-1), TimeRangeEnd = DateTime.UtcNow, ServerUtcOffset = TimeSpan.Zero,
+                Coverage = new WindowCoverage { NominalMs = 3_600_000, ObservedMs = 3_600_000, SampleCount = 4 },
+            };
+            var facts = await new PgTargetFactCollector(postgres).CollectFactsAsync(context);
+            return Assert.Single(facts, f => f.Key == PgTargetFactKeys.TlsCertificateExpiry).Metadata[PgTargetScorer.TlsCertStaleKey];
+        }
+
+        /* Control: the handshake is 49 hours old and nothing since has said the session is encrypted, so the row reads stale. */
+        PostgresServerCertificateObserver.Plant(host, port, handshake);
+        Assert.Equal(1, await StaleAfterSweepAsync(NewWorker(NullLogger<DarlingWorker>.Instance, postgres)));
+
+        /* An unencrypted session (the store's own server speaks no TLS here) confirms nothing: the snapshot keeps its time. */
+        await using (var plain = new NpgsqlConnection(new NpgsqlConnectionStringBuilder(scratch.ConnectionString) { SslMode = SslMode.Disable }.ConnectionString))
+        {
+            await plain.OpenAsync(ct);
+            PostgresTargetProvider.ConfirmTlsStillInUse(plain);
+        }
+
+        Assert.Equal(handshake, PostgresServerCertificateObserver.Get(host, port));
+
+        /* A tick that finds the session still encrypted moves the seen time and nothing else, and the next sweep writes a fresh row. */
+        PostgresServerCertificateObserver.ConfirmStillPresented(host, port, DateTime.UtcNow);
+        var confirmed = PostgresServerCertificateObserver.Get(host, port)!;
+        Assert.Equal(handshake with { SeenUtc = confirmed.SeenUtc }, confirmed);
+        Assert.True(DateTime.UtcNow - confirmed.SeenUtc < TimeSpan.FromMinutes(1));
+        Assert.Equal(0, await StaleAfterSweepAsync(NewWorker(NullLogger<DarlingWorker>.Instance, postgres)));
+    }
+
     /// <summary>A one-connection server: reads the 8-byte SSLRequest, answers <paramref name="answer"/>, and on S serves <paramref name="certificate"/>.</summary>
     private static async Task<(byte[] Request, bool Handshaken)> ServeOnceAsync(TcpListener listener, byte answer, X509Certificate2? certificate, CancellationToken ct)
     {

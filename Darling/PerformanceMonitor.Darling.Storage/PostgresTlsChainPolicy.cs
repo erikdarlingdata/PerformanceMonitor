@@ -406,11 +406,33 @@ public static class PostgresServerCertificateObserver
         Plain[key] = System.DateTime.UtcNow;
     }
 
+    /// <summary>
+    /// A collection tick found its (possibly pooled) session to <paramref name="host"/> and <paramref name="port"/> still encrypted, so the certificate recorded
+    /// for it is still the one the server serves: moves that snapshot's seen time to <paramref name="nowUtc"/> and changes nothing else (#12189). A pooled
+    /// physical connection handshakes once and lives on, so the validation callback alone would leave the seen time at that one handshake and a healthy
+    /// server would read as stale after the stale window. Nothing is recorded when none is held (a verifying mode, or no handshake yet), and a certificate
+    /// recorded by a newer handshake in between is left as it is.
+    /// </summary>
+    public static void ConfirmStillPresented(string? host, int port, System.DateTime nowUtc)
+    {
+        var key = Key(host, port);
+        while (Seen.TryGetValue(key, out var current) && nowUtc > current.SeenUtc)
+        {
+            if (Seen.TryUpdate(key, current with { SeenUtc = nowUtc }, current))
+            {
+                return;
+            }
+        }
+    }
+
     /// <summary>Whether the newest connection this process opened to <paramref name="host"/> and <paramref name="port"/> used no TLS.</summary>
     public static bool WasPlaintext(string? host, int port) => Plain.ContainsKey(Key(host, port));
 
     /// <summary>The newest certificate recorded for <paramref name="host"/> and <paramref name="port"/>, or null when this process has seen none.</summary>
     public static Snapshot? Get(string? host, int port) => Seen.TryGetValue(Key(host, port), out var snapshot) ? snapshot : null;
+
+    /// <summary>Records <paramref name="snapshot"/> as if a handshake had seen it (a test seam, so a snapshot can be older than the test).</summary>
+    internal static void Plant(string? host, int port, Snapshot snapshot) => Seen[Key(host, port)] = snapshot;
 
     /// <summary>Forgets every recorded certificate (a test seam).</summary>
     internal static void Clear()

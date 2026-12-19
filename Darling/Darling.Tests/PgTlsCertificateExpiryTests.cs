@@ -19,6 +19,7 @@ using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Darling.Analysis;
 using PerformanceMonitor.Darling.Service.Mcp;
 using PerformanceMonitor.Darling.Storage;
+using PerformanceMonitor.Darling.Viewer;
 using Xunit;
 
 namespace Darling.Tests;
@@ -116,6 +117,12 @@ public sealed class PgTlsCertificateExpiryTests
 
         Assert.Equal(387, PgServerCertificateTable.Version);
         Assert.Equal(PgServerCertificateTable.Version, StorageVersion.SchemaVersion);
+        /* The viewer's own probe path (the reader's column list, not the reflected map) says a migrated store is V387: a probe that dropped the sentinel mapped it to 377 and the connect gate refused it. */
+        await using (var viewer = new ViewerDataService(scratch.ConnectionString))
+        {
+            Assert.Equal(PgServerCertificateTable.Version, await viewer.GetStoreSchemaVersionAsync(ct));
+        }
+
         await using (var exists = new NpgsqlCommand("SELECT to_regclass('config.pg_server_certificate') IS NOT NULL", connection))
         {
             Assert.True((bool)(await exists.ExecuteScalarAsync(ct))!);

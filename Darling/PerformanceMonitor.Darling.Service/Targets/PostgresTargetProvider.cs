@@ -99,6 +99,21 @@ public sealed class PostgresTargetProvider : ITargetProvider
         }
     }
 
+    /// <summary>
+    /// #12189: a collection tick that opened <paramref name="connection"/> from the pool says here whether its session is still encrypted, a local read
+    /// of Npgsql's own state with no statement sent. A pooled physical connection handshakes once, so without this a continuously monitored server's
+    /// certificate would be last seen at that one handshake and its expiry warning would stop after the stale window. An encrypted session moves the
+    /// seen time of the certificate already recorded for the host and port (<see cref="PostgresServerCertificateObserver.ConfirmStillPresented"/>), and
+    /// an unencrypted one changes nothing: <see cref="NoteTls"/> has already forgotten the certificate when the physical connection opened without TLS.
+    /// </summary>
+    internal static void ConfirmTlsStillInUse(DbConnection connection)
+    {
+        if (connection is NpgsqlConnection { IsSslEncrypted: true } npgsql)
+        {
+            PostgresServerCertificateObserver.ConfirmStillPresented(npgsql.Host, npgsql.Port, DateTime.UtcNow);
+        }
+    }
+
     private static void ApplyTlsObservation(object? ssl, NpgsqlConnectionStringBuilder settings)
     {
         if (ssl is false)

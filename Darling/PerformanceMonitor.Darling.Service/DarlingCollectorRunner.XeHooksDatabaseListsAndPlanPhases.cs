@@ -1426,6 +1426,8 @@ public sealed partial class DarlingCollectorRunner
         try
         {
             await connection.OpenAsync(cancellationToken);
+            /* #12189: the per-database tick confirms the encrypted session too (see the server-wide open). */
+            PostgresTargetProvider.ConfirmTlsStillInUse(connection);
             return connection;
         }
         catch
