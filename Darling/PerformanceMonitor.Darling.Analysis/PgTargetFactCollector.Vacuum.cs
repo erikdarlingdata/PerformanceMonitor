@@ -129,11 +129,11 @@ marked AS (
     SELECT
         s.*,
         (s.past_line OR s.never_analyzed) AS stale,
-        /* #12135: the collector stores only tables with pending work, so the clear sample that would end a run is
-           often never stored. A run also ends where an analyze happened between two stored samples of the table
-           (the newest stamp advanced), or where the table was absent from a capture of its database in between
-           (nothing pending then: analyzed or reset). The run starts at the first stale sample after that break.
-           A never-analyzed table has no stamp to advance and keeps the clear-sample rule. */
+        -- #12135: the collector stores only tables with pending work, so the clear sample that would end a run is
+        -- often never stored. A run also ends where an analyze happened between two stored samples of the table
+        -- (the newest stamp advanced), or where the table was absent from a capture of its database in between
+        -- (nothing pending then: analyzed or reset). The run starts at the first stale sample after that break.
+        -- A never-analyzed table has no stamp to advance and keeps the clear-sample rule.
         COALESCE(
             s.prev_sample_time IS NOT NULL
             AND (s.prev_sample_time < s.prev_capture_time
