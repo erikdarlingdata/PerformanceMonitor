@@ -485,7 +485,8 @@ public sealed class CollectorEngineCapabilityMovingGateTests
             .Where(c => !CollectorEngineCapability.IsCollectedOnEngineKind(c, MonitoredEngineKind.AuroraPostgres))
             .Select(c => c.Name)
             .ToArray();
-        Assert.Empty(auroraGaps);
+        /* #12099: pg_standby_stats is the one argued gap. An Aurora reader reports pg_is_in_recovery() = true but reads shared storage and has no WAL receiver, replay pause or recovery conflicts of its own, so the collector would store a row of NULLs every minute on every reader. The read says so with the engine as the reason. */
+        Assert.Equal(new[] { "pg_standby_stats" }, auroraGaps);
 
         /* Stock PostgreSQL is where the Aurora-only surfaces become a real gap (#2532), so the two tokens
            genuinely differ — counted from the catalog rather than listed, and asserted as a PROPER subset so

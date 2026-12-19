@@ -59,6 +59,7 @@ public sealed class StandbyStalledDecideTests
 /// against a real standby, <c>DARLING_TEST_PG_STANDBY</c> (a hot standby of the <c>DARLING_TEST_PG</c> cluster, built with <c>pg_basebackup -R</c>), and is
 /// skipped without it, because no fixture here starts one.
 /// </summary>
+[Collection("live-postgres")]
 public sealed class PgStandbyLiveTests
 {
     private static string RequireStore()
