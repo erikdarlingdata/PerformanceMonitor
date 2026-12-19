@@ -328,7 +328,7 @@ public sealed class McpHealthTools
         LocalDataService dataService,
         ServerManager serverManager,
         [Description("Server name or display name.")] string? server_name = null,
-        [Description("Return every field for every collector. Default compacts a HEALTHY collector with nothing to report; failing, stale, stopped, erroring, denied or regressed collectors always keep every field.")] bool full_detail = false,
+        [Description("Every field for every collector. Default compacts a HEALTHY one with nothing to report; failing, stale, stopped, erroring, denied or regressed ones keep every field. Fleet form: see its note.")] bool full_detail = false,
         McpCollectorRunTimes? runTimes = null,
         [Description("With server_name \"*\": the one collector to report on every server (e.g. query_store, wait_stats). Required then; ignored for one server.")] string? collector_name = null,
         [Description("With server_name \"*\": hours of history, 1 to 168. Default 24. Ignored for one server (always 7 days).")] int? hours_back = null)

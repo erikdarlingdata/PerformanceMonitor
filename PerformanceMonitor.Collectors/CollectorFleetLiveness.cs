@@ -44,8 +44,9 @@ public static class CollectorFleetLiveness
     /// EXTENSION_MISSING counts, so it has to come from the window they do, while the row's <c>runs</c> stays the <c>hours_back</c> count.
     /// The last four values (#12147) are what the one-server read's stopped-producing check reads: the runs after the newest run that was
     /// not an empty SUCCESS, the sum of the gaps between them of <see cref="ObservedQuietGaps.GapFloorMinutes"/> minutes or less, each longer
-    /// gap, comma separated, and the newest run that stored rows. They are read for a server whose newest run is an empty SUCCESS, over the
-    /// seven days, leaving that server's other values on the window, and only when <paramref name="countEmptySuccessStreak"/> is true: the caller passes
+    /// gap, comma separated, and the newest run that stored rows. They are read for a server whose newest run is an empty SUCCESS: from the
+    /// window when it holds the run that broke the streak and a run that stored rows, and from the seven days otherwise, leaving that server's
+    /// other values on the window. No streak is read when <paramref name="countEmptySuccessStreak"/> is false: the caller passes
     /// <see cref="CollectorHealthClassifier.CanProduceThenStop"/>, so an event capture at rest on every server does not read the longer window.
     /// </summary>
     public static string LivenessSql(string logRelation, bool countEmptySuccessStreak = true) => $@"
@@ -101,14 +102,26 @@ streak AS (
            COALESCE(SUM(g.gap_minutes) FILTER (WHERE g.gap_minutes <= {GapFloorSql}), 0) AS short_minutes,
            string_agg(CAST(g.gap_minutes AS VARCHAR), ',') FILTER (WHERE g.gap_minutes > {GapFloorSql}) AS long_gaps
     FROM (
-        SELECT l.server_id,
-               CAST(EXTRACT(EPOCH FROM (l.collection_time - COALESCE(LAG(l.collection_time) OVER (PARTITION BY l.server_id ORDER BY l.collection_time), k.last_streak_break))) AS FLOAT8) / 60.0 AS gap_minutes
-        FROM {logRelation} l
-        JOIN band k ON k.server_id = l.server_id
-        WHERE l.collector_name = $1
-        AND   l.collection_time >= $4
-        AND   l.collection_time <= $3
-        AND   l.collection_time > k.last_streak_break
+        SELECT r.server_id,
+               CAST(EXTRACT(EPOCH FROM (r.collection_time - COALESCE(LAG(r.collection_time) OVER (PARTITION BY r.server_id ORDER BY r.collection_time), r.last_streak_break))) AS FLOAT8) / 60.0 AS gap_minutes
+        FROM (
+            SELECT w.server_id, w.collection_time, a.last_streak_break
+            FROM w
+            JOIN agg a ON a.server_id = w.server_id
+            WHERE {(countEmptySuccessStreak ? "1 = 1" : "1 = 0")}
+            AND   w.collection_time > a.last_streak_break
+            UNION ALL
+            SELECT l.server_id, l.collection_time, k.last_streak_break
+            FROM {logRelation} l
+            JOIN band k ON k.server_id = l.server_id
+            JOIN agg a ON a.server_id = l.server_id
+            WHERE {(countEmptySuccessStreak ? "1 = 1" : "1 = 0")}
+            AND   l.collector_name = $1
+            AND   l.collection_time >= $4
+            AND   l.collection_time <= $3
+            AND   a.last_streak_break IS NULL
+            AND   l.collection_time > k.last_streak_break
+        ) r
     ) g
     GROUP BY g.server_id
 )
@@ -153,10 +166,11 @@ ORDER BY a.server_id";
     private const string BandCandidateSql =
         "((error_runs = 0 AND extension_missing_runs > 0) OR (error_runs = 0 AND success_runs = 0) OR last_non_skip IS NULL OR last_non_skip < last_run)";
 
-    /// <summary>The candidate arm of the longer read for a server whose newest run is an empty SUCCESS. Only its streak values come from the seven days.</summary>
+    /// <summary>The candidate arm of the longer read for a server whose newest run is an empty SUCCESS and whose window does not hold what the streak needs:
+    /// the run that broke it, or a run that stored rows. Only its streak values come from the seven days.</summary>
     private const string StreakCandidateSql = @"
     OR    last_streak_break IS NULL
-    OR    last_streak_break < last_run";
+    OR    (last_streak_break < last_run AND last_productive IS NULL)";
 
     private static readonly string GapFloorSql = ObservedQuietGaps.GapFloorMinutes.ToString(CultureInfo.InvariantCulture);
 

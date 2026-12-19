@@ -241,8 +241,10 @@ public sealed class CollectionHealthFleetTests : IDisposable
         var serverManager = new ServerManager(configDir);
         var stopped = new ServerConnection { ServerName = "fl-stopped", DisplayName = "Stopped" };
         var ok = new ServerConnection { ServerName = "fl-ok", DisplayName = "Ok" };
+        var recent = new ServerConnection { ServerName = "fl-recent", DisplayName = "Recent" };
         serverManager.AddServer(stopped);
         serverManager.AddServer(ok);
+        serverManager.AddServer(recent);
         var now = DateTime.UtcNow;
 
         /* stopped: rows 30 hours ago, outside the 24 hours, then three successes that stored nothing. The same runs for an event capture are rest. */
@@ -256,9 +258,16 @@ public sealed class CollectionHealthFleetTests : IDisposable
 
         await RunAsync(ok, "wait_stats", "SUCCESS", TimeSpan.FromHours(1), rows: 5);
 
+        /* recent: the same stop, with the run that stored rows inside the 24 hours, so the window holds the whole streak. */
+        await RunAsync(recent, "wait_stats", "SUCCESS", TimeSpan.FromHours(20), rows: 40);
+        await RunAsync(recent, "wait_stats", "SUCCESS", TimeSpan.FromHours(3));
+        await RunAsync(recent, "wait_stats", "SUCCESS", TimeSpan.FromMinutes(150));
+        await RunAsync(recent, "wait_stats", "SUCCESS", TimeSpan.FromHours(2));
+
         var service = new LocalDataService(initializer);
         var storedId = RemoteCollectorService.GetDeterministicHashCode(RemoteCollectorService.GetServerNameForStorage(stopped));
-        var facts = (await service.GetCollectorFleetLivenessAsync("wait_stats", now.AddHours(-24), now)).Single(r => r.ServerId == storedId);
+        var liveness = await service.GetCollectorFleetLivenessAsync("wait_stats", now.AddHours(-24), now);
+        var facts = liveness.Single(r => r.ServerId == storedId);
 
         /* The streak is the three empty runs: one 27 hour gap from the productive run, then two of 30 minutes. The window's own last productive run stays empty. */
         Assert.NotNull(facts.EmptySuccessStreak);
@@ -268,13 +277,24 @@ public sealed class CollectionHealthFleetTests : IDisposable
         Assert.Null(facts.LastProductiveUtc);
         AssertNear(now - TimeSpan.FromHours(30), facts.StreakLastProductiveUtc, "the seven days' last productive run");
 
+        var recentId = RemoteCollectorService.GetDeterministicHashCode(RemoteCollectorService.GetServerNameForStorage(recent));
+        var recentFacts = liveness.Single(r => r.ServerId == recentId);
+        Assert.NotNull(recentFacts.EmptySuccessStreak);
+        Assert.Equal(3, recentFacts.EmptySuccessStreak.Runs);
+        Assert.InRange(recentFacts.EmptySuccessStreak.ShortGapMinutes, 59, 61);
+        Assert.InRange(Assert.Single(recentFacts.EmptySuccessStreak.LongGapMinutes), 17 * 60 - 1, 17 * 60 + 1);
+        AssertNear(now - TimeSpan.FromHours(20), recentFacts.LastProductiveUtc, "the window's last productive run");
+        AssertNear(now - TimeSpan.FromHours(20), recentFacts.StreakLastProductiveUtc, "the streak's last productive run");
+
         var root = JsonDocument.Parse(await McpHealthTools.GetCollectionHealth(service, serverManager, "*", collector_name: "wait_stats")).RootElement;
         var rows = root.GetProperty("servers").EnumerateArray().ToDictionary(x => x.GetProperty("server_name").GetString()!);
         Assert.Equal("stopped_producing", rows["fl-stopped"].GetProperty("outcome").GetString());
         Assert.True(rows["fl-stopped"].GetProperty("regressed_from_productive").GetBoolean());
         Assert.Equal(3, rows["fl-stopped"].GetProperty("empty_success_runs_since").GetInt64());
         Assert.Equal("succeeding", rows["fl-ok"].GetProperty("outcome").GetString());
-        Assert.Equal(1, root.GetProperty("servers_stopped_producing").GetInt32());
+        Assert.Equal("stopped_producing", rows["fl-recent"].GetProperty("outcome").GetString());
+        Assert.Equal(3, rows["fl-recent"].GetProperty("empty_success_runs_since").GetInt64());
+        Assert.Equal(2, root.GetProperty("servers_stopped_producing").GetInt32());
         Assert.Equal(0, root.GetProperty("servers_failing").GetInt32());
 
         Assert.False(rows["fl-ok"].TryGetProperty("runs", out _));

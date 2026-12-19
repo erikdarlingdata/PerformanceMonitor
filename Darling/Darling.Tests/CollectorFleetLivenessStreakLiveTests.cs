@@ -91,7 +91,37 @@ public sealed class CollectorFleetLivenessStreakLiveTests
             await RunAsync(203, "SUCCESS", TimeSpan.FromHours(2), 0);
             await RunAsync(203, "ERROR", TimeSpan.FromHours(1), 0);
 
+            /* 204: the 24 hours hold the run that stored rows and the three empty successes after it, so its streak is the window's own. */
+            await RunAsync(204, "SUCCESS", TimeSpan.FromHours(4), 9);
+            await RunAsync(204, "SUCCESS", TimeSpan.FromHours(3), 0);
+            await RunAsync(204, "SUCCESS", TimeSpan.FromMinutes(150), 0);
+            await RunAsync(204, "SUCCESS", TimeSpan.FromHours(2), 0);
+
+            /* 205: the 24 hours hold the error that broke the streak and no run that stored rows, so only the newest productive run is the seven days'. */
+            await RunAsync(205, "SUCCESS", TimeSpan.FromHours(30), 9);
+            await RunAsync(205, "ERROR", TimeSpan.FromHours(4), 0);
+            await RunAsync(205, "SUCCESS", TimeSpan.FromHours(3), 0);
+            await RunAsync(205, "SUCCESS", TimeSpan.FromHours(2), 0);
+
             var rows = await ReadAsync(connection, countEmptySuccessStreak: true, ct);
+
+            var inWindow = rows[204];
+            Assert.NotNull(inWindow.Streak);
+            Assert.Equal(3, inWindow.Streak.Runs);
+            Assert.Equal(120, inWindow.Streak.ShortGapMinutes, 3);
+            Assert.Empty(inWindow.Streak.LongGapMinutes);
+            Assert.Equal(End.AddHours(-4), inWindow.StreakLastProductive);
+            Assert.Equal(End.AddHours(-4), inWindow.LastProductive);
+            Assert.Equal(4, inWindow.Runs);
+
+            var afterError = rows[205];
+            Assert.NotNull(afterError.Streak);
+            Assert.Equal(2, afterError.Streak.Runs);
+            Assert.Equal(120, afterError.Streak.ShortGapMinutes, 3);
+            Assert.Empty(afterError.Streak.LongGapMinutes);
+            Assert.Equal(End.AddHours(-30), afterError.StreakLastProductive);
+            Assert.Null(afterError.LastProductive);
+            Assert.Equal(3, afterError.Runs);
 
             var stopped = rows[201];
             Assert.NotNull(stopped.Streak);
@@ -108,11 +138,15 @@ public sealed class CollectorFleetLivenessStreakLiveTests
             Assert.Null(rows[202].Streak);
             Assert.Null(rows[203].Streak);
 
-            /* A collector that cannot stop producing does not read the seven days for the streak. */
+            /* A collector that cannot stop producing reads no streak, from the seven days or from the window. */
             var resting = await ReadAsync(connection, countEmptySuccessStreak: false, ct);
             Assert.Null(resting[201].Streak);
             Assert.Null(resting[201].StreakLastProductive);
             Assert.Equal(3, resting[201].Runs);
+            Assert.Null(resting[204].Streak);
+            Assert.Equal(End.AddHours(-4), resting[204].LastProductive);
+            Assert.Null(resting[205].Streak);
+            Assert.Null(resting[205].StreakLastProductive);
 
             bodySucceeded = true;
         }
