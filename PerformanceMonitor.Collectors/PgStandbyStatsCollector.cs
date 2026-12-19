@@ -141,8 +141,7 @@ CROSS JOIN
            sum(confl_deadlock)::bigint   AS confl_deadlock,
            " + logical + @"             AS confl_logicalslot
     FROM pg_catalog.pg_stat_database_conflicts
-) AS c
-WHERE pg_catalog.pg_is_in_recovery()";
+) AS c";
     }
 
     public override string Name => "pg_standby_stats";
