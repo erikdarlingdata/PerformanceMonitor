@@ -374,4 +374,92 @@ public static class DarlingPgIndexUsageReader
 
         return new PgIndexUsageTotals(0, 0, 0, 0, false);
     }
+
+    /// <summary>
+    /// #12131: an index that is invalid in its database's newest sample AND in an older sample at least half a collection interval before it. <c>CollectedAt</c> is the
+    /// newest sample, <c>InvalidSince</c> the oldest invalid sample inside the window, <c>IsReady</c> is read from the newest sample.
+    /// </summary>
+    public sealed record PgInvalidIndexRow(
+        string? DatabaseName, string? SchemaName, string? TableName, string? IndexName, bool IsReady, long IndexBytes, DateTime CollectedAt, DateTime InvalidSince);
+
+    /// <summary>
+    /// #12131: the invalid indexes of a server. The invalid rule is <see cref="InvalidConditionSql"/>, the one <c>get_pg_index_usage</c> ranks Critical on (a NULL
+    /// <c>is_valid</c> reads as valid), and <c>is_ready</c> reads as ready when NULL, as the row reader does.
+    ///
+    /// <para><b>Why two samples.</b> A <c>CREATE INDEX CONCURRENTLY</c> that is still running leaves an invalid index until it finishes, and the collector can sample in the
+    /// middle of it. One invalid sample cannot tell a build from a failure, so an index counts only when it is invalid in the newest sample of its database and also in
+    /// an older sample at least half of <c>$4</c> minutes (half a collection interval) before it. The newest sample is the newest one of the same database, because the collector
+    /// samples each database on its own connection, and an index dropped since is absent from that sample and so never counts. Both samples lie inside the window
+    /// ($2 start, $3 end), the lookback the analysis gives a latest-value read.</para>
+    ///
+    /// <para><b>Why half an interval, not a whole one (#12131 review).</b> The scheduler keeps due times on a fixed grid (<c>CollectorCadence.NextDue</c>) but
+    /// <c>collection_time</c> is the real start time, so two consecutive samples are often a little under one interval apart. A whole-interval gap then rejects yesterday's
+    /// daily sample on some days and the finding would turn on and off while the index stays invalid. Half an interval is still far longer than the build one sample caught,
+    /// and the older sample is always an earlier capture, never the newest one's own.</para>
+    ///
+    /// <para>$1 server_id, $2/$3 window (naive UTC), $4 the collection interval in minutes.</para>
+    /// </summary>
+    public const string InvalidIndexesSql = """
+        WITH newest AS (
+            SELECT database_name, max(collection_time) AS collection_time
+            FROM pg_index_usage_stats
+            WHERE server_id = $1
+            AND   collection_time > $2
+            AND   collection_time <= $3
+            GROUP BY database_name
+        ),
+        invalid AS (
+            SELECT l.database_name, l.schema_name, l.table_name, l.index_name, l.collection_time, l.is_ready, l.index_bytes
+            FROM pg_index_usage_stats AS l
+            WHERE l.server_id = $1
+            AND   l.collection_time > $2
+            AND   l.collection_time <= $3
+            AND   NOT COALESCE(l.is_valid, TRUE)
+        )
+        SELECT c.database_name, c.schema_name, c.table_name, c.index_name,
+               COALESCE(c.is_ready, TRUE) AS is_ready, c.index_bytes, c.collection_time, o.invalid_since
+        FROM invalid AS c
+        JOIN newest AS n
+          ON  n.database_name IS NOT DISTINCT FROM c.database_name
+          AND n.collection_time = c.collection_time
+        CROSS JOIN LATERAL (
+            SELECT min(i.collection_time) AS invalid_since
+            FROM invalid AS i
+            WHERE i.database_name IS NOT DISTINCT FROM c.database_name
+            AND   i.schema_name   IS NOT DISTINCT FROM c.schema_name
+            AND   i.table_name    IS NOT DISTINCT FROM c.table_name
+            AND   i.index_name    IS NOT DISTINCT FROM c.index_name
+            AND   i.collection_time <= c.collection_time - make_interval(mins => $4) / 2
+        ) AS o
+        WHERE o.invalid_since IS NOT NULL
+        ORDER BY c.index_bytes DESC NULLS LAST, c.database_name, c.schema_name, c.table_name, c.index_name
+        """;
+
+    public static async Task<List<PgInvalidIndexRow>> GetInvalidIndexesAsync(
+        NpgsqlDataSource postgres, int serverId, DateTime startUtc, DateTime endUtc, int intervalMinutes,
+        CancellationToken cancellationToken = default)
+    {
+        var rows = new List<PgInvalidIndexRow>();
+        await using var command = postgres.CreateCommand(InvalidIndexesSql);
+        command.CommandTimeout = StorageCommandDeadlines.McpReadSeconds;
+        command.Parameters.AddWithValue(serverId);
+        command.Parameters.AddWithValue(DateTime.SpecifyKind(startUtc, DateTimeKind.Unspecified));
+        command.Parameters.AddWithValue(DateTime.SpecifyKind(endUtc, DateTimeKind.Unspecified));
+        command.Parameters.AddWithValue(intervalMinutes);
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            rows.Add(new PgInvalidIndexRow(
+                reader.IsDBNull(0) ? null : reader.GetString(0),
+                reader.IsDBNull(1) ? null : reader.GetString(1),
+                reader.IsDBNull(2) ? null : reader.GetString(2),
+                reader.IsDBNull(3) ? null : reader.GetString(3),
+                reader.GetBoolean(4),
+                reader.IsDBNull(5) ? -1 : reader.GetInt64(5),
+                reader.GetDateTime(6),
+                reader.GetDateTime(7)));
+        }
+
+        return rows;
+    }
 }

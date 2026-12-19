@@ -48,6 +48,7 @@ public static partial class PgTargetAdvice
             PgTargetFactKeys.PendingRestart => ComposePendingRestart(factsByKey),
             PgTargetFactKeys.JitShare => ComposeJitShare(factsByKey),
             PgTargetFactKeys.SubscriptionStalled => ComposeSubscriptionStalled(factsByKey),
+            PgTargetFactKeys.InvalidIndex => ComposeInvalidIndex(factsByKey),
             PgTargetFactKeys.WalDirectoryGrowth => ComposeWalDirectoryGrowth(factsByKey),
             PgTargetFactKeys.WalSenderHeadroom => ComposeCapacityHeadroom(PgTargetFactKeys.WalSenderHeadroom, factsByKey),
             PgTargetFactKeys.ReplicationSlotHeadroom => ComposeCapacityHeadroom(PgTargetFactKeys.ReplicationSlotHeadroom, factsByKey),
@@ -143,6 +144,72 @@ public static partial class PgTargetAdvice
                 "or skip the transaction with ALTER SUBSCRIPTION ... SKIP only when you accept losing it. A subscription that stays down holds WAL on the publisher, so check " +
                 "get_pg_replication_slots on the publisher and drop the slot of a subscription that is gone for good. Counter-objective: re-enabling a subscription that failed with " +
                 "disable_on_error set without fixing the cause only repeats the error.");
+    }
+
+    /// <summary>The fact metadata keys <see cref="ComposeInvalidIndex"/> reads (#12131): how many invalid indexes are not ready and how many are ready but invalid.</summary>
+    public const string InvalidIndexNotReadyKey = "not_ready";
+    public const string InvalidIndexReadyKey = "ready_but_invalid";
+    /// <summary>A ranked invalid index's own figures (#12131): 1 when it is not ready, and its size in bytes.</summary>
+    public const string InvalidIndexFigureNotReady = "not_ready";
+    public const string InvalidIndexFigureBytes = "index_bytes";
+    /// <summary>What a ranked invalid index's <see cref="RankedObject.ObjectName"/> puts between the index and its table (#12131): <c>schema.index ON table</c>.</summary>
+    public const string InvalidIndexTableSeparator = " ON ";
+
+    private static AdviceBlock ComposeInvalidIndex(IReadOnlyDictionary<string, Fact> facts)
+    {
+        facts.TryGetValue(PgTargetFactKeys.InvalidIndex, out var fact);
+        double Meta(string key) => fact is not null && fact.Metadata.TryGetValue(key, out var v) ? v : 0;
+        var invalid = Math.Max(1, (int)(fact?.Value ?? 1));
+        var notReady = (int)Meta(InvalidIndexNotReadyKey);
+        var readyInvalid = (int)Meta(InvalidIndexReadyKey);
+        var first = string.IsNullOrEmpty(fact?.ObjectName) ? "An index" : fact!.ObjectName!;
+        var where = string.IsNullOrEmpty(fact?.DatabaseName) ? string.Empty : $" in database {fact!.DatabaseName}";
+        var split = new List<string>();
+        if (notReady > 0)
+            split.Add($"{notReady.ToString("0", CultureInfo.InvariantCulture)} not ready");
+        if (readyInvalid > 0)
+            split.Add($"{readyInvalid.ToString("0", CultureInfo.InvariantCulture)} ready but invalid");
+        var why = split.Count > 0 ? " (" + string.Join(", ", split) + ")" : string.Empty;
+        var headline = invalid == 1
+            ? $"Index {first}{where} is invalid, left behind by a CREATE INDEX CONCURRENTLY that did not finish{why}"
+            : $"{invalid.ToString("0", CultureInfo.InvariantCulture)} indexes are invalid, left behind by CREATE INDEX CONCURRENTLY runs that did not finish{why}, the largest being {first}{where}";
+
+        var named = new List<string>();
+        var dropTargets = new List<string>();
+        if (fact is not null)
+        {
+            foreach (var o in fact.Ranked)
+            {
+                var ready = o.Figures is not null && o.Figures.TryGetValue(InvalidIndexFigureNotReady, out var nr) && nr >= 1
+                    ? "not ready, still being built or dead"
+                    : "ready but invalid";
+                var bytes = o.Figures is not null && o.Figures.TryGetValue(InvalidIndexFigureBytes, out var b) && b >= 0 ? $", {FmtBytes(b)}" : string.Empty;
+                named.Add($"{o.DatabaseName ?? "(unknown database)"}: {o.ObjectName} ({ready}{bytes})");
+                var cut = o.ObjectName.IndexOf(InvalidIndexTableSeparator, StringComparison.Ordinal);
+                dropTargets.Add($"{(string.IsNullOrEmpty(o.DatabaseName) ? string.Empty : $"In {o.DatabaseName}: ")}DROP INDEX CONCURRENTLY {(cut > 0 ? o.ObjectName[..cut] : o.ObjectName)};");
+            }
+        }
+
+        var more = fact is not null && invalid > fact.Ranked.Count && fact.Ranked.Count > 0
+            ? $" {(invalid - fact.Ranked.Count).ToString("0", CultureInfo.InvariantCulture)} more are invalid too: get_pg_index_usage lists every one."
+            : string.Empty;
+        var list = named.Count > 0 ? " Named: " + string.Join("; ", named) + "." : string.Empty;
+
+        return new AdviceBlock(
+            Headline: headline,
+            Investigation:
+                "An index built with CREATE INDEX CONCURRENTLY is marked invalid until the build finishes. When the build fails or is cancelled (a deadlock, a unique violation, " +
+                "a lost connection) the index stays behind invalid. The planner never uses it, yet every INSERT, UPDATE and DELETE on the table still maintains it and it still holds " +
+                "its disk, so it costs writes and space and returns nothing. A retry of the same CREATE INDEX name fails while it exists. Not ready means the index is not " +
+                "accepting new rows yet, so it is still being built or a failed build left it dead. Ready but invalid means it is taking writes but the build never completed " +
+                "its validation pass. It counts only when it was invalid in the newest stored sample and in an older sample at least half a collection interval before it, " +
+                "so a build that is still running is not reported." + list + more,
+            Remediation:
+                "First check pg_stat_progress_create_index (and pg_stat_activity) for a CREATE INDEX CONCURRENTLY that is still running on the table: a live build looks the same " +
+                "and must be left to finish. Otherwise, in each database, drop the index without blocking writes: DROP INDEX CONCURRENTLY <schema>.<index>; then re-run the original " +
+                "CREATE INDEX CONCURRENTLY. Counter-objective: DROP INDEX CONCURRENTLY cannot run inside a transaction block and waits for transactions that hold the table open, " +
+                "and the rebuild scans the whole table again and takes a full build's I/O. Confirm nothing is waiting on the index it was meant to become." +
+                (dropTargets.Count > 0 ? " The named indexes: " + string.Join(" ", dropTargets) : string.Empty));
     }
 
     /// <summary>Growth in bytes of the WAL directory, newest <c>pg_disk_usage</c> snapshot minus the oldest in the window, below which <c>PG_WAL_DIRECTORY_GROWTH</c> does not fire. unmeasured: chosen, one GiB, the size of the default <c>max_wal_size</c>.</summary>

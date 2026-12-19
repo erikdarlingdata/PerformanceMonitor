@@ -99,6 +99,10 @@ internal static class PgTargetToolRecommendations
         [
             new("get_pg_server_config", "Each setting marked pending_restart with the value the server is running now, and its source file and line"),
         ],
+        [PgTargetFactKeys.InvalidIndex] =
+        [
+            new("get_pg_index_usage", "Each invalid index, whether it is ready, its size and its table, ranked Critical"),
+        ],
         [PgTargetFactKeys.PostureFsync] = ConfigReads(),
         [PgTargetFactKeys.PostureFullPageWrites] = ConfigReads(),
         [PgTargetFactKeys.PostureSynchronousCommit] = ConfigReads(),
