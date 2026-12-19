@@ -65,11 +65,12 @@ public sealed class DarlingMcpPgIndexGapsTools
     {
         if (limit < 1 || limit > MaxListed)
             return McpHelpers.Refusal("limit", $"Invalid limit value '{limit}'. Must be 1-{MaxListed}.");
-        if (kind is not null && kind != PgIndexGapsCollector.KindDuplicate && kind != PgIndexGapsCollector.KindOverlapping && kind != PgIndexGapsCollector.KindForeignKey)
-            return McpHelpers.Refusal("kind", $"Invalid kind value '{kind}'. Must be {PgIndexGapsCollector.KindDuplicate}, {PgIndexGapsCollector.KindOverlapping} or {PgIndexGapsCollector.KindForeignKey}.");
 
         var (resolved, error) = await DarlingServerResolver.ResolveOrErrorForAnswerAsync(postgres, server_name, cancellationToken);
         if (error != null) return error;
+        /* After the server is resolved, so a cancelled request is observed there first (WebReadCancellationPinTests sends every dispatched read a kind that is not one of ours). */
+        if (kind is not null && kind != PgIndexGapsCollector.KindDuplicate && kind != PgIndexGapsCollector.KindOverlapping && kind != PgIndexGapsCollector.KindForeignKey)
+            return McpHelpers.Refusal("kind", $"Invalid kind value '{kind}'. Must be {PgIndexGapsCollector.KindDuplicate}, {PgIndexGapsCollector.KindOverlapping} or {PgIndexGapsCollector.KindForeignKey}.");
 
         var validation = DarlingReadWindow.Validate(hours_back, as_of, MaxHoursBack, out var windowEnd);
         if (validation != null) return validation;
