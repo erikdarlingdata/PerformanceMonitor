@@ -214,6 +214,92 @@ VALUES ($1, $2, $3, 'avw-srv', $4, 'appdb', 16400, $5, false, $6, 1000, $7, 0, $
     }
 
     [Fact]
+    public async Task TheWindow_DividesBySamplesTheLoginCouldRead_ReportsTheUnreadableOnes_AndSaysSoWhenTheRestWereIdle()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(RequireLivePostgres(), ct);
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        await DarlingMcpTestData.RegisterServerAsync(connection, 912_138, "avw-mixed", ct);
+        await DarlingMcpTestData.RegisterServerAsync(connection, 912_139, "avw-mixed-idle", ct);
+
+        var now = DarlingMcpTestData.TruncateToSeconds(DateTime.UtcNow);
+        /* Four samples, two taken by a login that could not see other backends (a zero count that is not a measurement). Both readable samples have every slot busy,
+           so the share is 2 of 2 readable, not 2 of 4. */
+        await InsertAsync(connection, ct, 912_138, now.AddMinutes(-4), null, null, null, null, null, false, null, 0, 2, readable: false);
+        await InsertAsync(connection, ct, 912_138, now.AddMinutes(-3), null, null, null, null, null, false, null, 0, 2, readable: false);
+        await InsertAsync(connection, ct, 912_138, now.AddMinutes(-2), 701, "public.big", "scanning heap", 10, 0, false, now.AddMinutes(-2), 2, 2);
+        await InsertAsync(connection, ct, 912_138, now.AddMinutes(-2), 702, "public.small", "scanning heap", 10, 0, false, now.AddMinutes(-2), 2, 2);
+        await InsertAsync(connection, ct, 912_138, now.AddMinutes(-1), 701, "public.big", "scanning heap", 20, 0, false, now.AddMinutes(-2), 2, 2);
+        await InsertAsync(connection, ct, 912_138, now.AddMinutes(-1), 702, "public.small", "scanning heap", 20, 0, false, now.AddMinutes(-2), 2, 2);
+        /* An idle server whose earlier samples were unreadable: "idle at every sample" would claim two samples nobody could see. */
+        await InsertAsync(connection, ct, 912_139, now.AddMinutes(-3), null, null, null, null, null, false, null, 0, 3, readable: false);
+        await InsertAsync(connection, ct, 912_139, now.AddMinutes(-2), null, null, null, null, null, false, null, 0, 3, readable: false);
+        await InsertAsync(connection, ct, 912_139, now.AddMinutes(-1), null, null, null, null, null, false, null, 0, 3);
+
+        await using var dataSource = NpgsqlDataSource.Create(scratch.ConnectionString);
+        using var mixed = JsonDocument.Parse(await DarlingMcpPgAutovacuumWorkersTools.GetPgAutovacuumWorkers(dataSource, "avw-mixed", 24, cancellationToken: ct));
+        var window = mixed.RootElement.GetProperty("window");
+        Assert.Equal(4, window.GetProperty("samples").GetInt32());
+        Assert.Equal(2, window.GetProperty("unreadable_samples").GetInt32());
+        Assert.Equal(2, window.GetProperty("saturated_samples").GetInt32());
+        Assert.Equal(1.0, window.GetProperty("saturated_share").GetDouble());
+
+        using var idle = JsonDocument.Parse(await DarlingMcpPgAutovacuumWorkersTools.GetPgAutovacuumWorkers(dataSource, "avw-mixed-idle", 24, cancellationToken: ct));
+        Assert.Equal("empty", idle.RootElement.GetProperty("status").GetString());
+        var message = idle.RootElement.GetProperty("message").GetString()!;
+        Assert.DoesNotContain("idle at every sample", message, StringComparison.Ordinal);
+        Assert.Contains("2 of the 3 samples were unreadable", message, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// #12132 review: an ANALYZE-only worker (or the ANALYZE half of a VACUUM ANALYZE) has no pg_stat_progress_vacuum row, so its database must come from
+    /// pg_stat_activity. A worker cannot be held open on demand, so the statement runs with the two system views replaced by temp tables that hold one analyze-only
+    /// worker row and no progress row. Everything else in the statement runs as shipped.
+    /// </summary>
+    [Fact]
+    public async Task TheCollectorQuery_ForAnAnalyzeOnlyWorkerWithNoProgressRow_TakesTheDatabaseFromTheActivityRow()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(RequireLivePostgres(), ct, plainPostgres: true);
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+
+        const int major = 17;
+        await DarlingMcpTestData.ExecAsync(connection, ct, @"
+CREATE TEMP TABLE fake_activity AS
+SELECT 4242::int AS pid, 'salesdb'::name AS datname, 'autovacuum worker'::text AS backend_type, now() AS backend_start, now() AS xact_start,
+       'autovacuum: ANALYZE public.orders'::text AS query");
+        await DarlingMcpTestData.ExecAsync(connection, ct, @"
+CREATE TEMP TABLE fake_progress AS
+SELECT 0::int AS pid, 'x'::name AS datname, 0::oid AS relid, 'x'::text AS phase, 0::bigint AS heap_blks_total, 0::bigint AS heap_blks_scanned,
+       0::bigint AS heap_blks_vacuumed, 0::bigint AS index_vacuum_count, 0::bigint AS max_dead_tuple_bytes, 0::bigint AS dead_tuple_bytes
+WHERE false");
+
+        var text = PgAutovacuumWorkersCollector.BuildQueryText(major);
+        var planted = text.Replace("pg_catalog.pg_stat_activity", "pg_temp.fake_activity", StringComparison.Ordinal)
+                          .Replace("pg_catalog.pg_stat_progress_vacuum", "pg_temp.fake_progress", StringComparison.Ordinal);
+        Assert.NotEqual(text, planted);
+
+        await using var command = new NpgsqlCommand(planted, connection);
+        await using var reader = await command.ExecuteReaderAsync(ct);
+        var context = new CollectorContext
+        {
+            CollectionTime = DateTime.UtcNow, ServerId = 912_140, ServerName = "pg-autovacuum-workers-analyze", Deltas = new CollectorDeltaCalculator(),
+            Target = new CollectorTargetInfo { PostgresMajorVersion = major },
+        };
+        var rows = await PgAutovacuumWorkersCollector.Instance.ReadAsync(reader, context, ct);
+
+        var row = Assert.Single(rows);
+        Assert.Equal(4242, row.Pid);
+        Assert.Equal("public.orders", row.Relation);
+        Assert.True(row.IsAnalyze);
+        Assert.Null(row.Phase);
+        Assert.Equal("salesdb", row.Datname);
+    }
+
+    [Fact]
     public async Task TheRead_AnswersEachOfTheFourEmptyStatusesForItsOwnReason()
     {
         var ct = TestContext.Current.CancellationToken;

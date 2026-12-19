@@ -100,7 +100,8 @@ public sealed class PgAutovacuumWorkersCollector : PostgresCollectorDefinitionBa
     /* The timestamps are converted with AT TIME ZONE 'UTC' for the reason PgDiskUsageCollector gives: a bare timestamptz reads as Kind=Utc, which the store's
        timestamp column refuses. The relation name drops the fixed prefix and the wraparound suffix of the text autovacuum.c writes ("autovacuum: VACUUM ANALYZE
        s.t (to prevent wraparound)"), so what is left is the name and the text is not kept. An unknown version (0) takes the current shape, as the other
-       version-gated collectors treat it. */
+       version-gated collectors treat it. The database comes from the activity row when the progress view has none: an analyze-only worker, or the ANALYZE
+       half of a VACUUM ANALYZE, has no pg_stat_progress_vacuum row (#12132). */
     internal static string BuildQueryText(int postgresMajorVersion)
     {
         var bytes = postgresMajorVersion is 0 or >= DeadTupleBytesMajorVersion;
@@ -119,13 +120,13 @@ WITH s AS
 ),
 w AS
 (
-    SELECT a.pid, a.backend_start, a.xact_start, a.query
+    SELECT a.pid, a.datname, a.backend_start, a.xact_start, a.query
     FROM pg_catalog.pg_stat_activity AS a
     WHERE a.backend_type = 'autovacuum worker'
 )
 SELECT
     w.pid::int                                                                   AS pid,
-    p.datname::text                                                              AS datname,
+    coalesce(p.datname, w.datname)::text                                         AS datname,
     p.relid::bigint                                                              AS relid,
     {RelationSql("w.query")}::text                                               AS relation,
     (w.query LIKE 'autovacuum: ANALYZE%')                                        AS is_analyze,

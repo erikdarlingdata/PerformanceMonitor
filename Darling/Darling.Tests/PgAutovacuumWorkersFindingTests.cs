@@ -112,6 +112,53 @@ public sealed class PgAutovacuumWorkersFindingTests
         }
     }
 
+    /// <summary>#12132 review: an <c>autovacuum_vacuum_cost_delay</c> of -1 follows <c>vacuum_cost_delay</c>, so the workers still throttle at 2 ms and the advice must give the per-table line, not say "already 0".</summary>
+    [Fact]
+    public async Task Facts_AutovacuumCostDelayOfMinusOne_FollowsVacuumCostDelay_SoTheAdviceStillOffersTheUnthrottledLine()
+    {
+        var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString), "Set DARLING_TEST_PG to run the live autovacuum workers fact pin.");
+
+        var ct = TestContext.Current.CancellationToken;
+        var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
+        var bodySucceeded = false;
+        try
+        {
+            await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+            await connection.OpenAsync(ct);
+            await PgMigrations.MigrateAsync(connection, ct);
+
+            const string name = "darling-pg-av-workers-delay";
+            var serverId = ServerIdHelper.GetDeterministicHashCode(name);
+            await PgTargetFactCollectorTests.RegisterServerAsync(connection, serverId, name, MonitoredEngineKind.Postgres, 17, ct);
+
+            var (windowStart, windowEnd, t0) = Window(32);
+            for (var i = 0; i < 32; i++)
+                await PlantWorkersAsync(connection, ct, t0.AddMinutes(i), serverId, name, Worker(101, "public.big", t0.AddMinutes(-150), wraparound: false, running: 1));
+
+            await PlantConfigAsync(connection, ct, serverId, name, windowEnd.AddMinutes(-20),
+                ("autovacuum_max_workers", "3", null), ("autovacuum_vacuum_cost_limit", "-1", null), ("vacuum_cost_limit", "200", null),
+                ("autovacuum_vacuum_cost_delay", "-1", "ms"), ("vacuum_cost_delay", "2", "ms"));
+
+            await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
+            var facts = await new PgTargetFactCollector(postgres).CollectFactsAsync(Context(serverId, name, windowStart, windowEnd));
+
+            var longRun = Assert.Single(facts, f => f.Key == PgTargetFactKeys.AutovacuumLongRun);
+            Assert.Equal(2.0, longRun.Metadata[PgTargetScorer.WorkersConfigCostDelayMsKey]);
+
+            var advice = PgTargetAdvice.Compose(PgTargetFactKeys.AutovacuumLongRun, new[] { longRun }.ToFactLookup())!;
+            Assert.Equal("ALTER TABLE public.big SET (autovacuum_vacuum_cost_delay = 0);", advice.RemediationTsql);
+            Assert.DoesNotContain("already 0", advice.Remediation, StringComparison.Ordinal);
+
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, async (_, _) => await Task.CompletedTask);
+            await scratch.DisposeAsync();
+        }
+    }
+
     [Fact]
     public async Task Facts_OneBusyMinute_AnIdleServer_AndAnUnreadableLogin_EmitNothing()
     {

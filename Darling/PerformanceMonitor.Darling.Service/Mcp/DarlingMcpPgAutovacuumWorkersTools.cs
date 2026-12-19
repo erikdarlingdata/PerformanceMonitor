@@ -53,7 +53,7 @@ public sealed class DarlingMcpPgAutovacuumWorkersTools
         "Autovacuum workers running on a PostgreSQL server now and how far each has got, with how often every worker slot was busy. <<GUIDE>> " +
         "The pg_autovacuum_workers collector (every minute, primary servers on PostgreSQL 10 and later) stores one sample: the count of pg_stat_activity autovacuum workers against autovacuum_max_workers, and per worker its database, relation, phase, heap blocks scanned of total, index_vacuum_count and age. " +
         "workers has running, max and saturated (running reached max, so the next table waits for a free slot). active[] is each worker in the newest sample: operation is vacuum or analyze (an analyze has no progress), to_prevent_wraparound marks an anti-wraparound run, running_seconds is the time in its current table, percent_scanned is heap blocks scanned of total, and multi_pass is true when index_vacuum_count is above 1, which means autovacuum_work_mem is too small for the table's dead tuples and every extra pass rescans every index. " +
-        "dead_tuples gives max_dead_tuples and num_dead_tuples on PostgreSQL 16 and earlier and max_dead_tuple_bytes and dead_tuple_bytes on 17 and later, the other pair null (dead_tuples_note says so). window has samples, saturated_samples and saturated_share, peak_workers and longest_runs[]: one worker inside one table's transaction, with still_running. " +
+        "dead_tuples gives max_dead_tuples and num_dead_tuples on PostgreSQL 16 and earlier and max_dead_tuple_bytes and dead_tuple_bytes on 17 and later, the other pair null (dead_tuples_note says so). window has samples, unreadable_samples (taken by a login that could not see other backends, left out of saturated_share), saturated_samples and saturated_share (over the readable samples), peak_workers and longest_runs[]: one worker inside one table's transaction, with still_running. " +
         "Relation is cut from the worker's activity text, so it is the schema-qualified name in whichever database the worker is in. " +
         "include_trend true adds trend.hours[]: per UTC hour, readable_samples, peak_busy_share and mean_busy_share (running workers over autovacuum_max_workers, 0 to 1, per sample). Unreadable samples and samples with no positive max_workers are left out, as the maintenance shape-shift finding leaves them. An hour with samples and none readable has measured false and null shares, which is not an idle hour; an hour with no sample is absent. The first and last hour of the window can be partial. " +
         "Status words: empty (samples exist and no worker ran), unavailable (no sample stored yet), precondition (the login cannot see other backends: GRANT pg_monitor), not_collected (a standby runs no autovacuum, or PostgreSQL below 10).")]
@@ -114,11 +114,17 @@ public sealed class DarlingMcpPgAutovacuumWorkersTools
             if (active.Count == 0 && runs.Count == 0)
             {
                 var first = newest[0];
+                /* #12132: a sample the login could not read says nothing about the workers, so it is not part of "idle at every sample". */
+                var readable = window.Samples - window.UnreadableSamples;
+                var unreadableNote = window.UnreadableSamples == 0
+                    ? ""
+                    : $" {window.UnreadableSamples} of the {window.Samples} samples were unreadable (the login could not see other backends) and are not counted.";
                 return McpHelpers.Status("empty",
-                    $"No autovacuum worker ran in {window.Samples} samples of the {hours_back}-hour window ending {Format(windowEnd)}. " +
+                    $"No autovacuum worker ran in {readable} readable samples of the {hours_back}-hour window ending {Format(windowEnd)}. " +
                     (first.AutovacuumOn == false
                         ? "The autovacuum setting is off, so no worker starts on its own."
-                        : $"Autovacuum is on with up to {first.MaxWorkers} workers, so it was idle at every sample (a run shorter than a minute can fall between two samples)."),
+                        : $"Autovacuum is on with up to {first.MaxWorkers} workers, so it was idle at every readable sample (a run shorter than a minute can fall between two samples).") +
+                    unreadableNote,
                     notice.AsHints());
             }
 
@@ -186,7 +192,8 @@ public sealed class DarlingMcpPgAutovacuumWorkersTools
             {
                 samples = window.Samples,
                 saturated_samples = window.SaturatedSamples,
-                saturated_share = window.Samples == 0 ? (double?)null : Math.Round((double)window.SaturatedSamples / window.Samples, 3),
+                unreadable_samples = window.UnreadableSamples,
+                saturated_share = window.Samples - window.UnreadableSamples <= 0 ? (double?)null : Math.Round((double)window.SaturatedSamples / (window.Samples - window.UnreadableSamples), 3),
                 peak_workers = window.PeakWorkers,
                 longest_runs = runs.Select(r => new
                 {

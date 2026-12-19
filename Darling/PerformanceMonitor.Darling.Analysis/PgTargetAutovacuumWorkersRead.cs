@@ -134,7 +134,7 @@ LIMIT 1";
     /// <summary>
     /// #12132: the three autovacuum settings the advice names, from the newest server-wide <c>pg_server_config</c> snapshot at or before <c>$2</c>,
     /// bounded below by <c>$3</c> as <see cref="PgTargetConfigSnapshotSql"/> is (#3928). <c>vacuum_cost_limit</c> rides along because an
-    /// <c>autovacuum_vacuum_cost_limit</c> of -1 means "use it".
+    /// <c>autovacuum_vacuum_cost_limit</c> of -1 means "use it", and <c>vacuum_cost_delay</c> likewise for <c>autovacuum_vacuum_cost_delay</c> of -1 (#12132).
     /// </summary>
     public const string PgTargetAutovacuumWorkersConfigSql = @"
 WITH snap AS (
@@ -153,7 +153,7 @@ JOIN pg_server_config AS c
   AND coalesce(c.source, '') NOT IN ('client', 'session', 'override')
   AND c.database_name IS NULL
   AND c.role_name IS NULL
-  AND c.name IN ('autovacuum_max_workers', 'autovacuum_vacuum_cost_limit', 'autovacuum_vacuum_cost_delay', 'vacuum_cost_limit')";
+  AND c.name IN ('autovacuum_max_workers', 'autovacuum_vacuum_cost_limit', 'autovacuum_vacuum_cost_delay', 'vacuum_cost_limit', 'vacuum_cost_delay')";
 
     /// <summary>
     /// #12132: <c>PG_AUTOVACUUM_WORKERS_SATURATED</c> and <c>PG_AUTOVACUUM_LONG_RUN</c>. Two reads over <c>pg_autovacuum_workers</c>, each behind its own
@@ -280,7 +280,7 @@ JOIN pg_server_config AS c
                 cmd.Parameters.AddWithValue(AsNaive(context.TimeRangeEnd));
                 cmd.Parameters.AddWithValue(lowerBound);
                 using var reader = await cmd.ExecuteReaderAsync(context.CancellationToken);
-                double? workers = null, avCost = null, plainCost = null, delay = null;
+                double? workers = null, avCost = null, plainCost = null, avDelay = null, plainDelay = null;
                 while (await reader.ReadAsync(context.CancellationToken))
                 {
                     any = true;
@@ -291,7 +291,8 @@ JOIN pg_server_config AS c
                         case "autovacuum_max_workers": workers = v; break;
                         case "autovacuum_vacuum_cost_limit": avCost = v; break;
                         case "vacuum_cost_limit": plainCost = v; break;
-                        case "autovacuum_vacuum_cost_delay": delay = v; break;
+                        case "autovacuum_vacuum_cost_delay": avDelay = v; break;
+                        case "vacuum_cost_delay": plainDelay = v; break;
                     }
                 }
 
@@ -299,6 +300,8 @@ JOIN pg_server_config AS c
                 /* -1 means "inherit vacuum_cost_limit", which is what the workers actually run with. */
                 var cost = avCost is { } a && a >= 0 ? a : plainCost;
                 if (cost is { } c) settings[PgTargetScorer.WorkersConfigCostLimitKey] = c;
+                /* The same -1 rule for the delay: -1 follows vacuum_cost_delay, so a plain delay above 0 still throttles the workers. */
+                var delay = avDelay is { } ad && ad >= 0 ? ad : plainDelay;
                 if (delay is { } d) settings[PgTargetScorer.WorkersConfigCostDelayMsKey] = d;
                 if (any)
                     break;
