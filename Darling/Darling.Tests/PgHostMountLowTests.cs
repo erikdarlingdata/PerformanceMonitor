@@ -162,7 +162,7 @@ VALUES ($1, $2, $3, $4, $5, true)",
         var facts = await new PgTargetFactCollector(postgres).CollectFactsAsync(context);
 
         Assert.DoesNotContain(facts, f => f.Key == PgTargetFactKeys.HostMountLow);
-        Assert.True(false, "DEBUG facts=" + string.Join(",", facts.Select(f => f.Key + ":" + string.Join("|", f.Metadata.Where(m => m.Key == "is_aurora").Select(m => m.Value)))));
+        Assert.Fail("DEBUG facts=" + string.Join(",", facts.Select(f => f.Key + ":" + string.Join("|", f.Metadata.Where(m => m.Key == "is_aurora").Select(m => m.Value)))));
         Assert.Contains(context.CollectionFailures, f => f.Outcome == CollectionFailureOutcome.Caveat && f.Message.Contains("other than the data directory's are not graded", StringComparison.Ordinal));
     }
 
