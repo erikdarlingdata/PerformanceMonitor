@@ -574,8 +574,8 @@ VALUES ($1, $2, $3, $4, $4, $5::jsonb)",
     }
 
     /// <summary>
-    /// The application statement (20 ms a call) every minute for the last 30 minutes, and the service's sampler sleep
-    /// (1000 ms a call) on a few of them. Text for both, the service's carrying the marker the way the collector's
+    /// The application statement (20 ms a call) every minute for the last 30 minutes, and a service statement
+    /// (1000 ms a call, not the sampler's sleep, which #12088 leaves out of the top-queries read) on a few of them. Text for both, the service's carrying the marker the way the collector's
     /// statements are stored.
     /// </summary>
     private static async Task SeedAsync(NpgsqlConnection connection, CancellationToken ct, bool busy)
@@ -585,7 +585,7 @@ VALUES ($1, $2, $3, $4, $4, $5::jsonb)",
 INSERT INTO pg_statement_text (server_id, queryid, query_text, first_seen, last_seen, own_entries)
 VALUES ($1, $2, $3, $5, $5, $7::jsonb), ($1, $4, $6, $5, $5, NULL)
 ON CONFLICT (server_id, queryid) DO UPDATE SET query_text = EXCLUDED.query_text, own_entries = EXCLUDED.own_entries",
-            ServerId, ServiceQueryId, PgOwnStatement.Mark("SELECT pg_sleep($1)"), AppQueryId,
+            ServerId, ServiceQueryId, PgOwnStatement.Mark("SELECT pg_stat_clear_snapshot()"), AppQueryId,
             DarlingMcpTestData.Naive(DateTime.UtcNow), "SELECT id FROM orders WHERE customer_id = $1",
             OwnEntries(ServiceUserId));
 

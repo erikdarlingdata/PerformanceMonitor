@@ -251,7 +251,49 @@ WHERE a.pid <> pg_backend_pid()
     /// period but 1.0 ever shipped. The period is a constant, so this is the only form the sampler produces.</para>
     /// </summary>
     public static string SamplerSleepSql { get; } =
-        "SELECT pg_sleep(" + (SamplerPeriodMs / 1000.0).ToString(System.Globalization.CultureInfo.InvariantCulture) + ")";
+        SamplerSleepPrefix + (SamplerPeriodMs / 1000.0).ToString(System.Globalization.CultureInfo.InvariantCulture) + ")";
+
+    private const string SamplerSleepPrefix = "SELECT pg_sleep(";
+
+    /// <summary>
+    /// The sleep statement as <c>pg_stat_statements</c> stores it (#12088): the period replaced by <c>$1</c>, the marker after one space
+    /// (the store keeps the text of the first call with its whitespace, so a read compares it with runs of whitespace collapsed to one space).
+    /// Built from <see cref="SamplerSleepPrefix"/> and <see cref="PgOwnStatement.Marker"/>, the two parts <see cref="SamplerSleepSql"/> and
+    /// <see cref="SamplerSleepLoggedText"/> are built from, so it cannot drift from what the sampler sends.
+    /// </summary>
+    public static string SamplerSleepStoredText { get; } = SamplerSleepPrefix + "$1) " + PgOwnStatement.Marker;
+
+    /// <summary>
+    /// A SQL predicate (#12088), true when the statement text store holds, for <paramref name="queryIdExpression"/> on
+    /// <paramref name="serverIdExpression"/>, the sampler's own sleep: the idle time between its snapshots, which
+    /// <c>pg_stat_statements</c> books as execution time and which on an Aurora target outweighs the application. Used with the own-entry
+    /// test, so an application's own <c>pg_sleep($1)</c> (a different entry with unmarked text) is not matched. The stored text is
+    /// compared whole after collapsing whitespace, so it reads only the one text row the key names. The <c>$</c> of the stored text is
+    /// spelled <c>chr(36)</c> so no positional-parameter scanner reads it as a bind.
+    /// </summary>
+    public static string IsSamplerSleepTextSql(string serverIdExpression, string queryIdExpression)
+    {
+        System.ArgumentException.ThrowIfNullOrWhiteSpace(serverIdExpression);
+        System.ArgumentException.ThrowIfNullOrWhiteSpace(queryIdExpression);
+        return "EXISTS (SELECT 1 FROM collect.pg_statement_text AS slp WHERE slp.server_id = " + serverIdExpression
+            + " AND slp.queryid = " + queryIdExpression
+            + " AND regexp_replace(slp.query_text, '\\s+', ' ', 'g') = '"
+            + SamplerSleepStoredText.Replace("$", "' || chr(36) || '", System.StringComparison.Ordinal) + "')";
+    }
+
+    /// <summary>
+    /// A SQL predicate (#12088), true when the <c>pg_statement_stats</c> row is NOT the sampler's own sleep: the row's
+    /// <c>(user_id, database_id)</c> is not an own entry (<see cref="PgOwnStatement.NotOwnOnStats"/>'s test) of a queryid whose stored text is
+    /// <see cref="SamplerSleepStoredText"/>. Every other service statement stays. Splice it into a <c>WHERE</c> over an unaliased
+    /// <c>pg_statement_stats</c>. A row with no stored text or no own entries is kept.
+    /// </summary>
+    public static string NotSamplerSleepOnStats { get; } =
+        "NOT EXISTS (SELECT 1 FROM collect.pg_statement_text AS own WHERE own.server_id = pg_statement_stats.server_id "
+        + "AND own.queryid = pg_statement_stats.queryid "
+        + "AND regexp_replace(own.query_text, '\\s+', ' ', 'g') = '"
+        + SamplerSleepStoredText.Replace("$", "' || chr(36) || '", System.StringComparison.Ordinal) + "' "
+        + "AND jsonb_contains(own.own_entries, "
+        + "jsonb_build_array(jsonb_build_object('u', pg_statement_stats.user_id, 'd', pg_statement_stats.database_id))))";
 
     /// <summary>
     /// The sleep statement as the target's log writes it (#12086): <see cref="SamplerSleepSql"/> carrying the own-statement marker,

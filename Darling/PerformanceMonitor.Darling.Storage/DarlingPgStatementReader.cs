@@ -188,7 +188,7 @@ public static class DarlingPgStatementReader
     /// <para>$1 server_id, $2/$3 window (naive UTC), $4 row cap — a PARAMETER, bound to the caller's limit by
     /// the page read and to <see cref="PgTopQueriesGridRowCap"/> by the unpaged one.</para>
     /// </summary>
-    public const string PgTopQueriesSql = $"""
+    public static readonly string PgTopQueriesSql = $"""
         /* #10418: rank first. The rank reads only the stored delta_total_exec_time_ms, which needs no LAG, so the group pass and the cap run
            over four narrow columns of the window's rows, and the keys that survive the cap (top, one row per kept key, with the window total
            over every kept key before the cap) are all the seed, the seven LAG differences and the database-name aggregate below ever read.
@@ -210,6 +210,9 @@ public static class DarlingPgStatementReader
             GROUP BY differenced.queryid, differenced.database_id
             HAVING SUM(differenced.delta_total_exec_time_ms) > 0
             AND   ($5 OR NOT {IsServiceStatementSql})
+            /* #12088: the wait sampler's own sleep is idle time, not load, so it is out of the page AND out of the window total below
+               ($5 true keeps every other service statement). Same per-entry test as the flag, plus the stored text being the sleep. */
+            AND   NOT ({IsServiceStatementSql} AND {PerformanceMonitor.Collectors.PgWaitSamplingCollector.IsSamplerSleepTextSql("$1", "differenced.queryid")})
         ),
         top AS (
             SELECT queryid, database_id, CAST(SUM(total_ms) OVER () AS bigint) AS window_total_exec_time_ms
