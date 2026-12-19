@@ -113,7 +113,7 @@ FROM generate_series(1, $3) AS s CROSS JOIN generate_series(1, 20000) AS q",
                     command.Parameters.AddWithValue(25);
                     command.Parameters.AddWithValue(false);
                 }, ct);
-                var fleet = await ExplainAsync(connection, compiled!.Sql, command => { foreach (var p in compiled.Parameters) { command.Parameters.Add(p); } }, ct);
+                var fleet = await ExplainAsync(connection, compiled!.Sql, command => { foreach (var p in compiled.Parameters) { command.Parameters.Add(p.Clone()); } }, ct);
                 foreach (var (name, text) in new[] { ("top", top), ("fleet", fleet) })
                 {
                     var exec = System.Linq.Enumerable.First(text.Split('\n'), l => l.StartsWith("Execution Time", StringComparison.Ordinal)).Trim();
