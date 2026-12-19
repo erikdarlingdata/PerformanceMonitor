@@ -21,7 +21,7 @@ using static Darling.Tests.QueryStoreIntervalRetentionTestKit;
 namespace Darling.Tests;
 
 /// <summary>
-/// #12050 (V367): the statement fingerprint, the sha256 of the text with comments removed, that makes one statement match across databases and servers
+/// #12050 (V371): the statement fingerprint, the sha256 of the text with comments removed, that makes one statement match across databases and servers
 /// (the <c>queryid</c> differs per database and per server through PostgreSQL 17). Driven through the real batch write
 /// (<see cref="PgStatementText.WriteFetchAsync"/>).
 /// </summary>

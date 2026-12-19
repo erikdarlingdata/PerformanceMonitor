@@ -71,6 +71,7 @@ public sealed partial class DarlingCollectorRunner
        RdsCpuIngestor's own doc comment for why it does NOT need the marker-survival treatment
        _rdsPlans/_rdsDeadlocks get: its resume watermark lives in the store, not in this field. */
     private RdsCpuIngestor? _rdsCpu;
+    private RdsInstanceEventsIngestor? _rdsEvents;
 
     /* One verifier for the four RDS readers: a server's endpoint verdict and its fresh login are made once per lifetime,
        not once per collector, and ForgetRdsVerdicts clears both when the server's definition changes. */
@@ -140,6 +141,12 @@ public sealed partial class DarlingCollectorRunner
     /// <summary>#11768: hands this runner the CPU ingestor <see cref="PublishedRdsCpuIngestor"/> returns, so a test can run
     /// <see cref="IngestPgCpuAsync"/> against stub AWS clients.</summary>
     internal void UseRdsCpuIngestorForTests(RdsCpuIngestor ingestor) => Volatile.Write(ref _rdsCpu, ingestor);
+
+    internal RdsInstanceEventsIngestor PublishedRdsEventsIngestor()
+        => LazyInitializer.EnsureInitialized(ref _rdsEvents, () => new RdsInstanceEventsIngestor(_postgres, logger: _logger, verifier: _rdsVerifier, roles: _awsRoles));
+
+    /// <summary>#12056: hands this runner the events ingestor <see cref="PublishedRdsEventsIngestor"/> returns, so a test can run the worker's dispatch over a fake RDS client.</summary>
+    internal void UseRdsEventsIngestorForTests(RdsInstanceEventsIngestor ingestor) => Volatile.Write(ref _rdsEvents, ingestor);
 
     /// <summary>
     /// <paramref name="result"/> with <see cref="PgServerLogTail.ForeignZoneLinesNote"/> merged into its host note
@@ -294,7 +301,7 @@ public sealed partial class DarlingCollectorRunner
         /* #4053 part c3: the same target-configuration read IngestRdsDeadlocksAsync and IngestRdsLogEventsAsync
            make, for the same reason — this ingestor reaches the log through the AWS API, not SQL, so it
            carries no target connection of its own to probe with. */
-        var pgLogUsesCsvlog = await TryReadPgLogUsesCsvlogAsync(server, cancellationToken);
+        var (pgLogUsesCsvlog, _) = await TryReadPgLogUsesCsvlogAsync(server, cancellationToken);
 
         var outcome = await rdsPlans.IngestAsync(
             server.ServerId, server.StorageName, host, pgLogUsesCsvlog, server.ConnectionString, server.Config.AwsRoleKey, cancellationToken);
@@ -443,7 +450,7 @@ LIMIT 1";
         /* #4053 part c2: the same target-configuration read IngestRdsLogEventsAsync makes, for the same
            reason — this ingestor reaches the log through the AWS API, not SQL, so it carries no target
            connection of its own to probe with. */
-        var pgLogUsesCsvlog = await TryReadPgLogUsesCsvlogAsync(server, cancellationToken);
+        var (pgLogUsesCsvlog, _) = await TryReadPgLogUsesCsvlogAsync(server, cancellationToken);
 
         var outcome = await rdsDeadlocks.IngestAsync(
             server.ServerId, server.StorageName, host, logTimezoneIsUtc, pgLogUsesCsvlog, server.ConnectionString, server.Config.AwsRoleKey, zoneCheck,
@@ -568,10 +575,10 @@ LIMIT 1";
     /// self-hosted collectors.</summary>
     private IReadOnlyList<CollectorMeasurement> MeasurementsFor(
         ServerRuntime server, int foreignZoneLines, int csvRecordsDiscarded = 0, int forgedCaptures = 0,
-        int raiseShapedSkipped = 0, int filesSkipped = 0, bool resumeFileMissing = false)
+        int raiseShapedSkipped = 0, int filesSkipped = 0, bool resumeFileMissing = false, int slowStatementsDropped = 0)
     {
         if (foreignZoneLines <= 0 && csvRecordsDiscarded <= 0 && forgedCaptures <= 0 && raiseShapedSkipped <= 0
-            && filesSkipped <= 0 && !resumeFileMissing)
+            && filesSkipped <= 0 && !resumeFileMissing && slowStatementsDropped <= 0)
         {
             return CollectorContext.NoMeasurements;
         }
@@ -612,6 +619,13 @@ LIMIT 1";
         }
 
         MeasureRdsLogResume(context, filesSkipped, resumeFileMissing);
+
+        /* #12049: the log-event ingestor's slow-statement rows left out under PgSlowStatementCap, the label the self-hosted
+           PgLogEventsCollector.ReadAsync records, reported only when > 0. */
+        if (slowStatementsDropped > 0)
+        {
+            context.Measure(PgLogEventsCollector.SlowStatementsDroppedMeasurement, slowStatementsDropped);
+        }
 
         return context.Measurements;
     }
@@ -665,16 +679,22 @@ LIMIT 1";
            SQL, so it carries no target connection of its own to probe with. Cached the same hour by
            PgLogFormatCapability itself, keyed the same way as the binary-file grant (ReadBinaryFileCacheKey), so
            this is a cache hit on every cycle but the first and the one after a switch. */
-        var pgLogUsesCsvlog = await TryReadPgLogUsesCsvlogAsync(server, cancellationToken);
+        /* #12075: the same read also answers the target's log_error_verbosity, which the stderr route reads its SQLSTATE
+           fronts by. */
+        var (pgLogUsesCsvlog, logErrorVerbosity) = await TryReadPgLogUsesCsvlogAsync(server, cancellationToken, readErrorVerbosity: true);
 
         var outcome = await rdsLogEvents.IngestAsync(
             server.ServerId, server.StorageName, host, logTimezoneIsUtc, pgLogUsesCsvlog, server.ConnectionString, server.Config.AwsRoleKey, zoneCheck,
-            cancellationToken);
+            logErrorVerbosity, cancellationToken);
+
+        /* #12078: entries read in the other format than the setting names make the next cycle ask the target again. */
+        ForgetPgLogErrorVerbosityIfReread(outcome.ErrorVerbosityReread, server);
 
         var (sqlMs, storageMs) = RdsRunPhases((long)Stopwatch.GetElapsedTime(started).TotalMilliseconds, outcome.StoreMs);
 
         var measurements = MeasurementsFor(server, outcome.ForeignZoneLines, outcome.CsvRecordsDiscarded,
-            filesSkipped: outcome.FilesSkipped, resumeFileMissing: outcome.ResumeFileMissing);
+            filesSkipped: outcome.FilesSkipped, resumeFileMissing: outcome.ResumeFileMissing,
+            slowStatementsDropped: outcome.SlowStatementsDropped);
 
         return new CollectorRunResult(outcome.Rows, sqlMs, storageMs, measurements,
             RdsIngestNote(outcome, RdsLogEventsNotReachedNote, RdsLogEventsEmptyNote));
@@ -695,7 +715,12 @@ LIMIT 1";
     /// fails every cycle still logs once loudly and then quietly, on its own <see cref="_pgLogUsesCsvlogReadWarnedUtc"/>
     /// throttle.</para>
     /// </summary>
-    private async Task<bool> TryReadPgLogUsesCsvlogAsync(ServerRuntime server, CancellationToken cancellationToken)
+    /// <param name="readErrorVerbosity">#12075: also read the target's <c>log_error_verbosity</c> on this connection, from the
+    /// cache entry the csvlog answer lives in, unless that answer is true (#12078). A read that fails, or is not asked for,
+    /// is <see cref="PgLogErrorVerbosity.Unknown"/>, and never changes the csvlog answer. When the connection or the format probe
+    /// fails, a stderr answer keeps the cached setting, if the entry holds one.</param>
+    private async Task<(bool UsesCsvlog, PgLogErrorVerbosity ErrorVerbosity)> TryReadPgLogUsesCsvlogAsync(
+        ServerRuntime server, CancellationToken cancellationToken, bool readErrorVerbosity = false)
     {
         try
         {
@@ -705,6 +730,11 @@ LIMIT 1";
             var usesCsvlog = await PgLogFormatCapability.IsCsvlogEnabledAsync(
                 connection, ReadBinaryFileCacheKey(server), cancellationToken);
 
+            /* #12078: a csvlog route reads no stderr text, so nothing reads the verbosity there. */
+            var errorVerbosity = readErrorVerbosity && !usesCsvlog
+                ? await PgLogFormatCapability.ErrorVerbosityAsync(connection, ReadBinaryFileCacheKey(server), cancellationToken)
+                : PgLogErrorVerbosity.Unknown;
+
             /* A read that works again resets the throttle below, so the next failure warns at once. */
             _pgLogUsesCsvlogReadWarnedUtc.TryRemove(server.ServerId, out _);
 
@@ -712,7 +742,7 @@ LIMIT 1";
                has this cycle's predecessor to fall back to — not just the last time the probe happened to
                fail. */
             _lastPgLogUsesCsvlogVerdict[server.ServerId] = usesCsvlog;
-            return usesCsvlog;
+            return (usesCsvlog, errorVerbosity);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -730,9 +760,9 @@ LIMIT 1";
                there is nothing yet to remember. */
             if (_lastPgLogUsesCsvlogVerdict.TryGetValue(server.ServerId, out var fallback))
             {
-                return fallback;
+                return (fallback, PgLogErrorVerbosityWhenTheProbeFails(readErrorVerbosity, fallback, server));
             }
-            return false;
+            return (false, PgLogErrorVerbosityWhenTheProbeFails(readErrorVerbosity, false, server));
         }
     }
 
@@ -763,6 +793,112 @@ LIMIT 1";
         return new CollectorRunResult(outcome.Rows, sqlMs, storageMs, CollectorContext.NoMeasurements,
             RdsIngestNote(outcome, PiCpuNotReachedNote, PiCpuEmptyNote));
     }
+
+    /// <summary>
+    /// The control-plane events of an Aurora or RDS PostgreSQL target, read from RDS <c>DescribeEvents</c> (#12056). The only route:
+    /// a failover or a restart is not visible from a database connection. Dispatched for every PostgreSQL target, and the collector's
+    /// own gate (<see cref="PgInstanceEventsCollector.AppliesTo"/>) keeps a stock server from reaching it.
+    /// </summary>
+    public async Task<CollectorRunResult> IngestPgInstanceEventsAsync(
+        ServerRuntime server, CancellationToken cancellationToken)
+    {
+        var ingestor = PublishedRdsEventsIngestor();
+
+        var host = new NpgsqlConnectionStringBuilder(server.ConnectionString).Host ?? string.Empty;
+
+        var started = Stopwatch.GetTimestamp();
+
+        var outcome = await ingestor.IngestAsync(
+            server.ServerId, server.StorageName, host, server.ConnectionString, server.Config.AwsRoleKey, cancellationToken);
+
+        var (sqlMs, storageMs) = RdsRunPhases((long)Stopwatch.GetElapsedTime(started).TotalMilliseconds, outcome.StoreMs);
+
+        return new CollectorRunResult(outcome.Rows, sqlMs, storageMs, CollectorContext.NoMeasurements,
+            RdsIngestNote(outcome, RdsEventsNotReachedNote, RdsEventsEmptyNote));
+    }
+
+    private RdsInstanceMetricsIngestor? _rdsMetrics;
+
+    internal RdsInstanceMetricsIngestor PublishedRdsMetricsIngestor()
+        => LazyInitializer.EnsureInitialized(ref _rdsMetrics, () => new RdsInstanceMetricsIngestor(_postgres, logger: _logger, verifier: _rdsVerifier, roles: _awsRoles));
+
+    /// <summary>#12056: hands this runner the signals ingestor <see cref="PublishedRdsMetricsIngestor"/> returns, so a test can run the worker's dispatch over a fake CloudWatch client.</summary>
+    internal void UseRdsMetricsIngestorForTests(RdsInstanceMetricsIngestor ingestor) => Volatile.Write(ref _rdsMetrics, ingestor);
+
+    /// <summary>
+    /// The CloudWatch instance signals of an Aurora or RDS target (#12056): the newest datapoint of free local storage, serverless
+    /// capacity, replica lag and billed volume I/O. The only route, and the collector's own gate
+    /// (<see cref="PgInstanceMetricsCollector.AppliesTo"/>) keeps a stock server from reaching it.
+    /// </summary>
+    public async Task<CollectorRunResult> IngestPgInstanceMetricsAsync(
+        ServerRuntime server, CancellationToken cancellationToken)
+    {
+        var ingestor = PublishedRdsMetricsIngestor();
+
+        var host = new NpgsqlConnectionStringBuilder(server.ConnectionString).Host ?? string.Empty;
+
+        var started = Stopwatch.GetTimestamp();
+
+        var outcome = await ingestor.IngestAsync(
+            server.ServerId, server.StorageName, host, server.ConnectionString, server.Config.AwsRoleKey, cancellationToken);
+
+        var (sqlMs, storageMs) = RdsRunPhases((long)Stopwatch.GetElapsedTime(started).TotalMilliseconds, outcome.StoreMs);
+
+        return new CollectorRunResult(outcome.Rows, sqlMs, storageMs, CollectorContext.NoMeasurements,
+            RdsIngestNote(outcome, RdsMetricsNotReachedNote, RdsMetricsEmptyNote));
+    }
+
+    private RdsInstanceClusterIngestor? _rdsCluster;
+
+    internal RdsInstanceClusterIngestor PublishedRdsClusterIngestor()
+        => LazyInitializer.EnsureInitialized(ref _rdsCluster, () => new RdsInstanceClusterIngestor(_postgres, logger: _logger, verifier: _rdsVerifier, roles: _awsRoles));
+
+    /// <summary>#12056: hands this runner the cluster ingestor <see cref="PublishedRdsClusterIngestor"/> returns, so a test can run the worker's dispatch over a fake RDS client.</summary>
+    internal void UseRdsClusterIngestorForTests(RdsInstanceClusterIngestor ingestor) => Volatile.Write(ref _rdsCluster, ingestor);
+
+    /// <summary>
+    /// The cluster shape and pending maintenance of an Aurora or RDS target (#12056): the members with their roles and parameter group
+    /// status, and the maintenance actions AWS has queued. The only route, and the collector's own gate
+    /// (<see cref="PgInstanceClusterCollector.AppliesTo"/>) keeps a stock server from reaching it.
+    /// </summary>
+    public async Task<CollectorRunResult> IngestPgInstanceClusterAsync(
+        ServerRuntime server, CancellationToken cancellationToken)
+    {
+        var ingestor = PublishedRdsClusterIngestor();
+
+        var host = new NpgsqlConnectionStringBuilder(server.ConnectionString).Host ?? string.Empty;
+
+        var started = Stopwatch.GetTimestamp();
+
+        var outcome = await ingestor.IngestAsync(
+            server.ServerId, server.StorageName, host, server.ConnectionString, server.Config.AwsRoleKey, cancellationToken);
+
+        var (sqlMs, storageMs) = RdsRunPhases((long)Stopwatch.GetElapsedTime(started).TotalMilliseconds, outcome.StoreMs);
+
+        return new CollectorRunResult(outcome.Rows, sqlMs, storageMs, CollectorContext.NoMeasurements,
+            RdsIngestNote(outcome, RdsClusterNotReachedNote, RdsClusterEmptyNote));
+    }
+
+    /// <summary>AWS answered and reported no instance for this target.</summary>
+    internal const string RdsClusterEmptyNote = "AWS reported no cluster member or pending maintenance action this cycle";
+
+    /// <summary>AWS was never asked: this host is not an RDS or Aurora endpoint.</summary>
+    internal const string RdsClusterNotReachedNote =
+        "this target's host is not an RDS or Aurora endpoint, so the RDS cluster shape was not queried - this cycle did not look";
+
+    /// <summary>CloudWatch answered and held no datapoint newer than the stored one.</summary>
+    internal const string RdsMetricsEmptyNote = "no new CloudWatch signal datapoint this cycle";
+
+    /// <summary>CloudWatch was never asked: this host is not an RDS or Aurora endpoint.</summary>
+    internal const string RdsMetricsNotReachedNote =
+        "this target's host is not an RDS or Aurora endpoint, so CloudWatch was not queried - this cycle did not look";
+
+    /// <summary>DescribeEvents answered and held no event newer than the stored one.</summary>
+    internal const string RdsEventsEmptyNote = "no new RDS events this cycle";
+
+    /// <summary>DescribeEvents was never asked: this host is not an RDS or Aurora endpoint.</summary>
+    internal const string RdsEventsNotReachedNote =
+        "this target's host is not an RDS or Aurora endpoint, so the RDS event API was not queried - this cycle did not look";
 
     /* ── #3017: the notes an AWS-API ingest cycle leaves in collection_log ──────────────────────────────
        Six constants, in pairs, because the two members of each pair are the whole point: one says the
@@ -926,6 +1062,9 @@ LIMIT 1";
                tail read below holds this one open while the collector parses. */
             context.PgLogZoneResolver = CreatePgLogZoneResolver(server);
 
+            /* #12086: the login the sampler's own sleeps run under, so pg_log_events leaves them out of the slow-statement family. */
+            context.PgMonitoringLogin = RdsLogEventIngestor.MonitoringLoginOf(server.ConnectionString);
+
             var targetKey = ReadBinaryFileCacheKey(server);
             context.PgReadBinaryFileGranted = await PgReadBinaryFileCapability.IsGrantedAsync(
                 targetConnection, targetKey, cancellationToken);
@@ -956,6 +1095,56 @@ LIMIT 1";
                 targetConnection, ReadBinaryFileCacheKey(server), cancellationToken);
         }
     }
+
+    /// <summary>
+    /// #12075: sets <see cref="CollectorContext.PgLogErrorVerbosity"/> for <c>pg_log_events</c>, the one collector whose
+    /// stderr reader takes the setting. It rides the format probe's cache entry (<see cref="PgLogFormatCapability"/>), so it
+    /// runs after <see cref="ResolvePgReadBinaryFileGrantAsync"/> on the same connection and costs one more statement per
+    /// cache miss. A read that failed is asked again on the next cycle. So is a value that was forgotten
+    /// (<see cref="ForgetPgLogErrorVerbosityIfReread"/>), at most once in the cache's lifetime. A target that routes to csvlog
+    /// or jsonlog sends nothing and stays <see cref="PgLogErrorVerbosity.Unknown"/> (#12078), since only the stderr reader reads
+    /// it. Its own method, so the grant resolver sends only its own statements.
+    /// </summary>
+    internal static async ValueTask ResolvePgLogErrorVerbosityAsync(
+        CollectorContext context,
+        string collectorName,
+        DbConnection targetConnection,
+        ServerRuntime server,
+        CancellationToken cancellationToken)
+    {
+        var routesToStderr = !context.PgLogUsesCsvlog && !context.PgLogUsesJsonlog;
+
+        if (server.Target.Engine == CollectorTargetEngine.PostgreSql && collectorName == "pg_log_events" && routesToStderr)
+        {
+            context.PgLogErrorVerbosity = await PgLogFormatCapability.ErrorVerbosityAsync(
+                targetConnection, ReadBinaryFileCacheKey(server), cancellationToken);
+        }
+    }
+
+    /// <summary>
+    /// #12078: when a stderr read reported that its entries were in the other format than the verbosity it was given names
+    /// (<see cref="CollectorContext.PgLogErrorVerbosityReread"/> on the file route, <see cref="RdsIngestOutcome.ErrorVerbosityReread"/>
+    /// on the managed route), forgets the target's cached <c>log_error_verbosity</c>, so the next cycle asks the server again,
+    /// at most once in the cache's lifetime. Nothing else in the cache entry changes. Its own method, so both routes forget
+    /// the same way and a test can call it.
+    /// </summary>
+    internal static void ForgetPgLogErrorVerbosityIfReread(bool reread, ServerRuntime server)
+    {
+        if (reread)
+        {
+            PgLogFormatCapability.ForgetErrorVerbosity(ReadBinaryFileCacheKey(server));
+        }
+    }
+
+    /// <summary>
+    /// #12078: the <c>log_error_verbosity</c> <see cref="TryReadPgLogUsesCsvlogAsync"/> returns when its connection fails: the
+    /// cached setting when the caller asked for it and the csvlog answer it returns is false, else
+    /// <see cref="PgLogErrorVerbosity.Unknown"/>. Reads the cache only.
+    /// </summary>
+    internal static PgLogErrorVerbosity PgLogErrorVerbosityWhenTheProbeFails(bool readErrorVerbosity, bool usesCsvlog, ServerRuntime server)
+        => readErrorVerbosity && !usesCsvlog
+            ? PgLogFormatCapability.CachedErrorVerbosity(ReadBinaryFileCacheKey(server))
+            : PgLogErrorVerbosity.Unknown;
 
     /// <summary>
     /// #6143: every extension in the connected database and the schema it was created in, then each Aurora built-in

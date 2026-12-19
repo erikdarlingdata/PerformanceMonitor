@@ -1216,8 +1216,27 @@ DROP TABLE IF EXISTS collect.query_store_comparison_daily_failures;"),
         // V366 (#12021): the registry's probed PostgreSQL role, the probe's sentinel (the column in the catalog). The rewind drops the column, so a re-run of V366 adds it again, empty.
         new(366, "hasServersIsInRecovery",
             @"ALTER TABLE collect.servers DROP COLUMN IF EXISTS is_in_recovery;"),
-        // V367 (#12050): the statement text table's fingerprint column, the probe's sentinel (the column in the catalog). The rewind drops the column and its partial index, so a re-run of V367 adds them again, empty.
-        new(367, "hasPgStatementFingerprint",
+        // V367 (#12051, #12053): the counter columns on the two collector tables, the probe's sentinel (n_tup_hot_upd, in the catalog). The rewind drops them, so a re-run of V367 adds them again, empty.
+        new(367, "hasPgStatCounters",
+            @"ALTER TABLE collect.pg_table_bloat_stats
+    DROP COLUMN IF EXISTS seq_scan, DROP COLUMN IF EXISTS seq_tup_read, DROP COLUMN IF EXISTS idx_scan, DROP COLUMN IF EXISTS idx_tup_fetch,
+    DROP COLUMN IF EXISTS n_tup_ins, DROP COLUMN IF EXISTS n_tup_upd, DROP COLUMN IF EXISTS n_tup_del, DROP COLUMN IF EXISTS n_tup_hot_upd;
+ALTER TABLE collect.pg_database_stats
+    DROP COLUMN IF EXISTS conflicts, DROP COLUMN IF EXISTS checksum_failures, DROP COLUMN IF EXISTS tup_returned, DROP COLUMN IF EXISTS tup_fetched,
+    DROP COLUMN IF EXISTS tup_inserted, DROP COLUMN IF EXISTS tup_updated, DROP COLUMN IF EXISTS tup_deleted, DROP COLUMN IF EXISTS session_time,
+    DROP COLUMN IF EXISTS active_time, DROP COLUMN IF EXISTS idle_in_transaction_time, DROP COLUMN IF EXISTS sessions, DROP COLUMN IF EXISTS sessions_abandoned,
+    DROP COLUMN IF EXISTS sessions_fatal, DROP COLUMN IF EXISTS sessions_killed;"),
+        // V368 (#12052): the sequence headroom table, the probe's sentinel (the table in the catalog). The rewind drops it, so a re-run of V368 creates it again, empty.
+        new(368, "hasPgSequenceCapacity",
+            @"DROP TABLE IF EXISTS collect.pg_sequence_capacity;"),
+        // V369 (#12054): the JIT counters and the stddev on the statement stats, the probe's sentinel (the stddev_exec_time_ms column in the catalog). The rewind drops the three columns, so a re-run of V369 adds them again, empty. Safe on a store that never had them.
+        new(369, "hasStatementStatsJit",
+            @"ALTER TABLE collect.pg_statement_stats DROP COLUMN IF EXISTS jit_functions, DROP COLUMN IF EXISTS jit_time_ms, DROP COLUMN IF EXISTS stddev_exec_time_ms;"),
+        // V370 (#12056): the control-plane events table, the probe's sentinel (its index in the catalog). The rewind drops the table and its index with it, so a re-run of V370 creates both again, empty.
+        new(370, "hasPgInstanceEvents",
+            @"DROP TABLE IF EXISTS collect.pg_instance_events; DROP TABLE IF EXISTS collect.pg_instance_metrics; DROP TABLE IF EXISTS collect.pg_instance_cluster;"),
+        // V371 (#12050): the statement text table's fingerprint column, the probe's sentinel (the column in the catalog). The rewind drops the column and its partial index, so a re-run of V371 adds them again, empty.
+        new(371, "hasPgStatementFingerprint",
             @"DROP TABLE IF EXISTS collect.pg_statement_fingerprint_hourly_state, collect.pg_statement_fingerprint_hourly;
 DROP INDEX IF EXISTS collect.ix_pg_statement_text_fingerprint;
 ALTER TABLE collect.pg_statement_text DROP COLUMN IF EXISTS statement_fingerprint;"),

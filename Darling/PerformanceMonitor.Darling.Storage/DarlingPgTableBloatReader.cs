@@ -8,6 +8,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Npgsql;
@@ -285,6 +286,110 @@ public static class DarlingPgTableBloatReader
         }
 
         return rows;
+    }
+
+    /// <summary>
+    /// The V367 access counters of one table over the window (#12051): windowed differences, NULL (never zero) when no
+    /// sample in the window carried the column, as on every row stored before the rung.
+    /// </summary>
+    public sealed record PgTableCounterRow(
+        string? DatabaseName,
+        string? SchemaName,
+        string? TableName,
+        long? SeqScan,
+        long? SeqTupRead,
+        long? IdxScan,
+        long? IdxTupFetch,
+        long? TupIns,
+        long? TupUpd,
+        long? TupDel,
+        long? TupHotUpd);
+
+    /// <summary>
+    /// The table access counters differenced over the window, for the tables the page names. The rule is the one the
+    /// database counters use: the positive difference per interval, summed, so an interval whose counter went DOWN (a
+    /// statistics reset or a crash restart) contributes zero and the figure is a lower bound for that window. A
+    /// <c>DROP</c> and re-create under the same name restarts the counters the same way and reads the same. SUM ignores
+    /// the NULL of a series' first sample and of rows stored before V367, and is NULL when nothing carried the column. The clamp is a CASE, not GREATEST, because GREATEST ignores a NULL and would turn an unsampled column into a zero.
+    /// Only a table of at least 1 MB is collected, so a smaller table has no counters.
+    /// <para>$1 server_id, $2/$3 window (naive UTC), $4/$5/$6 the page's database, schema and table names, position by position.</para>
+    /// </summary>
+    public const string PgTableCountersSql = """
+        WITH wanted AS (
+            SELECT database_name, schema_name, table_name
+            FROM unnest($4::text[], $5::text[], $6::text[]) AS w(database_name, schema_name, table_name)
+        ),
+        sampled AS (
+            SELECT
+                t.database_name, t.schema_name, t.table_name,
+                t.seq_scan      - LAG(t.seq_scan)      OVER series AS c_seq_scan,
+                t.seq_tup_read  - LAG(t.seq_tup_read)  OVER series AS c_seq_tup_read,
+                t.idx_scan      - LAG(t.idx_scan)      OVER series AS c_idx_scan,
+                t.idx_tup_fetch - LAG(t.idx_tup_fetch) OVER series AS c_idx_tup_fetch,
+                t.n_tup_ins     - LAG(t.n_tup_ins)     OVER series AS c_n_tup_ins,
+                t.n_tup_upd     - LAG(t.n_tup_upd)     OVER series AS c_n_tup_upd,
+                t.n_tup_del     - LAG(t.n_tup_del)     OVER series AS c_n_tup_del,
+                t.n_tup_hot_upd - LAG(t.n_tup_hot_upd) OVER series AS c_n_tup_hot_upd
+            FROM pg_table_bloat_stats AS t
+            JOIN wanted AS w
+              ON  w.database_name IS NOT DISTINCT FROM t.database_name
+              AND w.schema_name   IS NOT DISTINCT FROM t.schema_name
+              AND w.table_name    IS NOT DISTINCT FROM t.table_name
+            WHERE t.server_id = $1
+            AND   t.collection_time >= $2
+            AND   t.collection_time <= $3
+            WINDOW series AS (
+                PARTITION BY t.database_name, t.schema_name, t.table_name
+                ORDER BY t.collection_time
+            )
+        )
+        SELECT
+            database_name, schema_name, table_name,
+            CAST(SUM((CASE WHEN c_seq_scan < 0 THEN 0 ELSE c_seq_scan END)) AS bigint)      AS seq_scan,
+            CAST(SUM((CASE WHEN c_seq_tup_read < 0 THEN 0 ELSE c_seq_tup_read END)) AS bigint)  AS seq_tup_read,
+            CAST(SUM((CASE WHEN c_idx_scan < 0 THEN 0 ELSE c_idx_scan END)) AS bigint)      AS idx_scan,
+            CAST(SUM((CASE WHEN c_idx_tup_fetch < 0 THEN 0 ELSE c_idx_tup_fetch END)) AS bigint) AS idx_tup_fetch,
+            CAST(SUM((CASE WHEN c_n_tup_ins < 0 THEN 0 ELSE c_n_tup_ins END)) AS bigint)     AS n_tup_ins,
+            CAST(SUM((CASE WHEN c_n_tup_upd < 0 THEN 0 ELSE c_n_tup_upd END)) AS bigint)     AS n_tup_upd,
+            CAST(SUM((CASE WHEN c_n_tup_del < 0 THEN 0 ELSE c_n_tup_del END)) AS bigint)     AS n_tup_del,
+            CAST(SUM((CASE WHEN c_n_tup_hot_upd < 0 THEN 0 ELSE c_n_tup_hot_upd END)) AS bigint) AS n_tup_hot_upd
+        FROM sampled
+        GROUP BY database_name, schema_name, table_name
+        """;
+
+    /// <summary>Runs <see cref="PgTableCountersSql"/> for the given tables. An empty list reads nothing.</summary>
+    public static async Task<List<PgTableCounterRow>> GetPgTableCountersAsync(
+        NpgsqlDataSource postgres, int serverId, DateTime startUtc, DateTime endUtc,
+        IReadOnlyList<PgTableBloatRow> tables, CancellationToken cancellationToken = default)
+    {
+        var rows = new List<PgTableCounterRow>();
+        if (tables.Count == 0)
+        {
+            return rows;
+        }
+
+        await using var command = postgres.CreateCommand(PgTableCountersSql);
+        command.CommandTimeout = StorageCommandDeadlines.McpReadSeconds;
+        command.Parameters.AddWithValue(serverId);
+        command.Parameters.AddWithValue(DateTime.SpecifyKind(startUtc, DateTimeKind.Unspecified));
+        command.Parameters.AddWithValue(DateTime.SpecifyKind(endUtc, DateTimeKind.Unspecified));
+        command.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Text, tables.Select(t => t.DatabaseName).ToArray());
+        command.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Text, tables.Select(t => t.SchemaName).ToArray());
+        command.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Text, tables.Select(t => t.TableName).ToArray());
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            rows.Add(new PgTableCounterRow(
+                reader.IsDBNull(0) ? null : reader.GetString(0),
+                reader.IsDBNull(1) ? null : reader.GetString(1),
+                reader.IsDBNull(2) ? null : reader.GetString(2),
+                Long(reader, 3), Long(reader, 4), Long(reader, 5), Long(reader, 6),
+                Long(reader, 7), Long(reader, 8), Long(reader, 9), Long(reader, 10)));
+        }
+
+        return rows;
+
+        static long? Long(NpgsqlDataReader r, int i) => r.IsDBNull(i) ? null : r.GetInt64(i);
     }
 
     /// <summary>

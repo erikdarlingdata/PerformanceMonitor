@@ -54,8 +54,9 @@ namespace PerformanceMonitor.Collectors;
 /// <param name="UserName">From the prefix where it carried <c>%u@%d</c>; null otherwise. A family parser
 /// may override from the message (connection lines name the user themselves).</param>
 /// <param name="DatabaseName">From the prefix where it carried <c>%u@%d</c>; null otherwise.</param>
-/// <param name="SqlState">From the prefix where it carried <c>%e</c>; null otherwise. The default stderr
-/// prefix does not, so this is null on most self-hosted targets.</param>
+/// <param name="SqlState">From the front of a verbose stderr entry's message (#12065), else from the prefix where
+/// it carried <c>%e</c>; null otherwise. The default stderr prefix does not carry it, so this is null on most
+/// self-hosted targets that are not verbose.</param>
 /// <param name="RawText">The whole entry as it appeared in the log — every line, verbatim. Hashed for
 /// identity across overlapping tail reads; never stored.</param>
 /// <param name="DetailComplete">Whether the DETAIL is proven whole (#3996's review): another companion followed it
@@ -63,8 +64,8 @@ namespace PerformanceMonitor.Collectors;
 /// report's later query heads after one that does not read to its end only then.</param>
 /// <param name="Location">The reporting function's own name — csvlog's <c>location</c> column (index 21 of the 24 or 26 columns,
 /// rendered <c>funcname, file:line</c>) or jsonlog's <c>func_name</c> key — filled only under
-/// <c>log_error_verbosity = verbose</c>, and null on every other verbosity and on the stderr transport, which
-/// carries no such field at all (#4058 item 2). A genuine deadlock report is written by PostgreSQL's own
+/// <c>log_error_verbosity = verbose</c>, and null on every other verbosity. On stderr it is the text of the entry's
+/// <c>LOCATION:</c> companion line (#12065). A genuine deadlock report is written by PostgreSQL's own
 /// <c>DeadLockReport</c> and a genuine <c>auto_explain</c> capture by its own <c>explain_ExecutorEnd</c> —
 /// verified on a live 18 target — so a RAISE built to imitate either carries the reporting PL/pgSQL frame's own
 /// function, <c>exec_stmt_raise</c>, instead. LAST member, added rather than inserted, so every existing

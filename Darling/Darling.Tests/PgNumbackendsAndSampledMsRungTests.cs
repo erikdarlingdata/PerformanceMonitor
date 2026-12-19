@@ -72,7 +72,9 @@ public sealed class PgNumbackendsAndSampledMsRungTests
     {
         var sql = V133.Sql.Replace("\r\n", "\n", StringComparison.Ordinal);
 
-        var declaredBackends = PgDatabaseStatsCollector.Instance.PayloadColumns[^1];
+        /* V367 (#12053) appended fourteen counters after it, so it is no longer the last payload column. It still
+           sits tenth, straight after stats_reset, where this rung put it. */
+        var declaredBackends = PgDatabaseStatsCollector.Instance.PayloadColumns[9];
         Assert.Equal(DatabaseStatsColumn, declaredBackends.Name);
         var renderedBackends = PgSchemaGenerator.TypeFor(declaredBackends);
         Assert.Equal("integer", renderedBackends);
@@ -104,15 +106,26 @@ public sealed class PgNumbackendsAndSampledMsRungTests
 
         /* A fresh store gets each column from the generated CREATE TABLE, LAST — the positional COPY writer and an
            upgraded store's ALTER agree on where it sits. */
-        AssertGeneratedLast(PgDatabaseStatsCollector.Instance, DatabaseStatsColumn, renderedBackends, "stats_reset ");
+        AssertGeneratedAfter(PgDatabaseStatsCollector.Instance, DatabaseStatsColumn, renderedBackends, "stats_reset ");
         AssertGeneratedLast(PgWaitSamplingCollector.Instance, WaitSamplingColumn, renderedSampled, "backend_count ");
 
         /* No table, no collector: the censuses did not move; each payload grew by exactly one. */
         /* 72 since V136 (#3691) added pg_database_size_stats; this rung itself added none. Restated as the current
            census figure rather than as "unchanged from before", which is the claim the line makes. */
         Assert.Equal(72, TimescaleSupport.HypertableCount);
-        Assert.Equal(10, PgDatabaseStatsCollector.Instance.PayloadColumns.Count);
+        Assert.Equal(24, PgDatabaseStatsCollector.Instance.PayloadColumns.Count);
         Assert.Equal(7, PgWaitSamplingCollector.Instance.PayloadColumns.Count);
+    }
+
+    /// <summary>The column keeps its place right after <paramref name="expectedBefore"/> in the generated CREATE and in the COPY column list, ahead of the later rungs' columns.</summary>
+    private static void AssertGeneratedAfter(ICollectorSchemaInfo definition, string column, string rendered, string expectedBefore)
+    {
+        var generated = PgSchemaGenerator.CreateTable(definition);
+        var lines = generated.Replace("\r\n", "\n", StringComparison.Ordinal).Split('\n').Select(l => l.Trim().TrimEnd(',')).Where(l => l.Length > 0).ToList();
+        var at = lines.FindIndex(l => l == $"{column} {rendered}");
+        Assert.True(at > 0, generated);
+        Assert.StartsWith(expectedBefore, lines[at - 1], StringComparison.Ordinal);
+        Assert.Contains($"{expectedBefore.Trim()}, {column}, ", PgCollectorRowWriter.CopyCommandFor(definition), StringComparison.Ordinal);
     }
 
     private static void AssertGeneratedLast(ICollectorSchemaInfo definition, string column, string rendered, string expectedBefore)
@@ -235,8 +248,8 @@ public sealed class PgNumbackendsAndSampledMsLivePostgresTests
             /* pg_database_stats through the REAL writer: a populated level and the shared-relations row's NULL. */
             await WriteThroughTheCollectorAsync(connection, PgDatabaseStatsCollector.Instance, t1, new[]
             {
-                new PgDatabaseStatsCollector.Row("appdb", 1_000, 10, 500, 90_000, 4, 8_192, 0, null, 37),
-                new PgDatabaseStatsCollector.Row(null, 0, 0, 12, 300, 0, 0, 0, null, null),
+                new PgDatabaseStatsCollector.Row("appdb", 1_000, 10, 500, 90_000, 4, 8_192, 0, null, 37, null, null, null, null, null, null, null, null, null, null, null, null, null, null),
+                new PgDatabaseStatsCollector.Row(null, 0, 0, 12, 300, 0, 0, 0, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null),
             }, ct);
 
             /* pg_wait_sampling through the REAL writer, two cycles so the existing differencing read has an

@@ -179,6 +179,16 @@ public static class PostgresAlertEvaluator
     public const string XminHorizonMetric = "PostgreSQL Vacuum Horizon Blocked";
     public const string SlotRetentionMetric = "PostgreSQL Replication Slot Retention";
 
+    /// <summary>#12052: a sequence, or the integer key column it feeds, in the critical band.</summary>
+    public const string SequenceExhaustionMetric = "PostgreSQL Sequence Exhaustion";
+
+    /// <summary>
+    /// #12052: the one band that pages, spelled as <c>PgSequenceHeadroom.BandCritical</c> spells it (95 percent used, or under
+    /// 7 days at the recent rate). The warning band is the analysis result and the read, not a page: like the other Tier 0
+    /// predictors the thresholds are the shipped bands and not a knob.
+    /// </summary>
+    public const string SequenceCriticalBand = "critical";
+
     /// <summary>
     /// Deliberately the EXACT SQL Server metric string, not a "PostgreSQL "-prefixed one like the Tier 0
     /// trio above — the same parity reasoning the #2711 Deadlocks/Blocking alerts documented: a mute rule,
@@ -216,7 +226,8 @@ public static class PostgresAlertEvaluator
     public static List<Finding> Evaluate(
         IReadOnlyList<PostgresWraparoundAlertInfo>? wraparound,
         PostgresXminHorizonAlertInfo? xmin,
-        IReadOnlyList<PostgresSlotAlertInfo>? slots)
+        IReadOnlyList<PostgresSlotAlertInfo>? slots,
+        IReadOnlyList<PostgresSequenceAlertInfo>? sequences = null)
     {
         var findings = new List<Finding>();
 
@@ -250,9 +261,65 @@ public static class PostgresAlertEvaluator
             }
         }
 
+        if (sequences is not null)
+        {
+            foreach (var sequence in sequences)
+            {
+                var finding = EvaluateSequence(sequence);
+                if (finding is not null)
+                {
+                    findings.Add(finding);
+                }
+            }
+        }
+
         findings.Sort((a, b) => b.Severity.CompareTo(a.Severity));
         return findings;
     }
+
+    /// <summary>
+    /// #12052: pages on the critical band only, always at Critical: a key that is 95 percent used, or runs out within a week at its
+    /// recent rate, is a write outage on a date, and the fix (a wider column) is a rewrite that needs the lead time.
+    /// </summary>
+    public static Finding? EvaluateSequence(PostgresSequenceAlertInfo sequence)
+    {
+        ArgumentNullException.ThrowIfNull(sequence);
+
+        if (!string.Equals(sequence.Band, SequenceCriticalBand, StringComparison.Ordinal))
+        {
+            return null;
+        }
+
+        var subject = string.Create(CultureInfo.InvariantCulture,
+            $"{sequence.DatabaseName}.{sequence.SchemaName}.{sequence.SequenceName}");
+        var owner = sequence.OwnerTable is null
+            ? "no owning column"
+            : string.Create(CultureInfo.InvariantCulture, $"feeds {sequence.OwnerTable}.{sequence.OwnerColumn}");
+        var days = sequence.DaysToExhaustion is { } d
+            ? string.Create(CultureInfo.InvariantCulture, $"about {d:N1} days to exhaustion at the recent rate")
+            : "no recent rate to project from";
+        /* #12052: a tie between an int sequence and its int column is both limits, and widening one alone leaves the other as the end. */
+        var limit = sequence.LimitedBy switch
+        {
+            "column" => "The key column's type ends before the sequence does: widen the column to bigint.",
+            "both" => "The sequence and the key column end at the same value: widen the column to bigint and move the sequence with ALTER SEQUENCE ... AS bigint.",
+            _ => "The sequence itself is the limit: ALTER SEQUENCE ... AS bigint moves it, then ALTER SEQUENCE ... MAXVALUE raises it if the type change leaves it at the old bound.",
+        };
+
+        return new Finding(
+            SequenceExhaustionMetric,
+            AlertSeverityLevel.Critical,
+            subject,
+            string.Create(CultureInfo.InvariantCulture, $"{sequence.PercentUsed:N1}% of [{subject}] used"),
+            string.Create(CultureInfo.InvariantCulture, $"{PgSequenceCriticalPercent:N0}% used or under {PgSequenceCriticalDays:N0} days left"),
+            string.Create(CultureInfo.InvariantCulture,
+                $"Sequence [{subject}] ({owner}) is {sequence.PercentUsed:N1}% used, {days}. {limit}"),
+            sequence.PercentUsed,
+            PgSequenceCriticalPercent);
+    }
+
+    private const double PgSequenceCriticalPercent = 95;
+    private const double PgSequenceCriticalDays = 7;
 
     public static Finding? EvaluateWraparound(PostgresWraparoundAlertInfo db)
     {

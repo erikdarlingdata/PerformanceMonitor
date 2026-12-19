@@ -109,12 +109,19 @@ public static class CollectorCatalog
         PgReplicationStatsCollector.Instance,
         PgBufferUsageCollector.Instance,
         PgIndexBloatCollector.Instance,
+        PgSequenceCapacityCollector.Instance,
         PgCpuUtilizationCollector.Instance,
         /* #3691 (V136): the per-database size series — a plain hourly read of the shared catalog. Its table
            is generated from PayloadColumns like every other, and V136 is pinned to be identical to that
            generation. (V136's other series, host memory, is six columns on pg_cpu_utilization's row rather
            than a table of its own — see that collector's doc for why.) */
         PgDatabaseSizeStatsCollector.Instance,
+        /* #12056: the control-plane events of an Aurora or RDS PostgreSQL instance, read from RDS DescribeEvents. A plain table with no SQL route. */
+        PgInstanceEventsCollector.Instance,
+        /* #12056: the CloudWatch instance signals (free local storage, serverless capacity, replica lag, billed I/O) of the same targets. A plain table with no SQL route. */
+        PgInstanceMetricsCollector.Instance,
+        /* #12056: the cluster shape (members, roles, parameter group status) and the pending maintenance actions of the same targets. A plain table with no SQL route. */
+        PgInstanceClusterCollector.Instance,
     };
 
     /// <summary>Name → definition, for the by-name target-gate lookup. Built once from <see cref="All"/>.</summary>

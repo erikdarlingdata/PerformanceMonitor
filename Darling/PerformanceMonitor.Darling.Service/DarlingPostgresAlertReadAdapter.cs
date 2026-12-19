@@ -13,6 +13,8 @@ using System.Threading.Tasks;
 using Npgsql;
 using PerformanceMonitor.Alerting;
 using PerformanceMonitor.Common;
+using PerformanceMonitor.Darling.Analysis;
+using PerformanceMonitor.Darling.Storage;
 
 namespace PerformanceMonitor.Darling.Service;
 
@@ -387,8 +389,8 @@ public sealed class DarlingPostgresAlertReadAdapter : IPostgresAlertReadAdapter
         """;
 
     /// <summary>
-    /// The same question from the session captures, for a target with no <c>pg_wait_sampling</c> rows (Aurora
-    /// reports its waits as cumulative counters, so the statement side comes from backends caught waiting):
+    /// The same question from the session captures, for a target with no <c>pg_wait_sampling</c> rows (an Aurora
+    /// target has them since #12055, so this is the fallback for a window the sampler has not written yet):
     /// how many captures had a backend running each statement on this event (#7082).
     /// </summary>
     internal const string PoisonStatementsSessionSql = """
@@ -575,6 +577,66 @@ public sealed class DarlingPostgresAlertReadAdapter : IPostgresAlertReadAdapter
         }
 
         return rows;
+    }
+
+    /// <summary>
+    /// #12052: the newest stored capture per sequence, from each database's newest capture, over the last <see cref="PgSequenceHeadroomFinding.WindowHours"/> hours,
+    /// graded by <see cref="GradeSequences"/>. The window is a week, not <see cref="Freshness"/>, because the collector is daily.
+    /// </summary>
+    public async Task<List<PostgresSequenceAlertInfo>> GetSequenceHeadroomAsync(
+        int serverId, CancellationToken cancellationToken = default)
+    {
+        var end = DateTime.UtcNow;
+        var rows = await DarlingPgSequenceCapacityReader.ReadAsync(
+            _postgres, serverId, end.AddHours(-PgSequenceHeadroomFinding.WindowHours), end, null, cancellationToken);
+        return GradeSequences(rows);
+    }
+
+    /// <summary>
+    /// #12052: the newest <c>collection_time</c> the server has in the sequence headroom window and how many rows are stored at it, or null when
+    /// it has none. Two index reads, so the 30 second alert sweep can tell whether the daily collector stored anything new before it reads the
+    /// week again. The row count is part of the answer because one run takes one collection time for every database but commits each database's
+    /// batch on its own: the time alone stays put while the later databases land, and a sweep between two commits would otherwise keep the partial capture.
+    /// </summary>
+    public async Task<(DateTime Newest, long Rows)?> GetSequenceNewestCaptureAsync(int serverId, CancellationToken cancellationToken = default)
+    {
+        await using var command = _postgres.CreateCommand(
+            "SELECT collection_time, count(*) FROM pg_sequence_capacity WHERE server_id = $1 AND collection_time = "
+            + "(SELECT max(collection_time) FROM pg_sequence_capacity WHERE server_id = $1 AND collection_time > $2) GROUP BY collection_time");
+        command.CommandTimeout = DarlingAlertReadAdapter.AlertPassCommandTimeoutSeconds;
+        command.Parameters.AddWithValue(serverId);
+        command.Parameters.AddWithValue(DateTime.SpecifyKind(DateTime.UtcNow.AddHours(-PgSequenceHeadroomFinding.WindowHours), DateTimeKind.Unspecified));
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        return await reader.ReadAsync(cancellationToken)
+            ? (DateTime.SpecifyKind(reader.GetDateTime(0), DateTimeKind.Utc), reader.GetInt64(1))
+            : null;
+    }
+
+    /// <summary>
+    /// #12052: grades each row with <see cref="PgSequenceHeadroom.Evaluate"/>, the grading <c>get_pg_sequence_capacity</c> and the
+    /// analysis result use, and keeps the sequences at the warning band or worse. Cycling, unreadable and unbounded sequences have
+    /// no figure and drop out here, so the alert can never page on one.
+    /// </summary>
+    internal static List<PostgresSequenceAlertInfo> GradeSequences(IEnumerable<DarlingPgSequenceCapacityReader.PgSequenceRow> rows)
+    {
+        var graded = new List<PostgresSequenceAlertInfo>();
+        foreach (var r in rows)
+        {
+            var result = PgSequenceHeadroom.Evaluate(
+                r.LastValue, r.MinValue, r.MaxValue, r.IncrementBy, r.Cycle, r.Readable, r.ColumnType,
+                r.FirstValue, r.FirstAt, r.CapturedAt);
+            if (result.Status != "ok" || result.PercentUsed is not { } percent || PgSequenceHeadroom.Rank(result.Band) < 1)
+            {
+                continue;
+            }
+
+            graded.Add(new PostgresSequenceAlertInfo(
+                r.DatabaseName ?? "(unknown)", r.SchemaName ?? "(unknown)", r.SequenceName ?? "(unknown)",
+                r.OwnerTable is null ? null : $"{r.OwnerSchema}.{r.OwnerTable}", r.OwnerColumn,
+                result.Band!, percent, result.DaysToExhaustion, result.LimitedBy, r.CapturedAt));
+        }
+
+        return graded;
     }
 
     /// <summary>A store timestamp column read as a UTC instant, or null (#5642). The store keeps naive UTC, so the

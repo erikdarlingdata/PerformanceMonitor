@@ -9,6 +9,7 @@
 using System;
 using System.Collections.Generic;
 using System.Data.Common;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -228,8 +229,15 @@ WHERE " + PgServerLogTail.NoStderrLogFileMarkerSql;
             : PgServerLogTail.ResumeStateKey;
     }
 
-    /// <summary>Each route keeps a resume marker under its own key (#4699).</summary>
-    public override IReadOnlyList<string> StateKeys => PgServerLogTail.ResumeStateKeys;
+    /// <summary>
+    /// The state key holding the identity hash of the last slow-statement row the previous self-hosted read saw (#12049), so the read that
+    /// re-covers the resume overlap leaves those rows out of the cap's ranking and count. One key for all three routes: a route change finds no
+    /// matching hash and leaves nothing out.
+    /// </summary>
+    public const string SlowStatementCoveredStateKey = "log_slow_covered";
+
+    /// <summary>Each route keeps a resume marker under its own key (#4699), and the slow-statement boundary rides beside them (#12049).</summary>
+    public override IReadOnlyList<string> StateKeys { get; } = PgServerLogTail.ResumeStateKeys.Append(SlowStatementCoveredStateKey).ToArray();
 
     private static PgLogHashKey RequireKey(CollectorContext context) =>
         context.LogHashKey ?? throw new InvalidOperationException(PgLogHashKey.UnavailableMessage);
@@ -341,7 +349,7 @@ WHERE " + PgServerLogTail.NoStderrLogFileMarkerSql;
                     context.Measure(JsonRecordsDiscardedMeasurement, jsonRecordsDiscarded);
                 }
 
-                rows.AddRange(classifier.Classify(jsonKept));
+                rows.AddRange(classifier.Classify(jsonKept, context.PgMonitoringLogin));
                 continue;
             }
 
@@ -370,7 +378,7 @@ WHERE " + PgServerLogTail.NoStderrLogFileMarkerSql;
                     context.Measure(CsvRecordsDiscardedMeasurement, recordsDiscarded);
                 }
 
-                rows.AddRange(classifier.Classify(kept));
+                rows.AddRange(classifier.Classify(kept, context.PgMonitoringLogin));
                 continue;
             }
 
@@ -392,8 +400,38 @@ WHERE " + PgServerLogTail.NoStderrLogFileMarkerSql;
             var zones = await PgLogNamedZone.ResolveBodyAsync(
                 body, logTimezoneIsUtc, logTimezoneSetting, context.PgLogZoneResolver, cancellationToken);
 
-            rows.AddRange(classifier.Classify(body, logTimezoneIsUtc, logLinePrefix, zones, out var stderrForeignZoneLines));
+            /* #12075: the target's log_error_verbosity, read with the format probe, decides whether a message's
+               SQLSTATE front is the server's. #12078: a read whose entries are in the other format reports it, so the
+               host asks for the setting again; the setting still decides how these entries are read. */
+            var stderrEntries = PgLogEntryAssembler.Assemble(
+                body, logTimezoneIsUtc, logLinePrefix, zones, context.PgLogErrorVerbosity, out var stderrForeignZoneLines);
+
+            if (PgLogEntryAssembler.SawTheOtherFormat(stderrEntries, context.PgLogErrorVerbosity))
+            {
+                context.PgLogErrorVerbosityReread = true;
+            }
+
+            rows.AddRange(classifier.Classify(stderrEntries, context.PgMonitoringLogin));
             PgServerLogTail.MeasureForeignZoneLines(context, stderrForeignZoneLines);
+        }
+
+        /* #12049: one cycle stores at most PgSlowStatementCap.MaxRowsPerCycle slow-statement rows, the slowest, and says how many it left
+           out on this run's collection-log row, where get_pg_log_events reads it back. */
+        /* The self-hosted tail re-reads the last PgServerLogTail.ResumeOverlapBytes of the previous read, so the slow rows the previous
+           read already stored or counted as dropped are in this one again. Take them out before the cap ranks and counts, and stage
+           this read's last slow row for the next. A read with no slow row leaves the staged one in place. */
+        PgSlowStatementCap.DropCovered(
+            rows, context.State.TryGetValue(SlowStatementCoveredStateKey, out var coveredThrough) ? coveredThrough : null);
+        var lastSlowHash = PgSlowStatementCap.LastSlowHash(rows);
+        if (lastSlowHash is not null)
+        {
+            context.PendingState[SlowStatementCoveredStateKey] = lastSlowHash;
+        }
+
+        var slowDropped = PgSlowStatementCap.Apply(rows);
+        if (slowDropped > 0)
+        {
+            context.Measure(PgLogEventsCollector.SlowStatementsDroppedMeasurement, slowDropped);
         }
 
         return rows;
@@ -412,6 +450,12 @@ WHERE " + PgServerLogTail.NoStderrLogFileMarkerSql;
     /// when &gt; 0, following <see cref="CsvRecordsDiscardedMeasurement"/>'s exact pattern.
     /// </summary>
     public const string JsonRecordsDiscardedMeasurement = "json_records_discarded";
+
+    /// <summary>
+    /// The count a run records on its collection-log row when <see cref="PgSlowStatementCap"/> left slow-statement rows out of the cycle
+    /// (#12049), reported only when &gt; 0. <c>get_pg_log_events</c> sums it back over the window (<c>DarlingPgSlowStatementReader.CappedCyclesSql</c>).
+    /// </summary>
+    public const string SlowStatementsDroppedMeasurement = "slow_statements_dropped";
 
     /// <summary>
     /// Filters <paramref name="entries"/> the same way <see cref="PgLogEntryAssembler.Assemble(string?, bool, out int)"/>

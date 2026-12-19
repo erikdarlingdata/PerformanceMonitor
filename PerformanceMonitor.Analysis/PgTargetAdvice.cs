@@ -65,7 +65,7 @@ public static partial class PgTargetAdvice
                 or PgTargetFactKeys.ConfigAutovacuumOff or PgTargetFactKeys.ConfigMaintWorkMem
                 or PgTargetFactKeys.ConfigAutovacuumDisabled   /* #3691 step 22: pg_vacuum-sourced; the prefix arm below would compose null */
                 => ComposeVacuum(rootFactKey, factsByKey),
-            PgTargetFactKeys.TempSpill or PgTargetFactKeys.ConfigWorkMem
+            PgTargetFactKeys.TempSpill or PgTargetFactKeys.ConfigWorkMem or PgTargetFactKeys.LocalStorageLow
                 => ComposeTemp(rootFactKey, factsByKey),
             PgTargetFactKeys.DeadlockRate or PgTargetFactKeys.Tps or PgTargetFactKeys.HitRatio
                 => ComposeDatabase(rootFactKey, factsByKey),
@@ -101,6 +101,9 @@ public static partial class PgTargetAdvice
             /* #12050: a measured symptom of statement timing on the queries source, so it has its own composer and not the config one. */
             PgTargetFactKeys.SlowerDatabase
                 => ComposeSlowerDatabase(factsByKey),
+            /* #12052, #12054: sequence headroom and the JIT share are PG_ keys on the config source (no CONFIG_PG_ prefix, so audit_config lists no setting row for them), composed beside the eviction card. */
+            PgTargetFactKeys.SequenceHeadroom or PgTargetFactKeys.JitShare
+                => ComposeConfig(rootFactKey, factsByKey),
             _ when rootFactKey.StartsWith(PgTargetFactKeys.ConfigPrefix, StringComparison.Ordinal)
                 => ComposeConfig(rootFactKey, factsByKey),
             _ => null,

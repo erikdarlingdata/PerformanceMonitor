@@ -33,7 +33,7 @@ namespace PerformanceMonitor.Darling.Storage;
 /// back to the fill floor, the oldest raw row but no earlier than <see cref="FillDays"/> back. The per-tick budget ends all three.</para>
 ///
 /// <para><b>Why every tick rebuilds the last hours.</b> The fingerprint of a statement comes from the text table, which the hourly text fetch fills after
-/// the stats of the same hour (and, for rows older than V367, at the first fetch after the upgrade). The last <see cref="RebuildHours"/> built hours are
+/// the stats of the same hour (and, for rows older than V371, at the first fetch after the upgrade). The last <see cref="RebuildHours"/> built hours are
 /// rebuilt on every tick, in one transaction (commit both or neither), so a text that arrives within that span moves its hour's rows from the NULL
 /// fingerprint to the real one. A text that arrives later leaves the hour's rows under NULL, counted as withheld by the read.</para>
 /// </summary>

@@ -712,7 +712,7 @@ SELECT pg_catalog.current_setting('performance_monitor.is_aurora', true)";
         logger?.LogInformation(
             "Connected to PostgreSQL target '{Server}': major {Major} (server_version_num {Num}), {Role}, Aurora: {Aurora}, pg_wait_sampling: {WaitSampling}, pg_stat_statements: {StatementsExtension} — {VersionText}",
             config.DisplayName, majorVersion, versionNum, isInRecovery ? "reader (in recovery)" : "writer", isAurora,
-            hasWaitSampling ? "present (extension_sampled tier)" : isAurora ? "n/a (engine_cumulative tier)" : "absent (service_sampled tier)",
+            hasWaitSampling ? "present (extension_sampled tier)" : isAurora ? "n/a (engine_cumulative tier, service_sampled by statement)" : "absent (service_sampled tier)",
             statementsExtension.ExtensionVersion is { } extversion
                 ? "extension " + extversion
                 : "no pg_extension row in this database",

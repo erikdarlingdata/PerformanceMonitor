@@ -63,6 +63,13 @@ public sealed class ServerPageTabsTests
     private static string UtilJs => ReadRepoFileLf(Path.Combine(
         "Darling", "PerformanceMonitor.Darling.Service", "wwwroot", "js", "util.js"));
 
+    /// <summary>#12056: a read that also serves a second collector's rows as a sibling field, so that collector has a served read too.
+    /// get_pg_instance_events carries the CloudWatch instance signals (pg_instance_metrics) beside the control-plane events.</summary>
+    private static readonly Dictionary<string, string[]> AlsoReadBy = new(StringComparer.Ordinal)
+    {
+        ["get_pg_instance_events"] = ["pg_instance_metrics", "pg_instance_cluster"],
+    };
+
     /// <summary>
     /// Which collector each served <c>get_pg_*</c> read is served FROM.
     ///
@@ -83,6 +90,7 @@ public sealed class ServerPageTabsTests
         ["get_pg_predicate_stats"] = "pg_predicate_stats",
         ["get_pg_index_bloat"] = "pg_index_bloat",
         ["get_pg_column_stats"] = "pg_column_stats",
+        ["get_pg_sequence_capacity"] = "pg_sequence_capacity",
         ["get_pg_buffer_usage"] = "pg_buffer_usage",
         ["get_pg_extensions"] = "pg_extension_availability",
         ["get_pg_lock_stats"] = "pg_lock_stats",
@@ -95,6 +103,7 @@ public sealed class ServerPageTabsTests
         ["get_pg_database_trend"] = "pg_database_stats",
         ["get_pg_deadlock_detail"] = "pg_deadlocks",
         ["get_pg_log_events"] = "pg_log_events",
+        ["get_pg_instance_events"] = "pg_instance_events",
         ["get_pg_server_config_changes"] = "pg_server_config",
         ["get_pg_replication_stats"] = "pg_replication_stats",
             ["get_pg_top_queries"] = "pg_statement_stats",
@@ -195,7 +204,8 @@ public sealed class ServerPageTabsTests
         /* Named by the dispatch, resolved through the same map the Aurora-only pin verifies. */
         var served = DarlingWebEndpoints.BuildReadDispatch().Keys
             .Where(n => n.StartsWith("get_pg", StringComparison.Ordinal))
-            .Select(n => CollectorForRead.TryGetValue(n, out var c) ? c : null)
+            .SelectMany(n => (CollectorForRead.TryGetValue(n, out var c) ? new[] { c } : Array.Empty<string?>())
+                .Concat(AlsoReadBy.TryGetValue(n, out var extra) ? extra : []))
             .Where(c => c is not null)
             .ToHashSet(StringComparer.Ordinal)!;
 

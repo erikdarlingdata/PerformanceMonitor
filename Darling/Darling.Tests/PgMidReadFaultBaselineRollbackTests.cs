@@ -89,7 +89,8 @@ public sealed class PgMidReadFaultBaselineRollbackTests
     /// <summary>
     /// pg_statement_stats rows in the ordinals the read uses: the identity, calls and the timings, the block and WAL counters
     /// (the Aurora-only and WAL ones NULL, as the stock view returns them), then stats_reset (NULL), each row's stats_since (NULL
-    /// when absent, as below PostgreSQL 17), target_now at <paramref name="targetNow"/> and the dealloc count (NULL).
+    /// when absent, as below PostgreSQL 17), target_now at <paramref name="targetNow"/>, the dealloc count (NULL), the database name and the
+    /// three #12054 columns (JIT functions, JIT time, stddev), NULL as a server below PostgreSQL 15 returns them.
     /// </summary>
     internal static DataTable StatementStatsTable(DateTime targetNow, params (long QueryId, long Calls, DateTime? StatsSince)[] rows)
     {
@@ -126,12 +127,16 @@ public sealed class PgMidReadFaultBaselineRollbackTests
         table.Columns.Add("target_now", typeof(DateTime));
         table.Columns.Add("dealloc", typeof(long));
         table.Columns.Add("database_name", typeof(string));
+        table.Columns.Add("jit_functions", typeof(long));
+        table.Columns.Add("jit_time", typeof(double));
+        table.Columns.Add("stddev_exec_time", typeof(double));
         foreach (var (queryId, calls, statsSince) in rows)
         {
             table.Rows.Add(queryId, 16384L, 10L, true, calls, calls * 2.5, 1.0, 5.0, 2.5, calls * 3,
                 calls * 20, 0L, 0L, 0L, 0L, 0L, 0.0, 0.0,
                 DBNull.Value, DBNull.Value, DBNull.Value, DBNull.Value, DBNull.Value, DBNull.Value, DBNull.Value, DBNull.Value, DBNull.Value,
-                DBNull.Value, (object?)statsSince ?? DBNull.Value, targetNow, DBNull.Value, "pm_database");
+                DBNull.Value, (object?)statsSince ?? DBNull.Value, targetNow, DBNull.Value, "pm_database",
+                DBNull.Value, DBNull.Value, DBNull.Value);
         }
 
         return table;

@@ -392,6 +392,16 @@ public static class ComposeCompiler
                pool and collection. Compose aggregates rows, so over both, AVG(granted_memory_mb) would average the two
                semaphores and MAX(waiter_count) would take the larger where the pool's figure is the sum. A panel reads
                id 0 only, the grain it had before id 1 was collected. */
+            if (string.Equals(sourceTable, "pg_statement_stats", StringComparison.Ordinal))
+            {
+                /* #12088: the statement measures (pg_stmt_exec_time_ms, pg_stmt_calls, pg_stmt_rows) leave out the wait sampler's own
+                   sleep, idle time that pg_stat_statements books as execution time and that outweighs the application on most Aurora
+                   targets. Every other service statement stays, as it does in get_pg_top_queries. The window and server scope push
+                   into this subquery, so the anti-join runs over the window's rows only. */
+                return $"(SELECT * FROM {PgSchemaGenerator.CollectSchema}.{sourceTable} "
+                    + $"WHERE {PerformanceMonitor.Collectors.PgWaitSamplingCollector.NotSamplerSleepOnStats(sourceTable)})";
+            }
+
             return string.Equals(sourceTable, "memory_grant_stats", StringComparison.Ordinal)
                 ? $"(SELECT * FROM {PgSchemaGenerator.CollectSchema}.{sourceTable} WHERE COALESCE(resource_semaphore_id, 0) = 0)"
                 : $"{PgSchemaGenerator.CollectSchema}.{sourceTable}";

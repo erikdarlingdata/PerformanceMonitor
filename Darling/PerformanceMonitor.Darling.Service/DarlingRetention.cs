@@ -1392,7 +1392,7 @@ public static class DarlingRetention
                 tablesFailed++;
             }
 
-            /* collect.pg_statement_fingerprint_hourly (#12050, V367): the hourly rollup of pg_statement_stats by statement fingerprint. NOT in
+            /* collect.pg_statement_fingerprint_hourly (#12050, V371): the hourly rollup of pg_statement_stats by statement fingerprint. NOT in
                CollectorCatalog.All (the hourly tick's builder writes it), so the loop above skips it. It keeps the retention of the raw
                pg_statement_stats collector (the same resolved days, so a per-collector override moves both): a rollup hour whose raw rows are gone
                answers nothing the raw table could. A plain table whose unique index leads with server_id then hour_start; a plain DELETE is one

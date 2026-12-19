@@ -102,13 +102,24 @@ internal sealed class DailyHealthReportBuilder : IDailyHealthReportSource
             }
         }
 
+        /* #12056: the control-plane events are read for the PostgreSQL cards only, so they wait for the fleet read that says which those
+           are. Stock PostgreSQL has no rows in the table, so its read is empty and its section is left out. */
+        var instanceEvents = await ReadInstanceEventsAsync(
+            fleet.Cards.Where(c => c.IsPostgres).Select(c => c.ServerId).ToList(), start, end, ct).ConfigureAwait(false);
+
         var servers = new List<DailyHealthServerReport>(fleet.Cards.Count);
         foreach (var card in fleet.Cards)
         {
             alertsByServer.TryGetValue(card.ServerId, out var alerts);
             jobsByServer.TryGetValue(card.ServerId, out var jobs);
             disks.TryGetValue(card.ServerId, out var volumes);
-            servers.Add(AssembleServer(card, alerts, jobs, volumes, lowDiskPercent, lowDiskGb));
+            var server = AssembleServer(card, alerts, jobs, volumes, lowDiskPercent, lowDiskGb);
+            if (instanceEvents.TryGetValue(card.ServerId, out var events))
+            {
+                server = server with { InstanceEvents = events.Events, InstanceEventTotal = events.Total };
+            }
+
+            servers.Add(server);
         }
 
         servers = servers
@@ -374,6 +385,39 @@ ORDER BY jh.server_id, lower(jh.job_name), jh.run_datetime DESC, jh.instance_id 
                 .Select(r => new DailyHealthFailedJob(r.JobName, (int)Math.Min(int.MaxValue, r.Failures), r.LastRunUtc, r.Message))
                 .OrderByDescending(j => j.Failures).ThenBy(j => j.JobName, StringComparer.OrdinalIgnoreCase)
                 .ToList();
+        }
+
+        return result;
+    }
+
+    /// <summary>The newest events one server's section lists. Older ones of the same period are counted ("and N more"), not listed.</summary>
+    internal const int InstanceEventLimit = 20;
+
+    /// <summary>
+    /// The period's Aurora and RDS control-plane events per server (#12056), through <see cref="DarlingPgInstanceEventsReader"/>, the
+    /// read <c>get_pg_instance_events</c> serves, so the report and the tool agree about a day. Each list is oldest first, and a server
+    /// with no event in the period has no entry. Events of kind <c>other</c> are left out: RDS emits routine ones every day (the automated
+    /// backup), and listing them would make every RDS server with backups non-quiet. The tool keeps them, labelled.
+    /// </summary>
+    internal async Task<Dictionary<int, (IReadOnlyList<DailyHealthInstanceEvent> Events, int Total)>> ReadInstanceEventsAsync(
+        IReadOnlyList<int> postgresServerIds, DateTime start, DateTime end, CancellationToken ct)
+    {
+        var result = new Dictionary<int, (IReadOnlyList<DailyHealthInstanceEvent>, int)>();
+        foreach (var serverId in postgresServerIds)
+        {
+            var page = await DarlingPgInstanceEventsReader
+                .GetEventsAsync(_postgres, serverId, start, end, eventKind: null, InstanceEventLimit, excludeOther: true, cancellationToken: ct).ConfigureAwait(false);
+            if (page.Rows.Count == 0)
+            {
+                continue;
+            }
+
+            result[serverId] = (
+                page.Rows
+                    .OrderBy(r => r.EventTimeUtc).ThenBy(r => r.SourceId, StringComparer.Ordinal)
+                    .Select(r => new DailyHealthInstanceEvent(r.EventTimeUtc, r.EventKind, r.SourceId, r.Message))
+                    .ToList(),
+                page.WindowTotal);
         }
 
         return result;

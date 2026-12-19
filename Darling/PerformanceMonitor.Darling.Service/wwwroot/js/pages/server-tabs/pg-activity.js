@@ -191,6 +191,56 @@ export const PG_LOG_EVENT_COLUMNS = [
   { key: "times_seen", label: "Sightings", format: "int", small: true },
 ];
 
+/* #12056: the control plane's own events (failover, restart, parameter change, maintenance, low storage) of an Aurora or RDS instance. */
+export const PG_INSTANCE_EVENT_COLUMNS = [
+  { key: "event_time", label: "When", format: "time" },
+  { key: "event_kind", label: "Kind", small: true },
+  { key: "source_type", label: "Source", small: true },
+  { key: "source_id", label: "Instance or cluster" },
+  { key: "categories", label: "AWS categories", small: true },
+  { key: "message", label: "Message" },
+];
+
+/* #12056: the newest CloudWatch datapoint of each metric the same read carries beside the events. Every row has its own time, because a
+   metric the exporter had not reached yet is older than its neighbours and the grid must not pass it off as current. */
+export const PG_INSTANCE_SIGNAL_COLUMNS = [
+  { key: "metric", label: "Metric" },
+  { key: "value", label: "Value", format: "num2" },
+  { key: "unit", label: "Unit", small: true },
+  { key: "metric_time", label: "Reading from", format: "time" },
+  { key: "age_minutes", label: "Age (min)", format: "int", small: true },
+  { key: "source_id", label: "Instance or cluster" },
+];
+
+/* #12056: the instances of the cluster in the newest snapshot the same read carries. observed_time is when AWS was asked, which can be an hour
+   before the snapshot, so the grid shows it and its age rather than passing the shape off as live. */
+export const PG_INSTANCE_MEMBER_COLUMNS = [
+  { key: "member_id", label: "Instance" },
+  { key: "role", label: "Role", small: true },
+  { key: "parameter_group_status", label: "Parameter group", small: true },
+  { key: "pending_reboot", label: "Reboot pending", format: "bool", small: true },
+  { key: "observed_time", label: "AWS asked", format: "time" },
+  { key: "observed_age_minutes", label: "Age (min)", format: "int", small: true },
+];
+
+/* #12056: the maintenance AWS has queued for the instance or cluster. current_apply_date is when it applies now and auto_applied_after_date is
+   the date after which AWS applies it without being asked. */
+export const PG_INSTANCE_MAINTENANCE_COLUMNS = [
+  { key: "action", label: "Action" },
+  { key: "current_apply_date", label: "Applies", format: "time" },
+  { key: "auto_applied_after_date", label: "Auto-applied after", format: "time" },
+  { key: "opt_in_status", label: "Opt in", small: true },
+  { key: "source_id", label: "Instance or cluster" },
+  { key: "description", label: "Description" },
+];
+
+/* The note over a grid that has rows is the explanation of what a row is, so the page says one sentence and keeps the read's text one click
+   away. A grid with no rows has a note that says why (a refused grant, the interval), and that is drawn as the read wrote it. */
+export function pgInstanceSignalsNoteShort(data) {
+  const rows = data && Array.isArray(data.instance_signals) ? data.instance_signals : [];
+  return rows.length > 0 ? "Each row is the newest CloudWatch reading of one metric, with its own time. A metric the engine does not publish has no row." : null;
+}
+
 /* n_distinct and correlation are the two the planner actually turns into a row estimate, so they lead.
    num2 throughout: correlation lives between -1 and 1 and num1 would round most real values to 0.0 or 1.0,
    which is the difference between "clustered" and "not" rendered as the same number. */
@@ -203,6 +253,20 @@ export const PG_COLUMN_STATS_COLUMNS = [
   { key: "null_frac", label: "Null Frac", format: "num2" },
   { key: "top_value_frequency", label: "Top Value Freq", format: "num2" },
   { key: "avg_width", label: "Avg Width", format: "int" },
+];
+
+/* #12052: the fullest sequences first, as the read returns them. percent_used and the band lead because they are the question, days_to_exhaustion
+   follows because it is the rate-based answer and is blank with one capture. */
+export const PG_SEQUENCE_CAPACITY_COLUMNS = [
+  { key: "database", label: "Database" },
+  { key: "sequence", label: "Sequence" },
+  { key: "owner_table", label: "Owner Table" },
+  { key: "owner_column", label: "Owner Column" },
+  { key: "column_type", label: "Column Type" },
+  { key: "percent_used", label: "% Used", format: "num2" },
+  { key: "band", label: "Band" },
+  { key: "values_remaining", label: "Values Left" },
+  { key: "days_to_exhaustion", label: "Days Left", format: "num1" },
 ];
 
 /* filtered_pct is the recommendation and worst_estimate_error_ratio is the counter-argument: high filtering
@@ -279,7 +343,7 @@ export const PG_PLAN_CAPTURE_READINESS_COLUMNS = [
   {
     key: "is_satisfied",
     label: "Ready",
-    /* #8912: an engine limit (plan_attribution on Aurora) is not a "no" to act on, so it says what it is. */
+    /* #8912: an engine limit (plan_attribution on Aurora before PostgreSQL 14) is not a "no" to act on, so it says what it is. From 14 the row reads "no" and its fix names log_destination (#12048). */
     display: (row) => (row.is_satisfied === true ? "yes" : row.engine_limit === true ? "engine limit" : row.is_satisfied === false ? (planFacetUnconfirmed(row) ? "can't tell" : "no") : "—"),
     sortValue: (row) => (row.is_satisfied === true ? 2 : planFacetUnconfirmed(row) || row.engine_limit === true ? 1 : 0),
   },

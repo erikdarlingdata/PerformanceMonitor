@@ -56,6 +56,7 @@ public sealed class PgLogEventClassifier
         new PgLockWaitEventParser(),
         new PgTempFileEventParser(),
         new PgAutovacuumEventParser(),
+        new PgSlowStatementEventParser(),
         new PgRecognisedFamilyParser(),
     };
 
@@ -124,8 +125,25 @@ public sealed class PgLogEventClassifier
         string? logBody, bool logTimezoneIsUtc, string? logLinePrefix, PgLogZoneMap? zones, out int foreignZoneLines)
         => Classify(PgLogEntryAssembler.Assemble(logBody, logTimezoneIsUtc, logLinePrefix, zones, out foreignZoneLines));
 
+    /// <summary>
+    /// <see cref="Classify(string?, bool, string?, PgLogZoneMap?, out int)"/> for a caller that read the target's
+    /// <c>log_error_verbosity</c> (#12075): see
+    /// <see cref="PgLogEntryAssembler.Assemble(string?, bool, string?, PgLogZoneMap?, PgLogErrorVerbosity, out int)"/>.
+    /// </summary>
+    public List<PgLogEvent> Classify(
+        string? logBody, bool logTimezoneIsUtc, string? logLinePrefix, PgLogZoneMap? zones, PgLogErrorVerbosity verbosity, out int foreignZoneLines)
+        => Classify(PgLogEntryAssembler.Assemble(logBody, logTimezoneIsUtc, logLinePrefix, zones, verbosity, out foreignZoneLines));
+
     /// <summary>The walk itself, over entries already assembled — for a transport that assembled them for another consumer too.</summary>
     public List<PgLogEvent> Classify(IReadOnlyList<PgLogEntry> entries)
+        => Classify(entries, monitoringLogin: null);
+
+    /// <summary>
+    /// <see cref="Classify(IReadOnlyList{PgLogEntry})"/> for a caller that knows the login the service monitors the target as (#12086):
+    /// the wait sampler's own sleep statements from that login are left out (<see cref="PgSlowStatementEventParser.IsSamplerSleep"/>)
+    /// instead of being stored as the target's slow statements. Null never matches a line that names a user.
+    /// </summary>
+    public List<PgLogEvent> Classify(IReadOnlyList<PgLogEntry> entries, string? monitoringLogin)
     {
         var events = new List<PgLogEvent>();
 
@@ -136,6 +154,11 @@ public sealed class PgLogEventClassifier
 
         foreach (var entry in entries)
         {
+            if (PgSlowStatementEventParser.IsSamplerSleep(entry, monitoringLogin))
+            {
+                continue;
+            }
+
             foreach (var parser in _parsers)
             {
                 if (parser.TryParse(entry, out var logEvent))

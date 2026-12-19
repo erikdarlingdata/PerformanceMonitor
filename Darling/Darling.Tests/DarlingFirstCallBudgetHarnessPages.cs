@@ -276,12 +276,7 @@ public sealed class DarlingFirstCallBudgetHarnessPages
             try
             {
                 await host.StartAsync(ct);
-                var deadline = DateTime.UtcNow.AddSeconds(120);
-                while (!await ComposeStoreRolesLiveTests.IsListeningAsync(port, ct))
-                {
-                    if (DateTime.UtcNow > deadline) throw new InvalidOperationException($"the web host never listened on port {port}: {log.Joined}");
-                    await Task.Delay(100, ct);
-                }
+                await ComposeStoreRolesLiveTests.WaitUntilServingAsync(host, port, log, ct);
 
                 var handler = new SocketsHttpHandler { AutomaticDecompression = DecompressionMethods.All };
                 var http = new HttpClient(handler, disposeHandler: true) { BaseAddress = new Uri($"http://127.0.0.1:{port}/"), Timeout = TimeSpan.FromMinutes(2) };

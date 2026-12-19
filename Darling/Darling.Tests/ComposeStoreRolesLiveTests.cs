@@ -10,7 +10,6 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
-using System.Net.Sockets;
 using System.Reflection;
 using System.Security.AccessControl;
 using System.Security.Principal;
@@ -1033,7 +1032,7 @@ VALUES ($1, (now() AT TIME ZONE 'UTC'), $2, $3, (now() AT TIME ZONE 'UTC'), 60, 
         var deadline = DateTime.UtcNow.AddSeconds(90);
         while (DateTime.UtcNow < deadline)
         {
-            if (field!.GetValue(host) is NpgsqlDataSource pool && await IsListeningAsync(port, ct))
+            if (field!.GetValue(host) is NpgsqlDataSource pool && IsServingOn(host, port))
             {
                 await using var connection = await pool.OpenConnectionAsync(ct);
                 return await ScalarAsync<string>(connection, "SELECT current_user::text", ct);
@@ -1046,17 +1045,27 @@ VALUES ($1, (now() AT TIME ZONE 'UTC'), $2, $3, (now() AT TIME ZONE 'UTC'), 60, 
         return "";
     }
 
-    internal static async Task<bool> IsListeningAsync(int port, CancellationToken ct)
+    /// <summary>
+    /// True once the host itself has bound <paramref name="port"/> and recorded it as its running port (#12070). A test picks a free port by
+    /// binding port 0 and releasing it, so another test process on the same machine can take that port in the gap. A connect probe then
+    /// finds that other listener and calls the host up, and the host's own port check fails and retries 30 seconds later. The host's
+    /// own record of the port is what a connect probe cannot give.
+    /// </summary>
+    internal static bool IsServingOn(BackgroundService host, int port)
     {
-        using var client = new TcpClient();
-        try
+        var field = host.GetType().GetField("_runningPort", BindingFlags.NonPublic | BindingFlags.Instance);
+        Assert.True(field is not null, $"{host.GetType().Name} has no _runningPort field any more; point this test at the port the host reports serving.");
+        return field!.GetValue(host) is int running && running == port;
+    }
+
+    /// <summary>Waits until the host serves <paramref name="port"/> (<see cref="IsServingOn"/>), or fails with the host's log.</summary>
+    internal static async Task WaitUntilServingAsync(BackgroundService host, int port, CapturingTestLogger log, CancellationToken ct)
+    {
+        var deadline = DateTime.UtcNow.AddSeconds(120);
+        while (!IsServingOn(host, port))
         {
-            await client.ConnectAsync("127.0.0.1", port, ct);
-            return true;
-        }
-        catch (SocketException)
-        {
-            return false;
+            if (DateTime.UtcNow > deadline) throw new InvalidOperationException($"{host.GetType().Name} never served port {port}: {log.Joined}");
+            await Task.Delay(100, ct);
         }
     }
 

@@ -114,12 +114,16 @@ namespace PerformanceMonitor.Collectors;
 /// <c>Running</c>, as on the extension arm; an idle one is <c>Client</c>/<c>ClientRead</c> and drops out by
 /// type. <c>query_id</c> is PostgreSQL 14+, and on 13 the column is not selected rather than errored on.</para>
 ///
-/// <para><b>Aurora is gated OFF</b> — <see cref="AppliesTo"/> is <c>!IsAurora</c> now, where it used to be
-/// <c>true</c>. Aurora cannot preload <c>pg_wait_sampling</c>, so the hourly <c>EXTENSION_MISSING</c> it recorded
-/// there was a permanent gap wearing a fixable precondition's clothes; and the sampler arm running beside
-/// <c>pg_wait_stats</c> would be two answers to one question on the one engine that has the real one.
-/// <c>CollectorEngineCapability.CoveredInsteadBy</c> now points an Aurora caller of <c>get_pg_wait_sampling</c>
-/// at <c>get_pg_wait_stats</c>, the mirror of the pointer that already ran the other way.</para>
+/// <para><b>Aurora takes the sampler arm, always (#12055).</b> <see cref="AppliesTo"/> is true on every PostgreSQL
+/// target again, because <c>pg_wait_stats</c> on Aurora (<c>aurora_stat_system_waits()</c>) is server-level only: it
+/// carries no statement, so the sampler is the only by-statement wait source there. Aurora cannot preload
+/// <c>pg_wait_sampling</c>, so the extension arm never runs on it whatever
+/// <see cref="CollectorTargetInfo.HasPgWaitSamplingExtension"/> says (<see cref="UsesExtensionArm"/>), and the
+/// hourly <c>EXTENSION_MISSING</c> a skipped extension arm used to record there (the reason #3604 gated Aurora off)
+/// cannot return. The two Aurora sources answer different questions and are never added together: the server-level
+/// wait total on Aurora comes from <c>pg_wait_stats</c> alone, and these rows answer which statement was waiting on
+/// what. <c>CollectorEngineCapability.CoveredInsteadBy</c> no longer points an Aurora caller of
+/// <c>get_pg_wait_sampling</c> at <c>get_pg_wait_stats</c>, because this collector answers there.</para>
 /// </summary>
 public sealed class PgWaitSamplingCollector : PostgresCollectorDefinitionBase<PgWaitSamplingCollector.Row>
 {
@@ -240,6 +244,69 @@ WHERE a.pid <> pg_backend_pid()
            AND coalesce(a.backend_type, 'client backend') <> 'client backend')";
 
     /// <summary>
+    /// The one-period sleep statement the sampler sends between snapshots, before its own-statement marker. The batch builder and the
+    /// log pipeline's slow-statement filter (<see cref="SamplerSleepLoggedText"/>) both read it, so the two cannot drift (#12086).
+    /// <para>InvariantCulture, like every number this file puts in SQL or state: StringBuilder.Append(double) formats under the host's
+    /// culture, and a half-second period on a comma-decimal host would emit pg_sleep(0,5) - a review catch on #3645 before any
+    /// period but 1.0 ever shipped. The period is a constant, so this is the only form the sampler produces.</para>
+    /// </summary>
+    public static string SamplerSleepSql { get; } =
+        SamplerSleepPrefix + (SamplerPeriodMs / 1000.0).ToString(System.Globalization.CultureInfo.InvariantCulture) + ")";
+
+    private const string SamplerSleepPrefix = "SELECT pg_sleep(";
+
+    /// <summary>
+    /// The sleep statement as <c>pg_stat_statements</c> stores it (#12088): the period replaced by <c>$1</c>, the marker after one space
+    /// (the store keeps the text of the first call with its whitespace, so a read compares it with runs of whitespace collapsed to one space).
+    /// Built from <see cref="SamplerSleepPrefix"/> and <see cref="PgOwnStatement.Marker"/>, the two parts <see cref="SamplerSleepSql"/> and
+    /// <see cref="SamplerSleepLoggedText"/> are built from, so it cannot drift from what the sampler sends.
+    /// </summary>
+    public static string SamplerSleepStoredText { get; } = SamplerSleepPrefix + "$1) " + PgOwnStatement.Marker;
+
+    /// <summary>
+    /// The sleep statement as an entry created before the own-statement marker stored it (#12088, #7681): <c>pg_stat_statements</c> keeps the
+    /// text of the call that made the entry, and the sampler calls the sleep 29 times a minute, so that entry is never evicted and its
+    /// unmarked text stays on a server monitored before #7567 until the statistics are reset.
+    /// </summary>
+    public static string SamplerSleepUnmarkedStoredText { get; } = SamplerSleepPrefix + "$1)";
+
+    /// <summary>
+    /// The sleep statement as the target's log writes it (#12086): <see cref="SamplerSleepSql"/> carrying the own-statement marker,
+    /// built by the method <see cref="SamplerBatchSql"/> marks each statement with. A line of <c>log_min_duration_statement</c> whose
+    /// statement text is exactly this is the service's own sleep, not a slow statement of the target.
+    /// </summary>
+    public static string SamplerSleepLoggedText { get; } = PgOwnStatement.Mark(SamplerSleepSql);
+
+    /// <summary>
+    /// A SQL predicate (#12088), true when the <c>pg_statement_stats</c> row, referenced as <paramref name="statsAlias"/>, is NOT the sampler's
+    /// own sleep: its <c>(user_id, database_id)</c> is not an own entry (<see cref="PgOwnStatement.NotOwnOnStats"/>'s test) of a queryid whose stored
+    /// text is <see cref="SamplerSleepStoredText"/> or, for an entry created before the own-statement marker (#7567, #7681), the unmarked
+    /// <see cref="SamplerSleepUnmarkedStoredText"/>, compared whole after collapsing whitespace. The sleep is idle time that
+    /// <c>pg_stat_statements</c> books as execution time, and on an Aurora target it outweighs the application. Every other service statement
+    /// stays, and so does an application's own <c>pg_sleep($1)</c> (its entry is not in <c>own_entries</c>, which the containment test needs). A row
+    /// with no stored text or no own entries is kept. The text comparison is the only restriction on the text store, so the planner anti-joins
+    /// a handful of text rows against the stats rows (one hash probe a row) instead of looking up the text per row. Two cheap quals come before
+    /// the regexp: <c>own_entries IS NOT NULL</c> and the sleep's 16-character prefix, so the whitespace collapse (a pass over the whole text, and
+    /// a text is several KB) runs only for a row that can be the sleep. The <c>$</c> of the stored texts is
+    /// spelled <c>chr(36)</c> so no positional-parameter scanner reads it as a bind.
+    /// </summary>
+    public static string NotSamplerSleepOnStats(string statsAlias)
+    {
+        System.ArgumentException.ThrowIfNullOrWhiteSpace(statsAlias);
+        return "NOT EXISTS (SELECT 1 FROM collect.pg_statement_text AS slp WHERE slp.server_id = " + statsAlias + ".server_id "
+            + "AND slp.queryid = " + statsAlias + ".queryid "
+            + "AND slp.own_entries IS NOT NULL "
+            + "AND left(slp.query_text, " + SamplerSleepPrefix.Length.ToString(System.Globalization.CultureInfo.InvariantCulture) + ") = '" + SamplerSleepPrefix + "' "
+            + "AND regexp_replace(slp.query_text, '\\s+', ' ', 'g') IN ("
+            + StoredTextLiteral(SamplerSleepStoredText) + ", " + StoredTextLiteral(SamplerSleepUnmarkedStoredText) + ") "
+            + "AND jsonb_contains(slp.own_entries, "
+            + "jsonb_build_array(jsonb_build_object('u', " + statsAlias + ".user_id, 'd', " + statsAlias + ".database_id))))";
+    }
+
+    private static string StoredTextLiteral(string text) =>
+        "'" + text.Replace("$", "' || chr(36) || '", System.StringComparison.Ordinal) + "'";
+
+    /// <summary>
     /// The sampler arm's whole cycle as ONE command: snapshot, then (sleep one period, clear the backend
     /// snapshot cache, snapshot) repeated <see cref="SamplerSnapshotsPerCycle"/> − 1 times. Statements in a
     /// batch execute in order, so the sleep-clear-read sequence is guaranteed without relying on evaluation
@@ -251,11 +318,7 @@ WHERE a.pid <> pg_backend_pid()
         var statements = new System.Collections.Generic.List<string> { snapshot };
         for (var i = 1; i < SamplerSnapshotsPerCycle; i++)
         {
-            /* InvariantCulture, like every number this file puts in SQL or state: StringBuilder.Append(double)
-               formats under the host's culture, and a half-second period on a comma-decimal host would emit
-               pg_sleep(0,5) - a review catch on #3645 before any period but 1.0 ever shipped. */
-            statements.Add("SELECT pg_sleep("
-                + (SamplerPeriodMs / 1000.0).ToString(System.Globalization.CultureInfo.InvariantCulture) + ")");
+            statements.Add(SamplerSleepSql);
             statements.Add("SELECT pg_stat_clear_snapshot()");
             statements.Add(snapshot);
         }
@@ -304,13 +367,20 @@ LIMIT 500";
     /// <para>No version gate. The extension supports PostgreSQL 13+ and the query uses nothing
     /// version-conditional, so a gate here would only be a second thing to keep in step with reality.</para>
     ///
-    /// <para><b>Since #3604: every PostgreSQL target that is NOT Aurora.</b> Aurora cannot preload the module,
-    /// so the skip above was permanent there rather than a resting state, and the sampler arm this definition
-    /// grew must not run beside <c>pg_wait_stats</c> on the one engine that has real counters. The
-    /// engine-capability sweep fixes <c>IsAurora</c> per kind, so this reads as a permanent gap on the
-    /// <c>aurora-postgres</c> kind with a pointer to the instrument that does answer there.</para>
+    /// <para><b>Every PostgreSQL target, Aurora included (#12055).</b> #3604 gated Aurora off because the extension
+    /// arm cannot run there and <c>pg_wait_stats</c> was taken to be the answer. It is server-level only, so on
+    /// Aurora nothing else answers by statement: the sampler arm runs there, and
+    /// <see cref="UsesExtensionArm"/> keeps an Aurora target off the extension arm.</para>
     /// </summary>
-    public override bool AppliesTo(CollectorTargetInfo target) => !target.IsAurora;
+    public override bool AppliesTo(CollectorTargetInfo target) => true;
+
+    /// <summary>
+    /// #12055: the extension arm only where the extension is created AND the target is not Aurora. Aurora cannot
+    /// preload the module, so its sampler arm is always the one that runs, and a stale or wrong
+    /// <see cref="CollectorTargetInfo.HasPgWaitSamplingExtension"/> cannot send it to a table it cannot read.
+    /// </summary>
+    internal static bool UsesExtensionArm(CollectorTargetInfo target) =>
+        target.HasPgWaitSamplingExtension && !target.IsAurora;
 
     /// <summary>
     /// Cluster-wide. The profile covers every backend on the instance and carries no database column, so
@@ -342,7 +412,7 @@ LIMIT 500";
     /// runs without it, so a missing extension must not stop that run.
     /// </summary>
     public override bool ReadsPgExtension(PgExtensionDependency extension, CollectorContext context)
-        => context.Target.HasPgWaitSamplingExtension;
+        => UsesExtensionArm(context.Target);
 
     /// <summary>
     /// The arm (#3604): the extension's profile when the connect probe found <c>pg_wait_sampling</c> created in
@@ -350,7 +420,7 @@ LIMIT 500";
     /// rather than probed here so the choice is the connect-time one every other tier fact is.
     /// </summary>
     public override CollectorQuery BuildQuery(CollectorContext context) =>
-        context.Target.HasPgWaitSamplingExtension
+        UsesExtensionArm(context.Target)
             ? new CollectorQuery(QueryText.Replace(
                 "FROM pg_wait_sampling_profile AS p",
                 /* #6143: named by the extension's own schema; the monitoring connection's search_path is pg_catalog. */
@@ -410,7 +480,7 @@ LIMIT 500";
 
     public override async ValueTask<List<Row>> ReadAsync(DbDataReader reader, CollectorContext context, CancellationToken cancellationToken)
     {
-        if (!context.Target.HasPgWaitSamplingExtension)
+        if (!UsesExtensionArm(context.Target))
         {
             return await ReadSamplerAsync(reader, context, cancellationToken);
         }

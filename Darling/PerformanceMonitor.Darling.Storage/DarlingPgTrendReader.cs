@@ -60,8 +60,8 @@ public static class DarlingPgTrendReader
 
     /// <summary>
     /// #8074: the stored source a wait trend is read from. The pg_wait_sampling extension and the service's own sampler both
-    /// write <c>pg_wait_sampling</c>; Aurora's cumulative counters write <c>pg_wait_stats</c>, and the sampler collector is gated
-    /// off there, so a trend read over <c>pg_wait_sampling</c> alone is empty on every Aurora target. Resolved from the
+    /// write <c>pg_wait_sampling</c>; Aurora's cumulative counters write <c>pg_wait_stats</c>. Since #12055 the sampler also runs on Aurora (by statement),
+    /// but the server-level trend there stays on the engine's counters, so the two sources are never added together. Resolved from the
     /// registry's engine kind, the fact the two collectors' own gates read.
     /// </summary>
     public enum PgWaitTrendArm
@@ -925,6 +925,13 @@ public static class DarlingPgTrendReader
     /// <param name="WorstCacheHitPct">The point's worst single interval's hit ratio (#3897) — the cliff the
     /// bucket's pooled ratio would soften.</param>
     /// <param name="WorstCacheHitAt">When that worst interval was, the earliest on a tie (#3897).</param>
+    /// <param name="SessionTimeMs">Session, active and idle-in-transaction time the point's intervals added, in
+    /// milliseconds (#12053). Null, never zero, when no interval carried it: rows stored before V367 and every row
+    /// of a server below PostgreSQL 14.</param>
+    /// <param name="IdleInTransactionPct">The point's idle-in-transaction time over its session time, a ratio of
+    /// sums. Null when either is unmeasured or the session time is zero.</param>
+    /// <param name="Sessions">Sessions started, and how many ended abandoned, by a fatal error or killed, over the
+    /// point's intervals (#12053), null on the same rule.</param>
     /// <remarks>A <c>sealed record</c> for the same reason as <see cref="PgIoTrendPoint"/>, and so the two
     /// reads this PR adds do not differ in a way that means nothing. Since #3897 a point is a BUCKET of
     /// intervals, as on the I/O trend.</remarks>
@@ -947,7 +954,15 @@ public static class DarlingPgTrendReader
         long IntervalsWithTempFiles = 0,
         double? PeakTempBytesPerSecond = null,
         double? WorstCacheHitPct = null,
-        DateTime? WorstCacheHitAt = null);
+        DateTime? WorstCacheHitAt = null,
+        double? SessionTimeMs = null,
+        double? ActiveTimeMs = null,
+        double? IdleInTransactionTimeMs = null,
+        double? IdleInTransactionPct = null,
+        long? Sessions = null,
+        long? SessionsAbandoned = null,
+        long? SessionsFatal = null,
+        long? SessionsKilled = null);
 
     /// <summary>
     /// One (backend_type, context) pair from <c>pg_io_stats</c> over time, summed across object types.
@@ -1250,7 +1265,56 @@ public static class DarlingPgTrendReader
     /// in minutes.</para>
     /// </summary>
     public const string DatabaseTrendSql = $"""
-        WITH sampled AS (
+        WITH grouped AS (
+            /* #12053: the session counters (V367) are filled on one capture in fifteen minutes and NULL on the rest, and a row
+           stored before V367 has none. They are differenced between FILLED rows only, in this one pass - no second scan joined
+           back on collection_time, because with a stale row estimate the planner makes that join a nested loop and re-runs the
+           whole windowed pass once per snapshot (#5425, the 30 s read deadline). tup_returned is NULL on exactly the unfilled
+           rows and on no filled one. fill_group counts the filled rows seen so far, so each filled row starts a group and the
+           unfilled rows after it share it; first_value over a group is therefore the filled row's own value, and the LAG of that
+           over the series on a filled row is the previous filled row's value. The step is stamped at the later filled row. */
+            SELECT
+                collection_time,
+                xact_commit,
+                xact_rollback,
+                blks_read,
+                blks_hit,
+                temp_files,
+                temp_bytes,
+                deadlocks,
+                stats_reset,
+                tup_returned,
+                session_time,
+                active_time,
+                idle_in_transaction_time,
+                sessions,
+                sessions_abandoned,
+                sessions_fatal,
+                sessions_killed,
+                COUNT(tup_returned) OVER (ORDER BY collection_time) AS fill_group
+            FROM pg_database_stats
+            WHERE server_id = $1
+            AND   database_name IS NOT DISTINCT FROM $2
+            AND   collection_time >= $3
+            AND   collection_time <= $4
+        ),
+        carried AS (
+            SELECT
+                grouped.*,
+                first_value(session_time)             OVER filled AS filled_session_time,
+                first_value(active_time)              OVER filled AS filled_active_time,
+                first_value(idle_in_transaction_time) OVER filled AS filled_idle_in_transaction_time,
+                first_value(sessions)                 OVER filled AS filled_sessions,
+                first_value(sessions_abandoned)       OVER filled AS filled_sessions_abandoned,
+                first_value(sessions_fatal)           OVER filled AS filled_sessions_fatal,
+                first_value(sessions_killed)          OVER filled AS filled_sessions_killed
+            FROM grouped
+            WINDOW filled AS (
+                PARTITION BY fill_group
+                ORDER BY collection_time
+            )
+        ),
+        sampled AS (
             SELECT
                 collection_time,
                 CAST(extract(epoch FROM (collection_time - LAG(collection_time) OVER series))
@@ -1270,12 +1334,22 @@ public static class DarlingPgTrendReader
                 temp_bytes    - LAG(temp_bytes)    OVER series AS raw_temp_bytes,
                 deadlocks     - LAG(deadlocks)     OVER series AS raw_deadlocks,
                 (ROW_NUMBER() OVER series > 1
-                 AND stats_reset IS DISTINCT FROM LAG(stats_reset) OVER series) AS reset_here
-            FROM pg_database_stats
-            WHERE server_id = $1
-            AND   database_name IS NOT DISTINCT FROM $2
-            AND   collection_time >= $3
-            AND   collection_time <= $4
+                 AND stats_reset IS DISTINCT FROM LAG(stats_reset) OVER series) AS reset_here,
+                session_time,
+                active_time,
+                idle_in_transaction_time,
+                sessions,
+                sessions_abandoned,
+                sessions_fatal,
+                sessions_killed,
+                CASE WHEN tup_returned IS NOT NULL THEN session_time       - LAG(filled_session_time)       OVER series END AS raw_session_time,
+                CASE WHEN tup_returned IS NOT NULL THEN active_time        - LAG(filled_active_time)        OVER series END AS raw_active_time,
+                CASE WHEN tup_returned IS NOT NULL THEN idle_in_transaction_time - LAG(filled_idle_in_transaction_time) OVER series END AS raw_idle_in_transaction_time,
+                CASE WHEN tup_returned IS NOT NULL THEN sessions           - LAG(filled_sessions)           OVER series END AS raw_sessions,
+                CASE WHEN tup_returned IS NOT NULL THEN sessions_abandoned - LAG(filled_sessions_abandoned) OVER series END AS raw_sessions_abandoned,
+                CASE WHEN tup_returned IS NOT NULL THEN sessions_fatal     - LAG(filled_sessions_fatal)     OVER series END AS raw_sessions_fatal,
+                CASE WHEN tup_returned IS NOT NULL THEN sessions_killed    - LAG(filled_sessions_killed)    OVER series END AS raw_sessions_killed
+            FROM carried
             WINDOW series AS (
                 ORDER BY collection_time
             )
@@ -1291,6 +1365,16 @@ public static class DarlingPgTrendReader
                 CASE WHEN raw_temp_files    < 0 THEN temp_files    ELSE raw_temp_files    END AS d_temp_files,
                 CASE WHEN raw_temp_bytes    < 0 THEN temp_bytes    ELSE raw_temp_bytes    END AS d_temp_bytes,
                 CASE WHEN raw_deadlocks     < 0 THEN deadlocks     ELSE raw_deadlocks     END AS d_deadlocks,
+                /* #12053: the same take-it-whole rule per column as the base counters. A NULL raw (a server below 14, an
+                   unfilled row, a series' first filled row) stays NULL, which no CASE arm turns into a measured zero. They are
+                   kept OUT of the LEAST below, so a column that never existed cannot flag a reset. */
+                CASE WHEN raw_session_time       < 0 THEN session_time       ELSE raw_session_time       END AS d_session_time,
+                CASE WHEN raw_active_time        < 0 THEN active_time        ELSE raw_active_time        END AS d_active_time,
+                CASE WHEN raw_idle_in_transaction_time < 0 THEN idle_in_transaction_time ELSE raw_idle_in_transaction_time END AS d_idle_in_transaction_time,
+                CASE WHEN raw_sessions           < 0 THEN sessions           ELSE raw_sessions           END AS d_sessions,
+                CASE WHEN raw_sessions_abandoned < 0 THEN sessions_abandoned ELSE raw_sessions_abandoned END AS d_sessions_abandoned,
+                CASE WHEN raw_sessions_fatal     < 0 THEN sessions_fatal     ELSE raw_sessions_fatal     END AS d_sessions_fatal,
+                CASE WHEN raw_sessions_killed    < 0 THEN sessions_killed    ELSE raw_sessions_killed    END AS d_sessions_killed,
                 (reset_here
                  OR LEAST(raw_xact_commit, raw_xact_rollback, raw_blks_read, raw_blks_hit,
                           raw_temp_files, raw_temp_bytes, raw_deadlocks) < 0) AS counter_reset
@@ -1336,6 +1420,15 @@ public static class DarlingPgTrendReader
             /* A count, not a rate. Deadlocks are discrete server-recorded events at a few per hour on a bad
                day, and per-second would render every real one as four leading zeros. */
             coalesce(d_deadlocks, 0)     AS deadlocks,
+            /* #12053: no coalesce - an interval no sample measured stays NULL, and the bucket's SUM is NULL only when
+               none of its intervals measured the column. */
+            d_session_time,
+            d_active_time,
+            d_idle_in_transaction_time,
+            d_sessions,
+            d_sessions_abandoned,
+            d_sessions_fatal,
+            d_sessions_killed,
             coalesce(counter_reset, false) AS counter_reset
         FROM differenced
         )
@@ -1378,7 +1471,20 @@ public static class DarlingPgTrendReader
             MAX(temp_bytes_per_second)             AS peak_temp_bytes_per_second,
             MIN(cache_hit_pct)                     AS worst_cache_hit_pct,
             (array_agg(collection_time ORDER BY cache_hit_pct, collection_time)
-                FILTER (WHERE cache_hit_pct IS NOT NULL))[1] AS worst_cache_hit_at
+                FILTER (WHERE cache_hit_pct IS NOT NULL))[1] AS worst_cache_hit_at,
+            /* #12053: session time (milliseconds) and connection drops, summed over the bucket's measured intervals.
+               NULL, never zero, when no interval of the bucket carried the column. The idle-in-transaction share is
+               the bucket's idle time over its session time, a ratio of sums like the others, and NULL when either is. */
+            CAST(SUM(d_session_time) AS double precision)             AS session_time_ms,
+            CAST(SUM(d_active_time) AS double precision)              AS active_time_ms,
+            CAST(SUM(d_idle_in_transaction_time) AS double precision) AS idle_in_transaction_time_ms,
+            CASE WHEN SUM(d_session_time) > 0
+                 THEN SUM(d_idle_in_transaction_time)::double precision / SUM(d_session_time) * 100
+            END                                                       AS idle_in_transaction_pct,
+            CAST(SUM(d_sessions) AS bigint)                           AS sessions,
+            CAST(SUM(d_sessions_abandoned) AS bigint)                 AS sessions_abandoned,
+            CAST(SUM(d_sessions_fatal) AS bigint)                     AS sessions_fatal,
+            CAST(SUM(d_sessions_killed) AS bigint)                    AS sessions_killed
         FROM per_interval
         GROUP BY 1
         ORDER BY 1
@@ -1860,7 +1966,16 @@ public static class DarlingPgTrendReader
                 reader.IsDBNull(15) ? 0 : reader.GetInt64(15),
                 reader.IsDBNull(16) ? (double?)null : reader.GetDouble(16),
                 reader.IsDBNull(17) ? (double?)null : reader.GetDouble(17),
-                reader.IsDBNull(18) ? (DateTime?)null : reader.GetDateTime(18)));
+                reader.IsDBNull(18) ? (DateTime?)null : reader.GetDateTime(18),
+                /* #12053: null stays null - an unmeasured column is not a quiet one. */
+                reader.IsDBNull(19) ? (double?)null : reader.GetDouble(19),
+                reader.IsDBNull(20) ? (double?)null : reader.GetDouble(20),
+                reader.IsDBNull(21) ? (double?)null : reader.GetDouble(21),
+                reader.IsDBNull(22) ? (double?)null : reader.GetDouble(22),
+                reader.IsDBNull(23) ? (long?)null : reader.GetInt64(23),
+                reader.IsDBNull(24) ? (long?)null : reader.GetInt64(24),
+                reader.IsDBNull(25) ? (long?)null : reader.GetInt64(25),
+                reader.IsDBNull(26) ? (long?)null : reader.GetInt64(26)));
         }
 
         return points;

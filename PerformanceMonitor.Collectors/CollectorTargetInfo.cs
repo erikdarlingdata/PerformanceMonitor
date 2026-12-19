@@ -169,9 +169,10 @@ public sealed class CollectorTargetInfo
     /// <para><b>Why a connect-time fact rather than a per-cycle probe.</b> The three wait tiers — Aurora's
     /// engine-cumulative counters, the extension's 10 ms profiler, and the service-side sampler that is the
     /// floor under both — are ONE readiness decision made at target attach, the same way <see cref="IsAurora"/>
-    /// decides <c>pg_wait_stats</c>: exactly one instrument feeds each target's wait history, and a reader
-    /// asking "which one, and why" gets an answer that holds for the connection's life rather than one that
-    /// could flip between two cycles. Installing the extension is a deliberate act followed by a
+    /// decides <c>pg_wait_stats</c>: Aurora's native counters serve its server-level history, the sampler runs
+    /// beside them on Aurora for the by-statement view (#12055), and on a stock target the extension or the
+    /// sampler feeds the one table. A reader asking "which one, and why" gets an answer that holds for the
+    /// connection's life rather than one that could flip between two cycles. Installing the extension is a deliberate act followed by a
     /// <c>shared_preload_libraries</c> restart, so "re-derived at the next connect" is the natural moment for
     /// the tier to move, and the connect-scoped precondition vocabulary already tells operators so.</para>
     ///

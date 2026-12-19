@@ -186,6 +186,19 @@ public static class PgTargetFactKeys
     /// median, <c>ObjectName</c> = the statement fingerprint, <c>DatabaseName</c> = the slow database, <c>Metadata</c> = <see cref="SlowerDatabaseFinding"/>'s keys.
     /// Emitted on <see cref="PgTargetSources.QueriesSource"/> beside the bad actors, because it is a measured symptom of statement timing and not a setting: not a <c>CONFIG_PG_</c> key, so <c>audit_config</c> never projects it, and not an advisory root.</summary>
     public const string SlowerDatabase = "PG_SLOWER_DATABASE";
+    /// <summary>#12052: a sequence, or the integer key column it feeds, is at or past the warning band of
+    /// <c>get_pg_sequence_capacity</c> (85 percent used, or under 30 days to exhaustion). Presence-based like the
+    /// eviction fact: it exists only when a readable, non-cycling sequence is in that band (Value = 1 warning, 2
+    /// critical, the worst band the read grades), so the analysis and the read agree. Not a <c>CONFIG_PG_</c> key:
+    /// it is not a setting, so <c>audit_config</c> never projects it. <c>ObjectName</c> names the worst sequence
+    /// and <c>DatabaseName</c> its database.</summary>
+    public const string SequenceHeadroom = "PG_SEQUENCE_HEADROOM";
+    /// <summary>#12054: at least one statement spent <see cref="JitShareFinding.MinShare"/> or more of its execution plus JIT time in the window, and
+    /// <see cref="JitShareFinding.MinJitMs"/> or more, compiling with JIT. A measured finding and not a setting check, so the key has no CONFIG_PG_ prefix
+    /// (that prefix makes <c>audit_config</c> list the key as a setting row) and it scores <see cref="PgTargetScorer.JitShareSeverity"/>, past the 0.5 line,
+    /// so it roots a card like any other measured finding. Value = the worst statement's JIT share (a fraction, never above 1), <c>ObjectName</c> = its
+    /// queryid, <c>Metadata["statements"]</c> = how many statements met the bars. Never emitted from a window with no JIT figure.</summary>
+    public const string JitShare = "PG_JIT_SHARE";
     /// <summary>Context facts (value-bearing, base 0) lane 3's saturation fact reads at SCORE time.</summary>
     public const string ConfigMaxConnections = "CONFIG_PG_MAX_CONNECTIONS";
     public const string ConfigSuperuserReserved = "CONFIG_PG_SUPERUSER_RESERVED";
@@ -203,6 +216,12 @@ public static class PgTargetFactKeys
     public const string HitRatio = "PG_HIT_RATIO";
     public const string DeadlockRate = "PG_DEADLOCK_RATE";
     public const string TempSpill = "PG_TEMP_SPILL";
+    /// <summary>
+    /// The newest CloudWatch <c>FreeLocalStorage</c> reading of an Aurora instance, in bytes (#12056). Source <c>pg_temp</c>,
+    /// because Aurora keeps temp files and sort spill on local storage and the advice is about them. It reads the stored
+    /// signal, not <c>pg_database_stats</c>, so it is a spot value and carries no rate.
+    /// </summary>
+    public const string LocalStorageLow = "PG_LOCAL_STORAGE_LOW";
 
     /* ── Lane 3 — connection saturation. ── */
 

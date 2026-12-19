@@ -132,7 +132,15 @@ public sealed class PgTableBloatStatsCollector : PostgresCollectorDefinitionBase
         decimal BloatPctEstimate,
         bool EstimateUnavailable,
         int AlignmentBytes,
-        bool PgstattupleAvailable);
+        bool PgstattupleAvailable,
+        long? SeqScan,
+        long? SeqTupRead,
+        long? IdxScan,
+        long? IdxTupFetch,
+        long? TupIns,
+        long? TupUpd,
+        long? TupDel,
+        long? TupHotUpd);
 
     /* VERSION FLOORS: none, and that is a measured result rather than an omission. Every catalog column
        this query reads was confirmed present by listing the live catalogs on PostgreSQL 13, 14, 15, 16, 17
@@ -197,7 +205,21 @@ SELECT
        the 1 MB size floor, but probably-unreachable is not the standard the flag is held to. */ @"
     (s.estimate_unavailable OR s.estimated_heap_pages IS NULL)      AS estimate_unavailable,
     s.alignment_bytes,
-    s.pgstattuple_available
+    s.pgstattuple_available,
+    " + /* #12051 (V367): the table access counters of the same pg_stat_user_tables row, appended last. They join
+       on the outside so the estimate arithmetic below is untouched. A table with no statistics row yields NULLs,
+       which a read treats as not sampled. All eight are cumulative since the database's stats_reset and exist on
+       every major this repo monitors (13 and later). idx_scan and idx_tup_fetch are NULL in pg_stat_user_tables for a table
+       with no index, which is a measured zero here (#12051): a large heap with no index reads as all sequential scans, not as
+       "not recorded". NULL stays for a table with no statistics row at all. */ @"
+    u.seq_scan::bigint                                                   AS seq_scan,
+    u.seq_tup_read::bigint                                               AS seq_tup_read,
+    CASE WHEN u.relid IS NULL THEN NULL ELSE coalesce(u.idx_scan, 0)::bigint END         AS idx_scan,
+    CASE WHEN u.relid IS NULL THEN NULL ELSE coalesce(u.idx_tup_fetch, 0)::bigint END    AS idx_tup_fetch,
+    u.n_tup_ins::bigint                                                  AS n_tup_ins,
+    u.n_tup_upd::bigint                                                  AS n_tup_upd,
+    u.n_tup_del::bigint                                                  AS n_tup_del,
+    u.n_tup_hot_upd::bigint                                              AS n_tup_hot_upd
 FROM
 (
     SELECT
@@ -312,6 +334,9 @@ FROM
         ) AS b
     ) AS a
 ) AS s
+LEFT JOIN pg_catalog.pg_stat_user_tables AS u
+  ON u.schemaname = s.schema_name
+ AND u.relname = s.table_name
 WHERE s.heap_bytes >= " + MinimumHeapBytes + @"
 ORDER BY (CASE WHEN s.heap_pages > s.estimated_heap_pages
                THEN (s.heap_pages - s.estimated_heap_pages) * s.block_size
@@ -419,6 +444,18 @@ ORDER BY (CASE WHEN s.heap_pages > s.estimated_heap_pages
            exist". Constant per database, carried per row for the same reason stats_reset is in
            pg_index_usage_stats: it makes the row self-contained rather than dependent on a join. */
         new CollectorColumn("pgstattuple_available", CollectorColumnType.Boolean),
+        /* V367 (#12051): the table access counters, cumulative since the database's stats_reset and differenced
+           by a read. Appended last because an ALTER on an existing store can only append. NULL on every row
+           written before the rung. Only tables at or above MinimumHeapBytes are collected, so a small table's
+           counters are not kept. */
+        new CollectorColumn("seq_scan", CollectorColumnType.BigInt),
+        new CollectorColumn("seq_tup_read", CollectorColumnType.BigInt),
+        new CollectorColumn("idx_scan", CollectorColumnType.BigInt),
+        new CollectorColumn("idx_tup_fetch", CollectorColumnType.BigInt),
+        new CollectorColumn("n_tup_ins", CollectorColumnType.BigInt),
+        new CollectorColumn("n_tup_upd", CollectorColumnType.BigInt),
+        new CollectorColumn("n_tup_del", CollectorColumnType.BigInt),
+        new CollectorColumn("n_tup_hot_upd", CollectorColumnType.BigInt),
     };
 
     public override async ValueTask<List<Row>> ReadAsync(DbDataReader reader, CollectorContext context, CancellationToken cancellationToken)
@@ -452,12 +489,22 @@ ORDER BY (CASE WHEN s.heap_pages > s.estimated_heap_pages
                 BloatPctEstimate: reader.IsDBNull(14) ? 0m : reader.GetDecimal(14),
                 EstimateUnavailable: !reader.IsDBNull(15) && reader.GetBoolean(15),
                 AlignmentBytes: reader.IsDBNull(16) ? 0 : reader.GetInt32(16),
-                PgstattupleAvailable: !reader.IsDBNull(17) && reader.GetBoolean(17)));
+                PgstattupleAvailable: !reader.IsDBNull(17) && reader.GetBoolean(17),
+                SeqScan: Nullable(reader, 18),
+                SeqTupRead: Nullable(reader, 19),
+                IdxScan: Nullable(reader, 20),
+                IdxTupFetch: Nullable(reader, 21),
+                TupIns: Nullable(reader, 22),
+                TupUpd: Nullable(reader, 23),
+                TupDel: Nullable(reader, 24),
+                TupHotUpd: Nullable(reader, 25)));
         }
 
         return rows;
 
         static long Long(DbDataReader r, int ordinal) => r.IsDBNull(ordinal) ? 0 : r.GetInt64(ordinal);
+
+        static long? Nullable(DbDataReader r, int ordinal) => r.IsDBNull(ordinal) ? null : r.GetInt64(ordinal);
     }
 
     public override void WritePayload(Row row, ICollectorRowWriter writer, CollectorContext context)
@@ -485,6 +532,14 @@ ORDER BY (CASE WHEN s.heap_pages > s.estimated_heap_pages
             .Value(row.BloatPctEstimate)
             .Value(row.EstimateUnavailable)
             .Value(row.AlignmentBytes)
-            .Value(row.PgstattupleAvailable);
+            .Value(row.PgstattupleAvailable)
+            .Value(row.SeqScan)
+            .Value(row.SeqTupRead)
+            .Value(row.IdxScan)
+            .Value(row.IdxTupFetch)
+            .Value(row.TupIns)
+            .Value(row.TupUpd)
+            .Value(row.TupDel)
+            .Value(row.TupHotUpd);
     }
 }

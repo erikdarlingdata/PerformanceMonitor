@@ -147,7 +147,8 @@ public sealed class DarlingCoreToolProfileTests
     /// <summary>
     /// The pinned <c>/core</c> closure, sorted ordinal. A deliberate change to
     /// <see cref="DarlingCoreToolProfile"/>'s sources (a new <c>next_tools</c> row, a new entry tool) updates
-    /// this list in the same PR, with the reason.
+    /// this list in the same PR, with the reason. get_pg_instance_events (#12056) joins through the PgTargetToolRecommendations
+    /// row of the local-storage-low fact, which sends the reader to the FreeLocalStorage signal the tool serves.
     /// </summary>
     private static readonly List<string> ExpectedClosure =
     [
@@ -198,6 +199,7 @@ public sealed class DarlingCoreToolProfileTests
         "get_pg_extensions",
         "get_pg_index_bloat",
         "get_pg_index_usage",
+        "get_pg_instance_events",
         "get_pg_io_stats",
         "get_pg_io_trend",
         "get_pg_kernel_stats",
@@ -208,6 +210,7 @@ public sealed class DarlingCoreToolProfileTests
         "get_pg_query_duration_trend",
         "get_pg_replication_slots",
         "get_pg_replication_stats",
+        "get_pg_sequence_capacity",
         "get_pg_server_config",
         "get_pg_server_config_changes",
         "get_pg_session_states",

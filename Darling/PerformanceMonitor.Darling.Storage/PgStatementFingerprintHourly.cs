@@ -9,7 +9,7 @@
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// SQL for the hourly rollup of <c>collect.pg_statement_stats</c> keyed by the statement fingerprint (#12050, V367): per (server, hour,
+/// SQL for the hourly rollup of <c>collect.pg_statement_stats</c> keyed by the statement fingerprint (#12050, V371): per (server, hour,
 /// fingerprint, database), the sums of the stored <c>delta_calls</c>, <c>delta_total_exec_time_ms</c> and <c>delta_rows</c>, so the same
 /// statement can be totalled across databases and servers whose <c>queryid</c> differs. The reader is <see cref="DarlingPgFingerprintFleetReader"/>
 /// and the builder is <see cref="PgStatementFingerprintHourlyBuilder"/>.
@@ -38,7 +38,7 @@ public static class PgStatementFingerprintHourly
     public const string UniqueIndex = "ux_pg_statement_fingerprint_hourly";
     public const string FingerprintIndex = "ix_pg_statement_fingerprint_hourly_fp";
 
-    /// <summary>Both tables and their indexes, as the V367 rung runs them. Idempotent, and the tables are empty when created.</summary>
+    /// <summary>Both tables and their indexes, as the V371 rung runs them. Idempotent, and the tables are empty when created.</summary>
     public const string CreateSql = """
 CREATE TABLE IF NOT EXISTS collect.pg_statement_fingerprint_hourly
 (

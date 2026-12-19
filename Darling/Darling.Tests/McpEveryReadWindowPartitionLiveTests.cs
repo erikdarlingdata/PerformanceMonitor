@@ -84,6 +84,14 @@ public sealed class McpEveryReadWindowPartitionLiveTests : IClassFixture<McpEver
     };
 
     /// <summary>
+    /// Arguments added to a read's call. get_collection_log pages newest first at 58 rows by default, and the seed logs every collector
+    /// of an engine at every seeded instant, so a window holding two instants of a 30-collector engine is 60 runs and the page cuts
+    /// the older instant's rows. The cap is announced by the read (<c>truncated</c>); it is raised here so the page holds the whole
+    /// window and the rule is held to the rows rather than to the page size (#12052). The page is the whole log (McpHelpers.MaxTop) rather than 200: a cut page falls among runs that tie on their time, in an order that differs from one server to the next, and #12056 adds three collectors per engine (#12056).
+    /// </summary>
+    private static readonly Dictionary<string, object?> s_collectionLogPage = new(StringComparer.Ordinal) { ["limit"] = PerformanceMonitor.Common.McpHelpers.MaxTop };
+
+    /// <summary>
     /// The reads whose window is judged as one piece: its answer is a verdict on the whole window, set against the history before
     /// it, and no caller adds it to the answer for the window next to it. Such a read is reported as not held, with this reason, and
     /// is still held to one thing: a row after a window's end does not change the answer for it.
@@ -148,7 +156,8 @@ public sealed class McpEveryReadWindowPartitionLiveTests : IClassFixture<McpEver
             foreach (var engine in McpEveryReadStore.Engines)
             {
                 async Task<McpEveryReadAnswer> ReadAsync((int Hours, DateTime AsOf) window, string placement) => await _store.CallAsync(
-                    tool.Name, _store.Arguments(tool, McpEveryReadStore.ServerName(engine, placement), window.Hours, window.AsOf));
+                    tool.Name, _store.Arguments(tool, McpEveryReadStore.ServerName(engine, placement), window.Hours, window.AsOf,
+                        tool.Name == "get_collection_log" ? s_collectionLogPage : null));
 
                 var answers = new Dictionary<(int Hours, DateTime AsOf, string Placement), string>();
                 async Task<string> AnswerAsync((int Hours, DateTime AsOf) window, string placement)

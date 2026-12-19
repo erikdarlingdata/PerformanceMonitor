@@ -97,8 +97,14 @@ internal static class ViewerPostgresTabs
             ViewerServerTab.PgActivityInnerTabIndex,
             "activity",
             "Activity",
-            new[] { "pg_blocking", "pg_lock_stats", "pg_statement_stats", "pg_database_stats", "pg_kernel_stats", "pg_plan_capture", "pg_deadlocks", "pg_log_events" },
-            /* pg_database_stats sits under the statement grid rather than on a tab of its own because it
+            new[] { "pg_blocking", "pg_lock_stats", "pg_statement_stats", "pg_database_stats", "pg_kernel_stats", "pg_plan_capture", "pg_deadlocks", "pg_log_events", "pg_instance_events", "pg_instance_metrics", "pg_instance_cluster" },
+            /* pg_instance_events and pg_instance_metrics (V367, #12056) are the control plane's own events and the CloudWatch signals of an
+               Aurora or RDS instance, and pg_instance_cluster (#12056) is the cluster shape and pending maintenance the web Activity tab and
+               get_pg_instance_events serve. All three are drawn under the log events on the Blocking sub-tab (LoadPgInstanceEventsAsync). They are what no database
+               connection can see: a failover, a restart, a parameter group change, low local storage. The web Activity tab and
+               get_pg_instance_events serve them too.
+
+               pg_database_stats sits under the statement grid rather than on a tab of its own because it
                answers the question the statement grid raises and cannot answer: a statement whose time
                makes no sense from its row count usually spilled, and pg_stat_database's temp counters are
                the only evidence of that we collect. */
@@ -179,7 +185,8 @@ internal static class ViewerPostgresTabs
                with the object-growth slice. Placing it now keeps the placement census truthful about which
                screen owns it. The tab's note does not mention it (#8564: a development note read as noise
                above the grids). */
-            new[] { "pg_table_bloat_stats", "pg_index_usage_stats", "pg_index_bloat", "pg_column_stats", "pg_predicate_stats", "pg_database_size_stats" },
+            /* pg_sequence_capacity (V368, #12052) is drawn at the bottom of this tab as the Sequence Capacity grid (LoadPgSequenceCapacityAsync). The web Activity tab and get_pg_sequence_capacity serve it too. */
+            new[] { "pg_table_bloat_stats", "pg_index_usage_stats", "pg_index_bloat", "pg_column_stats", "pg_predicate_stats", "pg_database_size_stats", "pg_sequence_capacity" },
             /* One tab, because both panels answer the same question — where is the space going and is it
                earning its keep — and the two remedies compete for the same maintenance window. Bloat is
                deliberately NOT on the Vacuum tab despite being what vacuum lag costs: that tab is the

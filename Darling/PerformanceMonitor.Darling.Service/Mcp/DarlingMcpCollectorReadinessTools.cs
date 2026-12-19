@@ -134,6 +134,23 @@ public sealed class DarlingMcpCollectorReadinessTools
             var schedules = StoreConfigProvider.MergeRunTimes(overrides, runTimes);
 
             /* The (server, collector) pairs a server is expected to run, and what keeps the rest out of the wait. */
+            /* #12056: a stock-kind PostgreSQL server may be RDS or self-hosted and the registry cannot say which, so a collector that runs only on an
+               RDS endpoint is due there once it has logged a run, which only an RDS endpoint does. Waiting on it before then would hold a
+               self-hosted server's first full cycle for ever. */
+            var endpointGated = await ReadLoggedEndpointGatedAsync(postgres, servers.Select(sv => sv.ServerId).ToArray(), startUtc - DarlingWorker.WatermarkFloorLookback, cancellationToken);
+            var needsEndpointByKind = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
+            HashSet<string> NeedsEndpoint(string? kind)
+            {
+                var key = kind ?? string.Empty;
+                if (!needsEndpointByKind.TryGetValue(key, out var names))
+                {
+                    names = CollectorCatalog.All.Where(d => CollectorEngineCapability.NeedsAwsRdsEndpoint(d, kind)).Select(d => d.Name).ToHashSet(StringComparer.Ordinal);
+                    needsEndpointByKind[key] = names;
+                }
+
+                return names;
+            }
+
             var pairs = new List<Pair>();
             var notCollected = 0;
             var disabled = 0;
@@ -144,6 +161,7 @@ public sealed class DarlingMcpCollectorReadinessTools
                 {
                     var name = definition.Name;
                     if ((gated is not null && gated.Contains(name))
+                        || (NeedsEndpoint(server.EngineKind).Contains(name) && !endpointGated.Contains((server.ServerId, name)))
                         || (DarlingGatedCollectorRows.IsAlwaysOnCollector(name) && alwaysOnOff.Contains(server.ServerId))
                         || (name == DarlingGatedCollectorRows.QueryStoreSecondaryCollector && queryStoreSecondary.ContainsKey(server.ServerId)))
                     {
@@ -183,6 +201,57 @@ public sealed class DarlingMcpCollectorReadinessTools
         {
             return McpHelpers.FormatError("get_collector_readiness", ex);
         }
+    }
+
+    /// <summary>
+    /// The (server, collector) pairs of the RDS-endpoint collectors that have logged a run since <paramref name="fromUtc"/>, the evidence that the
+    /// server is on an RDS endpoint (#12056). One keyed probe per (server, collector): a <c>CROSS JOIN LATERAL</c> that takes the newest row at or after
+    /// the floor with <c>ORDER BY collection_time DESC LIMIT 1</c>, the same shape as <see cref="FirstGoodSql"/>, so the plan is an index probe on
+    /// <c>idx_collection_log_watermark (server_id, collector_name, collection_time DESC)</c> per pair and the cost follows the number of pairs. An
+    /// <c>EXISTS</c> over the same predicate lets the planner hash-aggregate every row since the floor instead, which grows with uptime. The caller passes the same floor the last-run-before-start read uses, two days before the start
+    /// (<see cref="DarlingWorker.WatermarkFloorLookback"/>), and these collectors run every 5 to 15 minutes, so an RDS server has a row inside it.
+    /// A server whose RDS collectors last ran before that floor and not since has no evidence left, so it counts as not collected instead of waiting
+    /// for a first good cycle that nothing is going to produce: a collector that has been silent for days is not one an install check can wait on.
+    /// </summary>
+    internal static readonly string LoggedEndpointGatedSql = @"
+SELECT s.server_id, n.collector_name
+FROM unnest($1::int[]) AS s(server_id)
+CROSS JOIN unnest($2::text[]) AS n(collector_name)
+CROSS JOIN LATERAL (
+    SELECT 1 AS one
+    FROM collection_log x
+    WHERE x.server_id = s.server_id
+    AND   x.collector_name = n.collector_name
+    AND   x.collection_time >= $3
+    ORDER BY x.collection_time DESC
+    LIMIT 1
+) AS g";
+
+    private static async Task<HashSet<(int ServerId, string Collector)>> ReadLoggedEndpointGatedAsync(
+        NpgsqlDataSource postgres, int[] serverIds, DateTime fromUtc, CancellationToken cancellationToken)
+    {
+        var names = CollectorCatalog.All
+            .Where(d => CollectorEngineCapability.NeedsAwsRdsEndpoint(d, MonitoredEngineKind.Postgres))
+            .Select(d => d.Name)
+            .ToArray();
+        var logged = new HashSet<(int, string)>();
+        if (names.Length == 0 || serverIds.Length == 0)
+        {
+            return logged;
+        }
+
+        await using var command = postgres.CreateCommand(LoggedEndpointGatedSql);
+        command.CommandTimeout = McpCommandDeadlines.ReadSeconds;
+        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Integer, Value = serverIds });
+        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, Value = names });
+        DarlingMcpReadParameters.AddTimestamp(command, fromUtc);
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            logged.Add((reader.GetInt32(0), reader.GetString(1)));
+        }
+
+        return logged;
     }
 
     internal sealed record Pair(int ServerId, string Collector, int IntervalMinutes, bool RunsAtFixedTime);

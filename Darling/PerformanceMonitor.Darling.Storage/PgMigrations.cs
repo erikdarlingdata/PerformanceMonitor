@@ -4332,7 +4332,18 @@ END $$;";
         new Migration(QueryStoreComparisonDaily.Version, "query-store-comparison-daily", QueryStoreComparisonDaily.MigrationSql),
         /* V366 (#12021): collect.servers.is_in_recovery, one nullable column, no default and no backfill. An older build never reads or writes it, so a rollback reads nothing differently. */
         new Migration(ServersIsInRecovery.Version, "servers-is-in-recovery", ServersIsInRecovery.MigrationSql),
-        /* V367 (#12050): collect.pg_statement_text.statement_fingerprint, one nullable column with no default and no backfill (the hourly text fetch fills it), and a partial index on an empty column, then collect.pg_statement_fingerprint_hourly (the hourly rollup keyed by the fingerprint) and its state table, two new empty tables with an index on each. Nothing is scanned. An older build never reads or writes any of them, so a rollback reads nothing differently. */
+        /* V367 (#12051, #12053): nullable counter columns, no default and no backfill, on collect.pg_database_stats (the tuple counters, conflicts, checksum failures and the session time and drop counters) and collect.pg_table_bloat_stats (the table access counters). No new table. An older build never names them and its COPY lists the older columns, so a rollback reads nothing differently. */
+        new Migration(PgStatCounters.Version, "pg-stat-counters", PgStatCounters.MigrationSql),
+        /* V368 (#12052): collect.pg_sequence_capacity, a new empty table with its (server, time) index. Nothing is scanned and no existing table is altered. An older build never reads or writes it, so a rollback reads nothing differently. */
+        new Migration(PgSequenceCapacityTable.Version, "pg-sequence-capacity", PgSequenceCapacityTable.MigrationSql),
+        /* V369 (#12054): the JIT counters and the stddev of execution time on collect.pg_statement_stats, three nullable columns, a catalog change only. An older build writes its own column list and leaves them NULL. */
+        new Migration(StatementStatsJit.Version, "pg-statement-stats-jit", StatementStatsJit.MigrationSql),
+        /* V370 (#12056): three new plain tables for an Aurora or RDS PostgreSQL instance, each with its own (server_id, collection_time) index, created empty on every store:
+           collect.pg_instance_events (the control-plane events, idx_pg_instance_events_time), collect.pg_instance_metrics (the newest CloudWatch datapoint of each signal,
+           idx_pg_instance_metrics_time) and collect.pg_instance_cluster (the cluster members and queued maintenance, idx_pg_instance_cluster_time). An older build never reads
+           or writes any of them, so a rollback reads nothing differently. */
+        new Migration(PgInstanceEventsTable.Version, "pg-instance-events", PgInstanceEventsTable.MigrationSql),
+        /* V371 (#12050): collect.pg_statement_text.statement_fingerprint, one nullable column with no default and no backfill (the hourly text fetch fills it), and a partial index on an empty column, then collect.pg_statement_fingerprint_hourly (the hourly rollup keyed by the fingerprint) and its state table, two new empty tables with an index on each. Nothing is scanned. An older build never reads or writes any of them, so a rollback reads nothing differently. */
         new Migration(PgStatementFingerprint.Version, "pg-statement-fingerprint", PgStatementFingerprint.MigrationSql),
     };
 
@@ -8767,6 +8778,9 @@ CREATE TABLE IF NOT EXISTS collect.pg_statement_stats (
     delta_calls bigint,
     delta_total_exec_time_ms bigint,
     delta_rows bigint,
+    jit_functions bigint,
+    jit_time_ms double precision,
+    stddev_exec_time_ms double precision,
     sample_interval_seconds integer,
     database_name text
 );
@@ -9174,7 +9188,21 @@ CREATE TABLE IF NOT EXISTS collect.pg_database_stats (
     temp_bytes bigint,
     deadlocks bigint,
     stats_reset timestamp,
-    numbackends integer
+    numbackends integer,
+    conflicts bigint,
+    checksum_failures bigint,
+    tup_returned bigint,
+    tup_fetched bigint,
+    tup_inserted bigint,
+    tup_updated bigint,
+    tup_deleted bigint,
+    session_time double precision,
+    active_time double precision,
+    idle_in_transaction_time double precision,
+    sessions bigint,
+    sessions_abandoned bigint,
+    sessions_fatal bigint,
+    sessions_killed bigint
 );
 
 CREATE INDEX IF NOT EXISTS idx_pg_database_stats_time
@@ -9280,7 +9308,15 @@ CREATE TABLE IF NOT EXISTS collect.pg_table_bloat_stats (
     bloat_pct_estimate numeric(5,2),
     estimate_unavailable boolean,
     alignment_bytes integer,
-    pgstattuple_available boolean
+    pgstattuple_available boolean,
+    seq_scan bigint,
+    seq_tup_read bigint,
+    idx_scan bigint,
+    idx_tup_fetch bigint,
+    n_tup_ins bigint,
+    n_tup_upd bigint,
+    n_tup_del bigint,
+    n_tup_hot_upd bigint
 );
 
 CREATE INDEX IF NOT EXISTS idx_pg_table_bloat_stats_time

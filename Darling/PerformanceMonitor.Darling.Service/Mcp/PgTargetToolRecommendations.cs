@@ -65,6 +65,15 @@ internal static class PgTargetToolRecommendations
             new("get_pg_table_bloat", "How much dead space the tables the statement reads hold in the slow database"),
             new("get_pg_autovacuum_health", "When those tables were last analyzed, and the analyze backlog"),
         ],
+        [PgTargetFactKeys.SequenceHeadroom] =
+        [
+            new("get_pg_sequence_capacity", "Every sequence and key column by percent used, with the days left at the recent rate and the grant for one the monitoring role cannot read"),
+        ],
+        [PgTargetFactKeys.JitShare] =
+        [
+            new("get_pg_top_queries", "jit_time_ms and jit_pct_of_exec_time for each statement in the window, to see which ones compile"),
+            new("get_pg_server_config", "jit and jit_above_cost, including any role or database override"),
+        ],
         [PgTargetFactKeys.PostureFsync] = ConfigReads(),
         [PgTargetFactKeys.PostureFullPageWrites] = ConfigReads(),
         [PgTargetFactKeys.PostureSynchronousCommit] = ConfigReads(),
@@ -97,6 +106,13 @@ internal static class PgTargetToolRecommendations
         [
             new("get_pg_database_stats", "Per-database temp files and temp bytes over the window"),
             new("get_pg_top_queries", "The statements writing the most temp blocks"),
+            new("get_pg_server_config", "work_mem as configured"),
+        ],
+        /* #12056: local storage holds the temp files on Aurora, so the temp-file log events come first. */
+        [PgTargetFactKeys.LocalStorageLow] =
+        [
+            new("get_pg_log_events", "Temp file log events (family temp_file): the statements that wrote them and the file sizes"),
+            new("get_pg_instance_events", "The newest FreeLocalStorage reading with the time it was published"),
             new("get_pg_server_config", "work_mem as configured"),
         ],
         [PgTargetFactKeys.ConnectionSaturation] =

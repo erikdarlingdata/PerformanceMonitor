@@ -11,7 +11,7 @@ using PerformanceMonitor.Collectors;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// V367 (#12050): <c>collect.pg_statement_text.statement_fingerprint</c>, the first 16 bytes of the sha256 of the statement text the store already keeps, stored as a <c>uuid</c> (comments
+/// V371 (#12050): <c>collect.pg_statement_text.statement_fingerprint</c>, the first 16 bytes of the sha256 of the statement text the store already keeps, stored as a <c>uuid</c> (comments
 /// removed, whitespace collapsed, see <see cref="NormalizedTextExpression"/>), so one statement can be recognised across databases and across servers.
 ///
 /// <para><b>Why a hash of the text and not the <c>queryid</c>.</b> Through PostgreSQL 17 the query id is computed from object OIDs, which differ
@@ -42,7 +42,7 @@ namespace PerformanceMonitor.Darling.Storage;
 public static class PgStatementFingerprint
 {
     /// <summary>The store schema version that has <see cref="ColumnName"/>.</summary>
-    public const int Version = 367;
+    public const int Version = 371;
 
     public const string ColumnName = "statement_fingerprint";
 
@@ -90,7 +90,7 @@ public static class PgStatementFingerprint
     public const string MigrationSql = ColumnSql + "\n" + PgStatementFingerprintHourly.CreateSql;
 
     private const string ColumnSql = """
-/* V367 (#12050): the first 16 bytes of the sha256 of the statement text with comments removed, as a uuid, so one statement matches across databases and servers. NULL until the hourly text fetch fills it. */
+/* V371 (#12050): the first 16 bytes of the sha256 of the statement text with comments removed, as a uuid, so one statement matches across databases and servers. NULL until the hourly text fetch fills it. */
 ALTER TABLE collect.pg_statement_text
     ADD COLUMN IF NOT EXISTS statement_fingerprint uuid;
 CREATE INDEX IF NOT EXISTS ix_pg_statement_text_fingerprint

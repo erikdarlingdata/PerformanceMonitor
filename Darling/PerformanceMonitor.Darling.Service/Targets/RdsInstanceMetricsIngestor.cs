@@ -1,0 +1,193 @@
+/*
+ * Copyright (c) 2026 Erik Darling, Darling Data LLC
+ *
+ * This file is part of the SQL Server Performance Monitor.
+ *
+ * Licensed under the MIT License. See LICENSE file in the project root for full license information.
+ */
+
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
+using Amazon.CloudWatch;
+using Amazon.RDS;
+using Microsoft.Extensions.Logging;
+using Npgsql;
+using PerformanceMonitor.Collectors;
+using PerformanceMonitor.Darling.Storage;
+
+namespace PerformanceMonitor.Darling.Service.Targets;
+
+/// <summary>
+/// Stores the CloudWatch instance signals of an Aurora or RDS PostgreSQL target (#12056): free local storage, serverless capacity,
+/// replica lag and billed volume I/O. The watermark read, <see cref="RdsCloudWatchReader"/> and the COPY into
+/// <c>collect.pg_instance_metrics</c>, the fourth "reach the target a different way" ingest beside the log, Performance Insights and
+/// events ones.
+///
+/// <para><b>One row per new datapoint.</b> CloudWatch's newest datapoint of a metric does not change between two collections that
+/// fall inside one publishing period, so a datapoint at or before the newest stored one for its metric is dropped. A signal that
+/// stops publishing stores nothing, and the read shows its last datapoint with its own time.</para>
+///
+/// <para><b>A refused call is not a failure.</b> The reader raises <see cref="RdsControlPlaneUnavailableException"/> with its
+/// authorization flag set and the worker stores PERMISSIONS naming <c>cloudwatch:GetMetricData</c>. The endpoint ownership check that
+/// precedes the read uses the RDS client and is wrapped the same way, naming its own actions, so the worker has one arm.</para>
+/// </summary>
+public sealed class RdsInstanceMetricsIngestor
+{
+    private static readonly IReadOnlyList<string> s_endpointCheckActions = RdsControlPlaneUnavailableException.Actions(
+        "rds:DescribeDBInstances", "rds:DescribeDBClusters");
+
+    private readonly NpgsqlDataSource _postgres;
+    private readonly Func<string, AwsRoleKey?, IAmazonRDS> _rdsClientFactory;
+    private readonly Func<string, AwsRoleKey?, IAmazonCloudWatch> _cloudWatchClientFactory;
+    private readonly ILogger? _logger;
+    private readonly RdsEndpointVerifier _verifier;
+
+    /// <summary>The tick source for the store time reported on <see cref="RdsIngestOutcome.StoreMs"/>. Null is the process stopwatch.</summary>
+    internal Func<long>? StoreClock { get; init; }
+
+    /// <summary>The clock the read's window ends at. Null is the process clock. A test sets it so a window is a stated time.</summary>
+    internal Func<DateTime>? UtcNow { get; init; }
+
+    public RdsInstanceMetricsIngestor(
+        NpgsqlDataSource postgres,
+        Func<string, IAmazonCloudWatch>? cloudWatchClientFactory = null,
+        Func<string, IAmazonRDS>? rdsClientFactory = null,
+        ILogger? logger = null,
+        RdsEndpointVerifier? verifier = null,
+        AwsRoleCredentialCache? roles = null)
+    {
+        _postgres = postgres ?? throw new ArgumentNullException(nameof(postgres));
+        _verifier = verifier ?? new RdsEndpointVerifier();
+        _rdsClientFactory = AwsRoleClients.Rds(rdsClientFactory, roles);
+        _cloudWatchClientFactory = AwsRoleClients.CloudWatch(cloudWatchClientFactory, roles);
+        _logger = logger;
+    }
+
+    /// <param name="host">The target's connection host. A non-RDS host means CloudWatch was never asked, and the outcome says so.</param>
+    public async Task<RdsIngestOutcome> IngestAsync(
+        int serverId,
+        string storageName,
+        string host,
+        string? loginConnectionString = null,
+        AwsRoleKey? role = null,
+        CancellationToken cancellationToken = default)
+    {
+        var endpoint = RdsEndpoint.TryParse(host);
+
+        if (endpoint is null)
+        {
+            return RdsIngestOutcome.NotReached;
+        }
+
+        var parsed = endpoint.Value;
+
+        if (parsed.Kind is RdsEndpointKind.ClusterReader or RdsEndpointKind.ClusterCustom)
+        {
+            /* Same refusal as the events, log and Performance Insights readers: a round-robin endpoint does not name one instance. */
+            throw new InvalidOperationException(
+                $"'{host}' is an Aurora {(parsed.Kind == RdsEndpointKind.ClusterReader ? "reader" : "custom")} "
+                + "endpoint, which does not resolve to a stable instance. Point the target at the cluster writer endpoint or at a "
+                + "specific instance so signals belong to a server that can be named.");
+        }
+
+        var store = new RdsStorePhase(StoreClock);
+
+        try
+        {
+            using var rds = _rdsClientFactory(parsed.Region, role);
+
+            try
+            {
+                await _verifier.EnsureAsync(
+                    rds, parsed, host, serverId, cancellationToken, loginConnectionString, AwsRoleKey.ScopeOf(role));
+            }
+            catch (Exception ex) when (ex is not (RdsEndpointMismatchException or RdsControlPlaneUnavailableException or OperationCanceledException)
+                && AwsRoleAssumeException.Find(ex) is null)
+            {
+                /* The ownership check failed for a reason of its own (a refused describe call, a throttle): its own actions are named,
+                   not CloudWatch's. */
+                throw new RdsControlPlaneUnavailableException(
+                    ex.Message, RdsControlPlaneUnavailableException.IsRefusal(ex), s_endpointCheckActions, ex);
+            }
+        }
+        catch (Exception ex) when (AwsRoleAssumeException.Find(ex) is { } assume)
+        {
+            /* The server's AWS role could not be used: the worker's role arm records it. First, because a credential refresh that fails inside
+               an AWS call comes back wrapped as RdsControlPlaneUnavailableException and would read as a missing grant (#12056). */
+            throw assume;
+        }
+        catch (Exception ex) when (ex is RdsEndpointMismatchException or RdsControlPlaneUnavailableException or OperationCanceledException)
+        {
+            throw;
+        }
+
+        IReadOnlyList<RdsMetricPoint> points;
+
+        try
+        {
+            using var cloudWatch = _cloudWatchClientFactory(parsed.Region, role);
+
+            points = await RdsCloudWatchReader.ReadNewestAsync(
+                cloudWatch, parsed.Kind == RdsEndpointKind.ClusterWriter, parsed.Identifier, (UtcNow ?? (() => DateTime.UtcNow))(), cancellationToken);
+        }
+        catch (Exception ex) when (AwsRoleAssumeException.Find(ex) is { } assume)
+        {
+            throw assume;
+        }
+        catch (Exception ex) when (ex is RdsControlPlaneUnavailableException or OperationCanceledException)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            _logger?.LogWarning(
+                "CloudWatch signals unavailable for {Server}: {Message} - signal capture is skipped for this target this cycle, every other collector is unaffected.",
+                storageName, ex.Message);
+
+            throw new RdsControlPlaneUnavailableException(
+                ex.Message, RdsControlPlaneUnavailableException.IsRefusal(ex), RdsCloudWatchReader.RequiredActions, ex);
+        }
+
+        var stored = await store.TimeAsync(() => GetNewestStoredAsync(serverId, cancellationToken));
+
+        var rows = points
+            .Where(p => !stored.TryGetValue(p.MetricName, out var at) || p.TimestampUtc > at)
+            .Select(p => new PgInstanceMetricsCollector.Row(p.TimestampUtc, parsed.Identifier, p.MetricName, p.Value, p.Unit))
+            .ToList();
+
+        if (rows.Count == 0)
+        {
+            return RdsIngestOutcome.Read(0) with { StoreMs = store.ElapsedMs };
+        }
+
+        var written = await store.TimeAsync(() => RdsCopyWriter.WriteAsync(
+            PgInstanceMetricsCollector.Instance, _postgres, _logger, serverId, storageName, rows, "instance signal(s)", "CloudWatch GetMetricData",
+            cancellationToken));
+
+        return RdsIngestOutcome.Read(written) with { StoreMs = store.ElapsedMs };
+    }
+
+    /// <summary>The newest stored datapoint time of each metric of this server.</summary>
+    private async Task<Dictionary<string, DateTime>> GetNewestStoredAsync(int serverId, CancellationToken cancellationToken)
+    {
+        var newest = new Dictionary<string, DateTime>(StringComparer.Ordinal);
+
+        await using var connection = await _postgres.OpenConnectionAsync(StoreSessionNames.RdsIntake, cancellationToken);
+        await using var command = new NpgsqlCommand(
+            "SELECT metric_name, MAX(metric_time) FROM collect.pg_instance_metrics WHERE server_id = $1 GROUP BY metric_name", connection);
+        command.CommandTimeout = ServiceCommandDeadlines.CollectionSweepSeconds;
+        command.Parameters.AddWithValue(serverId);
+
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            newest[reader.GetString(0)] = DateTime.SpecifyKind(reader.GetDateTime(1), DateTimeKind.Utc);
+        }
+
+        return newest;
+    }
+}
