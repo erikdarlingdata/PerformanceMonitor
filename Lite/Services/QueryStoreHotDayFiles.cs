@@ -80,8 +80,7 @@ GROUP BY 1";
     /// false (the read's build) builds nothing when a pass holds the folder gate, and the pass builds after it. It never throws but for a cancellation.
     /// </summary>
     internal static async Task<int> BuildAsync(
-        DuckDbInitializer duckDb, string archivePath, ILogger? logger, CancellationToken cancellationToken, int maxDays, bool waitForGate,
-        DateOnly? today = null)
+        DuckDbInitializer duckDb, string archivePath, ILogger? logger, int maxDays, bool waitForGate, DateOnly? today, CancellationToken cancellationToken)
     {
         ArgumentException.ThrowIfNullOrEmpty(archivePath);
         var gate = QueryStoreDerivedFiles.FolderGateFor(archivePath);

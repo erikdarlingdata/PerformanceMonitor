@@ -22,7 +22,7 @@ public sealed partial class PlanRegressionReducedSourceTests
     }
 
     private static async Task<int> BuildHotDayFilesAsync(DuckDbInitializer store) =>
-        await QueryStoreHotDayFiles.BuildAsync(store, store.ArchivePath!, null, TestContext.Current.CancellationToken, maxDays: 30, waitForGate: true);
+        await QueryStoreHotDayFiles.BuildAsync(store, store.ArchivePath!, null, maxDays: 30, waitForGate: true, today: null, TestContext.Current.CancellationToken);
 
     /// <summary>A later collection of the same interval as <see cref="LateRowOfDayNine"/>, with other figures, so a file built without it gives other rows.</summary>
     private Row LaterRowOfDayNine() => new(_nextId++, Recent.AddMinutes(9), 700, 1, 12, "0xCOSTLY1", 1_200_000, 52, Recent.AddMinutes(8), First: Now.AddDays(-9));

@@ -2657,7 +2657,7 @@ COPY (
             await QueryStoreDerivedFiles.ReconcileAsync(_archivePath, _logger, cancellationToken, beforeMoveForTests: BeforeDerivedFileMoveForTests).ConfigureAwait(false);
 
             /* #9994: the closed days the hot table still holds rows of get their day files after each pass, one hold of the read lock for each day. */
-            await QueryStoreHotDayFiles.BuildAsync(_duckDb, _archivePath, _logger, cancellationToken, maxDays: QueryStoreDayFiles.MaxDays, waitForGate: true).ConfigureAwait(false);
+            await QueryStoreHotDayFiles.BuildAsync(_duckDb, _archivePath, _logger, maxDays: QueryStoreDayFiles.MaxDays, waitForGate: true, today: null, cancellationToken).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
