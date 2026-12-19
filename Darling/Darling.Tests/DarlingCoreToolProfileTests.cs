@@ -196,7 +196,6 @@ public sealed class DarlingCoreToolProfileTests
         "get_pg_database_trend",
         "get_pg_deadlock_detail",
         "get_pg_deadlocks",
-        "get_pg_disk_usage",
         "get_pg_extensions",
         "get_pg_index_bloat",
         "get_pg_index_usage",
