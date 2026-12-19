@@ -725,7 +725,7 @@ public sealed class DarlingMcpPgLoggingAuditToolsTests
             ["log_min_duration_statement"] = PgLogFamilies.SlowStatement,
         };
 
-        var askable = PgLogFamilies.All.Where(PgLogFamilies.IsKnown).Where(f => f != PgLogFamilies.Error);
+        var askable = PgLogFamilies.All.Where(PgLogFamilies.IsKnown).Where(f => f != PgLogFamilies.Error && f != PgLogFamilies.Lifecycle /* #12098: the server writes these lines whatever it is set to log, so no audit facet gates them */);
         Assert.Equal(askable.OrderBy(f => f, StringComparer.Ordinal), familyOf.Values.Distinct().OrderBy(f => f, StringComparer.Ordinal));
 
         foreach (var (setting, family) in familyOf)

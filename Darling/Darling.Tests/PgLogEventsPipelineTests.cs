@@ -732,16 +732,16 @@ public sealed class PgLogEventsPipelineTests
 
         /* Four connection lines (received, authenticated, authorized, disconnection), two lock-wait lines
            (still waiting, acquired), five errors (duplicate key, FATAL auth, WARNING, cancel, bad input),
-           one spill, one autovacuum, two checkpoints. "database system is ready" is claimed by nobody and
-           is dropped. */
+           one spill, one autovacuum, two checkpoints, one lifecycle line ("database system is ready", #12098). */
         Assert.Equal(4, byFamily[PgLogFamilies.Connection]);
         Assert.Equal(2, byFamily[PgLogFamilies.LockWait]);
         Assert.Equal(5, byFamily[PgLogFamilies.Error]);
         Assert.Equal(1, byFamily[PgLogFamilies.TempFile]);
         Assert.Equal(1, byFamily[PgLogFamilies.Autovacuum]);
         Assert.Equal(2, byFamily[PgLogFamilies.Checkpoint]);
-        Assert.Equal(15, events.Count);
-        Assert.DoesNotContain(events, e => e.Message.Contains("ready to accept", StringComparison.Ordinal));
+        /* #12098: "database system is ready to accept connections" is the lifecycle family now, no longer dropped. */
+        Assert.Equal(1, byFamily[PgLogFamilies.Lifecycle]);
+        Assert.Equal(16, events.Count);
         Assert.All(events, e => Assert.True(PgLogFamilies.IsKnown(e.Family), e.Family));
     }
 
@@ -839,7 +839,7 @@ public sealed class PgLogEventsPipelineTests
         /* The recognised-only list is exactly the one, the parsed list exactly the six, and together with
            the reserved word they are the vocabulary. */
         Assert.Equal(new[] { "checkpoint" }, PgLogFamilies.RecognisedOnly);
-        Assert.Equal(new[] { "error", "connection", "lock_wait", "temp_file", "autovacuum", "slow_statement" }, PgLogFamilies.Parsed);
+        Assert.Equal(new[] { "error", "connection", "lock_wait", "temp_file", "autovacuum", "slow_statement", "lifecycle" }, PgLogFamilies.Parsed);
         Assert.Equal(PgLogFamilies.Parsed.Concat(PgLogFamilies.RecognisedOnly).Append(PgLogFamilies.Other), PgLogFamilies.All);
         /* The reserved word is in the vocabulary and NOT askable: no parser emits it, so a filter on it would
            be the silent zero a typo is refused for (review note on the first head). */
@@ -854,7 +854,7 @@ public sealed class PgLogEventsPipelineTests
             new[]
             {
                 typeof(PgErrorEventParser), typeof(PgConnectionEventParser), typeof(PgLockWaitEventParser),
-                typeof(PgTempFileEventParser), typeof(PgAutovacuumEventParser), typeof(PgSlowStatementEventParser), typeof(PgRecognisedFamilyParser),
+                typeof(PgTempFileEventParser), typeof(PgAutovacuumEventParser), typeof(PgSlowStatementEventParser), typeof(PgLifecycleEventParser), typeof(PgRecognisedFamilyParser),
             },
             PgLogEventClassifier.DefaultParsers.Select(p => p.GetType()));
         Assert.Equal(typeof(PgRecognisedFamilyParser), PgLogEventClassifier.DefaultParsers[^1].GetType());
@@ -862,7 +862,8 @@ public sealed class PgLogEventsPipelineTests
         Assert.Equal(PgLogFamilies.TempFile, PgLogEventClassifier.DefaultParsers[3].Family);
         Assert.Equal(PgLogFamilies.Autovacuum, PgLogEventClassifier.DefaultParsers[4].Family);
         Assert.Equal(PgLogFamilies.SlowStatement, PgLogEventClassifier.DefaultParsers[5].Family);
-        Assert.Equal(PgLogFamilies.Other, PgLogEventClassifier.DefaultParsers[6].Family);
+        Assert.Equal(PgLogFamilies.Lifecycle, PgLogEventClassifier.DefaultParsers[6].Family);
+        Assert.Equal(PgLogFamilies.Other, PgLogEventClassifier.DefaultParsers[7].Family);
     }
 
     /// <summary>
@@ -882,7 +883,7 @@ public sealed class PgLogEventsPipelineTests
         /* The stand-in lifted a database of its own; the generic arm would have left it null. */
         Assert.Equal(2, checkpoints.Count);
         Assert.All(checkpoints, c => Assert.Equal("from-sibling", c.DatabaseName));
-        Assert.Equal(15, events.Count);
+        Assert.Equal(16, events.Count);
     }
 
     private sealed class StandInCheckpointParser : IPgLogFamilyParser
@@ -2235,7 +2236,7 @@ public sealed class PgLogEventsPipelineTests
 
         using var body = new FakeReader(new object?[][] { new object?[] { SelfHostedLog } });
         var rows = await definition.ReadAsync(body, context, CancellationToken.None);
-        Assert.Equal(15, rows.Count);
+        Assert.Equal(16, rows.Count);
 
         using var marker = new FakeReader(new object?[][] { new object?[] { PgLoggingCollectorOffException.Marker } });
         await Assert.ThrowsAsync<PgLoggingCollectorOffException>(async () => await definition.ReadAsync(marker, context, CancellationToken.None));
