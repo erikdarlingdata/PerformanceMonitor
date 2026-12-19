@@ -454,6 +454,13 @@ public sealed class ScopedWebTokenLiveTests
             Assert.DoesNotContain("operations-server", deniedBody, StringComparison.Ordinal);
         }
         Assert.True(censusProblems.Count == 0, string.Join("\n", censusProblems));
+        /* #12096: the Activity-tab WAL archiving and disk panel reads get_pg_disk_usage; a tag-scoped seat answers 200 for a permitted server and 403 for a hidden one, not 403 for both. */
+        var (diskUsage, diskUsageBody) = await Send(server, HttpMethods.Get,
+            "/api/read/get_pg_disk_usage?server=finance-server", financeCookie);
+        Assert.True(diskUsage.Response.StatusCode == StatusCodes.Status200OK, "get_pg_disk_usage answered " + diskUsage.Response.StatusCode + ": " + diskUsageBody);
+        var (diskUsageDenied, _) = await Send(server, HttpMethods.Get,
+            "/api/read/get_pg_disk_usage?server=operations-server", financeCookie);
+        Assert.Equal(StatusCodes.Status403Forbidden, diskUsageDenied.Response.StatusCode);
 
         foreach (var read in new[] { "get_top_queries_by_cpu", "get_blocking", "get_deadlocks" })
         {

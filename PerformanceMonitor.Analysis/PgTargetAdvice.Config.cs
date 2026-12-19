@@ -45,7 +45,10 @@ public static partial class PgTargetAdvice
             PgTargetFactKeys.ConfigWalCompression => ComposeWalCompressionContext(factsByKey),
             PgTargetFactKeys.ConfigStatStatementsEviction => ComposeStatementsEviction(factsByKey),
             PgTargetFactKeys.SequenceHeadroom => ComposeSequenceHeadroom(factsByKey),
+            PgTargetFactKeys.PendingRestart => ComposePendingRestart(factsByKey),
             PgTargetFactKeys.JitShare => ComposeJitShare(factsByKey),
+            PgTargetFactKeys.SubscriptionStalled => ComposeSubscriptionStalled(factsByKey),
+            PgTargetFactKeys.WalDirectoryGrowth => ComposeWalDirectoryGrowth(factsByKey),
             _ => null,
         };
     }
@@ -100,6 +103,90 @@ public static partial class PgTargetAdvice
                 "its entries in shared memory, so a larger value costs a little more of it.");
     }
 
+    /// <summary>The fact metadata keys <see cref="ComposeSubscriptionStalled"/> reads (#12101): how many subscriptions have no apply worker, and the apply and sync errors that rose in the window.</summary>
+    public const string SubscriptionNoWorkerKey = "no_worker";
+    public const string SubscriptionApplyErrorsKey = "apply_errors";
+    public const string SubscriptionSyncErrorsKey = "sync_errors";
+
+    private static AdviceBlock ComposeSubscriptionStalled(IReadOnlyDictionary<string, Fact> facts)
+    {
+        facts.TryGetValue(PgTargetFactKeys.SubscriptionStalled, out var fact);
+        double Meta(string key) => fact is not null && fact.Metadata.TryGetValue(key, out var v) ? v : 0;
+        var stalled = Math.Max(1, (int)(fact?.Value ?? 1));
+        var noWorker = (int)Meta(SubscriptionNoWorkerKey);
+        var applyErrors = (long)Meta(SubscriptionApplyErrorsKey);
+        var syncErrors = (long)Meta(SubscriptionSyncErrorsKey);
+        var name = string.IsNullOrEmpty(fact?.ObjectName) ? "A subscription" : $"Subscription {fact!.ObjectName}";
+        var where = string.IsNullOrEmpty(fact?.DatabaseName) ? string.Empty : $" in database {fact!.DatabaseName}";
+        var others = stalled > 1 ? $", and {stalled - 1} more {(stalled - 1 == 1 ? "is" : "are")} also affected" : string.Empty;
+
+        var reasons = new List<string>();
+        if (noWorker > 0)
+            reasons.Add($"{noWorker.ToString("0", CultureInfo.InvariantCulture)} enabled with no apply worker running");
+        if (applyErrors > 0)
+            reasons.Add($"{applyErrors.ToString("0", CultureInfo.InvariantCulture)} apply error{(applyErrors == 1 ? string.Empty : "s")} in the window");
+        if (syncErrors > 0)
+            reasons.Add($"{syncErrors.ToString("0", CultureInfo.InvariantCulture)} table-sync error{(syncErrors == 1 ? string.Empty : "s")} in the window");
+        var why = reasons.Count > 0 ? " (" + string.Join(", ", reasons) + ")" : string.Empty;
+
+        return new AdviceBlock(
+            Headline: $"{name}{where} is not applying changes{why}{others}",
+            Investigation:
+                "A logical subscription applies the publisher's changes through an apply worker. With no worker the subscriber falls behind and the publisher's replication slot " +
+                "keeps WAL until the subscriber returns. A worker restarts after an error and fails again on the same change, which counts an apply error each time, and a table " +
+                "that cannot finish its initial copy counts a sync error. Typical causes are a row that violates a constraint on the subscriber, a missing table or column, " +
+                "a changed password or pg_hba rule, or a publisher that is down. The error counters exist from PostgreSQL 15, so on an older subscriber only the missing worker shows.",
+            Remediation:
+                "Read get_pg_subscriptions for each subscription's state, lag and error counts, then the subscriber's server log for the failing change. Fix the cause on the subscriber, " +
+                "or skip the transaction with ALTER SUBSCRIPTION ... SKIP only when you accept losing it. A subscription that stays down holds WAL on the publisher, so check " +
+                "get_pg_replication_slots on the publisher and drop the slot of a subscription that is gone for good. Counter-objective: re-enabling a subscription that failed with " +
+                "disable_on_error set without fixing the cause only repeats the error.");
+    }
+
+    /// <summary>Growth in bytes of the WAL directory, newest <c>pg_disk_usage</c> snapshot minus the oldest in the window, below which <c>PG_WAL_DIRECTORY_GROWTH</c> does not fire. unmeasured: chosen, one GiB, the size of the default <c>max_wal_size</c>.</summary>
+    public const long WalGrowthMinBytes = 1024L * 1024 * 1024;
+
+    /// <summary>Growth as a fraction of the oldest size below which <c>PG_WAL_DIRECTORY_GROWTH</c> does not fire. unmeasured: chosen, half again, so a large directory that swings with its checkpoint cycle stays quiet.</summary>
+    public const double WalGrowthMinFraction = 0.5;
+
+    /// <summary>The fact metadata keys <see cref="ComposeWalDirectoryGrowth"/> reads (#12097): the oldest and newest directory size in bytes, the hours between them, the archiver's <c>.ready</c> backlog (absent when unread) and 1 when the server archives.</summary>
+    public const string WalFirstBytesKey = "first_bytes";
+    public const string WalLatestBytesKey = "latest_bytes";
+    public const string WalSpanHoursKey = "span_hours";
+    public const string WalArchiveReadyFilesKey = "archive_ready_files";
+    public const string WalArchivingKey = "archiving";
+
+    private static AdviceBlock ComposeWalDirectoryGrowth(IReadOnlyDictionary<string, Fact> facts)
+    {
+        facts.TryGetValue(PgTargetFactKeys.WalDirectoryGrowth, out var fact);
+        double Meta(string key) => fact is not null && fact.Metadata.TryGetValue(key, out var v) ? v : 0;
+        var growth = fact?.Value ?? 0;
+        var first = Meta(WalFirstBytesKey);
+        var latest = Meta(WalLatestBytesKey);
+        var hours = Meta(WalSpanHoursKey);
+        var archiving = Meta(WalArchivingKey) > 0;
+        var backlog = fact is not null && fact.Metadata.TryGetValue(WalArchiveReadyFilesKey, out var ready) ? ready : (double?)null;
+
+        var span = hours > 0 ? $" over {hours.ToString("0.#", CultureInfo.InvariantCulture)} hours" : string.Empty;
+        var archiveLine = !archiving
+            ? "Archiving is off, so the archiver is not the cause."
+            : backlog is { } files && files > 0
+                ? $"The archiver has {files.ToString("0", CultureInfo.InvariantCulture)} segments waiting (.ready files), so it is not keeping up: check get_pg_disk_usage for the last failure."
+                : "The archiver has no .ready backlog, so it is keeping up.";
+
+        return new AdviceBlock(
+            Headline: $"The WAL directory grew by {FmtBytes(growth)}{span}, from {FmtBytes(first)} to {FmtBytes(latest)}",
+            Investigation:
+                "PostgreSQL keeps WAL segments until a checkpoint has passed them and nothing still needs them. A directory that keeps growing means " +
+                "something holds segments back: a failing or slow archive_command, a replication slot whose consumer is behind or gone, a large wal_keep_size, " +
+                "checkpoints that cannot finish, or a burst of writes under a big max_wal_size. " + archiveLine + " The two figures are single snapshots, and the " +
+                "directory also swings with the checkpoint cycle, so read the other signals before acting on one pair.",
+            Remediation:
+                "Check get_pg_disk_usage for the archiver's failures and backlog, get_pg_replication_slots for a slot that retains WAL, and get_pg_server_config " +
+                "for max_wal_size and wal_keep_size. Fix the archive_command or drop an abandoned slot rather than deleting files from pg_wal, which corrupts " +
+                "recovery. Counter-objective: lowering max_wal_size or wal_keep_size to cap the directory makes checkpoints more frequent and leaves a standby less room to catch up.");
+    }
+
     /// <summary>The fact metadata keys <see cref="ComposeSequenceHeadroom"/> reads (#12052).</summary>
     public const string SequencePercentUsedKey = "percent_used";
     public const string SequenceDaysToExhaustionKey = "days_to_exhaustion";
@@ -140,6 +227,25 @@ public static partial class PgTargetAdvice
                       "which rewrites the table and takes a lock, so plan it for a quiet window and widen any foreign keys that reference it too. "
                     : "The sequence's own maximum is the limit. Move it with ALTER SEQUENCE ... AS bigint, then raise MAXVALUE with ALTER SEQUENCE ... MAXVALUE if the type change leaves it at the old bound. ") +
                 "Counter-objective: a bigint key is 4 bytes wider in every row and index that holds it.");
+    }
+
+    private static AdviceBlock ComposePendingRestart(IReadOnlyDictionary<string, Fact> facts)
+    {
+        facts.TryGetValue(PgTargetFactKeys.PendingRestart, out var fact);
+        var count = fact is null ? 0 : (int)fact.Value;
+        var listed = string.IsNullOrEmpty(fact?.ObjectName) ? string.Empty : $" ({fact!.ObjectName})";
+        var noun = count == 1 ? "setting is" : "settings are";
+
+        return new AdviceBlock(
+            Headline: $"{(count > 0 ? count.ToString(CultureInfo.InvariantCulture) : "Some")} {noun} waiting for a restart",
+            Investigation:
+                "The configuration file holds a value the running server has not applied, because the setting only takes effect at server start. " +
+                "Until the restart the file and the server disagree, and the behaviour changes with no deployment to explain it" + listed + ". " +
+                "The value shown for each is what the server is running now. The file's value is not collected: read it from postgresql.conf or " +
+                "postgresql.auto.conf, or from pg_file_settings where the monitoring role can read it.",
+            Remediation:
+                "Plan a restart in a maintenance window, or revert the file to the running value and reload if the change was not meant to land. " +
+                "Counter-objective: a restart drops every connection and empties shared_buffers, so the first minutes after it run on a cold cache.");
     }
 
     private static AdviceBlock ComposeEffectiveCacheSize(IReadOnlyDictionary<string, Fact> facts)

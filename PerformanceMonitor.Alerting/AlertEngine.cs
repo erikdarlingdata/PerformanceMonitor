@@ -5363,7 +5363,8 @@ public sealed class AlertEngine
         string key, string serverName, int? serverId, InstanceRestartInfo restart, DateTime now, CancellationToken ct)
     {
         const string format = "yyyy-MM-dd HH:mm:ss";
-        string oldStart = restart.PreviousStartTime.ToString(format, CultureInfo.InvariantCulture);
+        /* #12098: a PostgreSQL restart seen against a sample written before the start time was recorded has no previous start to show. */
+        string? oldStart = restart.PreviousStartTime?.ToString(format, CultureInfo.InvariantCulture);
         string newStart = restart.NewStartTime.ToString(format, CultureInfo.InvariantCulture);
         var context = new AlertContext { SeverityOverride = AlertSeverityLevel.Warning };
         context.Details.Add(new AlertDetailItem
@@ -5371,7 +5372,7 @@ public sealed class AlertEngine
             Heading = "Instance restarted",
             Fields = new()
             {
-                ("Previous Start Time", oldStart + " (server clock)"),
+                ("Previous Start Time", oldStart is null ? "not recorded" : oldStart + " (server clock)"),
                 ("New Start Time", newStart + " (server clock)"),
             }
         });
@@ -5379,13 +5380,15 @@ public sealed class AlertEngine
         var mute = JudgeMute(new AlertMuteContext { ServerName = serverName, ServerId = serverId, MetricName = InstanceRestartedMetric });
         await FireAsync(new AlertOutcome(
             key, serverName, InstanceRestartedMetric,
-            $"Restarted at {newStart} (was up since {oldStart}), server clock",
+            oldStart is null ? $"Restarted at {newStart}, server clock" : $"Restarted at {newStart} (was up since {oldStart}), server clock",
             "Start time later than the last collection",
             context, AlertContextBuilders.ContextToDetailText(context),
             /* #9583: a state, not a measurement. Null here sent "Restarted at 2026-..." to the text scan, which stored 2026. */
             NumericCurrentValue: 0, NumericThresholdValue: 0,
             Muted: mute.Muted, Severity: AlertSeverityLevel.Warning,
-            ShortMessage: $"Instance restarted at {newStart} (server clock), was up since {oldStart}",
+            ShortMessage: oldStart is null
+                ? $"Instance restarted at {newStart} (server clock)"
+                : $"Instance restarted at {newStart} (server clock), was up since {oldStart}",
             Hold: mute.Hold), ct);
     }
 

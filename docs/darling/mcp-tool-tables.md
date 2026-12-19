@@ -115,6 +115,7 @@ This page lists every Darling MCP tool and the store objects that its SQL uses. 
 | `get_pg_database_trend` | `collect.pg_database_stats` |
 | `get_pg_deadlock_detail` | `collect.pg_deadlocks` |
 | `get_pg_deadlocks` | `collect.pg_deadlocks` |
+| `get_pg_disk_usage` | `collect.pg_disk_usage`<br>`collect.collection_log` |
 | `get_pg_extensions` | `collect.pg_extension_availability` |
 | `get_pg_index_bloat` | `collect.pg_index_bloat`<br>`collect.collection_log` |
 | `get_pg_index_usage` | `collect.pg_index_usage_stats` |
@@ -131,6 +132,7 @@ This page lists every Darling MCP tool and the store objects that its SQL uses. 
 | `get_pg_query_duration_trend` | `collect.pg_statement_stats` |
 | `get_pg_replication_slots` | `collect.pg_replication_slot_stats` |
 | `get_pg_replication_stats` | `collect.pg_replication_stats` |
+| `get_pg_subscriptions` | `collect.pg_subscription_stats`<br>`collect.collection_log` |
 | `get_pg_sequence_capacity` | `collect.pg_sequence_capacity`<br>`collect.collection_log` |
 | `get_pg_server_config` | `collect.pg_server_config` |
 | `get_pg_server_config_changes` | `collect.pg_server_config`<br>`collect.darling_schema_version` |

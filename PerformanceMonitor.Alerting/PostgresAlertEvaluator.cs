@@ -182,6 +182,16 @@ public static class PostgresAlertEvaluator
     /// <summary>#12052: a sequence, or the integer key column it feeds, in the critical band.</summary>
     public const string SequenceExhaustionMetric = "PostgreSQL Sequence Exhaustion";
 
+    /// <summary>#12096: the WAL archiver failed since the last snapshot, or the <c>.ready</c> backlog is over <see cref="ArchiveBacklogReadyFiles"/>.</summary>
+    public const string WalArchivingMetric = "PostgreSQL WAL Archiving Failing";
+
+    /// <summary>
+    /// #12096: the <c>.ready</c> files in <c>archive_status</c> at or over which the backlog alerts. Each file is one 16 MB WAL segment (the default) the archiver has not
+    /// shipped, so 100 is about 1.6 GB piling up in <c>pg_wal</c>. A healthy archiver keeps this near zero. Like the other PostgreSQL predictors the line is a shipped
+    /// constant and not a knob: the failure count since the last snapshot is the signal that needs no tuning, and the backlog is the backstop for a stuck archiver that stops counting failures.
+    /// </summary>
+    public const int ArchiveBacklogReadyFiles = 100;
+
     /// <summary>#12103: a pg_cron job had a failed run inside the alert's lookback. One finding per job, keyed on the job's newest failure.</summary>
     public const string CronJobFailedMetric = "PostgreSQL pg_cron Job Failed";
 
@@ -231,6 +241,7 @@ public static class PostgresAlertEvaluator
         PostgresXminHorizonAlertInfo? xmin,
         IReadOnlyList<PostgresSlotAlertInfo>? slots,
         IReadOnlyList<PostgresSequenceAlertInfo>? sequences = null,
+        PostgresArchiverAlertInfo? archiver = null,
         IReadOnlyList<PostgresCronFailureAlertInfo>? cronFailures = null)
     {
         var findings = new List<Finding>();
@@ -277,6 +288,12 @@ public static class PostgresAlertEvaluator
             }
         }
 
+        var archiverFinding = EvaluateArchiver(archiver);
+        if (archiverFinding is not null)
+        {
+            findings.Add(archiverFinding);
+        }
+
         if (cronFailures is not null)
         {
             foreach (var job in cronFailures)
@@ -287,6 +304,50 @@ public static class PostgresAlertEvaluator
 
         findings.Sort((a, b) => b.Severity.CompareTo(a.Severity));
         return findings;
+    }
+
+    /// <summary>
+    /// #12096: a WAL archiver that failed since the last snapshot, or a <c>.ready</c> backlog that holds at the line on two snapshots in a row. Critical when both hold: it is
+    /// failing and WAL is already piling up in <c>pg_wal</c>, which fills the volume and stops the server. Either alone is a Warning, because one failed attempt that the next
+    /// retry clears is not an outage and a backlog with no new failure can be a slow archive target catching up. A backlog over the line on the newest snapshot alone is a write
+    /// burst until the snapshot before it is at the line too, so it neither pages nor makes a failure Critical (failures page on their own, as before).
+    /// </summary>
+    public static Finding? EvaluateArchiver(PostgresArchiverAlertInfo? archiver)
+    {
+        if (archiver is null)
+        {
+            return null;
+        }
+
+        var failing = archiver.FailuresSinceLast > 0;
+        var backlogged = archiver.ReadyFiles is long ready && ready >= ArchiveBacklogReadyFiles
+            && archiver.PreviousReadyFiles is long previous && previous >= ArchiveBacklogReadyFiles;
+        if (!failing && !backlogged)
+        {
+            return null;
+        }
+
+        var severity = failing && backlogged ? AlertSeverityLevel.Critical : AlertSeverityLevel.Warning;
+        var failedWal = archiver.LastFailedWal is { Length: > 0 } wal ? $" Last failed segment {wal}." : "";
+        var backlogText = archiver.ReadyFiles is long r
+            ? $"{r.ToString("N0", CultureInfo.InvariantCulture)} WAL files wait to be archived"
+            : "the archive backlog could not be read";
+        var failureText = failing
+            ? $"failed {archiver.FailuresSinceLast.ToString("N0", CultureInfo.InvariantCulture)} time(s) since the last snapshot"
+            : "has not failed since the last snapshot";
+        var body = $"The WAL archiver {failureText}, and {backlogText}.{failedWal} "
+            + "WAL that is not archived stays in pg_wal, which fills the volume and stops the server. Check the archive_command's own output and the destination it writes to.";
+
+        return new Finding(
+            WalArchivingMetric,
+            severity,
+            "archiver",
+            string.Create(CultureInfo.InvariantCulture,
+                $"{archiver.FailuresSinceLast:N0} failures since the last snapshot, {(archiver.ReadyFiles is long rf ? rf.ToString("N0", CultureInfo.InvariantCulture) : "unknown")} files waiting"),
+            string.Create(CultureInfo.InvariantCulture, $"any failure, or {ArchiveBacklogReadyFiles:N0} files waiting on two snapshots in a row"),
+            body,
+            archiver.ReadyFiles ?? archiver.FailuresSinceLast,
+            ArchiveBacklogReadyFiles);
     }
 
     /// <summary>

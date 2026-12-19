@@ -272,6 +272,16 @@ export const PG_CRON_JOB_COLUMNS = [
   { key: "last_failure.message", label: "Last Failure" },
 ];
 
+/* #12096, #12097: the stored snapshots behind get_pg_disk_usage's archiving and disk figures. */
+export const PG_DISK_USAGE_COLUMNS = [
+  { key: "captured_at", label: "Captured" },
+  { key: "failed_count", label: "Archive Failures" },
+  { key: "archive_ready_files", label: "Files Waiting" },
+  { key: "wal_dir_bytes", label: "pg_wal Bytes" },
+  { key: "temp_dir_bytes", label: "Temp Bytes" },
+  { key: "log_dir_bytes", label: "Log Dir Bytes" },
+];
+
 export const PG_SEQUENCE_CAPACITY_COLUMNS = [
   { key: "database", label: "Database" },
   { key: "sequence", label: "Sequence" },
@@ -350,6 +360,7 @@ const PLAN_CAPTURE_FACET_LABELS = {
   plan_attribution: "Plans carry a query id",
   message_locale: "Log messages are in English",
   log_line_prefix_readable: "Log line prefix is readable",
+  log_capture: "Server log is readable",
 };
 const planFacetUnconfirmed = (row) => row.facet === "extension_available" && row.is_satisfied !== true;
 

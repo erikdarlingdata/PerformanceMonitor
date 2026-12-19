@@ -315,3 +315,23 @@ public sealed record PostgresCronFailureAlertInfo(
     /// <summary>The time the host ages the sample from. Same value as <see cref="LastFailureEndUtc"/>, as the nullable the other Tier 0 infos carry.</summary>
     public DateTime? NewestSampleUtc => LastFailureEndUtc;
 }
+
+/// <summary>
+/// #12096: the WAL archiver of a server that archives (<c>archive_mode</c> on or always), judged on its newest two stored <c>pg_disk_usage</c> snapshots. The host hands
+/// this over only for a server that archives and whose snapshot has the counters, so a server with archiving off, and one the collector has not read yet, give no finding.
+/// </summary>
+/// <param name="FailuresSinceLast"><c>pg_stat_archiver.failed_count</c> between the two newest snapshots. Zero when the statistics were reset between them or there is no earlier snapshot, where a difference cannot be stated.</param>
+/// <param name="ReadyFiles">The <c>.ready</c> files waiting in <c>archive_status</c> (the real backlog), null when the login cannot list the directory.</param>
+/// <param name="LastFailedWal">The segment the archiver last failed on.</param>
+/// <param name="LastFailedTime">When that failure was recorded (UTC).</param>
+/// <param name="LastArchivedTime">When the archiver last succeeded (UTC), null when it never has since the statistics reset.</param>
+/// <param name="NewestSampleUtc">The collection time (UTC) of the snapshot this was judged on.</param>
+/// <param name="PreviousReadyFiles">The <c>.ready</c> files at the snapshot before the newest one, null when there is no earlier snapshot or it could not list the directory. A backlog pages only when both snapshots are at the line, so a write burst that drains by the next snapshot does not.</param>
+public sealed record PostgresArchiverAlertInfo(
+    long FailuresSinceLast,
+    long? ReadyFiles,
+    string? LastFailedWal,
+    DateTime? LastFailedTime,
+    DateTime? LastArchivedTime,
+    DateTime? NewestSampleUtc = null,
+    long? PreviousReadyFiles = null);

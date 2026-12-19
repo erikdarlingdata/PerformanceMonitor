@@ -16,7 +16,7 @@ namespace PerformanceMonitor.Darling.Storage;
 public static class PgCronJobRunsTable
 {
     /// <summary>The store schema version that has <see cref="TableName"/>.</summary>
-    public const int Version = 372;
+    public const int Version = 374;
 
     public const string TableName = "pg_cron_job_runs";
 

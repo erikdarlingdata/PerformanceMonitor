@@ -83,6 +83,10 @@ public sealed class DarlingPgReadSqlParsesLiveTests
     /// </summary>
     private static readonly HashSet<string> NotQueryFields = new(StringComparer.Ordinal)
     {
+        /* #12101: the three state words get_pg_subscriptions reports, labels and not statements. */
+        "DarlingPgSubscriptionReader.StateStreaming",
+        "DarlingPgSubscriptionReader.StateNoWorker",
+        "DarlingPgSubscriptionReader.StateDisabled",
         "DarlingPgColumnStatsReader.EvidenceStatusList",
         /* #8970: a database name, spliced into the Long-Running Query read as a string literal. Not a statement, and the read it is spliced into is in the parse-checked population. */
         "DarlingPgSessionStatesReader.ManagedMaintenanceDatabase",

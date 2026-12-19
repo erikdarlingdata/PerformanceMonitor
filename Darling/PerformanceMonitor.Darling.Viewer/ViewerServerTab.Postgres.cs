@@ -1366,6 +1366,7 @@ public partial class ViewerServerTab
         "plan_text_setting" => "plan text logging",
         "plan_attribution" => "query ids in the log",
         "message_locale" => "English log messages",
+        "log_capture" => "a readable server log",
         _ => facet,
     };
 
@@ -1607,6 +1608,36 @@ public partial class ViewerServerTab
             ClearedRows.Slot(rows.Count - current.Count)));
 
         await LoadPgReplicationStatsAsync(startUtc, endUtc, timer);
+        await LoadPgSubscriptionsAsync(startUtc, endUtc, timer);
+    }
+
+    /// <summary>
+    /// The subscriber side of logical replication (#12101), beneath the standbys grid: each subscription's state, lag and the errors that accrued in the window.
+    /// A server with no subscription is the common case and the note says so. The collector runs every five minutes on a writer, so a standby or an Aurora reader (where the subscriptions are replicated and no worker runs) shows the role note.
+    /// </summary>
+    private async Task LoadPgSubscriptionsAsync(DateTime startUtc, DateTime endUtc, ViewerLoadTimer? timer = null)
+    {
+        if (PgCollectorIsGatedOff("pg_subscription_stats"))
+        {
+            PgSubscriptionsGrid.ItemsSource = null;
+            ShowNote(PgSubscriptionsNote, PanelNoteParts("pg_subscription_stats", 0, string.Empty, string.Empty));
+            return;
+        }
+
+        var stored = await Timed(timer, "PostgreSQL subscriptions read", _dataService.GetPgSubscriptionsAsync(_server.ServerId, startUtc, endUtc));
+        var rows = PgDisplay.Subscriptions(stored);
+
+        ClientStep(timer, "PostgreSQL subscriptions grid build", () => PgSubscriptionsGrid.ItemsSource = rows);
+
+        var stalled = rows.Count(r => r.IsStalled);
+        ShowNote(PgSubscriptionsNote, rows.Count == 0
+            ? PanelNoteParts("pg_subscription_stats", 0,
+                "This server has no logical replication subscription in this window.",
+                "This server has no logical replication subscription in this window, so there is no subscriber to fall behind. Zero rows is the healthy answer here, not a missing read.")
+            : new PanelNoteText($"{CountText.Plural(rows.Count, "subscription")}, {stalled} with no apply worker or with errors in the window"
+              + (stalled == 0 ? "" : " (tinted, listed first)")
+              + ". Errors are counted across the window from the cumulative counters, and a blank error cell is a server older than PostgreSQL 15, which has no counters: unknown, not zero. "
+              + "A disabled subscription is its owner's choice and is not flagged unless it logged errors.", null));
     }
 
     /// <summary>
@@ -1754,6 +1785,7 @@ public partial class ViewerServerTab
         await LoadPgIndexBloatAsync(startUtc, endUtc, timer);
         await LoadPgPredicateStatsAsync(startUtc, endUtc, timer);
         await LoadPgSequenceCapacityAsync(startUtc, endUtc, timer);
+        await LoadPgDiskUsageAsync(startUtc, endUtc, timer);
         await LoadPgCronJobsAsync(startUtc, endUtc, timer);
     }
 
@@ -1790,6 +1822,32 @@ public partial class ViewerServerTab
               + (unreadable == 0 ? "" : $", {unreadable} not readable by the monitoring login (never healthy: the Note column names the grant)")
               + ". Percent is measured from the sequence's minimum, and an int4 key on a bigint sequence ends at the column's own limit. "
               + "Days left needs two stored samples at least 12 hours apart and uses the pace between the oldest and newest.", null));
+    }
+
+    /// <summary>
+    /// What a self-hosted server uses on its own disk and whether its WAL archiver keeps up (#12096, #12097): the newest snapshot as one line per part.
+    /// The collector runs every five minutes and skips Aurora, which has no local WAL volume.
+    /// </summary>
+    private async Task LoadPgDiskUsageAsync(DateTime startUtc, DateTime endUtc, ViewerLoadTimer? timer = null)
+    {
+        if (PgCollectorIsGatedOff("pg_disk_usage"))
+        {
+            PgDiskUsageGrid.ItemsSource = null;
+            ShowNote(PgDiskUsageNote, PanelNoteParts("pg_disk_usage", 0, string.Empty, string.Empty));
+            return;
+        }
+
+        var stored = await Timed(timer, "PostgreSQL disk usage read", _dataService.GetPgDiskUsageAsync(_server.ServerId, startUtc, endUtc));
+        var rows = PgDisplay.DiskUsage(stored);
+
+        ClientStep(timer, "PostgreSQL disk usage grid build", () => PgDiskUsageGrid.ItemsSource = rows);
+
+        ShowNote(PgDiskUsageNote, rows.Count == 0
+            ? PanelNoteParts("pg_disk_usage", 0,
+                "No disk usage snapshot was collected for this server in this window.",
+                "No disk usage snapshot was collected for this server in this window. The collector runs every five minutes, so a server it has not reached yet has none.")
+            : new PanelNoteText("The newest snapshot. A part the monitoring login cannot read is blank and says why: it is unknown, never zero. "
+              + "Free space on the volume is not shown because core PostgreSQL has no function that returns it.", null));
     }
 
     /// <summary>

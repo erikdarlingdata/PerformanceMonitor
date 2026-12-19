@@ -732,16 +732,16 @@ public sealed class PgLogEventsPipelineTests
 
         /* Four connection lines (received, authenticated, authorized, disconnection), two lock-wait lines
            (still waiting, acquired), five errors (duplicate key, FATAL auth, WARNING, cancel, bad input),
-           one spill, one autovacuum, two checkpoints. "database system is ready" is claimed by nobody and
-           is dropped. */
+           one spill, one autovacuum, two checkpoints, one lifecycle line ("database system is ready", #12098). */
         Assert.Equal(4, byFamily[PgLogFamilies.Connection]);
         Assert.Equal(2, byFamily[PgLogFamilies.LockWait]);
         Assert.Equal(5, byFamily[PgLogFamilies.Error]);
         Assert.Equal(1, byFamily[PgLogFamilies.TempFile]);
         Assert.Equal(1, byFamily[PgLogFamilies.Autovacuum]);
         Assert.Equal(2, byFamily[PgLogFamilies.Checkpoint]);
-        Assert.Equal(15, events.Count);
-        Assert.DoesNotContain(events, e => e.Message.Contains("ready to accept", StringComparison.Ordinal));
+        /* #12098: "database system is ready to accept connections" is the lifecycle family now, no longer dropped. */
+        Assert.Equal(1, byFamily[PgLogFamilies.Lifecycle]);
+        Assert.Equal(16, events.Count);
         Assert.All(events, e => Assert.True(PgLogFamilies.IsKnown(e.Family), e.Family));
     }
 
@@ -839,7 +839,7 @@ public sealed class PgLogEventsPipelineTests
         /* The recognised-only list is exactly the one, the parsed list exactly the six, and together with
            the reserved word they are the vocabulary. */
         Assert.Equal(new[] { "checkpoint" }, PgLogFamilies.RecognisedOnly);
-        Assert.Equal(new[] { "error", "connection", "lock_wait", "temp_file", "autovacuum", "slow_statement" }, PgLogFamilies.Parsed);
+        Assert.Equal(new[] { "error", "connection", "lock_wait", "temp_file", "autovacuum", "slow_statement", "lifecycle" }, PgLogFamilies.Parsed);
         Assert.Equal(PgLogFamilies.Parsed.Concat(PgLogFamilies.RecognisedOnly).Append(PgLogFamilies.Other), PgLogFamilies.All);
         /* The reserved word is in the vocabulary and NOT askable: no parser emits it, so a filter on it would
            be the silent zero a typo is refused for (review note on the first head). */
@@ -854,7 +854,7 @@ public sealed class PgLogEventsPipelineTests
             new[]
             {
                 typeof(PgErrorEventParser), typeof(PgConnectionEventParser), typeof(PgLockWaitEventParser),
-                typeof(PgTempFileEventParser), typeof(PgAutovacuumEventParser), typeof(PgSlowStatementEventParser), typeof(PgRecognisedFamilyParser),
+                typeof(PgTempFileEventParser), typeof(PgAutovacuumEventParser), typeof(PgSlowStatementEventParser), typeof(PgLifecycleEventParser), typeof(PgRecognisedFamilyParser),
             },
             PgLogEventClassifier.DefaultParsers.Select(p => p.GetType()));
         Assert.Equal(typeof(PgRecognisedFamilyParser), PgLogEventClassifier.DefaultParsers[^1].GetType());
@@ -862,7 +862,8 @@ public sealed class PgLogEventsPipelineTests
         Assert.Equal(PgLogFamilies.TempFile, PgLogEventClassifier.DefaultParsers[3].Family);
         Assert.Equal(PgLogFamilies.Autovacuum, PgLogEventClassifier.DefaultParsers[4].Family);
         Assert.Equal(PgLogFamilies.SlowStatement, PgLogEventClassifier.DefaultParsers[5].Family);
-        Assert.Equal(PgLogFamilies.Other, PgLogEventClassifier.DefaultParsers[6].Family);
+        Assert.Equal(PgLogFamilies.Lifecycle, PgLogEventClassifier.DefaultParsers[6].Family);
+        Assert.Equal(PgLogFamilies.Other, PgLogEventClassifier.DefaultParsers[7].Family);
     }
 
     /// <summary>
@@ -882,7 +883,7 @@ public sealed class PgLogEventsPipelineTests
         /* The stand-in lifted a database of its own; the generic arm would have left it null. */
         Assert.Equal(2, checkpoints.Count);
         Assert.All(checkpoints, c => Assert.Equal("from-sibling", c.DatabaseName));
-        Assert.Equal(15, events.Count);
+        Assert.Equal(16, events.Count);
     }
 
     private sealed class StandInCheckpointParser : IPgLogFamilyParser
@@ -1870,7 +1871,7 @@ public sealed class PgLogEventsPipelineTests
     [Fact]
     public void TheTailerExtraction_LeftBothSiblingsSqlByteIdentical()
     {
-        const string tail = "\nWITH params AS (\n    SELECT CAST(@log_resume_file AS text) AS file,\n           CAST(@log_resume_offset AS bigint) AS off\n),\nlisting AS MATERIALIZED (\n    SELECT name, size, modification\n    FROM pg_catalog.pg_ls_logdir()\n    WHERE pg_catalog.current_setting('logging_collector') = 'on'\n      AND name !~* '\\.(csv|json)$'\n      AND 'stderr' = ANY (pg_catalog.string_to_array(pg_catalog.lower(pg_catalog.replace(pg_catalog.current_setting('log_destination'), ' ', '')), ','))\n),\nnewest AS (\n    SELECT name, size, modification\n    FROM listing\n    ORDER BY modification DESC, name DESC\n    LIMIT 1\n),\nmarked AS (\n    SELECT l.name, l.size, l.modification, p.off\n    FROM listing AS l\n    JOIN params AS p ON l.name = p.file\n),\nranges AS (\n    SELECT 1 AS part, m.name,\n           CASE WHEN m.size - m.off > 4194304 THEN m.size - 4194304 ELSE m.off END AS read_from,\n           greatest(m.size - 4194304 - m.off, 0) AS skipped_bytes\n    FROM marked AS m\n    JOIN newest AS nw ON m.name <> nw.name\n    WHERE m.size >= m.off\n    UNION ALL\n    SELECT 2, nw.name,\n           CASE WHEN m.name = nw.name AND nw.size >= m.off THEN greatest(m.off, nw.size - 4194304)\n                ELSE greatest(nw.size - 4194304, 0) END,\n           CASE WHEN m.name = nw.name AND nw.size >= m.off THEN greatest(nw.size - 4194304 - m.off, 0)\n                WHEN m.size >= m.off THEN greatest(nw.size - 4194304, 0)\n                ELSE 0 END\n    FROM newest AS nw\n    LEFT JOIN marked AS m ON true\n),\ntail AS (\n    SELECT n.part, n.name, n.read_from + sh.shift AS read_from, n.skipped_bytes,\n           pg_catalog.pg_read_file(\n               pg_catalog.current_setting('log_directory') || '/' || n.name,\n               n.read_from + sh.shift,\n               4194304) AS body\n    FROM ranges AS n\n    CROSS JOIN (SELECT CAST(@log_read_shift AS bigint) AS shift) AS sh\n),\nresume AS (\n    SELECT t.name,\n           CASE WHEN c.cut = 0 OR s.nl = 0 THEN t.read_from ELSE t.read_from + c.cut + s.nl END AS next_offset,\n           (SELECT pg_catalog.count(*) FROM listing AS l, marked AS m\n             WHERE m.name <> t.name AND l.name <> m.name AND l.name <> t.name\n               AND l.modification >= m.modification) AS skipped_files,\n           (SELECT pg_catalog.sum(x.skipped_bytes) FROM tail AS x) AS skipped_bytes,\n           CASE WHEN p.file IS NULL THEN ''\n                WHEN NOT EXISTS (SELECT 1 FROM marked) THEN 'missing'\n                WHEN EXISTS (SELECT 1 FROM marked AS m WHERE m.size < m.off) THEN 'recycled'\n                ELSE '' END AS fallback\n    FROM tail AS t\n    CROSS JOIN params AS p\n    CROSS JOIN LATERAL (SELECT greatest(pg_catalog.octet_length(t.body) - 1048576, 0) AS cut) AS c\n    CROSS JOIN LATERAL (SELECT pg_catalog.position(pg_catalog.substring(\n               pg_catalog.convert_to(t.body, pg_catalog.current_setting('server_encoding')), c.cut + 1), '\\x0a'::bytea) AS nl) AS s\n    WHERE t.part = 2\n)";
+        const string tail = "\nWITH params AS (\n    SELECT CAST(@log_resume_file AS text) AS file,\n           CAST(@log_resume_offset AS bigint) AS off\n),\nlisting AS MATERIALIZED (\n    SELECT name, size, modification\n    FROM pg_catalog.pg_ls_logdir()\n    WHERE pg_catalog.current_setting('logging_collector') = 'on'\n      AND name !~* '\\.(csv|json)$'\n      AND 'stderr' = ANY (pg_catalog.string_to_array(pg_catalog.lower(pg_catalog.replace(pg_catalog.current_setting('log_destination'), ' ', '')), ','))\n),\ncur AS MATERIALIZED (\n    SELECT pg_catalog.regexp_replace(CASE WHEN pg_catalog.current_setting('logging_collector') = 'on'\n                                     THEN pg_catalog.pg_current_logfile('stderr') END, '^.*[/\\\\]', '') AS name\n),\nnewest AS (\n    SELECT name, size, modification\n    FROM listing\n    ORDER BY (name IS NOT DISTINCT FROM (SELECT c.name FROM cur AS c)) DESC, modification DESC, name DESC\n    LIMIT 1\n),\nmarked AS (\n    SELECT l.name, l.size, l.modification, p.off\n    FROM listing AS l\n    JOIN params AS p ON l.name = p.file\n),\nranges AS (\n    SELECT 1 AS part, m.name,\n           CASE WHEN m.size - m.off > 4194304 THEN m.size - 4194304 ELSE m.off END AS read_from,\n           greatest(m.size - 4194304 - m.off, 0) AS skipped_bytes\n    FROM marked AS m\n    JOIN newest AS nw ON m.name <> nw.name\n    WHERE m.size >= m.off\n    UNION ALL\n    SELECT 2, nw.name,\n           CASE WHEN m.name = nw.name AND nw.size >= m.off THEN greatest(m.off, nw.size - 4194304)\n                ELSE greatest(nw.size - 4194304, 0) END,\n           CASE WHEN m.name = nw.name AND nw.size >= m.off THEN greatest(nw.size - 4194304 - m.off, 0)\n                WHEN m.size >= m.off THEN greatest(nw.size - 4194304, 0)\n                ELSE 0 END\n    FROM newest AS nw\n    LEFT JOIN marked AS m ON true\n),\ntail AS (\n    SELECT n.part, n.name, n.read_from + sh.shift AS read_from, n.skipped_bytes,\n           pg_catalog.pg_read_file(\n               pg_catalog.current_setting('log_directory') || '/' || n.name,\n               n.read_from + sh.shift,\n               4194304) AS body\n    FROM ranges AS n\n    CROSS JOIN (SELECT CAST(@log_read_shift AS bigint) AS shift) AS sh\n),\nresume AS (\n    SELECT t.name,\n           CASE WHEN c.cut = 0 OR s.nl = 0 THEN t.read_from ELSE t.read_from + c.cut + s.nl END AS next_offset,\n           (SELECT pg_catalog.count(*) FROM listing AS l, marked AS m\n             WHERE m.name <> t.name AND l.name <> m.name AND l.name <> t.name\n               AND l.modification >= m.modification) AS skipped_files,\n           (SELECT pg_catalog.sum(x.skipped_bytes) FROM tail AS x) AS skipped_bytes,\n           CASE WHEN p.file IS NULL THEN ''\n                WHEN NOT EXISTS (SELECT 1 FROM marked) THEN 'missing'\n                WHEN EXISTS (SELECT 1 FROM marked AS m WHERE m.size < m.off) THEN 'recycled'\n                ELSE '' END AS fallback\n    FROM tail AS t\n    CROSS JOIN params AS p\n    CROSS JOIN LATERAL (SELECT greatest(pg_catalog.octet_length(t.body) - 1048576, 0) AS cut) AS c\n    CROSS JOIN LATERAL (SELECT pg_catalog.position(pg_catalog.substring(\n               pg_catalog.convert_to(t.body, pg_catalog.current_setting('server_encoding')), c.cut + 1), '\\x0a'::bytea) AS nl) AS s\n    WHERE t.part = 2\n)";
 
         /* Both siblings, #3997: logging_collector = off (the original marker) and logging_collector = on
            with no stderr-format file left after the newest CTE's own exclusion, which since #4019 also leaves
@@ -2235,7 +2236,7 @@ public sealed class PgLogEventsPipelineTests
 
         using var body = new FakeReader(new object?[][] { new object?[] { SelfHostedLog } });
         var rows = await definition.ReadAsync(body, context, CancellationToken.None);
-        Assert.Equal(15, rows.Count);
+        Assert.Equal(16, rows.Count);
 
         using var marker = new FakeReader(new object?[][] { new object?[] { PgLoggingCollectorOffException.Marker } });
         await Assert.ThrowsAsync<PgLoggingCollectorOffException>(async () => await definition.ReadAsync(marker, context, CancellationToken.None));
@@ -2386,7 +2387,7 @@ public sealed class PgLogEventsPipelineTests
         using var reader = new FakeReader(new object?[][] { new object?[] { body, "UTC" } });
         var rows = await definition.ReadAsync(reader, context, CancellationToken.None);
 
-        Assert.Equal(15, rows.Count);
+        Assert.Equal(16, rows.Count);
         Assert.DoesNotContain(rows, r => r.Pid == 77);
         var measured = Assert.Single(context.Measurements);
         Assert.Equal(PgServerLogTail.ForeignZoneLinesMeasurement, measured.Label);
@@ -2455,7 +2456,7 @@ public sealed class PgLogEventsPipelineTests
         using (var reader = new FakeReader(new object?[][] { new object?[] { SelfHostedLog, "UTC" } }))
         {
             var rows = await PgLogEventsCollector.Instance.ReadAsync(reader, Counting(), CancellationToken.None);
-            Assert.Equal(15, rows.Count);
+            Assert.Equal(16, rows.Count);
             Assert.Equal(0, calls);
         }
     }
@@ -2684,6 +2685,8 @@ public sealed class PgLogEventsPipelineTests
         CollectionTime = new DateTime(2026, 9, 18, 3, 10, 0, DateTimeKind.Unspecified),
         Deltas = new CollectorDeltaCalculator(),
         Target = new CollectorTargetInfo { Engine = CollectorTargetEngine.PostgreSql },
+        /* #12102: the byte pins in this class are the shared tail with its pg_current_logfile call, which the tail keeps only for a login that may execute it. */
+        PgCurrentLogFileGranted = true,
     };
 
     private sealed class FakeReader : System.Data.Common.DbDataReader
@@ -2902,14 +2905,14 @@ public sealed class PgLogEventsLivePostgresTests
             var stamp = DateTime.UtcNow.AddMinutes(-3).ToString("yyyy-MM-dd HH:mm:ss.fff", CultureInfo.InvariantCulture);
             var body = LogFixture(stamp);
             var events = new PgLogEventClassifier(TestLogHashKeys.Fixed).Classify(body);
-            Assert.Equal(15, events.Count);
+            Assert.Equal(16, events.Count);
 
             await WriteAsync(postgres, events, ct);
             await WriteAsync(postgres, events, ct);
 
             var everything = await DarlingMcpPgLogEventTools.GetPgLogEvents(postgres, ServerName, 1, null, null, 100);
-            JsonAssert.Contains("\"events_returned\": 15", everything);
-            JsonAssert.Contains("\"total_events\": 15", everything);
+            JsonAssert.Contains("\"events_returned\": 16", everything);
+            JsonAssert.Contains("\"total_events\": 16", everything);
             JsonAssert.Contains("\"truncated\": false", everything);
             JsonAssert.Contains("\"times_seen\": 2", everything);
             /* #3944, through the real table and the real tool: the prose comes back as PostgreSQL wrote it except
@@ -2928,10 +2931,10 @@ public sealed class PgLogEventsLivePostgresTests
             Assert.DoesNotContain("gift", everything, StringComparison.Ordinal);
 
             /* The boundary pair: limit = N-1 truncated, limit = N not; total_events is the window either way. */
-            var cut = await DarlingMcpPgLogEventTools.GetPgLogEvents(postgres, ServerName, 1, null, null, 14);
-            JsonAssert.Contains("\"events_returned\": 14", cut);
+            var cut = await DarlingMcpPgLogEventTools.GetPgLogEvents(postgres, ServerName, 1, null, null, 15);
+            JsonAssert.Contains("\"events_returned\": 15", cut);
             JsonAssert.Contains("\"truncated\": true", cut);
-            JsonAssert.Contains("\"total_events\": 15", cut);
+            JsonAssert.Contains("\"total_events\": 16", cut);
 
             var errors = await DarlingMcpPgLogEventTools.GetPgLogEvents(postgres, ServerName, 1, null, "WARNING", 100);
             JsonAssert.Contains("\"events_returned\": 5", errors);
@@ -3489,6 +3492,7 @@ public sealed class PgPlanCaptureGuardedCastLiveTests
         Deltas = new CollectorDeltaCalculator(),
         Target = new CollectorTargetInfo { Engine = CollectorTargetEngine.PostgreSql },
         PgReadBinaryFileGranted = binary,
+        PgCurrentLogFileGranted = true, // #12102: this class cuts the shipped statement against the shared tail text, call included.
     };
 
     /// <summary>The shipped statement with its tail CTE replaced by one over <c>@body</c>.</summary>

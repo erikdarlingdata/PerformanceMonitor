@@ -480,12 +480,13 @@ public sealed class CollectorEngineCapabilityMovingGateTests
 
         /* Aurora is a strict superset of the surfaces the PostgreSQL collectors read. pg_wait_sampling was the one
            exception from #3604 until #12055: pg_wait_stats has no statement on Aurora, so the sampler arm runs there
-           and no collector is a permanent gap on Aurora. A collector gated off Aurora again has to argue its case here. */
+           and no collector is a permanent gap on Aurora. A collector gated off Aurora again has to argue its case here. pg_disk_usage (#12096) is the one:
+           it reads the local pg_wal, temp and log directories and the WAL archiver, which an Aurora cluster has no volume or archiver for. */
         var auroraGaps = postgres
             .Where(c => !CollectorEngineCapability.IsCollectedOnEngineKind(c, MonitoredEngineKind.AuroraPostgres))
             .Select(c => c.Name)
             .ToArray();
-        Assert.Empty(auroraGaps);
+        Assert.Equal(new[] { "pg_disk_usage" }, auroraGaps);
 
         /* Stock PostgreSQL is where the Aurora-only surfaces become a real gap (#2532), so the two tokens
            genuinely differ — counted from the catalog rather than listed, and asserted as a PROPER subset so

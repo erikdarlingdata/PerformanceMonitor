@@ -391,6 +391,21 @@ export const READ_FIELDS = {
       ],
     },
   },
+  /* #12096, #12097: the stored snapshots behind the archiving and disk figures. */
+  get_pg_disk_usage: {
+    table: {
+      rowsKey: "snapshots",
+      emptyText: "No disk usage snapshot in this window.",
+      columns: [
+        { key: "captured_at", label: "Captured" },
+        { key: "failed_count", label: "Archive Failures" },
+        { key: "archive_ready_files", label: "Files Waiting" },
+        { key: "wal_dir_bytes", label: "pg_wal Bytes" },
+        { key: "temp_dir_bytes", label: "Temp Bytes" },
+        { key: "log_dir_bytes", label: "Log Dir Bytes" },
+      ],
+    },
+  },
   /* #12052: the fullest sequences first, the columns the Activity tab panel draws. */
   get_pg_sequence_capacity: {
     table: {
@@ -404,6 +419,21 @@ export const READ_FIELDS = {
         { key: "percent_used", label: "% Used", format: "num2" },
         { key: "band", label: "Band" },
         { key: "days_to_exhaustion", label: "Days Left", format: "num1" },
+      ],
+    },
+  },
+  /* #12101: the logical replication subscribers, stalled ones first. */
+  get_pg_subscriptions: {
+    table: {
+      rowsKey: "subscriptions",
+      emptyText: "No logical replication subscription on this server.",
+      columns: [
+        { key: "database", label: "Database" },
+        { key: "subscription", label: "Subscription" },
+        { key: "state", label: "State" },
+        { key: "lag_seconds", label: "Lag (s)", format: "num1" },
+        { key: "apply_errors_in_window", label: "Apply Errors" },
+        { key: "sync_errors_in_window", label: "Sync Errors" },
       ],
     },
   },
