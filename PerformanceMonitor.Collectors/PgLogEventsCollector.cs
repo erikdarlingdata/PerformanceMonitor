@@ -349,7 +349,7 @@ WHERE " + PgServerLogTail.NoStderrLogFileMarkerSql;
                     context.Measure(JsonRecordsDiscardedMeasurement, jsonRecordsDiscarded);
                 }
 
-                rows.AddRange(classifier.Classify(jsonKept));
+                rows.AddRange(classifier.Classify(jsonKept, context.PgMonitoringLogin));
                 continue;
             }
 
@@ -378,7 +378,7 @@ WHERE " + PgServerLogTail.NoStderrLogFileMarkerSql;
                     context.Measure(CsvRecordsDiscardedMeasurement, recordsDiscarded);
                 }
 
-                rows.AddRange(classifier.Classify(kept));
+                rows.AddRange(classifier.Classify(kept, context.PgMonitoringLogin));
                 continue;
             }
 
@@ -411,7 +411,7 @@ WHERE " + PgServerLogTail.NoStderrLogFileMarkerSql;
                 context.PgLogErrorVerbosityReread = true;
             }
 
-            rows.AddRange(classifier.Classify(stderrEntries));
+            rows.AddRange(classifier.Classify(stderrEntries, context.PgMonitoringLogin));
             PgServerLogTail.MeasureForeignZoneLines(context, stderrForeignZoneLines);
         }
 

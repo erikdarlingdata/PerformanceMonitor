@@ -231,7 +231,7 @@ public sealed class RdsLogEventIngestor
 
         var (written, foreignZoneLines, csvRecordsDiscarded, nextCarry, nextEntry, errorVerbosityReread, slowDropped) = await StoreAsync(
             serverId, storageName, chunk.Value.Text, logTimezoneIsUtc, pgLogUsesCsvlog, logErrorVerbosity,
-            carry, chunk.Value.MoreAvailable, heldEntry, abandonedEntry, zoneCheck, store, cancellationToken);
+            carry, chunk.Value.MoreAvailable, heldEntry, abandonedEntry, zoneCheck, MonitoringLoginOf(loginConnectionString), store, cancellationToken);
 
         /* THE MARKER MOVES HERE AND NOWHERE ELSE (#3008), and the csvlog carry moves alongside it for the
            same reason: DownloadDBLogFilePortion is consume-once, so a store failure must leave both the
@@ -269,6 +269,13 @@ public sealed class RdsLogEventIngestor
             errorVerbosityReread: errorVerbosityReread, slowStatementsDropped: slowDropped), chunk.Value.ReadAgain);
     }
 
+    /// <summary>
+    /// The login the service monitors the target as, read from the connection string the run was given (#12086), so the wait sampler's
+    /// own sleep statements that login ran are left out of the slow-statement family. Null when no connection string came with the call.
+    /// </summary>
+    internal static string? MonitoringLoginOf(string? connectionString)
+        => string.IsNullOrEmpty(connectionString) ? null : new NpgsqlConnectionStringBuilder(connectionString).Username;
+
     private async Task<(int Written, int ForeignZoneLines, int CsvRecordsDiscarded, RdsCsvlogCarry.CsvCarry NextCarry, string NextEntry, bool ErrorVerbosityReread, int SlowDropped)> StoreAsync(
         int serverId,
         string storageName,
@@ -281,6 +288,7 @@ public sealed class RdsLogEventIngestor
         string heldEntry,
         string abandonedEntry,
         PgLogZoneCheck? zoneCheck,
+        string? monitoringLogin,
         RdsStorePhase store,
         CancellationToken cancellationToken)
     {
@@ -311,7 +319,7 @@ public sealed class RdsLogEventIngestor
             var (kept, keptForeignZoneLines) = await PgLogNamedZone.FilterEntriesAsync(
                 entries, logTimezoneIsUtc, zoneCheck?.Setting, zoneCheck?.Resolver, cancellationToken);
             foreignZoneLines = keptForeignZoneLines;
-            events = _classifier.Classify(kept);
+            events = _classifier.Classify(kept, monitoringLogin);
         }
         else
         {
@@ -354,7 +362,7 @@ public sealed class RdsLogEventIngestor
                runner asks the target for the setting again; the setting still decides how these entries are read. */
             var entries = PgLogEntryAssembler.Assemble(text, logTimezoneIsUtc, DefaultLogLinePrefix, zones, logErrorVerbosity, out foreignZoneLines);
             errorVerbosityReread = PgLogEntryAssembler.SawTheOtherFormat(entries, logErrorVerbosity);
-            events = _classifier.Classify(entries);
+            events = _classifier.Classify(entries, monitoringLogin);
         }
 
         /* #12049: the slowest PgSlowStatementCap.MaxRowsPerCycle slow-statement rows of this read are stored; the count left out reaches

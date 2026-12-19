@@ -450,6 +450,34 @@ public sealed class PgSlowStatementEventParser : IPgLogFamilyParser
         return m.Success ? m.Groups["sql"].Value : null;
     }
 
+    /// <summary>
+    /// Whether <paramref name="entry"/> is one of the wait sampler's own one-second sleeps (#12086): a slow-statement line whose
+    /// statement text, whatever the protocol form, is exactly <see cref="PgWaitSamplingCollector.SamplerSleepLoggedText"/>, sent by the
+    /// monitoring login. Each cycle the sampler sleeps about thirty times, so on a target whose <c>log_min_duration_statement</c> is a
+    /// second or lower every one is logged, and stored they would rank among the target's own slow statements.
+    /// <para>The login is the line's <c>%u</c>. A line from another login with the same text is kept. A line whose prefix carries no
+    /// user at all (no <c>%u</c> in <c>log_line_prefix</c>) is judged by the text alone: it ends in the service's own-statement marker,
+    /// which no other client sends. <c>application_name</c> is not read: the managed default prefix has no <c>%a</c>, and the
+    /// text already names the service. A user's own <c>pg_sleep</c>, or the same call without the marker, is kept.</para>
+    /// </summary>
+    public static bool IsSamplerSleep(in PgLogEntry entry, string? monitoringLogin)
+    {
+        if (!string.Equals(entry.Severity, "LOG", StringComparison.Ordinal)
+            || !entry.Message.StartsWith("duration: ", StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        if (!string.IsNullOrEmpty(entry.UserName) && !string.Equals(entry.UserName, monitoringLogin, StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        var statement = StatementOf(entry);
+        return statement is not null
+            && string.Equals(statement.Trim(), PgWaitSamplingCollector.SamplerSleepLoggedText, StringComparison.Ordinal);
+    }
+
     public bool TryParse(in PgLogEntry entry, out PgLogEvent logEvent)
     {
         if (!string.Equals(entry.Severity, "LOG", StringComparison.Ordinal))

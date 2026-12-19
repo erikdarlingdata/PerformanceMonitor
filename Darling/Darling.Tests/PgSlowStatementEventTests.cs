@@ -67,6 +67,48 @@ public sealed class PgSlowStatementEventTests
         Assert.Equal(events[0].StatementFingerprint, events[2].StatementFingerprint);
     }
 
+    private const string Monitor = "pgmonitor";
+
+    /// <summary>One slow-statement line under the managed prefix for <paramref name="who"/>. A newline in the SQL is written the way the
+    /// server writes it, as a tab-indented continuation line.</summary>
+    private static string SlowLine(string who, int pid, string head, string sql)
+        => "2026-09-18 03:07:12 UTC:192.0.2.10(52345):" + who + "@app_db:[" + pid + "]:LOG:  duration: 1001.234 ms  " + head + ": "
+            + sql.Replace("\n", "\n\t", StringComparison.Ordinal) + "\n";
+
+    /// <summary>
+    /// #12086: the wait sampler's one-second sleeps, logged by a target whose <c>log_min_duration_statement</c> is a second or lower,
+    /// are not the target's slow statements. The text is the sampler's own (<see cref="PgWaitSamplingCollector.SamplerSleepLoggedText"/>),
+    /// in the simple and the extended protocol form, from the monitoring login. The same text from another login, a user's own
+    /// <c>pg_sleep</c>, and the sampler's statement without the service's marker are still stored.
+    /// </summary>
+    [Fact]
+    public void TheSamplersOwnSleepStatements_FromTheMonitoringLogin_AreNotStored_AndEveryOtherPgSleepIs()
+    {
+        var sleep = PgWaitSamplingCollector.SamplerSleepLoggedText;
+        var log =
+            SlowLine(Monitor, 5001, "statement", sleep)
+            + SlowLine(Monitor, 5002, "execute <unnamed>", sleep)
+            + SlowLine(Monitor, 5003, "execute S_1", sleep)
+            + SlowLine("app_rw", 5004, "statement", sleep)
+            + SlowLine(Monitor, 5005, "statement", "SELECT pg_sleep(1)")
+            + SlowLine("app_rw", 5006, "statement", "SELECT pg_sleep(30)")
+            + SlowLine(Monitor, 5007, "statement", "SELECT pg_sleep(5)\n" + PgOwnStatement.Marker);
+
+        var stored = new PgLogEventClassifier(TestLogHashKeys.Fixed).Classify(PgLogEntryAssembler.Assemble(log), Monitor);
+
+        Assert.Equal(new[] { 5004, 5005, 5006, 5007 }, stored.Select(e => e.Pid).ToArray());
+        Assert.All(stored, e => Assert.Equal(PgLogFamilies.SlowStatement, e.Family));
+
+        /* A host that does not know the login keeps every line that names a user. */
+        var unknownLogin = new PgLogEventClassifier(TestLogHashKeys.Fixed).Classify(PgLogEntryAssembler.Assemble(log));
+        Assert.Equal(7, unknownLogin.Count);
+
+        /* A prefix with no %u names no user, so the service's own text decides. */
+        var noUser = new PgLogEventClassifier(TestLogHashKeys.Fixed).Classify(
+            PgLogEntryAssembler.Assemble(Stderr + "LOG:  duration: 1001.234 ms  statement: " + sleep.Replace("\n", "\n\t", StringComparison.Ordinal) + "\n"), Monitor);
+        Assert.Empty(noUser);
+    }
+
     [Fact]
     public void LinesThatAreNotStatementDurations_AreNotClaimed()
     {

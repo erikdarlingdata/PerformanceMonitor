@@ -517,6 +517,26 @@ public sealed class PgLogEventsPipelineTests
     }
 
     /// <summary>
+    /// #12086: ReadAsync passes the context's monitoring login to the classifier, so the wait sampler's own sleep statement from that
+    /// login is left out of the slow-statement family and the same text from another login is kept.
+    /// </summary>
+    [Fact]
+    public async Task ReadAsync_LeavesOutTheSamplersSleep_OfTheContextsMonitoringLogin()
+    {
+        var sleep = PgWaitSamplingCollector.SamplerSleepLoggedText.Replace("\n", "\n\t", StringComparison.Ordinal);
+        var log =
+            "2026-09-18 03:07:12 UTC:192.0.2.10(5000):pgmonitor@app_db:[5001]:LOG:  duration: 1001.234 ms  statement: " + sleep + "\n"
+            + "2026-09-18 03:07:13 UTC:192.0.2.10(5001):app_rw@app_db:[5002]:LOG:  duration: 1001.234 ms  statement: " + sleep + "\n";
+
+        var context = TestContext();
+        context.PgMonitoringLogin = "pgmonitor";
+        using var reader = new FakeReader(new object?[][] { new object?[] { log, "UTC" } });
+        var rows = await PgLogEventsCollector.Instance.ReadAsync(reader, context, CancellationToken.None);
+
+        Assert.Equal(5002, Assert.Single(rows).Pid);
+    }
+
+    /// <summary>
     /// #12075: ReadAsync passes the context's <c>log_error_verbosity</c> to the stderr classifier. One entry whose message
     /// begins with a SQLSTATE front and has no LOCATION line is stored without the front, and with its SQLSTATE, under
     /// <c>verbose</c>, and with the front kept when the setting was not read.

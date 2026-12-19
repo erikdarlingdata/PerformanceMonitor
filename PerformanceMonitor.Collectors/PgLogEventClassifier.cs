@@ -136,6 +136,14 @@ public sealed class PgLogEventClassifier
 
     /// <summary>The walk itself, over entries already assembled — for a transport that assembled them for another consumer too.</summary>
     public List<PgLogEvent> Classify(IReadOnlyList<PgLogEntry> entries)
+        => Classify(entries, monitoringLogin: null);
+
+    /// <summary>
+    /// <see cref="Classify(IReadOnlyList{PgLogEntry})"/> for a caller that knows the login the service monitors the target as (#12086):
+    /// the wait sampler's own sleep statements from that login are left out (<see cref="PgSlowStatementEventParser.IsSamplerSleep"/>)
+    /// instead of being stored as the target's slow statements. Null never matches a line that names a user.
+    /// </summary>
+    public List<PgLogEvent> Classify(IReadOnlyList<PgLogEntry> entries, string? monitoringLogin)
     {
         var events = new List<PgLogEvent>();
 
@@ -146,6 +154,11 @@ public sealed class PgLogEventClassifier
 
         foreach (var entry in entries)
         {
+            if (PgSlowStatementEventParser.IsSamplerSleep(entry, monitoringLogin))
+            {
+                continue;
+            }
+
             foreach (var parser in _parsers)
             {
                 if (parser.TryParse(entry, out var logEvent))
