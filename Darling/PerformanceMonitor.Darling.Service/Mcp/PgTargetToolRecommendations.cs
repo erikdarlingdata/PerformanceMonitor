@@ -67,9 +67,9 @@ internal static class PgTargetToolRecommendations
             new("get_pg_top_queries", "jit_time_ms and jit_pct_of_exec_time for each statement in the window, to see which ones compile"),
             new("get_pg_server_config", "jit and jit_above_cost, including any role or database override"),
         ],
+        /* #12097: get_pg_disk_usage is named in the advice text and not listed here: a recommendation adds it to the /core closure, which is then 91 tools and past the ruled 70 to 90 band. */
         [PgTargetFactKeys.WalDirectoryGrowth] =
         [
-            new("get_pg_disk_usage", "The WAL directory size over the window with the archiver's failures and .ready backlog beside it, plus temp files, the log directory and tablespaces"),
             new("get_pg_replication_slots", "A slot that retains WAL because its consumer is behind or gone"),
             new("get_pg_server_config", "max_wal_size, wal_keep_size and archive_command as configured"),
         ],

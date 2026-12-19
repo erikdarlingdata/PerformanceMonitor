@@ -90,6 +90,6 @@ public sealed class PgWalDirectoryGrowthFindingTests
         Assert.Contains("Archiving is off", PgTargetAdvice.Compose(archivingOff.Key, Lookup(archivingOff))!.Investigation);
 
         Assert.NotNull(PgTargetAdvice.Static(PgTargetFactKeys.WalDirectoryGrowth));
-        Assert.Contains(PgTargetToolRecommendations.GetForKey(PgTargetFactKeys.WalDirectoryGrowth)!, r => r.Tool == "get_pg_disk_usage");
+        Assert.Contains(PgTargetToolRecommendations.GetForKey(PgTargetFactKeys.WalDirectoryGrowth)!, r => r.Tool == "get_pg_replication_slots");
     }
 }
