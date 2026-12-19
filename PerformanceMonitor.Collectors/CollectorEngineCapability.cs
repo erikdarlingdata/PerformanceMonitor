@@ -129,6 +129,7 @@ public static class CollectorEngineCapability
             ["system_health_events"] = "the system_health extended-events ring buffer",
             ["pg_sequence_capacity"] = "the PostgreSQL sequence catalog (pg_sequence)",
             ["pg_subscription_stats"] = "the pg_stat_subscription logical replication subscriber states",
+            ["pg_autovacuum_workers"] = "the pg_stat_activity autovacuum workers and their pg_stat_progress_vacuum progress",
             ["pg_disk_usage"] = "the WAL archiver and the local pg_wal, temp and log directories of a self-hosted or RDS PostgreSQL server (an Aurora cluster has no local WAL volume or archiver to read)",
             ["server_config"] = "the sys.configurations instance settings",
             ["trace_flags"] = "the DBCC TRACESTATUS trace-flag list",

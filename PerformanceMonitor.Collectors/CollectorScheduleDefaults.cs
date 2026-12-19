@@ -471,6 +471,10 @@ public static class CollectorScheduleDefaults
            or a stuck slot fills pg_wal in minutes to hours, and the alert compares the archiver's failed count between two snapshots. One row per server per cycle. THIRTY
            DAYS of retention: the growth fact reads a day and the read shows a short trend. */
         ["pg_disk_usage"] = new(5, 30),
+        /* #12132 the autovacuum workers running now and how far each has got. ONE MINUTE, the autovacuum naptime and the cadence of pg_session_states: a worker that stays on one
+           table for hours shows as the same pid and relation in every sample, and a shorter run still shows when it overlaps a sample. A few rows per server per cycle. THIRTY DAYS
+           of retention: the facts read a day and the read shows the last samples. */
+        ["pg_autovacuum_workers"] = new(1, 30),
     };
 
     /// <summary>
