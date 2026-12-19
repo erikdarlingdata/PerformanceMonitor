@@ -41,6 +41,8 @@ public sealed class PgTargetWalPressureTests
     private static readonly int RestartId = ServerIdHelper.GetDeterministicHashCode(RestartName);
     private const string ConfigName = "darling-pg-wal-pressure-config";
     private static readonly int ConfigId = ServerIdHelper.GetDeterministicHashCode(ConfigName);
+    private const string CapName = "darling-pg-wal-pressure-cap";
+    private static readonly int CapId = ServerIdHelper.GetDeterministicHashCode(CapName);
     private const string FlushName = "darling-pg-wal-pressure-flush";
     private static readonly int FlushId = ServerIdHelper.GetDeterministicHashCode(FlushName);
 
@@ -69,6 +71,22 @@ public sealed class PgTargetWalPressureTests
         Assert.Equal(720, fsync.Value);
         Assert.Equal(1.0, PgTargetScorer.ScoreBase(fsync));
         Assert.Equal(1, fsync.Metadata["threshold_lineage"]);
+    }
+
+    [Fact]
+    public async Task WalBuffersFull_AtTheAutoTuneCap_ScoresNothing_AndWithoutASnapshotValueIsNotEmitted()
+    {
+        /* The busy run's rate (300 an hour) with wal_buffers at 16 MB (2048 of 8kB), the auto-tune cap: not emitted, so nothing scores.
+           The fsync fact beside it is unaffected. */
+        var atCap = await CollectAsync(CapId, CapName, major: 16, fullPerMinute: 5, fsyncPerMinute: 3, syncPerMinute: 100, syncMsPerMinute: 0, eventAtMinute: int.MaxValue,
+            config: [("wal_buffers", "2048", "8kB")]);
+        Assert.DoesNotContain(atCap, f => f.Key == PgTargetFactKeys.WalBuffersFull);
+        Assert.Contains(atCap, f => f.Key == PgTargetFactKeys.BackendFsync);
+
+        /* A snapshot that holds other settings but no wal_buffers value: nothing to compare, so not emitted either. */
+        var noValue = await CollectAsync(CapId, CapName, major: 16, fullPerMinute: 5, fsyncPerMinute: 0, syncPerMinute: 100, syncMsPerMinute: 0, eventAtMinute: int.MaxValue,
+            config: [("track_wal_io_timing", "off", null)]);
+        Assert.DoesNotContain(noValue, f => f.Key == PgTargetFactKeys.WalBuffersFull);
     }
 
     [Fact]
@@ -117,6 +135,15 @@ public sealed class PgTargetWalPressureTests
         Assert.Equal(0.0, PgTargetScorer.ScoreBase(Full(perHour: 59, intervals: 50)));
         Assert.Equal(0.5, PgTargetScorer.ScoreBase(Full(perHour: 60, intervals: 3)), precision: 9);
         Assert.Equal(1.0, PgTargetScorer.ScoreBase(Full(perHour: 3600, intervals: 50)), precision: 9);
+
+        /* At the 16 MB auto-tune cap, or with no snapshot value, the same busy rate is not graded. */
+        var atCap = Full(perHour: 3600, intervals: 50);
+        atCap.Metadata["wal_buffers_bytes"] = 16.0 * 1024 * 1024;
+        Assert.Equal(0.0, PgTargetScorer.ScoreBase(atCap));
+        var noSnapshot = Full(perHour: 3600, intervals: 50);
+        noSnapshot.Metadata.Remove("wal_buffers_bytes");
+        Assert.Equal(0.0, PgTargetScorer.ScoreBase(noSnapshot));
+
         Assert.Equal(1.0, PgTargetScorer.ScoreBase(new Fact { Source = PgTargetSources.WriteSource, Key = PgTargetFactKeys.BackendFsync, Value = 1 }));
         Assert.Equal(0.0, PgTargetScorer.ScoreBase(new Fact { Source = PgTargetSources.WriteSource, Key = PgTargetFactKeys.BackendFsync, Value = 0 }));
     }
@@ -125,12 +152,12 @@ public sealed class PgTargetWalPressureTests
     public void Advice_TellsTheTwoApartFromCheckpointPressure_AndStatesCostsAndTheTimingGap()
     {
         var full = Full(perHour: 300, intervals: 240);
-        full.Metadata["wal_buffers_bytes"] = 16.0 * 1024 * 1024;
         full.Metadata["wal_io_timing_off"] = 1;
         var block = PgTargetAdvice.Compose(PgTargetFactKeys.WalBuffersFull, new Dictionary<string, Fact> { [PgTargetFactKeys.WalBuffersFull] = full })!;
         Assert.Contains("not checkpoint pressure", block.Investigation, StringComparison.Ordinal);
         Assert.Contains("track_wal_io_timing is off", block.Investigation, StringComparison.Ordinal);
-        Assert.Contains("16 MB now", block.Remediation, StringComparison.Ordinal);
+        Assert.Contains("8 MB now, under the 16 MB auto-tune cap", block.Remediation, StringComparison.Ordinal);
+        Assert.Contains("ALTER SYSTEM SET wal_buffers = -1, or '16MB'", block.Remediation, StringComparison.Ordinal);
         Assert.Contains("restart", block.Remediation, StringComparison.Ordinal);
 
         var timed = Full(perHour: 300, intervals: 240);
@@ -173,23 +200,22 @@ public sealed class PgTargetWalPressureTests
     [Fact]
     public async Task ConfigSnapshot_GivesTheWalBuffersSize_AndASnapshotThatSaysTimingIsOffBeatsTheCounts()
     {
-        /* A snapshot three days old (past the one-day bound, so the read falls back to every retained snapshot) with wal_buffers = 4096 of
-           8kB (32 MB) and track_wal_io_timing = off, beside 50 syncs and 200 ms of sync time a minute. The nonzero times would give a
-           4 ms average if the heuristic decided, so the snapshot has to win. 32 MB doubles to 64 MB, which is not the 32 MB the advice
-           gives when no snapshot is found. */
+        /* A snapshot three days old (past the one-day bound, so the read falls back to every retained snapshot) with wal_buffers = 1024 of
+           8kB (8 MB, under the auto-tune cap) and track_wal_io_timing = off, beside 50 syncs and 200 ms of sync time a minute. The nonzero
+           times would give a 4 ms average if the heuristic decided, so the snapshot has to win. */
         var facts = await CollectAsync(ConfigId, ConfigName, major: 16, fullPerMinute: 2, fsyncPerMinute: 0, syncPerMinute: 50, syncMsPerMinute: 200, eventAtMinute: int.MaxValue,
-            config: [("wal_buffers", "4096", "8kB"), ("track_wal_io_timing", "off", null)], configAge: TimeSpan.FromDays(3));
+            config: [("wal_buffers", "1024", "8kB"), ("track_wal_io_timing", "off", null)], configAge: TimeSpan.FromDays(3));
 
         var full = Assert.Single(facts, f => f.Key == PgTargetFactKeys.WalBuffersFull);
-        Assert.Equal(32.0 * 1024 * 1024, full.Metadata["wal_buffers_bytes"]);
+        Assert.Equal(8.0 * 1024 * 1024, full.Metadata["wal_buffers_bytes"]);
         Assert.Equal(1, full.Metadata["wal_io_timing_off"]);
         Assert.False(full.Metadata.ContainsKey("avg_wal_sync_ms"));
         Assert.Equal(50 * 240, full.Metadata["wal_sync_count"]);
         Assert.Equal(3 * 24 * 60, full.Metadata["snapshot_age_minutes"], precision: 6);
 
         var block = PgTargetAdvice.Compose(PgTargetFactKeys.WalBuffersFull, new Dictionary<string, Fact> { [PgTargetFactKeys.WalBuffersFull] = full })!;
-        Assert.Contains("wal_buffers is 32 MB now", block.Remediation, StringComparison.Ordinal);
-        Assert.Contains("ALTER SYSTEM SET wal_buffers = '64MB'", block.Remediation, StringComparison.Ordinal);
+        Assert.Contains("wal_buffers is 8 MB now", block.Remediation, StringComparison.Ordinal);
+        Assert.Contains("ALTER SYSTEM SET wal_buffers = -1, or '16MB'", block.Remediation, StringComparison.Ordinal);
         Assert.Contains("72.0 hours", block.Remediation, StringComparison.Ordinal);
     }
 
@@ -245,7 +271,7 @@ public sealed class PgTargetWalPressureTests
         new()
         {
             Source = PgTargetSources.WriteSource, Key = PgTargetFactKeys.WalBuffersFull, Value = perHour,
-            Metadata = { ["wal_buffers_full"] = perHour * 4, ["full_per_hour"] = perHour, ["full_intervals"] = intervals, ["wal_records"] = 1_000_000 },
+            Metadata = { ["wal_buffers_full"] = perHour * 4, ["full_per_hour"] = perHour, ["full_intervals"] = intervals, ["wal_records"] = 1_000_000, ["wal_buffers_bytes"] = 8.0 * 1024 * 1024 },
         };
 
     private static async Task<List<Fact>> CollectAsync(
@@ -255,6 +281,10 @@ public sealed class PgTargetWalPressureTests
     {
         var cs = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
         Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to a Postgres connection string to run the WAL pressure e2e.");
+
+        /* The wal-buffers fact is graded and emitted only below the 16 MB auto-tune cap, so a run that names no config gets an 8 MB
+           wal_buffers (1024 of 8kB) in its snapshot. A run that names a config supplies its own. */
+        config ??= [("wal_buffers", "1024", "8kB")];
 
         var ct = TestContext.Current.CancellationToken;
         using var connection = new NpgsqlConnection(cs);
@@ -359,7 +389,7 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, 'Write Ahead Log', 'sighup', 'integer', 'con
 
     private static async Task DeleteRowsAsync(NpgsqlConnection connection, CancellationToken ct)
     {
-        var ids = $"{BusyId}, {ResetId}, {ModernId}, {TimedId}, {RestartId}, {ConfigId}, {FlushId}";
+        var ids = $"{BusyId}, {ResetId}, {ModernId}, {TimedId}, {RestartId}, {ConfigId}, {FlushId}, {CapId}";
         using var cleanup = new NpgsqlCommand(
             $"DELETE FROM pg_database_stats WHERE server_id IN ({ids}); " +
             $"DELETE FROM pg_write_stats WHERE server_id IN ({ids}); " +

@@ -119,26 +119,28 @@ public static partial class PgTargetAdvice
             Remediation: WalBuffersRemediation(full));
     }
 
+    /// <summary>The fact is graded only below the 16 MB auto-tune cap (<see cref="PgTargetScorer.WalBuffersAutoTuneCapBytes"/>):
+    /// at the cap healthy servers fill the buffers routinely under heavy WAL, so an at-cap server is not graded. Below it the
+    /// buffer is smaller than the default would give, and the line suggests the cap, or -1, only because it differs.</summary>
     private static string WalBuffersRemediation(Fact? full)
     {
         var sb = new StringBuilder(480);
         var current = KnobMeta(full, "wal_buffers_bytes");
         if (current is not null)
         {
-            var doubled = Math.Max(current.Value * 2, 32.0 * 1024 * 1024);
-            sb.Append("wal_buffers is ").Append(KnobBytes(current.Value)).Append(" now").Append(full is null ? string.Empty : SnapshotClause(full).Replace(" taken", ", per the configuration snapshot taken")).Append(". Raising it to ").Append(KnobBytes(doubled))
-              .Append(" is a judgment, a first step and not a computed size: ALTER SYSTEM SET wal_buffers = '")
-              .Append(((long)(doubled / (1024 * 1024))).ToString(CultureInfo.InvariantCulture)).Append("MB'; ");
+            sb.Append("wal_buffers is ").Append(KnobBytes(current.Value)).Append(" now").Append(full is null ? string.Empty : SnapshotClause(full).Replace(" taken", ", per the configuration snapshot taken"))
+              .Append(", under the 16 MB auto-tune cap (wal_buffers = -1 sizes it at shared_buffers / 32, capped at 16 MB). A server at the cap is not graded here, because healthy servers at the cap fill the buffers routinely under heavy WAL. ")
+              .Append("A first step is ALTER SYSTEM SET wal_buffers = -1, or '16MB' to name the cap outright; ");
         }
         else
         {
-            sb.Append("No wal_buffers value is in the config snapshot (get_pg_server_config shows it once collected). The shipped default sizes it " +
-                      "from shared_buffers, capped at one 16 MB WAL segment. A first step is ALTER SYSTEM SET wal_buffers = '32MB'; ");
+            sb.Append("No wal_buffers value is in the config snapshot (get_pg_server_config shows it once collected), so whether it is under the 16 MB auto-tune cap is unknown. " +
+                      "A first step is ALTER SYSTEM SET wal_buffers = -1, or '16MB' to name the cap outright; ");
         }
 
         sb.Append("then restart PostgreSQL. wal_buffers can only change at server start, so this costs a restart and a pending_restart flag until then. " +
                   "It takes shared memory from the same pool as shared_buffers, and the cost is small. Confirm wal_buffers_full stops rising on the next pass. " +
-                  "If it keeps rising at 64 MB or more, look at the WAL disk's sync latency instead.");
+                  "If it keeps rising well past 16 MB, look at the WAL disk's sync latency instead.");
         return sb.ToString();
     }
 

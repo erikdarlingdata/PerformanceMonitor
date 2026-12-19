@@ -354,11 +354,13 @@ AND   c.name IN ('wal_buffers', 'track_wal_io_timing', 'checkpoint_completion_ta
     /// #12136: <c>PG_WAL_BUFFERS_FULL</c> and <c>PG_BACKEND_FSYNC</c> from <see cref="PgTargetWalPressureSql"/>. Each is emitted
     /// only when its counter ROSE inside the window: a column the major does not have (NULL on every row) and a counter that
     /// stayed flat both emit nothing, so a PostgreSQL 17+ target never gets a backend-fsync fact and a PostgreSQL below 14
-    /// never gets a wal-buffers one. Fewer than two samples emit nothing (a difference needs two rows).
+    /// never gets a wal-buffers one. Fewer than two samples emit nothing (a difference needs two rows). The wal-buffers fact also
+    /// needs a <c>wal_buffers</c> below the 16 MB auto-tune cap in the config snapshot: at the cap, or with no snapshot value, it is
+    /// not emitted, because healthy servers at the cap fill the buffers routinely under heavy WAL and the count tracks WAL volume.
     ///
     /// <para><b>Evidence on <c>PG_WAL_BUFFERS_FULL</c>.</b> The count, the per-hour rate, the WAL records written over the same
     /// intervals (<c>full_per_million_records</c> when any), the intervals it rose in, and the current <c>wal_buffers</c> in bytes
-    /// when the config snapshot has it. The sync time per WAL sync is stated only when it is measured: <c>wal_io_timing_off</c> = 1
+    /// (always present: it is the gate). The sync time per WAL sync is stated only when it is measured: <c>wal_io_timing_off</c> = 1
     /// when <c>track_wal_io_timing</c> is off (the snapshot says so, or the counts moved with every time at zero and the snapshot
     /// is absent), <c>wal_io_timing_in_pg_stat_io</c> = 1 on PostgreSQL 18+ where the times left <c>pg_stat_wal</c>, and
     /// <c>avg_wal_sync_ms</c> only otherwise. Never a number invented where the server did not time the syncs.</para>
@@ -403,6 +405,13 @@ AND   c.name IN ('wal_buffers', 'track_wal_io_timing', 'checkpoint_completion_ta
         var observedHours = context.ObservedDurationMs / 1000.0 / 3600.0;
         var (settings, snapshotAgeMinutes) = await ReadWalSettingsAsync(context, connection);
 
+        /* Only a wal_buffers below the auto-tune cap is graded: at the cap healthy servers fill it routinely under heavy WAL, so
+           the fact is not emitted there, nor when the snapshot has no value to compare. */
+        double? walBuffersBytes = settings.TryGetValue("wal_buffers", out var walBuffers) && PgSettingValue.ToBytes(walBuffers.Setting, walBuffers.Unit) is { } parsedBytes && parsedBytes > 0
+            ? parsedBytes : null;
+        if (walBuffersBytes is not { } belowCapBytes || belowCapBytes >= PgTargetScorer.WalBuffersAutoTuneCapBytes) emitFull = false;
+        if (!emitFull && !emitFsync) return;
+
         if (emitFull)
         {
             var fact = new Fact
@@ -426,8 +435,7 @@ AND   c.name IN ('wal_buffers', 'track_wal_io_timing', 'checkpoint_completion_ta
             if (records > 0) fact.Metadata["full_per_million_records"] = fullTotal * 1_000_000.0 / records;
 
             if (snapshotAgeMinutes is { } fullSnapshotAge) fact.Metadata["snapshot_age_minutes"] = fullSnapshotAge;
-            if (settings.TryGetValue("wal_buffers", out var walBuffers) && PgSettingValue.ToBytes(walBuffers.Setting, walBuffers.Unit) is { } walBuffersBytes && walBuffersBytes > 0)
-                fact.Metadata["wal_buffers_bytes"] = walBuffersBytes;
+            fact.Metadata["wal_buffers_bytes"] = walBuffersBytes!.Value;
             bool? timingOn = settings.TryGetValue("track_wal_io_timing", out var track) && track.Setting is { } trackText
                 ? string.Equals(trackText, "on", StringComparison.OrdinalIgnoreCase) : null;
 
