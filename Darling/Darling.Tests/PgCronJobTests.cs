@@ -583,7 +583,7 @@ public sealed class PgCronJobLiveTests
         {
             var jobs = await DarlingPgCronJobReader.ReadJobsAsync(source, ServerId, t0.AddMinutes(minute - 60), t0.AddMinutes(minute), ct);
             Assert.True(jobs.Exists(r => r.JobId == 1 && r.InJobList), $"kept job at minute {minute}");
-            Assert.Equal(droppedListed, jobs.Exists(r => r.JobId == 2), $"dropped job at minute {minute}");
+            Assert.True(droppedListed == jobs.Exists(r => r.JobId == 2), $"dropped job at minute {minute}");
         }
 
         /* The dropped job stored 2 rows or fewer: the collector wrote it once, then the unchanged-row check and its own absence wrote nothing. */
