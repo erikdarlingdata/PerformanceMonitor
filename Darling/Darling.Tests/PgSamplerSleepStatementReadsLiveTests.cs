@@ -33,10 +33,10 @@ public sealed class PgSamplerSleepStatementReadsLiveTests
 {
     private const int ServerId = -1208801;
     private const string ServerName = "pg-sampler-sleep-reads";
-    private const long SleepQueryId = -12088000000000000001L;
-    private const long AppQueryId = -12088000000000000002L;
-    private const long OtherServiceQueryId = -12088000000000000003L;
-    private const long LookalikeQueryId = -12088000000000000004L;
+    private const long SleepQueryId = -12088000000000001L;
+    private const long AppQueryId = -12088000000000002L;
+    private const long OtherServiceQueryId = -12088000000000003L;
+    private const long LookalikeQueryId = -12088000000000004L;
     private const long ServiceUserId = 10;
     private const long AppUserId = 20;
     private const long DatabaseId = 16384;
