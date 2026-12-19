@@ -1943,7 +1943,7 @@ export const POSTGRES_TABS = [
         "get_pg_write_stats",
         { server, hours: ctx.hours },
         PG_WRITE_STATS,
-        ctx.label + ", requested checkpoints mean write volume filled max_wal_size before the interval elapsed",
+        ctx.label + ", timed versus requested checkpoints and WAL volume",
         2,
         "No checkpoint or WAL activity differenced yet. These are differenced across snapshots, so a single collection has nothing to difference against and the window fills on the second.",
         /* #7428: says why a tile is blank, from the reply's own fields. */
