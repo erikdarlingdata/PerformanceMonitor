@@ -55,7 +55,7 @@ judged AS (
         reset_here,
         raw_to_launch,
         raw_launched,
-        (NOT reset_here AND raw_to_launch >= 0 AND raw_launched >= 0) AS usable,
+        (raw_to_launch >= 0 AND raw_launched >= 0) AS usable,
         (NOT reset_here AND (raw_to_launch < 0 OR raw_launched < 0)) AS rewound_here
     FROM differenced
 )
