@@ -579,6 +579,13 @@ WHERE calls > 0";
         new CollectorColumn("delta_calls", CollectorColumnType.BigInt),
         new CollectorColumn("delta_total_exec_time_ms", CollectorColumnType.BigInt),
         new CollectorColumn("delta_rows", CollectorColumnType.BigInt),
+        /* Appended (Darling V367, #12054), AHEAD of the interval and the database name: the COPY column list is explicit, so the table's physical
+           order is free, and the interval and the database name stay the trailing payload columns the delta-family rules hold. The cumulative JIT function count and JIT time (pg_stat_statements 1.10 and later, NULL below it) and the
+           extension's own stddev of execution time. The reader differences the JIT ones like wal_bytes, and rebuilds the window's spread from the
+           stddev with the mean and calls stored beside it (a sum of squares adds where a stddev does not). */
+        new CollectorColumn("jit_functions", CollectorColumnType.BigInt),
+        new CollectorColumn("jit_time_ms", CollectorColumnType.Double),
+        new CollectorColumn("stddev_exec_time_ms", CollectorColumnType.Double),
         /* Appended (Darling V128, #3540): the measured seconds the row's three deltas accrued over, or 0
            when no delta was knowable. Appended at the END because the COPY writer is positional — the
            same rule GoldenCollectorSchema's header states for every column a numbered migration adds by
@@ -589,12 +596,6 @@ WHERE calls > 0";
         new CollectorColumn("sample_interval_seconds", CollectorColumnType.Integer),
         /* Appended LAST (Darling V249, #7731): the database name beside database_id, so a reader can say which database a (queryid, database_id) group is. */
         new CollectorColumn("database_name", CollectorColumnType.Varchar),
-        /* Appended LAST (Darling V367, #12054): the cumulative JIT function count and JIT time (pg_stat_statements 1.10 and later, NULL below it) and the
-           extension's own stddev of execution time. The reader differences the JIT ones like wal_bytes, and rebuilds the window's spread from the
-           stddev with the mean and calls stored beside it (a sum of squares adds where a stddev does not). */
-        new CollectorColumn("jit_functions", CollectorColumnType.BigInt),
-        new CollectorColumn("jit_time_ms", CollectorColumnType.Double),
-        new CollectorColumn("stddev_exec_time_ms", CollectorColumnType.Double),
     };
 
     public override async ValueTask<List<Row>> ReadAsync(DbDataReader reader, CollectorContext context, CancellationToken cancellationToken)
@@ -895,10 +896,10 @@ WHERE calls > 0";
             .Value(row.DeltaCalls)
             .Value(row.DeltaTotalExecTimeMs)
             .Value(row.DeltaRows)
-            .Value(row.SampleIntervalSeconds)  /* sample_interval_seconds INTEGER — measured, 0 = unknowable */
-            .Value(row.DatabaseName)
             .Value(row.JitFunctions)
             .Value(row.JitTimeMs)
-            .Value(row.StddevExecTimeMs);
+            .Value(row.StddevExecTimeMs)
+            .Value(row.SampleIntervalSeconds)  /* sample_interval_seconds INTEGER — measured, 0 = unknowable */
+            .Value(row.DatabaseName);
     }
 }

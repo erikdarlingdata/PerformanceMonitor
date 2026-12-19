@@ -45,10 +45,8 @@ public sealed class DeltaFamilyIntervalCompletionRungTests
     private const string IntervalColumn = "sample_interval_seconds";
 
     /* Columns a LATER rung appended after the interval column: pg_statement_stats gained database_name (V249, #7731). */
-    private static (string Name, string SqlType)[] LaterColumnsAfterTheInterval(string table) =>
-        table == "pg_statement_stats"
-            ? new[] { ("database_name", "text"), ("jit_functions", "bigint"), ("jit_time_ms", "double precision"), ("stddev_exec_time_ms", "double precision") }
-            : Array.Empty<(string, string)>();
+    private static string[] LaterColumnsAfterTheInterval(string table) =>
+        table == "pg_statement_stats" ? new[] { "database_name" } : Array.Empty<string>();
 
     private static readonly string[] IntervalTables = { "procedure_stats", "memory_grant_stats", "pg_wait_stats", "pg_statement_stats" };
 
@@ -192,7 +190,7 @@ public sealed class DeltaFamilyIntervalCompletionRungTests
             var definition = CollectorCatalog.Find(table);
             Assert.NotNull(definition);
 
-            /* #7731 (V249) and #12054 (V367): pg_statement_stats gained database_name and then the JIT and stddev columns after this rung, appended last, so its
+            /* #7731 (V249): pg_statement_stats gained database_name after this rung, appended last, so its
                interval column is the last one this rung added and sits just ahead of that later column. The
                rule is unchanged: the rung's column was appended to the end when it landed, and a later rung
                appends after it, never between. */
@@ -200,10 +198,10 @@ public sealed class DeltaFamilyIntervalCompletionRungTests
             var intervalAt = definition!.PayloadColumns.Count - 1 - laterColumns.Length;
             Assert.Equal(IntervalColumn, definition.PayloadColumns[intervalAt].Name);
             Assert.Equal(CollectorColumnType.Integer, definition.PayloadColumns[intervalAt].Type);
-            Assert.Equal(laterColumns.Select(c => c.Name).ToArray(), definition.PayloadColumns.Skip(intervalAt + 1).Select(c => c.Name).ToArray());
+            Assert.Equal(laterColumns, definition.PayloadColumns.Skip(intervalAt + 1).Select(c => c.Name).ToArray());
 
             var ddl = PgSchemaGenerator.CreateTable(definition);
-            var laterDdl = string.Concat(laterColumns.Select(c => $",\n    {c.Name} {c.SqlType}"));
+            var laterDdl = string.Concat(laterColumns.Select(c => $",\n    {c} text"));
             Assert.EndsWith($"    {IntervalColumn} integer{laterDdl}\n);", ddl, StringComparison.Ordinal);
         }
 
@@ -218,7 +216,7 @@ public sealed class DeltaFamilyIntervalCompletionRungTests
             PgCollectorRowWriter.CopyCommandFor(QueryStatsCollector.Instance), StringComparison.Ordinal);
         foreach (var table in IntervalTables)
         {
-            var later = string.Concat(LaterColumnsAfterTheInterval(table).Select(c => ", " + c.Name));
+            var later = string.Concat(LaterColumnsAfterTheInterval(table).Select(c => ", " + c));
             Assert.EndsWith($", {IntervalColumn}{later}) FROM STDIN (FORMAT BINARY)",
                 PgCollectorRowWriter.CopyCommandFor(CollectorCatalog.Find(table)!), StringComparison.Ordinal);
         }

@@ -59,19 +59,19 @@ public sealed class PgStatementStatsAbandonedWriteBaselineTests
         {
             var writer = new RecordingRowWriter();
             collector.WritePayload(row, writer, context);
-            stored[row.QueryId] = new Stored((long)writer.Values[27]!, (int)writer.Values[30]!);
+            stored[row.QueryId] = new Stored((long)writer.Values[27]!, (int)writer.Values[33]!);
         }
 
         return (rows as IBaselineRollback, stored);
     }
 
     /// <summary>
-    /// What the real <c>WritePayload</c> hands the store for one row read from a result: <c>sample_interval_seconds</c> (ordinal 30) is
-    /// the interval the read measured, and <c>database_name</c> (ordinal 31, #7731) is the name the read carried for that row, in the
+    /// What the real <c>WritePayload</c> hands the store for one row read from a result: <c>sample_interval_seconds</c> (payload ordinal 33) is
+    /// the interval the read measured, and <c>database_name</c> (ordinal 34, #7731) is the name the read carried for that row, in the
     /// two positions the table's columns stand in. A row whose database had no name writes NULL there, not an empty string.
     /// </summary>
     [Fact]
-    public async Task TheWriter_StoresTheMeasuredIntervalAndTheDatabaseName_AtTheirPayloadOrdinals()
+    public async Task TheWriter_StoresTheMeasuredIntervalAndTheDatabaseName_InTheLastTwoPayloadColumns()
     {
         var collector = CollectorCatalog.All.OfType<PgStatementStatsCollector>().Single();
         var deltas = new CollectorDeltaCalculator();
@@ -92,12 +92,12 @@ public sealed class PgStatementStatsAbandonedWriteBaselineTests
         }
 
         Assert.Equal(collector.PayloadColumns.Count, stored[QueryA].Values.Count);
-        Assert.Equal("sample_interval_seconds", collector.PayloadColumns[30].Name);
-        Assert.Equal("database_name", collector.PayloadColumns[31].Name);
-        Assert.Equal(60, stored[QueryA].Values[30]);
-        Assert.Equal("pm_database", stored[QueryA].Values[31]);
-        Assert.Equal(60, stored[QueryB].Values[30]);
-        Assert.Null(stored[QueryB].Values[31]);
+        Assert.Equal("sample_interval_seconds", collector.PayloadColumns[^2].Name);
+        Assert.Equal("database_name", collector.PayloadColumns[^1].Name);
+        Assert.Equal(60, stored[QueryA].Values[33]);
+        Assert.Equal("pm_database", stored[QueryA].Values[34]);
+        Assert.Equal(60, stored[QueryB].Values[33]);
+        Assert.Null(stored[QueryB].Values[34]);
     }
 
     /// <summary>
