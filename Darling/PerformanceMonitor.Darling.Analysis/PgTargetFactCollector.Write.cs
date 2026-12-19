@@ -498,7 +498,7 @@ AND   c.name IN ('wal_buffers', 'track_wal_io_timing', 'checkpoint_completion_ta
     /// <summary>
     /// #12136: the cache-miss share of the SLRU caches (<c>pg_slru_stats</c>, PostgreSQL 13+), differenced per cache over the window the way
     /// <see cref="PgTargetWalPressureSql"/> differences its families: per-sample <c>LAG</c> partitioned by cache name, a guard on the cache's own
-    /// <c>stats_reset</c> (<c>pg_stat_reset_slru</c> resets one cache at a time) and on a counter that went down, and the gap policy (<c>$4</c>). An interval a reset
+    /// <c>stats_reset</c> (<c>pg_stat_reset_slru</c> resets one cache at a time), the instance's <c>postmaster_start_time</c> and a counter that went down (<see cref="PgSlruStatsTable.ResetGuardSql"/>), and the gap policy (<c>$4</c>). An interval a reset
     /// falls in contributes nothing, so a rewound counter can never read as a miss, and the sums are a floor.
     /// </summary>
     public const string PgTargetSlruSql = @"
@@ -508,10 +508,7 @@ WITH differenced AS (
         blks_hit  - LAG(blks_hit)  OVER series AS raw_hit,
         blks_read - LAG(blks_read) OVER series AS raw_read,
         extract(epoch FROM (collection_time - LAG(collection_time) OVER series)) AS interval_sec,
-        (ROW_NUMBER() OVER series > 1
-         AND (stats_reset IS DISTINCT FROM LAG(stats_reset) OVER series
-              OR blks_hit < LAG(blks_hit) OVER series
-              OR blks_read < LAG(blks_read) OVER series)) AS reset_here
+        " + PgSlruStatsTable.ResetGuardSql + @" AS reset_here
     FROM pg_slru_stats
     WHERE server_id = $1
     AND   collection_time >= $2

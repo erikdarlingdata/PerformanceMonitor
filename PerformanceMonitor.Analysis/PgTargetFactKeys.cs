@@ -262,7 +262,7 @@ public static class PgTargetFactKeys
     public const string BackendFsync = "PG_BACKEND_FSYNC";
     /// <summary>#12136: an SLRU cache (<c>pg_stat_slru</c>, PostgreSQL 13+) is missing: the share of its block accesses that had to read from disk over the window, for
     /// Subtrans, MultiXact member and offset, Xact and CommitTs. Value = the worst read share in percent among the caches that met the block floor. <c>Metadata</c>
-    /// carries each watched cache's share, blocks and reads (<c>subtrans_read_pct</c> and its siblings), <c>worst_cache</c> as a code, and the 17+ buffer settings from the
+    /// carries each watched cache's share, blocks and reads (<c>subtrans_read_pct</c> and its siblings, the worst is the one whose share equals the value), and the 17+ buffer settings from the
     /// config snapshot. Never emitted on a server with no <c>pg_slru_stats</c> rows (below 13, or nothing collected yet), for a cache under the floor, or across a reset.</summary>
     public const string SlruMiss = "PG_SLRU_MISS";
     /// <summary>The one <c>pg_database_stats</c> read (lane 2's <c>Database.cs</c>) emits these four.</summary>

@@ -725,7 +725,7 @@ public sealed class DarlingMcpPgServerStateTools
             var slruRows = slruNotCollected
                 ? new List<DarlingPgWriteStatsReader.PgSlruRow>()
                 : await DarlingPgWriteStatsReader.GetPgSlruAsync(postgres, resolved.ServerId, requestedStart, windowEnd, cancellationToken);
-            var slruStatus = slruNotCollected ? "not_collected" : slruRows.Count == 0 ? "no_sample_yet" : "ok";
+            var slruStatus = slruNotCollected ? "not_collected" : !DarlingPgWriteStatsReader.HasDifferencedSample(slruRows) ? "no_sample_yet" : "ok";
             var slruList = slruRows.Select(s => new
             {
                 name = s.Name,
@@ -797,8 +797,8 @@ public sealed class DarlingMcpPgServerStateTools
                 slru_status = slruStatus,
                 slru_note = slruNotCollected
                     ? $"not_collected: pg_stat_slru exists from PostgreSQL 13 (this server runs {postgresMajor}), so no SLRU cache counters are collected here."
-                    : slruRows.Count == 0
-                        ? "no_sample_yet: no pg_stat_slru sample is stored for this window. The collector runs every 5 minutes and the shares are differenced, so the list fills on the second sample."
+                    : !DarlingPgWriteStatsReader.HasDifferencedSample(slruRows)
+                        ? "no_sample_yet: fewer than two pg_stat_slru samples are stored for this window. The collector runs every 5 minutes and the shares are differenced, so the list fills on the second sample."
                         : "Per SLRU cache over the window: read_pct is blocks_read over hit plus read. A cache with meets_block_floor false saw too few block accesses to judge, which is not the same as healthy. High Subtrans means subtransaction overflow (SAVEPOINT, EXCEPTION blocks), high MultiXact means many sessions locking the same rows.",
                 slru = slruList,
                 /* #3955: a restart inside the window, found from consecutive rows' postmaster start times; it is

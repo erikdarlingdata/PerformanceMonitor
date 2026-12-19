@@ -23,7 +23,7 @@ namespace PerformanceMonitor.Collectors;
 ///
 /// <para><b>Stored cumulative, differenced when read.</b> Every counter is cumulative since the row's own <c>stats_reset</c>, which is stored on
 /// each row because <c>pg_stat_reset_slru</c> resets one cache at a time. The read compares the stamp row to row per cache and leaves out the
-/// interval a reset (or a restart, which zeroes the counters) falls in, so a reset never reads as a negative delta or as pressure. A cache the
+/// interval a reset (or a restart, which zeroes the counters, or a move to another instance, which the stored <c>postmaster_start_time</c> shows) falls in, so a reset never reads as a negative delta or as pressure. A cache the
 /// server has not named yet is absent, never zero.</para>
 ///
 /// <para>The view has the same nine columns on 13 through 18. PostgreSQL 17 made the cache sizes settable (<c>subtransaction_buffers</c> and its
@@ -39,6 +39,8 @@ public sealed class PgSlruStatsCollector : PostgresCollectorDefinitionBase<PgSlr
 
     /// <param name="Name">The cache name as the server reports it.</param>
     /// <param name="StatsReset">When this cache's counters were last reset, naive UTC. NULL when never reset.</param>
+    /// <param name="PostmasterStartTime"><c>pg_postmaster_start_time()</c>, naive UTC: which instance produced the row. A failover or a re-point of the same target to another
+    /// instance moves it, and the read leaves that interval out even when <c>stats_reset</c> is NULL or equal on both (#12136, review).</param>
     public readonly record struct Row(
         string Name,
         long? BlksZeroed,
@@ -48,7 +50,8 @@ public sealed class PgSlruStatsCollector : PostgresCollectorDefinitionBase<PgSlr
         long? BlksExists,
         long? Flushes,
         long? Truncates,
-        DateTime? StatsReset);
+        DateTime? StatsReset,
+        DateTime? PostmasterStartTime);
 
     /// <summary>The first major that has <c>pg_stat_slru</c>.</summary>
     public const int FirstMajor = 13;
@@ -63,7 +66,8 @@ SELECT
     s.blks_exists::bigint                    AS blks_exists,
     s.flushes::bigint                        AS flushes,
     s.truncates::bigint                      AS truncates,
-    (s.stats_reset AT TIME ZONE 'UTC')       AS stats_reset
+    (s.stats_reset AT TIME ZONE 'UTC')       AS stats_reset,
+    (pg_catalog.pg_postmaster_start_time() AT TIME ZONE 'UTC') AS postmaster_start_time
 FROM pg_catalog.pg_stat_slru AS s
 ORDER BY s.name";
 
@@ -93,6 +97,7 @@ ORDER BY s.name";
         new CollectorColumn("flushes", CollectorColumnType.BigInt),
         new CollectorColumn("truncates", CollectorColumnType.BigInt),
         new CollectorColumn("stats_reset", CollectorColumnType.Timestamp),
+        new CollectorColumn("postmaster_start_time", CollectorColumnType.Timestamp),
     };
 
     public override async ValueTask<List<Row>> ReadAsync(DbDataReader reader, CollectorContext context, CancellationToken cancellationToken)
@@ -110,7 +115,8 @@ ORDER BY s.name";
                 BlksExists: Long(reader, 5),
                 Flushes: Long(reader, 6),
                 Truncates: Long(reader, 7),
-                StatsReset: reader.IsDBNull(8) ? null : reader.GetDateTime(8)));
+                StatsReset: reader.IsDBNull(8) ? null : reader.GetDateTime(8),
+                PostmasterStartTime: reader.IsDBNull(9) ? null : reader.GetDateTime(9)));
         }
 
         return rows;
@@ -130,6 +136,7 @@ ORDER BY s.name";
             .Value(row.BlksExists)
             .Value(row.Flushes)
             .Value(row.Truncates)
-            .Value(row.StatsReset);
+            .Value(row.StatsReset)
+            .Value(row.PostmasterStartTime);
     }
 }

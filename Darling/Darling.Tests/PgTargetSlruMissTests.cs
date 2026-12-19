@@ -39,7 +39,12 @@ public sealed class PgTargetSlruMissTests
     private const string LiveName = "darling-pg-slru-live";
     private static readonly int LiveId = ServerIdHelper.GetDeterministicHashCode(LiveName);
 
-    private static readonly int[] AllIds = [BusyId, IdleId, ResetId, ModernId, LiveId];
+    private const string MovedName = "darling-pg-slru-moved";
+    private static readonly int MovedId = ServerIdHelper.GetDeterministicHashCode(MovedName);
+    private const string MovedReadName = "darling-pg-slru-moved-read";
+    private static readonly int MovedReadId = ServerIdHelper.GetDeterministicHashCode(MovedReadName);
+
+    private static readonly int[] AllIds = [BusyId, IdleId, ResetId, ModernId, LiveId, MovedId, MovedReadId];
 
     [Fact]
     public async Task HighSubtransReadShare_IsAFinding_WithTheSubtransactionCauseAndNoSettingBefore17()
@@ -84,6 +89,61 @@ public sealed class PgTargetSlruMissTests
 
         Assert.DoesNotContain(facts, f => f.Key == PgTargetFactKeys.SlruMiss);
     }
+
+    [Fact]
+    public async Task AMoveToAnotherInstance_WithEqualStatsReset_IsLeftOut_SoTheDifferenceBetweenInstancesNeverReadsAsMisses()
+    {
+        /* A failover or a re-point of the same target: stats_reset is NULL-equal on both sides (it never moves in this test), the second instance's counters are higher by
+           60,000 reads and 50,000 hits, and only postmaster_start_time differs. Differenced as one interval that would be a 54 percent share over the floor. */
+        var facts = await CollectAsync(MovedId, MovedName, major: 16, [("Subtrans", 10, 0, 20, 50_000, 60_000)], moveInstance: true);
+
+        Assert.DoesNotContain(facts, f => f.Key == PgTargetFactKeys.SlruMiss);
+    }
+
+    [Fact]
+    public async Task TheReader_LeavesOutAnIntervalWhereThePostmasterStartTimeMoved_AndReportsNoSampleYetUntilTwoSamplesExist()
+    {
+        var cs = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to a Postgres connection string to run the SLRU live test.");
+        var ct = TestContext.Current.CancellationToken;
+        using var connection = new NpgsqlConnection(cs);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+
+        var bodySucceeded = false;
+        try
+        {
+            await DeleteRowsAsync(connection, ct);
+            await PgTargetFactCollectorTests.RegisterServerAsync(connection, MovedReadId, MovedReadName, MonitoredEngineKind.Postgres, 16, ct);
+            var start = DateTime.UtcNow.AddMinutes(-30);
+            await InsertSampleAsync(connection, ct, start, hit: 100, read: 10, postmasterStart: new DateTime(2020, 2, 1, 0, 0, 0, DateTimeKind.Unspecified));
+
+            await using var postgres = NpgsqlDataSource.Create(cs!);
+            var one = await DarlingPgWriteStatsReader.GetPgSlruAsync(postgres, MovedReadId, start.AddMinutes(-1), DateTime.UtcNow, ct);
+            Assert.Equal(1, Assert.Single(one).Samples);
+            Assert.False(DarlingPgWriteStatsReader.HasDifferencedSample(one));
+
+            /* The second sample is another instance: stats_reset NULL on both, counters higher, postmaster_start_time moved. */
+            await InsertSampleAsync(connection, ct, start.AddMinutes(5), hit: 70_000, read: 60_000, postmasterStart: new DateTime(2020, 3, 1, 0, 0, 0, DateTimeKind.Unspecified));
+            var moved = Assert.Single(await DarlingPgWriteStatsReader.GetPgSlruAsync(postgres, MovedReadId, start.AddMinutes(-1), DateTime.UtcNow, ct));
+            Assert.Equal(2, moved.Samples);
+            Assert.True(DarlingPgWriteStatsReader.HasDifferencedSample([moved]));
+            Assert.True(moved.ResetDuringWindow);
+            Assert.Equal(0, moved.BlksHit);
+            Assert.Equal(0, moved.BlksRead);
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(cs!, bodySucceeded, async (cleanup, cleanupCt) => await DeleteRowsAsync(cleanup, cleanupCt));
+        }
+    }
+
+    private static Task InsertSampleAsync(NpgsqlConnection connection, CancellationToken ct, DateTime at, long hit, long read, DateTime postmasterStart) =>
+        DarlingMcpTestData.ExecAsync(connection, ct, @"
+INSERT INTO pg_slru_stats (collection_id, collection_time, server_id, server_name, name, blks_zeroed, blks_hit, blks_read, blks_written, blks_exists, flushes, truncates, stats_reset, postmaster_start_time)
+VALUES ($1, $2, $3, $4, 'Xact', 0, $5, $6, 0, 0, 0, 0, NULL, $7)",
+            CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(at), MovedReadId, MovedReadName, hit, read, postmasterStart);
 
     [Fact]
     public async Task OnPostgres17_TheLongerNamesAreRead_AndTheAdviceGivesTheSettingLineFromTheSnapshot()
@@ -149,13 +209,14 @@ public sealed class PgTargetSlruMissTests
                     rows = await PgSlruStatsCollector.Instance.ReadAsync(reader, null!, ct);
                 Assert.Contains(rows, r => string.Equals(r.Name, "Xact", StringComparison.OrdinalIgnoreCase) || string.Equals(r.Name, "transaction", StringComparison.OrdinalIgnoreCase));
                 perSample = rows.Count;
+                Assert.All(rows, r => Assert.NotNull(r.PostmasterStartTime));
                 foreach (var row in rows)
                 {
                     await DarlingMcpTestData.ExecAsync(connection, ct, @"
-INSERT INTO pg_slru_stats (collection_id, collection_time, server_id, server_name, name, blks_zeroed, blks_hit, blks_read, blks_written, blks_exists, flushes, truncates, stats_reset)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)",
+INSERT INTO pg_slru_stats (collection_id, collection_time, server_id, server_name, name, blks_zeroed, blks_hit, blks_read, blks_written, blks_exists, flushes, truncates, stats_reset, postmaster_start_time)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)",
                         CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(start.AddMinutes(sample * 5)), LiveId, LiveName, row.Name, row.BlksZeroed, row.BlksHit,
-                        row.BlksRead, row.BlksWritten, row.BlksExists, row.Flushes, row.Truncates, row.StatsReset);
+                        row.BlksRead, row.BlksWritten, row.BlksExists, row.Flushes, row.Truncates, row.StatsReset, row.PostmasterStartTime);
                 }
             }
 
@@ -163,6 +224,7 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)",
             var read = await DarlingPgWriteStatsReader.GetPgSlruAsync(postgres, LiveId, start.AddMinutes(-1), DateTime.UtcNow, ct);
             Assert.Equal(perSample, read.Count);
             Assert.All(read, r => Assert.True(r.Samples == 2 && r.BlksHit >= 0 && r.BlksRead >= 0));
+            Assert.True(DarlingPgWriteStatsReader.HasDifferencedSample(read));
             bodySucceeded = true;
         }
         finally
@@ -175,7 +237,7 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)",
     /// (name, hits a step, reads a step, step at which the reset happens, hits and reads that accrued since the reset by the first post-reset row).</summary>
     private static async Task<List<Fact>> CollectAsync(
         int serverId, string serverName, int major, (string Name, long Hit, long Read, int ResetAt, long ResetHit, long ResetRead)[] caches,
-        (string Name, string Setting)[]? config = null)
+        (string Name, string Setting)[]? config = null, bool moveInstance = false)
     {
         var cs = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
         Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to a Postgres connection string to run the SLRU e2e.");
@@ -198,12 +260,13 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)",
             foreach (var (name, hit, read, resetAt, resetHit, resetRead) in caches)
             {
                 using var command = new NpgsqlCommand(@"
-INSERT INTO pg_slru_stats (collection_id, collection_time, server_id, server_name, name, blks_zeroed, blks_hit, blks_read, blks_written, blks_exists, flushes, truncates, stats_reset)
+INSERT INTO pg_slru_stats (collection_id, collection_time, server_id, server_name, name, blks_zeroed, blks_hit, blks_read, blks_written, blks_exists, flushes, truncates, stats_reset, postmaster_start_time)
 SELECT $1 + n, $2 + (n * interval '5 minutes'), $3, $4, $5, 0,
        n * $6::bigint + CASE WHEN n >= $8 THEN $9::bigint ELSE 0 END,
        n * $7::bigint + CASE WHEN n >= $8 THEN $10::bigint ELSE 0 END,
        0, 0, 0, 0,
-       CASE WHEN n >= $8 THEN timestamp '2020-01-02' ELSE timestamp '2020-01-01' END
+       CASE WHEN n >= $8 AND NOT $11 THEN timestamp '2020-01-02' ELSE timestamp '2020-01-01' END,
+       CASE WHEN n >= $8 AND $11 THEN timestamp '2020-03-01' ELSE timestamp '2020-02-01' END
 FROM generate_series(0, 48) AS n", connection);
                 command.Parameters.AddWithValue(CollectionIdGenerator.Next() + 6_000_000L);
                 command.Parameters.AddWithValue(windowStart);
@@ -215,6 +278,7 @@ FROM generate_series(0, 48) AS n", connection);
                 command.Parameters.AddWithValue(resetAt);
                 command.Parameters.AddWithValue(resetHit);
                 command.Parameters.AddWithValue(resetRead);
+                command.Parameters.AddWithValue(moveInstance);
                 await command.ExecuteNonQueryAsync(ct);
             }
 

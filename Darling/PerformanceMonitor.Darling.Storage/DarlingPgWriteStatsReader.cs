@@ -488,10 +488,10 @@ public static class DarlingPgWriteStatsReader
 
     /// <summary>
     /// The SLRU caches over the window (#12136, <c>pg_slru_stats</c>): per cache, the counters differenced between consecutive samples. An interval where the cache's
-    /// <c>stats_reset</c> moved or a counter went down contributes nothing, so a reset never reads as a negative delta, and the row says so. Parameters: <c>$1</c> server,
+    /// <c>stats_reset</c> or the instance's <c>postmaster_start_time</c> moved or a counter went down contributes nothing, so a reset never reads as a negative delta, and the row says so. Parameters: <c>$1</c> server,
     /// <c>$2</c>/<c>$3</c> window, <c>$4</c> the gap policy in seconds.
     /// </summary>
-    public const string PgSlruSql = """
+    public const string PgSlruSql = $"""
 WITH differenced AS (
     SELECT
         name,
@@ -502,10 +502,7 @@ WITH differenced AS (
         flushes      - LAG(flushes)      OVER series AS raw_flushes,
         truncates    - LAG(truncates)    OVER series AS raw_truncates,
         extract(epoch FROM (collection_time - LAG(collection_time) OVER series)) AS interval_sec,
-        (ROW_NUMBER() OVER series > 1
-         AND (stats_reset IS DISTINCT FROM LAG(stats_reset) OVER series
-              OR blks_hit < LAG(blks_hit) OVER series
-              OR blks_read < LAG(blks_read) OVER series)) AS reset_here
+        {PgSlruStatsTable.ResetGuardSql} AS reset_here
     FROM pg_slru_stats
     WHERE server_id = $1
     AND   collection_time >= $2
@@ -526,6 +523,10 @@ FROM differenced
 GROUP BY name
 ORDER BY name
 """;
+
+    /// <summary>True when some cache has two samples in the window, the least that yields one interval (#12136, review). One stored sample is a row with zero deltas, which is
+    /// no answer yet, not an "ok" read.</summary>
+    public static bool HasDifferencedSample(IReadOnlyList<PgSlruRow> rows) => rows.Any(r => r.Samples >= 2);
 
     public static async Task<List<PgSlruRow>> GetPgSlruAsync(
         NpgsqlDataSource postgres, int serverId, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken = default)
