@@ -60,8 +60,8 @@ public static class DarlingPgTrendReader
 
     /// <summary>
     /// #8074: the stored source a wait trend is read from. The pg_wait_sampling extension and the service's own sampler both
-    /// write <c>pg_wait_sampling</c>; Aurora's cumulative counters write <c>pg_wait_stats</c>, and the sampler collector is gated
-    /// off there, so a trend read over <c>pg_wait_sampling</c> alone is empty on every Aurora target. Resolved from the
+    /// write <c>pg_wait_sampling</c>; Aurora's cumulative counters write <c>pg_wait_stats</c>. Since #12055 the sampler also runs on Aurora (by statement),
+    /// but the server-level trend there stays on the engine's counters, so the two sources are never added together. Resolved from the
     /// registry's engine kind, the fact the two collectors' own gates read.
     /// </summary>
     public enum PgWaitTrendArm

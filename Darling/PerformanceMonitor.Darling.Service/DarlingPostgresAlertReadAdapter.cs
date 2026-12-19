@@ -387,8 +387,8 @@ public sealed class DarlingPostgresAlertReadAdapter : IPostgresAlertReadAdapter
         """;
 
     /// <summary>
-    /// The same question from the session captures, for a target with no <c>pg_wait_sampling</c> rows (Aurora
-    /// reports its waits as cumulative counters, so the statement side comes from backends caught waiting):
+    /// The same question from the session captures, for a target with no <c>pg_wait_sampling</c> rows (an Aurora
+    /// target has them since #12055, so this is the fallback for a window the sampler has not written yet):
     /// how many captures had a backend running each statement on this event (#7082).
     /// </summary>
     internal const string PoisonStatementsSessionSql = """

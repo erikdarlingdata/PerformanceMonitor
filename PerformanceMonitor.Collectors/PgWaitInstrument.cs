@@ -27,10 +27,13 @@ namespace PerformanceMonitor.Collectors;
 ///
 /// <para><b>The selection is ONE decision, made at target attach, in this order:</b> Aurora native &gt;
 /// <c>pg_wait_sampling</c> present &gt; service sampler. <see cref="CollectorTargetInfo.IsAurora"/> routes the
-/// first (and gates the other two off — Aurora cannot preload the module, and a second sampled series beside
-/// the engine's own counters would be a worse answer, not a redundant one);
-/// <see cref="CollectorTargetInfo.HasPgWaitSamplingExtension"/> picks between the last two. Exactly one
-/// instrument feeds each target's wait history at any time, and the collector records which one it took in
+/// first, which serves an Aurora target's server-level wait history. It does not switch the sampler off:
+/// the service sampler runs on every PostgreSQL shape, Aurora included, beside Aurora's native
+/// <c>pg_wait_stats</c>, because the engine's counters carry no statement and the sampler is the only
+/// by-statement wait source there (#12055). Aurora cannot preload the module, so on Aurora the sampler arm
+/// is the one that runs, and the two Aurora series answer different questions and are never added together.
+/// <see cref="CollectorTargetInfo.HasPgWaitSamplingExtension"/> picks between the last two on a stock target.
+/// The by-statement table has one arm per target at any time, and the collector records which one it took in
 /// its own per-server state so the reads disclose it from the store rather than re-deriving it.</para>
 ///
 /// <para>Tokens are lower-snake because they travel on the MCP wire as JSON values beside <c>status</c>

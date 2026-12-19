@@ -118,7 +118,12 @@ public sealed class GatedCollectorRowsTests
                 .Where(d => d.TargetEngine == CollectorTargetEngine.PostgreSql && !CollectorEngineCapability.IsCollectedOnEngineKind(d, kind))
                 .Select(d => d.Name).OrderBy(n => n, StringComparer.Ordinal).ToArray();
 
-            Assert.NotEmpty(expected);
+            /* #12055: Aurora has no permanent gap now that pg_wait_sampling runs there, so only stock PostgreSQL must list some. */
+            if (kind == MonitoredEngineKind.Postgres)
+            {
+                Assert.NotEmpty(expected);
+            }
+
             Assert.Equal(expected, listed);
         }
     }
@@ -344,7 +349,7 @@ public sealed class GatedCollectorRowsLiveTests
     }
 
     [Fact]
-    public async Task AnAuroraServer_ListsTheSampler_NotTheAuroraOnlyReaders()
+    public async Task AnAuroraServer_ListsNoGatedCollector_NeitherTheSamplerNorTheAuroraOnlyReaders()
     {
         await RunAsync(async (connection, postgres, ct) =>
         {
@@ -357,7 +362,8 @@ public sealed class GatedCollectorRowsLiveTests
             using (doc)
             {
                 var names = Names(doc.RootElement.GetProperty("collectors"));
-                Assert.Contains("pg_wait_sampling", names);
+                /* #12055: the sampler arm runs on Aurora, so it is no longer a permanent gap there. */
+                Assert.DoesNotContain("pg_wait_sampling", names);
                 Assert.DoesNotContain("pg_wait_stats", names);
                 Assert.DoesNotContain("pg_cpu_utilization", names);
             }
