@@ -7,7 +7,9 @@
  */
 
 using System;
+using System.Collections.Generic;
 using System.Globalization;
+using System.Text.Json;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
@@ -36,6 +38,9 @@ public sealed class PgRestartHistoryParserTests
     [InlineData("received fast shutdown request")]
     [InlineData("received immediate shutdown request")]
     [InlineData("received smart shutdown request")]
+    [InlineData("received promote request")]
+    [InlineData("selected new timeline ID: 7")]
+    [InlineData("archive recovery complete")]
     public void TheServersOwnStartStopAndCrashLines_AreKeptAsTheLifecycleFamily(string message)
     {
         var events = new PgLogEventClassifier(TestLogHashKeys.Fixed).Classify(P + "[1] LOG:  " + message + "\n");
@@ -50,6 +55,32 @@ public sealed class PgRestartHistoryParserTests
         var events = new PgLogEventClassifier(TestLogHashKeys.Fixed).Classify(P + "[1] LOG:  database system is shut down\n");
 
         Assert.Empty(events);
+    }
+
+    [Fact]
+    public void Promotions_PairEachRequestWithItsOwnTimelineAndEnd_AndIgnoreARestartsLines()
+    {
+        var t = new DateTime(2026, 9, 18, 3, 0, 0, DateTimeKind.Utc);
+        var lines = new List<(DateTime, string)>
+        {
+            (t.AddMinutes(1), "database system is ready to accept connections"),
+            (t.AddMinutes(10), "received promote request"),
+            (t.AddMinutes(10).AddSeconds(2), "selected new timeline ID: 5"),
+            (t.AddMinutes(10).AddSeconds(3), "archive recovery complete"),
+            (t.AddMinutes(10).AddSeconds(4), "database system is ready to accept connections"),
+            (t.AddMinutes(40), "received promote request"),
+            (t.AddMinutes(40).AddSeconds(2), "selected new timeline ID: 6"),
+        };
+
+        var promotions = DarlingPgWriteStatsReader.Promotions(lines);
+
+        Assert.Equal(2, promotions.Count);
+        Assert.Equal(t.AddMinutes(10), promotions[0].RequestedUtc);
+        Assert.Equal(5, promotions[0].NewTimelineId);
+        Assert.Equal(t.AddMinutes(10).AddSeconds(3), promotions[0].CompletedUtc);
+        Assert.Equal(6, promotions[1].NewTimelineId);
+        Assert.Null(promotions[1].CompletedUtc);
+        Assert.Empty(DarlingPgWriteStatsReader.Promotions(new List<(DateTime, string)> { (t, "database system is ready to accept connections") }));
     }
 
     [Fact]
@@ -130,6 +161,61 @@ VALUES ($1,$2,$3,$4,$5,0,$5,$6)",
             Assert.NotNull(info.Restart);
             Assert.Equal(oldStart, info.Restart.PreviousStartTime);
             Assert.Equal(newStart, info.Restart.NewStartTime);
+        }
+        finally
+        {
+            await DeleteAsync(connection, CancellationToken.None);
+        }
+    }
+
+    [Fact]
+    public async Task APromotion_IsListedFromTheLog_WithItsKindAndTimeline_AlongsideARestart()
+    {
+        var cs = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to a Postgres connection string to run the restart history test.");
+
+        var ct = TestContext.Current.CancellationToken;
+        using var connection = new NpgsqlConnection(cs);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        await DeleteAsync(connection, ct);
+        await using var postgres = NpgsqlDataSource.Create(cs!);
+
+        try
+        {
+            await PgTargetFactCollectorTests.RegisterServerAsync(connection, ServerId, ServerName, "postgres", 18, ct);
+
+            /* Samples every 5 minutes with one restart between minute 15 and 20. The start time never moves again, so the promotion at minute 30
+               is invisible to the samples: only the log says it happened. */
+            var now = DateTime.UtcNow;
+            var first = new DateTime(now.Ticks - (now.Ticks % TimeSpan.TicksPerMinute), DateTimeKind.Unspecified).AddMinutes(-60);
+            var oldStart = first.AddDays(-3);
+            var newStart = first.AddMinutes(13);
+            for (var i = 0; i < 8; i++)
+            {
+                await ExecAsync(connection, ct,
+                    @"INSERT INTO pg_write_stats (collection_id, collection_time, server_id, server_name, num_timed, num_requested, num_done, postmaster_start_time)
+VALUES ($1,$2,$3,$4,$5,0,$5,$6)",
+                    CollectionIdGenerator.Next(), first.AddMinutes(5 * i), ServerId, ServerName, 100 + i, i < 4 ? oldStart : newStart);
+            }
+
+            await PlantLogAsync(connection, first.AddMinutes(18), "database system was not properly shut down; automatic recovery in progress", "lc-1");
+            await PlantLogAsync(connection, first.AddMinutes(30), "received promote request", "lc-2");
+            await PlantLogAsync(connection, first.AddMinutes(30).AddSeconds(2), "selected new timeline ID: 7", "lc-3");
+            await PlantLogAsync(connection, first.AddMinutes(30).AddSeconds(3), "archive recovery complete", "lc-4");
+
+            var asOf = now.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", CultureInfo.InvariantCulture);
+            using var doc = JsonDocument.Parse(await DarlingMcpPgServerStateTools.GetPgWriteStats(postgres, ServerName, 2, as_of: asOf));
+            var restarts = doc.RootElement.GetProperty("restarts").EnumerateArray().ToList();
+
+            Assert.Equal(2, restarts.Count);
+            /* Newest first: the promotion, then the restart. */
+            Assert.Equal("promotion", restarts[0].GetProperty("kind").GetString());
+            Assert.Equal(7, restarts[0].GetProperty("new_timeline_id").GetInt64());
+            Assert.Equal(JsonValueKind.String, restarts[0].GetProperty("detected_at").ValueKind);
+            Assert.Equal(JsonValueKind.String, restarts[0].GetProperty("completed_at").ValueKind);
+            Assert.Equal("restart", restarts[1].GetProperty("kind").GetString());
+            Assert.Contains("crash recovery", restarts[1].GetProperty("cause").GetString(), StringComparison.Ordinal);
         }
         finally
         {

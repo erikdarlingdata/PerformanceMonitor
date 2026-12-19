@@ -8,6 +8,8 @@
 
 using System;
 using System.Collections.Generic;
+using System.Globalization;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Npgsql;
@@ -296,6 +298,58 @@ public static class DarlingPgWriteStatsReader
 
         lines.Sort((a, b) => a.Item1.CompareTo(b.Item1));
         return lines;
+    }
+
+    /// <summary>
+    /// One standby promotion (#12098), found from the log because a promotion does not move <c>postmaster_start_time</c>. <c>RequestedUtc</c> is the
+    /// <c>received promote request</c> line, <c>CompletedUtc</c> the first <c>archive recovery complete</c> or <c>database system is ready to accept connections</c>
+    /// after it (null while none has been seen), and <c>NewTimelineId</c> the N of <c>selected new timeline ID: N</c> (null when that line was not kept).
+    /// </summary>
+    public sealed record PgPromotionRow(DateTime RequestedUtc, DateTime? CompletedUtc, long? NewTimelineId);
+
+    /// <summary>
+    /// The promotions the lifecycle lines hold (#12098), oldest first. Each <c>received promote request</c> owns the lines from its own time up to the next request,
+    /// so two promotions in one window keep their own timeline ids. Matched on the English text the classifier keeps, so a server whose <c>lc_messages</c> is not English lists none.
+    /// </summary>
+    public static List<PgPromotionRow> Promotions(IReadOnlyList<(DateTime OccurredAtUtc, string Message)> lines)
+    {
+        ArgumentNullException.ThrowIfNull(lines);
+
+        var requests = lines
+            .Where(l => l.Message.StartsWith("received promote request", StringComparison.Ordinal))
+            .Select(l => l.OccurredAtUtc)
+            .OrderBy(t => t)
+            .ToList();
+
+        var promotions = new List<PgPromotionRow>();
+        for (var i = 0; i < requests.Count; i++)
+        {
+            var from = requests[i];
+            var until = i + 1 < requests.Count ? requests[i + 1] : DateTime.MaxValue;
+            var owned = lines.Where(l => l.OccurredAtUtc >= from && l.OccurredAtUtc < until).OrderBy(l => l.OccurredAtUtc).ToList();
+
+            long? timeline = null;
+            foreach (var line in owned)
+            {
+                const string Prefix = "selected new timeline ID: ";
+                if (line.Message.StartsWith(Prefix, StringComparison.Ordinal)
+                    && long.TryParse(line.Message.AsSpan(Prefix.Length), NumberStyles.None, CultureInfo.InvariantCulture, out var id))
+                {
+                    timeline = id;
+                    break;
+                }
+            }
+
+            DateTime? completed = owned
+                .Where(l => l.Message.StartsWith("archive recovery complete", StringComparison.Ordinal)
+                         || l.Message.StartsWith("database system is ready to accept connections", StringComparison.Ordinal))
+                .Select(l => (DateTime?)l.OccurredAtUtc)
+                .FirstOrDefault();
+
+            promotions.Add(new PgPromotionRow(from, completed, timeline));
+        }
+
+        return promotions;
     }
 
     /// <summary>

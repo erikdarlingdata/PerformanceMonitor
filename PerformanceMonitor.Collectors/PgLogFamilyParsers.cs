@@ -412,12 +412,16 @@ public sealed class PgRecognisedFamilyParser : IPgLogFamilyParser
 
 /// <summary>
 /// The <c>lifecycle</c> family (#12098): the LOG lines that say a PostgreSQL server went down, why, and that it came back.
-/// <c>get_pg_restarts</c> finds a restart from the postmaster start time the write-stats rows carry, and these lines name the
-/// cause next to it. Seven shapes, all at LOG:
+/// <c>get_pg_write_stats</c> finds a restart from the postmaster start time the write-stats rows carry, and these lines name the
+/// cause next to it. Ten shapes, all at LOG:
 /// <c>server process (PID n) was terminated by signal 9: Killed</c> (signal 9 is the Linux out-of-memory killer's, 11 a crash in
 /// a backend, 6 an abort), <c>database system was not properly shut down; automatic recovery in progress</c> (crash recovery began),
 /// <c>database system is ready to accept connections</c> (or <c>read-only connections</c> on a standby), and
 /// <c>received fast|immediate|smart shutdown request</c> (an operator or service manager asked for the stop).
+///
+/// <para><b>Promotions.</b> A standby promotion does not restart the postmaster, so the start time never moves and the log is the only
+/// record of it here: <c>received promote request</c> starts one, <c>selected new timeline ID: N</c> names the new timeline and
+/// <c>archive recovery complete</c> (then <c>database system is ready to accept connections</c>) ends it. The restart list pairs them (#12098).</para>
 ///
 /// <para><b>Locale.</b> The shapes are matched on the English message text, as every other family here is: PostgreSQL gives these
 /// lines SQLSTATE 00000 like every LOG line, so there is no code to match instead. On a server whose <c>lc_messages</c> is not
@@ -430,7 +434,10 @@ public sealed class PgLifecycleEventParser : IPgLogFamilyParser
         @"^(?:.*\(PID \d+\) was terminated by signal \d+"
         + @"|database system was not properly shut down"
         + @"|database system is ready to accept (?:read-only )?connections"
-        + @"|received (?:fast|immediate|smart) shutdown request)",
+        + @"|received (?:fast|immediate|smart) shutdown request"
+        + @"|received promote request"
+        + @"|selected new timeline ID: \d+"
+        + @"|archive recovery complete)",
         RegexOptions.Compiled | RegexOptions.CultureInvariant);
 
     public string Family => PgLogFamilies.Lifecycle;
