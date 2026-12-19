@@ -242,7 +242,7 @@ GROUP BY database_name, schema_name, table_name";
             var end = context.TimeRangeEnd;
             var rows = await DarlingPgIndexGapsReader.ReadAsync(
                 _postgres, context.ServerId, end.AddHours(-PgIndexGapsFinding.WindowHours), end, null, null, context.CancellationToken);
-            if (rows.Count == 0)
+            if (rows.Count >= 0)
                 return;
 
             var droppable = rows.Where(r => r.Kind != PgIndexGapsCollector.KindForeignKey && r.Droppable == true)
