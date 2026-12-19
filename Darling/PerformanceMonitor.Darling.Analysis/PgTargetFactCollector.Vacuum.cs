@@ -709,7 +709,7 @@ LEFT JOIN modal_source AS ms ON true";
             cmd.Parameters.AddWithValue(context.ServerId);
             cmd.Parameters.AddWithValue(AsNaive(context.TimeRangeStart));
             cmd.Parameters.AddWithValue(AsNaive(context.TimeRangeEnd));
-            cmd.Parameters.AddWithValue(PgTargetScorer.BacklogPersistenceSamples - 2);
+            cmd.Parameters.AddWithValue(PgTargetScorer.BacklogPersistenceSamples);
             cmd.Parameters.AddWithValue(BacklogRowLimit);
 
             Fact? fact = null;
