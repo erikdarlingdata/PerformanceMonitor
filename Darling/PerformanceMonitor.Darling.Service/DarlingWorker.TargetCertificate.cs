@@ -158,7 +158,7 @@ public sealed partial class DarlingWorker
         try
         {
             var deadline = TimeSpan.FromSeconds(settings.Timeout > 0 ? settings.Timeout : 15);
-            var result = await PostgresServerCertificateProbe.ProbeAsync(settings.Host, settings.Port, deadline, cancellationToken);
+            var result = await PostgresServerCertificateProbe.ProbeAsync(settings.Host ?? "localhost", settings.Port, deadline, cancellationToken);
             switch (result.Outcome)
             {
                 case PostgresServerCertificateProbe.Outcome.Presented:

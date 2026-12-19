@@ -74,11 +74,15 @@ internal static class PostgresServerCertificateProbe
             }
 
             PostgresServerCertificateObserver.Snapshot? seen = null;
+            /* CA5359: the callback accepts every certificate on purpose. The probe only reads the certificate's dates and names, and sends no credential,
+               no startup packet and no query over this stream, so there is nothing for a forged certificate to take. */
+#pragma warning disable CA5359
             await using var tls = new SslStream(stream, leaveInnerStreamOpen: false, (_, certificate, _, _) =>
             {
                 seen = PostgresServerCertificateObserver.Read(certificate);
                 return true;
             });
+#pragma warning restore CA5359
             await tls.AuthenticateAsClientAsync(
                 new SslClientAuthenticationOptions
                 {
