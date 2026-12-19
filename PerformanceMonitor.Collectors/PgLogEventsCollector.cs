@@ -393,8 +393,17 @@ WHERE " + PgServerLogTail.NoStderrLogFileMarkerSql;
                 body, logTimezoneIsUtc, logTimezoneSetting, context.PgLogZoneResolver, cancellationToken);
 
             /* #12075: the target's log_error_verbosity, read with the format probe, decides whether a message's
-               SQLSTATE front is the server's. */
-            rows.AddRange(classifier.Classify(body, logTimezoneIsUtc, logLinePrefix, zones, context.PgLogErrorVerbosity, out var stderrForeignZoneLines));
+               SQLSTATE front is the server's. #12078: a read whose entries are in the other format reports it, so the
+               host asks for the setting again; the setting still decides how these entries are read. */
+            var stderrEntries = PgLogEntryAssembler.Assemble(
+                body, logTimezoneIsUtc, logLinePrefix, zones, context.PgLogErrorVerbosity, out var stderrForeignZoneLines);
+
+            if (PgLogEntryAssembler.SawTheOtherFormat(stderrEntries, context.PgLogErrorVerbosity))
+            {
+                context.PgLogErrorVerbosityReread = true;
+            }
+
+            rows.AddRange(classifier.Classify(stderrEntries));
             PgServerLogTail.MeasureForeignZoneLines(context, stderrForeignZoneLines);
         }
 

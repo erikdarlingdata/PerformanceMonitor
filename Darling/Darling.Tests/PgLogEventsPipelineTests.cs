@@ -542,6 +542,39 @@ public sealed class PgLogEventsPipelineTests
         Assert.Null(unread.SqlState);
     }
 
+    /// <summary>
+    /// #12078: ReadAsync sets the context's reread flag when the stderr entries are in the other format than the context's
+    /// <c>log_error_verbosity</c> names: an entry with a LOCATION line under <c>default</c>. An entry in the cached format
+    /// leaves it off. The entry of the first read is stored as the classifier stores it for that setting.
+    /// </summary>
+    [Fact]
+    public async Task ReadAsync_OverTheStderrRoute_ReportsAnEntryInTheOtherFormatThanTheContextsVerbosity()
+    {
+        var entry = P + "[4102] ERROR:  22012: division by zero\n";
+        var withLocation = entry + P + "[4102] LOCATION:  exec_stmt_raise, pl_exec.c:3913\n";
+
+        var otherContext = TestContext();
+        otherContext.PgLogErrorVerbosity = PgLogErrorVerbosity.Default;
+        using var otherReader = new FakeReader(new object?[][] { new object?[] { withLocation, "UTC", "%m [%p] " } });
+        var other = Assert.Single(await PgLogEventsCollector.Instance.ReadAsync(otherReader, otherContext, CancellationToken.None));
+
+        Assert.True(otherContext.PgLogErrorVerbosityReread);
+
+        var expected = Assert.Single(new PgLogEventClassifier(TestLogHashKeys.Fixed)
+            .Classify(withLocation, true, "%m [%p] ", null, PgLogErrorVerbosity.Default, out _));
+
+        Assert.Equal(expected.Message, other.Message);
+        Assert.Equal(expected.SqlState, other.SqlState);
+        Assert.StartsWith("22012: ", other.Message, StringComparison.Ordinal);
+
+        var cachedContext = TestContext();
+        cachedContext.PgLogErrorVerbosity = PgLogErrorVerbosity.Default;
+        using var cachedReader = new FakeReader(new object?[][] { new object?[] { entry, "UTC", "%m [%p] " } });
+        Assert.Single(await PgLogEventsCollector.Instance.ReadAsync(cachedReader, cachedContext, CancellationToken.None));
+
+        Assert.False(cachedContext.PgLogErrorVerbosityReread);
+    }
+
     private static List<PgLogEvent> Classify(string text) => new PgLogEventClassifier(TestLogHashKeys.Fixed).Classify(text);
 
     /* ---- assembly ------------------------------------------------------------------------------------ */

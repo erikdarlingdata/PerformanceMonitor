@@ -365,6 +365,29 @@ public static class PgLogEntryAssembler
     }
 
     /// <summary>
+    /// Whether the entries one read assembled under <paramref name="verbosity"/> (#12078) are in the other format than that
+    /// value names, so the cached setting is asked for again. <see cref="PgLogErrorVerbosity.Default"/> and
+    /// <see cref="PgLogErrorVerbosity.Terse"/>: any entry that carries a <c>LOCATION:</c> line (<see cref="PgLogEntry.Location"/>).
+    /// <see cref="PgLogErrorVerbosity.Verbose"/>: at least one entry and none that carries one.
+    /// <see cref="PgLogErrorVerbosity.Unknown"/>: never. It decides nothing about how an entry is read: the setting does.
+    /// </summary>
+    public static bool SawTheOtherFormat(IReadOnlyList<PgLogEntry> entries, PgLogErrorVerbosity verbosity)
+    {
+        ArgumentNullException.ThrowIfNull(entries);
+
+        switch (verbosity)
+        {
+            case PgLogErrorVerbosity.Default:
+            case PgLogErrorVerbosity.Terse:
+                return entries.Any(entry => entry.Location is not null);
+            case PgLogErrorVerbosity.Verbose:
+                return entries.Count > 0 && entries.All(entry => entry.Location is null);
+            default:
+                return false;
+        }
+    }
+
+    /// <summary>
     /// The distinct <c>(stamp, zone)</c> pairs of every prefix line in the slab, in first-seen order, for the server
     /// check of a named local zone (#6866). Only the pairs the server can be asked about are returned
     /// (<see cref="PgLogNamedZone.IsAskable"/>). A line the walk would treat as a forged label contributes its pair

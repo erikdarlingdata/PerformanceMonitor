@@ -69,12 +69,18 @@ namespace PerformanceMonitor.Darling.Service.Targets;
 /// watermark read, the COPY and the position save), timed by <see cref="RdsStorePhase"/>. The runner books this as
 /// <c>storage_duration_ms</c> and the rest of the run, which is the AWS calls and the parse, as
 /// <c>sql_duration_ms</c>.</param>
+/// <param name="ErrorVerbosityReread">#12078: true when a stderr read's entries were in the other format than the
+/// <c>log_error_verbosity</c> the read was given names (<see cref="PerformanceMonitor.Collectors.PgLogEntryAssembler.SawTheOtherFormat"/>),
+/// so the runner asks the target for the setting again on its next cycle, at most once in the cache's lifetime. Always false
+/// for every transport but the stderr route of <see cref="RdsLogEventIngestor"/>.</param>
 /// <param name="SlowStatementsDropped">#12049: slow-statement rows the log-event ingestor read and left out under
 /// <see cref="PerformanceMonitor.Collectors.PgSlowStatementCap"/> (the cap applies to each read pass), the managed-route twin of
-/// <see cref="PerformanceMonitor.Collectors.PgLogEventsCollector.SlowStatementsDroppedMeasurement"/>. Always 0 for every other ingestor.</param>
+/// <see cref="PerformanceMonitor.Collectors.PgLogEventsCollector.SlowStatementsDroppedMeasurement"/>. Always 0 for every other ingestor.
+/// The last member, so callers that pass the earlier members by position are unaffected.</param>
 public readonly record struct RdsIngestOutcome(
     int Rows, bool SourceReached, int ForeignZoneLines = 0, int CsvRecordsDiscarded = 0, int ForgedCaptures = 0,
-    int RaiseShapedSkipped = 0, int FilesSkipped = 0, bool ResumeFileMissing = false, long StoreMs = 0, int SlowStatementsDropped = 0)
+    int RaiseShapedSkipped = 0, int FilesSkipped = 0, bool ResumeFileMissing = false, long StoreMs = 0,
+    bool ErrorVerbosityReread = false, int SlowStatementsDropped = 0)
 {
     /// <summary>
     /// The source was never asked — this target's host is not an RDS or Aurora endpoint, so this transport
@@ -88,14 +94,17 @@ public readonly record struct RdsIngestOutcome(
     /// </summary>
     public static RdsIngestOutcome Read(
         int rows, int foreignZoneLines = 0, int csvRecordsDiscarded = 0, int forgedCaptures = 0,
-        int raiseShapedSkipped = 0, int filesSkipped = 0, bool resumeFileMissing = false, int slowStatementsDropped = 0)
+        int raiseShapedSkipped = 0, int filesSkipped = 0, bool resumeFileMissing = false, bool errorVerbosityReread = false,
+        int slowStatementsDropped = 0)
         => new(rows, true, foreignZoneLines, csvRecordsDiscarded, forgedCaptures, raiseShapedSkipped,
-            filesSkipped, resumeFileMissing, SlowStatementsDropped: slowStatementsDropped);
+            filesSkipped, resumeFileMissing, ErrorVerbosityReread: errorVerbosityReread,
+            SlowStatementsDropped: slowStatementsDropped);
 
     /// <summary>
     /// This cycle's outcome after another read pass (#4708): a cycle that finishes a rotated file and then reads
     /// the newest one is two passes, and its row reports both. Counts add; the source was reached if either
-    /// pass reached it; a missing resume file on any pass stays reported.
+    /// pass reached it; a missing resume file on any pass stays reported, and so does a read of entries in the other
+    /// verbosity format (#12078).
     /// </summary>
     public RdsIngestOutcome Plus(RdsIngestOutcome next)
         => new(
@@ -108,5 +117,6 @@ public readonly record struct RdsIngestOutcome(
             FilesSkipped + next.FilesSkipped,
             ResumeFileMissing || next.ResumeFileMissing,
             StoreMs + next.StoreMs,
+            ErrorVerbosityReread || next.ErrorVerbosityReread,
             SlowStatementsDropped + next.SlowStatementsDropped);
 }
