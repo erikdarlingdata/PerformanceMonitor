@@ -593,17 +593,23 @@ public sealed class DarlingPostgresAlertReadAdapter : IPostgresAlertReadAdapter
     }
 
     /// <summary>
-    /// #12052: the newest <c>collection_time</c> the server has in the sequence headroom window, or null when it has none. One index
-    /// seek, so the 30 second alert sweep can tell whether the daily collector stored anything new before it reads the week again.
+    /// #12052: the newest <c>collection_time</c> the server has in the sequence headroom window and how many rows are stored at it, or null when
+    /// it has none. Two index reads, so the 30 second alert sweep can tell whether the daily collector stored anything new before it reads the
+    /// week again. The row count is part of the answer because one run takes one collection time for every database but commits each database's
+    /// batch on its own: the time alone stays put while the later databases land, and a sweep between two commits would otherwise keep the partial capture.
     /// </summary>
-    public async Task<DateTime?> GetSequenceNewestCaptureAsync(int serverId, CancellationToken cancellationToken = default)
+    public async Task<(DateTime Newest, long Rows)?> GetSequenceNewestCaptureAsync(int serverId, CancellationToken cancellationToken = default)
     {
         await using var command = _postgres.CreateCommand(
-            "SELECT max(collection_time) FROM pg_sequence_capacity WHERE server_id = $1 AND collection_time > $2");
+            "SELECT collection_time, count(*) FROM pg_sequence_capacity WHERE server_id = $1 AND collection_time = "
+            + "(SELECT max(collection_time) FROM pg_sequence_capacity WHERE server_id = $1 AND collection_time > $2) GROUP BY collection_time");
         command.CommandTimeout = DarlingAlertReadAdapter.AlertPassCommandTimeoutSeconds;
         command.Parameters.AddWithValue(serverId);
         command.Parameters.AddWithValue(DateTime.SpecifyKind(DateTime.UtcNow.AddHours(-PgSequenceHeadroomFinding.WindowHours), DateTimeKind.Unspecified));
-        return await command.ExecuteScalarAsync(cancellationToken) is DateTime newest ? DateTime.SpecifyKind(newest, DateTimeKind.Utc) : null;
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        return await reader.ReadAsync(cancellationToken)
+            ? (DateTime.SpecifyKind(reader.GetDateTime(0), DateTimeKind.Utc), reader.GetInt64(1))
+            : null;
     }
 
     /// <summary>

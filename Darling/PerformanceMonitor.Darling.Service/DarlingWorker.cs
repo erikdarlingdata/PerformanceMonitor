@@ -1701,6 +1701,9 @@ public sealed partial class DarlingWorker : BackgroundService
     /// investigation request of a page about a first-ever pair.</summary>
     private PerformanceMonitor.Darling.Service.Investigations.DarlingDeadlockRollup? _deadlockRollup;
     private readonly ConcurrentDictionary<string, DateTime> _lastPgPoisonWaitCollectionTime = new(StringComparer.Ordinal);
+
+    /// <summary>#12052: per server|metric|subject, the capture time of the sequence headroom row the last page was about, so a daily capture pages once.</summary>
+    private readonly ConcurrentDictionary<string, DateTime> _lastPgSequenceCollectionTime = new(StringComparer.Ordinal);
     /* #2716's restart-survival shape for the poison cooldown: seeded once per key from
        IAlertHistoryStore.GetLastAlertTimeAsync (PgSubjectDedupKey is the #1140 dedup fingerprint the alert
        fires with), exactly like _postgresAlertHistorySeeded below. The seed also floors the #2704

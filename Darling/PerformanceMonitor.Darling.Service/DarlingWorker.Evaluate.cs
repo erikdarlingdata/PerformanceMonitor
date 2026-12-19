@@ -359,8 +359,8 @@ public sealed partial class DarlingWorker
         }
     }
 
-    /// <summary>#12052: per server, the newest capture time the sequence headroom was last graded at and the graded list it produced.</summary>
-    private readonly ConcurrentDictionary<int, (DateTime Newest, List<PostgresSequenceAlertInfo> Graded)> _pgSequenceHeadroomCache = new();
+    /// <summary>#12052: per server, the newest capture time and the number of rows stored at it when the sequence headroom was last graded, and the graded list it produced.</summary>
+    private readonly ConcurrentDictionary<int, (DateTime Newest, long Rows, List<PostgresSequenceAlertInfo> Graded)> _pgSequenceHeadroomCache = new();
 
     /// <summary>
     /// #12052: the sequence headroom read of the PostgreSQL predictor group, failure-isolated like the checks that follow the
@@ -374,7 +374,7 @@ public sealed partial class DarlingWorker
         try
         {
             /* The collector is daily and this sweep runs every 30 seconds, so the week is read again only when the server's newest capture
-               moved: otherwise the graded list from the last read is still the answer. A server with no capture in the window has none to grade. */
+               moved or more rows landed at it (a run commits each database on its own under one collection time): otherwise the graded list from the last read is still the answer. A server with no capture in the window has none to grade. */
             var newest = await adapter.GetSequenceNewestCaptureAsync(runtime.ServerId, cancellationToken);
             if (newest is not { } captured)
             {
@@ -382,13 +382,13 @@ public sealed partial class DarlingWorker
                 return new List<PostgresSequenceAlertInfo>();
             }
 
-            if (_pgSequenceHeadroomCache.TryGetValue(runtime.ServerId, out var cached) && cached.Newest == captured)
+            if (_pgSequenceHeadroomCache.TryGetValue(runtime.ServerId, out var cached) && cached.Newest == captured.Newest && cached.Rows == captured.Rows)
             {
                 return cached.Graded;
             }
 
             var graded = await adapter.GetSequenceHeadroomAsync(runtime.ServerId, cancellationToken);
-            _pgSequenceHeadroomCache[runtime.ServerId] = (captured, graded);
+            _pgSequenceHeadroomCache[runtime.ServerId] = (captured.Newest, captured.Rows, graded);
             return graded;
         }
         catch (OperationCanceledException)
@@ -500,6 +500,29 @@ public sealed partial class DarlingWorker
                     if (seeded.HasValue)
                     {
                         _lastPostgresAlert[cooldownKey] = seeded.Value;
+                        if (finding.MetricName == PostgresAlertEvaluator.SequenceExhaustionMetric)
+                        {
+                            /* #12052: the capture the recorded fire judged is not older than the fire, so a restart that
+                               reads the same daily capture back does not page it a second time. */
+                            _lastPgSequenceCollectionTime[cooldownKey] = LastFiredStamp.Settle(seeded.Value, now);
+                        }
+                    }
+                }
+
+                /* #12052: a sequence finding is judged on one daily capture and the cache hands the same rows back every sweep, so the
+                   cooldown alone would page it again at every expiry. It pages once per capture: again only when a newer capture still
+                   shows it. The same collection-time guard the poison wait pass keeps (#2704). */
+                var isSequence = finding.MetricName == PostgresAlertEvaluator.SequenceExhaustionMetric;
+                var sequenceCapture = DateTime.MinValue;
+                var hadPriorSequenceCapture = false;
+                var lastSequenceCapture = DateTime.MinValue;
+                if (isSequence)
+                {
+                    sequenceCapture = Tier0NewestSample(finding, wraparound, xmin, slots, sequences) ?? DateTime.MinValue;
+                    hadPriorSequenceCapture = _lastPgSequenceCollectionTime.TryGetValue(cooldownKey, out lastSequenceCapture);
+                    if (hadPriorSequenceCapture && sequenceCapture <= lastSequenceCapture)
+                    {
+                        continue;
                     }
                 }
 
@@ -513,6 +536,10 @@ public sealed partial class DarlingWorker
                 /* Stamped even when muted, mirroring AlertEngine: a muted alert still consumes its cooldown,
                    so unmuting does not produce a backlog. */
                 _lastPostgresAlert[cooldownKey] = now;
+                if (isSequence)
+                {
+                    _lastPgSequenceCollectionTime[cooldownKey] = sequenceCapture;
+                }
 
                 var mute = JudgeMute(new AlertMuteContext
                 {
@@ -565,7 +592,11 @@ public sealed partial class DarlingWorker
                    would hold this subject for the whole cooldown. Back-date the stamp instead: the subject is
                    tried again after a minute, doubling, never later than the cooldown. This family moves no
                    other marker, so the stamp is all there is to put right. */
-                AfterPgFire(finding.MetricName, _lastPostgresAlert, cooldownKey, now, cooldown, delivery);
+                if (AfterPgFire(finding.MetricName, _lastPostgresAlert, cooldownKey, now, cooldown, delivery) && isSequence)
+                {
+                    /* #4795, as the poison wait pass: a page no channel received leaves the capture unreported, so the retry sweep fires on it. */
+                    RestorePgPoisonCollectionTime(_lastPgSequenceCollectionTime, cooldownKey, hadPriorSequenceCapture ? lastSequenceCapture : null);
+                }
             }
         }
         catch (OperationCanceledException)

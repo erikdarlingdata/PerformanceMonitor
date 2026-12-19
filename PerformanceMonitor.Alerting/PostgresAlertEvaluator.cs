@@ -303,7 +303,7 @@ public static class PostgresAlertEvaluator
         {
             "column" => "The key column's type ends before the sequence does: widen the column to bigint.",
             "both" => "The sequence and the key column end at the same value: widen the column to bigint and move the sequence with ALTER SEQUENCE ... AS bigint.",
-            _ => "The sequence itself is the limit: ALTER SEQUENCE ... AS bigint moves it.",
+            _ => "The sequence itself is the limit: ALTER SEQUENCE ... AS bigint moves it, then ALTER SEQUENCE ... MAXVALUE raises it if the type change leaves it at the old bound.",
         };
 
         return new Finding(
