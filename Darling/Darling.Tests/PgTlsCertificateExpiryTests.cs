@@ -64,7 +64,7 @@ public sealed class PgTlsCertificateExpiryTests
         var fresh = new PgServerCertificateTable.Row(now.AddHours(-1), PgServerCertificateTable.StatePresented, now.AddDays(-300), now.AddDays(5), "CN=db", "CN=ca", "AB12");
         var ok = JsonSerializer.SerializeToElement(PgTlsCertificateBlock.Build(fresh, now));
         Assert.Equal("ok", ok.GetProperty("status").GetString());
-        Assert.Equal("critical", ok.GetProperty("expiry").GetString());
+        Assert.Equal("within_7_days", ok.GetProperty("expiry").GetString());
         Assert.Equal(5, ok.GetProperty("days_left").GetInt32());
 
         Assert.Equal("stale", Read(PgTlsCertificateBlock.Build(fresh with { SeenUtc = now.AddDays(-3) }, now), "status"));

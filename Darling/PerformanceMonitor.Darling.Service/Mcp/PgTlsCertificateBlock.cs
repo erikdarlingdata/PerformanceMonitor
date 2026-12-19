@@ -64,8 +64,10 @@ internal static class PgTlsCertificateBlock
         var expired = remaining <= TimeSpan.Zero;
         var stale = (nowUtc - row.SeenUtc).TotalHours > PgTargetScorer.TlsCertStaleHours;
         var days = expired ? (int)Math.Floor(remaining.TotalDays) : (int)Math.Ceiling(remaining.TotalDays);
-        var level = expired || remaining.TotalDays <= PgTargetScorer.TlsCertCriticalDays ? (expired ? "expired" : "critical")
-            : remaining.TotalDays <= PgTargetScorer.TlsCertWarnDays ? "warning" : "ok";
+        /* Not the severity words: the census of severity literals keeps those for the band canon. The names say the window instead. */
+        var level = expired ? "expired"
+            : remaining.TotalDays <= PgTargetScorer.TlsCertCriticalDays ? "within_7_days"
+            : remaining.TotalDays <= PgTargetScorer.TlsCertWarnDays ? "within_30_days" : "more_than_30_days";
         return new
         {
             status = stale ? "stale" : "ok",
