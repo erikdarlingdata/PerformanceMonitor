@@ -35,6 +35,7 @@ public static partial class PgTargetAdvice
         {
             PgTargetFactKeys.DeadlockRate => ComposeDeadlockRate(factsByKey),
             PgTargetFactKeys.ChecksumFailures => ComposeChecksumFailures(factsByKey),
+            PgTargetFactKeys.CorruptionLogEvents => ComposeCorruptionLogEvents(factsByKey),
             PgTargetFactKeys.Tps => ComposeTps(factsByKey),
             PgTargetFactKeys.HitRatio => s_hitRatioPointer,
             _ => null,
@@ -88,6 +89,46 @@ public static partial class PgTargetAdvice
                 "Check the server log for 'page verification failed' lines: they name the relation file and block. Check the storage, controller and memory for faults and take a fresh backup, or confirm the newest one restores, before anything else is changed. " +
                 "To find the damaged relation, run SELECT pg_relation_filepath('<table>'); against the suspects, or run pg_amcheck (PostgreSQL 14+) on the database for index and heap checks. " +
                 "Recover a damaged table from a backup or a replica that does not share the fault. REINDEX repairs a damaged index only. Never set ignore_checksum_failure to keep going except on a copy, because it lets queries read the damaged page.");
+    }
+
+    /// <summary>
+    /// #12130: errors the server logged with SQLSTATE XX001 or XX002. States the count, the database and the window, names the
+    /// relation file, index or block the newest message carried (when the fact has one), and gives the reads and the recovery order:
+    /// storage first, amcheck on the named relation, a restore when heap pages are bad (an index is rebuilt, a heap page is not).
+    /// </summary>
+    private static AdviceBlock? ComposeCorruptionLogEvents(IReadOnlyDictionary<string, Fact> facts)
+    {
+        var fact = KnobFact(facts, PgTargetFactKeys.CorruptionLogEvents);
+        if (fact is null) return null;
+
+        var events = (long)fact.Value;
+        var windowHours = fact.Metadata.GetValueOrDefault("window_hours");
+        var databases = (int)fact.Metadata.GetValueOrDefault("databases_affected", 1);
+        var inDatabase = string.IsNullOrEmpty(fact.DatabaseName)
+            ? string.Empty
+            : databases > 1
+                ? $" across {databases.ToString(CultureInfo.InvariantCulture)} databases, the most in {fact.DatabaseName}"
+                : $" in {fact.DatabaseName}";
+
+        var named = string.IsNullOrEmpty(fact.ObjectName)
+            ? string.Empty
+            : fact.Metadata.TryGetValue("block", out var block)
+                ? $" The newest names {fact.ObjectName}, block {((long)block).ToString(CultureInfo.InvariantCulture)}."
+                : $" The newest names {fact.ObjectName}.";
+        var target = string.IsNullOrEmpty(fact.ObjectName) ? "the relation the messages name" : fact.ObjectName;
+
+        return new AdviceBlock(
+            Headline:
+                $"{events.ToString("N0", CultureInfo.InvariantCulture)} data corruption error{(events == 1 ? string.Empty : "s")} (SQLSTATE XX001 or XX002) in the server log over a {windowHours.ToString("0.#", CultureInfo.InvariantCulture)}-hour window{inDatabase}: pages or indexes on disk are damaged",
+            Investigation:
+                $"The server wrote {events.ToString("N0", CultureInfo.InvariantCulture)} error{(events == 1 ? string.Empty : "s")} with SQLSTATE XX001 (data_corrupted) or XX002 (index_corrupted){inDatabase} during the analysis window of {windowHours.ToString("0.#", CultureInfo.InvariantCulture)} hours. " +
+                "These codes are the engine's own finding that a page it read, or an index it walked, is not valid, and they come from the storage layer, the memory or the filesystem as often as from PostgreSQL." + named +
+                " get_pg_log_events with family corruption lists each one with its time, database and message, which names the relation file, the index or the block.",
+            Remediation:
+                "Treat this as a storage incident first: check the storage, controller and memory for faults and the kernel log for I/O errors, and take a fresh backup, or confirm the newest one restores, before anything else is changed. " +
+                $"Then run amcheck on {target}: CREATE EXTENSION amcheck; SELECT bt_index_check('<index>'::regclass, true); for a btree index, and SELECT * FROM verify_heapam('<table>'::regclass); (PostgreSQL 14+) for the table's heap. " +
+                "A damaged index is rebuilt with REINDEX. Bad heap pages are not repairable in place: restore the table from a backup, or from a replica that does not share the fault, and treat zero_damaged_pages as a last resort that destroys the rows on the damaged page. " +
+                "The page checksum counter (get_pg_database_stats, checksum_failures) is the independent check for damaged pages, and it is empty when data_checksums is off.");
     }
 
     private static AdviceBlock ComposeDeadlockRate(IReadOnlyDictionary<string, Fact> facts)
