@@ -84,6 +84,14 @@ public sealed class McpReadToolBudgetTests : IClassFixture<SharedDuckDbFixture>,
     private const int LongQueryRows = 20;
     private const int TableRows = 120;
 
+    /// <summary>#12167: how many collectors write a did-not-look note today (the AWS API collectors on a host that is not an RDS endpoint).</summary>
+    private const int DidNotLookCollectors = 7;
+
+    /// <summary>A did-not-look note about as long as the longest one a collector writes, built from the shared words so the gate that reads it matches.</summary>
+    private static readonly string DidNotLookNote =
+        "this target is not the kind of host this collector reads from, so no request was made to its source and no capture was attempted - "
+        + CollectorHealthClassifier.DidNotLookNoteWords;
+
     private readonly DuckDbInitializer _duckDb;
     private readonly string _configDir;
     private readonly ServerManager _serverManager;
@@ -336,6 +344,12 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)",
         var breakdown = CollectionHealthBreakdown(json);
         TestContext.Current.TestOutputHelper?.WriteLine(breakdown);
 
+        /* The fixture only measures the did-not-look rows if the read carried their notes. */
+        using var worstCaseDoc = JsonDocument.Parse(json);
+        var notedRows = worstCaseDoc.RootElement.GetProperty("collectors").EnumerateArray()
+            .Count(r => r.TryGetProperty("last_note", out var lastNote) && lastNote.GetString() == DidNotLookNote);
+        Assert.True(notedRows == DidNotLookCollectors, $"{DidNotLookCollectors} rows should carry the did-not-look note, {notedRows} do.");
+
         Assert.True(bytes <= McpResponseBudget.DefaultBytes * 3 / 4,
             $"get_collection_health's worst case answered {bytes:N0} B, over 75% of the {McpResponseBudget.DefaultBytes:N0} B budget (#5748). " + breakdown);
     }
@@ -545,16 +559,21 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)",
         var collectors = CollectorCatalog.All.Where(d => d.TargetEngine == CollectorTargetEngine.SqlServer).Select(d => d.Name).ToArray();
         foreach (var collector in collectors)
         {
+            /* #12167: seven rows are did-not-look collectors. Their newest run is a SUCCESS that stored nothing and carries the note,
+               so each of those rows also holds last_note, note_count and a zero-row finding on top of its older ERROR run. */
+            var didNotLook = Array.IndexOf(collectors, collector) < DidNotLookCollectors;
             for (var s = 0; s < CollectionLogSamplesPerCollector; s++)
             {
                 var t = now.AddMinutes(-5 * s);
+                var failed = s % 6 == 0 && !(didNotLook && s == 0);
                 await ExecAsync(
                     @"INSERT INTO collection_log
     (log_id, server_id, server_name, collector_name, collection_time,
      duration_ms, status, error_message, rows_collected, sql_duration_ms, duckdb_duration_ms)
 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)",
-                    _nextId--, _serverId, ServerName, collector, Naive(t), 100.0 + s, s % 6 == 0 ? "ERROR" : "SUCCESS",
-                    s % 6 == 0 ? "Login failed for user 'darling_monitor'." : null, s % 6 == 0 ? (int?)null : 50 + s, 80.0, 20.0);
+                    _nextId--, _serverId, ServerName, collector, Naive(t), 100.0 + s, failed ? "ERROR" : "SUCCESS",
+                    failed ? "Login failed for user 'darling_monitor'." : didNotLook ? DidNotLookNote : null,
+                    failed ? (int?)null : didNotLook ? 0 : 50 + s, 80.0, 20.0);
             }
         }
 

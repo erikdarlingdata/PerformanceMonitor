@@ -34,6 +34,14 @@ public sealed class CollectionHealthPayloadBudgetLiveTests
     private const string ServerName = "darling-collection-health-budget-e2e";
     private static readonly int ServerId = ServerIdHelper.GetDeterministicHashCode(ServerName);
 
+    /// <summary>#12167: how many collectors write a did-not-look note today (the AWS API collectors on a host that is not an RDS endpoint).</summary>
+    private const int DidNotLookCollectors = 7;
+
+    /// <summary>A did-not-look note about as long as the longest one a collector writes, built from the shared words so the gate that reads it matches.</summary>
+    private static readonly string DidNotLookNote =
+        "this target is not the kind of host this collector reads from, so no request was made to its source and no capture was attempted - "
+        + CollectorHealthClassifier.DidNotLookNoteWords;
+
     private static string? ConnectionString => Environment.GetEnvironmentVariable("DARLING_TEST_PG");
 
     private readonly ITestOutputHelper _output;
@@ -265,12 +273,17 @@ public sealed class CollectionHealthPayloadBudgetLiveTests
                 .Select(d => d.Name)
                 .ToArray();
 
+            /* #12167: seven rows are did-not-look collectors. Their newest run is a SUCCESS that stored nothing and carries the note,
+               so each of those rows also holds last_note, note_count and a zero-row finding on top of its older ERROR run. */
             foreach (var name in sqlServerCollectors)
             {
+                var didNotLook = Array.IndexOf(sqlServerCollectors, name) < DidNotLookCollectors;
                 for (var s = 0; s < 10; s++)
                 {
-                    await InsertLogRowAsync(connection, name, now.AddMinutes(-5 * s), s % 6 == 0 ? "ERROR" : "SUCCESS", 100 + s,
-                        s % 6 == 0 ? null : 50 + s, s % 6 == 0 ? "Login failed for user 'darling_monitor'." : null, ct);
+                    var failed = s % 6 == 0 && !(didNotLook && s == 0);
+                    await InsertLogRowAsync(connection, name, now.AddMinutes(-5 * s), failed ? "ERROR" : "SUCCESS", 100 + s,
+                        failed ? null : didNotLook ? 0 : 50 + s,
+                        failed ? "Login failed for user 'darling_monitor'." : didNotLook ? DidNotLookNote : null, ct);
                 }
             }
 
@@ -278,6 +291,12 @@ public sealed class CollectionHealthPayloadBudgetLiveTests
             var bytes = Encoding.UTF8.GetByteCount(json);
             var breakdown = CollectionHealthBreakdown(json);
             _output.WriteLine(breakdown);
+
+            /* The fixture only measures the did-not-look rows if the read carried their notes. */
+            using var worstCaseDoc = JsonDocument.Parse(json);
+            var notedRows = worstCaseDoc.RootElement.GetProperty("collectors").EnumerateArray()
+                .Count(r => r.TryGetProperty("last_note", out var lastNote) && lastNote.GetString() == DidNotLookNote);
+            Assert.True(notedRows == DidNotLookCollectors, $"{DidNotLookCollectors} rows should carry the did-not-look note, {notedRows} do.");
 
             Assert.True(bytes <= McpResponseBudget.DefaultBytes * 3 / 4,
                 $"get_collection_health's worst case answered {bytes:N0} B, over 75% of the {McpResponseBudget.DefaultBytes:N0} B budget (#5748). {breakdown}");
