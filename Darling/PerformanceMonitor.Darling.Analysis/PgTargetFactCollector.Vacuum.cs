@@ -10,6 +10,7 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Threading.Tasks;
+using Microsoft.Extensions.Logging;
 using Npgsql;
 using PerformanceMonitor.Analysis;
 using PerformanceMonitor.Darling.Storage;
@@ -620,11 +621,85 @@ LEFT JOIN modal_source AS ms ON true";
     private async partial Task CollectVacuumFactsAsync(AnalysisContext context, List<Fact> facts)
     {
         var freezeMaxAge = await ReadWraparoundTrendAsync(context, facts);
-        await ReadAutovacuumBacklogAsync(context, facts);
-        await ReadAutovacuumDisabledAsync(context, facts);
-        await ReadStaleStatisticsAsync(context, facts);
+        var bases = await ReadAutovacuumBasesAsync(context);
+        await ReadAutovacuumBacklogAsync(context, facts, bases);
+        await ReadAutovacuumDisabledAsync(context, facts, bases);
+        await ReadStaleStatisticsAsync(context, facts, bases);
         await ReadXminHoldAsync(context, facts, freezeMaxAge);
     }
+
+    /// <summary>The three fixed bases of an autovacuum trigger line, by the <c>pg_server_config</c> setting that holds each and
+    /// the fact metadata key that carries it to the advice (#12154).</summary>
+    private static readonly (string Setting, string Key)[] AutovacuumBaseSettings =
+    [
+        ("autovacuum_vacuum_threshold", PgTargetScorer.AutovacuumVacuumBaseKey),
+        ("autovacuum_analyze_threshold", PgTargetScorer.AutovacuumAnalyzeBaseKey),
+        ("autovacuum_vacuum_insert_threshold", PgTargetScorer.AutovacuumInsertBaseKey),
+    ];
+
+    /// <summary>The server-wide autovacuum bases in the newest config snapshot, by metadata key. The stored line is base + scale ×
+    /// rows with the table's reloptions honoured, so the advice needs the server's own base to work the scale factor out of it
+    /// (#12154). A setting the snapshot does not hold, or holds as a negative (<c>-1</c> turns insert vacuums off), is left out
+    /// and the advice falls back to the engine default and says so. Read once per pass, before the three facts' own reads, on its
+    /// own connection. A failed read (a command timeout, a dropped connection) returns no bases and is logged, not recorded as a
+    /// vacuum failure: the base only sharpens the advice, and <c>pg_autovacuum_stats</c> may be fine, so the facts still emit.</summary>
+    private async Task<Dictionary<string, double>> ReadAutovacuumBasesAsync(AnalysisContext context)
+    {
+        var bases = new Dictionary<string, double>(StringComparer.Ordinal);
+        try
+        {
+            await using var connection = await _postgres.OpenConnectionAsync(StoreSessionNames.AnalysisFacts, context.CancellationToken);
+            var (settings, _) = await ReadWalSettingsAsync(context, connection, PgTargetAutovacuumBasesSql);
+            foreach (var (setting, key) in AutovacuumBaseSettings)
+            {
+                if (settings.TryGetValue(setting, out var row) && PgSettingValue.ToNumber(row.Setting) is { } value && value >= 0)
+                    bases[key] = value;
+            }
+        }
+        catch (Exception ex) when (!AnalysisShutdown.IsExpectedAbandon(ex, context.CancellationToken))
+        {
+            _logger?.LogWarning(
+                ex,
+                "[PgTargetFactCollector] ReadAutovacuumBasesAsync could not read the autovacuum thresholds from pg_server_config on server {ServerId} ({ServerName}); the autovacuum advice falls back to the engine defaults this pass and the backlog, disabled and stale statistics facts are still read: {Message}",
+                context.ServerId, context.ServerName, ex.Message);
+            context.RecordCollectionCaveat(
+                "vacuum",
+                "autovacuum_bases",
+                "The autovacuum thresholds could not be read from pg_server_config this pass, so the autovacuum advice uses the engine defaults.");
+            bases.Clear();
+        }
+
+        return bases;
+    }
+
+    private static void StampAutovacuumBases(Fact fact, Dictionary<string, double> bases)
+    {
+        foreach (var (key, value) in bases)
+            fact.Metadata[key] = value;
+    }
+
+    /// <summary>#12154: the three autovacuum trigger-line bases, server-wide rows of the newest config snapshot
+    /// (<c>$1</c> server, <c>$2</c> window end, <c>$3</c> the lower bound <see cref="ConfigSnapshotLowerBounds"/> hands it).
+    /// Same shape as <see cref="PgTargetWalSettingsSql"/>.</summary>
+    public const string PgTargetAutovacuumBasesSql = @"
+SELECT
+    c.name,
+    c.setting,
+    c.unit,
+    c.collection_time
+FROM pg_server_config AS c
+WHERE c.server_id = $1
+AND   c.collection_time >= $3
+AND   c.collection_time = (
+          SELECT MAX(collection_time)
+          FROM pg_server_config
+          WHERE server_id = $1
+          AND   collection_time >= $3
+          AND   collection_time <= $2)
+AND   coalesce(c.source, '') NOT IN ('client', 'session', 'override')
+AND   c.database_name IS NULL
+AND   c.role_name IS NULL
+AND   c.name IN ('autovacuum_vacuum_threshold', 'autovacuum_analyze_threshold', 'autovacuum_vacuum_insert_threshold')";
 
     /// <summary>
     /// Emits <c>CONFIG_PG_AUTOVACUUM_DISABLED</c> for the worst table (by ratio to its own line) whose
@@ -643,7 +718,7 @@ LEFT JOIN modal_source AS ms ON true";
     /// <c>pg_server_config</c> read — one pass, one truth about the setting. Absent config fact (no snapshot in
     /// the window) reads as "not known to be off", 0.</para>
     /// </summary>
-    private async Task ReadAutovacuumDisabledAsync(AnalysisContext context, List<Fact> facts)
+    private async Task ReadAutovacuumDisabledAsync(AnalysisContext context, List<Fact> facts, Dictionary<string, double> bases)
     {
         try
         {
@@ -757,7 +832,10 @@ LEFT JOIN modal_source AS ms ON true";
             }
 
             if (fact is not null)
+            {
+                StampAutovacuumBases(fact, bases);
                 facts.Add(fact);
+            }
         }
         catch (Exception ex) when (!AnalysisShutdown.IsExpectedAbandon(ex, context.CancellationToken))
         {
@@ -774,7 +852,7 @@ LEFT JOIN modal_source AS ms ON true";
     /// count of tables that met the gate is <see cref="PgTargetScorer.StaleStatsTablesKey"/>. No rows, no fact.
     /// Its own degrade, on the same table as the backlog (42P01 on a pre-V68 store is quiet).
     /// </summary>
-    private async Task ReadStaleStatisticsAsync(AnalysisContext context, List<Fact> facts)
+    private async Task ReadStaleStatisticsAsync(AnalysisContext context, List<Fact> facts, Dictionary<string, double> bases)
     {
         try
         {
@@ -857,7 +935,10 @@ LEFT JOIN modal_source AS ms ON true";
             }
 
             if (fact is not null)
+            {
+                StampAutovacuumBases(fact, bases);
                 facts.Add(fact);
+            }
         }
         catch (Exception ex) when (!AnalysisShutdown.IsExpectedAbandon(ex, context.CancellationToken))
         {
@@ -875,7 +956,7 @@ LEFT JOIN modal_source AS ms ON true";
             [PgTargetScorer.BacklogHoursKey] = runHours,
         };
 
-    private async Task ReadAutovacuumBacklogAsync(AnalysisContext context, List<Fact> facts)
+    private async Task ReadAutovacuumBacklogAsync(AnalysisContext context, List<Fact> facts, Dictionary<string, double> bases)
     {
         try
         {
@@ -1024,6 +1105,7 @@ LEFT JOIN modal_source AS ms ON true";
                     reader.IsDBNull(17) ? 0L : ToInt64(reader.GetValue(17)));
             }
 
+            StampAutovacuumBases(fact, bases);
             facts.Add(fact);
         }
         catch (Exception ex) when (!AnalysisShutdown.IsExpectedAbandon(ex, context.CancellationToken))
