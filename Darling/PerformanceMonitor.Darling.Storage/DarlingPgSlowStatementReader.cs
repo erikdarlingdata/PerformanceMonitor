@@ -47,7 +47,8 @@ public static class DarlingPgSlowStatementReader
     private const string SlowRowsCte = """
         WITH slow AS (
             SELECT DISTINCT ON (e.raw_line_hash)
-                e.occurred_at, e.database_name, e.user_name, e.pid, e.duration_ms, e.message, e.statement_fingerprint
+                e.occurred_at, e.database_name, e.user_name, e.pid, e.duration_ms, e.message, e.statement_fingerprint,
+                (e.message ~ '^duration: \S+ ms\s+(parse|bind) ') AS prep
             FROM pg_log_events AS e
             WHERE e.server_id = $1
             AND   e.occurred_at > $2
@@ -64,7 +65,9 @@ public static class DarlingPgSlowStatementReader
     /// statement, each list in its own <c>ord</c> order. The statement sample is the SLOWEST execution of its group, picked with
     /// DISTINCT ON over the group's key and carrying the group's counts as window aggregates, so no message is collected per group
     /// (the old ARRAY_AGG(message ORDER BY ...)[1] built every group's whole message array to keep one). A NULL database or user
-    /// groups together, as GROUP BY does. $4 bounds the first two lists.
+    /// groups together, as GROUP BY does. The group key also carries whether the line is a parse or bind (<c>prep</c>): an extended-protocol statement logs
+    /// parse, bind and execute lines under one fingerprint, database and user, so without it one execution counts up to three times in
+    /// <c>executions</c> and parse and bind time lands in <c>total_ms</c>. The execute (or simple-protocol statement) group counts executions. $4 bounds the first two lists.
     /// </summary>
     public const string SlowStatementsSql = SlowRowsCte + """
 
@@ -80,13 +83,13 @@ public static class DarlingPgSlowStatementReader
             SELECT g.database_name, g.user_name, g.executions, g.max_ms, g.total_ms, g.message,
                    ROW_NUMBER() OVER (ORDER BY g.total_ms DESC NULLS LAST, g.executions DESC) AS ord
             FROM (
-                SELECT DISTINCT ON (s.statement_fingerprint, s.database_name, s.user_name)
+                SELECT DISTINCT ON (s.statement_fingerprint, s.database_name, s.user_name, s.prep)
                        s.database_name, s.user_name,
                        (COUNT(*) OVER w)::int AS executions, MAX(s.duration_ms) OVER w AS max_ms,
                        (SUM(s.duration_ms) OVER w)::bigint AS total_ms, s.message
                 FROM slow AS s
-                WINDOW w AS (PARTITION BY s.statement_fingerprint, s.database_name, s.user_name)
-                ORDER BY s.statement_fingerprint, s.database_name, s.user_name, s.duration_ms DESC NULLS LAST
+                WINDOW w AS (PARTITION BY s.statement_fingerprint, s.database_name, s.user_name, s.prep)
+                ORDER BY s.statement_fingerprint, s.database_name, s.user_name, s.prep, s.duration_ms DESC NULLS LAST
             ) AS g
             ORDER BY g.total_ms DESC NULLS LAST, g.executions DESC
             LIMIT $4

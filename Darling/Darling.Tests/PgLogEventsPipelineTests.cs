@@ -2289,6 +2289,68 @@ public sealed class PgLogEventsPipelineTests
         Assert.DoesNotContain(quietContext.Measurements, m => m.Label == PgLogEventsCollector.SlowStatementsDroppedMeasurement);
     }
 
+    private static string SlowLines(int from, int to, int baseMs)
+    {
+        var body = new System.Text.StringBuilder();
+        for (var i = from; i <= to; i++)
+        {
+            body.Append(P).Append("[4102] LOG:  duration: ").Append(baseMs + i).Append(".000 ms  statement: SELECT ").Append(i).Append(" FROM orders\n");
+        }
+
+        return body.ToString();
+    }
+
+    /// <summary>
+    /// #12049 review: the self-hosted tail re-reads the last megabyte of the previous read. A read that resumes over an overlap holding more
+    /// than the cap's slow lines and adds none records no drop and returns none of them (the previous read already stored or counted them),
+    /// and a read that adds new lines ranks and counts only those, so the overlap neither repeats a drop nor takes cap slots.
+    /// </summary>
+    [Fact]
+    public async Task AResumedReadOverTheOverlap_RanksAndCountsOnlyTheLinesPastIt()
+    {
+        const int Over = 100;
+        const int Overlap = PgSlowStatementCap.MaxRowsPerCycle + Over;
+        var overlap = SlowLines(1, Overlap, 100000);
+
+        /* The first read: no staged boundary, so the cap cuts Over rows, and the last slow line is staged for the next read. */
+        var first = TestContext();
+        using var firstReader = new FakeReader(new object?[][] { new object?[] { overlap, "UTC" } });
+        await PgLogEventsCollector.Instance.ReadAsync(firstReader, first, CancellationToken.None);
+        Assert.Equal(Over, Assert.Single(first.Measurements).Value);
+        var staged = first.PendingState[PgLogEventsCollector.SlowStatementCoveredStateKey];
+        Assert.Contains(PgLogEventsCollector.SlowStatementCoveredStateKey, PgLogEventsCollector.Instance.StateKeys);
+
+        CollectorContext Resumed() => new()
+        {
+            LogHashKey = TestLogHashKeys.Fixed,
+            ServerId = 1,
+            ServerName = "target-a",
+            CollectionTime = new DateTime(2026, 9, 18, 3, 15, 0, DateTimeKind.Unspecified),
+            Deltas = new CollectorDeltaCalculator(),
+            Target = new CollectorTargetInfo { Engine = CollectorTargetEngine.PostgreSql },
+            State = new Dictionary<string, string> { [PgLogEventsCollector.SlowStatementCoveredStateKey] = staged },
+        };
+
+        /* The second read resumes over the same lines and adds none: nothing is stored again and no drop is recorded. */
+        var quiet = Resumed();
+        using var quietReader = new FakeReader(new object?[][] { new object?[] { overlap, "UTC" } });
+        var quietRows = await PgLogEventsCollector.Instance.ReadAsync(quietReader, quiet, CancellationToken.None);
+        Assert.DoesNotContain(quietRows, r => r.Family == PgLogFamilies.SlowStatement);
+        Assert.DoesNotContain(quiet.Measurements, m => m.Label == PgLogEventsCollector.SlowStatementsDroppedMeasurement);
+        Assert.Equal(staged, quiet.PendingState.GetValueOrDefault(PgLogEventsCollector.SlowStatementCoveredStateKey, staged));
+
+        /* A read over the overlap that adds more new lines than the cap holds ranks only the new ones: the overlap's huge durations take no slots. */
+        const int Fresh = PgSlowStatementCap.MaxRowsPerCycle + 20;
+        var busy = Resumed();
+        using var busyReader = new FakeReader(new object?[][] { new object?[] { overlap + SlowLines(Overlap + 1, Overlap + Fresh, 0), "UTC" } });
+        var busyRows = await PgLogEventsCollector.Instance.ReadAsync(busyReader, busy, CancellationToken.None);
+        var slow = busyRows.Where(r => r.Family == PgLogFamilies.SlowStatement).ToList();
+        Assert.Equal(PgSlowStatementCap.MaxRowsPerCycle, slow.Count);
+        Assert.All(slow, r => Assert.True(r.Metrics.DurationMs > Overlap));
+        Assert.Equal(20, Assert.Single(busy.Measurements).Value);
+        Assert.NotEqual(staged, busy.PendingState[PgLogEventsCollector.SlowStatementCoveredStateKey]);
+    }
+
     /// <summary>
     /// #4046: with the target's log_timezone at UTC, one line stamped in another zone among the UTC lines no
     /// longer refuses the read. The fixture's fifteen events are classified, the other zone's line is skipped and

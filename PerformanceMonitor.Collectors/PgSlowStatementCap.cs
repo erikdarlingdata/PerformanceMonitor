@@ -26,6 +26,67 @@ public static class PgSlowStatementCap
     public const int MaxRowsPerCycle = 500;
 
     /// <summary>
+    /// The identity hash of the last slow-statement row in <paramref name="events"/> (log order), or null when there is none. A self-hosted
+    /// read stages it so the next read, which covers the last <see cref="PgServerLogTail.ResumeOverlapBytes"/> of this one again, can tell
+    /// which slow rows this read already stored or dropped (#12049).
+    /// </summary>
+    public static string? LastSlowHash(IReadOnlyList<PgLogEvent> events)
+    {
+        ArgumentNullException.ThrowIfNull(events);
+
+        for (var i = events.Count - 1; i >= 0; i--)
+        {
+            if (string.Equals(events[i].Family, PgLogFamilies.SlowStatement, StringComparison.Ordinal) && events[i].RawLineHash.Length > 0)
+            {
+                return events[i].RawLineHash;
+            }
+        }
+
+        return null;
+    }
+
+    /// <summary>
+    /// Removes the slow-statement rows the previous read already covered (#12049): every slow row up to and including the first one whose
+    /// <c>RawLineHash</c> is <paramref name="coveredThroughHash"/>, the last slow row the previous read saw. The resume overlap hands those
+    /// rows back, each already stored or already counted as dropped, so ranking them again would count the same rows as dropped every
+    /// cycle and let them take cap slots from new rows. A hash that is not in the read (rotation, a gap, nothing staged yet) removes
+    /// nothing. Other families are untouched: the store dedupes them on their identity hash. Returns how many rows were removed.
+    /// </summary>
+    public static int DropCovered(List<PgLogEvent> events, string? coveredThroughHash)
+    {
+        ArgumentNullException.ThrowIfNull(events);
+
+        if (string.IsNullOrEmpty(coveredThroughHash))
+        {
+            return 0;
+        }
+
+        var boundary = events.FindIndex(e =>
+            string.Equals(e.Family, PgLogFamilies.SlowStatement, StringComparison.Ordinal)
+            && string.Equals(e.RawLineHash, coveredThroughHash, StringComparison.Ordinal));
+        if (boundary < 0)
+        {
+            return 0;
+        }
+
+        var kept = new List<PgLogEvent>(events.Count);
+        for (var i = 0; i < events.Count; i++)
+        {
+            if (i <= boundary && string.Equals(events[i].Family, PgLogFamilies.SlowStatement, StringComparison.Ordinal))
+            {
+                continue;
+            }
+
+            kept.Add(events[i]);
+        }
+
+        var removed = events.Count - kept.Count;
+        events.Clear();
+        events.AddRange(kept);
+        return removed;
+    }
+
+    /// <summary>
     /// Cuts the slow-statement rows in <paramref name="events"/> to <see cref="MaxRowsPerCycle"/>, keeping the slowest (a row with no
     /// duration ranks last, ties keep the earlier line) and leaving every row in its log order. Returns how many were dropped, 0 when
     /// the cycle was under the cap and nothing changed.

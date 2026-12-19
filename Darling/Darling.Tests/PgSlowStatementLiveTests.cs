@@ -64,7 +64,8 @@ public sealed class PgSlowStatementLiveTests
                 + prefix(at(30), 4103, "report") + "LOG:  duration: 7000.000 ms  statement: SELECT count(*) FROM big_table\n"
                 + prefix(at(20), 4104, "app_rw") + "ERROR:  canceling statement due to statement timeout\n"
                 + prefix(at(10), 4105, "app_rw") + "ERROR:  canceling statement due to lock timeout\n"
-                + prefix(at(5), 4106, "app_rw") + "FATAL:  terminating connection due to idle-in-transaction timeout\n";
+                + prefix(at(5), 4106, "app_rw") + "FATAL:  terminating connection due to idle-in-transaction timeout\n"
+                + prefix(at(3), 4107, "app_rw") + "ERROR:  canceling statement due to user request\n";
             var events = new PgLogEventClassifier(TestLogHashKeys.Fixed).Classify(log);
             Assert.True(events.Count(e => e.Family == PgLogFamilies.SlowStatement) == 3, string.Join(" | ", events.Select(e => e.Family + ":" + e.Message)));
 
@@ -95,7 +96,8 @@ public sealed class PgSlowStatementLiveTests
             Assert.Equal(3, summary.HourlyTrend.Sum(t => t.Executions));
 
             var cancels = await DarlingPgSlowStatementReader.GetCancelReasonsAsync(source, ServerId, start, end, 20, ct);
-            Assert.Equal(new[] { "idle_in_transaction_timeout", "lock_timeout", "statement_timeout" }, cancels.Select(c => c.Reason).OrderBy(x => x, StringComparer.Ordinal).ToArray());
+            /* All four reasons CancelReasonSql names, so a drift between its CASE and ReasonOf fails here (#12049 review). */
+            Assert.Equal(new[] { "idle_in_transaction_timeout", "lock_timeout", "statement_timeout", "user_request" }, cancels.Select(c => c.Reason).OrderBy(x => x, StringComparer.Ordinal).ToArray());
             Assert.All(cancels, c => Assert.Equal(1, c.Events));
             bodySucceeded = true;
         }
@@ -174,7 +176,19 @@ public sealed class PgSlowStatementLiveTests
     /// per-cycle cap (read back from the collection-log row that carries the count).
     /// </summary>
     [Fact]
-    public async Task WideStatementsAtTheDefaultLimit_FitTheReplyBudget_AndTheReplySaysItCut()
+    public Task WideStatementsAtTheDefaultLimit_FitTheReplyBudget_AndTheReplySaysItCut()
+        => WideStatementsReplyAsync("slow_statement");
+
+    /// <summary>
+    /// #12049 review: with <c>family</c> omitted, the default call, a page of 50 mostly slow-statement rows of up to 4,000 characters ran to
+    /// about 200 KB with no <c>budget_truncated</c>, because the width step-down ran only under the slow_statement filter. It now runs
+    /// whenever the page holds a slow_statement row.
+    /// </summary>
+    [Fact]
+    public Task WideStatementsWithNoFamilyFilter_FitTheReplyBudget_AndTheReplySaysItCut()
+        => WideStatementsReplyAsync(null);
+
+    private static async Task WideStatementsReplyAsync(string? family)
     {
         var cs = ConnectionString;
         Assert.SkipWhen(string.IsNullOrEmpty(cs), Skip);
@@ -218,7 +232,7 @@ public sealed class PgSlowStatementLiveTests
                   VALUES ($1, $2, $3, 'pg_log_events', $4, 12, 'SUCCESS', 'read 537 rows; slow_statements_dropped=37', 500)",
                 CollectionIdGenerator.Next(), ServerId, ServerName, DarlingMcpTestData.Naive(end.AddMinutes(-5)));
 
-            var whole = await DarlingMcpPgLogEventTools.GetPgLogEvents(source, ServerName, 2, "slow_statement", null, 50, WebDataStartNote.FormatWindowEnd(end));
+            var whole = await DarlingMcpPgLogEventTools.GetPgLogEvents(source, ServerName, 2, family, null, 50, WebDataStartNote.FormatWindowEnd(end));
 
             Assert.True(Encoding.UTF8.GetByteCount(whole) <= McpResponseBudget.DefaultBytes, "reply was " + Encoding.UTF8.GetByteCount(whole) + " bytes");
             using var doc = JsonDocument.Parse(whole);
@@ -229,11 +243,63 @@ public sealed class PgSlowStatementLiveTests
             var cutTo = root.GetProperty("message_cut_to_chars").GetInt32();
             Assert.InRange(cutTo, 1, 999);
             Assert.All(root.GetProperty("events").EnumerateArray(), e => Assert.True(e.GetProperty("message").GetString()!.Length <= cutTo));
-            Assert.All(root.GetProperty("slowest").EnumerateArray(), e => Assert.True(e.GetProperty("message").GetString()!.Length <= cutTo));
             Assert.Contains("response budget", root.GetProperty("budget_note").GetString(), StringComparison.Ordinal);
-            Assert.Equal(37, root.GetProperty("collector_cap_dropped_rows").GetInt32());
-            Assert.Contains("1 collection cycle", root.GetProperty("collector_cap_note").GetString(), StringComparison.Ordinal);
+            if (family is not null)
+            {
+                Assert.All(root.GetProperty("slowest").EnumerateArray(), e => Assert.True(e.GetProperty("message").GetString()!.Length <= cutTo));
+                Assert.Equal(37, root.GetProperty("collector_cap_dropped_rows").GetInt32());
+                Assert.Contains("1 collection cycle", root.GetProperty("collector_cap_note").GetString(), StringComparison.Ordinal);
+            }
 
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(cs!, bodySucceeded, async (cleanup, cleanupCt) => await DeleteRowsAsync(cleanup, cleanupCt));
+        }
+    }
+
+    /// <summary>
+    /// #12049 review: an extended-protocol statement logs parse, bind and execute lines under one fingerprint, database and user. The roll-up
+    /// counts executions and sums execution time, so the execute line is its own group and parse and bind time never reaches its totals.
+    /// </summary>
+    [Fact]
+    public async Task AnExtendedProtocolExecution_CountsOnceInTheRollUp_AndParseAndBindTimeStaysOutOfItsTotal()
+    {
+        var cs = ConnectionString;
+        Assert.SkipWhen(string.IsNullOrEmpty(cs), Skip);
+        var ct = TestContext.Current.CancellationToken;
+        var bodySucceeded = false;
+        try
+        {
+            var end = LiveClock.AnchoredEnd();
+            var at = (int minutesAgo) => end.AddMinutes(-minutesAgo).ToString("yyyy-MM-dd HH:mm:ss", System.Globalization.CultureInfo.InvariantCulture) + " UTC";
+            var prefix = (string stamp, int pid) => stamp + ":192.0.2.10(5000):app_rw@app_db:[" + pid + "]:";
+            var log =
+                prefix(at(30), 4301) + "LOG:  duration: 1.000 ms  parse S_1: SELECT id FROM users WHERE email = $1\n"
+                + prefix(at(29), 4301) + "LOG:  duration: 2.000 ms  bind S_1: SELECT id FROM users WHERE email = $1\n"
+                + prefix(at(28), 4301) + "LOG:  duration: 400.000 ms  execute S_1: SELECT id FROM users WHERE email = $1\n";
+            var events = new PgLogEventClassifier(TestLogHashKeys.Fixed).Classify(log);
+            Assert.Equal(3, events.Count(e => e.Family == PgLogFamilies.SlowStatement));
+
+            using var connection = new NpgsqlConnection(cs);
+            await connection.OpenAsync(ct);
+            await PgMigrations.MigrateAsync(connection, ct);
+            await DeleteRowsAsync(connection, ct);
+            await DarlingMcpTestData.RegisterServerAsync(connection, ServerId, ServerName, ct);
+            foreach (var e in events)
+            {
+                await InsertAsync(connection, e, ct);
+            }
+
+            await using var source = NpgsqlDataSource.Create(cs!);
+            var summary = await DarlingPgSlowStatementReader.GetSlowStatementsAsync(source, ServerId, end.AddHours(-2), end, 10, ct);
+
+            var execute = Assert.Single(summary.ByStatement, g => g.SampleMessage.Contains("execute S_1", StringComparison.Ordinal));
+            Assert.Equal((1, 400L, 400L), (execute.Executions, execute.MaxMs, execute.TotalMs));
+            /* Parse and bind are their own group, not a second and third execution of the statement. */
+            var prep = Assert.Single(summary.ByStatement, g => !g.SampleMessage.Contains("execute S_1", StringComparison.Ordinal));
+            Assert.Equal(2, prep.Executions);
             bodySucceeded = true;
         }
         finally

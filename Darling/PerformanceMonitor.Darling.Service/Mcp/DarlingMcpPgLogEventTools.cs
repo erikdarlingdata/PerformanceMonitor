@@ -150,8 +150,8 @@ public sealed class DarlingMcpPgLogEventTools
                 rows.Min(r => r.OccurredAtUtc), windowStart, windowEnd, "pg_log_events", logger: logger, cancellationToken: cancellationToken);
 
             /* #12049: a slow_statement event carries the statement, up to 4000 characters, and the page, the slowest list and the
-               roll-up samples each repeat it, so the reply can run past the 32 KB budget at the default limit. Under this family only,
-               Build is tried at full width and then at narrower message widths until the reply fits, and says so when it cut. */
+               roll-up samples each repeat it, so the reply can run past the 32 KB budget at the default limit. On any page holding a slow_statement row, with or
+               without the family filter, Build is tried at full width and then at narrower message widths until the reply fits, and says so when it cut. */
             string Build(int? width)
             {
                 var cutCount = 0;
@@ -265,7 +265,7 @@ public sealed class DarlingMcpPgLogEventTools
             }
 
             var json = Build(null);
-            if (familyFilter == PgLogFamilies.SlowStatement && Encoding.UTF8.GetByteCount(json) > McpResponseBudget.DefaultBytes)
+            if (rows.Any(r => r.Family == PgLogFamilies.SlowStatement) && Encoding.UTF8.GetByteCount(json) > McpResponseBudget.DefaultBytes)
             {
                 foreach (var tryWidth in SlowStatementMessageWidths)
                 {

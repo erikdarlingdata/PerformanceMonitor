@@ -9,6 +9,7 @@
 using System;
 using System.Collections.Generic;
 using System.Data.Common;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -228,8 +229,15 @@ WHERE " + PgServerLogTail.NoStderrLogFileMarkerSql;
             : PgServerLogTail.ResumeStateKey;
     }
 
-    /// <summary>Each route keeps a resume marker under its own key (#4699).</summary>
-    public override IReadOnlyList<string> StateKeys => PgServerLogTail.ResumeStateKeys;
+    /// <summary>
+    /// The state key holding the identity hash of the last slow-statement row the previous self-hosted read saw (#12049), so the read that
+    /// re-covers the resume overlap leaves those rows out of the cap's ranking and count. One key for all three routes: a route change finds no
+    /// matching hash and leaves nothing out.
+    /// </summary>
+    public const string SlowStatementCoveredStateKey = "log_slow_covered";
+
+    /// <summary>Each route keeps a resume marker under its own key (#4699), and the slow-statement boundary rides beside them (#12049).</summary>
+    public override IReadOnlyList<string> StateKeys { get; } = PgServerLogTail.ResumeStateKeys.Append(SlowStatementCoveredStateKey).ToArray();
 
     private static PgLogHashKey RequireKey(CollectorContext context) =>
         context.LogHashKey ?? throw new InvalidOperationException(PgLogHashKey.UnavailableMessage);
@@ -409,6 +417,17 @@ WHERE " + PgServerLogTail.NoStderrLogFileMarkerSql;
 
         /* #12049: one cycle stores at most PgSlowStatementCap.MaxRowsPerCycle slow-statement rows, the slowest, and says how many it left
            out on this run's collection-log row, where get_pg_log_events reads it back. */
+        /* The self-hosted tail re-reads the last PgServerLogTail.ResumeOverlapBytes of the previous read, so the slow rows the previous
+           read already stored or counted as dropped are in this one again. Take them out before the cap ranks and counts, and stage
+           this read's last slow row for the next. A read with no slow row leaves the staged one in place. */
+        PgSlowStatementCap.DropCovered(
+            rows, context.State.TryGetValue(SlowStatementCoveredStateKey, out var coveredThrough) ? coveredThrough : null);
+        var lastSlowHash = PgSlowStatementCap.LastSlowHash(rows);
+        if (lastSlowHash is not null)
+        {
+            context.PendingState[SlowStatementCoveredStateKey] = lastSlowHash;
+        }
+
         var slowDropped = PgSlowStatementCap.Apply(rows);
         if (slowDropped > 0)
         {

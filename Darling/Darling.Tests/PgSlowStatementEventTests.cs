@@ -88,7 +88,7 @@ public sealed class PgSlowStatementEventTests
     }
 
     [Fact]
-    public void CancelReasonSql_AndReasonOf_AgreeOnTheFourStoredShapes()
+    public void ReasonOf_NamesTheFourStoredShapes_AndNothingElse()
     {
         Assert.Equal("statement_timeout", DarlingPgSlowStatementReader.ReasonOf("canceling statement due to statement timeout"));
         Assert.Equal("lock_timeout", DarlingPgSlowStatementReader.ReasonOf("canceling statement due to lock timeout"));
