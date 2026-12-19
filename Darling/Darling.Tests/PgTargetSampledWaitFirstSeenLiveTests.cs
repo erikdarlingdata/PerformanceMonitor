@@ -56,6 +56,21 @@ public sealed class PgTargetSampledWaitFirstSeenLiveTests
             var t0 = DateTime.SpecifyKind(DateTime.UtcNow.AddHours(-2), DateTimeKind.Unspecified);
             t0 = new DateTime(t0.Ticks - (t0.Ticks % TimeSpan.TicksPerMinute), DateTimeKind.Unspecified);
 
+            /* The coverage witness the pass stamps first (one pg_database_stats row a minute): without it the window reads as unobserved. */
+            using (var witness = new NpgsqlCommand(@"
+INSERT INTO pg_database_stats
+    (collection_id, collection_time, server_id, server_name, database_name,
+     xact_commit, xact_rollback, blks_read, blks_hit, temp_files, temp_bytes, deadlocks, stats_reset)
+SELECT $1 + n, $2 + (n * interval '1 minute'), $3, $4, 'appdb', 1000, 10, 100, 9000, 0, 0, 0, NULL
+FROM generate_series(0, 21) AS n", connection))
+            {
+                witness.Parameters.AddWithValue(CollectionIdGenerator.Next() + 2_000_000L);
+                witness.Parameters.AddWithValue(t0);
+                witness.Parameters.AddWithValue(ServerId);
+                witness.Parameters.AddWithValue(ServerName);
+                await witness.ExecuteNonQueryAsync(ct);
+            }
+
             /* (collection index, event type, event, query id, cumulative count). Every collection carries sampled_ms 30000. */
             var readings = new (int Collection, string Type, string Event, long QueryId, long Count)[]
             {
@@ -116,6 +131,7 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 1000, 1, 30000)", connection);
     private static async Task DeleteRowsAsync(NpgsqlConnection connection, CancellationToken ct)
     {
         using var cleanup = new NpgsqlCommand(
+            $"DELETE FROM pg_database_stats WHERE server_id = {ServerId}; " +
             $"DELETE FROM pg_wait_sampling WHERE server_id = {ServerId}; " +
             $"DELETE FROM servers WHERE server_id = {ServerId};", connection);
         await cleanup.ExecuteNonQueryAsync(ct);
