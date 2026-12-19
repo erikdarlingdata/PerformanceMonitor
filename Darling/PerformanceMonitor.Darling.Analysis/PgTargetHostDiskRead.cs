@@ -218,6 +218,12 @@ public static class PgTargetHostMounts
     private static bool IsNetworkOrBoot(Mount m) =>
         (!string.IsNullOrEmpty(m.FsType) && s_networkFileSystems.Contains(m.FsType)) || s_bootPaths.Contains(Normalize(m.Path));
 
+    /// <summary>True for a file system that can hold data. An entry with no type is graded: a type the extension did not report is not evidence of a pseudo file system.</summary>
+    public static bool IsRealFileSystem(string? fsType) =>
+        string.IsNullOrEmpty(fsType)
+        || !(s_notRealFileSystems.Contains(fsType) || fsType.StartsWith("fuse.", StringComparison.OrdinalIgnoreCase)
+             || fsType.Equals("fuse", StringComparison.OrdinalIgnoreCase));
+
     /// <summary>The collector's own path normalization (PgHostStatsCollector): forward slashes, lower case, no trailing slash, so a root mount is the empty string.</summary>
     public static string Normalize(string path) => path.Replace('\\', '/').ToLowerInvariant().TrimEnd('/');
 
