@@ -165,14 +165,6 @@ WHERE ts <= TIMESTAMP '{dataEnd}'";
         TimeRangeEnd = end,
     };
 
-    private static string Hash(IEnumerable<object> rows)
-    {
-        var text = string.Join("\n", rows.Select(r => JsonSerializer.Serialize(r)));
-        return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(text)))[..16] + "/" + rows.Count();
-    }
-
-    private static long Median(List<long> values) => values.OrderBy(v => v).ElementAt(values.Count / 2);
-
     private sealed record Answer(List<string> Rows, int DaysFromFiles, int DaysAsIntervals, long Ms);
 
     /// <summary>The compare's pair read of the last 24 and 48 hours, then each window's rows, from one collector: the first call of a process when the store was just opened.</summary>
