@@ -329,6 +329,33 @@ public sealed class PgCronJobLiveTests
     }
 
     [Fact]
+    public async Task TheJobsRead_ReturnsTheNewestJobListWithItsRuns_WhenTheRunRowsAreBoundedByCollectionTime()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(RequireLivePostgres(), ct);
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        await DarlingMcpTestData.RegisterServerAsync(connection, ServerId, ServerName, ct);
+        await using var source = NpgsqlDataSource.Create(scratch.ConnectionString);
+
+        var now = DateTime.UtcNow;
+        await Exec(connection, ct,
+            "INSERT INTO pg_cron_job_runs (collection_id, collection_time, server_id, server_name, database_name, job_id, job_name, schedule, job_database, job_username, active) "
+            + "VALUES ($1, $2, $3, $4, 'postgres', 1, 'job1', '* * * * *', 'postgres', 'postgres', true)",
+            CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(now), ServerId, ServerName);
+        await InsertFailureAsync(connection, ct, 1, 100, now.AddMinutes(-20));
+        await InsertFailureAsync(connection, ct, 1, 101, now.AddMinutes(-10), status: "succeeded");
+
+        var jobs = await DarlingPgCronJobReader.ReadJobsAsync(source, ServerId, now.AddHours(-1), now.AddMinutes(1), ct);
+
+        var job = Assert.Single(jobs);
+        Assert.True(job.InJobList);
+        Assert.Equal(2, job.Runs);
+        Assert.Equal(1, job.Failures);
+    }
+
+    [Fact]
     public async Task AFailedRun_PagesOnce_NotAtEveryCooldownExpiry_AndAgainForALaterFailureOrAnotherJob_ButNotForASuccess()
     {
         var ct = TestContext.Current.CancellationToken;

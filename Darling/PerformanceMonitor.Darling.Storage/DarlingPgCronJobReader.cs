@@ -42,9 +42,10 @@ public static class DarlingPgCronJobReader
             AND   run_id IS NOT NULL
             AND   end_time > $2
             AND   end_time <= $3
+            AND   collection_time > $2 - interval '5 minutes'
             ORDER BY job_id, run_id, collection_time DESC
         ),
-        newest AS (
+        newest AS MATERIALIZED (
             SELECT max(collection_time) AS captured_at
             FROM pg_cron_job_runs
             WHERE server_id = $1
@@ -105,6 +106,10 @@ public static class DarlingPgCronJobReader
         ORDER BY coalesce(a.failures, 0) DESC, lf.end_time DESC NULLS LAST, coalesce(l.job_name, lr.job_name), coalesce(l.job_id, lr.job_id)
         """;
 
+    /* #12103: the runs CTEs also bound collection_time from below, by the window start less 5 minutes. A run row is stored after the run ended, so none is lost
+       (the 5 minutes covers clock skew), and with no upper bound on collection_time. The index is (server_id, collection_time): an end_time filter alone read every
+       stored row of the server on each pass (8.6 to 9.5 ms per pass at 43,700 rows, 0.4 to 0.6 ms bounded). The newest CTE is MATERIALIZED because without table
+       statistics the planner estimates one job-list row and re-runs the aggregate per row (a 60 second limit hit on an unanalyzed 43,000 row table, 38 ms materialized). */
     /* The failed runs of the alert's lookback, one row per job with the newest failure and how many failed. $1 server_id, $2 window start, $3 window end. */
     public const string CronFailuresSql = """
         WITH runs AS (
@@ -115,6 +120,7 @@ public static class DarlingPgCronJobReader
             AND   run_id IS NOT NULL
             AND   end_time > $2
             AND   end_time <= $3
+            AND   collection_time > $2 - interval '5 minutes'
             ORDER BY job_id, run_id, collection_time DESC
         )
         SELECT job_id, database_name, job_name, count(*) AS failures,
