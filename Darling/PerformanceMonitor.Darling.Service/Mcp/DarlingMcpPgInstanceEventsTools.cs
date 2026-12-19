@@ -87,7 +87,7 @@ public sealed class DarlingMcpPgInstanceEventsTools
                         postgres, resolved.ServerId, resolved.DisplayName, "pg_instance_events", cancellationToken)
                     ?? await DarlingRuntimePrecondition.StatusAsync(
                         postgres, resolved.ServerId, resolved.DisplayName, "pg_instance_events", cancellationToken)
-                    ?? await StockPostgresStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, cancellationToken)
+                    ?? await StockPostgresStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, windowEnd, cancellationToken)
                     ?? await FailedRunStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, windowStart, windowEnd, cancellationToken);
 
                 /* A quiet event list that holds signals is still an answer with the signals in it: low local storage on an instance that
@@ -372,13 +372,14 @@ public sealed class DarlingMcpPgInstanceEventsTools
     /// the collector ever ran: the worker dispatches it on an RDS endpoint and never otherwise, so a <c>postgres</c> target with no run of it on
     /// record is one the gate shut out. Answered as not collected, naming the engine, never as an empty timeline.
     ///
-    /// <para>The look is bounded to <see cref="DarlingWorker.WatermarkFloorLookback"/> (two days) on the server's own rows, a keyed probe on
+    /// <para>The look is anchored to the read's window end (as_of, or now when it is omitted), never the clock, so an as_of in the past asks
+    /// whether the collector ran in the two days before that moment (#12056). It is bounded to <see cref="DarlingWorker.WatermarkFloorLookback"/> (two days) on the server's own rows, a keyed probe on
     /// <c>idx_collection_log_watermark</c> with chunk exclusion, so an empty read on a stock server does not walk that server's whole 60-day log.
     /// The collector runs every 5 to 15 minutes on an RDS endpoint, so a live one has a row inside the floor. A target whose collector last ran
     /// longer ago than that answers as not collected too, and the text says "in the last two days", never "never".</para>
     /// </summary>
     private static async Task<string?> StockPostgresStatusAsync(
-        NpgsqlDataSource postgres, int serverId, string serverName, CancellationToken cancellationToken)
+        NpgsqlDataSource postgres, int serverId, string serverName, DateTime windowEnd, CancellationToken cancellationToken)
     {
         try
         {
@@ -389,10 +390,11 @@ public sealed class DarlingMcpPgInstanceEventsTools
             }
 
             await using var command = postgres.CreateCommand(
-                "SELECT EXISTS (SELECT 1 FROM collection_log WHERE server_id = $1 AND collector_name = 'pg_instance_events' AND collection_time >= $2)");
+                "SELECT EXISTS (SELECT 1 FROM collection_log WHERE server_id = $1 AND collector_name = 'pg_instance_events' AND collection_time >= $2 AND collection_time <= $3)");
             command.CommandTimeout = McpCommandDeadlines.ReadSeconds;
             DarlingMcpReadParameters.AddInt(command, serverId);
-            DarlingMcpReadParameters.AddTimestamp(command, DateTime.UtcNow - DarlingWorker.WatermarkFloorLookback);
+            DarlingMcpReadParameters.AddTimestamp(command, windowEnd - DarlingWorker.WatermarkFloorLookback);
+            DarlingMcpReadParameters.AddTimestamp(command, windowEnd);
             if ((bool)(await command.ExecuteScalarAsync(cancellationToken))!)
             {
                 return null;
