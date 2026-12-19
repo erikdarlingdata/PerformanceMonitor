@@ -949,8 +949,8 @@ public sealed class ViewerPostgresTabsTests
     }
 
     /// <summary>
-    /// #12169: on Aurora the Timed, Requested and Sync Time rows make no write, volume or storage claim, and the WAL rows that stock PostgreSQL
-    /// explains by its version say that Aurora has no pg_stat_wal, so each says something other than the stock row does. Every other row reads
+    /// #12169: on Aurora the Timed, Requested and Sync Time rows make no write, volume or storage claim, and every WAL row
+    /// says that Aurora has no pg_stat_wal, so each says something other than the stock row does. Every other row reads
     /// the same on both engines. A stock server, an unrecognised engine kind and a call that names no engine all get the stock rows.
     /// </summary>
     [Fact]
@@ -962,7 +962,7 @@ public sealed class ViewerPostgresTabsTests
         var readsTheStockWay = new[]
         {
             "Checkpoints/Timed", "Checkpoints/Requested", "Checkpoints/Sync Time (ms)",
-            "WAL/Full Page Images", "WAL/Writes", "WAL/Syncs", "WAL/Write Time (ms)", "WAL/Sync Time (ms)",
+            "WAL/Records", "WAL/Full Page Images", "WAL/Bytes", "WAL/Buffers Full", "WAL/Writes", "WAL/Syncs", "WAL/Write Time (ms)", "WAL/Sync Time (ms)",
         };
 
         Assert.Equal(stock.Count, aurora.Count);
