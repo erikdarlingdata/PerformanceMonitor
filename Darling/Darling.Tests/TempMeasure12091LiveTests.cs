@@ -30,7 +30,7 @@ namespace Darling.Tests;
    own database through ScratchPostgres, then works entirely inside it. */
 public sealed class TempMeasure12091LiveTests
 {
-    private const string IndexName = "idx_pg_statement_text_own_entries";
+
     private const int Servers = 3;
     private const int ServerBase = -1209100;
     private static readonly DateTime WindowEnd = new(2026, 8, 2, 0, 0, 0, DateTimeKind.Unspecified);
