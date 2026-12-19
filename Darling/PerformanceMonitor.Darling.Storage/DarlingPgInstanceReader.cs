@@ -113,8 +113,7 @@ LEFT JOIN LATERAL
             return map;
         }
 
-        var ids = new int[serverIds.Count];
-        serverIds.CopyTo(ids, 0);
+        var ids = System.Linq.Enumerable.ToArray(serverIds);
         await using var command = postgres.CreateCommand(Sql);
         command.CommandTimeout = commandTimeoutSeconds;
         command.Parameters.Add(new NpgsqlParameter<int[]> { TypedValue = ids });
