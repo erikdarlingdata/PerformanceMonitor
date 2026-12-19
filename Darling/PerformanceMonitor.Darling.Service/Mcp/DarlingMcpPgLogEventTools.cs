@@ -291,8 +291,8 @@ public sealed class DarlingMcpPgLogEventTools
                 + "stop, crash-recovery or promote line. No setting gates this family, because PostgreSQL writes those lines whatever it is set "
                 + "to log. Otherwise the log could not be read (get_pg_plan_capture_readiness judges readability, because plan capture reads the "
                 + "same file the same way), or it was read and PostgreSQL did not write it in English (lc_messages translates these lines, so "
-                + "they match nothing - the readiness read's message_locale facet). get_pg_write_stats lists restarts from the postmaster start "
-                + "time every sample carries, which does not depend on the log, so it is the independent check.";
+                + "they match nothing - the readiness read's message_locale facet). get_pg_write_stats lists restarts from postmaster_start_time, "
+                + "the start of the current process, which every sample carries and which does not depend on the log, so it is the independent check.";
         }
 
         return
