@@ -54,7 +54,9 @@ public sealed class PgTargetBetweenWavesV2Tests
         Assert.Contains("pg_kernel_stats", DarlingRetentionHorizons.BaselineServingRawCollectors);
         /* Lane 38's pg_database_growth_bytes_per_day arm reads pg_database_size_stats directly: it joined (13 → 14). */
         Assert.Contains("pg_database_size_stats", DarlingRetentionHorizons.BaselineServingRawCollectors);
-        Assert.Equal(14, DarlingRetentionHorizons.BaselineServingRawCollectors.Count);
+        /* #12132: the pg_autovacuum_workers arm reads pg_autovacuum_workers directly: it joined (14 → 15). */
+        Assert.Contains("pg_autovacuum_workers", DarlingRetentionHorizons.BaselineServingRawCollectors);
+        Assert.Equal(15, DarlingRetentionHorizons.BaselineServingRawCollectors.Count);
     }
 
     /* ───────────────────────── item 2: the quarter-hour grain ───────────────────────── */
