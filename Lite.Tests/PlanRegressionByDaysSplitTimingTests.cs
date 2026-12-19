@@ -297,6 +297,18 @@ WHERE ts <= TIMESTAMP '{dataEnd}'";
             var viaSourceDb4 = await QueryStoreReducedSource.RunAsync(connection, store, plan, ServerId, [new QueryStoreReducedSource.Window(scan.ScanStart, scan.ScanEnd)],
                 src => DuckDbFactCollector.ReadRankedPlanRegressionCandidatesAsync(connection, first, plan, DuckDbFactCollector.PlanRegressionCostSql, ["Db4"], scan, src), TestContext.Current.CancellationToken);
             Keep($"the statement over the reduced source, Db4 only: {viaSourceDb4.Count} rows");
+            var inSource = await QueryStoreReducedSource.RunAsync(connection, store, plan, ServerId, [new QueryStoreReducedSource.Window(scan.ScanStart, scan.ScanEnd)],
+                async src =>
+                {
+                    using var q = connection.CreateCommand();
+                    q.CommandText = "SELECT plan_id, count(*), sum(execution_count), min(last_execution_time), max(last_execution_time), min(collection_time), max(collection_time) FROM /*QSS*/v_query_store_stats WHERE server_id = " + ServerId + " AND query_id = 250 AND execution_type_desc = 'Regular' GROUP BY 1 ORDER BY 1";
+                    q.CommandText = src.Apply(q, q.CommandText);
+                    using var r = await q.ExecuteReaderAsync(TestContext.Current.CancellationToken);
+                    var lines = new List<string>();
+                    while (await r.ReadAsync(TestContext.Current.CancellationToken)) lines.Add(string.Join(",", Enumerable.Range(0, r.FieldCount).Select(i => Convert.ToString(r.GetValue(i), CultureInfo.InvariantCulture))));
+                    return $"hotRaw {src.HotIsRaw} rawFiles {src.RawArchiveFiles} readsRaw {src.ReadsRawArchiveFiles} :: " + string.Join(" | ", lines);
+                }, TestContext.Current.CancellationToken);
+            Keep("query 250 in the reduced source: " + inSource);
             Keep($"databases listed with the priceable floor: {string.Join(",", listed.Select(x => x.ToString()))}");
         }
     }
