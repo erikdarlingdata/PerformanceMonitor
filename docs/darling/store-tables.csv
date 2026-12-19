@@ -85,6 +85,7 @@ pg_cpu_utilization_hourly,derived,derived,hourly PostgreSQL CPU rollup kept 396 
 pg_database_size_stats,collected,yes,
 pg_database_stats,collected,yes,
 pg_deadlocks,collected,yes,
+pg_disk_usage,collected,yes,
 pg_extension_availability,collected,yes,
 pg_index_bloat,collected,yes,
 pg_index_usage_stats,collected,yes,

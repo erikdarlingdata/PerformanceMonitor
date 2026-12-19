@@ -1235,6 +1235,9 @@ ALTER TABLE collect.pg_database_stats
         // V370 (#12056): the control-plane events table, the probe's sentinel (its index in the catalog). The rewind drops the table and its index with it, so a re-run of V370 creates both again, empty.
         new(370, "hasPgInstanceEvents",
             @"DROP TABLE IF EXISTS collect.pg_instance_events; DROP TABLE IF EXISTS collect.pg_instance_metrics; DROP TABLE IF EXISTS collect.pg_instance_cluster;"),
+        // V371 (#12096, #12097): the disk usage and WAL archiving table, the probe's sentinel (its index in the catalog). The rewind drops the table and its index with it, so a re-run of V371 creates both again, empty.
+        new(371, "hasPgDiskUsage",
+            @"DROP TABLE IF EXISTS collect.pg_disk_usage;"),
     ];
 
     /// <summary>

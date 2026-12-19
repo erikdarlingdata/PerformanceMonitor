@@ -465,6 +465,10 @@ public static class CollectorScheduleDefaults
            old, so each row carries the time AWS was asked) and one DescribePendingMaintenanceActions call per server per cycle is the whole new cost. A
            snapshot is a handful of rows and a reboot or an apply date is a day-scale matter. THIRTY DAYS of retention: the read takes the newest snapshot. */
         ["pg_instance_cluster"] = new(15, 30),
+        /* #12096, #12097 WAL archiving and the disk PostgreSQL itself uses (pg_wal, temp files, the log directory, tablespaces). FIVE MINUTES: a failing archive_command
+           or a stuck slot fills pg_wal in minutes to hours, and the alert compares the archiver's failed count between two snapshots. One row per server per cycle. THIRTY
+           DAYS of retention: the growth fact reads a day and the read shows a short trend. */
+        ["pg_disk_usage"] = new(5, 30),
     };
 
     /// <summary>
