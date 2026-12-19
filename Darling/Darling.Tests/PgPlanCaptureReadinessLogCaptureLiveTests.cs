@@ -19,7 +19,7 @@ namespace Darling.Tests;
 /// <summary>
 /// #12102: the <c>log_capture</c> facet of the plan-capture readiness read, run through the shipped statement on a real PostgreSQL with the
 /// <c>logging_collector</c> and <c>log_destination</c> reads swapped for literals (the shared store cannot be restarted with them off) and the
-/// grant judged for real, as a role that holds nothing or as the store's superuser. The facet names every missing piece with its own fix line,
+/// grant judged for real, as a role that holds pg_monitor alone or as the store's superuser. The facet names every missing piece with its own fix line,
 /// and it is absent on Aurora and RDS. Skips without <c>DARLING_TEST_PG</c>.
 /// </summary>
 [Collection("live-postgres")]
@@ -68,7 +68,7 @@ public sealed class PgPlanCaptureReadinessLogCaptureLiveTests
         {
             if (asBareRole)
             {
-                foreach (var statement in new[] { $"DROP ROLE IF EXISTS {BareRole}", $"CREATE ROLE {BareRole} NOLOGIN", $"SET ROLE {BareRole}" })
+                foreach (var statement in new[] { $"DROP ROLE IF EXISTS {BareRole}", $"CREATE ROLE {BareRole} NOLOGIN", $"GRANT pg_monitor TO {BareRole}", $"SET ROLE {BareRole}" })
                 {
                     await using var setup = new NpgsqlCommand(statement, connection);
                     await setup.ExecuteNonQueryAsync(ct);
