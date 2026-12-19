@@ -295,9 +295,10 @@ public static class PostgresAlertEvaluator
     }
 
     /// <summary>
-    /// #12096: a WAL archiver that failed since the last snapshot, or a <c>.ready</c> backlog at the line. Critical when both hold: it is failing and WAL is already piling up
-    /// in <c>pg_wal</c>, which fills the volume and stops the server. Either alone is a Warning, because one failed attempt that the next retry clears is not an outage and a
-    /// backlog with no new failure can be a slow archive target catching up.
+    /// #12096: a WAL archiver that failed since the last snapshot, or a <c>.ready</c> backlog that holds at the line on two snapshots in a row. Critical when both hold: it is
+    /// failing and WAL is already piling up in <c>pg_wal</c>, which fills the volume and stops the server. Either alone is a Warning, because one failed attempt that the next
+    /// retry clears is not an outage and a backlog with no new failure can be a slow archive target catching up. A backlog over the line on the newest snapshot alone is a write
+    /// burst until the snapshot before it is at the line too, so it neither pages nor makes a failure Critical (failures page on their own, as before).
     /// </summary>
     public static Finding? EvaluateArchiver(PostgresArchiverAlertInfo? archiver)
     {
@@ -307,7 +308,8 @@ public static class PostgresAlertEvaluator
         }
 
         var failing = archiver.FailuresSinceLast > 0;
-        var backlogged = archiver.ReadyFiles is long ready && ready >= ArchiveBacklogReadyFiles;
+        var backlogged = archiver.ReadyFiles is long ready && ready >= ArchiveBacklogReadyFiles
+            && archiver.PreviousReadyFiles is long previous && previous >= ArchiveBacklogReadyFiles;
         if (!failing && !backlogged)
         {
             return null;
@@ -330,7 +332,7 @@ public static class PostgresAlertEvaluator
             "archiver",
             string.Create(CultureInfo.InvariantCulture,
                 $"{archiver.FailuresSinceLast:N0} failures since the last snapshot, {(archiver.ReadyFiles is long rf ? rf.ToString("N0", CultureInfo.InvariantCulture) : "unknown")} files waiting"),
-            string.Create(CultureInfo.InvariantCulture, $"any failure, or {ArchiveBacklogReadyFiles:N0} files waiting"),
+            string.Create(CultureInfo.InvariantCulture, $"any failure, or {ArchiveBacklogReadyFiles:N0} files waiting on two snapshots in a row"),
             body,
             archiver.ReadyFiles ?? archiver.FailuresSinceLast,
             ArchiveBacklogReadyFiles);

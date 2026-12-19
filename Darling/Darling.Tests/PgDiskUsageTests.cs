@@ -49,6 +49,7 @@ public sealed class PgDiskUsageTests
         Assert.NotNull(grade);
         Assert.Equal(2, grade!.FailuresSinceLast);
         Assert.Equal(4, grade.ReadyFiles);
+        Assert.Equal(4, grade.PreviousReadyFiles);
 
         Assert.Null(DarlingPostgresAlertReadAdapter.GradeArchiver(new[] { Row(s_now, mode: "off", failed: 9, ready: 500) }));
         Assert.Null(DarlingPostgresAlertReadAdapter.GradeArchiver(Array.Empty<DarlingPgDiskUsageReader.PgDiskUsageRow>()));
@@ -64,14 +65,40 @@ public sealed class PgDiskUsageTests
         Assert.Equal(AlertSeverityLevel.Warning, failing!.Severity);
         Assert.Equal(PostgresAlertEvaluator.WalArchivingMetric, failing.MetricName);
 
-        var backlog = PostgresAlertEvaluator.EvaluateArchiver(new PostgresArchiverAlertInfo(0, PostgresAlertEvaluator.ArchiveBacklogReadyFiles, null, null, null));
+        const int Line = PostgresAlertEvaluator.ArchiveBacklogReadyFiles;
+        var backlog = PostgresAlertEvaluator.EvaluateArchiver(new PostgresArchiverAlertInfo(0, Line, null, null, null, null, Line));
         Assert.Equal(AlertSeverityLevel.Warning, backlog!.Severity);
 
-        var both = PostgresAlertEvaluator.EvaluateArchiver(new PostgresArchiverAlertInfo(1, 500, null, null, null));
+        var both = PostgresAlertEvaluator.EvaluateArchiver(new PostgresArchiverAlertInfo(1, 500, null, null, null, null, 400));
         Assert.Equal(AlertSeverityLevel.Critical, both!.Severity);
 
         var unreadableBacklog = PostgresAlertEvaluator.EvaluateArchiver(new PostgresArchiverAlertInfo(1, null, null, null, null));
         Assert.Equal(AlertSeverityLevel.Warning, unreadableBacklog!.Severity);
+    }
+
+    /// <summary>#12096: a write burst that piles <c>.ready</c> files up and drains by the next snapshot is not an outage, so a backlog pages only when the snapshot before it was at the line too.</summary>
+    [Fact]
+    public void ABacklog_PagesOnlyWhenItHoldsOnTwoSnapshots_AndAFailureStillPagesOnItsOwn()
+    {
+        const int Line = PostgresAlertEvaluator.ArchiveBacklogReadyFiles;
+
+        /* One snapshot at the line, the one before it quiet or unreadable or absent: a burst, no page. */
+        Assert.Null(PostgresAlertEvaluator.EvaluateArchiver(new PostgresArchiverAlertInfo(0, 500, null, null, null, null, 5)));
+        Assert.Null(PostgresAlertEvaluator.EvaluateArchiver(new PostgresArchiverAlertInfo(0, 500, null, null, null, null, Line - 1)));
+        Assert.Null(PostgresAlertEvaluator.EvaluateArchiver(new PostgresArchiverAlertInfo(0, 500, null, null, null, null, null)));
+
+        /* The earlier snapshot at the line and the newest below it: the backlog is draining, no page. */
+        Assert.Null(PostgresAlertEvaluator.EvaluateArchiver(new PostgresArchiverAlertInfo(0, Line - 1, null, null, null, null, 500)));
+
+        /* Two snapshots at the line: the backlog holds. */
+        Assert.Equal(AlertSeverityLevel.Warning,
+            PostgresAlertEvaluator.EvaluateArchiver(new PostgresArchiverAlertInfo(0, Line, null, null, null, null, Line))!.Severity);
+
+        /* A failure pages as before, and a burst on top of it does not make it Critical until the backlog holds. */
+        Assert.Equal(AlertSeverityLevel.Warning,
+            PostgresAlertEvaluator.EvaluateArchiver(new PostgresArchiverAlertInfo(1, 500, null, null, null, null, 5))!.Severity);
+        Assert.Equal(AlertSeverityLevel.Critical,
+            PostgresAlertEvaluator.EvaluateArchiver(new PostgresArchiverAlertInfo(1, 500, null, null, null, null, Line))!.Severity);
     }
 
     [Fact]

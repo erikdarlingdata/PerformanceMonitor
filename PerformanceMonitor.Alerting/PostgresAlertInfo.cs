@@ -300,10 +300,12 @@ public sealed record PostgresSequenceAlertInfo(
 /// <param name="LastFailedTime">When that failure was recorded (UTC).</param>
 /// <param name="LastArchivedTime">When the archiver last succeeded (UTC), null when it never has since the statistics reset.</param>
 /// <param name="NewestSampleUtc">The collection time (UTC) of the snapshot this was judged on.</param>
+/// <param name="PreviousReadyFiles">The <c>.ready</c> files at the snapshot before the newest one, null when there is no earlier snapshot or it could not list the directory. A backlog pages only when both snapshots are at the line, so a write burst that drains by the next snapshot does not.</param>
 public sealed record PostgresArchiverAlertInfo(
     long FailuresSinceLast,
     long? ReadyFiles,
     string? LastFailedWal,
     DateTime? LastFailedTime,
     DateTime? LastArchivedTime,
-    DateTime? NewestSampleUtc = null);
+    DateTime? NewestSampleUtc = null,
+    long? PreviousReadyFiles = null);

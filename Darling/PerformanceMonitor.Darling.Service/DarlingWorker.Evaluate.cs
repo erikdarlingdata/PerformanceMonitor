@@ -530,10 +530,10 @@ public sealed partial class DarlingWorker
                     if (seeded.HasValue)
                     {
                         _lastPostgresAlert[cooldownKey] = seeded.Value;
-                        if (finding.MetricName == PostgresAlertEvaluator.SequenceExhaustionMetric)
+                        if (finding.MetricName is PostgresAlertEvaluator.SequenceExhaustionMetric or PostgresAlertEvaluator.WalArchivingMetric)
                         {
-                            /* #12052: the capture the recorded fire judged is not older than the fire, so a restart that
-                               reads the same daily capture back does not page it a second time. */
+                            /* #12052, #12096: the capture the recorded fire judged is not older than the fire, so a restart that
+                               reads the same capture back does not page it a second time. */
                             _lastPgSequenceCollectionTime[cooldownKey] = LastFiredStamp.Settle(seeded.Value, now);
                         }
                     }
@@ -542,13 +542,15 @@ public sealed partial class DarlingWorker
                 /* #12052: a sequence finding is judged on one daily capture and the cache hands the same rows back every sweep, so the
                    cooldown alone would page it again at every expiry. It pages once per capture: again only when a newer capture still
                    shows it. The same collection-time guard the poison wait pass keeps (#2704). */
-                var isSequence = finding.MetricName == PostgresAlertEvaluator.SequenceExhaustionMetric;
+                /* #12096: the archiver finding is judged on the newest pair of five-minute snapshots, so a cooldown under five minutes would
+                   page the same pair again at every expiry. It keeps the same guard: it pages again only when a newer snapshot still shows it. */
+                var isSequence = finding.MetricName is PostgresAlertEvaluator.SequenceExhaustionMetric or PostgresAlertEvaluator.WalArchivingMetric;
                 var sequenceCapture = DateTime.MinValue;
                 var hadPriorSequenceCapture = false;
                 var lastSequenceCapture = DateTime.MinValue;
                 if (isSequence)
                 {
-                    sequenceCapture = Tier0NewestSample(finding, wraparound, xmin, slots, sequences) ?? DateTime.MinValue;
+                    sequenceCapture = Tier0NewestSample(finding, wraparound, xmin, slots, sequences, archiver) ?? DateTime.MinValue;
                     hadPriorSequenceCapture = _lastPgSequenceCollectionTime.TryGetValue(cooldownKey, out lastSequenceCapture);
                     if (hadPriorSequenceCapture && sequenceCapture <= lastSequenceCapture)
                     {

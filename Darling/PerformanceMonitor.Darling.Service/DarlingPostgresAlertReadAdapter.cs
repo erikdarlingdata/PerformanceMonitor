@@ -615,7 +615,8 @@ public sealed class DarlingPostgresAlertReadAdapter : IPostgresAlertReadAdapter
             newest.LastFailedWal,
             newest.LastFailedTime,
             newest.LastArchivedTime,
-            newest.CapturedAt);
+            newest.CapturedAt,
+            earlier?.ArchiveReadyFiles);
     }
 
     /// <summary>
