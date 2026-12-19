@@ -236,6 +236,92 @@ public static class DarlingPgWriteStatsReader
         LIMIT $4
         """;
 
+    /// <summary>
+    /// #12106: one promotion found from the stored samples, with no log needed. <c>TimeUtc</c> is the first sample taken after it and
+    /// <c>PreviousSampleUtc</c> the one before, so it happened between the two. <c>PreviousTimelineId</c> is the timeline of the sample before.
+    /// <c>TimelineId</c> is the new timeline: <c>pg_control_checkpoint()</c> keeps the old id until the checkpoint after the promotion finishes, so it is
+    /// the first sample at or after <c>TimeUtc</c> (same postmaster) whose id differs, and null while none has been seen or when a login could not read
+    /// the function. <c>InRecoveryBefore</c> and <c>InRecoveryAfter</c> are <c>pg_is_in_recovery()</c> of the two samples.
+    /// </summary>
+    public sealed record PgStoredPromotionRow(
+        DateTime TimeUtc, DateTime PreviousSampleUtc, int? PreviousTimelineId, int? TimelineId, bool? InRecoveryBefore, bool? InRecoveryAfter);
+
+    /// <summary>
+    /// The promotions in <c>pg_write_stats</c> between <c>$2</c> and <c>$3</c>, newest first (#12106): a sample whose recovery state went from true to false
+    /// on the same postmaster as the sample before it. A timeline change alone is no promotion: a standby that follows the promoted primary onto its new
+    /// timeline is still in recovery, a server re-pointed to another instance has another postmaster start time, and a rewind can move the id backwards.
+    /// A NULL on either side is no evidence, so a sample written before V377 or by a login without EXECUTE on <c>pg_control_checkpoint()</c> never lists one.
+    /// The new timeline id comes from the first sample at or after the promotion, on the same postmaster, whose id differs from the one before it (the
+    /// server keeps the old id in <c>pg_control_checkpoint()</c> until the next checkpoint finishes), so one promotion is one entry. This is a read of its
+    /// own and is not a restart: the Instance Restarted alert reads <see cref="PgRestartsSql"/>, so a promotion, which moves no postmaster start time, never
+    /// fires it. The first row of the window has no predecessor in it, the same edge the restart list has. <c>$1</c> server_id, <c>$4</c> row cap.
+    /// </summary>
+    public const string PgStoredPromotionsSql = """
+        SELECT s.collection_time, s.previous_sample, s.previous_timeline,
+               (SELECT n.timeline_id
+                FROM pg_write_stats AS n
+                WHERE n.server_id = $1
+                AND   n.collection_time >= s.collection_time
+                AND   n.collection_time <= $3
+                AND   n.postmaster_start_time = s.postmaster_start_time
+                AND   n.timeline_id IS NOT NULL
+                AND   n.timeline_id <> s.previous_timeline
+                ORDER BY n.collection_time
+                LIMIT 1) AS timeline_id,
+               s.previous_in_recovery, s.in_recovery
+        FROM (
+            SELECT
+                collection_time,
+                postmaster_start_time,
+                in_recovery,
+                LAG(timeline_id)            OVER series AS previous_timeline,
+                LAG(in_recovery)            OVER series AS previous_in_recovery,
+                LAG(collection_time)        OVER series AS previous_sample,
+                LAG(postmaster_start_time)  OVER series AS previous_start
+            FROM pg_write_stats
+            WHERE server_id = $1
+            AND   collection_time >= $2
+            AND   collection_time <= $3
+            WINDOW series AS (ORDER BY collection_time)
+        ) AS s
+        WHERE s.previous_sample IS NOT NULL
+        AND   s.previous_in_recovery IS TRUE
+        AND   s.in_recovery IS FALSE
+        AND   s.postmaster_start_time = s.previous_start
+        ORDER BY s.collection_time DESC
+        LIMIT $4
+        """;
+
+    /// <summary>The promotions the stored samples of the window hold, newest first, at most <paramref name="limit"/> (#12106).</summary>
+    public static async Task<List<PgStoredPromotionRow>> GetPgStoredPromotionsAsync(
+        NpgsqlDataSource postgres, int serverId, DateTime startUtc, DateTime endUtc, int limit,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(postgres);
+
+        await using var command = postgres.CreateCommand(PgStoredPromotionsSql);
+        command.CommandTimeout = StorageCommandDeadlines.McpReadSeconds;
+        command.Parameters.AddWithValue(serverId);
+        command.Parameters.AddWithValue(DateTime.SpecifyKind(startUtc, DateTimeKind.Unspecified));
+        command.Parameters.AddWithValue(DateTime.SpecifyKind(endUtc, DateTimeKind.Unspecified));
+        command.Parameters.AddWithValue(limit);
+
+        var rows = new List<PgStoredPromotionRow>();
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            rows.Add(new PgStoredPromotionRow(
+                DateTime.SpecifyKind(reader.GetDateTime(0), DateTimeKind.Utc),
+                DateTime.SpecifyKind(reader.GetDateTime(1), DateTimeKind.Utc),
+                reader.IsDBNull(2) ? null : reader.GetInt32(2),
+                reader.IsDBNull(3) ? null : reader.GetInt32(3),
+                reader.IsDBNull(4) ? null : reader.GetBoolean(4),
+                reader.IsDBNull(5) ? null : reader.GetBoolean(5)));
+        }
+
+        return rows;
+    }
+
     /// <summary>The lifecycle log lines (#12098) between <c>$2</c> and <c>$3</c>, oldest first, which name why a restart happened. <c>$1</c> server_id.</summary>
     public const string PgRestartCauseLinesSql = """
         SELECT DISTINCT ON (e.raw_line_hash) e.occurred_at, e.message

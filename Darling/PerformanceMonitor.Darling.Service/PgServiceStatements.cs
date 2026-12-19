@@ -33,6 +33,7 @@ internal static class PgServiceStatements
         PgLogFormatCapability.ErrorVerbositySql,
         PgReadBinaryFileCapability.ProbeSql,
         PgCurrentLogFileCapability.ProbeSql,
+        PgControlCheckpointCapability.ProbeSql,
         DarlingCollectorRunner.LogTimezoneReadSql,
         DarlingCollectorRunner.PgExtensionSchemasSql,
         DarlingServerConnector.PostgresDetectionQueryText,
