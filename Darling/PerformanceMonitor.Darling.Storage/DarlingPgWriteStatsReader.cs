@@ -1,4 +1,4 @@
-﻿/*
+/*
  * Copyright (c) 2026 Erik Darling, Darling Data LLC
  *
  * This file is part of the SQL Server Performance Monitor.
@@ -269,7 +269,7 @@ public static class DarlingPgWriteStatsReader
             WINDOW series AS (ORDER BY collection_time)
         ) AS s
         WHERE s.previous_sample IS NOT NULL
-        AND   (   (s.timeline_id IS NOT NULL AND s.previous_timeline IS NOT NULL AND s.timeline_id = s.previous_timeline)
+        AND   (   (s.timeline_id IS NOT NULL AND s.previous_timeline IS NOT NULL AND s.timeline_id <> s.previous_timeline)
                OR (s.previous_in_recovery IS TRUE AND s.in_recovery IS FALSE))
         ORDER BY s.collection_time DESC
         LIMIT $4
