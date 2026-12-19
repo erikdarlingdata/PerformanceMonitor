@@ -85,6 +85,24 @@ public partial class DuckDbFactCollector
     /// <summary>A test seam: true sends every compare to the keyed read, for the tests that read the keyed read's holds.</summary>
     internal bool PlanRegressionByDaysOffForTests { get; set; }
 
+    /// <summary>A test seam (#9994): runs after each hold of the read by day with its kind, its time, the rows it returned and the rows it was priced for.</summary>
+    internal Action<(string Kind, TimeSpan Held, long Rows, long Priced)>? HoldTimingForTests { get; set; }
+
+    /// <summary>A test seam (#9994 experiment): an extra predicate on the interval read, to price a read of fewer rows.</summary>
+    internal string? DayRangeExtraForTests { get; set; }
+
+    /// <summary>A test seam (#9994 experiment): runs the narrow pass for queries with two plans or more in each hold and reports its count and time.</summary>
+    internal Action<long, TimeSpan>? DayPrePassForTests { get; set; }
+
+    /// <summary>A test seam (#9994 experiment): the threads of the day files' one read (1 when null).</summary>
+    internal static int? DayFileSumsThreadsForTests { get; set; }
+
+    /// <summary>A test seam (#9994): the time of each step of the read by day outside its holds.</summary>
+    internal Action<(string Name, TimeSpan Elapsed)>? StepTimingForTests { get; set; }
+
+    /// <summary>A test seam (#9994): the statement times of the last read by day that answered.</summary>
+    internal PlanRegressionStatementTime LastByDaysTimeForTests { get; private set; }
+
     /// <summary>A test seam: the holds the last read by day took when it answered.</summary>
     internal int PlanRegressionDayHoldsForTests { get; private set; }
 
@@ -122,6 +140,14 @@ public partial class DuckDbFactCollector
         long longestRows = 0;
         var longestKind = "none";
         var started = Stopwatch.GetTimestamp();
+        var stepFrom = started;
+        void Step(string name)
+        {
+            var at = Stopwatch.GetTimestamp();
+            StepTimingForTests?.Invoke((name, Stopwatch.GetElapsedTime(stepFrom, at)));
+            stepFrom = at;
+        }
+
         var daysFromFiles = 0;
         var daysAsIntervals = 0;
         var windowCount = firstScan == secondScan ? 1 : 2;
@@ -159,6 +185,7 @@ public partial class DuckDbFactCollector
 
             if (unmatched.Count > 0) throw new DayReadDeclined("a source has no derived file");
             await QueryStoreDayMap.EnsureAsync(derivedPaths, token);
+            Step("day map");
             if (derivedPaths.Any(p => !QueryStoreDayMap.IsKept(p))) throw new DayReadDeclined("a derived file has no day map");
 
             var scans = new[] { firstScan, secondScan };
@@ -186,6 +213,7 @@ public partial class DuckDbFactCollector
                 }
             }
 
+            Step("hours of the derived files");
             var strings = PlanRegressionStore.State(duckDb);
             var generation = PlanRegressionStore.GenerationOf(strings);
             var holdNumber = 0;
@@ -217,6 +245,7 @@ public partial class DuckDbFactCollector
                     longestKind = inKind ?? kind;
                 }
 
+                HoldTimingForTests?.Invoke((inKind ?? kind, held, rows, pricedRows));
                 inKind = null;
                 inHeldFrom = 0;
                 holds++;
@@ -248,6 +277,7 @@ public partial class DuckDbFactCollector
             var hotPassingDays = new HashSet<DateOnly>();
             /* #11246: the time to here is the day map, the files' listing and their bounds, none of it under a lock. */
             time.DayFilesPrepare = Stopwatch.GetElapsedTime(started);
+            Step("day file listing and bounds");
             await HoldAsync("hot count", 0, async connection =>
             {
                 /* The listing above ran with no lock, and this hold's lock wait is the time an archive pass uses. The pass moves a day's last hot rows
@@ -378,6 +408,7 @@ GROUP BY 1";
                 }
 
                 time.DayFileSums = Stopwatch.GetElapsedTime(sumsStarted);
+                Step("day file sums and plan");
 
                 /* A day the windows leave wholly out has no hour to price. */
                 foreach (var hour in hourRows.Keys.Where(h => leftOutOfBoth.Contains(DateOnly.FromDateTime(h))).ToList()) hourRows.Remove(hour);
@@ -414,6 +445,7 @@ GROUP BY 1";
             }
 
             if (noHourRows > 0) await RunDayHoldAsync(new PlanRegressionDayHold(null, null, false, true, noHourRows));
+            Step("after the hot count and day plans");
             var sortedHours = hourRows.OrderBy(h => h.Key).ToList();
             var nextHour = 0;
             DateTime? holdFrom = null;
@@ -501,6 +533,8 @@ GROUP BY 1";
             var outside = Stopwatch.GetElapsedTime(started) - time.Wait - time.Statement;
             time.OutsideHolds = outside > TimeSpan.Zero ? outside : TimeSpan.Zero;
             PlanRegressionDayHoldsForTests = holds;
+            LastByDaysTimeForTests = time;
+            StepTimingForTests?.Invoke(("in all", Stopwatch.GetElapsedTime(started)));
             outcomeKnown = true;
             AppLogger.Info("DuckDbFactCollector", Line("answered by days"));
             return (result, time);
@@ -577,7 +611,7 @@ GROUP BY 1";
            the sum the merge gives, to the last bit. Several threads add partial sums and combine them, which changes the last bits (#11246). */
         using (var single = connection.CreateCommand())
         {
-            single.CommandText = "SET threads = 1";
+            single.CommandText = string.Create(CultureInfo.InvariantCulture, $"SET threads = {DayFileSumsThreadsForTests ?? 1}");
             await single.ExecuteNonQueryAsync(token);
         }
 
@@ -752,7 +786,33 @@ GROUP BY win, database_name, query_id, replica_role, w.query_hash, plan_id, w.qu
 
                 var skip0 = LeftOutOf(leftOut[0]);
                 var skip1 = LeftOutOf(leftOut[1]);
-                var text = DayIvSql(string.Join(" OR ", ranges.Select(r => $"({r})")), start0, end0, start1, end1, low, high, skip0, skip1)
+                var rangeText = string.Join(" OR ", ranges.Select(r => $"({r})"));
+                if (DayRangeExtraForTests is { } extra) rangeText = $"({rangeText}) AND ({extra})";
+                if (DayPrePassForTests is { } prePass)
+                {
+                    /* #9994 experiment: the narrow pass that finds the queries with two plans or more, over this hold's range. */
+                    try
+                    {
+                    var timed = Stopwatch.GetTimestamp();
+                    var preText = $"SELECT count(*)::BIGINT FROM (SELECT 1 FROM v_query_store_stats WHERE server_id = $1 AND execution_type_desc = 'Regular' AND ({rangeText}) /*SEC*/ GROUP BY database_name, query_id, replica_role HAVING count(DISTINCT query_plan_hash) >= 2)"
+                        .Replace("v_query_store_stats", QueryStoreReducedSource.Marker, StringComparison.Ordinal);
+                    using var pre = connection.CreateCommand();
+                    pre.Parameters.Add(new DuckDBParameter { Value = context.ServerId });
+                    foreach (var value in values.Values) pre.Parameters.Add(new DuckDBParameter { Value = value });
+                    preText = SecondaryReplicaScope.Apply(preText, pre, context, "PLAN_REGRESSION", "database_name", 2 + values.Values.Count);
+                    preText = source.Apply(pre, preText);
+                    pre.CommandText = plan.Apply(preText, both.ScanStart);
+                    var multi = Convert.ToInt64(await pre.ExecuteScalarAsync(token), CultureInfo.InvariantCulture);
+                    prePass(multi, Stopwatch.GetElapsedTime(timed));
+                    }
+                    catch (Exception ex) when (ex is not OperationCanceledException)
+                    {
+                        var msg = ex.Message.Replace('\n', ' ').Replace('\r', ' ');
+                        StepTimingForTests?.Invoke(("prepass error " + msg[..Math.Min(170, msg.Length)], TimeSpan.Zero));
+                    }
+                }
+
+                var text = DayIvSql(rangeText, start0, end0, start1, end1, low, high, skip0, skip1)
                     .Replace("v_query_store_stats", QueryStoreReducedSource.Marker, StringComparison.Ordinal);
                 using (var cmd = connection.CreateCommand())
                 {
