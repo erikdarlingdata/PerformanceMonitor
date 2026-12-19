@@ -23,6 +23,7 @@ namespace Darling.Tests;
 /// <summary>
 /// #12186: every real mount of a self-hosted target's host is graded, not only the one that holds the data directory. The pure arms plant a mount list, the
 /// live ones plant <c>pg_host_stats</c> and <c>pg_disk_usage</c> rows and read the facts through the collector, so the stored shape is what is read.
+/// #1776 own-store: the live tests mint their own database through <c>ScratchPostgres</c>, so they do not race the shared store.
 /// </summary>
 public sealed class PgHostMountLowTests
 {
