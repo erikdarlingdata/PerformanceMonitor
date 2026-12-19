@@ -1310,32 +1310,32 @@ export const POSTGRES_TABS = [
       /* #12100: the host's own CPU, memory, load and data-directory free space for a self-hosted server, through the optional system_stats
          extension. Where the extension is not installed the read answers precondition and its message names CREATE EXTENSION system_stats, which the
          panel shows. An Aurora target answers not collected (the platform does not allow the extension) and the two panels are not drawn. */
-      stat(
-        "Host",
-        "get_pg_host_stats",
-        { server, hours: ctx.hours },
-        PG_HOST_STATS,
-        ctx.label + ", self-hosted PostgreSQL through the system_stats extension",
-        2,
-        "No host snapshot in this window. The pg_host_stats collector reads the system_stats extension: run CREATE EXTENSION system_stats in the database the collector connects to, then GRANT monitor_system_stats TO the monitoring login. An Aurora cluster does not allow the extension.",
-        { hideWhenNotCollected: true }
-      ),
-      linePanel(
-        "Host CPU and Memory",
-        "get_pg_host_stats",
-        { server, hours: ctx.hours },
-        "series",
-        "at",
-        PG_HOST_SERIES,
+      ...fanout("get_pg_host_stats", { server, hours: ctx.hours }, [
         {
+          title: "Host",
+          subtitle: ctx.label + ", self-hosted PostgreSQL through the system_stats extension",
+          viz: "stat",
+          stats: PG_HOST_STATS,
+          span: 2,
+          emptyText:
+            "No host snapshot in this window. The pg_host_stats collector reads the system_stats extension: run CREATE EXTENSION system_stats in the database the collector connects to, then GRANT monitor_system_stats TO the monitoring login. An Aurora cluster does not allow the extension.",
+          hideWhenNotCollected: true,
+        },
+        {
+          title: "Host CPU and Memory",
           subtitle: ctx.label + ", CPU is a short sample at each collection, not an average",
+          viz: "line",
+          rowsKey: "series",
+          xKey: "at",
+          series: PG_HOST_SERIES,
           format: "pct",
           unit: "%",
+          span: 2,
           emptyText: "No host snapshot in this window. This needs the system_stats extension: run CREATE EXTENSION system_stats.",
           hideWhenNotCollected: true,
           atTime: false,
-        }
-      ),
+        },
+      ]),
       momentStat(
         "xmin Horizon",
         "get_pg_xmin_horizon",
