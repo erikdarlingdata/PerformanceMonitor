@@ -51,7 +51,7 @@ public sealed class DarlingMcpPgWraparoundTablesTools
         "r" => "table",
         "t" => "toast",
         "m" => "materialized_view",
-        _ => relkind ?? "unknown",
+        _ => relkind ?? "other",
     };
 
     [DarlingToolAccess(ToolAccess.Read)]
