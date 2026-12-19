@@ -517,7 +517,7 @@ public sealed class ViewerSchemaVersionGateTests
             RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Viewer", "MainWindow.xaml.cs"));
         var gate = System.Text.RegularExpressions.Regex.Match(
             main,
-            @"version < ViewerDataService\.RequiredStoreSchemaVersion\)\s*\{.*?ShowConnectionFailure\(.*?\);\s*return;\s*\}",
+            @"ViewerDataService\.StoreIsBehind\(storeRead, ViewerDataService\.RequiredStoreSchemaVersion\)[^{]*\{.*?ShowConnectionFailure\(.*?\);\s*return;\s*\}",
             System.Text.RegularExpressions.RegexOptions.Singleline);
         Assert.True(gate.Success, "MainWindow no longer refuses a store below the required version at connect");
 
