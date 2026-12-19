@@ -256,6 +256,16 @@ export const PG_COLUMN_STATS_COLUMNS = [
 
 /* #12052: the fullest sequences first, as the read returns them. percent_used and the band lead because they are the question, days_to_exhaustion
    follows because it is the rate-based answer and is blank with one capture. */
+/* #12096, #12097: the stored snapshots behind get_pg_disk_usage's archiving and disk figures. */
+export const PG_DISK_USAGE_COLUMNS = [
+  { key: "captured_at", label: "Captured" },
+  { key: "failed_count", label: "Archive Failures" },
+  { key: "archive_ready_files", label: "Files Waiting" },
+  { key: "wal_dir_bytes", label: "pg_wal Bytes" },
+  { key: "temp_dir_bytes", label: "Temp Bytes" },
+  { key: "log_dir_bytes", label: "Log Dir Bytes" },
+];
+
 export const PG_SEQUENCE_CAPACITY_COLUMNS = [
   { key: "database", label: "Database" },
   { key: "sequence", label: "Sequence" },

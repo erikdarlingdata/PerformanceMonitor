@@ -81,7 +81,7 @@ WITH priv AS
         coalesce(pg_catalog.has_function_privilege(pg_catalog.to_regprocedure('pg_catalog.pg_ls_tmpdir()')::oid, 'EXECUTE'), false)          AS can_tmp,
         coalesce(pg_catalog.has_function_privilege(pg_catalog.to_regprocedure('pg_catalog.pg_ls_logdir()')::oid, 'EXECUTE'), false)          AS can_log,
         pg_catalog.pg_has_role(current_user, 'pg_read_all_stats', 'USAGE')                                                                  AS can_tablespaces,
-        pg_catalog.current_setting('logging_collector') = 'on'                                                                              AS logging_on
+        (pg_catalog.current_setting('logging_collector') = 'on' AND pg_catalog.current_setting('log_directory') <> '')                       AS logging_on
 )
 SELECT
     pg_catalog.current_setting('archive_mode')::text                                                        AS archive_mode,
