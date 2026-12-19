@@ -2741,7 +2741,7 @@ public partial class RemoteCollectorService
                the same key (DuckDbInitializer's own rule). No cancelable write-lock overload exists, so
                this blocks like the class's other non-UI, best-effort writers — the whole call is already
                caught and logged as non-fatal below. */
-            using var writeLock = _duckDb.AcquireWriteLock();
+            /* TEMP revert proof */
             using var conn = _duckDb.CreateConnection();
             await conn.OpenAsync(cancellationToken);
             foreach (var entry in state)
