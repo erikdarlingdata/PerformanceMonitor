@@ -2906,8 +2906,8 @@ public sealed class PgLogEventsLivePostgresTests
             await WriteAsync(postgres, events, ct);
 
             var everything = await DarlingMcpPgLogEventTools.GetPgLogEvents(postgres, ServerName, 1, null, null, 100);
-            JsonAssert.Contains("\"events_returned\": 15", everything);
-            JsonAssert.Contains("\"total_events\": 15", everything);
+            JsonAssert.Contains("\"events_returned\": 16", everything);
+            JsonAssert.Contains("\"total_events\": 16", everything);
             JsonAssert.Contains("\"truncated\": false", everything);
             JsonAssert.Contains("\"times_seen\": 2", everything);
             /* #3944, through the real table and the real tool: the prose comes back as PostgreSQL wrote it except
@@ -2926,10 +2926,10 @@ public sealed class PgLogEventsLivePostgresTests
             Assert.DoesNotContain("gift", everything, StringComparison.Ordinal);
 
             /* The boundary pair: limit = N-1 truncated, limit = N not; total_events is the window either way. */
-            var cut = await DarlingMcpPgLogEventTools.GetPgLogEvents(postgres, ServerName, 1, null, null, 14);
-            JsonAssert.Contains("\"events_returned\": 14", cut);
+            var cut = await DarlingMcpPgLogEventTools.GetPgLogEvents(postgres, ServerName, 1, null, null, 15);
+            JsonAssert.Contains("\"events_returned\": 15", cut);
             JsonAssert.Contains("\"truncated\": true", cut);
-            JsonAssert.Contains("\"total_events\": 15", cut);
+            JsonAssert.Contains("\"total_events\": 16", cut);
 
             var errors = await DarlingMcpPgLogEventTools.GetPgLogEvents(postgres, ServerName, 1, null, "WARNING", 100);
             JsonAssert.Contains("\"events_returned\": 5", errors);
