@@ -172,7 +172,8 @@ public static class DarlingPgWaitSamplingReader
             END AS sample_count,
             e.profile_period_ms,
             e.backend_count,
-            (n.sample_count < o.sample_count) AS counter_reset,
+            /* Against the series' OWN oldest reading, not the starting base: a series first seen mid-window starts from 0, which nothing falls below. */
+            (n.sample_count < e.oldest_sample_count) AS counter_reset,
             e.collection_time,
             SUM(CASE WHEN n.sample_count < o.sample_count
                      THEN n.sample_count

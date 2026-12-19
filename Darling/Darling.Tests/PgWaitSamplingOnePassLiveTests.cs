@@ -73,8 +73,9 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)", connection);
         await AddSampleAsync(connection, ct, "IO", "DataFileRead", 1, Start.AddMinutes(20), 160, 20, 3);
         await AddSampleAsync(connection, ct, "IO", "DataFileRead", 1, End.AddMinutes(5), 99_999, 10, 9);
 
-        /* A NULL query id is a series of its own: delta 80. */
-        await AddSampleAsync(connection, ct, "Lock", "relation", null, Start.AddMinutes(1), 10, 10, 1);
+        /* A NULL query id is a series of its own: delta 80. Its first reading is in the window's first collection (#12055: a series first seen LATER starts
+           from nothing and counts in full, which PgStatementWaitsDrilldownLiveTests covers). */
+        await AddSampleAsync(connection, ct, "Lock", "relation", null, Start, 10, 10, 1);
         await AddSampleAsync(connection, ct, "Lock", "relation", null, Start.AddMinutes(30), 90, 30, 4);
 
         /* The counter went backwards: the newest value (40) is used whole and the row says it was reset. */
@@ -89,7 +90,7 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)", connection);
         /* Its only sample sits exactly on the start edge: an oldest reading with no sample after the edge to difference it against. */
         await AddSampleAsync(connection, ct, "Client", "ClientRead", 4, Start, 500, 10, 1);
 
-        await AddSampleAsync(connection, ct, "CPU", "Running", 5, Start.AddMinutes(4), 20, 10, 1);
+        await AddSampleAsync(connection, ct, "CPU", "Running", 5, Start, 20, 10, 1);
         await AddSampleAsync(connection, ct, "CPU", "Running", 5, Start.AddMinutes(45), 45, 10, 6);
 
         /* The largest delta in the window, ranked last because it is the generic Extension wait. */
