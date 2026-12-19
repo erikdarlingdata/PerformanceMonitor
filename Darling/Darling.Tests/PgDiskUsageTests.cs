@@ -11,6 +11,7 @@ using System.Collections.Generic;
 using System.Data;
 using System.IO;
 using System.Linq;
+using System.Runtime.InteropServices;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
@@ -308,6 +309,10 @@ public sealed class PgDiskUsageLiveTests
     {
         var connectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
         Assert.SkipWhen(string.IsNullOrEmpty(connectionString), "Set DARLING_TEST_PG to run the disk usage live tests.");
+        /* On the Windows PostgreSQL the test cluster runs, a tablespace is a junction point that the server cannot stat: every size read of the cluster then fails with
+           "could not stat file pg_tblspc/<oid>: Invalid argument", and the tablespace cannot be dropped, so it would break every later live class on that cluster. */
+        Assert.SkipWhen(RuntimeInformation.IsOSPlatform(OSPlatform.Windows),
+            "A tablespace on the Windows PostgreSQL cannot be stat'ed (pg_tblspc junction, Invalid argument) or dropped, and would break the shared test cluster. Runs where the server is not Windows.");
         var ct = TestContext.Current.CancellationToken;
         await using var scratch = await ScratchPostgres.CreateAsync(connectionString!, ct, plainPostgres: true);
         await using var connection = new NpgsqlConnection(scratch.ConnectionString);
@@ -348,16 +353,10 @@ public sealed class PgDiskUsageLiveTests
 
             var supplemental = PgDiskUsageCollector.Instance.BuildSupplementalQuery(context);
             Assert.NotNull(supplemental);
-            try
+            await using (var tablespaceCommand = new NpgsqlCommand(supplemental.Text, connection))
+            await using (var tablespaceReader = await tablespaceCommand.ExecuteReaderAsync(ct))
             {
-                await using var tablespaceCommand = new NpgsqlCommand(supplemental.Text, connection);
-                await using var tablespaceReader = await tablespaceCommand.ExecuteReaderAsync(ct);
                 await PgDiskUsageCollector.Instance.ApplySupplementalAsync(rows, tablespaceReader, context, ct);
-            }
-            catch (PostgresException ex) when (ex.SqlState == "XX000" && ex.MessageText.Contains("could not stat file", StringComparison.Ordinal))
-            {
-                /* A PostgreSQL for Windows whose stat() cannot follow a tablespace's junction point cannot size any tablespace, so the statement has nothing to return here. */
-                Assert.Skip($"This server cannot size a tablespace ({ex.MessageText}), so the location arm cannot be read back.");
             }
 
             var row = Assert.Single(rows);
