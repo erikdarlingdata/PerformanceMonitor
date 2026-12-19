@@ -27,6 +27,7 @@ namespace PerformanceMonitor.Darling.Tests;
 /// dispatch (an empty store, a store whose collector recorded a missing extension, a store with one snapshot), and the Viewer's grid rows are the
 /// mapping of a stored row.
 /// </summary>
+/* #1776 own-store: each live test mints its own scratch database through ScratchPostgres. */
 public sealed class PgHostStatsPanelTests
 {
     private static string RequireLivePostgres()
