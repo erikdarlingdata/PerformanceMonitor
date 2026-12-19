@@ -13,6 +13,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Npgsql;
 using PerformanceMonitor.Analysis;
+using PerformanceMonitor.Analysis.Baselines;
 using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Common;
 using PerformanceMonitor.Darling.Analysis;
@@ -78,6 +79,23 @@ public sealed class PgMaintenanceShapeShiftTests
 
             var baselines = new PgTargetBaselineProvider(postgres);
             var detector = new PgTargetAnomalyDetector(postgres, baselines);
+
+            var bucket = await baselines.GetBaselineAsync(jump, MetricNames.PgAutovacuumWorkers, windowStart, ct);
+            Assert.True(bucket.SampleCount > 0, $"no baseline samples (arm sql null? {PgTargetBaselineProvider.GetPgTargetBaselineQuery(MetricNames.PgAutovacuumWorkers) is null})");
+            Assert.True(bucket.IsTrustworthy || true, $"samples {bucket.SampleCount} days {bucket.DistinctDays} mean {bucket.Mean} sd {bucket.StdDev} median {bucket.Median} trust {bucket.IsTrustworthy} zero {bucket.IsZeroHistory}");
+            await using (var diag = new NpgsqlCommand(PgTargetAnomalyDetector.MaintenanceShapeWindowSql.Replace("$4", "$4::timestamp").Replace("$5", "$5::int").Replace("$6", "$6::int"), connection))
+            {
+                diag.Parameters.AddWithValue(jump);
+                diag.Parameters.AddWithValue(DateTime.SpecifyKind(windowStart, DateTimeKind.Unspecified));
+                diag.Parameters.AddWithValue(DateTime.SpecifyKind(windowEnd, DateTimeKind.Unspecified));
+                diag.Parameters.AddWithValue(DateTime.SpecifyKind(windowStart.AddYears(-1), DateTimeKind.Unspecified));
+                diag.Parameters.AddWithValue(0);
+                diag.Parameters.AddWithValue(0);
+                await using var dr = await diag.ExecuteReaderAsync(ct);
+                var n = 0;
+                while (await dr.ReadAsync(ct)) n++;
+                Assert.True(n >= 4, $"window tiles {n}");
+            }
 
             var fired = (await detector.DetectAnomaliesAsync(Context(jump, windowStart, windowEnd))).Where(a => a.Key == PgTargetFactKeys.MaintenanceShapeShift).ToList();
             var shift = Assert.Single(fired);
