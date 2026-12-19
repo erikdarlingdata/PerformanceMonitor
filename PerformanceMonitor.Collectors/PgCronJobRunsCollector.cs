@@ -20,8 +20,10 @@ namespace PerformanceMonitor.Collectors;
 /// <c>cron.job_run_details</c>, which nothing read until now. Two kinds of row land in one table, told apart by <c>run_id</c>:
 ///
 /// <para><b>A job row</b> (<c>run_id</c> NULL) is the job as <c>cron.job</c> lists it now: id, name, schedule, the database it runs in, the role it
-/// runs as and whether it is active. One per job per run of the collector, so the newest capture is the current job list and a job that was
-/// unscheduled drops out of it. <b>A run row</b> carries those job columns again and the outcome of one finished run: status, a bounded first line of
+/// runs as and whether it is active. #12116: a job's row is stored when its definition differs from the newest stored row of that job, or when that
+/// row is <see cref="JobHeartbeat"/> old or more, not on every run (a job definition changes rarely, and a row per job every five minutes was most of
+/// the table). The current job list is the newest stored row of each job at or before the moment asked, and a job that was unscheduled stops being
+/// listed once its newest row is older than <see cref="JobListLookback"/>. <b>A run row</b> carries those job columns again and the outcome of one finished run: status, a bounded first line of
 /// the return message, start and end time.</para>
 ///
 /// <para><b>The command text is never read.</b> <c>cron.job.command</c> is the statement the job runs and can hold literals, so the query does not
@@ -57,6 +59,16 @@ public sealed class PgCronJobRunsCollector : PostgresCollectorDefinitionBase<PgC
 
     /// <summary>The most finished runs one collection reads. A backlog older than this is read on the following runs, oldest first.</summary>
     public const int MaxRunsPerCollection = 1000;
+
+    /// <summary>#12116: how old the newest stored row of a job may get before the collector stores it again whether or not its definition changed.</summary>
+    public static readonly TimeSpan JobHeartbeat = TimeSpan.FromHours(1);
+
+    /// <summary>
+    /// #12116: how far before a moment the job list looks for a job's newest row: the heartbeat, plus two collection intervals of the default schedule (the
+    /// heartbeat is stored by the first run at or past it, which can be one interval late, and a second interval covers run-to-run timing). A job
+    /// removed from <c>cron.job</c> writes no more rows, so it stops being listed this long after its last one.
+    /// </summary>
+    public static readonly TimeSpan JobListLookback = JobHeartbeat + TimeSpan.FromMinutes(10);
 
     /// <summary>How far back the first collection of a server reads, and a collection whose high-water mark could not be read.</summary>
     public static readonly TimeSpan FirstCollectionWindow = TimeSpan.FromHours(24);

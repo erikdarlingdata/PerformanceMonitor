@@ -11,12 +11,13 @@ using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
 using Npgsql;
+using PerformanceMonitor.Collectors;
 
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
 /// #12103: the stored pg_cron jobs and their runs, read from <c>collect.pg_cron_job_runs</c> for <c>get_pg_cron_jobs</c> and the pg_cron job failure alert. A job row
-/// (<c>run_id</c> NULL) is the job list as of one capture and a run row is one finished run. A run can be stored twice when a collection's high-water mark could not be
+/// (<c>run_id</c> NULL) is a job's definition as of one capture, stored when it changes and hourly (#12116), and a run row is one finished run. A run can be stored twice when a collection's high-water mark could not be
 /// read, so every read takes the newest copy of each (job, run).
 /// </summary>
 public static class DarlingPgCronJobReader
@@ -29,9 +30,12 @@ public static class DarlingPgCronJobReader
         long? LastRunId, string? LastRunStatus, DateTime? LastRunStart, DateTime? LastRunEnd, string? LastRunMessage,
         DateTime? LastFailureEnd, string? LastFailureMessage, DateTime? JobListCapturedAt);
 
-    /* One row per job: the newest job list in the window (a capture that holds no run), joined to the aggregates of the finished runs whose end falls in the
-       window. A job with runs and no entry in the job list (it was unscheduled) keeps its row with in_job_list false, taking its name and schedule from its newest run.
-       NULL job metadata on a run (cron.job had no row at collection) leaves the job list's values. $1 server_id, $2 window start, $3 window end. */
+    /* One row per job: the job's newest stored job row (a row that holds no run) at or before the window end, joined to the aggregates of the finished runs whose
+       end falls in the window. #12116: the collector stores a job's row when its definition changes and once an hour, so the job list of a past window is each job's
+       newest row at or before the window end, not the newest capture inside the window. A job removed from cron.job writes no more rows, so it is listed until its
+       newest row is older than the heartbeat plus the grace ($4 minutes, PgCronJobRunsCollector.JobListLookback) before the window end, and not after. A job with runs
+       and no entry in the job list (it was unscheduled) keeps its row with in_job_list false, taking its name and schedule from its newest run.
+       NULL job metadata on a run (cron.job had no row at collection) leaves the job list's values. $1 server_id, $2 window start, $3 window end, $4 lookback minutes. */
     public const string CronJobsSql = """
         WITH runs AS (
             SELECT DISTINCT ON (job_id, run_id)
@@ -45,21 +49,15 @@ public static class DarlingPgCronJobReader
             AND   collection_time > $2 - interval '5 minutes'
             ORDER BY job_id, run_id, collection_time DESC
         ),
-        newest AS MATERIALIZED (
-            SELECT max(collection_time) AS captured_at
-            FROM pg_cron_job_runs
-            WHERE server_id = $1
-            AND   run_id IS NULL
-            AND   collection_time > $2
-            AND   collection_time <= $3
-        ),
         listed AS (
-            SELECT c.job_id, c.database_name, c.job_name, c.schedule, c.job_database, c.job_username, c.active, n.captured_at
+            SELECT DISTINCT ON (c.job_id)
+                   c.job_id, c.database_name, c.job_name, c.schedule, c.job_database, c.job_username, c.active, c.collection_time AS captured_at
             FROM pg_cron_job_runs AS c
-            JOIN newest AS n
-              ON n.captured_at = c.collection_time
             WHERE c.server_id = $1
             AND   c.run_id IS NULL
+            AND   c.collection_time > $3 - make_interval(mins => $4)
+            AND   c.collection_time <= $3
+            ORDER BY c.job_id, c.collection_time DESC
         ),
         agg AS (
             SELECT job_id,
@@ -108,8 +106,7 @@ public static class DarlingPgCronJobReader
 
     /* #12103: the runs CTEs also bound collection_time from below, by the window start less 5 minutes. A run row is stored after the run ended, so none is lost
        (the 5 minutes covers clock skew), and with no upper bound on collection_time. The index is (server_id, collection_time): an end_time filter alone reads every
-       stored row of the server on each pass, and the bound turns that into an index range. The newest CTE is MATERIALIZED because without table statistics the
-       planner estimates one job-list row and re-runs the aggregate per row, which on a freshly loaded table runs far past the statement timeout. */
+       stored row of the server on each pass, and the bound turns that into an index range. The job list is the same kind of range, bounded on both sides. */
     /* The failed runs of the alert's lookback, one row per job with the newest failure and how many failed. $1 server_id, $2 window start, $3 window end. */
     public const string CronFailuresSql = """
         WITH runs AS (
@@ -175,6 +172,7 @@ public static class DarlingPgCronJobReader
         /* Unspecified at the bind, as every read of a naive timestamp column here does: a Utc kind infers timestamptz and slides the window east of UTC. */
         command.Parameters.AddWithValue(DateTime.SpecifyKind(startUtc, DateTimeKind.Unspecified));
         command.Parameters.AddWithValue(DateTime.SpecifyKind(endUtc, DateTimeKind.Unspecified));
+        command.Parameters.AddWithValue((int)PgCronJobRunsCollector.JobListLookback.TotalMinutes);
 
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         while (await reader.ReadAsync(cancellationToken))

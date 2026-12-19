@@ -136,6 +136,21 @@ public sealed partial class DarlingCollectorRunner
             return 0;
         }
 
+        /* #12116: pg_cron job rows are stored when a job's definition differs from its newest stored row, or that row is an
+           hour old or more. Run rows always pass. Before the #3099 retry loop, so a re-attempt reuses the decision. */
+        if (string.Equals(definition.Name, PgCronJobRunsCollector.Instance.Name, StringComparison.Ordinal)
+            && (object)rows is List<PgCronJobRunsCollector.Row> cronRows)
+        {
+            var cronKept = await PgCronJobChangeGate.FilterAsync(
+                pgConnection, server.ServerId, cronRows, DateTime.UtcNow, CommandTimeoutSeconds, cancellationToken);
+            if (cronKept.Count == 0)
+            {
+                return 0;
+            }
+
+            rows = (List<TRow>)(object)cronKept;
+        }
+
         /* A deadlock both of an Azure master registration's reads return is stored once: read the batch's
            own identities (time and full graph text) back from the store ONCE, here, before the #3099 retry
            loop below, and keep only the rows it does not already hold. A start-phase re-attempt reuses this
