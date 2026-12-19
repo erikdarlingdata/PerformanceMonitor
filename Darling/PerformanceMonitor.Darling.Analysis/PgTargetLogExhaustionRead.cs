@@ -40,7 +40,7 @@ WITH in_window AS (
     AND   e.occurred_at > $2
     AND   e.occurred_at <= $3
     AND   e.collection_time >= $2
-    AND   e.family = 'error'
+    AND   e.family = 'error_off'
     AND   e.raw_line_hash IS NOT NULL
     ORDER BY e.raw_line_hash, e.collection_time
 ),
