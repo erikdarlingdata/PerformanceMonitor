@@ -130,8 +130,16 @@ public sealed class PgPlanCaptureCollector : PostgresCollectorDefinitionBase<PgP
        PgNoStderrLogFileException, and the two arms are mutually exclusive by construction (one needs the
        setting off, the other needs it on). */
     /* The marker text the regexp anchors on, spliced as its own literal so the binary-route amplification
-       guard below (item 1, #4058) and the pattern's own literal stay ONE spelling. */
-    private const string PlanMarkerLiteral = "LOG:  duration: ";
+       guard below (item 1, #4058) and the pattern are built from the same constants. */
+    private const string PlanSeverityLiteral = "LOG:  ";
+    private const string PlanDurationLiteral = "duration: ";
+    private const string PlanMarkerLiteral = PlanSeverityLiteral + PlanDurationLiteral;
+
+    /* log_error_verbosity = verbose writes the SQLSTATE and ': ' after the severity (#12065). auto_explain
+       writes at LOG, whose SQLSTATE is always 00000, so the pattern accepts that fixed literal and nothing
+       wider. The binary-route pre-filter below passes a tail that holds either spelling. */
+    private const string PlanSqlStateLiteral = "00000: ";
+    private const string PlanMarkerVerboseLiteral = PlanSeverityLiteral + PlanSqlStateLiteral + PlanDurationLiteral;
 
     /* The block pattern both pg_read_file route statements splice (#7182): ONE spelling, so the two copies
        cannot drift apart, and the SAME pattern as PgPlanLogParser.s_planBlock (the RDS API route's) rather
@@ -150,7 +158,8 @@ public sealed class PgPlanCaptureCollector : PostgresCollectorDefinitionBase<PgP
     internal const string PlanBlockPatternSql =
         @"^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d(?:\.\d+)? "
         + @"(?:[^ [\n]+ (?:[^[\n]|\[local\])*\[\d+\]|[^ :\n]+:(?:[^[\n]|\[local\])*\[\d+\])"
-        + @"[ :](-?\d+) " + PlanMarkerLiteral + @"([0-9.]+) ms  plan:\s*\n((?:\t[^\n]*\n)+)";
+        + @"[ :](-?\d+) " + PlanSeverityLiteral + "(?:" + PlanSqlStateLiteral + ")?" + PlanDurationLiteral
+        + @"([0-9.]+) ms  plan:\s*\n((?:\t[^\n]*\n)+)";
 
     /* The csvlog twin of PlanMarkerLiteral (#4053 part b2): csvlog's own "message" field never carries the
        severity label — that is its own column — so a captured record's message reads "duration: N ms
@@ -296,6 +305,7 @@ FROM (
          '" + PlanBlockPatternSql + @"',
          'gn') WITH ORDINALITY AS mm(m, ord)
     WHERE pg_catalog.position(tail.body, '" + PlanMarkerLiteral + @"'::bytea) > 0
+       OR pg_catalog.position(tail.body, '" + PlanMarkerVerboseLiteral + @"'::bytea) > 0
     ORDER BY tail.part DESC, mm.ord DESC
     LIMIT " + MatchFetchLiteral + @"
 ) AS x

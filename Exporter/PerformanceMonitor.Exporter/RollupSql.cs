@@ -48,8 +48,12 @@ public enum RollupRuleKind
 /// cref="RollupRuleKind.CountFalse"/> and <see cref="RollupRuleKind.ArgMaxBy"/>, entries may be
 /// `"column=alias"` to pin an output name that doesn't follow the `<column>_<suffix>`
 /// convention; <see cref="RollupRuleKind.ArgMaxBy"/>'s first entry is the order column instead
-/// of a `column=alias` pair.</summary>
-public sealed record RollupRule(RollupRuleKind Kind, IReadOnlyList<string> Columns);
+/// of a `column=alias` pair.
+/// <paramref name="AbsentColumnType"/> marks a late-added rule (#12053): its columns are not required of the store's
+/// shape. <see cref="HourlyRollupExporter"/> adds the ones a store lacks to `raw` as NULL columns of this DuckDB type, so
+/// an Exporter run against a store that has not reached the schema version that added them still exports the table, with
+/// those columns NULL, instead of failing it.</summary>
+public sealed record RollupRule(RollupRuleKind Kind, IReadOnlyList<string> Columns, string? AbsentColumnType = null);
 
 /// <summary>
 /// One hourly rollup: the output table name, the source table it reads (informational --
@@ -91,8 +95,17 @@ public static class RollupSql
     /// </summary>
     private static string ArgMax(string target, string order) => $"(arg_max(struct_pack(v := {Q(target)}), {Q(order)})).v";
 
-    /// <summary>As <see cref="ArgMax"/>, for the row with the smallest <paramref name="order"/>.</summary>
-    private static string ArgMin(string target, string order) => $"(arg_min(struct_pack(v := {Q(target)}), {Q(order)})).v";
+    /// <summary>
+    /// As <see cref="ArgMax"/>, over the rows where <paramref name="target"/> is not NULL: the value at the latest row that
+    /// has one. A counter a collector fills on one capture in several (#12053) is NULL on most rows, so the hour's last row
+    /// would give a NULL `_last` most hours. For a column that is never NULL the filter drops nothing and the row is the same.
+    /// </summary>
+    private static string ArgMaxNonNull(string target, string order) =>
+        $"(arg_max(struct_pack(v := {Q(target)}), {Q(order)}) FILTER (WHERE {Q(target)} IS NOT NULL)).v";
+
+    /// <summary>As <see cref="ArgMaxNonNull"/>, for the earliest row that has a value.</summary>
+    private static string ArgMinNonNull(string target, string order) =>
+        $"(arg_min(struct_pack(v := {Q(target)}), {Q(order)}) FILTER (WHERE {Q(target)} IS NOT NULL)).v";
 
     /// <summary>Splits a `"column=alias"` entry. If there is no `=`, the column is its own alias.</summary>
     private static (string Column, string Alias) SplitAlias(string entry)
@@ -154,11 +167,13 @@ public static class RollupSql
             foreach (var c in counterColumns)
             {
                 // _db_: the step from the key's previous sample, on whichever side of the window start it lies.
-                extras.Add($"{Q(c)} - lag({Q(c)}) {over} AS {Q("_db_" + c)}");
+                // IGNORE NULLS (#12053): a counter a collector fills on only some captures has NULL between them, and the step is
+                // from the previous sample that carried it. For a counter that is never NULL it is the plain previous row.
+                extras.Add($"{Q(c)} - lag({Q(c)} IGNORE NULLS) {over} AS {Q("_db_" + c)}");
                 // _d_: the step counted inside the hour, only when the previous sample is a window row too.
                 extras.Add(inWindow is null
-                    ? $"{Q(c)} - lag({Q(c)}) {over} AS {Q("_d_" + c)}"
-                    : $"CASE WHEN lag({inWindow}) {over} THEN {Q(c)} - lag({Q(c)}) {over} END AS {Q("_d_" + c)}");
+                    ? $"{Q(c)} - lag({Q(c)} IGNORE NULLS) {over} AS {Q("_d_" + c)}"
+                    : $"CASE WHEN lag(CASE WHEN {Q(c)} IS NOT NULL THEN {inWindow} END IGNORE NULLS) {over} THEN {Q(c)} - lag({Q(c)} IGNORE NULLS) {over} END AS {Q("_d_" + c)}");
             }
 
             source = $"(SELECT *, {string.Join(", ", extras)} FROM raw)";
@@ -211,8 +226,8 @@ public static class RollupSql
 
         RollupRuleKind.Counter => rule.Columns.SelectMany(c => new[]
         {
-            $"{ArgMin(c, timeColumn)} AS {Q(c + "_first")}",
-            $"{ArgMax(c, timeColumn)} AS {Q(c + "_last")}",
+            $"{ArgMinNonNull(c, timeColumn)} AS {Q(c + "_first")}",
+            $"{ArgMaxNonNull(c, timeColumn)} AS {Q(c + "_last")}",
             // a drop (_d_c < 0) is a reset: count the post-reset value (c) instead of the negative step.
             $"sum(CASE WHEN {Q("_d_" + c)} >= 0 THEN {Q("_d_" + c)} WHEN {Q("_d_" + c)} < 0 THEN {Q(c)} END) AS {Q(c + "_delta_in_hour")}",
             // the same sum with the step from the previous hour's last sample into this hour counted too.
@@ -324,6 +339,12 @@ public static class RollupSql
                 Rules:
                 [
                     new(RollupRuleKind.Counter, ["xact_commit", "xact_rollback", "blks_read", "blks_hit", "temp_files", "temp_bytes", "deadlocks"]),
+                    // #12053 (V367): the collector fills these on one capture in fifteen minutes and writes NULL on the others, so each step
+                    // is taken between the key's filled samples (Build's lag skips NULLs), and a pre-14 server's session group stays NULL.
+                    // A store below that rung lacks them, and the export must still run there: AbsentColumnType makes them NULL columns.
+                    new(RollupRuleKind.Counter, ["conflicts", "checksum_failures", "tup_returned", "tup_fetched", "tup_inserted", "tup_updated", "tup_deleted"], AbsentColumnType: "BIGINT"),
+                    new(RollupRuleKind.Counter, ["session_time", "active_time", "idle_in_transaction_time"], AbsentColumnType: "DOUBLE"),
+                    new(RollupRuleKind.Counter, ["sessions", "sessions_abandoned", "sessions_fatal", "sessions_killed"], AbsentColumnType: "BIGINT"),
                     new(RollupRuleKind.Gauge, ["numbackends"]),
                     new(RollupRuleKind.Last, ["stats_reset"]),
                 ]),

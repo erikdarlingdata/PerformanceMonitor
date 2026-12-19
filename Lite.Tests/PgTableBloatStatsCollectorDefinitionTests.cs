@@ -285,7 +285,7 @@ public class PgTableBloatStatsCollectorDefinitionTests
     {
         var columns = PgTableBloatStatsCollector.Instance.PayloadColumns;
 
-        Assert.Equal(19, columns.Count);
+        Assert.Equal(27, columns.Count);
         Assert.Equal(
             new[]
             {
@@ -295,6 +295,8 @@ public class PgTableBloatStatsCollectorDefinitionTests
                 "estimated_tuple_bytes", "estimated_heap_pages", "fillfactor",
                 "bloat_bytes_estimate", "bloat_pct_estimate",
                 "estimate_unavailable", "alignment_bytes", "pgstattuple_available",
+                "seq_scan", "seq_tup_read", "idx_scan", "idx_tup_fetch",
+                "n_tup_ins", "n_tup_upd", "n_tup_del", "n_tup_hot_upd",
             },
             columns.Select(c => c.Name).ToArray());
 
@@ -307,6 +309,9 @@ public class PgTableBloatStatsCollectorDefinitionTests
         Assert.Equal(CollectorColumnType.Boolean, columns[16].Type);     // estimate_unavailable
         Assert.Equal(CollectorColumnType.Integer, columns[17].Type);     // alignment_bytes
         Assert.Equal(CollectorColumnType.Boolean, columns[18].Type);     // pgstattuple_available
+        Assert.Equal(CollectorColumnType.BigInt, columns[19].Type);      // seq_scan (V367, #12051), first of eight appended
+        Assert.Equal(CollectorColumnType.BigInt, columns[^1].Type);      // n_tup_hot_upd
+        Assert.Equal("n_tup_hot_upd", columns[^1].Name);
 
         /* The percentage is numeric(5,2), which is what makes "94.28" storable and "94.283" not. */
         var pct = columns[15];
@@ -333,6 +338,8 @@ public class PgTableBloatStatsCollectorDefinitionTests
                 436.0d, 1_715L, 70,                         // estimated_tuple_bytes, estimated_heap_pages, fillfactor
                 42_467_328L, 75.14m,                        // bloat_bytes_estimate, bloat_pct_estimate
                 false, 8, true,                             // estimate_unavailable, alignment_bytes, pgstattuple_available
+                12L, 1_200_000L, 340L, 5_000L,              // seq_scan, seq_tup_read, idx_scan, idx_tup_fetch (V367)
+                700L, 90L, 8L, 60L,                         // n_tup_ins, n_tup_upd, n_tup_del, n_tup_hot_upd
             });
 
         var rows = await PgTableBloatStatsCollector.Instance.ReadAsync(reader, MakeContext(), CancellationToken.None);
@@ -356,6 +363,14 @@ public class PgTableBloatStatsCollectorDefinitionTests
         Assert.False(row.EstimateUnavailable);
         Assert.Equal(8, row.AlignmentBytes);
         Assert.True(row.PgstattupleAvailable);
+        Assert.Equal(12L, row.SeqScan);
+        Assert.Equal(1_200_000L, row.SeqTupRead);
+        Assert.Equal(340L, row.IdxScan);
+        Assert.Equal(5_000L, row.IdxTupFetch);
+        Assert.Equal(700L, row.TupIns);
+        Assert.Equal(90L, row.TupUpd);
+        Assert.Equal(8L, row.TupDel);
+        Assert.Equal(60L, row.TupHotUpd);
     }
 
     /// <summary>
@@ -382,6 +397,8 @@ public class PgTableBloatStatsCollectorDefinitionTests
                 100,
                 21_176_320L, 92.62m,
                 true, 8, false,
+                DBNull.Value, DBNull.Value, DBNull.Value, DBNull.Value,
+                DBNull.Value, DBNull.Value, DBNull.Value, DBNull.Value,
             });
 
         var rows = await PgTableBloatStatsCollector.Instance.ReadAsync(reader, MakeContext(), CancellationToken.None);
@@ -421,6 +438,8 @@ public class PgTableBloatStatsCollectorDefinitionTests
                 28.0d, 686L, 100,
                 43_614_208L, 88.59m,
                 true, 8, true,
+                DBNull.Value, DBNull.Value, DBNull.Value, DBNull.Value,
+                DBNull.Value, DBNull.Value, DBNull.Value, DBNull.Value,
             });
 
         var rows = await PgTableBloatStatsCollector.Instance.ReadAsync(reader, MakeContext(), CancellationToken.None);
@@ -453,6 +472,8 @@ public class PgTableBloatStatsCollectorDefinitionTests
                 DBNull.Value,                               // fillfactor -> 100
                 16_384L, 0.45m,
                 DBNull.Value, DBNull.Value, DBNull.Value,
+                DBNull.Value, DBNull.Value, DBNull.Value, DBNull.Value,
+                DBNull.Value, DBNull.Value, DBNull.Value, DBNull.Value,
             });
 
         var rows = await PgTableBloatStatsCollector.Instance.ReadAsync(reader, MakeContext(), CancellationToken.None);
@@ -462,6 +483,17 @@ public class PgTableBloatStatsCollectorDefinitionTests
         Assert.False(row.EstimateUnavailable);
         Assert.Equal(0, row.AlignmentBytes);
         Assert.False(row.PgstattupleAvailable);
+
+        /* A table with no pg_stat_user_tables row (the LEFT JOIN found none) arrives as null counters, never
+           zero: no scans measured is not the same as a table nobody has scanned (#12051). */
+        Assert.Null(row.SeqScan);
+        Assert.Null(row.SeqTupRead);
+        Assert.Null(row.IdxScan);
+        Assert.Null(row.IdxTupFetch);
+        Assert.Null(row.TupIns);
+        Assert.Null(row.TupUpd);
+        Assert.Null(row.TupDel);
+        Assert.Null(row.TupHotUpd);
     }
 
     [Fact]
@@ -524,6 +556,14 @@ public class PgTableBloatStatsCollectorDefinitionTests
         Assert.Equal(false, writer.Values[16]);         // estimate_unavailable
         Assert.Equal(8, writer.Values[17]);             // alignment_bytes
         Assert.Equal(true, writer.Values[18]);          // pgstattuple_available
+        Assert.Equal(12L, writer.Values[19]);           // seq_scan (V367)
+        Assert.Equal(1_200_000L, writer.Values[20]);    // seq_tup_read
+        Assert.Equal(340L, writer.Values[21]);          // idx_scan
+        Assert.Equal(5_000L, writer.Values[22]);        // idx_tup_fetch
+        Assert.Equal(700L, writer.Values[23]);          // n_tup_ins
+        Assert.Equal(90L, writer.Values[24]);           // n_tup_upd
+        Assert.Equal(8L, writer.Values[25]);            // n_tup_del
+        Assert.Equal(60L, writer.Values[26]);           // n_tup_hot_upd, LAST
     }
 
     private static PgTableBloatStatsCollector.Row SampleRow() => new(
@@ -544,7 +584,8 @@ public class PgTableBloatStatsCollectorDefinitionTests
         BloatPctEstimate: 75.14m,
         EstimateUnavailable: false,
         AlignmentBytes: 8,
-        PgstattupleAvailable: true);
+        PgstattupleAvailable: true,
+        SeqScan: 12, SeqTupRead: 1_200_000, IdxScan: 340, IdxTupFetch: 5_000, TupIns: 700, TupUpd: 90, TupDel: 8, TupHotUpd: 60);
 
     /// <summary>
     /// HOURLY, matching pg_autovacuum_stats deliberately rather than by copying: this collector measures the

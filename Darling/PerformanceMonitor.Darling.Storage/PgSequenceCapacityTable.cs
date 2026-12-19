@@ -9,7 +9,7 @@
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// V367 (#12052): <c>collect.pg_sequence_capacity</c>, one row per sequence per database per daily run, with the facts the sequence and key headroom read judges
+/// V368 (#12052): <c>collect.pg_sequence_capacity</c>, one row per sequence per database per daily run, with the facts the sequence and key headroom read judges
 /// from (the owning column and its type, the last value, the minimum, maximum and increment, the cycle flag and whether the monitoring role could read the last
 /// value). A new empty table and its (server, time) index, nothing scanned and no existing table altered. An older build never reads or writes it, so a rollback
 /// reads nothing differently. The text of the CREATE is what <c>PgSchemaGenerator</c> emits from the collector's payload columns, which
@@ -18,7 +18,7 @@ namespace PerformanceMonitor.Darling.Storage;
 public static class PgSequenceCapacityTable
 {
     /// <summary>The store schema version that has <see cref="TableName"/>.</summary>
-    public const int Version = 367;
+    public const int Version = 368;
 
     public const string TableName = "pg_sequence_capacity";
 

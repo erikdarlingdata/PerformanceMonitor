@@ -232,7 +232,7 @@ public sealed class DarlingMcpPgTableBloatTools
         + "statistics, up to 81 when stale - so it is SUPPRESSED (nulled), not shown, when statistics "
         + "are stale, the table was never analyzed, or the login lacks SELECT (pg_monitor alone does "
         + "not grant it; unsuppressed this silently misreports). Sizes, dead-tuple pct and growth are "
-        + "always reported. Every row ships the exact pgstattuple command. PAGE BOUNDED BY limit: "
+        + "always reported. Scan/HOT counts. Rows ship the exact pgstattuple command. PAGE BOUNDED BY limit: "
         + "tables_returned/truncated. empty: every table under the 1 MB floor, real all-clear. "
         + "unavailable: no snapshots ever or in window. <<GUIDE>> "
         + "PostgreSQL per-table bloat - the damage autovacuum lag causes, next to the cause chain "
@@ -248,6 +248,12 @@ public sealed class DarlingMcpPgTableBloatTools
         + "alone does not confer that, and in that state the estimator silently returns large numbers). "
         + "Measured sizes, the dead-tuple fraction from the server's own counters, and the growth across the "
         + "window are always reported, so a suppressed estimate degrades the answer rather than removing it. "
+        + "ACCESS COUNTERS: each table also carries windowed differences of its server counters, clamped per "
+        + "interval so a statistics reset gives a lower bound rather than a negative. seq_tup_read with a high "
+        + "seq_scan_pct_of_scans on a large table is the missing-index signal, avg_rows_per_seq_scan says how much "
+        + "each scan reads, and hot_update_pct low on a heavily updated table says updates are rewriting indexes "
+        + "(fillfactor and unneeded indexes are the levers). Null means the sample carried no counter, as on rows "
+        + "stored before they were kept, and is not zero. "
         + "Every row ships the exact pgstattuple command that would settle the question. Collected hourly per "
         + "database on writers only, for tables of at least 1 MB. Maximum tables to return, biggest "
         + "estimated waste first. Default 25. This is what bounds the page - read truncated to know "
@@ -307,9 +313,23 @@ public sealed class DarlingMcpPgTableBloatTools
             var anyPgstattuple = totals.PgstattupleAvailableAnywhere;
             var permissionsSuspected = totals.EstimateUnavailableCount;
 
+            /* #12051: the access counters of the page's own tables, a second statement so the page above is unchanged. */
+            var counterRows = await DarlingPgTableBloatReader.GetPgTableCountersAsync(
+                postgres, resolved.ServerId, start, end, rows, cancellationToken);
+            var counterByTable = counterRows.ToDictionary(c => (c.DatabaseName, c.SchemaName, c.TableName));
+
             var tables = rows.Select(r =>
             {
                 var suppression = EstimateSuppressionReason(r);
+                counterByTable.TryGetValue((r.DatabaseName, r.SchemaName, r.TableName), out var k);
+                /* A ratio over nothing is absent, never zero. */
+                double? seqScanPct = k is { SeqScan: { } sq, IdxScan: { } ix } && sq + ix > 0
+                    ? Math.Round((double)sq / (sq + ix) * 100, 2)
+                    : null;
+                double? hotUpdatePct = k is { TupUpd: > 0 and var upd, TupHotUpd: { } hot }
+                    ? Math.Round((double)hot / upd * 100, 2)
+                    : null;
+                long? avgRowsPerSeqScan = k is { SeqScan: > 0 and var scans, SeqTupRead: { } read } ? read / scans : null;
                 /* Identifier-quoted then literal-escaped, for the reasons PgIdentifier.Qualify
                    records: regclass text input folds an unquoted part to lower
                    case, and a name created through a double-quoted CREATE may contain a single
@@ -401,6 +421,22 @@ public sealed class DarlingMcpPgTableBloatTools
                     sample_count = r.SampleCount,
                     first_seen_at = McpHelpers.FormatUtcInstant(r.FirstSeenAt),
                     measured_at = McpHelpers.FormatUtcInstant(r.MeasuredAt),
+
+                    /* #12051 (V367): the table's access counters, windowed differences. Null, never zero, when no
+                       sample in the window carried them (rows stored before V367). A statistics reset in the window
+                       makes each a lower bound. seq_tup_read is rows read by sequential scans, the missing-index
+                       signal: a large table scanned whole again and again. */
+                    seq_scan = k?.SeqScan,
+                    seq_tup_read = k?.SeqTupRead,
+                    avg_rows_per_seq_scan = avgRowsPerSeqScan,
+                    idx_scan = k?.IdxScan,
+                    idx_tup_fetch = k?.IdxTupFetch,
+                    seq_scan_pct_of_scans = seqScanPct,
+                    rows_inserted = k?.TupIns,
+                    rows_updated = k?.TupUpd,
+                    rows_deleted = k?.TupDel,
+                    hot_updates = k?.TupHotUpd,
+                    hot_update_pct = hotUpdatePct,
                 };
             })
             .ToList();
