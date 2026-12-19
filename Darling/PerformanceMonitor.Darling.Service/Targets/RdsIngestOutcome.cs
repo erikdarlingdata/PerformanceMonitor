@@ -71,8 +71,8 @@ namespace PerformanceMonitor.Darling.Service.Targets;
 /// <c>sql_duration_ms</c>.</param>
 /// <param name="ErrorVerbosityReread">#12078: true when a stderr read's entries were in the other format than the
 /// <c>log_error_verbosity</c> the read was given names (<see cref="PerformanceMonitor.Collectors.PgLogEntryAssembler.SawTheOtherFormat"/>),
-/// so the runner asks the target for the setting again on its next cycle. Always false for every transport but the stderr
-/// route of <see cref="RdsLogEventIngestor"/>. The last member, so callers that pass the earlier members by position are unaffected.</param>
+/// so the runner asks the target for the setting again on its next cycle, at most once in the cache's lifetime. Always false
+/// for every transport but the stderr route of <see cref="RdsLogEventIngestor"/>. The last member, so callers that pass the earlier members by position are unaffected.</param>
 public readonly record struct RdsIngestOutcome(
     int Rows, bool SourceReached, int ForeignZoneLines = 0, int CsvRecordsDiscarded = 0, int ForgedCaptures = 0,
     int RaiseShapedSkipped = 0, int FilesSkipped = 0, bool ResumeFileMissing = false, long StoreMs = 0,

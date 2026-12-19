@@ -192,8 +192,8 @@ public static class PgLogFormatCapability
     }
 
     /// <summary>
-    /// The <c>log_error_verbosity</c> <paramref name="targetKey"/>'s cache entry holds (#12078), whatever the entry's age, else
-    /// <see cref="PgLogErrorVerbosity.Unknown"/>. No connection and no statement.
+    /// The <c>log_error_verbosity</c> <paramref name="targetKey"/>'s cache entry holds (#12078), whatever the entry's age, for a cycle
+    /// that cannot read the target, else <see cref="PgLogErrorVerbosity.Unknown"/>. No connection and no statement.
     /// </summary>
     public static PgLogErrorVerbosity CachedErrorVerbosity(string targetKey)
     {
