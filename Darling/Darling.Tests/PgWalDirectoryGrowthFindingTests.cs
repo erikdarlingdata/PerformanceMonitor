@@ -31,7 +31,7 @@ public sealed class PgWalDirectoryGrowthFindingTests
     private static DarlingPgDiskUsageReader.PgDiskUsageRow Row(
         double hoursAgo, long? walBytes, bool walReadable = true, string archiveMode = "on", long? ready = 0, bool archiveReadable = true) =>
         new(s_now.AddHours(-hoursAgo), archiveMode, 10, 0, null, null, null, null, ready, archiveReadable,
-            walBytes, 100, walReadable, null, null, true, null, null, true, false, null, true);
+            walBytes, 100, walReadable, null, null, true, null, null, true, false, null, true, null);
 
     private static Dictionary<string, Fact> Lookup(Fact fact) => new(StringComparer.Ordinal) { [fact.Key] = fact };
 
