@@ -220,6 +220,50 @@ VALUES ($1, $2, 912100, 'hoststats-srv', $3, 4, 1000, 600, 6, '/data', 1000, $5,
         Assert.Equal(2, summary.GetProperty("samples").GetInt32());
         Assert.Equal(95, summary.GetProperty("cpu_busy_max_percent").GetDouble());
         Assert.Equal(100, summary.GetProperty("data_dir_free_min_bytes").GetInt64());
+        Assert.False(root.GetProperty("series_truncated").GetBoolean());
+        Assert.Equal(JsonValueKind.Null, root.GetProperty("series_oldest_at").ValueKind);
+    }
+
+    /* #12100 review: frequency_minutes can be 1, so a week holds about ten thousand rows and the read page (2100) holds about a day and a half. The summary must still
+       count every row and find a peak planted in the oldest part, and the answer must say the series is only the newest rows. */
+    [Fact]
+    public async Task AWindowLongerThanTheReadPage_SummarisesEveryRow_AndSaysTheSeriesIsTruncated()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(RequireLivePostgres(), ct);
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        await DarlingMcpTestData.RegisterServerAsync(connection, 912102, "hoststats-minute", ct);
+
+        const int rows = DarlingPgHostStatsReader.MaxRows + 400;
+        var now = DarlingMcpTestData.TruncateToSeconds(DateTime.UtcNow);
+        /* One row a minute, the oldest (g = rows) carrying the CPU peak and the lowest free space. */
+        await DarlingMcpTestData.ExecAsync(connection, ct, @"
+INSERT INTO pg_host_stats
+    (collection_id, collection_time, server_id, server_name, cpu_busy_percent, cpu_count, memory_total_bytes, memory_used_bytes, load_avg_1m,
+     data_dir_mount, data_dir_total_bytes, data_dir_used_bytes, data_dir_free_bytes)
+SELECT $1 + g, $2::timestamp - g * interval '1 minute', 912102, 'hoststats-minute',
+       CASE WHEN g = $3 THEN 99 ELSE 10 END, 4, 1000, 600, 1,
+       '/data', 1000, 1000 - CASE WHEN g = $3 THEN 50 ELSE 500 END, CASE WHEN g = $3 THEN 50 ELSE 500 END
+FROM generate_series(1, $3) AS g",
+            CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(now), rows);
+
+        await using var dataSource = NpgsqlDataSource.Create(scratch.ConnectionString);
+        using var doc = JsonDocument.Parse(await DarlingMcpPgHostStatsTools.GetPgHostStats(dataSource, "hoststats-minute", hours_back: 168, cancellationToken: ct));
+        var root = doc.RootElement;
+
+        var summary = root.GetProperty("summary");
+        Assert.Equal(rows, summary.GetProperty("samples").GetInt32());
+        Assert.Equal(99, summary.GetProperty("cpu_busy_max_percent").GetDouble());
+        Assert.Equal(50, summary.GetProperty("data_dir_free_min_bytes").GetInt64());
+        var oldest = DateTime.Parse(summary.GetProperty("first_sample_at").GetString()!, System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.RoundtripKind);
+        Assert.Equal(now.AddMinutes(-rows), oldest);
+
+        Assert.True(root.GetProperty("series_truncated").GetBoolean());
+        var seriesOldest = DateTime.Parse(root.GetProperty("series_oldest_at").GetString()!, System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.RoundtripKind);
+        Assert.Equal(now.AddMinutes(-DarlingPgHostStatsReader.MaxRows), seriesOldest);
+        Assert.Equal(48, root.GetProperty("series_points").GetInt32());
     }
 
     [Fact]
