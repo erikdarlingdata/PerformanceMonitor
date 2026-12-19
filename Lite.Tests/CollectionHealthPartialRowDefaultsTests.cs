@@ -115,4 +115,106 @@ public class CollectionHealthPartialRowDefaultsTests
         var skipped = Partial(row, new CollectorRunTimeReading("03:00", next, "a day was skipped"));
         Assert.Equal("a day was skipped", skipped["run_time_note"]);
     }
+
+    /// <summary>A HEALTHY event collector at rest: fresh successes that stored nothing, every run carrying the same note.
+    /// <paramref name="latestRunNote"/> is the newest run's own note, null when that run left none.</summary>
+    private static CollectorHealthRow RestingEventCollector(string? lastNote, long noteCount, string? latestRunNote) => new()
+    {
+        CollectorName = "deadlocks",
+        TotalRuns = 12,
+        SuccessCount = 12,
+        RowsStored = 0,
+        LastSuccessTime = DateTime.UtcNow.AddMinutes(-1),
+        LastRunTime = DateTime.UtcNow.AddMinutes(-1),
+        LastNote = lastNote,
+        NoteCount = noteCount,
+        LatestRunNote = latestRunNote,
+    };
+
+    private static readonly string DidNotLookNote = "the source was not queried - " + CollectorHealthClassifier.DidNotLookNoteWords;
+
+    /// <summary>
+    /// #12153, Darling's twin: a collector whose newest note says it never asked its source this cycle is HEALTHY with zero rows,
+    /// and the compact shape has no note key. Such a row is not compact eligible and its partial row carries the note and how many
+    /// runs left one.
+    /// </summary>
+    [Fact]
+    public void ADidNotLookNoteKeepsAHealthyEventCollectorOutOfTheCompactShapeAndOnTheRow()
+    {
+        var quiet = RestingEventCollector(lastNote: null, noteCount: 0, latestRunNote: null);
+        Assert.Equal(CollectorHealthClassifier.Healthy, quiet.HealthStatus);
+        Assert.True(McpHealthTools.IsCollectionHealthCompactEligible(quiet), "the fixture's resting collector must compact before a note is added.");
+
+        var note = DidNotLookNote;
+        var row = RestingEventCollector(note, noteCount: 12, latestRunNote: note);
+        Assert.Equal(CollectorHealthClassifier.Healthy, row.HealthStatus);
+        Assert.False(McpHealthTools.IsCollectionHealthCompactEligible(row), "a did-not-look note must keep the row out of the compact shape.");
+
+        var partial = Partial(row);
+        Assert.Equal(note, partial["last_note"]);
+        Assert.Equal(12L, partial["note_count"]);
+    }
+
+    /// <summary>
+    /// #12153, Darling's twin: a resting collector writes a note on most runs (a no-new-events sentence, a counters line). Neither is
+    /// a did-not-look note, so the row stays compact and a partial row built from it carries no note key.
+    /// </summary>
+    [Fact]
+    public void ARestNoteLeavesAHealthyEventCollectorCompactAndOffThePartialRow()
+    {
+        foreach (var note in new[] { "no new events this cycle", "gated=0 read=0" })
+        {
+            var row = RestingEventCollector(note, noteCount: 12, latestRunNote: note);
+            Assert.Equal(CollectorHealthClassifier.Healthy, row.HealthStatus);
+            Assert.True(McpHealthTools.IsCollectionHealthCompactEligible(row), $"a rest note ('{note}') must not keep a resting collector out of the compact shape.");
+
+            var partial = Partial(row);
+            Assert.False(partial.ContainsKey("last_note"));
+            Assert.False(partial.ContainsKey("note_count"));
+        }
+    }
+
+    /// <summary>
+    /// #12153, Darling's twin: the gate is the newest run's own note. A collector that has started looking again stores rows and
+    /// leaves no note, so its newest run's note is null while LastNote still holds the older did-not-look note. It is compact and
+    /// carries no note key.
+    /// </summary>
+    [Fact]
+    public void ACollectorThatLooksAgainStaysCompactWhileTheOldDidNotLookNoteIsStillItsLastNote()
+    {
+        var row = RestingEventCollector(DidNotLookNote, noteCount: 3, latestRunNote: null);
+        row.RowsStored = 40;
+        row.RunsWithRows = 5;
+
+        Assert.Equal(CollectorHealthClassifier.Healthy, row.HealthStatus);
+        Assert.True(McpHealthTools.IsCollectionHealthCompactEligible(row), "an old did-not-look note must not keep a collector that looks again out of the compact shape.");
+
+        var partial = Partial(row);
+        Assert.False(partial.ContainsKey("last_note"));
+        Assert.False(partial.ContainsKey("note_count"));
+    }
+
+    /// <summary>
+    /// #12153, Darling's twin: the finding on a did-not-look partial row says the source was never asked. It fits the preview whole and
+    /// it is not the finding the same row gets when its notes are ordinary rest notes. The run count has seven digits, the widest the
+    /// finding meets.
+    /// </summary>
+    [Fact]
+    public void TheDidNotLookPartialRowHoldsItsWholeFindingAndItDiffersFromTheRestNoteFinding()
+    {
+        const long Runs = 1_234_567;
+        var didNotLookRow = RestingEventCollector(DidNotLookNote, noteCount: Runs, latestRunNote: DidNotLookNote);
+        didNotLookRow.TotalRuns = Runs;
+        didNotLookRow.SuccessCount = Runs;
+        var restRow = RestingEventCollector("no new events this cycle", noteCount: Runs, latestRunNote: "no new events this cycle");
+        restRow.TotalRuns = Runs;
+        restRow.SuccessCount = Runs;
+
+        var didNotLook = Partial(didNotLookRow);
+        var rest = Partial(restRow);
+
+        Assert.True(didNotLook.ContainsKey("output_finding"));
+        Assert.False(didNotLook.ContainsKey("output_finding_truncated"), "the did-not-look finding must fit the preview whole.");
+        Assert.NotEqual(rest["output_finding"], didNotLook["output_finding"]);
+    }
 }
