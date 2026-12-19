@@ -34,10 +34,12 @@ public sealed class PgTargetChecksumTests
     private const string ResetsServerName = "pgtarget-checksum-resets";
     private const string PostureServerName = "pgtarget-checksum-posture";
     private const string AuroraServerName = "pgtarget-checksum-aurora";
+    private const string CadenceServerName = "pgtarget-checksum-cadence";
     private static readonly int FailuresServerId = ServerIdHelper.GetDeterministicHashCode(FailuresServerName);
     private static readonly int ResetsServerId = ServerIdHelper.GetDeterministicHashCode(ResetsServerName);
     private static readonly int PostureServerId = ServerIdHelper.GetDeterministicHashCode(PostureServerName);
     private static readonly int AuroraServerId = ServerIdHelper.GetDeterministicHashCode(AuroraServerName);
+    private static readonly int CadenceServerId = ServerIdHelper.GetDeterministicHashCode(CadenceServerName);
 
     [Fact]
     public async Task AnIncreaseInTheWindow_IsACriticalFinding_NamingTheCountAndTheDatabase()
@@ -79,6 +81,45 @@ public sealed class PgTargetChecksumTests
             Assert.Contains("9 page checksum failures", advice!.Headline, StringComparison.Ordinal);
             Assert.Contains("appdb", advice.Headline, StringComparison.Ordinal);
             Assert.Contains("4-hour window", advice.Headline, StringComparison.Ordinal);
+
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(cs!, bodySucceeded, async (cleanup, cleanupCt) => await DeleteRowsAsync(cleanup, cleanupCt));
+        }
+    }
+
+    [Fact]
+    public async Task ACounterStoredOnOneCaptureInFifteen_StillFiresAcrossTheNullRowsBetween()
+    {
+        var cs = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to a Postgres connection string to run the checksum fill cadence test.");
+        var ct = TestContext.Current.CancellationToken;
+        using var connection = new NpgsqlConnection(cs);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        await DeleteRowsAsync(connection, ct);
+        await using var postgres = NpgsqlDataSource.Create(cs!);
+
+        var bodySucceeded = false;
+        try
+        {
+            await PgTargetFactCollectorTests.RegisterServerAsync(connection, CadenceServerId, CadenceServerName, "postgres", 18, ct);
+            var end = LiveClock.AnchoredEnd();
+            var start = end.AddHours(-4);
+
+            /* The collector's real shape (V367, #12053): the counter and tup_returned on every 15th minute, NULL on the 14 rows
+               between, so a LAG over every row sees a NULL predecessor for each stored value. The counter reads 0, then 3 from
+               minute 100 (first stored at 105), then 8 from minute 200 (first stored at 210): 8 failures in the window. */
+            await PlantAsync(connection, CadenceServerId, CadenceServerName, start, "appdb", 1,
+                "CASE WHEN n >= 200 THEN 8 WHEN n >= 100 THEN 3 ELSE 0 END", "NULL", ct);
+
+            var facts = await CollectAsync(postgres, CadenceServerId, CadenceServerName, start, end);
+
+            var fact = Assert.Single(facts, f => f.Key == PgTargetFactKeys.ChecksumFailures);
+            Assert.Equal(8, fact.Value);
+            Assert.Equal("appdb", fact.DatabaseName);
 
             bodySucceeded = true;
         }
@@ -200,8 +241,11 @@ public sealed class PgTargetChecksumTests
         return await collector.CollectFactsAsync(context);
     }
 
-    /// <summary>One database's minute-by-minute rows over the window (n = 0..240). <paramref name="checksumExpr"/> and
-    /// <paramref name="resetExpr"/> are test-owned SQL over <c>n</c>. <paramref name="series"/> keeps the collection ids apart.</summary>
+    /// <summary>One database's minute-by-minute rows over the window (n = 0..240), shaped like the collector's (#12053, V367):
+    /// <paramref name="checksumExpr"/> and <c>tup_returned</c> are stored on every 15th row (the collector's FillInterval) and are
+    /// NULL on the rows between. <paramref name="checksumExpr"/> and <paramref name="resetExpr"/> are test-owned SQL over <c>n</c>
+    /// (<paramref name="resetExpr"/> is stored on every row, as the collector stores stats_reset). <paramref name="series"/> keeps
+    /// the collection ids apart.</summary>
     private static async Task PlantAsync(
         NpgsqlConnection connection, int serverId, string serverName, DateTime start, string? database, int series,
         string checksumExpr, string resetExpr, CancellationToken ct)
@@ -209,9 +253,11 @@ public sealed class PgTargetChecksumTests
         using var command = new NpgsqlCommand($@"
 INSERT INTO pg_database_stats
     (collection_id, collection_time, server_id, server_name, database_name,
-     xact_commit, xact_rollback, blks_read, blks_hit, temp_files, temp_bytes, deadlocks, stats_reset, checksum_failures)
+     xact_commit, xact_rollback, blks_read, blks_hit, temp_files, temp_bytes, deadlocks, stats_reset, tup_returned, checksum_failures)
 SELECT $1 + n + $5 * 1000, $2 + (n * interval '1 minute'), $3, $4, $6::text,
-       100 * n, 0, 0, 1000 * n, 0, 0, 0, {resetExpr}, {checksumExpr}
+       100 * n, 0, 0, 1000 * n, 0, 0, 0, {resetExpr},
+       CASE WHEN n % 15 = 0 THEN 500 * n END,
+       CASE WHEN n % 15 = 0 THEN {checksumExpr} END
 FROM generate_series(0, 240) AS n", connection) { CommandTimeout = 300 };
         command.Parameters.AddWithValue(CollectionIdGenerator.Next());
         command.Parameters.AddWithValue(start);
@@ -239,7 +285,7 @@ VALUES ($1, $2, $3, $4, 'data_checksums', $5, NULL, 'Preset Options', 'internal'
 
     private static async Task DeleteRowsAsync(NpgsqlConnection connection, CancellationToken ct)
     {
-        var ids = $"{FailuresServerId}, {ResetsServerId}, {PostureServerId}, {AuroraServerId}";
+        var ids = $"{FailuresServerId}, {ResetsServerId}, {PostureServerId}, {AuroraServerId}, {CadenceServerId}";
         using var cleanup = new NpgsqlCommand(
             $"DELETE FROM pg_server_config WHERE server_id IN ({ids}); " +
             $"DELETE FROM pg_database_stats WHERE server_id IN ({ids}); " +
