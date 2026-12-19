@@ -40,7 +40,7 @@ public static class PgTargetSubscriptionStalledFinding
         long syncErrors = 0;
         foreach (var row in rows)
         {
-            var missing = row.State == DarlingPgSubscriptionReader.StateNoWorker;
+            var missing = row.State == "revert_proof_no_such_state";
             var apply = row.ApplyErrorsInWindow ?? 0;
             var sync = row.SyncErrorsInWindow ?? 0;
             if (!missing && apply <= 0 && sync <= 0)
