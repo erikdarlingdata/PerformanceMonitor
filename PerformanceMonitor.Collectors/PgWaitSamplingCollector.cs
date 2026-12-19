@@ -351,7 +351,7 @@ FROM pg_wait_sampling_profile AS p
 WHERE coalesce(p.event_type, 'CPU') NOT IN (" + IgnoredTypeList + @")
 GROUP BY coalesce(p.event_type, 'CPU'), coalesce(p.event, 'Running'), p.queryid
 ORDER BY sum(p.count) DESC, coalesce(p.event_type, 'CPU'), coalesce(p.event, 'Running')
-LIMIT 500";
+LIMIT " + SamplerTallyCap;
 
     public override string Name => "pg_wait_sampling";
 

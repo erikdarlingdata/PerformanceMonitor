@@ -12,6 +12,7 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Npgsql;
+using PerformanceMonitor.Collectors;
 
 namespace PerformanceMonitor.Darling.Storage;
 
@@ -106,8 +107,24 @@ public static class DarlingPgWaitSamplingReader
         )
         """;
 
-    private const string StartingReading = """
-        CASE WHEN e.oldest_collection_time > f.first_at AND f.key_count < 500
+    /// <summary>Keys a collection holds at most, from either arm, as SQL text: the extension arm's LIMIT and the sampler's tally are both
+    /// <c>PgWaitSamplingCollector.SamplerTallyCap</c> (a string const because an interpolated const string takes string constants only). A first collection AT it may have cut a series that returns later, so the starting-from-0 rule stands down.</summary>
+    public const string FirstSnapshotKeyCap = "" + PgWaitSamplingCollector.SamplerTallyCap;
+
+    /// <summary>
+    /// #12055: the previous reading to difference a series' row against in the per-collection (LAG) copies of this read, as the
+    /// second argument of <c>coalesce(LAG(sample_count) OVER (...), </c>this<c>)</c>. 0 for the series' first in-window sighting when it
+    /// comes after the window's first collection and that collection held fewer than <c>PgWaitSamplingCollector.SamplerTallyCap</c> keys (the
+    /// series was not in the profile at the window's start, so the sighting is a count made inside the window), NULL otherwise
+    /// (the sighting contributes nothing, as before). Needs <c>FirstSnapshotCte</c> joined as <c>f</c> and the row's table as <c>w</c>.
+    /// Every reader of sampled waits uses this rule or the edge copies' <c>StartingReading</c>, so none disagrees about a series.
+    /// </summary>
+    public const string FirstSightingBaseSql = $$"""
+        CASE WHEN w.collection_time > f.first_at AND f.key_count < {{FirstSnapshotKeyCap}} THEN 0 END
+        """;
+
+    private const string StartingReading = $$"""
+        CASE WHEN e.oldest_collection_time > f.first_at AND f.key_count < {{FirstSnapshotKeyCap}}
                  THEN 0
                  ELSE e.oldest_sample_count
             END

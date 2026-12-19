@@ -23,7 +23,9 @@ public sealed partial class PgTargetAnomalyDetector
     /// <summary>
     /// The window's stock SAMPLED all-types wait rate per collection — <c>Δsample_count × profile_period_ms</c>
     /// summed over the collection's series (the reader's reset rule: a count that went backwards is taken whole;
-    /// a series' first in-window sighting contributes nothing), CPU/Running excluded, over the milliseconds that
+    /// a series' first in-window sighting is its whole count when it comes after the window's first collection and that
+    /// collection held fewer than <c>SamplerTallyCap</c> keys, nothing otherwise: #12055, <c>DarlingPgWaitSamplingReader.FirstSightingBaseSql</c>),
+    /// CPU/Running excluded, over the milliseconds that
     /// collection's sampler was WATCHING (<c>sampled_ms</c>, V133; NULL = the whole <c>LAG</c> interval) — then
     /// PEAK, MEAN, total, the count of rated collections, the observed and wall seconds, and how many rated
     /// collections had to be read as their whole interval. The same rows, differencing and denominator as the
@@ -38,11 +40,13 @@ public sealed partial class PgTargetAnomalyDetector
     /// sampled FACTS and stamps <c>sampled_suppressed_by_exact</c> on the exact ones. One index probe.</para>
     /// </summary>
     public const string SampledWaitRateWindowSql = @"
-WITH series AS (
-    SELECT collection_time, event_type, sample_count, profile_period_ms, sampled_ms,
-           LAG(sample_count) OVER (PARTITION BY event_type, event, query_id ORDER BY collection_time) AS prev_count
-    FROM pg_wait_sampling
-    WHERE server_id = $1 AND collection_time >= $2 AND collection_time <= $3
+WITH " + DarlingPgWaitSamplingReader.FirstSnapshotCte + @",
+series AS (
+    SELECT w.collection_time, w.event_type, w.sample_count, w.profile_period_ms, w.sampled_ms,
+           coalesce(LAG(w.sample_count) OVER (PARTITION BY w.event_type, w.event, w.query_id ORDER BY w.collection_time), " + DarlingPgWaitSamplingReader.FirstSightingBaseSql + @") AS prev_count
+    FROM pg_wait_sampling AS w
+    CROSS JOIN first_snapshot AS f
+    WHERE w.server_id = $1 AND w.collection_time >= $2 AND w.collection_time <= $3
 ),
 per_collection AS (
     SELECT collection_time,
@@ -90,11 +94,13 @@ FROM rated";
     /// the analysis window's clock.
     /// </summary>
     public const string SampledWaitRateTileWindowSql = @"
-WITH series AS (
-    SELECT collection_time, event_type, sample_count, profile_period_ms, sampled_ms,
-           LAG(sample_count) OVER (PARTITION BY event_type, event, query_id ORDER BY collection_time) AS prev_count
-    FROM pg_wait_sampling
-    WHERE server_id = $1 AND collection_time >= $2 AND collection_time <= $3
+WITH " + DarlingPgWaitSamplingReader.FirstSnapshotCte + @",
+series AS (
+    SELECT w.collection_time, w.event_type, w.sample_count, w.profile_period_ms, w.sampled_ms,
+           coalesce(LAG(w.sample_count) OVER (PARTITION BY w.event_type, w.event, w.query_id ORDER BY w.collection_time), " + DarlingPgWaitSamplingReader.FirstSightingBaseSql + @") AS prev_count
+    FROM pg_wait_sampling AS w
+    CROSS JOIN first_snapshot AS f
+    WHERE w.server_id = $1 AND w.collection_time >= $2 AND w.collection_time <= $3
 ),
 per_collection AS (
     SELECT collection_time,
@@ -141,13 +147,15 @@ ORDER BY " + WindowTiles.LocalHourSql;
     /// metadata keys (the value is estimated milliseconds) so the advice leads with them and the reconciler folds
     /// the story onto the dominant wait's own card (<c>PgTargetFactKeys.WaitProfileFamilies</c>).</summary>
     public const string SampledWaitContribWindowSql = @"
-WITH series AS (
-    SELECT event_type, event, sample_count, profile_period_ms,
-           LAG(sample_count) OVER (PARTITION BY event_type, event, query_id ORDER BY collection_time) AS prev_count
-    FROM pg_wait_sampling
-    WHERE server_id = $1 AND collection_time >= $2 AND collection_time <= $3
-    AND   event_type IS NOT NULL
-    AND   lower(event_type) IS DISTINCT FROM 'cpu'
+WITH " + DarlingPgWaitSamplingReader.FirstSnapshotCte + @",
+series AS (
+    SELECT w.event_type, w.event, w.sample_count, w.profile_period_ms,
+           coalesce(LAG(w.sample_count) OVER (PARTITION BY w.event_type, w.event, w.query_id ORDER BY w.collection_time), " + DarlingPgWaitSamplingReader.FirstSightingBaseSql + @") AS prev_count
+    FROM pg_wait_sampling AS w
+    CROSS JOIN first_snapshot AS f
+    WHERE w.server_id = $1 AND w.collection_time >= $2 AND w.collection_time <= $3
+    AND   w.event_type IS NOT NULL
+    AND   lower(w.event_type) IS DISTINCT FROM 'cpu'
 )
 SELECT event_type, event,
        CAST(SUM(CASE WHEN prev_count IS NULL THEN 0

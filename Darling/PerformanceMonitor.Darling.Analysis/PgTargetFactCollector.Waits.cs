@@ -233,7 +233,7 @@ deltas AS (
         s.backend_count,
         s.sampled_ms,
         CASE WHEN s.prev_count IS NULL
-                  AND s.collection_time > f.first_at AND f.key_count < 500 THEN s.sample_count
+                  AND s.collection_time > f.first_at AND f.key_count < {DarlingPgWaitSamplingReader.FirstSnapshotKeyCap} THEN s.sample_count
              WHEN s.prev_count IS NULL THEN NULL
              WHEN s.sample_count < s.prev_count THEN s.sample_count
              ELSE s.sample_count - s.prev_count
