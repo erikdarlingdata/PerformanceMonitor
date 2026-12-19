@@ -210,6 +210,7 @@ VALUES ($1,$2,$3,$4,$5,0,$5,$6)",
             var restarts = doc.RootElement.GetProperty("restarts").EnumerateArray().ToList();
 
             Assert.Equal(2, restarts.Count);
+            Assert.False(doc.RootElement.GetProperty("restarts_truncated").GetBoolean());
             /* Newest first: the promotion, then the restart. */
             Assert.Equal("promotion", restarts[0].GetProperty("kind").GetString());
             Assert.Equal(7, restarts[0].GetProperty("new_timeline_id").GetInt64());
@@ -217,6 +218,110 @@ VALUES ($1,$2,$3,$4,$5,0,$5,$6)",
             Assert.Equal(JsonValueKind.String, restarts[0].GetProperty("completed_at").ValueKind);
             Assert.Equal("restart", restarts[1].GetProperty("kind").GetString());
             Assert.Contains("crash recovery", restarts[1].GetProperty("cause").GetString(), StringComparison.Ordinal);
+        }
+        finally
+        {
+            await DeleteAsync(connection, CancellationToken.None);
+        }
+    }
+
+    [Fact]
+    public async Task ARestartNextToAnUnstampedRow_IsListedByTheFlagsRule_WithNoPreviousStart()
+    {
+        var cs = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to a Postgres connection string to run the restart history test.");
+
+        var ct = TestContext.Current.CancellationToken;
+        using var connection = new NpgsqlConnection(cs);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        await DeleteAsync(connection, ct);
+        await using var postgres = NpgsqlDataSource.Create(cs!);
+
+        try
+        {
+            await PgTargetFactCollectorTests.RegisterServerAsync(connection, ServerId, ServerName, "postgres", 18, ct);
+
+            /* Samples every 5 minutes. Samples 0 and 1 carry the old start, sample 2 is from before V139 (no start time), and sample 3 carries a
+               start 3 minutes AFTER sample 2 was taken. The restart is therefore between samples 2 and 3, and sample 2 has no start to report as
+               the previous one. PostmasterRestart.SpansSql, the rule the postmaster_restarted flag uses, calls it a restart through its ELSE arm. A list
+               that drops the unstamped row before LAG compared sample 3 with sample 1 and reported a previous start the row before never had. */
+            var now = DateTime.UtcNow;
+            var first = new DateTime(now.Ticks - (now.Ticks % TimeSpan.TicksPerMinute), DateTimeKind.Unspecified).AddMinutes(-30);
+            var oldStart = first.AddDays(-3);
+            var newStart = first.AddMinutes(13);
+            for (var i = 0; i < 6; i++)
+            {
+                object start = i == 2 ? DBNull.Value : (i < 2 ? oldStart : newStart);
+                await ExecAsync(connection, ct,
+                    @"INSERT INTO pg_write_stats (collection_id, collection_time, server_id, server_name, num_timed, num_requested, num_done, postmaster_start_time)
+VALUES ($1,$2,$3,$4,$5,0,$5,$6)",
+                    CollectionIdGenerator.Next(), first.AddMinutes(5 * i), ServerId, ServerName, 100 + i, start);
+            }
+
+            var restarts = await DarlingPgWriteStatsReader.GetPgRestartsAsync(postgres, ServerId, first.AddMinutes(-5), first.AddMinutes(60), 20, ct);
+
+            var restart = Assert.Single(restarts);
+            Assert.Null(restart.PreviousStartUtc);
+            Assert.Equal(newStart, restart.NewStartUtc);
+            Assert.Equal(first.AddMinutes(15), restart.TimeUtc);
+            Assert.Equal(first.AddMinutes(10), restart.PreviousSampleUtc);
+
+            /* The flag and the list agree: the reply that says a restart happened lists it. */
+            var asOf = now.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", CultureInfo.InvariantCulture);
+            using var doc = JsonDocument.Parse(await DarlingMcpPgServerStateTools.GetPgWriteStats(postgres, ServerName, 2, as_of: asOf));
+            Assert.True(doc.RootElement.GetProperty("postmaster_restarted").GetBoolean());
+            var listed = Assert.Single(doc.RootElement.GetProperty("restarts").EnumerateArray().ToList());
+            Assert.Equal(JsonValueKind.Null, listed.GetProperty("previous_postmaster_start_time").ValueKind);
+
+            /* The alert reads the same restart, and its text names no previous start. */
+            var info = await new DarlingAlertReadAdapter(postgres).GetInstanceEventsAsync(ServerId.ToString(CultureInfo.InvariantCulture), ct);
+            Assert.NotNull(info.Restart);
+            Assert.Null(info.Restart.PreviousStartTime);
+            Assert.Equal(newStart, info.Restart.NewStartTime);
+        }
+        finally
+        {
+            await DeleteAsync(connection, CancellationToken.None);
+        }
+    }
+
+    [Fact]
+    public async Task AWindowWithMoreRestartsThanTheCap_SaysTheListWasCut()
+    {
+        var cs = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to a Postgres connection string to run the restart history test.");
+
+        var ct = TestContext.Current.CancellationToken;
+        using var connection = new NpgsqlConnection(cs);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        await DeleteAsync(connection, ct);
+        await using var postgres = NpgsqlDataSource.Create(cs!);
+
+        try
+        {
+            await PgTargetFactCollectorTests.RegisterServerAsync(connection, ServerId, ServerName, "postgres", 18, ct);
+
+            /* A crash loop: 23 samples 5 minutes apart, each from a postmaster that started 2 minutes before it, so every consecutive pair
+               is a restart (22 of them) and the reply lists 20. */
+            var now = DateTime.UtcNow;
+            var first = new DateTime(now.Ticks - (now.Ticks % TimeSpan.TicksPerMinute), DateTimeKind.Unspecified).AddMinutes(-115);
+            for (var i = 0; i < 23; i++)
+            {
+                var at = first.AddMinutes(5 * i);
+                await ExecAsync(connection, ct,
+                    @"INSERT INTO pg_write_stats (collection_id, collection_time, server_id, server_name, num_timed, num_requested, num_done, postmaster_start_time)
+VALUES ($1,$2,$3,$4,$5,0,$5,$6)",
+                    CollectionIdGenerator.Next(), at, ServerId, ServerName, 100 + i, at.AddMinutes(-2));
+            }
+
+            var asOf = now.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", CultureInfo.InvariantCulture);
+            using var doc = JsonDocument.Parse(await DarlingMcpPgServerStateTools.GetPgWriteStats(postgres, ServerName, 2, as_of: asOf));
+
+            Assert.Equal(20, doc.RootElement.GetProperty("restarts").GetArrayLength());
+            Assert.Equal(20, doc.RootElement.GetProperty("restarts_returned").GetInt32());
+            Assert.True(doc.RootElement.GetProperty("restarts_truncated").GetBoolean());
         }
         finally
         {

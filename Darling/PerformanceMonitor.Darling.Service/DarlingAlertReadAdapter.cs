@@ -2628,14 +2628,16 @@ AND   qs.collection_time > $2";
         using var command = new NpgsqlCommand(InstanceEvents.StateSql, connection) { CommandTimeout = AlertPassCommandTimeoutSeconds };
         command.Parameters.AddWithValue(serverId);
         var state = new List<BaselineDiscontinuities.StateRow>();
-        using var reader = await command.ExecuteReaderAsync(cancellationToken);
-        while (await reader.ReadAsync(cancellationToken))
+        await using (var reader = await command.ExecuteReaderAsync(cancellationToken))
         {
-            state.Add(new BaselineDiscontinuities.StateRow(
-                reader.GetString(0),
-                reader.GetString(1),
-                reader.GetString(2),
-                reader.GetDateTime(3)));
+            while (await reader.ReadAsync(cancellationToken))
+            {
+                state.Add(new BaselineDiscontinuities.StateRow(
+                    reader.GetString(0),
+                    reader.GetString(1),
+                    reader.GetString(2),
+                    reader.GetDateTime(3)));
+            }
         }
 
         var info = InstanceEventInfoMapper.ToInstanceEventInfo(state);
@@ -2646,10 +2648,12 @@ AND   qs.collection_time > $2";
 
         /* #12098: a PostgreSQL target keeps no identity pair, so its restart is read from the postmaster start time its write stats rows carry. One source for
            Aurora, RDS and a stock server alike: nothing else fires Instance Restarted for a PostgreSQL target, so the control-plane events cannot make a second
-           alert for the same restart. A SQL Server target has no pg_write_stats rows, so this finds nothing there. */
+           alert for the same restart. A SQL Server target has no pg_write_stats rows, so this finds nothing there (this method does not know the engine, and the read is
+           one indexed lookup on server_id). It runs after the state reader closes, on the same connection, so the pass holds one connection under the alert engine's
+           session name and the read keeps the pass's command timeout. */
         var now = DateTime.UtcNow;
         var restarts = await DarlingPgWriteStatsReader.GetPgRestartsAsync(
-            _postgres, serverId, now.AddMinutes(-PgRestartLookbackMinutes), now, 1, cancellationToken);
+            connection, serverId, now.AddMinutes(-PgRestartLookbackMinutes), now, 1, AlertPassCommandTimeoutSeconds, cancellationToken);
         return restarts.Count == 0
             ? info
             : info with { Restart = new InstanceRestartInfo(restarts[0].PreviousStartUtc, restarts[0].NewStartUtc, restarts[0].TimeUtc) };

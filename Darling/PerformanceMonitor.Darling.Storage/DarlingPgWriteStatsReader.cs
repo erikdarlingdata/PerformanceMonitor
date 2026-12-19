@@ -206,32 +206,32 @@ public static class DarlingPgWriteStatsReader
         """;
 
     /// <summary>
-    /// #12098: one restart a window holds, found as the row where <c>postmaster_start_time</c> differs from the row before it. Both rows must carry it:
-    /// a row from before V139 holds no start time, and unknown is not different. <c>TimeUtc</c> is the first sample taken after the restart
-    /// and <c>PreviousSampleUtc</c> the last taken before it, so the restart happened between the two, and the server's own clock says it at
-    /// <c>NewStartUtc</c>. The first row of the window has no predecessor in it, so a restart between the sample before the window and the
-    /// first inside it is not listed, the same edge the <c>postmaster_restarted</c> flag has.
+    /// #12098: one restart a window holds, found by the rule the <c>postmaster_restarted</c> flag uses, <see cref="PostmasterRestart.SpansSql"/>, over each row and
+    /// the row immediately before it in the window (a row with no start time included, so the list and the flag agree row for row). <c>TimeUtc</c> is the first
+    /// sample taken after the restart and <c>PreviousSampleUtc</c> the one before it, so the restart happened between the two, and the server's own clock says it at
+    /// <c>NewStartUtc</c>. <c>PreviousStartUtc</c> is null when the row before carries no start time (written before V139): the rule still calls that a restart when
+    /// the row before was sampled before the new start, and there is no earlier start to report. The first row of the window has no predecessor in it, so a restart
+    /// between the sample before the window and the first inside it is not listed, the same edge the flag has.
     /// </summary>
-    public sealed record PgRestartRow(DateTime TimeUtc, DateTime NewStartUtc, DateTime PreviousStartUtc, DateTime PreviousSampleUtc);
+    public sealed record PgRestartRow(DateTime TimeUtc, DateTime NewStartUtc, DateTime? PreviousStartUtc, DateTime PreviousSampleUtc);
 
     /// <summary>The restarts in <c>pg_write_stats</c> between <c>$2</c> and <c>$3</c>, newest first (#12098). <c>$1</c> server_id, <c>$4</c> row cap.</summary>
-    public const string PgRestartsSql = """
+    public const string PgRestartsSql = $$"""
         SELECT collection_time, postmaster_start_time, previous_start, previous_sample
         FROM (
             SELECT
                 collection_time,
                 postmaster_start_time,
                 LAG(postmaster_start_time) OVER series AS previous_start,
-                LAG(collection_time)       OVER series AS previous_sample
+                LAG(collection_time)       OVER series AS previous_sample,
+                {{PostmasterRestart.SpansSql}} AS restarted_here
             FROM pg_write_stats
             WHERE server_id = $1
             AND   collection_time >= $2
             AND   collection_time <= $3
-            AND   postmaster_start_time IS NOT NULL
             WINDOW series AS (ORDER BY collection_time)
         ) AS s
-        WHERE s.previous_start IS NOT NULL
-        AND   s.postmaster_start_time <> s.previous_start
+        WHERE s.restarted_here
         ORDER BY s.collection_time DESC
         LIMIT $4
         """;
@@ -248,7 +248,7 @@ public static class DarlingPgWriteStatsReader
         ORDER BY e.raw_line_hash, e.collection_time
         """;
 
-    /// <summary>The restarts the window holds, newest first, at most <paramref name="limit"/> (#12098). Empty when none, or when fewer than two samples carry a start time.</summary>
+    /// <summary>The restarts the window holds, newest first, at most <paramref name="limit"/> (#12098). Empty when none, or when the window holds fewer than two samples.</summary>
     public static async Task<List<PgRestartRow>> GetPgRestartsAsync(
         NpgsqlDataSource postgres, int serverId, DateTime startUtc, DateTime endUtc, int limit,
         CancellationToken cancellationToken = default)
@@ -257,6 +257,24 @@ public static class DarlingPgWriteStatsReader
 
         await using var command = postgres.CreateCommand(PgRestartsSql);
         command.CommandTimeout = StorageCommandDeadlines.McpReadSeconds;
+        return await ReadPgRestartsAsync(command, serverId, startUtc, endUtc, limit, cancellationToken);
+    }
+
+    /// <summary>The same read on a connection the caller already holds, under the caller's own command timeout (#12098). The alert pass reads on the connection it
+    /// opened under the alert engine's session name, so it holds no second connection and keeps the pass's deadline. No reader may be open on <paramref name="connection"/>.</summary>
+    public static async Task<List<PgRestartRow>> GetPgRestartsAsync(
+        NpgsqlConnection connection, int serverId, DateTime startUtc, DateTime endUtc, int limit, int commandTimeoutSeconds,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(connection);
+
+        await using var command = new NpgsqlCommand(PgRestartsSql, connection) { CommandTimeout = commandTimeoutSeconds };
+        return await ReadPgRestartsAsync(command, serverId, startUtc, endUtc, limit, cancellationToken);
+    }
+
+    private static async Task<List<PgRestartRow>> ReadPgRestartsAsync(
+        NpgsqlCommand command, int serverId, DateTime startUtc, DateTime endUtc, int limit, CancellationToken cancellationToken)
+    {
         command.Parameters.AddWithValue(serverId);
         command.Parameters.AddWithValue(DateTime.SpecifyKind(startUtc, DateTimeKind.Unspecified));
         command.Parameters.AddWithValue(DateTime.SpecifyKind(endUtc, DateTimeKind.Unspecified));
@@ -269,7 +287,7 @@ public static class DarlingPgWriteStatsReader
             rows.Add(new PgRestartRow(
                 DateTime.SpecifyKind(reader.GetDateTime(0), DateTimeKind.Utc),
                 DateTime.SpecifyKind(reader.GetDateTime(1), DateTimeKind.Utc),
-                DateTime.SpecifyKind(reader.GetDateTime(2), DateTimeKind.Utc),
+                reader.IsDBNull(2) ? null : DateTime.SpecifyKind(reader.GetDateTime(2), DateTimeKind.Utc),
                 DateTime.SpecifyKind(reader.GetDateTime(3), DateTimeKind.Utc)));
         }
 
