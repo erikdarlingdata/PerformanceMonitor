@@ -274,10 +274,20 @@ public sealed class DarlingMcpPgLogEventTools
     /// </summary>
     internal static string EmptyMessage(string? familyFilter, int minRank, string severityLabel, string displayName, string inTheLast)
     {
+        if (familyFilter == PgLogFamilies.Lifecycle && minRank > 1)
+        {
+            /* PgLifecycleEventParser stores every lifecycle line at severity LOG (rank 1), so any higher min_severity excludes all of them.
+               An empty answer there says nothing about restarts, and must not read as the healthy answer. */
+            return $"No lifecycle log line passes min_severity {severityLabel} for {displayName} {inTheLast}. Lifecycle lines (server start, "
+                + "stop, crash recovery, promote) are all stored at severity LOG, so this severity filter excludes every one of them and the "
+                + "result says nothing about whether the server restarted. Call get_pg_log_events again without min_severity (or with LOG) to "
+                + "see them.";
+        }
+
         if (familyFilter == PgLogFamilies.Lifecycle)
         {
             return $"No postmaster restart was seen in the lifecycle log lines stored for {displayName} {inTheLast}"
-                + $"{(minRank > 1 ? $" at {severityLabel} or worse" : string.Empty)}. That is the healthy answer: the server wrote no start, "
+                + ". That is the healthy answer: the server wrote no start, "
                 + "stop, crash-recovery or promote line. No setting gates this family, because PostgreSQL writes those lines whatever it is set "
                 + "to log. Otherwise the log could not be read (get_pg_plan_capture_readiness judges readability, because plan capture reads the "
                 + "same file the same way), or it was read and PostgreSQL did not write it in English (lc_messages translates these lines, so "
