@@ -432,6 +432,8 @@ public static class CollectorScheduleDefaults
            pgstatindex), so one run is cheap, but bloat accumulates over days and a finer grain would pay
            repeatedly for an answer that had not moved. */
         ["pg_index_bloat"] = new(1440, 90),
+        /* #12052 sequence headroom. DAILY and 90 days: a sequence moves slowly, and the days-to-exhaustion estimate compares two daily values, so a quarter of days is the history it reads. */
+        ["pg_sequence_capacity"] = new(1440, 90),
         /* #2719 instance CPU. FIVE MINUTES, deliberately looser than the 1-minute cadence the SQL Server
            ring-buffer route uses for cpu_utilization. That route reads a local DMV for free; this one is an
            outbound AWS Performance Insights API call per server per cycle, and a fleet of ~50 Aurora

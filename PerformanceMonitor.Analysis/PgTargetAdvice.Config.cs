@@ -44,6 +44,7 @@ public static partial class PgTargetAdvice
             PgTargetFactKeys.ConfigCheckpointTimeout => ComposeCheckpointTimeoutContext(factsByKey),
             PgTargetFactKeys.ConfigWalCompression => ComposeWalCompressionContext(factsByKey),
             PgTargetFactKeys.ConfigStatStatementsEviction => ComposeStatementsEviction(factsByKey),
+            PgTargetFactKeys.SequenceHeadroom => ComposeSequenceHeadroom(factsByKey),
             _ => null,
         };
     }
@@ -70,6 +71,48 @@ public static partial class PgTargetAdvice
                 $"Raise `pg_stat_statements.max`{example}. It is a postmaster setting, so it needs a restart. " +
                 "On Amazon RDS or Aurora it is a parameter-group change plus a reboot. Counter-objective: the module holds " +
                 "its entries in shared memory, so a larger value costs a little more of it.");
+    }
+
+    /// <summary>The fact metadata keys <see cref="ComposeSequenceHeadroom"/> reads (#12052).</summary>
+    public const string SequencePercentUsedKey = "percent_used";
+    public const string SequenceDaysToExhaustionKey = "days_to_exhaustion";
+    public const string SequencesAtRiskKey = "sequences_at_risk";
+    /// <summary>1 when the owning column ends first, 2 when the column and the sequence end at the same value, 0 when the sequence does (#12052).</summary>
+    public const string SequenceLimitedByColumnKey = "limited_by_column";
+
+    private static AdviceBlock ComposeSequenceHeadroom(IReadOnlyDictionary<string, Fact> facts)
+    {
+        facts.TryGetValue(PgTargetFactKeys.SequenceHeadroom, out var fact);
+        var critical = fact is not null && fact.Value >= 2;
+        var name = string.IsNullOrEmpty(fact?.ObjectName) ? "A sequence" : fact!.ObjectName!;
+        var where = string.IsNullOrEmpty(fact?.DatabaseName) ? string.Empty : $" in database {fact!.DatabaseName}";
+        double? percent = fact is not null && fact.Metadata.TryGetValue(SequencePercentUsedKey, out var p) ? p : null;
+        double? days = fact is not null && fact.Metadata.TryGetValue(SequenceDaysToExhaustionKey, out var d) ? d : null;
+        var atRisk = fact is not null && fact.Metadata.TryGetValue(SequencesAtRiskKey, out var n) ? (int)n : 1;
+        var limitedBy = fact is not null && fact.Metadata.TryGetValue(SequenceLimitedByColumnKey, out var c) ? c : 0;
+        var byColumn = limitedBy is >= 1 and < 2;
+        var byBoth = limitedBy >= 2;
+
+        var used = percent is { } pct ? $"{pct.ToString("0.#", CultureInfo.InvariantCulture)} percent used" : "close to its end";
+        var rate = days is { } left ? $" At the recent rate it runs out in about {Math.Max(0, left).ToString("0.#", CultureInfo.InvariantCulture)} days." : string.Empty;
+        var others = atRisk > 1 ? $" {atRisk - 1} more sequence{(atRisk - 1 == 1 ? string.Empty : "s")} are also in the warning band or worse." : string.Empty;
+
+        return new AdviceBlock(
+            Headline: $"{name}{where} is {used}" + (critical ? " and in the critical band" : string.Empty),
+            Investigation:
+                "When a sequence reaches its maximum, or the integer key column it feeds reaches the top of its type, every insert that " +
+                "draws from it fails. An int4 key ends at 2,147,483,647 whatever the sequence allows." + rate + others +
+                " Percent used is measured from the sequence's minimum, because the START value is not stored.",
+            Remediation:
+                (byBoth
+                    ? "The sequence and the owning column end at the same value, so widening only one of them leaves the other as the limit. " +
+                      "Move the sequence with ALTER SEQUENCE ... AS bigint, and widen the column to bigint (ALTER TABLE ... ALTER COLUMN ... TYPE bigint), " +
+                      "which rewrites the table and takes a lock, so plan it for a quiet window and widen any foreign keys that reference it too. "
+                    : byColumn
+                    ? "The owning column ends before the sequence does. Widen the column to bigint (ALTER TABLE ... ALTER COLUMN ... TYPE bigint), " +
+                      "which rewrites the table and takes a lock, so plan it for a quiet window and widen any foreign keys that reference it too. "
+                    : "The sequence's own maximum is the limit. Move it with ALTER SEQUENCE ... AS bigint, then raise MAXVALUE with ALTER SEQUENCE ... MAXVALUE if the type change leaves it at the old bound. ") +
+                "Counter-objective: a bigint key is 4 bytes wider in every row and index that holds it.");
     }
 
     private static AdviceBlock ComposeEffectiveCacheSize(IReadOnlyDictionary<string, Fact> facts)

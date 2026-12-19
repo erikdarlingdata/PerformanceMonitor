@@ -69,7 +69,8 @@ public sealed class PgSchemaGeneratorTests
         /* 80 since #8798: column_stats (V272, the run log column_stats_runs), also a plain table, so the hypertable count stays 71. */
         /* 81 since #8784 part 2: object_dependencies (V297), also a plain table, so the hypertable count stays 71. */
         /* 83 since #1119: ssrs_execution_log (V363), also a plain table, so the hypertable count stays 71. */
-        Assert.Equal(83, CollectorCatalog.All.Count);
+        /* 84 since #12052: pg_sequence_capacity (V368), a plain table, so the hypertable count stays 72. */
+        Assert.Equal(84, CollectorCatalog.All.Count);
 
         /* Uniqueness is asserted AGAINST THE COUNT rather than against a second literal. The literals here
            had drifted to 45 while the real figure tracked the count, so the test that exists to catch a
@@ -713,6 +714,7 @@ public sealed class PgSchemaGeneratorTests
             /* V136 (#3691) creates this table AND alters pg_cpu_utilization; only the CREATE half is the
                generator's, so the comparison below takes the rung text up to its first ALTER. */
             (136, PgDatabaseSizeStatsCollector.Instance),
+            (368, PgSequenceCapacityCollector.Instance),
         };
 
         /* Every PostgreSQL collector must appear above. One added without a rung listed here would

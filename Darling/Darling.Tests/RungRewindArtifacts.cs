@@ -1226,6 +1226,9 @@ ALTER TABLE collect.pg_database_stats
     DROP COLUMN IF EXISTS tup_inserted, DROP COLUMN IF EXISTS tup_updated, DROP COLUMN IF EXISTS tup_deleted, DROP COLUMN IF EXISTS session_time,
     DROP COLUMN IF EXISTS active_time, DROP COLUMN IF EXISTS idle_in_transaction_time, DROP COLUMN IF EXISTS sessions, DROP COLUMN IF EXISTS sessions_abandoned,
     DROP COLUMN IF EXISTS sessions_fatal, DROP COLUMN IF EXISTS sessions_killed;"),
+        // V368 (#12052): the sequence headroom table, the probe's sentinel (the table in the catalog). The rewind drops it, so a re-run of V368 creates it again, empty.
+        new(368, "hasPgSequenceCapacity",
+            @"DROP TABLE IF EXISTS collect.pg_sequence_capacity;"),
     ];
 
     /// <summary>

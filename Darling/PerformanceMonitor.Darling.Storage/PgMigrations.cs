@@ -4334,6 +4334,8 @@ END $$;";
         new Migration(ServersIsInRecovery.Version, "servers-is-in-recovery", ServersIsInRecovery.MigrationSql),
         /* V367 (#12051, #12053): nullable counter columns, no default and no backfill, on collect.pg_database_stats (the tuple counters, conflicts, checksum failures and the session time and drop counters) and collect.pg_table_bloat_stats (the table access counters). No new table. An older build never names them and its COPY lists the older columns, so a rollback reads nothing differently. */
         new Migration(PgStatCounters.Version, "pg-stat-counters", PgStatCounters.MigrationSql),
+        /* V368 (#12052): collect.pg_sequence_capacity, a new empty table with its (server, time) index. Nothing is scanned and no existing table is altered. An older build never reads or writes it, so a rollback reads nothing differently. */
+        new Migration(PgSequenceCapacityTable.Version, "pg-sequence-capacity", PgSequenceCapacityTable.MigrationSql),
     };
 
     /// <summary>

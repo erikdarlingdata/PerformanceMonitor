@@ -127,6 +127,7 @@ public static class CollectorEngineCapability
         new Dictionary<string, string>(StringComparer.Ordinal)
         {
             ["system_health_events"] = "the system_health extended-events ring buffer",
+            ["pg_sequence_capacity"] = "the PostgreSQL sequence catalog (pg_sequence)",
             ["server_config"] = "the sys.configurations instance settings",
             ["trace_flags"] = "the DBCC TRACESTATUS trace-flag list",
             ["default_trace_events"] = "the built-in default trace",
