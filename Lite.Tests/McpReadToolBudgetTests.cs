@@ -87,8 +87,8 @@ public sealed class McpReadToolBudgetTests : IClassFixture<SharedDuckDbFixture>,
     /// <summary>#12167: how many collectors write a did-not-look note today (the AWS API collectors on a host that is not an RDS endpoint).</summary>
     private const int DidNotLookCollectors = 7;
 
-    /// <summary>#12167: how many of those can also hold an older ERROR run: pg_log_events throws on a missing log-hash key before it checks the host, and the other six return at once.</summary>
-    private const int DidNotLookCollectorsWithAnErrorRun = 1;
+    /// <summary>#12167: how many of those can also hold older failed runs: pg_log_events throws on a missing log-hash key before it checks the host, and pg_deadlocks and pg_plan_capture run their file-read route on any connect where the Aurora probe fails.</summary>
+    private const int DidNotLookCollectorsWithAFailedRun = 3;
 
     /// <summary>A did-not-look note about as long as the longest one a collector writes, built from the shared words so the gate that reads it matches.</summary>
     private static readonly string DidNotLookNote =
@@ -559,14 +559,20 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)",
 
         /* collection_log: every SQL Server collector, mixed SUCCESS/ERROR so nothing compacts away -- matching
            Darling's #4268 note that get_collection_health only compacts collectors with nothing to report. */
-        var collectors = CollectorCatalog.All.Where(d => d.TargetEngine == CollectorTargetEngine.SqlServer).Select(d => d.Name).ToArray();
-        foreach (var collector in collectors)
+        var collectors = CollectorCatalog.All
+            .Where(d => d.TargetEngine == CollectorTargetEngine.SqlServer)
+            .Select(d => d.Name)
+            .OrderByDescending(n => n.Length)
+            .ThenBy(n => n, StringComparer.Ordinal)
+            .ToArray();
+        for (var rank = 0; rank < collectors.Length; rank++)
         {
-            /* #12167: seven rows are did-not-look collectors. Their newest run is a SUCCESS that stored nothing and carries the note,
-               so each of those rows holds last_note, note_count and a zero-row finding. Only the first keeps an older ERROR run. */
-            var position = Array.IndexOf(collectors, collector);
-            var didNotLook = position < DidNotLookCollectors;
-            var canFail = !didNotLook || position < DidNotLookCollectorsWithAnErrorRun;
+            /* #12167: seven rows are did-not-look collectors, on the longest names. Their newest run is a SUCCESS that stored nothing and
+               carries the note, so each of those rows holds last_note, note_count and a zero-row finding. The first three, the longest
+               names, keep an older ERROR run: a row with both is the widest the read writes. */
+            var collector = collectors[rank];
+            var didNotLook = rank < DidNotLookCollectors;
+            var canFail = !didNotLook || rank < DidNotLookCollectorsWithAFailedRun;
             for (var s = 0; s < CollectionLogSamplesPerCollector; s++)
             {
                 var t = now.AddMinutes(-5 * s);
