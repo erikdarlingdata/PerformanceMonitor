@@ -105,6 +105,10 @@ internal static class PgTargetToolRecommendations
         [
             new("get_pg_server_config", "Each setting marked pending_restart with the value the server is running now, and its source file and line"),
         ],
+        [PgTargetFactKeys.ConfigHugePages] =
+        [
+            new("get_pg_server_config", "huge_pages, huge_pages_status, shared_buffers and shared_memory_size_in_huge_pages as configured, and whether a restart is pending"),
+        ],
         [PgTargetFactKeys.InvalidIndex] =
         [
             new("get_pg_index_usage", "Each invalid index, whether it is ready, its size and its table, ranked Critical"),

@@ -46,6 +46,7 @@ public static partial class PgTargetAdvice
             PgTargetFactKeys.ConfigStatStatementsEviction => ComposeStatementsEviction(factsByKey),
             PgTargetFactKeys.SequenceHeadroom => ComposeSequenceHeadroom(factsByKey),
             PgTargetFactKeys.PendingRestart => ComposePendingRestart(factsByKey),
+            PgTargetFactKeys.ConfigHugePages => ComposeHugePages(factsByKey),
             PgTargetFactKeys.JitShare => ComposeJitShare(factsByKey),
             PgTargetFactKeys.StandbyStalled => ComposeStandbyStalled(factsByKey),
             PgTargetFactKeys.SubscriptionStalled => ComposeSubscriptionStalled(factsByKey),
@@ -415,6 +416,33 @@ public static partial class PgTargetAdvice
             Remediation:
                 change + " " +
                 "Counter-objective: a restart drops every connection and empties shared_buffers, so plan it for a window, and raise the limit with room for the next standby or consumer rather than by one.");
+    }
+
+    /// <summary>#12191: huge pages are off beside a large shared_buffers. The block reads the shared_buffers size and, when the snapshot has it, the
+    /// <c>shared_memory_size_in_huge_pages</c> figure the OS reservation is sized from.</summary>
+    private static AdviceBlock ComposeHugePages(IReadOnlyDictionary<string, Fact> facts)
+    {
+        facts.TryGetValue(PgTargetFactKeys.ConfigHugePages, out var fact);
+        var size = fact is null ? "a large shared_buffers" : $"shared_buffers of {KnobMb(fact.Value)}";
+        var needed = fact?.Metadata.GetValueOrDefault("huge_pages_needed") ?? 0;
+        var sizing = needed > 0
+            ? $"The server reports it needs {needed.ToString("#,0", CultureInfo.InvariantCulture)} huge pages (shared_memory_size_in_huge_pages), so set vm.nr_hugepages to at least that, with a little headroom, as root with sysctl and in sysctl.conf so it survives a reboot. "
+            : "Read shared_memory_size_in_huge_pages (PostgreSQL 15 and later) or work out the shared memory size divided by the huge page size, and set vm.nr_hugepages to at least that, with a little headroom, as root with sysctl and in sysctl.conf so it survives a reboot. ";
+
+        return new AdviceBlock(
+            Headline: fact is null ? "Huge pages are off with a large shared_buffers" : $"Huge pages are off with {size}",
+            Investigation:
+                $"`huge_pages_status` reports off, so the server runs with {size} on ordinary 4 kB memory pages. Every backend then carries its own page table " +
+                "entries for the shared memory and the CPU walks them with more TLB misses. The cost grows with shared_buffers and with the number of backends, " +
+                "and it is memory taken from the host that the buffer cache cannot use. This is a convention finding: it is not amplified by any workload evidence " +
+                "and roots only an advisory card.",
+            Remediation:
+                sizing +
+                "Then set `huge_pages = try` (the server falls back to ordinary pages when none are reserved) or `huge_pages = on` in postgresql.conf. " +
+                "The setting only takes effect at server start, so it needs a restart. " +
+                "Counter-objective: with `huge_pages = on` the server refuses to start when the reserved pages are not enough, so reserve first and confirm with " +
+                "`grep Huge /proc/meminfo`, or use `try` until the reservation is proven. Reserved huge pages are taken from the host whether or not the server uses them, " +
+                "and a restart drops every connection and empties shared_buffers.");
     }
 
     private static AdviceBlock ComposePendingRestart(IReadOnlyDictionary<string, Fact> facts)
