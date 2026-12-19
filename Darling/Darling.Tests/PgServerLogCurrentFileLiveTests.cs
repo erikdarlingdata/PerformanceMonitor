@@ -9,7 +9,6 @@
 // #1776 own-store: this class never touches the shared store. It reads a separate TARGET server
 // (started with logging_collector = on) and runs the shared stderr tail's file pick against it.
 using System;
-using System.Threading;
 using System.Threading.Tasks;
 using Npgsql;
 using NpgsqlTypes;
@@ -84,60 +83,5 @@ public sealed class PgServerLogCurrentFileLiveTests
         var sql = PgServerLogTail.TailCteSql.Replace(CurrentCall, "'log/not-in-the-listing.log'::text", StringComparison.Ordinal);
 
         Assert.Equal(newest, await TailFileAsync(connection, sql, ct));
-    }
-
-    [Fact]
-    public async Task ALoginWithoutExecuteOnPgCurrentLogfile_StillReadsTheTail_WithoutA42501()
-    {
-        Assert.SkipWhen(string.IsNullOrEmpty(Target), SkipReason);
-        var ct = TestContext.Current.CancellationToken;
-        await using var connection = new NpgsqlConnection(Target);
-        await connection.OpenAsync(ct);
-
-        const string role = "plc_no_current_logfile_12102";
-        var bodySucceeded = false;
-        try
-        {
-            foreach (var statement in new[]
-            {
-                $"DROP ROLE IF EXISTS {role}",
-                $"CREATE ROLE {role} NOLOGIN",
-                $"GRANT pg_read_all_settings TO {role}",
-                $"GRANT EXECUTE ON FUNCTION pg_catalog.pg_ls_logdir() TO {role}",
-                $"GRANT EXECUTE ON FUNCTION pg_catalog.pg_read_file(text, bigint, bigint) TO {role}",
-                $"SET ROLE {role}",
-            })
-            {
-                await using var setup = new NpgsqlCommand(statement, connection);
-                await setup.ExecuteNonQueryAsync(ct);
-            }
-
-            Assert.False(await ScalarBoolAsync(connection, "SELECT has_function_privilege('pg_catalog.pg_current_logfile(text)', 'EXECUTE')", ct),
-                "The role must lack EXECUTE on pg_current_logfile for this test to mean anything.");
-
-            Assert.False(string.IsNullOrEmpty(await TailFileAsync(connection, PgServerLogTail.TailCteSql, ct)));
-            bodySucceeded = true;
-        }
-        finally
-        {
-            foreach (var statement in new[] { "RESET ROLE", $"DROP OWNED BY {role}", $"DROP ROLE IF EXISTS {role}" })
-            {
-                try
-                {
-                    await using var cleanup = new NpgsqlCommand(statement, connection);
-                    await cleanup.ExecuteNonQueryAsync(CancellationToken.None);
-                }
-                catch (PostgresException) when (!bodySucceeded)
-                {
-                    /* The body's own failure is the one to report. */
-                }
-            }
-        }
-    }
-
-    private static async Task<bool> ScalarBoolAsync(NpgsqlConnection connection, string sql, CancellationToken ct)
-    {
-        await using var command = new NpgsqlCommand(sql, connection);
-        return (bool)(await command.ExecuteScalarAsync(ct))!;
     }
 }

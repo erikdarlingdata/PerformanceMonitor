@@ -65,9 +65,10 @@ namespace PerformanceMonitor.Collectors;
 /// <para><b>The server's own answer picks the file when it gives one</b> (#12102). <c>pg_current_logfile(format)</c> (PostgreSQL 10 or later,
 /// EXECUTE granted to <c>pg_monitor</c>) names the file the logging collector is writing right now for <c>stderr</c>, <c>csvlog</c> or
 /// <c>jsonlog</c>. The <c>cur</c> CTE reads it, drops the directory part, and <c>newest</c> orders that name first. The modification-time
-/// guess stays as the fallback: it decides when the function answers NULL, when the login lacks EXECUTE on it (checked with
-/// <c>has_function_privilege</c> inside the <c>CASE</c>, so a missing grant never raises 42501), and when the named file is not in the
-/// listing. The guess is wrong for a file name pattern that does not sort by time, or when an older file was written to after the
+/// guess stays as the fallback: it decides when the function answers NULL and when the named file is not in the listing. The call sits
+/// inside a <c>CASE</c> on <c>logging_collector</c>, but PostgreSQL checks EXECUTE when the statement starts, not when the branch runs
+/// (measured: a login without it gets 42501 with <c>has_function_privilege</c> as the guard), so a login without <c>pg_monitor</c> must be
+/// granted EXECUTE on <c>pg_current_logfile(text)</c> beside <c>pg_ls_logdir()</c>. The guess is wrong for a file name pattern that does not sort by time, or when an older file was written to after the
 /// current one, because the newest mtime is then not the current file.</para>
 ///
 /// <para><b>And <c>newest</c> lists nothing unless <c>log_destination</c> includes <c>stderr</c></b> (#4019).
@@ -399,7 +400,6 @@ listing AS MATERIALIZED (
 ),
 cur AS MATERIALIZED (
     SELECT pg_catalog.regexp_replace(CASE WHEN pg_catalog.current_setting('logging_collector') = 'on'
-                                          AND pg_catalog.has_function_privilege('pg_catalog.pg_current_logfile(text)', 'EXECUTE')
                                      THEN pg_catalog.pg_current_logfile('stderr') END, '^.*[/\\]', '') AS name
 ),
 newest AS (
@@ -481,7 +481,6 @@ listing AS MATERIALIZED (
 ),
 cur AS MATERIALIZED (
     SELECT pg_catalog.regexp_replace(CASE WHEN pg_catalog.current_setting('logging_collector') = 'on'
-                                          AND pg_catalog.has_function_privilege('pg_catalog.pg_current_logfile(text)', 'EXECUTE')
                                      THEN pg_catalog.pg_current_logfile('stderr') END, '^.*[/\\]', '') AS name
 ),
 newest AS (
@@ -564,7 +563,6 @@ listing AS MATERIALIZED (
 ),
 cur AS MATERIALIZED (
     SELECT pg_catalog.regexp_replace(CASE WHEN pg_catalog.current_setting('logging_collector') = 'on'
-                                          AND pg_catalog.has_function_privilege('pg_catalog.pg_current_logfile(text)', 'EXECUTE')
                                      THEN pg_catalog.pg_current_logfile('csvlog') END, '^.*[/\\]', '') AS name
 ),
 newest AS (
@@ -643,7 +641,6 @@ listing AS MATERIALIZED (
 ),
 cur AS MATERIALIZED (
     SELECT pg_catalog.regexp_replace(CASE WHEN pg_catalog.current_setting('logging_collector') = 'on'
-                                          AND pg_catalog.has_function_privilege('pg_catalog.pg_current_logfile(text)', 'EXECUTE')
                                      THEN pg_catalog.pg_current_logfile('csvlog') END, '^.*[/\\]', '') AS name
 ),
 newest AS (
@@ -726,7 +723,6 @@ listing AS MATERIALIZED (
 ),
 cur AS MATERIALIZED (
     SELECT pg_catalog.regexp_replace(CASE WHEN pg_catalog.current_setting('logging_collector') = 'on'
-                                          AND pg_catalog.has_function_privilege('pg_catalog.pg_current_logfile(text)', 'EXECUTE')
                                      THEN pg_catalog.pg_current_logfile('jsonlog') END, '^.*[/\\]', '') AS name
 ),
 newest AS (
@@ -805,7 +801,6 @@ listing AS MATERIALIZED (
 ),
 cur AS MATERIALIZED (
     SELECT pg_catalog.regexp_replace(CASE WHEN pg_catalog.current_setting('logging_collector') = 'on'
-                                          AND pg_catalog.has_function_privilege('pg_catalog.pg_current_logfile(text)', 'EXECUTE')
                                      THEN pg_catalog.pg_current_logfile('jsonlog') END, '^.*[/\\]', '') AS name
 ),
 newest AS (
