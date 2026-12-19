@@ -254,7 +254,7 @@ public sealed class DarlingMcpPgInstanceEventsTools
                 return null;
             }
 
-            var errorClass = RdsControlPlaneUnavailableException.ClassFromMessage(errorMessage) ?? "unclassified";
+            var errorClass = RdsControlPlaneUnavailableException.ClassOfStoredMessage(errorMessage);
 
             return McpHelpers.Status(
                 "unavailable",
