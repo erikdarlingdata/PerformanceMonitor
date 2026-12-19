@@ -2344,6 +2344,46 @@ internal static class PgDisplay
             .ThenBy(r => r.Sequence, StringComparer.Ordinal)
             .ToList();
 
+    /// <summary>One line of the pg_cron Jobs grid (#12103): a job with the outcome of the runs that finished in the window.</summary>
+    internal sealed class PgCronJobDisplayRow
+    {
+        public string Job { get; init; } = "";
+        public string Database { get; init; } = "";
+        public string Schedule { get; init; } = "";
+        public string Active { get; init; } = "";
+        public long Runs { get; init; }
+        public long Failures { get; init; }
+        public double? AvgSeconds { get; init; }
+        public double? MaxSeconds { get; init; }
+        public string Outcome { get; init; } = "";
+        public string LastRunEnded { get; init; } = "";
+        public DateTime? LastRunEndedUtc { get; init; }
+        /// <summary>The newest failure's message, or the reason a job shows no run.</summary>
+        public string Detail { get; init; } = "";
+    }
+
+    /// <summary>The rows of the pg_cron Jobs grid, failing jobs first then the job name, as <c>get_pg_cron_jobs</c> lists them (#12103).</summary>
+    internal static List<PgCronJobDisplayRow> PgCronJobs(IEnumerable<DarlingPgCronJobReader.PgCronJobRow> rows) =>
+        rows.OrderByDescending(r => r.Failures > 0)
+            .ThenByDescending(r => r.LastFailureEnd ?? DateTime.MinValue)
+            .ThenBy(r => r.JobName ?? "", StringComparer.Ordinal)
+            .Select(r => new PgCronJobDisplayRow
+            {
+                Job = r.JobName ?? r.JobId.ToString(CultureInfo.InvariantCulture),
+                Database = r.DatabaseName ?? "",
+                Schedule = r.Schedule ?? "",
+                Active = r.Active is bool active ? (active ? "Yes" : "No") : "",
+                Runs = r.Runs,
+                Failures = r.Failures,
+                AvgSeconds = r.AvgDurationSeconds,
+                MaxSeconds = r.MaxDurationSeconds,
+                Outcome = r.LastRunStatus ?? "",
+                LastRunEnded = SnapshotTime(r.LastRunEnd),
+                LastRunEndedUtc = r.LastRunEnd,
+                Detail = r.LastFailureMessage
+                    ?? (!r.InJobList ? "Unscheduled: no longer in cron.job, its stored runs remain." : r.LastRunStatus is null ? "No finished run in this window." : ""),
+            })
+            .ToList();
     /// <summary>One line of the Logical Subscriptions grid (#12101): a subscription's state, lag and the errors that accrued in the window.</summary>
     internal sealed class SubscriptionRow
     {

@@ -1246,6 +1246,9 @@ ALTER TABLE collect.pg_statement_text DROP COLUMN IF EXISTS statement_fingerprin
         // V373 (#12096, #12097): the disk usage and WAL archiving table, the probe's sentinel (its index in the catalog). The rewind drops the table and its index with it, so a re-run of V373 creates both again, empty.
         new(373, "hasPgDiskUsage",
             @"DROP TABLE IF EXISTS collect.pg_disk_usage;"),
+        // V374 (#12103): the pg_cron job runs table, the probe's sentinel (its index in the catalog). The rewind drops the table and its index with it, so a re-run of V374 creates it again, empty.
+        new(374, "hasPgCronJobRuns",
+            @"DROP TABLE IF EXISTS collect.pg_cron_job_runs;"),
     ];
 
     /// <summary>

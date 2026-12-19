@@ -4349,6 +4349,8 @@ END $$;";
         new Migration(PgSubscriptionStatsTable.Version, "pg-subscription-stats", PgSubscriptionStatsTable.MigrationSql),
         /* V373 (#12096, #12097): collect.pg_disk_usage, a new empty plain table with its (server, time) index. Nothing is scanned and no existing table is altered. An older build never reads or writes it, so a rollback reads nothing differently. */
         new Migration(PgDiskUsageTable.Version, "pg-disk-usage", PgDiskUsageTable.MigrationSql),
+        /* V374 (#12103): collect.pg_cron_job_runs, a new empty plain table with its (server, time) index. Nothing is scanned and no existing table is altered. An older build never reads or writes it, so a rollback reads nothing differently. */
+        new Migration(PgCronJobRunsTable.Version, "pg-cron-job-runs", PgCronJobRunsTable.MigrationSql),
     };
 
     /// <summary>

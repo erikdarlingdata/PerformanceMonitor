@@ -213,6 +213,7 @@ internal static class WebReadReach
         ["get_pg_autovacuum_health"] = Snapshot("pg_autovacuum_stats"),
         ["get_pg_index_bloat"] = Snapshot("pg_index_bloat"),
         ["get_pg_column_stats"] = Snapshot("pg_column_stats"),
+        ["get_pg_cron_jobs"] = Snapshot("pg_cron_job_runs"),
         ["get_pg_sequence_capacity"] = Snapshot("pg_sequence_capacity"),
         ["get_pg_subscriptions"] = Snapshot("pg_subscription_stats"),
         ["get_pg_disk_usage"] = Snapshot("pg_disk_usage"),

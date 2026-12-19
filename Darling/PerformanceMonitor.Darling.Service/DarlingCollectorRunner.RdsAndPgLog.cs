@@ -1304,13 +1304,33 @@ AND p.proname::text OPERATOR(pg_catalog.=) '" + PgBufferUsageCollector.SummaryFu
             if (!schemas.ContainsKey(dependency.ExtensionName) && definition.ReadsPgExtension(dependency, context))
             {
                 throw new PostgresException(
-                    $"extension \"{dependency.ExtensionName}\" is not created in this database",
+                    $"extension \"{dependency.ExtensionName}\"{ExtensionNotCreatedTail}",
                     "ERROR", "ERROR", PostgresErrorCodes.UndefinedTable);
             }
         }
 
         return true;
     }
+
+    private const string ExtensionNotCreatedTail = " is not created in this database";
+
+    /// <summary>
+    /// #12103: whether <paramref name="ex"/> is the answer <see cref="ResolvePgExtensionSchemasAsync"/> raises for a database that does not have a declared extension
+    /// created, as opposed to a failure of a statement that was sent. A per-database collector for an extension created in one database (pg_cron) raises it for every
+    /// other database.
+    /// </summary>
+    internal static bool IsExtensionNotCreatedHere(Exception? ex) =>
+        ex is PostgresException { SqlState: PostgresErrorCodes.UndefinedTable } pg
+        && pg.MessageText.StartsWith("extension \"", StringComparison.Ordinal)
+        && pg.MessageText.EndsWith(ExtensionNotCreatedTail, StringComparison.Ordinal);
+
+    /// <summary>
+    /// #12103: the failure a per-database sweep keeps to classify when every database failed. The "extension is not created here" answer of the databases that do not
+    /// have pg_cron must not outrank the failure of the one that has it: with the keep-the-first rule, a refused read in the cron database (42501, which records PERMISSIONS
+    /// and names the grants) was recorded as EXTENSION_MISSING whenever any other database was enumerated before it.
+    /// </summary>
+    internal static Exception PreferSentStatementFailure(Exception kept, Exception candidate) =>
+        IsExtensionNotCreatedHere(kept) && !IsExtensionNotCreatedHere(candidate) ? candidate : kept;
 
     /// <summary>
     /// #4251: sets <see cref="CollectorContext.PgFileSettingsReadable"/> for <c>pg_server_config</c> from
