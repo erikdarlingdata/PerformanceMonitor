@@ -385,6 +385,12 @@ LIMIT $1";
     /// </summary>
     public const string StoredTextStampedStateKey = "stored_text_stamped";
 
+    /// <summary>
+    /// The <c>collect.collector_state</c> key (under <see cref="CollectorName"/> and the fleet sentinel server id 0) that says the text table's indexes were rebuilt once
+    /// after the stamp (#12193), written by <see cref="PgStatementTextIndexRebuild"/> in <see cref="MarkerFormat"/>. Key existence is the whole fact.
+    /// </summary>
+    public const string StoredTextIndexesRebuiltStateKey = "stored_text_indexes_rebuilt";
+
     /// <summary>The round-trip format of the fetch marker: ISO 8601 with seven fractional digits and no zone, which the
     /// store's <c>::timestamp</c> cast reads back exactly.</summary>
     public const string MarkerFormat = "O";

@@ -1391,6 +1391,10 @@ public sealed partial class DarlingWorker
            PostgreSQL I/O rollup before the PLAN_REGRESSION builder), so it never rebuilds an index a builder is deleting from and inserting into. It
            takes the builders' gate, which keeps it from a catch-up run. Its own method, its own catch-all. */
         await RebuildBloatedStoreIndexesAsync(stoppingToken);
+
+        /* #12193: the one-time rebuild of the stored statement text table's indexes, after the stamp and the fingerprint rollup above and after the
+           rebuild above (each is awaited, so no two rebuilds overlap). Its own method, its own catch-all. */
+        await RebuildPgStatementTextIndexesAsync(stoppingToken);
     }
 
     /// <summary>
@@ -1761,6 +1765,33 @@ public sealed partial class DarlingWorker
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             _logger.LogWarning("Store index rebuild could not run; the next hourly tick retries: {Message}", ex.Message);
+        }
+    }
+
+    /// <summary>
+    /// #12193: rebuilds the stored statement text table's indexes once, after the stamp has written every enabled server's text rows
+    /// (<see cref="PgStatementTextIndexRebuild"/>). A tick that finds the rebuild done or the stamp still running records a skipped step and
+    /// reads one row or one short list. Its own catch-all: nothing here can fail the tick.
+    /// </summary>
+    private async Task RebuildPgStatementTextIndexesAsync(CancellationToken stoppingToken)
+    {
+        try
+        {
+            await PassSteps.StepAsync(StorePassSteps.StoreMaintenancePass, PgStatementTextIndexRebuild.StepName, async () =>
+            {
+                var result = await PgStatementTextIndexRebuild.RunOnceAsync(_postgres!, _logger, stoppingToken);
+                return result.Outcome switch
+                {
+                    PgStatementTextIndexRebuild.Outcome.NotDue => new StorePassSteps.StepCounts(Skipped: true, Detail: PgStatementTextIndexRebuild.NotDueDetail),
+                    PgStatementTextIndexRebuild.Outcome.NotReady => new StorePassSteps.StepCounts(Skipped: true, Detail: PgStatementTextIndexRebuild.NotReadyDetail),
+                    _ => new StorePassSteps.StepCounts(
+                        Built: result.Rebuild.Rebuilt, Removed: result.Rebuild.Dropped, Failed: result.Rebuild.Failed, Detail: result.Rebuild.Detail),
+                };
+            });
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _logger.LogWarning("PostgreSQL stored statement text index rebuild could not run; the next hourly tick retries: {Message}", ex.Message);
         }
     }
 
