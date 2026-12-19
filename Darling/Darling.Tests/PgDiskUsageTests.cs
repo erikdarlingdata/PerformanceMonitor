@@ -348,10 +348,16 @@ public sealed class PgDiskUsageLiveTests
 
             var supplemental = PgDiskUsageCollector.Instance.BuildSupplementalQuery(context);
             Assert.NotNull(supplemental);
-            await using (var tablespaceCommand = new NpgsqlCommand(supplemental.Text, connection))
-            await using (var tablespaceReader = await tablespaceCommand.ExecuteReaderAsync(ct))
+            try
             {
+                await using var tablespaceCommand = new NpgsqlCommand(supplemental.Text, connection);
+                await using var tablespaceReader = await tablespaceCommand.ExecuteReaderAsync(ct);
                 await PgDiskUsageCollector.Instance.ApplySupplementalAsync(rows, tablespaceReader, context, ct);
+            }
+            catch (PostgresException ex) when (ex.SqlState == "XX000" && ex.MessageText.Contains("could not stat file", StringComparison.Ordinal))
+            {
+                /* A PostgreSQL for Windows whose stat() cannot follow a tablespace's junction point cannot size any tablespace, so the statement has nothing to return here. */
+                Assert.Skip($"This server cannot size a tablespace ({ex.MessageText}), so the location arm cannot be read back.");
             }
 
             var row = Assert.Single(rows);
