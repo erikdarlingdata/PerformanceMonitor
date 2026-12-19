@@ -153,6 +153,10 @@ internal static class PgTargetToolRecommendations
             new("get_pg_autovacuum_health", "Every disabled table past its own line, with dead tuples, threshold and when autovacuum last ran"),
             new("get_pg_table_bloat", "How much space the unvacuumed table has already cost"),
         ],
+        [PgTargetFactKeys.StaleStatistics] =
+        [
+            new("get_pg_autovacuum_health", "Modifications since the last analyze per table, against each table's own analyze line, and when it last ran"),
+        ],
         [PgTargetFactKeys.WraparoundTrend] =
         [
             new("get_pg_wraparound_risk", "XID and MultiXact age per database against autovacuum_freeze_max_age"),
