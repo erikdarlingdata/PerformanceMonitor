@@ -126,8 +126,12 @@ public sealed class OrderFreeRungsTests
             await using (var denied = new ViewerDataService(roleConnectionString))
             {
                 Assert.Null(await denied.TryReadStoreRungsAsync(ct));
-                /* The probe tops out at V385, this store is at V385, so the answer is unknown (null) and the gate lets the Viewer in. */
-                Assert.Null(await denied.GetStoreSchemaVersionAsync(ct));
+                /* The probe tops out at V385 and this store is at V385. Feature gates read the answer as V385 (not null, which they read as "no"),
+                   and the connect gate is told the answer is the probe's ceiling. */
+                Assert.Equal(PgStoreVersionsFunction.Version, await denied.GetStoreSchemaVersionAsync(ct));
+                var deniedRead = await denied.ReadStoreSchemaVersionAsync(ct);
+                Assert.Equal(PgStoreVersionsFunction.Version, deniedRead.Version);
+                Assert.True(deniedRead.FromProbeCeiling);
             }
 
             await ExecAsync(owner, $"GRANT EXECUTE ON FUNCTION collect.darling_store_versions() TO {role}", ct);
@@ -173,16 +177,27 @@ public sealed class OrderFreeRungsTests
 
     /// <summary>
     /// A store past a later rung whose function read failed (a timeout, a transient error, or a login with SELECT but no EXECUTE) falls to the sentinel probe,
-    /// which cannot see past V385. Its answer of V385 is reported as unknown so the connect gate does not refuse a fully upgraded store, while a store the
-    /// probe places below V385 keeps its answer and the gate still refuses it.
+    /// which cannot see past V385. The probe's ceiling answer stays V385 for the feature gates (a null would read as "no" for every gated feature), and is flagged
+    /// so the connect gate does not refuse a fully upgraded store. A function read of V385 against a build that needs V386 is refused, and so is a probe answer
+    /// below the ceiling.
     /// </summary>
     [Fact]
-    public void TheSentinelProbeCeiling_IsReportedAsUnknown_AndALowerAnswerIsKept()
+    public void TheSentinelProbeCeiling_StaysAVersionForFeatureGates_AndOnlyTheConnectGateLetsItPass()
     {
-        Assert.Null(ViewerDataService.FallbackStoreVersion(PgStoreVersionsFunction.Version));
-        Assert.Null(ViewerDataService.FallbackStoreVersion(PgStoreVersionsFunction.Version + 1));
-        Assert.Equal(PgHostStatsTable.Version, ViewerDataService.FallbackStoreVersion(PgHostStatsTable.Version));
-        Assert.True(PgHostStatsTable.Version < ViewerDataService.RequiredStoreSchemaVersion, "a store the probe places below the top must still be refused by the gate");
+        var ceiling = ViewerDataService.ProbeAnswer(PgStoreVersionsFunction.Version);
+        Assert.Equal(PgStoreVersionsFunction.Version, ceiling.Version);
+        Assert.True(ceiling.FromProbeCeiling);
+
+        var below = ViewerDataService.ProbeAnswer(PgHostStatsTable.Version);
+        Assert.Equal(PgHostStatsTable.Version, below.Version);
+        Assert.False(below.FromProbeCeiling);
+
+        var required = PgStoreVersionsFunction.Version + 1;
+        Assert.False(ViewerDataService.StoreIsBehind(ceiling, required), "the probe ceiling cannot tell a store past a later rung from a store at V385");
+        Assert.True(ViewerDataService.StoreIsBehind(new ViewerDataService.StoreVersionRead(PgStoreVersionsFunction.Version, false), required), "a function read that says V385 is a store that lacks V386");
+        Assert.True(ViewerDataService.StoreIsBehind(below, ViewerDataService.RequiredStoreSchemaVersion), "a store the probe places below the ceiling is refused");
+        Assert.False(ViewerDataService.StoreIsBehind(new ViewerDataService.StoreVersionRead(null, false), required), "an unknown version fails open");
+        Assert.False(ViewerDataService.StoreIsBehind(ceiling, PgStoreVersionsFunction.Version), "a store at the required version is not behind");
     }
 
     /// <summary>
