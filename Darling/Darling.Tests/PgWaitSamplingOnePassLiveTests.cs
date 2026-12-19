@@ -84,7 +84,7 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)", connection);
         await AddSampleAsync(connection, ct, "IO", "WALWrite", 2, Start.AddMinutes(25), 40, 10, 5);
 
         /* Did not move: not a wait that happened in the window. */
-        await AddSampleAsync(connection, ct, "LWLock", "BufferMapping", 3, Start.AddMinutes(2), 50, 10, 1);
+        await AddSampleAsync(connection, ct, "LWLock", "BufferMapping", 3, Start, 50, 10, 1);
         await AddSampleAsync(connection, ct, "LWLock", "BufferMapping", 3, Start.AddMinutes(40), 50, 10, 1);
 
         /* Its only sample sits exactly on the start edge: an oldest reading with no sample after the edge to difference it against. */
