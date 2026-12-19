@@ -316,11 +316,13 @@ public static class PostgresAlertEvaluator
         var severity = failing && backlogged ? AlertSeverityLevel.Critical : AlertSeverityLevel.Warning;
         var failedWal = archiver.LastFailedWal is { Length: > 0 } wal ? $" Last failed segment {wal}." : "";
         var backlogText = archiver.ReadyFiles is long r
-            ? string.Create(CultureInfo.InvariantCulture, $"{r:N0} WAL files wait to be archived")
+            ? $"{r.ToString("N0", CultureInfo.InvariantCulture)} WAL files wait to be archived"
             : "the archive backlog could not be read";
-        var body = string.Create(CultureInfo.InvariantCulture,
-            $"The WAL archiver {(failing ? $"failed {archiver.FailuresSinceLast:N0} time(s) since the last snapshot" : "has not failed since the last snapshot")}, and {backlogText}.{failedWal} "
-            + "WAL that is not archived stays in pg_wal, which fills the volume and stops the server. Check the archive_command's own output and the destination it writes to.");
+        var failureText = failing
+            ? $"failed {archiver.FailuresSinceLast.ToString("N0", CultureInfo.InvariantCulture)} time(s) since the last snapshot"
+            : "has not failed since the last snapshot";
+        var body = $"The WAL archiver {failureText}, and {backlogText}.{failedWal} "
+            + "WAL that is not archived stays in pg_wal, which fills the volume and stops the server. Check the archive_command's own output and the destination it writes to.";
 
         return new Finding(
             WalArchivingMetric,
