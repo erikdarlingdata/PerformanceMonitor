@@ -1,0 +1,200 @@
+/*
+ * Copyright (c) 2026 Erik Darling, Darling Data LLC
+ *
+ * This file is part of the SQL Server Performance Monitor.
+ *
+ * Licensed under the MIT License. See LICENSE file in the project root for full license information.
+ */
+
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
+using Npgsql;
+using PerformanceMonitor.Darling.Storage;
+using PerformanceMonitor.Darling.Viewer;
+using Xunit;
+
+namespace Darling.Tests;
+
+/// <summary>
+/// #12180: from V376 on a rung id is a unique id and rungs land in any order. The applier runs every rung the store has no stamp for, the "behind" and "newer"
+/// checks work from the SET of stamped ids, and the Viewer reads that set through <c>collect.darling_store_versions()</c> (V385) and falls back to its
+/// frozen sentinel probe where the function is missing or refused.
+/// </summary>
+[Collection("live-postgres")]
+public sealed class OrderFreeRungsTests
+{
+    private const string SkipText = "Set DARLING_TEST_PG to a Postgres connection string to run the order-free rung tests (each mints its own scratch database).";
+
+    private static string? ConnectionString => Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+
+    private static List<PgMigrations.Migration> DenseLadder()
+        => PgMigrations.Scripts.Where(m => m.Version <= PgMigrations.DenseLadderTop).ToList();
+
+    private static PgMigrations.Migration FakeRung(int version)
+        => new(version, "order-free-fake-" + version, $"CREATE TABLE order_free_v{version} (id integer);");
+
+    /// <summary>
+    /// A store holding V1 to V375 and V380 (a rung that landed first) gets V376 to V379 from a ladder that holds V376 to V380, and V380 is not run again.
+    /// On the maximum-based applier every one of them is skipped, because the store's maximum is already 380.
+    /// </summary>
+    [Fact]
+    public async Task ARungThatLandedFirst_DoesNotHideTheLowerRungsOfALaterBuild_AndIsNotRunTwice()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(ConnectionString), SkipText);
+        var ct = TestContext.Current.CancellationToken;
+
+        await using var scratch = await ScratchPostgres.CreateAsync(ConnectionString!, ct, emptyStore: true);
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+
+        var first = DenseLadder();
+        first.Add(FakeRung(380));
+        var appliedFirst = await PgMigrations.ApplyLadderForTestsAsync(connection, null, first, PgMigrations.MigrationCommandTimeoutSeconds, ct);
+        Assert.Equal(first.Count, appliedFirst);
+
+        var later = DenseLadder();
+        for (var version = 376; version <= 380; version++)
+        {
+            later.Add(FakeRung(version));
+        }
+
+        var applied = await PgMigrations.ApplyLadderForTestsAsync(connection, null, later, PgMigrations.MigrationCommandTimeoutSeconds, ct);
+
+        /* 380's table exists already, so a second run of its CREATE TABLE would have thrown; the count says it was skipped and the other four ran. */
+        Assert.Equal(4, applied);
+        var stamped = await ReadStampedAsync(connection, ct);
+        Assert.Equal(Enumerable.Range(376, 5), stamped.Where(v => v > PgMigrations.DenseLadderTop).OrderBy(v => v));
+        foreach (var version in new[] { 376, 377, 378, 379, 380 })
+        {
+            Assert.True(await TableExistsAsync(connection, "order_free_v" + version, ct), $"the V{version} rung's table is missing");
+        }
+
+        Assert.Equal(0, await PgMigrations.ApplyLadderForTestsAsync(connection, null, later, PgMigrations.MigrationCommandTimeoutSeconds, ct));
+    }
+
+    /// <summary>The pending set the lock-timeout path and the Viewer gate share: a store at this build's top id that lacks a lower rung is behind.</summary>
+    [Fact]
+    public void AStoreAtTheTopIdThatLacksALowerRung_IsBehind_AndAStoreWithAnUnknownIdIsNewer()
+    {
+        var ladder = new List<PgMigrations.Migration> { new(1, "one", "SELECT 1;"), new(2, "two", "SELECT 1;"), FakeRung(380), FakeRung(385) };
+
+        var topWithoutThe380 = new HashSet<int> { 1, 2, 385 };
+        Assert.Equal([380], PgMigrations.PendingRungs(ladder, topWithoutThe380).Select(m => m.Version));
+        Assert.Equal(379, PgMigrations.EffectiveStoreVersion(ladder, topWithoutThe380));
+
+        var complete = new HashSet<int> { 1, 2, 380, 385 };
+        Assert.Empty(PgMigrations.PendingRungs(ladder, complete));
+        Assert.Equal(385, PgMigrations.EffectiveStoreVersion(ladder, complete));
+
+        var withUnknown = new HashSet<int> { 1, 2, 380, 385, 390 };
+        Assert.Empty(PgMigrations.PendingRungs(ladder, withUnknown));
+        Assert.Equal([390], PgMigrations.UnknownRungIds(withUnknown, ladder));
+
+        /* A legacy store with a hole below its highest stamp keeps today's behaviour: nothing at or below the dense top re-runs. */
+        var legacyHole = new HashSet<int> { 2 };
+        Assert.Empty(PgMigrations.PendingRungs(new List<PgMigrations.Migration> { new(1, "one", "SELECT 1;"), new(2, "two", "SELECT 1;") }, legacyHole));
+    }
+
+    /// <summary>A login with USAGE on the store's schemas, EXECUTE on the function and no table privilege reads the set, and so does the Viewer built on it.</summary>
+    [Fact]
+    public async Task ALoginWithOnlyTheFunctionGrant_ReadsTheAppliedIds_AndTheViewerGateMapsTheStoreToTheTopVersion()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(ConnectionString), SkipText);
+        var ct = TestContext.Current.CancellationToken;
+
+        await using var scratch = await ScratchPostgres.CreateAsync(ConnectionString!, ct, emptyStore: true);
+        await using var owner = new NpgsqlConnection(scratch.ConnectionString);
+        await owner.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(owner, ct);
+        var expected = (await ReadStampedAsync(owner, ct)).OrderBy(v => v).ToList();
+
+        var role = "order_free_" + Guid.NewGuid().ToString("N")[..8];
+        const string password = "order-free-test-pw";
+        var database = (string)(await ScalarAsync(owner, "SELECT current_database()", ct))!;
+        await ExecAsync(owner, $"CREATE ROLE {role} LOGIN PASSWORD '{password}' NOSUPERUSER", ct);
+        var bodySucceeded = false;
+        try
+        {
+            await ExecAsync(owner, $"GRANT CONNECT ON DATABASE \"{database}\" TO {role}", ct);
+            await ExecAsync(owner, $"GRANT USAGE ON SCHEMA collect, config TO {role}", ct);
+            var roleConnectionString = new NpgsqlConnectionStringBuilder(scratch.ConnectionString) { Username = role, Password = password, Pooling = false }.ConnectionString;
+
+            /* Denied first: PUBLIC has no EXECUTE, so a login without the grant gets null and the Viewer takes its sentinel probe. */
+            await using (var denied = new ViewerDataService(roleConnectionString))
+            {
+                Assert.Null(await denied.TryReadStoreRungsAsync(ct));
+                Assert.NotNull(await denied.GetStoreSchemaVersionAsync(ct));
+            }
+
+            await ExecAsync(owner, $"GRANT EXECUTE ON FUNCTION collect.darling_store_versions() TO {role}", ct);
+            await using var viewer = new ViewerDataService(roleConnectionString);
+            var read = await viewer.TryReadStoreRungsAsync(ct);
+            Assert.NotNull(read);
+            Assert.Equal(expected, read!.OrderBy(v => v).ToList());
+            Assert.Equal(StorageVersion.SchemaVersion, await viewer.GetStoreSchemaVersionAsync(ct));
+
+            await using var asRole = new NpgsqlConnection(roleConnectionString);
+            await asRole.OpenAsync(ct);
+            var refused = await Assert.ThrowsAsync<PostgresException>(() => ScalarAsync(asRole, "SELECT max(version) FROM collect.darling_schema_version", ct));
+            Assert.Equal(PostgresErrorCodes.InsufficientPrivilege, refused.SqlState);
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, async (cleanup, cleanupCt) =>
+            {
+                await ExecAsync(cleanup, $"DROP OWNED BY {role}", cleanupCt);
+                await ExecAsync(cleanup, $"DROP ROLE IF EXISTS {role}", cleanupCt);
+            });
+        }
+    }
+
+    /// <summary>On a store from before V385 the function is absent, the read says so with null, and the sentinel probe answers with the version it maps, V376 here.</summary>
+    [Fact]
+    public async Task AStoreWithoutTheFunction_FallsBackToTheSentinelProbe()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(ConnectionString), SkipText);
+        var ct = TestContext.Current.CancellationToken;
+
+        await using var scratch = await ScratchPostgres.CreateAsync(ConnectionString!, ct, emptyStore: true);
+        await using var owner = new NpgsqlConnection(scratch.ConnectionString);
+        await owner.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(owner, ct);
+        await ExecAsync(owner, "DROP FUNCTION collect.darling_store_versions()", ct);
+
+        await using var viewer = new ViewerDataService(scratch.ConnectionString);
+        Assert.Null(await viewer.TryReadStoreRungsAsync(ct));
+        Assert.Equal(PgHostStatsTable.Version, await viewer.GetStoreSchemaVersionAsync(ct));
+    }
+
+    private static async Task<List<int>> ReadStampedAsync(NpgsqlConnection connection, CancellationToken ct)
+    {
+        await using var command = new NpgsqlCommand("SELECT version FROM collect.darling_schema_version", connection);
+        await using var reader = await command.ExecuteReaderAsync(ct);
+        var stamped = new List<int>();
+        while (await reader.ReadAsync(ct))
+        {
+            stamped.Add(reader.GetInt32(0));
+        }
+
+        return stamped;
+    }
+
+    private static async Task<bool> TableExistsAsync(NpgsqlConnection connection, string table, CancellationToken ct)
+        => (bool)(await ScalarAsync(connection, $"SELECT to_regclass('{table}') IS NOT NULL", ct))!;
+
+    private static async Task<object?> ScalarAsync(NpgsqlConnection connection, string sql, CancellationToken ct)
+    {
+        await using var command = new NpgsqlCommand(sql, connection);
+        return await command.ExecuteScalarAsync(ct);
+    }
+
+    private static async Task ExecAsync(NpgsqlConnection connection, string sql, CancellationToken ct)
+    {
+        await using var command = new NpgsqlCommand(sql, connection);
+        await command.ExecuteNonQueryAsync(ct);
+    }
+}

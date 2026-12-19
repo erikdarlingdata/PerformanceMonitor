@@ -7,6 +7,7 @@
  */
 
 using System;
+using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
 using System.Text.RegularExpressions;
@@ -26,12 +27,16 @@ public sealed class NewerStoreWarningTests
 {
     private static int BuildTop => PgMigrations.Scripts[^1].Version;
 
+    /// <summary>The ids a store stamped up to <paramref name="top"/> holds: this build's ladder through <paramref name="top"/>, then one id each above the build's top.</summary>
+    private static IReadOnlyCollection<int> StoreAt(int top)
+        => PgMigrations.Scripts.Select(m => m.Version).Where(v => v <= top).Concat(Enumerable.Range(BuildTop + 1, Math.Max(0, top - BuildTop))).ToList();
+
     [Fact]
     public void A_store_several_rungs_ahead_gets_one_warning_naming_the_range()
     {
         var logger = new CapturingTestLogger();
 
-        var warned = PgMigrations.WarnIfStoreNewerThanBuild(logger, BuildTop + 3, BuildTop);
+        var warned = PgMigrations.WarnIfStoreNewerThanBuild(logger, StoreAt(BuildTop + 3), PgMigrations.Scripts);
 
         Assert.True(warned);
         Assert.Equal(1, logger.CountAtLevel(LogLevel.Warning));
@@ -48,7 +53,7 @@ public sealed class NewerStoreWarningTests
     {
         var logger = new CapturingTestLogger();
 
-        Assert.True(PgMigrations.WarnIfStoreNewerThanBuild(logger, BuildTop + 1, BuildTop));
+        Assert.True(PgMigrations.WarnIfStoreNewerThanBuild(logger, StoreAt(BuildTop + 1), PgMigrations.Scripts));
 
         Assert.Equal(1, logger.CountAtLevel(LogLevel.Warning));
         Assert.Contains(
@@ -56,12 +61,30 @@ public sealed class NewerStoreWarningTests
             logger.Lines[0], StringComparison.Ordinal);
     }
 
+    /// <summary>
+    /// #12180: an id this build lacks that sits BELOW the store's highest one. A store that ran a rung from a branch this build predates holds it, and the highest id the store has
+    /// is one this build knows, so a maximum-against-top check says nothing. The check is by id.
+    /// </summary>
+    [Fact]
+    public void A_store_holding_an_unknown_id_below_its_highest_known_one_gets_one_warning_naming_it()
+    {
+        var logger = new CapturingTestLogger();
+        var unknownBelowTop = PgMigrations.DenseLadderTop + 2;
+        Assert.DoesNotContain(unknownBelowTop, PgMigrations.Scripts.Select(m => m.Version));
+        var store = PgMigrations.Scripts.Select(m => m.Version).Append(unknownBelowTop).ToList();
+
+        Assert.True(PgMigrations.WarnIfStoreNewerThanBuild(logger, store, PgMigrations.Scripts));
+
+        Assert.Equal(1, logger.CountAtLevel(LogLevel.Warning));
+        Assert.Contains($"so V{unknownBelowTop} is unknown to it.", logger.Lines[0], StringComparison.Ordinal);
+    }
+
     [Fact]
     public void A_store_at_the_builds_top_rung_gets_no_warning()
     {
         var logger = new CapturingTestLogger();
 
-        Assert.False(PgMigrations.WarnIfStoreNewerThanBuild(logger, BuildTop, BuildTop));
+        Assert.False(PgMigrations.WarnIfStoreNewerThanBuild(logger, StoreAt(BuildTop), PgMigrations.Scripts));
 
         Assert.Empty(logger.Lines);
     }
@@ -71,8 +94,8 @@ public sealed class NewerStoreWarningTests
     {
         var logger = new CapturingTestLogger();
 
-        Assert.False(PgMigrations.WarnIfStoreNewerThanBuild(logger, BuildTop - 1, BuildTop));
-        Assert.False(PgMigrations.WarnIfStoreNewerThanBuild(logger, 0, BuildTop));
+        Assert.False(PgMigrations.WarnIfStoreNewerThanBuild(logger, StoreAt(BuildTop - 1), PgMigrations.Scripts));
+        Assert.False(PgMigrations.WarnIfStoreNewerThanBuild(logger, StoreAt(0), PgMigrations.Scripts));
 
         Assert.Empty(logger.Lines);
     }
