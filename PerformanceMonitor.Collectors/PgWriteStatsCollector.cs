@@ -348,7 +348,7 @@ SELECT
 
         /* ---- the timeline and the recovery state (#12106) ---- */
         /* A promotion moves neither the postmaster start nor any counter. The timeline id rises and in_recovery goes true to
-           false, and the restart list reads both across consecutive rows. LAST, for V372's ALTER, same rule as above. */
+           false, and the restart list reads both across consecutive rows. LAST, for V377's ALTER, same rule as above. */
         new CollectorColumn("timeline_id", CollectorColumnType.Integer),
         new CollectorColumn("in_recovery", CollectorColumnType.Boolean),
     };

@@ -19,8 +19,8 @@ namespace PerformanceMonitor.Collectors;
 /// same shape and lifetime as <see cref="PgCurrentLogFileCapability"/>.
 ///
 /// <para><b>Why a probe and not a guard in the write-stats statement.</b> <c>pg_control_checkpoint()</c> is the only
-/// source of the timeline id a promotion changes, and <c>pg_monitor</c> holds no EXECUTE on it (PostgreSQL's
-/// system_functions.sql revokes it from PUBLIC and grants nothing to the monitoring roles). PostgreSQL checks a
+/// source of the timeline id a promotion changes, and <c>pg_monitor</c> holds no EXECUTE on it. PUBLIC can execute it
+/// by default (its <c>proacl</c> is NULL), and the probe guards the logins where an administrator revoked it. PostgreSQL checks a
 /// function's EXECUTE when the statement starts, so a <c>CASE</c> or a <c>has_function_privilege</c> inside the
 /// statement still fails the whole checkpoint and WAL read with 42501. The check is therefore its own statement, made
 /// first, and <see cref="PgWriteStatsCollector"/> sends the column as a typed NULL when the answer is no. A login
