@@ -962,12 +962,7 @@ public sealed class DarlingFirstCallBudgetHarness
             try
             {
                 await host.StartAsync(ct);
-                var deadline = DateTime.UtcNow.AddSeconds(120);
-                while (!await ComposeStoreRolesLiveTests.IsListeningAsync(port, ct))
-                {
-                    if (DateTime.UtcNow > deadline) throw new InvalidOperationException($"the MCP host never listened on port {port}: {log.Joined}");
-                    await Task.Delay(100, ct);
-                }
+                await ComposeStoreRolesLiveTests.WaitUntilServingAsync(host, port, log, ct);
 
                 var transport = new HttpClientTransport(new HttpClientTransportOptions { Endpoint = new Uri($"http://127.0.0.1:{port}/"), TransportMode = HttpTransportMode.StreamableHttp });
                 var client = await McpClient.CreateAsync(transport, cancellationToken: ct);
@@ -1476,6 +1471,38 @@ public sealed class DarlingFirstCallBudgetHarness
         Assert.Equal(DarlingSeededServerKind.PostgreSql, ServerKindFor("get_pg_wait_sampling"));
         Assert.Equal(DarlingSeededServerKind.Blocking, ServerKindFor("get_deadlocks"));
         Assert.Equal(DarlingSeededServerKind.Busy, ServerKindFor("get_top_queries"));
+    }
+
+    /// <summary>
+    /// A host is up when it has bound the port itself, not when something accepts a connection there (#12070). The harness picks a free port
+    /// by binding port 0 and releasing it, so another test process can take that port in the gap, and a connect probe then called the host
+    /// up while a foreign listener held the port. This holds a listener on a port and asks about a host that never started: it is not serving.
+    /// </summary>
+    [Fact]
+    public async Task AForeignListenerOnThePort_IsNotTheHostServing()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var foreign = new TcpListener(IPAddress.Loopback, 0);
+        foreign.Start();
+        try
+        {
+            var port = ((IPEndPoint)foreign.LocalEndpoint).Port;
+            var log = new CapturingTestLogger();
+            using var host = new DarlingMcpHostService(
+                new ComposeStoreRolesLiveTests.TypedLogger<DarlingMcpHostService>(log), new McpRuntimeState(), new MonitoredServerRegistryState());
+
+            using (var probe = new TcpClient())
+            {
+                await probe.ConnectAsync("127.0.0.1", port, ct);
+                Assert.True(probe.Connected, "the foreign listener accepts a connection, as the old readiness probe saw");
+            }
+
+            Assert.False(ComposeStoreRolesLiveTests.IsServingOn(host, port));
+        }
+        finally
+        {
+            foreign.Stop();
+        }
     }
 
     /// <summary>

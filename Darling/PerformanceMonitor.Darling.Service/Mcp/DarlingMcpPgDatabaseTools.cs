@@ -7,6 +7,7 @@
  */
 
 using System;
+using System.Collections.Generic;
 using System.ComponentModel;
 using System.Globalization;
 using System.Linq;
@@ -139,7 +140,7 @@ public sealed class DarlingMcpPgDatabaseTools
     }
 
     [DarlingToolAccess(ToolAccess.Read)]
-    [McpServerTool(Name = "get_pg_database_stats"), Description("Gets per-database PostgreSQL pg_stat_database counters, differenced over the window ending at as_of (default 24h): temp-file spills, cache_hit_pct (an upper bound, not disk I/O), deadlocks (0 is a real all-clear), the commit/rollback split, and peak_numbackends (a peak LEVEL, never differenced or summed; null on older rows). limit bounds databases[] only; total_* and cache_hit_pct always cover the whole window. A statistics reset makes that window's totals a lower bound. Empty is a real all-clear once 2+ snapshots exist; fewer is unavailable, not quiet. <<GUIDE>> Gets the per-database PostgreSQL counters from pg_stat_database, differenced across the requested window - four separate questions one cheap cluster-wide view answers. (1) TEMP FILE SPILLS: temp_files / temp_bytes are work that did not fit in work_mem and went to disk, which is the most common reason a PostgreSQL query is slow for a reason its plan shape does not show; on stock PostgreSQL this is the only temp-file evidence available anywhere, and on Aurora get_pg_top_queries carries the per-statement attribution. (2) CACHE HIT RATIO: blks_hit versus blks_read, conventionally targeted above 99% - reported as an upper bound rather than a disk measurement, because a miss here may still be served by the OS page cache or by Aurora's storage layer. (3) DEADLOCKS: a server-recorded count, so a zero really is an all-clear for the window rather than 'none was sampled'. (4) COMMIT vs ROLLBACK: the ratio a rollback storm shows up in. (5) CONNECTED BACKENDS: peak_numbackends is the window's peak of pg_stat_database.numbackends for the database - a LEVEL sampled every minute, never differenced, null on rows an older collector wrote; the per-database peaks land at different instants and are deliberately not summed, so for 'how full is max_connections' read the PG_CONNECTION_SATURATION fact (get_analysis_facts source=pg_sessions), which sums at one instant. Every counter figure is a windowed difference clamped per interval, and a statistics RESET is reported explicitly (stats_reset_count, counter_rewind_count) rather than being allowed to surface as a negative rate or a spike. Per-database rows, plus PostgreSQL's own shared-relations row. Works on every PostgreSQL major and on a standby, where sorts spill exactly the way they do on a writer. THE PAGE IS BOUNDED BY limit AND THE TOTALS ARE NOT: databases[] holds the databases_returned biggest spillers, truncated says the window held more, and total_temp_files / total_temp_bytes / total_deadlocks and cache_hit_pct are the WHOLE window's figures across every database that moved (database_count of them), computed in the same statement as the rows - so raising limit changes the rows and never the totals. The page's own sums travel as returned_temp_files / returned_temp_bytes / returned_deadlocks and cache_hit_pct_of_returned; the gap between them and the totals is what the cap left out.")]
+    [McpServerTool(Name = "get_pg_database_stats"), Description("Gets per-database PostgreSQL pg_stat_database counters, differenced over the window ending at as_of (default 24h): temp-file spills, cache_hit_pct (an upper bound, not disk I/O), deadlocks (0 is a real all-clear), the commit/rollback split, peak_numbackends (a LEVEL, never differenced or summed), tup_*, session and conflict counters (null if unsampled). limit bounds databases[] only; total_* and cache_hit_pct always cover the whole window. A statistics reset makes that window's totals a lower bound. Empty is a real all-clear once 2+ snapshots exist; fewer is unavailable, not quiet. <<GUIDE>> Gets the per-database PostgreSQL counters from pg_stat_database, differenced across the requested window - four separate questions one cheap cluster-wide view answers. (1) TEMP FILE SPILLS: temp_files / temp_bytes are work that did not fit in work_mem and went to disk, which is the most common reason a PostgreSQL query is slow for a reason its plan shape does not show; on stock PostgreSQL this is the only temp-file evidence available anywhere, and on Aurora get_pg_top_queries carries the per-statement attribution. (2) CACHE HIT RATIO: blks_hit versus blks_read, conventionally targeted above 99% - reported as an upper bound rather than a disk measurement, because a miss here may still be served by the OS page cache or by Aurora's storage layer. (3) DEADLOCKS: a server-recorded count, so a zero really is an all-clear for the window rather than 'none was sampled'. (4) COMMIT vs ROLLBACK: the ratio a rollback storm shows up in. (6) ACCESS AND SESSIONS: tup_returned / tup_fetched are rows scanned versus rows sent, tup_inserted / tup_updated / tup_deleted the write mix, conflicts the standby query cancellations, checksum_failures corrupt pages read (any is serious; null when data checksums are off on the server, which is not zero). On PostgreSQL 14 and later session_time_ms, active_time_ms and idle_in_transaction_time_ms (idle_in_transaction_pct of session time) show where connected time goes, and sessions, sessions_abandoned, sessions_fatal and sessions_killed show how clients leave. The collector keeps these on one capture in 15 minutes, so a figure is the newest such sample less the oldest in the window, clamped per interval on a reset. A window with fewer than two such samples reads as not enough samples (null), and so does a server older than 14 for the session group, which is not zero. (5) CONNECTED BACKENDS: peak_numbackends is the window's peak of pg_stat_database.numbackends for the database - a LEVEL sampled every minute, never differenced, null on rows an older collector wrote; the per-database peaks land at different instants and are deliberately not summed, so for 'how full is max_connections' read the PG_CONNECTION_SATURATION fact (get_analysis_facts source=pg_sessions), which sums at one instant. Every counter figure is a windowed difference clamped per interval, and a statistics RESET is reported explicitly (stats_reset_count, counter_rewind_count) rather than being allowed to surface as a negative rate or a spike. Per-database rows, plus PostgreSQL's own shared-relations row. Works on every PostgreSQL major and on a standby, where sorts spill exactly the way they do on a writer. THE PAGE IS BOUNDED BY limit AND THE TOTALS ARE NOT: databases[] holds the databases_returned biggest spillers, truncated says the window held more, and total_temp_files / total_temp_bytes / total_deadlocks and cache_hit_pct are the WHOLE window's figures across every database that moved (database_count of them), computed in the same statement as the rows - so raising limit changes the rows and never the totals. The page's own sums travel as returned_temp_files / returned_temp_bytes / returned_deadlocks and cache_hit_pct_of_returned; the gap between them and the totals is what the cap left out.")]
     public static async Task<string> GetPgDatabaseStats(
         NpgsqlDataSource postgres,
         [Description("Server name or display name.")] string? server_name = null,
@@ -175,7 +176,10 @@ public sealed class DarlingMcpPgDatabaseTools
             /* #4966: decided after the empty branch, whose not-collected answer carries no notice. */
             var notice = await DarlingMcpWindowNotice.ReadForToolAsync(
                 postgres, "get_pg_database_stats", resolved.ServerName, start, end, emptyAnswer: false, logger, cancellationToken);
-            return BuildDatabaseStatsJson(resolved.DisplayName, hours_back, page, limit, notice);
+            /* #12053: the V367 counters, a second small statement so the page above is unchanged. */
+            var counters = await DarlingPgDatabaseReader.GetPgDatabaseCountersAsync(
+                postgres, resolved.ServerId, start, end, cancellationToken);
+            return BuildDatabaseStatsJson(resolved.DisplayName, hours_back, page, limit, notice, counters);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -207,9 +211,13 @@ public sealed class DarlingMcpPgDatabaseTools
     /// </summary>
     internal static string BuildDatabaseStatsJson(
         string serverName, int hoursBack, DarlingPgDatabaseReader.PgDatabasePage page, int limit,
-        McpWindowNotice? windowNotice = null)
+        McpWindowNotice? windowNotice = null,
+        IReadOnlyList<DarlingPgDatabaseReader.PgDatabaseCounterRow>? counters = null)
     {
         var notice = windowNotice ?? McpWindowNotice.Unavailable;
+        /* Keyed by (IsShared, name): the shared-relations row has a NULL name, which a Dictionary cannot hold, and a database
+           may legally be named "(shared relations)", so the label alone would collide with it (#12059 review). */
+        var counterByName = (counters ?? []).ToDictionary(c => (c.DatabaseName is null, c.DatabaseName ?? string.Empty));
         var truncated = page.Rows.Count > limit;
         var rows = truncated ? page.Rows.Take(limit).ToList() : page.Rows;
 
@@ -229,6 +237,11 @@ public sealed class DarlingMcpPgDatabaseTools
             var accesses = r.BlksHit + r.BlksRead;
             double? hitPct = accesses > 0 ? Math.Round((double)r.BlksHit / accesses * 100, 2) : null;
             var transactions = r.XactCommit + r.XactRollback;
+            counterByName.TryGetValue((r.DatabaseName is null, r.DatabaseName ?? string.Empty), out var k);
+            /* A ratio of nothing is absent, never zero: a pre-14 server or a pre-V367 window has no session time. */
+            double? idleInTransactionPct = k?.SessionTimeMs is > 0 && k.IdleInTransactionTimeMs is { } idleMs
+                ? Math.Round(idleMs / k.SessionTimeMs.Value * 100, 2)
+                : null;
 
             return new
             {
@@ -274,6 +287,27 @@ public sealed class DarlingMcpPgDatabaseTools
                    is a different statement from zero connections, and coalescing it would make a pre-V133
                    history read as an idle database. */
                 peak_numbackends = r.PeakNumbackends,
+                /* #12053 (V367): the rest of pg_stat_database, windowed differences. Each is null, never zero, when
+                   no sample in the window carried it: a row written before V367, or the session group on a server
+                   older than 14. A reset in the window makes each a lower bound, like every figure above. */
+                tup_returned = k?.TupReturned,
+                tup_fetched = k?.TupFetched,
+                tup_inserted = k?.TupInserted,
+                tup_updated = k?.TupUpdated,
+                tup_deleted = k?.TupDeleted,
+                conflicts = k?.Conflicts,
+                checksum_failures = k?.ChecksumFailures,
+                checksum_finding = k?.ChecksumFailures is > 0
+                    ? "CHECKSUM FAILURES: this database read pages whose checksum did not match. That is storage or memory corruption evidence, not a tuning signal."
+                    : null,
+                session_time_ms = k?.SessionTimeMs is { } sessionTimeMs ? Math.Round(sessionTimeMs, 3) : (double?)null,
+                active_time_ms = k?.ActiveTimeMs is { } activeTimeMs ? Math.Round(activeTimeMs, 3) : (double?)null,
+                idle_in_transaction_time_ms = k?.IdleInTransactionTimeMs is { } idleInTransactionTimeMs ? Math.Round(idleInTransactionTimeMs, 3) : (double?)null,
+                idle_in_transaction_pct = idleInTransactionPct,
+                sessions = k?.Sessions,
+                sessions_abandoned = k?.SessionsAbandoned,
+                sessions_fatal = k?.SessionsFatal,
+                sessions_killed = k?.SessionsKilled,
             };
         })
         .ToList();

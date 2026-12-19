@@ -741,8 +741,16 @@ public sealed class ViewerSchemaVersionGateTests
         var allTrue = Enumerable.Repeat((object)true, map.GetParameters().Length).ToArray();
         Assert.Equal(ViewerDataService.RequiredStoreSchemaVersion, (int)map.Invoke(null, allTrue)!);
 
-        /* #12054: a store that has every sentinel but V367's (the statement stats' JIT and stddev columns) is a V366 store and maps to 366, not 367. */
-        var allButV367 = AllTrueExcept(map, "hasStatementStatsJit");
+        /* #12054: a store that has every sentinel but V369's (the statement stats' JIT and stddev columns) is a V368 store and maps to 368, not 369. */
+        var allButV369 = AllTrueExcept(map, "hasStatementStatsJit");
+        Assert.Equal(368, (int)map.Invoke(null, allButV369)!);
+
+        /* #12052: a store that has every sentinel but V368's (the sequence headroom table) is a V367 store and maps to 367, not 368. */
+        var allButV368 = AllTrueExcept(map, "hasPgSequenceCapacity");
+        Assert.Equal(367, (int)map.Invoke(null, allButV368)!);
+
+        /* #12051: a store that has every sentinel but V367's (the counter columns on the two collector tables) is a V366 store and maps to 366, not 367. */
+        var allButV367 = AllTrueExcept(map, "hasPgStatCounters");
         Assert.Equal(366, (int)map.Invoke(null, allButV367)!);
 
         /* #12021: a store that has every sentinel but V366's (the registry's is_in_recovery column) is a V365 store and maps to 365, not 366. */

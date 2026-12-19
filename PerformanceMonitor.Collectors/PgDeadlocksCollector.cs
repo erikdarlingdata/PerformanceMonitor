@@ -151,7 +151,7 @@ FROM (
     FROM tail
     CROSS JOIN LATERAL regexp_matches(
          tail.body,
-         '^(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d(?:\.\d+)? (?:[^ \n]+ (?:(?!:  )(?:[^[\n]|\[local\]))*\[\d+\]|[^ :\n]+:(?:[^[\n]|\[local\])*\[\d+\])(?:(?!:  )[^\n])*" + DeadlockMarkerLiteral + @"\s*\n(?:(?!:  )[^\n])*DETAIL:  (?:[^\n]*\n)(?:\t[^\n]*\n)*(?:(?![^\n]*" + DeadlockMarkerLiteral + @")\d{4}-\d\d-\d\d [^\n]*\n)?)',
+         '^(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d(?:\.\d+)? (?:[^ \n]+ (?:(?!:  )(?:[^[\n]|\[local\]))*\[\d+\]|[^ :\n]+:(?:[^[\n]|\[local\])*\[\d+\])(?:(?!:  )[^\n])*" + DeadlockMarkerPatternSql + @"\s*\n(?:(?!:  )[^\n])*DETAIL:  (?:[^\n]*\n)(?:\t[^\n]*\n)*(?:(?![^\n]*" + DeadlockMarkerPatternSql + @")\d{4}-\d\d-\d\d [^\n]*\n)?)',
          'gn') WITH ORDINALITY AS mm(m, ord)
     ORDER BY tail.part DESC, mm.ord DESC
     LIMIT " + MatchFetchLiteral + @"
@@ -164,8 +164,18 @@ SELECT '" + PgNoStderrLogFileException.Marker + @"', NULL
 WHERE " + PgServerLogTail.NoStderrLogFileMarkerSql;
 
     /* The marker text the regexp anchors on — 'ERROR:  deadlock detected' — spliced as its own literal
-       so the amplification guard below (item 1, #4058) and the pattern's own literal stay ONE spelling. */
-    private const string DeadlockMarkerLiteral = "ERROR:  deadlock detected";
+       so the amplification guard below (item 1, #4058) and the pattern are built from the same constants. */
+    private const string DeadlockSeverityLiteral = "ERROR:  ";
+    private const string DeadlockMessageLiteral = "deadlock detected";
+    private const string DeadlockMarkerLiteral = DeadlockSeverityLiteral + DeadlockMessageLiteral;
+
+    /* log_error_verbosity = verbose writes the SQLSTATE and ': ' after the severity (#12065). DeadLockReport
+       raises 40P01, so the patterns accept that fixed literal between the severity and the message and
+       nothing wider (DeadlockMarkerPatternSql, spliced for both the header and the next-entry lookahead).
+       The binary-route pre-filter below passes a tail that holds either spelling. */
+    private const string DeadlockSqlStateLiteral = "40P01: ";
+    private const string DeadlockMarkerVerboseLiteral = DeadlockSeverityLiteral + DeadlockSqlStateLiteral + DeadlockMessageLiteral;
+    private const string DeadlockMarkerPatternSql = DeadlockSeverityLiteral + "(?:" + DeadlockSqlStateLiteral + ")?" + DeadlockMessageLiteral;
 
     /* The binary-route twin (#4046 part 1c), sent instead of QueryText once PgReadBinaryFileCapability
        finds the grant: the same tailer, in its bytea form, with tail.body wrapped in
@@ -212,9 +222,10 @@ FROM (
     FROM tail
     CROSS JOIN LATERAL regexp_matches(
          pg_catalog.encode(tail.body, 'escape'),
-         '^(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d(?:\.\d+)? (?:[^ \n]+ (?:(?!:  )(?:[^[\n]|\[local\]))*\[\d+\]|[^ :\n]+:(?:[^[\n]|\[local\])*\[\d+\])(?:(?!:  )[^\n])*" + DeadlockMarkerLiteral + @"\s*\n(?:(?!:  )[^\n])*DETAIL:  (?:[^\n]*\n)(?:\t[^\n]*\n)*(?:(?![^\n]*" + DeadlockMarkerLiteral + @")\d{4}-\d\d-\d\d [^\n]*\n)?)',
+         '^(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d(?:\.\d+)? (?:[^ \n]+ (?:(?!:  )(?:[^[\n]|\[local\]))*\[\d+\]|[^ :\n]+:(?:[^[\n]|\[local\])*\[\d+\])(?:(?!:  )[^\n])*" + DeadlockMarkerPatternSql + @"\s*\n(?:(?!:  )[^\n])*DETAIL:  (?:[^\n]*\n)(?:\t[^\n]*\n)*(?:(?![^\n]*" + DeadlockMarkerPatternSql + @")\d{4}-\d\d-\d\d [^\n]*\n)?)',
          'gn') WITH ORDINALITY AS mm(m, ord)
     WHERE pg_catalog.position(tail.body, '" + DeadlockMarkerLiteral + @"'::bytea) > 0
+       OR pg_catalog.position(tail.body, '" + DeadlockMarkerVerboseLiteral + @"'::bytea) > 0
     ORDER BY tail.part DESC, mm.ord DESC
     LIMIT " + MatchFetchLiteral + @"
 ) AS x

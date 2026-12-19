@@ -706,8 +706,8 @@ public sealed class DarlingMcpPgLoggingAuditToolsTests
     /// lock_wait, log_checkpoints for checkpoint, log_connections and log_disconnections for connection, and
     /// so on). Every setting in it must report SHIPPED with <c>family &lt;name&gt;</c>, and the families the
     /// map covers must be every family the read lets a caller ask for, bar <c>error</c> (no setting gates it),
-    /// so a new family added without a facet fails here. <c>log_min_duration_statement</c> has no family and
-    /// stays PLANNED beside the read that exists today.
+    /// so a new family added without a facet fails here. <c>log_min_duration_statement</c> maps to the
+    /// slow_statement family (#12049), so no facet is PLANNED.
     /// </summary>
     [Fact]
     public void EveryFacetWhoseFamilyTheLogReadServes_SaysShipped()
@@ -722,6 +722,7 @@ public sealed class DarlingMcpPgLoggingAuditToolsTests
             ["log_checkpoints"] = PgLogFamilies.Checkpoint,
             ["log_connections"] = PgLogFamilies.Connection,
             ["log_disconnections"] = PgLogFamilies.Connection,
+            ["log_min_duration_statement"] = PgLogFamilies.SlowStatement,
         };
 
         var askable = PgLogFamilies.All.Where(PgLogFamilies.IsKnown).Where(f => f != PgLogFamilies.Error);
@@ -734,13 +735,10 @@ public sealed class DarlingMcpPgLoggingAuditToolsTests
             Assert.Contains("get_pg_log_events with family " + family, consumer, StringComparison.Ordinal);
         }
 
-        /* The one facet with no family stays honest: PLANNED, beside the read that exists today. */
-        var statement = FacetOf(audit, "log_min_duration_statement").Consumer;
-        Assert.StartsWith("PLANNED", statement, StringComparison.Ordinal);
-        Assert.Contains("the planned log pipeline", statement, StringComparison.Ordinal);
-        Assert.Contains("get_pg_top_queries", statement, StringComparison.Ordinal);
-        Assert.All(audit.Facets.Where(f => f.Setting != "log_min_duration_statement"),
-            f => Assert.StartsWith("SHIPPED", f.Consumer, StringComparison.Ordinal));
+        /* Every facet is SHIPPED now that slow statements have a family (#12049), and the statement facet keeps
+           naming get_pg_top_queries, the sampled read that rides beside the log read. */
+        Assert.All(audit.Facets, f => Assert.StartsWith("SHIPPED", f.Consumer, StringComparison.Ordinal));
+        Assert.Contains("get_pg_top_queries", FacetOf(audit, "log_min_duration_statement").Consumer, StringComparison.Ordinal);
 
         /* The sampled and counter reads still ride beside the log read, so the SHIPPED line does not hide what they give. */
         Assert.Contains("get_pg_blocking", FacetOf(audit, "log_lock_waits").Consumer, StringComparison.Ordinal);

@@ -68,11 +68,17 @@ public static class HourlyRollupExporter
 
         var requiredColumns = new List<string> { "server_name", spec.TimeColumn };
         requiredColumns.AddRange(spec.Key);
-        requiredColumns.AddRange(spec.Rules.SelectMany(RuleSourceColumns));
+        requiredColumns.AddRange(spec.Rules.Where(r => r.AbsentColumnType is null).SelectMany(RuleSourceColumns));
         if (spec.HasSampleInterval)
         {
             requiredColumns.Add("sample_interval_seconds");
         }
+
+        // A late-added rule (#12053) is not required: a store below the version that added its columns is exported with them NULL.
+        var absentLate = spec.Rules
+            .Where(r => r.AbsentColumnType is not null)
+            .SelectMany(r => RuleSourceColumns(r).Where(c => !discoveredNames.Contains(c)).Select(c => (Name: c, Type: r.AbsentColumnType!)))
+            .ToList();
 
         var missing = requiredColumns.Distinct(StringComparer.Ordinal)
             .Where(c => !discoveredNames.Contains(c))
@@ -111,6 +117,11 @@ public static class HourlyRollupExporter
 
                 appender.Close();
                 storeStopwatch.Stop();
+
+                foreach (var (name, type) in absentLate)
+                {
+                    Execute(connection, $"ALTER TABLE raw ADD COLUMN {QuoteIdentifier(name)} {type}");
+                }
 
                 var writeStopwatch = System.Diagnostics.Stopwatch.StartNew();
                 var rollupSql = RollupSql.Build(spec, DateTime.SpecifyKind(fromUtc, DateTimeKind.Unspecified));

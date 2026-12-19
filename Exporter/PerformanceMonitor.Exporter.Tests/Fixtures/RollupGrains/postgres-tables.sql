@@ -58,7 +58,21 @@ CREATE TABLE collect.pg_database_stats (
     temp_bytes bigint,
     deadlocks bigint,
     stats_reset timestamp without time zone,
-    numbackends integer
+    numbackends integer,
+    conflicts bigint,
+    checksum_failures bigint,
+    tup_returned bigint,
+    tup_fetched bigint,
+    tup_inserted bigint,
+    tup_updated bigint,
+    tup_deleted bigint,
+    session_time double precision,
+    active_time double precision,
+    idle_in_transaction_time double precision,
+    sessions bigint,
+    sessions_abandoned bigint,
+    sessions_fatal bigint,
+    sessions_killed bigint
 );
 
 CREATE TABLE collect.pg_wait_stats (

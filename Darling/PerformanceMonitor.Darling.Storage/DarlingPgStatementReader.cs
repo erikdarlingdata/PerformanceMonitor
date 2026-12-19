@@ -69,11 +69,11 @@ public static class DarlingPgStatementReader
         /* #12054: the standard deviation of execution time over the WINDOW's calls, pooled over every entry of the statement (user, toplevel), and the
            window's mean it is read against (the same calls' total over their count). pg_stat_statements' stddev is the population one, so
            calls x (stddev^2 + mean^2) adds and subtracts like a sum: the window's sum of squares is differenced like the other counters and the
-           spread rebuilt from it. NULL when no sample in the window carried a deviation (rows from before V367, pg_stat_statements before 1.8 has none). */
+           spread rebuilt from it. NULL when no sample in the window carried a deviation (rows from before V369, pg_stat_statements before 1.8 has none). */
         double? StddevExecTimeMs = null,
         double? MeanExecTimeMs = null,
         /* #12054: the execution time (milliseconds) of the intervals the JIT time was differenced over, the denominator of the JIT share. Equals
-           TotalExecTimeMs when every sample carried JIT figures, smaller when the window straddles V367 or an older build's rows. NULL with JitTimeMs. */
+           TotalExecTimeMs when every sample carried JIT figures, smaller when the window straddles V369 or an older build's rows. NULL with JitTimeMs. */
         long? JitMeasuredExecTimeMs = null);
 
     /// <summary>
@@ -342,7 +342,7 @@ public static class DarlingPgStatementReader
                 CASE WHEN delta_calls = calls THEN jit_time_ms       WHEN delta_calls = 0 THEN 0 WHEN jit_time_ms       IS NULL OR LAG(jit_time_ms)      OVER series IS NULL THEN NULL ELSE GREATEST(jit_time_ms       - LAG(jit_time_ms)       OVER series, 0) END AS d_jit_time_ms,
                 /* #12054: the sum of squares follows the same rule as every column above (a reset or first sighting credits the whole figure, an unmeasured
                    interval 0, otherwise the clamped difference), so a reset inside the window drops that interval and never goes negative. The JIT and sum-of-squares
-                   differences are NULL when either operand is NULL (a row stored before V367, the first row after one, a row an older build wrote), because
+                   differences are NULL when either operand is NULL (a row stored before V369, the first row after one, a row an older build wrote), because
                    GREATEST skips NULLs and would read the missing figure as a 0 interval that still carries its calls and time. */
                 CASE WHEN delta_calls = calls THEN sum_sq_exec_time  WHEN delta_calls = 0 THEN 0 WHEN sum_sq_exec_time IS NULL OR LAG(sum_sq_exec_time) OVER series IS NULL THEN NULL ELSE GREATEST(sum_sq_exec_time  - LAG(sum_sq_exec_time)  OVER series, 0) END AS d_sum_sq_exec_time
             FROM (SELECT * FROM in_window UNION ALL SELECT * FROM seed) AS samples
@@ -387,11 +387,11 @@ public static class DarlingPgStatementReader
             CASE WHEN COUNT(raw_jit_time_ms) = 0 THEN NULL ELSE coalesce(SUM(d_jit_time_ms), 0) END AS jit_time_ms,
             CASE WHEN COUNT(raw_jit_functions) = 0 THEN NULL ELSE CAST(coalesce(SUM(d_jit_functions), 0) AS bigint) END AS jit_functions,
             /* #12054: the execution time of the intervals whose JIT time could be differenced, the denominator the JIT share is taken over. An interval
-               with no JIT difference (a row from before V367, the first one after it) adds no JIT time, so its execution time is left out of the share too. */
+               with no JIT difference (a row from before V369, the first one after it) adds no JIT time, so its execution time is left out of the share too. */
             CASE WHEN COUNT(raw_jit_time_ms) = 0 THEN NULL
                  ELSE CAST(coalesce(SUM(delta_total_exec_time_ms) FILTER (WHERE d_jit_time_ms IS NOT NULL), 0) AS bigint) END AS jit_measured_exec_time_ms,
             /* #12054: the window's spread, pooled over the group's entries. Population variance = sum of squares / calls - mean^2, taken over the samples
-               whose sum of squares could be differenced (a sample with none, a row from before V367 or the first one after it, is left out of the calls and
+               whose sum of squares could be differenced (a sample with none, a row from before V369 or the first one after it, is left out of the calls and
                the time too, so the mean matches; the interval difference is NULL, not 0, when either sum of squares is, because GREATEST skips NULLs). NULL when no sample carried a deviation or the window holds no calls; clamped at 0 against rounding. */
             CASE WHEN COUNT(raw_sum_sq_exec_time) = 0 OR coalesce(SUM(delta_calls) FILTER (WHERE d_sum_sq_exec_time IS NOT NULL), 0) = 0 THEN NULL
                  ELSE sqrt(GREATEST(

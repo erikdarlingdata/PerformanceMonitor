@@ -43,6 +43,9 @@ namespace PerformanceMonitor.Collectors;
 /// stderr field can (see <see cref="PgServerLogJsonParser"/>'s own remarks). Both flags can be true at once
 /// when an operator lists both destinations; this cache answers both from the one probe and lets the
 /// collector pick.</para>
+///
+/// <para><b>The same entry also holds <c>log_error_verbosity</c></b> (#12075), which decides whether the stderr readers take
+/// a SQLSTATE front off a message (<see cref="ErrorVerbosityAsync"/>).</para>
 /// </summary>
 public static class PgLogFormatCapability
 {
@@ -60,6 +63,14 @@ public static class PgLogFormatCapability
         "SELECT ('csvlog' = ANY (pg_catalog.string_to_array(pg_catalog.lower(pg_catalog.replace(pg_catalog.current_setting('log_destination'), ' ', '')), ',')))::text "
         + "|| ':' || "
         + "('jsonlog' = ANY (pg_catalog.string_to_array(pg_catalog.lower(pg_catalog.replace(pg_catalog.current_setting('log_destination'), ' ', '')), ',')))::text";
+
+    /// <summary>
+    /// The target's <c>log_error_verbosity</c> and where its current value came from, <c>setting:source</c>, as one scalar
+    /// (#12075). A separate statement from <see cref="ProbeSql"/>, run on the same connection only when a caller asks for
+    /// the verbosity, and the answer rides in the same cache entry.
+    /// </summary>
+    public const string ErrorVerbositySql =
+        "SELECT pg_catalog.concat_ws(':', s.setting, s.source) FROM pg_catalog.pg_settings AS s WHERE s.name = 'log_error_verbosity'";
 
     /// <summary>Cache TTL — a target's verdict is re-checked after this interval.</summary>
     public static TimeSpan CacheTtl { get; set; } = TimeSpan.FromHours(1);
@@ -79,7 +90,21 @@ public static class PgLogFormatCapability
         "pg_plan_capture",
     };
 
-    private sealed record CacheEntry(bool UsesCsvlog, bool UsesJsonlog, DateTime CheckedAtUtc);
+    /* ErrorVerbosity is null until a caller asks for it (#12075); the entry keeps the csvlog and jsonlog answers' own
+       CheckedAtUtc, so all three share one lifetime and one invalidation. ErrorVerbosityForgotten is set when the setting
+       is forgotten (#12078), so an entry forgets it at most once. */
+    private sealed record CacheEntry(bool UsesCsvlog, bool UsesJsonlog, DateTime CheckedAtUtc, PgLogErrorVerbosity? ErrorVerbosity = null, bool ErrorVerbosityForgotten = false);
+
+    /* The sources a server-level setting has (pg_settings.source): the compiled default, the configuration file
+       (which ALTER SYSTEM writes too), the command line and an environment variable. Role, database and session
+       sources, and the rest, are not the server's own value. */
+    private static readonly HashSet<string> s_serverWideSources = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "default",
+        "configuration file",
+        "command line",
+        "environment variable",
+    };
 
     /* Process-wide and static, like PgReadBinaryFileCapability's own cache: "reset on restart" is simply
        what a fresh process starts with. Reset() below exists for tests, which share this process-wide
@@ -107,6 +132,107 @@ public static class PgLogFormatCapability
     {
         var entry = await ProbeAsync(connection, targetKey, cancellationToken);
         return entry.UsesJsonlog;
+    }
+
+    /// <summary>
+    /// The target's server-wide <c>log_error_verbosity</c> (#12075), from the SAME cache entry the csvlog and jsonlog
+    /// answers live in, so it shares their <see cref="CacheTtl"/> and their <see cref="Invalidate"/>. The first ask for an
+    /// entry sends <see cref="ErrorVerbositySql"/> on <paramref name="connection"/> (which must already be open) and
+    /// stores the answer in the entry. <see cref="PgLogErrorVerbosity.Unknown"/> when the statement fails or returns no
+    /// row, when the value is none of <c>terse</c>, <c>default</c> and <c>verbose</c>, and when its source is not a
+    /// server-level one: a superuser can set the value for one session, role or database, and this connection's own
+    /// session then sees that override instead of the server's. A failed read is not stored, so the next ask on the entry
+    /// sends the statement again, and it changes neither the csvlog nor the jsonlog answer.
+    /// </summary>
+    public static async ValueTask<PgLogErrorVerbosity> ErrorVerbosityAsync(DbConnection connection, string targetKey, CancellationToken cancellationToken)
+    {
+        var entry = await ProbeAsync(connection, targetKey, cancellationToken);
+
+        if (entry.ErrorVerbosity is { } known)
+        {
+            return known;
+        }
+
+        PgLogErrorVerbosity verbosity;
+
+        try
+        {
+            using var command = connection.CreateCommand();
+            command.CommandText = PgOwnStatement.Mark(ErrorVerbositySql);
+            verbosity = ParseErrorVerbosity(await command.ExecuteScalarAsync(cancellationToken));
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            /* #12075: a failed read is not stored, so the next ask on this entry sends the statement again. The stderr
+               readers keep their rule for an unread setting meanwhile, and the answers above stand. */
+            return PgLogErrorVerbosity.Unknown;
+        }
+
+        /* Stored only over the entry this read started from, so a probe that replaced it meanwhile is not overwritten. */
+        s_cache.TryUpdate(targetKey, entry with { ErrorVerbosity = verbosity }, entry);
+        return verbosity;
+    }
+
+    /// <summary>
+    /// Forgets <paramref name="targetKey"/>'s cached <c>log_error_verbosity</c> (#12078), so the next
+    /// <see cref="ErrorVerbosityAsync"/> on it sends <see cref="ErrorVerbositySql"/> again, at most once in the entry's
+    /// lifetime: an entry that was forgotten once is left alone until <see cref="CacheTtl"/> or <see cref="Invalidate"/> ends it.
+    /// Only the verbosity is cleared: the csvlog and jsonlog answers and the entry's age stay. An entry that is not there, or
+    /// whose verbosity was not read, is left alone. Cleared only over the entry this call read, so a probe that replaced it
+    /// meanwhile is not overwritten.
+    /// </summary>
+    public static void ForgetErrorVerbosity(string targetKey)
+    {
+        ArgumentNullException.ThrowIfNull(targetKey);
+
+        if (s_cache.TryGetValue(targetKey, out var entry) && entry.ErrorVerbosity is not null && !entry.ErrorVerbosityForgotten)
+        {
+            s_cache.TryUpdate(targetKey, entry with { ErrorVerbosity = null, ErrorVerbosityForgotten = true }, entry);
+        }
+    }
+
+    /// <summary>
+    /// The <c>log_error_verbosity</c> <paramref name="targetKey"/>'s cache entry holds (#12078), whatever the entry's age, for a cycle
+    /// that cannot read the target, else <see cref="PgLogErrorVerbosity.Unknown"/>. No connection and no statement.
+    /// </summary>
+    public static PgLogErrorVerbosity CachedErrorVerbosity(string targetKey)
+    {
+        ArgumentNullException.ThrowIfNull(targetKey);
+
+        return s_cache.TryGetValue(targetKey, out var entry) && entry.ErrorVerbosity is { } known
+            ? known
+            : PgLogErrorVerbosity.Unknown;
+    }
+
+    private static PgLogErrorVerbosity ParseErrorVerbosity(object? scalar)
+    {
+        if (scalar is not string text)
+        {
+            return PgLogErrorVerbosity.Unknown;
+        }
+
+        var separator = text.IndexOf(':');
+
+        if (separator < 0 || !s_serverWideSources.Contains(text[(separator + 1)..].Trim()))
+        {
+            return PgLogErrorVerbosity.Unknown;
+        }
+
+        var setting = text[..separator].Trim();
+
+        if (string.Equals(setting, "verbose", StringComparison.OrdinalIgnoreCase))
+        {
+            return PgLogErrorVerbosity.Verbose;
+        }
+
+        if (string.Equals(setting, "default", StringComparison.OrdinalIgnoreCase))
+        {
+            return PgLogErrorVerbosity.Default;
+        }
+
+        return string.Equals(setting, "terse", StringComparison.OrdinalIgnoreCase)
+            ? PgLogErrorVerbosity.Terse
+            : PgLogErrorVerbosity.Unknown;
     }
 
     private static async ValueTask<CacheEntry> ProbeAsync(DbConnection connection, string targetKey, CancellationToken cancellationToken)

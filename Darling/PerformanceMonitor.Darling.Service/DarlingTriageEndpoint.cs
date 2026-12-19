@@ -420,6 +420,10 @@ internal static class DarlingTriageEndpoint
                 S("Replication slots", "get_pg_replication_slots", ("hours", "24")),
                 S("Replication stats", "get_pg_replication_stats", ("hours", "24"), ("limit", "25")),
             },
+            ["PostgreSQL Sequence Exhaustion"] = new[]
+            {
+                S("Sequence capacity", "get_pg_sequence_capacity", ("hours", "168"), ("limit", "25")),
+            },
         };
 
         /* Alias AFTER the literals so each resolution title shares its firing metric's exact list. A

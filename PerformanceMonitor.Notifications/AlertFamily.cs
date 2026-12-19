@@ -137,6 +137,7 @@ public static class AlertFamily
         ["PostgreSQL Wraparound Risk"] = Performance,
         ["PostgreSQL Vacuum Horizon Blocked"] = Performance,
         ["PostgreSQL Replication Slot Retention"] = Performance,
+        ["PostgreSQL Sequence Exhaustion"] = Performance,
 
         /* ---- performance: the Availability Group family (#991) ---- */
         ["AG Failover"] = Performance,

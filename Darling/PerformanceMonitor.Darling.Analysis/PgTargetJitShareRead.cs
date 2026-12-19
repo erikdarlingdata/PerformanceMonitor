@@ -34,7 +34,7 @@ public sealed partial class PgTargetFactCollector
     /// <c>get_pg_top_queries</c> serves, so the JIT time here is the one the tool shows: the stored cumulative JIT counters differenced over the
     /// window, NULL where the target reports none. The service's own statements are left out. <see cref="JitShareFinding.Decide"/> picks the
     /// statements whose JIT time is a large share of their execution time, and when one does the fact carries the worst one's share as its value
-    /// and its queryid as its object. The execution time it is set against is that of the intervals the JIT time was differenced over (<c>JitMeasuredExecTimeMs</c>), so a window that straddles V367 does not dilute the share with intervals that reported no JIT. A window with no JIT figure (a target below PostgreSQL 15, or rows stored before V367) emits nothing.
+    /// and its queryid as its object. The execution time it is set against is that of the intervals the JIT time was differenced over (<c>JitMeasuredExecTimeMs</c>), so a window that straddles V369 does not dilute the share with intervals that reported no JIT. A window with no JIT figure (a target below PostgreSQL 15, or rows stored before V369) emits nothing.
     /// </summary>
     private async Task ReadJitShareFactAsync(AnalysisContext context, List<Fact> facts)
     {

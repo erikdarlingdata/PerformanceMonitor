@@ -2105,6 +2105,67 @@ internal static class PgDisplay
         Source = row,
     };
 
+    /// <summary>One sequence of the Sequence Capacity grid (#12052). The figures are graded by <see cref="PgSequenceHeadroom"/>, the same function the MCP read uses.</summary>
+    internal sealed class SequenceCapacityRow
+    {
+        public string? DatabaseName { get; init; }
+        public string Sequence { get; init; } = "";
+        /// <summary>The table and column the sequence feeds, or empty for a sequence nothing owns.</summary>
+        public string Owner { get; init; } = "";
+        public string? ColumnType { get; init; }
+        public string? SequenceType { get; init; }
+        public double? PercentUsed { get; init; }
+        public decimal? ValuesRemaining { get; init; }
+        /// <summary><c>sequence</c> or <c>column</c>: whose end the values run out at.</summary>
+        public string LimitedBy { get; init; } = "";
+        /// <summary>Warning or critical, or a word for a sequence that is not graded (cycling, not readable, unbounded). Empty for a healthy one.</summary>
+        public string Band { get; init; } = "";
+        public double? DaysToExhaustion { get; init; }
+        /// <summary>Why the row has no figure: the grant that fixes an unreadable sequence, or a note on a cycling one. Empty when a figure shows.</summary>
+        public string Note { get; init; } = "";
+        public string CaptureTime { get; init; } = "";
+        public DateTime CaptureTimeUtc { get; init; }
+        internal int Rank { get; init; }
+    }
+
+    /// <summary>The rows of the Sequence Capacity grid, fullest first: critical before warning before healthy, then the percent used. A sequence with no figure follows the graded ones.</summary>
+    internal static List<SequenceCapacityRow> SequenceCapacity(IEnumerable<DarlingPgSequenceCapacityReader.PgSequenceRow> rows) =>
+        rows.Select(row =>
+            {
+                var result = PgSequenceHeadroom.Evaluate(
+                    row.LastValue, row.MinValue, row.MaxValue, row.IncrementBy, row.Cycle, row.Readable, row.ColumnType,
+                    row.FirstValue, row.FirstAt, row.CapturedAt);
+                var qualified = $"{row.SchemaName}.{row.SequenceName}";
+                var note = result.Status switch
+                {
+                    "not_readable" => $"Not readable by the monitoring login. GRANT SELECT ON SEQUENCE {qualified} TO <login> makes it readable.",
+                    "cycling" => "Cycles, so it never runs out and is not graded.",
+                    "unbounded" => "No distance to grade: a zero increment or equal bounds.",
+                    _ => "",
+                };
+                return new SequenceCapacityRow
+                {
+                    DatabaseName = row.DatabaseName,
+                    Sequence = qualified,
+                    Owner = row.OwnerTable is null ? "" : $"{row.OwnerSchema}.{row.OwnerTable}.{row.OwnerColumn}",
+                    ColumnType = row.ColumnType,
+                    SequenceType = row.DataType,
+                    PercentUsed = result.PercentUsed,
+                    ValuesRemaining = result.ValuesRemaining,
+                    LimitedBy = result.LimitedBy ?? "",
+                    Band = result.Status == "ok" ? (result.Band == PgSequenceHeadroom.BandOk ? "" : result.Band ?? "") : result.Status.Replace('_', ' '),
+                    DaysToExhaustion = result.DaysToExhaustion,
+                    Note = note,
+                    CaptureTime = SnapshotTime(row.CapturedAt),
+                    CaptureTimeUtc = row.CapturedAt,
+                    Rank = result.Status == "ok" ? PgSequenceHeadroom.Rank(result.Band) + 1 : 0,
+                };
+            })
+            .OrderByDescending(r => r.Rank)
+            .ThenByDescending(r => r.PercentUsed ?? -1)
+            .ThenBy(r => r.Sequence, StringComparer.Ordinal)
+            .ToList();
+
     /// <summary>One facet of the Plan-capture readiness grid: the check's answer as words, with the time it was last observed.</summary>
     internal sealed class PlanCaptureRow
     {
@@ -2126,7 +2187,7 @@ internal static class PgDisplay
     {
         Facet = ViewerServerTab.PlanCaptureFacetLabel(row.Facet, capitalize: true),
         FacetName = row.Facet,
-        /* #8912: an Aurora engine limit reads "engine limit", not "no": there is no step to take. */
+        /* #8912: an Aurora engine limit (before PostgreSQL 14) reads "engine limit", not "no": there is no step to take. From 14 the row reads "no" and its detail names the step (#12048). */
         Satisfied = row.IsSatisfied ? "yes" : row.IsEngineLimit ? "engine limit" : "no",
         Observed = row.Observed ?? "(not reported)",
         Detail = row.Detail ?? string.Empty,

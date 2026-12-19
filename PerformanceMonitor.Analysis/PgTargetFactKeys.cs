@@ -180,6 +180,13 @@ public static class PgTargetFactKeys
     /// is never emitted when the eviction count is unknown. <c>Metadata["max_entries"]</c> carries
     /// <c>pg_stat_statements.max</c> when recorded.</summary>
     public const string ConfigStatStatementsEviction = "CONFIG_PG_STAT_STATEMENTS_EVICTION";
+    /// <summary>#12052: a sequence, or the integer key column it feeds, is at or past the warning band of
+    /// <c>get_pg_sequence_capacity</c> (85 percent used, or under 30 days to exhaustion). Presence-based like the
+    /// eviction fact: it exists only when a readable, non-cycling sequence is in that band (Value = 1 warning, 2
+    /// critical, the worst band the read grades), so the analysis and the read agree. Not a <c>CONFIG_PG_</c> key:
+    /// it is not a setting, so <c>audit_config</c> never projects it. <c>ObjectName</c> names the worst sequence
+    /// and <c>DatabaseName</c> its database.</summary>
+    public const string SequenceHeadroom = "PG_SEQUENCE_HEADROOM";
     /// <summary>#12054: at least one statement spent <see cref="JitShareFinding.MinShare"/> or more of its execution plus JIT time in the window, and
     /// <see cref="JitShareFinding.MinJitMs"/> or more, compiling with JIT. A measured finding and not a setting check, so the key has no CONFIG_PG_ prefix
     /// (that prefix makes <c>audit_config</c> list the key as a setting row) and it scores <see cref="PgTargetScorer.JitShareSeverity"/>, past the 0.5 line,

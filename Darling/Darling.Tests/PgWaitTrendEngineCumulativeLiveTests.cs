@@ -23,8 +23,8 @@ namespace Darling.Tests;
 
 /// <summary>
 /// #8074, against a live store: on an Aurora PostgreSQL target the wait history is the per-collection deltas of the engine's
-/// cumulative counters in <c>pg_wait_stats</c> (the sampler collector is gated off there, so <c>pg_wait_sampling</c> holds
-/// nothing for it), and <c>get_pg_wait_trend</c> serves its series from those rows, disclosing <c>engine_cumulative</c>. An
+/// cumulative counters in <c>pg_wait_stats</c> (the sampler collector also runs there, #12055, but its rows are by statement
+/// and are not read for the trend), and <c>get_pg_wait_trend</c> serves its series from those rows, disclosing <c>engine_cumulative</c>. An
 /// Aurora target with no wait rows in the window is <c>empty</c>, not a permanent gap pointing at a read with no time axis. A
 /// stock target still reads the sampler.
 /// </summary>

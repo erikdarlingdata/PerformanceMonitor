@@ -240,7 +240,7 @@ public sealed class DarlingMcpPgStatementTools
                 jit_functions = r.JitFunctions,
                 /* #12054: over execution plus JIT time, because generation sits outside total_exec_time while optimization and emission sit inside it, so
                    the plain ratio passes 100 for a statement that mostly compiles. This share is a lower bound and never passes 100. It is taken over the
-                   intervals whose JIT time could be differenced (a window that straddles V367 leaves the earlier intervals out of both figures). */
+                   intervals whose JIT time could be differenced (a window that straddles V369 leaves the earlier intervals out of both figures). */
                 jit_pct_of_exec_time = r.JitTimeMs is { } jitShare && r.JitMeasuredExecTimeMs is { } measuredMs && measuredMs + jitShare > 0
                     ? Math.Round(jitShare / (measuredMs + jitShare) * 100, 1)
                     : (double?)null,

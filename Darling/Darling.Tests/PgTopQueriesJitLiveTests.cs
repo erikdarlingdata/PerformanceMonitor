@@ -20,7 +20,7 @@ using Xunit;
 namespace Darling.Tests;
 
 /// <summary>
-/// #12054: <c>get_pg_top_queries</c> serves the JIT time and the spread of execution time that <c>pg_statement_stats</c> now stores (V367).
+/// #12054: <c>get_pg_top_queries</c> serves the JIT time and the spread of execution time that <c>pg_statement_stats</c> now stores (V369).
 /// The JIT counters are cumulative, so the window's figure is the difference between samples, like <c>wal_bytes</c>, and the share is taken over
 /// execution plus JIT time so it never passes 100. A standard deviation does not difference, so the window's spread is rebuilt from the
 /// differenced sum of squares (calls x (stddev^2 + mean^2)), pooled over the statement's entries, with the same reset rule as the other
@@ -128,7 +128,7 @@ public sealed class PgTopQueriesJitLiveTests
 
     /// <summary>
     /// PostgreSQL's GREATEST skips NULLs, so GREATEST(x - LAG(x), 0) is 0, not NULL, when the row or the one before it carries no figure (rows stored
-    /// before V367, the first row after them, rows an older build writes). Those rows' calls and time were then counted against a sum of squares
+    /// before V369, the first row after them, rows an older build writes). Those rows' calls and time were then counted against a sum of squares
     /// that gained nothing, and a window across the upgrade read a steady statement as perfectly consistent (spread 0). The window here holds an
     /// interval from before the rung, one whose previous row is such a row, and one fully measured: the spread, the JIT time and the JIT share
     /// are read over the measured interval only.

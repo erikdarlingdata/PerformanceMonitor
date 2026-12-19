@@ -55,7 +55,7 @@ import { queryStoreHistoryColumn } from "./query-store-history.js";
 import { queryHeatmapCard } from "./query-heatmap.js";
 import { systemEventsChartSpecs, COUNTERS_INTRO, counterChartsDrawn } from "./system-events-charts.js";
 import { SQL_TAB_REACH, POSTGRES_TAB_REACH, withTabReach } from "./server-tab-reach.js";
-import { PG_EVICTION_STATS, PG_BLOCKING_STATS, PG_DATABASE_STATS, pgQueryDurationTrendSpecs, pgDatabaseTrendSpecs, PG_DEADLOCK_GRAPH_COLUMNS, PG_DEADLOCK_COLUMNS, PG_LOG_EVENT_COLUMNS, PG_COLUMN_STATS_COLUMNS, PG_PREDICATE_COLUMNS, PG_LOCK_STATS_COLUMNS, PG_PLAN_COLUMNS, PG_PLAN_CAPTURE_READINESS_COLUMNS, PG_LOGGING_AUDIT_COLUMNS, PG_TOP_QUERY_COLUMNS, PG_BLOCKING_CHAIN_COLUMNS, PG_BLOCKING_CYCLE_COLUMNS, PG_DATABASE_COLUMNS } from "./server-tabs/pg-activity.js";
+import { PG_EVICTION_STATS, PG_BLOCKING_STATS, PG_DATABASE_STATS, pgQueryDurationTrendSpecs, pgDatabaseTrendSpecs, PG_DEADLOCK_GRAPH_COLUMNS, PG_DEADLOCK_COLUMNS, PG_LOG_EVENT_COLUMNS, PG_COLUMN_STATS_COLUMNS, PG_SEQUENCE_CAPACITY_COLUMNS, PG_PREDICATE_COLUMNS, PG_LOCK_STATS_COLUMNS, PG_PLAN_COLUMNS, PG_PLAN_CAPTURE_READINESS_COLUMNS, PG_LOGGING_AUDIT_COLUMNS, PG_TOP_QUERY_COLUMNS, PG_BLOCKING_CHAIN_COLUMNS, PG_BLOCKING_CYCLE_COLUMNS, PG_DATABASE_COLUMNS } from "./server-tabs/pg-activity.js";
 import { PG_SERVER_CONFIG_COLUMNS, PG_CONFIG_CHANGE_COLUMNS, PG_AUDIT_COLUMNS } from "./server-tabs/pg-config.js";
 import { PG_IO_SUMMARY_STATS, pgIoTrendSpecs, PG_WRITE_STATS, pgWriteStatsBlankNote, PG_BUFFER_USAGE_COLUMNS, PG_IO_COLUMNS } from "./server-tabs/pg-io.js";
 import { momentStat, PG_CPU_SERIES, PG_EXTENSION_CENSUS_COLUMNS, PG_EXTENSION_COLUMNS } from "./server-tabs/pg-overview.js";
@@ -1607,6 +1607,15 @@ export const POSTGRES_TABS = [
         ctx.label + ", the numbers the planner turns into row estimates; n_distinct is a ratio when negative",
         "No column statistics in this window. They are collected once a day, for tables above a size floor and only where the monitoring login can read the table."
       ),
+      tablePanel(
+        "Sequence Capacity",
+        "get_pg_sequence_capacity",
+        { server, hours: ctx.hours, limit: 50 },
+        "sequences",
+        PG_SEQUENCE_CAPACITY_COLUMNS,
+        ctx.label + ", the fullest sequences and the key columns they feed (daily capture)",
+        "No sequence is at or above 10 percent used in this window. Captures are daily, so a window under a day can be empty. A sequence the monitoring login cannot read is listed under not_readable in the MCP read."
+      ),
       /* #2661 deadlocks, on Activity beside blocking because they are the same subject at its limit: a
          blocking chain that resolved, and one the server had to break by cancelling somebody. Below
          blocking rather than above it because blocking is the far more common finding. */
@@ -1784,8 +1793,8 @@ export const POSTGRES_TABS = [
        were. Hiding it would buy a tidier stock-PostgreSQL page at the price of a tab set that changes shape
        between two PostgreSQL servers in one fleet, and of making the one Aurora-specific capability we have
        invisible to the operator best placed to want it. */
-    note: "Wait Events needs Amazon Aurora and is left off other targets. Sampled Waits fills on any other PostgreSQL target, from the pg_wait_sampling extension when it is installed and from the service's own once-a-second sampler (a floor that undercounts short waits) when it is not. Wait Trend fills everywhere: from the engine's cumulative counters on Amazon Aurora, and from the sampler elsewhere.",
-    noteInfo: "Wait Events comes from aurora_stat_system_waits(), which core PostgreSQL does not have. Sampled Waits says which instrument fed it (instrument). On Amazon Aurora the Sampled Waits panel does not apply and is left off; Wait Trend is drawn there from the engine's cumulative counters.",
+    note: "Wait Events needs Amazon Aurora and is left off other targets. Sampled Waits fills on every PostgreSQL target, from the pg_wait_sampling extension when it is installed and from the service's own once-a-second sampler (a floor that undercounts short waits) when it is not. On Amazon Aurora it is the only panel that names a statement, and it always comes from the sampler. Wait Trend fills everywhere: from the engine's cumulative counters on Amazon Aurora, and from the sampler elsewhere.",
+    noteInfo: "Wait Events comes from aurora_stat_system_waits(), which core PostgreSQL does not have. Sampled Waits says which instrument fed it (instrument). On Amazon Aurora Wait Events is server-level only and Sampled Waits adds the by-statement view from the service sampler, a separate source whose counts are not added to Wait Events. Wait Trend is drawn there from the engine's cumulative counters.",
     build: (server, ctx) => [
       tablePanel(
         "Wait Events",
@@ -1800,8 +1809,8 @@ export const POSTGRES_TABS = [
         true
       ),
       /* #2629: the same tab carries the stock-PostgreSQL answer, so the two are read TOGETHER rather than
-         one being a consolation for the other's blank. Exactly one of them fills on any given target — the
-         Aurora grid above on Aurora, this one wherever pg_wait_sampling is loaded — and each explains its
+         one being a consolation for the other's blank. The grid above is server-level and Aurora only; this one answers by
+         statement on every target, Aurora included since #12055 (its sampler arm), and each explains its
          own emptiness in its own words, which is what makes a permanently-empty panel informative rather
          than a defect. */
       tablePanel(
@@ -1813,7 +1822,7 @@ export const POSTGRES_TABS = [
         ctx.label + ", sample counts from a periodic profiler; event type CPU means running, not waiting",
         "No sampled waits in this window.",
         2, null, null, null, null, null, null, false, null,
-        /* #7409: Amazon Aurora has its own instrument and answers "not collected" here, so the panel is not drawn there. */
+        /* #7409: not drawn on a target that answers "not collected" (none today: since #12055 Aurora answers from the sampler). */
         true,
         /* #7428: what Backends Seen counts differs by instrument, and the answer says which instrument fed it. */
         { noteFrom: pgWaitSamplingBackendsNote, noteQuiet: true,

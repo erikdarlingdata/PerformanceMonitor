@@ -9,7 +9,7 @@
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// V367 (#12054): the JIT counters and the spread of execution time on <c>collect.pg_statement_stats</c>. Three nullable columns, no default and no
+/// V369 (#12054): the JIT counters and the spread of execution time on <c>collect.pg_statement_stats</c>. Three nullable columns, no default and no
 /// backfill, a catalog change only (V249's shape): <c>jit_functions</c> and <c>jit_time_ms</c> are pg_stat_statements 1.10 (PostgreSQL 15) and later,
 /// and <c>stddev_exec_time_ms</c> is the extension's own standard deviation (<c>stddev_time</c> before 1.8). <c>jit_time_ms</c> is one figure,
 /// generation plus inlining plus optimization plus emission and never the deform time, which PostgreSQL 17 already counts inside generation. The
@@ -23,14 +23,14 @@ namespace PerformanceMonitor.Darling.Storage;
 public static class StatementStatsJit
 {
     /// <summary>The store schema version that has these columns.</summary>
-    public const int Version = 367;
+    public const int Version = 369;
 
     /// <summary>The column the schema probe looks for: the last one the rung adds.</summary>
     public const string SentinelColumnName = "stddev_exec_time_ms";
 
     /// <summary>The rung's script: three nullable columns appended in the order the collector's payload gives them.</summary>
     public const string MigrationSql = """
-/* V367 (#12054): cumulative JIT function count and JIT time (pg_stat_statements 1.10 and later) and the extension's stddev of execution time. NULL where the source has none. */
+/* V369 (#12054): cumulative JIT function count and JIT time (pg_stat_statements 1.10 and later) and the extension's stddev of execution time. NULL where the source has none. */
 ALTER TABLE collect.pg_statement_stats
     ADD COLUMN IF NOT EXISTS jit_functions bigint,
     ADD COLUMN IF NOT EXISTS jit_time_ms double precision,

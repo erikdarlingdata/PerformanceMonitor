@@ -202,7 +202,7 @@ LIMIT 6";
     /// just installed V133 the first passes compare an honest window against a mostly-blind baseline and can fire
     /// on the arithmetic change alone — a first-month reading to expect, stated here, not a defect to hide.</para>
     ///
-    /// <para><b>Sits out</b> when <c>pg_wait_sampling</c> has no rows in the window (an Aurora target), when
+    /// <para><b>Sits out</b> when <c>pg_wait_sampling</c> has no rows in the window, when
     /// <c>pg_wait_stats</c> ALSO has rows (both sources — the exact profile is the one that fires; the wait partial
     /// withholds the sampled facts the same way), when no collection was rated, or when the bucket is empty.</para>
     /// </summary>
@@ -243,7 +243,7 @@ LIMIT 6";
                 exactCollections = rateReader.IsDBNull(8) ? 0L : Convert.ToInt64(rateReader.GetValue(8));
             }
 
-            /* No rows: this flavour does not write pg_wait_sampling (Aurora) — sit out. Both sources: the exact
+            /* No rows: nothing sampled in the window — sit out. Both sources (an Aurora target since #12055): the exact
                profile is the one that fires (summary). No rated collection: nothing to judge. */
             if (collectionCount == 0 || exactCollections > 0 || wholeSampleCount == 0) return;
             if (baseline.SampleCount == 0) return;

@@ -382,8 +382,9 @@ public static class CollectorScheduleDefaults
            selects the file's size, so a stored previous size would make the skipped span a measurement
            instead of an absence. Until then a self-hosted operator lowers this per server. */
         /* #3604: FIVE MINUTES, split off the hourly trio above. Both halves of the hourly argument stopped
-           applying to this collector when it grew its sampler arm. The skip-row half: it is gated off Aurora
-           now and takes the sampler arm everywhere else, so it records EXTENSION_MISSING on no target at all.
+           applying to this collector when it grew its sampler arm. The skip-row half: it runs on every PostgreSQL
+           target, Aurora included (#12055), and takes the sampler arm wherever the extension is absent or
+           cannot load, so it records EXTENSION_MISSING on no target at all.
            The loses-nothing half is true of the extension arm's cumulative counters but false of the sampler
            arm, whose window is thirty one-second snapshots per cycle - there the cadence IS the duty cycle
            (30 s in 300 s, 10%), and an hour would make it 0.8%. Five minutes rather than one for two reasons
@@ -431,6 +432,8 @@ public static class CollectorScheduleDefaults
            pgstatindex), so one run is cheap, but bloat accumulates over days and a finer grain would pay
            repeatedly for an answer that had not moved. */
         ["pg_index_bloat"] = new(1440, 90),
+        /* #12052 sequence headroom. DAILY and 90 days: a sequence moves slowly, and the days-to-exhaustion estimate compares two daily values, so a quarter of days is the history it reads. */
+        ["pg_sequence_capacity"] = new(1440, 90),
         /* #2719 instance CPU. FIVE MINUTES, deliberately looser than the 1-minute cadence the SQL Server
            ring-buffer route uses for cpu_utilization. That route reads a local DMV for free; this one is an
            outbound AWS Performance Insights API call per server per cycle, and a fleet of ~50 Aurora

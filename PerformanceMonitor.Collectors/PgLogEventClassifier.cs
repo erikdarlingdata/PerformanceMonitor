@@ -56,6 +56,7 @@ public sealed class PgLogEventClassifier
         new PgLockWaitEventParser(),
         new PgTempFileEventParser(),
         new PgAutovacuumEventParser(),
+        new PgSlowStatementEventParser(),
         new PgRecognisedFamilyParser(),
     };
 
@@ -123,6 +124,15 @@ public sealed class PgLogEventClassifier
     public List<PgLogEvent> Classify(
         string? logBody, bool logTimezoneIsUtc, string? logLinePrefix, PgLogZoneMap? zones, out int foreignZoneLines)
         => Classify(PgLogEntryAssembler.Assemble(logBody, logTimezoneIsUtc, logLinePrefix, zones, out foreignZoneLines));
+
+    /// <summary>
+    /// <see cref="Classify(string?, bool, string?, PgLogZoneMap?, out int)"/> for a caller that read the target's
+    /// <c>log_error_verbosity</c> (#12075): see
+    /// <see cref="PgLogEntryAssembler.Assemble(string?, bool, string?, PgLogZoneMap?, PgLogErrorVerbosity, out int)"/>.
+    /// </summary>
+    public List<PgLogEvent> Classify(
+        string? logBody, bool logTimezoneIsUtc, string? logLinePrefix, PgLogZoneMap? zones, PgLogErrorVerbosity verbosity, out int foreignZoneLines)
+        => Classify(PgLogEntryAssembler.Assemble(logBody, logTimezoneIsUtc, logLinePrefix, zones, verbosity, out foreignZoneLines));
 
     /// <summary>The walk itself, over entries already assembled — for a transport that assembled them for another consumer too.</summary>
     public List<PgLogEvent> Classify(IReadOnlyList<PgLogEntry> entries)

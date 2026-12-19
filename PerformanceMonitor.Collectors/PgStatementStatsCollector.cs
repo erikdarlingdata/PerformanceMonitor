@@ -143,7 +143,7 @@ public sealed class PgStatementStatsCollector : PostgresCollectorDefinitionBase<
         int SampleIntervalSeconds,
         /* #7731 (Darling V249): the database's name, from the pg_database join; NULL when the database was dropped between the two reads. */
         string? DatabaseName,
-        /* #12054 (Darling V367): appended LAST. NULL when the source does not report it: the JIT columns exist from pg_stat_statements 1.10
+        /* #12054 (Darling V369): appended LAST. NULL when the source does not report it: the JIT columns exist from pg_stat_statements 1.10
            (PostgreSQL 15), and stddev_exec_time_ms is the extension's own figure from 1.8 on (NULL before it). NULL is not zero: zero JIT time says
            "this statement never compiled", NULL says "this version cannot tell". JitTimeMs is generation, inlining, optimization and emission
            summed, never deform: from PostgreSQL 17 the extension's jit_generation_time already contains the deform time (EXPLAIN prints it as
@@ -579,7 +579,7 @@ WHERE calls > 0";
         new CollectorColumn("delta_calls", CollectorColumnType.BigInt),
         new CollectorColumn("delta_total_exec_time_ms", CollectorColumnType.BigInt),
         new CollectorColumn("delta_rows", CollectorColumnType.BigInt),
-        /* Appended (Darling V367, #12054), AHEAD of the interval and the database name: the COPY column list is explicit, so the table's physical
+        /* Appended (Darling V369, #12054), AHEAD of the interval and the database name: the COPY column list is explicit, so the table's physical
            order is free, and the interval and the database name stay the trailing payload columns the delta-family rules hold. The cumulative JIT function count and JIT time (pg_stat_statements 1.10 and later, NULL below it) and the
            extension's own stddev of execution time. The reader differences the JIT ones like wal_bytes, and rebuilds the window's spread from the
            stddev with the mean and calls stored beside it (a sum of squares adds where a stddev does not). */
