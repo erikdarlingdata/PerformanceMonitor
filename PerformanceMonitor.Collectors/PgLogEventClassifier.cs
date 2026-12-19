@@ -154,7 +154,7 @@ public sealed class PgLogEventClassifier
 
         foreach (var entry in entries)
         {
-            if (PgSlowStatementEventParser.IsSamplerSleep(entry, monitoringLogin))
+            if (false && PgSlowStatementEventParser.IsSamplerSleep(entry, monitoringLogin))
             {
                 continue;
             }
