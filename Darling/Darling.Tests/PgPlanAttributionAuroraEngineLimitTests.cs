@@ -72,6 +72,8 @@ public sealed class PgPlanAttributionAuroraEngineLimitTests
             ("current_setting('log_line_prefix', true)", "'" + linePrefix + "'::text"),
             ("current_setting('log_destination', true)", "'" + logDestination + "'::text"),
             ("current_setting('lc_messages', true)", "'C'::text"),
+            /* #12102: the self-hosted log_capture facet is met here, so the vanilla arm's only unmet facet stays plan_attribution. */
+            ("current_setting('logging_collector', true)", "'on'::text"),
         };
 
         foreach (var (from, to) in swaps)

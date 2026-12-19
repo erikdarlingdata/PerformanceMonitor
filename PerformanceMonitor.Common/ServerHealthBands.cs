@@ -2257,6 +2257,8 @@ namespace PerformanceMonitor.Common
             "pg_plan_capture",
             "pg_blocking",
             "pg_xmin_horizon",
+            /* A row only when AWS reports a new control-plane event (#12144). */
+            "pg_instance_events",
         };
 
         /// <summary>
@@ -2289,6 +2291,8 @@ namespace PerformanceMonitor.Common
             "plan_correction",
             "pg_replication_slots",
             "pg_replication_stats",
+            /* A target with no logical replication subscription has nothing to store (#12144). */
+            "pg_subscription_stats",
         };
 
         /// <summary>True when a zero-row window is the normal answer for this collector's source (<see cref="ZeroIsNormalCollectorNames"/>, #5644).
@@ -2640,17 +2644,12 @@ namespace PerformanceMonitor.Common
             /* The two categories for which a zero-row run says nothing about health: an event capture at
                rest, and an on-load read whose "consecutive runs" are tab opens rather than cycles. Both
                are resolved through the existing predicates rather than a third name list, so a collector
-               cannot be an event capture for one sentence and a regression for another. */
-            if (IsEventCollector(collectorName) || IsOnLoadCollector(collectorName))
-            {
-                return false;
-            }
-
-            /* #10167: a collector whose source is empty unless something is running (ZeroIsNormalCollectorNames) can store a
+               cannot be an event capture for one sentence and a regression for another.
+               #10167: a collector whose source is empty unless something is running (ZeroIsNormalCollectorNames) can store a
                stray row by chance, such as running_jobs catching one job mid-run in a five-minute snapshot. Every empty run after
                it is the normal reading, not a stop. A run that failed is no part of this streak and still shows through the
                failure paths. */
-            if (IsZeroNormalCollector(collectorName))
+            if (!CanProduceThenStop(collectorName))
             {
                 return false;
             }
@@ -2688,6 +2687,15 @@ namespace PerformanceMonitor.Common
 
             return true;
         }
+
+        /// <summary>
+        /// Whether a run of empty successes can mean this collector stopped producing (#12147): false for an event
+        /// capture, an on-load read and a collector whose source is empty unless something is running, the three
+        /// kinds <see cref="ProducedThenStopped(string?, long, DateTime?, DateTime, int, double?)"/> never flags.
+        /// A read uses it to skip counting a streak nothing would judge.
+        /// </summary>
+        public static bool CanProduceThenStop(string? collectorName) =>
+            !IsEventCollector(collectorName) && !IsOnLoadCollector(collectorName) && !IsZeroNormalCollector(collectorName);
 
         /// <summary>
         /// Whether the activity-sourced quiet bar (#7242) is the deciding question for this row: an

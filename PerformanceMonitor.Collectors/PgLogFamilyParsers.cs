@@ -13,6 +13,38 @@ using System.Text.RegularExpressions;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
+/// The <c>corruption</c> family (#12130): an entry whose SQLSTATE is <c>XX001</c> (data_corrupted, "invalid page in block N of
+/// relation ...", a short read) or <c>XX002</c> (index_corrupted, "index ... contains unexpected zero page"). Each is the server's
+/// own report that a page or an index on disk is damaged, and any one is worth a page.
+///
+/// <para><b>The SQLSTATE is the whole recogniser</b>, the same judgment the <c>error</c> family takes from the severity label and for
+/// the same reason: <c>lc_messages</c> translates the text, never the code. Where the log carries no SQLSTATE (stderr without
+/// <c>%e</c> in <c>log_line_prefix</c> and not <c>log_error_verbosity = verbose</c>) nothing is classified here, and the message is
+/// deliberately NOT matched by its English wording: those entries stay in the <c>error</c> family. csvlog and jsonlog always carry it.</para>
+///
+/// <para><b>First in the registration order, ahead of <see cref="PgErrorEventParser"/>.</b> A corruption error is an ERROR (or a
+/// WARNING under <c>zero_damaged_pages</c>), which the error family would claim on severity. An event is stored once, so a
+/// corruption entry is a <c>corruption</c> row and not an <c>error</c> row, and a reader asks for that family by name.</para>
+/// </summary>
+public sealed class PgCorruptionEventParser : IPgLogFamilyParser
+{
+    public string Family => PgLogFamilies.Corruption;
+
+    public bool TryParse(in PgLogEntry entry, out PgLogEvent logEvent)
+    {
+        if (!string.Equals(entry.SqlState, "XX001", StringComparison.Ordinal)
+            && !string.Equals(entry.SqlState, "XX002", StringComparison.Ordinal))
+        {
+            logEvent = default;
+            return false;
+        }
+
+        logEvent = PgLogEvent.From(entry, Family);
+        return true;
+    }
+}
+
+/// <summary>
 /// The <c>error</c> family (#3601): any entry at WARNING or worse, whatever it says.
 ///
 /// <para><b>Severity is the whole recogniser, on purpose.</b> A SQL Server DBA's "check the error log"
@@ -406,6 +438,51 @@ public sealed class PgRecognisedFamilyParser : IPgLogFamilyParser
         }
 
         logEvent = PgLogEvent.From(entry, family);
+        return true;
+    }
+}
+
+/// <summary>
+/// The <c>lifecycle</c> family (#12098): the LOG lines that say a PostgreSQL server went down, why, and that it came back.
+/// <c>get_pg_write_stats</c> finds a restart from the postmaster start time the write-stats rows carry, and these lines name the
+/// cause next to it. Ten shapes, all at LOG:
+/// <c>server process (PID n) was terminated by signal 9: Killed</c> (signal 9 is the Linux out-of-memory killer's, 11 a crash in
+/// a backend, 6 an abort), <c>database system was not properly shut down; automatic recovery in progress</c> (crash recovery began),
+/// <c>database system is ready to accept connections</c> (or <c>read-only connections</c> on a standby), and
+/// <c>received fast|immediate|smart shutdown request</c> (an operator or service manager asked for the stop).
+///
+/// <para><b>Promotions.</b> A standby promotion does not restart the postmaster, so the start time never moves and the log is the only
+/// record of it here: <c>received promote request</c> starts one, <c>selected new timeline ID: N</c> names the new timeline and
+/// <c>archive recovery complete</c> (then <c>database system is ready to accept connections</c>) ends it. The restart list pairs them (#12098).</para>
+///
+/// <para><b>Locale.</b> The shapes are matched on the English message text, as every other family here is: PostgreSQL gives these
+/// lines SQLSTATE 00000 like every LOG line, so there is no code to match instead. On a server whose <c>lc_messages</c> is not
+/// English the family stores nothing, the restart list still comes from the postmaster start times, and its
+/// <c>cause</c> stays empty.</para>
+/// </summary>
+public sealed class PgLifecycleEventParser : IPgLogFamilyParser
+{
+    private static readonly Regex s_shape = new(
+        @"^(?:.*\(PID \d+\) was terminated by signal \d+"
+        + @"|database system was not properly shut down"
+        + @"|database system is ready to accept (?:read-only )?connections"
+        + @"|received (?:fast|immediate|smart) shutdown request"
+        + @"|received promote request"
+        + @"|selected new timeline ID: \d+"
+        + @"|archive recovery complete)",
+        RegexOptions.Compiled | RegexOptions.CultureInvariant);
+
+    public string Family => PgLogFamilies.Lifecycle;
+
+    public bool TryParse(in PgLogEntry entry, out PgLogEvent logEvent)
+    {
+        if (!string.Equals(entry.Severity, "LOG", StringComparison.Ordinal) || !s_shape.IsMatch(entry.Message))
+        {
+            logEvent = default;
+            return false;
+        }
+
+        logEvent = PgLogEvent.From(entry, Family);
         return true;
     }
 }

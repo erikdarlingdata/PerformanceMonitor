@@ -1069,6 +1069,10 @@ LIMIT 1";
             context.PgReadBinaryFileGranted = await PgReadBinaryFileCapability.IsGrantedAsync(
                 targetConnection, targetKey, cancellationToken);
 
+            /* #12102: the same shape for pg_current_logfile, so a login without it is sent the listing-only tail. */
+            context.PgCurrentLogFileGranted = await PgCurrentLogFileCapability.IsGrantedAsync(
+                targetConnection, targetKey, cancellationToken);
+
             /* #4062: the binary route decodes in the connected database's own server_encoding, never a
                default, so PgLogEncoding is only ever set alongside a true grant — see the property's own
                remarks on CollectorContext. */
@@ -1300,13 +1304,33 @@ AND p.proname::text OPERATOR(pg_catalog.=) '" + PgBufferUsageCollector.SummaryFu
             if (!schemas.ContainsKey(dependency.ExtensionName) && definition.ReadsPgExtension(dependency, context))
             {
                 throw new PostgresException(
-                    $"extension \"{dependency.ExtensionName}\" is not created in this database",
+                    $"extension \"{dependency.ExtensionName}\"{ExtensionNotCreatedTail}",
                     "ERROR", "ERROR", PostgresErrorCodes.UndefinedTable);
             }
         }
 
         return true;
     }
+
+    private const string ExtensionNotCreatedTail = " is not created in this database";
+
+    /// <summary>
+    /// #12103: whether <paramref name="ex"/> is the answer <see cref="ResolvePgExtensionSchemasAsync"/> raises for a database that does not have a declared extension
+    /// created, as opposed to a failure of a statement that was sent. A per-database collector for an extension created in one database (pg_cron) raises it for every
+    /// other database.
+    /// </summary>
+    internal static bool IsExtensionNotCreatedHere(Exception? ex) =>
+        ex is PostgresException { SqlState: PostgresErrorCodes.UndefinedTable } pg
+        && pg.MessageText.StartsWith("extension \"", StringComparison.Ordinal)
+        && pg.MessageText.EndsWith(ExtensionNotCreatedTail, StringComparison.Ordinal);
+
+    /// <summary>
+    /// #12103: the failure a per-database sweep keeps to classify when every database failed. The "extension is not created here" answer of the databases that do not
+    /// have pg_cron must not outrank the failure of the one that has it: with the keep-the-first rule, a refused read in the cron database (42501, which records PERMISSIONS
+    /// and names the grants) was recorded as EXTENSION_MISSING whenever any other database was enumerated before it.
+    /// </summary>
+    internal static Exception PreferSentStatementFailure(Exception kept, Exception candidate) =>
+        IsExtensionNotCreatedHere(kept) && !IsExtensionNotCreatedHere(candidate) ? candidate : kept;
 
     /// <summary>
     /// #4251: sets <see cref="CollectorContext.PgFileSettingsReadable"/> for <c>pg_server_config</c> from
@@ -1384,6 +1408,8 @@ AND p.proname::text OPERATOR(pg_catalog.=) '" + PgBufferUsageCollector.SummaryFu
     /// <item>A 42501 while the verdict says granted means the grant was revoked, or the login changed, since the
     /// check. Every binary-route read would fail until the hour ran out.</item>
     /// </list>
+    /// The cached <see cref="PgCurrentLogFileCapability"/> verdict goes only on a 42501 that names pg_current_logfile
+    /// (#12102 review), so a login with pg_monitor and no pg_read_file is not re-probed every run.
     /// A 42501 on the text route leaves the verdict alone, so a target that never granted pg_read_file is not
     /// re-probed every cycle. A 22021 on a database whose encoding the binary route does not serve leaves it
     /// alone too, since no grant changes that answer. A proven write to the STORE leaves it alone (#4051 round-2
@@ -1401,6 +1427,16 @@ AND p.proname::text OPERATOR(pg_catalog.=) '" + PgBufferUsageCollector.SummaryFu
         }
 
         var targetKey = ReadBinaryFileCacheKey(server);
+
+        /* #12102: a 42501 that names pg_current_logfile while it was cached as granted means it was revoked since the
+           check. A 42501 from pg_read_file or pg_read_binary_file says nothing about it, so a login with pg_monitor and
+           no pg_read_file keeps its verdict instead of being re-probed every run. Only the function name is matched:
+           it is an identifier the server inserts, so lc_messages does not translate it. */
+        if (pg.SqlState == "42501"
+            && pg.MessageText.Contains("pg_current_logfile", StringComparison.Ordinal))
+        {
+            PgCurrentLogFileCapability.InvalidateIfGranted(targetKey);
+        }
 
         if ((pg.SqlState == "22021" && !PgReadBinaryFileCapability.IsCachedAsUnsupportedEncoding(targetKey))
             || (pg.SqlState == "42501" && PgReadBinaryFileCapability.TryGetCachedVerdict(targetKey, out var granted) && granted))

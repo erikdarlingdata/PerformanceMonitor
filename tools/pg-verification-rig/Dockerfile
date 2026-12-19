@@ -14,6 +14,7 @@ RUN apt-get -o Acquire::Retries=5 update \
       postgresql-${PG_MAJOR}-pg-stat-kcache \
       postgresql-${PG_MAJOR}-pg-qualstats \
       postgresql-${PG_MAJOR}-hypopg \
+      postgresql-${PG_MAJOR}-cron \
  && rm -rf /var/lib/apt/lists/*
 
 # system_stats (#12100) has no PGDG apt package: apt.postgresql.org carries none, and the PGDG list holds only an RPM

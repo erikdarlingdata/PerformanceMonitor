@@ -23,7 +23,7 @@ public sealed record InstanceEventInfo(InstanceRestartInfo? Restart, MemoryDumpI
 /// <c>sqlserver_start_time</c> reports it, and are only compared with each other and shown as the server reports them.
 /// <see cref="ObservedAtUtc"/> is when a collector persisted the change (UTC).
 /// </summary>
-public sealed record InstanceRestartInfo(DateTime PreviousStartTime, DateTime NewStartTime, DateTime ObservedAtUtc);
+public sealed record InstanceRestartInfo(DateTime? PreviousStartTime, DateTime NewStartTime, DateTime ObservedAtUtc);
 
 /// <summary>
 /// A rise in the newest memory dump: <see cref="NewestDumpUtc"/> is later than the previous stamp's. <see cref="TotalCount"/> is the dump

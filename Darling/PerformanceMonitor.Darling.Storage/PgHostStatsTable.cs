@@ -9,7 +9,7 @@
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// V372 (#12100): <c>collect.pg_host_stats</c>, one row per self-hosted PostgreSQL server per five-minute snapshot with the host's CPU, memory, load average and free
+/// V376 (#12100): <c>collect.pg_host_stats</c>, one row per self-hosted PostgreSQL server per five-minute snapshot with the host's CPU, memory, load average and free
 /// disk, read through the optional <c>system_stats</c> extension. A new empty table and its (server, time) index, nothing scanned and no existing table altered. An older
 /// build never reads or writes it, so a rollback reads nothing differently. The text of the CREATE is what <c>PgSchemaGenerator</c> emits from the collector's payload
 /// columns, which <c>PgSchemaGeneratorTests.EveryPostgresRung_IsIdenticalToTheGeneratedSchema</c> asserts.
@@ -17,7 +17,7 @@ namespace PerformanceMonitor.Darling.Storage;
 public static class PgHostStatsTable
 {
     /// <summary>The store schema version that has <see cref="TableName"/>.</summary>
-    public const int Version = 372;
+    public const int Version = 376;
 
     public const string TableName = "pg_host_stats";
 

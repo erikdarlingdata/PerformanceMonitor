@@ -205,7 +205,7 @@ Add a third statement for the Aurora and RDS instance collectors (`pg_instance_e
 }
 ```
 
-Cost: `pg_instance_metrics` runs every 5 minutes and asks CloudWatch for 5 to 7 metrics per target (5 for an instance, 7 for an Aurora cluster endpoint), which is 1,440 to 2,016 metrics per target per day. CloudWatch bills `GetMetricData` per metric requested, so the monitored-target count and the 5 minute schedule set that line on the AWS bill. See [CloudWatch pricing](https://aws.amazon.com/cloudwatch/pricing/) for the current rate.
+Cost: `pg_instance_metrics` runs every 5 minutes (288 runs a day) and asks CloudWatch for a fixed list of metrics in one `GetMetricData` call. An instance is asked 5 metrics a run (1,440 a day). An Aurora cluster endpoint is asked 7 (2,016 a day) plus 5 more for each cluster member (#12119), so a 2-member cluster is 17 a run and 4,896 a day, and the 16-member maximum is 87 a run and 25,056 a day. CloudWatch bills `GetMetricData` per metric requested, so the monitored-target count, the cluster size and the 5 minute schedule set that line on the AWS bill. Each member's series appears as its own source in `get_pg_instance_events` `instance_signals` and in the Viewer's instance signals grid, so a single hot reader is not averaged away. See [CloudWatch pricing](https://aws.amazon.com/cloudwatch/pricing/) for the current rate.
 
 `DescribeDBClusters` resolves an Aurora cluster to its current writer instance; the log actions list and
 read the log file itself. `DescribeDBInstances` looks up the instance's `DbiResourceId`, the identifier that

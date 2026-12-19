@@ -24,8 +24,8 @@ namespace PerformanceMonitor.Darling.Service.Targets;
 /// and the COPY into <c>collect.pg_instance_events</c>, the third "reach the target a different way" ingest beside the log and
 /// Performance Insights ones.
 ///
-/// <para><b>Resumes from the newest stored event, with an overlap.</b> A run asks from the watermark less an hour
-/// (<see cref="RdsEventsReader.StartFor"/>) and skips every event already stored, matched by event time, source id and message, because the
+/// <para><b>Resumes from the newest stored event, with an overlap.</b> A run asks from the watermark less a day
+/// (<see cref="RdsEventsReader.StartFor"/>, #12119) and skips every event already stored, matched by event time, source id and message, because the
 /// table has no unique key and AWS can publish an event late or stamp two in one millisecond (#12056). An Aurora cluster writer also reads the
 /// events of its member instances, where a restart or an instance low storage is reported.</para>
 ///

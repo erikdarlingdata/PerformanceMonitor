@@ -5799,6 +5799,9 @@
                     <RowDefinition Height="*"/>
                     <RowDefinition Height="Auto"/>
                     <RowDefinition Height="*"/>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="Auto"/>
                 </Grid.RowDefinitions>
                 <TextBlock Grid.Row="0" x:Name="PgReplicationNote" FontSize="12" Margin="0,0,0,8" TextWrapping="Wrap"
                            Foreground="{DynamicResource ForegroundMutedBrush}"/>
@@ -5872,6 +5875,35 @@
                         <DataGridTextColumn Header="Connected Since" Binding="{Binding BackendStart}" Width="*" SortMemberPath="BackendStartUtc"/>
                     </DataGrid.Columns>
                 </DataGrid>
+
+                <!-- #12101 logical replication SUBSCRIPTIONS, the subscriber side. A subscription with no apply worker
+                     or with errors in the window is tinted and listed first. A blank error cell is a server older than
+                     PostgreSQL 15 and is unknown, never zero. -->
+                <TextBlock Grid.Row="4" Text="Logical subscriptions - the subscriber side of logical replication" FontWeight="SemiBold" Margin="0,10,0,2"/>
+                <TextBlock Grid.Row="5" x:Name="PgSubscriptionsNote" FontSize="12" Margin="0,0,0,6" TextWrapping="Wrap"
+                           Foreground="{DynamicResource ForegroundMutedBrush}"/>
+                <DataGrid Grid.Row="6" x:Name="PgSubscriptionsGrid" Style="{StaticResource DarkGrid}" MinHeight="120" MaxHeight="300"
+                          HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto" CanUserSortColumns="True">
+                    <DataGrid.RowStyle>
+                        <Style TargetType="DataGridRow" BasedOn="{StaticResource DarkGridRow}">
+                            <Style.Triggers>
+                                <DataTrigger Binding="{Binding IsStalled}" Value="True">
+                                    <Setter Property="Background" Value="#33FF6B6B"/>
+                                </DataTrigger>
+                            </Style.Triggers>
+                        </Style>
+                    </DataGrid.RowStyle>
+                    <DataGrid.Columns>
+                        <DataGridTextColumn Header="Database" Binding="{Binding DatabaseName}" Width="140"/>
+                        <DataGridTextColumn Header="Subscription" Binding="{Binding SubscriptionName}" Width="200"/>
+                        <DataGridTextColumn Header="State" Binding="{Binding State}" Width="110"/>
+                        <DataGridTextColumn Header="Sync Workers" Binding="{Binding SyncWorkers}" ElementStyle="{StaticResource NumericCell}" Width="110"/>
+                        <DataGridTextColumn Header="Lag" Binding="{Binding Lag}" SortMemberPath="LagSort" ElementStyle="{StaticResource NumericCell}" Width="100"/>
+                        <DataGridTextColumn Header="Apply Errors" Binding="{Binding ApplyErrors}" SortMemberPath="ApplyErrorsSort" ElementStyle="{StaticResource NumericCell}" Width="110"/>
+                        <DataGridTextColumn Header="Sync Errors" Binding="{Binding SyncErrors}" SortMemberPath="SyncErrorsSort" ElementStyle="{StaticResource NumericCell}" Width="110"/>
+                        <DataGridTextColumn Header="Collected" Binding="{Binding CaptureTime}" Width="*" SortMemberPath="CaptureTimeUtc"/>
+                    </DataGrid.Columns>
+                </DataGrid>
             </Grid>
         </TabItem>
 
@@ -5885,6 +5917,12 @@
                           PreviewMouseWheel="PgStorageScroll_PreviewMouseWheel">
             <Grid Margin="8">
                 <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="Auto"/>
                     <RowDefinition Height="Auto"/>
                     <RowDefinition Height="Auto"/>
                     <RowDefinition Height="Auto"/>
@@ -6152,6 +6190,54 @@
                             </DataGridTemplateColumn.CellTemplate>
                         </DataGridTemplateColumn>
                         <DataGridTextColumn Header="Collected" Binding="{Binding CaptureTime}" Width="150" SortMemberPath="CaptureTimeUtc"/>
+                    </DataGrid.Columns>
+                </DataGrid>
+
+                <!-- #12096, #12097 disk usage. The WAL archiver, its backlog, pg_wal, temp files, the log directory and the tablespaces of a self-hosted server.
+                     A part the login cannot read is blank with the reason in Detail: it is never drawn as zero. -->
+                <TextBlock Grid.Row="15" Text="Disk usage - the WAL archiver and the space PostgreSQL itself uses" FontWeight="SemiBold" Margin="0,10,0,2"/>
+                <TextBlock Grid.Row="16" x:Name="PgDiskUsageNote" FontSize="12" Margin="0,0,0,6" TextWrapping="Wrap"
+                           Foreground="{DynamicResource ForegroundMutedBrush}"/>
+                <DataGrid Grid.Row="17" x:Name="PgDiskUsageGrid" Style="{StaticResource DarkGrid}" MinHeight="160" MaxHeight="420"
+                          HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto" CanUserSortColumns="True">
+                    <DataGrid.Columns>
+                        <DataGridTextColumn Header="Item" Binding="{Binding Item}" Width="240"/>
+                        <DataGridTextColumn Header="Size" Binding="{Binding Size}" SortMemberPath="SizeBytes" ElementStyle="{StaticResource NumericCell}" Width="110"/>
+                        <DataGridTextColumn Header="Files" Binding="{Binding Files, StringFormat=N0}" ElementStyle="{StaticResource NumericCell}" Width="90"/>
+                        <DataGridTemplateColumn Header="Detail" Width="*" MinWidth="240">
+                            <DataGridTemplateColumn.CellTemplate>
+                                <DataTemplate>
+                                    <TextBlock Text="{Binding Detail}" TextTrimming="CharacterEllipsis" ToolTip="{Binding Detail}"/>
+                                </DataTemplate>
+                            </DataGridTemplateColumn.CellTemplate>
+                        </DataGridTemplateColumn>
+                        <DataGridTextColumn Header="Collected" Binding="{Binding CaptureTime}" Width="150" SortMemberPath="CaptureTimeUtc"/>
+                    </DataGrid.Columns>
+                </DataGrid>
+                <!-- #12103 pg_cron jobs. Failing jobs first, with the outcome of the runs that finished in the window. -->
+                <TextBlock Grid.Row="18" Text="pg_cron jobs - the outcome of each scheduled job's runs" FontWeight="SemiBold" Margin="0,10,0,2"/>
+                <TextBlock Grid.Row="19" x:Name="PgCronJobsNote" FontSize="12" Margin="0,0,0,6" TextWrapping="Wrap"
+                           Foreground="{DynamicResource ForegroundMutedBrush}"/>
+                <DataGrid Grid.Row="20" x:Name="PgCronJobsGrid" Style="{StaticResource DarkGrid}" MinHeight="160" MaxHeight="420"
+                          HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto" CanUserSortColumns="True">
+                    <DataGrid.Columns>
+                        <DataGridTextColumn Header="Job" Binding="{Binding Job}" Width="200"/>
+                        <DataGridTextColumn Header="Database" Binding="{Binding Database}" Width="130"/>
+                        <DataGridTextColumn Header="Schedule" Binding="{Binding Schedule}" Width="120"/>
+                        <DataGridTextColumn Header="Active" Binding="{Binding Active}" Width="70"/>
+                        <DataGridTextColumn Header="Runs" Binding="{Binding Runs, StringFormat=N0}" ElementStyle="{StaticResource NumericCell}" Width="80"/>
+                        <DataGridTextColumn Header="Failures" Binding="{Binding Failures, StringFormat=N0}" ElementStyle="{StaticResource NumericCell}" Width="80"/>
+                        <DataGridTextColumn Header="Avg Seconds" Binding="{Binding AvgSeconds, StringFormat=N2}" ElementStyle="{StaticResource NumericCell}" Width="100"/>
+                        <DataGridTextColumn Header="Max Seconds" Binding="{Binding MaxSeconds, StringFormat=N2}" ElementStyle="{StaticResource NumericCell}" Width="100"/>
+                        <DataGridTextColumn Header="Last Status" Binding="{Binding Outcome}" Width="90"/>
+                        <DataGridTextColumn Header="Last Run Ended" Binding="{Binding LastRunEnded}" Width="150" SortMemberPath="LastRunEndedUtc"/>
+                        <DataGridTemplateColumn Header="Last Failure" Width="*" MinWidth="240">
+                            <DataGridTemplateColumn.CellTemplate>
+                                <DataTemplate>
+                                    <TextBlock Text="{Binding Detail}" TextTrimming="CharacterEllipsis" ToolTip="{Binding Detail}"/>
+                                </DataTemplate>
+                            </DataGridTemplateColumn.CellTemplate>
+                        </DataGridTemplateColumn>
                     </DataGrid.Columns>
                 </DataGrid>
             </Grid>

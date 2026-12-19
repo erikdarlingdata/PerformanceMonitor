@@ -107,11 +107,11 @@ public static class CollectorCatalog
         PgPlanCaptureCollector.Instance,
         PgColumnStatsCollector.Instance,
         PgReplicationStatsCollector.Instance,
+        PgStandbyStatsCollector.Instance,
         PgBufferUsageCollector.Instance,
         PgIndexBloatCollector.Instance,
         PgSequenceCapacityCollector.Instance,
-        /* #12100: the host's CPU, memory, load and free disk of a self-hosted PostgreSQL target, through the optional system_stats extension. A plain table. */
-        PgHostStatsCollector.Instance,
+        PgSubscriptionStatsCollector.Instance,
         PgCpuUtilizationCollector.Instance,
         /* #3691 (V136): the per-database size series — a plain hourly read of the shared catalog. Its table
            is generated from PayloadColumns like every other, and V136 is pinned to be identical to that
@@ -124,6 +124,12 @@ public static class CollectorCatalog
         PgInstanceMetricsCollector.Instance,
         /* #12056: the cluster shape (members, roles, parameter group status) and the pending maintenance actions of the same targets. A plain table with no SQL route. */
         PgInstanceClusterCollector.Instance,
+        /* #12096, #12097: the WAL archiver and the disk PostgreSQL itself uses (pg_wal, temp files, the log directory, tablespaces) of every PostgreSQL target but Aurora. A plain table. */
+        PgDiskUsageCollector.Instance,
+        /* #12103: the pg_cron jobs and the outcome of their finished runs, read from the cron schema of the cron database. A plain table. */
+        PgCronJobRunsCollector.Instance,
+        /* #12100: the host's CPU, memory, load and free disk of a self-hosted PostgreSQL target, through the optional system_stats extension. A plain table. */
+        PgHostStatsCollector.Instance,
     };
 
     /// <summary>Name → definition, for the by-name target-gate lookup. Built once from <see cref="All"/>.</summary>

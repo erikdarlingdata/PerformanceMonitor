@@ -69,18 +69,50 @@ internal static class PgTargetToolRecommendations
         [
             new("get_pg_sequence_capacity", "Every sequence and key column by percent used, with the days left at the recent rate and the grant for one the monitoring role cannot read"),
         ],
+        /* #12099: get_pg_standby_stats is named in the advice text and not listed on this row: a recommendation adds it to the /core closure, which would then pass the ruled 70 to 90 band. */
+        [PgTargetFactKeys.StandbyStalled] =
+        [
+            new("get_pg_replication_stats", "The primary's view of the same standby, which keeps reading streaming while a paused replay applies nothing"),
+            new("get_pg_server_config", "max_standby_streaming_delay and hot_standby_feedback, which decide how long replay waits for a query and whether it cancels it"),
+        ],
         [PgTargetFactKeys.JitShare] =
         [
             new("get_pg_top_queries", "jit_time_ms and jit_pct_of_exec_time for each statement in the window, to see which ones compile"),
             new("get_pg_server_config", "jit and jit_above_cost, including any role or database override"),
         ],
+        /* #12101: get_pg_subscriptions is named in the advice text and not listed here: a recommendation adds it to the /core closure, which is then 91 tools and past the ruled 70 to 90 band. */
+        [PgTargetFactKeys.SubscriptionStalled] =
+        [
+            new("get_pg_replication_slots", "On the publisher, the slot a stalled subscription leaves holding WAL"),
+        ],
+        /* #12097: get_pg_disk_usage is named in the advice text and not listed here: a recommendation adds it to the /core closure, which is then 91 tools and past the ruled 70 to 90 band. */
+        [PgTargetFactKeys.WalDirectoryGrowth] =
+        [
+            new("get_pg_replication_slots", "A slot that retains WAL because its consumer is behind or gone"),
+            new("get_pg_server_config", "max_wal_size, wal_keep_size and archive_command as configured"),
+        ],
+        [PgTargetFactKeys.WalSenderHeadroom] =
+        [
+            new("get_pg_replication_stats", "Each connected standby and subscriber, the walsenders the limit counts"),
+            new("get_pg_server_config", "max_wal_senders as configured, and whether a restart is pending"),
+        ],
+        [PgTargetFactKeys.ReplicationSlotHeadroom] =
+        [
+            new("get_pg_replication_slots", "Every slot, active or not, with the WAL each retains, to find one to drop before raising the limit"),
+            new("get_pg_server_config", "max_replication_slots as configured, and whether a restart is pending"),
+        ],
         [PgTargetFactKeys.PendingRestart] =
         [
             new("get_pg_server_config", "Each setting marked pending_restart with the value the server is running now, and its source file and line"),
         ],
+        [PgTargetFactKeys.InvalidIndex] =
+        [
+            new("get_pg_index_usage", "Each invalid index, whether it is ready, its size and its table, ranked Critical"),
+        ],
         [PgTargetFactKeys.PostureFsync] = ConfigReads(),
         [PgTargetFactKeys.PostureFullPageWrites] = ConfigReads(),
         [PgTargetFactKeys.PostureSynchronousCommit] = ConfigReads(),
+        [PgTargetFactKeys.PostureDataChecksums] = ConfigReads(),
         [PgTargetFactKeys.CheckpointPressure] =
         [
             new("get_pg_write_stats", "Checkpoint counts, WAL bytes and bgwriter activity over the window"),
@@ -89,6 +121,16 @@ internal static class PgTargetToolRecommendations
         [PgTargetFactKeys.WalVolumeShift] =
         [
             new("get_pg_write_stats", "WAL bytes per interval over the window"),
+        ],
+        [PgTargetFactKeys.WalBuffersFull] =
+        [
+            new("get_pg_write_stats", "wal_buffers_full, WAL records and the WAL write and sync times over the window"),
+            new("get_pg_server_config", "wal_buffers and track_wal_io_timing as configured"),
+        ],
+        [PgTargetFactKeys.BackendFsync] =
+        [
+            new("get_pg_write_stats", "buffers_backend_fsync, checkpoint counts and bgwriter activity over the window"),
+            new("get_pg_server_config", "checkpoint_timeout, max_wal_size and the flush settings as configured"),
         ],
         [PgTargetFactKeys.BufferCachePressure] =
         [
@@ -105,6 +147,15 @@ internal static class PgTargetToolRecommendations
             new("get_pg_database_stats", "The engine's per-database deadlock counter the rate is derived from"),
             new("get_pg_deadlocks", "The deadlock graphs the log captured: exemplars, not the count"),
             new("get_pg_deadlock_detail", "One captured deadlock's full graph and statements"),
+        ],
+        [PgTargetFactKeys.ChecksumFailures] =
+        [
+            new("get_pg_database_stats", "The per-database checksum_failures counter and the window it rose in"),
+        ],
+        [PgTargetFactKeys.CorruptionLogEvents] =
+        [
+            new("get_pg_log_events", "The corruption family (SQLSTATE XX001, XX002): each error's time, database and message, which name the relation file, index or block"),
+            new("get_pg_database_stats", "The per-database checksum_failures counter, the independent check for damaged pages"),
         ],
         [PgTargetFactKeys.TempSpill] =
         [
@@ -153,6 +204,10 @@ internal static class PgTargetToolRecommendations
         [
             new("get_pg_autovacuum_health", "Every disabled table past its own line, with dead tuples, threshold and when autovacuum last ran"),
             new("get_pg_table_bloat", "How much space the unvacuumed table has already cost"),
+        ],
+        [PgTargetFactKeys.StaleStatistics] =
+        [
+            new("get_pg_autovacuum_health", "Modifications since the last analyze per table, against each table's own analyze line, and when it last ran"),
         ],
         [PgTargetFactKeys.WraparoundTrend] =
         [
