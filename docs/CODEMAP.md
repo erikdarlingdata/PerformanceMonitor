@@ -14,11 +14,11 @@ The Full Dashboard and the CLI installer are frozen in a zip file. Nothing in th
 
 In numbers:
 
-- 24 projects (4 app, 10 library, 5 test, 5 tool).
-- 337 Darling MCP tools and 133 Lite MCP tools.
-- 351 store migrations. The newest is version 352.
-- 5274 test classes in 5 test projects.
-- 25 CI workflows.
+- 25 projects (4 app, 10 library, 5 test, 6 tool).
+- 338 Darling MCP tools and 133 Lite MCP tools.
+- 366 store migrations. The newest is version 367.
+- 5564 test classes in 5 test projects.
+- 29 CI workflows.
 
 To build, run these from the repository root:
 
@@ -222,6 +222,7 @@ Start here:
 | [`PerformanceMonitor.Notifications/PerformanceMonitor.Notifications.csproj`](../PerformanceMonitor.Notifications/PerformanceMonitor.Notifications.csproj) | Library | net10.0 |
 | [`PerformanceMonitor.PlanAnalysis/PerformanceMonitor.PlanAnalysis.csproj`](../PerformanceMonitor.PlanAnalysis/PerformanceMonitor.PlanAnalysis.csproj) | Library | net10.0 |
 | [`PerformanceMonitor.Ui/PerformanceMonitor.Ui.csproj`](../PerformanceMonitor.Ui/PerformanceMonitor.Ui.csproj) | Library | net10.0-windows |
+| [`tools/CheckpointTruncationRepro/CheckpointTruncationRepro.csproj`](../tools/CheckpointTruncationRepro/CheckpointTruncationRepro.csproj) | Tool | net10.0 |
 | [`tools/CompactionRepro/CompactionRepro.csproj`](../tools/CompactionRepro/CompactionRepro.csproj) | Tool | net10.0 |
 | [`tools/SliceRepairRepro/SliceRepairRepro.csproj`](../tools/SliceRepairRepro/SliceRepairRepro.csproj) | Tool | net10.0 |
 | [`tools/ui-smoke-wpf/UiSmokeWpf.csproj`](../tools/ui-smoke-wpf/UiSmokeWpf.csproj) | Tool | net10.0-windows |
@@ -229,13 +230,13 @@ Start here:
 
 ## Store migrations
 
-Darling's PostgreSQL store has 351 migrations. The newest is version 352. The list is in [`Darling/PerformanceMonitor.Darling.Storage/PgMigrations.cs`](../Darling/PerformanceMonitor.Darling.Storage/PgMigrations.cs). Version numbers are not gapless, so the count is lower than the newest version.
+Darling's PostgreSQL store has 366 migrations. The newest is version 367. The list is in [`Darling/PerformanceMonitor.Darling.Storage/PgMigrations.cs`](../Darling/PerformanceMonitor.Darling.Storage/PgMigrations.cs). Version numbers are not gapless, so the count is lower than the newest version.
 
 ## MCP tools
 
 A tool is a method that carries the `McpServerTool` attribute. Each row names the tool and the file that declares it.
 
-### Darling MCP tools (337)
+### Darling MCP tools (338)
 
 | Tool | Declared in |
 |---|---|
@@ -399,6 +400,7 @@ A tool is a method that carries the `McpServerTool` attribute. Each row names th
 | `get_pg_extensions` | [`Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpPgServerStateTools.cs`](../Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpPgServerStateTools.cs) |
 | `get_pg_index_bloat` | [`Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpPgIndexTools.cs`](../Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpPgIndexTools.cs) |
 | `get_pg_index_usage` | [`Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpPgIndexUsageTools.cs`](../Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpPgIndexUsageTools.cs) |
+| `get_pg_instance_events` | [`Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpPgInstanceEventsTools.cs`](../Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpPgInstanceEventsTools.cs) |
 | `get_pg_io_stats` | [`Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpPgIoTools.cs`](../Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpPgIoTools.cs) |
 | `get_pg_io_trend` | [`Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpPgTrendTools.cs`](../Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpPgTrendTools.cs) |
 | `get_pg_kernel_stats` | [`Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpPgKernelStatsTools.cs`](../Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpPgKernelStatsTools.cs) |
@@ -722,10 +724,10 @@ A test class is a file whose name ends in `Tests.cs`.
 | Test project | Test classes |
 |---|---|
 | [`Darling/Darling.Tests.Standin/Darling.Tests.Standin.csproj`](../Darling/Darling.Tests.Standin/Darling.Tests.Standin.csproj) | 0 |
-| [`Darling/Darling.Tests/Darling.Tests.csproj`](../Darling/Darling.Tests/Darling.Tests.csproj) | 3902 |
+| [`Darling/Darling.Tests/Darling.Tests.csproj`](../Darling/Darling.Tests/Darling.Tests.csproj) | 4110 |
 | [`Exporter/PerformanceMonitor.Exporter.TestChild/PerformanceMonitor.Exporter.TestChild.csproj`](../Exporter/PerformanceMonitor.Exporter.TestChild/PerformanceMonitor.Exporter.TestChild.csproj) | 0 |
-| [`Exporter/PerformanceMonitor.Exporter.Tests/PerformanceMonitor.Exporter.Tests.csproj`](../Exporter/PerformanceMonitor.Exporter.Tests/PerformanceMonitor.Exporter.Tests.csproj) | 83 |
-| [`Lite.Tests/Lite.Tests.csproj`](../Lite.Tests/Lite.Tests.csproj) | 1289 |
+| [`Exporter/PerformanceMonitor.Exporter.Tests/PerformanceMonitor.Exporter.Tests.csproj`](../Exporter/PerformanceMonitor.Exporter.Tests/PerformanceMonitor.Exporter.Tests.csproj) | 89 |
+| [`Lite.Tests/Lite.Tests.csproj`](../Lite.Tests/Lite.Tests.csproj) | 1365 |
 
 ## CI
 
@@ -737,8 +739,11 @@ A test class is a file whose name ends in `Tests.cs`.
 | [`.github/workflows/ci-record.yml`](../.github/workflows/ci-record.yml) | CI record | `push`, `workflow_dispatch`, `workflow_run` |
 | [`.github/workflows/ci-runner-fault-rerun.yml`](../.github/workflows/ci-runner-fault-rerun.yml) | CI runner fault re-run | `workflow_dispatch`, `workflow_run` |
 | [`.github/workflows/claude-review.yml`](../.github/workflows/claude-review.yml) | Claude Auto Review | `pull_request` |
+| [`.github/workflows/codeql.yml`](../.github/workflows/codeql.yml) | CodeQL | `pull_request`, `schedule`, `workflow_dispatch` |
+| [`.github/workflows/darling-explore.yml`](../.github/workflows/darling-explore.yml) | Darling dashboard exploration | `schedule`, `workflow_dispatch` |
 | [`.github/workflows/darling-helm-release.yml`](../.github/workflows/darling-helm-release.yml) | Darling Helm release | `workflow_dispatch`, `workflow_run` |
 | [`.github/workflows/darling-helm.yml`](../.github/workflows/darling-helm.yml) | Darling Helm chart | `pull_request`, `workflow_call`, `workflow_dispatch` |
+| [`.github/workflows/darling-installed-package.yml`](../.github/workflows/darling-installed-package.yml) | Darling installed package | `pull_request`, `workflow_call`, `workflow_dispatch` |
 | [`.github/workflows/darling-linux-compile.yml`](../.github/workflows/darling-linux-compile.yml) | Darling Linux compile | `pull_request` |
 | [`.github/workflows/darling-linux-store.yml`](../.github/workflows/darling-linux-store.yml) | Darling Linux store | `pull_request`, `workflow_call`, `workflow_dispatch` |
 | [`.github/workflows/darling-linux-tests.yml`](../.github/workflows/darling-linux-tests.yml) | Darling Linux tests | `pull_request`, `workflow_call`, `workflow_dispatch` |
@@ -746,6 +751,7 @@ A test class is a file whose name ends in `Tests.cs`.
 | [`.github/workflows/darling-ui-smoke.yml`](../.github/workflows/darling-ui-smoke.yml) | Darling UI smoke | `workflow_call`, `workflow_dispatch` |
 | [`.github/workflows/darling-upgrade-shapes.yml`](../.github/workflows/darling-upgrade-shapes.yml) | Darling upgrade shapes | `pull_request`, `workflow_call`, `workflow_dispatch` |
 | [`.github/workflows/description-drift.yml`](../.github/workflows/description-drift.yml) | Description drift | `pull_request` |
+| [`.github/workflows/desktop-upgrade.yml`](../.github/workflows/desktop-upgrade.yml) | Desktop upgrade | `pull_request`, `workflow_call` |
 | [`.github/workflows/fork-ci-result.yml`](../.github/workflows/fork-ci-result.yml) | PR CI fork result | `workflow_dispatch`, `workflow_run` |
 | [`.github/workflows/newest-sdk-build.yml`](../.github/workflows/newest-sdk-build.yml) | Newest SDK build | `pull_request`, `schedule`, `workflow_dispatch` |
 | [`.github/workflows/nightly.yml`](../.github/workflows/nightly.yml) | Nightly Build | `schedule`, `workflow_dispatch` |
@@ -759,4 +765,4 @@ A test class is a file whose name ends in `Tests.cs`.
 
 ---
 
-Generated from commit `09e3e5995`. To refresh it, run `python tools/codemap/codemap.py`.
+Generated from commit `ceb6575c1`. To refresh it, run `python tools/codemap/codemap.py`.

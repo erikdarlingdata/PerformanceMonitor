@@ -8,6 +8,7 @@
 
 using System;
 using Amazon;
+using Amazon.CloudWatch;
 using Amazon.PI;
 using Amazon.RDS;
 
@@ -58,6 +59,19 @@ internal static class AwsRoleClients
         return (region, role) => role is null
             ? new AmazonPIClient(RegionEndpoint.GetBySystemName(region))
             : new AmazonPIClient(RequireRoles(roles).For(role.Value, region), RegionEndpoint.GetBySystemName(region));
+    }
+
+    /// <summary>The CloudWatch client factory (#12056), with the same rules as <see cref="Rds"/>: the default credential chain for a server with no role, the server's role otherwise.</summary>
+    internal static Func<string, AwsRoleKey?, IAmazonCloudWatch> CloudWatch(Func<string, IAmazonCloudWatch>? processFactory, AwsRoleCredentialCache? roles)
+    {
+        if (processFactory is not null)
+        {
+            return (region, role) => role is null ? processFactory(region) : throw new InvalidOperationException(NoRoleSupportMessage);
+        }
+
+        return (region, role) => role is null
+            ? new AmazonCloudWatchClient(RegionEndpoint.GetBySystemName(region))
+            : new AmazonCloudWatchClient(RequireRoles(roles).For(role.Value, region), RegionEndpoint.GetBySystemName(region));
     }
 
     private static AwsRoleCredentialCache RequireRoles(AwsRoleCredentialCache? roles)

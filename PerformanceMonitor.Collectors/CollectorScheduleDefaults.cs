@@ -450,6 +450,21 @@ public static class CollectorScheduleDefaults
            ~50 clusters × ~5 databases × 24 rows a day is ~6,000 rows a day fleet-wide, a rounding error
            beside any per-minute family. One read of a shared catalog per cycle, no per-database fan-out. */
         ["pg_database_size_stats"] = new(60, 365),
+        /* #12056 control-plane events. FIFTEEN MINUTES, because one outbound DescribeEvents call per server per cycle is the whole cost and a
+           failover or restart needs a timeline entry within the quarter hour, not within the minute. A cycle asks for what is new since the
+           newest stored event, so a missed cycle is backfilled (the reader caps the window at one day). A YEAR of retention beside the
+           PostgreSQL configuration snapshots: an instance reports a handful of events a day, and "when did it last fail over" is asked
+           months later. */
+        ["pg_instance_events"] = new(15, 365),
+        /* #12056 CloudWatch instance signals. FIVE MINUTES, because RDS publishes most of these metrics at a one or five minute period and a
+           local disk filling is a minutes-scale event, and one GetMetricData call per server per cycle is the whole cost. THIRTY DAYS of
+           retention: a signal is read as the newest value, and the table holds a handful of rows per cycle, so the history is a short
+           trend rather than a record. */
+        ["pg_instance_metrics"] = new(5, 30),
+        /* #12056 cluster shape and pending maintenance. FIFTEEN MINUTES: the members come from the answer the endpoint check already holds (up to an hour
+           old, so each row carries the time AWS was asked) and one DescribePendingMaintenanceActions call per server per cycle is the whole new cost. A
+           snapshot is a handful of rows and a reboot or an apply date is a day-scale matter. THIRTY DAYS of retention: the read takes the newest snapshot. */
+        ["pg_instance_cluster"] = new(15, 30),
     };
 
     /// <summary>

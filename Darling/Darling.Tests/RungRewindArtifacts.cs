@@ -1232,6 +1232,9 @@ ALTER TABLE collect.pg_database_stats
         // V369 (#12054): the JIT counters and the stddev on the statement stats, the probe's sentinel (the stddev_exec_time_ms column in the catalog). The rewind drops the three columns, so a re-run of V369 adds them again, empty. Safe on a store that never had them.
         new(369, "hasStatementStatsJit",
             @"ALTER TABLE collect.pg_statement_stats DROP COLUMN IF EXISTS jit_functions, DROP COLUMN IF EXISTS jit_time_ms, DROP COLUMN IF EXISTS stddev_exec_time_ms;"),
+        // V370 (#12056): the control-plane events table, the probe's sentinel (its index in the catalog). The rewind drops the table and its index with it, so a re-run of V370 creates both again, empty.
+        new(370, "hasPgInstanceEvents",
+            @"DROP TABLE IF EXISTS collect.pg_instance_events; DROP TABLE IF EXISTS collect.pg_instance_metrics; DROP TABLE IF EXISTS collect.pg_instance_cluster;"),
     ];
 
     /// <summary>

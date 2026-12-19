@@ -190,6 +190,9 @@ public static class CollectorEngineCapability
                mechanism that engine does not have. */
             ["pg_wait_stats"] = "the aurora_stat_system_waits() cumulative wait counters",
             ["pg_cpu_utilization"] = "AWS Performance Insights' os.cpuUtilization.total.avg instance CPU reading",
+            ["pg_instance_events"] = "the failover, restart, parameter-change and maintenance events AWS reports for an Aurora or RDS instance",
+            ["pg_instance_cluster"] = "the cluster members, their parameter group status and the pending maintenance actions AWS reports for an Aurora or RDS instance",
+            ["pg_instance_metrics"] = "the CloudWatch free-storage, serverless-capacity, replica-lag and billed-I/O signals AWS reports for an Aurora or RDS instance",
             ["pg_statement_stats"] = "the aurora_stat_statements() per-statement history",
             ["pg_wait_sampling"] = "the pg_wait_sampling extension's sampled wait profile",
             ["pg_kernel_stats"] = "the pg_stat_kcache extension's per-statement OS CPU and device I/O",
@@ -388,15 +391,22 @@ public static class CollectorEngineCapability
                                of which ones can co-occur. */
                             foreach (var hasWaitSampling in new[] { false, true })
                             {
-                                yield return new CollectorTargetInfo
+                                /* #12056: IsAwsRds is derived from the endpoint host for a PostgreSQL target, and pg_instance_events gates on it
+                                   (with IsAurora), so it varies here: the kind "postgres" covers self-hosted and RDS, and a stock server does
+                                   not become RDS by a version or a setting but by where it runs, which the kind does not say. */
+                                foreach (var isAwsRds in new[] { false, true })
                                 {
-                                    Engine = CollectorTargetEngine.PostgreSql,
-                                    IsAurora = isAurora,
-                                    PostgresMajorVersion = major,
-                                    PostgresVersionNum = versionNum,
-                                    IsInRecovery = isInRecovery,
-                                    HasPgWaitSamplingExtension = hasWaitSampling,
-                                };
+                                    yield return new CollectorTargetInfo
+                                    {
+                                        Engine = CollectorTargetEngine.PostgreSql,
+                                        IsAurora = isAurora,
+                                        IsAwsRds = isAwsRds,
+                                        PostgresMajorVersion = major,
+                                        PostgresVersionNum = versionNum,
+                                        IsInRecovery = isInRecovery,
+                                        HasPgWaitSamplingExtension = hasWaitSampling,
+                                    };
+                                }
                             }
                         }
                     }
@@ -630,6 +640,23 @@ public static class CollectorEngineCapability
               $"so the {definition.Name} collector does not run on it and this server has no rows from it. Moving the server to a supported version starts it."
             : $"{serverName} runs {running}. The {definition.Name} collector needs {MonitoredEngineVersion.DescribeEngineVersion(null, needed, null, engineEdition)} or later, " +
               "so it does not run on this server and this server has no rows from it. Moving the server to that version starts it.";
+    }
+
+    /// <summary>
+    /// #12056: true when the collector runs on a server of this engine kind ONLY when the endpoint is an Amazon RDS host. A stock PostgreSQL
+    /// kind covers self-hosted and RDS servers alike, and the store keeps no RDS fact for a PostgreSQL target (<c>servers.is_aws_rds</c> is the
+    /// SQL Server connector's probe, NULL here), so the registry alone cannot say whether such a collector is due. Aurora has the fact in its
+    /// kind and the collector applies there, so the answer is false for it.
+    /// </summary>
+    public static bool NeedsAwsRdsEndpoint(ICollectorSchemaInfo definition, string? engineKind)
+    {
+        if (!MonitoredEngineKind.IsPostgres(engineKind))
+        {
+            return false;
+        }
+
+        var applying = TargetsWithEngineKind(engineKind).Where(t => CollectorCatalog.AppliesTo(definition, t)).ToList();
+        return applying.Count > 0 && applying.All(t => t.IsAwsRds);
     }
 
     /// <summary>

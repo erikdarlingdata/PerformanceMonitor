@@ -88,7 +88,7 @@ public sealed class PgTargetMeasuredLineageTests
     private static readonly (string File, string[] Constants)[] s_stillUnmeasured =
     {
         ("PgTargetScorer.Waits.cs", new[] { "WaitSampledMinimumSamples", "WaitCoFireBoost" }),
-        ("PgTargetScorer.Temp.cs", new[] { "TempCauseBoost" }),
+        ("PgTargetScorer.Temp.cs", new[] { "TempCauseBoost", "LocalStorageLowFreeShare", "LocalStorageLowFreeBytes", "LocalStorageCriticalFractionOfBar" }),
         /* Lane 34 (#3691, ruled 2026-09-20): the context band an admitted bad actor lands in and the lift the own-normal
            anomaly gives the statement it names — severity levels, not bars; no fleet distribution places them. */
         ("PgTargetScorer.Queries.cs", new[] { "BadActorCoFireBoost", "BadActorContextBand", "BadActorOwnNormalBoost" }),

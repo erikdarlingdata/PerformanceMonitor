@@ -41,8 +41,51 @@ public static partial class PgTargetAdvice
         {
             PgTargetFactKeys.TempSpill => ComposeTempSpill(factsByKey),
             PgTargetFactKeys.ConfigWorkMem => ComposeWorkMem(factsByKey),
+            PgTargetFactKeys.LocalStorageLow => ComposeLocalStorageLow(factsByKey),
             _ => null,
         };
+    }
+
+    /// <summary>
+    /// Advice for <c>PG_LOCAL_STORAGE_LOW</c> (#12056): the newest <c>FreeLocalStorage</c> reading of an Aurora instance. On Aurora the
+    /// instance's local storage holds temp files and sort spill, so the pointer is to the temp-file log events and to <c>work_mem</c>.
+    /// Names only the get_pg_* tools. States the bar the reading was graded on and that it is chosen, not measured.
+    /// </summary>
+    private static AdviceBlock ComposeLocalStorageLow(IReadOnlyDictionary<string, Fact> facts)
+    {
+        var fact = KnobFact(facts, PgTargetFactKeys.LocalStorageLow);
+
+        const string Where =
+            "On Aurora the instance's local storage holds temp files and sort spill, so a low reading usually means large sorts, hashes or " +
+            "index builds are writing temp files. Run get_pg_log_events with family temp_file to see which statements wrote them and how large " +
+            "the files were, and read get_pg_database_stats for the temp bytes per database. ";
+
+        const string Fix =
+            "Start from the statements that spill. A session scoped SET work_mem for the one report or index build is the targeted lever. " +
+            "Raising work_mem for the whole instance multiplies by max_connections and by the sort nodes in a plan, so check that arithmetic first. " +
+            "If the reading keeps falling with no spilling statement behind it, the instance class has too little local storage for the " +
+            "workload, and that is a sizing decision.";
+
+        if (fact is null)
+        {
+            return new AdviceBlock(
+                Headline: "Aurora local storage is low: temp files and sorts can fill it",
+                Investigation: Where + "The reading was not frozen into this finding. get_pg_instance_events carries the newest FreeLocalStorage value " +
+                    "with the time it was published.",
+                Remediation: Fix);
+        }
+
+        var free = KnobBytes(fact.Value);
+        var hasTotal = fact.Metadata.TryGetValue(PgTargetScorer.LocalStorageTotalBytesKey, out var total) && total > 0;
+        var bar = hasTotal
+            ? $"{PercentText.Of(PgTargetScorer.LocalStorageLowFreeShare)} of the {KnobBytes(total)} of local storage"
+            : $"the {KnobBytes(PgTargetScorer.LocalStorageLowFreeBytes)} floor used when the total is not known";
+
+        return new AdviceBlock(
+            Headline: $"Aurora local storage is low: {free} free",
+            Investigation: Where + $"The newest FreeLocalStorage reading is {free}, under {bar}. Both bars are chosen, not measured " +
+                "(threshold_lineage = 0).",
+            Remediation: Fix);
     }
 
     private static AdviceBlock ComposeTempSpill(IReadOnlyDictionary<string, Fact> facts)

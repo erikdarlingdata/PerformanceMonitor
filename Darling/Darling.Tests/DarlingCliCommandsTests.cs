@@ -351,9 +351,10 @@ public sealed class DarlingCliCommandsTests
         var expected = CollectorCatalog.All.Count(d => d.TargetEngine == CollectorTargetEngine.PostgreSql);
         var probe = PostgresProbe() with { IsAurora = false, HasPgWaitSamplingExtension = true };
 
-        /* pg_wait_stats and pg_cpu_utilization are Aurora-only, so a stock target skips those two instead. */
+        /* pg_wait_stats and pg_cpu_utilization are Aurora-only, and pg_instance_events, pg_instance_metrics and pg_instance_cluster
+           (#12056) are Aurora or RDS only, so a stock target skips those five instead. */
         var line = DarlingCliCommands.FormatProbeLine("stock-writer", probe);
-        Assert.Contains($"{expected - 2} of {expected} PostgreSQL collectors apply", line, StringComparison.Ordinal);
+        Assert.Contains($"{expected - 5} of {expected} PostgreSQL collectors apply", line, StringComparison.Ordinal);
         Assert.DoesNotContain("pg_wait_sampling", line, StringComparison.Ordinal);
     }
 

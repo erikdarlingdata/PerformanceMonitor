@@ -21,6 +21,7 @@ Find your change kind, edit every file it names, grep the test names to see what
 - Docs: `docs/darling/postgresql-targets.md` and `docs/darling/mcp-tool-tables.md`.
 - Pins: `PgSchemaGeneratorTests` (catalog count, hypertable count, the `(version, collector)` list), `PgLogEventMetricsTests` (PostgreSQL collector count), `DailyCollectorDetachTests` (daily names), `AttentionPlainTableTests`, `JobCountWithinWorkerSizingTests`, `PgRegistryPanelPlacementTests`, `CollectorEngineCapabilityDerivationTests`, `DarlingMcpToolTablesDocTests`.
 - `CollectorEngineCapability`: a collector gated on an engine property (for example `IsAwsRds`) needs the capability sweep to vary that property, or the sweep pins fail.
+- A PostgreSQL collector that runs only on an AWS RDS or Aurora endpoint gates on `CollectorEngineCapability.NeedsAwsRdsEndpoint`, because `servers.is_aws_rds` is a SQL Server fact and is NULL for every PostgreSQL target. Run `RdsControlPlaneRoleFailureTests` and `CollectorReadinessPostgresGateLiveTests`.
 - `RungRewindArtifacts` (`Darling/Darling.Tests/RungRewindArtifacts.cs`): list the new table there with the migration rung.
 - Ship the MCP read (section 5) in the same push as the collector. `ServerPageTabsTests` and `EveryCapturePathEntry_NamesARealCollectorThatIsActuallyGatedSomewhere` are Guard tests that fail for a collector with no served read.
 - `docs/darling/store-tables.csv`: one row for the new table (`StoreTableInventoryLiveTests`).

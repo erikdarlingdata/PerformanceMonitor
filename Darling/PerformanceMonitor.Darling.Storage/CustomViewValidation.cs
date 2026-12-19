@@ -124,6 +124,7 @@ public static partial class CustomViewValidation
         "get_pg_deadlocks",
         "get_pg_deadlock_detail",
         "get_pg_log_events",
+        "get_pg_instance_events",
         "get_pg_wait_trend",
         "get_pg_query_duration_trend",
         "get_pg_io_trend",

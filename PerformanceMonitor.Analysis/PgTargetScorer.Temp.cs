@@ -105,6 +105,7 @@ public static partial class PgTargetScorer
     /// </summary>
     private static partial double ScoreTempFact(Fact fact)
     {
+        if (fact.Key == PgTargetFactKeys.LocalStorageLow) return ScoreLocalStorageLow(fact);
         if (fact.Key != PgTargetFactKeys.TempSpill) return 0.0;
 
         fact.Metadata["threshold_lineage"] = 1;
@@ -112,6 +113,48 @@ public static partial class PgTargetScorer
         return SpillClearsFloor(fact.Value)
             ? FactScorer.ApplyThresholdFormula(fact.Value, TempSpillConcerningBytesPerSec, TempSpillCriticalBytesPerSec)
             : 0.0;
+    }
+
+    /// <summary>The total local storage of the instance in bytes, when a source states it. No stored signal carries it today, so
+    /// the collector leaves it off and the absolute bar decides (#12056).</summary>
+    public const string LocalStorageTotalBytesKey = "total_bytes";
+
+    /* unmeasured: chosen, not measured - calibrate against pg_instance_metrics before the next release. Free local storage
+       under 10 % of the total fires the fact when the total is known, and the fact carries threshold_lineage = 0. */
+    public const double LocalStorageLowFreeShare = 0.10;
+
+    /* unmeasured: chosen, not measured - calibrate against pg_instance_metrics before the next release. Free local storage
+       under 5 GB (5 x 1024^3 bytes) fires the fact when the total is not known. */
+    public const double LocalStorageLowFreeBytes = 5.0 * 1024 * 1024 * 1024;
+
+    /* unmeasured: chosen, not measured - calibrate against pg_instance_metrics before the next release. The grade reaches
+       its top once free storage is at half the bar. */
+    public const double LocalStorageCriticalFractionOfBar = 0.5;
+
+    /// <summary>
+    /// <c>PG_LOCAL_STORAGE_LOW</c>'s base (#12056): 0 at or above the bar, from 0.5 at the bar to 1.0 at
+    /// <see cref="LocalStorageCriticalFractionOfBar"/> of it. The bar is a share of the total when
+    /// <see cref="LocalStorageTotalBytesKey"/> is stamped and positive, an absolute number of bytes otherwise.
+    /// Stamps <c>threshold_lineage = 0</c>, both bars are chosen.
+    /// </summary>
+    private static double ScoreLocalStorageLow(Fact fact)
+    {
+        fact.Metadata["threshold_lineage"] = 0;
+
+        var free = fact.Value;
+        if (double.IsNaN(free) || free < 0) return 0.0;
+
+        /* unmeasured: LocalStorageLowFreeShare / LocalStorageLowFreeBytes (see the constants). */
+        double ratioToBar;
+        if (fact.Metadata.TryGetValue(LocalStorageTotalBytesKey, out var total) && total > 0)
+            ratioToBar = free / total / LocalStorageLowFreeShare;
+        else
+            ratioToBar = free / LocalStorageLowFreeBytes;
+
+        if (ratioToBar >= 1.0) return 0.0;
+
+        var depth = (1.0 - ratioToBar) / (1.0 - LocalStorageCriticalFractionOfBar);
+        return 0.5 + 0.5 * Math.Min(depth, 1.0);
     }
 
     /// <summary>

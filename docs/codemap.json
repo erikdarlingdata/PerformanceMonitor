@@ -365,6 +365,7 @@
       "name": "Tools",
       "projects": [
         "Darling/tools/generate-ladder-fixture/generate-ladder-fixture.csproj",
+        "tools/CheckpointTruncationRepro/CheckpointTruncationRepro.csproj",
         "tools/CompactionRepro/CompactionRepro.csproj",
         "tools/SliceRepairRepro/SliceRepairRepro.csproj",
         "tools/ui-smoke-wpf/UiSmokeWpf.csproj",
@@ -467,6 +468,23 @@
       ]
     },
     {
+      "file": ".github/workflows/codeql.yml",
+      "name": "CodeQL",
+      "triggers": [
+        "pull_request",
+        "schedule",
+        "workflow_dispatch"
+      ]
+    },
+    {
+      "file": ".github/workflows/darling-explore.yml",
+      "name": "Darling dashboard exploration",
+      "triggers": [
+        "schedule",
+        "workflow_dispatch"
+      ]
+    },
+    {
       "file": ".github/workflows/darling-helm-release.yml",
       "name": "Darling Helm release",
       "triggers": [
@@ -477,6 +495,15 @@
     {
       "file": ".github/workflows/darling-helm.yml",
       "name": "Darling Helm chart",
+      "triggers": [
+        "pull_request",
+        "workflow_call",
+        "workflow_dispatch"
+      ]
+    },
+    {
+      "file": ".github/workflows/darling-installed-package.yml",
+      "name": "Darling installed package",
       "triggers": [
         "pull_request",
         "workflow_call",
@@ -539,6 +566,14 @@
       "name": "Description drift",
       "triggers": [
         "pull_request"
+      ]
+    },
+    {
+      "file": ".github/workflows/desktop-upgrade.yml",
+      "name": "Desktop upgrade",
+      "triggers": [
+        "pull_request",
+        "workflow_call"
       ]
     },
     {
@@ -624,7 +659,7 @@
       ]
     }
   ],
-  "generated_from": "09e3e5995",
+  "generated_from": "ceb6575c1",
   "mcp_tools": [
     {
       "file": "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpAlertSourceTools.cs",
@@ -1424,6 +1459,11 @@
     {
       "file": "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpPgIndexUsageTools.cs",
       "name": "get_pg_index_usage",
+      "product": "Darling"
+    },
+    {
+      "file": "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpPgInstanceEventsTools.cs",
+      "name": "get_pg_instance_events",
       "product": "Darling"
     },
     {
@@ -2978,9 +3018,9 @@
     }
   ],
   "migrations": {
-    "count": 351,
+    "count": 366,
     "file": "Darling/PerformanceMonitor.Darling.Storage/PgMigrations.cs",
-    "newest_version": 352
+    "newest_version": 367
   },
   "overview": [
     "This repository holds two products you can build and run. Darling is a headless collector service that keeps its data in PostgreSQL with TimescaleDB, and it comes with a WPF viewer and a web dashboard. Lite is a portable WPF app that keeps its data in DuckDB.",
@@ -3170,6 +3210,15 @@
       ]
     },
     {
+      "folder": "tools/CheckpointTruncationRepro",
+      "kind": "tool",
+      "name": "CheckpointTruncationRepro",
+      "path": "tools/CheckpointTruncationRepro/CheckpointTruncationRepro.csproj",
+      "target_frameworks": [
+        "net10.0"
+      ]
+    },
+    {
       "folder": "tools/CompactionRepro",
       "kind": "tool",
       "name": "CompactionRepro",
@@ -3216,7 +3265,7 @@
     {
       "name": "Darling.Tests",
       "project": "Darling/Darling.Tests/Darling.Tests.csproj",
-      "test_classes": 3902
+      "test_classes": 4110
     },
     {
       "name": "PerformanceMonitor.Exporter.TestChild",
@@ -3226,12 +3275,12 @@
     {
       "name": "PerformanceMonitor.Exporter.Tests",
       "project": "Exporter/PerformanceMonitor.Exporter.Tests/PerformanceMonitor.Exporter.Tests.csproj",
-      "test_classes": 83
+      "test_classes": 89
     },
     {
       "name": "Lite.Tests",
       "project": "Lite.Tests/Lite.Tests.csproj",
-      "test_classes": 1289
+      "test_classes": 1365
     }
   ]
 }

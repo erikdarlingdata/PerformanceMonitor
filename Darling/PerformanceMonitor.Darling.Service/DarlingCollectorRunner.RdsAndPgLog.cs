@@ -71,6 +71,7 @@ public sealed partial class DarlingCollectorRunner
        RdsCpuIngestor's own doc comment for why it does NOT need the marker-survival treatment
        _rdsPlans/_rdsDeadlocks get: its resume watermark lives in the store, not in this field. */
     private RdsCpuIngestor? _rdsCpu;
+    private RdsInstanceEventsIngestor? _rdsEvents;
 
     /* One verifier for the four RDS readers: a server's endpoint verdict and its fresh login are made once per lifetime,
        not once per collector, and ForgetRdsVerdicts clears both when the server's definition changes. */
@@ -140,6 +141,12 @@ public sealed partial class DarlingCollectorRunner
     /// <summary>#11768: hands this runner the CPU ingestor <see cref="PublishedRdsCpuIngestor"/> returns, so a test can run
     /// <see cref="IngestPgCpuAsync"/> against stub AWS clients.</summary>
     internal void UseRdsCpuIngestorForTests(RdsCpuIngestor ingestor) => Volatile.Write(ref _rdsCpu, ingestor);
+
+    internal RdsInstanceEventsIngestor PublishedRdsEventsIngestor()
+        => LazyInitializer.EnsureInitialized(ref _rdsEvents, () => new RdsInstanceEventsIngestor(_postgres, logger: _logger, verifier: _rdsVerifier, roles: _awsRoles));
+
+    /// <summary>#12056: hands this runner the events ingestor <see cref="PublishedRdsEventsIngestor"/> returns, so a test can run the worker's dispatch over a fake RDS client.</summary>
+    internal void UseRdsEventsIngestorForTests(RdsInstanceEventsIngestor ingestor) => Volatile.Write(ref _rdsEvents, ingestor);
 
     /// <summary>
     /// <paramref name="result"/> with <see cref="PgServerLogTail.ForeignZoneLinesNote"/> merged into its host note
@@ -786,6 +793,112 @@ LIMIT 1";
         return new CollectorRunResult(outcome.Rows, sqlMs, storageMs, CollectorContext.NoMeasurements,
             RdsIngestNote(outcome, PiCpuNotReachedNote, PiCpuEmptyNote));
     }
+
+    /// <summary>
+    /// The control-plane events of an Aurora or RDS PostgreSQL target, read from RDS <c>DescribeEvents</c> (#12056). The only route:
+    /// a failover or a restart is not visible from a database connection. Dispatched for every PostgreSQL target, and the collector's
+    /// own gate (<see cref="PgInstanceEventsCollector.AppliesTo"/>) keeps a stock server from reaching it.
+    /// </summary>
+    public async Task<CollectorRunResult> IngestPgInstanceEventsAsync(
+        ServerRuntime server, CancellationToken cancellationToken)
+    {
+        var ingestor = PublishedRdsEventsIngestor();
+
+        var host = new NpgsqlConnectionStringBuilder(server.ConnectionString).Host ?? string.Empty;
+
+        var started = Stopwatch.GetTimestamp();
+
+        var outcome = await ingestor.IngestAsync(
+            server.ServerId, server.StorageName, host, server.ConnectionString, server.Config.AwsRoleKey, cancellationToken);
+
+        var (sqlMs, storageMs) = RdsRunPhases((long)Stopwatch.GetElapsedTime(started).TotalMilliseconds, outcome.StoreMs);
+
+        return new CollectorRunResult(outcome.Rows, sqlMs, storageMs, CollectorContext.NoMeasurements,
+            RdsIngestNote(outcome, RdsEventsNotReachedNote, RdsEventsEmptyNote));
+    }
+
+    private RdsInstanceMetricsIngestor? _rdsMetrics;
+
+    internal RdsInstanceMetricsIngestor PublishedRdsMetricsIngestor()
+        => LazyInitializer.EnsureInitialized(ref _rdsMetrics, () => new RdsInstanceMetricsIngestor(_postgres, logger: _logger, verifier: _rdsVerifier, roles: _awsRoles));
+
+    /// <summary>#12056: hands this runner the signals ingestor <see cref="PublishedRdsMetricsIngestor"/> returns, so a test can run the worker's dispatch over a fake CloudWatch client.</summary>
+    internal void UseRdsMetricsIngestorForTests(RdsInstanceMetricsIngestor ingestor) => Volatile.Write(ref _rdsMetrics, ingestor);
+
+    /// <summary>
+    /// The CloudWatch instance signals of an Aurora or RDS target (#12056): the newest datapoint of free local storage, serverless
+    /// capacity, replica lag and billed volume I/O. The only route, and the collector's own gate
+    /// (<see cref="PgInstanceMetricsCollector.AppliesTo"/>) keeps a stock server from reaching it.
+    /// </summary>
+    public async Task<CollectorRunResult> IngestPgInstanceMetricsAsync(
+        ServerRuntime server, CancellationToken cancellationToken)
+    {
+        var ingestor = PublishedRdsMetricsIngestor();
+
+        var host = new NpgsqlConnectionStringBuilder(server.ConnectionString).Host ?? string.Empty;
+
+        var started = Stopwatch.GetTimestamp();
+
+        var outcome = await ingestor.IngestAsync(
+            server.ServerId, server.StorageName, host, server.ConnectionString, server.Config.AwsRoleKey, cancellationToken);
+
+        var (sqlMs, storageMs) = RdsRunPhases((long)Stopwatch.GetElapsedTime(started).TotalMilliseconds, outcome.StoreMs);
+
+        return new CollectorRunResult(outcome.Rows, sqlMs, storageMs, CollectorContext.NoMeasurements,
+            RdsIngestNote(outcome, RdsMetricsNotReachedNote, RdsMetricsEmptyNote));
+    }
+
+    private RdsInstanceClusterIngestor? _rdsCluster;
+
+    internal RdsInstanceClusterIngestor PublishedRdsClusterIngestor()
+        => LazyInitializer.EnsureInitialized(ref _rdsCluster, () => new RdsInstanceClusterIngestor(_postgres, logger: _logger, verifier: _rdsVerifier, roles: _awsRoles));
+
+    /// <summary>#12056: hands this runner the cluster ingestor <see cref="PublishedRdsClusterIngestor"/> returns, so a test can run the worker's dispatch over a fake RDS client.</summary>
+    internal void UseRdsClusterIngestorForTests(RdsInstanceClusterIngestor ingestor) => Volatile.Write(ref _rdsCluster, ingestor);
+
+    /// <summary>
+    /// The cluster shape and pending maintenance of an Aurora or RDS target (#12056): the members with their roles and parameter group
+    /// status, and the maintenance actions AWS has queued. The only route, and the collector's own gate
+    /// (<see cref="PgInstanceClusterCollector.AppliesTo"/>) keeps a stock server from reaching it.
+    /// </summary>
+    public async Task<CollectorRunResult> IngestPgInstanceClusterAsync(
+        ServerRuntime server, CancellationToken cancellationToken)
+    {
+        var ingestor = PublishedRdsClusterIngestor();
+
+        var host = new NpgsqlConnectionStringBuilder(server.ConnectionString).Host ?? string.Empty;
+
+        var started = Stopwatch.GetTimestamp();
+
+        var outcome = await ingestor.IngestAsync(
+            server.ServerId, server.StorageName, host, server.ConnectionString, server.Config.AwsRoleKey, cancellationToken);
+
+        var (sqlMs, storageMs) = RdsRunPhases((long)Stopwatch.GetElapsedTime(started).TotalMilliseconds, outcome.StoreMs);
+
+        return new CollectorRunResult(outcome.Rows, sqlMs, storageMs, CollectorContext.NoMeasurements,
+            RdsIngestNote(outcome, RdsClusterNotReachedNote, RdsClusterEmptyNote));
+    }
+
+    /// <summary>AWS answered and reported no instance for this target.</summary>
+    internal const string RdsClusterEmptyNote = "AWS reported no cluster member or pending maintenance action this cycle";
+
+    /// <summary>AWS was never asked: this host is not an RDS or Aurora endpoint.</summary>
+    internal const string RdsClusterNotReachedNote =
+        "this target's host is not an RDS or Aurora endpoint, so the RDS cluster shape was not queried - this cycle did not look";
+
+    /// <summary>CloudWatch answered and held no datapoint newer than the stored one.</summary>
+    internal const string RdsMetricsEmptyNote = "no new CloudWatch signal datapoint this cycle";
+
+    /// <summary>CloudWatch was never asked: this host is not an RDS or Aurora endpoint.</summary>
+    internal const string RdsMetricsNotReachedNote =
+        "this target's host is not an RDS or Aurora endpoint, so CloudWatch was not queried - this cycle did not look";
+
+    /// <summary>DescribeEvents answered and held no event newer than the stored one.</summary>
+    internal const string RdsEventsEmptyNote = "no new RDS events this cycle";
+
+    /// <summary>DescribeEvents was never asked: this host is not an RDS or Aurora endpoint.</summary>
+    internal const string RdsEventsNotReachedNote =
+        "this target's host is not an RDS or Aurora endpoint, so the RDS event API was not queried - this cycle did not look";
 
     /* ── #3017: the notes an AWS-API ingest cycle leaves in collection_log ──────────────────────────────
        Six constants, in pairs, because the two members of each pair are the whole point: one says the

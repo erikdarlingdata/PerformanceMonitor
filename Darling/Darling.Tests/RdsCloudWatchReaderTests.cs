@@ -1,0 +1,171 @@
+/*
+ * Copyright (c) 2026 Erik Darling, Darling Data LLC
+ *
+ * This file is part of the SQL Server Performance Monitor.
+ *
+ * Licensed under the MIT License. See LICENSE file in the project root for full license information.
+ */
+
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Net;
+using System.Threading;
+using System.Threading.Tasks;
+using Amazon.CloudWatch;
+using Amazon.CloudWatch.Model;
+using Amazon.Runtime;
+using PerformanceMonitor.Darling.Service.Targets;
+using Xunit;
+
+namespace Darling.Tests;
+
+/// <summary>
+/// #12056: the CloudWatch instance signals read, against a fake client. No AWS account is touched. The newest datapoint of each
+/// metric is what comes back whatever order the points arrive in, a metric with no data has no entry, and a role without
+/// <c>cloudwatch:GetMetricData</c> comes out as a named setup step while another fault does not.
+/// </summary>
+public class RdsCloudWatchReaderTests
+{
+    private static readonly DateTime Now = new(2026, 12, 18, 12, 0, 0, DateTimeKind.Utc);
+
+    /// <summary>A CloudWatch client that answers each requested metric from a table and records what it was asked.</summary>
+    internal sealed class FakeCloudWatch : AmazonCloudWatchClient
+    {
+        public FakeCloudWatch() : base(new BasicAWSCredentials("a", "b"), Amazon.RegionEndpoint.USEast1) { }
+
+        /// <summary>Datapoints by metric name, in the order CloudWatch is made to return them.</summary>
+        public Dictionary<string, List<(DateTime At, double Value)>> Series { get; } = new(StringComparer.Ordinal);
+
+        public Exception? Throw { get; set; }
+
+        public List<GetMetricDataRequest> Requests { get; } = [];
+
+        public override Task<GetMetricDataResponse> GetMetricDataAsync(GetMetricDataRequest request, CancellationToken cancellationToken = default)
+        {
+            Requests.Add(request);
+
+            if (Throw is not null)
+            {
+                throw Throw;
+            }
+
+            var results = new List<MetricDataResult>();
+
+            foreach (var query in request.MetricDataQueries)
+            {
+                if (!Series.TryGetValue(query.MetricStat.Metric.MetricName, out var points))
+                {
+                    results.Add(new MetricDataResult { Id = query.Id, Label = query.Label });
+                    continue;
+                }
+
+                results.Add(new MetricDataResult
+                {
+                    Id = query.Id,
+                    Label = query.Label,
+                    Timestamps = points.Select(p => p.At).ToList(),
+                    Values = points.Select(p => p.Value).ToList(),
+                });
+            }
+
+            return Task.FromResult(new GetMetricDataResponse { MetricDataResults = results });
+        }
+    }
+
+    [Fact]
+    public async Task TheNewestDatapointOfEachMetric_IsReturned_WhateverOrderTheyArriveIn_AndAMetricWithNoDataHasNoEntry()
+    {
+        var fake = new FakeCloudWatch();
+        fake.Series["FreeLocalStorage"] = [(Now.AddMinutes(-10), 500), (Now.AddMinutes(-5), 300), (Now.AddMinutes(-15), 700)];
+        fake.Series["ReplicaLag"] = [(Now.AddMinutes(-3), 2.5)];
+
+        var points = await RdsCloudWatchReader.ReadNewestAsync(fake, isCluster: false, "solo", Now, CancellationToken.None);
+
+        Assert.Equal(["FreeLocalStorage", "ReplicaLag"], points.Select(p => p.MetricName).ToArray());
+
+        var storage = points.Single(p => p.MetricName == "FreeLocalStorage");
+        Assert.Equal(300, storage.Value);
+        Assert.Equal(Now.AddMinutes(-5), storage.TimestampUtc);
+        Assert.Equal(DateTimeKind.Utc, storage.TimestampUtc.Kind);
+        Assert.Equal("bytes", storage.Unit);
+        Assert.Equal("seconds", points.Single(p => p.MetricName == "ReplicaLag").Unit);
+    }
+
+    [Fact]
+    public async Task AnInstanceIsAskedByItsIdentifier_AndAClusterWriterByItsClusterWithTheWriterRole()
+    {
+        var instance = new FakeCloudWatch();
+        await RdsCloudWatchReader.ReadNewestAsync(instance, isCluster: false, "solo", Now, CancellationToken.None);
+
+        var instanceQueries = instance.Requests.Single().MetricDataQueries;
+        Assert.All(instanceQueries, q => Assert.Equal(["DBInstanceIdentifier=solo"], Dimensions(q)));
+        Assert.DoesNotContain(instanceQueries, q => q.MetricStat.Metric.MetricName.StartsWith("Volume", StringComparison.Ordinal));
+        Assert.Equal(Now - RdsCloudWatchReader.Window, instance.Requests.Single().StartTime);
+
+        var cluster = new FakeCloudWatch();
+        await RdsCloudWatchReader.ReadNewestAsync(cluster, isCluster: true, "pg-cluster", Now, CancellationToken.None);
+
+        var clusterQueries = cluster.Requests.Single().MetricDataQueries;
+        Assert.Equal(["DBClusterIdentifier=pg-cluster", "Role=WRITER"], Dimensions(Query(clusterQueries, "FreeLocalStorage")));
+        Assert.Equal(["DBClusterIdentifier=pg-cluster"], Dimensions(Query(clusterQueries, "VolumeReadIOPs")));
+        Assert.Equal(["DBClusterIdentifier=pg-cluster"], Dimensions(Query(clusterQueries, "VolumeWriteIOPs")));
+    }
+
+    [Fact]
+    public async Task AClusterReplicaLag_IsTheClusterMaximum_NotTheWriterRoleSeriesAndAnInstanceKeepsItsOwnLag()
+    {
+        /* AuroraReplicaLag is published by replicas only, so asked with Role=WRITER it never returns a point (#12056). */
+        var cluster = new FakeCloudWatch();
+        cluster.Series["AuroraReplicaLagMaximum"] = [(Now.AddMinutes(-4), 12.0)];
+        var points = await RdsCloudWatchReader.ReadNewestAsync(cluster, isCluster: true, "pg-cluster", Now, CancellationToken.None);
+
+        var queries = cluster.Requests.Single().MetricDataQueries;
+        Assert.DoesNotContain(queries, q => q.MetricStat.Metric.MetricName == "AuroraReplicaLag");
+        Assert.Equal(["DBClusterIdentifier=pg-cluster"], Dimensions(Query(queries, "AuroraReplicaLagMaximum")));
+        Assert.Equal(["AuroraReplicaLagMaximum"], points.Select(p => p.MetricName).ToArray());
+        Assert.Equal("milliseconds", points.Single().Unit);
+
+        var instance = new FakeCloudWatch();
+        await RdsCloudWatchReader.ReadNewestAsync(instance, isCluster: false, "reader-1", Now, CancellationToken.None);
+
+        var instanceQueries = instance.Requests.Single().MetricDataQueries;
+        Assert.Equal(["DBInstanceIdentifier=reader-1"], Dimensions(Query(instanceQueries, "AuroraReplicaLag")));
+        Assert.DoesNotContain(instanceQueries, q => q.MetricStat.Metric.MetricName == "AuroraReplicaLagMaximum");
+    }
+
+    [Fact]
+    public async Task ARoleWithoutGetMetricData_IsAnAuthorizationFailureNamingTheAction_AndAThrottleIsNot()
+    {
+        var denied = new FakeCloudWatch
+        {
+            Throw = new AmazonServiceException(
+                "User is not authorized to perform: cloudwatch:GetMetricData", (Exception?)null, ErrorType.Sender, "AccessDenied", "req-1",
+                HttpStatusCode.Forbidden),
+        };
+
+        var refusal = await Assert.ThrowsAsync<RdsControlPlaneUnavailableException>(
+            () => RdsCloudWatchReader.ReadNewestAsync(denied, false, "solo", Now, CancellationToken.None));
+
+        Assert.True(refusal.IsAuthorizationFailure);
+        Assert.Equal(["cloudwatch:GetMetricData"], refusal.RequiredActions.ToArray());
+        Assert.Contains("cloudwatch:GetMetricData", RdsControlPlaneUnavailableException.RemedyFor(refusal.Message, refusal.RequiredActions), StringComparison.Ordinal);
+
+        var throttled = new FakeCloudWatch
+        {
+            Throw = new AmazonServiceException("Rate exceeded", (Exception?)null, ErrorType.Sender, "Throttling", "req-2", HttpStatusCode.BadRequest),
+        };
+
+        var fault = await Assert.ThrowsAsync<RdsControlPlaneUnavailableException>(
+            () => RdsCloudWatchReader.ReadNewestAsync(throttled, false, "solo", Now, CancellationToken.None));
+
+        Assert.False(fault.IsAuthorizationFailure);
+        Assert.Contains("Rate exceeded", fault.Message, StringComparison.Ordinal);
+    }
+
+    private static MetricDataQuery Query(IEnumerable<MetricDataQuery> queries, string metric) =>
+        queries.Single(q => q.MetricStat.Metric.MetricName == metric);
+
+    private static string[] Dimensions(MetricDataQuery query) =>
+        query.MetricStat.Metric.Dimensions.Select(d => d.Name + "=" + d.Value).ToArray();
+}

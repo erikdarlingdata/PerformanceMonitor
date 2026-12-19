@@ -4338,6 +4338,11 @@ END $$;";
         new Migration(PgSequenceCapacityTable.Version, "pg-sequence-capacity", PgSequenceCapacityTable.MigrationSql),
         /* V369 (#12054): the JIT counters and the stddev of execution time on collect.pg_statement_stats, three nullable columns, a catalog change only. An older build writes its own column list and leaves them NULL. */
         new Migration(StatementStatsJit.Version, "pg-statement-stats-jit", StatementStatsJit.MigrationSql),
+        /* V370 (#12056): three new plain tables for an Aurora or RDS PostgreSQL instance, each with its own (server_id, collection_time) index, created empty on every store:
+           collect.pg_instance_events (the control-plane events, idx_pg_instance_events_time), collect.pg_instance_metrics (the newest CloudWatch datapoint of each signal,
+           idx_pg_instance_metrics_time) and collect.pg_instance_cluster (the cluster members and queued maintenance, idx_pg_instance_cluster_time). An older build never reads
+           or writes any of them, so a rollback reads nothing differently. */
+        new Migration(PgInstanceEventsTable.Version, "pg-instance-events", PgInstanceEventsTable.MigrationSql),
     };
 
     /// <summary>

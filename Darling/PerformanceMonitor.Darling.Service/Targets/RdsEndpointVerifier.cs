@@ -42,6 +42,16 @@ public sealed class RdsTargetLoginException : RdsEndpointMismatchException
     }
 }
 
+/// <summary>One instance of an Aurora cluster, or the instance itself, as the ownership check's describe call reports it (#12056).</summary>
+/// <param name="MemberId">The instance identifier.</param>
+/// <param name="Role">writer or reader for a cluster member, instance for a stand-alone instance, replica for a read replica.</param>
+/// <param name="ParameterGroupStatus">AWS's text: for a cluster member <c>DBClusterParameterGroupStatus</c>, for an instance the distinct
+/// <c>ParameterApplyStatus</c> of its parameter groups. <c>pending-reboot</c> means a parameter change waits for a reboot.</param>
+public sealed record RdsMemberShape(string MemberId, string Role, string? ParameterGroupStatus);
+
+/// <summary>The members the ownership check's describe call reported, and the time AWS was asked (#12056).</summary>
+public sealed record RdsEndpointShape(DateTime ObservedUtc, IReadOnlyList<RdsMemberShape> Members);
+
 /// <summary>
 /// Before an RDS or Performance Insights read, confirm with AWS that the connected host is the endpoint of the instance
 /// or cluster the host names. <see cref="RdsEndpoint.TryParse"/> takes the id from the first label of the host name;
@@ -66,6 +76,10 @@ public sealed class RdsTargetLoginException : RdsEndpointMismatchException
 /// target refuses (a revoked role, a changed password) ends the reads even when a pooled session is still open. With no
 /// fresh login there is no RDS or Performance Insights read, and the row names the login.</para>
 ///
+/// <para>The describe answer is also kept beside the verdict, as the cluster members with their roles and parameter group status, and read
+/// back with <see cref="ShapeOf"/> (#12056). That makes no new AWS call: it is what the ownership check already received. It is as old as the
+/// verdict, up to an hour, so it carries the time AWS was asked. A mismatch keeps no shape.</para>
+///
 /// <para>The credential scope is "" for the process credentials every call uses today. It is the place for the role
 /// identity when a server reads under its own role (#5452), so a role edit never reuses a verdict made under another.</para>
 /// </summary>
@@ -89,6 +103,7 @@ public sealed class RdsEndpointVerifier
     private readonly bool _enforce;
     private readonly Func<string?, CancellationToken, Task<string?>> _loginProbe;
     private readonly ConcurrentDictionary<(int ServerId, string Host, string Id, string Scope), (bool Matches, DateTime AtUtc)> _verdicts = new();
+    private readonly ConcurrentDictionary<(int ServerId, string Host, string Id, string Scope), RdsEndpointShape> _shapes = new();
     private readonly ConcurrentDictionary<(int ServerId, string Host), DateTime> _logins = new();
     private readonly ConcurrentDictionary<(int ServerId, string Host), (string Failure, DateTime AtUtc)> _loginRefusals = new();
 
@@ -170,6 +185,11 @@ public sealed class RdsEndpointVerifier
             _verdicts.TryRemove(key, out _);
         }
 
+        foreach (var key in _shapes.Keys.Where(key => key.ServerId == serverId).ToList())
+        {
+            _shapes.TryRemove(key, out _);
+        }
+
         foreach (var key in _logins.Keys.Where(key => key.ServerId == serverId).ToList())
         {
             _logins.TryRemove(key, out _);
@@ -212,12 +232,22 @@ public sealed class RdsEndpointVerifier
             }
 
             _verdicts.TryRemove(key, out _);
+            _shapes.TryRemove(key, out _);
         }
 
-        var reported = await ReportedAddressesAsync(client, parsed, cancellationToken);
+        var (reported, shape) = await DescribeAsync(client, parsed, now, cancellationToken);
         var matches = Matches(host, reported);
 
         Store(_verdicts, key, (matches, now), entry => entry.Item2);
+
+        if (matches && shape is not null)
+        {
+            Store(_shapes, key, shape, entry => entry.ObservedUtc);
+        }
+        else
+        {
+            _shapes.TryRemove(key, out _);
+        }
 
         if (!matches)
         {
@@ -226,6 +256,13 @@ public sealed class RdsEndpointVerifier
 
         await EnsureLoginAsync(serverId, host, loginConnectionString, now, cancellationToken);
     }
+
+    /// <summary>
+    /// The members the last ownership check reported for this target, with the time AWS was asked, or null when no check has matched (or the
+    /// check is switched off). Call it after <see cref="EnsureAsync"/>, which fills it when its verdict is new or has expired.
+    /// </summary>
+    public RdsEndpointShape? ShapeOf(RdsEndpoint.Parsed parsed, string host, int serverId, string credentialScope = "")
+        => _shapes.TryGetValue((serverId, Normalize(host), parsed.Identifier.ToLowerInvariant(), credentialScope), out var shape) ? shape : null;
 
     /// <summary>A match is honoured only when an unpooled login to the target succeeded within the match lifetime.</summary>
     private async Task EnsureLoginAsync(
@@ -327,8 +364,8 @@ public sealed class RdsEndpointVerifier
         }
     }
 
-    private static async Task<List<string?>> ReportedAddressesAsync(
-        IAmazonRDS client, RdsEndpoint.Parsed parsed, CancellationToken cancellationToken)
+    private static async Task<(List<string?> Addresses, RdsEndpointShape? Shape)> DescribeAsync(
+        IAmazonRDS client, RdsEndpoint.Parsed parsed, DateTime now, CancellationToken cancellationToken)
     {
         /* An id AWS does not know reports no address, so it reads as a mismatch. */
         if (parsed.Kind == RdsEndpointKind.Instance)
@@ -342,12 +379,29 @@ public sealed class RdsEndpointVerifier
             }
             catch (DBInstanceNotFoundException)
             {
-                return [];
+                return ([], null);
             }
 
             var instance = instances.DBInstances?.FirstOrDefault();
 
-            return instance is null ? [] : [instance.Endpoint?.Address];
+            if (instance is null)
+            {
+                return ([], null);
+            }
+
+            var statuses = (instance.DBParameterGroups ?? [])
+                .Select(group => group.ParameterApplyStatus)
+                .Where(status => !string.IsNullOrEmpty(status))
+                .Distinct(StringComparer.Ordinal)
+                .ToList();
+
+            var role = string.IsNullOrEmpty(instance.ReadReplicaSourceDBInstanceIdentifier) ? "instance" : "replica";
+
+            return (
+                [instance.Endpoint?.Address],
+                new RdsEndpointShape(
+                    now,
+                    [new RdsMemberShape(instance.DBInstanceIdentifier ?? parsed.Identifier, role, statuses.Count == 0 ? null : string.Join(",", statuses))]));
         }
 
         DescribeDBClustersResponse clusters;
@@ -359,19 +413,27 @@ public sealed class RdsEndpointVerifier
         }
         catch (DBClusterNotFoundException)
         {
-            return [];
+            return ([], null);
         }
 
         var cluster = clusters.DBClusters?.FirstOrDefault();
 
         if (cluster is null)
         {
-            return [];
+            return ([], null);
         }
 
         var addresses = new List<string?> { cluster.Endpoint, cluster.ReaderEndpoint };
         addresses.AddRange(cluster.CustomEndpoints ?? []);
 
-        return addresses;
+        var members = (cluster.DBClusterMembers ?? [])
+            .Where(member => !string.IsNullOrEmpty(member.DBInstanceIdentifier))
+            .Select(member => new RdsMemberShape(
+                member.DBInstanceIdentifier,
+                member.IsClusterWriter == true ? "writer" : "reader",
+                string.IsNullOrEmpty(member.DBClusterParameterGroupStatus) ? null : member.DBClusterParameterGroupStatus))
+            .ToList();
+
+        return (addresses, new RdsEndpointShape(now, members));
     }
 }

@@ -771,7 +771,80 @@ public partial class ViewerServerTab
         await LoadPgPlanCaptureAsync(startUtc, endUtc, timer);
         await LoadPgDeadlocksAsync(startUtc, endUtc, timer);
         await LoadPgLogEventsAsync(startUtc, endUtc, timer);
+        await LoadPgInstanceEventsAsync(startUtc, endUtc, timer);
         await LoadPgActivityTrendsAsync(startUtc, endUtc, timer);
+    }
+
+    /// <summary>
+    /// What the AWS control plane recorded about an Aurora or RDS instance (#12056), and the newest CloudWatch reading of each metric beside it,
+    /// under the log events on the Blocking sub-tab. Three collectors with their own gates (the cluster members and queued maintenance sit under the signals), so a role the events can be read with and the
+    /// signals cannot (no <c>cloudwatch:GetMetricData</c>) leaves one panel filled and the other saying so. The signals are what show low local
+    /// storage on an instance that has had no event, so a quiet event list does not hide them. A stock PostgreSQL target has no control plane
+    /// and both panels say that in the shared capability sentence.
+    /// </summary>
+    private async Task LoadPgInstanceEventsAsync(DateTime startUtc, DateTime endUtc, ViewerLoadTimer? timer = null)
+    {
+        if (PgCollectorIsGatedOff("pg_instance_events"))
+        {
+            PgInstanceEventsGrid.ItemsSource = null;
+            ShowNote(PgInstanceEventsNote, PanelNoteParts("pg_instance_events", 0, string.Empty, string.Empty));
+        }
+        else
+        {
+            var page = await Timed(timer, "PostgreSQL instance events read", _dataService.GetPgInstanceEventsAsync(_server.ServerId, startUtc, endUtc, PgGridRowLimit));
+            ClientStep(timer, "PostgreSQL instance events grid build", () => PgInstanceEventsGrid.ItemsSource = PgDisplay.InstanceEventRows(page.Rows));
+
+            ShowNote(PgInstanceEventsNote, PanelNoteParts("pg_instance_events", page.Rows.Count,
+                "No control-plane event was stored in this window.",
+                "No control-plane event was stored in this window. AWS recorded none, which is the healthy answer, or the collector has not "
+                + "read the window yet. A role without rds:DescribeEvents shows as a refused read on the Overview tab, not as an empty list."),
+                page.Rows.Count == 0
+                    ? string.Empty
+                    : $"  Showing {page.Rows.Count} of {page.WindowTotal} events in the window, newest first. When is the time AWS stamped on the "
+                      + "event, not the time the collector found it.");
+        }
+
+        if (PgCollectorIsGatedOff("pg_instance_metrics"))
+        {
+            PgInstanceSignalsGrid.ItemsSource = null;
+            ShowNote(PgInstanceSignalsNote, PanelNoteParts("pg_instance_metrics", 0, string.Empty, string.Empty));
+        }
+        else
+        {
+            var signals = await Timed(timer, "PostgreSQL instance signals read", _dataService.GetPgInstanceSignalsAsync(_server.ServerId, startUtc, endUtc));
+            var signalRows = PgDisplay.InstanceSignalRows(signals, endUtc);
+            ClientStep(timer, "PostgreSQL instance signals grid build", () => PgInstanceSignalsGrid.ItemsSource = signalRows);
+
+            ShowNote(PgInstanceSignalsNote, PanelNoteParts("pg_instance_metrics", signalRows.Count,
+                "No CloudWatch signal was stored in this window.",
+                "No CloudWatch signal was stored in this window. The collector reads CloudWatch every 5 minutes and needs cloudwatch:GetMetricData, "
+                + "so a window shorter than that, or a role without the grant, reads the same way. The Overview tab shows the collector's last run."),
+                signalRows.Count == 0
+                    ? string.Empty
+                    : $"  {CountText.Plural(signalRows.Count, "signal")}, the newest reading of each metric in the window. Every row carries its own "
+                      + "time and age: a metric the engine stopped publishing keeps its last reading and is not current because its neighbours are.");
+        }
+
+        if (PgCollectorIsGatedOff("pg_instance_cluster"))
+        {
+            PgInstanceClusterGrid.ItemsSource = null;
+            ShowNote(PgInstanceClusterNote, PanelNoteParts("pg_instance_cluster", 0, string.Empty, string.Empty));
+            return;
+        }
+
+        var cluster = await Timed(timer, "PostgreSQL instance cluster read", _dataService.GetPgInstanceClusterAsync(_server.ServerId, startUtc, endUtc));
+        var clusterRows = cluster is null ? new List<PgDisplay.InstanceClusterRow>() : PgDisplay.InstanceClusterRows(cluster);
+        ClientStep(timer, "PostgreSQL instance cluster grid build", () => PgInstanceClusterGrid.ItemsSource = clusterRows);
+
+        ShowNote(PgInstanceClusterNote, PanelNoteParts("pg_instance_cluster", clusterRows.Count,
+            "No cluster snapshot was stored in this window.",
+            "No cluster snapshot was stored in this window. The collector reads the cluster members and the queued maintenance from AWS and needs "
+            + "rds:DescribeDBClusters and rds:DescribePendingMaintenanceActions, so a window shorter than its schedule, or a role without those "
+            + "grants, reads the same way. The Overview tab shows the collector's last run."),
+            clusterRows.Count == 0
+                ? string.Empty
+                : $"  The newest snapshot, collected at {PgDisplay.Timestamp(cluster!.CollectionTimeUtc)}: "
+                  + $"{CountText.Plural(cluster.Members.Count, "member")} and {CountText.Plural(cluster.Maintenance.Count, "queued maintenance action")}.");
     }
 
     /// <summary>

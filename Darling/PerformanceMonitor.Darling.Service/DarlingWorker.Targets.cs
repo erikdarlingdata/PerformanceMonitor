@@ -3721,6 +3721,21 @@ LIMIT 1";
                 fanout: null, phases: null, drain: null, fetchPhases: null, sweepPeerMaxMs: peerMaxAtDispatchMs, _logger, cancellationToken);
             return 0;
         }
+        catch (RdsControlPlaneUnavailableException ex) when (ex.IsAuthorizationFailure)
+        {
+            /* #12056: AWS refused a control-plane read, so no events were read this cycle. PERMISSIONS, the status every health surface bands
+               as a setup step with the stored sentence as the remedy, and the sentence names the exact IAM actions. Not ERROR: a role short of
+               one grant is an expected state an operator can act on, and every other collector of the server carries on. A throttle or a network
+               fault is not a refusal, so it falls through to the general handler and stays loud. */
+            _logger.LogWarning("  [{Server}] {Collector} => PERMISSIONS: the RDS control plane refused the call",
+                server.Config.DisplayName, collectorName);
+
+            await LogRunAsync(
+                server, runtime, collectorName, "PERMISSIONS", 0, runClock.ElapsedMilliseconds, 0,
+                RdsControlPlaneUnavailableException.RemedyFor(ex.Message, ex.RequiredActions),
+                fanout: null, phases: null, drain: null, fetchPhases: null, sweepPeerMaxMs: peerMaxAtDispatchMs, _logger, cancellationToken);
+            return 0;
+        }
         catch (PgLogTimezoneUnsupportedException ex)
         {
             /* #2993: this target's log_timezone is not UTC, so the lines in its server log are stamped in
@@ -4407,6 +4422,13 @@ LIMIT 1";
            (The rung's other series, host memory, has no entry here: it is six columns on the CPU row the
            pg_cpu_utilization entry above already writes from the same Performance Insights call.) */
         ["pg_database_size_stats"] = (r, s, ct) => r.RunAsync(PgDatabaseSizeStatsCollector.Instance, s, ct),
+        /* #12056: ONE TRANSPORT, the RDS control plane (DescribeEvents). The collector's AppliesTo (Aurora or an RDS endpoint) keeps a stock
+           PostgreSQL server from reaching this, and the worker skips it as not applicable before dispatch. */
+        ["pg_instance_events"] = (r, s, ct) => r.IngestPgInstanceEventsAsync(s, ct),
+        /* #12056: the CloudWatch signals of the same targets, a second transport on the same gate. A refusal of cloudwatch:GetMetricData is
+           the same RdsControlPlaneUnavailableException arm as a refused DescribeEvents, stored under this collector's own name. */
+        ["pg_instance_metrics"] = (r, s, ct) => r.IngestPgInstanceMetricsAsync(s, ct),
+        ["pg_instance_cluster"] = (r, s, ct) => r.IngestPgInstanceClusterAsync(s, ct),
     };
 
     /// <summary>

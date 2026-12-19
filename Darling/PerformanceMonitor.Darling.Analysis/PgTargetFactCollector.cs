@@ -196,6 +196,7 @@ public sealed partial class PgTargetFactCollector : IFactCollector
             (Named(ReadSequenceHeadroomFactAsync), ReadSequenceHeadroomFactAsync),
             (Named(CollectPostureFactsAsync), CollectPostureFactsAsync),
             (Named(CollectDatabaseFactsAsync), CollectDatabaseFactsAsync),
+            (Named(ReadLocalStorageFactAsync), ReadLocalStorageFactAsync),
             (Named(CollectWriteFactsAsync), CollectWriteFactsAsync),
             (Named(CollectBufferFactsAsync), CollectBufferFactsAsync),
             (Named(CollectSessionFactsAsync), CollectSessionFactsAsync),

@@ -1600,6 +1600,111 @@ internal static class PgDisplay
         LastSeenUtc = row.LastSeen,
     };
 
+    // -- Instance events and CloudWatch signals of an Aurora or RDS instance (#12056) --------------------------
+
+    /// <summary>One control-plane event of the Instance Events grid: the reader's columns, with When as text.</summary>
+    internal sealed class InstanceEventRow
+    {
+        public string EventTime { get; init; } = "";
+        /// <summary>The UTC instant <see cref="EventTime"/> is formatted from. The column sorts by it, not by that text.</summary>
+        public DateTime EventTimeUtc { get; init; }
+        public string EventKind { get; init; } = "";
+        public string SourceType { get; init; } = "";
+        public string SourceId { get; init; } = "";
+        public string Categories { get; init; } = "";
+        public string Message { get; init; } = "";
+    }
+
+    internal static List<InstanceEventRow> InstanceEventRows(IReadOnlyList<DarlingPgInstanceEventsReader.PgInstanceEventRow> rows)
+    {
+        ArgumentNullException.ThrowIfNull(rows);
+
+        return rows.Select(r => new InstanceEventRow
+        {
+            EventTime = Timestamp(r.EventTimeUtc),
+            EventTimeUtc = r.EventTimeUtc,
+            EventKind = r.EventKind,
+            SourceType = r.SourceType,
+            SourceId = r.SourceId,
+            Categories = r.Categories,
+            Message = r.Message,
+        }).ToList();
+    }
+
+    /// <summary>One CloudWatch signal of the Instance Signals grid: the newest datapoint of one metric, with its own time and age.</summary>
+    internal sealed class InstanceSignalRow
+    {
+        public string SourceId { get; init; } = "";
+        public string MetricName { get; init; } = "";
+        public double Value { get; init; }
+        public string Unit { get; init; } = "";
+        public string MetricTime { get; init; } = "";
+        /// <summary>The UTC instant <see cref="MetricTime"/> is formatted from. The column sorts by it, not by that text.</summary>
+        public DateTime MetricTimeUtc { get; init; }
+        /// <summary>
+        /// Whole minutes between the datapoint and the end of the window. Each metric has its own age on purpose: a signal the exporter
+        /// stopped publishing keeps its last datapoint, and the grid must not pass it off as current beside its fresher neighbours.
+        /// </summary>
+        public int AgeMinutes { get; init; }
+    }
+
+    /// <summary>One row of the Instance Cluster grid (#12056): a member with its role and parameter group status, or one queued maintenance action.</summary>
+    internal sealed class InstanceClusterRow
+    {
+        public string Kind { get; init; } = "";
+        public string Name { get; init; } = "";
+        public string Status { get; init; } = "";
+        public string Detail { get; init; } = "";
+    }
+
+    /// <summary>The members first, then the maintenance actions, each in the reader's order. A time that AWS did not give prints as blank.</summary>
+    internal static List<InstanceClusterRow> InstanceClusterRows(DarlingPgInstanceEventsReader.PgInstanceClusterSnapshot snapshot)
+    {
+        ArgumentNullException.ThrowIfNull(snapshot);
+
+        var rows = snapshot.Members.Select(m => new InstanceClusterRow
+        {
+            Kind = "Member",
+            Name = m.MemberId,
+            Status = m.Role,
+            Detail = (m.ParameterGroupStatus is { Length: > 0 } status ? "Parameter group: " + status + ". " : "")
+                + (m.ObservedUtc is { } observed ? "Asked AWS at " + Timestamp(observed) + "." : ""),
+        }).ToList();
+
+        rows.AddRange(snapshot.Maintenance.Select(a => new InstanceClusterRow
+        {
+            Kind = "Maintenance",
+            Name = a.Action,
+            Status = a.OptInStatus ?? "",
+            Detail = a.Description
+                + (a.CurrentApplyDateUtc is { } apply ? " Applies " + Timestamp(apply) + "." : "")
+                + (a.AutoAppliedAfterDateUtc is { } after ? " Applied automatically after " + Timestamp(after) + "." : ""),
+        }));
+
+        return rows;
+    }
+
+    /// <summary>The signals as the grid draws them, one row per source and metric in name order, each with its own age.</summary>
+    internal static List<InstanceSignalRow> InstanceSignalRows(
+        IReadOnlyList<DarlingPgInstanceEventsReader.PgInstanceSignalRow> rows, DateTime windowEndUtc)
+    {
+        ArgumentNullException.ThrowIfNull(rows);
+
+        return rows
+            .OrderBy(r => r.SourceId, StringComparer.Ordinal)
+            .ThenBy(r => r.MetricName, StringComparer.Ordinal)
+            .Select(r => new InstanceSignalRow
+            {
+                SourceId = r.SourceId,
+                MetricName = r.MetricName,
+                Value = r.Value,
+                Unit = r.Unit,
+                MetricTime = Timestamp(r.MetricTimeUtc),
+                MetricTimeUtc = r.MetricTimeUtc,
+                AgeMinutes = (int)Math.Max(0, (windowEndUtc - r.MetricTimeUtc).TotalMinutes),
+            }).ToList();
+    }
+
     /// <summary>One sampled wait of the Wait Sampling grid: the reader's columns, with Last Seen as text.</summary>
     internal sealed class WaitSamplingRow
     {

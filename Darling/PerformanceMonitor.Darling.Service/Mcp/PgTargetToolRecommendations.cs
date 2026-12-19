@@ -101,6 +101,13 @@ internal static class PgTargetToolRecommendations
             new("get_pg_top_queries", "The statements writing the most temp blocks"),
             new("get_pg_server_config", "work_mem as configured"),
         ],
+        /* #12056: local storage holds the temp files on Aurora, so the temp-file log events come first. */
+        [PgTargetFactKeys.LocalStorageLow] =
+        [
+            new("get_pg_log_events", "Temp file log events (family temp_file): the statements that wrote them and the file sizes"),
+            new("get_pg_instance_events", "The newest FreeLocalStorage reading with the time it was published"),
+            new("get_pg_server_config", "work_mem as configured"),
+        ],
         [PgTargetFactKeys.ConnectionSaturation] =
         [
             new("get_pg_session_states", "Sessions by state over the window, and the redacted share"),

@@ -88,6 +88,9 @@ pg_deadlocks,collected,yes,
 pg_extension_availability,collected,yes,
 pg_index_bloat,collected,yes,
 pg_index_usage_stats,collected,yes,
+pg_instance_cluster,collected,yes,
+pg_instance_events,collected,yes,
+pg_instance_metrics,collected,yes,
 pg_io_stats,collected,yes,
 pg_io_stats_hourly,derived,derived,hourly rollup of pg_io_stats
 pg_io_stats_hourly_state,internal,no,rollup progress
