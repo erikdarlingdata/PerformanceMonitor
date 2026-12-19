@@ -742,6 +742,10 @@ public sealed class ViewerSchemaVersionGateTests
         Assert.Equal(ViewerDataService.RequiredStoreSchemaVersion, (int)map.Invoke(null, allTrue)!);
 
         /* #12050: a store that has every sentinel but V371's (the statement text table's fingerprint column) is a V370 store and maps to 370, not 371. */
+        /* #12100: a store that has every sentinel but V372's (the host stats table's index) is a V371 store and maps to 371, not 372. */
+        var allButV372 = AllTrueExcept(map, "hasPgHostStats");
+        Assert.Equal(371, (int)map.Invoke(null, allButV372)!);
+
         var allButV371 = AllTrueExcept(map, "hasPgStatementFingerprint");
         Assert.Equal(370, (int)map.Invoke(null, allButV371)!);
 

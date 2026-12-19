@@ -153,8 +153,8 @@ public sealed class McpToolGuideHeadsPlatformTests
     [
         ("get_fleet_overview", "One pre-banded card per server"),
         ("get_fleet_overview", "collector-health fields use a separate scan, not hours_back"),
-        ("get_fleet_overview", "NoSourceForEngine (non-Aurora PostgreSQL) is structural"),
-        ("get_fleet_overview", "PostgreSQL memory_mb, buffer_pool_mb and threads are always null"),
+        ("get_fleet_overview", "HostStats (self-hosted PostgreSQL, system_stats) fills it"),
+        ("get_fleet_overview", "PostgreSQL buffer_pool_mb and threads are always null"),
         ("add_servers", "written to the shared central store immediately if new and reachable, no confirm step"),
         ("add_servers", "visible to every client"),
         ("add_servers", "one failed connection or a duplicate does not stop the rest"),

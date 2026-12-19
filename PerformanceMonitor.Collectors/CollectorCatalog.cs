@@ -110,6 +110,8 @@ public static class CollectorCatalog
         PgBufferUsageCollector.Instance,
         PgIndexBloatCollector.Instance,
         PgSequenceCapacityCollector.Instance,
+        /* #12100: the host's CPU, memory, load and free disk of a self-hosted PostgreSQL target, through the optional system_stats extension. A plain table. */
+        PgHostStatsCollector.Instance,
         PgCpuUtilizationCollector.Instance,
         /* #3691 (V136): the per-database size series — a plain hourly read of the shared catalog. Its table
            is generated from PayloadColumns like every other, and V136 is pinned to be identical to that

@@ -1240,6 +1240,9 @@ ALTER TABLE collect.pg_database_stats
             @"DROP TABLE IF EXISTS collect.pg_statement_fingerprint_hourly_state, collect.pg_statement_fingerprint_hourly;
 DROP INDEX IF EXISTS collect.ix_pg_statement_text_fingerprint;
 ALTER TABLE collect.pg_statement_text DROP COLUMN IF EXISTS statement_fingerprint;"),
+        // V372 (#12100): the host stats table, the probe's sentinel (its index in the catalog). The rewind drops the table and its index with it, so a re-run of V372 creates both again, empty.
+        new(372, "hasPgHostStats",
+            @"DROP TABLE IF EXISTS collect.pg_host_stats;"),
     ];
 
     /// <summary>

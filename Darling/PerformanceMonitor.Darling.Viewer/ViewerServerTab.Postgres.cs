@@ -360,6 +360,31 @@ public partial class ViewerServerTab
         await LoadPgServerConfigAsync(timer);
         await LoadPgLoggingAuditAsync(timer);
         await LoadPgCpuUtilizationAsync(startUtc, endUtc, timer);
+        await LoadPgHostStatsAsync(startUtc, endUtc, timer);
+    }
+
+    /// <summary>
+    /// The host of a self-hosted server (#12100): CPU busy, memory, load average and the data directory's free space, one row per snapshot of
+    /// pg_host_stats, read through the optional system_stats extension. An empty grid on a server that is not gated off says what to run, because
+    /// the collector records a missing extension and a missing grant as its own outcomes.
+    /// </summary>
+    private async Task LoadPgHostStatsAsync(DateTime startUtc, DateTime endUtc, ViewerLoadTimer? timer = null)
+    {
+        if (PgCollectorIsGatedOff("pg_host_stats"))
+        {
+            PgHostStatsGrid.ItemsSource = null;
+            PgHostStatsNote.Text = PanelNote("pg_host_stats", 0, string.Empty);
+            return;
+        }
+
+        var rows = await Timed(timer, "PostgreSQL host stats read", _dataService.GetPgHostStatsAsync(_server.ServerId, startUtc, endUtc));
+
+        ClientStep(timer, "PostgreSQL host stats grid build", () => PgHostStatsGrid.ItemsSource = rows);
+        var hostMinutes = await Timed(timer, "collector schedule read", EffectiveCollectorMinutesAsync("pg_host_stats", 5));
+        PgHostStatsNote.Text = PanelNote("pg_host_stats", rows.Count,
+            "This panel reads the optional system_stats extension. If it is not installed, run CREATE EXTENSION system_stats in the database the collector "
+            + "connects to, then GRANT monitor_system_stats TO the monitoring login: pg_monitor does not cover it. "
+            + $"The collector samples {CollectorCadenceText.Every(hostMinutes)}, and each CPU figure is a short sample taken then, with I/O wait counted as idle, not an average.");
     }
 
     /// <summary>
