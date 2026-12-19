@@ -104,6 +104,7 @@ public sealed class PgCorruptionClassifierTests
     [InlineData("invalid page in block 4 of relation base/16384/16385", "base/16384/16385", 4L)]
     [InlineData("could not read block 9 in file \"base/16384/16385\": read only 0 of 8192 bytes", "base/16384/16385", 9L)]
     [InlineData("index \"orders_pk\" contains unexpected zero page at block 0", "orders_pk", 0L)]
+    [InlineData("invalid page in block 4 of relation base/16384/16385; zeroing out page", "base/16384/16385", 4L)]
     [InlineData("ungueltige Seite", null, null)]
     public void TheNewestMessageNamesTheRelationAndBlock_WhenItCarriesThem(string message, string? target, long? block)
     {

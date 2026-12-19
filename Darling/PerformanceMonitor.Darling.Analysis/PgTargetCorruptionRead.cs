@@ -56,7 +56,7 @@ GROUP BY w.database_name";
         @"\bblock (?<block>\d+)\b", RegexOptions.Compiled | RegexOptions.CultureInvariant);
 
     private static readonly Regex s_corruptionObject = new(
-        @"\bof relation (?<rel>[^\s:]+)|\bin file ""(?<file>[^""]+)""|\bindex ""(?<index>[^""]+)""",
+        @"\bof relation (?<rel>[^\s:;,]+)|\bin file ""(?<file>[^""]+)""|\bindex ""(?<index>[^""]+)""",
         RegexOptions.Compiled | RegexOptions.CultureInvariant);
 
     /// <summary>The relation file, file or index a stored corruption message names, and its block number, either null when it names none.</summary>

@@ -286,6 +286,16 @@ public sealed class DarlingMcpPgLogEventTools
 
         if (familyFilter == PgLogFamilies.Corruption)
         {
+            if (minRank > 3)
+            {
+                /* Corruption rows are stored at ERROR, or at WARNING under zero_damaged_pages (rank 3), so a min_severity above WARNING drops
+                   the WARNING rows (ERROR) or all of them (FATAL, PANIC). An empty answer there is not the healthy answer (#12130). */
+                return $"No corruption error passes min_severity {severityLabel} for {displayName} {inTheLast}. Corruption rows are stored at "
+                    + "ERROR, or at WARNING when zero_damaged_pages is on, so this severity filter can exclude them (FATAL and PANIC exclude all of "
+                    + "them) and the result says nothing about whether the log carries a corruption error. Call get_pg_log_events again without "
+                    + "min_severity to see them.";
+            }
+
             return $"No corruption error (SQLSTATE XX001 data_corrupted or XX002 index_corrupted) was stored for {displayName} {inTheLast}"
                 + ". That is the healthy answer when the log carries the SQLSTATE. It does not when the log carries none: stderr without %e in "
                 + "log_line_prefix (and without log_error_verbosity = verbose) writes no SQLSTATE, so nothing is classified here and a corruption "
