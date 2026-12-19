@@ -2218,23 +2218,27 @@ FROM (
     private static async Task<Dictionary<int, PgCpuRow>> ReadPgCpuAsync(NpgsqlDataSource postgres, DateTime nowUtc, CancellationToken cancellationToken)
     {
         var map = new Dictionary<int, PgCpuRow>();
-        await using var command = postgres.CreateCommand(FleetPgCpuSql);
-        command.CommandTimeout = McpCommandDeadlines.ReadSeconds;
-        /* Naive UTC at the bind, matching every other comparison against the store's naive `timestamp`
-           columns: Kind=Utc is not rejected, Npgsql infers `timestamptz` and PostgreSQL zone-shifts it. */
-        command.Parameters.AddWithValue(
-            DateTime.SpecifyKind(nowUtc - DarlingPgCpuUtilizationReader.Freshness, DateTimeKind.Unspecified));
-        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
-        while (await reader.ReadAsync(cancellationToken))
+        /* One connection for both reads: every fleet read holds one pooled connection, so a pool of one still answers. */
+        await using var connection = await postgres.OpenConnectionAsync(cancellationToken);
+        await using (var command = new NpgsqlCommand(FleetPgCpuSql, connection))
         {
-            map[reader.GetInt32(0)] = new PgCpuRow(
-                reader.IsDBNull(1) ? null : Convert.ToDouble(reader.GetValue(1)),
-                reader.IsDBNull(2) ? null : Convert.ToDouble(reader.GetValue(2)),
-                reader.IsDBNull(3) ? null : Convert.ToDouble(reader.GetValue(3)));
+            command.CommandTimeout = McpCommandDeadlines.ReadSeconds;
+            /* Naive UTC at the bind, matching every other comparison against the store's naive `timestamp`
+               columns: Kind=Utc is not rejected, Npgsql infers `timestamptz` and PostgreSQL zone-shifts it. */
+            command.Parameters.AddWithValue(
+                DateTime.SpecifyKind(nowUtc - DarlingPgCpuUtilizationReader.Freshness, DateTimeKind.Unspecified));
+            await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+            while (await reader.ReadAsync(cancellationToken))
+            {
+                map[reader.GetInt32(0)] = new PgCpuRow(
+                    reader.IsDBNull(1) ? null : Convert.ToDouble(reader.GetValue(1)),
+                    reader.IsDBNull(2) ? null : Convert.ToDouble(reader.GetValue(2)),
+                    reader.IsDBNull(3) ? null : Convert.ToDouble(reader.GetValue(3)));
+            }
         }
 
         /* #12100: a self-hosted target has no Performance Insights row; its host CPU and memory come from pg_host_stats. */
-        await using var hostCommand = postgres.CreateCommand(FleetPgHostSql);
+        await using var hostCommand = new NpgsqlCommand(FleetPgHostSql, connection);
         hostCommand.CommandTimeout = McpCommandDeadlines.ReadSeconds;
         hostCommand.Parameters.AddWithValue(
             DateTime.SpecifyKind(nowUtc - DarlingPgCpuUtilizationReader.Freshness, DateTimeKind.Unspecified));
