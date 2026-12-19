@@ -257,7 +257,7 @@ INSERT INTO pg_database_stats
 SELECT $1 + n + $5 * 1000, $2 + (n * interval '1 minute'), $3, $4, $6::text,
        100 * n, 0, 0, 1000 * n, 0, 0, 0, {resetExpr},
        CASE WHEN n % 15 = 0 THEN 500 * n END,
-       CASE WHEN n % 15 = 0 THEN {checksumExpr} END
+       CASE WHEN n % 15 = 0 THEN CAST({checksumExpr} AS bigint) END
 FROM generate_series(0, 240) AS n", connection) { CommandTimeout = 300 };
         command.Parameters.AddWithValue(CollectionIdGenerator.Next());
         command.Parameters.AddWithValue(start);
