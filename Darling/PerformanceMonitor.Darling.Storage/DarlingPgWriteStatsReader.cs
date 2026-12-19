@@ -13,6 +13,7 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Npgsql;
+using PerformanceMonitor.Collectors;
 
 namespace PerformanceMonitor.Darling.Storage;
 
@@ -474,5 +475,80 @@ public static class DarlingPgWriteStatsReader
 
         static long? Long(Npgsql.NpgsqlDataReader r, int ordinal) => r.IsDBNull(ordinal) ? null : r.GetInt64(ordinal);
         static double? Double(Npgsql.NpgsqlDataReader r, int ordinal) => r.IsDBNull(ordinal) ? null : r.GetDouble(ordinal);
+    }
+
+    /// <summary>One SLRU cache's counters over a window (#12136): the figures differenced per cache with a reset guard on its own <c>stats_reset</c>. Hit and read
+    /// are NULL-safe sums over the intervals that held no reset, so <c>ReadPct</c> is null when the cache saw no block at all.</summary>
+    public sealed record PgSlruRow(
+        string Name, long BlksHit, long BlksRead, long BlksZeroed, long BlksWritten, long Flushes, long Truncates, int Samples, bool ResetDuringWindow)
+    {
+        /// <summary>Read share of hit plus read blocks, percent. Null when the window held no block access for this cache.</summary>
+        public double? ReadPct => BlksHit + BlksRead > 0 ? BlksRead * 100.0 / (BlksHit + BlksRead) : null;
+    }
+
+    /// <summary>
+    /// The SLRU caches over the window (#12136, <c>pg_slru_stats</c>): per cache, the counters differenced between consecutive samples. An interval where the cache's
+    /// <c>stats_reset</c> moved or a counter went down contributes nothing, so a reset never reads as a negative delta, and the row says so. Parameters: <c>$1</c> server,
+    /// <c>$2</c>/<c>$3</c> window, <c>$4</c> the gap policy in seconds.
+    /// </summary>
+    public const string PgSlruSql = """
+WITH differenced AS (
+    SELECT
+        name,
+        blks_hit     - LAG(blks_hit)     OVER series AS raw_hit,
+        blks_read    - LAG(blks_read)    OVER series AS raw_read,
+        blks_zeroed  - LAG(blks_zeroed)  OVER series AS raw_zeroed,
+        blks_written - LAG(blks_written) OVER series AS raw_written,
+        flushes      - LAG(flushes)      OVER series AS raw_flushes,
+        truncates    - LAG(truncates)    OVER series AS raw_truncates,
+        extract(epoch FROM (collection_time - LAG(collection_time) OVER series)) AS interval_sec,
+        (ROW_NUMBER() OVER series > 1
+         AND (stats_reset IS DISTINCT FROM LAG(stats_reset) OVER series
+              OR blks_hit < LAG(blks_hit) OVER series
+              OR blks_read < LAG(blks_read) OVER series)) AS reset_here
+    FROM pg_slru_stats
+    WHERE server_id = $1
+    AND   collection_time >= $2
+    AND   collection_time <= $3
+    WINDOW series AS (PARTITION BY name ORDER BY collection_time)
+)
+SELECT
+    name,
+    CAST(coalesce(SUM(raw_hit)      FILTER (WHERE interval_sec <= $4 AND NOT reset_here), 0) AS bigint),
+    CAST(coalesce(SUM(raw_read)     FILTER (WHERE interval_sec <= $4 AND NOT reset_here), 0) AS bigint),
+    CAST(coalesce(SUM(raw_zeroed)   FILTER (WHERE interval_sec <= $4 AND NOT reset_here), 0) AS bigint),
+    CAST(coalesce(SUM(raw_written)  FILTER (WHERE interval_sec <= $4 AND NOT reset_here), 0) AS bigint),
+    CAST(coalesce(SUM(raw_flushes)  FILTER (WHERE interval_sec <= $4 AND NOT reset_here), 0) AS bigint),
+    CAST(coalesce(SUM(raw_truncates) FILTER (WHERE interval_sec <= $4 AND NOT reset_here), 0) AS bigint),
+    CAST(count(*) AS integer),
+    coalesce(bool_or(reset_here), false)
+FROM differenced
+GROUP BY name
+ORDER BY name
+""";
+
+    public static async Task<List<PgSlruRow>> GetPgSlruAsync(
+        NpgsqlDataSource postgres, int serverId, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(postgres);
+
+        await using var command = postgres.CreateCommand(PgSlruSql);
+        command.CommandTimeout = StorageCommandDeadlines.McpReadSeconds;
+        command.Parameters.AddWithValue(serverId);
+        command.Parameters.AddWithValue(DateTime.SpecifyKind(startUtc, DateTimeKind.Unspecified));
+        command.Parameters.AddWithValue(DateTime.SpecifyKind(endUtc, DateTimeKind.Unspecified));
+        command.Parameters.AddWithValue(CollectorDeltaCalculator.DefaultMaxGapSeconds);
+
+        var rows = new List<PgSlruRow>();
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            if (reader.IsDBNull(0)) continue;
+            rows.Add(new PgSlruRow(
+                reader.GetString(0), reader.GetInt64(1), reader.GetInt64(2), reader.GetInt64(3), reader.GetInt64(4), reader.GetInt64(5), reader.GetInt64(6),
+                reader.GetInt32(7), reader.GetBoolean(8)));
+        }
+
+        return rows;
     }
 }

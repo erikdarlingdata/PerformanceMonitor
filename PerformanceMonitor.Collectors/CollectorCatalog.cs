@@ -108,6 +108,7 @@ public static class CollectorCatalog
         PgColumnStatsCollector.Instance,
         PgReplicationStatsCollector.Instance,
         PgStandbyStatsCollector.Instance,
+        PgSlruStatsCollector.Instance,
         PgBufferUsageCollector.Instance,
         PgIndexBloatCollector.Instance,
         PgSequenceCapacityCollector.Instance,

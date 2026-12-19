@@ -4353,6 +4353,7 @@ END $$;";
         new Migration(PgCronJobRunsTable.Version, "pg-cron-job-runs", PgCronJobRunsTable.MigrationSql),
         /* V375 (#12099): collect.pg_standby_stats, a new empty table with its (server, time) index. Nothing is scanned and no existing table is altered. An older build never reads or writes it, so a rollback reads nothing differently. */
         new Migration(PgStandbyStatsTable.Version, "pg-standby-stats", PgStandbyStatsTable.MigrationSql),
+        new Migration(PgSlruStatsTable.Version, "pg-slru-stats", PgSlruStatsTable.MigrationSql),
     };
 
     /// <summary>

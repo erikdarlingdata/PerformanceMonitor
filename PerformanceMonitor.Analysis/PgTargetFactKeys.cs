@@ -260,6 +260,11 @@ public static class PgTargetFactKeys
     /// <summary>#12136: a backend ran its own <c>fsync</c> because the checkpointer's request queue overflowed (<c>pg_stat_bgwriter.buffers_backend_fsync</c>, PostgreSQL
     /// before 17). Value = the fsyncs counted over the window. Any rise grades at 1.0. Never emitted on 17+ (the column is gone) or when the counter did not rise.</summary>
     public const string BackendFsync = "PG_BACKEND_FSYNC";
+    /// <summary>#12136: an SLRU cache (<c>pg_stat_slru</c>, PostgreSQL 13+) is missing: the share of its block accesses that had to read from disk over the window, for
+    /// Subtrans, MultiXact member and offset, Xact and CommitTs. Value = the worst read share in percent among the caches that met the block floor. <c>Metadata</c>
+    /// carries each watched cache's share, blocks and reads (<c>subtrans_read_pct</c> and its siblings), <c>worst_cache</c> as a code, and the 17+ buffer settings from the
+    /// config snapshot. Never emitted on a server with no <c>pg_slru_stats</c> rows (below 13, or nothing collected yet), for a cache under the floor, or across a reset.</summary>
+    public const string SlruMiss = "PG_SLRU_MISS";
     /// <summary>The one <c>pg_database_stats</c> read (lane 2's <c>Database.cs</c>) emits these four.</summary>
     public const string Tps = "PG_TPS";
     public const string HitRatio = "PG_HIT_RATIO";

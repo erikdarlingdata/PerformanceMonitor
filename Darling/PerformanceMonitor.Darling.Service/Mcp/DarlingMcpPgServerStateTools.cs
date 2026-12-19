@@ -18,6 +18,7 @@ using System.Threading.Tasks;
 using Microsoft.Extensions.Logging;
 using ModelContextProtocol.Server;
 using Npgsql;
+using PerformanceMonitor.Analysis;
 using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Common;
 using PerformanceMonitor.Darling.Storage;
@@ -693,6 +694,28 @@ public sealed class DarlingMcpPgServerStateTools
             var backendCountersRemoved = postgresMajor >= BuffersBackendRemovedInMajor;
             var walAbsentOnAurora = MonitoredEngineKind.IsAurora(engineKind);
 
+            /* #12136: the SLRU caches, from rows already stored. Three answers that are not interchangeable: below PostgreSQL 13 the view does not exist (not collected on this
+               major), a server with no rows in the window has had no sample yet, and a cache under the block floor is too quiet to judge, which is not the same as healthy. */
+            var slruNotCollected = postgresMajor > 0 && postgresMajor < PgSlruStatsCollector.FirstMajor;
+            var slruRows = slruNotCollected
+                ? new List<DarlingPgWriteStatsReader.PgSlruRow>()
+                : await DarlingPgWriteStatsReader.GetPgSlruAsync(postgres, resolved.ServerId, requestedStart, windowEnd, cancellationToken);
+            var slruStatus = slruNotCollected ? "not_collected" : slruRows.Count == 0 ? "no_sample_yet" : "ok";
+            var slruList = slruRows.Select(s => new
+            {
+                name = s.Name,
+                blocks_hit = s.BlksHit,
+                blocks_read = s.BlksRead,
+                read_pct = s.ReadPct is { } p ? Math.Round(p, 2) : (double?)null,
+                meets_block_floor = s.BlksHit + s.BlksRead >= PgTargetScorer.SlruMinimumBlocks,
+                blocks_zeroed = s.BlksZeroed,
+                blocks_written = s.BlksWritten,
+                flushes = s.Flushes,
+                truncates = s.Truncates,
+                samples = s.Samples,
+                counter_reset = s.ResetDuringWindow,
+            }).ToList();
+
             return JsonSerializer.Serialize(new
             {
                 server = resolved.DisplayName,
@@ -745,6 +768,13 @@ public sealed class DarlingMcpPgServerStateTools
                       + "beside these are collected normally."
                     : null,
                 counter_reset = row.ResetDuringWindow,
+                slru_status = slruStatus,
+                slru_note = slruNotCollected
+                    ? $"not_collected: pg_stat_slru exists from PostgreSQL 13 (this server runs {postgresMajor}), so no SLRU cache counters are collected here."
+                    : slruRows.Count == 0
+                        ? "no_sample_yet: no pg_stat_slru sample is stored for this window. The collector runs every 5 minutes and the shares are differenced, so the list fills on the second sample."
+                        : "Per SLRU cache over the window: read_pct is blocks_read over hit plus read. A cache with meets_block_floor false saw too few block accesses to judge, which is not the same as healthy. High Subtrans means subtransaction overflow (SAVEPOINT, EXCEPTION blocks), high MultiXact means many sessions locking the same rows.",
+                slru = slruList,
                 /* #3955: a restart inside the window, found from consecutive rows' postmaster start times; it is
                    why checkpoints_requested, the checkpoint write and sync time and the checkpoint buffer counts are
                    null. postmaster_start_time is the window's last sample's. */
