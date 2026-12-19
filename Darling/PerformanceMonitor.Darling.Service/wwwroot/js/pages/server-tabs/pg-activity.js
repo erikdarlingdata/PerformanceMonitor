@@ -267,6 +267,18 @@ export const PG_DISK_USAGE_COLUMNS = [
   { key: "log_dir_bytes", label: "Log Dir Bytes" },
 ];
 
+/* #12132: the workers of get_pg_autovacuum_workers' newest sample. */
+export const PG_AUTOVACUUM_WORKER_COLUMNS = [
+  { key: "database", label: "Database" },
+  { key: "relation", label: "Relation" },
+  { key: "operation", label: "Operation" },
+  { key: "phase", label: "Phase" },
+  { key: "percent_scanned", label: "% Scanned", format: "num1" },
+  { key: "index_vacuum_count", label: "Index Passes" },
+  { key: "running_seconds", label: "Running Seconds" },
+  { key: "to_prevent_wraparound", label: "Anti-Wraparound" },
+];
+
 export const PG_SEQUENCE_CAPACITY_COLUMNS = [
   { key: "database", label: "Database" },
   { key: "sequence", label: "Sequence" },
