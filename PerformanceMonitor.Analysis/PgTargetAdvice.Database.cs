@@ -136,6 +136,10 @@ public static partial class PgTargetAdvice
         {
             remediation.Append($"max_parallel_workers ({parallelCap.ToString("0", inv)}) is not below max_worker_processes ({processCap.ToString("0", inv)}), so the process limit is the one that caps parallelism. ");
             remediation.Append($"Raise it in step with the demand: ALTER SYSTEM SET max_worker_processes = {wantProcesses.ToString(inv)}; and restart the server (the setting is read at start, so this is an outage), then check it with SHOW max_worker_processes; afterwards. ");
+            /* #12134 review: on the defaults both are 8, and max_parallel_workers still caps the pool after a restart that only raised
+               max_worker_processes. When the wanted figure is above max_parallel_workers it is raised with it, a reload. */
+            if (wantProcesses > (long)parallelCap)
+                remediation.Append($"That alone does not help while max_parallel_workers stays at {parallelCap.ToString("0", inv)}, which still caps the parallel workers, so raise it too: ALTER SYSTEM SET max_parallel_workers = {wantProcesses.ToString(inv)}; SELECT pg_reload_conf(); (a reload, no restart, and it takes effect once the restart has raised max_worker_processes). ");
             remediation.Append(scaleNote);
         }
         else if (mpw is { } parallelLimit && mwp is { } processLimit && parallelLimit < processLimit && Scaled(parallelLimit) is { } wantParallel)

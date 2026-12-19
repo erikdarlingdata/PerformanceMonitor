@@ -88,6 +88,68 @@ public sealed class PgTargetParallelWorkerStarvationTests
         }
     }
 
+    [Theory]
+    [InlineData(8, 8)]
+    [InlineData(10, 8)]
+    public void OnDefaultsWhereTheParallelLimitIsNotBelowTheProcessLimit_TheAdviceRaisesBothSettings(double parallelWorkers, double workerProcesses)
+    {
+        /* #12134 review: 1220 planned, 740 launched on max_worker_processes 8 gives 14. With max_parallel_workers at 8 or 10 a restart that
+           raised only max_worker_processes leaves max_parallel_workers as the cap, so the advice has to name both. */
+        var fact = new Fact
+        {
+            Source = PgTargetSources.DatabaseSource,
+            Key = PgTargetFactKeys.ParallelWorkerStarvation,
+            Value = 480.0 / 1220.0,
+            DatabaseName = "appdb",
+            Metadata =
+            {
+                ["workers_planned"] = 1220,
+                ["workers_launched"] = 740,
+                ["workers_unlaunched"] = 480,
+                ["window_hours"] = 4,
+                ["stats_reset_count"] = 0,
+                ["max_parallel_workers"] = parallelWorkers,
+                ["max_worker_processes"] = workerProcesses,
+                ["max_parallel_workers_per_gather"] = 2,
+            },
+        };
+
+        var advice = PgTargetAdvice.Compose(PgTargetFactKeys.ParallelWorkerStarvation, new Dictionary<string, Fact> { [fact.Key] = fact });
+
+        Assert.NotNull(advice);
+        Assert.Contains("ALTER SYSTEM SET max_worker_processes = 14;", advice!.Remediation, StringComparison.Ordinal);
+        Assert.Contains("ALTER SYSTEM SET max_parallel_workers = 14;", advice.Remediation, StringComparison.Ordinal);
+        Assert.Contains("restart", advice.Remediation, StringComparison.Ordinal);
+        Assert.Contains("pg_reload_conf()", advice.Remediation, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void WhenTheParallelLimitAlreadyCoversTheWantedFigure_OnlyTheProcessLimitIsRaised()
+    {
+        /* max_parallel_workers 64 is above the 14 wanted: raising it would change nothing, so only the restart-requiring line is given. */
+        var fact = new Fact
+        {
+            Source = PgTargetSources.DatabaseSource,
+            Key = PgTargetFactKeys.ParallelWorkerStarvation,
+            Value = 480.0 / 1220.0,
+            Metadata =
+            {
+                ["workers_planned"] = 1220,
+                ["workers_launched"] = 740,
+                ["workers_unlaunched"] = 480,
+                ["window_hours"] = 4,
+                ["max_parallel_workers"] = 64,
+                ["max_worker_processes"] = 8,
+            },
+        };
+
+        var advice = PgTargetAdvice.Compose(PgTargetFactKeys.ParallelWorkerStarvation, new Dictionary<string, Fact> { [fact.Key] = fact });
+
+        Assert.NotNull(advice);
+        Assert.Contains("ALTER SYSTEM SET max_worker_processes = 14;", advice!.Remediation, StringComparison.Ordinal);
+        Assert.DoesNotContain("ALTER SYSTEM SET max_parallel_workers =", advice.Remediation, StringComparison.Ordinal);
+    }
+
     [Fact]
     public async Task UnderEitherBar_TheFactIsMeasuredAndUngraded()
     {
