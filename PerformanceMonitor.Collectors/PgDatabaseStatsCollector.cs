@@ -8,6 +8,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Collections.Concurrent;
 using System.Data.Common;
 using System.Threading;
 using System.Threading.Tasks;
@@ -69,7 +70,7 @@ public sealed class PgDatabaseStatsCollector : PostgresCollectorDefinitionBase<P
 {
     public static PgDatabaseStatsCollector Instance { get; } = new();
 
-    private PgDatabaseStatsCollector()
+    internal PgDatabaseStatsCollector()
     {
     }
 
@@ -83,7 +84,21 @@ public sealed class PgDatabaseStatsCollector : PostgresCollectorDefinitionBase<P
         long? TempBytes,
         long? Deadlocks,
         DateTime? StatsReset,
-        int? Numbackends);
+        int? Numbackends,
+        long? Conflicts,
+        long? ChecksumFailures,
+        long? TupReturned,
+        long? TupFetched,
+        long? TupInserted,
+        long? TupUpdated,
+        long? TupDeleted,
+        double? SessionTimeMs,
+        double? ActiveTimeMs,
+        double? IdleInTransactionTimeMs,
+        long? Sessions,
+        long? SessionsAbandoned,
+        long? SessionsFatal,
+        long? SessionsKilled);
 
     /* VERSION FLOORS, checked column by column rather than assumed, because getting one wrong takes the
        whole collection down every cycle with "column does not exist":
@@ -99,12 +114,11 @@ public sealed class PgDatabaseStatsCollector : PostgresCollectorDefinitionBase<P
        So the newest thing selected here landed well before the oldest major this repo sweeps (13), and
        there is nothing to gate on - which is why AppliesTo below is an unconditional true rather than a
        version floor copied from pg_stat_io. The columns deliberately NOT selected are the ones that would
-       have needed a gate, and each was left out on its own merits rather than for the version alone:
+       have needed a gate, and each was left out on its own merits rather than for the version alone. Since
+       V367 (#12053) the session columns (14+) and checksum_failures (12+) are kept behind the
+       gates in BuildQueryText, and the tuple counters are selected with no gate. Still left out:
 
-         checksum_failures, checksum_last_failure              : 12+
-         session_time, active_time, idle_in_transaction_time,
-         sessions, sessions_abandoned, sessions_fatal,
-         sessions_killed                                       : 14+
+         checksum_last_failure                                 : 12+
          parallel_workers_to_launch, parallel_workers_launched  : 18+
 
        blk_read_time / blk_write_time are 9.2 columns and are also left out, for a semantic reason rather
@@ -127,7 +141,32 @@ public sealed class PgDatabaseStatsCollector : PostgresCollectorDefinitionBase<P
        instant of the read, client sessions only (background workers are not counted) - so a reader must
        never difference it; it is the connection-saturation numerator the analysis wanted and
        pg_session_states could not honestly supply. */
-    internal const string QueryText = @"
+    /* #12053 (V367): the tuple counters and conflicts (8.3 and 9.1) need no gate. checksum_failures is a PostgreSQL 12
+       column and the seven session columns are 14 and later, so below those they are selected as NULL: NULL means the
+       server has no such column and is never a zero. An unknown version (0) takes the NULL form too, the direction that
+       cannot fail with "column does not exist". */
+    internal static string BuildQueryText(int postgresMajorVersion)
+    {
+        var checksumColumn = postgresMajorVersion >= 12
+            ? "d.checksum_failures"
+            : "NULL::bigint";
+        var sessionColumns = postgresMajorVersion >= 14
+            ? @"d.session_time                         AS session_time,
+    d.active_time                          AS active_time,
+    d.idle_in_transaction_time             AS idle_in_transaction_time,
+    d.sessions                             AS sessions,
+    d.sessions_abandoned                   AS sessions_abandoned,
+    d.sessions_fatal                       AS sessions_fatal,
+    d.sessions_killed                      AS sessions_killed"
+            : @"NULL::double precision                 AS session_time,
+    NULL::double precision                 AS active_time,
+    NULL::double precision                 AS idle_in_transaction_time,
+    NULL::bigint                           AS sessions,
+    NULL::bigint                           AS sessions_abandoned,
+    NULL::bigint                           AS sessions_fatal,
+    NULL::bigint                           AS sessions_killed";
+
+        return $@"
 SELECT
     d.datname                              AS database_name,
     d.xact_commit                          AS xact_commit,
@@ -138,9 +177,21 @@ SELECT
     d.temp_bytes                           AS temp_bytes,
     d.deadlocks                            AS deadlocks,
     (d.stats_reset AT TIME ZONE 'UTC')     AS stats_reset,
-    d.numbackends                          AS numbackends
+    d.numbackends                          AS numbackends,
+    d.conflicts                            AS conflicts,
+    {checksumColumn}                    AS checksum_failures,
+    d.tup_returned                         AS tup_returned,
+    d.tup_fetched                          AS tup_fetched,
+    d.tup_inserted                         AS tup_inserted,
+    d.tup_updated                          AS tup_updated,
+    d.tup_deleted                          AS tup_deleted,
+    {sessionColumns}
 FROM pg_catalog.pg_stat_database AS d
 ORDER BY d.datname";
+    }
+
+    /// <summary>The statement for a server whose version is unknown: the checksum and session columns come back NULL.</summary>
+    internal static readonly string QueryText = BuildQueryText(0);
 
     public override string Name => "pg_database_stats";
 
@@ -183,7 +234,7 @@ ORDER BY d.datname";
     /// </summary>
     public override bool AppliesTo(CollectorTargetInfo target) => true;
 
-    public override CollectorQuery BuildQuery(CollectorContext context) => new(QueryText);
+    public override CollectorQuery BuildQuery(CollectorContext context) => new(BuildQueryText(context.Target.PostgresMajorVersion));
 
     public override IReadOnlyList<CollectorColumn> PayloadColumns { get; } = new[]
     {
@@ -224,7 +275,50 @@ ORDER BY d.datname";
            only append and the writer is positional. Written from this rung; read by nothing yet - the
            saturation consumer is a follow-on lane. */
         new CollectorColumn("numbackends", CollectorColumnType.Integer),
+        /* V367 (#12053): the rest of the row's counters, appended after numbackends for the same reason that column
+           was last (a positional writer and an ALTER that can only append). All cumulative since stats_reset, so a
+           read differences them. NULL on every row written before the rung and, for the seven session columns,
+           on a server older than 14: NULL is "not sampled", never zero. The three time columns are milliseconds
+           PostgreSQL accumulates as double precision. */
+        new CollectorColumn("conflicts", CollectorColumnType.BigInt),
+        new CollectorColumn("checksum_failures", CollectorColumnType.BigInt),
+        new CollectorColumn("tup_returned", CollectorColumnType.BigInt),
+        new CollectorColumn("tup_fetched", CollectorColumnType.BigInt),
+        new CollectorColumn("tup_inserted", CollectorColumnType.BigInt),
+        new CollectorColumn("tup_updated", CollectorColumnType.BigInt),
+        new CollectorColumn("tup_deleted", CollectorColumnType.BigInt),
+        new CollectorColumn("session_time", CollectorColumnType.Double),
+        new CollectorColumn("active_time", CollectorColumnType.Double),
+        new CollectorColumn("idle_in_transaction_time", CollectorColumnType.Double),
+        new CollectorColumn("sessions", CollectorColumnType.BigInt),
+        new CollectorColumn("sessions_abandoned", CollectorColumnType.BigInt),
+        new CollectorColumn("sessions_fatal", CollectorColumnType.BigInt),
+        new CollectorColumn("sessions_killed", CollectorColumnType.BigInt),
     };
+
+    /* #12053 (V367): the fourteen counters added to this table are kept on one capture in FillInterval, not on all of
+       them. The table is written every minute, and the columns took about 68 percent more per row, against an agreed
+       limit of about 10 percent. A NULL column costs only its null-bitmap bit, so the other captures write NULL.
+       The collection_time each target last filled them is kept here, in memory, so the first capture after a start
+       fills them too. The counters are cumulative, so a read that differences the filled rows loses nothing but
+       resolution. A host restart or a second service only adds a fill. The fill is claimed when the
+       capture is read, before the store write, so a write that fails (or a cycle abandoned after the read) loses that
+       fill until the next claim, up to FillInterval later. */
+    internal static readonly TimeSpan FillInterval = TimeSpan.FromMinutes(15);
+
+    private readonly ConcurrentDictionary<int, DateTime> _lastFilled = new();
+
+    /// <summary>True when this capture of <paramref name="serverId"/> keeps the V367 counters, and records it when so.</summary>
+    internal bool ClaimCounterFill(int serverId, DateTime collectionTime)
+    {
+        var fill = !_lastFilled.TryGetValue(serverId, out var last) || collectionTime - last >= FillInterval;
+        if (fill)
+        {
+            _lastFilled[serverId] = collectionTime;
+        }
+
+        return fill;
+    }
 
     public override async ValueTask<List<Row>> ReadAsync(DbDataReader reader, CollectorContext context, CancellationToken cancellationToken)
     {
@@ -242,7 +336,34 @@ ORDER BY d.datname";
                 TempBytes: Long(reader, 6),
                 Deadlocks: Long(reader, 7),
                 StatsReset: reader.IsDBNull(8) ? null : reader.GetDateTime(8),
-                Numbackends: reader.IsDBNull(9) ? null : reader.GetInt32(9)));
+                Numbackends: reader.IsDBNull(9) ? null : reader.GetInt32(9),
+                Conflicts: Long(reader, 10),
+                ChecksumFailures: Long(reader, 11),
+                TupReturned: Long(reader, 12),
+                TupFetched: Long(reader, 13),
+                TupInserted: Long(reader, 14),
+                TupUpdated: Long(reader, 15),
+                TupDeleted: Long(reader, 16),
+                SessionTimeMs: reader.IsDBNull(17) ? null : reader.GetDouble(17),
+                ActiveTimeMs: reader.IsDBNull(18) ? null : reader.GetDouble(18),
+                IdleInTransactionTimeMs: reader.IsDBNull(19) ? null : reader.GetDouble(19),
+                Sessions: Long(reader, 20),
+                SessionsAbandoned: Long(reader, 21),
+                SessionsFatal: Long(reader, 22),
+                SessionsKilled: Long(reader, 23)));
+        }
+
+        if (!ClaimCounterFill(context.ServerId, context.CollectionTime))
+        {
+            for (var i = 0; i < rows.Count; i++)
+            {
+                rows[i] = rows[i] with
+                {
+                    Conflicts = null, ChecksumFailures = null, TupReturned = null, TupFetched = null, TupInserted = null,
+                    TupUpdated = null, TupDeleted = null, SessionTimeMs = null, ActiveTimeMs = null, IdleInTransactionTimeMs = null,
+                    Sessions = null, SessionsAbandoned = null, SessionsFatal = null, SessionsKilled = null,
+                };
+            }
         }
 
         return rows;
@@ -268,6 +389,20 @@ ORDER BY d.datname";
             .Value(row.TempBytes)
             .Value(row.Deadlocks)
             .Value(row.StatsReset)
-            .Value(row.Numbackends);
+            .Value(row.Numbackends)
+            .Value(row.Conflicts)
+            .Value(row.ChecksumFailures)
+            .Value(row.TupReturned)
+            .Value(row.TupFetched)
+            .Value(row.TupInserted)
+            .Value(row.TupUpdated)
+            .Value(row.TupDeleted)
+            .Value(row.SessionTimeMs)
+            .Value(row.ActiveTimeMs)
+            .Value(row.IdleInTransactionTimeMs)
+            .Value(row.Sessions)
+            .Value(row.SessionsAbandoned)
+            .Value(row.SessionsFatal)
+            .Value(row.SessionsKilled);
     }
 }

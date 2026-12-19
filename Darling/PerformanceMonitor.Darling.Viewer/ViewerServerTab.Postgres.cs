@@ -1707,6 +1707,42 @@ public partial class ViewerServerTab
         await LoadPgColumnStatsAsync(startUtc, endUtc, timer);
         await LoadPgIndexBloatAsync(startUtc, endUtc, timer);
         await LoadPgPredicateStatsAsync(startUtc, endUtc, timer);
+        await LoadPgSequenceCapacityAsync(startUtc, endUtc, timer);
+    }
+
+    /// <summary>
+    /// How close each sequence and its key column are to the end of their range (#12052).
+    ///
+    /// <para>The collector runs once a day, so a window shorter than a day can hold no row for a server that is otherwise collected. The note says
+    /// so rather than calling a quiet window healthy, and names the grant that makes an unreadable sequence readable.</para>
+    /// </summary>
+    private async Task LoadPgSequenceCapacityAsync(DateTime startUtc, DateTime endUtc, ViewerLoadTimer? timer = null)
+    {
+        if (PgCollectorIsGatedOff("pg_sequence_capacity"))
+        {
+            PgSequenceCapacityGrid.ItemsSource = null;
+            ShowNote(PgSequenceCapacityNote, PanelNoteParts("pg_sequence_capacity", 0, string.Empty, string.Empty));
+            return;
+        }
+
+        var stored = await Timed(timer, "PostgreSQL sequence capacity read", _dataService.GetPgSequenceCapacityAsync(_server.ServerId, startUtc, endUtc));
+        var rows = PgDisplay.SequenceCapacity(stored).Take(PgGridRowLimit).ToList();
+
+        ClientStep(timer, "PostgreSQL sequence capacity grid build", () => PgSequenceCapacityGrid.ItemsSource = rows);
+
+        var graded = rows.Count(r => r.Rank > 0);
+        var flagged = rows.Count(r => r.Rank > 1);
+        var unreadable = rows.Count(r => r.Band == "not readable");
+
+        ShowNote(PgSequenceCapacityNote, rows.Count == 0
+            ? PanelNoteParts("pg_sequence_capacity", 0,
+                "No sequence was collected for this server in this window.",
+                "No sequence was collected for this server in this window. The collector runs once a day, so a window shorter than a day can hold no "
+                + "row. A server with no sequences at all reads the same way.")
+            : new PanelNoteText($"{CountText.Plural(rows.Count, "sequence")}, {graded} graded, {flagged} at warning or critical"
+              + (unreadable == 0 ? "" : $", {unreadable} not readable by the monitoring login (never healthy: the Note column names the grant)")
+              + ". Percent is measured from the sequence's minimum, and an int4 key on a bigint sequence ends at the column's own limit. "
+              + "Days left needs two stored samples at least 12 hours apart and uses the pace between the oldest and newest.", null));
     }
 
     /// <summary>The empty-panel sentence for the 1 MB table bloat panel when its collector ran for this server in the window.</summary>

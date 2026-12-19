@@ -32,7 +32,7 @@ namespace PerformanceMonitor.Collectors;
 /// <param name="OccurredAtUtc">When PostgreSQL wrote the line. Kind is Utc.</param>
 /// <param name="Family">One of <see cref="PgLogFamilies.All"/>.</param>
 /// <param name="Severity">PostgreSQL's label as written.</param>
-/// <param name="SqlState">From a <c>%e</c> prefix, or null. The default prefix carries none.</param>
+/// <param name="SqlState">From a <c>%e</c> prefix or the front of a verbose stderr entry (#12075), or null. The default prefix carries none.</param>
 /// <param name="DatabaseName">From the prefix or the message, or null.</param>
 /// <param name="UserName">From the prefix or the message, or null.</param>
 /// <param name="ApplicationName">From the message where it names one (connection authorized), or null.</param>

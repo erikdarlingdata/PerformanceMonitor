@@ -161,6 +161,12 @@ public sealed class DarlingPgReadSqlParsesLiveTests
         "PgConfigChangeKind.Changed",
         "PgConfigChangeKind.Set",
         "PgConfigChangeKind.Reset",
+        /* #12049: the slow-statement family's dedupe CTE, one WITH clause that ends before its SELECT, spliced in front of
+           SlowestSql, ByStatementSql and TrendSql (all in the parse-checked population), and the cancel reason CASE
+           expression, spliced into CancelsSql (also in the population: it holds SELECT and is a static readonly field).
+           Neither is a statement alone, and both are verified where they are spliced. */
+        "DarlingPgSlowStatementReader.SlowRowsCte",
+        "DarlingPgSlowStatementReader.CancelReasonSql",
     };
 
     private static string? ConnectionString => Environment.GetEnvironmentVariable("DARLING_TEST_PG");

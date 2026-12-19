@@ -254,6 +254,20 @@ export const PG_COLUMN_STATS_COLUMNS = [
   { key: "avg_width", label: "Avg Width", format: "int" },
 ];
 
+/* #12052: the fullest sequences first, as the read returns them. percent_used and the band lead because they are the question, days_to_exhaustion
+   follows because it is the rate-based answer and is blank with one capture. */
+export const PG_SEQUENCE_CAPACITY_COLUMNS = [
+  { key: "database", label: "Database" },
+  { key: "sequence", label: "Sequence" },
+  { key: "owner_table", label: "Owner Table" },
+  { key: "owner_column", label: "Owner Column" },
+  { key: "column_type", label: "Column Type" },
+  { key: "percent_used", label: "% Used", format: "num2" },
+  { key: "band", label: "Band" },
+  { key: "values_remaining", label: "Values Left" },
+  { key: "days_to_exhaustion", label: "Days Left", format: "num1" },
+];
+
 /* filtered_pct is the recommendation and worst_estimate_error_ratio is the counter-argument: high filtering
    says index this, a high error ratio says the planner is wrong about it and an index may not help. Both on
    the same row so neither is read alone. */

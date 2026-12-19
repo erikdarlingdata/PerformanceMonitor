@@ -44,7 +44,10 @@ namespace PerformanceMonitor.Collectors;
 /// and a space, which becomes <see cref="PgLogEntry.SqlState"/> over any prefix value, so the entry equals its
 /// csvlog twin. An entry with no <c>LOCATION:</c> line is read as written: a default server writes none, so a message
 /// that merely starts like a SQLSTATE stays whole. The line counts only as a companion of the same backend, after the
-/// forged-label rule, so text inside a message, a tab continuation, a STATEMENT or a prefix field never sets it.</para>
+/// forged-label rule, so text inside a message, a tab continuation, a STATEMENT or a prefix field never sets it.
+/// A caller that knows the target's <c>log_error_verbosity</c> (#12075, <see cref="PgLogErrorVerbosity"/>) passes it, and
+/// the setting decides instead: <c>verbose</c> takes the front off every entry that has one, <c>default</c> and
+/// <c>terse</c> take none off, and an unknown setting keeps the rule above.</para>
 ///
 /// <para><b>Only <c>stderr</c> format.</b> <c>csvlog</c> and <c>jsonlog</c> are different formats with the
 /// same content, and neither existing log reader handles them; a target whose <c>log_destination</c> is
@@ -321,7 +324,7 @@ public static class PgLogEntryAssembler
         string? logBody, bool logTimezoneIsUtc, string? logLinePrefix, out int foreignZoneLines)
     {
         var (applyCheck, separator) = ForgeryCheckFor(logLinePrefix);
-        return Assemble(logBody, logTimezoneIsUtc, applyCheck, separator, zones: null, out foreignZoneLines);
+        return Assemble(logBody, logTimezoneIsUtc, applyCheck, separator, zones: null, PgLogErrorVerbosity.Unknown, out foreignZoneLines);
     }
 
     /// <summary>
@@ -336,9 +339,52 @@ public static class PgLogEntryAssembler
     /// </summary>
     public static List<PgLogEntry> Assemble(
         string? logBody, bool logTimezoneIsUtc, string? logLinePrefix, PgLogZoneMap? zones, out int foreignZoneLines)
+        => Assemble(logBody, logTimezoneIsUtc, logLinePrefix, zones, PgLogErrorVerbosity.Unknown, out foreignZoneLines);
+
+    /// <summary>
+    /// <see cref="Assemble(string?, bool, string?, PgLogZoneMap?, out int)"/> for a caller that read the target's
+    /// <c>log_error_verbosity</c> (#12075, <see cref="PgLogFormatCapability.ErrorVerbosityAsync"/>). The setting decides
+    /// whether a message's <c>SSSSS: </c> front is the SQLSTATE a verbose server wrote:
+    /// <see cref="PgLogErrorVerbosity.Verbose"/> takes it off every entry that has one, with or without a <c>LOCATION:</c>
+    /// line, and stores it as <see cref="PgLogEntry.SqlState"/> over any prefix value. <see cref="PgLogErrorVerbosity.Default"/>
+    /// and <see cref="PgLogErrorVerbosity.Terse"/> take none off: the message is stored whole and the SQLSTATE comes from the
+    /// prefix alone. <see cref="PgLogErrorVerbosity.Unknown"/> takes it off only from an entry that carried a
+    /// <c>LOCATION:</c> line. <see cref="PgLogEntry.Location"/> is filled from that line under all four.
+    ///
+    /// <para><b>The limit.</b> The value is the server-wide one. A superuser can set <c>log_error_verbosity</c> for one
+    /// session, role or database, and an entry from that session is read by the server's value, so under <c>default</c> a
+    /// verbose entry keeps its SQLSTATE in the message, and under <c>verbose</c> a message that begins with five SQLSTATE
+    /// characters and a colon has them taken as the SQLSTATE.</para>
+    /// </summary>
+    /// <exception cref="PgLogTimezoneUnsupportedException">As <see cref="Assemble(string?, bool, string?, PgLogZoneMap?, out int)"/>.</exception>
+    public static List<PgLogEntry> Assemble(
+        string? logBody, bool logTimezoneIsUtc, string? logLinePrefix, PgLogZoneMap? zones, PgLogErrorVerbosity verbosity, out int foreignZoneLines)
     {
         var (applyCheck, separator) = ForgeryCheckFor(logLinePrefix);
-        return Assemble(logBody, logTimezoneIsUtc, applyCheck, separator, zones, out foreignZoneLines);
+        return Assemble(logBody, logTimezoneIsUtc, applyCheck, separator, zones, verbosity, out foreignZoneLines);
+    }
+
+    /// <summary>
+    /// Whether the entries one read assembled under <paramref name="verbosity"/> (#12078) are in the other format than that
+    /// value names, so the cached setting is asked for again. <see cref="PgLogErrorVerbosity.Default"/> and
+    /// <see cref="PgLogErrorVerbosity.Terse"/>: any entry that carries a <c>LOCATION:</c> line (<see cref="PgLogEntry.Location"/>).
+    /// <see cref="PgLogErrorVerbosity.Verbose"/>: at least one entry and none that carries one.
+    /// <see cref="PgLogErrorVerbosity.Unknown"/>: never. It decides nothing about how an entry is read: the setting does.
+    /// </summary>
+    public static bool SawTheOtherFormat(IReadOnlyList<PgLogEntry> entries, PgLogErrorVerbosity verbosity)
+    {
+        ArgumentNullException.ThrowIfNull(entries);
+
+        switch (verbosity)
+        {
+            case PgLogErrorVerbosity.Default:
+            case PgLogErrorVerbosity.Terse:
+                return entries.Any(entry => entry.Location is not null);
+            case PgLogErrorVerbosity.Verbose:
+                return entries.Count > 0 && entries.All(entry => entry.Location is null);
+            default:
+                return false;
+        }
     }
 
     /// <summary>
@@ -486,7 +532,7 @@ public static class PgLogEntryAssembler
     /// <exception cref="PgLogTimezoneUnsupportedException">Only when <paramref name="logTimezoneIsUtc"/> is false: see
     /// <see cref="Assemble(string?)"/>.</exception>
     public static List<PgLogEntry> Assemble(string? logBody, bool logTimezoneIsUtc, out int foreignZoneLines) =>
-        Assemble(logBody, logTimezoneIsUtc, applyForgeryCheck: true, separator: null, zones: null, out foreignZoneLines);
+        Assemble(logBody, logTimezoneIsUtc, applyForgeryCheck: true, separator: null, zones: null, PgLogErrorVerbosity.Unknown, out foreignZoneLines);
 
     /// <summary>
     /// Where the last entry of a slab of log text begins: the start of its last primary line, or -1 when the text has no
@@ -537,7 +583,7 @@ public static class PgLogEntryAssembler
     /// prefix-aware overload above share one implementation.</summary>
     private static List<PgLogEntry> Assemble(
         string? logBody, bool logTimezoneIsUtc, bool applyForgeryCheck, string? separator, PgLogZoneMap? zones,
-        out int foreignZoneLines)
+        PgLogErrorVerbosity verbosity, out int foreignZoneLines)
     {
         var entries = new List<PgLogEntry>();
         foreignZoneLines = 0;
@@ -635,7 +681,7 @@ public static class PgLogEntryAssembler
                     entries.Add(current.Build());
                 }
 
-                current = Builder.Start(match, line, provenUtc);
+                current = Builder.Start(match, line, provenUtc, verbosity);
                 continue;
             }
 
@@ -685,6 +731,9 @@ public static class PgLogEntryAssembler
         private bool _locationSeen;
         private string? _location;
 
+        /* #12075: the target's log_error_verbosity, when the caller read it. It decides Build()'s strip. */
+        private readonly PgLogErrorVerbosity _verbosity;
+
         /* Whether the DETAIL is proven whole (#3996's review): another companion followed it, and nothing cut
            into its lines on the way. */
         private bool _detailFollowed;
@@ -692,8 +741,9 @@ public static class PgLogEntryAssembler
 
         public string Pid { get; }
 
-        private Builder(Match match, string line, DateTime? provenUtc)
+        private Builder(Match match, string line, DateTime? provenUtc, PgLogErrorVerbosity verbosity)
         {
+            _verbosity = verbosity;
             _stamp = match.Groups["stamp"].Value;
             _zone = match.Groups["zone"].Value;
             Pid = match.Groups["pid"].Value;
@@ -727,7 +777,8 @@ public static class PgLogEntryAssembler
             _raw.Append(line).Append('\n');
         }
 
-        public static Builder Start(Match match, string line, DateTime? provenUtc = null) => new(match, line, provenUtc);
+        public static Builder Start(Match match, string line, DateTime? provenUtc, PgLogErrorVerbosity verbosity) =>
+            new(match, line, provenUtc, verbosity);
 
         public void Continue(string text)
         {
@@ -799,8 +850,9 @@ public static class PgLogEntryAssembler
         }
 
         /* #12065: a verbose server writes `SSSSS: ` (five characters of [0-9A-Z], a colon, one space) between the
-           severity and the message. The front is removed only from an entry that carried a LOCATION line, which only
-           a verbose server writes, so a default server's message that merely starts like one stays whole. */
+           severity and the message. #12075: the target's log_error_verbosity decides whether the front is the server's:
+           verbose removes it, default and terse never do, and with the setting unread it is removed only from an entry
+           that carried a LOCATION line, which only a verbose server writes. */
         private static string? StripSqlStateFront(string message, out string stripped)
         {
             stripped = message;
@@ -829,7 +881,14 @@ public static class PgLogEntryAssembler
             var message = _message.ToString();
             var sqlState = stateMatch.Success ? stateMatch.Groups["state"].Value : null;
 
-            if (_locationSeen && StripSqlStateFront(message, out var stripped) is { } frontState)
+            var strip = _verbosity switch
+            {
+                PgLogErrorVerbosity.Verbose => true,
+                PgLogErrorVerbosity.Default or PgLogErrorVerbosity.Terse => false,
+                _ => _locationSeen,
+            };
+
+            if (strip && StripSqlStateFront(message, out var stripped) is { } frontState)
             {
                 /* The server wrote this one. The prefix value is a shape guess (a five-digit %x reads as one). */
                 message = stripped;

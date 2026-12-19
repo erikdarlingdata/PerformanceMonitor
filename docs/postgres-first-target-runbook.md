@@ -457,7 +457,7 @@ Postgres store ready (schema v<N>, <M> migration(s) applied)
 The target was probed as PostgreSQL:
 
 ```
-Connected to PostgreSQL target 'aurora-orders-writer': major 17 (server_version_num 170007), writer, Aurora: True, pg_wait_sampling: n/a (engine_cumulative tier), pg_stat_statements: extension 1.10 — PostgreSQL 17.7 ...
+Connected to PostgreSQL target 'aurora-orders-writer': major 17 (server_version_num 170007), writer, Aurora: True, pg_wait_sampling: n/a (engine_cumulative tier, service_sampled by statement), pg_stat_statements: extension 1.10 — PostgreSQL 17.7 ...
 ```
 
 If this line says `writer` for something you believe is a reader, or `Aurora: False` for an Aurora
@@ -550,9 +550,10 @@ All 29, from `CollectorScheduleDefaults` — the shared table both SKUs schedule
 The three extension-backed hourly ones (`pg_kernel_stats`, `pg_predicate_stats`, `pg_plan_capture`) are
 hourly for the fleet's sake rather than the data's: on a managed target they can only ever record a
 non-fatal skip, and a five-minute cadence would be hundreds of skip rows per target per day saying the
-same thing. `pg_wait_sampling` left that group in #3604: it is gated off Aurora (which cannot load the
-module) and takes the service-sampler arm everywhere else, so it records that skip nowhere, and its
-five-minute cadence is the sampler arm's duty cycle (30 s of every 300). Their counters lose nothing at the longer interval — with one exception the
+same thing. `pg_wait_sampling` left that group in #3604: it runs on every PostgreSQL target, Aurora
+included (#12055), and takes the service-sampler arm wherever the extension is absent or cannot load
+(Aurora cannot load it), so it records that skip nowhere, and its five-minute cadence is the sampler
+arm's duty cycle (30 s of every 300). Their counters lose nothing at the longer interval — with one exception the
 schedule's own remarks spell out: `pg_plan_capture`'s self-hosted route is a fixed 4 MB log tail with
 no resume marker, so a server logging faster than that window covers silently loses plans between reads,
 and a self-hosted operator lowers the cadence per server rather than relying on the default.

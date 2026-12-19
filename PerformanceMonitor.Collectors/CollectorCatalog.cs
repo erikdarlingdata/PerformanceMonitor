@@ -109,6 +109,7 @@ public static class CollectorCatalog
         PgReplicationStatsCollector.Instance,
         PgBufferUsageCollector.Instance,
         PgIndexBloatCollector.Instance,
+        PgSequenceCapacityCollector.Instance,
         PgCpuUtilizationCollector.Instance,
         /* #3691 (V136): the per-database size series — a plain hourly read of the shared catalog. Its table
            is generated from PayloadColumns like every other, and V136 is pinned to be identical to that

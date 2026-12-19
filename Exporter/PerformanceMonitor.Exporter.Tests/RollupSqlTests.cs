@@ -301,12 +301,21 @@ public class RollupSqlTests
     [InlineData("ag_database_replica_states_hourly", "availability_mode_desc")]
     [InlineData("ag_database_replica_states_hourly", "last_hardened_lsn")]
     [InlineData("ag_database_replica_states_hourly", "last_commit_lsn")]
+    [InlineData("pg_database_stats_hourly", "tup_returned_delta_in_hour")]
+    [InlineData("pg_database_stats_hourly", "session_time_delta_in_hour")]
+    [InlineData("pg_database_stats_hourly", "sessions_killed_delta_in_hour")]
+    [InlineData("pg_database_stats_hourly", "checksum_failures_delta_in_hour")]
     [InlineData("pg_wait_stats_hourly", "wait_type_id")]
     [InlineData("pg_wait_stats_hourly", "wait_event_id")]
     [InlineData("pg_cpu_utilization_hourly", "sample_time")]
     [InlineData("pg_replication_slot_stats_hourly", "active_pid")]
     [InlineData("pg_replication_slot_stats_hourly", "is_temporary")]
     [InlineData("pg_replication_slot_stats_hourly", "two_phase")]
+    // #12054 (V369): the JIT counters roll up as Counters, the stddev as the hour's newest value. A stddev does not difference, and the window's spread is
+    // rebuilt from a sum of squares that calls, total_exec_time_ms (both Counters here) and this stddev give, so no sum of squares column is stored.
+    [InlineData("pg_statement_stats_hourly", "jit_functions_delta_in_hour")]
+    [InlineData("pg_statement_stats_hourly", "jit_time_ms_delta_in_hour")]
+    [InlineData("pg_statement_stats_hourly", "stddev_exec_time_ms")]
     public void A_late_added_store_column_is_a_column_of_its_rollups_output(string specName, string column)
     {
         using var connection = OpenConnection();
@@ -368,7 +377,7 @@ public class RollupSqlTests
     }
 
     [Fact]
-    public void A_counter_whose_last_sample_is_null_reports_a_null_last_and_the_first_value_still_comes_from_the_first_sample()
+    public void A_counter_whose_last_sample_is_null_reports_the_last_value_it_had()
     {
         using var connection = OpenConnection();
         Exec(connection, ReadFixture("postgres-tables.sql"));
@@ -384,8 +393,84 @@ public class RollupSqlTests
         var row = Row1(connection, sql);
         var columns = ColumnsOf(connection, sql);
 
+        // #12053: a NULL sample is a capture the collector skipped, so _first and _last come from the filled rows.
         Assert.Equal(100L, ToLong(row[columns["xact_commit_first"]]));
-        Assert.Null(row[columns["xact_commit_last"]]);
+        Assert.Equal(100L, ToLong(row[columns["xact_commit_last"]]));
+    }
+
+    [Fact]
+    public void A_sparse_counter_takes_its_first_and_last_from_the_first_and_last_filled_rows_of_the_hour()
+    {
+        using var connection = OpenConnection();
+        Exec(connection, ReadFixture("postgres-tables.sql"));
+        Exec(connection, "CREATE TABLE raw AS SELECT * FROM collect.pg_database_stats LIMIT 0");
+        // tup_returned is filled at 10:15 and 10:45 only: the hour's first and last raw rows hold NULL for it.
+        // xact_commit is never NULL and keeps the first and last raw rows. An hour with no filled row stays NULL.
+        Exec(connection, """
+            INSERT INTO raw (collection_id, collection_time, server_id, server_name, database_name, xact_commit, tup_returned)
+            VALUES
+                (1, TIMESTAMP '2026-09-28 10:00:00', 1, 'srv1', 'db1', 1, NULL),
+                (2, TIMESTAMP '2026-09-28 10:15:00', 1, 'srv1', 'db1', 2, 150),
+                (3, TIMESTAMP '2026-09-28 10:30:00', 1, 'srv1', 'db1', 3, NULL),
+                (4, TIMESTAMP '2026-09-28 10:45:00', 1, 'srv1', 'db1', 4, 450),
+                (5, TIMESTAMP '2026-09-28 10:55:00', 1, 'srv1', 'db1', 5, NULL),
+                (6, TIMESTAMP '2026-09-28 11:00:00', 1, 'srv1', 'db1', 6, NULL),
+                (7, TIMESTAMP '2026-09-28 11:30:00', 1, 'srv1', 'db1', 7, NULL)
+            """);
+
+        var sql = $"SELECT * FROM ({RollupSql.Build("pg_database_stats_hourly")}) AS rolled ORDER BY \"hour\"";
+        var columns = ColumnsOf(connection, sql);
+        var rows = new List<object?[]>();
+        using (var command = connection.CreateCommand())
+        {
+            command.CommandText = sql;
+            using var reader = command.ExecuteReader();
+            while (reader.Read())
+            {
+                var values = new object?[reader.FieldCount];
+                for (var i = 0; i < values.Length; i++)
+                {
+                    values[i] = reader.IsDBNull(i) ? null : reader.GetValue(i);
+                }
+                rows.Add(values);
+            }
+        }
+
+        Assert.Equal(2, rows.Count);
+        Assert.Equal(150L, ToLong(rows[0][columns["tup_returned_first"]]));
+        Assert.Equal(450L, ToLong(rows[0][columns["tup_returned_last"]]));
+        Assert.Equal(1L, ToLong(rows[0][columns["xact_commit_first"]]));
+        Assert.Equal(5L, ToLong(rows[0][columns["xact_commit_last"]]));
+        Assert.Null(rows[1][columns["tup_returned_first"]]);
+        Assert.Null(rows[1][columns["tup_returned_last"]]);
+    }
+
+    // -- #12053: the V367 counters are filled on one capture in fifteen minutes, so the rows between hold NULL. --
+
+    [Fact]
+    public void A_counter_filled_on_one_row_in_three_steps_between_its_filled_rows()
+    {
+        using var connection = OpenConnection();
+        Exec(connection, ReadFixture("postgres-tables.sql"));
+        Exec(connection, "CREATE TABLE raw AS SELECT * FROM collect.pg_database_stats LIMIT 0");
+        Exec(connection, """
+            INSERT INTO raw (collection_id, collection_time, server_id, server_name, database_name, xact_commit, tup_returned, session_time)
+            VALUES
+                (1, TIMESTAMP '2026-09-28 10:00:00', 1, 'srv1', 'db1', 1, 100, 1000.0),
+                (2, TIMESTAMP '2026-09-28 10:05:00', 1, 'srv1', 'db1', 2, NULL, NULL),
+                (3, TIMESTAMP '2026-09-28 10:10:00', 1, 'srv1', 'db1', 3, NULL, NULL),
+                (4, TIMESTAMP '2026-09-28 10:15:00', 1, 'srv1', 'db1', 4, 400, 4000.0),
+                (5, TIMESTAMP '2026-09-28 10:20:00', 1, 'srv1', 'db1', 5, NULL, NULL),
+                (6, TIMESTAMP '2026-09-28 10:30:00', 1, 'srv1', 'db1', 6, 30, 50.0)
+            """);
+
+        var sql = RollupSql.Build("pg_database_stats_hourly");
+        var row = Row1(connection, sql);
+        var columns = ColumnsOf(connection, sql);
+
+        // 100 -> 400 is a step of 300, and 400 -> 30 is a reset that counts the new value whole.
+        Assert.Equal(330L, ToLong(row[columns["tup_returned_delta_in_hour"]]));
+        Assert.Equal(3050.0, Convert.ToDouble(row[columns["session_time_delta_in_hour"]]), 3);
     }
 
     // -- CountFalse (pg_replication_slot_stats_hourly.inactive_samples). --

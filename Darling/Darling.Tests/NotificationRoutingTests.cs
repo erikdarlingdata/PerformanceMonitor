@@ -516,6 +516,7 @@ public sealed class NotificationRoutingTests
             AlertEngine.TempDbGrowthFitPersistenceMetric,
             PostgresAlertEvaluator.WraparoundMetric, PostgresAlertEvaluator.XminHorizonMetric,
             PostgresAlertEvaluator.SlotRetentionMetric, PostgresAlertEvaluator.PoisonWaitMetric,
+            PostgresAlertEvaluator.SequenceExhaustionMetric,
             ForcePlanTokens.MetricName, DatabaseStateTokens.MetricName,
             AlertEngine.InstanceRestartedMetric, AlertEngine.MemoryDumpsMetric,
             /* #8890: fired through the constant too. */

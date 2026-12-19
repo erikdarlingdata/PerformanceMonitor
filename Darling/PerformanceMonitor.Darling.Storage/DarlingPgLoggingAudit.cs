@@ -60,9 +60,9 @@ namespace PerformanceMonitor.Darling.Storage;
 /// says this audit earns its keep once the log pipeline (#3601) and its first parser families (#3602 temp
 /// files, #3603 autovacuum) consume the lines. The two parser families have landed and their facets say
 /// <c>SHIPPED</c> with the read that consumes the lines, and so do the facets for the #3601 pipeline's own
-/// three families — lock waits, connections, checkpoints (#12057), which <c>get_pg_log_events</c> serves too.
-/// Only <c>log_min_duration_statement</c> still says <c>PLANNED</c>, beside the read that exists today and
-/// what it cannot see, until a statement-duration family exists.
+/// three families — lock waits, connections, checkpoints (#12057), which <c>get_pg_log_events</c> serves too,
+/// and <c>log_min_duration_statement</c> (#12049), whose slow_statement family stores the masked statement.
+/// No facet says <c>PLANNED</c> now.
 /// The setting is still worth turning on before a consumer lands: the log it fills is the one somebody
 /// opens at incident time, whichever tool reads it.</para>
 ///
@@ -295,11 +295,11 @@ public static class DarlingPgLoggingAudit
                      + "get_pg_top_queries: per-SHAPE aggregates that can say a shape averages 200 ms and "
                      + "never that one execution took 40 seconds at 03:07 - the log line is the only record "
                      + "of the individual slow execution.",
-            Consumer: "PLANNED - no Darling family reads statement-duration lines yet; the planned log pipeline is "
-                      + "where they would land, and the statement text carries literals, so the same redaction "
-                      + "pass plan capture applies before storage is a precondition of storing them at all. "
-                      + "get_pg_top_queries is the aggregate the lines would sharpen. Until then the line is "
-                      + "what an operator finds in the server log at incident time.",
+            Consumer: "SHIPPED - get_pg_log_events with family slow_statement stores one event per statement past the "
+                      + "threshold: the duration, database, user, pid and time, the statement with every literal masked "
+                      + "(the redaction pass plan capture applies, capped, withheld when it cannot be read to its end), "
+                      + "and a keyed fingerprint. Bound parameter values from the DETAIL line are never stored. "
+                      + "get_pg_top_queries is still the per-shape aggregate these lines sharpen.",
             Recommended: "A millisecond threshold sized to the workload, never 0 - 1000 is a common starting "
                          + "point on an OLTP workload; lower it as the volume proves tolerable. "
                          + "auto_explain.log_min_duration is the separate threshold for PLANS and is judged by "

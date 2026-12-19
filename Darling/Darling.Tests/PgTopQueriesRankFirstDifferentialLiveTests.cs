@@ -243,7 +243,14 @@ public sealed class PgTopQueriesRankFirstDifferentialLiveTests
             txt.query_text,
             ranked.window_total_exec_time_ms,
             ranked.is_service_statement,
-            ranked.database_name
+            ranked.database_name,
+            /* #12054: the five columns the product's statement returns after this one was written. The seed carries no JIT time, JIT functions or
+               deviation, so the product's statement reads them as NULL, and the old one is given the same five trailing NULLs. */
+            CAST(NULL AS double precision) AS jit_time_ms,
+            CAST(NULL AS bigint) AS jit_functions,
+            CAST(NULL AS double precision) AS stddev_exec_time_ms,
+            CAST(NULL AS double precision) AS mean_exec_time_ms,
+            CAST(NULL AS bigint) AS jit_measured_exec_time_ms
         FROM ranked
         LEFT JOIN collect.pg_statement_text AS txt
                ON  txt.server_id = $1

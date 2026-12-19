@@ -586,6 +586,8 @@ public class CollectorMeasurementSeamTests
                    from its own trailing result set), so only one need be listed here for the distinct-label
                    set this assertion actually checks. */
                 BlockedProcessReportCollector.ShredGatedMeasurement,
+                /* #12049: slow-statement rows PgSlowStatementCap left out of one pg_log_events cycle. */
+                PgLogEventsCollector.SlowStatementsDroppedMeasurement,
                 /* #4348: the statement filter's four counters, measured by CollectorContext itself (the sessions a
                    collector opens with BeginStatementScrub), which is why the consts live in CollectorContext.cs
                    beside the four .Measure( calls. Written only when the cycle judged a value. */

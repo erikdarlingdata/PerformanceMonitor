@@ -142,7 +142,15 @@ public sealed class PgStatementStatsCollector : PostgresCollectorDefinitionBase<
            ReadAsync because that is where the calculator is called. */
         int SampleIntervalSeconds,
         /* #7731 (Darling V249): the database's name, from the pg_database join; NULL when the database was dropped between the two reads. */
-        string? DatabaseName);
+        string? DatabaseName,
+        /* #12054 (Darling V369): appended LAST. NULL when the source does not report it: the JIT columns exist from pg_stat_statements 1.10
+           (PostgreSQL 15), and stddev_exec_time_ms is the extension's own figure from 1.8 on (NULL before it). NULL is not zero: zero JIT time says
+           "this statement never compiled", NULL says "this version cannot tell". JitTimeMs is generation, inlining, optimization and emission
+           summed, never deform: from PostgreSQL 17 the extension's jit_generation_time already contains the deform time (EXPLAIN prints it as
+           "Generation X ms (Deform Y ms)"), so adding it would count it twice. */
+        long? JitFunctions = null,
+        double? JitTimeMs = null,
+        double? StddevExecTimeMs = null);
 
     /* Column names DIFFER between PostgreSQL 16 and 17 and our fleet spans both, so the query is
        built per major rather than SELECT *-ed. Verified against live 16.11 and 17.7:
@@ -201,6 +209,18 @@ public sealed class PgStatementStatsCollector : PostgresCollectorDefinitionBase<
         var walRecords = layout.HasWal ? "wal_records::bigint" : "NULL::bigint";
         var walFpi = layout.HasWal ? "wal_fpi::bigint" : "NULL::bigint";
         var walBytes = layout.HasWal ? "wal_bytes::bigint" : "NULL::bigint";
+
+        /* #12054: JIT counters from pg_stat_statements 1.10 on, typed NULL below it (never zero: a zero would say the statement
+           was measured and never compiled). Aurora's function carries every pg_stat_statements column of its engine major, so
+           its flavor follows the server major (15) the way sharedBlkTimes follows 17. stddev_exec_time is the extension's own
+           spread figure from 1.8 on (stddev_exec_time), NULL before it: the 1.6 and 1.7 test shapes carry no stddev column, and a
+           column the extension lacks must never fail the whole statement read. It is a cumulative statistic over the entry's life
+           and does not sum. */
+        var jitOn = isAurora ? postgresMajorVersion >= 15 : layout.HasJit;
+        var jitFunctions = jitOn ? "jit_functions::bigint" : "NULL::bigint";
+        /* #12054: one stored figure, the four phases summed. jit_deform_time is not read: it is inside jit_generation_time on PostgreSQL 17 and later. */
+        var jitTime = jitOn ? "(jit_generation_time + jit_inlining_time + jit_optimization_time + jit_emission_time)::double precision" : "NULL::double precision";
+        var stddevTime = layout.HasExecTimeNames ? "stddev_exec_time" : "NULL";
 
         /* The statements epoch (#3653 A5), ordinal 27 on both flavors: StatementsEpochSql, declared at class level
            with the measurement behind its shape (#3818). */
@@ -261,7 +281,10 @@ SELECT
     {statsSince}                       AS stats_since,
     {targetNow}                        AS target_now,
     {statsDealloc}                     AS stats_dealloc,
-    d.datname::text                    AS database_name
+    d.datname::text                    AS database_name,
+    {jitFunctions}                     AS jit_functions,
+    {jitTime}                          AS jit_time,
+    {stddevTime}::double precision     AS stddev_exec_time
 " + /* #7783: the function with showtext off, not the view. The view is SELECT * FROM pg_stat_statements(true), and showtext = true
    loads the whole query-text file from disk on every call whether or not query is selected; this read selects no text (the
    hourly statement-text fetch does). The function has taken showtext since pg_stat_statements 1.2, so every layout this
@@ -307,7 +330,10 @@ SELECT
     {statsSince}                       AS stats_since,
     {targetNow}                        AS target_now,
     {statsDealloc}                     AS stats_dealloc,
-    d.datname::text                    AS database_name
+    d.datname::text                    AS database_name,
+    {jitFunctions}                     AS jit_functions,
+    {jitTime}                          AS jit_time,
+    stddev_exec_time::double precision AS stddev_exec_time
 FROM aurora_stat_statements(false)
 " + /* #7731: the database NAME beside dbid, ordinal 31, the same pg_database join PgKernelStatsCollector uses. LEFT, so a statement row whose database was dropped
    still ships (with a NULL name) instead of vanishing with the database. */ $@"
@@ -553,6 +579,13 @@ WHERE calls > 0";
         new CollectorColumn("delta_calls", CollectorColumnType.BigInt),
         new CollectorColumn("delta_total_exec_time_ms", CollectorColumnType.BigInt),
         new CollectorColumn("delta_rows", CollectorColumnType.BigInt),
+        /* Appended (Darling V369, #12054), AHEAD of the interval and the database name: the COPY column list is explicit, so the table's physical
+           order is free, and the interval and the database name stay the trailing payload columns the delta-family rules hold. The cumulative JIT function count and JIT time (pg_stat_statements 1.10 and later, NULL below it) and the
+           extension's own stddev of execution time. The reader differences the JIT ones like wal_bytes, and rebuilds the window's spread from the
+           stddev with the mean and calls stored beside it (a sum of squares adds where a stddev does not). */
+        new CollectorColumn("jit_functions", CollectorColumnType.BigInt),
+        new CollectorColumn("jit_time_ms", CollectorColumnType.Double),
+        new CollectorColumn("stddev_exec_time_ms", CollectorColumnType.Double),
         /* Appended (Darling V128, #3540): the measured seconds the row's three deltas accrued over, or 0
            when no delta was knowable. Appended at the END because the COPY writer is positional — the
            same rule GoldenCollectorSchema's header states for every column a numbered migration adds by
@@ -805,7 +838,11 @@ WHERE calls > 0";
                     DeltaTotalExecTimeMs: deltaTotalTime,
                     DeltaRows: deltaRows,
                     SampleIntervalSeconds: sampleIntervalSeconds,
-                    DatabaseName: reader.IsDBNull(31) ? null : reader.GetString(31)));
+                    DatabaseName: reader.IsDBNull(31) ? null : reader.GetString(31),
+                    /* #12054: NULL where the extension's catalog version has no such column, never coalesced to zero. */
+                    JitFunctions: NullableLong(reader, 32),
+                    JitTimeMs: NullableDbl(reader, 33),
+                    StddevExecTimeMs: NullableDbl(reader, 34)));
             }
         }
         catch
@@ -859,6 +896,9 @@ WHERE calls > 0";
             .Value(row.DeltaCalls)
             .Value(row.DeltaTotalExecTimeMs)
             .Value(row.DeltaRows)
+            .Value(row.JitFunctions)
+            .Value(row.JitTimeMs)
+            .Value(row.StddevExecTimeMs)
             .Value(row.SampleIntervalSeconds)  /* sample_interval_seconds INTEGER — measured, 0 = unknowable */
             .Value(row.DatabaseName);
     }

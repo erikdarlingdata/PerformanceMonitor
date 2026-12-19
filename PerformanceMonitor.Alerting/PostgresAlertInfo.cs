@@ -261,3 +261,31 @@ public sealed record PostgresSlotAlertInfo(
     long RetainedWalGrowthBytes,
     DateTime? InactiveSince,
     DateTime? NewestSampleUtc = null);
+
+/// <summary>
+/// #12052: one PostgreSQL sequence (and the key column it feeds) that the store graded with its own headroom bands.
+/// The grading is done by the host on the stored captures, because the bands live with the read
+/// <c>get_pg_sequence_capacity</c> and the analysis result; the alert only decides whether the band pages. A cycling sequence,
+/// one the monitoring login cannot read and one with no bounded range have no band and are never handed here.
+/// </summary>
+/// <param name="DatabaseName">The database the sequence lives in.</param>
+/// <param name="SchemaName">The sequence's schema.</param>
+/// <param name="SequenceName">The sequence.</param>
+/// <param name="OwnerTable">The table whose column the sequence feeds (schema qualified), null for a sequence nothing owns.</param>
+/// <param name="OwnerColumn">The owning column, null with no owner.</param>
+/// <param name="Band"><c>warning</c> or <c>critical</c>, as <c>PgSequenceHeadroom.Evaluate</c> grades it.</param>
+/// <param name="PercentUsed">Percent of the range used, against the nearer end of the sequence and the column type.</param>
+/// <param name="DaysToExhaustion">Days left at the recent rate, null when history gives no rate.</param>
+/// <param name="LimitedBy"><c>sequence</c> or <c>column</c>.</param>
+/// <param name="NewestSampleUtc">The collection time (UTC) of the capture this was judged on.</param>
+public sealed record PostgresSequenceAlertInfo(
+    string DatabaseName,
+    string SchemaName,
+    string SequenceName,
+    string? OwnerTable,
+    string? OwnerColumn,
+    string Band,
+    double PercentUsed,
+    double? DaysToExhaustion,
+    string? LimitedBy,
+    DateTime? NewestSampleUtc = null);

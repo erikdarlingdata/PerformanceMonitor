@@ -797,6 +797,13 @@ internal static class PgDisplay
         public string TempWritten { get; init; } = "";
         public string PeakMemory { get; init; } = "";
         public string WalWritten { get; init; } = "";
+
+        /// <summary>The window's JIT compile time in milliseconds (#12054), not-applicable where the source reported none (pg_stat_statements before 1.10), so a statement that never compiled (0.0) reads differently from one whose server cannot say.</summary>
+        public string JitTimeMs { get; init; } = "";
+        public string JitFunctions { get; init; } = "";
+
+        /// <summary>The standard deviation of the window's execution times (#12054), not-applicable where no sample carried one (pg_stat_statements before 1.8).</summary>
+        public string StddevExecTimeMs { get; init; } = "";
         public string QueryText { get; init; } = "";
         /// <summary>The number <see cref="QueryId"/> is formatted from (#6104). The column sorts by it, not by that text; null where the cell shows the not-applicable dash or is blank.</summary>
         public long? QueryIdSort { get; init; }
@@ -818,6 +825,12 @@ internal static class PgDisplay
         public long? PeakMemorySort { get; init; }
         /// <summary>The number <see cref="WalWritten"/> is formatted from (#6104). The column sorts by it, not by that text; null where the cell shows the not-applicable dash or is blank.</summary>
         public long? WalWrittenSort { get; init; }
+        /// <summary>The number <see cref="JitTimeMs"/> is formatted from (#6104). The column sorts by it, not by that text; null where the cell shows the not-applicable dash.</summary>
+        public double? JitTimeMsSort { get; init; }
+        /// <summary>The number <see cref="JitFunctions"/> is formatted from (#6104). The column sorts by it, not by that text; null where the cell shows the not-applicable dash.</summary>
+        public long? JitFunctionsSort { get; init; }
+        /// <summary>The number <see cref="StddevExecTimeMs"/> is formatted from (#6104). The column sorts by it, not by that text; null where the cell shows the not-applicable dash.</summary>
+        public double? StddevExecTimeMsSort { get; init; }
     }
 
     internal static StatementRow Statement(DarlingPgStatementReader.PgStatementRow row) => new()
@@ -852,6 +865,10 @@ internal static class PgDisplay
            not-applicable rather than a zero-byte grant. */
         PeakMemory = row.MaxPeakMemBytes is { } peak ? Bytes(peak) : NotApplicableText,
         WalWritten = row.WalBytes is { } wal ? Bytes(wal) : NotApplicableText,
+        /* #12054: NULL is "this server cannot tell" (pg_stat_statements before 1.10 has no JIT columns, before 1.8 no deviation), shown as not-applicable and never as 0. */
+        JitTimeMs = row.JitTimeMs is { } jitTime ? string.Create(CultureInfo.CurrentCulture, $"{jitTime:N1}") : NotApplicableText,
+        JitFunctions = row.JitFunctions is { } jitFunctions ? Count(jitFunctions) : NotApplicableText,
+        StddevExecTimeMs = row.StddevExecTimeMs is { } stddev ? string.Create(CultureInfo.CurrentCulture, $"{stddev:N1}") : NotApplicableText,
         /* Null is "no text captured for this queryid yet" — text refreshes hourly, and a major-version
            upgrade re-keys every queryid — which is a different statement from an empty query. */
         QueryText = row.IsServiceStatement
@@ -867,6 +884,9 @@ internal static class PgDisplay
         TempWrittenSort = Raw(row.TempBlocksWritten),
         PeakMemorySort = row.MaxPeakMemBytes is { } peakSort ? Raw(peakSort) : null,
         WalWrittenSort = row.WalBytes is { } walSort ? Raw(walSort) : null,
+        JitTimeMsSort = row.JitTimeMs,
+        JitFunctionsSort = row.JitFunctions is { } jitFunctionsSort ? Raw(jitFunctionsSort) : null,
+        StddevExecTimeMsSort = row.StddevExecTimeMs,
     };
 
     internal sealed class DatabaseRow
@@ -2189,6 +2209,67 @@ internal static class PgDisplay
         CaptureTimeUtc = row.CaptureTime,
         Source = row,
     };
+
+    /// <summary>One sequence of the Sequence Capacity grid (#12052). The figures are graded by <see cref="PgSequenceHeadroom"/>, the same function the MCP read uses.</summary>
+    internal sealed class SequenceCapacityRow
+    {
+        public string? DatabaseName { get; init; }
+        public string Sequence { get; init; } = "";
+        /// <summary>The table and column the sequence feeds, or empty for a sequence nothing owns.</summary>
+        public string Owner { get; init; } = "";
+        public string? ColumnType { get; init; }
+        public string? SequenceType { get; init; }
+        public double? PercentUsed { get; init; }
+        public decimal? ValuesRemaining { get; init; }
+        /// <summary><c>sequence</c> or <c>column</c>: whose end the values run out at.</summary>
+        public string LimitedBy { get; init; } = "";
+        /// <summary>Warning or critical, or a word for a sequence that is not graded (cycling, not readable, unbounded). Empty for a healthy one.</summary>
+        public string Band { get; init; } = "";
+        public double? DaysToExhaustion { get; init; }
+        /// <summary>Why the row has no figure: the grant that fixes an unreadable sequence, or a note on a cycling one. Empty when a figure shows.</summary>
+        public string Note { get; init; } = "";
+        public string CaptureTime { get; init; } = "";
+        public DateTime CaptureTimeUtc { get; init; }
+        internal int Rank { get; init; }
+    }
+
+    /// <summary>The rows of the Sequence Capacity grid, fullest first: critical before warning before healthy, then the percent used. A sequence with no figure follows the graded ones.</summary>
+    internal static List<SequenceCapacityRow> SequenceCapacity(IEnumerable<DarlingPgSequenceCapacityReader.PgSequenceRow> rows) =>
+        rows.Select(row =>
+            {
+                var result = PgSequenceHeadroom.Evaluate(
+                    row.LastValue, row.MinValue, row.MaxValue, row.IncrementBy, row.Cycle, row.Readable, row.ColumnType,
+                    row.FirstValue, row.FirstAt, row.CapturedAt);
+                var qualified = $"{row.SchemaName}.{row.SequenceName}";
+                var note = result.Status switch
+                {
+                    "not_readable" => $"Not readable by the monitoring login. GRANT SELECT ON SEQUENCE {qualified} TO <login> makes it readable.",
+                    "cycling" => "Cycles, so it never runs out and is not graded.",
+                    "unbounded" => "No distance to grade: a zero increment or equal bounds.",
+                    _ => "",
+                };
+                return new SequenceCapacityRow
+                {
+                    DatabaseName = row.DatabaseName,
+                    Sequence = qualified,
+                    Owner = row.OwnerTable is null ? "" : $"{row.OwnerSchema}.{row.OwnerTable}.{row.OwnerColumn}",
+                    ColumnType = row.ColumnType,
+                    SequenceType = row.DataType,
+                    PercentUsed = result.PercentUsed,
+                    ValuesRemaining = result.ValuesRemaining,
+                    LimitedBy = result.LimitedBy ?? "",
+                    Band = result.Status == "ok" ? (result.Band == PgSequenceHeadroom.BandOk ? "" : result.Band ?? "") : result.Status.Replace('_', ' '),
+                    DaysToExhaustion = result.DaysToExhaustion,
+                    Note = note,
+                    CaptureTime = SnapshotTime(row.CapturedAt),
+                    CaptureTimeUtc = row.CapturedAt,
+                    Rank = result.Status == "ok" ? PgSequenceHeadroom.Rank(result.Band) + 1 : 0,
+                };
+            })
+            .OrderByDescending(r => r.Rank)
+            .ThenByDescending(r => r.PercentUsed ?? -1)
+            .ThenBy(r => r.Sequence, StringComparer.Ordinal)
+            .ToList();
 
     /// <summary>One facet of the Plan-capture readiness grid: the check's answer as words, with the time it was last observed.</summary>
     internal sealed class PlanCaptureRow

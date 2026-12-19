@@ -51,6 +51,14 @@ public interface IPostgresAlertReadAdapter
         int serverId, CancellationToken cancellationToken = default);
 
     /// <summary>
+    /// #12052: the sequences (and the key columns they feed) that reach the warning band or worse, already graded by the
+    /// store's own headroom bands. A cycling sequence, an unreadable one and one with no bounded range are not returned: they
+    /// have no band. The sequence collector runs daily, so this reads the last week of captures and not the Tier 0 two hours.
+    /// </summary>
+    Task<List<PostgresSequenceAlertInfo>> GetSequenceHeadroomAsync(
+        int serverId, CancellationToken cancellationToken = default);
+
+    /// <summary>
     /// Accumulated wait time per poison wait event over the alert's window (#2711) — an ACCUMULATION, the
     /// one departure from this interface's "current state" convention, because the poison condition is
     /// defined by recent accrual rather than a level (see

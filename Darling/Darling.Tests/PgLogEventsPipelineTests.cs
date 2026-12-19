@@ -516,6 +516,65 @@ public sealed class PgLogEventsPipelineTests
         Assert.Single(toleratingRows);
     }
 
+    /// <summary>
+    /// #12075: ReadAsync passes the context's <c>log_error_verbosity</c> to the stderr classifier. One entry whose message
+    /// begins with a SQLSTATE front and has no LOCATION line is stored without the front, and with its SQLSTATE, under
+    /// <c>verbose</c>, and with the front kept when the setting was not read.
+    /// </summary>
+    [Fact]
+    public async Task ReadAsync_OverTheStderrRoute_ReadsASqlstateFrontByTheContextsVerbosity()
+    {
+        var entry = P + "[4102] ERROR:  22012: division by zero\n";
+
+        var verboseContext = TestContext();
+        verboseContext.PgLogErrorVerbosity = PgLogErrorVerbosity.Verbose;
+        using var verboseReader = new FakeReader(new object?[][] { new object?[] { entry, "UTC", "%m [%p] " } });
+        var verbose = Assert.Single(await PgLogEventsCollector.Instance.ReadAsync(verboseReader, verboseContext, CancellationToken.None));
+
+        Assert.Equal("division by zero", verbose.Message);
+        Assert.Equal("22012", verbose.SqlState);
+
+        var unreadContext = TestContext();
+        using var unreadReader = new FakeReader(new object?[][] { new object?[] { entry, "UTC", "%m [%p] " } });
+        var unread = Assert.Single(await PgLogEventsCollector.Instance.ReadAsync(unreadReader, unreadContext, CancellationToken.None));
+
+        Assert.StartsWith("22012: ", unread.Message, StringComparison.Ordinal);
+        Assert.Null(unread.SqlState);
+    }
+
+    /// <summary>
+    /// #12078: ReadAsync sets the context's reread flag when the stderr entries are in the other format than the context's
+    /// <c>log_error_verbosity</c> names: an entry with a LOCATION line under <c>default</c>. An entry in the cached format
+    /// leaves it off. The entry of the first read is stored as the classifier stores it for that setting.
+    /// </summary>
+    [Fact]
+    public async Task ReadAsync_OverTheStderrRoute_ReportsAnEntryInTheOtherFormatThanTheContextsVerbosity()
+    {
+        var entry = P + "[4102] ERROR:  22012: division by zero\n";
+        var withLocation = entry + P + "[4102] LOCATION:  exec_stmt_raise, pl_exec.c:3913\n";
+
+        var otherContext = TestContext();
+        otherContext.PgLogErrorVerbosity = PgLogErrorVerbosity.Default;
+        using var otherReader = new FakeReader(new object?[][] { new object?[] { withLocation, "UTC", "%m [%p] " } });
+        var other = Assert.Single(await PgLogEventsCollector.Instance.ReadAsync(otherReader, otherContext, CancellationToken.None));
+
+        Assert.True(otherContext.PgLogErrorVerbosityReread);
+
+        var expected = Assert.Single(new PgLogEventClassifier(TestLogHashKeys.Fixed)
+            .Classify(withLocation, true, "%m [%p] ", null, PgLogErrorVerbosity.Default, out _));
+
+        Assert.Equal(expected.Message, other.Message);
+        Assert.Equal(expected.SqlState, other.SqlState);
+        Assert.StartsWith("22012: ", other.Message, StringComparison.Ordinal);
+
+        var cachedContext = TestContext();
+        cachedContext.PgLogErrorVerbosity = PgLogErrorVerbosity.Default;
+        using var cachedReader = new FakeReader(new object?[][] { new object?[] { entry, "UTC", "%m [%p] " } });
+        Assert.Single(await PgLogEventsCollector.Instance.ReadAsync(cachedReader, cachedContext, CancellationToken.None));
+
+        Assert.False(cachedContext.PgLogErrorVerbosityReread);
+    }
+
     private static List<PgLogEvent> Classify(string text) => new PgLogEventClassifier(TestLogHashKeys.Fixed).Classify(text);
 
     /* ---- assembly ------------------------------------------------------------------------------------ */
@@ -757,10 +816,10 @@ public sealed class PgLogEventsPipelineTests
         Assert.Equal(2, checkpoints.Count);
         Assert.All(checkpoints, c => Assert.Equal(PgLogEventMetrics.None, c.Metrics));
 
-        /* The recognised-only list is exactly the one, the parsed list exactly the five, and together with
+        /* The recognised-only list is exactly the one, the parsed list exactly the six, and together with
            the reserved word they are the vocabulary. */
         Assert.Equal(new[] { "checkpoint" }, PgLogFamilies.RecognisedOnly);
-        Assert.Equal(new[] { "error", "connection", "lock_wait", "temp_file", "autovacuum" }, PgLogFamilies.Parsed);
+        Assert.Equal(new[] { "error", "connection", "lock_wait", "temp_file", "autovacuum", "slow_statement" }, PgLogFamilies.Parsed);
         Assert.Equal(PgLogFamilies.Parsed.Concat(PgLogFamilies.RecognisedOnly).Append(PgLogFamilies.Other), PgLogFamilies.All);
         /* The reserved word is in the vocabulary and NOT askable: no parser emits it, so a filter on it would
            be the silent zero a typo is refused for (review note on the first head). */
@@ -775,14 +834,15 @@ public sealed class PgLogEventsPipelineTests
             new[]
             {
                 typeof(PgErrorEventParser), typeof(PgConnectionEventParser), typeof(PgLockWaitEventParser),
-                typeof(PgTempFileEventParser), typeof(PgAutovacuumEventParser), typeof(PgRecognisedFamilyParser),
+                typeof(PgTempFileEventParser), typeof(PgAutovacuumEventParser), typeof(PgSlowStatementEventParser), typeof(PgRecognisedFamilyParser),
             },
             PgLogEventClassifier.DefaultParsers.Select(p => p.GetType()));
         Assert.Equal(typeof(PgRecognisedFamilyParser), PgLogEventClassifier.DefaultParsers[^1].GetType());
         /* Each shipped parser names the family it emits, and the recognised arm names the reserved word. */
         Assert.Equal(PgLogFamilies.TempFile, PgLogEventClassifier.DefaultParsers[3].Family);
         Assert.Equal(PgLogFamilies.Autovacuum, PgLogEventClassifier.DefaultParsers[4].Family);
-        Assert.Equal(PgLogFamilies.Other, PgLogEventClassifier.DefaultParsers[5].Family);
+        Assert.Equal(PgLogFamilies.SlowStatement, PgLogEventClassifier.DefaultParsers[5].Family);
+        Assert.Equal(PgLogFamilies.Other, PgLogEventClassifier.DefaultParsers[6].Family);
     }
 
     /// <summary>
@@ -2193,6 +2253,105 @@ public sealed class PgLogEventsPipelineTests
     }
 
     /// <summary>
+    /// #12049: a cycle that reads more slow-statement lines than <see cref="PgSlowStatementCap.MaxRowsPerCycle"/> (a target logging
+    /// every statement) stores that many, the SLOWEST ones, keeps every other family's rows, and records how many it left out on the
+    /// run, so the read can say the window is incomplete. A cycle under the cap records nothing.
+    /// </summary>
+    [Fact]
+    public async Task ACycleOverTheSlowStatementCap_StoresTheSlowestRows_AndReportsTheCut()
+    {
+        const int Over = 120;
+        var total = PgSlowStatementCap.MaxRowsPerCycle + Over;
+        var body = new System.Text.StringBuilder();
+        for (var i = 1; i <= total; i++)
+        {
+            body.Append(P).Append("[4102] LOG:  duration: ").Append(i).Append(".000 ms  statement: SELECT ").Append(i).Append(" FROM orders\n");
+        }
+
+        body.Append(P).Append("[4103] ERROR:  canceling statement due to statement timeout\n");
+
+        var context = TestContext();
+        using var reader = new FakeReader(new object?[][] { new object?[] { body.ToString(), "UTC" } });
+        var rows = await PgLogEventsCollector.Instance.ReadAsync(reader, context, CancellationToken.None);
+
+        var slow = rows.Where(r => r.Family == PgLogFamilies.SlowStatement).ToList();
+        Assert.Equal(PgSlowStatementCap.MaxRowsPerCycle, slow.Count);
+        Assert.Equal(Over + 1L, slow.Min(r => r.Metrics.DurationMs));
+        Assert.Equal((long)total, slow.Max(r => r.Metrics.DurationMs));
+        Assert.Contains(rows, r => r.Family == PgLogFamilies.Error);
+        var measured = Assert.Single(context.Measurements);
+        Assert.Equal(PgLogEventsCollector.SlowStatementsDroppedMeasurement, measured.Label);
+        Assert.Equal(Over, measured.Value);
+
+        var quietContext = TestContext();
+        using var quietReader = new FakeReader(new object?[][] { new object?[] { SelfHostedLog, "UTC" } });
+        await PgLogEventsCollector.Instance.ReadAsync(quietReader, quietContext, CancellationToken.None);
+        Assert.DoesNotContain(quietContext.Measurements, m => m.Label == PgLogEventsCollector.SlowStatementsDroppedMeasurement);
+    }
+
+    private static string SlowLines(int from, int to, int baseMs)
+    {
+        var body = new System.Text.StringBuilder();
+        for (var i = from; i <= to; i++)
+        {
+            body.Append(P).Append("[4102] LOG:  duration: ").Append(baseMs + i).Append(".000 ms  statement: SELECT ").Append(i).Append(" FROM orders\n");
+        }
+
+        return body.ToString();
+    }
+
+    /// <summary>
+    /// #12049 review: the self-hosted tail re-reads the last megabyte of the previous read. A read that resumes over an overlap holding more
+    /// than the cap's slow lines and adds none records no drop and returns none of them (the previous read already stored or counted them),
+    /// and a read that adds new lines ranks and counts only those, so the overlap neither repeats a drop nor takes cap slots.
+    /// </summary>
+    [Fact]
+    public async Task AResumedReadOverTheOverlap_RanksAndCountsOnlyTheLinesPastIt()
+    {
+        const int Over = 100;
+        const int Overlap = PgSlowStatementCap.MaxRowsPerCycle + Over;
+        var overlap = SlowLines(1, Overlap, 100000);
+
+        /* The first read: no staged boundary, so the cap cuts Over rows, and the last slow line is staged for the next read. */
+        var first = TestContext();
+        using var firstReader = new FakeReader(new object?[][] { new object?[] { overlap, "UTC" } });
+        await PgLogEventsCollector.Instance.ReadAsync(firstReader, first, CancellationToken.None);
+        Assert.Equal(Over, Assert.Single(first.Measurements).Value);
+        var staged = first.PendingState[PgLogEventsCollector.SlowStatementCoveredStateKey];
+        Assert.Contains(PgLogEventsCollector.SlowStatementCoveredStateKey, PgLogEventsCollector.Instance.StateKeys);
+
+        CollectorContext Resumed() => new()
+        {
+            LogHashKey = TestLogHashKeys.Fixed,
+            ServerId = 1,
+            ServerName = "target-a",
+            CollectionTime = new DateTime(2026, 9, 18, 3, 15, 0, DateTimeKind.Unspecified),
+            Deltas = new CollectorDeltaCalculator(),
+            Target = new CollectorTargetInfo { Engine = CollectorTargetEngine.PostgreSql },
+            State = new Dictionary<string, string> { [PgLogEventsCollector.SlowStatementCoveredStateKey] = staged },
+        };
+
+        /* The second read resumes over the same lines and adds none: nothing is stored again and no drop is recorded. */
+        var quiet = Resumed();
+        using var quietReader = new FakeReader(new object?[][] { new object?[] { overlap, "UTC" } });
+        var quietRows = await PgLogEventsCollector.Instance.ReadAsync(quietReader, quiet, CancellationToken.None);
+        Assert.DoesNotContain(quietRows, r => r.Family == PgLogFamilies.SlowStatement);
+        Assert.DoesNotContain(quiet.Measurements, m => m.Label == PgLogEventsCollector.SlowStatementsDroppedMeasurement);
+        Assert.Equal(staged, quiet.PendingState.GetValueOrDefault(PgLogEventsCollector.SlowStatementCoveredStateKey, staged));
+
+        /* A read over the overlap that adds more new lines than the cap holds ranks only the new ones: the overlap's huge durations take no slots. */
+        const int Fresh = PgSlowStatementCap.MaxRowsPerCycle + 20;
+        var busy = Resumed();
+        using var busyReader = new FakeReader(new object?[][] { new object?[] { overlap + SlowLines(Overlap + 1, Overlap + Fresh, 0), "UTC" } });
+        var busyRows = await PgLogEventsCollector.Instance.ReadAsync(busyReader, busy, CancellationToken.None);
+        var slow = busyRows.Where(r => r.Family == PgLogFamilies.SlowStatement).ToList();
+        Assert.Equal(PgSlowStatementCap.MaxRowsPerCycle, slow.Count);
+        Assert.All(slow, r => Assert.True(r.Metrics.DurationMs > Overlap));
+        Assert.Equal(20, Assert.Single(busy.Measurements).Value);
+        Assert.NotEqual(staged, busy.PendingState[PgLogEventsCollector.SlowStatementCoveredStateKey]);
+    }
+
+    /// <summary>
     /// #4046: with the target's log_timezone at UTC, one line stamped in another zone among the UTC lines no
     /// longer refuses the read. The fixture's fifteen events are classified, the other zone's line is skipped and
     /// counted on the run, and the runner's note names the setting and the issue beside the count.
@@ -2369,7 +2528,7 @@ public sealed class PgLogEventsPipelineTests
         Assert.Contains("truncated", description, StringComparison.Ordinal);
         Assert.Contains("limit", description, StringComparison.Ordinal);
         /* #3944: the description says plainly what is stored, in the ruling's words. */
-        Assert.Contains("Messages are shown as PostgreSQL wrote them; SQL text is normalized with literals replaced by ?", description, StringComparison.Ordinal);
+        Assert.Contains("Messages are shown as PostgreSQL wrote them, except that SQL text is normalized with literals replaced by ?", description, StringComparison.Ordinal);
         Assert.DoesNotContain("REDACTED", description, StringComparison.Ordinal);
         Assert.Contains("log_lock_waits", description, StringComparison.Ordinal);
         Assert.Contains("truncated", method.GetParameters().Single(p => p.Name == "limit").GetCustomAttribute<System.ComponentModel.DescriptionAttribute>()!.Description, StringComparison.Ordinal);

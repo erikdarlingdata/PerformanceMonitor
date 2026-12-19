@@ -218,6 +218,9 @@ public class HourlyRollupExporterTests
         "server_name", "collection_time", "database_name",
         "xact_commit", "xact_rollback", "blks_read", "blks_hit", "temp_files", "temp_bytes", "deadlocks",
         "numbackends", "stats_reset",
+        // #12053 (V367): the counters the collector fills on one capture in several. The spec reads them, so the fixture has them, NULL here.
+        "conflicts", "checksum_failures", "tup_returned", "tup_fetched", "tup_inserted", "tup_updated", "tup_deleted",
+        "session_time", "active_time", "idle_in_transaction_time", "sessions", "sessions_abandoned", "sessions_fatal", "sessions_killed",
     ];
 
     private static readonly string[] DatabaseStatsPgTypes =
@@ -225,7 +228,11 @@ public class HourlyRollupExporterTests
         "varchar", "timestamp", "varchar",
         "int8", "int8", "int8", "int8", "int8", "int8", "int8",
         "int4", "timestamp",
+        "int8", "int8", "int8", "int8", "int8", "int8", "int8",
+        "int8", "int8", "int8", "int8", "int8", "int8", "int8",
     ];
+
+    private static readonly object[] UnfilledSessionCounters = Enumerable.Repeat<object>(DBNull.Value, 14).ToArray();
 
     /// <summary>One sample a minute through the hour, the counter up by one each minute, with an optional sample
     /// one minute before the window: the previous hour's last sample.</summary>
@@ -235,12 +242,12 @@ public class HourlyRollupExporterTests
         var reset = new DateTime(2026, 9, 1, 0, 0, 0, DateTimeKind.Unspecified);
         if (withSampleBeforeWindow)
         {
-            rows.Add(["server1", hour.AddMinutes(-1), "db1", 1000L, 0L, 0L, 0L, 0L, 0L, 0L, 1, reset]);
+            rows.Add(["server1", hour.AddMinutes(-1), "db1", 1000L, 0L, 0L, 0L, 0L, 0L, 0L, 1, reset, .. UnfilledSessionCounters]);
         }
 
         for (var minute = 0; minute < 60; minute++)
         {
-            rows.Add(["server1", hour.AddMinutes(minute), "db1", 1001L + minute, 0L, 0L, 0L, 0L, 0L, 0L, 1, reset]);
+            rows.Add(["server1", hour.AddMinutes(minute), "db1", 1001L + minute, 0L, 0L, 0L, 0L, 0L, 0L, 1, reset, .. UnfilledSessionCounters]);
         }
 
         return rows;
@@ -305,6 +312,33 @@ public class HourlyRollupExporterTests
 
         Assert.Equal(59L, Convert.ToInt64(await Scalar(absolute, "xact_commit_delta_in_hour", theHour)));
         Assert.Equal(59L, Convert.ToInt64(await Scalar(absolute, "xact_commit_delta_hour_bridged", theHour)));
+    }
+
+    [Fact]
+    public async Task A_store_below_the_session_counter_rung_still_exports_the_hourly_table_with_those_columns_null()
+    {
+        // #12059 review: the fourteen counters #12053 added are not on a store that has not reached that rung (the Exporter upgraded
+        // before the service). The table must still export, the old counters rolled as before and the new ones NULL.
+        var hour = new DateTime(2026, 9, 27, 3, 0, 0, DateTimeKind.Unspecified);
+        var oldNames = DatabaseStatsColumns.Take(DatabaseStatsColumns.Length - 14).ToArray();
+        var oldTypes = DatabaseStatsPgTypes.Take(DatabaseStatsPgTypes.Length - 14).ToArray();
+        var oldRows = CounterRows(hour, withSampleBeforeWindow: true).Select(r => r.Take(oldNames.Length).ToArray()).ToList();
+        var reader = new FakeDbDataReader(oldNames, oldTypes, oldRows);
+        var outDir = NewOutDir();
+        var spec = RollupSql.Specs["pg_database_stats_hourly"];
+
+        var result = await HourlyRollupExporter.ExportAsync(
+            spec, "store_a", outDir, hour, hour.AddHours(1),
+            _ => Task.FromResult<DbDataReader>(reader), CancellationToken.None);
+
+        var absolute = Path.Combine(outDir, "store_a", result.Part.RelativePath.Replace('/', Path.DirectorySeparatorChar));
+        const string theHour = "database_name = 'db1' AND hour = TIMESTAMP '2026-09-27 03:00:00'";
+        Assert.Equal(1060L, Convert.ToInt64(await Scalar(absolute, "xact_commit_last", theHour)));
+        Assert.Equal(60L, Convert.ToInt64(await Scalar(absolute, "xact_commit_delta_hour_bridged", theHour)));
+        foreach (var column in new[] { "sessions_last", "session_time_first", "tup_returned_delta_in_hour", "checksum_failures_delta_hour_bridged" })
+        {
+            Assert.Equal(DBNull.Value, await Scalar(absolute, column, theHour));
+        }
     }
 
     [Fact]

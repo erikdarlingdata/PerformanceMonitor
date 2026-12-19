@@ -633,6 +633,15 @@ LIMIT 1";
         DarlingPgPredicateStatsReader.GetPgPredicateStatsAsync(_dataSource, serverId, startUtc, endUtc, limit, cancellationToken);
 
     /// <summary>
+    /// How close each sequence and the key column it feeds are to the end of their range (#12052): the newest stored row per sequence in the window
+    /// with the oldest stored value beside it, the same read <c>get_pg_sequence_capacity</c> serves. The headroom is graded by
+    /// <see cref="PgSequenceHeadroom"/>, never stored.
+    /// </summary>
+    public Task<List<DarlingPgSequenceCapacityReader.PgSequenceRow>> GetPgSequenceCapacityAsync(
+        int serverId, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken = default) =>
+        DarlingPgSequenceCapacityReader.ReadAsync(_dataSource, serverId, startUtc, endUtc, null, cancellationToken);
+
+    /// <summary>
     /// Plans captured by auto_explain (#2566), grouped by shape. The JSON is redacted at collection — there
     /// is no un-redacted copy in the store for this read to expose.
     /// </summary>

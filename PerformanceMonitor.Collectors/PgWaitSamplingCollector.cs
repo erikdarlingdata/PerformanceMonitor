@@ -114,12 +114,16 @@ namespace PerformanceMonitor.Collectors;
 /// <c>Running</c>, as on the extension arm; an idle one is <c>Client</c>/<c>ClientRead</c> and drops out by
 /// type. <c>query_id</c> is PostgreSQL 14+, and on 13 the column is not selected rather than errored on.</para>
 ///
-/// <para><b>Aurora is gated OFF</b> — <see cref="AppliesTo"/> is <c>!IsAurora</c> now, where it used to be
-/// <c>true</c>. Aurora cannot preload <c>pg_wait_sampling</c>, so the hourly <c>EXTENSION_MISSING</c> it recorded
-/// there was a permanent gap wearing a fixable precondition's clothes; and the sampler arm running beside
-/// <c>pg_wait_stats</c> would be two answers to one question on the one engine that has the real one.
-/// <c>CollectorEngineCapability.CoveredInsteadBy</c> now points an Aurora caller of <c>get_pg_wait_sampling</c>
-/// at <c>get_pg_wait_stats</c>, the mirror of the pointer that already ran the other way.</para>
+/// <para><b>Aurora takes the sampler arm, always (#12055).</b> <see cref="AppliesTo"/> is true on every PostgreSQL
+/// target again, because <c>pg_wait_stats</c> on Aurora (<c>aurora_stat_system_waits()</c>) is server-level only: it
+/// carries no statement, so the sampler is the only by-statement wait source there. Aurora cannot preload
+/// <c>pg_wait_sampling</c>, so the extension arm never runs on it whatever
+/// <see cref="CollectorTargetInfo.HasPgWaitSamplingExtension"/> says (<see cref="UsesExtensionArm"/>), and the
+/// hourly <c>EXTENSION_MISSING</c> a skipped extension arm used to record there (the reason #3604 gated Aurora off)
+/// cannot return. The two Aurora sources answer different questions and are never added together: the server-level
+/// wait total on Aurora comes from <c>pg_wait_stats</c> alone, and these rows answer which statement was waiting on
+/// what. <c>CollectorEngineCapability.CoveredInsteadBy</c> no longer points an Aurora caller of
+/// <c>get_pg_wait_sampling</c> at <c>get_pg_wait_stats</c>, because this collector answers there.</para>
 /// </summary>
 public sealed class PgWaitSamplingCollector : PostgresCollectorDefinitionBase<PgWaitSamplingCollector.Row>
 {
@@ -304,13 +308,20 @@ LIMIT 500";
     /// <para>No version gate. The extension supports PostgreSQL 13+ and the query uses nothing
     /// version-conditional, so a gate here would only be a second thing to keep in step with reality.</para>
     ///
-    /// <para><b>Since #3604: every PostgreSQL target that is NOT Aurora.</b> Aurora cannot preload the module,
-    /// so the skip above was permanent there rather than a resting state, and the sampler arm this definition
-    /// grew must not run beside <c>pg_wait_stats</c> on the one engine that has real counters. The
-    /// engine-capability sweep fixes <c>IsAurora</c> per kind, so this reads as a permanent gap on the
-    /// <c>aurora-postgres</c> kind with a pointer to the instrument that does answer there.</para>
+    /// <para><b>Every PostgreSQL target, Aurora included (#12055).</b> #3604 gated Aurora off because the extension
+    /// arm cannot run there and <c>pg_wait_stats</c> was taken to be the answer. It is server-level only, so on
+    /// Aurora nothing else answers by statement: the sampler arm runs there, and
+    /// <see cref="UsesExtensionArm"/> keeps an Aurora target off the extension arm.</para>
     /// </summary>
-    public override bool AppliesTo(CollectorTargetInfo target) => !target.IsAurora;
+    public override bool AppliesTo(CollectorTargetInfo target) => true;
+
+    /// <summary>
+    /// #12055: the extension arm only where the extension is created AND the target is not Aurora. Aurora cannot
+    /// preload the module, so its sampler arm is always the one that runs, and a stale or wrong
+    /// <see cref="CollectorTargetInfo.HasPgWaitSamplingExtension"/> cannot send it to a table it cannot read.
+    /// </summary>
+    internal static bool UsesExtensionArm(CollectorTargetInfo target) =>
+        target.HasPgWaitSamplingExtension && !target.IsAurora;
 
     /// <summary>
     /// Cluster-wide. The profile covers every backend on the instance and carries no database column, so
@@ -342,7 +353,7 @@ LIMIT 500";
     /// runs without it, so a missing extension must not stop that run.
     /// </summary>
     public override bool ReadsPgExtension(PgExtensionDependency extension, CollectorContext context)
-        => context.Target.HasPgWaitSamplingExtension;
+        => UsesExtensionArm(context.Target);
 
     /// <summary>
     /// The arm (#3604): the extension's profile when the connect probe found <c>pg_wait_sampling</c> created in
@@ -350,7 +361,7 @@ LIMIT 500";
     /// rather than probed here so the choice is the connect-time one every other tier fact is.
     /// </summary>
     public override CollectorQuery BuildQuery(CollectorContext context) =>
-        context.Target.HasPgWaitSamplingExtension
+        UsesExtensionArm(context.Target)
             ? new CollectorQuery(QueryText.Replace(
                 "FROM pg_wait_sampling_profile AS p",
                 /* #6143: named by the extension's own schema; the monitoring connection's search_path is pg_catalog. */
@@ -410,7 +421,7 @@ LIMIT 500";
 
     public override async ValueTask<List<Row>> ReadAsync(DbDataReader reader, CollectorContext context, CancellationToken cancellationToken)
     {
-        if (!context.Target.HasPgWaitSamplingExtension)
+        if (!UsesExtensionArm(context.Target))
         {
             return await ReadSamplerAsync(reader, context, cancellationToken);
         }

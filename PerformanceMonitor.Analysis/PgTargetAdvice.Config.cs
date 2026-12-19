@@ -44,8 +44,36 @@ public static partial class PgTargetAdvice
             PgTargetFactKeys.ConfigCheckpointTimeout => ComposeCheckpointTimeoutContext(factsByKey),
             PgTargetFactKeys.ConfigWalCompression => ComposeWalCompressionContext(factsByKey),
             PgTargetFactKeys.ConfigStatStatementsEviction => ComposeStatementsEviction(factsByKey),
+            PgTargetFactKeys.SequenceHeadroom => ComposeSequenceHeadroom(factsByKey),
+            PgTargetFactKeys.JitShare => ComposeJitShare(factsByKey),
             _ => null,
         };
+    }
+
+    private static AdviceBlock ComposeJitShare(IReadOnlyDictionary<string, Fact> facts)
+    {
+        facts.TryGetValue(PgTargetFactKeys.JitShare, out var fact);
+        var share = fact?.Value ?? 0;
+        var statements = fact is not null && fact.Metadata.TryGetValue(JitShareFinding.StatementsKey, out var n) ? (int)n : 1;
+        var jitMs = fact is not null && fact.Metadata.TryGetValue(JitShareFinding.JitTimeMsKey, out var j) ? j : 0;
+        var totalMs = fact is not null && fact.Metadata.TryGetValue(JitShareFinding.TotalExecMsKey, out var t) ? t : 0;
+        var queryId = fact?.ObjectName is { Length: > 0 } named ? named : "unknown";
+        var others = statements > 1 ? $" and {(statements - 1).ToString("#,0", CultureInfo.InvariantCulture)} other " + (statements == 2 ? "statement" : "statements") + " over the same bars" : string.Empty;
+
+        return new AdviceBlock(
+            Headline: $"JIT compilation takes at least {(share * 100).ToString("0", CultureInfo.InvariantCulture)}% of one statement's time",
+            Investigation:
+                $"Statement queryid {queryId} spent {jitMs.ToString("#,0", CultureInfo.InvariantCulture)} ms compiling with JIT out of " +
+                $"{totalMs.ToString("#,0", CultureInfo.InvariantCulture)} ms of execution in the window{others}. JIT is on by default through " +
+                "PostgreSQL 18 and compiles a statement whose planner cost passes `jit_above_cost`, so a short statement with a large cost estimate " +
+                "pays the compile time on every execution and nothing else in the statistics shows it. `get_pg_top_queries` gives each statement's " +
+                $"`jit_time_ms` and `jit_pct_of_exec_time`. The bars ({(JitShareFinding.MinShare * 100).ToString("0", CultureInfo.InvariantCulture)}% of execution time and at least " +
+                $"{(JitShareFinding.MinJitMs / 1000).ToString("0", CultureInfo.InvariantCulture)} s of JIT time) are chosen, not measured.",
+            Remediation:
+                "Raise `jit_above_cost` (the default is 100000) so this statement's plan cost no longer passes it, or turn `jit` off for the role or " +
+                "database that runs it (`ALTER ROLE ... SET jit = off`, `ALTER DATABASE ... SET jit = off`). Both are reloadable and need no restart. " +
+                "Counter-objective: JIT pays off on long analytic queries over many rows, so a server-wide `jit = off` also removes that benefit. Prefer " +
+                "the narrowest scope that covers the statement, then watch `jit_pct_of_exec_time` and the statement's mean time fall.");
     }
 
     private static AdviceBlock ComposeStatementsEviction(IReadOnlyDictionary<string, Fact> facts)
@@ -70,6 +98,48 @@ public static partial class PgTargetAdvice
                 $"Raise `pg_stat_statements.max`{example}. It is a postmaster setting, so it needs a restart. " +
                 "On Amazon RDS or Aurora it is a parameter-group change plus a reboot. Counter-objective: the module holds " +
                 "its entries in shared memory, so a larger value costs a little more of it.");
+    }
+
+    /// <summary>The fact metadata keys <see cref="ComposeSequenceHeadroom"/> reads (#12052).</summary>
+    public const string SequencePercentUsedKey = "percent_used";
+    public const string SequenceDaysToExhaustionKey = "days_to_exhaustion";
+    public const string SequencesAtRiskKey = "sequences_at_risk";
+    /// <summary>1 when the owning column ends first, 2 when the column and the sequence end at the same value, 0 when the sequence does (#12052).</summary>
+    public const string SequenceLimitedByColumnKey = "limited_by_column";
+
+    private static AdviceBlock ComposeSequenceHeadroom(IReadOnlyDictionary<string, Fact> facts)
+    {
+        facts.TryGetValue(PgTargetFactKeys.SequenceHeadroom, out var fact);
+        var critical = fact is not null && fact.Value >= 2;
+        var name = string.IsNullOrEmpty(fact?.ObjectName) ? "A sequence" : fact!.ObjectName!;
+        var where = string.IsNullOrEmpty(fact?.DatabaseName) ? string.Empty : $" in database {fact!.DatabaseName}";
+        double? percent = fact is not null && fact.Metadata.TryGetValue(SequencePercentUsedKey, out var p) ? p : null;
+        double? days = fact is not null && fact.Metadata.TryGetValue(SequenceDaysToExhaustionKey, out var d) ? d : null;
+        var atRisk = fact is not null && fact.Metadata.TryGetValue(SequencesAtRiskKey, out var n) ? (int)n : 1;
+        var limitedBy = fact is not null && fact.Metadata.TryGetValue(SequenceLimitedByColumnKey, out var c) ? c : 0;
+        var byColumn = limitedBy is >= 1 and < 2;
+        var byBoth = limitedBy >= 2;
+
+        var used = percent is { } pct ? $"{pct.ToString("0.#", CultureInfo.InvariantCulture)} percent used" : "close to its end";
+        var rate = days is { } left ? $" At the recent rate it runs out in about {Math.Max(0, left).ToString("0.#", CultureInfo.InvariantCulture)} days." : string.Empty;
+        var others = atRisk > 1 ? $" {atRisk - 1} more sequence{(atRisk - 1 == 1 ? string.Empty : "s")} are also in the warning band or worse." : string.Empty;
+
+        return new AdviceBlock(
+            Headline: $"{name}{where} is {used}" + (critical ? " and in the critical band" : string.Empty),
+            Investigation:
+                "When a sequence reaches its maximum, or the integer key column it feeds reaches the top of its type, every insert that " +
+                "draws from it fails. An int4 key ends at 2,147,483,647 whatever the sequence allows." + rate + others +
+                " Percent used is measured from the sequence's minimum, because the START value is not stored.",
+            Remediation:
+                (byBoth
+                    ? "The sequence and the owning column end at the same value, so widening only one of them leaves the other as the limit. " +
+                      "Move the sequence with ALTER SEQUENCE ... AS bigint, and widen the column to bigint (ALTER TABLE ... ALTER COLUMN ... TYPE bigint), " +
+                      "which rewrites the table and takes a lock, so plan it for a quiet window and widen any foreign keys that reference it too. "
+                    : byColumn
+                    ? "The owning column ends before the sequence does. Widen the column to bigint (ALTER TABLE ... ALTER COLUMN ... TYPE bigint), " +
+                      "which rewrites the table and takes a lock, so plan it for a quiet window and widen any foreign keys that reference it too. "
+                    : "The sequence's own maximum is the limit. Move it with ALTER SEQUENCE ... AS bigint, then raise MAXVALUE with ALTER SEQUENCE ... MAXVALUE if the type change leaves it at the old bound. ") +
+                "Counter-objective: a bigint key is 4 bytes wider in every row and index that holds it.");
     }
 
     private static AdviceBlock ComposeEffectiveCacheSize(IReadOnlyDictionary<string, Fact> facts)
