@@ -283,6 +283,12 @@ public static class PgTargetFactKeys
     /// </summary>
     public const string LocalStorageLow = "PG_LOCAL_STORAGE_LOW";
 
+    /// <summary>
+    /// Free space on the mount that holds the data directory of a self-hosted target, in bytes, read from the newest <c>pg_host_stats</c> row
+    /// in the window (#12100). Source <c>pg_kernel</c> (shown as "PostgreSQL host"). Aurora has no such row and gets no fact.
+    /// </summary>
+    public const string HostDiskLow = "PG_HOST_DISK_LOW";
+
     /* ── Lane 3 — connection saturation. ── */
 
     public const string ConnectionSaturation = "PG_CONNECTION_SATURATION";

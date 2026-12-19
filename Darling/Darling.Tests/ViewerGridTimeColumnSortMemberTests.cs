@@ -165,6 +165,7 @@ public sealed class ViewerGridTimeColumnSortMemberTests
            instant its text is formatted from. */
         { "ViewerServerTab.xaml", "PgCollectorHealthGrid", "LastRun", Name(typeof(ViewerDataService.PostgresCollectorHealthRow)), "LastRunUtc" },
         { "ViewerServerTab.xaml", "PgCpuGrid", "Time", Name(typeof(ViewerDataService.PgCpuUtilizationRow)), "SampleTimeUtc" },
+        { "ViewerServerTab.xaml", "PgHostStatsGrid", "Time", Name(typeof(ViewerDataService.PgHostStatsViewRow)), "CollectionTimeUtc" },
         { "ViewerServerTab.xaml", "PgBlockingChainsGrid", "CapturedAt", Name(typeof(PgDisplay.ChainRow)), "CapturedAtUtc" },
         { "ViewerServerTab.xaml", "PgBlockingCyclesGrid", "CapturedAt", Name(typeof(PgDisplay.CycleRow)), "CapturedAtUtc" },
         { "ViewerServerTab.xaml", "PgSessionStatesGrid", "FirstSeenAt", Name(typeof(PgDisplay.SessionStateRow)), "FirstSeenAtUtc" },

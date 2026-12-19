@@ -191,6 +191,7 @@ internal static class WebReadReach
         ["get_pg_predicate_stats"] = List("pg_predicate_stats"),
         ["get_pg_lock_stats"] = List("pg_lock_stats"),
         ["get_pg_write_stats"] = List("pg_write_stats"),
+        ["get_pg_host_stats"] = List("pg_host_stats"),
         ["get_pg_server_config_changes"] = List("pg_server_config"),
         ["get_pg_deadlocks"] = List("pg_deadlocks"),
         ["get_pg_log_events"] = List("pg_log_events"),
