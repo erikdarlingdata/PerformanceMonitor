@@ -72,7 +72,7 @@ public sealed class PgWriteStatsAuroraCheckpointNoteTests
     }
 
     [Fact]
-    public async Task AnAuroraReplysNote_DoesNotOpenWithTheStockNotesFirstSentence_AgainstDevPostgres()
+    public async Task AnAuroraReplyNote_DoesNotOpenWithTheStockNotesFirstSentence_AgainstDevPostgres()
     {
         await RunBothAsync((aurora, stock) =>
         {
@@ -87,7 +87,7 @@ public sealed class PgWriteStatsAuroraCheckpointNoteTests
     }
 
     [Fact]
-    public async Task AnAuroraReplysRestartNote_DoesNotEndWithTheStockNotesLastSentence_AgainstDevPostgres()
+    public async Task AnAuroraReplyRestartNote_DoesNotEndWithTheStockNotesLastSentence_AgainstDevPostgres()
     {
         await RunBothAsync((aurora, stock) =>
         {
@@ -105,7 +105,7 @@ public sealed class PgWriteStatsAuroraCheckpointNoteTests
     }
 
     [Fact]
-    public async Task AnAuroraReplysRestartNote_DoesNotSendTheReaderToALaterWindow_AsTheStockNoteDoes_AgainstDevPostgres()
+    public async Task AnAuroraReplyRestartNote_DoesNotSendTheReaderToALaterWindow_AsTheStockNoteDoes_AgainstDevPostgres()
     {
         await RunBothAsync((aurora, stock) =>
         {

@@ -1575,17 +1575,11 @@ public partial class ViewerServerTab
               + "added in the last cycle has nothing here yet. This is not the same as a quiet server, "
               + "which would show zeroes."
             : (row.ResetDuringWindow
-                ? "At least one statistics family was RESET inside this window, so its counters went "
-                  + "backwards. Those metrics are left blank rather than differenced across the reset: a "
-                  + "difference taken across one reports an enormous number that looks like a catastrophe "
-                  + "and means nothing. The families reset independently, so the untouched ones below are "
-                  + "still accurate."
+                ? PgDisplay.WriteStatsResetCaption(_server.EngineKind)
                 : PgDisplay.WriteStatsCaption(_server.EngineKind))
               + (row.PostmasterRestartedDuringWindow
                   /* #3955: a restart leaves the reset stamps alone, so it needs its own sentence. */
-                  ? " PostgreSQL RESTARTED inside this window: the shutdown checkpoint is counted as requested and its "
-                    + "own write, sync and buffer work lands in the same counters, so the checkpoint Requested, Write "
-                    + "Time, Sync Time and buffer figures are left blank rather than read as the workload's."
+                  ? " " + PgDisplay.WriteStatsRestartCaption(_server.EngineKind)
                   : string.Empty);
     }
 

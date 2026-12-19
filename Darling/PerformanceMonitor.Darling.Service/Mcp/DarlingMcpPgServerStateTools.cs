@@ -806,8 +806,9 @@ public sealed class DarlingMcpPgServerStateTools
                                : string.Empty)
                            + (walAbsentOnAurora
                                /* #12169: an Aurora target's checkpoint figures are no write signal, so its note neither explains the shutdown checkpoint nor sends the reader to a later window to see them. */
-                               ? ". Across the restart checkpoints_requested, pct_checkpoints_requested, checkpoint_write_time_ms, "
-                                 + "checkpoint_sync_time_ms and buffers_written_checkpoint are null. The timed count (which a restart does not move) is still stated."
+                               ? ". Across the restart, checkpoints_requested, pct_checkpoints_requested, checkpoint_write_time_ms, "
+                                 + "checkpoint_sync_time_ms and buffers_written_checkpoint are null, because a restart adds to those counters. "
+                                 + "The timed count (which a restart does not move) is still stated."
                                : ". A shutdown checkpoint is counted as REQUESTED and the count survives the restart, and "
                                  + "its own write and sync phases and the buffers it flushed land in the same counters, where "
                                  + "nothing can separate them from the workload's checkpoints. So checkpoints_requested, "

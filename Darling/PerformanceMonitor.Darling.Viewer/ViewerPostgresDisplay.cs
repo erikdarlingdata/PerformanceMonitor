@@ -1525,9 +1525,44 @@ internal static class PgDisplay
         "Change across the window, not the counters' cumulative levels. "
         + (MonitoredEngineKind.IsAurora(engineKind)
             ? PgWriteStatsText.AuroraCheckpointNote
+              + " A blank value is a metric this server does not expose, which is not zero: Aurora does not implement pg_stat_wal, so every WAL figure is blank."
             : "Requested checkpoints climbing against timed ones is the max_wal_size-too-small signal; full-page images "
-              + "spiking right after each checkpoint points at checkpoint_timeout instead.")
-        + " A blank value is a metric this PostgreSQL version does not expose, which is not zero.";
+              + "spiking right after each checkpoint points at checkpoint_timeout instead."
+              + " A blank value is a metric this PostgreSQL version does not expose, which is not zero.");
+
+    /// <summary>
+    /// The caption when a statistics family was reset inside the window (#12169). An Aurora server's caption keeps the checkpoint note after the
+    /// reset text, so the panel still says what the checkpoint figures mean.
+    /// </summary>
+    internal static string WriteStatsResetCaption(string? engineKind) =>
+        "At least one statistics family was RESET inside this window, so its counters went "
+        + "backwards. Those metrics are left blank rather than differenced across the reset: a "
+        + "difference taken across one reports an enormous number that looks like a catastrophe "
+        + "and means nothing. The families reset independently, so the untouched ones below are "
+        + "still accurate."
+        + (MonitoredEngineKind.IsAurora(engineKind) ? " " + PgWriteStatsText.AuroraCheckpointNote : string.Empty);
+
+    /// <summary>
+    /// The caption's sentence for a restart inside the window (#3955, #12169). On stock PostgreSQL the shutdown checkpoint lands in the
+    /// checkpoint counters. An Aurora server's checkpoint figures are no write signal, so its sentence gives only the restart and the blank figures.
+    /// </summary>
+    internal static string WriteStatsRestartCaption(string? engineKind) =>
+        MonitoredEngineKind.IsAurora(engineKind)
+            ? "PostgreSQL RESTARTED inside this window: a restart adds to the checkpoint counters, so the checkpoint Requested, Write "
+              + "Time, Sync Time and buffer figures are left blank."
+            : "PostgreSQL RESTARTED inside this window: the shutdown checkpoint is counted as requested and its "
+              + "own write, sync and buffer work lands in the same counters, so the checkpoint Requested, Write "
+              + "Time, Sync Time and buffer figures are left blank rather than read as the workload's.";
+
+    /// <summary>What a blank WAL row means on Aurora (#12169): the engine has no pg_stat_wal, whatever the PostgreSQL major.</summary>
+    private const string AuroraWalBlankNote = "Blank on Aurora, which does not implement pg_stat_wal.";
+
+    /// <summary>The Sync Time row's note (#12169): the storage reading on stock PostgreSQL, no write or storage claim on Aurora.</summary>
+    internal static string WriteStatsSyncTimeNote(string? engineKind) =>
+        "Time spent in fsync during checkpoints. "
+        + (MonitoredEngineKind.IsAurora(engineKind)
+            ? "On Aurora this time is not a write or storage signal."
+            : "High here with low write time points at the storage rather than at the volume.");
 
     /// <summary>The Timed checkpoints row's note (#12169): the healthy kind on stock PostgreSQL, no write claim on Aurora.</summary>
     internal static string WriteStatsTimedNote(string? engineKind) =>
@@ -1554,12 +1589,17 @@ internal static class PgDisplay
     {
         ArgumentNullException.ThrowIfNull(row);
 
+        var isAurora = MonitoredEngineKind.IsAurora(engineKind);
+
         /* #3955: the five checkpoint figures a shutdown checkpoint lands in are blank across a restart, for a reason
-           neither the version notes nor the reset note cover, so each of those rows says it in its own note. */
+           neither the version notes nor the reset note cover, so each of those rows says it in its own note.
+           #12169: an Aurora server's figures are no write signal, so its note gives the restart first and then the row's own note. */
         string Checkpoint(string note) => row.PostmasterRestartedDuringWindow
-            ? "Blank: PostgreSQL restarted inside this window. The shutdown checkpoint is counted as requested and "
-              + "its own write, sync and buffer work lands in the same counters, so across a restart this figure "
-              + "cannot be told from the workload's. Choose a window that starts after the restart to see it."
+            ? (isAurora
+                ? "Blank: PostgreSQL restarted inside this window. A restart adds to this counter, so the figure is blank across it. " + note
+                : "Blank: PostgreSQL restarted inside this window. The shutdown checkpoint is counted as requested and "
+                  + "its own write, sync and buffer work lands in the same counters, so across a restart this figure "
+                  + "cannot be told from the workload's. Choose a window that starts after the restart to see it.")
             : note;
 
         return new List<WriteStatRow>
@@ -1571,8 +1611,7 @@ internal static class PgDisplay
             MetricMs("Checkpoints", "Write Time (ms)", row.CheckpointWriteTimeMs,
                 Checkpoint("Time spent writing buffers during checkpoints.")),
             MetricMs("Checkpoints", "Sync Time (ms)", row.CheckpointSyncTimeMs,
-                Checkpoint("Time spent in fsync during checkpoints. High here with low write time points at the "
-                    + "storage rather than at the volume.")),
+                Checkpoint(WriteStatsSyncTimeNote(engineKind))),
             Metric("Checkpoints", "Buffers Written", row.BuffersWrittenCheckpoint,
                 Checkpoint("Buffers written by the checkpointer.")),
             /* Two reasons can blank this one, so the restart note names both rather than replacing the version note. */
@@ -1601,17 +1640,20 @@ internal static class PgDisplay
             Metric("Background Writer", "Backend fsyncs", row.BuffersBackendFsync,
                 "Blank on PostgreSQL 17+ for the same reason."),
             Metric("WAL", "Records", row.WalRecords, "WAL records generated."),
+            /* #12169: Aurora has no pg_stat_wal, so the WAL rows that are blank there say why and the full-page images row drops its checkpoint_timeout reading. */
             Metric("WAL", "Full Page Images", row.WalFpi,
-                "Full-page writes. Spiking right after each checkpoint is the checkpoint_timeout-too-low "
-                + "shape, and it is only legible next to the checkpoint counts above."),
+                isAurora
+                    ? "Full-page writes. " + AuroraWalBlankNote
+                    : "Full-page writes. Spiking right after each checkpoint is the checkpoint_timeout-too-low "
+                      + "shape, and it is only legible next to the checkpoint counts above."),
             MetricBytes("WAL", "Bytes", row.WalBytes, "WAL volume generated across the window."),
             Metric("WAL", "Buffers Full", row.WalBuffersFull,
                 "Times a backend had to flush WAL because wal_buffers was full."),
             Metric("WAL", "Writes", row.WalWrite,
-                "Blank on PostgreSQL 18+, which removed the WAL write/sync counters."),
-            Metric("WAL", "Syncs", row.WalSync, "Blank on PostgreSQL 18+."),
-            MetricMs("WAL", "Write Time (ms)", row.WalWriteTimeMs, "Blank on PostgreSQL 18+."),
-            MetricMs("WAL", "Sync Time (ms)", row.WalSyncTimeMs, "Blank on PostgreSQL 18+."),
+                isAurora ? AuroraWalBlankNote : "Blank on PostgreSQL 18+, which removed the WAL write/sync counters."),
+            Metric("WAL", "Syncs", row.WalSync, isAurora ? AuroraWalBlankNote : "Blank on PostgreSQL 18+."),
+            MetricMs("WAL", "Write Time (ms)", row.WalWriteTimeMs, isAurora ? AuroraWalBlankNote : "Blank on PostgreSQL 18+."),
+            MetricMs("WAL", "Sync Time (ms)", row.WalSyncTimeMs, isAurora ? AuroraWalBlankNote : "Blank on PostgreSQL 18+."),
         };
 
         /* Three overloads rather than one taking a formatted string, so a caller cannot accidentally pass
