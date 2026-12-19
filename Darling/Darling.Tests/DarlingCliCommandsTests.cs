@@ -335,12 +335,13 @@ public sealed class DarlingCliCommandsTests
         var target = PostgresProbe().ToTargetInfo();
         var postgres = CollectorCatalog.All.Where(d => d.TargetEngine == CollectorTargetEngine.PostgreSql).ToList();
         var skipped = postgres.Where(d => !CollectorCatalog.AppliesTo(d, target)).Select(d => d.Name).ToList();
-        Assert.Empty(skipped);
+        /* #12100: pg_host_stats reads the host through the system_stats extension, which an Aurora cluster does not allow, so it is the one collector an Aurora writer skips. */
+        Assert.Equal(new[] { "pg_host_stats" }, skipped);
 
         var line = DarlingCliCommands.FormatProbeLine("aurora-writer", PostgresProbe());
 
-        Assert.Contains($"all {postgres.Count} PostgreSQL collectors apply", line, StringComparison.Ordinal);
-        Assert.DoesNotContain("skipped", line, StringComparison.Ordinal);
+        Assert.Contains($"{postgres.Count - 1} of {postgres.Count} PostgreSQL collectors apply", line, StringComparison.Ordinal);
+        Assert.Contains("pg_host_stats", line, StringComparison.Ordinal);
     }
 
     /// <summary>A STOCK writer with the extension present also gets the every-collector-applies shape

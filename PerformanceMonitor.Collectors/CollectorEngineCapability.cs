@@ -128,6 +128,7 @@ public static class CollectorEngineCapability
         {
             ["system_health_events"] = "the system_health extended-events ring buffer",
             ["pg_sequence_capacity"] = "the PostgreSQL sequence catalog (pg_sequence)",
+            ["pg_host_stats"] = "the host CPU, memory, load and disk of a self-hosted PostgreSQL server, read through the system_stats extension (an Aurora cluster does not allow the extension)",
             ["server_config"] = "the sys.configurations instance settings",
             ["trace_flags"] = "the DBCC TRACESTATUS trace-flag list",
             ["default_trace_events"] = "the built-in default trace",

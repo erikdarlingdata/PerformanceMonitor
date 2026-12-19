@@ -287,6 +287,7 @@ public sealed class DarlingMcpServedToolsPerPolicyTests
         "get_pg_replication_slots 11111 FanOut server_name",
         "get_pg_replication_stats 11111 FanOut server_name",
         "get_pg_sequence_capacity 11111 FanOut server_name",
+        "get_pg_host_stats 11111 FanOut server_name",
         "get_pg_server_config 11111 FanOut server_name",
         "get_pg_server_config_changes 11111 FanOut server_name",
         "get_pg_session_states 11111 FanOut server_name",
