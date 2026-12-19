@@ -77,7 +77,7 @@ public static class DarlingPgStandbyStatsReader
         ),
         cancels AS (
             SELECT sum(CASE WHEN d_tablespace >= 0 THEN d_tablespace END)::bigint   AS c_tablespace,
-                   sum(CASE WHEN d_lock >= 0 THEN d_lock END)::bigint               AS c_lock,
+                   sum(d_lock)::bigint               AS c_lock,
                    sum(CASE WHEN d_snapshot >= 0 THEN d_snapshot END)::bigint       AS c_snapshot,
                    sum(CASE WHEN d_bufferpin >= 0 THEN d_bufferpin END)::bigint     AS c_bufferpin,
                    sum(CASE WHEN d_deadlock >= 0 THEN d_deadlock END)::bigint       AS c_deadlock,
