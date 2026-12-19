@@ -116,17 +116,24 @@ public sealed class PgCardRestartConnectionsTests
         [
             new("shared_buffers", "16384", "8kB"),
             new("max_connections", "100", null),
+            new("max_wal_size", "1024", "MB"),
+            new("temp_buffers", "8192", "kB"),
+            new("checkpoint_timeout", "300", "s"),
+            new("wal_writer_delay", "200", "ms"),
         ], 9)!;
 
         Assert.Equal(PgTargetFactKeys.PendingRestart, fact.Key);
-        Assert.Equal(2, fact.Value);
-        Assert.Equal("max_connections running 100, shared_buffers running 16384" + "8kB", fact.ObjectName);
+        Assert.Equal(6, fact.Value);
+        Assert.Equal(
+            "checkpoint_timeout running 5 min, max_connections running 100, max_wal_size running 1 GB, "
+            + "shared_buffers running 128 MB, temp_buffers running 8 MB, wal_writer_delay running 200 ms",
+            fact.ObjectName);
         Assert.Equal(PgTargetScorer.ConfigAdvisoryBase, PgTargetScorer.ScoreBase(fact), 6);
         Assert.True(PgTargetFactKeys.IsConfigAdvisoryRoot(PgTargetFactKeys.PendingRestart));
 
         var card = FactAdvice.Compose(PgTargetFactKeys.PendingRestart, new Dictionary<string, Fact> { [fact.Key] = fact });
         Assert.NotNull(card);
-        Assert.Contains("2 settings are waiting for a restart", card!.Headline, StringComparison.Ordinal);
+        Assert.Contains("6 settings are waiting for a restart", card!.Headline, StringComparison.Ordinal);
         Assert.Contains("max_connections running 100", card.Investigation, StringComparison.Ordinal);
     }
 }
