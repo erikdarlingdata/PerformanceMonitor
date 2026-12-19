@@ -165,6 +165,55 @@ VALUES ($1, $2, $3, 'avw-srv', $4, 'appdb', 16400, $5, false, $6, 1000, $7, 0, $
     }
 
     [Fact]
+    public async Task TheTrend_GivesTheBusyHoursPeakAndMean_AndFlagsTheHourOfUnreadableSamplesUnmeasuredNotZero()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(RequireLivePostgres(), ct);
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        await DarlingMcpTestData.RegisterServerAsync(connection, 912_137, "avw-trend", ct);
+
+        var hourC = new DateTime(DateTime.UtcNow.Year, DateTime.UtcNow.Month, DateTime.UtcNow.Day, DateTime.UtcNow.Hour, 0, 0, DateTimeKind.Utc).AddHours(-1);
+        var hourB = hourC.AddHours(-1);
+        var hourA = hourB.AddHours(-1);
+        /* Hour A is the busy hour: 1 of 4 slots, 3 of 4, none (an idle sample is one NULL-pid row), and one with no positive max_workers that has no share to take.
+           Readable shares 0.25, 0.75 and 0, so peak 0.75 and mean 1/3 over 3 samples. Hour B has two samples and neither is readable: unmeasured. Hour C is a readable idle hour,
+           a real 0 that must stay distinct from B. */
+        await InsertAsync(connection, ct, 912_137, hourA.AddMinutes(10), 601, "public.t", "scanning heap", 10, 0, false, hourA.AddMinutes(5), 1, 4);
+        await InsertAsync(connection, ct, 912_137, hourA.AddMinutes(20), 601, "public.t", "scanning heap", 20, 0, false, hourA.AddMinutes(5), 3, 4);
+        await InsertAsync(connection, ct, 912_137, hourA.AddMinutes(30), null, null, null, null, null, false, null, 0, 4);
+        await InsertAsync(connection, ct, 912_137, hourA.AddMinutes(40), null, null, null, null, null, false, null, 0, 0);
+        await InsertAsync(connection, ct, 912_137, hourB.AddMinutes(10), null, null, null, null, null, false, null, 0, 4, readable: false);
+        await InsertAsync(connection, ct, 912_137, hourB.AddMinutes(20), null, null, null, null, null, false, null, 0, 4, readable: false);
+        await InsertAsync(connection, ct, 912_137, hourC.AddMinutes(10), null, null, null, null, null, false, null, 0, 4);
+
+        await using var dataSource = NpgsqlDataSource.Create(scratch.ConnectionString);
+        using var plain = JsonDocument.Parse(await DarlingMcpPgAutovacuumWorkersTools.GetPgAutovacuumWorkers(dataSource, "avw-trend", 24, cancellationToken: ct));
+        Assert.Equal(JsonValueKind.Null, plain.RootElement.GetProperty("trend").ValueKind);
+
+        using var doc = JsonDocument.Parse(await DarlingMcpPgAutovacuumWorkersTools.GetPgAutovacuumWorkers(dataSource, "avw-trend", 24, include_trend: true, cancellationToken: ct));
+        var hours = doc.RootElement.GetProperty("trend").GetProperty("hours").EnumerateArray().ToList();
+        Assert.Equal(3, hours.Count);
+
+        Assert.Equal(hourA.ToString("o", System.Globalization.CultureInfo.InvariantCulture), hours[0].GetProperty("hour_start").GetString());
+        Assert.True(hours[0].GetProperty("measured").GetBoolean());
+        Assert.Equal(3, hours[0].GetProperty("readable_samples").GetInt32());
+        Assert.Equal(0.75, hours[0].GetProperty("peak_busy_share").GetDouble());
+        Assert.Equal(0.333, hours[0].GetProperty("mean_busy_share").GetDouble());
+
+        Assert.False(hours[1].GetProperty("measured").GetBoolean());
+        Assert.Equal(0, hours[1].GetProperty("readable_samples").GetInt32());
+        Assert.Equal(JsonValueKind.Null, hours[1].GetProperty("peak_busy_share").ValueKind);
+        Assert.Equal(JsonValueKind.Null, hours[1].GetProperty("mean_busy_share").ValueKind);
+
+        Assert.True(hours[2].GetProperty("measured").GetBoolean());
+        Assert.Equal(1, hours[2].GetProperty("readable_samples").GetInt32());
+        Assert.Equal(0.0, hours[2].GetProperty("peak_busy_share").GetDouble());
+        Assert.Equal(0.0, hours[2].GetProperty("mean_busy_share").GetDouble());
+    }
+
+    [Fact]
     public async Task TheRead_AnswersEachOfTheFourEmptyStatusesForItsOwnReason()
     {
         var ct = TestContext.Current.CancellationToken;

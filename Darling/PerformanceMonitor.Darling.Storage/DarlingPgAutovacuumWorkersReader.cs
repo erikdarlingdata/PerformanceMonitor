@@ -38,8 +38,57 @@ public static class DarlingPgAutovacuumWorkersReader
     public sealed record PgAutovacuumRun(
         string? Datname, string? Relation, int Pid, DateTime XactStart, DateTime LastSeen, bool ToPreventWraparound, long? MaxIndexVacuumCount, int Samples);
 
+    /// <param name="HourStart">The UTC hour the samples fall in. The first and last hour of a window can be partial.</param>
+    /// <param name="Samples">Readable samples in the hour, 0 when every sample of the hour was unreadable or had no positive max_workers.</param>
+    /// <param name="PeakBusyShare">The most slots busy at one sample over <c>autovacuum_max_workers</c>, 0 to 1. NULL (not 0) when the hour has no readable sample.</param>
+    /// <param name="MeanBusyShare">The mean of the hour's per-sample shares. NULL (not 0) when the hour has no readable sample.</param>
+    public sealed record PgAutovacuumTrendHour(DateTime HourStart, int Samples, double? PeakBusyShare, double? MeanBusyShare);
+
     /// <summary>How many longest runs the read keeps.</summary>
     public const int LongestRunCount = 5;
+
+    /// <summary>
+    /// #12132: the busy share of the <c>autovacuum_max_workers</c> slots per sample, as two CTEs (<c>samples</c>, then <c>per_capture</c>) to follow a <c>WITH</c>.
+    /// ONE copy, shared by the hourly trend below and the <c>ANOMALY_PG_MAINTENANCE_SHAPE_SHIFT</c> read (<c>PgTargetAnomalyDetector.MaintenanceShapeWindowSql</c>),
+    /// so the two cannot disagree on what counts. A sample is every row with one <c>collection_time</c> (a sample with no worker is one NULL-pid row, share 0),
+    /// the share is <c>workers_running</c> over <c>max_workers</c> capped at 1, and a sample with <c>readable</c> false or no positive <c>max_workers</c> is left
+    /// out of <c>per_capture</c>, never read as zero. <c>samples</c> keeps every sample, so a caller can tell an hour with no readable sample from an idle one.
+    /// <c>$1</c> server_id, <c>$2</c> window start (inclusive), <c>$3</c> window end (inclusive).
+    /// </summary>
+    public const string BusyShareCtes = @"samples AS (
+    SELECT collection_time,
+           max(workers_running) AS running,
+           max(max_workers) AS maxw,
+           bool_and(readable IS DISTINCT FROM false) AS readable
+    FROM pg_autovacuum_workers
+    WHERE server_id = $1 AND collection_time >= $2 AND collection_time <= $3
+    GROUP BY collection_time
+),
+per_capture AS (
+    SELECT collection_time, LEAST(running::DOUBLE PRECISION / maxw, 1.0) AS busy_share
+    FROM samples
+    WHERE readable
+    AND   maxw > 0
+    AND   running IS NOT NULL
+)";
+
+    /* An hour that has samples and none of them readable comes back with 0 samples and NULL shares: unmeasured, not an idle hour. An hour with no sample at all has no row. */
+    public const string TrendSql = "WITH " + BusyShareCtes + @",
+hours AS (
+    SELECT date_trunc('hour', collection_time) AS hour_start FROM samples GROUP BY 1
+),
+shares AS (
+    SELECT date_trunc('hour', collection_time) AS hour_start,
+           MAX(busy_share) AS peak_busy_share,
+           AVG(busy_share) AS mean_busy_share,
+           COUNT(*)::int AS readable_samples
+    FROM per_capture
+    GROUP BY 1
+)
+SELECT h.hour_start, coalesce(s.readable_samples, 0), s.peak_busy_share, s.mean_busy_share
+FROM hours AS h
+LEFT JOIN shares AS s ON s.hour_start = h.hour_start
+ORDER BY h.hour_start";
 
     /* $1 server_id, $2 window start (exclusive), $3 window end (inclusive). The workers of the newest sample in the window: a sample is every row with one collection_time. */
     public const string NewestSql = """
@@ -128,6 +177,27 @@ public static class DarlingPgAutovacuumWorkersReader
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         await reader.ReadAsync(cancellationToken);
         return new PgAutovacuumWindow(reader.GetInt32(0), reader.GetInt32(1), reader.GetInt32(2), reader.GetInt32(3));
+    }
+
+    /// <summary>The hourly busy-share trend over the window, oldest hour first. Window start is inclusive here, as in the shape-shift read this shares its samples with.</summary>
+    public static async Task<List<PgAutovacuumTrendHour>> ReadTrendAsync(
+        NpgsqlDataSource postgres, int serverId, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(postgres);
+
+        var hours = new List<PgAutovacuumTrendHour>();
+        await using var command = Command(postgres, TrendSql, serverId, startUtc, endUtc);
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            hours.Add(new PgAutovacuumTrendHour(
+                Utc(reader.GetDateTime(0)),
+                reader.GetInt32(1),
+                reader.IsDBNull(2) ? null : reader.GetDouble(2),
+                reader.IsDBNull(3) ? null : reader.GetDouble(3)));
+        }
+
+        return hours;
     }
 
     public static async Task<List<PgAutovacuumRun>> ReadLongestRunsAsync(

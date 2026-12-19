@@ -55,12 +55,14 @@ public sealed class DarlingMcpPgAutovacuumWorkersTools
         "workers has running, max and saturated (running reached max, so the next table waits for a free slot). active[] is each worker in the newest sample: operation is vacuum or analyze (an analyze has no progress), to_prevent_wraparound marks an anti-wraparound run, running_seconds is the time in its current table, percent_scanned is heap blocks scanned of total, and multi_pass is true when index_vacuum_count is above 1, which means autovacuum_work_mem is too small for the table's dead tuples and every extra pass rescans every index. " +
         "dead_tuples gives max_dead_tuples and num_dead_tuples on PostgreSQL 16 and earlier and max_dead_tuple_bytes and dead_tuple_bytes on 17 and later, the other pair null (dead_tuples_note says so). window has samples, saturated_samples and saturated_share, peak_workers and longest_runs[]: one worker inside one table's transaction, with still_running. " +
         "Relation is cut from the worker's activity text, so it is the schema-qualified name in whichever database the worker is in. " +
+        "include_trend true adds trend.hours[]: per UTC hour, readable_samples, peak_busy_share and mean_busy_share (running workers over autovacuum_max_workers, 0 to 1, per sample). Unreadable samples and samples with no positive max_workers are left out, as the maintenance shape-shift finding leaves them. An hour with samples and none readable has measured false and null shares, which is not an idle hour; an hour with no sample is absent. The first and last hour of the window can be partial. " +
         "Status words: empty (samples exist and no worker ran), unavailable (no sample stored yet), precondition (the login cannot see other backends: GRANT pg_monitor), not_collected (a standby runs no autovacuum, or PostgreSQL below 10).")]
     public static async Task<string> GetPgAutovacuumWorkers(
         NpgsqlDataSource postgres,
         [Description("Server name or display name.")] string? server_name = null,
         [Description("Hours of samples ending at as_of (default 24, most 720). The workers listed are the newest sample's, and window counts the whole span.")] int hours_back = DefaultHoursBack,
         [Description(McpHelpers.AsOfDescription)] string? as_of = null,
+        [Description("Add trend.hours[], the busy share of the autovacuum worker slots per hour of the window. Default false.")] bool include_trend = false,
         CancellationToken cancellationToken = default)
     {
         var (resolved, error) = await DarlingServerResolver.ResolveOrErrorForAnswerAsync(postgres, server_name, cancellationToken);
@@ -105,6 +107,9 @@ public sealed class DarlingMcpPgAutovacuumWorkersTools
             var window = await DarlingPgAutovacuumWorkersReader.ReadWindowAsync(postgres, resolved.ServerId, start, windowEnd, cancellationToken);
             var runs = await DarlingPgAutovacuumWorkersReader.ReadLongestRunsAsync(postgres, resolved.ServerId, start, windowEnd, cancellationToken);
             var active = newest.Where(r => r.Pid is not null).ToList();
+            var trend = include_trend
+                ? await DarlingPgAutovacuumWorkersReader.ReadTrendAsync(postgres, resolved.ServerId, start, windowEnd, cancellationToken)
+                : null;
 
             if (active.Count == 0 && runs.Count == 0)
             {
@@ -120,7 +125,7 @@ public sealed class DarlingMcpPgAutovacuumWorkersTools
             var (postgresMajor, _) = await DarlingEngineCapability.PostgresTargetFactsAsync(postgres, resolved.ServerId, cancellationToken);
             var head = newest[0];
             return DarlingMcpWindowNotice.Finish(JsonSerializer.Serialize(
-                Describe(resolved.DisplayName, windowEnd, hours_back, notice, captured, head, active, window, runs, postgresMajor),
+                Describe(resolved.DisplayName, windowEnd, hours_back, notice, captured, head, active, window, runs, postgresMajor, trend),
                 McpHelpers.JsonOptions), notice);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
@@ -132,7 +137,8 @@ public sealed class DarlingMcpPgAutovacuumWorkersTools
     internal static object Describe(
         string server, DateTime windowEnd, int hoursBack, McpWindowNotice notice, DateTime captured,
         DarlingPgAutovacuumWorkersReader.PgAutovacuumWorkerRow head, IReadOnlyList<DarlingPgAutovacuumWorkersReader.PgAutovacuumWorkerRow> active,
-        DarlingPgAutovacuumWorkersReader.PgAutovacuumWindow window, IReadOnlyList<DarlingPgAutovacuumWorkersReader.PgAutovacuumRun> runs, int? postgresMajor)
+        DarlingPgAutovacuumWorkersReader.PgAutovacuumWindow window, IReadOnlyList<DarlingPgAutovacuumWorkersReader.PgAutovacuumRun> runs, int? postgresMajor,
+        IReadOnlyList<DarlingPgAutovacuumWorkersReader.PgAutovacuumTrendHour>? trend = null)
     {
         var running = head.WorkersRunning ?? active.Count;
         var deadNote = postgresMajor is >= 17
@@ -194,6 +200,17 @@ public sealed class DarlingMcpPgAutovacuumWorkersTools
                     max_index_vacuum_count = r.MaxIndexVacuumCount,
                     still_running = r.LastSeen == captured,
                     samples = r.Samples,
+                }),
+            },
+            trend = trend is null ? null : new
+            {
+                hours = trend.Select(h => new
+                {
+                    hour_start = Format(h.HourStart),
+                    measured = h.Samples > 0,
+                    readable_samples = h.Samples,
+                    peak_busy_share = h.PeakBusyShare is { } peak ? Math.Round(peak, 3) : (double?)null,
+                    mean_busy_share = h.MeanBusyShare is { } mean ? Math.Round(mean, 3) : (double?)null,
                 }),
             },
             note = "Times are UTC. active[] is the newest sample only. A worker shows once per table it vacuums, so the same pid on the same relation in many samples is one long run, and the same relation on a new pid is a run that restarted. " +

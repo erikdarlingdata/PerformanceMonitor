@@ -24,26 +24,12 @@ public sealed partial class PgTargetAnomalyDetector
     /// the <c>pg_autovacuum_workers</c> baseline arm (<c>PgTargetBaselineProvider.Maintenance.cs</c>): a sample is every row with one
     /// <c>collection_time</c>, its share is <c>workers_running</c> over <c>max_workers</c> (a NULL-pid row is an idle sample, share 0),
     /// and a sample with <c>readable</c> false or no positive <c>max_workers</c> is left out, never read as zero. The peak sample's
-    /// time rides along for the advice's age clause. <c>$1</c> server_id, <c>$2</c>/<c>$3</c> window (naive UTC); the tiled read's
+    /// time rides along for the advice's age clause. The per-sample CTEs are <see cref="DarlingPgAutovacuumWorkersReader.BusyShareCtes"/>, shared
+    /// with the tool's hourly trend (<c>get_pg_autovacuum_workers</c> include_trend). <c>$1</c> server_id, <c>$2</c>/<c>$3</c> window (naive UTC); the tiled read's
     /// local-hour key binds <c>$4..$6</c> from the analysis window's clock (<see cref="WindowTiles.LocalHourSql"/>).
     /// </summary>
     public const string MaintenanceShapeWindowSql = @"
-WITH samples AS (
-    SELECT collection_time,
-           max(workers_running) AS running,
-           max(max_workers) AS maxw,
-           bool_and(readable IS DISTINCT FROM false) AS readable
-    FROM pg_autovacuum_workers
-    WHERE server_id = $1 AND collection_time >= $2 AND collection_time <= $3
-    GROUP BY collection_time
-),
-per_capture AS (
-    SELECT collection_time, LEAST(running::DOUBLE PRECISION / maxw, 1.0) AS busy_share
-    FROM samples
-    WHERE readable
-    AND   maxw > 0
-    AND   running IS NOT NULL
-)
+WITH " + DarlingPgAutovacuumWorkersReader.BusyShareCtes + @"
 SELECT " + WindowTiles.LocalHourSql + @" AS local_hour,
        MAX(busy_share) AS peak_busy_share,
        AVG(busy_share) AS avg_busy_share,
