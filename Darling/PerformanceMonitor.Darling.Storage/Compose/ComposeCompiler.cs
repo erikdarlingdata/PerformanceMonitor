@@ -399,7 +399,7 @@ public static class ComposeCompiler
                    targets. Every other service statement stays, as it does in get_pg_top_queries. The window and server scope push
                    into this subquery, so the anti-join runs over the window's rows only. */
                 return $"(SELECT * FROM {PgSchemaGenerator.CollectSchema}.{sourceTable} "
-                    + $"WHERE {PerformanceMonitor.Collectors.PgWaitSamplingCollector.NotSamplerSleepOnStats})";
+                    + $"WHERE {PerformanceMonitor.Collectors.PgWaitSamplingCollector.NotSamplerSleepOnStats(sourceTable)})";
             }
 
             return string.Equals(sourceTable, "memory_grant_stats", StringComparison.Ordinal)

@@ -42,11 +42,8 @@ FROM generate_series(0, 287) s, generate_series(1, 2000) q");
         await Exec("ANALYZE pg_statement_stats; ANALYZE pg_statement_text");
         var filter = a("AND   NOT ({IsServiceStatementSql} AND");
         var sql = DarlingPgStatementReader.PgTopQueriesSql;
-        var marker = "AND   NOT (coalesce(bool_and(";
-        var at = sql.IndexOf(marker, StringComparison.Ordinal);
-        Assert.True(at > 0, "marker");
-        var eol = sql.IndexOf('\n', at);
-        var oldSql = sql.Remove(at, eol - at + 1);
+        var oldSql = System.Text.RegularExpressions.Regex.Replace(sql, @"AND   NOT EXISTS \(SELECT 1 FROM collect\.pg_statement_text AS slp[^\n]*?database_id\)\)\)\)", "");
+        Assert.NotEqual(sql, oldSql);
         var sb = new StringBuilder();
         foreach (var (label, text) in new[] { ("old", oldSql), ("new", sql), ("old", oldSql), ("new", sql) })
         {
