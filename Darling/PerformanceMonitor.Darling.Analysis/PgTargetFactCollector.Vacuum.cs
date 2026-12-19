@@ -81,7 +81,12 @@ LIMIT $5";
     /// counts), or the table holds rows (<c>live_tuples &gt; 0</c>) and has neither a <c>last_analyze</c> nor a
     /// <c>last_autoanalyze</c>. The run logic is the backlog's: <c>trailing_samples_past_line</c> counts stale
     /// samples with no clear sample after them, so one clear hour resets it, and the table must have
-    /// <c>$4</c> of them. The table's newest sample must be its database's newest pass: a table that was analyzed
+    /// <c>$4</c> of them. A run also ends at an analyze (#12135): the collector stores only tables with pending
+    /// work, so the clear sample after an analyze is often never stored, and a busy table that crosses the line
+    /// every hour while autoanalyze keeps up would count as one long run. The newest of <c>last_analyze</c> and
+    /// <c>last_autoanalyze</c> advancing between two stored samples of the table, or the table missing from a
+    /// capture of its database in between (it had nothing pending), ends the run, which then starts at the first
+    /// stale sample after that. A never-analyzed table has no stamp and keeps the clear-sample rule. The table's newest sample must be its database's newest pass: a table that was analyzed
     /// and went quiet writes no row at all (the collector stores only tables with pending work), so without that
     /// check its last stale row would read as stale for the rest of the window. Ranked by modifications past the
     /// threshold (<c>mods_past_threshold</c>), never-analyzed tables after the ones with an excess, <c>$5</c> rows.
@@ -93,6 +98,7 @@ WITH samples AS (
         database_name, schema_name, table_name, collection_time,
         live_tuples, mods_since_analyze, analyze_threshold,
         autovacuum_disabled, total_bytes, last_analyze, last_autoanalyze,
+        GREATEST(last_analyze, last_autoanalyze) AS analyzed_at,
         COALESCE(analyze_threshold >= 0 AND mods_since_analyze > analyze_threshold, FALSE) AS past_line,
         COALESCE(live_tuples > 0 AND last_analyze IS NULL AND last_autoanalyze IS NULL, FALSE) AS never_analyzed
     FROM pg_autovacuum_stats
@@ -100,27 +106,65 @@ WITH samples AS (
     AND   collection_time >= $2
     AND   collection_time <= $3
 ),
+captures AS (
+    SELECT
+        database_name, collection_time,
+        LAG(collection_time) OVER (PARTITION BY database_name ORDER BY collection_time) AS prev_capture_time
+    FROM (SELECT DISTINCT database_name, collection_time FROM samples) AS d
+),
+stepped AS (
+    SELECT
+        s.*,
+        c.prev_capture_time,
+        LAG(s.collection_time) OVER per_table_ordered AS prev_sample_time,
+        LAG(s.analyzed_at) OVER per_table_ordered AS prev_analyzed_at
+    FROM samples AS s
+    JOIN captures AS c
+        ON  c.database_name IS NOT DISTINCT FROM s.database_name
+        AND c.collection_time = s.collection_time
+    WINDOW per_table_ordered AS (
+        PARTITION BY s.database_name, s.schema_name, s.table_name ORDER BY s.collection_time)
+),
 marked AS (
     SELECT
         s.*,
         (s.past_line OR s.never_analyzed) AS stale,
+        /* #12135: the collector stores only tables with pending work, so the clear sample that would end a run is
+           often never stored. A run also ends where an analyze happened between two stored samples of the table
+           (the newest stamp advanced), or where the table was absent from a capture of its database in between
+           (nothing pending then: analyzed or reset). The run starts at the first stale sample after that break.
+           A never-analyzed table has no stamp to advance and keeps the clear-sample rule. */
+        COALESCE(
+            s.prev_sample_time IS NOT NULL
+            AND (s.prev_sample_time < s.prev_capture_time
+                 OR (s.analyzed_at IS NOT NULL AND s.analyzed_at > COALESCE(s.prev_analyzed_at, '-infinity'::timestamp))),
+            FALSE) AS run_break,
         COUNT(*) OVER per_table AS samples_in_window,
         MAX(CASE WHEN NOT (s.past_line OR s.never_analyzed) THEN s.collection_time END) OVER per_table AS last_clear_time,
         MAX(s.collection_time) OVER per_db AS database_newest
-    FROM samples AS s
+    FROM stepped AS s
     WINDOW
         per_table AS (PARTITION BY s.database_name, s.schema_name, s.table_name),
         per_db AS (PARTITION BY s.database_name)
 ),
-runs AS (
+broken AS (
     SELECT
         m.*,
-        COUNT(*) FILTER (WHERE m.stale AND (m.last_clear_time IS NULL OR m.collection_time > m.last_clear_time))
-            OVER per_table AS trailing_samples_past_line,
-        MIN(m.collection_time) FILTER (WHERE m.stale AND (m.last_clear_time IS NULL OR m.collection_time > m.last_clear_time))
-            OVER per_table AS run_started_at
+        MAX(CASE WHEN m.run_break THEN m.collection_time END) OVER per_table AS last_break_time
     FROM marked AS m
     WINDOW per_table AS (PARTITION BY m.database_name, m.schema_name, m.table_name)
+),
+runs AS (
+    SELECT
+        b.*,
+        COUNT(*) FILTER (WHERE b.stale AND (b.last_clear_time IS NULL OR b.collection_time > b.last_clear_time)
+                         AND (b.last_break_time IS NULL OR b.collection_time >= b.last_break_time))
+            OVER per_table AS trailing_samples_past_line,
+        MIN(b.collection_time) FILTER (WHERE b.stale AND (b.last_clear_time IS NULL OR b.collection_time > b.last_clear_time)
+                         AND (b.last_break_time IS NULL OR b.collection_time >= b.last_break_time))
+            OVER per_table AS run_started_at
+    FROM broken AS b
+    WINDOW per_table AS (PARTITION BY b.database_name, b.schema_name, b.table_name)
 ),
 latest AS (
     SELECT DISTINCT ON (database_name, schema_name, table_name) *
