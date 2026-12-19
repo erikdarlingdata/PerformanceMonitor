@@ -126,7 +126,7 @@ public static class FleetCpuProvenance
         }
 
         /* #12100: the self-hosted source, after the two that existed, so no target that had one of them changes arm. */
-        if (false && hostCpuPercent.HasValue && isPostgres)
+        if (hostCpuPercent.HasValue && isPostgres)
         {
             return FleetCpuSource.HostStats;
         }
