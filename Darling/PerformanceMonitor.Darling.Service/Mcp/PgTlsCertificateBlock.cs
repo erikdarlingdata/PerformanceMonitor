@@ -19,8 +19,8 @@ namespace PerformanceMonitor.Darling.Service.Mcp;
 /// <summary>
 /// #12189: the <c>tls_certificate</c> block of <c>get_pg_server_config</c>, the TLS certificate the target last presented to the collector, read from
 /// <c>config.pg_server_certificate</c>. <c>status</c> is <c>ok</c>, <c>stale</c> (the newest certificate was seen more than two days ago, so it may
-/// no longer be the one the server presents), <c>not_collected</c> (the server is reached without TLS, or with a verifying SSL Mode whose certificate
-/// Npgsql does not expose, and <c>reason</c> says which) or <c>unavailable</c> (nothing recorded yet).
+/// no longer be the one the server presents), <c>not_collected</c> (the server is reached without TLS) or <c>unavailable</c> (nothing recorded yet, a server whose connection
+/// verifies the certificate is probed once a day). <c>expiry</c> is <c>not_yet_valid</c> when the start date is ahead.
 /// </summary>
 internal static class PgTlsCertificateBlock
 {
@@ -52,10 +52,11 @@ internal static class PgTlsCertificateBlock
 
         if (row.State != PgServerCertificateTable.StatePresented || row.NotAfterUtc is not { } notAfter)
         {
+            /* A row of an earlier build that wrote not_exposed. A server whose connection verifies the certificate is probed once a day now. */
             return new
             {
-                status = "not_collected",
-                reason = "the connection verifies the server certificate (SSL Mode VerifyCA or VerifyFull), and Npgsql does not hand a verifying handshake's certificate to the collector",
+                status = "unavailable",
+                reason = "no certificate has been captured yet: a server whose connection verifies the certificate (SSL Mode VerifyCA, VerifyFull, or a Root Certificate) is probed once a day with a separate TLS handshake that sends no credentials",
                 seen_at = Stamp(row.SeenUtc),
             };
         }
@@ -65,14 +66,18 @@ internal static class PgTlsCertificateBlock
         var stale = (nowUtc - row.SeenUtc).TotalHours > PgTargetScorer.TlsCertStaleHours;
         var days = expired ? (int)Math.Floor(remaining.TotalDays) : (int)Math.Ceiling(remaining.TotalDays);
         /* Not the severity words: the census of severity literals keeps those for the band canon. The names say the window instead. */
-        var level = expired ? "expired"
+        var notYetValid = row.NotBeforeUtc is { } start && start > nowUtc;
+        var level = notYetValid ? "not_yet_valid"
+            : expired ? "expired"
             : remaining.TotalDays <= PgTargetScorer.TlsCertCriticalDays ? "within_7_days"
             : remaining.TotalDays <= PgTargetScorer.TlsCertWarnDays ? "within_30_days" : "more_than_30_days";
         return new
         {
             status = stale ? "stale" : "ok",
-            reason = stale ? "the certificate was last seen more than two days ago, so the server may present another one now" : null,
+            reason = stale ? "the certificate was last seen more than two days ago, so the server may present another one now"
+                : notYetValid ? "the certificate's start date (not_before) is still ahead, so clients that verify it fail to connect until then" : null,
             expiry = level,
+            not_yet_valid = notYetValid,
             days_left = days,
             not_after = Stamp(notAfter),
             not_before = row.NotBeforeUtc is { } notBefore ? Stamp(notBefore) : null,

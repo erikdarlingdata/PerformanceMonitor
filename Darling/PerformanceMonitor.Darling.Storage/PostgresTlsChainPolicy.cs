@@ -138,7 +138,17 @@ public static class PostgresTlsChainPolicy
                 var inner = validation;
                 options.RemoteCertificateValidationCallback = (sender, certificate, chain, errors) =>
                 {
-                    PostgresServerCertificateObserver.Record(settings.Host, settings.Port, certificate);
+                    /* The capture is best effort and the verdict is the callback's own: a certificate that cannot be copied or read (one SslStream
+                       already disposed, a handle that will not parse) must not turn an accepted Prefer or Require handshake into a failed one. */
+                    try
+                    {
+                        PostgresServerCertificateObserver.Record(settings.Host, settings.Port, certificate);
+                    }
+                    catch (System.Exception ex) when (ex is not System.OperationCanceledException)
+                    {
+                        System.Diagnostics.Debug.WriteLine($"TLS certificate capture failed and was skipped (#12189): {ex.GetType().Name}: {ex.Message}");
+                    }
+
                     return inner(sender, certificate, chain, errors);
                 };
             }
@@ -327,8 +337,9 @@ public static class PostgresTlsChainPolicy
 /// <summary>
 /// #12189: the leaf certificate a monitored PostgreSQL server presented at the newest TLS handshake this process made to it, keyed by host and
 /// port. <see cref="PostgresTlsChainPolicy"/> records it from the validation callback of a handshake that accepts every chain (SSL Mode Prefer
-/// and Require), so it is kept when chain validation would fail and the open still goes on. A verifying mode (VerifyCA, VerifyFull) is not
-/// recorded: Npgsql refuses a replaced validation callback there and gives the handshake's certificate to nothing else.
+/// and Require), so it is kept when chain validation would fail and the open still goes on. A verifying mode (VerifyCA, VerifyFull) or a Root
+/// Certificate is not recorded here: Npgsql refuses a replaced validation callback there and gives the handshake's certificate to nothing else, so the
+/// service probes those servers once a day instead.
 /// </summary>
 #if PM_EXPORTER_LINKED_POLICY
 internal static class PostgresServerCertificateObserver
@@ -342,22 +353,40 @@ public static class PostgresServerCertificateObserver
 
     private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, Snapshot> Seen = new(System.StringComparer.OrdinalIgnoreCase);
 
+    /* Servers whose newest connection this process opened without TLS (SSL Mode Prefer or Allow, and the server did not offer it). Set by NotePlaintext, cleared by Record. */
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, System.DateTime> Plain = new(System.StringComparer.OrdinalIgnoreCase);
+
     private static string Key(string? host, int port) => $"{host}:{port}";
 
     internal static void Record(string? host, int port, X509Certificate? certificate)
     {
-        if (certificate is null)
+        if (Read(certificate) is not { } snapshot)
         {
             return;
         }
 
-        /* The callback's certificate is SslStream's own object: this reads it and keeps nothing of it but text and dates. */
+        var key = Key(host, port);
+        Seen[key] = snapshot;
+        Plain.TryRemove(key, out _);
+    }
+
+    /// <summary>
+    /// What <paramref name="certificate"/> says, or null for none. The callback's certificate is SslStream's own object: this reads it and keeps nothing
+    /// of it but text and dates. Public for the once-a-day probe of a server whose handshake the connection does not expose (#12189).
+    /// </summary>
+    public static Snapshot? Read(X509Certificate? certificate)
+    {
+        if (certificate is null)
+        {
+            return null;
+        }
+
         var leaf = certificate as X509Certificate2;
         var copy = leaf is null ? new X509Certificate2(certificate) : null;
         try
         {
             var read = leaf ?? copy!;
-            Seen[Key(host, port)] = new Snapshot(
+            return new Snapshot(
                 read.NotBefore.ToUniversalTime(), read.NotAfter.ToUniversalTime(), read.Subject, read.Issuer, read.Thumbprint, System.DateTime.UtcNow);
         }
         finally
@@ -366,9 +395,27 @@ public static class PostgresServerCertificateObserver
         }
     }
 
+    /// <summary>
+    /// A connection to <paramref name="host"/> and <paramref name="port"/> opened without TLS: forgets the certificate recorded for it, so a server that
+    /// stopped offering TLS stops showing the certificate it used to (#12189).
+    /// </summary>
+    public static void NotePlaintext(string? host, int port)
+    {
+        var key = Key(host, port);
+        Seen.TryRemove(key, out _);
+        Plain[key] = System.DateTime.UtcNow;
+    }
+
+    /// <summary>Whether the newest connection this process opened to <paramref name="host"/> and <paramref name="port"/> used no TLS.</summary>
+    public static bool WasPlaintext(string? host, int port) => Plain.ContainsKey(Key(host, port));
+
     /// <summary>The newest certificate recorded for <paramref name="host"/> and <paramref name="port"/>, or null when this process has seen none.</summary>
     public static Snapshot? Get(string? host, int port) => Seen.TryGetValue(Key(host, port), out var snapshot) ? snapshot : null;
 
     /// <summary>Forgets every recorded certificate (a test seam).</summary>
-    internal static void Clear() => Seen.Clear();
+    internal static void Clear()
+    {
+        Seen.Clear();
+        Plain.Clear();
+    }
 }

@@ -74,6 +74,17 @@ public static partial class PgTargetAdvice
                 Remediation: Fix);
         }
 
+        if ((KnobMeta(fact, PgTargetScorer.TlsCertNotYetValidKey) ?? 0) > 0)
+        {
+            var starts = KnobMeta(fact, PgTargetScorer.TlsCertNotBeforeUnixKey) is { } beforeUnix
+                ? System.DateTimeOffset.FromUnixTimeSeconds((long)beforeUnix).UtcDateTime.ToString("u", System.Globalization.CultureInfo.InvariantCulture)
+                : "a later date";
+            return new AdviceBlock(
+                Headline: $"The server's TLS certificate is not valid yet (it starts {starts})",
+                Investigation: $"The certificate the server presents to the collector has a start date of {starts}, which is still ahead. Every client that verifies the certificate refuses it until then, so those connections fail now, which is why this grades critical whatever the end date says. The usual causes are a server or CA clock that is behind, or a certificate issued with a future start.",
+                Remediation: "Check the clock on the PostgreSQL host and on the certificate authority, and correct it if it is behind. If the clocks are right, issue a certificate whose start date has passed, install it where ssl_cert_file points, and reload the server (pg_ctl reload, or SELECT pg_reload_conf()).");
+        }
+
         var days = fact.Value;
         var when = KnobMeta(fact, PgTargetScorer.TlsCertNotAfterUnixKey) is { } unix
             ? System.DateTimeOffset.FromUnixTimeSeconds((long)unix).UtcDateTime.ToString("u", System.Globalization.CultureInfo.InvariantCulture)

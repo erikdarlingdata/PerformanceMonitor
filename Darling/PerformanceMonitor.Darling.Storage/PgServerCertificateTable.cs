@@ -29,10 +29,10 @@ public static class PgServerCertificateTable
     /// <summary>A certificate was captured at a TLS handshake: the date and name columns are set.</summary>
     public const string StatePresented = "presented";
 
-    /// <summary>The connection verifies the server certificate (SSL Mode VerifyCA or VerifyFull), and Npgsql does not hand a verifying handshake's certificate to the product.</summary>
+    /// <summary>Written by the first build of this table for a verifying SSL Mode, before the daily probe replaced it. No build writes it now, and the check constraint still accepts it.</summary>
     public const string StateNotExposed = "not_exposed";
 
-    /// <summary>The server was reached without TLS (SSL Mode Prefer, and the server did not offer it).</summary>
+    /// <summary>The server was reached without TLS (SSL Mode Disable, or Prefer and Allow when the server did not offer it).</summary>
     public const string StateNone = "none";
 
     /// <summary>The rung's script.</summary>

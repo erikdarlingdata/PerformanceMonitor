@@ -101,6 +101,12 @@ public static partial class PgTargetScorer
     /// <summary>Metadata key: 1 when the certificate was last seen more than <see cref="TlsCertStaleHours"/> before the end of the window (#12189).</summary>
     public const string TlsCertStaleKey = "stale";
 
+    /// <summary>Metadata key: 1 when the certificate's <c>NotBefore</c> is after the end of the window, so connections that verify it fail until then (#12189).</summary>
+    public const string TlsCertNotYetValidKey = "not_yet_valid";
+
+    /// <summary>Metadata key: the certificate's <c>NotBefore</c> as Unix seconds (#12189).</summary>
+    public const string TlsCertNotBeforeUnixKey = "not_before_unix";
+
     /* unmeasured: chosen, not measured. The bars the listener certificate alert uses (DarlingWebTls.ExpiryWarningDays), so a target's certificate
        and Darling's own read the same: a warning at 30 days or fewer, critical at 7 or fewer and once expired. */
     public const double TlsCertWarnDays = 30.0;
@@ -113,13 +119,15 @@ public static partial class PgTargetScorer
     public const double TlsCertStaleHours = 48.0;
 
     /// <summary>
-    /// <c>PG_TLS_CERT_EXPIRY</c> (#12189): 0 beyond <see cref="TlsCertWarnDays"/> or when the reading is stale, 0.6 from the warning bar, 1.0 from
+    /// <c>PG_TLS_CERT_EXPIRY</c> (#12189): 0 beyond <see cref="TlsCertWarnDays"/> or when the reading is stale, 1.0 when <c>NotBefore</c> is still ahead, 0.6 from the warning bar, 1.0 from
     /// <see cref="TlsCertCriticalDays"/> and once expired. Stamps <c>threshold_lineage = 0</c>, both bars are chosen.
     /// </summary>
     private static double ScoreTlsCertificateExpiry(Fact fact)
     {
         fact.Metadata["threshold_lineage"] = 0;
         if (double.IsNaN(fact.Value) || (fact.Metadata.TryGetValue(TlsCertStaleKey, out var stale) && stale > 0)) return 0.0;
+        /* A certificate that starts in the future is refused by every client that verifies it until then: critical, whatever its NotAfter says. */
+        if (fact.Metadata.TryGetValue(TlsCertNotYetValidKey, out var notYetValid) && notYetValid > 0) return 1.0;
         if (fact.Value <= TlsCertCriticalDays) return 1.0;
         return fact.Value <= TlsCertWarnDays ? 0.6 : 0.0;
     }

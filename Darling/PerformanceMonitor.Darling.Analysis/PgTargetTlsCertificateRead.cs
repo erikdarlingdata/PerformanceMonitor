@@ -21,8 +21,8 @@ public sealed partial class PgTargetFactCollector
     /// (negative once it is past <c>NotAfter</c>), read from <c>config.pg_server_certificate</c> against the end of the window. Emitted whenever a
     /// certificate was captured, so <c>get_analysis_facts</c> shows it, and the scorer decides whether it is a finding. <c>not_after_unix</c> and
     /// <c>seen_age_hours</c> ride on the fact, and <c>stale</c> is 1 when the certificate was last seen more than
-    /// <see cref="PgTargetScorer.TlsCertStaleHours"/> hours before the end of the window. A server reached without TLS, or with a verifying SSL
-    /// Mode whose certificate Npgsql does not expose, has no certificate and gets no fact.
+    /// <see cref="PgTargetScorer.TlsCertStaleHours"/> hours before the end of the window. A server reached without TLS has no certificate and gets no fact. <c>not_yet_valid</c> is 1 when
+    /// <c>NotBefore</c> is after the end of the window.
     /// </summary>
     private async Task ReadTlsCertificateFactAsync(AnalysisContext context, List<Fact> facts)
     {
@@ -46,6 +46,12 @@ public sealed partial class PgTargetFactCollector
             var ageHours = Math.Max(0, (now - row.SeenUtc).TotalHours);
             fact.Metadata[PgTargetScorer.TlsCertNotAfterUnixKey] = new DateTimeOffset(notAfter, TimeSpan.Zero).ToUnixTimeSeconds();
             fact.Metadata[PgTargetScorer.TlsCertSeenAgeHoursKey] = ageHours;
+            if (row.NotBeforeUtc is { } notBefore)
+            {
+                fact.Metadata[PgTargetScorer.TlsCertNotBeforeUnixKey] = new DateTimeOffset(notBefore, TimeSpan.Zero).ToUnixTimeSeconds();
+                fact.Metadata[PgTargetScorer.TlsCertNotYetValidKey] = notBefore > now ? 1 : 0;
+            }
+
             fact.Metadata[PgTargetScorer.TlsCertStaleKey] = ageHours > PgTargetScorer.TlsCertStaleHours ? 1 : 0;
             facts.Add(fact);
         }
