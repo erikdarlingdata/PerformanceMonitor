@@ -42,7 +42,7 @@ FROM generate_series(0, 287) s, generate_series(1, 2000) q");
         await Exec("ANALYZE pg_statement_stats; ANALYZE pg_statement_text");
         var filter = a("AND   NOT ({IsServiceStatementSql} AND");
         var sql = DarlingPgStatementReader.PgTopQueriesSql;
-        var marker = "            AND   NOT (coalesce(bool_and(";
+        var marker = "AND   NOT (coalesce(bool_and(";
         var at = sql.IndexOf(marker, StringComparison.Ordinal);
         Assert.True(at > 0, "marker");
         var eol = sql.IndexOf('\n', at);
