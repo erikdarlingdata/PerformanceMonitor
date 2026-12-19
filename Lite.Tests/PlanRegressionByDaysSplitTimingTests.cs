@@ -1,0 +1,257 @@
+/*
+ * Copyright (c) 2026 Erik Darling, Darling Data LLC
+ *
+ * This file is part of the SQL Server Performance Monitor Lite.
+ *
+ * Licensed under the MIT License. See LICENSE file in the project root for full license information.
+ */
+
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
+using System.Linq;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using System.Threading.Tasks;
+using DuckDB.NET.Data;
+using PerformanceMonitor.Analysis;
+using PerformanceMonitorLite.Analysis;
+using PerformanceMonitorLite.Database;
+using PerformanceMonitorLite.Services;
+using Xunit;
+
+namespace Lite.Tests;
+
+/// <summary>
+/// #9994: the time of a compare's read by day split into its parts, on a store seeded to the shape of a busy server's Query Store: about
+/// <c>PM_QS_KEYS</c> plan keys (default 46,600), each active in 6 hours of a day, so about 280,000 intervals and 600,000 snapshots a day, over
+/// <c>PM_QS_DAYS</c> days (default 18) with <c>PM_QS_HOT_HOURS</c> hours (default 6) still in the hot table. The read is the compare of the last 24
+/// hours against the last 48 hours. The cheap plan of a flagged query runs through the day before the last and the costly plan from that day on, so
+/// both plans are in a 24 or 48 hour window and the compare has candidates. The timing fact runs only when <c>PM_TIMING_HARNESS</c> is <c>1</c>. <c>PM_QS_DIR</c> keeps the seeded store between runs, so each run is a fresh
+/// process over the same store; <c>PM_RUNS</c> is the tries in one process (default 5), <c>PM_QS_MODE</c> is <c>before</c> (the day files built from the hot rows are moved aside and the read does not build) or <c>after</c> (they are built first and kept).
+/// </summary>
+[Collection("timing")]
+public sealed class PlanRegressionByDaysSplitTimingTests : IDisposable
+{
+    private const int ServerId = 9994;
+    private const string ServerName = "SplitSrv";
+    private readonly string? _keepDir;
+    private readonly string _tempDir;
+    private DuckDbInitializer? _store;
+
+    public PlanRegressionByDaysSplitTimingTests()
+    {
+        _keepDir = Environment.GetEnvironmentVariable("PM_QS_DIR");
+        _tempDir = !string.IsNullOrEmpty(_keepDir) ? _keepDir : Path.Combine(Path.GetTempPath(), "LiteSplit_" + Guid.NewGuid().ToString("N")[..8]);
+        Directory.CreateDirectory(Path.Combine(_tempDir, "archive"));
+    }
+
+    private void RestoreHidden(DuckDbInitializer store)
+    {
+        var hiddenDir = Path.Combine(_tempDir, "hidden_day_files");
+        if (!Directory.Exists(hiddenDir) || string.IsNullOrEmpty(store.ArchivePath)) return;
+        foreach (var file in Directory.GetFiles(hiddenDir)) File.Move(file, Path.Combine(QueryStoreDayFiles.FolderFor(store.ArchivePath), Path.GetFileName(file)), true);
+    }
+
+    public void Dispose()
+    {
+        if (_store is not null) RestoreHidden(_store);
+        _store?.Dispose();
+        try
+        {
+            if (string.IsNullOrEmpty(_keepDir) && Directory.Exists(_tempDir)) Directory.Delete(_tempDir, recursive: true);
+        }
+        catch
+        {
+            /* best-effort cleanup */
+        }
+    }
+
+    private static int EnvInt(string name, int fallback) =>
+        int.TryParse(Environment.GetEnvironmentVariable(name), out var n) && n >= 0 ? n : fallback;
+
+    private static void Keep(string line)
+    {
+        Console.WriteLine("KEEP: " + line);
+        var path = Environment.GetEnvironmentVariable("PM_TIMING_OUT");
+        if (!string.IsNullOrEmpty(path)) File.AppendAllText(path, "KEEP: " + line + "\n");
+    }
+
+    private static async Task ExecuteAsync(DuckDBConnection connection, string sql)
+    {
+        using var cmd = connection.CreateCommand();
+        cmd.CommandText = sql;
+        await cmd.ExecuteNonQueryAsync(TestContext.Current.CancellationToken);
+    }
+
+    private static string Ts(DateTime t) => t.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture);
+
+    /// <summary>The seed's end (its clock when it ran), kept beside the store so every run over the kept store reads the same windows.</summary>
+    private async Task<DateTime> SeedAsync(int days, int keys, int hotHours)
+    {
+        var nowFile = Path.Combine(_tempDir, "seed-now.txt");
+        var storePath = Path.Combine(_tempDir, "test.duckdb");
+        if (!string.IsNullOrEmpty(_keepDir) && File.Exists(storePath) && File.Exists(nowFile))
+        {
+            _store = new DuckDbInitializer(storePath);
+            await _store.InitializeAsync();
+            await _store.CreateArchiveViewsAsync();
+            return DateTime.ParseExact(File.ReadAllText(nowFile).Trim(), "yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture);
+        }
+
+        _store = new DuckDbInitializer(storePath);
+        await _store.InitializeFromTemplateAsync();
+        var raw = DateTime.UtcNow;
+        var now = new DateTime(raw.Ticks - (raw.Ticks % TimeSpan.TicksPerSecond), DateTimeKind.Unspecified);
+        File.WriteAllText(nowFile, Ts(now));
+        var firstDay = now.Date.AddDays(-(days - 1));
+        var dataEnd = Ts(now.AddMinutes(-10));
+        var archiveEnd = Ts(now.AddHours(-hotHours));
+        var archive = Path.Combine(_tempDir, "archive");
+        for (var d = 0; d < days; d++)
+        {
+            var day = firstDay.AddDays(d);
+            var dayText = Ts(day);
+            using var readLock = _store.AcquireReadLock();
+            using var connection = _store.CreateConnection();
+            await connection.OpenAsync(TestContext.Current.CancellationToken);
+            await ExecuteAsync(connection, InsertSql(d, days, dayText, keys, dataEnd));
+            var file = Path.Combine(archive, day.ToString("yyyyMMdd", CultureInfo.InvariantCulture) + "_query_store_stats.parquet").Replace('\\', '/');
+            await ExecuteAsync(connection, $"COPY (SELECT * FROM {LiteTextDimensions.HotSource("query_store_stats")} WHERE collection_time <= TIMESTAMP '{archiveEnd}') TO '{file}' ({ParquetCompaction.ArchiveCopyOptions})");
+            await ExecuteAsync(connection, $"DELETE FROM query_store_stats WHERE collection_time <= TIMESTAMP '{archiveEnd}'");
+        }
+
+        await _store.CreateArchiveViewsAsync();
+        await QueryStoreIntervalNewest.RefreshAsync(_store, TimeSpan.FromSeconds(120), null, TestContext.Current.CancellationToken);
+        var reconcile = await QueryStoreDerivedFiles.ReconcileAsync(_store.ArchivePath, null, TestContext.Current.CancellationToken);
+        var drop = EnvInt("PM_QS_DROP_DAY_FILES", 0);
+        foreach (var (day, path) in QueryStoreDayFiles.CurrentDays(_store.ArchivePath!).OrderByDescending(x => x.Day).Take(drop).ToList())
+        {
+            File.Delete(path);
+            Keep($"dropped the day file of {day}");
+        }
+
+        Keep($"seed: {days} days, {keys} keys, hot hours {hotHours}, archive files {Directory.GetFiles(archive, "*.parquet").Length}, day files {QueryStoreDayFiles.CurrentDays(_store.ArchivePath!).Count}");
+        _ = reconcile;
+        return now;
+    }
+
+    /// <summary>One plan key (p) is active in 6 hours of a day, and a key-hour has about 2.2 snapshots. A tenth of a percent of queries cost far more in the last two days.</summary>
+    private static string InsertSql(int d, int days, string dayText, int keys, string dataEnd) => $@"INSERT INTO query_store_stats
+    (collection_id, collection_time, server_id, server_name, database_name, query_id, plan_id, execution_type_desc,
+     first_execution_time, last_execution_time, interval_end_time_utc, runtime_stats_interval_id, query_text, query_hash,
+     execution_count, avg_cpu_time_us, avg_duration_us, avg_logical_io_reads, query_plan_hash, is_forced_plan, force_failure_count)
+SELECT CAST({d} AS BIGINT) * 1000000000 + (h * 4 + c) * 10000000 + p, ts, {ServerId}, '{ServerName}', 'Db' || (p % 5), p // 3 + 1, p + 1, 'Regular',
+       date_trunc('hour', ts), ts - to_minutes((p * 13 + c) % 14), date_trunc('hour', ts) + INTERVAL 1 HOUR,
+       CAST(epoch(date_trunc('hour', ts)) // 3600 AS BIGINT),
+       'SELECT o.OrderId FROM dbo.Orders AS o WHERE o.Q = ' || (p // 3 + 1) || ' /* ' || repeat('x', 60) || ' */',
+       '0xQH' || (p // 3 + 1),
+       CASE WHEN ((p // 3 + 1) % 250 = 0 AND p % 3 = 2 AND {d} >= {days - 2}) THEN 5000 ELSE 20 + ((p * 7) % 200) * (1 + c % 4) END,
+       1000 + (p * 31) % 900 + CASE WHEN ((p // 3 + 1) % 250 = 0 AND p % 3 = 2 AND {d} >= {days - 2}) THEN 5000 ELSE 0 END,
+       2000 + (p * 37) % 3000, 100 + (p % 40), '0xPLAN' || p, false, 0
+FROM (SELECT p, h, c, TIMESTAMP '{dayText}' + to_hours(h) + to_minutes(c * 15) AS ts
+      FROM range(0, {keys}) AS pp(p) CROSS JOIN range(0, 24) AS hh(h) CROSS JOIN range(0, 4) AS cc(c)
+      WHERE ((p * 7 + h * 13 + {d}) % 24) < 6 AND (c = (p + h) % 4 OR ((p + c) % 5) < 2)
+      AND NOT ((p // 3 + 1) % 250 = 0 AND ((p % 3 = 0 AND {d} >= {days - 1}) OR (p % 3 = 1) OR (p % 3 = 2 AND {d} < {days - 2})))) s
+WHERE ts <= TIMESTAMP '{dataEnd}'";
+
+    private static AnalysisContext Context(DateTime end, int hours) => new()
+    {
+        ServerId = ServerId,
+        ServerName = ServerName,
+        TimeRangeStart = end.AddHours(-hours),
+        TimeRangeEnd = end,
+    };
+
+    private static string Hash(IEnumerable<object> rows)
+    {
+        var text = string.Join("\n", rows.Select(r => JsonSerializer.Serialize(r)));
+        return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(text)))[..16] + "/" + rows.Count();
+    }
+
+    private static long Median(List<long> values) => values.OrderBy(v => v).ElementAt(values.Count / 2);
+
+    private sealed record Answer(List<string> Rows, int DaysFromFiles, int DaysAsIntervals, long Ms);
+
+    /// <summary>The compare's pair read of the last 24 and 48 hours, then each window's rows, from one collector: the first call of a process when the store was just opened.</summary>
+    private static async Task<Answer> ReadAsync(DuckDbInitializer store, DateTime now, Action<DuckDbFactCollector> configure)
+    {
+        var token = TestContext.Current.CancellationToken;
+        var first = Context(now, 24);
+        var second = Context(now, 48);
+        var collector = new DuckDbFactCollector(store) { CostKeep = new PlanRegressionCostKeep() };
+        configure(collector);
+        var started = System.Diagnostics.Stopwatch.GetTimestamp();
+        Assert.True(await collector.ReadPlanRegressionCostForBothAsync(first, second));
+        var ms = (long)System.Diagnostics.Stopwatch.GetElapsedTime(started).TotalMilliseconds;
+        var days = collector.PlanRegressionDaysForTests;
+        var rows = new List<string>();
+        foreach (var context in new[] { first, second })
+        {
+            var plan = await store.PlanArchiveReadAsync("query_store_stats", "last_execution_time", context.TimeRangeStart.AddDays(-15), token);
+            var (read, _) = await collector.ReadPlanRegressionCostAsync(context, plan);
+            rows.Add("window " + context.TimeRangeStart.ToString("o", CultureInfo.InvariantCulture));
+            rows.AddRange(read.Select(r => JsonSerializer.Serialize((object)r)));
+        }
+
+        return new Answer(rows, days.FromFiles, days.AsIntervals, ms);
+    }
+
+    private static string Hash(List<string> rows) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(string.Join("\n", rows))))[..16] + "/" + rows.Count;
+
+    private static bool IsHotFile(string path) => Path.GetFileName(path).Split('.').Length == 5;
+
+    /// <summary>
+    /// #9994: on a seed whose flagged queries have both a cheap and a costly plan inside a 24 or 48 hour window (the compare has candidates), the read
+    /// by day with the files built from the hot rows returns the rows of the read of the days as intervals and of the keyed read, row for row, for both windows.
+    /// </summary>
+    [Fact]
+    public async Task TheReadByDayWithHotDayFilesBuilt_OnASeedWithCandidates_GivesTheRowsOfTheIntervalReadAndOfTheKeyedRead()
+    {
+        Assert.SkipWhen(!string.IsNullOrEmpty(_keepDir), "PM_QS_DIR keeps a seeded store of another size: this fact seeds its own.");
+        var now = await SeedAsync(days: 8, keys: 1500, hotHours: 150);
+        var store = _store!;
+        var asIntervals = await ReadAsync(store, now, c => c.PlanRegressionHotDayFilesOffForTests = true);
+        Assert.True(asIntervals.Rows.Count > 2, $"the seed has no regression candidates: {asIntervals.Rows.Count - 2} rows in both windows");
+
+        var built = await QueryStoreHotDayFiles.BuildAsync(store, store.ArchivePath!, null, maxDays: 30, waitForGate: true, today: null, TestContext.Current.CancellationToken);
+        Assert.True(built >= 2, $"{built} hot day files were built");
+
+        var fromFiles = await ReadAsync(store, now, _ => { });
+        var keyed = await ReadAsync(store, now, c => c.PlanRegressionByDaysOffForTests = true);
+        Assert.True(fromFiles.DaysFromFiles > asIntervals.DaysFromFiles, $"no day moved to a file: {asIntervals.DaysFromFiles} before, {fromFiles.DaysFromFiles} after");
+        Assert.Equal(asIntervals.Rows, fromFiles.Rows);
+        Assert.Equal(keyed.Rows, fromFiles.Rows);
+    }
+
+    [Fact]
+    public async Task TheReadByDay_OfALargeStore_IsTimedBeforeAndAfterTheHotDayFiles()
+    {
+        Assert.SkipUnless(Environment.GetEnvironmentVariable("PM_TIMING_HARNESS") == "1", "Timing harness: set PM_TIMING_HARNESS=1 to run.");
+        var now = await SeedAsync(EnvInt("PM_QS_DAYS", 18), EnvInt("PM_QS_KEYS", 46_600), EnvInt("PM_QS_HOT_HOURS", 150));
+        var store = _store!;
+        RestoreHidden(store);
+        var folder = QueryStoreDayFiles.FolderFor(store.ArchivePath!);
+        var mode = Environment.GetEnvironmentVariable("PM_QS_MODE") ?? "after";
+        if (mode == "build")
+        {
+            var started = System.Diagnostics.Stopwatch.GetTimestamp();
+            var built = await QueryStoreHotDayFiles.BuildAsync(store, store.ArchivePath!, null, maxDays: 30, waitForGate: true, today: null, TestContext.Current.CancellationToken);
+            Keep($"build: {built} hot day files in {(long)System.Diagnostics.Stopwatch.GetElapsedTime(started).TotalMilliseconds} ms, files {Directory.GetFiles(folder).Count(IsHotFile)}");
+            return;
+        }
+
+        var hiddenDir = Path.Combine(_tempDir, "hidden_day_files");
+        Directory.CreateDirectory(hiddenDir);
+        var before = mode == "before";
+        if (before)
+        {
+            foreach (var hot in Directory.GetFiles(folder, "*.parquet").Where(IsHotFile).ToList()) File.Move(hot, Path.Combine(hiddenDir, Path.GetFileName(hot)), true);
+        }
+
+        var answer = await ReadAsync(store, now, c => c.PlanRegressionHotDayFilesOffForTests = before);
+        Keep(string.Create(CultureInfo.InvariantCulture, $"{mode}: first by-day read {answer.Ms} ms, days {answer.DaysFromFiles} files {answer.DaysAsIntervals} intervals, hot day files {Directory.GetFiles(folder).Count(IsHotFile)}, reply {Hash(answer.Rows)}"));
+    }
+}
