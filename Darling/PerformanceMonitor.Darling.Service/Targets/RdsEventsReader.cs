@@ -63,10 +63,13 @@ public static class RdsEventsReader
     public static readonly TimeSpan RetentionMargin = TimeSpan.FromHours(1);
 
     /// <summary>
-    /// How far before the newest stored event a later read starts again (#12056). AWS can publish an event after a later one, and two
-    /// events can share a millisecond, so the window is re-read and the ingestor skips what it already stored.
+    /// How far before the newest stored event a later read starts again (#12056, #12119). AWS can publish an event after a later one, and two
+    /// events can share a millisecond, so the window is re-read and the ingestor skips what it already stored. A day, the same span a first read
+    /// asks for: an event published more than an hour after a newer stored one was never read at one hour. The start can not come from the time
+    /// of the last read instead, because every stored event is at or before that read, so it would start later than the newest event does.
+    /// The wider window costs no more AWS calls while a source has under a page of events in a day, and one indexed read of a day of stored events.
     /// </summary>
-    public static readonly TimeSpan Overlap = TimeSpan.FromHours(1);
+    public static readonly TimeSpan Overlap = MaxLookback;
 
     /// <summary>The pages one read follows per source. A page holds up to 100 events, so a window of a day never needs more.</summary>
     internal const int MaxPages = 10;

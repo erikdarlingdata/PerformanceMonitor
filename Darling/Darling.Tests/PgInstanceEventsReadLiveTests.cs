@@ -148,6 +148,29 @@ public sealed class PgInstanceEventsReadLiveTests
     }
 
     [Fact]
+    public async Task AnErrorRunStoredBeforeErrorClasses_NamesThatInsteadOfUnclassified()
+    {
+        var cs = ConnectionString;
+        Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to a Postgres connection string to run the live instance events read test.");
+
+        await WithStoreAsync(cs!, async (postgres, connection, ct) =>
+        {
+            await DarlingMcpTestData.ExecAsync(connection, ct, "UPDATE servers SET engine_kind = 'aurora-postgres' WHERE server_id = $1", ServerId);
+
+            /* #12119: the text an ERROR run held before the bracketed class was stored. */
+            await InsertRunAsync(connection, ct, "ERROR", "RDS DescribeEvents failed: Rate exceeded for account 111111111111");
+
+            var answer = Parse(await DarlingMcpPgInstanceEventsTools.GetPgInstanceEvents(postgres, ServerName, cancellationToken: ct));
+
+            Assert.Equal("unavailable", answer.GetProperty("status").GetString());
+            var message = answer.GetProperty("message").GetString()!;
+            Assert.Contains("recorded_before_error_classes", message, StringComparison.Ordinal);
+            Assert.DoesNotContain("unclassified", message, StringComparison.Ordinal);
+            Assert.DoesNotContain("111111111111", message, StringComparison.Ordinal);
+        });
+    }
+
+    [Fact]
     public async Task ARoleWithCloudWatchButNotDescribeEvents_ServesTheSignals_AndPutsThePreconditionInAnEventsNote()
     {
         var cs = ConnectionString;
