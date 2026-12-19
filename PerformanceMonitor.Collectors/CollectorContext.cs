@@ -710,6 +710,14 @@ public sealed class CollectorContext
     public PgLogErrorVerbosity PgLogErrorVerbosity { get; set; }
 
     /// <summary>
+    /// The login the service connects to this PostgreSQL target as (#12086), set by the host for the log collectors from the target's
+    /// connection string. <c>pg_log_events</c> leaves out of the slow-statement family the wait sampler's own sleep statements that
+    /// run under it (<see cref="PgSlowStatementEventParser.IsSamplerSleep"/>). Null (the default) is what a host that never sets it
+    /// leaves, and then only a line that names no user is judged by its statement text.
+    /// </summary>
+    public string? PgMonitoringLogin { get; set; }
+
+    /// <summary>
     /// Set by the stderr reader (#12078) when the entries it read are in the other format than
     /// <see cref="PgLogErrorVerbosity"/> names (<see cref="PgLogEntryAssembler.SawTheOtherFormat"/>), so the host asks the
     /// target for the setting again, at most once in the cache's lifetime, on its next cycle. The setting still decides how

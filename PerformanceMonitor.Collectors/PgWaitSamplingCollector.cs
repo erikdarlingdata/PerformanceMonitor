@@ -244,6 +244,23 @@ WHERE a.pid <> pg_backend_pid()
            AND coalesce(a.backend_type, 'client backend') <> 'client backend')";
 
     /// <summary>
+    /// The one-period sleep statement the sampler sends between snapshots, before its own-statement marker. The batch builder and the
+    /// log pipeline's slow-statement filter (<see cref="SamplerSleepLoggedText"/>) both read it, so the two cannot drift (#12086).
+    /// <para>InvariantCulture, like every number this file puts in SQL or state: StringBuilder.Append(double) formats under the host's
+    /// culture, and a half-second period on a comma-decimal host would emit pg_sleep(0,5) - a review catch on #3645 before any
+    /// period but 1.0 ever shipped. The period is a constant, so this is the only form the sampler produces.</para>
+    /// </summary>
+    public static string SamplerSleepSql { get; } =
+        "SELECT pg_sleep(" + (SamplerPeriodMs / 1000.0).ToString(System.Globalization.CultureInfo.InvariantCulture) + ")";
+
+    /// <summary>
+    /// The sleep statement as the target's log writes it (#12086): <see cref="SamplerSleepSql"/> carrying the own-statement marker,
+    /// built by the method <see cref="SamplerBatchSql"/> marks each statement with. A line of <c>log_min_duration_statement</c> whose
+    /// statement text is exactly this is the service's own sleep, not a slow statement of the target.
+    /// </summary>
+    public static string SamplerSleepLoggedText { get; } = PgOwnStatement.Mark(SamplerSleepSql);
+
+    /// <summary>
     /// The sampler arm's whole cycle as ONE command: snapshot, then (sleep one period, clear the backend
     /// snapshot cache, snapshot) repeated <see cref="SamplerSnapshotsPerCycle"/> − 1 times. Statements in a
     /// batch execute in order, so the sleep-clear-read sequence is guaranteed without relying on evaluation
@@ -255,11 +272,7 @@ WHERE a.pid <> pg_backend_pid()
         var statements = new System.Collections.Generic.List<string> { snapshot };
         for (var i = 1; i < SamplerSnapshotsPerCycle; i++)
         {
-            /* InvariantCulture, like every number this file puts in SQL or state: StringBuilder.Append(double)
-               formats under the host's culture, and a half-second period on a comma-decimal host would emit
-               pg_sleep(0,5) - a review catch on #3645 before any period but 1.0 ever shipped. */
-            statements.Add("SELECT pg_sleep("
-                + (SamplerPeriodMs / 1000.0).ToString(System.Globalization.CultureInfo.InvariantCulture) + ")");
+            statements.Add(SamplerSleepSql);
             statements.Add("SELECT pg_stat_clear_snapshot()");
             statements.Add(snapshot);
         }

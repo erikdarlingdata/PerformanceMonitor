@@ -949,6 +949,9 @@ LIMIT 1";
                tail read below holds this one open while the collector parses. */
             context.PgLogZoneResolver = CreatePgLogZoneResolver(server);
 
+            /* #12086: the login the sampler's own sleeps run under, so pg_log_events leaves them out of the slow-statement family. */
+            context.PgMonitoringLogin = RdsLogEventIngestor.MonitoringLoginOf(server.ConnectionString);
+
             var targetKey = ReadBinaryFileCacheKey(server);
             context.PgReadBinaryFileGranted = await PgReadBinaryFileCapability.IsGrantedAsync(
                 targetConnection, targetKey, cancellationToken);
