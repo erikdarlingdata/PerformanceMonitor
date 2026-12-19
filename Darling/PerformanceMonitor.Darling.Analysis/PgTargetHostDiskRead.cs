@@ -102,7 +102,6 @@ LIMIT 1";
     /// </summary>
     private async Task ReadHostMountFactAsync(AnalysisContext context, List<Fact> facts)
     {
-        if (context.ServerId > 0) return;
         string? dataDirMount = null;
         string? disks = null;
         try
