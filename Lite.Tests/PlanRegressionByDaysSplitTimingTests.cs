@@ -27,7 +27,7 @@ namespace PerformanceMonitorLite.Tests;
 /// <summary>
 /// #9994: the time of a compare's read by day split into its parts, on a store seeded to the shape of a busy server's Query Store: about
 /// <c>PM_QS_KEYS</c> plan keys (default 46,600), each active in 6 hours of a day, so about 280,000 intervals and 600,000 snapshots a day, over
-/// <c>PM_QS_DAYS</c> days (default 18) with <c>PM_QS_HOT_HOURS</c> hours (default 6) still in the hot table. The read is the compare of the last 24
+/// <c>PM_QS_DAYS</c> days (default 18) with <c>PM_QS_HOT_HOURS</c> hours (default 150) still in the hot table. The read is the compare of the last 24
 /// hours against the last 48 hours. The cheap plan of a flagged query runs through the day before the last and the costly plan from that day on, so
 /// both plans are in a 24 or 48 hour window, and the plans of one query share a database (the compare pairs plans of one database and query), so the compare has candidates. The timing fact runs only when <c>PM_TIMING_HARNESS</c> is <c>1</c>. <c>PM_QS_DIR</c> keeps the seeded store between runs, so each run is a fresh
 /// process over the same store; <c>PM_RUNS</c> is the tries in one process (default 5), <c>PM_QS_MODE</c> is <c>before</c> (the day files built from the hot rows are moved aside and the read does not build) or <c>after</c> (they are built first and kept).
@@ -235,80 +235,6 @@ WHERE ts <= TIMESTAMP '{dataEnd}'";
         Assert.Equal(asIntervals.Rows, fromFiles.Rows);
         Assert.Equal(keyed.Rows, fromFiles.Rows);
         Assert.True(RowsPerWindow(fromFiles).All(n => n > 0), "the read from the day files returned no candidate in a window");
-    }
-
-    private static async Task<List<string>> RowsAsync(DuckDbInitializer store, string sql)
-    {
-        using var readLock = store.AcquireReadLock();
-        using var connection = store.CreateConnection();
-        await connection.OpenAsync(TestContext.Current.CancellationToken);
-        using var cmd = connection.CreateCommand();
-        cmd.CommandText = sql;
-        using var reader = await cmd.ExecuteReaderAsync(TestContext.Current.CancellationToken);
-        var lines = new List<string>();
-        while (await reader.ReadAsync(TestContext.Current.CancellationToken))
-        {
-            lines.Add(string.Join(",", Enumerable.Range(0, reader.FieldCount).Select(i => Convert.ToString(reader.GetValue(i), CultureInfo.InvariantCulture))));
-        }
-
-        return lines;
-    }
-
-    [Fact]
-    public async Task DiagnoseTheGates()
-    {
-        Assert.SkipUnless(Environment.GetEnvironmentVariable("PM_DIAG") == "1", "diag");
-        var now = await SeedAsync(8, EnvInt("PM_QS_KEYS", 1500), 150);
-        var store = _store!;
-        foreach (var hours in new[] { 24, 48 })
-        {
-            var start = Ts(now.AddHours(-hours).AddDays(-14));
-            var end = Ts(now);
-            var b = $"FROM v_query_store_stats WHERE server_id = {ServerId} AND execution_type_desc = 'Regular' AND last_execution_time >= TIMESTAMP '{start}' AND collection_time <= TIMESTAMP '{end}'";
-            Keep($"window {hours} h scan {start}..{end}");
-            Keep("gate1 queries with two plan hashes: " + string.Join(" | ", await RowsAsync(store, $"SELECT count(*), count(*) FILTER (WHERE query_id IN (250, 500)) FROM (SELECT database_name, query_id {b} GROUP BY 1, 2 HAVING min(query_plan_hash) <> max(query_plan_hash))")));
-            var dd = $"SELECT database_name, query_id, plan_id, arg_max(query_plan_hash, (collection_time, execution_count, collection_id)) query_plan_hash, arg_max(execution_count, (collection_time, execution_count, collection_id)) execution_count, arg_max(avg_cpu_time_us, (collection_time, execution_count, collection_id)) avg_cpu_time_us, arg_max(avg_duration_us, (collection_time, execution_count, collection_id)) avg_duration_us, max(last_execution_time) last_execution_time {b} AND query_id IN (250, 500) GROUP BY database_name, query_id, plan_id, runtime_stats_interval_id, first_execution_time";
-            Keep("deduped per plan: " + string.Join(" | ", await RowsAsync(store, $"SELECT query_id, plan_id, database_name, count(*), sum(execution_count), min(last_execution_time), max(last_execution_time) FROM ({dd}) GROUP BY ALL ORDER BY 1, 2")));
-            var pa = $"SELECT database_name, query_id, query_plan_hash, sum(execution_count) execs, sum(avg_cpu_time_us * execution_count) / nullif(sum(execution_count), 0) cpu_per_exec, sum(avg_duration_us * execution_count) / nullif(sum(execution_count), 0) dur_per_exec, max(last_execution_time) last_exec FROM ({dd}) GROUP BY ALL HAVING sum(execution_count) >= 25";
-            var rk = $"SELECT *, row_number() OVER (PARTITION BY database_name, query_id ORDER BY last_exec DESC, query_plan_hash DESC) recency, row_number() OVER (PARTITION BY database_name, query_id ORDER BY cpu_per_exec ASC, query_plan_hash) cheapness FROM ({pa})";
-            Keep("compared: " + string.Join(" | ", await RowsAsync(store, $"WITH r AS ({rk}) SELECT l.query_id, l.query_plan_hash, b.query_plan_hash, l.execs, l.cpu_per_exec, b.cpu_per_exec, l.cpu_per_exec / nullif(b.cpu_per_exec, 0) factor, l.execs * l.cpu_per_exec total_cpu, (l.cpu_per_exec - b.cpu_per_exec) * l.execs lost FROM r l JOIN r b ON b.database_name = l.database_name AND b.query_id = l.query_id AND b.cheapness = 1 WHERE l.recency = 1 AND l.query_plan_hash <> b.query_plan_hash")));
-        }
-
-        var first = Context(now, 24);
-        var collector = new DuckDbFactCollector(store) { CostKeep = new PlanRegressionCostKeep() };
-        collector.PlanRegressionByDaysOffForTests = true;
-        var plan = await store.PlanArchiveReadAsync("query_store_stats", "last_execution_time", first.TimeRangeStart.AddDays(-15), TestContext.Current.CancellationToken);
-        var (read, time) = await collector.ReadPlanRegressionCostAsync(first, plan);
-        Keep($"keyed cost read 24 h (one window, by-days off): {read.Count} rows");
-        using (var readLock = store.AcquireReadLock())
-        using (var connection = store.CreateConnection())
-        {
-            await connection.OpenAsync(TestContext.Current.CancellationToken);
-            var direct = await DuckDbFactCollector.ReadPlanRegressionCandidatesAsync(connection, first, plan, DuckDbFactCollector.PlanRegressionCostSql);
-            Keep($"the statement run directly over every database: {direct.Count} rows");
-            var scan = new DuckDbFactCollector.PlanRegressionCostWindow(first.TimeRangeStart.AddDays(-14), first.TimeRangeEnd);
-            var listed = await DuckDbFactCollector.ReadPlanRegressionDatabasesAsync(connection, first, plan, scan, null, DuckDbFactCollector.PlanRegressionPriceableCpuMicroseconds);
-            var viaSource = await QueryStoreReducedSource.RunAsync(connection, store, plan, ServerId, [new QueryStoreReducedSource.Window(scan.ScanStart, scan.ScanEnd)],
-                src => DuckDbFactCollector.ReadRankedPlanRegressionCandidatesAsync(connection, first, plan, DuckDbFactCollector.PlanRegressionCostSql, null, scan, src), TestContext.Current.CancellationToken);
-            Keep($"the statement over the reduced source, every database: {viaSource.Count} rows");
-            var viaSourceDb4 = await QueryStoreReducedSource.RunAsync(connection, store, plan, ServerId, [new QueryStoreReducedSource.Window(scan.ScanStart, scan.ScanEnd)],
-                src => DuckDbFactCollector.ReadRankedPlanRegressionCandidatesAsync(connection, first, plan, DuckDbFactCollector.PlanRegressionCostSql, ["Db4"], scan, src), TestContext.Current.CancellationToken);
-            Keep($"the statement over the reduced source, Db4 only: {viaSourceDb4.Count} rows");
-            string inSource; try { inSource = await QueryStoreReducedSource.RunAsync(connection, store, plan, ServerId, [new QueryStoreReducedSource.Window(scan.ScanStart, scan.ScanEnd)],
-                async src =>
-                {
-                    using var q = connection.CreateCommand();
-                    q.CommandText = "SELECT plan_id, count(*), sum(execution_count), min(last_execution_time), max(last_execution_time), min(collection_time), max(collection_time) FROM /*QSS*/v_query_store_stats WHERE server_id = " + ServerId + " AND query_id = 250 AND execution_type_desc = 'Regular' GROUP BY 1 ORDER BY 1";
-                    q.Parameters.Add(new DuckDBParameter { Value = ServerId });
-                    q.CommandText = src.Apply(q, q.CommandText);
-                    using var r = await q.ExecuteReaderAsync(TestContext.Current.CancellationToken);
-                    var lines = new List<string>();
-                    while (await r.ReadAsync(TestContext.Current.CancellationToken)) lines.Add(string.Join(",", Enumerable.Range(0, r.FieldCount).Select(i => Convert.ToString(r.GetValue(i), CultureInfo.InvariantCulture))));
-                    return $"hotRaw {src.HotIsRaw} rawFiles {src.RawArchiveFiles} readsRaw {src.ReadsRawArchiveFiles} :: " + string.Join(" | ", lines);
-                }, TestContext.Current.CancellationToken); } catch (Exception ex) { inSource = "FAILED " + ex.GetType().Name + ": " + ex.Message.Replace("\n", " ").Substring(0, Math.Min(500, ex.Message.Length)); }
-            Keep("query 250 in the reduced source: " + inSource);
-            Keep($"databases listed with the priceable floor: {string.Join(",", listed.Select(x => x.ToString()))}");
-        }
     }
 
     [Fact]
