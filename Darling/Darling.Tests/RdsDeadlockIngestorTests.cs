@@ -544,7 +544,21 @@ public sealed class RdsDeadlockIngestorTests
         }
 
         Assert.False(CollectorHealthClassifier.IsDidNotLookNote(null));
-        Assert.False(CollectorHealthClassifier.IsDidNotLookNote(CollectorHealthClassifier.DidNotLookNoteEnding + " and then some"));
+    }
+
+    /// <summary>
+    /// #12153: a later step can merge a second note after the did-not-look words (the first pg_log_events run after a log-hash key
+    /// rotation does), so the rule matches the words anywhere in the note and not only at its end.
+    /// </summary>
+    [Fact]
+    public void ADidNotLookNoteWithAnotherNoteMergedAfterItIsStillADidNotLookNote()
+    {
+        var note = DarlingCollectorRunner.RdsLogEventsNotReachedNote;
+        var second = "a second step recorded its own sentence";
+
+        Assert.True(CollectorHealthClassifier.IsDidNotLookNote(note + "; " + second));
+        Assert.True(CollectorHealthClassifier.IsDidNotLookNote(second + "; " + note));
+        Assert.False(CollectorHealthClassifier.IsDidNotLookNote(second));
     }
 
     /// <summary>

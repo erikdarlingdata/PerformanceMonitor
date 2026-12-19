@@ -885,7 +885,7 @@ LIMIT 1";
     /// <summary>AWS was never asked: this host is not an RDS or Aurora endpoint.</summary>
     internal const string RdsClusterNotReachedNote =
         "this target's host is not an RDS or Aurora endpoint, so the RDS cluster shape was not queried - "
-        + CollectorHealthClassifier.DidNotLookNoteEnding;
+        + CollectorHealthClassifier.DidNotLookNoteWords;
 
     /// <summary>CloudWatch answered and held no datapoint newer than the stored one.</summary>
     internal const string RdsMetricsEmptyNote = "no new CloudWatch signal datapoint this cycle";
@@ -893,7 +893,7 @@ LIMIT 1";
     /// <summary>CloudWatch was never asked: this host is not an RDS or Aurora endpoint.</summary>
     internal const string RdsMetricsNotReachedNote =
         "this target's host is not an RDS or Aurora endpoint, so CloudWatch was not queried - "
-        + CollectorHealthClassifier.DidNotLookNoteEnding;
+        + CollectorHealthClassifier.DidNotLookNoteWords;
 
     /// <summary>DescribeEvents answered and held no event newer than the stored one.</summary>
     internal const string RdsEventsEmptyNote = "no new RDS events this cycle";
@@ -901,7 +901,7 @@ LIMIT 1";
     /// <summary>DescribeEvents was never asked: this host is not an RDS or Aurora endpoint.</summary>
     internal const string RdsEventsNotReachedNote =
         "this target's host is not an RDS or Aurora endpoint, so the RDS event API was not queried - "
-        + CollectorHealthClassifier.DidNotLookNoteEnding;
+        + CollectorHealthClassifier.DidNotLookNoteWords;
 
     /* ── #3017: the notes an AWS-API ingest cycle leaves in collection_log ──────────────────────────────
        Six constants, in pairs, because the two members of each pair are the whole point: one says the
@@ -923,7 +923,7 @@ LIMIT 1";
     /// <summary>The plan log was never opened: this host is not an RDS or Aurora endpoint.</summary>
     internal const string RdsPlanLogNotReachedNote =
         "this target's host is not an RDS or Aurora endpoint, so no RDS log was requested and no plan "
-        + "capture was attempted - " + CollectorHealthClassifier.DidNotLookNoteEnding;
+        + "capture was attempted - " + CollectorHealthClassifier.DidNotLookNoteWords;
 
     /// <summary>The deadlock log was read and held no new deadlock.</summary>
     internal const string RdsDeadlockLogEmptyNote = "no new deadlocks in the RDS log window";
@@ -931,7 +931,7 @@ LIMIT 1";
     /// <summary>The deadlock log was never opened: this host is not an RDS or Aurora endpoint.</summary>
     internal const string RdsDeadlockLogNotReachedNote =
         "this target's host is not an RDS or Aurora endpoint, so no RDS log was requested and no deadlock "
-        + "capture was attempted - " + CollectorHealthClassifier.DidNotLookNoteEnding;
+        + "capture was attempted - " + CollectorHealthClassifier.DidNotLookNoteWords;
 
     /// <summary>The log was read and no line in it classified to a family (#3601).</summary>
     internal const string RdsLogEventsEmptyNote = "no new classifiable log events in the RDS log window";
@@ -939,7 +939,7 @@ LIMIT 1";
     /// <summary>The log was never opened: this host is not an RDS or Aurora endpoint.</summary>
     internal const string RdsLogEventsNotReachedNote =
         "this target's host is not an RDS or Aurora endpoint, so no RDS log was requested and no log-event "
-        + "capture was attempted - " + CollectorHealthClassifier.DidNotLookNoteEnding;
+        + "capture was attempted - " + CollectorHealthClassifier.DidNotLookNoteWords;
 
     /// <summary>Performance Insights answered and had no new CPU sample.</summary>
     internal const string PiCpuEmptyNote = "no new Performance Insights CPU samples this cycle";
@@ -947,7 +947,7 @@ LIMIT 1";
     /// <summary>Performance Insights was never queried: this host is not an RDS or Aurora endpoint.</summary>
     internal const string PiCpuNotReachedNote =
         "this target's host is not an RDS or Aurora endpoint, so Performance Insights was not queried and "
-        + "no instance CPU was attempted - " + CollectorHealthClassifier.DidNotLookNoteEnding;
+        + "no instance CPU was attempted - " + CollectorHealthClassifier.DidNotLookNoteWords;
 
     /// <summary>
     /// The <c>collection_log</c> note for one AWS-API ingest cycle (#3017) — the three-way rendering the
