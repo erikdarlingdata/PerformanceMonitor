@@ -90,7 +90,7 @@ public sealed class PgTargetStalePartitionedParentTests
 
             var fact = Assert.Single(facts, f => f.Key == PgTargetFactKeys.StalePartitionedStatistics);
             Assert.Equal("public.never_parent", fact.ObjectName);
-            Assert.Equal(new[] { "public.never_parent", "public.drifted_parent" }, fact.Ranked.Select(r => r.Name).ToArray());
+            Assert.Equal(new[] { "public.never_parent", "public.drifted_parent" }, fact.Ranked.Select(r => r.ObjectName).ToArray());
             var m = fact.Metadata;
             Assert.Equal(1, m[PgTargetScorer.StaleStatsNeverAnalyzedKey]);
             Assert.Equal(2, m[PgTargetScorer.StaleStatsTablesKey]);
