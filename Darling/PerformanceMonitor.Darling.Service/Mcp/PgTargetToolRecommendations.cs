@@ -74,9 +74,9 @@ internal static class PgTargetToolRecommendations
             new("get_pg_top_queries", "jit_time_ms and jit_pct_of_exec_time for each statement in the window, to see which ones compile"),
             new("get_pg_server_config", "jit and jit_above_cost, including any role or database override"),
         ],
+        /* #12101: get_pg_subscriptions is named in the advice text and not listed here: a recommendation adds it to the /core closure, which is then 91 tools and past the ruled 70 to 90 band. */
         [PgTargetFactKeys.SubscriptionStalled] =
         [
-            new("get_pg_subscriptions", "Each subscription's state, apply lag and the apply and sync errors in the window"),
             new("get_pg_replication_slots", "On the publisher, the slot a stalled subscription leaves holding WAL"),
         ],
         [PgTargetFactKeys.PostureFsync] = ConfigReads(),
