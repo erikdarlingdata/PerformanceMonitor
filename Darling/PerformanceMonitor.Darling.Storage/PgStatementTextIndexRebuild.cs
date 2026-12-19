@@ -20,18 +20,24 @@ namespace PerformanceMonitor.Darling.Storage;
 /// <summary>
 /// The one-time rebuild of the stored statement text table's indexes (#12193), a tenant of the hourly store-maintenance tick. The stamp
 /// (<see cref="PgStatementTextStamp"/>, #12181) updates every stored row of <c>collect.pg_statement_text</c> once. Each update writes a new row version and a
-/// new entry in every index of the table, vacuum only makes the dead space reusable, and the table's indexes keep the size they grew to.
+/// new entry in every index that covers the row (a partial index takes an entry only for a row it covers), vacuum only makes the dead space reusable,
+/// and the table's indexes keep the size they grew to.
 ///
 /// <para><b>When it runs.</b> Once per store. The done marker is a <c>collect.collector_state</c> row under the fleet sentinel server id and
 /// <see cref="PgStatementText.CollectorName"/>, key <see cref="PgStatementText.StoredTextIndexesRebuiltStateKey"/>: with it the pass reads that one row and
 /// does nothing else. Without it the pass waits until every enabled server has its <see cref="PgStatementText.StoredTextStampedStateKey"/> key (a rebuild
-/// while the stamp still writes would be undone by it). A disabled server holds nothing, and there is no time limit on the wait.</para>
+/// while the stamp still writes would be undone by it). A disabled server holds nothing, and there is no time limit on the wait. A server enabled again
+/// after the marker is stamped later, and its index growth is not rebuilt.</para>
 ///
 /// <para><b>How.</b> <see cref="StoreIndexRebuild"/> with <see cref="Targets"/> does the work: it drops the invalid <c>_ccnew</c> and <c>_ccold</c> copies a failed build left on the table, then rebuilds each
 /// index the store's estimate says would give back <see cref="RebuildThresholdBytes"/> with <c>REINDEX INDEX CONCURRENTLY</c>, one at a time and with no
-/// <c>lock_timeout</c> (see <see cref="StoreIndexRebuild"/> for why). The marker is written when no rebuild failed, also when no index cleared the threshold.
-/// A failed rebuild leaves no marker, so the next tick drops what it left and tries again. The targets are not part of
-/// <see cref="StoreIndexRebuild.Targets"/>: this pass runs once, the hourly one does not.</para>
+/// <c>lock_timeout</c> (see <see cref="StoreIndexRebuild"/> for why). The marker is written when no rebuild failed and no invalid copy stays on the table,
+/// also when no index cleared the threshold. A failed rebuild, or a copy the drop could not remove, leaves no marker, so the next tick drops what it left
+/// and tries again. The targets are not part of <see cref="StoreIndexRebuild.Targets"/>: this pass runs once, the hourly one does not. A first background
+/// build of an index on this table (<c>CREATE INDEX CONCURRENTLY</c>) can make the pass wait.</para>
+///
+/// <para><b>The fingerprint index is left as it is.</b> It is partial, the stamp's growth of it is mostly new entries for rows that had none, and the
+/// store's estimate gives no reclaimable bytes for a partial index, so the pass could never pick it.</para>
 /// </summary>
 public static class PgStatementTextIndexRebuild
 {
@@ -52,16 +58,24 @@ public static class PgStatementTextIndexRebuild
     /// <summary>The step's detail while an enabled server still has stored statement text to stamp.</summary>
     public const string NotReadyDetail = "waiting for the stored statement text stamp of every enabled server";
 
-    /// <summary>The indexes of <c>collect.pg_statement_text</c> the stamp grows, as the store names them.</summary>
+    /// <summary>The step's detail when the rebuilds ended without a failure and an invalid index copy stays on the table, so no marker is written.</summary>
+    public const string LeftoverStaysDetail = "an invalid index copy stays on the table, the next tick drops it and tries again";
+
+    private const string Table = "pg_statement_text";
+
+    /// <summary>
+    /// The indexes of <c>collect.pg_statement_text</c> the stamp grows and the store's estimate can measure, as the store names them. The partial
+    /// fingerprint index is not listed: the estimate gives no reclaimable bytes for a partial index, and the stamp's growth of it is mostly new entries
+    /// for rows that had none.
+    /// </summary>
     public static readonly IReadOnlyList<StoreIndexRebuild.Target> Targets =
     [
-        new("pg_statement_text", "pg_statement_text_pkey"),
-        new("pg_statement_text", "ix_pg_statement_text_server_last_seen"),
-        new("pg_statement_text", "idx_pg_statement_text_last_seen"),
-        new("pg_statement_text", PgStatementFingerprint.IndexName),
+        new(Table, "pg_statement_text_pkey"),
+        new(Table, "ix_pg_statement_text_server_last_seen"),
+        new(Table, "idx_pg_statement_text_last_seen"),
     ];
 
-    /// <summary>What a run found: not due (the marker exists), not ready (the stamp is still writing), finished (the marker is written) or retry (a rebuild failed, no marker).</summary>
+    /// <summary>What a run found: not due (the marker exists), not ready (the stamp is still writing), finished (the marker is written) or retry (a rebuild failed or an invalid index copy stays, no marker).</summary>
     public enum Outcome
     {
         NotDue,
@@ -84,6 +98,16 @@ INSERT INTO collect.collector_state (server_id, collector_name, state_key, state
 VALUES ({FleetServerId}, '{PgStatementText.CollectorName}', '{PgStatementText.StoredTextIndexesRebuiltStateKey}', $1, $2)
 ON CONFLICT (server_id, collector_name, state_key)
 DO UPDATE SET state_value = EXCLUDED.state_value, updated_at = EXCLUDED.updated_at;
+""");
+
+    /* Whether an invalid index a failed concurrent build left (<index>_ccnew or <index>_ccold, a number on a collision) is on the table: the predicate StoreIndexRebuild drops leftovers by. */
+    private static readonly string InvalidCopyExistsSql = FormattableString.Invariant($"""
+SELECT EXISTS (SELECT 1
+               FROM pg_catalog.pg_index AS x
+               JOIN pg_catalog.pg_class AS ic ON ic.oid = x.indexrelid
+               WHERE NOT x.indisvalid
+                 AND x.indrelid = pg_catalog.to_regclass('{StoreIndexRebuild.Schema}.{Table}')
+                 AND ic.relname ~ '_cc(new|old)[0-9]*$');
 """);
 
     /// <summary>One run with <see cref="RebuildThresholdBytes"/>.</summary>
@@ -112,6 +136,14 @@ DO UPDATE SET state_value = EXCLUDED.state_value, updated_at = EXCLUDED.updated_
             logger.LogInformation(
                 "PostgreSQL stored statement text index rebuild: rebuilt {Rebuilt}, {Failed} failed, the next tick retries ({Detail})", rebuild.Rebuilt, rebuild.Failed, rebuild.Detail);
             return new Result(Outcome.Retry, rebuild);
+        }
+
+        if (await ReadFlagAsync(dataSource, InvalidCopyExistsSql, cancellationToken).ConfigureAwait(false))
+        {
+            logger.LogWarning(
+                "PostgreSQL stored statement text index rebuild: an invalid index copy stays on collect.pg_statement_text, no marker is written and the next tick drops it and retries");
+            var detail = rebuild.Detail is null ? LeftoverStaysDetail : LeftoverStaysDetail + "; " + rebuild.Detail;
+            return new Result(Outcome.Retry, rebuild with { Detail = detail });
         }
 
         await WriteMarkerAsync(dataSource, cancellationToken).ConfigureAwait(false);
