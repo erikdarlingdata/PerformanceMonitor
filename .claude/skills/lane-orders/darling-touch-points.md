@@ -14,6 +14,7 @@ Find your change kind, edit every file it names, grep the test names to see what
 - First run: Lite.Tests `*CollectorDefinitionTests*` and `*PgStatementStats*`, then `PgSchemaGeneratorTests`, `PgCollectorsOnOldTargetsLiveTests`, `ViewerPostgresTabsTests`.
 
 ### 2. A new PostgreSQL collector and table (#12063)
+- Copy from: a merged or open PR that added a collector, table, MCP read, alert and fact together is the fastest template. List its changed files with `git diff --stat origin/dev...<branch>` and copy their shapes instead of exploring. The current example is PR #12107 (WAL archiving and disk use).
 - Collectors project: the new `Pg<Name>Collector` (`StaysPlainTable => true` for a plain table, `IsDarlingOnly => true` when Lite has none), then `CollectorCatalog.All`, `CollectorScheduleDefaults` (minutes and retention days), `CollectorEngineCapability` (the source named in the empty-read text).
 - `Darling.Service/DarlingWorker.Targets.cs`: the `RunAsync` dispatch entry.
 - Storage: `Pg<Name>Table.cs` (`Version`, `TableName`, `MigrationSql` equal to what `PgSchemaGenerator` emits), the `Migration`, `StorageVersion`.
@@ -28,7 +29,9 @@ Find your change kind, edit every file it names, grep the test names to see what
 - Viewer loaders name the collector through `PgCollectorIsGatedOff` or `PanelNote`, so its panel explains its own empty state (`PgRegistryPanelPlacementTests`, `ViewerPostgresTabsTests`).
 - `DarlingCliCommandsTests` (`FormatProbeLine_*`) lists the collectors each engine applies.
 - A read the collector runs stays inside its family's deadline and stops on cancel (`PgTargetStageBudgetLiveTests`).
-- First run: `PgSchemaGeneratorTests`, `DailyCollectorDetachTests`, `PgLogEventMetricsTests`, `StoreTableInventoryLiveTests`, `PgRegistryPanelPlacementTests`, `DarlingCliCommandsTests`.
+- Old majors: the collector works on every major that `PgCollectorsOnOldTargetsLiveTests` runs, down to 10. Gate newer functions and columns on the server version.
+- Its alert metric needs a notification route (`NotificationRoutingTests`, section 8).
+- First run: `PgSchemaGeneratorTests`, `DailyCollectorDetachTests`, `PgLogEventMetricsTests`, `StoreTableInventoryLiveTests`, `PgRegistryPanelPlacementTests`, `DarlingCliCommandsTests`, `PgCollectorsOnOldTargetsLiveTests`.
 
 ### 3. A store migration rung
 Only a pre-approved lane adds one. The version bump obligations are in `migrations.md` and are not repeated here. `ViewerDataServiceTests` also holds one `AllTrueExcept(map, "has...")` assertion per rung.

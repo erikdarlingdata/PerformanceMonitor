@@ -45,6 +45,7 @@ public static partial class PgTargetAdvice
             PgTargetFactKeys.ConfigWalCompression => ComposeWalCompressionContext(factsByKey),
             PgTargetFactKeys.ConfigStatStatementsEviction => ComposeStatementsEviction(factsByKey),
             PgTargetFactKeys.SequenceHeadroom => ComposeSequenceHeadroom(factsByKey),
+            PgTargetFactKeys.PendingRestart => ComposePendingRestart(factsByKey),
             PgTargetFactKeys.JitShare => ComposeJitShare(factsByKey),
             PgTargetFactKeys.WalDirectoryGrowth => ComposeWalDirectoryGrowth(factsByKey),
             _ => null,
@@ -185,6 +186,25 @@ public static partial class PgTargetAdvice
                       "which rewrites the table and takes a lock, so plan it for a quiet window and widen any foreign keys that reference it too. "
                     : "The sequence's own maximum is the limit. Move it with ALTER SEQUENCE ... AS bigint, then raise MAXVALUE with ALTER SEQUENCE ... MAXVALUE if the type change leaves it at the old bound. ") +
                 "Counter-objective: a bigint key is 4 bytes wider in every row and index that holds it.");
+    }
+
+    private static AdviceBlock ComposePendingRestart(IReadOnlyDictionary<string, Fact> facts)
+    {
+        facts.TryGetValue(PgTargetFactKeys.PendingRestart, out var fact);
+        var count = fact is null ? 0 : (int)fact.Value;
+        var listed = string.IsNullOrEmpty(fact?.ObjectName) ? string.Empty : $" ({fact!.ObjectName})";
+        var noun = count == 1 ? "setting is" : "settings are";
+
+        return new AdviceBlock(
+            Headline: $"{(count > 0 ? count.ToString(CultureInfo.InvariantCulture) : "Some")} {noun} waiting for a restart",
+            Investigation:
+                "The configuration file holds a value the running server has not applied, because the setting only takes effect at server start. " +
+                "Until the restart the file and the server disagree, and the behaviour changes with no deployment to explain it" + listed + ". " +
+                "The value shown for each is what the server is running now. The file's value is not collected: read it from postgresql.conf or " +
+                "postgresql.auto.conf, or from pg_file_settings where the monitoring role can read it.",
+            Remediation:
+                "Plan a restart in a maintenance window, or revert the file to the running value and reload if the change was not meant to land. " +
+                "Counter-objective: a restart drops every connection and empties shared_buffers, so the first minutes after it run on a cold cache.");
     }
 
     private static AdviceBlock ComposeEffectiveCacheSize(IReadOnlyDictionary<string, Fact> facts)

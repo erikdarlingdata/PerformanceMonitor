@@ -440,6 +440,14 @@ CROSS JOIN LATERAL
         return card => card.DatabaseStates = reads.TryGetValue(card.ServerId, out var read) ? read : new DatabaseStateRead(false, Array.Empty<DatabaseStateDeviation>());
     }
 
+    /// <summary>The PostgreSQL instance readings (#12094, #12095) of every server in <paramref name="serverIds"/>, from one statement. A server with nothing collected reads null.</summary>
+    public async Task<Action<ServerSummaryItem>> ReadPgInstanceExtraAsync(IReadOnlyList<int> serverIds, DateTime nowUtc, CancellationToken cancellationToken = default)
+    {
+        var reads = await ExtrasGate.RunAsync(() => DarlingPgInstanceReader.ReadAsync(
+            _dataSource, serverIds.ToArray(), nowUtc, ViewerCommandDeadlines.CurrentInteractiveReadSeconds, ViewerReadScope.Effective(cancellationToken)), cancellationToken);
+        return card => card.PgInstance = reads.TryGetValue(card.ServerId, out var read) ? read : null;
+    }
+
     /// <summary>The agent-alert gaps of every server in <paramref name="serverIds"/>, from one capture read and one coverage read.</summary>
     public async Task<Action<ServerSummaryItem>> ReadAgentAlertGapsExtraAsync(IReadOnlyList<int> serverIds, DateTime nowUtc, CancellationToken cancellationToken = default)
     {
