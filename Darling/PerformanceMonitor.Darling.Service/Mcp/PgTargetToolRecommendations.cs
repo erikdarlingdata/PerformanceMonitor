@@ -176,6 +176,13 @@ internal static class PgTargetToolRecommendations
             new("get_pg_replication_slots", "Retained WAL per slot, when an inactive slot is holding it"),
             new("get_pg_table_bloat", "The relations whose rebuild would give space back"),
         ],
+        /* #12186: a mount of the host other than the data directory's, usually a pg_wal or tablespace volume. */
+        [PgTargetFactKeys.HostMountLow] =
+        [
+            new("get_pg_disk_usage", "The size of pg_wal, temp files, the log directory and each tablespace"),
+            new("get_pg_replication_slots", "Retained WAL per slot, when an inactive slot is holding it"),
+            new("get_pg_host_stats", "Every mount of the host with its free bytes"),
+        ],
         [PgTargetFactKeys.ConnectionSaturation] =
         [
             new("get_pg_session_states", "Sessions by state over the window, and the redacted share"),

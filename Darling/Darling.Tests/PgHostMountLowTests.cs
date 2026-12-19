@@ -1,0 +1,186 @@
+/*
+ * Copyright (c) 2026 Erik Darling, Darling Data LLC
+ *
+ * This file is part of the SQL Server Performance Monitor.
+ *
+ * Licensed under the MIT License. See LICENSE file in the project root for full license information.
+ */
+
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Text.Json;
+using System.Threading.Tasks;
+using Npgsql;
+using PerformanceMonitor.Analysis;
+using PerformanceMonitor.Collectors;
+using PerformanceMonitor.Darling.Analysis;
+using PerformanceMonitor.Darling.Storage;
+using Xunit;
+
+namespace Darling.Tests;
+
+/// <summary>
+/// #12186: every real mount of a self-hosted target's host is graded, not only the one that holds the data directory. The pure arms plant a mount list, the
+/// live ones plant <c>pg_host_stats</c> and <c>pg_disk_usage</c> rows and read the facts through the collector, so the stored shape is what is read.
+/// </summary>
+public sealed class PgHostMountLowTests
+{
+    private const int ServerId = 912186;
+    private const string ServerName = "host-mounts";
+    private const long GiB = 1024L * 1024 * 1024;
+
+    private static string Disks(params (string Mount, string Fs, long TotalGiB, long FreeGiB)[] mounts) =>
+        JsonSerializer.Serialize(mounts.Select(m => new Dictionary<string, object>
+        {
+            ["mount"] = m.Mount, ["fs_type"] = m.Fs, ["total_bytes"] = m.TotalGiB * GiB, ["used_bytes"] = (m.TotalGiB - m.FreeGiB) * GiB, ["free_bytes"] = m.FreeGiB * GiB,
+        }));
+
+    private static readonly IReadOnlyList<(string Name, string Location)> NoTablespaces = [];
+
+    [Fact]
+    public void ASquashfsMountAtOneHundredPercent_AndOtherPseudoTypes_AreNeverGraded()
+    {
+        var disks = PgTargetHostMounts.Parse(Disks(
+            ("/data", "ext4", 100, 50), ("/snap/core/1", "squashfs", 1, 0), ("/mnt/cd", "ISO9660", 1, 0), ("/run", "tmpfs", 8, 0),
+            ("/mnt/net", "fuse.sshfs", 10, 0), ("/var/lib/overlay", "Overlay", 10, 0)));
+
+        Assert.Null(PgTargetHostMounts.ToFact(disks, "/data", NoTablespaces, ServerId));
+    }
+
+    [Fact]
+    public void ALowMountThatIsNotTheDataDirectory_Fires_AndTheDataMountStaysClear()
+    {
+        var disks = PgTargetHostMounts.Parse(Disks(("/data", "ext4", 100, 50), ("/pgwal", "xfs", 50, 2)));
+
+        var fact = PgTargetHostMounts.ToFact(disks, "/data/", NoTablespaces, ServerId)!;
+
+        Assert.Equal(PgTargetFactKeys.HostMountLow, fact.Key);
+        Assert.Contains("/pgwal", fact.ObjectName, StringComparison.Ordinal);
+        Assert.Equal(2.0 * GiB, fact.Value);
+        Assert.True(PgTargetScorer.ScoreBase(fact) > 0);
+        Assert.Equal(1, fact.Metadata[PgTargetAdvice.HostMountsGradedKey]);
+
+        /* A roomy second mount is graded and does not fire. */
+        var roomy = PgTargetHostMounts.Parse(Disks(("/data", "ext4", 100, 50), ("/pgwal", "xfs", 50, 40)));
+        Assert.Equal(0.0, PgTargetScorer.ScoreBase(PgTargetHostMounts.ToFact(roomy, "/data", NoTablespaces, ServerId)!));
+    }
+
+    [Fact]
+    public void ATablespaceOnTheLowMount_IsNamed_ByTheLongestMountPointPrefix_AndTwoOnOneMountAreOneFinding()
+    {
+        var disks = PgTargetHostMounts.Parse(Disks(("/", "ext4", 100, 60), ("/mnt/fast", "ext4", 50, 1), ("/mnt/fast/archive", "ext4", 50, 40)));
+        var tablespaces = new List<(string Name, string Location)>
+        {
+            ("hot", "/mnt/fast/hot"), ("warm", "/MNT/Fast/warm/"), ("cold", "/mnt/fast/archive/cold"), ("sibling", "/mnt/fastlane/x"),
+        };
+
+        var fact = PgTargetHostMounts.ToFact(disks, "/", tablespaces, ServerId)!;
+
+        Assert.Equal("/mnt/fast (tablespace hot, warm)", fact.ObjectName);
+        Assert.Empty(fact.Ranked.Skip(1));
+        Assert.Equal(2, fact.Metadata[PgTargetAdvice.HostMountHoldersKey]);
+        var advice = PgTargetAdvice.Compose(PgTargetFactKeys.HostMountLow, new Dictionary<string, Fact> { [fact.Key] = fact })!;
+        Assert.Contains("tablespace hot, warm", advice.Headline, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void AMountNothingIsKnownToLiveOn_IsCalledAMountOnThisServersHost_AndTheAdviceNamesPgWalAndTablespaces()
+    {
+        var disks = PgTargetHostMounts.Parse(Disks(("/data", "ext4", 100, 50), ("/vol1", "ext4", 50, 1)));
+        var fact = PgTargetHostMounts.ToFact(disks, "/data", NoTablespaces, ServerId)!;
+
+        var advice = PgTargetAdvice.Compose(PgTargetFactKeys.HostMountLow, new Dictionary<string, Fact> { [fact.Key] = fact })!;
+
+        Assert.Contains("a mount on this server's host", advice.Headline, StringComparison.Ordinal);
+        Assert.Contains("pg_wal", advice.Investigation, StringComparison.Ordinal);
+        Assert.Contains("tablespace", advice.Investigation, StringComparison.Ordinal);
+    }
+
+    private static async Task<(NpgsqlConnection Connection, ScratchPostgres Scratch, AnalysisContext Context, DateTime Now)> OpenAsync(string cs, System.Threading.CancellationToken ct)
+    {
+        var scratch = await ScratchPostgres.CreateAsync(cs, ct);
+        var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        await PgTargetFactCollectorTests.RegisterServerAsync(connection, ServerId, ServerName, MonitoredEngineKind.Postgres, 17, ct);
+        var now = DarlingMcpTestData.TruncateToSeconds(DateTime.UtcNow);
+        var context = new AnalysisContext
+        {
+            ServerId = ServerId, ServerName = ServerName, TimeRangeStart = now.AddHours(-1), TimeRangeEnd = now, ServerUtcOffset = TimeSpan.Zero,
+            Coverage = new WindowCoverage { NominalMs = 3_600_000, ObservedMs = 3_600_000, SampleCount = 4 },
+        };
+        return (connection, scratch, context, now);
+    }
+
+    private static Task PlantHostRowAsync(NpgsqlConnection connection, DateTime now, string? disks, System.Threading.CancellationToken ct) =>
+        DarlingMcpTestData.ExecAsync(connection, ct, @"
+INSERT INTO pg_host_stats
+    (collection_id, collection_time, server_id, server_name, cpu_busy_percent, cpu_count, data_dir_mount, data_dir_total_bytes, data_dir_used_bytes, data_dir_free_bytes, disks)
+VALUES ($1, $2, $3, $4, 10, 8, '/data', $5, $6, $7, $8)",
+            CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(now.AddMinutes(-5)), ServerId, ServerName, 100 * GiB, 50 * GiB, 50 * GiB, (object?)disks ?? DBNull.Value);
+
+    [Fact]
+    public async Task ALowWalVolumeAndItsTablespace_AreFoundFromTheStoredRows_AndTheDataDirectoryFactStaysClear()
+    {
+        var cs = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to run the host mount live test.");
+        var ct = TestContext.Current.CancellationToken;
+        var (connection, scratch, context, now) = await OpenAsync(cs!, ct);
+        await using var _ = scratch;
+        await using var __ = connection;
+
+        await PlantHostRowAsync(connection, now, Disks(("/data", "ext4", 100, 50), ("/pgwal", "xfs", 50, 2), ("/snap/x", "squashfs", 1, 0)), ct);
+        await DarlingMcpTestData.ExecAsync(connection, ct, @"
+INSERT INTO pg_disk_usage (collection_id, collection_time, server_id, server_name, tablespaces, tablespaces_readable)
+VALUES ($1, $2, $3, $4, $5, true)",
+            CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(now.AddMinutes(-5)), ServerId, ServerName,
+            "[{\"name\":\"pg_default\",\"bytes\":1},{\"name\":\"wal_ts\",\"bytes\":2,\"location\":\"/pgwal/ts\"}]");
+
+        await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
+        var facts = await new PgTargetFactCollector(postgres).CollectFactsAsync(context);
+
+        var dataDir = Assert.Single(facts, f => f.Key == PgTargetFactKeys.HostDiskLow);
+        Assert.Equal(0.0, PgTargetScorer.ScoreBase(dataDir));
+        var mount = Assert.Single(facts, f => f.Key == PgTargetFactKeys.HostMountLow);
+        Assert.Equal("/pgwal (tablespace wal_ts)", mount.ObjectName);
+        Assert.True(PgTargetScorer.ScoreBase(mount) > 0);
+        Assert.DoesNotContain(context.CollectionFailures, f => f.Message.Contains("not graded", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task NoHostStats_KeepsToday_AndSaysTheOtherVolumesAreNotGraded()
+    {
+        var cs = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to run the host mount live test.");
+        var ct = TestContext.Current.CancellationToken;
+        var (connection, scratch, context, _) = await OpenAsync(cs!, ct);
+        await using var _1 = scratch;
+        await using var _2 = connection;
+
+        await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
+        var facts = await new PgTargetFactCollector(postgres).CollectFactsAsync(context);
+
+        Assert.DoesNotContain(facts, f => f.Key == PgTargetFactKeys.HostMountLow);
+        Assert.Contains(context.CollectionFailures, f => f.Outcome == CollectionFailureOutcome.Caveat && f.Message.Contains("other than the data directory's are not graded", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task AFullMountList_SaysTheCapWasReached()
+    {
+        var cs = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to run the host mount live test.");
+        var ct = TestContext.Current.CancellationToken;
+        var (connection, scratch, context, now) = await OpenAsync(cs!, ct);
+        await using var _1 = scratch;
+        await using var _2 = connection;
+
+        var mounts = Enumerable.Range(0, PgHostStatsCollector.MaxDisks).Select(i => ($"/vol{i:00}", "ext4", 100L, 50L)).ToArray();
+        await PlantHostRowAsync(connection, now, Disks(mounts), ct);
+
+        await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
+        await new PgTargetFactCollector(postgres).CollectFactsAsync(context);
+
+        Assert.Contains(context.CollectionFailures, f => f.Outcome == CollectionFailureOutcome.Caveat && f.Message.Contains("mount list is full", StringComparison.Ordinal));
+    }
+}

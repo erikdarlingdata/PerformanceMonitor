@@ -47,7 +47,7 @@ public sealed class PgHostStatsCollector : PostgresCollectorDefinitionBase<PgHos
     }
 
     /// <summary>The most mounts the <c>disks</c> array lists.</summary>
-    internal const int MaxDisks = 32;
+    public const int MaxDisks = 32;
 
     /// <param name="CpuBusyPercent">Percent of the sample the processors were busy, I/O wait counted as idle. NULL when the extension returned no CPU row.</param>
     /// <param name="CpuIowaitPercent">Percent of the sample spent waiting on I/O. NULL on Windows, which does not report it.</param>
