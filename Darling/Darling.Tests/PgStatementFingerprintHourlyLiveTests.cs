@@ -513,12 +513,15 @@ FROM generate_series(1, 30) AS g"), ct);
         await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
         await SeedThirtyHoursAsync(store, postgres, ct);
         await ClearFingerprintsAsync(store, ct);
-        await SetFingerprintRungAppliedAtAsync(store, Now.AddHours(-1), ct);
+
+        /* The rung is applied at the time of the last tick, so every tick is inside the wait and the hold does not depend on how far the clock runs. */
+        var lastTickAt = Now.AddHours(PgStatementFingerprintHourlyBuilder.RebuildHours + 1);
+        await SetFingerprintRungAppliedAtAsync(store, lastTickAt, ct);
 
         var last = default(PgStatementFingerprintHourlyBuilder.TickResult);
-        for (var tick = 0; tick <= PgStatementFingerprintHourlyBuilder.RebuildHours + 1; tick++)
+        for (var at = Now; at <= lastTickAt; at = at.AddHours(1))
         {
-            last = await PgStatementFingerprintHourlyBuilder.RunTickAsync(postgres, Now.AddHours(tick), NullLogger.Instance, ct);
+            last = await PgStatementFingerprintHourlyBuilder.RunTickAsync(postgres, at, NullLogger.Instance, ct);
         }
 
         var (heldFirst, heldThrough) = await BlockAsync(store, ct);

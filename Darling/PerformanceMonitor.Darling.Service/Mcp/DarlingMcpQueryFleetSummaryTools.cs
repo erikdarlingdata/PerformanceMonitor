@@ -1107,7 +1107,7 @@ public sealed class DarlingMcpQueryFleetSummaryTools
             execution_count = read.WithheldCalls,
             total_exec_time_ms = read.WithheldTotalExecTimeMs,
             note = "Statements with no fingerprint. The sensitive filter withholds the text of some, and the hourly text fetch has not stored the text of others yet, so a later read can have them. "
-                 + "Some stay without a fingerprint for good: rows from before the fingerprint existed whose statement left pg_stat_statements before its first text fetch, "
+                 + "Some stay without a fingerprint for good: "
                  + $"hours the rollup built more than {PgStatementFingerprintHourlyBuilder.RebuildHours} hours before their text arrived, and statements past the text fetch limit. They are in no entry.",
         };
 

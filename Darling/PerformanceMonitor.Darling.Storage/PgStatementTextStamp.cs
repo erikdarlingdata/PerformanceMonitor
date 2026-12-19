@@ -8,6 +8,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Data;
 using System.Diagnostics;
 using System.Globalization;
 using System.Threading;
@@ -26,12 +27,15 @@ namespace PerformanceMonitor.Darling.Storage;
 /// one server, one short transaction per batch of <see cref="BatchSize"/> rows, bounded by <see cref="TickBudget"/> per tick.
 ///
 /// <para><b>It never waits on a row lock.</b> The text fetch upserts rows of the same table in its own order, so a stamp that waited could deadlock with
-/// it. A batch picks its rows <c>FOR UPDATE NOWAIT</c>, and a batch that meets a locked row ends that server's walk for the tick, quietly.</para>
+/// it. A batch picks its rows <c>FOR UPDATE NOWAIT</c>, and a batch that meets a locked row, or waits a second for a table lock, ends that server's walk for the tick, quietly.</para>
 ///
 /// <para><b>The done key.</b> A walk that reaches the end writes <see cref="PgStatementText.StoredTextStampedStateKey"/> for the server, and a server
 /// with the key is not walked again: asking whether any stored text is left costs a pass over every text row. The fingerprint rollup builder opens a
 /// server's older hours on this key (see <see cref="PgStatementFingerprintHourlyBuilder"/>). No cursor is stored, so a walk that did not finish restarts
-/// from the server's first key on the next tick. A withheld statement (<see cref="PgSensitiveStatementFilter.PlaceholderText"/>) has no fingerprint and is not picked.</para>
+/// from the server's first key on the next tick. Only a server with a stored text row is walked, so a server with none gets no key.</para>
+///
+/// <para><b>A withheld statement carries no fingerprint.</b> The pick leaves out the placeholder text (<see cref="PgSensitiveStatementFilter.PlaceholderText"/>)
+/// and a stored row the live filter (<see cref="PgSensitiveStatementFilter.SensitiveStatementPattern"/>) names. Such a row stays NULL and does not keep a walk from finishing.</para>
 /// </summary>
 public static class PgStatementTextStamp
 {
@@ -46,13 +50,18 @@ public static class PgStatementTextStamp
 
     private const int CommandTimeoutSeconds = BatchStatementTimeoutSeconds + 30;
 
-    private static readonly string StatementTimeoutSql = $"SET LOCAL statement_timeout = '{BatchStatementTimeoutSeconds}s'";
+    /// <summary>
+    /// The limits of each batch transaction (#12181): the statement timeout, and a lock timeout of one second so a table lock another session holds
+    /// ends the walk for the tick like a locked row does (SQLSTATE 55P03, <see cref="PostgresErrorCodes.LockNotAvailable"/>).
+    /// </summary>
+    private static readonly string BatchLimitsSql = $"SET LOCAL statement_timeout = '{BatchStatementTimeoutSeconds}s'; SET LOCAL lock_timeout = '1s'";
 
-    /// <summary>The enabled servers that do not have the done key yet, in server_id order.</summary>
+    /// <summary>The enabled servers that have a stored text row and do not have the done key yet, in server_id order.</summary>
     public static readonly string ServersSql = FormattableString.Invariant($"""
 SELECT sv.server_id
 FROM collect.servers AS sv
 WHERE sv.is_enabled
+  AND EXISTS (SELECT 1 FROM collect.pg_statement_text AS t WHERE t.server_id = sv.server_id)
   AND NOT EXISTS (SELECT 1 FROM collect.collector_state AS d
                   WHERE d.server_id = sv.server_id AND d.collector_name = '{PgStatementText.CollectorName}' AND d.state_key = '{PgStatementText.StoredTextStampedStateKey}')
 ORDER BY sv.server_id;
@@ -68,6 +77,7 @@ WITH pick AS (
     FROM collect.pg_statement_text
     WHERE server_id = $1::integer AND queryid > $2::bigint AND statement_fingerprint IS NULL
       AND query_text <> {PgSensitiveStatementFilter.SqlLiteral(PgSensitiveStatementFilter.PlaceholderText)}
+      AND query_text !~* {PgSensitiveStatementFilter.SqlLiteral(PgSensitiveStatementFilter.SensitiveStatementPattern)}
     ORDER BY queryid
     LIMIT $3::bigint
     FOR UPDATE NOWAIT
@@ -141,6 +151,12 @@ DO UPDATE SET state_value = EXCLUDED.state_value, updated_at = EXCLUDED.updated_
             else if (walk == Walk.Failed)
             {
                 failed++;
+
+                /* A lost connection fails every walk after it, so the tick ends and the servers not walked count as left (one warning, not one per server). */
+                if (connection.State != ConnectionState.Open)
+                {
+                    break;
+                }
             }
         }
 
@@ -186,7 +202,7 @@ DO UPDATE SET state_value = EXCLUDED.state_value, updated_at = EXCLUDED.updated_
         }
         catch (PostgresException ex) when (ex.SqlState == PostgresErrorCodes.LockNotAvailable)
         {
-            logger.LogDebug("PostgreSQL stored statement text stamp: server {ServerId} has a row the text fetch holds, so its walk ends for this tick and the next tick retries", serverId);
+            logger.LogDebug("PostgreSQL stored statement text stamp: server {ServerId} has a row or table lock another session holds, so its walk ends for this tick and the next tick retries", serverId);
             return (Walk.Locked, stamped);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
@@ -200,7 +216,7 @@ DO UPDATE SET state_value = EXCLUDED.state_value, updated_at = EXCLUDED.updated_
         NpgsqlConnection connection, int serverId, long afterQueryId, int batchSize, CancellationToken cancellationToken)
     {
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
-        await using (var timeout = new NpgsqlCommand(StatementTimeoutSql, connection, transaction) { CommandTimeout = CommandTimeoutSeconds })
+        await using (var timeout = new NpgsqlCommand(BatchLimitsSql, connection, transaction) { CommandTimeout = CommandTimeoutSeconds })
         {
             await timeout.ExecuteNonQueryAsync(cancellationToken);
         }

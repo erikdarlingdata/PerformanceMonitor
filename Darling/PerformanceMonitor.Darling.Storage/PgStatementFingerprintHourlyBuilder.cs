@@ -241,7 +241,7 @@ DELETE FROM collect.pg_statement_fingerprint_hourly WHERE server_id IN (SELECT s
     /// <summary>
     /// One tick: drop disabled servers' rows, then three passes over the enabled servers (#12050). (1) The newest closed hour of a server with no built
     /// block, or the hours after its block's end (less <see cref="RebuildHours"/>) in order. (2) Older hours, newest first, back to <see cref="RecentHours"/>
-    /// before the newest closed hour. (3) Older hours back to the fill floor. Passes 2 and 3 skip a server until its stored text is stamped (#12181, see <see cref="ServersSql"/>) and count its unbuilt hours as held.
+    /// before the newest closed hour. (3) Older hours back to the fill floor. Passes 2 and 3 skip a server until its stored text is stamped (#12181, see <see cref="ServersSql"/>), and pass 3 alone counts its unbuilt hours as held.
     /// Every batch is one hour (the rebuild span aside) in one transaction with its block move, so a tick that ends anywhere, or a service that stops, leaves a block with no unbuilt hour in it, and the next tick resumes at its
     /// edges. The tick's time budget ends every pass; a server that is not reached in one pass is reached in the next tick, and the earlier passes
     /// run first, so a slow server cannot keep another server's recent hours from being built.

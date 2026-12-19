@@ -292,8 +292,8 @@ public sealed class DarlingMcpPgStatementTools
                 /* #7567: one of the monitoring service's own statements (its collectors' reads, the wait sampler's sleep). Kept
                    in the list, since a heavy collector is worth seeing, but marked so it is not read as the application's. */
                 service_statement = r.IsServiceStatement,
-                /* #12050: null until the hourly text fetch stores the statement, and for a statement whose text the sensitive filter withholds. The
-                   key that matches this statement in another database or server (get_query_fleet_summary reads it). */
+                /* #12050: null until the hourly text fetch or the stored text stamp (#12181) reaches the statement, and for a statement whose text the
+                   sensitive filter withholds. The key that matches this statement in another database or server (get_query_fleet_summary reads it). */
                 statement_fingerprint = r.StatementFingerprint,
             };
         })
