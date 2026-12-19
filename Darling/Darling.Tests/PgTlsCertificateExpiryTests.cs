@@ -107,6 +107,13 @@ public sealed class PgTlsCertificateExpiryTests
         await PgMigrations.MigrateAsync(connection, ct);
         await PgTargetFactCollectorTests.RegisterServerAsync(connection, ServerId, ServerName, MonitoredEngineKind.Postgres, 17, ct);
 
+        /* The row's foreign key points at the registry the service reads its targets from. */
+        await using (var register = new NpgsqlCommand(
+            "INSERT INTO config.config_monitored_servers (server_id, name, host) VALUES (912189, 'tls-cert-expiry', 'host-912189')", connection))
+        {
+            await register.ExecuteNonQueryAsync(ct);
+        }
+
         Assert.Equal(387, PgServerCertificateTable.Version);
         Assert.Equal(PgServerCertificateTable.Version, StorageVersion.SchemaVersion);
         await using (var exists = new NpgsqlCommand("SELECT to_regclass('config.pg_server_certificate') IS NOT NULL", connection))
