@@ -128,6 +128,7 @@ public static class CollectorEngineCapability
         {
             ["system_health_events"] = "the system_health extended-events ring buffer",
             ["pg_sequence_capacity"] = "the PostgreSQL sequence catalog (pg_sequence)",
+            ["pg_subscription_stats"] = "the pg_stat_subscription logical replication subscriber states",
             ["server_config"] = "the sys.configurations instance settings",
             ["trace_flags"] = "the DBCC TRACESTATUS trace-flag list",
             ["default_trace_events"] = "the built-in default trace",
