@@ -85,6 +85,16 @@ internal static class PgTargetToolRecommendations
             new("get_pg_replication_slots", "A slot that retains WAL because its consumer is behind or gone"),
             new("get_pg_server_config", "max_wal_size, wal_keep_size and archive_command as configured"),
         ],
+        [PgTargetFactKeys.WalSenderHeadroom] =
+        [
+            new("get_pg_replication_stats", "Each connected standby and subscriber, the walsenders the limit counts"),
+            new("get_pg_server_config", "max_wal_senders as configured, and whether a restart is pending"),
+        ],
+        [PgTargetFactKeys.ReplicationSlotHeadroom] =
+        [
+            new("get_pg_replication_slots", "Every slot, active or not, with the WAL each retains, to find one to drop before raising the limit"),
+            new("get_pg_server_config", "max_replication_slots as configured, and whether a restart is pending"),
+        ],
         [PgTargetFactKeys.PendingRestart] =
         [
             new("get_pg_server_config", "Each setting marked pending_restart with the value the server is running now, and its source file and line"),
