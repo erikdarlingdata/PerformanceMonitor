@@ -283,6 +283,16 @@ WHERE ts <= TIMESTAMP '{dataEnd}'";
         var plan = await store.PlanArchiveReadAsync("query_store_stats", "last_execution_time", first.TimeRangeStart.AddDays(-15), TestContext.Current.CancellationToken);
         var (read, time) = await collector.ReadPlanRegressionCostAsync(first, plan);
         Keep($"keyed cost read 24 h (one window, by-days off): {read.Count} rows");
+        using (var readLock = store.AcquireReadLock())
+        using (var connection = store.CreateConnection())
+        {
+            await connection.OpenAsync(TestContext.Current.CancellationToken);
+            var direct = await DuckDbFactCollector.ReadPlanRegressionCandidatesAsync(connection, first, plan, DuckDbFactCollector.PlanRegressionCostSql);
+            Keep($"the statement run directly over every database: {direct.Count} rows");
+            var scan = new DuckDbFactCollector.PlanRegressionCostWindow(first.TimeRangeStart.AddDays(-14), first.TimeRangeEnd);
+            var listed = await DuckDbFactCollector.ReadPlanRegressionDatabasesAsync(connection, first, plan, scan, null, DuckDbFactCollector.PlanRegressionPriceableCpuMicroseconds);
+            Keep($"databases listed with the priceable floor: {string.Join(",", listed.Select(x => x.ToString()))}");
+        }
     }
 
     [Fact]
