@@ -7,6 +7,7 @@
  */
 
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using System.Security.Cryptography;
 using System.Text;
@@ -276,7 +277,7 @@ FROM generate_series(1, 30) AS g"), ct);
     /// <summary>Every hour of the block holds exactly the raw calls, and no hour below the block holds a row: the watermark never claims an unbuilt hour.</summary>
     private static async Task AssertBlockIsHonestAsync(NpgsqlConnection store, DateTime first, DateTime through, CancellationToken ct)
     {
-        var raw = new System.Collections.Generic.Dictionary<DateTime, long>();
+        var raw = new Dictionary<DateTime, long>();
         await using (var command = new NpgsqlCommand("SELECT date_trunc('hour', collection_time), sum(delta_calls)::bigint FROM collect.pg_statement_stats WHERE server_id = 1 AND collection_time < $1 GROUP BY 1", store))
         {
             command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Timestamp, Value = through });
@@ -287,7 +288,7 @@ FROM generate_series(1, 30) AS g"), ct);
             }
         }
 
-        var rolled = new System.Collections.Generic.Dictionary<DateTime, long>();
+        var rolled = new Dictionary<DateTime, long>();
         await using (var command = new NpgsqlCommand("SELECT hour_start, sum(calls)::bigint FROM collect.pg_statement_fingerprint_hourly WHERE server_id = 1 GROUP BY 1", store))
         await using (var reader = await command.ExecuteReaderAsync(ct))
         {
