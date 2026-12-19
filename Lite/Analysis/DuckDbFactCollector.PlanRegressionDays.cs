@@ -278,7 +278,7 @@ GROUP BY 1";
             var listStarted = Stopwatch.GetTimestamp();
             var listed = QueryStoreDayFiles.CurrentDays(duckDb.ArchivePath, hotFingerprints);
             if (!PlanRegressionHotDayFilesOffForTests
-                && hotFingerprints.Keys.Any(d => d < DateOnly.FromDateTime(DateTime.UtcNow) && listed.All(l => l.Day != d))
+                && hotFingerprints.Keys.Any(d => QueryStoreDayFiles.IsHotFileDay(d, DateOnly.FromDateTime(DateTime.UtcNow)) && listed.All(l => l.Day != d))
                 && await QueryStoreHotDayFiles.BuildAsync(duckDb, duckDb.ArchivePath, null, maxDays: 1, waitForGate: false, today: null, token) > 0)
             {
                 listed = QueryStoreDayFiles.CurrentDays(duckDb.ArchivePath, hotFingerprints);

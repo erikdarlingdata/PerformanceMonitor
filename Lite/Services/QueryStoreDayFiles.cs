@@ -59,6 +59,13 @@ internal static class QueryStoreDayFiles
     /// <summary>The newest closed days a pass keeps files for: 14 days back for a compare, and a week-on-week compare's baseline.</summary>
     internal const int MaxDays = 22;
 
+    /// <summary>
+    /// The closed days a file built from the hot rows (#9994) is kept for: before <paramref name="today"/> and no more than <see cref="MaxDays"/> back.
+    /// The sweep, the builder and the read's check for a day to build all use this one bound, so a day the sweep would delete is never built, and a
+    /// hot row of a day past it (the backfill writes intervals back to the retention horizon) never triggers a build.
+    /// </summary>
+    internal static bool IsHotFileDay(DateOnly day, DateOnly today) => day < today && day >= today.AddDays(-MaxDays);
+
     internal const string TempSuffix = ".tmp";
 
     /// <summary>The rows in a row group of a day file: the derived files' size, so a day (about one group) is one footer.</summary>
@@ -451,7 +458,7 @@ GROUP BY filename";
                no longer matches stays until the builder replaces it or the derived files change, and a read never lists it. */
             if (ParseName(name) is { HotFingerprint: not null } hot)
             {
-                return hot.Day >= today || hot.Day < today.AddDays(-MaxDays) || hot.DerivedHash != hashOfDay.GetValueOrDefault(hot.Day, emptyHash);
+                return !IsHotFileDay(hot.Day, today) || hot.DerivedHash != hashOfDay.GetValueOrDefault(hot.Day, emptyHash);
             }
 
             if (DayOfFile(name) is not { } day || !byDay.TryGetValue(day, out var plan))

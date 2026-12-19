@@ -75,7 +75,7 @@ GROUP BY 1";
     }
 
     /// <summary>
-    /// Builds the file of each closed day (before <paramref name="today"/>, UTC) the hot table holds rows of and that has none under its current name,
+    /// Builds the file of each closed day (before <paramref name="today"/>, UTC, and no more than <see cref="QueryStoreDayFiles.MaxDays"/> back: <see cref="QueryStoreDayFiles.IsHotFileDay"/>) the hot table holds rows of and that has none under its current name,
     /// newest day first, at most <paramref name="maxDays"/>, one hold of the read lock for each. Returns the days built. <paramref name="waitForGate"/>
     /// false (the read's build) builds nothing when a pass holds the folder gate, and the pass builds after it. It never throws but for a cancellation.
     /// </summary>
@@ -131,7 +131,7 @@ GROUP BY 1";
             }
 
             var fingerprints = ReadFingerprints(connection);
-            foreach (var day in fingerprints.Keys.Where(d => d < today && !tried.Contains(d)).OrderByDescending(d => d).ToList())
+            foreach (var day in fingerprints.Keys.Where(d => QueryStoreDayFiles.IsHotFileDay(d, today) && !tried.Contains(d)).OrderByDescending(d => d).ToList())
             {
                 tried.Add(day);
                 /* Unknown while a source has no derived file or a derived file has no kept day map: no day can be named, and the pass that builds them follows. */

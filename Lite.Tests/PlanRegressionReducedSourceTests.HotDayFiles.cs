@@ -94,7 +94,10 @@ public sealed partial class PlanRegressionReducedSourceTests
         Assert.Equal(filesWithFile, filesRebuilt);
     }
 
-    /// <summary>The read builds the file of the newest closed day that has none, one day for a read, and the next read takes the day from it.</summary>
+    /// <summary>
+    /// The read builds the file of the newest closed day that has none, one day for a read, and the next read takes the day from it: the second read
+    /// counts a day more from files than a read before the build did, builds nothing, and returns the same rows.
+    /// </summary>
     [Fact]
     public async Task TheReadBuildsOneHotDayFile_AndTheNextReadTakesTheDayFromIt()
     {
@@ -104,16 +107,73 @@ public sealed partial class PlanRegressionReducedSourceTests
         var hotFilesBefore = Directory.GetFiles(folder).Count(f => Path.GetFileName(f).Split('.').Length == 5);
         Assert.Equal(0, hotFilesBefore);
 
-        var collector = new DuckDbFactCollector(store) { CostKeep = new PlanRegressionCostKeep() };
         var context = Context(Now);
         var plan = await store.PlanArchiveReadAsync(Table, "last_execution_time", context.TimeRangeStart.AddDays(-15), token);
+        var before = new DuckDbFactCollector(store) { CostKeep = new PlanRegressionCostKeep(), PlanRegressionHotDayFilesOffForTests = true };
+        var (beforeRows, _) = await before.ReadPlanRegressionCostAsync(context, plan);
+        Assert.Equal(0, Directory.GetFiles(folder).Count(f => Path.GetFileName(f).Split('.').Length == 5));
+
+        var collector = new DuckDbFactCollector(store) { CostKeep = new PlanRegressionCostKeep() };
         var (first, _) = await collector.ReadPlanRegressionCostAsync(context, plan);
         Assert.True(collector.PlanRegressionDayHoldsForTests > 0, "the read by day did not answer");
         Assert.Equal(1, Directory.GetFiles(folder).Count(f => Path.GetFileName(f).Split('.').Length == 5));
 
+        var next = new DuckDbFactCollector(store) { CostKeep = new PlanRegressionCostKeep() };
+        var (second, _) = await next.ReadPlanRegressionCostAsync(context, plan);
+        Assert.True(next.PlanRegressionDaysForTests.FromFiles > before.PlanRegressionDaysForTests.FromFiles,
+            $"the day was not taken from its file: {before.PlanRegressionDaysForTests} before the build, {next.PlanRegressionDaysForTests} after");
+        Assert.Equal(1, Directory.GetFiles(folder).Count(f => Path.GetFileName(f).Split('.').Length == 5));
+        Assert.Equal(beforeRows, second);
+        Assert.Equal(first, second);
+
         var keyed = new DuckDbFactCollector(store) { CostKeep = new PlanRegressionCostKeep(), PlanRegressionByDaysOffForTests = true };
         var (fromKeyed, _) = await keyed.ReadPlanRegressionCostAsync(context, plan);
         Assert.NotEmpty(fromKeyed);
-        Assert.Equal(fromKeyed, first);
+        Assert.Equal(fromKeyed, second);
+    }
+
+    /// <summary>One pass as the archive runs it: the derived and day files made current and swept, then the day files of the hot rows built.</summary>
+    private static async Task<int> ArchivePassAsync(DuckDbInitializer store)
+    {
+        await ReconcileAsync(store);
+        return await QueryStoreHotDayFiles.BuildAsync(store, store.ArchivePath!, null, QueryStoreDayFiles.MaxDays, waitForGate: true, today: null, TestContext.Current.CancellationToken);
+    }
+
+    private static List<DateOnly> HotFileDays(DuckDbInitializer store) =>
+        Directory.GetFiles(QueryStoreDayFiles.FolderFor(store.ArchivePath!)).Select(Path.GetFileName)
+            .Select(name => QueryStoreDayFiles.ParseName(name!)).Where(p => p is { HotFingerprint: not null }).Select(p => p!.Value.Day).OrderBy(d => d).ToList();
+
+    /// <summary>
+    /// The backfill writes intervals back to the retention horizon, so the hot table holds days older than the sweep keeps. Such a day gets no file
+    /// (the sweep would delete it at the next pass and the builder would build it again), and a read that finds it unlisted builds nothing for it.
+    /// A closed day in range gets its file, and a second pass builds nothing.
+    /// </summary>
+    [Fact]
+    public async Task AHotDayPastTheSweepBound_GetsNoFileAndNoSecondBuild_WhileADayInRangeDoes()
+    {
+        var store = await StoreForDayCasesAsync();
+        var old = DateOnly.FromDateTime(Now.AddDays(-25));
+        var recent = DateOnly.FromDateTime(Now.AddDays(-2));
+        Publish(store,
+        [
+            new Row(_nextId++, Recent, 50, 60, 602, "0xOLD60", 100_000, 60, Recent, First: Now.AddDays(-25)),
+            new Row(_nextId++, Recent, 50, 61, 612, "0xNEW61", 100_000, 61, Recent, First: Now.AddDays(-2)),
+        ]);
+        await RefreshAsync(store);
+        await store.CreateArchiveViewsAsync();
+        Assert.True(HotFingerprints(store).ContainsKey(old), "the hot table holds no row of the old day");
+
+        Assert.True(await ArchivePassAsync(store) >= 1);
+        Assert.Contains(recent, HotFileDays(store));
+        Assert.DoesNotContain(old, HotFileDays(store));
+
+        /* The read finds the old day unlisted: it builds nothing, and the answer is the keyed read's. */
+        await ReadByDaysAndByKeyAsync(store, twoWindows: false, hotFilesOff: false);
+        Assert.Contains(recent, HotFileDays(store));
+        Assert.DoesNotContain(old, HotFileDays(store));
+
+        Assert.Equal(0, await ArchivePassAsync(store));
+        Assert.Contains(recent, HotFileDays(store));
+        Assert.DoesNotContain(old, HotFileDays(store));
     }
 }
