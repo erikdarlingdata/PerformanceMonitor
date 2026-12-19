@@ -719,6 +719,7 @@ public sealed class PgSchemaGeneratorTests
             (370, PgInstanceEventsCollector.Instance),
             (370, PgInstanceMetricsCollector.Instance),
             (370, PgInstanceClusterCollector.Instance),
+            (371, PgCronJobRunsCollector.Instance),
         };
 
         /* Every PostgreSQL collector must appear above. One added without a rung listed here would

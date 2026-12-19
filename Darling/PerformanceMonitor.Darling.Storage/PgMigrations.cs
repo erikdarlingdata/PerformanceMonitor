@@ -4343,6 +4343,8 @@ END $$;";
            idx_pg_instance_metrics_time) and collect.pg_instance_cluster (the cluster members and queued maintenance, idx_pg_instance_cluster_time). An older build never reads
            or writes any of them, so a rollback reads nothing differently. */
         new Migration(PgInstanceEventsTable.Version, "pg-instance-events", PgInstanceEventsTable.MigrationSql),
+        /* V371 (#12103): collect.pg_cron_job_runs, a new empty plain table with its (server, time) index. Nothing is scanned and no existing table is altered. An older build never reads or writes it, so a rollback reads nothing differently. */
+        new Migration(PgCronJobRunsTable.Version, "pg-cron-job-runs", PgCronJobRunsTable.MigrationSql),
     };
 
     /// <summary>
