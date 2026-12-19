@@ -19,7 +19,7 @@ namespace PerformanceMonitor.Darling.Analysis;
 public sealed partial class PgTargetFactCollector
 {
     /// <summary>
-    /// The three durability settings from the LATEST <c>pg_server_config</c> snapshot, joined to the registry
+    /// The posture settings (the three durability settings and <c>data_checksums</c>, #12130) from the LATEST <c>pg_server_config</c> snapshot, joined to the registry
     /// for the engine kind. <c>$1</c> server_id, <c>$2</c> the lower bound
     /// <see cref="ConfigSnapshotLowerBounds"/> hands it (#3928). This family is filled by lane 8 (#3542 step 8, D6).
     ///
@@ -76,17 +76,17 @@ public sealed partial class PgTargetFactCollector
         /* V138 (#3691): server-wide rows only. pg_server_config now also holds the per-database and
            per-role overrides, which repeat a setting's NAME under a different scope, and a posture fact is
            emitted per setting NAME - an override row would emit a second fact for the same setting or
-           shadow the server-wide one. All three of these are postmaster/sighup-context settings that
+           shadow the server-wide one. All four of these are postmaster, sighup or internal-context settings that
            cannot legally be set per database or per role, so in practice the overrides never carry them;
            the filter is spelled anyway because a read whose correctness depends on which settings happen
            to be overridable is a read nobody can check. The inner MAX(collection_time) is per SERVER. */
         AND   c.database_name IS NULL
         AND   c.role_name IS NULL
-        AND   c.name IN ('fsync', 'full_page_writes', 'synchronous_commit')
+        AND   c.name IN ('fsync', 'full_page_writes', 'synchronous_commit', 'data_checksums')
         """;
 
     /// <summary>
-    /// The three durability settings (<c>fsync</c>, <c>full_page_writes</c>, <c>synchronous_commit</c>) as
+    /// The posture settings (the durability settings <c>fsync</c>, <c>full_page_writes</c>, <c>synchronous_commit</c>, and <c>data_checksums</c>, an <c>internal</c> setting) as
     /// <see cref="PgTargetSources.PostureSource"/> facts — one per setting the snapshot carries, emitted
     /// whether the setting is on or off, so a target's posture is visible in <c>get_analysis_facts</c> as a
     /// statement and not only as a complaint. The SQL is <see cref="PgTargetPostureSql"/>.
@@ -173,13 +173,14 @@ public sealed partial class PgTargetFactCollector
         }
     }
 
-    /// <summary>The setting name → posture key map, closed over the three names the SQL selects; a name the SQL
+    /// <summary>The setting name → posture key map, closed over the four names the SQL selects; a name the SQL
     /// grew that this map did not is dropped rather than emitted under a guessed key.</summary>
     private static string? PostureKeyFor(string settingName) => settingName switch
     {
         "fsync" => PgTargetFactKeys.PostureFsync,
         "full_page_writes" => PgTargetFactKeys.PostureFullPageWrites,
         "synchronous_commit" => PgTargetFactKeys.PostureSynchronousCommit,
+        "data_checksums" => PgTargetFactKeys.PostureDataChecksums,
         _ => null,
     };
 
