@@ -777,6 +777,16 @@ public sealed partial class DarlingCollectorRunner
                 databases = AzureSweepScope.WithoutSeparatelyMonitored(databases, SeparatelyMonitoredDatabasesFor(server));
             }
 
+            /* #12103: a collector whose extension lives in one database (pg_cron) sweeps that database and no other. The others were
+               each connected to every run only to answer "not created here", which counted as a failed database and wrote a partial-failure
+               note on every healthy run. The listed count stays as the server gave it, so a cron database the scope or an exclusion left out
+               reads as an empty sweep with no note rather than as "every database is excluded". */
+            if (definition.SingleDatabaseSetting is { } singleDatabaseSetting && server.Target.Engine == CollectorTargetEngine.PostgreSql)
+            {
+                databases = NarrowToSettingDatabase(
+                    databases, await ReadPostgresSettingAsync(server, singleDatabaseSetting, cancellationToken));
+            }
+
             /* #4961: a list with nothing left to read used to record SUCCESS, 0 rows and no note, which reads as
                "nothing ran". The note names why nothing was read (every user database monitored as its own server,
                or every database excluded). The status stays SUCCESS: nothing failed. It is held here and merged
@@ -1493,6 +1503,8 @@ public sealed partial class DarlingCollectorRunner
                     /* #6312: a connection failure outranks the others, so an outage (a firewall rule, a paused database)
                        is not reported as the missing XE session some other database answered first. */
                     firstFailure = AzureSweepScope.PreferConnectionFailure(firstFailure, ex, DarlingXeSessions.ErrorNumbersOf);
+                    /* #12103: and a statement that was sent outranks the "extension not created in this database" answer of a database that was never queried. */
+                    firstFailure = PreferSentStatementFailure(firstFailure, ex);
 
                     /* #2111: the yield-to-live stamp + adaptive-shrink count for the Azure SQL DB
                        arm — query_store reaches THIS per-database loop there, not the enumeration

@@ -741,6 +741,10 @@ public sealed class ViewerSchemaVersionGateTests
         var allTrue = Enumerable.Repeat((object)true, map.GetParameters().Length).ToArray();
         Assert.Equal(ViewerDataService.RequiredStoreSchemaVersion, (int)map.Invoke(null, allTrue)!);
 
+        /* #12103: a store that has every sentinel but V374's (the pg_cron job runs table's index) is a V373 store and maps to 373, not 374. */
+        var allButV374 = AllTrueExcept(map, "hasPgCronJobRuns");
+        Assert.Equal(373, (int)map.Invoke(null, allButV374)!);
+
         /* #12096: a store that has every sentinel but V373's (the disk usage table's index) is a V372 store and maps to 372, not 373. */
         var allButV373 = AllTrueExcept(map, "hasPgDiskUsage");
         Assert.Equal(372, (int)map.Invoke(null, allButV373)!);

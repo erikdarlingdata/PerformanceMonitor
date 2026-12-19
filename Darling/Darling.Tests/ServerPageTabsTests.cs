@@ -90,6 +90,7 @@ public sealed class ServerPageTabsTests
         ["get_pg_predicate_stats"] = "pg_predicate_stats",
         ["get_pg_index_bloat"] = "pg_index_bloat",
         ["get_pg_column_stats"] = "pg_column_stats",
+        ["get_pg_cron_jobs"] = "pg_cron_job_runs",
         ["get_pg_sequence_capacity"] = "pg_sequence_capacity",
         ["get_pg_subscriptions"] = "pg_subscription_stats",
         ["get_pg_disk_usage"] = "pg_disk_usage",

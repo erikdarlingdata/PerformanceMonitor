@@ -646,6 +646,10 @@ LIMIT 1";
         int serverId, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken = default) =>
         DarlingPgSequenceCapacityReader.ReadAsync(_dataSource, serverId, startUtc, endUtc, null, cancellationToken);
 
+    /// <summary>The pg_cron jobs with the outcome of the runs that finished in the window (#12103), the same read <c>get_pg_cron_jobs</c> serves.</summary>
+    public Task<List<DarlingPgCronJobReader.PgCronJobRow>> GetPgCronJobsAsync(
+        int serverId, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken = default) =>
+        DarlingPgCronJobReader.ReadJobsAsync(_dataSource, serverId, startUtc, endUtc, cancellationToken);
     /// <summary>The newest stored state of each logical replication subscription in the window, with its apply and sync errors across it (#12101), the same read <c>get_pg_subscriptions</c> serves.</summary>
     public Task<List<DarlingPgSubscriptionReader.PgSubscriptionRow>> GetPgSubscriptionsAsync(
         int serverId, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken = default) =>

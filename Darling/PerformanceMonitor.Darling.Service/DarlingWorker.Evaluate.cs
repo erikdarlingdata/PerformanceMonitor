@@ -262,6 +262,11 @@ public sealed partial class DarlingWorker
         }
     }
 
+    /// <summary>#12052, #12096, #12103: the findings judged on a stored capture that the sweep hands back unchanged until the collector stores a newer one, so they page once per capture.</summary>
+    private static bool PagesOncePerCapture(string metricName) =>
+        metricName == PostgresAlertEvaluator.SequenceExhaustionMetric || metricName == PostgresAlertEvaluator.CronJobFailedMetric
+        || metricName == PostgresAlertEvaluator.WalArchivingMetric;
+
     /// <summary>
     /// The collection time of the row a Tier 0 finding was judged on (#5642): the finding's own database row for
     /// wraparound, its own slot row for slot retention, the winning row for the vacuum horizon. Null when the read
@@ -273,7 +278,8 @@ public sealed partial class DarlingWorker
         PostgresXminHorizonAlertInfo? xmin,
         IReadOnlyList<PostgresSlotAlertInfo>? slots,
         IReadOnlyList<PostgresSequenceAlertInfo>? sequences = null,
-        PostgresArchiverAlertInfo? archiver = null) =>
+        PostgresArchiverAlertInfo? archiver = null,
+        IReadOnlyList<PostgresCronFailureAlertInfo>? cronFailures = null) =>
         finding.MetricName switch
         {
             PostgresAlertEvaluator.WraparoundMetric =>
@@ -285,6 +291,8 @@ public sealed partial class DarlingWorker
                 sequences?.FirstOrDefault(sq => string.Equals(
                     $"{sq.DatabaseName}.{sq.SchemaName}.{sq.SequenceName}", finding.Subject, StringComparison.Ordinal))?.NewestSampleUtc,
             PostgresAlertEvaluator.WalArchivingMetric => archiver?.NewestSampleUtc,
+            PostgresAlertEvaluator.CronJobFailedMetric =>
+                cronFailures?.FirstOrDefault(j => string.Equals(j.Subject, finding.Subject, StringComparison.Ordinal))?.NewestSampleUtc,
             _ => null,
         };
 
@@ -358,6 +366,38 @@ public sealed partial class DarlingWorker
         else
         {
             collectionTimes.TryRemove(key, out _);
+        }
+    }
+
+    /// <summary>
+    /// #12103: the pg_cron failed-run read of the PostgreSQL predictor group, failure-isolated like the sequence read. Reads nothing, and returns null, when the
+    /// failed job alert is off (the same <c>FailedJobEnabled</c> switch the SQL Server Agent alert has), so a server without pg_cron costs one indexed read of a
+    /// plain table and a server with the alert off costs none. The lookback is <c>FailedJobLookbackMinutes</c>, as the Agent alert uses it.
+    /// </summary>
+    private async Task<List<PostgresCronFailureAlertInfo>?> ReadPgCronFailuresIsolatedAsync(
+        DarlingPostgresAlertReadAdapter adapter, ServerRuntime runtime, AlertServerSnapshot snapshot, DarlingConfig config, CancellationToken cancellationToken)
+    {
+        if (!config.Alerts.FailedJobEnabled)
+        {
+            return null;
+        }
+
+        var readClock = Stopwatch.StartNew();
+        try
+        {
+            return await adapter.GetCronFailuresAsync(
+                runtime.ServerId, Math.Clamp(config.Alerts.FailedJobLookbackMinutes, 1, 1440), cancellationToken);
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "[{Server}] PostgreSQL pg_cron failed job read failed after {ElapsedMs} ms: {Message}",
+                runtime.Config.DisplayName, readClock.ElapsedMilliseconds, ex.Message);
+            _readFailures.RecordReadFailure(snapshot.ServerKey, "PostgreSQL pg_cron failed job read", readClock.ElapsedMilliseconds);
+            return null;
         }
     }
 
@@ -497,7 +537,11 @@ public sealed partial class DarlingWorker
             var archiver = runtime.Target.IsAurora ? null : await ReadPgWalArchiverIsolatedAsync(adapter, runtime, snapshot, cancellationToken);
             readClock.Restart();
 
-            var findings = PostgresAlertEvaluator.Evaluate(wraparound, xmin, slots, sequences, archiver);
+            /* #12103: the pg_cron failed run read fails alone too, and is empty for a server with no pg_cron. */
+            var cronFailures = await ReadPgCronFailuresIsolatedAsync(adapter, runtime, snapshot, config, cancellationToken);
+            readClock.Restart();
+
+            var findings = PostgresAlertEvaluator.Evaluate(wraparound, xmin, slots, sequences, archiver, cronFailures);
 
             var now = DateTime.UtcNow;
             var cooldown = TimeSpan.FromMinutes(Math.Max(1, _alertCooldownMinutes));
@@ -530,10 +574,10 @@ public sealed partial class DarlingWorker
                     if (seeded.HasValue)
                     {
                         _lastPostgresAlert[cooldownKey] = seeded.Value;
-                        if (finding.MetricName is PostgresAlertEvaluator.SequenceExhaustionMetric or PostgresAlertEvaluator.WalArchivingMetric)
+                        if (PagesOncePerCapture(finding.MetricName))
                         {
-                            /* #12052, #12096: the capture the recorded fire judged is not older than the fire, so a restart that
-                               reads the same capture back does not page it a second time. */
+                            /* #12052, #12103: the capture the recorded fire judged is not older than the fire, so a restart that
+                               reads the same daily capture back does not page it a second time. */
                             _lastPgSequenceCollectionTime[cooldownKey] = LastFiredStamp.Settle(seeded.Value, now);
                         }
                     }
@@ -542,15 +586,17 @@ public sealed partial class DarlingWorker
                 /* #12052: a sequence finding is judged on one daily capture and the cache hands the same rows back every sweep, so the
                    cooldown alone would page it again at every expiry. It pages once per capture: again only when a newer capture still
                    shows it. The same collection-time guard the poison wait pass keeps (#2704). */
+                /* #12103: a pg_cron failure is judged the same way, on the end time of the job's newest failed run: a failure pages once, and a newer failed run of
+                   the same job pages again after the cooldown. */
                 /* #12096: the archiver finding is judged on the newest pair of five-minute snapshots, so a cooldown under five minutes would
                    page the same pair again at every expiry. It keeps the same guard: it pages again only when a newer snapshot still shows it. */
-                var isSequence = finding.MetricName is PostgresAlertEvaluator.SequenceExhaustionMetric or PostgresAlertEvaluator.WalArchivingMetric;
+                var isSequence = PagesOncePerCapture(finding.MetricName);
                 var sequenceCapture = DateTime.MinValue;
                 var hadPriorSequenceCapture = false;
                 var lastSequenceCapture = DateTime.MinValue;
                 if (isSequence)
                 {
-                    sequenceCapture = Tier0NewestSample(finding, wraparound, xmin, slots, sequences, archiver) ?? DateTime.MinValue;
+                    sequenceCapture = Tier0NewestSample(finding, wraparound, xmin, slots, sequences, archiver, cronFailures) ?? DateTime.MinValue;
                     hadPriorSequenceCapture = _lastPgSequenceCollectionTime.TryGetValue(cooldownKey, out lastSequenceCapture);
                     if (hadPriorSequenceCapture && sequenceCapture <= lastSequenceCapture)
                     {
@@ -609,7 +655,7 @@ public sealed partial class DarlingWorker
                                time. Wraparound and slot findings are keyed by their own subject (database, slot);
                                the horizon finding comes from the one winning row. */
                             "collection",
-                            Tier0NewestSample(finding, wraparound, xmin, slots, sequences, archiver), now),
+                            Tier0NewestSample(finding, wraparound, xmin, slots, sequences, archiver, cronFailures), now),
                         DetailText: null,
                         finding.NumericCurrentValue,
                         finding.NumericThresholdValue,

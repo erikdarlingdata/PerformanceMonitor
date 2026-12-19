@@ -266,6 +266,7 @@ public sealed class DarlingMcpServedToolsPerPolicyTests
         "get_pg_buffer_usage 11111 FanOut server_name",
         "get_pg_column_stats 11111 FanOut server_name",
         "get_pg_cpu_utilization 11111 FanOut server_name",
+        "get_pg_cron_jobs 11111 FanOut server_name",
         "get_pg_database_stats 11111 FanOut server_name",
         "get_pg_database_trend 11111 FanOut server_name",
         "get_pg_deadlock_detail 11111 FanOut server_name",
