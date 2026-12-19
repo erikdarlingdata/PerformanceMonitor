@@ -1320,6 +1320,7 @@ public partial class ViewerServerTab
         "plan_text_setting" => "plan text logging",
         "plan_attribution" => "query ids in the log",
         "message_locale" => "English log messages",
+        "log_capture" => "a readable server log",
         _ => facet,
     };
 

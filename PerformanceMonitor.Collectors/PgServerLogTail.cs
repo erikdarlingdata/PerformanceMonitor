@@ -62,6 +62,14 @@ namespace PerformanceMonitor.Collectors;
 /// Where a pattern doesn't sort by time a tie was already a coin flip, so nothing gets worse, and
 /// <c>StoreLogSweep</c> breaks ties on name the same way (its listing runs oldest first: <c>l.modification, l.name</c>).</para>
 ///
+/// <para><b>The server's own answer picks the file when it gives one</b> (#12102). <c>pg_current_logfile(format)</c> (PostgreSQL 10 or later,
+/// EXECUTE granted to <c>pg_monitor</c>) names the file the logging collector is writing right now for <c>stderr</c>, <c>csvlog</c> or
+/// <c>jsonlog</c>. The <c>cur</c> CTE reads it, drops the directory part, and <c>newest</c> orders that name first. The modification-time
+/// guess stays as the fallback: it decides when the function answers NULL, when the login lacks EXECUTE on it (checked with
+/// <c>has_function_privilege</c> inside the <c>CASE</c>, so a missing grant never raises 42501), and when the named file is not in the
+/// listing. The guess is wrong for a file name pattern that does not sort by time, or when an older file was written to after the
+/// current one, because the newest mtime is then not the current file.</para>
+///
 /// <para><b>And <c>newest</c> lists nothing unless <c>log_destination</c> includes <c>stderr</c></b> (#4019).
 /// Without stderr as a destination, whatever <c>.log</c> file the directory still holds is stale: the
 /// syslogger's one-off "ending log output to stderr" file, or output from before the setting changed. Reading
@@ -389,10 +397,15 @@ listing AS MATERIALIZED (
       AND name !~* '\.(csv|json)$'
       AND 'stderr' = ANY (pg_catalog.string_to_array(pg_catalog.lower(pg_catalog.replace(pg_catalog.current_setting('log_destination'), ' ', '')), ','))
 ),
+cur AS MATERIALIZED (
+    SELECT pg_catalog.regexp_replace(CASE WHEN pg_catalog.current_setting('logging_collector') = 'on'
+                                          AND pg_catalog.has_function_privilege('pg_catalog.pg_current_logfile(text)', 'EXECUTE')
+                                     THEN pg_catalog.pg_current_logfile('stderr') END, '^.*[/\\]', '') AS name
+),
 newest AS (
     SELECT name, size, modification
     FROM listing
-    ORDER BY modification DESC, name DESC
+    ORDER BY (name IS NOT DISTINCT FROM (SELECT c.name FROM cur AS c)) DESC, modification DESC, name DESC
     LIMIT 1
 ),
 marked AS (
@@ -466,10 +479,15 @@ listing AS MATERIALIZED (
       AND name !~* '\.(csv|json)$'
       AND 'stderr' = ANY (pg_catalog.string_to_array(pg_catalog.lower(pg_catalog.replace(pg_catalog.current_setting('log_destination'), ' ', '')), ','))
 ),
+cur AS MATERIALIZED (
+    SELECT pg_catalog.regexp_replace(CASE WHEN pg_catalog.current_setting('logging_collector') = 'on'
+                                          AND pg_catalog.has_function_privilege('pg_catalog.pg_current_logfile(text)', 'EXECUTE')
+                                     THEN pg_catalog.pg_current_logfile('stderr') END, '^.*[/\\]', '') AS name
+),
 newest AS (
     SELECT name, size, modification
     FROM listing
-    ORDER BY modification DESC, name DESC
+    ORDER BY (name IS NOT DISTINCT FROM (SELECT c.name FROM cur AS c)) DESC, modification DESC, name DESC
     LIMIT 1
 ),
 marked AS (
@@ -544,10 +562,15 @@ listing AS MATERIALIZED (
       AND name ~* '\.csv$'
       AND 'csvlog' = ANY (pg_catalog.string_to_array(pg_catalog.lower(pg_catalog.replace(pg_catalog.current_setting('log_destination'), ' ', '')), ','))
 ),
+cur AS MATERIALIZED (
+    SELECT pg_catalog.regexp_replace(CASE WHEN pg_catalog.current_setting('logging_collector') = 'on'
+                                          AND pg_catalog.has_function_privilege('pg_catalog.pg_current_logfile(text)', 'EXECUTE')
+                                     THEN pg_catalog.pg_current_logfile('csvlog') END, '^.*[/\\]', '') AS name
+),
 newest AS (
     SELECT name, size, modification
     FROM listing
-    ORDER BY modification DESC, name DESC
+    ORDER BY (name IS NOT DISTINCT FROM (SELECT c.name FROM cur AS c)) DESC, modification DESC, name DESC
     LIMIT 1
 ),
 marked AS (
@@ -618,10 +641,15 @@ listing AS MATERIALIZED (
       AND name ~* '\.csv$'
       AND 'csvlog' = ANY (pg_catalog.string_to_array(pg_catalog.lower(pg_catalog.replace(pg_catalog.current_setting('log_destination'), ' ', '')), ','))
 ),
+cur AS MATERIALIZED (
+    SELECT pg_catalog.regexp_replace(CASE WHEN pg_catalog.current_setting('logging_collector') = 'on'
+                                          AND pg_catalog.has_function_privilege('pg_catalog.pg_current_logfile(text)', 'EXECUTE')
+                                     THEN pg_catalog.pg_current_logfile('csvlog') END, '^.*[/\\]', '') AS name
+),
 newest AS (
     SELECT name, size, modification
     FROM listing
-    ORDER BY modification DESC, name DESC
+    ORDER BY (name IS NOT DISTINCT FROM (SELECT c.name FROM cur AS c)) DESC, modification DESC, name DESC
     LIMIT 1
 ),
 marked AS (
@@ -696,10 +724,15 @@ listing AS MATERIALIZED (
       AND name ~* '\.json$'
       AND 'jsonlog' = ANY (pg_catalog.string_to_array(pg_catalog.lower(pg_catalog.replace(pg_catalog.current_setting('log_destination'), ' ', '')), ','))
 ),
+cur AS MATERIALIZED (
+    SELECT pg_catalog.regexp_replace(CASE WHEN pg_catalog.current_setting('logging_collector') = 'on'
+                                          AND pg_catalog.has_function_privilege('pg_catalog.pg_current_logfile(text)', 'EXECUTE')
+                                     THEN pg_catalog.pg_current_logfile('jsonlog') END, '^.*[/\\]', '') AS name
+),
 newest AS (
     SELECT name, size, modification
     FROM listing
-    ORDER BY modification DESC, name DESC
+    ORDER BY (name IS NOT DISTINCT FROM (SELECT c.name FROM cur AS c)) DESC, modification DESC, name DESC
     LIMIT 1
 ),
 marked AS (
@@ -770,10 +803,15 @@ listing AS MATERIALIZED (
       AND name ~* '\.json$'
       AND 'jsonlog' = ANY (pg_catalog.string_to_array(pg_catalog.lower(pg_catalog.replace(pg_catalog.current_setting('log_destination'), ' ', '')), ','))
 ),
+cur AS MATERIALIZED (
+    SELECT pg_catalog.regexp_replace(CASE WHEN pg_catalog.current_setting('logging_collector') = 'on'
+                                          AND pg_catalog.has_function_privilege('pg_catalog.pg_current_logfile(text)', 'EXECUTE')
+                                     THEN pg_catalog.pg_current_logfile('jsonlog') END, '^.*[/\\]', '') AS name
+),
 newest AS (
     SELECT name, size, modification
     FROM listing
-    ORDER BY modification DESC, name DESC
+    ORDER BY (name IS NOT DISTINCT FROM (SELECT c.name FROM cur AS c)) DESC, modification DESC, name DESC
     LIMIT 1
 ),
 marked AS (

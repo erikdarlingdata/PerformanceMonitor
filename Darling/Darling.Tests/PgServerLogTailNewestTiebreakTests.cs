@@ -28,6 +28,9 @@ namespace Darling.Tests;
 /// found 0 rows. All six <c>newest</c> CTEs — the stderr, csvlog and jsonlog routes, each with a text-read
 /// and a binary-read constant — now order by <c>modification DESC, name DESC</c>.</para>
 ///
+/// <para>#12102 puts the server's own answer (<c>pg_current_logfile</c>) ahead of this order in every variant, so the pin allows that one
+/// leading term and still holds the tiebreak behind it.</para>
+///
 /// <para>This class is the text pin: it reads each constant's <c>newest</c> CTE and asserts its order. The
 /// behaviour pin is <see cref="PgServerLogTailNewestTiebreakLivePostgresTests"/>.</para>
 /// </summary>
@@ -38,7 +41,7 @@ public sealed class PgServerLogTailNewestTiebreakTests
     /// re-indented CTE still matches; the order clause itself must match exactly.
     /// </summary>
     internal static readonly Regex NewestCte = new(
-        @"newest AS \(\s*SELECT name, size, modification\s+FROM listing\s+ORDER BY (?<order>[^\n]+?)\s+LIMIT 1\s*\)",
+        @"newest AS \(\s*SELECT name, size, modification\s+FROM listing\s+ORDER BY (?:\(name IS NOT DISTINCT FROM \(SELECT c\.name FROM cur AS c\)\) DESC, )?(?<order>[^\n]+?)\s+LIMIT 1\s*\)",
         RegexOptions.Compiled | RegexOptions.CultureInvariant);
 
     internal static string Lf(string sql) => sql.Replace("\r\n", "\n", StringComparison.Ordinal);
