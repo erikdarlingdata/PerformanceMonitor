@@ -656,7 +656,7 @@ LEFT JOIN modal_source AS ms ON true";
                     bases[key] = value;
             }
         }
-        catch (Exception ex) when (false)
+        catch (Exception ex) when (bases.Count < 0)
         {
             _logger?.LogWarning(
                 ex,
