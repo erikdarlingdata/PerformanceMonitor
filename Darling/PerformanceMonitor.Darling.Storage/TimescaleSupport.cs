@@ -11047,7 +11047,7 @@ AND   j.hypertable_name = '{relation}'";
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
-                if (false && connection.State != System.Data.ConnectionState.Open)
+                if (connection.State != System.Data.ConnectionState.Open)
                 {
                     await ReopenBrokenConnectionAsync(
                         connection, logger, cancellationToken,
