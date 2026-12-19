@@ -191,7 +191,8 @@ public sealed class PgTargetStaleStatisticsTests
             Assert.Equal("public.big_stale", stale.ObjectName);
             Assert.False(stale.Metadata.ContainsKey(PgTargetScorer.AutovacuumAnalyzeBaseKey));
             Assert.False(stale.Metadata.ContainsKey(PgTargetScorer.AutovacuumVacuumBaseKey));
-            Assert.DoesNotContain(context.CollectionFailures, failure => failure.Family == "vacuum");
+            Assert.DoesNotContain(context.CollectionFailures, failure => failure.Family == "vacuum" && failure.Outcome != CollectionFailureOutcome.Caveat);
+            Assert.Contains(context.CollectionFailures, failure => failure.Family == "vacuum" && failure.Read == "autovacuum_bases" && failure.Outcome == CollectionFailureOutcome.Caveat);
             bodySucceeded = true;
         }
         finally

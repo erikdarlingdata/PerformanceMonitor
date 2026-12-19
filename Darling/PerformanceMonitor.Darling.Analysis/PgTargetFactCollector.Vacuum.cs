@@ -662,6 +662,10 @@ LEFT JOIN modal_source AS ms ON true";
                 ex,
                 "[PgTargetFactCollector] ReadAutovacuumBasesAsync could not read the autovacuum thresholds from pg_server_config on server {ServerId} ({ServerName}); the autovacuum advice falls back to the engine defaults this pass and the backlog, disabled and stale statistics facts are still read: {Message}",
                 context.ServerId, context.ServerName, ex.Message);
+            context.RecordCollectionCaveat(
+                "vacuum",
+                "autovacuum_bases",
+                "The autovacuum thresholds could not be read from pg_server_config this pass, so the autovacuum advice uses the engine defaults.");
             bases.Clear();
         }
 
