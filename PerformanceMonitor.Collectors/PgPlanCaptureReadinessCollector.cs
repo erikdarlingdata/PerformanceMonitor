@@ -182,7 +182,16 @@ WITH settings AS (
         current_setting('lc_messages', true)                                     AS message_locale,
         " + /* #8912: whether this target is Aurora, spliced by BuildQuery from the target facts the host probed at attach
            (the same IsAurora every Aurora gate reads), never read from the server here. */ @"
-        {{IS_AURORA}}::boolean                                                   AS is_aurora
+        {{IS_AURORA}}::boolean                                                   AS is_aurora,
+        " + /* #12102: the three things a self-hosted log read needs that no other facet judges. {{IS_SELF_HOSTED}} is spliced by
+           BuildQuery (neither Aurora nor RDS). logging_collector is read MISSING_OK like every setting here. The grant is asked
+           with has_function_privilege, callable by any role, against the exact signature the shared tail calls, and
+           coalesces a NULL to false, the direction that never presents a precondition this cannot prove as met. */ @"
+        {{IS_SELF_HOSTED}}::boolean                                              AS self_hosted,
+        current_setting('logging_collector', true)                               AS logging_collector,
+        coalesce(pg_catalog.has_function_privilege('pg_catalog.pg_read_file(text, bigint, bigint)', 'EXECUTE'), false) AS read_file_granted,
+        coalesce(pg_catalog.has_function_privilege('pg_catalog.pg_current_logfile(text)', 'EXECUTE'), false) AS current_logfile_granted,
+        pg_catalog.quote_ident(current_user)                                     AS login_name
 ),
 probe AS (
     SELECT
@@ -192,6 +201,12 @@ probe AS (
         s.line_prefix,
         s.message_locale,
         s.is_aurora,
+        s.self_hosted,
+        s.logging_collector,
+        s.log_dest,
+        s.read_file_granted,
+        s.current_logfile_granted,
+        s.login_name,
         " + /* BOUNDARY-AWARE, not a substring. shared_preload_libraries is a comma-separated list, and a plain
            substring test reports true for any library whose name merely CONTAINS this one (measured: both
            my_auto_explain_shim and auto_explain_extra false-positive that way). */ @"
@@ -272,7 +287,11 @@ probe AS (
         " + /* #12048: the version rule, derived once beside the destination list. A csvlog record has a query_id column from
            PostgreSQL 14, and an unreadable version reads as older, the direction that never presents a precondition this cannot
            prove as met. csv_has_query_id and the Aurora arms of plan_attribution both read it. */ @"
-        d.pg14_or_later
+        d.pg14_or_later,
+        " + /* #12102: the destination test the self-hosted readers need, derived once beside the list. syslog and eventlog write
+           somewhere SQL cannot read, so only stderr, csvlog or jsonlog counts. */ @"
+        d.dest && ARRAY['stderr', 'csvlog', 'jsonlog']                           AS dest_readable,
+        coalesce(s.logging_collector, '') = 'on'                                 AS collector_on
     FROM settings AS s
     CROSS JOIN LATERAL (
         SELECT string_to_array(lower(replace(coalesce(s.log_dest, ''), ' ', '')), ',') AS dest,
@@ -535,7 +554,43 @@ SELECT
              || '''%m [%a] [%p] ''): the readers pass only the [local] that %r and %h write there. Change log_line_prefix to include [%p]; it is a dynamic parameter and '
              || 'needs a reload, not a restart. A target whose log_destination lists csvlog, or lists jsonlog without stderr, does not depend on it.'
     END
-FROM probe AS p";
+FROM probe AS p
+
+UNION ALL
+
+SELECT
+    'log_capture'::text,
+    " + /* #12102: ONE row for the self-hosted log read, naming every missing piece with its own fix line. The three pieces are
+       independent (a collector that is on with a syslog destination, a readable destination with no grant), so the detail
+       lists each one that fails rather than the first, and the operator fixes them in one pass. NOT gated on auto_explain
+       being loaded, for message_locale's reason: the deadlock and log-event reads depend on all three with no auto_explain in
+       the picture. No row at all on Aurora or RDS, where the log arrives through the provider's API and none of the three
+       applies. logging_collector is restart-only; log_destination takes a reload; the grant takes neither. */ @"
+    p.collector_on AND p.dest_readable AND p.read_file_granted,
+    'logging_collector=' || coalesce(p.logging_collector, '(unreadable)')
+        || '; log_destination=' || coalesce(nullif(p.log_dest, ''), '(unreadable)')
+        || '; pg_read_file EXECUTE=' || CASE WHEN p.read_file_granted THEN 'granted' ELSE 'missing' END
+        || '; pg_current_logfile EXECUTE=' || CASE WHEN p.current_logfile_granted THEN 'granted' ELSE 'missing' END,
+    CASE
+        WHEN p.collector_on AND p.dest_readable AND p.read_file_granted
+            THEN 'logging_collector is on, log_destination lists stderr, csvlog or jsonlog, and the monitoring login can execute '
+                 || 'pg_read_file(text, bigint, bigint). That is a precondition being met, not a claim that anything was read.'
+                 || CASE WHEN NOT p.current_logfile_granted THEN ' ' || {{CURRENT_LOGFILE_ADVISORY}} ELSE '' END
+        ELSE 'This self-hosted target cannot have its server log read, so the deadlock, plan and log-event reads have nothing to take. Missing: '
+             || concat_ws(' ',
+                  CASE WHEN NOT p.collector_on
+                       THEN '(1) logging_collector is off, so the server writes no log file. Run ALTER SYSTEM SET logging_collector = on; '
+                            || 'then restart PostgreSQL. The setting needs a restart, not a reload.' END,
+                  CASE WHEN NOT p.dest_readable
+                       THEN '(2) log_destination has none of stderr, csvlog or jsonlog. syslog and eventlog write where SQL cannot read. '
+                            || 'Run ALTER SYSTEM SET log_destination = ''stderr''; then SELECT pg_reload_conf(). A reload is enough.' END,
+                  CASE WHEN NOT p.read_file_granted
+                       THEN '(3) the monitoring login cannot execute pg_read_file(text, bigint, bigint), which pg_monitor does not carry. '
+                            || 'Run GRANT EXECUTE ON FUNCTION pg_catalog.pg_read_file(text, bigint, bigint) TO ' || p.login_name || '.' END)
+             || CASE WHEN NOT p.current_logfile_granted THEN ' ' || {{CURRENT_LOGFILE_ADVISORY}} ELSE '' END
+    END
+FROM probe AS p
+WHERE p.self_hosted";
 
     public override string Name => "pg_plan_capture_readiness";
 
@@ -556,10 +611,26 @@ FROM probe AS p";
     /// </summary>
     public const string AuroraPlanAttributionLimitPrefix = "Engine limit on Aurora PostgreSQL, not a setting you can change. ";
 
+    /// <summary>
+    /// #12102: the advisory (not a failure) for a login that cannot execute <c>pg_current_logfile(text)</c>. The log tail works
+    /// without it and picks the file by modification time, so it never turns the facet unsatisfied. It names the login and
+    /// the GRANT, and says what the grant buys: the file the server says it is writing, which the guess gets wrong for a
+    /// <c>log_filename</c> pattern that does not sort by time.
+    /// </summary>
+    public const string CurrentLogFileAdvisorySql =
+        "'Advisory: the monitoring login cannot execute pg_current_logfile(text), which pg_monitor carries, so the log read picks the file by '"
+        + " || 'modification time instead of the file the server says it is writing. That is wrong for a log_filename pattern that does not sort by time. '"
+        + " || 'Run GRANT EXECUTE ON FUNCTION pg_catalog.pg_current_logfile(text) TO ' || p.login_name || '.'";
+
     public override CollectorQuery BuildQuery(CollectorContext context)
     {
         ArgumentNullException.ThrowIfNull(context);
-        return new(QueryText.Replace("{{IS_AURORA}}", context.Target.IsAurora ? "true" : "false", StringComparison.Ordinal));
+        /* #12102: the log_capture facet is judged for a self-hosted target only. */
+        var selfHosted = !context.Target.IsAurora && !context.Target.IsAwsRds;
+        return new(QueryText
+            .Replace("{{IS_AURORA}}", context.Target.IsAurora ? "true" : "false", StringComparison.Ordinal)
+            .Replace("{{IS_SELF_HOSTED}}", selfHosted ? "true" : "false", StringComparison.Ordinal)
+            .Replace("{{CURRENT_LOGFILE_ADVISORY}}", CurrentLogFileAdvisorySql, StringComparison.Ordinal));
     }
 
     public override IReadOnlyList<CollectorColumn> PayloadColumns { get; } = new[]

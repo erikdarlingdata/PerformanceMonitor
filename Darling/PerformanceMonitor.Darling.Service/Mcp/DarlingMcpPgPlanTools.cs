@@ -280,7 +280,7 @@ public sealed class DarlingMcpPgPlanTools
             /* Deliberately NOT a single ready/not-ready verdict. The facets do not reduce to one: an unmet
                plan_attribution means no plan is stored (stderr with %Q misplaced, or jsonlog only) or plans are stored
                without a query id (csvlog before PostgreSQL 14), while message_locale and
-               log_line_prefix_readable are about the target-side log reads (the stderr deadlock and log-event
+               log_line_prefix_readable and log_capture (self-hosted only: logging_collector, a readable log_destination and the pg_read_file grant, each missing piece with its fix line) are about the target-side log reads (the stderr deadlock and log-event
                reads among them) rather than about capture. A boolean would have to pick one meaning
                and would be wrong under the other, which is the exact collapse the collector splits its rows
                to avoid. The unsatisfied facets are NAMED instead. */

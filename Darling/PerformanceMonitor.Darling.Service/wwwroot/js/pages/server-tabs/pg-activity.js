@@ -335,6 +335,7 @@ const PLAN_CAPTURE_FACET_LABELS = {
   plan_attribution: "Plans carry a query id",
   message_locale: "Log messages are in English",
   log_line_prefix_readable: "Log line prefix is readable",
+  log_capture: "Server log is readable",
 };
 const planFacetUnconfirmed = (row) => row.facet === "extension_available" && row.is_satisfied !== true;
 
