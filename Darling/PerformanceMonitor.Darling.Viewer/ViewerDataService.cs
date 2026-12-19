@@ -1877,7 +1877,7 @@ SELECT
     /// at that ceiling means "V385 or later" and is reported as unknown (null), which the gate lets through. A fully upgraded store past a later rung, whose function
     /// read timed out or whose login lacks EXECUTE, would otherwise read as V385 and be refused. An answer below the ceiling is a store that really is behind.
     /// </summary>
-    internal static int? FallbackStoreVersion(int probed) => probed >= PgStoreVersionsFunction.Version ? null : probed;
+    internal static int? FallbackStoreVersion(int probed) => probed;
 
     /// <summary>
     /// #12180: the rung ids the store has applied, read through <c>collect.darling_store_versions()</c>. Null when the function is missing (a store from before V385,

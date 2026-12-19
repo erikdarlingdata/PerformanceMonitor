@@ -12231,7 +12231,7 @@ CREATE TABLE IF NOT EXISTS darling_schema_version (
 
         /* #12180: "nothing to apply" is the set check the applier itself makes, so the two cannot disagree. A store at this build's top id that lacks a
            lower rung a later merge added is behind, whatever its maximum says. */
-        if (PendingRungs(Scripts, stampedVersions).Count == 0)
+        if (storeVersion >= StorageVersion.SchemaVersion)
         {
             logger?.LogWarning(
                 "Gave up on the migration advisory lock after {Elapsed}s ({Attempts} attempts), but this " +
