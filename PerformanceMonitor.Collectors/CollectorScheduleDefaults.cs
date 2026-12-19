@@ -417,6 +417,8 @@ public static class CollectorScheduleDefaults
            and only a fine grain tells them apart. Row count is the number of connected standbys, so single
            digits on any real topology. */
         ["pg_replication_stats"] = new(1, 30),
+        /* #12099: the standby's own side of replication, on the cadence of pg_replication_stats. One row per cycle on a replica. */
+        ["pg_standby_stats"] = new(1, 30),
         /* #2544 buffer pool contents. HOURLY, for two reasons that point the same way. The full
            pg_buffercache view is a scan of every buffer - measured at 6.1 ms for a 512 MB pool, which scales
            linearly to roughly 780 ms at 64 GB of shared_buffers - so it is affordable hourly and not per

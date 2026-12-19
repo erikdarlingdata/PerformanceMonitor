@@ -187,6 +187,11 @@ public static class PgTargetFactKeys
     /// it is not a setting, so <c>audit_config</c> never projects it. <c>ObjectName</c> names the worst sequence
     /// and <c>DatabaseName</c> its database.</summary>
     public const string SequenceHeadroom = "PG_SEQUENCE_HEADROOM";
+    /// <summary>#12099: a PostgreSQL standby has stopped replaying: its WAL receiver is not streaming, replay is paused, or WAL has been received and not replayed
+    /// for longer than <c>StandbyStalledFinding.ReplayLagSecondsThreshold</c>. Presence-based like the sequence fact: it exists only when the newest
+    /// <c>pg_standby_stats</c> sample shows one of the three, and Value = how many of them hold (1 to 3). Not a <c>CONFIG_PG_</c> key (it is not a setting), and it
+    /// scores <see cref="PgTargetScorer.StandbyStalledSeverity"/>, past the 0.5 line, so it roots a card.</summary>
+    public const string StandbyStalled = "PG_STANDBY_STALLED";
     /// <summary>#12054: at least one statement spent <see cref="JitShareFinding.MinShare"/> or more of its execution plus JIT time in the window, and
     /// <see cref="JitShareFinding.MinJitMs"/> or more, compiling with JIT. A measured finding and not a setting check, so the key has no CONFIG_PG_ prefix
     /// (that prefix makes <c>audit_config</c> list the key as a setting row) and it scores <see cref="PgTargetScorer.JitShareSeverity"/>, past the 0.5 line,

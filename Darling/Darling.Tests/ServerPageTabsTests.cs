@@ -106,6 +106,7 @@ public sealed class ServerPageTabsTests
         ["get_pg_instance_events"] = "pg_instance_events",
         ["get_pg_server_config_changes"] = "pg_server_config",
         ["get_pg_replication_stats"] = "pg_replication_stats",
+        ["get_pg_standby_stats"] = "pg_standby_stats",
             ["get_pg_top_queries"] = "pg_statement_stats",
             ["get_pg_plans"] = "pg_plan_capture",
             ["get_pg_plan_capture_readiness"] = "pg_plan_capture_readiness",

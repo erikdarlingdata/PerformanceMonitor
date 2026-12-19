@@ -209,6 +209,7 @@ public static class CollectorEngineCapability
                target the gap - when there is one - is the log API rather than a view (#3601). */
             ["pg_log_events"] = "the classified error, connection and lock-wait events PostgreSQL writes to its server log",
             ["pg_replication_stats"] = "the pg_stat_replication connected-replica states",
+            ["pg_standby_stats"] = "the WAL receiver, replay and recovery-conflict state of a PostgreSQL standby (pg_stat_wal_receiver)",
             /* Named for the LOG, because that is where the gap actually is: auto_explain writes
                plans nowhere else, and on Aurora and RDS there is no filesystem to read them from
                (#2538). A generic phrasing here would say the collector did not run and leave the
@@ -694,6 +695,14 @@ public static class CollectorEngineCapability
         {
             return $"{serverName} is a read replica (PostgreSQL reports it is in recovery). The {definition.Name} collector does not run on a read replica, " +
                    "so it does not run on this server and this server has no rows from it. It runs against the writer, and starts here if this server is promoted.";
+        }
+
+        /* #12099: the other direction. A collector that reads the standby's own state (pg_standby_stats) runs only in recovery, so a server that has reported
+           it is NOT in recovery is a primary and says so, in the words the read answers with. */
+        if (isInRecovery == false && Runs(sweptMajor, true))
+        {
+            return $"{serverName} is a primary (PostgreSQL reports it is not in recovery), so this server is a primary and has no standby state to read. The {definition.Name} collector " +
+                   "reads what a standby knows about its own replication and does not run on a primary, so this server has no rows from it. It starts here if this server becomes a standby.";
         }
 
         if (postgresMajorVersion <= 0)

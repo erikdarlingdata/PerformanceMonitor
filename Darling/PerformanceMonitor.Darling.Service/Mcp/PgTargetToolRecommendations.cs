@@ -62,6 +62,10 @@ internal static class PgTargetToolRecommendations
         [
             new("get_pg_sequence_capacity", "Every sequence and key column by percent used, with the days left at the recent rate and the grant for one the monitoring role cannot read"),
         ],
+        [PgTargetFactKeys.StandbyStalled] =
+        [
+            new("get_pg_standby_stats", "The standby's receiver status, replay pause state, replay lag in bytes and seconds, and the recovery-conflict cancels in the window"),
+        ],
         [PgTargetFactKeys.JitShare] =
         [
             new("get_pg_top_queries", "jit_time_ms and jit_pct_of_exec_time for each statement in the window, to see which ones compile"),
