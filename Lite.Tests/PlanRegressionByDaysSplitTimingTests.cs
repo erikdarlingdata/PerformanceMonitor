@@ -170,23 +170,6 @@ WHERE ts <= TIMESTAMP '{dataEnd}'";
         TimeRangeEnd = end,
     };
 
-    private static async Task<string> DescribeAsync(DuckDbInitializer store)
-    {
-        using var readLock = store.AcquireReadLock();
-        using var connection = store.CreateConnection();
-        await connection.OpenAsync(TestContext.Current.CancellationToken);
-        using var cmd = connection.CreateCommand();
-        cmd.CommandText = "SELECT plan_id, database_name, count(*), min(last_execution_time), max(last_execution_time), sum(execution_count), avg(avg_cpu_time_us)::BIGINT FROM v_query_store_stats WHERE query_id IN (250, 500) GROUP BY ALL ORDER BY 1";
-        using var reader = await cmd.ExecuteReaderAsync(TestContext.Current.CancellationToken);
-        var lines = new List<string>();
-        while (await reader.ReadAsync(TestContext.Current.CancellationToken))
-        {
-            lines.Add(string.Join(",", Enumerable.Range(0, 7).Select(i => Convert.ToString(reader.GetValue(i), CultureInfo.InvariantCulture))));
-        }
-
-        return string.Join(" | ", lines);
-    }
-
     private sealed record Answer(List<string> Rows, int DaysFromFiles, int DaysAsIntervals, long Ms);
 
     /// <summary>The compare's pair read of the last 24 and 48 hours, then each window's rows, from one collector: the first call of a process when the store was just opened.</summary>
