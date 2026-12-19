@@ -377,6 +377,21 @@ export const READ_FIELDS = {
       ],
     },
   },
+  /* #12096, #12097: the stored snapshots behind the archiving and disk figures. */
+  get_pg_disk_usage: {
+    table: {
+      rowsKey: "snapshots",
+      emptyText: "No disk usage snapshot in this window.",
+      columns: [
+        { key: "captured_at", label: "Captured" },
+        { key: "failed_count", label: "Archive Failures" },
+        { key: "archive_ready_files", label: "Files Waiting" },
+        { key: "wal_dir_bytes", label: "pg_wal Bytes" },
+        { key: "temp_dir_bytes", label: "Temp Bytes" },
+        { key: "log_dir_bytes", label: "Log Dir Bytes" },
+      ],
+    },
+  },
   /* #12052: the fullest sequences first, the columns the Activity tab panel draws. */
   get_pg_sequence_capacity: {
     table: {

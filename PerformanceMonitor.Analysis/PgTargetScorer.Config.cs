@@ -50,6 +50,9 @@ public static partial class PgTargetScorer
     /// <summary>#12101: severity of a logical replication subscription with no apply worker or with errors in the window. Past the 0.5 ordinary line, because the
     /// fact is measured evidence and not a convention check, so it is not an advisory root.</summary>
     public const double SubscriptionStalledSeverity = 0.6;
+    /// <summary>#12097: severity of a WAL directory that grew past the <c>PG_WAL_DIRECTORY_GROWTH</c> bars. Past the 0.5 ordinary line, because the
+    /// fact is measured evidence and not a convention check, so it is not an advisory root.</summary>
+    public const double WalDirectoryGrowthSeverity = 0.6;
 
     /// <summary>#12131: severity of an invalid index seen in two samples a collection interval apart. 0.8 is the Critical band <c>get_pg_index_usage</c> ranks an invalid index in: the
     /// planner never uses it while every write still maintains it.</summary>
@@ -172,6 +175,9 @@ public static partial class PgTargetScorer
             /* #12131, presence-based: the fact exists only when an index was invalid in two samples a collection interval apart. */
             case PgTargetFactKeys.InvalidIndex:
                 return fact.Value > 0 ? InvalidIndexSeverity : 0.0;
+            /* #12097, presence-based: the fact exists only when the WAL directory grew past both bars, so a positive value is the evidence. */
+            case PgTargetFactKeys.WalDirectoryGrowth:
+                return fact.Value > 0 ? WalDirectoryGrowthSeverity : 0.0;
 
             /* ── owner: vacuum (lane 4) ── */
 

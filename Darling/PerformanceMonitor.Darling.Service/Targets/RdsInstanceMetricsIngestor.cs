@@ -130,8 +130,15 @@ public sealed class RdsInstanceMetricsIngestor
         {
             using var cloudWatch = _cloudWatchClientFactory(parsed.Region, role);
 
+            var isCluster = parsed.Kind == RdsEndpointKind.ClusterWriter;
+
+            /* The members are what the ownership check already received, so they cost no AWS call (#12119). */
+            IReadOnlyList<string> members = isCluster
+                ? (_verifier.ShapeOf(parsed, host, serverId, AwsRoleKey.ScopeOf(role))?.Members ?? []).Select(m => m.MemberId).ToList()
+                : [];
+
             points = await RdsCloudWatchReader.ReadNewestAsync(
-                cloudWatch, parsed.Kind == RdsEndpointKind.ClusterWriter, parsed.Identifier, (UtcNow ?? (() => DateTime.UtcNow))(), cancellationToken);
+                cloudWatch, isCluster, parsed.Identifier, (UtcNow ?? (() => DateTime.UtcNow))(), cancellationToken, members);
         }
         catch (Exception ex) when (AwsRoleAssumeException.Find(ex) is { } assume)
         {
@@ -154,8 +161,8 @@ public sealed class RdsInstanceMetricsIngestor
         var stored = await store.TimeAsync(() => GetNewestStoredAsync(serverId, cancellationToken));
 
         var rows = points
-            .Where(p => !stored.TryGetValue(p.MetricName, out var at) || p.TimestampUtc > at)
-            .Select(p => new PgInstanceMetricsCollector.Row(p.TimestampUtc, parsed.Identifier, p.MetricName, p.Value, p.Unit))
+            .Where(p => !stored.TryGetValue((p.MemberId ?? parsed.Identifier, p.MetricName), out var at) || p.TimestampUtc > at)
+            .Select(p => new PgInstanceMetricsCollector.Row(p.TimestampUtc, p.MemberId ?? parsed.Identifier, p.MetricName, p.Value, p.Unit))
             .ToList();
 
         if (rows.Count == 0)
@@ -170,14 +177,14 @@ public sealed class RdsInstanceMetricsIngestor
         return RdsIngestOutcome.Read(written) with { StoreMs = store.ElapsedMs };
     }
 
-    /// <summary>The newest stored datapoint time of each metric of this server.</summary>
-    private async Task<Dictionary<string, DateTime>> GetNewestStoredAsync(int serverId, CancellationToken cancellationToken)
+    /// <summary>The newest stored datapoint time of each metric of each source of this server (#12119: a cluster member is its own source).</summary>
+    private async Task<Dictionary<(string SourceId, string MetricName), DateTime>> GetNewestStoredAsync(int serverId, CancellationToken cancellationToken)
     {
-        var newest = new Dictionary<string, DateTime>(StringComparer.Ordinal);
+        var newest = new Dictionary<(string, string), DateTime>();
 
         await using var connection = await _postgres.OpenConnectionAsync(StoreSessionNames.RdsIntake, cancellationToken);
         await using var command = new NpgsqlCommand(
-            "SELECT metric_name, MAX(metric_time) FROM collect.pg_instance_metrics WHERE server_id = $1 GROUP BY metric_name", connection);
+            "SELECT source_id, metric_name, MAX(metric_time) FROM collect.pg_instance_metrics WHERE server_id = $1 GROUP BY source_id, metric_name", connection);
         command.CommandTimeout = ServiceCommandDeadlines.CollectionSweepSeconds;
         command.Parameters.AddWithValue(serverId);
 
@@ -185,7 +192,7 @@ public sealed class RdsInstanceMetricsIngestor
 
         while (await reader.ReadAsync(cancellationToken))
         {
-            newest[reader.GetString(0)] = DateTime.SpecifyKind(reader.GetDateTime(1), DateTimeKind.Utc);
+            newest[(reader.IsDBNull(0) ? string.Empty : reader.GetString(0), reader.GetString(1))] = DateTime.SpecifyKind(reader.GetDateTime(2), DateTimeKind.Utc);
         }
 
         return newest;

@@ -101,8 +101,8 @@ public static partial class PgTargetAdvice
             /* #12050: a measured symptom of statement timing on the queries source, so it has its own composer and not the config one. */
             PgTargetFactKeys.SlowerDatabase
                 => ComposeSlowerDatabase(factsByKey),
-            /* #12052, #12054, #12101, #12131: sequence headroom, the JIT share, a stalled subscription and an invalid index are PG_ keys on the config source (no CONFIG_PG_ prefix, so audit_config lists no setting row for them), composed beside the eviction card. The pending-restart key is CONFIG_PG_ and reaches ComposeConfig through the prefix arm below (#12094). */
-            PgTargetFactKeys.SequenceHeadroom or PgTargetFactKeys.JitShare or PgTargetFactKeys.SubscriptionStalled or PgTargetFactKeys.InvalidIndex
+            /* #12052, #12054, #12101, #12097, #12131: sequence headroom, the JIT share, a stalled subscription, the WAL directory growth and an invalid index are PG_ keys on the config source (no CONFIG_PG_ prefix, so audit_config lists no setting row for them), composed beside the eviction card. The pending-restart key is CONFIG_PG_ and reaches ComposeConfig through the prefix arm below (#12094). */
+            PgTargetFactKeys.SequenceHeadroom or PgTargetFactKeys.JitShare or PgTargetFactKeys.SubscriptionStalled or PgTargetFactKeys.WalDirectoryGrowth or PgTargetFactKeys.InvalidIndex
                 => ComposeConfig(rootFactKey, factsByKey),
             _ when rootFactKey.StartsWith(PgTargetFactKeys.ConfigPrefix, StringComparison.Ordinal)
                 => ComposeConfig(rootFactKey, factsByKey),

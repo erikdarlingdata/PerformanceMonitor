@@ -579,6 +579,46 @@ public sealed class DarlingPostgresAlertReadAdapter : IPostgresAlertReadAdapter
         return rows;
     }
 
+    /// <summary>The window the archiver is judged in: three five-minute snapshots, so a collector that has stopped leaves no stale finding.</summary>
+    internal const int ArchiverWindowMinutes = 15;
+
+    /// <summary>
+    /// #12096: the WAL archiver of a server that archives, judged on its newest two <c>pg_disk_usage</c> snapshots in the last
+    /// <see cref="ArchiverWindowMinutes"/> minutes. Null for a server with archiving off, no fresh snapshot, or no archiver counter.
+    /// </summary>
+    public async Task<PostgresArchiverAlertInfo?> GetWalArchiverAsync(
+        int serverId, CancellationToken cancellationToken = default)
+    {
+        var end = DateTime.UtcNow;
+        var rows = await DarlingPgDiskUsageReader.ReadAsync(_postgres, serverId, end.AddMinutes(-ArchiverWindowMinutes), end, cancellationToken);
+        return GradeArchiver(rows);
+    }
+
+    /// <summary>#12096: the newest snapshot is the one judged, the one before it the baseline the failures are counted from. Pure, so it is tested without a store.</summary>
+    internal static PostgresArchiverAlertInfo? GradeArchiver(IReadOnlyList<DarlingPgDiskUsageReader.PgDiskUsageRow> rows)
+    {
+        if (rows.Count == 0)
+        {
+            return null;
+        }
+
+        var newest = rows[^1];
+        if (!DarlingPgDiskUsageReader.ArchivingOn(newest.ArchiveMode) || newest.FailedCount is null)
+        {
+            return null;
+        }
+
+        var earlier = rows.Count >= 2 ? rows[^2] : null;
+        return new PostgresArchiverAlertInfo(
+            DarlingPgDiskUsageReader.FailuresBetween(earlier, newest) ?? 0,
+            newest.ArchiveReadyFiles,
+            newest.LastFailedWal,
+            newest.LastFailedTime,
+            newest.LastArchivedTime,
+            newest.CapturedAt,
+            earlier?.ArchiveReadyFiles);
+    }
+
     /// <summary>
     /// #12052: the newest stored capture per sequence, from each database's newest capture, over the last <see cref="PgSequenceHeadroomFinding.WindowHours"/> hours,
     /// graded by <see cref="GradeSequences"/>. The window is a week, not <see cref="Freshness"/>, because the collector is daily.

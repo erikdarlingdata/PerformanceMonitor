@@ -49,13 +49,34 @@ public static class PgStatementFingerprint
     public const string IndexName = "ix_pg_statement_text_fingerprint";
 
     /// <summary>
-    /// The regex that finds what <see cref="NormalizedTextExpression"/> acts on, as it is written inside a SQL string literal (single quotes doubled).
-    /// At each position scanning left to right it matches a string literal or a quoted identifier (group 1, kept) or a comment (<c>--</c> to the
-    /// end of the line, or a <c>/* */</c> block, dropped), so a comment marker inside a literal is part of the literal. The block comment is written
-    /// without a non-greedy quantifier because an ARE with alternation is always greedy. A nested block comment or an unterminated one is not
-    /// understood: the text from <c>pg_stat_statements</c> is complete and tags do not nest.
+    /// How many levels of nested block comment <see cref="CommentOrLiteralPattern"/> follows (#12121). An ARE has no recursion, so the pattern is
+    /// written out to a fixed depth. A comment nested deeper is not removed (its markers stay in the hashed text), and nothing throws.
     /// </summary>
-    internal const string CommentOrLiteralPattern = """(''(?:[^'']|'''')*''|"(?:[^"]|"")*")|--[^\n]*|/\*(?:[^*]|\*+[^*/])*\*+/""";
+    internal const int BlockCommentDepth = 6;
+
+    /// <summary>One character of a comment body that is neither part of a delimiter: any other character, a <c>*</c> not followed by <c>/</c>, a <c>/</c> not followed by <c>*</c>.</summary>
+    private const string BlockCommentPlain = @"[^*/]|\*(?!/)|/(?!\*)";
+
+    /// <summary>A block comment that closes, holding comments nested up to <paramref name="depth"/> more levels (<c>/* a /* b */ c */</c> is one comment).</summary>
+    private static string ClosedBlockComment(int depth) =>
+        depth == 0
+            ? @"/\*(?:" + BlockCommentPlain + @")*\*/"
+            : @"/\*(?:" + BlockCommentPlain + "|" + ClosedBlockComment(depth - 1) + @")*\*/";
+
+    /// <summary>
+    /// The regex that finds what <see cref="NormalizedTextExpression"/> acts on, as plain regex text (<see cref="NormalizedTextExpression"/> doubles its
+    /// single quotes for the SQL string literal). At each position scanning left to right it matches, in the kept group 1, a string literal, a quoted
+    /// identifier or a dollar-quoted body (<c>$$ ... $$</c> or <c>$tag$ ... $tag$</c>), or else a comment, which is dropped: <c>--</c> to the end of
+    /// the line, or a <c>/* */</c> block. A comment marker inside a literal or a dollar-quoted body is part of it (the scan reaches the opening
+    /// quote first). PostgreSQL nests block comments, so a block comment is matched to <see cref="BlockCommentDepth"/> levels (#12121), and one that
+    /// never closes runs to the end of the text. The block comment is written without a non-greedy quantifier because an ARE with alternation is
+    /// always greedy. A dollar-quoted body is matched up to the next dollar tag (the tags of one body are not compared, because an ARE cannot put a
+    /// backreference inside a lookahead), so a body that holds another dollar tag is not matched as a body and its comments are removed.
+    /// </summary>
+    internal static readonly string CommentOrLiteralPattern =
+        @"('(?:[^']|'')*'|""(?:[^""]|"""")*""|\$(?:[A-Za-z_][A-Za-z_0-9]*)?\$(?:[^$]|\$(?![A-Za-z_]|\$))*\$(?:[A-Za-z_][A-Za-z_0-9]*)?\$)"
+        + @"|--[^\n]*|" + ClosedBlockComment(BlockCommentDepth)
+        + @"|/\*(?:" + BlockCommentPlain + "|" + ClosedBlockComment(BlockCommentDepth - 1) + @")*$";
 
     /// <summary>
     /// The text as the fingerprint sees it (#12050): comments removed outside string literals and quoted identifiers, runs of whitespace collapsed to
@@ -63,7 +84,7 @@ public static class PgStatementFingerprint
     /// the same whatever followed. <paramref name="textExpression"/> is spliced as given, so it must be a column or a cast parameter.
     /// </summary>
     public static string NormalizedTextExpression(string textExpression) =>
-        "btrim(regexp_replace(regexp_replace(" + textExpression + ", '" + CommentOrLiteralPattern + "', '\\1 ', 'g'), '\\s+', ' ', 'g'))";
+        "btrim(regexp_replace(regexp_replace(" + textExpression + ", '" + CommentOrLiteralPattern.Replace("'", "''", System.StringComparison.Ordinal) + "', '\\1 ', 'g'), '\\s+', ' ', 'g'))";
 
     /// <summary>
     /// The fingerprint of a text column or parameter expression: sha256 of <see cref="NormalizedTextExpression"/>, NULL for the withheld-statement
