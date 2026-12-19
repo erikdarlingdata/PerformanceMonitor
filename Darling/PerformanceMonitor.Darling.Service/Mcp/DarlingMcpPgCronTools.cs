@@ -88,7 +88,7 @@ public sealed class DarlingMcpPgCronTools
                 var unmet = await DarlingEngineCapability.NotCollectedStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, CollectorTable, cancellationToken);
                 if (unmet is not null) return unmet;
 
-                var (reported, installed) = await DarlingPgCronJobReader.ReadCensusAsync(postgres, resolved.ServerId, DateTime.UtcNow, cancellationToken);
+                var (reported, installed) = await DarlingPgCronJobReader.ReadCensusAsync(postgres, resolved.ServerId, windowEnd, cancellationToken);
                 if (reported > 0 && installed == 0)
                 {
                     return McpHelpers.Status("not_collected",

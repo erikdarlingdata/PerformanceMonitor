@@ -388,8 +388,6 @@ export const READ_FIELDS = {
         { key: "schedule", label: "Schedule" },
         { key: "runs", label: "Runs", format: "int" },
         { key: "failures", label: "Failures", format: "int" },
-        { key: "last_run.status", label: "Last Run" },
-        { key: "last_failure.message", label: "Last Failure" },
       ],
     },
   },

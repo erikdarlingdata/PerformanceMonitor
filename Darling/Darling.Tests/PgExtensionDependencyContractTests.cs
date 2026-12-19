@@ -56,6 +56,7 @@ public sealed class PgExtensionDependencyContractTests
         ("pg_wait_sampling_profile", "pg_wait_sampling"),
         ("pg_wait_sampling_history", "pg_wait_sampling"),
         ("hypopg", "hypopg"),
+        ("cron.job_run_details", "pg_cron"),
     };
 
     /// <summary>
