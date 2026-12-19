@@ -440,6 +440,8 @@ public static class CollectorScheduleDefaults
         ["pg_cron_job_runs"] = new(5, 30),
         /* #12101 logical replication subscribers. FIVE MINUTES and 90 days, the cadence of pg_replication_stats: a dead apply worker or a run of apply errors is worth minutes, not a day, and a few rows a run is nothing to store. */
         ["pg_subscription_stats"] = new(5, 90),
+        /* #12100 host CPU, memory, load and free disk through system_stats. FIVE MINUTES: the CPU figure is a sample of a fraction of a second, so a coarser cadence would miss a spike, and the extension's CPU read sleeps about 150 ms. One row per server per cycle. THIRTY DAYS of retention, the same as the other five-minute plain tables. */
+        ["pg_host_stats"] = new(5, 30),
         /* #2719 instance CPU. FIVE MINUTES, deliberately looser than the 1-minute cadence the SQL Server
            ring-buffer route uses for cpu_utilization. That route reads a local DMV for free; this one is an
            outbound AWS Performance Insights API call per server per cycle, and a fleet of ~50 Aurora

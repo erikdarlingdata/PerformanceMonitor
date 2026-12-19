@@ -128,6 +128,8 @@ public static class CollectorCatalog
         PgDiskUsageCollector.Instance,
         /* #12103: the pg_cron jobs and the outcome of their finished runs, read from the cron schema of the cron database. A plain table. */
         PgCronJobRunsCollector.Instance,
+        /* #12100: the host's CPU, memory, load and free disk of a self-hosted PostgreSQL target, through the optional system_stats extension. A plain table. */
+        PgHostStatsCollector.Instance,
     };
 
     /// <summary>Name → definition, for the by-name target-gate lookup. Built once from <see cref="All"/>.</summary>

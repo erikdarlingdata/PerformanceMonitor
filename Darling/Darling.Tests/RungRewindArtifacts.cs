@@ -1252,6 +1252,9 @@ ALTER TABLE collect.pg_statement_text DROP COLUMN IF EXISTS statement_fingerprin
         // V375 (#12099): the standby state table, the probe's sentinel (its index in the catalog). The rewind drops the table and its index with it, so a re-run of V375 creates both again, empty.
         new(375, "hasPgStandbyStats",
             @"DROP TABLE IF EXISTS collect.pg_standby_stats;"),
+        // V376 (#12100): the host stats table, the probe's sentinel (its index in the catalog). The rewind drops the table and its index with it, so a re-run of V376 creates both again, empty.
+        new(376, "hasPgHostStats",
+            @"DROP TABLE IF EXISTS collect.pg_host_stats;"),
         // V377 (#12106): the write stats' timeline and recovery columns, the probe's sentinel (the last column in the catalog). The rewind drops both, so a re-run of V377 adds them again, empty.
         new(377, "hasPgWriteStatsTimeline",
             @"ALTER TABLE collect.pg_write_stats DROP COLUMN IF EXISTS timeline_id, DROP COLUMN IF EXISTS in_recovery;"),

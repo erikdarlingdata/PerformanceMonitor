@@ -333,8 +333,8 @@ public sealed class WebChartAtTimeBehaviourTests
     [Fact]
     public void EveryLineOnThePostgresRegistry_OptsOut_BecauseThatPageHasNoQueriesOrBlockingTab()
     {
-        // The items open the SQL Server Queries and Blocking tabs. The PostgreSQL page has neither, so its one line chart (the
-        // Amazon Aurora CPU panel) passes atTime: false, and no PostgreSQL fanout draws a line.
+        // The items open the SQL Server Queries and Blocking tabs. The PostgreSQL page has neither, so every line chart (the
+        // Amazon Aurora CPU panel, the host CPU and memory chart) passes atTime: false, as a linePanel() call or inside its fanout() spec.
         var tabs = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "wwwroot", "js", "pages", "server-tabs.js");
         var pgStart = tabs.IndexOf("export const POSTGRES_TABS = [", StringComparison.Ordinal);
         Assert.True(pgStart > 0, "the PostgreSQL tab registry moved");
@@ -343,7 +343,9 @@ public sealed class WebChartAtTimeBehaviourTests
         Assert.True(calls.Count > 0, "the PostgreSQL registry draws no linePanel() chart any more, so this pin has nothing to check");
         foreach (Match call in calls)
             Assert.Contains("atTime: false,", Balanced(pg, call.Index + "line".Length));
-        Assert.DoesNotContain("viz: \"line\"", pg);
+        // A fanout() spec that draws a line (the host CPU and memory chart, #12100) opts out in its own spec, the same as a linePanel().
+        foreach (Match spec in Regex.Matches(pg, @"viz: ""line"""))
+            Assert.Contains("atTime: false,", Balanced(pg, pg.LastIndexOf('{', spec.Index)));
     }
 
     [Fact]
