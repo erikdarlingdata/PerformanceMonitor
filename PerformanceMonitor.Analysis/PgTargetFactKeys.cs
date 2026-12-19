@@ -212,6 +212,13 @@ public static class PgTargetFactKeys
     /// met a trigger, <c>ObjectName</c> = the first of them, <c>DatabaseName</c> its database, <c>Metadata</c> carries how many have no worker and the errors that rose. A
     /// disabled subscription with no new errors is its owner's choice and never fires. Never emitted when no subscription was captured.</summary>
     public const string SubscriptionStalled = "PG_SUBSCRIPTION_STALLED";
+    /// <summary>#12131: an index is invalid (<c>pg_index.indisvalid</c> false), what a failed <c>CREATE INDEX CONCURRENTLY</c> leaves behind. It must be invalid in the newest
+    /// stored sample and in an older sample at least one collection interval before it, so a build still running never fires. A measured finding on the config source like
+    /// <see cref="SubscriptionStalled"/> (no CONFIG_PG_ prefix, so <c>audit_config</c> lists no setting row), scoring <see cref="PgTargetScorer.InvalidIndexSeverity"/>, the
+    /// Critical band <c>get_pg_index_usage</c> ranks the same rows in. Value = how many indexes are invalid, <c>ObjectName</c> = the largest as <c>schema.index ON table</c>,
+    /// <c>DatabaseName</c> its database, <c>Ranked</c> the largest three, <c>Metadata</c> how many are not ready and how many are ready but invalid, and their bytes. Never
+    /// emitted when no index is invalid in two samples.</summary>
+    public const string InvalidIndex = "PG_INVALID_INDEX";
     /// <summary>Context facts (value-bearing, base 0) lane 3's saturation fact reads at SCORE time.</summary>
     public const string ConfigMaxConnections = "CONFIG_PG_MAX_CONNECTIONS";
     public const string ConfigSuperuserReserved = "CONFIG_PG_SUPERUSER_RESERVED";

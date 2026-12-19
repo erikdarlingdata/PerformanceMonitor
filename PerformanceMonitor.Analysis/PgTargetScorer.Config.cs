@@ -51,6 +51,10 @@ public static partial class PgTargetScorer
     /// fact is measured evidence and not a convention check, so it is not an advisory root.</summary>
     public const double SubscriptionStalledSeverity = 0.6;
 
+    /// <summary>#12131: severity of an invalid index seen in two samples a collection interval apart. 0.8 is the Critical band <c>get_pg_index_usage</c> ranks an invalid index in: the
+    /// planner never uses it while every write still maintains it.</summary>
+    public const double InvalidIndexSeverity = 0.8;
+
     /* engine-defined: shared_buffers = 128MB is the line initdb writes into every new cluster's postgresql.conf
        (src/bin/initdb/initdb.c test_config_settings, falling back to the 8 MB boot_val only where the platform
        refuses the shared segment). At or below it means nobody sized the cache for this host. */
@@ -165,6 +169,9 @@ public static partial class PgTargetScorer
             /* #12101, presence-based: the fact exists only when a subscription met a trigger, so a positive value is the evidence. */
             case PgTargetFactKeys.SubscriptionStalled:
                 return fact.Value > 0 ? SubscriptionStalledSeverity : 0.0;
+            /* #12131, presence-based: the fact exists only when an index was invalid in two samples a collection interval apart. */
+            case PgTargetFactKeys.InvalidIndex:
+                return fact.Value > 0 ? InvalidIndexSeverity : 0.0;
 
             /* ── owner: vacuum (lane 4) ── */
 

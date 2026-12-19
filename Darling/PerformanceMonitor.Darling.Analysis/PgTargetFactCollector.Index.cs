@@ -1,0 +1,125 @@
+/*
+ * Copyright (c) 2026 Erik Darling, Darling Data LLC
+ *
+ * This file is part of the SQL Server Performance Monitor.
+ *
+ * Licensed under the MIT License. See LICENSE file in the project root for full license information.
+ */
+
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Threading.Tasks;
+using Npgsql;
+using PerformanceMonitor.Analysis;
+using PerformanceMonitor.Collectors;
+using PerformanceMonitor.Darling.Storage;
+
+namespace PerformanceMonitor.Darling.Analysis;
+
+/// <summary>
+/// #12131: the decision behind <see cref="PgTargetFactKeys.InvalidIndex"/>. It takes the invalid indexes
+/// <see cref="DarlingPgIndexUsageReader.GetInvalidIndexesAsync"/> returns, which read <c>is_valid</c> and <c>is_ready</c> as <c>get_pg_index_usage</c> does, so the tool and the
+/// finding name the same indexes. The two-sample rule (invalid in the newest sample and in one at least a collection interval older) is the read's, because only it sees both samples.
+/// </summary>
+public static class PgTargetInvalidIndexFinding
+{
+    /// <summary>The collector whose samples the rule reads, and whose effective interval is the rule's gap.</summary>
+    public const string CollectorName = "pg_index_usage_stats";
+
+    /// <summary>The fact's key figures for a ranked index: its size, and 1 when it is not ready.</summary>
+    public static Fact? ToFact(IReadOnlyList<DarlingPgIndexUsageReader.PgInvalidIndexRow> rows, int serverId)
+    {
+        ArgumentNullException.ThrowIfNull(rows);
+        if (rows.Count == 0)
+            return null;
+
+        /* Largest first, the order the read gives: the biggest dead index costs the most disk and write work, and it names the card. */
+        var ordered = rows.OrderByDescending(r => r.IndexBytes).ThenBy(r => r.DatabaseName, StringComparer.Ordinal)
+            .ThenBy(r => r.SchemaName, StringComparer.Ordinal).ThenBy(r => r.IndexName, StringComparer.Ordinal).ToList();
+        var top = ordered[0];
+        var notReady = ordered.Count(r => !r.IsReady);
+        var fact = new Fact
+        {
+            Source = PgTargetSources.ConfigSource,
+            Key = PgTargetFactKeys.InvalidIndex,
+            Value = ordered.Count,
+            ServerId = serverId,
+            DatabaseName = top.DatabaseName,
+            ObjectName = Name(top),
+        };
+        fact.Metadata[PgTargetAdvice.InvalidIndexNotReadyKey] = notReady;
+        fact.Metadata[PgTargetAdvice.InvalidIndexReadyKey] = ordered.Count - notReady;
+        foreach (var r in ordered.Take(FactRanked.MaxObjects))
+        {
+            fact.Ranked.Add(new RankedObject(
+                Name(r), r.DatabaseName, Math.Max(r.IndexBytes, 0),
+                new Dictionary<string, double>(StringComparer.Ordinal)
+                {
+                    [PgTargetAdvice.InvalidIndexFigureNotReady] = r.IsReady ? 0 : 1,
+                    [PgTargetAdvice.InvalidIndexFigureBytes] = r.IndexBytes,
+                }));
+        }
+
+        return fact;
+    }
+
+    /// <summary><c>schema.index ON table</c>: what <c>DROP INDEX</c> takes, then the table the index is on.</summary>
+    public static string Name(DarlingPgIndexUsageReader.PgInvalidIndexRow r) =>
+        $"{r.SchemaName}.{r.IndexName}{PgTargetAdvice.InvalidIndexTableSeparator}{r.TableName}";
+}
+
+public sealed partial class PgTargetFactCollector
+{
+    /// <summary>The collector's schedule overrides for this server and the fleet, the two levels the scheduler layers (<c>PgLatestValueBounds</c> reads the same table).</summary>
+    private const string InvalidIndexScheduleSql = @"
+SELECT server_id, frequency_minutes
+FROM config_collector_schedules
+WHERE collector_name = $1
+AND   (server_id = $2 OR server_id IS NULL)";
+
+    /// <summary>
+    /// #12131: <c>PG_INVALID_INDEX</c>. The rule is two samples: an index must be invalid in the newest stored sample of its database and in an older sample at least one collection
+    /// interval before it. A <c>CREATE INDEX CONCURRENTLY</c> that is still running leaves an invalid index too, and one sample cannot tell a build from a failure, so a build counts
+    /// only once it has outlived a whole interval, and a dropped or finished index is absent from the newest sample and never counts. The interval is the collector's effective
+    /// schedule (the server's override, else the fleet's, else the shipped daily default), and both samples lie inside the latest-value lookback of that schedule, a day or twice the interval.
+    /// A target with no sample in that lookback, or no invalid index, emits nothing.
+    /// </summary>
+    private async Task ReadInvalidIndexFactAsync(AnalysisContext context, List<Fact> facts)
+    {
+        try
+        {
+            int? perServer = null;
+            int? fleet = null;
+            await using (var schedule = _postgres.CreateCommand(InvalidIndexScheduleSql))
+            {
+                schedule.CommandTimeout = PgFactCollector.FactCommandTimeoutSeconds;
+                schedule.Parameters.AddWithValue(PgTargetInvalidIndexFinding.CollectorName);
+                schedule.Parameters.AddWithValue(context.ServerId);
+                await using var reader = await schedule.ExecuteReaderAsync(context.CancellationToken);
+                while (await reader.ReadAsync(context.CancellationToken))
+                {
+                    int? frequency = reader.IsDBNull(1) ? null : reader.GetInt32(1);
+                    if (reader.IsDBNull(0))
+                        fleet = frequency;
+                    else
+                        perServer = frequency;
+                }
+            }
+
+            var interval = CollectorScheduleDefaults.EffectiveRecurringIntervalMinutes(
+                CollectorScheduleDefaults.ResolveFrequencyMinutes(PgTargetInvalidIndexFinding.CollectorName, perServer, fleet));
+            var end = context.TimeRangeEnd;
+            var lookback = AnalysisContext.LatestValueLookbackFor(interval)!.Value;
+            var rows = await DarlingPgIndexUsageReader.GetInvalidIndexesAsync(
+                _postgres, context.ServerId, end - lookback, end, interval, context.CancellationToken);
+
+            if (PgTargetInvalidIndexFinding.ToFact(rows, context.ServerId) is { } fact)
+                facts.Add(fact);
+        }
+        catch (Exception ex) when (!AnalysisShutdown.IsExpectedAbandon(ex, context.CancellationToken))
+        {
+            ReportCollectionFailure(ex, context);
+        }
+    }
+}
