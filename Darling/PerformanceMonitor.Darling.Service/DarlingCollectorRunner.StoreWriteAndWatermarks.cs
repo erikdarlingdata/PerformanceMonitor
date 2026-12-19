@@ -91,6 +91,10 @@ public sealed partial class DarlingCollectorRunner
     /// other collector keeps the pre-#1767 path exactly, where completing the importer is itself the
     /// commit.</para>
     /// </summary>
+    /// <summary>#12116: pg_cron's read with no job and no finished run is still a job list (an empty one), so its empty batch is not skipped before the change gate.</summary>
+    private static bool StoresEmptyBatch(ICollectorSchemaInfo definition) =>
+        string.Equals(definition.Name, PgCronJobRunsCollector.Instance.Name, StringComparison.Ordinal);
+
     private async Task<int> WriteBatchAsync<TRow>(
         NpgsqlConnection pgConnection,
         ICollectorDefinition<TRow> definition,
@@ -100,7 +104,7 @@ public sealed partial class DarlingCollectorRunner
         CollectorContext context,
         CancellationToken cancellationToken)
     {
-        if (rows.Count == 0)
+        if (rows.Count == 0 && !StoresEmptyBatch(definition))
         {
             return 0;
         }
@@ -136,13 +140,14 @@ public sealed partial class DarlingCollectorRunner
             return 0;
         }
 
-        /* #12116: pg_cron job rows are stored when a job's definition differs from its newest stored row, or that row is an
-           hour old or more. Run rows always pass. Before the #3099 retry loop, so a re-attempt reuses the decision. */
+        /* #12116: the pg_cron job list is stored, with one marker row that says a list was taken, when it differs from the newest
+           stored list or that list is an hour old or more. Run rows always pass. An empty read reaches here too, so a list that
+           became empty stores its marker alone. Before the #3099 retry loop, so a re-attempt reuses the decision. */
         if (string.Equals(definition.Name, PgCronJobRunsCollector.Instance.Name, StringComparison.Ordinal)
             && (object)rows is List<PgCronJobRunsCollector.Row> cronRows)
         {
             var cronKept = await PgCronJobChangeGate.FilterAsync(
-                pgConnection, server.ServerId, cronRows, collectionTime, CommandTimeoutSeconds, cancellationToken);
+                pgConnection, server.ServerId, cronRows, collectionTime, context.CurrentDatabaseName, CommandTimeoutSeconds, cancellationToken);
             if (cronKept.Count == 0)
             {
                 return 0;

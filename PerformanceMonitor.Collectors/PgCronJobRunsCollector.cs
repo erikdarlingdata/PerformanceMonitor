@@ -23,7 +23,7 @@ namespace PerformanceMonitor.Collectors;
 /// runs as and whether it is active. #12116: the whole job list is stored as one snapshot when it differs from the newest stored snapshot (a job
 /// added, dropped or changed), or when that snapshot is <see cref="JobHeartbeat"/> old or more, not on every run (a job definition changes rarely, and a
 /// row per job every five minutes was most of the table). The job list at a moment is the newest snapshot at or before it, whatever the collector's
-/// frequency, and a job that was unscheduled leaves the list at the next stored snapshot. <b>A run row</b> carries those job columns again and the outcome of one finished run: status, a bounded first line of
+/// frequency, and a job that was unscheduled leaves the list at the next stored snapshot. The host adds one marker row to each stored snapshot (job_id and run_id NULL, nothing else set), so a list with no job in it is a stored snapshot too and reads as empty. <b>A run row</b> carries those job columns again and the outcome of one finished run: status, a bounded first line of
 /// the return message, start and end time.</para>
 ///
 /// <para><b>The command text is never read.</b> <c>cron.job.command</c> is the statement the job runs and can hold literals, so the query does not

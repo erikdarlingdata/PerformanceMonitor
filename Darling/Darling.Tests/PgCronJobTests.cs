@@ -636,6 +636,111 @@ public sealed class PgCronJobLiveTests
     }
 
     [Fact]
+    public async Task AllJobsUnscheduled_StoresAnEmptySnapshot_SoTheReadListsNoJobAfterIt_AndStillListsThemBefore()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var (connection, scratch) = await OpenStoreAsync(ct);
+        await using var _ = scratch;
+        await using var __ = connection;
+        await using var source = NpgsqlDataSource.Create(scratch.ConnectionString);
+        var t0 = Naive(DateTime.UtcNow.AddHours(-10));
+
+        /* Two jobs for 25 minutes, then every job is unscheduled: the collector reads no job row and no run row, an empty batch. */
+        for (var minute = 0; minute <= 20; minute += 5)
+        {
+            await StoreAsync(scratch.ConnectionString, new() { JobRow(1, "nightly", "0 3 * * *"), JobRow(2, "weekly", "0 5 * * 0") }, t0.AddMinutes(minute), ct);
+        }
+
+        for (var minute = 25; minute <= 100; minute += 5)
+        {
+            await StoreAsync(scratch.ConnectionString, new(), t0.AddMinutes(minute), ct);
+        }
+
+        Assert.Equal(new long[] { 1, 2 }, (await ReadAtAsync(source, t0.AddMinutes(24), ct)).Select(r => r.JobId).Order().ToArray());
+        Assert.Empty(await ReadAtAsync(source, t0.AddMinutes(25), ct));
+        Assert.Empty(await ReadAtAsync(source, t0.AddMinutes(90), ct));
+        Assert.Empty(await ReadAtAsync(source, t0.AddMinutes(100 + 300), ct));
+
+        /* One empty snapshot, then one at the hourly heartbeat, not one per run. */
+        await using var markers = new NpgsqlCommand("SELECT count(*) FROM pg_cron_job_runs WHERE server_id = $1 AND job_id IS NULL AND run_id IS NULL AND collection_time >= $2", connection);
+        markers.Parameters.AddWithValue(ServerId);
+        markers.Parameters.AddWithValue(t0.AddMinutes(25));
+        Assert.Equal(2L, (long)(await markers.ExecuteScalarAsync(ct))!);
+
+        /* A job scheduled later is listed from its store on. */
+        await StoreAsync(scratch.ConnectionString, new() { JobRow(3, "late", "* * * * *") }, t0.AddMinutes(105), ct);
+        Assert.Equal(new long[] { 3 }, (await ReadAtAsync(source, t0.AddMinutes(106), ct)).Select(r => r.JobId).ToArray());
+    }
+
+    [Fact]
+    public async Task AStoreWrittenBeforeTheMarker_KeepsItsJobList_UntilTheFirstMarkerIsWritten()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var (connection, scratch) = await OpenStoreAsync(ct);
+        await using var _ = scratch;
+        await using var __ = connection;
+        await using var source = NpgsqlDataSource.Create(scratch.ConnectionString);
+        var t0 = Naive(DateTime.UtcNow.AddHours(-5));
+
+        /* The previous design's rows: job rows at one collection_time and no marker. */
+        foreach (var (jobId, name) in new[] { (1L, "nightly"), (2L, "weekly") })
+        {
+            await Exec(connection, ct,
+                "INSERT INTO pg_cron_job_runs (collection_id, collection_time, server_id, server_name, database_name, job_id, job_name, schedule, job_database, job_username, active) "
+                + "VALUES ($1, $2, $3, $4, 'postgres', $5, $6, '0 3 * * *', 'appdb', 'app', true)",
+                CollectionIdGenerator.Next(), t0, ServerId, ServerName, jobId, name);
+        }
+
+        Assert.Equal(new long[] { 1, 2 }, (await ReadAtAsync(source, t0.AddMinutes(200), ct)).Select(r => r.JobId).Order().ToArray());
+
+        /* The first collection after the upgrade finds no marker, stores the list with one, and the list is read from the marker on. */
+        await StoreAsync(scratch.ConnectionString, new() { JobRow(1, "nightly", "0 3 * * *") }, t0.AddMinutes(210), ct);
+        Assert.Equal(new long[] { 1 }, (await ReadAtAsync(source, t0.AddMinutes(211), ct)).Select(r => r.JobId).ToArray());
+        Assert.Equal(new long[] { 1, 2 }, (await ReadAtAsync(source, t0.AddMinutes(209), ct)).Select(r => r.JobId).Order().ToArray());
+    }
+
+    [Fact]
+    public async Task TheMarkerRow_IsNeverAJobOrARun_InTheJobList_TheRunList_TheFailureRead_OrTheToolCounts()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var (connection, scratch) = await OpenStoreAsync(ct);
+        await using var _ = scratch;
+        await using var __ = connection;
+        await using var source = NpgsqlDataSource.Create(scratch.ConnectionString);
+        var now = Naive(DateTime.UtcNow);
+
+        /* One job and one failed run, stored with the marker the gate adds. */
+        await StoreAsync(scratch.ConnectionString, new()
+        {
+            JobRow(1, "nightly", "0 3 * * *"),
+            new("postgres", 1, "nightly", "0 3 * * *", "appdb", "app", true, 500, "failed", "ERROR:  boom", now.AddMinutes(-31), now.AddMinutes(-30)),
+        }, now.AddMinutes(-20), ct);
+        await using (var markers = new NpgsqlCommand("SELECT count(*) FROM pg_cron_job_runs WHERE server_id = $1 AND job_id IS NULL AND run_id IS NULL", connection))
+        {
+            markers.Parameters.AddWithValue(ServerId);
+            Assert.Equal(1L, (long)(await markers.ExecuteScalarAsync(ct))!);
+        }
+
+        var jobs = await DarlingPgCronJobReader.ReadJobsAsync(source, ServerId, now.AddHours(-1), now, ct);
+        var job = Assert.Single(jobs);
+        Assert.Equal(1, job.JobId);
+        Assert.Equal(1, job.Runs);
+        Assert.Equal(1, job.Failures);
+
+        var failures = await DarlingPgCronJobReader.ReadFailuresAsync(source, ServerId, now.AddHours(-1), now, 30, ct);
+        Assert.Equal(1, Assert.Single(failures).JobId);
+
+        var json = await DarlingMcpPgCronTools.GetPgCronJobs(source, ServerName, cancellationToken: ct);
+        using var doc = System.Text.Json.JsonDocument.Parse(json);
+        var summary = doc.RootElement.GetProperty("summary");
+        Assert.Equal(1, summary.GetProperty("jobs").GetInt32());
+        Assert.Equal(1, summary.GetProperty("runs").GetInt32());
+        Assert.Equal(1, summary.GetProperty("failed_runs").GetInt32());
+        Assert.Equal(0, summary.GetProperty("unscheduled_jobs_with_runs").GetInt32());
+        Assert.Equal(1, doc.RootElement.GetProperty("jobs_returned").GetInt32());
+    }
+
+    [Fact]
     public async Task AFailedRun_PagesOnce_NotAtEveryCooldownExpiry_AndAgainForALaterFailureOrAnotherJob_ButNotForASuccess()
     {
         var ct = TestContext.Current.CancellationToken;

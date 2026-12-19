@@ -16,7 +16,7 @@ namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
 /// #12103: the stored pg_cron jobs and their runs, read from <c>collect.pg_cron_job_runs</c> for <c>get_pg_cron_jobs</c> and the pg_cron job failure alert. A job row
-/// (<c>run_id</c> NULL) is the job list as of one capture, stored as one snapshot of the whole list when it changes and at least hourly (#12116), and a run row is one finished run. A run can be stored twice when a collection's high-water mark could not be
+/// (<c>run_id</c> NULL, <c>job_id</c> set) is the job list as of one capture, stored as one snapshot of the whole list when it changes and at least hourly with one marker row (both ids NULL, #12116), and a run row is one finished run. A run can be stored twice when a collection's high-water mark could not be
 /// read, so every read takes the newest copy of each (job, run).
 /// </summary>
 public static class DarlingPgCronJobReader
@@ -34,7 +34,11 @@ public static class DarlingPgCronJobReader
        newest one and at least hourly, so the list at a moment is the newest snapshot at or before it. It does not depend on the collector's frequency, and a
        collection outage keeps the last list. A job dropped from cron.job leaves the list at the next stored snapshot. A job with runs and no entry in the list
        (it was unscheduled) keeps its row with in_job_list false, taking its name and schedule from its newest run.
-       NULL job metadata on a run (cron.job had no row at collection) leaves the job list's values. $1 server_id, $2 window start, $3 window end. */
+       NULL job metadata on a run (cron.job had no row at collection) leaves the job list's values.
+       Every stored snapshot carries one marker row, job_id and run_id both NULL, so the snapshot time is the newest marker at or before the window end and
+       a list that became empty is a snapshot with no job in it: its jobs read as unlisted from that time on. A marker is never a job (the listed CTE needs a
+       job_id) and never a run (the runs CTE needs a run_id). A store written before the marker has job rows alone: with no marker at or before the window end
+       the snapshot time is the newest job row's, so that store keeps its list until the first marker is written. $1 server_id, $2 window start, $3 window end. */
     public const string CronJobsSql = """
         WITH runs AS (
             SELECT DISTINCT ON (job_id, run_id)
@@ -49,11 +53,19 @@ public static class DarlingPgCronJobReader
             ORDER BY job_id, run_id, collection_time DESC
         ),
         newest AS MATERIALIZED (
-            SELECT max(collection_time) AS captured_at
-            FROM pg_cron_job_runs
-            WHERE server_id = $1
-            AND   run_id IS NULL
-            AND   collection_time <= $3
+            SELECT coalesce(
+                (SELECT max(collection_time)
+                 FROM pg_cron_job_runs
+                 WHERE server_id = $1
+                 AND   run_id IS NULL
+                 AND   job_id IS NULL
+                 AND   collection_time <= $3),
+                (SELECT max(collection_time)
+                 FROM pg_cron_job_runs
+                 WHERE server_id = $1
+                 AND   run_id IS NULL
+                 AND   job_id IS NOT NULL
+                 AND   collection_time <= $3)) AS captured_at
         ),
         listed AS (
             SELECT c.job_id, c.database_name, c.job_name, c.schedule, c.job_database, c.job_username, c.active, n.captured_at
@@ -62,6 +74,7 @@ public static class DarlingPgCronJobReader
               ON n.captured_at = c.collection_time
             WHERE c.server_id = $1
             AND   c.run_id IS NULL
+            AND   c.job_id IS NOT NULL
         ),
         agg AS (
             SELECT job_id,
