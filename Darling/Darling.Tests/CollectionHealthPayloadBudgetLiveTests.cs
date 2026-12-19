@@ -37,6 +37,9 @@ public sealed class CollectionHealthPayloadBudgetLiveTests
     /// <summary>#12167: how many collectors write a did-not-look note today (the AWS API collectors on a host that is not an RDS endpoint).</summary>
     private const int DidNotLookCollectors = 7;
 
+    /// <summary>#12167: how many of those can also hold an older ERROR run: pg_log_events throws on a missing log-hash key before it checks the host, and the other six return at once.</summary>
+    private const int DidNotLookCollectorsWithAnErrorRun = 1;
+
     /// <summary>A did-not-look note about as long as the longest one a collector writes, built from the shared words so the gate that reads it matches.</summary>
     private static readonly string DidNotLookNote =
         "this target is not the kind of host this collector reads from, so no request was made to its source and no capture was attempted - "
@@ -274,13 +277,15 @@ public sealed class CollectionHealthPayloadBudgetLiveTests
                 .ToArray();
 
             /* #12167: seven rows are did-not-look collectors. Their newest run is a SUCCESS that stored nothing and carries the note,
-               so each of those rows also holds last_note, note_count and a zero-row finding on top of its older ERROR run. */
+               so each of those rows holds last_note, note_count and a zero-row finding. Only the first keeps an older ERROR run. */
             foreach (var name in sqlServerCollectors)
             {
-                var didNotLook = Array.IndexOf(sqlServerCollectors, name) < DidNotLookCollectors;
+                var position = Array.IndexOf(sqlServerCollectors, name);
+                var didNotLook = position < DidNotLookCollectors;
+                var canFail = !didNotLook || position < DidNotLookCollectorsWithAnErrorRun;
                 for (var s = 0; s < 10; s++)
                 {
-                    var failed = s % 6 == 0 && !(didNotLook && s == 0);
+                    var failed = canFail && s % 6 == 0 && !(didNotLook && s == 0);
                     await InsertLogRowAsync(connection, name, now.AddMinutes(-5 * s), failed ? "ERROR" : "SUCCESS", 100 + s,
                         failed ? null : didNotLook ? 0 : 50 + s,
                         failed ? "Login failed for user 'darling_monitor'." : didNotLook ? DidNotLookNote : null, ct);
