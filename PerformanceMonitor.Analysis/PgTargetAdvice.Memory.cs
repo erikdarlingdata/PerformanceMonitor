@@ -258,8 +258,9 @@ public static partial class PgTargetAdvice
                     : "Host memory columns are sparse in this window: no pressure reading, no composition check",
                 Investigation = noSource
                     ? "pg_cpu_utilization has no row for this server in the window. The host's memory reaches the store only through AWS " +
-                      "Performance Insights (Aurora), and core PostgreSQL exposes no OS memory counter in any version, so on a stock target " +
-                      "this family is structurally unavailable, stated as such rather than read as \"no pressure\" or measured against a " +
+                      "Performance Insights (Aurora) or, on a self-hosted target, through the optional system_stats extension into pg_host_stats " +
+                      "(CREATE EXTENSION system_stats, and GRANT monitor_system_stats to the monitoring login). Core PostgreSQL exposes no OS memory " +
+                      "counter in any version, so on a stock target without either source this family is structurally unavailable, stated as such rather than read as \"no pressure\" or measured against a " +
                       "guessed total (the V136 rule)." + sumClause
                     : $"pg_cpu_utilization has {Num(samples)} rows for this server in the window but only {Num(withMemory)} carry memory_total_bytes: " +
                       "fewer than half. Rows written before V136 have the memory columns NULL, and a Performance Insights endpoint that does not " +
@@ -289,6 +290,7 @@ public static partial class PgTargetAdvice
             : $" No run of {Num(sustain)} consecutive memory-carrying samples exists in the window, so nothing is graded: a single sample is not pressure.";
         var activeClause = active is { } act ? $" memory_active_bytes peaked at {Share(act)} of total." : string.Empty;
         var rangeClause = totalMax > totalMin ? $" (the instance scaled between {KnobBytes(totalMin)} and {KnobBytes(totalMax)})" : $" ({KnobBytes(totalMin)} total)";
+        var hostSourced = pressure.Metadata.GetValueOrDefault(PgTargetScorer.HostSourceKey) >= 1.0;
         var overcommitClause = overcommitFired
             ? " CONFIG_PG_MEMORY_OVERCOMMIT fired in the same window: the configured worst case exceeds this host, and the arithmetic predicted the shortage, the terms to shrink are named on that card."
             : " CONFIG_PG_MEMORY_OVERCOMMIT did not fire: the configured worst case fits this host, so the memory is going to something the configuration did not budget.";
@@ -299,12 +301,14 @@ public static partial class PgTargetAdvice
                 ? $"The host's reclaimable memory fell to {Share(min)} of total and stayed under {Share(PgTargetScorer.HostMemoryReclaimableWarningShare)} for {Num(sustain)} consecutive samples"
                 : $"The host's reclaimable memory reached a low of {Share(min)} of total, not sustained under the {Share(PgTargetScorer.HostMemoryReclaimableWarningShare)} line",
             Investigation =
-                $"(memory_free_bytes + memory_cached_bytes) / memory_total_bytes from pg_cpu_utilization{rangeClause}: minimum {Share(min)}, mean {Share(mean)} across {Num(withMemory)} of {Num(samples)} samples." +
+                $"(memory_free_bytes + memory_{(hostSourced ? "cache" : "cached")}_bytes) / memory_total_bytes from {(hostSourced ? "pg_host_stats" : "pg_cpu_utilization")}{rangeClause}: minimum {Share(min)}, mean {Share(mean)} across {Num(withMemory)} of {Num(samples)} samples." +
                 sustainedClause + activeClause +
                 (fired
                     ? $" The {Share(PgTargetScorer.HostMemoryReclaimableWarningShare)} / {Share(PgTargetScorer.HostMemoryReclaimableCriticalShare)} bars and the {Num(sustain)}-sample sustain are measured against the dogfood fleet (50 Aurora clusters, 7 days, 2026-09-29): no cluster came near the line, so the bars sit in the measured empty interval (threshold_lineage = 1)."
                     : " Under the warning line this fact is context: stated so the composition card can read it, and it roots nothing.")
-                + " On Aurora the storage tier makes the OS page cache matter less than on stock, but this is the INSTANCE's memory, what shared_buffers and every work_mem allocation come out of."
+                + (hostSourced
+                    ? " The host's memory comes from the system_stats extension (a self-hosted target); the bars above were measured on Aurora and are applied here without a measurement of their own (#12100)."
+                    : " On Aurora the storage tier makes the OS page cache matter less than on stock, but this is the INSTANCE's memory, what shared_buffers and every work_mem allocation come out of.")
                 + overcommitClause,
         };
     }

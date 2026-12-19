@@ -119,6 +119,13 @@ internal static class PgTargetToolRecommendations
             new("get_pg_instance_events", "The newest FreeLocalStorage reading with the time it was published"),
             new("get_pg_server_config", "work_mem as configured"),
         ],
+        /* #12100: free space on the data directory mount of a self-hosted target. */
+        [PgTargetFactKeys.HostDiskLow] =
+        [
+            new("get_pg_host_stats", "Free, used and total bytes of the data directory mount and of every other mount"),
+            new("get_pg_replication_slots", "Retained WAL per slot, when an inactive slot is holding it"),
+            new("get_pg_table_bloat", "The relations whose rebuild would give space back"),
+        ],
         [PgTargetFactKeys.ConnectionSaturation] =
         [
             new("get_pg_session_states", "Sessions by state over the window, and the redacted share"),
@@ -162,6 +169,7 @@ internal static class PgTargetToolRecommendations
         [PgTargetFactKeys.CpuPercent] =
         [
             new("get_pg_cpu_utilization", "Instance CPU over the window (Aurora / Performance Insights)"),
+            new("get_pg_host_stats", "Host CPU busy, iowait and load average per capture (self-hosted, through system_stats)"),
             new("get_pg_top_queries", "The statements consuming the most execution time"),
         ],
         [PgTargetFactKeys.AnomalyTps] = DatabaseReads(),
@@ -287,6 +295,7 @@ internal static class PgTargetToolRecommendations
         [PgTargetFactKeys.HostMemoryPressure] =
         [
             new("get_pg_cpu_utilization", "Host memory free, cached and total per capture over the window: the pressure reading itself"),
+            new("get_pg_host_stats", "The same host memory and swap per capture on a self-hosted target (through system_stats)"),
             new("get_pg_server_config", "The memory knobs the host's free-plus-cached share is measured against"),
             new("get_pg_buffer_usage", "What the shared cache holds while the host is short"),
         ],
