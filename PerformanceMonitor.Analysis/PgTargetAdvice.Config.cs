@@ -380,26 +380,48 @@ public static partial class PgTargetAdvice
         string F0(double v) => v.ToString("0", CultureInfo.InvariantCulture);
 
         // setting: the one the DBA raises. what: the noun for the headline and the investigation. error: what the server answers at the limit. extra: the cause-specific lines.
-        var (setting, what, plural, error, extra) = key switch
+        var (setting, what, plural, error, extra, reads) = key switch
         {
             PgTargetFactKeys.WalSenderHeadroom => ("max_wal_senders", "WAL sender", "WAL senders (one per standby, pg_basebackup run or logical subscriber)",
-                "number of requested standby connections exceeds max_wal_senders", string.Empty),
+                "number of requested standby connections exceeds max_wal_senders", string.Empty, "get_pg_replication_stats and get_pg_server_config"),
             PgTargetFactKeys.ReplicationSlotHeadroom => ("max_replication_slots", "replication slot", "replication slots (physical and logical, active or not)",
                 "all replication slots are in use",
-                " An inactive slot still counts, and still holds WAL back, so drop one nobody consumes (get_pg_replication_slots lists them) before raising the limit."),
+                " An inactive slot still counts, and still holds WAL back, so drop one nobody consumes (get_pg_replication_slots lists them) before raising the limit.",
+                "get_pg_replication_slots and get_pg_server_config"),
             PgTargetFactKeys.LockTableHeadroom => ("max_locks_per_transaction", "shared lock table entry", "entries in the shared lock table (pg_locks rows that are not fast-path)",
                 "out of shared memory (HINT: You might need to increase max_locks_per_transaction)",
                 $" The table holds max_locks_per_transaction ({F0(Meta(CapacitySettingValueKey))}) x (max_connections + max_prepared_transactions) = {F0(limit)} entries, the size the documentation gives. " +
-                "Before raising it, find what holds so many: a transaction that touches a very large number of tables or partitions takes one entry for each, and a long transaction keeps them (get_pg_lock_stats lists the locks by type and mode)."),
+                "Before raising it, find what holds so many: a transaction that touches a very large number of tables or partitions takes one entry for each, and a long transaction keeps them (get_pg_lock_stats lists the locks by type and mode).",
+                "get_pg_lock_stats and get_pg_server_config"),
             PgTargetFactKeys.BackgroundWorkerHeadroom => ("max_worker_processes", "background worker slot", "background worker slots in use (parallel workers, logical replication workers and extension workers)",
                 "could not register background process (HINT: You may need to increase max_worker_processes)",
                 " Each parallel worker, logical replication apply or table sync worker and extension worker (a scheduler launcher, for example) holds one slot, and the autovacuum launcher and workers do not. " +
-                "A standby needs a max_worker_processes at least as high as the primary's, so raise it on the primary and then on every standby."),
+                "A standby needs a max_worker_processes at least as high as the primary's, so raise it on the primary and then on every standby.",
+                "get_pg_session_states and get_pg_server_config"),
             _ => ("max_prepared_transactions", "prepared transaction", "prepared transactions (pg_prepared_xacts)",
                 "maximum number of prepared transactions reached (HINT: Increase max_prepared_transactions)",
                 " A prepared transaction waits for a COMMIT PREPARED or ROLLBACK PREPARED and survives a restart, so a coordinator that crashed leaves it there. " +
-                "List them with SELECT gid, prepared, owner, database FROM pg_prepared_xacts ORDER BY prepared; and finish any that belong to nobody before raising the limit."),
+                "List them with SELECT gid, prepared, owner, database FROM pg_prepared_xacts ORDER BY prepared; and finish any that belong to nobody before raising the limit.",
+                "get_pg_xmin_horizon and get_pg_server_config"),
         };
+
+        /* #12150: with no fact there is no used count, limit or restart state to state, so the block names the setting and the reads for the current numbers and
+           carries no ALTER SYSTEM line, whose value would be invented. */
+        if (fact is null)
+        {
+            return new AdviceBlock(
+                Headline: $"{setting} is close to its limit",
+                Investigation:
+                    $"The server holds nearly as many {plural} as the limit allows. When the limit is reached the next {what} is refused with: \"{error}\". " +
+                    $"{setting} can only change at a restart, so the headroom does not grow on its own. The numbers were not stored with this finding: " +
+                    $"{reads} show the rows in use and the limit now." + (key == PgTargetFactKeys.ReplicationSlotHeadroom ? " An inactive slot still counts, and still holds WAL back." : string.Empty),
+                Remediation:
+                    $"Read the current {setting} and the rows in use, then raise {setting} with room for the next standby or consumer rather than by one. " +
+                    $"It is read at server start, so a restart applies it and a reload does not. On a self-managed server that is `ALTER SYSTEM SET {setting}` and a restart. " +
+                    "On a managed service such as RDS or Aurora, change it in the parameter group instead, where ALTER SYSTEM is not available. " +
+                    "Counter-objective: a restart drops every connection and empties shared_buffers, so plan it for a window.");
+        }
+
 
         var raisedFrom = key == PgTargetFactKeys.LockTableHeadroom ? Meta(CapacitySettingValueKey) : limit;
         var share = limit > 0 ? Math.Round(100.0 * used / limit, 1).ToString("0.#", CultureInfo.InvariantCulture) : "?";
@@ -432,7 +454,19 @@ public static partial class PgTargetAdvice
     private static AdviceBlock ComposePreparedTransactionAge(IReadOnlyDictionary<string, Fact> facts)
     {
         facts.TryGetValue(PgTargetFactKeys.PreparedTransactionAge, out var fact);
-        var seconds = fact?.Value ?? 0;
+        if (fact is null)
+        {
+            return new AdviceBlock(
+                Headline: "A prepared transaction has been waiting a long time",
+                Investigation:
+                    "A prepared transaction keeps every lock it took and holds the xmin horizon back, so vacuum cannot remove rows it could still see, and it survives a restart: only a COMMIT PREPARED or ROLLBACK PREPARED from its coordinator ends it. " +
+                    "The age and the count were not stored with this finding: get_pg_xmin_horizon shows the oldest one now.",
+                Remediation:
+                    "Name them with SELECT gid, prepared, owner, database FROM pg_prepared_xacts ORDER BY prepared; then ask whatever coordinates two-phase commits for each outcome, and end it with COMMIT PREPARED 'gid'; or ROLLBACK PREPARED 'gid';. " +
+                    "Counter-objective: a rollback discards the transaction's work and cannot be undone, and a commit applies it, so confirm the outcome with the other participants first.");
+        }
+
+        var seconds = fact.Value;
         var count = fact is not null && fact.Metadata.TryGetValue(PreparedCountKey, out var c) ? c : 0;
         var hours = Math.Round(seconds / 3600.0, 1).ToString("0.#", CultureInfo.InvariantCulture);
 
