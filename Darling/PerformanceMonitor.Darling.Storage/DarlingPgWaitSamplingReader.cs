@@ -113,7 +113,7 @@ public static class DarlingPgWaitSamplingReader
 
     /* Ties FirstSnapshotKeyCap to the collector's cap at COMPILE time: an interpolated const string cannot take an int constant, so the text is
        a literal, and this division by zero stops the build the day SamplerTallyCap is no longer 500. */
-    private const int KeyCapIsTheTallyCap = 1 / (PgWaitSamplingCollector.SamplerTallyCap == 500 ? 1 : 0);
+    public const int KeyCapIsTheTallyCap = 1 / (PgWaitSamplingCollector.SamplerTallyCap == 500 ? 1 : 0);
 
     /// <summary>
     /// #12055: the previous reading to difference a series' row against in the per-collection (LAG) copies of this read, as the
