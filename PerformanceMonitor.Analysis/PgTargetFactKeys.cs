@@ -276,6 +276,22 @@ public static class PgTargetFactKeys
     /// when it names one. Needs a log that carries the SQLSTATE (csvlog, jsonlog, <c>%e</c>, verbose), otherwise nothing is classified and the fact never fires.
     /// Scores <see cref="PgTargetScorer.CorruptionLogEventsBand"/>, the CRITICAL band.</summary>
     public const string CorruptionLogEvents = "PG_CORRUPTION_LOG_EVENTS";
+    /// <summary>#12187: the exhaustion errors the server logged, one fact per class from the <c>error</c> family of <c>pg_log_events</c>, counted once each over the
+    /// window. Value = the events, <c>Metadata["first_seen_age_s"]</c> and <c>["last_seen_age_s"]</c> how long before the window's end the first and newest
+    /// were written. Matched on the stored SQLSTATE (<c>text_matched</c> = 0 for every event), or, on an event with no SQLSTATE stored, on its English
+    /// message (<c>text_matched</c> counts those). <see cref="PgLogDiskFull"/> SQLSTATE 53100, <see cref="PgLogOutOfMemory"/> 53200,
+    /// <see cref="PgLogTooManyConnections"/> 53300, <see cref="PgLogForkFailed"/> the LOG line <c>could not fork</c> (English text only),
+    /// <see cref="PgLogAuthBurst"/> 28P01 and fires only when <c>Metadata["max_per_minute"]</c> reaches <see cref="PgTargetScorer.LogAuthBurstPerMinute"/>.
+    /// A fact with <c>unavailable</c> = 1 is a class the log could not measure (English-only match, <c>lc_messages</c> not English). Score <see cref="PgTargetScorer.LogExhaustionBand"/>.</summary>
+    public const string PgLogDiskFull = "PG_LOG_DISK_FULL";
+    /// <summary>#12187: see <see cref="PgLogDiskFull"/>. SQLSTATE 53200 out_of_memory.</summary>
+    public const string PgLogOutOfMemory = "PG_LOG_OUT_OF_MEMORY";
+    /// <summary>#12187: see <see cref="PgLogDiskFull"/>. SQLSTATE 53300 too_many_connections.</summary>
+    public const string PgLogTooManyConnections = "PG_LOG_TOO_MANY_CONNECTIONS";
+    /// <summary>#12187: see <see cref="PgLogDiskFull"/>. The postmaster's <c>could not fork</c> LOG line.</summary>
+    public const string PgLogForkFailed = "PG_LOG_FORK_FAILED";
+    /// <summary>#12187: see <see cref="PgLogDiskFull"/>. SQLSTATE 28P01 invalid_password, a burst only.</summary>
+    public const string PgLogAuthBurst = "PG_LOG_AUTH_BURST";
     /// <summary>
     /// The newest CloudWatch <c>FreeLocalStorage</c> reading of an Aurora instance, in bytes (#12056). Source <c>pg_temp</c>,
     /// because Aurora keeps temp files and sort spill on local storage and the advice is about them. It reads the stored

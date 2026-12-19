@@ -157,6 +157,30 @@ internal static class PgTargetToolRecommendations
             new("get_pg_log_events", "The corruption family (SQLSTATE XX001, XX002): each error's time, database and message, which name the relation file, index or block"),
             new("get_pg_database_stats", "The per-database checksum_failures counter, the independent check for damaged pages"),
         ],
+        [PgTargetFactKeys.PgLogDiskFull] =
+        [
+            new("get_pg_log_events", "The error family (SQLSTATE 53100): each error's time, database and message"),
+            new("get_pg_host_stats", "The data and WAL volumes' free space over time"),
+            new("get_pg_server_config", "temp_file_limit and the other settings the advice names"),
+        ],
+        [PgTargetFactKeys.PgLogOutOfMemory] =
+        [
+            new("get_pg_log_events", "The error family (SQLSTATE 53200): each error's time, database and message"),
+            new("get_pg_server_config", "work_mem, hash_mem_multiplier, maintenance_work_mem and max_connections"),
+        ],
+        [PgTargetFactKeys.PgLogTooManyConnections] =
+        [
+            new("get_pg_log_events", "The error family (SQLSTATE 53300): each refusal's time and message"),
+            new("get_pg_session_states", "Who holds the connection slots, and whether they are idle or idle in transaction"),
+        ],
+        [PgTargetFactKeys.PgLogForkFailed] =
+        [
+            new("get_pg_log_events", "The error family: each could not fork line with the OS error it ends in"),
+        ],
+        [PgTargetFactKeys.PgLogAuthBurst] =
+        [
+            new("get_pg_log_events", "The error family (SQLSTATE 28P01): each failure's time and user, and the connection family for client addresses where log_connections is on"),
+        ],
         [PgTargetFactKeys.TempSpill] =
         [
             new("get_pg_database_stats", "Per-database temp files and temp bytes over the window"),

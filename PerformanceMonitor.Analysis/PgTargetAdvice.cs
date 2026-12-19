@@ -72,6 +72,8 @@ public static partial class PgTargetAdvice
                 => ComposeTemp(rootFactKey, factsByKey),
             PgTargetFactKeys.DeadlockRate or PgTargetFactKeys.Tps or PgTargetFactKeys.HitRatio or PgTargetFactKeys.ChecksumFailures
                 or PgTargetFactKeys.CorruptionLogEvents
+                or PgTargetFactKeys.PgLogDiskFull or PgTargetFactKeys.PgLogOutOfMemory or PgTargetFactKeys.PgLogTooManyConnections
+                or PgTargetFactKeys.PgLogForkFailed or PgTargetFactKeys.PgLogAuthBurst
                 => ComposeDatabase(rootFactKey, factsByKey),
             PgTargetFactKeys.CpuPercent
                 => ComposeCpu(rootFactKey, factsByKey),
