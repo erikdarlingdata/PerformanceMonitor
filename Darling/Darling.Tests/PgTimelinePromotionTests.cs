@@ -173,13 +173,18 @@ VALUES ($1,$2,$3,$4,$5,0,$5,$6,$7,false)",
 
         var ct = TestContext.Current.CancellationToken;
         var role = "pm_test_ctlckpt_" + Guid.NewGuid().ToString("N")[..8];
-        await using var admin = new NpgsqlConnection(Root);
+
+        /* pg_control_checkpoint() is executable by PUBLIC on a stock server, so it is only refused where an administrator revoked it. Function
+           privileges live in the database's own pg_proc, so the revoke is made in a scratch database and no other test sees it. */
+        await using var scratch = await ScratchPostgres.CreateAsync(Root!, ct, plainPostgres: true);
+        await using var admin = new NpgsqlConnection(scratch.ConnectionString);
         await admin.OpenAsync(ct);
         await ExecuteAsync(admin, $"CREATE ROLE {role} LOGIN PASSWORD '{Password}' NOSUPERUSER", ct);
+        await ExecuteAsync(admin, "REVOKE EXECUTE ON FUNCTION pg_catalog.pg_control_checkpoint() FROM PUBLIC", ct);
 
         try
         {
-            var builder = new NpgsqlConnectionStringBuilder(Root) { Username = role, Password = Password, Pooling = false };
+            var builder = new NpgsqlConnectionStringBuilder(scratch.ConnectionString) { Username = role, Password = Password, Pooling = false };
             var major = admin.PostgreSqlVersion.Major;
 
             await using (var connection = new NpgsqlConnection(builder.ConnectionString))
@@ -187,7 +192,7 @@ VALUES ($1,$2,$3,$4,$5,0,$5,$6,$7,false)",
                 await connection.OpenAsync(ct);
                 PgControlCheckpointCapability.Reset();
                 var granted = await PgControlCheckpointCapability.IsGrantedAsync(connection, role, ct);
-                await using (var acl = new NpgsqlCommand("SELECT coalesce(proacl::text,'NULL') || ' ' || version() FROM pg_proc WHERE proname='pg_control_checkpoint'", connection)) { Assert.False(granted, "ACL:" + (string?)await acl.ExecuteScalarAsync(ct)); }
+                Assert.False(granted);
 
                 /* The statement the probe's answer picks runs for this login: one row, a NULL timeline, a known recovery state. */
                 var (timeline, inRecovery) = await RunWriteStatsAsync(connection, major, granted, ct);
