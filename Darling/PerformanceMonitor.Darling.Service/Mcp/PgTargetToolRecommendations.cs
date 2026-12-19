@@ -85,6 +85,16 @@ internal static class PgTargetToolRecommendations
             new("get_pg_replication_slots", "A slot that retains WAL because its consumer is behind or gone"),
             new("get_pg_server_config", "max_wal_size, wal_keep_size and archive_command as configured"),
         ],
+        [PgTargetFactKeys.WalSenderHeadroom] =
+        [
+            new("get_pg_replication_stats", "Each connected standby and subscriber, the walsenders the limit counts"),
+            new("get_pg_server_config", "max_wal_senders as configured, and whether a restart is pending"),
+        ],
+        [PgTargetFactKeys.ReplicationSlotHeadroom] =
+        [
+            new("get_pg_replication_slots", "Every slot, active or not, with the WAL each retains, to find one to drop before raising the limit"),
+            new("get_pg_server_config", "max_replication_slots as configured, and whether a restart is pending"),
+        ],
         [PgTargetFactKeys.PendingRestart] =
         [
             new("get_pg_server_config", "Each setting marked pending_restart with the value the server is running now, and its source file and line"),
@@ -101,6 +111,16 @@ internal static class PgTargetToolRecommendations
         [PgTargetFactKeys.WalVolumeShift] =
         [
             new("get_pg_write_stats", "WAL bytes per interval over the window"),
+        ],
+        [PgTargetFactKeys.WalBuffersFull] =
+        [
+            new("get_pg_write_stats", "wal_buffers_full, WAL records and the WAL write and sync times over the window"),
+            new("get_pg_server_config", "wal_buffers and track_wal_io_timing as configured"),
+        ],
+        [PgTargetFactKeys.BackendFsync] =
+        [
+            new("get_pg_write_stats", "buffers_backend_fsync, checkpoint counts and bgwriter activity over the window"),
+            new("get_pg_server_config", "checkpoint_timeout, max_wal_size and the flush settings as configured"),
         ],
         [PgTargetFactKeys.BufferCachePressure] =
         [

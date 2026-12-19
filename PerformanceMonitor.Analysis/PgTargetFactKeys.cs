@@ -219,6 +219,15 @@ public static class PgTargetFactKeys
     /// the growth in bytes (newest minus oldest), <c>Metadata</c> carries both sizes and the span. Never emitted from a snapshot the role could not
     /// read (<c>pg_ls_waldir()</c> needs <c>pg_monitor</c>) or from a window with fewer than two snapshots.</summary>
     public const string WalDirectoryGrowth = "PG_WAL_DIRECTORY_GROWTH";
+    /// <summary>#12134: the newest <c>pg_replication_stats</c> sample holds at least <see cref="PgTargetScorer.CapacityHeadroomWarning"/> of <c>max_wal_senders</c> rows,
+    /// the share of the limit that a new standby, <c>pg_basebackup</c> or logical subscriber has no walsender slot left past. A measured finding and not a setting check, so
+    /// the key has no CONFIG_PG_ prefix (that prefix makes <c>audit_config</c> list the key as a setting row) and it is graded on the connection saturation ramp. Value = rows /
+    /// <c>max_wal_senders</c>, <c>Metadata</c> carries <c>used</c>, <c>limit</c>, whether the setting is <c>pending_restart</c> and the age of the sample. Never emitted when
+    /// <c>max_wal_senders</c> is 0 or not in the config snapshot, or when the newest sample is below the warning share.</summary>
+    public const string WalSenderHeadroom = "PG_WAL_SENDER_HEADROOM";
+    /// <summary>#12134: the newest <c>pg_replication_slot_stats</c> sample holds at least <see cref="PgTargetScorer.CapacityHeadroomWarning"/> of <c>max_replication_slots</c>
+    /// slots. Same shape as <see cref="WalSenderHeadroom"/>: Value = slots / <c>max_replication_slots</c>, a measured finding with no CONFIG_PG_ prefix.</summary>
+    public const string ReplicationSlotHeadroom = "PG_REPLICATION_SLOT_HEADROOM";
     /// <summary>Context facts (value-bearing, base 0) lane 3's saturation fact reads at SCORE time.</summary>
     public const string ConfigMaxConnections = "CONFIG_PG_MAX_CONNECTIONS";
     public const string ConfigSuperuserReserved = "CONFIG_PG_SUPERUSER_RESERVED";
@@ -231,6 +240,13 @@ public static class PgTargetFactKeys
     /// base-0 fact is never in the fired set, so an edge from it can never open (the #3691 between-waves lesson,
     /// pinned in <c>PgTargetWriteTests</c> and <c>PgTargetReplicationTests</c>).</summary>
     public const string WalVolumeShift = "PG_WAL_VOLUME_SHIFT";
+    /// <summary>#12136: backends wrote WAL themselves because <c>wal_buffers</c> filled (<c>pg_stat_wal.wal_buffers_full</c>, PostgreSQL 14+). Value = the rate
+    /// per hour over the window, <c>Metadata</c> carries the count, the WAL records written beside it, the intervals it rose in and the sync-time evidence. A
+    /// measured finding, graded by <c>PgTargetScorer.ScoreWriteFact</c>. Never emitted below 14, on a window where the counter did not rise, or with fewer than two samples.</summary>
+    public const string WalBuffersFull = "PG_WAL_BUFFERS_FULL";
+    /// <summary>#12136: a backend ran its own <c>fsync</c> because the checkpointer's request queue overflowed (<c>pg_stat_bgwriter.buffers_backend_fsync</c>, PostgreSQL
+    /// before 17). Value = the fsyncs counted over the window. Any rise grades at 1.0. Never emitted on 17+ (the column is gone) or when the counter did not rise.</summary>
+    public const string BackendFsync = "PG_BACKEND_FSYNC";
     /// <summary>The one <c>pg_database_stats</c> read (lane 2's <c>Database.cs</c>) emits these four.</summary>
     public const string Tps = "PG_TPS";
     public const string HitRatio = "PG_HIT_RATIO";
