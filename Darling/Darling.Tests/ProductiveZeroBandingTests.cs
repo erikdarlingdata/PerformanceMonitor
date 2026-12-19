@@ -528,7 +528,7 @@ public sealed class ProductiveZeroBandingTests
 
         Assert.False(CollectorHealthClassifier.ProducedThenStopped("pg_instance_events", 35, lastProductive, nowUtc, frequencyMinutes: 15));
         Assert.False(CollectorHealthClassifier.ProducedThenStopped("pg_subscription_stats", 108, lastProductive, nowUtc, frequencyMinutes: 5));
-        Assert.True(CollectorHealthClassifier.ProducedThenStopped("pg_instance_metrics", 108, lastProductive, nowUtc, frequencyMinutes: 5));
+        Assert.True(CollectorHealthClassifier.ProducedThenStopped("wait_stats", 108, lastProductive, nowUtc, frequencyMinutes: 5));
     }
 
     /// <summary>
