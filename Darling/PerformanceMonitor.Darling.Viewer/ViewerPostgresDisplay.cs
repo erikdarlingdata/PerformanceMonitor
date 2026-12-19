@@ -2282,7 +2282,7 @@ internal static class PgDisplay
         public long Failures { get; init; }
         public double? AvgSeconds { get; init; }
         public double? MaxSeconds { get; init; }
-        public string LastRun { get; init; } = "";
+        public string Outcome { get; init; } = "";
         public string LastRunEnded { get; init; } = "";
         public DateTime? LastRunEndedUtc { get; init; }
         /// <summary>The newest failure's message, or the reason a job shows no run.</summary>
@@ -2304,7 +2304,7 @@ internal static class PgDisplay
                 Failures = r.Failures,
                 AvgSeconds = r.AvgDurationSeconds,
                 MaxSeconds = r.MaxDurationSeconds,
-                LastRun = r.LastRunStatus ?? "",
+                Outcome = r.LastRunStatus ?? "",
                 LastRunEnded = SnapshotTime(r.LastRunEnd),
                 LastRunEndedUtc = r.LastRunEnd,
                 Detail = r.LastFailureMessage

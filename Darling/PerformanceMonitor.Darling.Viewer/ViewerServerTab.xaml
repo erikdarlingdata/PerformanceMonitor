@@ -6121,7 +6121,7 @@
                         <DataGridTextColumn Header="Failures" Binding="{Binding Failures, StringFormat=N0}" ElementStyle="{StaticResource NumericCell}" Width="80"/>
                         <DataGridTextColumn Header="Avg Seconds" Binding="{Binding AvgSeconds, StringFormat=N2}" ElementStyle="{StaticResource NumericCell}" Width="100"/>
                         <DataGridTextColumn Header="Max Seconds" Binding="{Binding MaxSeconds, StringFormat=N2}" ElementStyle="{StaticResource NumericCell}" Width="100"/>
-                        <DataGridTextColumn Header="Last Status" Binding="{Binding LastRun}" Width="90"/>
+                        <DataGridTextColumn Header="Last Status" Binding="{Binding Outcome}" Width="90"/>
                         <DataGridTextColumn Header="Last Run Ended" Binding="{Binding LastRunEnded}" Width="150" SortMemberPath="LastRunEndedUtc"/>
                         <DataGridTemplateColumn Header="Last Failure" Width="*" MinWidth="240">
                             <DataGridTemplateColumn.CellTemplate>
