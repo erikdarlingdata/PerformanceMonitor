@@ -256,17 +256,22 @@ public sealed class PgTlsCertificateReviewFixTests
         PostgresServerCertificateObserver.Plant(host, port, handshake);
         Assert.Equal(1, await StaleAfterSweepAsync(NewWorker(NullLogger<DarlingWorker>.Instance, postgres)));
 
-        /* An unencrypted session (the store's own server speaks no TLS here) confirms nothing: the snapshot keeps its time. */
-        await using (var plain = new NpgsqlConnection(new NpgsqlConnectionStringBuilder(scratch.ConnectionString) { SslMode = SslMode.Disable }.ConnectionString))
+        /* An unencrypted session (the store's own server speaks no TLS here) confirms nothing, and a session whose answer is not true neither: the snapshot keeps its time. */
+        var plainSettings = new NpgsqlConnectionStringBuilder(scratch.ConnectionString) { SslMode = SslMode.Disable };
+        PostgresServerCertificateObserver.Plant(plainSettings.Host, plainSettings.Port, handshake);
+        await using (var plain = new NpgsqlConnection(plainSettings.ConnectionString))
         {
             await plain.OpenAsync(ct);
-            PostgresTargetProvider.ConfirmTlsStillInUse(plain);
+            await PostgresTargetProvider.ConfirmTlsStillInUseAsync(plain, ct);
         }
 
+        Assert.Equal(handshake, PostgresServerCertificateObserver.Get(plainSettings.Host, plainSettings.Port));
+        PostgresServerCertificateObserver.NotePlaintext(plainSettings.Host, plainSettings.Port); /* the store's server really is plaintext: leave no planted certificate behind */
+        PostgresTargetProvider.ApplyTlsConfirmation(false, host, port);
         Assert.Equal(handshake, PostgresServerCertificateObserver.Get(host, port));
 
         /* A tick that finds the session still encrypted moves the seen time and nothing else, and the next sweep writes a fresh row. */
-        PostgresServerCertificateObserver.ConfirmStillPresented(host, port, DateTime.UtcNow);
+        PostgresTargetProvider.ApplyTlsConfirmation(true, host, port);
         var confirmed = PostgresServerCertificateObserver.Get(host, port)!;
         Assert.Equal(handshake with { SeenUtc = confirmed.SeenUtc }, confirmed);
         Assert.True(DateTime.UtcNow - confirmed.SeenUtc < TimeSpan.FromMinutes(1));

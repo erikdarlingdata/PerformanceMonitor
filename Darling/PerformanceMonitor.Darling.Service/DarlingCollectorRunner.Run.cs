@@ -1613,8 +1613,8 @@ public sealed partial class DarlingCollectorRunner
                otherwise), so the server-wide path has the same fake-reader seam the per-database path has. */
             using var targetConnection = CreateTargetConnection(server, targetProvider);
             await targetConnection.OpenAsync(cancellationToken);
-            /* #12189: a pooled session never handshakes again, so each tick says its session is still encrypted. */
-            PostgresTargetProvider.ConfirmTlsStillInUse(targetConnection);
+            /* #12189: a pooled session never handshakes again, so a tick says its session is still encrypted when the recorded certificate has gone unconfirmed for an hour. */
+            await PostgresTargetProvider.ConfirmTlsStillInUseAsync(targetConnection, cancellationToken);
 
             /* #5132: the target's own session id, resolved right after the open and BEFORE any reader
                exists on this connection. SQL Server's property is 0 under MARS at every point, so the id

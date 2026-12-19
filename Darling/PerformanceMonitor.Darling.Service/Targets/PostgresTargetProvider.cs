@@ -99,18 +99,44 @@ public sealed class PostgresTargetProvider : ITargetProvider
         }
     }
 
+    /// <summary>How old the recorded certificate's seen time must be before a collection tick asks its session whether it is still encrypted (#12189).</summary>
+    internal static readonly TimeSpan TlsConfirmInterval = TimeSpan.FromHours(1);
+
     /// <summary>
-    /// #12189: a collection tick that opened <paramref name="connection"/> from the pool says here whether its session is still encrypted, a local read
-    /// of Npgsql's own state with no statement sent. A pooled physical connection handshakes once, so without this a continuously monitored server's
-    /// certificate would be last seen at that one handshake and its expiry warning would stop after the stale window. An encrypted session moves the
-    /// seen time of the certificate already recorded for the host and port (<see cref="PostgresServerCertificateObserver.ConfirmStillPresented"/>), and
-    /// an unencrypted one changes nothing: <see cref="NoteTls"/> has already forgotten the certificate when the physical connection opened without TLS.
+    /// #12189: a collection tick that opened <paramref name="connection"/> from the pool says here whether its session is still encrypted. A pooled
+    /// physical connection handshakes once, so the validation callback alone leaves a continuously monitored server's certificate last seen at that one
+    /// handshake, and its expiry warning would stop after the stale window. When a certificate is recorded for the connection's host and port and its seen
+    /// time is older than <see cref="TlsConfirmInterval"/>, this reads <see cref="TlsInUseSql"/> on the connection and an encrypted answer moves the
+    /// seen time (<see cref="PostgresServerCertificateObserver.ConfirmStillPresented"/>). Any other tick sends nothing, so the read costs one
+    /// statement per server per interval. An unencrypted session changes nothing: <see cref="NoteTls"/> has already forgotten the certificate when the
+    /// physical connection opened without TLS. A failed read changes nothing and never fails the open.
     /// </summary>
-    internal static void ConfirmTlsStillInUse(DbConnection connection)
+    internal static async System.Threading.Tasks.Task ConfirmTlsStillInUseAsync(DbConnection connection, System.Threading.CancellationToken cancellationToken)
     {
-        if (connection is NpgsqlConnection { IsSslEncrypted: true } npgsql)
+        if (connection is not NpgsqlConnection npgsql
+            || PostgresServerCertificateObserver.Get(npgsql.Host, npgsql.Port) is not { } held
+            || DateTime.UtcNow - held.SeenUtc < TlsConfirmInterval)
         {
-            PostgresServerCertificateObserver.ConfirmStillPresented(npgsql.Host, npgsql.Port, DateTime.UtcNow);
+            return;
+        }
+
+        try
+        {
+            await using var command = new NpgsqlCommand(PgOwnStatement.Mark(TlsInUseSql), npgsql);
+            ApplyTlsConfirmation(await command.ExecuteScalarAsync(cancellationToken), npgsql.Host, npgsql.Port);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            System.Diagnostics.Debug.WriteLine($"pg_stat_ssl was not read for {npgsql.Host}:{npgsql.Port} (#12189): {ex.Message}");
+        }
+    }
+
+    /// <summary>What <see cref="ConfirmTlsStillInUseAsync"/> does with the answer of <see cref="TlsInUseSql"/>: an encrypted session moves the seen time.</summary>
+    internal static void ApplyTlsConfirmation(object? ssl, string? host, int port)
+    {
+        if (ssl is true)
+        {
+            PostgresServerCertificateObserver.ConfirmStillPresented(host, port, DateTime.UtcNow);
         }
     }
 
