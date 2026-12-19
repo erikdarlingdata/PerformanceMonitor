@@ -43,7 +43,7 @@ public sealed class PgWriteStatsAuroraCheckpointNoteTests
         using var doc = JsonDocument.Parse(withNote);
         var keys = doc.RootElement.EnumerateObject().Select(p => p.Name).ToList();
         Assert.Equal(new[] { "server", "checkpoint_write_time_ms", "checkpoint_sync_time_ms", "checkpoint_note", "buffers_clean", "note" }, keys);
-        Assert.Equal(DarlingMcpPgServerStateTools.AuroraCheckpointNote, doc.RootElement.GetProperty("checkpoint_note").GetString());
+        Assert.Equal(PgWriteStatsText.AuroraCheckpointNote, doc.RootElement.GetProperty("checkpoint_note").GetString());
         Assert.Equal(3, doc.RootElement.GetProperty("checkpoint_sync_time_ms").GetInt32());
         Assert.Equal(4, doc.RootElement.GetProperty("buffers_clean").GetInt32());
     }
@@ -101,6 +101,28 @@ public sealed class PgWriteStatsAuroraCheckpointNoteTests
             var stockLastSentence = stockNote[(lastSentenceStart + 2)..];
 
             Assert.False(aurora.GetProperty("note").GetString()!.EndsWith(stockLastSentence, StringComparison.Ordinal));
+        }, withRestart: true);
+    }
+
+    [Fact]
+    public async Task AnAuroraReplysRestartNote_DoesNotSendTheReaderToALaterWindow_AsTheStockNoteDoes_AgainstDevPostgres()
+    {
+        await RunBothAsync((aurora, stock) =>
+        {
+            Assert.True(aurora.GetProperty("postmaster_restarted").GetBoolean());
+            Assert.True(stock.GetProperty("postmaster_restarted").GetBoolean());
+
+            /* The stock restart note's last but one sentence tells the reader to start the window after the restart to see the null figures. On Aurora no checkpoint
+               figure is a write signal, so the Aurora note does not send the reader after them. The sentence is cut from the stock note, not retyped here. */
+            var stockNote = stock.GetProperty("note").GetString()!;
+            var lastSentenceStart = stockNote.LastIndexOf(". ", StringComparison.Ordinal);
+            Assert.True(lastSentenceStart > 0, stockNote);
+            var previousSentenceStart = stockNote.LastIndexOf(". ", lastSentenceStart - 1, StringComparison.Ordinal);
+            Assert.True(previousSentenceStart > 0, stockNote);
+            var stockLastButOneSentence = stockNote[(previousSentenceStart + 2)..(lastSentenceStart + 2)];
+            Assert.False(string.IsNullOrWhiteSpace(stockLastButOneSentence), stockNote);
+
+            Assert.DoesNotContain(stockLastButOneSentence, aurora.GetProperty("note").GetString()!, StringComparison.Ordinal);
         }, withRestart: true);
     }
 

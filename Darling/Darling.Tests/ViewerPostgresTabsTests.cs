@@ -924,6 +924,61 @@ public sealed class ViewerPostgresTabsTests
         }
     }
 
+    /// <summary>
+    /// #12169: an Aurora server's checkpointer counters tick on a clock and carry no buffers, so the write stats caption carries the same
+    /// note the MCP tool serves (the shared member, not retyped words) instead of the stock max_wal_size sentence. A stock server and a
+    /// server whose engine kind is missing or unrecognised keep the stock caption.
+    /// </summary>
+    [Fact]
+    public void TheWriteStatsCaption_OnAurora_CarriesTheSharedCheckpointNote_AndAStockOrUnknownKindKeepsTheStockCaption()
+    {
+        var aurora = PgDisplay.WriteStatsCaption(MonitoredEngineKind.AuroraPostgres);
+        var stock = PgDisplay.WriteStatsCaption(MonitoredEngineKind.Postgres);
+
+        Assert.Contains(PerformanceMonitor.Common.PgWriteStatsText.AuroraCheckpointNote, aurora, StringComparison.Ordinal);
+        Assert.DoesNotContain(PerformanceMonitor.Common.PgWriteStatsText.AuroraCheckpointNote, stock, StringComparison.Ordinal);
+        Assert.NotEqual(stock, aurora);
+
+        Assert.Equal(stock, PgDisplay.WriteStatsCaption(null));
+        Assert.Equal(stock, PgDisplay.WriteStatsCaption("an-engine-this-build-does-not-know"));
+    }
+
+    /// <summary>
+    /// #12169: on Aurora the Timed and Requested rows make no write-volume claim, so each says something other than the stock row does, and
+    /// every other row reads the same on both engines. A stock server, an unrecognised engine kind and a call that names no engine all get the stock rows.
+    /// </summary>
+    [Fact]
+    public void TheTimedAndRequestedRows_OnAurora_DifferFromTheStockRows_AndNoOtherRowChanges()
+    {
+        var aurora = PgDisplay.WriteStatsRows(WriteStats(restarted: false), MonitoredEngineKind.AuroraPostgres);
+        var stock = PgDisplay.WriteStatsRows(WriteStats(restarted: false), MonitoredEngineKind.Postgres);
+
+        Assert.Equal(stock.Count, aurora.Count);
+        for (var i = 0; i < stock.Count; i++)
+        {
+            Assert.Equal(stock[i].Group + "/" + stock[i].Metric, aurora[i].Group + "/" + aurora[i].Metric);
+            Assert.Equal(stock[i].Value, aurora[i].Value);
+
+            var claimsWrites = stock[i].Group == "Checkpoints" && (stock[i].Metric == "Timed" || stock[i].Metric == "Requested");
+            if (claimsWrites)
+            {
+                Assert.NotEqual(stock[i].Note, aurora[i].Note);
+            }
+            else
+            {
+                Assert.Equal(stock[i].Note, aurora[i].Note);
+            }
+        }
+
+        foreach (var kind in new[] { null, "an-engine-this-build-does-not-know" })
+        {
+            var other = PgDisplay.WriteStatsRows(WriteStats(restarted: false), kind);
+            Assert.Equal(stock.Select(r => r.Note), other.Select(r => r.Note));
+        }
+
+        Assert.Equal(stock.Select(r => r.Note), PgDisplay.WriteStatsRows(WriteStats(restarted: false)).Select(r => r.Note));
+    }
+
     // ── Nothing the reader returns is dropped on the floor ───────────────────────────────────────
 
     /// <summary>

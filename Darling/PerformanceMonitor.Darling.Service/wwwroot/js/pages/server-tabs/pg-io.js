@@ -105,10 +105,10 @@ export function pgIoTrendSpecs(ctx) {
   ];
 }
 
-/* #7428: why the Checkpoints and WAL tiles are blank, in words, from the reply's own fields. The reasons, and a tile can have several of them:
-   a restart inside the window blanks the checkpoint tiles (#3955), and PostgreSQL 17 removed buffers_backend from pg_stat_bgwriter, which the reply
-   says in buffers_backend_availability. A reset of the background writer's counters blanks buffers_backend on an older server too. Null when
-   nothing is blank for a reason this knows. #12148: an Aurora target's reply carries checkpoint_note, which the tab shows by the checkpoint tiles. */
+/* #7428, #12148: the Checkpoints and WAL tab's note, from the reply's own fields. An Aurora target's checkpoint_note comes first, then why a tile is
+   blank, and a tile can have several reasons: a restart inside the window blanks the checkpoint tiles (#3955), PostgreSQL 17 removed buffers_backend
+   from pg_stat_bgwriter (buffers_backend_availability says so), and a reset of the background writer's counters blanks buffers_backend on an older
+   server too. Null when there is neither a checkpoint note nor a blank tile this knows. */
 export function pgWriteStatsBlankNote(data) {
   if (!data || typeof data !== "object") return null;
   const parts = [];

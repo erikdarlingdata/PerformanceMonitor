@@ -1516,6 +1516,32 @@ internal static class PgDisplay
     }
 
     /// <summary>
+    /// The write stats panel's caption when nothing was reset (#12169). A stock PostgreSQL server reads requested against timed checkpoints
+    /// as the max_wal_size signal. An Aurora server's checkpointer counters tick on a clock and carry no buffers, so its caption says that
+    /// (<see cref="PgWriteStatsText.AuroraCheckpointNote"/>, the sentence the MCP tool also serves) and drops the two checkpoint-tuning sentences.
+    /// An unknown engine kind reads as stock.
+    /// </summary>
+    internal static string WriteStatsCaption(string? engineKind) =>
+        "Change across the window, not the counters' cumulative levels. "
+        + (MonitoredEngineKind.IsAurora(engineKind)
+            ? PgWriteStatsText.AuroraCheckpointNote
+            : "Requested checkpoints climbing against timed ones is the max_wal_size-too-small signal; full-page images "
+              + "spiking right after each checkpoint points at checkpoint_timeout instead.")
+        + " A blank value is a metric this PostgreSQL version does not expose, which is not zero.";
+
+    /// <summary>The Timed checkpoints row's note (#12169): the healthy kind on stock PostgreSQL, no write claim on Aurora.</summary>
+    internal static string WriteStatsTimedNote(string? engineKind) =>
+        MonitoredEngineKind.IsAurora(engineKind)
+            ? "On Aurora this count ticks on a clock whatever the load, so it is not a write signal."
+            : "Checkpoints that began because checkpoint_timeout elapsed. This is the healthy kind.";
+
+    /// <summary>The Requested checkpoints row's note (#12169): the max_wal_size signal on stock PostgreSQL, no write claim on Aurora.</summary>
+    internal static string WriteStatsRequestedNote(string? engineKind) =>
+        MonitoredEngineKind.IsAurora(engineKind)
+            ? "On Aurora this count ticks on a clock too, so its share against Timed is not a write signal."
+            : "Began because WAL volume demanded one. Climbing against Timed is the classic max_wal_size-too-small signal.";
+
+    /// <summary>
     /// Projects the single write-side row into one display row per metric (#2544), in causal reading order:
     /// checkpoints, then what the background writer did between them, then the WAL they were driven by.
     ///
@@ -1524,7 +1550,7 @@ internal static class PgDisplay
     /// a mixed-version fleet the answer differs per target: PostgreSQL 17 moved that counter to
     /// <c>pg_stat_io</c>, and 18 removed the WAL timing columns outright.</para>
     /// </summary>
-    internal static List<WriteStatRow> WriteStatsRows(DarlingPgWriteStatsReader.PgWriteStatsRow row)
+    internal static List<WriteStatRow> WriteStatsRows(DarlingPgWriteStatsReader.PgWriteStatsRow row, string? engineKind = null)
     {
         ArgumentNullException.ThrowIfNull(row);
 
@@ -1538,11 +1564,8 @@ internal static class PgDisplay
 
         return new List<WriteStatRow>
         {
-            Metric("Checkpoints", "Timed", row.CheckpointsTimed,
-                "Checkpoints that began because checkpoint_timeout elapsed. This is the healthy kind."),
-            Metric("Checkpoints", "Requested", row.CheckpointsRequested,
-                Checkpoint("Began because WAL volume demanded one. Climbing against Timed is the classic "
-                    + "max_wal_size-too-small signal.")),
+            Metric("Checkpoints", "Timed", row.CheckpointsTimed, WriteStatsTimedNote(engineKind)),
+            Metric("Checkpoints", "Requested", row.CheckpointsRequested, Checkpoint(WriteStatsRequestedNote(engineKind))),
             Metric("Checkpoints", "Completed", row.CheckpointsDone,
                 "PostgreSQL 18+. Blank on earlier majors, which do not expose it."),
             MetricMs("Checkpoints", "Write Time (ms)", row.CheckpointWriteTimeMs,
