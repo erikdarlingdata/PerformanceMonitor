@@ -67,8 +67,7 @@ public static class DarlingPgAutovacuumWorkersReader
 per_capture AS (
     SELECT collection_time, LEAST(running::DOUBLE PRECISION / maxw, 1.0) AS busy_share
     FROM samples
-    WHERE readable
-    AND   maxw > 0
+    WHERE maxw > 0
     AND   running IS NOT NULL
 )";
 
