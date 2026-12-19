@@ -222,14 +222,6 @@ public sealed class McpReadToolBudgetTests : IClassFixture<SharedDuckDbFixture>,
         Assert.All(WriteToolRoster, w => Assert.Contains(w, allNames));
     }
 
-    /// <summary>
-    /// #5748: the worst case for get_collection_health must keep its headroom as collectors are added. Every collector needs a
-    /// look, so no row compacts: the worst case for the number of non-compact rows. Three rows also hold an older failed run and
-    /// an older denied run; they are SQL Server collectors here, so the denial is a SQL Server sentence. A partial row omits every
-    /// key whose value is null, false or 0, so a collector costs few bytes and the 75% line (24,576 B), the ruling's target, holds.
-    /// The fixture does not widen a row further: a long error text, a recovered note, or a denial on the other rows is not seeded
-    /// here. Lite's twin of Darling's CollectionHealthPayloadBudgetLiveTests.WorstCase_EveryCollectorNeedsALook_AnswersUnder75PercentOfTheBudget.
-    /// </summary>
     /// <summary>The event and snapshot reads whose page a caller can ask to be longer than the budget holds: the read, the array
     /// its rows are in, and the key that counts them.</summary>
     private static readonly (string Tool, string Rows, string Count)[] WidePageReads =
@@ -344,6 +336,14 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)",
         batch.Commit();
     }
 
+    /// <summary>
+    /// #5748: the worst case for get_collection_health must keep its headroom as collectors are added. Every collector needs a
+    /// look, so no row compacts: the worst case for the number of non-compact rows. Three rows also hold an older failed run and
+    /// an older denied run; they are SQL Server collectors here, so the denial is a SQL Server sentence. A partial row omits every
+    /// key whose value is null, false or 0, so a collector costs few bytes and the 75% line (24,576 B), the ruling's target, holds.
+    /// The fixture does not widen a row further: a long error text, a recovered note, or a denial on the other rows is not seeded
+    /// here. Lite's twin of Darling's CollectionHealthPayloadBudgetLiveTests.WorstCase_EveryCollectorNeedsALook_AnswersUnder75PercentOfTheBudget.
+    /// </summary>
     [Fact]
     public async Task CollectionHealthWorstCaseAnswersUnder75PercentOfTheBudget()
     {
