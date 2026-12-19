@@ -114,6 +114,7 @@ pg_statement_stats,collected,yes,
 pg_statement_text,collected,yes,statement text for pg_statement_stats
 pg_subscription_stats,collected,yes,
 pg_table_bloat_stats,collected,yes,
+pg_wait_insights,collected,yes,
 pg_wait_sampling,collected,yes,
 pg_wait_stats,collected,yes,
 pg_wraparound_stats,collected,yes,

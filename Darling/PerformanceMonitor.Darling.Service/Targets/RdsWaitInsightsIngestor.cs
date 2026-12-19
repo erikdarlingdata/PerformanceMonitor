@@ -1,0 +1,287 @@
+/*
+ * Copyright (c) 2026 Erik Darling, Darling Data LLC
+ *
+ * This file is part of the SQL Server Performance Monitor.
+ *
+ * Licensed under the MIT License. See LICENSE file in the project root for full license information.
+ */
+
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
+using Amazon.PI;
+using Amazon.PI.Model;
+using Amazon.RDS;
+using Microsoft.Extensions.Logging;
+using Npgsql;
+using PerformanceMonitor.Collectors;
+using PerformanceMonitor.Darling.Storage;
+
+namespace PerformanceMonitor.Darling.Service.Targets;
+
+/// <summary>
+/// Aurora PostgreSQL waits by statement from AWS Performance Insights (#12055, step 2): one <c>DescribeDimensionKeys</c> call per cycle for
+/// <c>db.load.avg</c> grouped by <c>db.sql_tokenized</c> (the 25 busiest statements of the window) and partitioned by <c>db.wait_event</c>, stored
+/// in <c>collect.pg_wait_insights</c>.
+///
+/// <para><b>Why <c>DescribeDimensionKeys</c> and not <c>GetResourceMetrics</c>.</b> <c>GetResourceMetrics</c> groups by one dimension group, so it
+/// gives load by statement or load by wait but never the two together, and a statement's wait is the point. <c>PartitionBy</c> is the only way
+/// to ask for both. It needs the grant <c>pi:DescribeDimensionKeys</c> beside the <c>pi:GetResourceMetrics</c> the CPU collector holds. A login
+/// without it is a PERMISSIONS outcome that names the grant (the worker's <see cref="PiMetricsUnavailableException"/> arm), not a failure, and
+/// <c>get_pg_wait_sampling</c> keeps answering from the sampler.</para>
+///
+/// <para><b>The same client, resolution and refusal classes as <see cref="RdsCpuIngestor"/>.</b> The writer, the <c>DbiResourceId</c>, the endpoint
+/// check, Performance Insights off as a setup state (<see cref="PerformanceInsightsOffException"/>) and the authorization classification are that
+/// ingestor's, called and not copied where they were static.</para>
+///
+/// <para><b>Resumes from the newest stored window.</b> A window starts at the stored <c>window_end</c> (at most fifteen minutes back) and ends now.
+/// The aligned times Performance Insights returns are stored, so the next window starts where the last one ended.</para>
+/// </summary>
+public sealed class RdsWaitInsightsIngestor
+{
+    /// <summary>The most statements asked for per window (the service's own ceiling for a group limit).</summary>
+    internal const int TopStatements = 25;
+
+    /// <summary>The most wait events asked for per window.</summary>
+    internal const int TopWaits = 25;
+
+    internal const string Metric = "db.load.avg";
+    internal const string SqlGroup = "db.sql_tokenized";
+    internal const string SqlIdDimension = "db.sql_tokenized.id";
+    internal const string SqlTextDimension = "db.sql_tokenized.statement";
+    internal const string WaitGroup = "db.wait_event";
+    internal const string WaitNameDimension = "db.wait_event.name";
+    internal const string WaitTypeDimension = "db.wait_event.type";
+
+    private static readonly TimeSpan LookbackWindow = TimeSpan.FromMinutes(15);
+
+    /// <summary>A window shorter than this is not asked for: one cycle after another cannot ask for an empty range.</summary>
+    private static readonly TimeSpan MinimumWindow = TimeSpan.FromSeconds(60);
+
+    private readonly NpgsqlDataSource _postgres;
+    private readonly Func<string, AwsRoleKey?, IAmazonRDS> _rdsClientFactory;
+    private readonly Func<string, AwsRoleKey?, IAmazonPI> _piClientFactory;
+    private readonly ILogger? _logger;
+    private readonly RdsEndpointVerifier _verifier;
+    private readonly RdsLookupCache? _lookups;
+
+    /// <summary>The tick source for the store time reported on <see cref="RdsIngestOutcome.StoreMs"/>. Null is the process stopwatch.</summary>
+    internal Func<long>? StoreClock { get; init; }
+
+    /// <summary>The clock the window ends at. Null is the process clock. A test sets it so a window is a stated time.</summary>
+    internal Func<DateTime>? UtcNow { get; init; }
+
+    public RdsWaitInsightsIngestor(
+        NpgsqlDataSource postgres,
+        Func<string, IAmazonRDS>? rdsClientFactory = null,
+        Func<string, IAmazonPI>? piClientFactory = null,
+        ILogger? logger = null,
+        RdsEndpointVerifier? verifier = null,
+        AwsRoleCredentialCache? roles = null,
+        Func<string, AwsRoleKey?, IAmazonRDS>? roleRdsClientFactory = null,
+        Func<string, AwsRoleKey?, IAmazonPI>? rolePiClientFactory = null,
+        RdsLookupCache? lookups = null)
+    {
+        _postgres = postgres ?? throw new ArgumentNullException(nameof(postgres));
+        _verifier = verifier ?? new RdsEndpointVerifier();
+        _rdsClientFactory = roleRdsClientFactory ?? AwsRoleClients.Rds(rdsClientFactory, roles);
+        _piClientFactory = rolePiClientFactory ?? AwsRoleClients.Pi(piClientFactory, roles);
+        _lookups = lookups;
+        _logger = logger;
+    }
+
+    public async Task<RdsIngestOutcome> IngestAsync(
+        int serverId,
+        string storageName,
+        string host,
+        string? loginConnectionString = null,
+        AwsRoleKey? role = null,
+        CancellationToken cancellationToken = default)
+    {
+        var endpoint = RdsEndpoint.TryParse(host);
+
+        if (endpoint is null)
+        {
+            return RdsIngestOutcome.NotReached;
+        }
+
+        var parsed = endpoint.Value;
+
+        if (parsed.Kind is RdsEndpointKind.ClusterReader or RdsEndpointKind.ClusterCustom)
+        {
+            /* Same refusal as the CPU reader: a round-robin endpoint does not name one instance, so waits pulled through it would belong to whichever replica answered. */
+            throw new InvalidOperationException(
+                $"'{host}' is an Aurora {(parsed.Kind == RdsEndpointKind.ClusterReader ? "reader" : "custom")} "
+                + "endpoint, which does not resolve to a stable instance. Point the target at the cluster writer endpoint or at a "
+                + "specific instance so waits belong to a server that can be named.");
+        }
+
+        var store = new RdsStorePhase(StoreClock);
+        var described = new RdsCpuIngestor.DescribedPerformanceInsights();
+        List<PgWaitInsightsCollector.Row> rows;
+
+        try
+        {
+            using var rds = _rdsClientFactory(parsed.Region, role);
+
+            await _verifier.EnsureAsync(
+                rds, parsed, host, serverId, cancellationToken, loginConnectionString, AwsRoleKey.ScopeOf(role));
+
+            var isCluster = parsed.Kind == RdsEndpointKind.ClusterWriter;
+
+            var instanceId = !isCluster
+                ? parsed.Identifier
+                : _lookups is null
+                    ? await RdsCpuIngestor.ResolveWriterAsync(rds, parsed.Identifier, cancellationToken)
+                    : await _lookups.WriterAsync(
+                        role, parsed.Region, parsed.Identifier,
+                        () => RdsCpuIngestor.ResolveWriterAsync(rds, parsed.Identifier, cancellationToken), cancellationToken);
+
+            try
+            {
+                var dbiResourceId = _lookups is null
+                    ? await RdsCpuIngestor.ResolveDbiResourceIdAsync(rds, instanceId, described, cancellationToken)
+                    : await _lookups.ResourceIdAsync(
+                        role, parsed.Region, instanceId,
+                        () => RdsCpuIngestor.ResolveDbiResourceIdAsync(rds, instanceId, described, cancellationToken), cancellationToken);
+
+                var watermark = await store.TimeAsync(() => GetWatermarkAsync(serverId, cancellationToken));
+                var now = (UtcNow ?? (() => DateTime.UtcNow))();
+                var start = watermark.HasValue && watermark.Value > now - LookbackWindow ? watermark.Value : now - LookbackWindow;
+
+                if (now - start < MinimumWindow)
+                {
+                    return RdsIngestOutcome.Read(0) with { StoreMs = store.ElapsedMs };
+                }
+
+                using var pi = _piClientFactory(parsed.Region, role);
+                var response = await pi.DescribeDimensionKeysAsync(BuildRequest(dbiResourceId, start, now), cancellationToken);
+                rows = BuildRows(response, start, now);
+            }
+            catch (Exception ex) when (_lookups is not null && ex is not (OperationCanceledException or NpgsqlException))
+            {
+                /* The same two drops as the CPU ingestor (#11768, #9522): an instance that has Performance Insights off keeps its writer and loses its resource id, and any
+                   other failure of a call addressed to the instance drops what named it. */
+                if (ex is PerformanceInsightsOffException
+                    || (PerformanceInsightsOffException.IsOffAnswer(ex) && described.Enabled != true))
+                {
+                    _lookups.ForgetResourceId(role, parsed.Region, instanceId);
+                    throw;
+                }
+
+                _lookups.ForgetInstance(role, parsed.Region, instanceId);
+
+                if (isCluster)
+                {
+                    _lookups.ForgetWriter(role, parsed.Region, parsed.Identifier);
+                }
+
+                throw;
+            }
+        }
+        catch (RdsEndpointMismatchException)
+        {
+            throw;
+        }
+        catch (Exception ex) when (AwsRoleAssumeException.Find(ex) is { } assume)
+        {
+            throw assume;
+        }
+        catch (PerformanceInsightsOffException)
+        {
+            throw;
+        }
+        catch (Exception ex) when (PerformanceInsightsOffException.IsOffAnswer(ex) && described.Enabled != true)
+        {
+            throw new PerformanceInsightsOffException(PerformanceInsightsOffException.WaitsSentence, ex);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _logger?.LogWarning(
+                "Performance Insights waits unavailable for {Server}: {Message} - waits by statement are skipped for this target this cycle, every other collector is unaffected.",
+                storageName, ex.Message);
+
+            throw new PiMetricsUnavailableException(
+                ex.Message, RdsLogUnavailableException.IsAuthorizationRefusal(ex), ex);
+        }
+
+        if (rows.Count == 0)
+        {
+            return RdsIngestOutcome.Read(0) with { StoreMs = store.ElapsedMs };
+        }
+
+        var written = await store.TimeAsync(() => RdsCopyWriter.WriteAsync(
+            PgWaitInsightsCollector.Instance, _postgres, _logger, serverId, storageName, rows, "wait row(s)", "Performance Insights",
+            cancellationToken));
+
+        return RdsIngestOutcome.Read(written) with { StoreMs = store.ElapsedMs };
+    }
+
+    /// <summary>The request: <c>db.load.avg</c> grouped by tokenized statement (id and text, the 25 busiest) and partitioned by wait event (name and type).</summary>
+    internal static DescribeDimensionKeysRequest BuildRequest(string dbiResourceId, DateTime start, DateTime end) => new()
+    {
+        ServiceType = ServiceType.RDS,
+        Identifier = dbiResourceId,
+        Metric = Metric,
+        StartTime = start,
+        EndTime = end,
+        GroupBy = new DimensionGroup { Group = SqlGroup, Dimensions = new List<string> { SqlIdDimension, SqlTextDimension }, Limit = TopStatements },
+        PartitionBy = new DimensionGroup { Group = WaitGroup, Dimensions = new List<string> { WaitNameDimension, WaitTypeDimension }, Limit = TopWaits },
+    };
+
+    /// <summary>
+    /// One row per statement and wait event with load. Each key's <c>Partitions</c> line up by position with the response's <c>PartitionKeys</c>, so a
+    /// partition with no load (zero) or no key stores nothing. The window is the one Performance Insights aligned the request to, or the requested one
+    /// when the answer carries none, so the next window starts where this one ended.
+    /// </summary>
+    internal static List<PgWaitInsightsCollector.Row> BuildRows(DescribeDimensionKeysResponse response, DateTime requestedStart, DateTime requestedEnd)
+    {
+        var rows = new List<PgWaitInsightsCollector.Row>();
+        var start = response.AlignedStartTime ?? requestedStart;
+        var end = response.AlignedEndTime ?? requestedEnd;
+        var partitionKeys = response.PartitionKeys ?? [];
+
+        foreach (var key in response.Keys ?? [])
+        {
+            var dimensions = key.Dimensions ?? new Dictionary<string, string>();
+
+            if (!dimensions.TryGetValue(SqlIdDimension, out var sqlId) || string.IsNullOrEmpty(sqlId))
+            {
+                continue;
+            }
+
+            dimensions.TryGetValue(SqlTextDimension, out var sqlText);
+            var partitions = key.Partitions ?? [];
+
+            for (var i = 0; i < partitions.Count && i < partitionKeys.Count; i++)
+            {
+                if (!(partitions[i] > 0))
+                {
+                    continue;
+                }
+
+                var wait = partitionKeys[i].Dimensions ?? new Dictionary<string, string>();
+                wait.TryGetValue(WaitNameDimension, out var name);
+                wait.TryGetValue(WaitTypeDimension, out var type);
+
+                rows.Add(new PgWaitInsightsCollector.Row(start, end, sqlId, sqlText ?? string.Empty, type ?? string.Empty, name ?? string.Empty, partitions[i]));
+            }
+        }
+
+        return rows;
+    }
+
+    private async Task<DateTime?> GetWatermarkAsync(int serverId, CancellationToken cancellationToken)
+    {
+        await using var connection = await _postgres.OpenConnectionAsync(StoreSessionNames.RdsIntake, cancellationToken);
+        await using var command = new NpgsqlCommand(
+            "SELECT MAX(window_end) FROM collect.pg_wait_insights WHERE server_id = $1", connection);
+        command.CommandTimeout = ServiceCommandDeadlines.CollectionSweepSeconds;
+        command.Parameters.AddWithValue(serverId);
+
+        var result = await command.ExecuteScalarAsync(cancellationToken);
+        return result is DateTime dt ? DateTime.SpecifyKind(dt, DateTimeKind.Utc) : null;
+    }
+}

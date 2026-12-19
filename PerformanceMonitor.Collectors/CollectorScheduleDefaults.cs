@@ -461,6 +461,10 @@ public static class CollectorScheduleDefaults
            newest stored event, so a missed cycle is backfilled (the reader caps the window at one day). A YEAR of retention beside the
            PostgreSQL configuration snapshots: an instance reports a handful of events a day, and "when did it last fail over" is asked
            months later. */
+        /* #12055 Performance Insights load by statement and wait event. FIVE MINUTES like pg_cpu_utilization, which reads the same service: Performance Insights samples every
+           second, so one DescribeDimensionKeys call per cycle covers the whole window and a missed cycle is backfilled (the window reaches back at most fifteen minutes).
+           FOURTEEN DAYS: up to 25 statements by a few wait events each is a few hundred rows a cycle, so a short window is a trend and not a record. */
+        ["pg_wait_insights"] = new(5, 14),
         ["pg_instance_events"] = new(15, 365),
         /* #12056 CloudWatch instance signals. FIVE MINUTES, because RDS publishes most of these metrics at a one or five minute period and a
            local disk filling is a minutes-scale event, and one GetMetricData call per server per cycle is the whole cost. THIRTY DAYS of

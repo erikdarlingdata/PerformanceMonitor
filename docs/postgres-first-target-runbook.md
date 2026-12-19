@@ -191,6 +191,18 @@ Add a second statement for Performance Insights:
 }
 ```
 
+Aurora waits by statement (`pg_wait_insights`, #12055) call `DescribeDimensionKeys`, a separate Performance Insights action, so the Performance Insights statement carries both actions on an Aurora target:
+
+```json
+{
+  "Effect": "Allow",
+  "Action": ["pi:GetResourceMetrics", "pi:DescribeDimensionKeys"],
+  "Resource": "arn:aws:pi:<region>:<account-id>:metrics/rds/*"
+}
+```
+
+Without `pi:DescribeDimensionKeys` the collector records PERMISSIONS naming that action, nothing else is affected, and `get_pg_wait_sampling` keeps answering from the service's sampler. With Performance Insights off on the instance, `pg_wait_insights` records `EXTENSION_MISSING` like `pg_cpu_utilization`. It runs every 5 minutes (288 `DescribeDimensionKeys` calls a day per Aurora target), asks for the 25 busiest statements of the window and keeps 14 days.
+
 Add a third statement for the Aurora and RDS instance collectors (`pg_instance_events`, `pg_instance_metrics` and `pg_instance_cluster`, #12056). `cloudwatch:GetMetricData` and `rds:DescribeEvents` take no resource ARN, so one `*` resource covers the three:
 
 ```json
