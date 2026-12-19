@@ -604,6 +604,57 @@ public sealed class DarlingMcpPgServerStateTools
         + "(the timed and requested counts, the requested share, the checkpoint buffers and the two checkpoint times) says anything about write pressure.";
 
     /// <summary>
+    /// The promotion entries of the restart reply (#12106): one per stored promotion, then one per log promotion line that no stored promotion took. A log line
+    /// inside a stored promotion's gap is merged into it, and a line already merged into one stored promotion is never merged into a second, so two promotions
+    /// whose gaps share a sample time each keep their own line.
+    /// </summary>
+    internal static List<(DateTime At, object Entry)> MergePromotionEntries(
+        IReadOnlyList<DarlingPgWriteStatsReader.PgStoredPromotionRow> storedPromotions,
+        IReadOnlyList<DarlingPgWriteStatsReader.PgPromotionRow> logPromotions)
+    {
+        var mergedLogPromotions = new HashSet<DateTime>();
+        var promotionEntries = new List<(DateTime At, object Entry)>();
+        foreach (var stored in storedPromotions)
+        {
+            var fromLog = logPromotions.FirstOrDefault(l => l.RequestedUtc >= stored.PreviousSampleUtc && l.RequestedUtc <= stored.TimeUtc
+                && !mergedLogPromotions.Contains(l.RequestedUtc));
+            if (fromLog is not null)
+            {
+                mergedLogPromotions.Add(fromLog.RequestedUtc);
+            }
+
+            promotionEntries.Add((stored.TimeUtc, new
+            {
+                kind = "promotion",
+                detected_at = stored.TimeUtc,
+                last_sample_before = stored.PreviousSampleUtc,
+                previous_timeline_id = stored.PreviousTimelineId,
+                new_timeline_id = stored.TimelineId ?? fromLog?.NewTimelineId,
+                in_recovery_before = stored.InRecoveryBefore,
+                in_recovery_after = stored.InRecoveryAfter,
+                promote_requested_at = fromLog?.RequestedUtc,
+                completed_at = fromLog?.CompletedUtc,
+                source = "stored_samples",
+            }));
+        }
+
+        foreach (var fromLog in logPromotions.Where(l => !mergedLogPromotions.Contains(l.RequestedUtc)))
+        {
+            promotionEntries.Add((fromLog.RequestedUtc, new
+            {
+                kind = "promotion",
+                detected_at = fromLog.RequestedUtc,
+                promote_requested_at = fromLog.RequestedUtc,
+                completed_at = fromLog.CompletedUtc,
+                new_timeline_id = fromLog.NewTimelineId,
+                source = "server_log",
+            }));
+        }
+
+        return promotionEntries;
+    }
+
+    /// <summary>
     /// The reply with <c>checkpoint_note</c> placed after <c>checkpoint_sync_time_ms</c>, or last when that key is absent (#12148). The key is present only for an Aurora target,
     /// so a stock target's reply is the serialized payload untouched.
     /// </summary>
@@ -691,48 +742,12 @@ public sealed class DarlingMcpPgServerStateTools
                 ? await DarlingPgWriteStatsReader.GetPgRestartsAsync(postgres, resolved.ServerId, requestedStart, windowEnd, MaxRestartsListed + 1, cancellationToken)
                 : new List<DarlingPgWriteStatsReader.PgRestartRow>();
             var causeLines = await DarlingPgWriteStatsReader.GetPgRestartCauseLinesAsync(postgres, resolved.ServerId, requestedStart, windowEnd, cancellationToken);
-            /* #12106: the promotions the stored samples hold (a timeline id that rose, or the recovery state going true to false between two samples), which need no
+            /* #12106: the promotions the stored samples hold (the recovery state going true to false between two samples of one postmaster), which need no
                readable log. The log's promotion lines give the cause: one inside a stored promotion's gap is merged into it, and one with no stored promotion (a
                sample written before V377, or a window edge) still lists as before. */
             var storedPromotions = await DarlingPgWriteStatsReader.GetPgStoredPromotionsAsync(postgres, resolved.ServerId, requestedStart, windowEnd, MaxRestartsListed + 1, cancellationToken);
             var logPromotions = DarlingPgWriteStatsReader.Promotions(causeLines);
-            var mergedLogPromotions = new HashSet<DateTime>();
-            var promotionEntries = new List<(DateTime At, object Entry)>();
-            foreach (var stored in storedPromotions)
-            {
-                var fromLog = logPromotions.FirstOrDefault(l => l.RequestedUtc >= stored.PreviousSampleUtc && l.RequestedUtc <= stored.TimeUtc);
-                if (fromLog is not null)
-                {
-                    mergedLogPromotions.Add(fromLog.RequestedUtc);
-                }
-
-                promotionEntries.Add((stored.TimeUtc, new
-                {
-                    kind = "promotion",
-                    detected_at = stored.TimeUtc,
-                    last_sample_before = stored.PreviousSampleUtc,
-                    previous_timeline_id = stored.PreviousTimelineId,
-                    new_timeline_id = stored.TimelineId ?? fromLog?.NewTimelineId,
-                    in_recovery_before = stored.InRecoveryBefore,
-                    in_recovery_after = stored.InRecoveryAfter,
-                    promote_requested_at = fromLog?.RequestedUtc,
-                    completed_at = fromLog?.CompletedUtc,
-                    source = "stored_samples",
-                }));
-            }
-
-            foreach (var fromLog in logPromotions.Where(l => !mergedLogPromotions.Contains(l.RequestedUtc)))
-            {
-                promotionEntries.Add((fromLog.RequestedUtc, new
-                {
-                    kind = "promotion",
-                    detected_at = fromLog.RequestedUtc,
-                    promote_requested_at = fromLog.RequestedUtc,
-                    completed_at = fromLog.CompletedUtc,
-                    new_timeline_id = fromLog.NewTimelineId,
-                    source = "server_log",
-                }));
-            }
+            var promotionEntries = MergePromotionEntries(storedPromotions, logPromotions);
 
             var listed = restartRows.Select(r => (At: r.TimeUtc, Entry: (object)new
             {

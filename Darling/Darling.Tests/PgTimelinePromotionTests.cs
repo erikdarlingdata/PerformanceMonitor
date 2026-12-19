@@ -65,47 +65,47 @@ public sealed class PgTimelinePromotionTests
         {
             await PgTargetFactCollectorTests.RegisterServerAsync(connection, ServerId, ServerName, "postgres", 18, ct);
 
-            /* Samples every 5 minutes from one postmaster, so the start time never moves and nothing here is a restart.
-               0-1: timeline 1, standby. 2-3: timeline 2, primary: a promotion between 1 and 2 (both values change).
-               4: no timeline (login without the grant), primary. 5: standby again (a demotion, never listed). 6: primary again with no
-               timelines on either side: a recovery-only promotion. 7: timeline 3, but the sample before has none, so no evidence of a change.
-               8: timeline 4: a timeline-only promotion. */
+            /* Samples every 5 minutes. Rows 0-4 are one postmaster (S1): 0-1 standby on timeline 1, 2 the promotion (in_recovery true to false, the
+               checkpoint has not moved the id yet), 3 still timeline 1, 4 timeline 2: the id changes two samples later and the promotion is listed once.
+               Rows 5-6 are a standby on a restarted postmaster (S2) that follows the promoted primary onto timeline 3: in_recovery true on both, so not
+               a promotion. Row 7 is another instance (S3) behind the same server, in_recovery false and timeline 4: a re-point, not a promotion. Row 8
+               moves the timeline back to 2 (a rewind), not a promotion. Row 9 is a sample from before the rung (NULL timeline and NULL recovery state),
+               and row 10 a timeline against that NULL: no change. Rows 11-12 are a standby (S4) and its promotion with no later sample yet: listed
+               with no new timeline id. */
             var now = DateTime.UtcNow;
-            var first = new DateTime(now.Ticks - (now.Ticks % TimeSpan.TicksPerMinute), DateTimeKind.Unspecified).AddMinutes(-55);
-            var start = first.AddDays(-3);
-            (object Timeline, bool InRecovery)[] samples =
+            var first = new DateTime(now.Ticks - (now.Ticks % TimeSpan.TicksPerMinute), DateTimeKind.Unspecified).AddMinutes(-65);
+            var s1 = first.AddDays(-3);
+            var s2 = first.AddDays(-2);
+            var s3 = first.AddDays(-1);
+            var s4 = first.AddHours(-1);
+            (DateTime Postmaster, object Timeline, object InRecovery)[] samples =
             {
-                (1, true), (1, true), (2, false), (2, false), (DBNull.Value, false), (DBNull.Value, true), (DBNull.Value, false), (3, false), (4, false),
+                (s1, 1, true), (s1, 1, true), (s1, 1, false), (s1, 1, false), (s1, 2, false),
+                (s2, 2, true), (s2, 3, true),
+                (s3, 4, false), (s3, 2, false),
+                (s3, DBNull.Value, DBNull.Value), (s3, 2, false),
+                (s4, 5, true), (s4, 5, false),
             };
             for (var i = 0; i < samples.Length; i++)
             {
                 await ExecAsync(connection, ct,
                     @"INSERT INTO pg_write_stats (collection_id, collection_time, server_id, server_name, num_timed, num_requested, num_done, postmaster_start_time, timeline_id, in_recovery)
 VALUES ($1,$2,$3,$4,$5,0,$5,$6,$7,$8)",
-                    CollectionIdGenerator.Next(), first.AddMinutes(5 * i), ServerId, ServerName, 100 + i, start, samples[i].Timeline, samples[i].InRecovery);
+                    CollectionIdGenerator.Next(), first.AddMinutes(5 * i), ServerId, ServerName, 100 + i, samples[i].Postmaster, samples[i].Timeline, samples[i].InRecovery);
             }
 
-            var promotions = await DarlingPgWriteStatsReader.GetPgStoredPromotionsAsync(postgres, ServerId, first.AddMinutes(-5), first.AddMinutes(60), 20, ct);
+            var promotions = await DarlingPgWriteStatsReader.GetPgStoredPromotionsAsync(postgres, ServerId, first.AddMinutes(-5), first.AddMinutes(61), 20, ct);
 
-            Assert.Equal(
-                new[] { first.AddMinutes(40), first.AddMinutes(30), first.AddMinutes(10) },
-                promotions.Select(p => p.TimeUtc).ToArray());
-            var timelineOnly = promotions[0];
-            Assert.Equal(3, timelineOnly.PreviousTimelineId);
-            Assert.Equal(4, timelineOnly.TimelineId);
-            var recoveryOnly = promotions[1];
-            Assert.Null(recoveryOnly.TimelineId);
-            Assert.True(recoveryOnly.InRecoveryBefore);
-            Assert.False(recoveryOnly.InRecoveryAfter);
-            var both = promotions[2];
-            Assert.Equal(first.AddMinutes(5), both.PreviousSampleUtc);
-            Assert.Equal(1, both.PreviousTimelineId);
-            Assert.Equal(2, both.TimelineId);
-
-            /* The restart list, and the alert that reads it, see nothing: a promotion moves no postmaster start time. */
-            Assert.Empty(await DarlingPgWriteStatsReader.GetPgRestartsAsync(postgres, ServerId, first.AddMinutes(-5), first.AddMinutes(60), 20, ct));
-            var info = await new DarlingAlertReadAdapter(postgres).GetInstanceEventsAsync(ServerId.ToString(CultureInfo.InvariantCulture), ct);
-            Assert.Null(info.Restart);
+            Assert.Equal(new[] { first.AddMinutes(60), first.AddMinutes(10) }, promotions.Select(p => p.TimeUtc).ToArray());
+            var notSeenYet = promotions[0];
+            Assert.Equal(5, notSeenYet.PreviousTimelineId);
+            Assert.Null(notSeenYet.TimelineId);
+            Assert.True(notSeenYet.InRecoveryBefore);
+            Assert.False(notSeenYet.InRecoveryAfter);
+            var promoted = promotions[1];
+            Assert.Equal(first.AddMinutes(5), promoted.PreviousSampleUtc);
+            Assert.Equal(1, promoted.PreviousTimelineId);
+            Assert.Equal(2, promoted.TimelineId);
         }
         finally
         {
@@ -129,22 +129,25 @@ VALUES ($1,$2,$3,$4,$5,0,$5,$6,$7,$8)",
         {
             await PgTargetFactCollectorTests.RegisterServerAsync(connection, ServerId, ServerName, "postgres", 18, ct);
 
-            /* Samples every 5 minutes: timeline 1 up to minute 15, timeline 2 from minute 20, a promotion between them with no log line for
-               it. A second promotion between minutes 35 and 40 has its log lines, and those two lines add the request and completion times. */
+            /* Samples every 5 minutes from one postmaster, so nothing here is a restart. Standby on timeline 1 up to minute 15, primary from minute 20,
+               and the timeline id moves to 2 only at minute 30 (the checkpoint after a promotion): one promotion, with the new id. The log has the
+               request and completion lines inside its gap (minute 17), which add their times, and a promote request at minute 42 that no stored
+               promotion explains, which still lists from the log. */
             var now = DateTime.UtcNow;
             var first = new DateTime(now.Ticks - (now.Ticks % TimeSpan.TicksPerMinute), DateTimeKind.Unspecified).AddMinutes(-60);
             var start = first.AddDays(-3);
-            var timelines = new[] { 1, 1, 1, 1, 2, 2, 2, 2, 3, 3 };
+            var timelines = new[] { 1, 1, 1, 1, 1, 1, 2, 2, 2, 2 };
             for (var i = 0; i < timelines.Length; i++)
             {
                 await ExecAsync(connection, ct,
                     @"INSERT INTO pg_write_stats (collection_id, collection_time, server_id, server_name, num_timed, num_requested, num_done, postmaster_start_time, timeline_id, in_recovery)
-VALUES ($1,$2,$3,$4,$5,0,$5,$6,$7,false)",
-                    CollectionIdGenerator.Next(), first.AddMinutes(5 * i), ServerId, ServerName, 100 + i, start, timelines[i]);
+VALUES ($1,$2,$3,$4,$5,0,$5,$6,$7,$8)",
+                    CollectionIdGenerator.Next(), first.AddMinutes(5 * i), ServerId, ServerName, 100 + i, start, timelines[i], i < 4);
             }
 
-            await PlantLogAsync(connection, first.AddMinutes(37), "received promote request", "tl-1");
-            await PlantLogAsync(connection, first.AddMinutes(37).AddSeconds(3), "archive recovery complete", "tl-2");
+            await PlantLogAsync(connection, first.AddMinutes(17), "received promote request", "tl-1");
+            await PlantLogAsync(connection, first.AddMinutes(17).AddSeconds(3), "archive recovery complete", "tl-2");
+            await PlantLogAsync(connection, first.AddMinutes(42), "received promote request", "tl-3");
 
             var asOf = now.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", CultureInfo.InvariantCulture);
             using var doc = JsonDocument.Parse(await DarlingMcpPgServerStateTools.GetPgWriteStats(postgres, ServerName, 2, as_of: asOf));
@@ -152,18 +155,47 @@ VALUES ($1,$2,$3,$4,$5,0,$5,$6,$7,false)",
 
             Assert.Equal(2, listed.Count);
             Assert.All(listed, e => Assert.Equal("promotion", e.GetProperty("kind").GetString()));
-            Assert.Equal(3, listed[0].GetProperty("new_timeline_id").GetInt64());
-            Assert.Equal(2, listed[0].GetProperty("previous_timeline_id").GetInt64());
-            Assert.Equal("stored_samples", listed[0].GetProperty("source").GetString());
-            Assert.Equal(JsonValueKind.String, listed[0].GetProperty("promote_requested_at").ValueKind);
-            Assert.Equal(JsonValueKind.String, listed[0].GetProperty("completed_at").ValueKind);
+            Assert.Equal("server_log", listed[0].GetProperty("source").GetString());
+            Assert.Equal("stored_samples", listed[1].GetProperty("source").GetString());
             Assert.Equal(2, listed[1].GetProperty("new_timeline_id").GetInt64());
-            Assert.Equal(JsonValueKind.Null, listed[1].GetProperty("promote_requested_at").ValueKind);
+            Assert.Equal(1, listed[1].GetProperty("previous_timeline_id").GetInt64());
+            Assert.Equal(JsonValueKind.String, listed[1].GetProperty("promote_requested_at").ValueKind);
+            Assert.Equal(JsonValueKind.String, listed[1].GetProperty("completed_at").ValueKind);
+
+            /* The alert that reads the restart list sees nothing: a promotion moves no postmaster start time. */
+            var info = await new DarlingAlertReadAdapter(postgres).GetInstanceEventsAsync(ServerId.ToString(CultureInfo.InvariantCulture), ct);
+            Assert.Null(info.Restart);
         }
         finally
         {
             await DeleteAsync(connection, CancellationToken.None);
         }
+    }
+
+    [Fact]
+    public void TwoStoredPromotionsInOneGap_EachMergeTheirOwnLogLine()
+    {
+        var t = new DateTime(2026, 12, 19, 10, 0, 0, DateTimeKind.Utc);
+        /* Two stored promotions whose gaps both hold the two log lines. The first takes the first line, and the second must take the other. */
+        var stored = new[]
+        {
+            new DarlingPgWriteStatsReader.PgStoredPromotionRow(t.AddMinutes(10), t, 1, 2, true, false),
+            new DarlingPgWriteStatsReader.PgStoredPromotionRow(t.AddMinutes(10), t, 1, 3, true, false),
+        };
+        var log = new[]
+        {
+            new DarlingPgWriteStatsReader.PgPromotionRow(t.AddMinutes(3), t.AddMinutes(3).AddSeconds(2), 2),
+            new DarlingPgWriteStatsReader.PgPromotionRow(t.AddMinutes(6), t.AddMinutes(6).AddSeconds(2), 3),
+        };
+
+        var entries = DarlingMcpPgServerStateTools.MergePromotionEntries(stored, log)
+            .Select(e => JsonSerializer.SerializeToElement(e.Entry)).ToList();
+
+        Assert.Equal(2, entries.Count);
+        Assert.All(entries, e => Assert.Equal("stored_samples", e.GetProperty("source").GetString()));
+        Assert.Equal(
+            new[] { t.AddMinutes(3), t.AddMinutes(6) },
+            entries.Select(e => e.GetProperty("promote_requested_at").GetDateTime().ToUniversalTime()).ToArray());
     }
 
     [Fact]
