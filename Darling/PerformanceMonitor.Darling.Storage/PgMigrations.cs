@@ -8951,7 +8951,10 @@ CREATE TABLE IF NOT EXISTS collect.pg_autovacuum_stats (
     vacuum_count bigint,
     autovacuum_count bigint,
     analyze_count bigint,
-    autoanalyze_count bigint
+    autoanalyze_count bigint,
+    is_partitioned_parent boolean,
+    parent_reltuples bigint,
+    partition_live_tuples bigint
 );
 
 CREATE INDEX IF NOT EXISTS idx_pg_autovacuum_stats_time
