@@ -8,6 +8,8 @@
 
 using System;
 using System.Collections.Generic;
+using System.Linq;
+using System.Runtime.CompilerServices;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Logging;
@@ -131,8 +133,12 @@ public sealed class RdsLogEventIngestor
 
         /* #4708: a rotated file is finished and the newest file opened in the SAME cycle (bounded), rather than
            the old file on one cycle and the new one on the next. */
+        /* #12120: the slow-statement allowance is the cycle's, not each pass's. Every pass spends from this one balance, so the
+           cycle's passes together store at most PgSlowStatementCap.MaxRowsPerCycle, as the self-hosted route's single read does. */
+        var slowAllowance = new StrongBox<int>(PgSlowStatementCap.MaxRowsPerCycle);
+
         var outcome = await RdsLogSource.RunPassesAsync(
-            () => IngestPassAsync(serverId, storageName, host, logTimezoneIsUtc, pgLogUsesCsvlog, logErrorVerbosity, loginConnectionString, role, zoneCheck, store, cancellationToken));
+            () => IngestPassAsync(serverId, storageName, host, logTimezoneIsUtc, pgLogUsesCsvlog, logErrorVerbosity, loginConnectionString, role, zoneCheck, store, slowAllowance, cancellationToken));
 
         /* #9523: the store time of the whole cycle (the restore above, each pass's COPY and position save) goes out
            with the outcome, so the runner books it as storage time and the AWS calls and the parse as the fetch. */
@@ -155,6 +161,7 @@ public sealed class RdsLogEventIngestor
         AwsRoleKey? role,
         PgLogZoneCheck? zoneCheck,
         RdsStorePhase store,
+        StrongBox<int> slowAllowance,
         CancellationToken cancellationToken)
     {
         RdsLogSource.LogChunk? chunk;
@@ -231,7 +238,7 @@ public sealed class RdsLogEventIngestor
 
         var (written, foreignZoneLines, csvRecordsDiscarded, nextCarry, nextEntry, errorVerbosityReread, slowDropped) = await StoreAsync(
             serverId, storageName, chunk.Value.Text, logTimezoneIsUtc, pgLogUsesCsvlog, logErrorVerbosity,
-            carry, chunk.Value.MoreAvailable, heldEntry, abandonedEntry, zoneCheck, MonitoringLoginOf(loginConnectionString), store, cancellationToken);
+            carry, chunk.Value.MoreAvailable, heldEntry, abandonedEntry, zoneCheck, MonitoringLoginOf(loginConnectionString), store, slowAllowance, cancellationToken);
 
         /* THE MARKER MOVES HERE AND NOWHERE ELSE (#3008), and the csvlog carry moves alongside it for the
            same reason: DownloadDBLogFilePortion is consume-once, so a store failure must leave both the
@@ -290,6 +297,7 @@ public sealed class RdsLogEventIngestor
         PgLogZoneCheck? zoneCheck,
         string? monitoringLogin,
         RdsStorePhase store,
+        StrongBox<int> slowAllowance,
         CancellationToken cancellationToken)
     {
         List<PgLogEvent> events;
@@ -365,9 +373,13 @@ public sealed class RdsLogEventIngestor
             events = _classifier.Classify(entries, monitoringLogin);
         }
 
-        /* #12049: the slowest PgSlowStatementCap.MaxRowsPerCycle slow-statement rows of this read are stored; the count left out reaches
+        /* #12049: the slowest slow-statement rows of this read, up to the cycle's remaining allowance, are stored; the count left out reaches
            the run's collection-log row under PgLogEventsCollector.SlowStatementsDroppedMeasurement, as on the self-hosted route. */
-        var slowDropped = PgSlowStatementCap.Apply(events);
+        var slowDropped = PgSlowStatementCap.Apply(events, slowAllowance.Value);
+
+        /* #12120: what this pass keeps comes off the cycle's balance, so a later pass of the same cycle starts with the rest (and
+           with none once the cap is spent, when every slow row it reads is counted as left out). */
+        slowAllowance.Value -= events.Count(e => string.Equals(e.Family, PgLogFamilies.SlowStatement, StringComparison.Ordinal));
 
         if (events.Count == 0)
         {
