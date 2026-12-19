@@ -53,7 +53,7 @@ public sealed class DarlingMcpPgHostStatsTools
     [McpServerTool(Name = "get_pg_host_stats"), Description(
         "Host CPU, memory, load average and free disk of a self-hosted PostgreSQL server, read through the optional system_stats extension. <<GUIDE>> " +
         "Core PostgreSQL reports none of these. The pg_host_stats collector (every 5 minutes) stores one row per snapshot: latest is the newest, summary covers every snapshot in the window, series lists up to 48 points oldest first. " +
-        "At a collection interval of a minute or two a week holds more snapshots than one read returns: the series is then drawn from the newest 2100 only and series_truncated is true with series_oldest_at naming its first point, while summary still covers the whole window. " +
+        "At a collection interval of a minute or two a week holds more snapshots than one read returns: the series is then drawn from the newest 2100 only and truncated is true with series_oldest_at naming its first point, while summary still covers the whole window. " +
         "cpu busy_percent is a sample of a fraction of a second taken when the collector ran, with I/O wait counted as idle, not an average over the five minutes: judge a trend, not one point. " +
         "load_per_cpu is the 1-minute load average over cpu_count, and is null on Windows, which has no load average. memory used_percent is used over total as the extension reports it, and cache_bytes is stored beside it because whether used includes cache is the operating system's definition. " +
         "data_dir is the mount that holds data_directory (null when the login cannot see that setting), the figure to watch for free space, and disks[] lists every mount, largest first, with free_percent. " +
@@ -75,10 +75,10 @@ public sealed class DarlingMcpPgHostStatsTools
 
         try
         {
-            var stored = await DarlingPgHostStatsReader.ReadAsync(postgres, resolved.ServerId, start, windowEnd, DarlingPgHostStatsReader.MaxRows + 1, cancellationToken);
-            /* One row over the page proves the window holds more than the page: drop it and say so. The summary is its own aggregate over every row (#12100 review). */
-            var seriesTruncated = stored.Count > DarlingPgHostStatsReader.MaxRows;
-            if (seriesTruncated) stored.RemoveAt(stored.Count - 1);
+            var fetched = await DarlingPgHostStatsReader.ReadAsync(postgres, resolved.ServerId, start, windowEnd, DarlingPgHostStatsReader.MaxRows + 1, cancellationToken);
+            /* Fetched one past the page, so the cut is observed, not inferred: a window of exactly MaxRows is whole. The summary below is its own aggregate over every row (#12100 review). */
+            var (page, truncated) = McpHelpers.BoundPage(fetched, DarlingPgHostStatsReader.MaxRows);
+            var stored = page.ToList();
             var stats = await DarlingPgHostStatsReader.ReadSummaryAsync(postgres, resolved.ServerId, start, windowEnd, cancellationToken);
             ReadScope.NoteSource(ReadScope.SourceRaw);
 
@@ -175,11 +175,11 @@ public sealed class DarlingMcpPgHostStatsTools
                     data_dir_free_min_percent = Percent(stats.DataDirFreeMinBytes, stats.DataDirFreeMinTotalBytes),
                     data_dir_free_min_at = Format(stats.DataDirFreeMinAt),
                 },
-                series_truncated = seriesTruncated,
-                series_oldest_at = seriesTruncated ? Format(oldestFirst[0].CollectionTime) : null,
+                truncated,
+                series_oldest_at = truncated ? Format(oldestFirst[0].CollectionTime) : null,
                 series_points = series.Count,
                 series,
-                note = "Times are UTC and sizes are bytes. summary covers every snapshot in the window, series only the newest rows when series_truncated is true. cpu busy_percent is a short sample, not a five-minute average, and counts I/O wait as idle. A null is a figure the host or the extension " +
+                note = "Times are UTC and sizes are bytes. summary covers every snapshot in the window, series only the newest rows when truncated is true. cpu busy_percent is a short sample, not a five-minute average, and counts I/O wait as idle. A null is a figure the host or the extension " +
                        "does not report (load on Windows, I/O wait on Windows, data_dir when the login cannot read data_directory), never zero.",
             }, McpHelpers.JsonOptions), notice);
         }

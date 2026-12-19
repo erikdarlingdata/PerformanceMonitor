@@ -220,7 +220,7 @@ VALUES ($1, $2, 912100, 'hoststats-srv', $3, 4, 1000, 600, 6, '/data', 1000, $5,
         Assert.Equal(2, summary.GetProperty("samples").GetInt32());
         Assert.Equal(95, summary.GetProperty("cpu_busy_max_percent").GetDouble());
         Assert.Equal(100, summary.GetProperty("data_dir_free_min_bytes").GetInt64());
-        Assert.False(root.GetProperty("series_truncated").GetBoolean());
+        Assert.False(root.GetProperty("truncated").GetBoolean());
         Assert.Equal(JsonValueKind.Null, root.GetProperty("series_oldest_at").ValueKind);
     }
 
@@ -260,7 +260,7 @@ FROM generate_series(1, $3) AS g",
         var oldest = DateTime.Parse(summary.GetProperty("first_sample_at").GetString()!, System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.RoundtripKind);
         Assert.Equal(now.AddMinutes(-rows), oldest);
 
-        Assert.True(root.GetProperty("series_truncated").GetBoolean());
+        Assert.True(root.GetProperty("truncated").GetBoolean());
         var seriesOldest = DateTime.Parse(root.GetProperty("series_oldest_at").GetString()!, System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.RoundtripKind);
         Assert.Equal(now.AddMinutes(-DarlingPgHostStatsReader.MaxRows), seriesOldest);
         Assert.Equal(48, root.GetProperty("series_points").GetInt32());
