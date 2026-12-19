@@ -646,6 +646,11 @@ LIMIT 1";
         int serverId, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken = default) =>
         DarlingPgSequenceCapacityReader.ReadAsync(_dataSource, serverId, startUtc, endUtc, null, cancellationToken);
 
+    /// <summary>The newest stored state of each logical replication subscription in the window, with its apply and sync errors across it (#12101), the same read <c>get_pg_subscriptions</c> serves.</summary>
+    public Task<List<DarlingPgSubscriptionReader.PgSubscriptionRow>> GetPgSubscriptionsAsync(
+        int serverId, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken = default) =>
+        DarlingPgSubscriptionReader.ReadAsync(_dataSource, serverId, startUtc, endUtc, null, cancellationToken);
+
     /// <summary>
     /// Plans captured by auto_explain (#2566), grouped by shape. The JSON is redacted at collection — there
     /// is no un-redacted copy in the store for this read to expose.

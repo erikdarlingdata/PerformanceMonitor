@@ -393,6 +393,21 @@ export const READ_FIELDS = {
       ],
     },
   },
+  /* #12101: the logical replication subscribers, stalled ones first. */
+  get_pg_subscriptions: {
+    table: {
+      rowsKey: "subscriptions",
+      emptyText: "No logical replication subscription on this server.",
+      columns: [
+        { key: "database", label: "Database" },
+        { key: "subscription", label: "Subscription" },
+        { key: "state", label: "State" },
+        { key: "lag_seconds", label: "Lag (s)", format: "num1" },
+        { key: "apply_errors_in_window", label: "Apply Errors" },
+        { key: "sync_errors_in_window", label: "Sync Errors" },
+      ],
+    },
+  },
   get_pg_replication_stats: {
     table: {
       rowsKey: "replicas",

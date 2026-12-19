@@ -573,6 +573,8 @@ public sealed class ViewerPostgresTabsTests
             ["IsInvalid"] = 2,
             ["IsPermanentGap"] = 1,
             ["IsInactive"] = 1,
+            /* #12101: a subscription with no apply worker or with errors in the window is act-on-this, and its grid has this one highlight. */
+            ["IsStalled"] = 2,
             /* Read-this. An unscanned index is a CANDIDATE, never a conclusion, so it must never be
                painted over an invalid one - the amber says "look", the red says "this is broken". */
             ["IsUnscanned"] = 1,
