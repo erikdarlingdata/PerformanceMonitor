@@ -487,7 +487,7 @@ public static class PostgresAlertEvaluator
 
         /* #12133: the database's age says how close, not which table to vacuum. The detail names the oldest relation from the newest
            pg_wraparound_tables capture, or says the list is not collected yet. It is text only: nothing above reads it. */
-        /* WIP revert proof */
+        shortMessage += " " + WraparoundTopTableDetail(db.TopTable, db.DatabaseName);
 
         return new Finding(
             WraparoundMetric,
