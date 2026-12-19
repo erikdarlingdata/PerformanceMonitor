@@ -3488,6 +3488,7 @@ public sealed class PgPlanCaptureGuardedCastLiveTests
         Deltas = new CollectorDeltaCalculator(),
         Target = new CollectorTargetInfo { Engine = CollectorTargetEngine.PostgreSql },
         PgReadBinaryFileGranted = binary,
+        PgCurrentLogFileGranted = true, // #12102: this class cuts the shipped statement against the shared tail text, call included.
     };
 
     /// <summary>The shipped statement with its tail CTE replaced by one over <c>@body</c>.</summary>
