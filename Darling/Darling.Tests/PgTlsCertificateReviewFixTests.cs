@@ -39,6 +39,7 @@ namespace Darling.Tests;
 /// server that stopped offering TLS stops showing its certificate, a failed write warns (once an hour), a certificate that starts in the future grades
 /// critical, the daily probe of a server whose connection verifies the certificate, and the finding's way to the alert sender.
 /// </summary>
+[Collection("timing")]
 public sealed class PgTlsCertificateReviewFixTests
 {
     private const int ServerId = 912190;
