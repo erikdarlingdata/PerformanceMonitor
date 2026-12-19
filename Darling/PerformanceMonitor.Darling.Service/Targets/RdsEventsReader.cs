@@ -186,7 +186,8 @@ public static class RdsEventsReader
 
     /// <summary>
     /// The kind of an event, from RDS's own category names, with the message deciding the one case a category cannot:
-    /// <c>availability</c> covers a restart, a shutdown and a start. Pure, so it is assertable without a client.
+    /// <c>availability</c> covers a restart, a shutdown and a start. An event with no category at all (#12090) is read from its
+    /// message: parameter wording first, then failover, then restart. Pure, so it is assertable without a client.
     /// </summary>
     internal static RdsEventKind Classify(IEnumerable<string> categories, string? message)
     {
@@ -207,6 +208,7 @@ public static class RdsEventsReader
             && (text.Contains("restart", StringComparison.OrdinalIgnoreCase)
                 || text.Contains("reboot", StringComparison.OrdinalIgnoreCase)
                 || text.Contains("shut down", StringComparison.OrdinalIgnoreCase)
+                || text.Contains("shutdown", StringComparison.OrdinalIgnoreCase)
                 || text.Contains("started", StringComparison.OrdinalIgnoreCase)))
         {
             return RdsEventKind.Restart;
@@ -220,6 +222,29 @@ public static class RdsEventsReader
         if (set.Contains("maintenance") || set.Contains("security patching"))
         {
             return RdsEventKind.Maintenance;
+        }
+
+        /* AWS sends some events with no category (#12090), so the message is all there is to read. */
+        if (set.Count == 0)
+        {
+            if (text.StartsWith("The parameter ", StringComparison.OrdinalIgnoreCase)
+                || text.Contains("parameter group", StringComparison.OrdinalIgnoreCase))
+            {
+                return RdsEventKind.ParameterChange;
+            }
+
+            if (text.Contains("failover", StringComparison.OrdinalIgnoreCase))
+            {
+                return RdsEventKind.Failover;
+            }
+
+            if (text.Contains("restart", StringComparison.OrdinalIgnoreCase)
+                || text.Contains("reboot", StringComparison.OrdinalIgnoreCase)
+                || text.Contains("shut down", StringComparison.OrdinalIgnoreCase)
+                || text.Contains("shutdown", StringComparison.OrdinalIgnoreCase))
+            {
+                return RdsEventKind.Restart;
+            }
         }
 
         return RdsEventKind.Other;
