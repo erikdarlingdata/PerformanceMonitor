@@ -70,7 +70,8 @@ public sealed partial class PlanRegressionReducedSourceTests
         await RefreshAsync(store);
         await ReconcileAsync(store);
 
-        var byDays = new DuckDbFactCollector(store) { CostKeep = new PlanRegressionCostKeep() };
+        /* The read builds no file of a day the hot table holds rows of (#9994): these tests pin the files the pass built, and the tests of the hot day files build them. */
+        var byDays = new DuckDbFactCollector(store) { CostKeep = new PlanRegressionCostKeep(), PlanRegressionHotDayFilesOffForTests = true };
         var keyed = new DuckDbFactCollector(store) { CostKeep = new PlanRegressionCostKeep(), PlanRegressionByDaysOffForTests = true };
         var (returned, _) = await AssertTheDaysReadEqualsTheKeyedReadAsync(store, byDays, keyed);
 
@@ -165,7 +166,8 @@ public sealed partial class PlanRegressionReducedSourceTests
     {
         var store = await StoreWithADayInEachFileAsync();
         Assert.True(Directory.Exists(QueryStoreDayFiles.FolderFor(store.ArchivePath!)), "the store made no day files");
-        var byDays = new DuckDbFactCollector(store) { CostKeep = new PlanRegressionCostKeep() };
+        /* The read builds no file of a day the hot table holds rows of (#9994): these tests pin the files the pass built, and the tests of the hot day files build them. */
+        var byDays = new DuckDbFactCollector(store) { CostKeep = new PlanRegressionCostKeep(), PlanRegressionHotDayFilesOffForTests = true };
         var keyed = new DuckDbFactCollector(store) { CostKeep = new PlanRegressionCostKeep(), PlanRegressionByDaysOffForTests = true };
 
         var (returned, _) = await AssertTheDaysReadEqualsTheKeyedReadAsync(store, byDays, keyed);
@@ -349,7 +351,8 @@ public sealed partial class PlanRegressionReducedSourceTests
         DuckDbInitializer store, bool twoWindows, Action<DuckDbFactCollector>? configure = null, List<List<DuckDbFactCollector.PlanRegressionCandidate>>? perWindow = null)
     {
         var token = TestContext.Current.CancellationToken;
-        var byDays = new DuckDbFactCollector(store) { CostKeep = new PlanRegressionCostKeep() };
+        /* The read builds no file of a day the hot table holds rows of (#9994): these tests pin the files the pass built, and the tests of the hot day files build them. */
+        var byDays = new DuckDbFactCollector(store) { CostKeep = new PlanRegressionCostKeep(), PlanRegressionHotDayFilesOffForTests = true };
         var keyed = new DuckDbFactCollector(store) { CostKeep = new PlanRegressionCostKeep(), PlanRegressionByDaysOffForTests = true };
         configure?.Invoke(byDays);
         var counts = (FromFiles: 0, AsIntervals: 0);

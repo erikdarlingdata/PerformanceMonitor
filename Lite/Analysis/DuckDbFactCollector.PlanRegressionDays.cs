@@ -97,6 +97,9 @@ public partial class DuckDbFactCollector
     /// <summary>A test seam (#11246): true reads each day file by itself (its bounds and its rows), as the read did before one read took them all.</summary>
     internal bool PlanRegressionDayFilesOneReadOffForTests { get; set; }
 
+    /// <summary>A test seam (#9994): true leaves a closed day the hot table holds rows of without a built file, so the read lists only the files already built for it.</summary>
+    internal bool PlanRegressionHotDayFilesOffForTests { get; set; }
+
     /// <summary>A test seam: runs after the read listed the day files and before it reads one, so a test can delete a file between the two.</summary>
     internal Action<IReadOnlyList<(DateOnly Day, string Path)>>? AfterDayFilesListedForTests { get; set; }
 
@@ -224,9 +227,63 @@ public partial class DuckDbFactCollector
                 return held;
             }
 
+            /* The hot table's rows by hour, the one hold that lists them (the files' hours are known from the map): a day only the hot table holds has no
+               other count. The days with any Regular hot row of the server that pass a window are listed: a row a window excludes (collected after
+               its end) can still belong to the other window, and a row it passes changes the day's newest rows, so such a day is never left out as old.
+               The same hold fingerprints every day's hot rows over every server (#9994), the name a day file with hot rows is listed under. */
+            var hotPassingDays = new HashSet<DateOnly>();
+            var hotFingerprints = new Dictionary<DateOnly, string>();
+            /* #11246: the time to here is the day map, none of it under a lock. */
+            time.DayFilesPrepare = Stopwatch.GetElapsedTime(started);
+            await HoldAsync("hot count", 0, async connection =>
+            {
+                using var cmd = connection.CreateCommand();
+                cmd.CommandText = @"SELECT date_trunc('hour', first_execution_time), count(*)::BIGINT,
+       count(*) FILTER (WHERE last_execution_time >= $2 AND collection_time <= $3)::BIGINT
+FROM query_store_stats
+WHERE server_id = $1 AND execution_type_desc = 'Regular'
+GROUP BY 1";
+                cmd.Parameters.Add(new DuckDBParameter { Value = context.ServerId });
+                cmd.Parameters.Add(new DuckDBParameter { Value = both.ScanStart });
+                cmd.Parameters.Add(new DuckDBParameter { Value = both.ScanEnd });
+                using var reader = await cmd.ExecuteReaderAsync(token);
+                long read = 0;
+                while (await reader.ReadAsync(token))
+                {
+                    var count = Convert.ToInt64(reader.GetValue(2), CultureInfo.InvariantCulture);
+                    read += count;
+                    if (reader.IsDBNull(0))
+                    {
+                        noHourRows += count;
+                        continue;
+                    }
+
+                    var hour = Convert.ToDateTime(reader.GetValue(0), CultureInfo.InvariantCulture);
+                    if (count > 0)
+                    {
+                        hourRows[hour] = hourRows.GetValueOrDefault(hour) + count;
+                        hotPassingDays.Add(DateOnly.FromDateTime(hour));
+                    }
+                }
+
+                foreach (var (day, fingerprint) in QueryStoreHotDayFiles.ReadFingerprints(connection)) hotFingerprints[day] = fingerprint;
+                return read;
+            });
+
             /* No lock: the days that have a current day file, with this server's bounds of each (the file is read here and once more below for the days
-               taken). A file that is gone or fails to read leaves its day to the interval read. */
-            var listed = QueryStoreDayFiles.CurrentDays(duckDb.ArchivePath);
+               taken). A day with hot rows is listed under the name of the fingerprint the hold above read, so a file built before one of its hot rows
+               came or left is not listed, and nor is the file of a pass that moved the day's rows into a source with no derived file yet (#9994). The
+               newest closed day with none is built here, one day, when no pass holds the folder (a pass builds the rest). A file that is gone or fails to
+               read leaves its day to the interval read. */
+            var listStarted = Stopwatch.GetTimestamp();
+            var listed = QueryStoreDayFiles.CurrentDays(duckDb.ArchivePath, hotFingerprints);
+            if (!PlanRegressionHotDayFilesOffForTests
+                && hotFingerprints.Keys.Any(d => d < DateOnly.FromDateTime(DateTime.UtcNow) && listed.All(l => l.Day != d))
+                && await QueryStoreHotDayFiles.BuildAsync(duckDb, duckDb.ArchivePath, null, maxDays: 1, waitForGate: false, today: null, token) > 0)
+            {
+                listed = QueryStoreDayFiles.CurrentDays(duckDb.ArchivePath, hotFingerprints);
+            }
+
             AfterDayFilesListedForTests?.Invoke(listed);
             var fileBounds = new List<(DateOnly Day, string Path, QueryStoreDayFiles.DayBounds Bounds)>();
             if (listed.Count > 0)
@@ -241,58 +298,10 @@ public partial class DuckDbFactCollector
                 }
             }
 
-            /* The hot table's rows by hour, the one hold that lists them (the files' hours are known from the map): a day only the hot table holds has no
-               other count. The days with any Regular hot row of the server are listed whatever the windows: a row a window excludes (collected after
-               its end) can still belong to the other window, and a row it passes changes the day's newest rows, so such a day is never taken from its file. */
-            var hotDays = new HashSet<DateOnly>();
-            var hotPassingDays = new HashSet<DateOnly>();
-            /* #11246: the time to here is the day map, the files' listing and their bounds, none of it under a lock. */
-            time.DayFilesPrepare = Stopwatch.GetElapsedTime(started);
-            await HoldAsync("hot count", 0, async connection =>
-            {
-                /* The listing above ran with no lock, and this hold's lock wait is the time an archive pass uses. The pass moves a day's last hot rows
-                   into a new archive file and deletes them under the write lock, so the hot check below finds no row of that day, and the day's old
-                   file, listed before the pass, lacks the moved rows. The files are listed again here, under the read lock the pass cannot be inside,
-                   and a day whose file is no longer listed (a new source has no derived file, or a day's name changed) is read as intervals (#11484). */
-                var relisted = new HashSet<string>(QueryStoreDayFiles.CurrentDays(duckDb.ArchivePath!).Select(d => d.Path), StringComparer.OrdinalIgnoreCase);
-                fileBounds.RemoveAll(f => !relisted.Contains(f.Path));
+            time.DayFilesPrepare += Stopwatch.GetElapsedTime(listStarted);
 
-                using var cmd = connection.CreateCommand();
-                cmd.CommandText = @"SELECT date_trunc('hour', first_execution_time), count(*)::BIGINT,
-       count(*) FILTER (WHERE last_execution_time >= $2 AND collection_time <= $3)::BIGINT
-FROM query_store_stats
-WHERE server_id = $1 AND execution_type_desc = 'Regular'
-GROUP BY 1";
-                cmd.Parameters.Add(new DuckDBParameter { Value = context.ServerId });
-                cmd.Parameters.Add(new DuckDBParameter { Value = both.ScanStart });
-                cmd.Parameters.Add(new DuckDBParameter { Value = both.ScanEnd });
-                using var reader = await cmd.ExecuteReaderAsync(token);
-                long read = 0;
-                while (await reader.ReadAsync(token))
-                {
-                    var total = Convert.ToInt64(reader.GetValue(1), CultureInfo.InvariantCulture);
-                    var count = Convert.ToInt64(reader.GetValue(2), CultureInfo.InvariantCulture);
-                    read += count;
-                    if (reader.IsDBNull(0))
-                    {
-                        noHourRows += count;
-                        continue;
-                    }
-
-                    var hour = Convert.ToDateTime(reader.GetValue(0), CultureInfo.InvariantCulture);
-                    if (total > 0) hotDays.Add(DateOnly.FromDateTime(hour));
-                    if (count > 0)
-                    {
-                        hourRows[hour] = hourRows.GetValueOrDefault(hour) + count;
-                        hotPassingDays.Add(DateOnly.FromDateTime(hour));
-                    }
-                }
-
-                return read;
-            });
-
-            /* A day is taken from its file for a window only when every row of it passes the window (<c>DayBounds.ClosedFor</c>) and the hot
-               table holds no Regular row of it. A day with no row that passes a window is not read for it. A file day serves one window and not the
+            /* A day is taken from its file for a window only when every row of it passes the window (<c>DayBounds.ClosedFor</c>) and its file holds
+               its hot rows (a day with hot rows has a listed file only under its fingerprint, #9994). A day with no row that passes a window is not read for it. A file day serves one window and not the
                other: each window's days left out of the interval read are in leftOut. */
             var sums = new[]
             {
@@ -310,7 +319,6 @@ GROUP BY 1";
                 var dayPlans = new List<(DateOnly Day, string Path, QueryStoreDayFiles.DayBounds Bounds, bool[] Served, bool[] Skipped)>();
                 foreach (var (day, path, bounds) in fileBounds.OrderBy(f => f.Day))
                 {
-                    if (hotDays.Contains(day)) continue;
                     var served = new bool[2];
                     var skipped = new bool[2];
                     for (var win = 0; win < 2; win++)

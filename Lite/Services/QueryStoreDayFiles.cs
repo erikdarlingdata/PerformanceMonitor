@@ -75,7 +75,7 @@ internal static class QueryStoreDayFiles
     /// <summary>What one <see cref="ReconcileAsync"/> pass did. <see cref="NotWritten"/> is the reason a pass wrote nothing because it could not tell which days the derived files hold.</summary>
     internal readonly record struct PassResult(int Built, int Swept, int Failed, long Rows, long SlowestMs, long Bytes, string? NotWritten);
 
-    private sealed record DayPlan(DateOnly Day, string FileName, IReadOnlyList<string> DerivedPaths);
+    private sealed record DayPlan(DateOnly Day, string FileName, IReadOnlyList<string> DerivedPaths, string DerivedHash);
 
     /// <summary>One day file's rows for one server: how many, the earliest <c>last_execution_time</c> (NULL when any is), the latest, and the newest <c>collection_time</c>.</summary>
     internal readonly record struct DayBounds(long Rows, DateTime? MinLet, DateTime? MaxLet, DateTime? MaxCt)
@@ -200,11 +200,14 @@ GROUP BY filename";
     /// The days that have a day file whose name matches the archive's derived files now, newest first, with the file's path. Empty while a
     /// source has no derived file or a derived file has no kept day map (<see cref="QueryStoreDayMap"/>): it is then unknown which days the
     /// missing piece holds, and a day's name made without it would look current. A day file with any other name is not listed.
+    /// <paramref name="hotFingerprints"/> (#9994) are the days the hot table holds Regular rows of, each with the fingerprint of those rows
+    /// (<see cref="QueryStoreHotDayFiles"/>): such a day is listed under the name that carries its fingerprint only, so a file built before its
+    /// hot rows changed, or a file built from the derived files alone, is never listed for it. A day with no hot row keeps the name it always had.
     /// </summary>
-    internal static IReadOnlyList<(DateOnly Day, string Path)> CurrentDays(string archivePath)
+    internal static IReadOnlyList<(DateOnly Day, string Path)> CurrentDays(string archivePath, IReadOnlyDictionary<DateOnly, string>? hotFingerprints = null)
     {
         var (derived, missing) = ListDerived(archivePath);
-        var (days, unknown) = PlanDays(derived, missing);
+        var (days, unknown) = PlanDays(derived, missing, hotFingerprints);
         if (unknown is not null)
         {
             return [];
@@ -251,7 +254,7 @@ GROUP BY filename";
     /// Each day any derived file holds Regular rows of, newest first, with the derived files that hold it and the name its file has while those
     /// are the files they are now. <c>Unknown</c> is the reason the days cannot be told, and the list is then empty.
     /// </summary>
-    private static (List<DayPlan> Days, string? Unknown) PlanDays(List<string> derived, int missing)
+    private static (List<DayPlan> Days, string? Unknown) PlanDays(List<string> derived, int missing, IReadOnlyDictionary<DateOnly, string>? hotFingerprints = null)
     {
         if (missing > 0)
         {
@@ -277,12 +280,16 @@ GROUP BY filename";
             }
         }
 
-        var days = holders
-            .OrderByDescending(h => h.Key)
-            .Select(h =>
+        /* A day only the hot table holds has no derived file: its name is made of the hash of no files and its fingerprint (#9994). */
+        var days = holders.Keys
+            .Union(hotFingerprints?.Keys ?? Enumerable.Empty<DateOnly>())
+            .OrderByDescending(d => d)
+            .Select(day =>
             {
-                var paths = h.Value.OrderBy(p => Path.GetFileName(p), StringComparer.Ordinal).ToList();
-                return new DayPlan(h.Key, NameFor(h.Key, paths), paths);
+                var paths = holders.TryGetValue(day, out var held) ? held.OrderBy(p => Path.GetFileName(p), StringComparer.Ordinal).ToList() : [];
+                string? fingerprint = null;
+                hotFingerprints?.TryGetValue(day, out fingerprint);
+                return new DayPlan(day, NameFor(day, paths, fingerprint), paths, HashOf(paths));
             })
             .ToList();
         return (days, null);
@@ -309,10 +316,21 @@ GROUP BY filename";
         return days.Where(d => d.Day < limit).Take(StartupCheckedDays).Any(d => !File.Exists(Path.Combine(folder, d.FileName)));
     }
 
-    private static string NameFor(DateOnly day, IEnumerable<string> derivedPaths)
+    private static string HashOf(IEnumerable<string> derivedPaths) =>
+        Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(string.Join('\n', derivedPaths.Select(p => Path.GetFileName(p))))))[..HashChars];
+
+    /// <summary>The name of a day's file: <c>{day}.{derived hash}.v1.parquet</c>, and with a hot fingerprint <c>{day}.{derived hash}.{fingerprint}.v1.parquet</c> (#9994).</summary>
+    internal static string NameFor(DateOnly day, IEnumerable<string> derivedPaths, string? hotFingerprint = null) =>
+        hotFingerprint is null
+            ? string.Create(CultureInfo.InvariantCulture, $"{day:yyyyMMdd}.{HashOf(derivedPaths)}.{FormatVersion}.parquet")
+            : string.Create(CultureInfo.InvariantCulture, $"{day:yyyyMMdd}.{HashOf(derivedPaths)}.{hotFingerprint}.{FormatVersion}.parquet");
+
+    /// <summary>The day, derived hash and hot fingerprint (null for a plain name) a day file's name carries, null for a name of no format.</summary>
+    private static (DateOnly Day, string DerivedHash, string? HotFingerprint)? ParseName(string fileName)
     {
-        var hash = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(string.Join('\n', derivedPaths.Select(p => Path.GetFileName(p))))));
-        return string.Create(CultureInfo.InvariantCulture, $"{day:yyyyMMdd}.{hash[..HashChars]}.{FormatVersion}.parquet");
+        var parts = fileName.Split('.');
+        if (parts.Length is not (4 or 5) || parts[^1] != "parquet" || parts[^2] != FormatVersion || DayOfFile(fileName) is not { } day) return null;
+        return (day, parts[1], parts.Length == 5 ? parts[2] : null);
     }
 
     private static DateOnly? DayOfFile(string fileName) =>
@@ -393,10 +411,10 @@ GROUP BY filename";
             }
 
             /* The day's old file goes once its replacement is in place, so a day never has no file for want of a delete order. */
-            DeleteFiles(folder, logger, name => DayOfFile(name) == day.Day && !string.Equals(name, day.FileName, StringComparison.OrdinalIgnoreCase));
+            DeleteFiles(folder, logger, name => ParseName(name) is { HotFingerprint: null } parsed && parsed.Day == day.Day && !string.Equals(name, day.FileName, StringComparison.OrdinalIgnoreCase));
         }
 
-        var swept = Sweep(folder, candidates, logger);
+        var swept = Sweep(folder, candidates, days, today, logger);
         var bytes = candidates
             .Select(d => new FileInfo(Path.Combine(folder, d.FileName)))
             .Where(f => f.Exists)
@@ -416,14 +434,24 @@ GROUP BY filename";
     /// with no rows now, a file of another format. A candidate day's old file stays while its current file is not in place (its build failed),
     /// so the sweep never leaves a day with less than it had.
     /// </summary>
-    private static int Sweep(string folder, List<DayPlan> candidates, ILogger? logger)
+    private static int Sweep(string folder, List<DayPlan> candidates, List<DayPlan> allDays, DateOnly today, ILogger? logger)
     {
         var byDay = candidates.ToDictionary(c => c.Day);
+        var hashOfDay = allDays.ToDictionary(d => d.Day, d => d.DerivedHash);
+        var emptyHash = HashOf([]);
         return DeleteFiles(folder, logger, name =>
         {
             if (name.EndsWith(TempSuffix, StringComparison.OrdinalIgnoreCase))
             {
                 return true;
+            }
+
+            /* #9994: a file built from hot rows stays while the derived files that hold its day are the ones it was built with (a day only the hot
+               table holds has none) and its day is a closed day in range. The pass does not know the hot table's rows, so a file whose fingerprint
+               no longer matches stays until the builder replaces it or the derived files change, and a read never lists it. */
+            if (ParseName(name) is { HotFingerprint: not null } hot)
+            {
+                return hot.Day >= today || hot.Day < today.AddDays(-MaxDays) || hot.DerivedHash != hashOfDay.GetValueOrDefault(hot.Day, emptyHash);
             }
 
             if (DayOfFile(name) is not { } day || !byDay.TryGetValue(day, out var plan))
@@ -434,6 +462,24 @@ GROUP BY filename";
             return !string.Equals(name, plan.FileName, StringComparison.OrdinalIgnoreCase) && File.Exists(Path.Combine(folder, plan.FileName));
         });
     }
+
+    /// <summary>
+    /// The name of the file of a day the hot table holds rows of (#9994), and the derived files that hold the day (none for a day only the hot
+    /// table holds). Null while the derived files cannot be told: a source has no derived file, or a derived file has no kept day map.
+    /// </summary>
+    internal static (string FileName, IReadOnlyList<string> DerivedPaths)? PlanHotDay(string archivePath, DateOnly day, string fingerprint)
+    {
+        var (derived, missing) = ListDerived(archivePath);
+        var (days, unknown) = PlanDays(derived, missing, new Dictionary<DateOnly, string> { [day] = fingerprint });
+        if (unknown is not null) return null;
+        var plan = days.First(d => d.Day == day);
+        return (plan.FileName, plan.DerivedPaths);
+    }
+
+    /// <summary>Deletes the files of <paramref name="day"/> built from hot rows under a name other than <paramref name="keepName"/>: a fingerprint that no longer matches, or derived files that changed.</summary>
+    internal static void DeleteOtherHotFiles(string archivePath, DateOnly day, string keepName, ILogger? logger) =>
+        DeleteFiles(FolderFor(archivePath), logger, name =>
+            ParseName(name) is { HotFingerprint: not null } parsed && parsed.Day == day && !string.Equals(name, keepName, StringComparison.OrdinalIgnoreCase));
 
     private static int DeleteFiles(string folder, ILogger? logger, Func<string, bool> delete)
     {
@@ -536,9 +582,18 @@ GROUP BY filename";
     /// under the names of its merge table, <c>min_let</c> is NULL when any interval's is, <c>max_let</c> is the newest <c>last_execution_time</c>
     /// of any row and <c>max_ct</c> the newest <c>collection_time</c>. The rows are sorted by server, database and query id.
     /// </summary>
-    internal static string BuildCopySql(DateOnly day, IReadOnlyList<string> derivedPaths, string outputPath)
+    internal static string BuildCopySql(DateOnly day, IReadOnlyList<string> derivedPaths, string outputPath) =>
+        BuildCopySql(day, $"read_parquet([{DerivedFileList(derivedPaths)}])", outputPath);
+
+    internal static string DerivedFileList(IReadOnlyList<string> derivedPaths) =>
+        string.Join(", ", derivedPaths.Select(p => $"'{DuckDbInitializer.EscapeSqlPath(p.Replace("\\", "/"))}'"));
+
+    /// <summary>
+    /// <see cref="BuildCopySql(DateOnly, IReadOnlyList{string}, string)"/> over any source of newest-row rows: <paramref name="sourceSql"/> is a table
+    /// expression with the key and payload columns, <c>execution_type_desc</c> and the interval bounds <c>min_let</c> and <c>max_let</c> (#9994).
+    /// </summary>
+    internal static string BuildCopySql(DateOnly day, string sourceSql, string outputPath)
     {
-        var files = string.Join(", ", derivedPaths.Select(p => $"'{DuckDbInitializer.EscapeSqlPath(p.Replace("\\", "/"))}'"));
         var from = day.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) + " 00:00:00";
         var to = day.AddDays(1).ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) + " 00:00:00";
         return $@"COPY (
@@ -562,7 +617,7 @@ FROM
            max({QueryStoreIntervalNewestSql.NewestIntervalRowSql}) AS w,
            CASE WHEN count(min_let) < count(*) THEN NULL ELSE min(min_let) END AS iv_min_let,
            max(max_let) AS iv_max_let
-    FROM read_parquet([{files}])
+    FROM {sourceSql}
     WHERE execution_type_desc = 'Regular'
     AND   database_name IS NOT NULL
     AND   query_id IS NOT NULL
