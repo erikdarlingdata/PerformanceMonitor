@@ -279,6 +279,11 @@ public sealed partial class ViewerDataService
         int serverId, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken = default) =>
         DarlingPgWraparoundReader.GetPgWraparoundAsync(_dataSource, serverId, startUtc, endUtc, includeCleared: true, cancellationToken: cancellationToken);
 
+    /// <summary>Vacuum tab, panel 5 (#12133): the relations that hold each database's freeze floor, from the newest capture in the window, the same read <c>get_pg_wraparound_tables</c> serves.</summary>
+    public Task<List<DarlingPgWraparoundTablesReader.PgWraparoundTableRow>> GetPgWraparoundTablesAsync(
+        int serverId, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken = default) =>
+        DarlingPgWraparoundTablesReader.ReadAsync(_dataSource, serverId, startUtc, endUtc, null, cancellationToken);
+
     /// <summary>Waits tab — Aurora's cumulative wait counters, differenced over the window.</summary>
     public Task<List<DarlingPgWaitReader.PgWaitRow>> GetPgWaitStatsAsync(
         int serverId, DateTime startUtc, DateTime endUtc, int limit = 50, CancellationToken cancellationToken = default) =>

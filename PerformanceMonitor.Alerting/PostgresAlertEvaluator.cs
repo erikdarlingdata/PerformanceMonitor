@@ -485,6 +485,10 @@ public static class PostgresAlertEvaluator
                 + "Confirm autovacuum is actually keeping up rather than merely running.";
         }
 
+        /* #12133: the database's age says how close, not which table to vacuum. The detail names the oldest relation from the newest
+           pg_wraparound_tables capture, or says the list is not collected yet. It is text only: nothing above reads it. */
+        shortMessage += " " + WraparoundTopTableDetail(db.TopTable, db.DatabaseName);
+
         return new Finding(
             WraparoundMetric,
             severity,
@@ -494,6 +498,43 @@ public static class PostgresAlertEvaluator
             shortMessage,
             age,
             breached);
+    }
+
+    /// <summary>
+    /// #12133: the sentence that names the relation holding a database's wraparound floor: schema.relation, its ages, a temporary relation or the table a TOAST
+    /// relation belongs to when set. Never blank: a missing capture reads as not collected yet.
+    /// </summary>
+    internal static string WraparoundTopTableDetail(PostgresWraparoundTopTable? top, string databaseName)
+    {
+        if (top is null)
+        {
+            return $"The tables holding [{databaseName}]'s oldest id are not collected yet (no pg_wraparound_tables capture covers this database), so the culprit list is not available.";
+        }
+
+        var name = string.IsNullOrEmpty(top.SchemaName) ? top.RelationName : $"{top.SchemaName}.{top.RelationName}";
+        var ages = new List<string>();
+        if (top.XidAge is { } xid)
+        {
+            ages.Add($"XID age {xid:N0}");
+        }
+
+        if (top.MultiXactAge is { } multi)
+        {
+            ages.Add($"MultiXact age {multi:N0}");
+        }
+
+        var detail = $"Oldest table: {name}" + (ages.Count > 0 ? $" ({string.Join(", ", ages)})" : "");
+        if (top.IsTemp)
+        {
+            detail += ", a temporary table that autovacuum cannot clean (a crashed session's leftover is the usual cause)";
+        }
+
+        if (!string.IsNullOrEmpty(top.OwnerTable))
+        {
+            detail += $", the TOAST table of {(string.IsNullOrEmpty(top.OwnerSchema) ? top.OwnerTable : top.OwnerSchema + "." + top.OwnerTable)}";
+        }
+
+        return detail + $", captured {top.CapturedAtUtc:yyyy-MM-dd HH:mm} UTC.";
     }
 
     /// <summary>
