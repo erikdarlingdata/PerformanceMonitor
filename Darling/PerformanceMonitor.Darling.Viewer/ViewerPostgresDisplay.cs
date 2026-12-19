@@ -410,6 +410,46 @@ internal static class PgDisplay
         WindowPeakMinMultiXidAgeSort = Raw(row.WindowPeakMinMultiXidAge),
     };
 
+    /// <summary>One line of the Freeze floor tables grid (#12133): a relation that holds a database's oldest unfrozen id.</summary>
+    internal sealed class WraparoundTableRow
+    {
+        public string DatabaseName { get; init; } = "";
+        public string Relation { get; init; } = "";
+        /// <summary>table, toast or matview, the words the read returns.</summary>
+        public string Kind { get; init; } = "";
+        /// <summary>The table a TOAST relation belongs to, as schema.table. Blank for any other relation.</summary>
+        public string Owner { get; init; } = "";
+        public string XidAge { get; init; } = "";
+        public long XidAgeSort { get; init; }
+        public string MultiXidAge { get; init; } = "";
+        public long MultiXidAgeSort { get; init; }
+        public string Pages { get; init; } = "";
+        public long PagesSort { get; init; }
+        /// <summary>"yes" for a temporary relation, which autovacuum cannot clean: a crashed session's leftover is the usual cause.</summary>
+        public string Temporary { get; init; } = "";
+        public string CaptureTime { get; init; } = "";
+        public DateTime CaptureTimeUtc { get; init; }
+    }
+
+    /// <summary>The Freeze floor tables grid's rows in the order the read returns them, oldest unfrozen id first.</summary>
+    internal static List<WraparoundTableRow> WraparoundTables(IEnumerable<DarlingPgWraparoundTablesReader.PgWraparoundTableRow> rows) =>
+        rows.Select(r => new WraparoundTableRow
+        {
+            DatabaseName = r.DatabaseName ?? "",
+            Relation = string.IsNullOrEmpty(r.SchemaName) ? r.RelationName ?? "" : r.SchemaName + "." + r.RelationName,
+            Kind = r.RelKind switch { "r" => "table", "t" => "toast", "m" => "matview", _ => r.RelKind ?? "" },
+            Owner = string.IsNullOrEmpty(r.OwnerTable) ? "" : string.IsNullOrEmpty(r.OwnerSchema) ? r.OwnerTable : r.OwnerSchema + "." + r.OwnerTable,
+            XidAge = r.XidAge is long x ? x.ToString("N0", CultureInfo.CurrentCulture) : "",
+            XidAgeSort = r.XidAge ?? -1,
+            MultiXidAge = r.MultixidAge is long m ? m.ToString("N0", CultureInfo.CurrentCulture) : "",
+            MultiXidAgeSort = r.MultixidAge ?? -1,
+            Pages = r.RelPages is long p ? p.ToString("N0", CultureInfo.CurrentCulture) : "",
+            PagesSort = r.RelPages ?? -1,
+            Temporary = r.IsTemp == true ? "yes" : "",
+            CaptureTime = SnapshotTime(r.CapturedAt),
+            CaptureTimeUtc = r.CapturedAt,
+        }).ToList();
+
     // ── Waits, I/O, replication ──────────────────────────────────────────────────────────────────
 
     internal sealed class WaitRow

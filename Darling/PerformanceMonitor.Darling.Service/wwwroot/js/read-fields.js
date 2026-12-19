@@ -319,6 +319,23 @@ export const READ_FIELDS = {
       ],
     },
   },
+  /* #12133: the relations that hold each database's freeze floor, from the newest capture. */
+  get_pg_wraparound_tables: {
+    table: {
+      rowsKey: "relations",
+      emptyText: "No relation was captured in this window.",
+      columns: [
+        { key: "database", label: "Database" },
+        { key: "schema", label: "Schema" },
+        { key: "relation", label: "Relation" },
+        { key: "kind", label: "Kind" },
+        { key: "owner_table", label: "TOAST Of" },
+        { key: "worst_age", label: "Worst Age", format: "int" },
+        { key: "counter", label: "Counter" },
+        { key: "is_temp", label: "Temporary", format: "bool" },
+      ],
+    },
+  },
   get_pg_autovacuum_health: {
     table: {
       rowsKey: "tables",

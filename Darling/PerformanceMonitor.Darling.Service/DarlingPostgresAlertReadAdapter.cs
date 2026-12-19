@@ -97,6 +97,21 @@ public sealed class DarlingPostgresAlertReadAdapter : IPostgresAlertReadAdapter
         """;
 
     /// <summary>
+    /// #12133: the oldest relation of each database in the server's newest <c>pg_wraparound_tables</c> capture, ranked as the collector ranks them (the older of the two
+    /// counters). One collection time covers every database of a run, so a database with no row in it is not listed. No freshness bound: the capture is hourly and the alert
+    /// detail says when it was taken. <c>$1</c> is the server id.
+    /// </summary>
+    internal const string WraparoundTopTableSql = """
+        SELECT DISTINCT ON (database_name)
+            database_name, schema_name, relation_name, xid_age, multixid_age, is_temp, owner_schema, owner_table, collection_time
+        FROM pg_wraparound_tables
+        WHERE server_id = $1
+        AND   collection_time = (SELECT max(collection_time) FROM pg_wraparound_tables WHERE server_id = $1)
+        ORDER BY database_name,
+                 greatest(coalesce(xid_age, 0), coalesce(multixid_age, 0)) DESC, schema_name, relation_name
+        """;
+
+    /// <summary>
     /// The current winning holder, plus how persistently THAT HOLDER has won across the window.
     /// <para>Persistence is computed here rather than left to the evaluator because it needs the whole
     /// window, and one pass over the store is cheaper than shipping every row up to be counted. The
@@ -479,6 +494,30 @@ public sealed class DarlingPostgresAlertReadAdapter : IPostgresAlertReadAdapter
             ? null
             : mode == McpDataDetail.MaskLiterals ? McpDataDetailMasker.MaskLiterals(statement) : statement;
 
+    /// <summary>#12133: the oldest relation per database from the newest capture, keyed by database name. Empty when the server has no capture.</summary>
+    private async Task<Dictionary<string, PostgresWraparoundTopTable>> ReadWraparoundTopTablesAsync(int serverId, CancellationToken cancellationToken)
+    {
+        var tops = new Dictionary<string, PostgresWraparoundTopTable>(StringComparer.Ordinal);
+        await using var command = _postgres.CreateCommand(WraparoundTopTableSql);
+        command.CommandTimeout = DarlingAlertReadAdapter.AlertPassCommandTimeoutSeconds;
+        command.Parameters.AddWithValue(serverId);
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            string? S(int i) => reader.IsDBNull(i) ? null : reader.GetString(i);
+            long? L(int i) => reader.IsDBNull(i) ? null : reader.GetInt64(i);
+            if (S(0) is not { } database || S(2) is not { } relation)
+            {
+                continue;
+            }
+
+            tops[database] = new PostgresWraparoundTopTable(
+                S(1), relation, L(3), L(4), !reader.IsDBNull(5) && reader.GetBoolean(5), S(6), S(7), AsUtc(reader, 8) ?? default);
+        }
+
+        return tops;
+    }
+
     public async Task<List<PostgresWraparoundAlertInfo>> GetWraparoundRiskAsync(
         int serverId, CancellationToken cancellationToken = default)
     {
@@ -515,6 +554,19 @@ public sealed class DarlingPostgresAlertReadAdapter : IPostgresAlertReadAdapter
                    "not in a run", which never counts as sustained. */
                 OverLineSinceUtc(reader, 7),
                 OverLineSinceUtc(reader, 8)));
+        }
+
+        /* #12133: read only when some database is being judged, on its own connection from the data source. It adds text to a finding, never a reason to fire one. */
+        if (rows.Count > 0)
+        {
+            var topTables = await ReadWraparoundTopTablesAsync(serverId, cancellationToken);
+            for (var i = 0; i < rows.Count; i++)
+            {
+                if (topTables.TryGetValue(rows[i].DatabaseName, out var top))
+                {
+                    rows[i] = rows[i] with { TopTable = top };
+                }
+            }
         }
 
         return rows;
