@@ -87,10 +87,13 @@ public sealed class McpReadToolBudgetTests : IClassFixture<SharedDuckDbFixture>,
     /// <summary>#12167: how many collectors write a did-not-look note today (the AWS API collectors on a host that is not an RDS endpoint).</summary>
     private const int DidNotLookCollectors = 7;
 
-    /// <summary>#12167: how many of those also hold an older failed run and an older denied run: pg_log_events throws on a missing log-hash key before it checks the host, and pg_deadlocks and pg_plan_capture run their file-read route on any connect where the Aurora probe fails.</summary>
+    /// <summary>#12167: how many of those also hold an older failed run and an older denied run, the shape of Darling's pg_log_events (throws on a missing log-hash key before it checks the host), pg_deadlocks and pg_plan_capture (run their file-read route on any connect where the Aurora probe fails, so they can also be denied before the grant is made). Lite has no such collector: its three rows are SQL Server collectors that stand in for that shape.</summary>
     private const int DidNotLookCollectorsWithAFailedRun = 3;
 
+    /// <summary>The text of the older failed run on a mixed row.</summary>
     private const string FailedRunText = "Login failed for user 'darling_monitor'.";
+
+    /// <summary>The text of the older denied run on a mixed row: a SQL Server permission sentence, because the three mixed rows are SQL Server collectors here. The failed run is newer, so this text stays out of the reply.</summary>
     private const string DeniedRunText = "VIEW SERVER STATE permission was denied";
 
     /// <summary>A did-not-look note about as long as the longest one a collector writes, built from the shared words so the gate that reads it matches.</summary>
@@ -220,11 +223,12 @@ public sealed class McpReadToolBudgetTests : IClassFixture<SharedDuckDbFixture>,
     }
 
     /// <summary>
-    /// #5748: the worst case for get_collection_health, every collector with mixed SUCCESS/ERROR runs so no row can
-    /// compact, must keep its headroom as collectors are added. The 75% line (24,576 B) is the ruling's target:
-    /// at 43 collectors the partial_detail rows used to answer 33,084 B, over the budget, because each row spelled out
-    /// ~20 keys including the null, false and 0 ones. A partial row now omits those, so a collector costs far fewer
-    /// bytes. Lite's twin of Darling's CollectionHealthPayloadBudgetLiveTests.WorstCase_EveryCollectorNeedsALook_AnswersUnder75PercentOfTheBudget.
+    /// #5748: the worst case for get_collection_health must keep its headroom as collectors are added. Every collector needs a
+    /// look, so no row compacts: the worst case for the number of non-compact rows. Three rows also hold an older failed run and
+    /// an older denied run; they are SQL Server collectors here, so the denial is a SQL Server sentence. A partial row omits every
+    /// key whose value is null, false or 0, so a collector costs few bytes and the 75% line (24,576 B), the ruling's target, holds.
+    /// The fixture does not widen a row further: a long error text, a recovered note, or a denial on the other rows is not seeded
+    /// here. Lite's twin of Darling's CollectionHealthPayloadBudgetLiveTests.WorstCase_EveryCollectorNeedsALook_AnswersUnder75PercentOfTheBudget.
     /// </summary>
     /// <summary>The event and snapshot reads whose page a caller can ask to be longer than the budget holds: the read, the array
     /// its rows are in, and the key that counts them.</summary>
