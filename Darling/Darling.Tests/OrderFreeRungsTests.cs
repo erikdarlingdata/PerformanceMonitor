@@ -157,7 +157,7 @@ public sealed class OrderFreeRungsTests
         }
     }
 
-    /// <summary>On a store from before V385 the function is absent, the read says so with null, and the sentinel probe answers with the version it maps, V376 here.</summary>
+    /// <summary>On a store from before V385 the function is absent, the read says so with null, and the sentinel probe answers with the version it maps, V377 here.</summary>
     [Fact]
     public async Task AStoreWithoutTheFunction_FallsBackToTheSentinelProbe()
     {
@@ -172,7 +172,7 @@ public sealed class OrderFreeRungsTests
 
         await using var viewer = new ViewerDataService(scratch.ConnectionString);
         Assert.Null(await viewer.TryReadStoreRungsAsync(ct));
-        Assert.Equal(PgHostStatsTable.Version, await viewer.GetStoreSchemaVersionAsync(ct));
+        Assert.Equal(PgWriteStatsTimeline.Version, await viewer.GetStoreSchemaVersionAsync(ct));
     }
 
     /// <summary>

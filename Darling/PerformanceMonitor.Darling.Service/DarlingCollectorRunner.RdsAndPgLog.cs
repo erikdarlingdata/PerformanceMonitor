@@ -1047,6 +1047,25 @@ LIMIT 1";
         collectorName is "pg_log_events" or "pg_deadlocks" or "pg_plan_capture";
 
     /// <summary>
+    /// #12106: sets <see cref="CollectorContext.PgControlCheckpointGranted"/> for <c>pg_write_stats</c> on a PostgreSQL target from
+    /// <see cref="PgControlCheckpointCapability"/> (its own hourly cache), and leaves every other collector with no round trip. Aurora
+    /// is never asked, since the collector sends no timeline column there.
+    /// </summary>
+    internal static async ValueTask ResolvePgControlCheckpointGrantAsync(
+        CollectorContext context,
+        string collectorName,
+        DbConnection targetConnection,
+        ServerRuntime server,
+        CancellationToken cancellationToken)
+    {
+        if (server.Target.Engine == CollectorTargetEngine.PostgreSql && collectorName == "pg_write_stats" && !server.Target.IsAurora)
+        {
+            context.PgControlCheckpointGranted = await PgControlCheckpointCapability.IsGrantedAsync(
+                targetConnection, ReadBinaryFileCacheKey(server), cancellationToken);
+        }
+    }
+
+    /// <summary>
     /// #4046 part 1c: sets <see cref="CollectorContext.PgReadBinaryFileGranted"/> for a PostgreSQL log-tail
     /// collector from <see cref="PgReadBinaryFileCapability"/> (its own hourly cache), and leaves every other
     /// collector on the default text route with no round trip. Its own method so the gate is testable; the
@@ -1422,6 +1441,15 @@ AND p.proname::text OPERATOR(pg_catalog.=) '" + PgBufferUsageCollector.SummaryFu
     /// </summary>
     internal static void ForgetStaleReadBinaryFileVerdict(string collectorName, Exception ex, ServerRuntime server)
     {
+        /* #12106: a 42501 on pg_write_stats that names pg_control_checkpoint while it was cached as granted means the grant was
+           revoked since the check, so the next cycle re-probes instead of failing until the hour runs out. */
+        if (ex is PostgresException { SqlState: "42501" } controlFault
+            && collectorName == "pg_write_stats"
+            && controlFault.MessageText.Contains("pg_control_checkpoint", StringComparison.Ordinal))
+        {
+            PgControlCheckpointCapability.InvalidateIfGranted(ReadBinaryFileCacheKey(server));
+        }
+
         if (ex is not PostgresException pg
             || !ReadsPgServerLogTail(collectorName)
             || CollectorFaultCopyPhase.IsProvenStoreWrite(ex))
