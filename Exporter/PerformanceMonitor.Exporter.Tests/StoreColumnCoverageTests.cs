@@ -87,6 +87,11 @@ public sealed class StoreColumnCoverageTests : IClassFixture<StoreColumnCoverage
             {
                 ["statement_fingerprint"] = "derived from query_text (#12050): a hash of the text the export already carries",
             },
+            ["pg_write_stats"] = new Dictionary<string, string>
+            {
+                ["timeline_id"] = "a state reading, not a counter; the promotion read uses the raw table (#12106), so the hourly rollup does not carry it",
+                ["in_recovery"] = "a state reading, not a counter; the promotion read uses the raw table (#12106), so the hourly rollup does not carry it",
+            },
             ["ag_database_replica_states"] = new Dictionary<string, string>
             {
                 ["group_id"] = "an identifier that is 1:1 with ag_name, which is part of the rollup's key",
