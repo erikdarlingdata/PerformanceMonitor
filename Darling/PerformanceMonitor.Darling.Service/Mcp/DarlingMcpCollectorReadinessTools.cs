@@ -205,9 +205,10 @@ public sealed class DarlingMcpCollectorReadinessTools
 
     /// <summary>
     /// The (server, collector) pairs of the RDS-endpoint collectors that have logged a run since <paramref name="fromUtc"/>, the evidence that the
-    /// server is on an RDS endpoint (#12056). One keyed probe per (server, collector) on <c>idx_collection_log_watermark (server_id, collector_name,
-    /// collection_time DESC)</c> with a <c>collection_time</c> floor for chunk exclusion, so the cost follows the number of pairs and not how many rows
-    /// the 60-day hypertable holds. The caller passes the same floor the last-run-before-start read uses, two days before the start
+    /// server is on an RDS endpoint (#12056). One keyed probe per (server, collector): a <c>CROSS JOIN LATERAL</c> that takes the newest row at or after
+    /// the floor with <c>ORDER BY collection_time DESC LIMIT 1</c>, the same shape as <see cref="FirstGoodSql"/>, so the plan is an index probe on
+    /// <c>idx_collection_log_watermark (server_id, collector_name, collection_time DESC)</c> per pair and the cost follows the number of pairs. An
+    /// <c>EXISTS</c> over the same predicate lets the planner hash-aggregate every row since the floor instead, which grows with uptime. The caller passes the same floor the last-run-before-start read uses, two days before the start
     /// (<see cref="DarlingWorker.WatermarkFloorLookback"/>), and these collectors run every 5 to 15 minutes, so an RDS server has a row inside it.
     /// A server whose RDS collectors last ran before that floor and not since has no evidence left, so it counts as not collected instead of waiting
     /// for a first good cycle that nothing is going to produce: a collector that has been silent for days is not one an install check can wait on.
@@ -216,13 +217,15 @@ public sealed class DarlingMcpCollectorReadinessTools
 SELECT s.server_id, n.collector_name
 FROM unnest($1::int[]) AS s(server_id)
 CROSS JOIN unnest($2::text[]) AS n(collector_name)
-WHERE EXISTS (
-    SELECT 1
+CROSS JOIN LATERAL (
+    SELECT 1 AS one
     FROM collection_log x
     WHERE x.server_id = s.server_id
     AND   x.collector_name = n.collector_name
     AND   x.collection_time >= $3
-)";
+    ORDER BY x.collection_time DESC
+    LIMIT 1
+) AS g";
 
     private static async Task<HashSet<(int ServerId, string Collector)>> ReadLoggedEndpointGatedAsync(
         NpgsqlDataSource postgres, int[] serverIds, DateTime fromUtc, CancellationToken cancellationToken)
