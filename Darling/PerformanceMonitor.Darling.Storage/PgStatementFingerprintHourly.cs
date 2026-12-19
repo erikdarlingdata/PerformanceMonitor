@@ -107,6 +107,10 @@ CREATE TABLE IF NOT EXISTS collect.pg_statement_fingerprint_hourly_state
     /// before first_hour are not built yet, and so are hours between a stale watermark and the raw tail. They are LEFT OUT of the answer, not read from the
     /// raw rows (at a week-wide window that read ran past the tool's time bar), and <see cref="UnbuiltServersSql"/> counts the servers that has happened
     /// to. A server with no state row has no built hour: only its raw tail is read.</para>
+    ///
+    /// <para>Every raw arm also repeats <c>tail_from</c> as a constant lower bound on <c>s.collection_time</c> (#12050). <c>raw_from</c> is a
+    /// per-server join value, so alone it gives the pg_statement_stats scan no constant lower bound and the raw arms ran 12 to 15 s. <c>raw_from</c>
+    /// is never below <c>tail_from</c>, so the repeated bound removes no row.</para>
     /// </summary>
     internal const string CutCteSql = $"""
 cut AS (
@@ -141,6 +145,7 @@ cut AS (
             SELECT s.server_id, s.database_id, s.database_name, date_trunc('hour', s.collection_time), s.delta_calls, coalesce(s.delta_total_exec_time_ms, 0)
             FROM cut
             JOIN collect.pg_statement_stats AS s ON s.server_id = cut.server_id AND s.collection_time >= cut.raw_from AND s.collection_time <= $2::timestamp
+                 AND s.collection_time >= greatest($1::timestamp, date_trunc('hour', $2::timestamp) - interval '{FleetTailHoursText} hours')
             JOIN collect.pg_statement_text AS t ON t.server_id = s.server_id AND t.queryid = s.queryid AND t.statement_fingerprint = $3::uuid
             WHERE s.delta_calls > 0 AND {NotServiceStatementSql}
         )
@@ -174,6 +179,7 @@ cut AS (
             SELECT t.statement_fingerprint, s.database_id, s.delta_calls, coalesce(s.delta_total_exec_time_ms, 0)
             FROM cut
             JOIN collect.pg_statement_stats AS s ON s.server_id = cut.server_id AND s.collection_time >= cut.raw_from AND s.collection_time <= $2::timestamp
+                 AND s.collection_time >= greatest($1::timestamp, date_trunc('hour', $2::timestamp) - interval '{FleetTailHoursText} hours')
             JOIN collect.pg_statement_text AS t ON t.server_id = s.server_id AND t.queryid = s.queryid AND t.statement_fingerprint IS NOT NULL
             WHERE cut.server_id = $3::integer AND s.delta_calls > 0 AND {NotServiceStatementSql}
         ),
@@ -205,6 +211,7 @@ cut AS (
             SELECT t.statement_fingerprint, s.server_id, s.database_id, s.database_name, date_trunc('hour', s.collection_time), s.delta_calls, coalesce(s.delta_total_exec_time_ms, 0)
             FROM cut
             JOIN collect.pg_statement_stats AS s ON s.server_id = cut.server_id AND s.collection_time >= cut.raw_from AND s.collection_time <= $2::timestamp
+                 AND s.collection_time >= greatest($1::timestamp, date_trunc('hour', $2::timestamp) - interval '{FleetTailHoursText} hours')
             JOIN collect.pg_statement_text AS t ON t.server_id = s.server_id AND t.queryid = s.queryid
                  AND t.statement_fingerprint IN (SELECT statement_fingerprint FROM candidates)
             WHERE s.delta_calls > 0 AND {NotServiceStatementSql}
@@ -233,6 +240,7 @@ cut AS (
             SELECT s.delta_calls, coalesce(s.delta_total_exec_time_ms, 0)
             FROM cut
             JOIN collect.pg_statement_stats AS s ON s.server_id = cut.server_id AND s.collection_time >= cut.raw_from AND s.collection_time <= $2::timestamp
+                 AND s.collection_time >= greatest($1::timestamp, date_trunc('hour', $2::timestamp) - interval '{FleetTailHoursText} hours')
             LEFT JOIN collect.pg_statement_text AS t ON t.server_id = s.server_id AND t.queryid = s.queryid
             WHERE s.delta_calls > 0 AND t.statement_fingerprint IS NULL AND {NotServiceStatementSql}
         )
