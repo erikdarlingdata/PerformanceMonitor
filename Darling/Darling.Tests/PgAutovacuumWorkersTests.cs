@@ -1,0 +1,213 @@
+/*
+ * Copyright (c) 2026 Erik Darling, Darling Data LLC
+ *
+ * This file is part of the SQL Server Performance Monitor.
+ *
+ * Licensed under the MIT License. See LICENSE file in the project root for full license information.
+ */
+
+using System;
+using System.Linq;
+using System.Text.Json;
+using System.Threading;
+using System.Threading.Tasks;
+using Npgsql;
+using PerformanceMonitor.Collectors;
+using PerformanceMonitor.Darling.Service.Mcp;
+using PerformanceMonitor.Darling.Storage;
+using Xunit;
+
+namespace Darling.Tests;
+
+/// <summary>
+/// #12132: the autovacuum worker sample and its read. The collector statement runs on a real server (an idle one, since a worker cannot be held open on demand),
+/// the two activity-text fragments run on the texts autovacuum.c writes, and the read runs over seeded samples of a migrated store.
+/// </summary>
+[Collection("live-postgres")]
+public sealed class PgAutovacuumWorkersTests
+{
+    private static string RequireLivePostgres()
+    {
+        var connectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(connectionString), "Set DARLING_TEST_PG to run the autovacuum worker live tests.");
+        return connectionString!;
+    }
+
+    [Fact]
+    public async Task TheCollectorQuery_OnAServerWithNoWorker_StoresOneRowThatSaysSoAndNamesTheLimit()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(RequireLivePostgres(), ct, plainPostgres: true);
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+
+        int major;
+        await using (var version = new NpgsqlCommand("SELECT current_setting('server_version_num')::int / 10000", connection))
+        {
+            major = (int)(await version.ExecuteScalarAsync(ct))!;
+        }
+
+        await using var command = new NpgsqlCommand(PgAutovacuumWorkersCollector.BuildQueryText(major), connection);
+        await using var reader = await command.ExecuteReaderAsync(ct);
+        var context = new CollectorContext
+        {
+            CollectionTime = DateTime.UtcNow, ServerId = 912_132, ServerName = "pg-autovacuum-workers-live", Deltas = new CollectorDeltaCalculator(),
+            Target = new CollectorTargetInfo { PostgresMajorVersion = major },
+        };
+        var rows = await PgAutovacuumWorkersCollector.Instance.ReadAsync(reader, context, ct);
+
+        /* The scratch server is idle, so the sample is the one row of "no worker": no pid, a count of 0, the setting and the visibility flag. */
+        var row = Assert.Single(rows);
+        Assert.Null(row.Pid);
+        Assert.Equal(0, row.WorkersRunning);
+        Assert.True(row.MaxWorkers > 0);
+        Assert.NotNull(row.AutovacuumOn);
+        Assert.True(row.Readable);
+        /* The dead tuple pair of the other side of the 17 rename is NULL, never zero. */
+        Assert.Null(major >= 17 ? row.MaxDeadTuples : row.MaxDeadTupleBytes);
+    }
+
+    [Fact]
+    public async Task TheActivityTextFragments_CutTheRelationAndFlagWraparound_AndLeaveOtherTextNull()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(RequireLivePostgres(), ct, plainPostgres: true);
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+
+        var sql = $@"SELECT t.n, {PgAutovacuumWorkersCollector.RelationSql("t.q")}::text, {PgAutovacuumWorkersCollector.WraparoundSql("t.q")}
+FROM (VALUES (1, 'autovacuum: VACUUM public.orders'),
+             (2, 'autovacuum: VACUUM ANALYZE sales.big_t (to prevent wraparound)'),
+             (3, 'autovacuum: ANALYZE public.orders'),
+             (4, 'SELECT 1'),
+             (5, NULL)) AS t(n, q)
+ORDER BY t.n";
+        await using var command = new NpgsqlCommand(sql, connection);
+        await using var reader = await command.ExecuteReaderAsync(ct);
+        var seen = new System.Collections.Generic.List<(string? Relation, bool? Wraparound)>();
+        while (await reader.ReadAsync(ct))
+        {
+            seen.Add((reader.IsDBNull(1) ? null : reader.GetString(1), reader.IsDBNull(2) ? null : reader.GetBoolean(2)));
+        }
+
+        Assert.Equal(("public.orders", false), seen[0]);
+        Assert.Equal(("sales.big_t", true), seen[1]);
+        Assert.Equal(("public.orders", false), seen[2]);
+        Assert.Equal((null, false), seen[3]);
+        Assert.Equal((null, (bool?)null), seen[4]);
+    }
+
+    private static async Task InsertAsync(
+        NpgsqlConnection connection, CancellationToken ct, int serverId, DateTime at, int? pid, string? relation, string? phase, long? scanned, long? indexPasses,
+        bool wraparound, DateTime? xactStart, int running, int max, bool readable = true) =>
+        await DarlingMcpTestData.ExecAsync(connection, ct, @"
+INSERT INTO pg_autovacuum_workers
+    (collection_id, collection_time, server_id, server_name, pid, datname, relid, relation, is_analyze, phase, heap_blks_total, heap_blks_scanned, heap_blks_vacuumed,
+     index_vacuum_count, max_dead_tuples, num_dead_tuples, max_dead_tuple_bytes, dead_tuple_bytes, to_prevent_wraparound, backend_start, xact_start,
+     workers_running, max_workers, autovacuum_on, readable)
+VALUES ($1, $2, $3, 'avw-srv', $4, 'appdb', 16400, $5, false, $6, 1000, $7, 0, $8, NULL, NULL, 1000000, 4096, $9, $10, $10, $11, $12, true, $13)",
+            CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(at), serverId, pid, relation, phase, scanned, indexPasses, wraparound,
+            xactStart is { } x ? DarlingMcpTestData.Naive(x) : null, running, max, readable);
+
+    [Fact]
+    public async Task TheRead_ReportsTheNewestWorkers_TheSaturatedShare_AndTheLongestRunWithItsMultiPassIndexVacuum()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(RequireLivePostgres(), ct);
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        await DarlingMcpTestData.RegisterServerAsync(connection, 912_133, "avw-srv", ct);
+
+        var now = DarlingMcpTestData.TruncateToSeconds(DateTime.UtcNow);
+        var started = now.AddHours(-3);
+        /* Four samples. A big table holds one worker (pid 501) for three hours and makes a second index pass. In the two middle samples both slots (max 2) are busy,
+           so half the samples are saturated. The newest sample has pid 501 alone, 50 percent scanned. */
+        await InsertAsync(connection, ct, 912_133, now.AddMinutes(-3), 501, "public.big", "scanning heap", 100, 0, false, started, 1, 2);
+        await InsertAsync(connection, ct, 912_133, now.AddMinutes(-2), 501, "public.big", "vacuuming indexes", 300, 1, false, started, 2, 2);
+        await InsertAsync(connection, ct, 912_133, now.AddMinutes(-2), 502, "public.small", "scanning heap", 10, 0, true, now.AddMinutes(-2), 2, 2);
+        await InsertAsync(connection, ct, 912_133, now.AddMinutes(-1), 501, "public.big", "vacuuming indexes", 400, 1, false, started, 2, 2);
+        await InsertAsync(connection, ct, 912_133, now.AddMinutes(-1), 502, "public.small", "scanning heap", 20, 0, true, now.AddMinutes(-2), 2, 2);
+        await InsertAsync(connection, ct, 912_133, now, 501, "public.big", "scanning heap", 500, 2, false, started, 1, 2);
+
+        await using var dataSource = NpgsqlDataSource.Create(scratch.ConnectionString);
+        using var doc = JsonDocument.Parse(await DarlingMcpPgAutovacuumWorkersTools.GetPgAutovacuumWorkers(dataSource, "avw-srv", 24, cancellationToken: ct));
+        var root = doc.RootElement;
+
+        var workers = root.GetProperty("workers");
+        Assert.Equal(1, workers.GetProperty("running").GetInt32());
+        Assert.Equal(2, workers.GetProperty("max").GetInt32());
+        Assert.False(workers.GetProperty("saturated").GetBoolean());
+
+        var active = Assert.Single(root.GetProperty("active").EnumerateArray());
+        Assert.Equal("public.big", active.GetProperty("relation").GetString());
+        Assert.Equal(50.0, active.GetProperty("percent_scanned").GetDouble());
+        Assert.True(active.GetProperty("multi_pass").GetBoolean());
+        Assert.Equal(3 * 3600, active.GetProperty("running_seconds").GetInt64());
+        Assert.Equal(1000000, active.GetProperty("dead_tuples").GetProperty("max_dead_tuple_bytes").GetInt64());
+        Assert.Equal(JsonValueKind.Null, active.GetProperty("dead_tuples").GetProperty("max_dead_tuples").ValueKind);
+
+        var window = root.GetProperty("window");
+        Assert.Equal(4, window.GetProperty("samples").GetInt32());
+        Assert.Equal(2, window.GetProperty("saturated_samples").GetInt32());
+        Assert.Equal(0.5, window.GetProperty("saturated_share").GetDouble());
+        Assert.Equal(2, window.GetProperty("peak_workers").GetInt32());
+
+        var runs = window.GetProperty("longest_runs").EnumerateArray().ToList();
+        Assert.Equal(2, runs.Count);
+        Assert.Equal(501, runs[0].GetProperty("pid").GetInt32());
+        Assert.Equal(2, runs[0].GetProperty("max_index_vacuum_count").GetInt64());
+        Assert.True(runs[0].GetProperty("still_running").GetBoolean());
+        Assert.False(runs[0].GetProperty("to_prevent_wraparound").GetBoolean());
+        Assert.Equal(502, runs[1].GetProperty("pid").GetInt32());
+        Assert.True(runs[1].GetProperty("to_prevent_wraparound").GetBoolean());
+        Assert.False(runs[1].GetProperty("still_running").GetBoolean());
+    }
+
+    [Fact]
+    public async Task TheRead_AnswersEachOfTheFourEmptyStatusesForItsOwnReason()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(RequireLivePostgres(), ct);
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        await DarlingMcpTestData.RegisterServerAsync(connection, 912_134, "avw-idle", ct);
+        await DarlingMcpTestData.RegisterServerAsync(connection, 912_135, "avw-blind", ct);
+        await DarlingMcpTestData.RegisterServerAsync(connection, 912_136, "avw-none", ct);
+
+        var now = DarlingMcpTestData.TruncateToSeconds(DateTime.UtcNow);
+        /* The idle server: samples with no worker, taken by a login that can see every backend. */
+        await InsertAsync(connection, ct, 912_134, now.AddMinutes(-2), null, null, null, null, null, false, null, 0, 3);
+        await InsertAsync(connection, ct, 912_134, now.AddMinutes(-1), null, null, null, null, null, false, null, 0, 3);
+        /* The blind server: the same shape, but the login could not see other backends, so zero is not a measurement. */
+        await InsertAsync(connection, ct, 912_135, now.AddMinutes(-1), null, null, null, null, null, false, null, 0, 3, readable: false);
+
+        await using var dataSource = NpgsqlDataSource.Create(scratch.ConnectionString);
+        async Task<JsonElement> ReadAsync(string server)
+        {
+            var json = await DarlingMcpPgAutovacuumWorkersTools.GetPgAutovacuumWorkers(dataSource, server, 24, cancellationToken: ct);
+            return JsonDocument.Parse(json).RootElement.Clone();
+        }
+
+        var idle = await ReadAsync("avw-idle");
+        Assert.Equal("empty", idle.GetProperty("status").GetString());
+        Assert.Contains("idle", idle.GetProperty("message").GetString(), StringComparison.Ordinal);
+
+        var blind = await ReadAsync("avw-blind");
+        Assert.Equal("precondition", blind.GetProperty("status").GetString());
+        Assert.Contains("GRANT pg_monitor", blind.GetProperty("message").GetString(), StringComparison.Ordinal);
+
+        var none = await ReadAsync("avw-none");
+        Assert.Equal("unavailable", none.GetProperty("status").GetString());
+    }
+
+    [Fact]
+    public void TheRung_IsNamedAtItsVersion_AndOwnsTheTableTheCollectorFills()
+    {
+        var rung = Assert.Single(PgMigrations.Scripts, m => m.Version == PgAutovacuumWorkersTable.Version);
+        Assert.Equal("pg-autovacuum-workers", rung.Name);
+        Assert.Equal(PgAutovacuumWorkersTable.MigrationSql, rung.Sql);
+        Assert.Equal(PgAutovacuumWorkersTable.TableName, PgAutovacuumWorkersCollector.Instance.TargetTable);
+    }
+}

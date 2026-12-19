@@ -295,6 +295,18 @@ public static class PgTargetFactKeys
     /// </summary>
     public const string ConfigAutovacuumDisabled = "CONFIG_PG_AUTOVACUUM_DISABLED";
 
+    /// <summary>
+    /// #12132: every autovacuum worker slot busy across consecutive per-minute samples of <c>pg_autovacuum_workers</c>
+    /// (source <c>pg_vacuum</c>). Value = the longest such run in minutes. Samples from a login that could not see other
+    /// backends are unmeasured, never counted as "no workers".
+    /// </summary>
+    public const string AutovacuumWorkersSaturated = "PG_AUTOVACUUM_WORKERS_SATURATED";
+    /// <summary>
+    /// #12132: one autovacuum worker still running on one relation past the bar (source <c>pg_vacuum</c>), from the worker's
+    /// own <c>xact_start</c> and its phase. Value = hours running. An anti-wraparound run rides the same fact with its flag set.
+    /// </summary>
+    public const string AutovacuumLongRun = "PG_AUTOVACUUM_LONG_RUN";
+
     /* ── Lane 5 — wait profile. Dynamic keys under one prefix; see WaitKey. ── */
 
     /// <summary>Every wait fact's key starts with this; the type rollup is <c>PG_WAIT_LOCK</c>, a named

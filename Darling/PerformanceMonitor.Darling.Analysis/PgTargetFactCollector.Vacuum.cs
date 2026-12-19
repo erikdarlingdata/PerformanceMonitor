@@ -459,6 +459,7 @@ LEFT JOIN modal_source AS ms ON true";
         await ReadAutovacuumBacklogAsync(context, facts);
         await ReadAutovacuumDisabledAsync(context, facts);
         await ReadXminHoldAsync(context, facts, freezeMaxAge);
+        await ReadAutovacuumWorkersFactsAsync(context, facts);   /* #12132: PgTargetAutovacuumWorkersRead.cs */
     }
 
     /// <summary>

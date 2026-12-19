@@ -73,6 +73,8 @@ public static partial class PgTargetAdvice
         PgTargetFactKeys.ConfigAutovacuumOff => ComposeConfigAutovacuumOff(factsByKey),
         PgTargetFactKeys.ConfigMaintWorkMem => ComposeConfigMaintWorkMem(factsByKey),
         PgTargetFactKeys.ConfigAutovacuumDisabled => ComposeConfigAutovacuumDisabled(factsByKey),
+        PgTargetFactKeys.AutovacuumWorkersSaturated => ComposeWorkersSaturated(factsByKey),
+        PgTargetFactKeys.AutovacuumLongRun => ComposeAutovacuumLongRun(factsByKey),
         _ => null,
     };
 
@@ -666,6 +668,164 @@ public static partial class PgTargetAdvice
             rem.Append($"If the table was disabled because its runs were too big, re-enable it with a lower line so each run is smaller: ALTER TABLE {table} SET (autovacuum_vacuum_scale_factor = {SuggestedScaleFactor(threshold, live):#,##0.###}); halves the trigger from its current {PercentText.Of(threshold / live, 1)} of the table. Counter-objective: more frequent, smaller vacuums. ");
 
         return new AdviceBlock(headline, inv.ToString().TrimEnd(), rem.ToString().TrimEnd());
+    }
+
+    /* ── PG_AUTOVACUUM_WORKERS_SATURATED, PG_AUTOVACUUM_LONG_RUN (#12132) ── */
+
+    private static readonly AdviceBlock s_workersSaturatedStatic = new(
+        Headline: "Every autovacuum worker slot has been busy for consecutive samples",
+        Investigation:
+            "The collector counts the autovacuum workers running once a minute against autovacuum_max_workers. This finding is every slot " +
+            "busy in a run of consecutive samples, so a table that needs a vacuum may be waiting for a free worker. Samples taken by a login " +
+            "that cannot see other backends are left out, not counted as idle. get_pg_autovacuum_workers names the table each worker is on.",
+        Remediation:
+            "Find out whether one huge table holds the slots (a long run on one relation: per-table cost settings and autovacuum_work_mem) " +
+            "or the pool is simply too small for the number of busy tables (raise autovacuum_max_workers and the shared cost limit together, " +
+            "because the cost budget is split across the workers, so more workers alone each run slower). autovacuum_max_workers needs a " +
+            "restart before PostgreSQL 18. Counter-objective: more vacuum I/O while it runs.");
+
+    private static AdviceBlock ComposeWorkersSaturated(IReadOnlyDictionary<string, Fact> facts)
+    {
+        if (!facts.TryGetValue(PgTargetFactKeys.AutovacuumWorkersSaturated, out var f))
+            return s_workersSaturatedStatic;
+
+        var m = f.Metadata;
+        var maxWorkers = m.GetValueOrDefault(PgTargetScorer.WorkersMaxWorkersKey);
+        var samples = m.GetValueOrDefault(PgTargetScorer.WorkersRunSamplesKey);
+        var minutes = m.GetValueOrDefault(PgTargetScorer.WorkersRunMinutesKey, f.Value);
+        var share = m.GetValueOrDefault(PgTargetScorer.WorkersSaturatedShareKey);
+        var measured = m.GetValueOrDefault(PgTargetScorer.WorkersMeasuredSamplesKey);
+        var unreadable = m.GetValueOrDefault(PgTargetScorer.WorkersUnreadableSamplesKey);
+        var ongoing = m.GetValueOrDefault(PgTargetScorer.WorkersRunOngoingKey) >= 1;
+        var ago = m.GetValueOrDefault(PgTargetScorer.WorkersMinutesSinceRunKey);
+        var slots = maxWorkers > 0 ? $"All {maxWorkers:0} autovacuum workers" : "Every autovacuum worker";
+
+        var headline = $"{slots} were busy for {Fmt(samples)} consecutive samples ({FmtHours(minutes / 60.0)}), {(ongoing ? "and still are" : $"ending {FmtHours(ago / 60.0)} ago")}";
+
+        var inv = new StringBuilder();
+        inv.Append($"Over the window {share:P0} of the {Fmt(measured)} readable samples had every slot busy, and the longest unbroken run is {Fmt(samples)} samples. ");
+        if (unreadable > 0)
+            inv.Append($"{Fmt(unreadable)} sample{(unreadable == 1 ? " was" : "s were")} taken by a login that could not see other backends and {(unreadable == 1 ? "is" : "are")} not counted either way: grant it pg_monitor. ");
+        var longRun = facts.TryGetValue(PgTargetFactKeys.AutovacuumLongRun, out var lr) && lr.BaseSeverity > 0 ? lr : null;
+        if (longRun is not null)
+        {
+            var table = string.IsNullOrEmpty(longRun.ObjectName) ? "one relation" : longRun.ObjectName;
+            inv.Append($"One worker has been on {table} for {FmtHours(longRun.Metadata.GetValueOrDefault(PgTargetScorer.LongRunHoursKey, longRun.Value))} (PG_AUTOVACUUM_LONG_RUN), so a single big table is holding a slot. ");
+        }
+        else
+            inv.Append("No single worker stands out as the cause, so the pool is likely too small for the number of tables that need work. ");
+        inv.Append("Unmeasured bars: a finding needs 10 samples, graded 0.5 at 30 minutes and 1.0 at 4 hours (threshold_lineage = 0). get_pg_autovacuum_workers lists each worker with its table, phase and progress.");
+
+        var rem = new StringBuilder();
+        var major = facts.TryGetValue(PgTargetFactKeys.ServerMajorVersion, out var reg) && reg.Value >= 1 ? reg.Value : 0;
+        var restart = major >= 18
+            ? "from PostgreSQL 18 a reload applies it, up to autovacuum_worker_slots"
+            : major >= 1 ? "it needs a restart on this PostgreSQL major" : "it needs a restart before PostgreSQL 18, a reload from 18";
+        var haveWorkers = m.TryGetValue(PgTargetScorer.WorkersConfigMaxWorkersKey, out var cfgWorkers);
+        var haveCost = m.TryGetValue(PgTargetScorer.WorkersConfigCostLimitKey, out var cost);
+        var lines = new StringBuilder();
+        if (longRun is null)
+        {
+            if (haveWorkers)
+            {
+                var want = Math.Max(cfgWorkers + 2, cfgWorkers * 2);
+                rem.Append($"autovacuum_max_workers is {cfgWorkers:0} now. Raise it to {want:0}: ALTER SYSTEM SET autovacuum_max_workers = {want:0}; ({restart}). ");
+                lines.Append($"ALTER SYSTEM SET autovacuum_max_workers = {want:0};");
+            }
+            else
+                rem.Append($"The current autovacuum_max_workers is not in a config snapshot yet (SHOW autovacuum_max_workers;), so no line is given. Raising it needs a restart before PostgreSQL 18. ");
+            if (haveCost)
+            {
+                var want = Math.Max(cost * 2, 400);
+                rem.Append($"The cost limit the workers share is {cost:0}, which is split across running workers, so more workers each get a smaller slice: raise it with the pool, ALTER SYSTEM SET autovacuum_vacuum_cost_limit = {want:0}; then SELECT pg_reload_conf(); (no restart). ");
+                lines.Append($"{(lines.Length > 0 ? "\n" : string.Empty)}ALTER SYSTEM SET autovacuum_vacuum_cost_limit = {want:0};");
+            }
+            rem.Append("Cost: more concurrent vacuum I/O and memory (each worker may use autovacuum_work_mem). Do not raise the worker count and leave the cost limit, that only slows each worker.");
+        }
+        else
+        {
+            rem.Append("A slot is held by one long run, so adding workers helps the other tables but not that one: see PG_AUTOVACUUM_LONG_RUN for what to do about it. ");
+            if (haveWorkers)
+                rem.Append($"autovacuum_max_workers is {cfgWorkers:0} now, so a smaller pool is the cost of leaving it as it is ({restart}).");
+        }
+
+        return new AdviceBlock(headline, inv.ToString().TrimEnd(), rem.ToString().TrimEnd(), lines.Length > 0 ? lines.ToString() : null);
+    }
+
+    private static readonly AdviceBlock s_autovacuumLongRunStatic = new(
+        Headline: "An autovacuum worker has been running on one relation for a long time",
+        Investigation:
+            "The collector reads pg_stat_activity and pg_stat_progress_vacuum once a minute. This finding is one worker, one transaction, " +
+            "still running at the newest sample, started at least an hour earlier. The phase and the heap blocks scanned say how far it has got, " +
+            "and an index_vacuum_count above 1 means the dead tuple list filled more than once (autovacuum_work_mem too small).",
+        Remediation:
+            "Do not cancel an anti-wraparound run. Otherwise let it finish unless it is blocking DDL, and give it more work per second on that " +
+            "table with per-table cost settings. Check PG_XMIN_HOLD: a held horizon keeps the run from removing what it finds. " +
+            "get_pg_autovacuum_workers shows the worker now. Counter-objective: more vacuum I/O while it runs.");
+
+    private static AdviceBlock ComposeAutovacuumLongRun(IReadOnlyDictionary<string, Fact> facts)
+    {
+        if (!facts.TryGetValue(PgTargetFactKeys.AutovacuumLongRun, out var f))
+            return s_autovacuumLongRunStatic;
+
+        var m = f.Metadata;
+        var hours = m.GetValueOrDefault(PgTargetScorer.LongRunHoursKey, f.Value);
+        var table = string.IsNullOrEmpty(f.ObjectName) ? "one relation" : f.ObjectName;
+        var db = string.IsNullOrEmpty(f.DatabaseName) ? string.Empty : $" in {f.DatabaseName}";
+        var wrap = m.GetValueOrDefault(PgTargetScorer.LongRunWraparoundKey) >= 1;
+        var analyze = m.GetValueOrDefault(PgTargetScorer.LongRunAnalyzeKey) >= 1;
+        var passes = m.GetValueOrDefault(PgTargetScorer.LongRunIndexPassesKey);
+        var runs = m.GetValueOrDefault(PgTargetScorer.LongRunRunsOnRelationKey);
+        var phase = PgTargetScorer.PhaseName(m.GetValueOrDefault(PgTargetScorer.LongRunPhaseKey));
+        var kind = analyze ? "ANALYZE" : wrap ? "anti-wraparound vacuum" : "vacuum";
+
+        var headline = $"An autovacuum {kind} has been running on {table}{db} for {FmtHours(hours)}";
+
+        var inv = new StringBuilder();
+        inv.Append($"One worker (pid {m.GetValueOrDefault(PgTargetScorer.LongRunPidKey):0}) has been in the same transaction for {FmtHours(hours)} and was still running at the newest sample. ");
+        if (!analyze)
+        {
+            inv.Append(m.TryGetValue(PgTargetScorer.LongRunProgressKey, out var scanned)
+                ? $"It is {phase} with {scanned:P0} of the heap scanned. "
+                : $"It is {phase}. ");
+            if (passes > 1)
+                inv.Append($"It has made {Fmt(passes)} index vacuum passes, so the dead tuple list filled {Fmt(passes)} times: autovacuum_work_mem is too small for this table. ");
+        }
+        if (wrap)
+            inv.Append("It is an anti-wraparound run: the engine started it because the table's oldest unfrozen transaction age passed autovacuum_freeze_max_age, and it does not give way to conflicting locks. ");
+        if (runs > 1)
+            inv.Append($"The window holds {Fmt(runs)} runs on this relation{(wrap ? ", so the vacuum restarted and the earlier work was repeated" : string.Empty)}. ");
+        inv.Append("Unmeasured bars: graded 0.5 at 1 hour and 1.0 at 12 hours (threshold_lineage = 0).");
+
+        var rem = new StringBuilder();
+        var lines = new StringBuilder();
+        var haveDelay = m.TryGetValue(PgTargetScorer.WorkersConfigCostDelayMsKey, out var delay);
+        var haveCost = m.TryGetValue(PgTargetScorer.WorkersConfigCostLimitKey, out var cost);
+        if (wrap)
+            rem.Append("Do not cancel it: an anti-wraparound run is the engine protecting the database from a transaction ID shutdown, and a cancelled one starts over. Let it finish and make sure nothing holds the xmin horizon (PG_XMIN_HOLD, get_pg_xmin_horizon). ");
+        else if (analyze)
+            rem.Append("An ANALYZE this long is reading a very large table. It holds no lock that blocks reads or writes, so let it finish. ");
+        else
+            rem.Append("It will finish on its own. If it is slow, the usual cause is the cost throttle. ");
+        if (!analyze)
+        {
+            if (haveDelay && delay > 0)
+            {
+                rem.Append($"autovacuum_vacuum_cost_delay is {delay:0.##} ms now. Let it work unthrottled on this table only: ALTER TABLE {table} SET (autovacuum_vacuum_cost_delay = 0); (no restart, takes effect on the next run), at the cost of more I/O while it runs. ");
+                if (!string.IsNullOrEmpty(f.ObjectName))
+                    lines.Append($"ALTER TABLE {f.ObjectName} SET (autovacuum_vacuum_cost_delay = 0);");
+            }
+            else if (haveDelay)
+                rem.Append("autovacuum_vacuum_cost_delay is already 0 here, so the throttle is not the limit: the table is simply large, or the run is waiting on I/O. ");
+            else
+                rem.Append("The current autovacuum_vacuum_cost_delay is not in a config snapshot yet (SHOW autovacuum_vacuum_cost_delay;), so no line is given. ");
+            if (haveCost && !haveDelay)
+                rem.Append($"The shared cost limit is {cost:0}. ");
+            if (passes > 1)
+                rem.Append("Raise autovacuum_work_mem (reload, not restart) so one pass holds the whole dead tuple list: it is allocated per worker, so size it against memory.");
+        }
+
+        return new AdviceBlock(headline, inv.ToString().TrimEnd(), rem.ToString().TrimEnd(), lines.Length > 0 ? lines.ToString() : null);
     }
 
     /* ── formatting ── */

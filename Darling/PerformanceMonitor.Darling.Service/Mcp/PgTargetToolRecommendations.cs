@@ -184,6 +184,17 @@ internal static class PgTargetToolRecommendations
             new("get_pg_autovacuum_health", "Every disabled table past its own line, with dead tuples, threshold and when autovacuum last ran"),
             new("get_pg_table_bloat", "How much space the unvacuumed table has already cost"),
         ],
+        /* #12132: the per-minute worker sample is its own read, not the hourly table one. */
+        [PgTargetFactKeys.AutovacuumWorkersSaturated] =
+        [
+            new("get_pg_autovacuum_workers", "Each running autovacuum worker with its table, phase and progress, and how often every slot was busy"),
+            new("get_pg_autovacuum_health", "Which tables are past their own trigger line while the workers are busy"),
+        ],
+        [PgTargetFactKeys.AutovacuumLongRun] =
+        [
+            new("get_pg_autovacuum_workers", "The worker's table, phase, heap blocks scanned and index vacuum passes, and the longest runs in the window"),
+            new("get_pg_xmin_horizon", "Whether a held horizon is keeping the run from removing what it finds"),
+        ],
         [PgTargetFactKeys.WraparoundTrend] =
         [
             new("get_pg_wraparound_risk", "XID and MultiXact age per database against autovacuum_freeze_max_age"),

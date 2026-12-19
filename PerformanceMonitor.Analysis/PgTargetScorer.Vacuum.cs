@@ -278,6 +278,8 @@ public static partial class PgTargetScorer
            this arm (not lane 2's ScoreConfigFact) grades it; the per-table reloption is read from
            pg_autovacuum_stats, not pg_settings. */
         PgTargetFactKeys.ConfigAutovacuumDisabled => ScoreAutovacuumDisabled(fact),
+        PgTargetFactKeys.AutovacuumWorkersSaturated => ScoreWorkersSaturated(fact),
+        PgTargetFactKeys.AutovacuumLongRun => ScoreAutovacuumLongRun(fact),
         _ => 0.0,
     };
 
@@ -459,6 +461,92 @@ public static partial class PgTargetScorer
             return 0.5;
 
         return FactScorer.ApplyThresholdFormula(floorAge, PostgresOutagePredictorThresholds.XminAgeWarningThreshold, freezeMaxAge);
+    }
+
+    /* ── PG_AUTOVACUUM_WORKERS_SATURATED, PG_AUTOVACUUM_LONG_RUN (#12132) ── */
+
+    /// <summary>Consecutive readable per-minute samples with every worker slot busy before the saturation is a finding and not one
+    /// busy minute. unmeasured: chosen, not measured. Ten samples is ten minutes at the default cadence, ten naptimes of the launcher.
+    /// The collector binds it into the read and the scorer re-checks it, so a hand-built fact under the gate scores 0.</summary>
+    public const int SaturationMinSamples = 10;
+
+    /// <summary>Saturation grades 0.5 at this many minutes of one unbroken run. unmeasured: chosen, not measured (threshold_lineage = 0).</summary>
+    public const double SaturationConcerningMinutes = 30.0;
+
+    /// <summary>Saturation grades 1.0 at this many minutes of one unbroken run. unmeasured: chosen, not measured (threshold_lineage = 0).</summary>
+    public const double SaturationCriticalMinutes = 240.0;
+
+    /// <summary>A worker still running on one relation grades 0.5 after this many hours. unmeasured: chosen, not measured (threshold_lineage = 0).
+    /// The collector binds it as the read's floor, so no worker under it is a fact.</summary>
+    public const double LongRunConcerningHours = 1.0;
+
+    /// <summary>A worker still running on one relation grades 1.0 after this many hours. unmeasured: chosen, not measured (threshold_lineage = 0).</summary>
+    public const double LongRunCriticalHours = 12.0;
+
+    public const string WorkersRunSamplesKey = "run_samples";
+    public const string WorkersRunMinutesKey = "run_minutes";
+    public const string WorkersRunOngoingKey = "run_ongoing";
+    public const string WorkersMinutesSinceRunKey = "minutes_since_run";
+    public const string WorkersSaturatedShareKey = "saturated_share";
+    public const string WorkersSaturatedSamplesKey = "saturated_samples";
+    public const string WorkersMeasuredSamplesKey = "measured_samples";
+    public const string WorkersUnreadableSamplesKey = "unreadable_samples";
+    public const string WorkersMaxWorkersKey = "max_workers";
+    public const string WorkersPeakWorkersKey = "peak_workers";
+    /// <summary>Metadata key, present only when the newest config snapshot had it: <c>autovacuum_max_workers</c> as the server runs it.</summary>
+    public const string WorkersConfigMaxWorkersKey = "config_max_workers";
+    /// <summary>Metadata key, present only when the snapshot had it: the cost limit autovacuum runs with (<c>autovacuum_vacuum_cost_limit</c>, or <c>vacuum_cost_limit</c> when that is -1).</summary>
+    public const string WorkersConfigCostLimitKey = "config_cost_limit";
+    /// <summary>Metadata key, present only when the snapshot had it: <c>autovacuum_vacuum_cost_delay</c> in milliseconds (-1 means it follows <c>vacuum_cost_delay</c>).</summary>
+    public const string WorkersConfigCostDelayMsKey = "config_cost_delay_ms";
+
+    public const string LongRunHoursKey = "run_hours";
+    public const string LongRunWraparoundKey = "to_prevent_wraparound";
+    public const string LongRunRunsOnRelationKey = "runs_on_relation";
+    public const string LongRunPhaseKey = "phase_code";
+    public const string LongRunProgressKey = "scanned_share";
+    public const string LongRunIndexPassesKey = "index_vacuum_count";
+    public const string LongRunPidKey = "pid";
+    public const string LongRunAnalyzeKey = "is_analyze";
+
+    /// <summary>The phases <c>pg_stat_progress_vacuum.phase</c> reports, in the order a vacuum walks them; the index + 1 is the code a fact carries (0 is none or unknown).</summary>
+    private static readonly string[] s_vacuumPhases =
+    [
+        "initializing", "scanning heap", "vacuuming indexes", "vacuuming heap", "cleaning up indexes", "truncating heap", "performing final cleanup",
+    ];
+
+    public static double PhaseCode(string? phase)
+    {
+        var at = phase is null ? -1 : Array.IndexOf(s_vacuumPhases, phase);
+        return at < 0 ? 0.0 : at + 1;
+    }
+
+    public static string PhaseName(double code) =>
+        code >= 1 && code <= s_vacuumPhases.Length ? s_vacuumPhases[(int)code - 1] : "an unknown phase";
+
+    /// <summary>
+    /// The longest unbroken run of every slot busy, graded on its span in minutes. Fewer than <see cref="SaturationMinSamples"/>
+    /// samples in the run scores 0: one busy minute is the pool working. The collector counts only readable samples, so an
+    /// unreadable stretch neither adds to a run nor reads as idle.
+    /// </summary>
+    private static double ScoreWorkersSaturated(Fact fact)
+    {
+        if (fact.Metadata.GetValueOrDefault(WorkersRunSamplesKey) < SaturationMinSamples)
+            return 0.0;
+
+        fact.Metadata["threshold_lineage"] = 0;
+        return FactScorer.ApplyThresholdFormula(fact.Metadata.GetValueOrDefault(WorkersRunMinutesKey, fact.Value), SaturationConcerningMinutes, SaturationCriticalMinutes);
+    }
+
+    /// <summary>One worker still running on one relation, graded on hours since its own transaction started.</summary>
+    private static double ScoreAutovacuumLongRun(Fact fact)
+    {
+        var hours = fact.Metadata.GetValueOrDefault(LongRunHoursKey, fact.Value);
+        if (hours < LongRunConcerningHours)
+            return 0.0;
+
+        fact.Metadata["threshold_lineage"] = 0;
+        return FactScorer.ApplyThresholdFormula(hours, LongRunConcerningHours, LongRunCriticalHours);
     }
 
     /// <summary>
