@@ -1012,7 +1012,7 @@ export function metricBands(c, store) {
     const staleDetail = c.last_collection ? "last collected " + relTime(c.last_collection) : DARK_PAST_WINDOW;
     return el("div", { class: "metric-bands stale" }, [
       chip("CPU", "n/a", "Unknown", staleDetail),
-      chip("Threads", "n/a", "Unknown", staleDetail),
+      chip(c.is_postgres === true ? "Connections" : "Threads", "n/a", "Unknown", staleDetail),
       chip("Memory", "n/a", "Unknown", staleDetail),
       chip("Blocking", "n/a", "Unknown", staleDetail),
       chip("Deadlocks", "n/a", "Unknown", staleDetail),
@@ -1025,7 +1025,11 @@ export function metricBands(c, store) {
        process alone, so this chip says which one it shows. The cpu_percent fallback (a PostgreSQL target) stays "CPU". */
     /* #7682: a server that cannot report host CPU (SQL Server on Linux before 2025 CU1) has a SQL figure and no total, and the chip says so. */
     chip(c.total_cpu_percent != null ? "Total CPU" : noHostFigure ? "SQL CPU" : "CPU", cpuValue, sevOf(c.cpu_severity), known(cpuDetail)),
-    chip("Threads", threadsValue, sevOf(c.threads_severity), known(threadsDetail)),
+    /* #12095: a PostgreSQL target has no worker-thread reading, so its Threads tile is the backend count over max_connections. It is not banded here:
+       the analysis result PG_CONNECTION_SATURATION grades saturation, and this tile shows the level beside it. */
+    c.is_postgres === true
+      ? chip("Connections", pgConnectionsValue(c), "Unknown", known(pgConnectionsDetail(c)))
+      : chip("Threads", threadsValue, sevOf(c.threads_severity), known(threadsDetail)),
     chip("Memory", memValue, sevOf(c.memory_severity), known(memDetail)),
     /* #7616 / #7654: a PostgreSQL target's Blocking is how many of its per-minute blocking captures saw any blocking, so the value names that unit.
        A measured 0 prints "0 captures". "n/a" is only for a target with no capture in the window, and the detail says so in words. */
@@ -1042,7 +1046,42 @@ export function metricBands(c, store) {
     ...databaseProtectionChip(c),
     /* #7647: a chip when a database's state deviates (a Critical one bands the server), and a muted "n/a" when the state is not collected, never a 0 or an OK. */
     ...databaseStateChip(c),
+    /* #12095: a PostgreSQL target's uptime, since the postmaster started. #12094: a chip only when settings wait for a restart. */
+    ...pgUptimeChip(c),
+    ...pgPendingRestartChip(c),
   ]);
+}
+
+/* #12095: "42 of 100" when both the backend count and max_connections were collected, the bare count when only it was, "n/a" otherwise. */
+export function pgConnectionsValue(c) {
+  if (c.pg_connections == null) return "n/a";
+  return c.pg_max_connections != null ? fmtInt(c.pg_connections) + " of " + fmtInt(c.pg_max_connections) : fmtInt(c.pg_connections);
+}
+
+export function pgConnectionsDetail(c) {
+  if (c.pg_connections == null) return "no recent backend count";
+  return c.pg_connection_percent != null ? fmtPct(c.pg_connection_percent) + " of max_connections" : "max_connections not collected";
+}
+
+/* #12095: whole days and hours, then hours and minutes under a day, then minutes. */
+export function pgUptimeText(seconds) {
+  const minutes = Math.floor(seconds / 60);
+  if (minutes < 60) return fmtInt(minutes) + "m";
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return fmtInt(hours) + "h " + fmtInt(minutes % 60) + "m";
+  return fmtInt(Math.floor(hours / 24)) + "d " + fmtInt(hours % 24) + "h";
+}
+
+function pgUptimeChip(c) {
+  if (c.is_postgres !== true) return [];
+  if (c.pg_uptime_seconds == null) return [chip("Uptime", "n/a", "Unknown", "no recent postmaster start time")];
+  return [chip("Uptime", pgUptimeText(c.pg_uptime_seconds), "Unknown", "since the postmaster started")];
+}
+
+function pgPendingRestartChip(c) {
+  if (!(c.pg_pending_restart_count > 0)) return [];
+  const n = c.pg_pending_restart_count;
+  return [chip("Restart pending", fmtInt(n) + (n === 1 ? " setting" : " settings"), "Warning", c.pg_pending_restart_advisory, true)];
 }
 
 /* #7647: names at most three databases, then "and N more". The service sends the Critical states first. */

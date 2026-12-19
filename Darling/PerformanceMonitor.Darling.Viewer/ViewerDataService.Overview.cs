@@ -298,6 +298,15 @@ LIMIT 1";
                 read.Columns.Count(c => c.CountedBand == IdentityCapacityMath.BandCritical && c.AtLimit), worst);
     }
 
+    /// <summary>One server's PostgreSQL instance readings for its Overview card (#12094, #12095), through <see cref="DarlingPgInstanceReader"/>, the statement the service's fleet card reads too.
+    /// Null for a server with nothing collected (a SQL Server target reads nothing from these tables).</summary>
+    public async Task<DarlingPgInstanceReader.Row?> GetPgInstanceAsync(int serverId, DateTime nowUtc, CancellationToken cancellationToken = default)
+    {
+        var rows = await DarlingPgInstanceReader.ReadAsync(
+            _dataSource, [serverId], nowUtc, ViewerCommandDeadlines.CurrentInteractiveReadSeconds, ViewerReadScope.Effective(cancellationToken));
+        return rows.TryGetValue(serverId, out var row) ? row : null;
+    }
+
     /// <summary>
     /// One server's database states for its Overview card (#7647), through <see cref="DarlingDatabaseStateDeviations.ReadAsync"/>, the Database State alert's own statement
     /// the service's fleet card reads too. <see cref="DatabaseStateRead.Collected"/> false is "not collected" (no snapshot that fresh), which is neither healthy nor zero.
@@ -616,6 +625,7 @@ LIMIT 1";
         var identityCapacity = await GetIdentityCapacityCardAsync(serverId, nowUtc, cancellationToken);
         var databaseStates = await GetDatabaseStatesAsync(serverId, nowUtc, cancellationToken);
         var agReplicaProblems = await GetAgReplicaProblemsAsync(serverId, nowUtc, cancellationToken);
+        var pgInstance = await GetPgInstanceAsync(serverId, nowUtc, cancellationToken);
         /* #8645: the card reads on its own server's clock, never the active server tab's (every card took that one clock). */
         var cardClock = ViewerTimeHelper.ClockForServerOrMachine(await _alertClocks.GetAsync(cancellationToken), serverId, TimeZoneInfo.Local, nowUtc);
         return new ServerSummaryItem
@@ -624,6 +634,7 @@ LIMIT 1";
             IdentityCapacity = identityCapacity,
             DatabaseStates = databaseStates,
             AgReplicaProblems = agReplicaProblems,
+            PgInstance = pgInstance,
             DisplayName = displayName,
             ServerId = serverId,
             CpuPercent = cpuPercent,
@@ -801,6 +812,9 @@ public sealed class ServerSummaryItem
     /// <summary>#7647: the databases whose state deviates, from the Database State alert's own read. Null before it is read. <see cref="DatabaseStateRead.Collected"/> false
     /// is not collected: no reading, and no claim either way. A Critical state (SUSPECT, RECOVERY_PENDING, EMERGENCY) bands the card Critical, as the service's fleet card does.</summary>
     public DatabaseStateRead? DatabaseStates { get; set; }
+
+    /// <summary>#12094, #12095: a PostgreSQL target's backend count, max_connections, uptime and pending restarts. Null before it is read, and with nothing collected. Read only for a PostgreSQL target's card.</summary>
+    public DarlingPgInstanceReader.Row? PgInstance { get; set; }
 
     /// <summary>#10161: the replicas under this server, as an availability group primary, that the AG health read grades Warning or worse. Null when there are none. It bands the card at least
     /// Warning, never Critical, as the service's fleet card does.</summary>
@@ -1303,11 +1317,20 @@ public sealed class ServerSummaryItem
         }
     }
 
-    /// <summary>Threads value — the pressure headline (Dashboard's ThreadsDisplayText), or "--" with no snapshot.</summary>
+    /// <summary>The tile's label: a PostgreSQL target has no worker-thread reading, so its tile is the backend count (#12095).</summary>
+    public string ThreadsLabel => IsPostgres ? "Connections:" : "Threads:";
+
+    /// <summary>Threads value — the pressure headline (Dashboard's ThreadsDisplayText), or "--" with no snapshot. On a PostgreSQL target: "N of M" backends against max_connections (#12095).</summary>
     public string ThreadsDisplay
     {
         get
         {
+            if (IsPostgres)
+            {
+                if (IsOffline || PgInstance?.Connections is not { } used) return "--";
+                return PgInstance.MaxConnections is { } ceiling ? $"{used:N0} of {ceiling:N0}" : $"{used:N0}";
+            }
+
             if (!TotalThreads.HasValue || IsOffline) return "--";
             if (RequestsWaitingForThreads > 0) return $"{RequestsWaitingForThreads} starved";
             if (ThreadsWaitingForCpu >= 20) return $"{ThreadsWaitingForCpu} runnable";
@@ -1318,7 +1341,33 @@ public sealed class ServerSummaryItem
     /// <summary>Threads detail: "N workers / M max", blank with no snapshot. It names the worker count, not threads in
     /// use, because idle pooled workers are counted (#8778).</summary>
     public string ThreadsDetail =>
-        IsOffline ? "" : TotalThreads is > 0 ? $"{CurrentWorkers ?? 0:N0} workers / {TotalThreads:N0} max" : "";
+        IsPostgres ? PgConnectionsDetail : IsOffline ? "" : TotalThreads is > 0 ? $"{CurrentWorkers ?? 0:N0} workers / {TotalThreads:N0} max" : "";
+
+    /// <summary>A PostgreSQL target's tile detail (#12094, #12095): the percent of max_connections, the uptime, and the settings waiting for a restart. Blank when offline or nothing is collected.</summary>
+    public string PgConnectionsDetail
+    {
+        get
+        {
+            if (IsOffline || PgInstance is not { } pg) return "";
+            var parts = new List<string>();
+            if (DarlingPgInstanceReader.ConnectionPercent(pg.Connections, pg.MaxConnections) is { } percent)
+            {
+                parts.Add($"{percent:0.#}% of max_connections");
+            }
+
+            if (pg.PostmasterStartTime is { } started)
+            {
+                parts.Add("up " + DarlingPgInstanceReader.UptimeText(Math.Max(0, (long)(DateTime.UtcNow - started).TotalSeconds)));
+            }
+
+            if (pg.PendingRestartCount is > 0)
+            {
+                parts.Add(DarlingPgInstanceReader.PendingRestartAdvisory(pg.PendingRestartCount, pg.PendingRestartSettings) ?? "");
+            }
+
+            return string.Join(" · ", parts);
+        }
+    }
 
     /// <summary>
     /// Collectors value — "Stale" when the server is offline, else "N failed" / "OK" (Dashboard's

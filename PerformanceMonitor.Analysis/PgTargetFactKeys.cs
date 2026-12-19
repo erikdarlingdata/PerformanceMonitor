@@ -193,6 +193,13 @@ public static class PgTargetFactKeys
     /// it is not a setting, so <c>audit_config</c> never projects it. <c>ObjectName</c> names the worst sequence
     /// and <c>DatabaseName</c> its database.</summary>
     public const string SequenceHeadroom = "PG_SEQUENCE_HEADROOM";
+    /// <summary>#12094: settings the newest <c>pg_server_config</c> snapshot marks <c>pending_restart</c>, the configuration file and the
+    /// running server disagreeing until the next restart. Presence-based: it exists only when at least one is pending, with Value = how many.
+    /// <c>ObjectName</c> lists the settings with the value each is running now (the pending file value is not collected). A
+    /// <c>CONFIG_PG_</c> key, like <see cref="ConfigStatStatementsEviction"/>: it is a convention-style check that roots a card on a quiet server
+    /// (<see cref="ConfigAdvisoryRoots"/> admits only <c>CONFIG_PG_</c> and posture keys), a restart nobody scheduled being a finding with no
+    /// workload to co-fire it. <c>audit_config</c> therefore lists one row for it, named by <see cref="ConfigPgSettingName"/>.</summary>
+    public const string PendingRestart = "CONFIG_PG_PENDING_RESTART";
     /// <summary>#12054: at least one statement spent <see cref="JitShareFinding.MinShare"/> or more of its execution plus JIT time in the window, and
     /// <see cref="JitShareFinding.MinJitMs"/> or more, compiling with JIT. A measured finding and not a setting check, so the key has no CONFIG_PG_ prefix
     /// (that prefix makes <c>audit_config</c> list the key as a setting row) and it scores <see cref="PgTargetScorer.JitShareSeverity"/>, past the 0.5 line,
@@ -560,6 +567,7 @@ public static class PgTargetFactKeys
         ConfigReservedConnections => "reserved_connections",
         ConfigStatStatementsMissing => "shared_preload_libraries (pg_stat_statements)",
         ConfigStatStatementsEviction => "pg_stat_statements.max",
+        PendingRestart => "settings waiting for a restart (pending_restart)",
         ConfigMemoryOvercommit => "shared_buffers + work_mem × max_connections (composite)",
         ConfigAutovacuumDisabled => "autovacuum_enabled (table reloption)",
         _ => null,
@@ -616,6 +624,7 @@ public static class PgTargetFactKeys
         ConfigWalCompression,
         ConfigStatStatementsMissing,
         ConfigStatStatementsEviction,
+        PendingRestart,
         ConfigAutovacuumOff,
         PostureFsync,
         PostureFullPageWrites,
