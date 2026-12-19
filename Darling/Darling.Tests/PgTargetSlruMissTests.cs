@@ -234,6 +234,12 @@ VALUES ($1, $2, $3, $4, $5, $6, '8kB', 'Resource Usage / Memory', 'postmaster', 
                 await insert.ExecuteNonQueryAsync(ct);
             }
 
+            using (var probe = new NpgsqlCommand(PgTargetFactCollector.PgTargetSlruSql, connection))
+            {
+                probe.Parameters.AddWithValue(serverId); probe.Parameters.AddWithValue(windowStart); probe.Parameters.AddWithValue(windowEnd); probe.Parameters.AddWithValue(3600);
+                using var pr = await probe.ExecuteReaderAsync(ct); var seen = 0; while (await pr.ReadAsync(ct)) seen++;
+                Assert.True(seen > 0, "probe saw no cache");
+            }
             var facts = await new PgTargetFactCollector(postgres).CollectFactsAsync(new AnalysisContext
             {
                 ServerId = serverId, ServerName = serverName, TimeRangeStart = windowStart, TimeRangeEnd = windowEnd, ServerUtcOffset = TimeSpan.Zero,
