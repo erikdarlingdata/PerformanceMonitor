@@ -240,4 +240,153 @@ VALUES ({System.Threading.Interlocked.Increment(ref _collectionId)}, '{at:yyyy-M
         Assert.Equal(0, await CountAsync(store, "SELECT count(*) FROM collect.pg_statement_fingerprint_hourly WHERE statement_fingerprint IS NULL", ct));
         Assert.Equal(1, await CountAsync(store, "SELECT count(*) FROM collect.pg_statement_fingerprint_hourly WHERE statement_fingerprint = '" + Sha256(Shared) + "'", ct));
     }
+
+    /* The first-fill tests: server 1 has one raw row in each of the 30 hours before the tick (calls 2, 20 ms), plus one in the open hour. */
+    private static readonly DateTime Now = new(2026, 11, 18, 12, 20, 0, DateTimeKind.Unspecified);
+    private static readonly DateTime Ceiling = new(2026, 11, 18, 12, 0, 0, DateTimeKind.Unspecified);
+    private const string AsOf = "2026-11-18T12:20:00Z";
+
+    private static async Task SeedThirtyHoursAsync(NpgsqlConnection store, NpgsqlDataSource postgres, CancellationToken ct)
+    {
+        await SeedServersAsync(store, ct);
+        await WriteTextAsync(postgres, 1, [101], [Shared], H, ct);
+        await ExecAsync(store, FormattableString.Invariant($@"INSERT INTO collect.pg_statement_stats
+    (collection_id, collection_time, server_id, server_name, queryid, database_id, user_id, toplevel, calls, total_exec_time_ms, rows_returned,
+     delta_calls, delta_total_exec_time_ms, delta_rows, database_name)
+SELECT 1000000 + g, '{Ceiling:yyyy-MM-dd HH:mm:ss}'::timestamp - make_interval(hours => g) + interval '10 minutes', 1, 'pg-1', 101, 5, 10, TRUE, 2 * g, 20, 2, 2, 20, 2, 'tenant_a'
+FROM generate_series(1, 30) AS g"), ct);
+        await StatAsync(store, 1, 101, 5, "tenant_a", Ceiling.AddMinutes(10), 99, 2, 20, ct);
+    }
+
+    /// <summary>A budget that lets <paramref name="batches"/> builds start: the tick asks the clock once before each.</summary>
+    private static Func<TimeSpan> BudgetOf(int batches)
+    {
+        var asked = 0;
+        return () => ++asked <= batches ? TimeSpan.Zero : PgStatementFingerprintHourlyBuilder.TickBudget;
+    }
+
+    private static async Task<(DateTime First, DateTime Through)> BlockAsync(NpgsqlConnection store, CancellationToken ct)
+    {
+        await using var command = new NpgsqlCommand("SELECT first_hour, built_through FROM collect.pg_statement_fingerprint_hourly_state WHERE server_id = 1", store);
+        await using var reader = await command.ExecuteReaderAsync(ct);
+        Assert.True(await reader.ReadAsync(ct), "the tick wrote no state row");
+        return (reader.GetDateTime(0), reader.GetDateTime(1));
+    }
+
+    /// <summary>Every hour of the block holds exactly the raw calls, and no hour below the block holds a row: the watermark never claims an unbuilt hour.</summary>
+    private static async Task AssertBlockIsHonestAsync(NpgsqlConnection store, DateTime first, DateTime through, CancellationToken ct)
+    {
+        var raw = new System.Collections.Generic.Dictionary<DateTime, long>();
+        await using (var command = new NpgsqlCommand("SELECT date_trunc('hour', collection_time), sum(delta_calls)::bigint FROM collect.pg_statement_stats WHERE server_id = 1 AND collection_time < $1 GROUP BY 1", store))
+        {
+            command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Timestamp, Value = through });
+            await using var reader = await command.ExecuteReaderAsync(ct);
+            while (await reader.ReadAsync(ct))
+            {
+                raw[reader.GetDateTime(0)] = reader.GetInt64(1);
+            }
+        }
+
+        var rolled = new System.Collections.Generic.Dictionary<DateTime, long>();
+        await using (var command = new NpgsqlCommand("SELECT hour_start, sum(calls)::bigint FROM collect.pg_statement_fingerprint_hourly WHERE server_id = 1 GROUP BY 1", store))
+        await using (var reader = await command.ExecuteReaderAsync(ct))
+        {
+            while (await reader.ReadAsync(ct))
+            {
+                rolled[reader.GetDateTime(0)] = reader.GetInt64(1);
+            }
+        }
+
+        for (var hour = first; hour < through; hour = hour.AddHours(1))
+        {
+            Assert.Equal(raw.GetValueOrDefault(hour), rolled.GetValueOrDefault(hour));
+        }
+
+        Assert.DoesNotContain(rolled.Keys, hour => hour < first || hour >= through);
+    }
+
+    /// <summary>
+    /// #12050: the first fill builds the newest hours first, so a tick that ends early leaves the recent hours usable. The state row is the block
+    /// [first_hour, built_through) and a restart (a new tick) extends it at its edges, so no hour the block claims is unbuilt and none is counted twice.
+    /// </summary>
+    [Fact]
+    public async Task TheFirstFill_BuildsTheNewestHoursFirst_AndAResumedFillLeavesNoGapAndNoDoubleCount()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(BaseConnectionString), SkipText);
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct, emptyStore: true);
+        await using var store = await OpenStoreAsync(scratch, ct);
+        await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
+        await SeedThirtyHoursAsync(store, postgres, ct);
+
+        /* Tick one stops after 6 builds: the newest closed hour, then 5 older ones. */
+        var first = await PgStatementFingerprintHourlyBuilder.RunTickAsync(postgres, Now, NullLogger.Instance, BudgetOf(6), ct);
+        Assert.Equal(6, first.Built);
+        Assert.True(first.Deferred > 0);
+        var (firstHour, through) = await BlockAsync(store, ct);
+        Assert.Equal(Ceiling, through);
+        Assert.Equal(Ceiling.AddHours(-6), firstHour);
+        await AssertBlockIsHonestAsync(store, firstHour, through, ct);
+
+        /* A restart: the next tick builds the span it rebuilds, then goes on back from the block's first hour. */
+        await PgStatementFingerprintHourlyBuilder.RunTickAsync(postgres, Now, NullLogger.Instance, BudgetOf(5), ct);
+        var (resumedFirst, resumedThrough) = await BlockAsync(store, ct);
+        Assert.Equal(Ceiling, resumedThrough);
+        Assert.True(resumedFirst < firstHour);
+        await AssertBlockIsHonestAsync(store, resumedFirst, resumedThrough, ct);
+
+        /* The fill ends at the oldest hour with a raw row. */
+        await PgStatementFingerprintHourlyBuilder.RunTickAsync(postgres, Now, NullLogger.Instance, ct);
+        var (doneFirst, doneThrough) = await BlockAsync(store, ct);
+        Assert.Equal(Ceiling.AddHours(-30), doneFirst);
+        Assert.Equal(Ceiling, doneThrough);
+        await AssertBlockIsHonestAsync(store, doneFirst, doneThrough, ct);
+        Assert.Equal(60, await CountAsync(store, "SELECT sum(calls) FROM collect.pg_statement_fingerprint_hourly", ct));
+    }
+
+    /// <summary>
+    /// #12050: a server still on its first fill is read from its built hours and the raw tail only. Hours older than the built block that the tail does
+    /// not reach are left out (they are not read from the raw table), and once the fill reaches them they are in the answer.
+    /// </summary>
+    [Fact]
+    public async Task AServerMidFill_IsReadFromItsBuiltHoursAndTheRawTailOnly_UntilTheFillReachesTheWindow()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(BaseConnectionString), SkipText);
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct, emptyStore: true);
+        await using var store = await OpenStoreAsync(scratch, ct);
+        await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
+        await SeedThirtyHoursAsync(store, postgres, ct);
+
+        await PgStatementFingerprintHourlyBuilder.RunTickAsync(postgres, Now, NullLogger.Instance, BudgetOf(6), ct);
+        var midFill = await FleetAsync(postgres, Sha256(Shared), AsOf, ct);
+
+        /* The window holds 24 closed hours and the open one (2 calls each). The block holds the newest 6 and the raw tail the open hour. */
+        Assert.Equal(7 * 2, midFill.GetProperty("servers").EnumerateArray().Single().GetProperty("execution_count").GetInt64());
+
+        await PgStatementFingerprintHourlyBuilder.RunTickAsync(postgres, Now, NullLogger.Instance, ct);
+        var filled = await FleetAsync(postgres, Sha256(Shared), AsOf, ct);
+        Assert.Equal(25 * 2, filled.GetProperty("servers").EnumerateArray().Single().GetProperty("execution_count").GetInt64());
+    }
+
+    /// <summary>#12050: a server whose fill has not reached the window is counted in servers_rollup_not_built, and a server whose block covers it is not.</summary>
+    [Fact]
+    public async Task AServerMidFill_IsCountedAsNotBuilt_UntilItsBlockReachesTheWindowStart()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(BaseConnectionString), SkipText);
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct, emptyStore: true);
+        await using var store = await OpenStoreAsync(scratch, ct);
+        await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
+        await SeedThirtyHoursAsync(store, postgres, ct);
+
+        await PgStatementFingerprintHourlyBuilder.RunTickAsync(postgres, Now, NullLogger.Instance, BudgetOf(6), ct);
+        var midFill = await FleetAsync(postgres, Sha256(Shared), AsOf, ct);
+        Assert.Equal(1, midFill.GetProperty("servers_rollup_not_built").GetInt32());
+
+        /* 24 builds reach the window start (24 hours back from the window end), though 6 older hours of raw rows are still unbuilt. */
+        await PgStatementFingerprintHourlyBuilder.RunTickAsync(postgres, Now, NullLogger.Instance, BudgetOf(1 + 18), ct);
+        var covered = await FleetAsync(postgres, Sha256(Shared), AsOf, ct);
+        Assert.Equal(0, covered.GetProperty("servers_rollup_not_built").GetInt32());
+    }
 }

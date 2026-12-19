@@ -244,11 +244,10 @@ cut AS (
 
     /// <summary>
     /// The enabled servers with raw statement rows whose rollup does not cover the requested window (#12050): $1 window start (rounded down to the hour),
-    /// $2 window end. A server counts when it has no built hour, or its oldest built hour (the fill goes newest first, so the state row is the block
-    /// [first_hour, built_through)) is newer than the oldest hour the window can hold (the window start, the oldest raw row, and the fill's
-    /// <see cref="PgStatementFingerprintHourlyBuilder.FillDays"/> reach back from the window end, whichever is latest), or its watermark is behind the raw tail
-    /// of <see cref="FleetTailHoursText"/> hours. The fleet read leaves those hours out, and the answer says so. A server whose only rows are inside the
-    /// tail is read whole, so it does not count. One row: the count.
+    /// $2 window end. A server counts when it has no state row (nothing is built), or its oldest built hour (the fill goes newest first, so the state row is
+    /// the block [first_hour, built_through)) is newer than the oldest hour the window can hold (the window start, the oldest raw row, and the fill's
+    /// <see cref="PgStatementFingerprintHourlyBuilder.FillDays"/> reach back from the window end, whichever is latest: a server still mid-fill), or its
+    /// watermark is behind the raw tail of <see cref="FleetTailHoursText"/> hours. The fleet read leaves those hours out, and the answer says so. One row: the count.
     /// </summary>
     public static readonly string UnbuiltServersSql = $"""
 SELECT count(*)::bigint
@@ -262,7 +261,6 @@ CROSS JOIN LATERAL (
 ) AS w
 WHERE sv.is_enabled
 AND   EXISTS (SELECT 1 FROM collect.pg_statement_stats AS s WHERE s.server_id = sv.server_id)
-AND   CASE WHEN st.server_id IS NULL THEN w.needed_from < w.tail_from
-           ELSE st.first_hour > w.needed_from OR greatest(st.built_through, w.needed_from) < w.tail_from END
+AND   (st.server_id IS NULL OR st.first_hour > w.needed_from OR greatest(st.built_through, w.needed_from) < w.tail_from)
 """;
 }
