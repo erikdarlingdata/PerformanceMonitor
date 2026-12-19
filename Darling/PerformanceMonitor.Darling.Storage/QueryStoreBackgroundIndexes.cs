@@ -90,6 +90,9 @@ public static class QueryStoreBackgroundIndexes
     /// <summary>Name of the btree that lets the statement-text due check seek its server's newest row (#6043).</summary>
     public const string StatementTextServerLastSeenIndexName = "collect.ix_pg_statement_text_server_last_seen";
 
+    /// <summary>Name of the partial btree over the statement text rows that carry <c>own_entries</c>, which the sampler-sleep filter anti-joins (#12091).</summary>
+    public const string StatementTextOwnEntriesIndexName = "collect.ix_pg_statement_text_own_entries";
+
     /// <summary>Name of the covering btree over the closed-day rollup's ranking columns (#11061).</summary>
     public const string GridDailyRankingIndexName = "collect.ix_query_store_grid_daily_ranking";
 
@@ -362,6 +365,31 @@ public static class QueryStoreBackgroundIndexes
         IndexDefinition: "(server_id, last_seen)");
 
     /// <summary>
+    /// A partial btree on <c>collect.pg_statement_text (server_id, queryid) WHERE own_entries IS NOT NULL</c> (#12091), built
+    /// <c>CONCURRENTLY</c> (a plain table).
+    ///
+    /// <para><b>Why.</b> The sampler-sleep filter (#12088, <c>PgWaitSamplingCollector.NotSamplerSleepOnStats</c>) anti-joins each statement row to
+    /// the text row of the same <c>(server_id, queryid)</c> and keeps the row unless the text row's <c>own_entries</c> holds a sampler sleep. Only a
+    /// text row with <c>own_entries</c> set can ever match, and fewer than one text row in a thousand has it. Without this index the planner either
+    /// probes the primary key once per statement row (reading the heap to throw the row away on <c>own_entries IS NOT NULL</c>) or builds the hash side
+    /// with a scan of the whole text table. The filter already says <c>own_entries IS NOT NULL</c>, so the planner proves the index predicate with no
+    /// change to any read. <c>get_pg_top_queries</c> and a fleet-wide Custom Views statement measure carry the filter.</para>
+    ///
+    /// <para><b>Why in the background and not a rung.</b> A rung runs in the ladder's one transaction, where <c>CREATE INDEX CONCURRENTLY</c> is
+    /// refused (25001), so a plain <c>CREATE INDEX</c> would take a ShareLock for one read of the 6 million row heap and block the hourly text upsert
+    /// for that long. The concurrent build blocks no writes. Only the few rows with <c>own_entries</c> are written to the index.</para>
+    ///
+    /// <para><b>Until it is built</b> the statements are unchanged and the planner keeps its old plan: they name no index.</para>
+    /// </summary>
+    public static readonly IndexSpec StatementTextOwnEntries = new(
+        StatementTextOwnEntriesIndexName,
+        "collect.pg_statement_text",
+        "CREATE INDEX CONCURRENTLY IF NOT EXISTS ix_pg_statement_text_own_entries "
+        + "ON collect.pg_statement_text (server_id, queryid) WHERE own_entries IS NOT NULL;",
+        "DROP INDEX CONCURRENTLY IF EXISTS collect.ix_pg_statement_text_own_entries;",
+        IndexDefinition: "(server_id, queryid) WHERE own_entries IS NOT NULL");
+
+    /// <summary>
     /// A covering btree on <c>collect.query_store_grid_daily (server_id, day_utc)</c> that carries what the grid's ranking statement reads
     /// (#11061), built <c>CONCURRENTLY</c> (the table is a plain heap).
     ///
@@ -456,6 +484,7 @@ public static class QueryStoreBackgroundIndexes
         WideDatabaseQueryFirstExec,
         LatestDatabaseQueryFirstExec,
         StatementTextServerLastSeen,
+        StatementTextOwnEntries,
         GridDailyRanking,
         HostHourlyUnique,
     };

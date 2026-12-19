@@ -11,6 +11,7 @@ using System.Text;
 using System.Text.Json.Nodes;
 using System.Threading;
 using System.Threading.Tasks;
+using Microsoft.Extensions.Logging.Abstractions;
 using Npgsql;
 using PerformanceMonitor.Darling.Service;
 using PerformanceMonitor.Darling.Storage;
@@ -21,8 +22,9 @@ namespace Darling.Tests;
 
 /// <summary>
 /// #12091: the sampler-sleep filter (#12088) anti-joins each statement row to <c>collect.pg_statement_text</c>, where only a row with
-/// <c>own_entries</c> set can ever match and fewer than one text row in a thousand has it. On a migrated store the planner must read the
-/// partial index V371 builds (the filter already says <c>own_entries IS NOT NULL</c>) instead of probing the primary key once per statement
+/// <c>own_entries</c> set can ever match and fewer than one text row in a thousand has it. Once the background step has built the
+/// partial index (<see cref="QueryStoreBackgroundIndexes.StatementTextOwnEntries"/>, built CONCURRENTLY because a rung's single transaction
+/// would block the hourly text upsert) the planner must read it (the filter already says <c>own_entries IS NOT NULL</c>) instead of probing the primary key once per statement
 /// row or scanning the whole text table, in both reads that carry the filter: <c>get_pg_top_queries</c> and a fleet-wide Custom Views
 /// statement measure.
 /// </summary>
@@ -30,7 +32,7 @@ namespace Darling.Tests;
    own database through ScratchPostgres, then works entirely inside it. */
 public sealed class PgStatementTextOwnEntriesIndexLiveTests
 {
-    private const string IndexName = "idx_pg_statement_text_own_entries";
+    private const string IndexName = "ix_pg_statement_text_own_entries";
     private const int Servers = 3;
     private const int ServerBase = -1209100;
     private static readonly DateTime WindowEnd = new(2026, 8, 2, 0, 0, 0, DateTimeKind.Unspecified);
@@ -93,6 +95,7 @@ FROM generate_series(1, $3) AS s CROSS JOIN generate_series(1, 20000) AS q",
         await connection.OpenAsync(ct);
         await PgMigrations.MigrateAsync(connection, ct);
         await SeedAsync(connection, ct);
+        await QueryStoreBackgroundIndexes.EnsureAsync(connection, QueryStoreBackgroundIndexes.StatementTextOwnEntries, NullLogger.Instance, ct);
 
         var topQueries = await ExplainAsync(connection, DarlingPgStatementReader.PgTopQueriesSql, command =>
         {
