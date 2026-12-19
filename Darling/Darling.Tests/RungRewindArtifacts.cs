@@ -1255,6 +1255,9 @@ ALTER TABLE collect.pg_statement_text DROP COLUMN IF EXISTS statement_fingerprin
         // V376 (#12100): the host stats table, the probe's sentinel (its index in the catalog). The rewind drops the table and its index with it, so a re-run of V376 creates both again, empty.
         new(376, "hasPgHostStats",
             @"DROP TABLE IF EXISTS collect.pg_host_stats;"),
+        // V386 (#12134): the parallel worker counters on the database stats, the probe's sentinel (parallel_workers_launched, in the catalog). The rewind drops both columns, so a re-run of V386 adds them again, empty. Safe on a store that never had them.
+        new(386, "hasPgParallelWorkerCounters",
+            @"ALTER TABLE collect.pg_database_stats DROP COLUMN IF EXISTS parallel_workers_to_launch, DROP COLUMN IF EXISTS parallel_workers_launched;"),
     ];
 
     /// <summary>

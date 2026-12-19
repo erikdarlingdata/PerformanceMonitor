@@ -276,6 +276,13 @@ public static class PgTargetFactKeys
     /// when it names one. Needs a log that carries the SQLSTATE (csvlog, jsonlog, <c>%e</c>, verbose), otherwise nothing is classified and the fact never fires.
     /// Scores <see cref="PgTargetScorer.CorruptionLogEventsBand"/>, the CRITICAL band.</summary>
     public const string CorruptionLogEvents = "PG_CORRUPTION_LOG_EVENTS";
+    /// <summary>#12134: parallel workers that queries were planned to launch and did not get, from the PostgreSQL 18 <c>pg_stat_database</c> counters
+    /// <c>parallel_workers_to_launch</c> and <c>parallel_workers_launched</c>. Value = the window's unlaunched share (planned minus launched, over planned), a ratio
+    /// from 0 to 1. <c>Metadata</c> carries the planned, launched and unlaunched counts, the intervals taken, the reset intervals left out, the window in hours and,
+    /// when a config snapshot exists, the current <c>max_parallel_workers</c>, <c>max_worker_processes</c> and <c>max_parallel_workers_per_gather</c>. A reset or a
+    /// falling counter drops that interval. Never emitted below PostgreSQL 18, with no filled pair of samples, or when every planned worker launched. Scores
+    /// <see cref="PgTargetScorer.ParallelWorkerStarvationShare"/> and <see cref="PgTargetScorer.ParallelWorkerStarvationMinimumUnlaunched"/>, both unmeasured.</summary>
+    public const string ParallelWorkerStarvation = "PG_PARALLEL_WORKER_STARVATION";
     /// <summary>
     /// The newest CloudWatch <c>FreeLocalStorage</c> reading of an Aurora instance, in bytes (#12056). Source <c>pg_temp</c>,
     /// because Aurora keeps temp files and sort spill on local storage and the advice is about them. It reads the stored

@@ -71,7 +71,7 @@ public static partial class PgTargetAdvice
             PgTargetFactKeys.TempSpill or PgTargetFactKeys.ConfigWorkMem or PgTargetFactKeys.LocalStorageLow
                 => ComposeTemp(rootFactKey, factsByKey),
             PgTargetFactKeys.DeadlockRate or PgTargetFactKeys.Tps or PgTargetFactKeys.HitRatio or PgTargetFactKeys.ChecksumFailures
-                or PgTargetFactKeys.CorruptionLogEvents
+                or PgTargetFactKeys.CorruptionLogEvents or PgTargetFactKeys.ParallelWorkerStarvation
                 => ComposeDatabase(rootFactKey, factsByKey),
             PgTargetFactKeys.CpuPercent
                 => ComposeCpu(rootFactKey, factsByKey),

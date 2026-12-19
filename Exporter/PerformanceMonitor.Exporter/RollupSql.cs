@@ -348,6 +348,8 @@ public static class RollupSql
                     new(RollupRuleKind.Counter, ["conflicts", "checksum_failures", "tup_returned", "tup_fetched", "tup_inserted", "tup_updated", "tup_deleted"], AbsentColumnType: "BIGINT"),
                     new(RollupRuleKind.Counter, ["session_time", "active_time", "idle_in_transaction_time"], AbsentColumnType: "DOUBLE"),
                     new(RollupRuleKind.Counter, ["sessions", "sessions_abandoned", "sessions_fatal", "sessions_killed"], AbsentColumnType: "BIGINT"),
+                    // #12134 (V386): the PostgreSQL 18 parallel worker counters, filled on the same capture as the V367 group and NULL below 18.
+                    new(RollupRuleKind.Counter, ["parallel_workers_to_launch", "parallel_workers_launched"], AbsentColumnType: "BIGINT"),
                     new(RollupRuleKind.Gauge, ["numbackends"]),
                     new(RollupRuleKind.Last, ["stats_reset"]),
                 ]),

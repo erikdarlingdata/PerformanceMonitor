@@ -98,7 +98,9 @@ public sealed class PgDatabaseStatsCollector : PostgresCollectorDefinitionBase<P
         long? Sessions,
         long? SessionsAbandoned,
         long? SessionsFatal,
-        long? SessionsKilled);
+        long? SessionsKilled,
+        long? ParallelWorkersToLaunch,
+        long? ParallelWorkersLaunched);
 
     /* VERSION FLOORS, checked column by column rather than assumed, because getting one wrong takes the
        whole collection down every cycle with "column does not exist":
@@ -116,10 +118,10 @@ public sealed class PgDatabaseStatsCollector : PostgresCollectorDefinitionBase<P
        version floor copied from pg_stat_io. The columns deliberately NOT selected are the ones that would
        have needed a gate, and each was left out on its own merits rather than for the version alone. Since
        V367 (#12053) the session columns (14+) and checksum_failures (12+) are kept behind the
-       gates in BuildQueryText, and the tuple counters are selected with no gate. Still left out:
+       gates in BuildQueryText, and the tuple counters are selected with no gate. Since V386 (#12134) the two parallel
+       worker counters (18+) are kept behind a gate too. Still left out:
 
          checksum_last_failure                                 : 12+
-         parallel_workers_to_launch, parallel_workers_launched  : 18+
 
        blk_read_time / blk_write_time are 9.2 columns and are also left out, for a semantic reason rather
        than a version one: they read 0 both when track_io_timing is OFF and when no I/O happened, and this
@@ -166,6 +168,14 @@ public sealed class PgDatabaseStatsCollector : PostgresCollectorDefinitionBase<P
     NULL::bigint                           AS sessions_fatal,
     NULL::bigint                           AS sessions_killed";
 
+        /* #12134 (V386): parallel_workers_to_launch and parallel_workers_launched are PostgreSQL 18 columns, so below 18 (and
+           for an unknown version, 0) they are selected as NULL: NULL is "the server has no such column", never zero. */
+        var parallelColumns = postgresMajorVersion >= 18
+            ? @"d.parallel_workers_to_launch           AS parallel_workers_to_launch,
+    d.parallel_workers_launched            AS parallel_workers_launched"
+            : @"NULL::bigint                           AS parallel_workers_to_launch,
+    NULL::bigint                           AS parallel_workers_launched";
+
         return $@"
 SELECT
     d.datname                              AS database_name,
@@ -185,7 +195,8 @@ SELECT
     d.tup_inserted                         AS tup_inserted,
     d.tup_updated                          AS tup_updated,
     d.tup_deleted                          AS tup_deleted,
-    {sessionColumns}
+    {sessionColumns},
+    {parallelColumns}
 FROM pg_catalog.pg_stat_database AS d
 ORDER BY d.datname";
     }
@@ -294,9 +305,15 @@ ORDER BY d.datname";
         new CollectorColumn("sessions_abandoned", CollectorColumnType.BigInt),
         new CollectorColumn("sessions_fatal", CollectorColumnType.BigInt),
         new CollectorColumn("sessions_killed", CollectorColumnType.BigInt),
+        /* V386 (#12134): the parallel worker counters of PostgreSQL 18 and later, cumulative since stats_reset, appended
+           last for the positional writer. to_launch is the workers queries were planned to start, launched the workers
+           that started, so the gap is what max_parallel_workers or max_worker_processes refused. NULL below 18 and on a
+           row written before the rung: never zero. Kept on the same fill capture as the V367 counters. */
+        new CollectorColumn("parallel_workers_to_launch", CollectorColumnType.BigInt),
+        new CollectorColumn("parallel_workers_launched", CollectorColumnType.BigInt),
     };
 
-    /* #12053 (V367): the fourteen counters added to this table are kept on one capture in FillInterval, not on all of
+    /* #12053 (V367): the fourteen counters added to this table by V367, and the two parallel worker counters V386 added (#12134), are kept on one capture in FillInterval, not on all of
        them. The table is written every minute, and the columns took about 68 percent more per row, against an agreed
        limit of about 10 percent. A NULL column costs only its null-bitmap bit, so the other captures write NULL.
        The collection_time each target last filled them is kept here, in memory, so the first capture after a start
@@ -350,7 +367,9 @@ ORDER BY d.datname";
                 Sessions: Long(reader, 20),
                 SessionsAbandoned: Long(reader, 21),
                 SessionsFatal: Long(reader, 22),
-                SessionsKilled: Long(reader, 23)));
+                SessionsKilled: Long(reader, 23),
+                ParallelWorkersToLaunch: Long(reader, 24),
+                ParallelWorkersLaunched: Long(reader, 25)));
         }
 
         if (!ClaimCounterFill(context.ServerId, context.CollectionTime))
@@ -362,6 +381,7 @@ ORDER BY d.datname";
                     Conflicts = null, ChecksumFailures = null, TupReturned = null, TupFetched = null, TupInserted = null,
                     TupUpdated = null, TupDeleted = null, SessionTimeMs = null, ActiveTimeMs = null, IdleInTransactionTimeMs = null,
                     Sessions = null, SessionsAbandoned = null, SessionsFatal = null, SessionsKilled = null,
+                    ParallelWorkersToLaunch = null, ParallelWorkersLaunched = null,
                 };
             }
         }
@@ -403,6 +423,8 @@ ORDER BY d.datname";
             .Value(row.Sessions)
             .Value(row.SessionsAbandoned)
             .Value(row.SessionsFatal)
-            .Value(row.SessionsKilled);
+            .Value(row.SessionsKilled)
+            .Value(row.ParallelWorkersToLaunch)
+            .Value(row.ParallelWorkersLaunched);
     }
 }

@@ -36,6 +36,7 @@ public static partial class PgTargetAdvice
             PgTargetFactKeys.DeadlockRate => ComposeDeadlockRate(factsByKey),
             PgTargetFactKeys.ChecksumFailures => ComposeChecksumFailures(factsByKey),
             PgTargetFactKeys.CorruptionLogEvents => ComposeCorruptionLogEvents(factsByKey),
+            PgTargetFactKeys.ParallelWorkerStarvation => ComposeParallelWorkerStarvation(factsByKey),
             PgTargetFactKeys.Tps => ComposeTps(factsByKey),
             PgTargetFactKeys.HitRatio => s_hitRatioPointer,
             _ => null,
@@ -89,6 +90,81 @@ public static partial class PgTargetAdvice
                 "Check the server log for 'page verification failed' lines: they name the relation file and block. Check the storage, controller and memory for faults and take a fresh backup, or confirm the newest one restores, before anything else is changed. " +
                 "To find the damaged relation, run SELECT pg_relation_filepath('<table>'); against the suspects, or run pg_amcheck (PostgreSQL 14+) on the database for index and heap checks. " +
                 "Recover a damaged table from a backup or a replica that does not share the fault. REINDEX repairs a damaged index only. Never set ignore_checksum_failure to keep going except on a copy, because it lets queries read the damaged page.");
+    }
+
+    /// <summary>
+    /// #12134: parallel workers that queries were planned to launch and did not get. States the unlaunched share, the counts and the window,
+    /// names the three settings with their current values from the config snapshot (<c>max_parallel_workers_per_gather</c> decides how many a
+    /// query asks for, <c>max_parallel_workers</c> how many may run at once, <c>max_worker_processes</c> how many background processes of every
+    /// kind the server allows), and gives the ALTER SYSTEM line for a setting only when its value would change. A reload covers
+    /// <c>max_parallel_workers</c>, a restart <c>max_worker_processes</c>. With no snapshot the text names the settings and the query that reads them.
+    /// </summary>
+    private static AdviceBlock? ComposeParallelWorkerStarvation(IReadOnlyDictionary<string, Fact> facts)
+    {
+        var fact = KnobFact(facts, PgTargetFactKeys.ParallelWorkerStarvation);
+        if (fact is null) return null;
+
+        var inv = CultureInfo.InvariantCulture;
+        var planned = (long)fact.Metadata.GetValueOrDefault("workers_planned");
+        var launched = (long)fact.Metadata.GetValueOrDefault("workers_launched");
+        var unlaunched = (long)fact.Metadata.GetValueOrDefault("workers_unlaunched");
+        var windowHours = fact.Metadata.GetValueOrDefault("window_hours");
+        var resets = fact.Metadata.GetValueOrDefault("stats_reset_count");
+        var percent = (fact.Value * 100).ToString("0.#", inv);
+        var where = string.IsNullOrEmpty(fact.DatabaseName) ? string.Empty : $", the most in {fact.DatabaseName}";
+        var resetNote = resets > 0
+            ? " The counters were reset or fell in the window (stats reset or crash restart), and each such interval is left out of the counts, so the real figures may be higher."
+            : string.Empty;
+
+        var mpw = KnobMeta(fact, "max_parallel_workers");
+        var mwp = KnobMeta(fact, "max_worker_processes");
+        var gather = KnobMeta(fact, "max_parallel_workers_per_gather");
+        var current = mpw is null && mwp is null && gather is null
+            ? "No pg_server_config snapshot names them, so read them with SELECT name, setting, source FROM pg_settings WHERE name IN ('max_parallel_workers', 'max_worker_processes', 'max_parallel_workers_per_gather');"
+            : $"From the latest pg_server_config snapshot: max_parallel_workers {(mpw is { } a ? a.ToString("0", inv) : "unknown")}, max_worker_processes {(mwp is { } b ? b.ToString("0", inv) : "unknown")}, max_parallel_workers_per_gather {(gather is { } c ? c.ToString("0", inv) : "unknown")}.";
+
+        var remediation = new StringBuilder();
+        remediation.Append("Find out which limit is reached: SELECT backend_type, count(*) FROM pg_stat_activity GROUP BY backend_type; shows the parallel workers and the other background processes (logical replication workers, autovacuum workers, extension workers) running now. ");
+        remediation.Append("A parallel worker needs a free slot in both max_parallel_workers and max_worker_processes, so the lower limit, after the other background processes take their slots, is the one that refuses. ");
+
+        /* The capacity that would have launched what queries asked for, if the pool was full at its cap: a cap scaled by planned over
+           launched. Planned exceeds launched here and launched is above zero, so the scaled figure is always above the cap it scales. */
+        long? Scaled(double? cap) => cap is { } c && c > 0 && launched > 0 ? (long)Math.Ceiling(c * planned / launched) : null;
+        var scaleNote = $"The number is the current limit scaled by the {planned.ToString("N0", inv)} workers planned against the {launched.ToString("N0", inv)} launched, and each added worker is another backend that can use work_mem per sort or hash, so check memory first. ";
+
+        if (mpw is { } parallelCap && mwp is { } processCap && parallelCap >= processCap && Scaled(processCap) is { } wantProcesses)
+        {
+            remediation.Append($"max_parallel_workers ({parallelCap.ToString("0", inv)}) is not below max_worker_processes ({processCap.ToString("0", inv)}), so the process limit is the one that caps parallelism. ");
+            remediation.Append($"Raise it in step with the demand: ALTER SYSTEM SET max_worker_processes = {wantProcesses.ToString(inv)}; and restart the server (the setting is read at start, so this is an outage), then check it with SHOW max_worker_processes; afterwards. ");
+            remediation.Append(scaleNote);
+        }
+        else if (mpw is { } parallelLimit && mwp is { } processLimit && parallelLimit < processLimit && Scaled(parallelLimit) is { } wantParallel)
+        {
+            var wantProcessesToo = wantParallel + (long)(processLimit - parallelLimit);
+            remediation.Append($"max_parallel_workers ({parallelLimit.ToString("0", inv)}) is below max_worker_processes ({processLimit.ToString("0", inv)}), so the parallel limit is the one that caps parallelism. ");
+            remediation.Append($"Raise it in step with the demand: ALTER SYSTEM SET max_parallel_workers = {wantParallel.ToString(inv)}; SELECT pg_reload_conf(); (a reload, no restart). ");
+            if (wantProcessesToo > (long)processLimit)
+                remediation.Append($"That passes what max_worker_processes leaves room for once the other background processes keep their slots, so raise it with it: ALTER SYSTEM SET max_worker_processes = {wantProcessesToo.ToString(inv)}; which needs a restart. ");
+            remediation.Append(scaleNote);
+        }
+        else
+        {
+            remediation.Append("Raise max_parallel_workers (a reload) and, when it would pass max_worker_processes, max_worker_processes with it (a restart), by the share of demand that went unmet. Each added worker is another backend that can use work_mem per sort or hash, so check memory first. ");
+        }
+
+        remediation.Append(gather is { } g
+            ? $"The other lever is demand: max_parallel_workers_per_gather is {g.ToString("0", inv)}, the most workers one query node asks for, and lowering it (a reload) or running fewer parallel queries at once leaves the pool larger for each. "
+            : "The other lever is demand: lowering max_parallel_workers_per_gather (a reload) or running fewer parallel queries at once leaves the pool larger for each. ");
+        remediation.Append("Queries that were short of workers still ran, with fewer workers than planned, so this shows as slower parallel scans and sorts rather than as errors.");
+
+        return new AdviceBlock(
+            Headline:
+                $"{percent}% of the parallel workers queries asked for did not start ({unlaunched.ToString("N0", inv)} of {planned.ToString("N0", inv)}) over a {windowHours.ToString("0.#", inv)}-hour window{where}: the worker pool is exhausted",
+            Investigation:
+                $"pg_stat_database.parallel_workers_to_launch counts the workers queries were planned to start and parallel_workers_launched the workers that did (PostgreSQL 18 and later). Over the analysis window of {windowHours.ToString("0.#", inv)} hours the planned count rose by {planned.ToString("N0", inv)} and the launched count by {launched.ToString("N0", inv)}, so {unlaunched.ToString("N0", inv)} workers ({percent}%) were refused{where}. " +
+                "A query that gets fewer workers than it was planned for still runs, with less parallelism, which means the pool of workers was empty when it started: max_parallel_workers or max_worker_processes is used up by concurrent parallel queries or by other background processes. " +
+                $"This is graded at {(PgTargetScorer.ParallelWorkerStarvationShare * 100).ToString("0", inv)}% unlaunched and at least {PgTargetScorer.ParallelWorkerStarvationMinimumUnlaunched.ToString("0", inv)} workers unlaunched, two unmeasured bars (chosen, not read from a fleet; threshold_lineage = 0). " + current + resetNote,
+            Remediation: remediation.ToString().TrimEnd());
     }
 
     /// <summary>
