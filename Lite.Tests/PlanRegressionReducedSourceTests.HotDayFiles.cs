@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Threading.Tasks;
@@ -139,9 +140,10 @@ public sealed partial class PlanRegressionReducedSourceTests
         return await QueryStoreHotDayFiles.BuildAsync(store, store.ArchivePath!, null, QueryStoreDayFiles.MaxDays, waitForGate: true, today: null, TestContext.Current.CancellationToken);
     }
 
+    /// <summary>The days of the files built from hot rows (five dot-separated parts in the name, as the tests above count them).</summary>
     private static List<DateOnly> HotFileDays(DuckDbInitializer store) =>
-        Directory.GetFiles(QueryStoreDayFiles.FolderFor(store.ArchivePath!)).Select(Path.GetFileName)
-            .Select(name => QueryStoreDayFiles.ParseName(name!)).Where(p => p is { HotFingerprint: not null }).Select(p => p!.Value.Day).OrderBy(d => d).ToList();
+        Directory.GetFiles(QueryStoreDayFiles.FolderFor(store.ArchivePath!)).Select(f => Path.GetFileName(f)!).Where(n => n.Split('.').Length == 5)
+            .Select(n => DateOnly.ParseExact(n[..8], "yyyyMMdd", CultureInfo.InvariantCulture)).OrderBy(d => d).ToList();
 
     /// <summary>
     /// The backfill writes intervals back to the retention horizon, so the hot table holds days older than the sweep keeps. Such a day gets no file
