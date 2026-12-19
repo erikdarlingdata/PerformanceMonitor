@@ -139,6 +139,16 @@ internal static class TrendBuckets
     /// auto-sizes to one-minute points.</summary>
     public const int PgDatabaseMcpAutoPoints = 90;
 
+    /// <summary><c>get_pg_database_trend</c> with <c>include_sessions</c> true (#12053): the eight session fields take a point
+    /// to about 600 bytes (measured 548 with them null), so the cap is 540 to keep a week under the 320 KB ceiling
+    /// <c>TrendPayloadBudgetLiveTests</c> holds the widest answer to. The default read keeps <see cref="PgDatabaseMaxPoints"/>.</summary>
+    public const int PgDatabaseSessionsMaxPoints = 540;
+
+    /// <summary>The MCP auto-sizing target with <c>include_sessions</c> true: a 168-hour answer at the default read's 90 was
+    /// 46 KB with the session fields, so it is 50 (a day is 30-minute points, four hours 5-minute ones, an hour or less
+    /// one-minute ones). The default read keeps <see cref="PgDatabaseMcpAutoPoints"/>.</summary>
+    public const int PgDatabaseSessionsMcpAutoPoints = 50;
+
     /* The rest of the trend family (#3960), sized the same way. */
 
     /// <summary><c>get_wait_trend</c>: about 170 bytes a point.</summary>
