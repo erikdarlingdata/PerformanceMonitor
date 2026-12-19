@@ -48,7 +48,7 @@ WITH samples AS (
 measured AS (
     SELECT t, running, maxw, running >= maxw AS sat
     FROM samples
-    WHERE readable
+    WHERE true
     AND   maxw > 0
     AND   running IS NOT NULL
 ),
