@@ -254,10 +254,11 @@ internal static class PgTargetToolRecommendations
         [
             new("get_pg_write_stats", "WAL bytes per interval over the window against the usual level for this hour"),
         ],
-        /* Wave 2: declared, nothing emits it yet; the read is the autovacuum health one it will hang on. */
+        /* #12132: the busy-share deviation reads the per-minute worker sample first, then the tables that need the workers. */
         [PgTargetFactKeys.MaintenanceShapeShift] =
         [
-            new("get_pg_autovacuum_health", "Autovacuum worker activity by table over the window"),
+            new("get_pg_autovacuum_workers", "Each worker's table and phase, the share of samples with every slot busy and the longest runs in the window"),
+            new("get_pg_autovacuum_health", "Which tables are past their own trigger line, and what changed: a bulk load or delete, more tables needing a vacuum"),
         ],
         /* Wave 3 (#3691, between waves): the blocking family's rows, declared with its stubs — PgTargetMcpSurfaceTests
            requires a row the day a key is declared, and which get_pg_* read a family's table is a fact about the

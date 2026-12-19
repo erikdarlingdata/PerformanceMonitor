@@ -470,6 +470,10 @@ public static partial class PgTargetScorer
     /// The collector binds it into the read and the scorer re-checks it, so a hand-built fact under the gate scores 0.</summary>
     public const int SaturationMinSamples = 10;
 
+    /// <summary>Boost when the worker busy-share anomaly fired in the window (#12132): the saturation is also unusual for this hour of the
+    /// week. unmeasured: chosen, not measured (threshold_lineage 0); calibrate against co-fire rates before the next release.</summary>
+    public const double WorkersShapeShiftCoFireBoost = 0.2;
+
     /// <summary>Saturation grades 0.5 at this many minutes of one unbroken run. unmeasured: chosen, not measured (threshold_lineage = 0).</summary>
     public const double SaturationConcerningMinutes = 30.0;
 
@@ -567,6 +571,16 @@ public static partial class PgTargetScorer
         PgTargetFactKeys.WraparoundTrend => WraparoundTrendAmplifiers(),
         PgTargetFactKeys.XminHold => XminHoldAmplifiers(),
         PgTargetFactKeys.ConfigAutovacuumOff or PgTargetFactKeys.ConfigMaintWorkMem => VacuumConfigCoFireAmplifiers(),
+        PgTargetFactKeys.AutovacuumWorkersSaturated =>
+        [
+            new()
+            {
+                Description = "ANOMALY_PG_MAINTENANCE_SHAPE_SHIFT co-fired: the share of busy autovacuum workers this window is unusual against this hour of the week's own routine, so the saturation is a change and not the server's normal",
+                /* unmeasured: WorkersShapeShiftCoFireBoost (see the constant). */
+                Boost = WorkersShapeShiftCoFireBoost,
+                Predicate = facts => facts.TryGetValue(PgTargetFactKeys.MaintenanceShapeShift, out var anomaly) && anomaly.BaseSeverity > 0,
+            },
+        ],
         _ => [],
     };
 

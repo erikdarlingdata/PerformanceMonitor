@@ -180,6 +180,9 @@ public static partial class PgTargetAdvice
                the SQL Server "Anomalous spike" composer. */
             case PgTargetFactKeys.AnomalyDatabaseGrowth:
                 return ComposeGrowthAnomaly(factsByKey);
+            /* #12132: the worker busy-share anomaly composes beside the saturation card (PgTargetAdvice.Vacuum.cs). */
+            case PgTargetFactKeys.MaintenanceShapeShift:
+                return ComposeMaintenanceShapeAnomaly(factsByKey);
 
             default:
                 return null;

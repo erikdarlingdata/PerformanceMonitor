@@ -538,11 +538,14 @@ public static class PgTargetFactKeys
     /// a database the role may not size) — the trend fact still speaks for the databases it can see. Lane 38.</summary>
     public const string AnomalyDatabaseGrowth = "ANOMALY_PG_DATABASE_GROWTH";
 
-    /* Wave 2 — declared so the name is settled; no stub, no lane in this wave. */
+    /* #12132 — the autovacuum worker profile against its own baseline. */
 
-    /// <summary>The autovacuum worker profile changing shape against its baseline
-    /// (<c>pg_autovacuum_workers</c>). Declared for wave 2; nothing emits, scores or composes it yet.</summary>
-    public const string MaintenanceShapeShift = "PG_MAINTENANCE_SHAPE_SHIFT";
+    /// <summary>The share of <c>autovacuum_max_workers</c> slots busy per readable <c>pg_autovacuum_workers</c> sample, against the
+    /// same hour-of-week baseline (<c>pg_autovacuum_workers</c> metric) — the z-score shape on the pair gate (the window's peak per-sample
+    /// share and its mean must both clear the cutoff). Folds onto <see cref="AutovacuumWorkersSaturated"/>. Samples with <c>readable</c>
+    /// false are left out of the window and the baseline alike, never read as zero. The value carries the <c>ANOMALY_PG_</c> prefix the
+    /// scorer, the advice and the reconciler route anomalies on (the name declared for it earlier lacked it and nothing emitted it).</summary>
+    public const string MaintenanceShapeShift = "ANOMALY_PG_MAINTENANCE_SHAPE_SHIFT";
 
     /* ── Prefixes and predicates the shared switches route on. ── */
 
@@ -721,6 +724,8 @@ public static class PgTargetFactKeys
             [AnomalyBadActorShare] = [BadActorFamily],
             /* lane 38 (#3691): the growth-rate deviation is the statistical reading of the trend the regular fact names. */
             [AnomalyDatabaseGrowth] = [DatabaseGrowth],
+            /* #12132: the worker busy share against its own hour-of-week normal is the statistical reading of the saturation the regular fact names. */
+            [MaintenanceShapeShift] = [AutovacuumWorkersSaturated],
         };
 
     /// <summary>The metadata prefix the wait-profile detector stamps its top contributors under —

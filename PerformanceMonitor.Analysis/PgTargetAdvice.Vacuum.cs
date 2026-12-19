@@ -763,6 +763,39 @@ public static partial class PgTargetAdvice
             "table with per-table cost settings. Check PG_XMIN_HOLD: a held horizon keeps the run from removing what it finds. " +
             "get_pg_autovacuum_workers shows the worker now. Counter-objective: more vacuum I/O while it runs.");
 
+    private static readonly AdviceBlock s_maintenanceShapeStatic = new(
+        Headline: "The autovacuum workers were busier than this hour of the week usually sees",
+        Investigation:
+            "The share of autovacuum_max_workers slots busy per readable one-minute sample was well above its own hour-of-week norm over the past " +
+            "30 days, in the peak and in the window's mean. Samples taken by a login that cannot see other backends are left out of the window and " +
+            "of the baseline, not counted as idle. A server whose workers are idle on both sides never fires, and a share under half the slots " +
+            "is ordinary vacuum traffic. Both bars are chosen, not measured (threshold_lineage = 0).",
+        Remediation:
+            "Find what changed. More tables past their own trigger line (get_pg_autovacuum_health), a bulk load or a large delete that left dead " +
+            "tuples behind, or a setting change (autovacuum_max_workers, the cost limit and delay, a table's reloptions) each shift the busy share. " +
+            "get_pg_autovacuum_workers names the table each worker is on and how long it has run. A deviation that is the new normal after a " +
+            "planned change is not a fault; one with a long run on a single relation points at that table's cost settings.");
+
+    private static AdviceBlock? ComposeMaintenanceShapeAnomaly(IReadOnlyDictionary<string, Fact> facts)
+    {
+        var fallback = s_maintenanceShapeStatic;
+        if (!facts.TryGetValue(PgTargetFactKeys.MaintenanceShapeShift, out var fact))
+            return fallback;
+
+        var block = ComposeDeviation(fact, fallback, "Busy autovacuum worker share", "peak_busy_share", v => (v * 100).ToString("0", CultureInfo.InvariantCulture) + " % of slots");
+        if (ReferenceEquals(block, fallback)) return block;
+
+        var mean = KnobMeta(fact, "avg_busy_share");
+        if (mean is null) return block;
+        var samples = KnobMeta(fact, "window_samples") ?? 0;
+        return block with
+        {
+            Investigation = block.Investigation + " The window's mean share was " + (mean.Value * 100).ToString("0", CultureInfo.InvariantCulture)
+                + " % over " + KnobNum(samples) + " readable sample" + (samples == 1 ? string.Empty : "s")
+                + ". get_pg_autovacuum_workers and get_pg_autovacuum_health say which tables the workers were on and which are waiting.",
+        };
+    }
+
     private static AdviceBlock ComposeAutovacuumLongRun(IReadOnlyDictionary<string, Fact> facts)
     {
         if (!facts.TryGetValue(PgTargetFactKeys.AutovacuumLongRun, out var f))
