@@ -2257,6 +2257,8 @@ namespace PerformanceMonitor.Common
             "pg_plan_capture",
             "pg_blocking",
             "pg_xmin_horizon",
+            /* A row only when AWS reports a new control-plane event (#12144). */
+            "pg_instance_events",
         };
 
         /// <summary>
@@ -2289,6 +2291,8 @@ namespace PerformanceMonitor.Common
             "plan_correction",
             "pg_replication_slots",
             "pg_replication_stats",
+            /* A target with no logical replication subscription has nothing to store (#12144). */
+            "pg_subscription_stats",
         };
 
         /// <summary>True when a zero-row window is the normal answer for this collector's source (<see cref="ZeroIsNormalCollectorNames"/>, #5644).
