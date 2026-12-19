@@ -54,6 +54,7 @@ public static partial class PgTargetAdvice
         return rootFactKey switch
         {
             PgTargetFactKeys.PostureFsync or PgTargetFactKeys.PostureFullPageWrites or PgTargetFactKeys.PostureSynchronousCommit
+                or PgTargetFactKeys.PostureDataChecksums
                 => ComposePosture(rootFactKey, factsByKey),
             PgTargetFactKeys.CheckpointPressure or PgTargetFactKeys.WalVolumeShift or PgTargetFactKeys.ConfigMaxWalSize
                 => ComposeWrite(rootFactKey, factsByKey),
@@ -67,7 +68,7 @@ public static partial class PgTargetAdvice
                 => ComposeVacuum(rootFactKey, factsByKey),
             PgTargetFactKeys.TempSpill or PgTargetFactKeys.ConfigWorkMem or PgTargetFactKeys.LocalStorageLow
                 => ComposeTemp(rootFactKey, factsByKey),
-            PgTargetFactKeys.DeadlockRate or PgTargetFactKeys.Tps or PgTargetFactKeys.HitRatio
+            PgTargetFactKeys.DeadlockRate or PgTargetFactKeys.Tps or PgTargetFactKeys.HitRatio or PgTargetFactKeys.ChecksumFailures
                 => ComposeDatabase(rootFactKey, factsByKey),
             PgTargetFactKeys.CpuPercent
                 => ComposeCpu(rootFactKey, factsByKey),

@@ -13,6 +13,9 @@ using System.Net;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
+using Amazon.CloudWatch;
+using Amazon.CloudWatch.Model;
+using Amazon.RDS.Model;
 using Amazon.Runtime;
 using Microsoft.Extensions.Logging.Abstractions;
 using Npgsql;
@@ -42,6 +45,7 @@ public sealed class PgInstanceMetricsLiveTests
     private const string Collector = "pg_instance_metrics";
     private const string OtherCollector = "pg_cpu_utilization";
     private const string InstanceHost = "solo.abc123.us-east-1.rds.amazonaws.com";
+    private const string WriterHost = "shared.cluster-abc123.us-east-1.rds.amazonaws.com";
 
     private static string? ConnectionString => Environment.GetEnvironmentVariable("DARLING_TEST_PG");
 
@@ -151,6 +155,96 @@ public sealed class PgInstanceMetricsLiveTests
             Assert.Equal("bytes", signals[0].GetProperty("unit").GetString());
             Assert.Equal("solo", signals[0].GetProperty("source_id").GetString());
             Assert.True(signals[0].GetProperty("age_minutes").GetInt32() >= 0);
+        });
+    }
+
+    /// <summary>A CloudWatch client that answers by the dimensions asked, because a cluster's writer role, a member and a same-named instance are three different series.</summary>
+    private sealed class DimensionAwareCloudWatch : AmazonCloudWatchClient
+    {
+        public DimensionAwareCloudWatch() : base(new BasicAWSCredentials("a", "b"), Amazon.RegionEndpoint.USEast1) { }
+
+        /// <summary>The datapoint of a metric under one dimension name and value, as <c>Name=Value</c>.</summary>
+        public Dictionary<(string Metric, string Dimension), (DateTime At, double Value)> Series { get; } = [];
+
+        public List<GetMetricDataRequest> Requests { get; } = [];
+
+        public override Task<GetMetricDataResponse> GetMetricDataAsync(GetMetricDataRequest request, CancellationToken cancellationToken = default)
+        {
+            Requests.Add(request);
+
+            return Task.FromResult(new GetMetricDataResponse
+            {
+                MetricDataResults = request.MetricDataQueries.Select(query =>
+                {
+                    var asked = string.Join("+", query.MetricStat.Metric.Dimensions.Select(d => $"{d.Name}={d.Value}"));
+                    var found = Series.TryGetValue((query.MetricStat.Metric.MetricName, asked), out var point);
+
+                    return new MetricDataResult
+                    {
+                        Id = query.Id,
+                        Label = query.Label,
+                        Timestamps = found ? [point.At] : [],
+                        Values = found ? [point.Value] : [],
+                    };
+                }).ToList(),
+            });
+        }
+    }
+
+    /// <summary>
+    /// #12119: AWS keeps cluster and instance identifiers apart, so cluster <c>shared</c> can have a member instance named <c>shared</c> too.
+    /// The writer-role series and that member's would both be stored under source <c>shared</c>, and the newest-time dedupe and the signals
+    /// read would mix them. The member is not asked: a run stores the writer-role point under the cluster and the other member's under its
+    /// own name, a repeat adds nothing, and nothing is stored from the same-named member.
+    /// </summary>
+    [Fact]
+    public async Task AMemberNamedLikeTheCluster_IsNotAsked_SoItsPointsNeverShareTheClustersSourceId()
+    {
+        var cs = ConnectionString;
+        Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to a Postgres connection string to run the live instance metrics test.");
+
+        await WithStoreAsync(cs!, async (postgres, connection, ct) =>
+        {
+            await DarlingMcpTestData.ExecAsync(connection, ct, "UPDATE servers SET engine_kind = 'aurora-postgres' WHERE server_id = $1", ServerId);
+
+            var at = DarlingMcpTestData.TruncateToSeconds(DateTime.UtcNow.AddMinutes(-4));
+            var cloudWatch = new DimensionAwareCloudWatch();
+            cloudWatch.Series[("FreeLocalStorage", "DBClusterIdentifier=shared+Role=WRITER")] = (at, 900);
+            cloudWatch.Series[("FreeLocalStorage", "DBInstanceIdentifier=shared-a")] = (at, 50);
+            cloudWatch.Series[("FreeLocalStorage", "DBInstanceIdentifier=shared")] = (at, 777);
+
+            var rds = new PgInstanceClusterLiveTests.FakeRds
+            {
+                ClusterEndpoint = WriterHost,
+                Members =
+                [
+                    new DBClusterMember { DBInstanceIdentifier = "shared-a", IsClusterWriter = true },
+                    new DBClusterMember { DBInstanceIdentifier = "shared", IsClusterWriter = false },
+                ],
+            };
+
+            var ingestor = new RdsInstanceMetricsIngestor(
+                postgres,
+                cloudWatchClientFactory: _ => cloudWatch,
+                rdsClientFactory: _ => rds,
+                verifier: RdsEndpointVerifier.ForTests(enforce: true, loginProbe: (_, _) => Task.FromResult<string?>(null)));
+
+            await ingestor.IngestAsync(ServerId, ServerName, WriterHost, cancellationToken: ct);
+
+            /* The writer-role point is the cluster's, the other member's is its own, and the same-named member is not asked or stored. */
+            Assert.Equal(
+                ["shared|FreeLocalStorage=900", "shared-a|FreeLocalStorage=50"],
+                await StoredBySourceAsync(connection, ct));
+            Assert.DoesNotContain(
+                cloudWatch.Requests.SelectMany(r => r.MetricDataQueries),
+                q => q.MetricStat.Metric.Dimensions.Any(d => d.Name == "DBInstanceIdentifier" && d.Value == "shared"));
+            Assert.Contains(
+                cloudWatch.Requests.SelectMany(r => r.MetricDataQueries),
+                q => q.MetricStat.Metric.Dimensions.Any(d => d.Name == "DBInstanceIdentifier" && d.Value == "shared-a"));
+
+            /* The same datapoints again add no row. */
+            await ingestor.IngestAsync(ServerId, ServerName, WriterHost, cancellationToken: ct);
+            Assert.Equal(2, (await StoredBySourceAsync(connection, ct)).Length);
         });
     }
 
@@ -264,6 +358,22 @@ public sealed class PgInstanceMetricsLiveTests
         while (await reader.ReadAsync(ct))
         {
             stored.Add($"{reader.GetString(0)}={reader.GetDouble(1)}");
+        }
+
+        return stored.ToArray();
+    }
+
+    /// <summary>Each stored datapoint as <c>source|name=value</c>, so a second series under one source shows.</summary>
+    private static async Task<string[]> StoredBySourceAsync(NpgsqlConnection connection, CancellationToken ct)
+    {
+        using var command = new NpgsqlCommand(
+            "SELECT source_id, metric_name, metric_value FROM collect.pg_instance_metrics WHERE server_id = $1 ORDER BY source_id, metric_name, metric_time", connection);
+        command.Parameters.AddWithValue(ServerId);
+        var stored = new List<string>();
+        await using var reader = await command.ExecuteReaderAsync(ct);
+        while (await reader.ReadAsync(ct))
+        {
+            stored.Add($"{reader.GetString(0)}|{reader.GetString(1)}={reader.GetDouble(2)}");
         }
 
         return stored.ToArray();

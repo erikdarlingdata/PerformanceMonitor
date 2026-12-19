@@ -69,6 +69,11 @@ CREATE TABLE IF NOT EXISTS collect.pg_statement_fingerprint_hourly_state
     /// <summary>
     /// Builds one (server, hour): $1 server_id, $2 the hour start (naive UTC). Returns the rows inserted. The caller deletes the hour's rows
     /// first, in the same transaction. Hours are independent (the sums are of stored deltas), so no seed and no order are needed.
+    ///
+    /// <para>The stats rows are summed per (queryid, database, user) BEFORE the text join (#12121): a statement has one stats row per collection
+    /// cycle, so joining first probed the text table's primary key once per row (about a thousand probes for a hundred groups). The inner sum
+    /// is exact (every column is bigint), the own-statement test needs only the user and database that the inner grouping keeps, and the outer
+    /// sum over the per-statement sums returns what the sum over the rows returned, including two queryids that share one fingerprint.</para>
     /// </summary>
     public const string BuildHourSql = $"""
         WITH ins AS (
@@ -76,12 +81,17 @@ CREATE TABLE IF NOT EXISTS collect.pg_statement_fingerprint_hourly_state
                 (server_id, hour_start, statement_fingerprint, database_id, database_name, calls, total_exec_time_ms, rows_returned)
             SELECT $1::integer, $2::timestamp, t.statement_fingerprint, s.database_id, max(s.database_name),
                    sum(s.delta_calls), coalesce(sum(s.delta_total_exec_time_ms), 0), coalesce(sum(s.delta_rows), 0)
-            FROM collect.pg_statement_stats AS s
-            LEFT JOIN collect.pg_statement_text AS t ON t.server_id = s.server_id AND t.queryid = s.queryid
-            WHERE s.server_id = $1::integer
-            AND   s.collection_time >= $2::timestamp AND s.collection_time < $2::timestamp + interval '1 hour'
-            AND   s.delta_calls > 0
-            AND   {NotServiceStatementSql}
+            FROM (
+                SELECT x.queryid, x.database_id, x.user_id, max(x.database_name) AS database_name,
+                       sum(x.delta_calls) AS delta_calls, sum(x.delta_total_exec_time_ms) AS delta_total_exec_time_ms, sum(x.delta_rows) AS delta_rows
+                FROM collect.pg_statement_stats AS x
+                WHERE x.server_id = $1::integer
+                AND   x.collection_time >= $2::timestamp AND x.collection_time < $2::timestamp + interval '1 hour'
+                AND   x.delta_calls > 0
+                GROUP BY x.queryid, x.database_id, x.user_id
+            ) AS s
+            LEFT JOIN collect.pg_statement_text AS t ON t.server_id = $1::integer AND t.queryid = s.queryid
+            WHERE {NotServiceStatementSql}
             GROUP BY t.statement_fingerprint, s.database_id
             RETURNING 1)
         SELECT count(*) FROM ins;
