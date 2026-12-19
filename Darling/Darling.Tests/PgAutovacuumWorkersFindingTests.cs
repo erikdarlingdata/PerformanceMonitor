@@ -22,7 +22,7 @@ using Xunit;
 
 namespace Darling.Tests;
 
-/* Own scratch database through ScratchPostgres, never another test's rows, so deliberately NOT [Collection("live-postgres")]. */
+/* #1776 own-store: the live facts mint their own scratch database through ScratchPostgres and never touch another test's rows, so deliberately NOT [Collection("live-postgres")]. */
 
 /// <summary>
 /// #12132: <c>PG_AUTOVACUUM_WORKERS_SATURATED</c> and <c>PG_AUTOVACUUM_LONG_RUN</c> through the fact collector over rows seeded in the collector's own shape
