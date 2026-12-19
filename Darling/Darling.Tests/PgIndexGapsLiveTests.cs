@@ -122,6 +122,42 @@ CREATE TABLE public.part_t_2 PARTITION OF public.part_t FOR VALUES FROM ('2026-0
         Assert.Equal("part_t", gap.TableName);
     }
 
+    /// <summary>
+    /// #12137 review: two identical indexes on a partitioned parent are reported once, for the parent. Each partition's own copy is owned by the parent's index, so a DROP INDEX on it fails.
+    /// PostgreSQL refuses CONCURRENTLY on a partitioned index and on a partitioned table, so neither printed fix carries it.
+    /// </summary>
+    [Fact]
+    public async Task APartitionedParentsTwinIndexes_AreReportedOnceForTheParent_AndNeitherPrintedFixIsConcurrent()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(RequireLivePostgres(), ct, plainPostgres: true);
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        Assert.SkipWhen(connection.PostgreSqlVersion.Major < 12, "A foreign key from a partitioned table needs PostgreSQL 12.");
+
+        await DarlingMcpTestData.ExecAsync(connection, ct, @"
+CREATE TABLE public.pk_t (id int PRIMARY KEY);
+CREATE TABLE public.part_t (id int, pid int REFERENCES public.pk_t (id), d date) PARTITION BY RANGE (d);
+CREATE TABLE public.part_t_1 PARTITION OF public.part_t FOR VALUES FROM ('2026-01-01') TO ('2026-02-01');
+CREATE TABLE public.part_t_2 PARTITION OF public.part_t FOR VALUES FROM ('2026-02-01') TO ('2026-03-01');
+CREATE INDEX ix_part_d1 ON public.part_t (d);
+CREATE INDEX ix_part_d2 ON public.part_t (d);");
+
+        var rows = await CollectAsync(connection, ct);
+
+        var dup = Assert.Single(rows, r => r.Kind == PgIndexGapsCollector.KindDuplicate);
+        Assert.Equal(("part_t", "ix_part_d2", "ix_part_d1", true), (dup.TableName, dup.IndexName, dup.CoveringIndexName, dup.IsPartitioned));
+        Assert.DoesNotContain(rows, r => r.TableName is "part_t_1" or "part_t_2");
+        var fk = Assert.Single(rows, r => r.Kind == PgIndexGapsCollector.KindForeignKey);
+        Assert.Equal(("part_t", true), (fk.TableName, fk.IsPartitioned));
+
+        DarlingPgIndexGapsReader.PgIndexGapRow Stored(PgIndexGapsCollector.Row r) => new(
+            r.DatabaseName, r.SchemaName, r.TableName, r.Kind, r.IndexName, r.CoveringIndexName, r.IndexColumns, r.CoveringColumns, r.ConstraintName, r.ReferencedSchema, r.ReferencedTable,
+            r.IndexBytes, r.CoveringBytes, r.TableBytes, r.IndexIsUnique, r.IndexBacksConstraint, r.Droppable, DateTime.UtcNow, null, null, null, null, null, r.IsPartitioned);
+        Assert.Equal("DROP INDEX public.ix_part_d2;", DarlingPgIndexGapsReader.FixStatement(Stored(dup)));
+        Assert.Equal("CREATE INDEX ON public.part_t (pid);", DarlingPgIndexGapsReader.FixStatement(Stored(fk)));
+    }
+
     [Fact]
     public async Task TheRead_ListsTheNewestCapture_WithTheUsageScansOfBothIndexes_AndAnEmptyStoreWithNoRunAnswersUnavailable()
     {

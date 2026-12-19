@@ -49,6 +49,7 @@ public sealed class PgIndexGapsCollector : PostgresCollectorDefinitionBase<PgInd
     /// <param name="IndexColumns">The key columns of <paramref name="IndexName"/>, or the referencing columns of a foreign key, as PostgreSQL prints them.</param>
     /// <param name="TableBytes">The heap size of the table the index or foreign key is on, so the read can rank by what a scan or a write costs.</param>
     /// <param name="Droppable">False when the redundant index backs a constraint or is the replica identity. NULL for a foreign key.</param>
+    /// <param name="IsPartitioned">True when the redundant index is a partitioned index (relkind I) or the foreign key's table is partitioned. PostgreSQL refuses CONCURRENTLY on both, so the printed fix leaves it out (#12137).</param>
     public readonly record struct Row(
         string? DatabaseName,
         string? SchemaName,
@@ -66,16 +67,20 @@ public sealed class PgIndexGapsCollector : PostgresCollectorDefinitionBase<PgInd
         long? TableBytes,
         bool? IndexIsUnique,
         bool? IndexBacksConstraint,
-        bool? Droppable);
+        bool? Droppable,
+        bool? IsPartitioned);
 
     /* {keyAtts}: indnkeyatts is the key column count and indnatts adds the INCLUDE columns, PostgreSQL 11 and later. Before 11 an index has no INCLUDE columns, so indnatts is the key count.
        {rootOnly}: conparentid, PostgreSQL 11 and later, is non-zero on the clone of a partitioned parent's foreign key.
        The key vectors go through string_to_array on their text form because int2vector arrays start at subscript 0 and a slice of one is off by one.
-       Expressions and predicates compare as pg_get_expr text, which carries no parse locations. Temporary tables of another session and system schemas are skipped. */
+       Expressions and predicates compare as pg_get_expr text, which carries no parse locations. Temporary tables of another session and system schemas are skipped.
+       {attached}: relispartition, PostgreSQL 10 and later, is true for the copy of a partitioned parent's index that sits on a partition. It owns that copy, so DROP INDEX on it fails: it stays in idx as a keeper
+       and as the covering side (a standalone twin of it is a real duplicate), and is never the redundant index. The parent's partitioned index (relkind I) is the one reported, and CONCURRENTLY is refused on it (#12137). */
     internal static string BuildQueryText(int postgresMajorVersion)
     {
         var keyAtts = postgresMajorVersion >= 11 ? "i.indnkeyatts::int" : "i.indnatts::int";
         var rootOnly = postgresMajorVersion >= 11 ? "AND con.conparentid = 0" : "";
+        var attached = postgresMajorVersion >= 10 ? "ic.relispartition" : "false";
         return $@"
 WITH idx AS
 (
@@ -97,6 +102,8 @@ WITH idx AS
         i.indisreplident                                                             AS is_replica_identity,
         pg_catalog.pg_get_expr(i.indpred, i.indrelid)                                AS pred,
         pg_catalog.pg_get_expr(i.indexprs, i.indrelid)                               AS exprs,
+        {attached}                                                                   AS is_attached,
+        (ic.relkind = 'I')                                                           AS is_partitioned,
         EXISTS (SELECT 1 FROM pg_catalog.pg_constraint AS con WHERE con.conindid = i.indexrelid) AS backs_constraint,
         pg_catalog.pg_relation_size(i.indexrelid)                                    AS index_bytes,
         pg_catalog.pg_relation_size(i.indrelid)                                      AS table_bytes
@@ -122,7 +129,7 @@ ranked AS
     FROM idx AS x
     WINDOW w AS (PARTITION BY x.indrelid, x.method, x.nkey, x.all_cols, x.key_classes, x.key_collations, x.key_options,
                               coalesce(x.pred, ''), coalesce(x.exprs, '')
-                 ORDER BY (x.backs_constraint::int * 4 + x.is_replica_identity::int * 2 + x.is_unique::int) DESC, x.index_name ASC
+                 ORDER BY (x.is_attached::int * 8 + x.backs_constraint::int * 4 + x.is_replica_identity::int * 2 + x.is_unique::int) DESC, x.index_name ASC
                  ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING)
 ),
 findings AS
@@ -132,6 +139,7 @@ findings AS
     JOIN idx AS k
       ON k.indexrelid = d.keeper_oid
     WHERE d.rn > 1
+    AND   NOT d.is_attached
     UNION ALL
     SELECT 'overlapping_index'::text, a.indexrelid, b.indexrelid
     FROM idx AS a
@@ -151,7 +159,8 @@ findings AS
         ORDER BY c.nkey, c.index_name
         LIMIT 1
     ) AS b
-    WHERE a.method = 'btree'
+    WHERE NOT a.is_attached
+    AND   a.method = 'btree'
     AND   a.pred IS NULL
     AND   a.exprs IS NULL
     AND   NOT a.is_unique
@@ -176,7 +185,8 @@ SELECT
     r.table_bytes,
     r.is_unique                                                                      AS index_is_unique,
     r.backs_constraint                                                               AS index_backs_constraint,
-    NOT (r.backs_constraint OR r.is_replica_identity)                                AS droppable
+    NOT (r.backs_constraint OR r.is_replica_identity)                                AS droppable,
+    r.is_partitioned
 FROM findings AS f
 JOIN idx AS r
   ON r.indexrelid = f.red_oid
@@ -203,7 +213,8 @@ SELECT
     pg_catalog.pg_relation_size(con.conrelid),
     NULL::boolean,
     NULL::boolean,
-    NULL::boolean
+    NULL::boolean,
+    (t.relkind = 'p')
 FROM pg_catalog.pg_constraint AS con
 JOIN pg_catalog.pg_class AS t
   ON t.oid = con.conrelid
@@ -270,6 +281,7 @@ ORDER BY 2, 3, 4, 5, 9";
         new CollectorColumn("index_is_unique", CollectorColumnType.Boolean),
         new CollectorColumn("index_backs_constraint", CollectorColumnType.Boolean),
         new CollectorColumn("droppable", CollectorColumnType.Boolean),
+        new CollectorColumn("is_partitioned", CollectorColumnType.Boolean),
     };
 
     public override async ValueTask<List<Row>> ReadAsync(DbDataReader reader, CollectorContext context, CancellationToken cancellationToken)
@@ -281,7 +293,7 @@ ORDER BY 2, 3, 4, 5, 9";
             string? S(int i) => reader.IsDBNull(i) ? null : reader.GetString(i);
             long? L(int i) => reader.IsDBNull(i) ? null : reader.GetInt64(i);
             bool? B(int i) => reader.IsDBNull(i) ? null : reader.GetBoolean(i);
-            rows.Add(new Row(S(0), S(1), S(2), S(3), S(4), S(5), S(6), S(7), S(8), S(9), S(10), L(11), L(12), L(13), B(14), B(15), B(16)));
+            rows.Add(new Row(S(0), S(1), S(2), S(3), S(4), S(5), S(6), S(7), S(8), S(9), S(10), L(11), L(12), L(13), B(14), B(15), B(16), B(17)));
         }
 
         return rows;
@@ -307,6 +319,7 @@ ORDER BY 2, 3, 4, 5, 9";
             .Value(row.TableBytes)
             .Value(row.IndexIsUnique)
             .Value(row.IndexBacksConstraint)
-            .Value(row.Droppable);
+            .Value(row.Droppable)
+            .Value(row.IsPartitioned);
     }
 }

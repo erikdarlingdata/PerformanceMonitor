@@ -90,6 +90,7 @@ public static class PgIndexGapsFinding
             {
                 [PgTargetAdvice.IndexGapIndexBytesKey] = x.Row.IndexBytes ?? 0,
                 [PgTargetAdvice.IndexGapOverlappingKey] = x.Row.Kind == PgIndexGapsCollector.KindOverlapping ? 1 : 0,
+                [PgTargetAdvice.IndexGapPartitionedKey] = x.Row.IsPartitioned == true ? 1 : 0,
             };
             if (x.Row.CoveringBytes is { } cb)
                 f[PgTargetAdvice.IndexGapCoveringBytesKey] = cb;
@@ -158,7 +159,11 @@ public static class PgIndexGapsFinding
 
         Dictionary<string, double> Figures((DarlingPgIndexGapsReader.PgIndexGapRow Row, double? Churn, LockWait? Wait, double Score) x)
         {
-            var f = new Dictionary<string, double>(StringComparer.Ordinal) { [PgTargetAdvice.IndexGapTableBytesKey] = x.Row.TableBytes ?? 0 };
+            var f = new Dictionary<string, double>(StringComparer.Ordinal)
+            {
+                [PgTargetAdvice.IndexGapTableBytesKey] = x.Row.TableBytes ?? 0,
+                [PgTargetAdvice.IndexGapPartitionedKey] = x.Row.IsPartitioned == true ? 1 : 0,
+            };
             if (x.Churn is { } c)
                 f[PgTargetAdvice.IndexGapParentChurnKey] = Math.Round(c, 0);
             if (x.Wait is { Captures: > 0 } w)

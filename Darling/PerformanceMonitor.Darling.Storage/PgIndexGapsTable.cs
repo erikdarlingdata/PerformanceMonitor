@@ -43,7 +43,8 @@ CREATE TABLE IF NOT EXISTS collect.pg_index_gaps (
     table_bytes bigint,
     index_is_unique boolean,
     index_backs_constraint boolean,
-    droppable boolean
+    droppable boolean,
+    is_partitioned boolean
 );
 
 CREATE INDEX IF NOT EXISTS idx_pg_index_gaps_time

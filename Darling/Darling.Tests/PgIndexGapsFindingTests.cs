@@ -132,6 +132,23 @@ public sealed class PgIndexGapsFindingTests
         Assert.Contains(PgTargetToolRecommendations.GetForKey(PgTargetFactKeys.FkWithoutIndex)!, r => r.Tool == "get_pg_index_gaps");
     }
 
+    /// <summary>#12137 review: PostgreSQL refuses CONCURRENTLY on a partitioned index and on a partitioned table, so the advice prints the plain statement and says it locks the parent.</summary>
+    [Fact]
+    public void ThePartitionedAdvice_PrintsNoConcurrentStatement_AndSaysItLocksTheParent()
+    {
+        var dup = PgIndexGapsFinding.DuplicateFact([Dup("ix_unused", "ix_keeper", 300 * Mb, 0) with { IsPartitioned = true }], NoRates, s_now, 7)!;
+        var dupAdvice = PgTargetAdvice.Compose(dup.Key, Lookup(dup))!;
+        Assert.Contains("In app: DROP INDEX public.ix_unused;", dupAdvice.Remediation);
+        Assert.DoesNotContain("DROP INDEX CONCURRENTLY public.ix_unused", dupAdvice.Remediation);
+        Assert.Contains("ACCESS EXCLUSIVE lock on the parent table", dupAdvice.Remediation);
+
+        var fk = PgIndexGapsFinding.ForeignKeyFact([Fk("orders", "customers", 5000 * Mb) with { IsPartitioned = true }], NoRates, NoLocks, 7)!;
+        var fkAdvice = PgTargetAdvice.Compose(fk.Key, Lookup(fk))!;
+        Assert.Contains("In app: CREATE INDEX ON public.orders (customer_id);", fkAdvice.Remediation);
+        Assert.DoesNotContain("CREATE INDEX CONCURRENTLY ON public.orders", fkAdvice.Remediation);
+        Assert.Contains("blocks writes to the parent table", fkAdvice.Remediation);
+    }
+
     private static async Task ExecAsync(NpgsqlConnection connection, CancellationToken ct, string sql, params object?[] args)
     {
         await using var cmd = new NpgsqlCommand(sql, connection);

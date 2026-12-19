@@ -267,6 +267,8 @@ public static partial class PgTargetAdvice
     public const string IndexGapWritesPerDayKey = "writes_per_day";
     public const string IndexGapStatsResetDaysKey = "stats_reset_age_days";
     public const string IndexGapOverlappingKey = "overlapping";
+    /// <summary>1 when the index is a partitioned index or the foreign key's table is partitioned: PostgreSQL refuses CONCURRENTLY there, so the advice prints the plain statement (#12137).</summary>
+    public const string IndexGapPartitionedKey = "partitioned";
     public const string IndexGapReclaimableBytesKey = "reclaimable_bytes";
     public const string IndexGapTableBytesKey = "table_bytes";
     public const string IndexGapParentChurnKey = "parent_churn_per_day";
@@ -311,6 +313,7 @@ public static partial class PgTargetAdvice
 
         var described = new List<string>();
         var actions = new List<string>();
+        var anyPartitioned = false;
         if (fact is not null)
         {
             foreach (var o in fact.Ranked)
@@ -335,7 +338,9 @@ public static partial class PgTargetAdvice
                 if (scans is 0)
                 {
                     var young = age is { } ya && ya < 7 ? $" The statistics were reset only {FmtDaysAgo(ya)}, so confirm a full business cycle has run since before you rely on the zero." : string.Empty;
-                    actions.Add($"{(string.IsNullOrEmpty(o.DatabaseName) ? string.Empty : $"In {o.DatabaseName}: ")}DROP INDEX CONCURRENTLY {target};{young}");
+                    var partitioned = Figure(o, IndexGapPartitionedKey) is >= 1;
+                    anyPartitioned |= partitioned;
+                    actions.Add($"{(string.IsNullOrEmpty(o.DatabaseName) ? string.Empty : $"In {o.DatabaseName}: ")}DROP INDEX {(partitioned ? string.Empty : "CONCURRENTLY ")}{target};{young}");
                 }
                 else if (scans is > 0)
                 {
@@ -365,7 +370,9 @@ public static partial class PgTargetAdvice
             Remediation:
                 (actions.Count > 0 ? string.Join(" ", actions) + " " : string.Empty) +
                 "DROP INDEX CONCURRENTLY takes no lock that blocks reads or writes but waits for transactions that hold the table open, cannot run inside a transaction block, and cannot be undone except by rebuilding the index, " +
-                "which scans the whole table. Counter-objective: a query that used the dropped index runs on the one that covers it, and a plan that depended on the narrower index's size can change.");
+                "which scans the whole table." +
+                (anyPartitioned ? " A partitioned index cannot be dropped CONCURRENTLY, so its DROP INDEX is the plain form: it takes an ACCESS EXCLUSIVE lock on the parent table and every partition until it finishes, and drops the index on every partition with it." : string.Empty) +
+                " Counter-objective: a query that used the dropped index runs on the one that covers it, and a plan that depended on the narrower index's size can change.");
     }
 
     /// <summary><c>schema.index ON table COVERED BY covering</c> into its three parts; a name that does not carry the separators comes back whole.</summary>
@@ -401,6 +408,7 @@ public static partial class PgTargetAdvice
 
         var described = new List<string>();
         var creates = new List<string>();
+        var anyPartitioned = false;
         if (fact is not null)
         {
             foreach (var o in fact.Ranked)
@@ -418,7 +426,11 @@ public static partial class PgTargetAdvice
 
                 var (table, columns) = SplitForeignKey(o.ObjectName);
                 if (columns.Length > 0)
-                    creates.Add($"{(string.IsNullOrEmpty(o.DatabaseName) ? string.Empty : $"In {o.DatabaseName}: ")}CREATE INDEX CONCURRENTLY ON {QuoteQualified(table)} ({columns});");
+                {
+                    var partitioned = Figure(o, IndexGapPartitionedKey) is >= 1;
+                    anyPartitioned |= partitioned;
+                    creates.Add($"{(string.IsNullOrEmpty(o.DatabaseName) ? string.Empty : $"In {o.DatabaseName}: ")}CREATE INDEX {(partitioned ? string.Empty : "CONCURRENTLY ")}ON {QuoteQualified(table)} ({columns});");
+                }
             }
         }
 
@@ -436,7 +448,9 @@ public static partial class PgTargetAdvice
             Remediation:
                 (creates.Count > 0 ? string.Join(" ", creates) + " " : string.Empty) +
                 "The columns are in the foreign key's own order, which the lookup reads left to right. CREATE INDEX CONCURRENTLY does not block writes but scans the table twice, cannot run inside a transaction block, " +
-                "and leaves an invalid index that has to be dropped if it fails. Counter-objective: the new index costs a write on every INSERT and UPDATE of those columns on the referencing table and holds disk, so skip it " +
+                "and leaves an invalid index that has to be dropped if it fails." +
+                (anyPartitioned ? " PostgreSQL refuses CONCURRENTLY on a partitioned table, so that CREATE INDEX is the plain form: it blocks writes to the parent table and every partition while it builds. To avoid that, CREATE INDEX ON ONLY the parent, then CREATE INDEX CONCURRENTLY on each partition and ATTACH it." : string.Empty) +
+                " Counter-objective: the new index costs a write on every INSERT and UPDATE of those columns on the referencing table and holds disk, so skip it " +
                 "for a foreign key whose parent rows are never deleted or re-keyed and whose referencing table is small.");
     }
 

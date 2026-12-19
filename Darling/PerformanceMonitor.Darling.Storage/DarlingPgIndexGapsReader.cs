@@ -31,7 +31,8 @@ public static class DarlingPgIndexGapsReader
         string? ConstraintName, string? ReferencedSchema, string? ReferencedTable,
         long? IndexBytes, long? CoveringBytes, long? TableBytes,
         bool? IndexIsUnique, bool? IndexBacksConstraint, bool? Droppable,
-        DateTime CapturedAt, long? Scans, DateTime? LastScan, long? CoveringScans, DateTime? CoveringLastScan, DateTime? StatsReset);
+        DateTime CapturedAt, long? Scans, DateTime? LastScan, long? CoveringScans, DateTime? CoveringLastScan, DateTime? StatsReset,
+        bool? IsPartitioned = null);
 
     /* The newest capture of the SERVER in the window is one collection time for every database of a run, so a database dropped or left out of collection, and an index that was dropped
        since, is not reported from an older run for the rest of the window (the same rule as the sequence read, #12118). The usage CTE takes the newest usage row per index in the window
@@ -53,7 +54,7 @@ public static class DarlingPgIndexGapsReader
         SELECT g.database_name, g.schema_name, g.table_name, g.kind, g.index_name, g.covering_index_name, g.index_columns, g.covering_columns,
                g.constraint_name, g.referenced_schema, g.referenced_table, g.index_bytes, g.covering_bytes, g.table_bytes,
                g.index_is_unique, g.index_backs_constraint, g.droppable, g.collection_time,
-               u.index_scans, u.last_scan, c.index_scans, c.last_scan, u.stats_reset
+               u.index_scans, u.last_scan, c.index_scans, c.last_scan, u.stats_reset, g.is_partitioned
         FROM pg_index_gaps AS g
         JOIN latest AS l ON g.collection_time = l.t
         LEFT JOIN usage AS u
@@ -93,7 +94,7 @@ public static class DarlingPgIndexGapsReader
                 S(0), S(1), S(2), S(3), S(4), S(5), S(6), S(7), S(8), S(9), S(10),
                 L(11), L(12), L(13), B(14), B(15), B(16),
                 DateTime.SpecifyKind(reader.GetDateTime(17), DateTimeKind.Utc),
-                L(18), T(19), L(20), T(21), T(22)));
+                L(18), T(19), L(20), T(21), T(22), B(23)));
         }
 
         return rows;
@@ -109,10 +110,14 @@ public static class DarlingPgIndexGapsReader
 
     /// <summary>
     /// The statement a DBA could run for a finding: <c>CREATE INDEX CONCURRENTLY</c> on the foreign key columns (stored quoted and in key order), or <c>DROP INDEX CONCURRENTLY</c> for an index the
-    /// collector marked droppable. Null for an index that backs a constraint or is the replica identity, which is never suggested for a drop. A suggestion only, never run by Darling.
+    /// collector marked droppable. PostgreSQL refuses CONCURRENTLY for a partitioned table's index and for a partitioned index, so those print the plain statement, which locks the parent table
+    /// (#12137). Null for an index that backs a constraint or is the replica identity, which is never suggested for a drop. A suggestion only, never run by Darling.
     /// </summary>
-    public static string? FixStatement(PgIndexGapRow r) =>
-        r.Kind == PgIndexGapsCollector.KindForeignKey
-            ? $"CREATE INDEX CONCURRENTLY ON {QuoteIdentifier(r.SchemaName)}.{QuoteIdentifier(r.TableName)} ({r.IndexColumns});"
-            : r.Droppable == true ? $"DROP INDEX CONCURRENTLY {QuoteIdentifier(r.SchemaName)}.{QuoteIdentifier(r.IndexName)};" : null;
+    public static string? FixStatement(PgIndexGapRow r)
+    {
+        var concurrently = r.IsPartitioned == true ? "" : "CONCURRENTLY ";
+        return r.Kind == PgIndexGapsCollector.KindForeignKey
+            ? $"CREATE INDEX {concurrently}ON {QuoteIdentifier(r.SchemaName)}.{QuoteIdentifier(r.TableName)} ({r.IndexColumns});"
+            : r.Droppable == true ? $"DROP INDEX {concurrently}{QuoteIdentifier(r.SchemaName)}.{QuoteIdentifier(r.IndexName)};" : null;
+    }
 }
