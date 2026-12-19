@@ -426,8 +426,8 @@ public static partial class PgTargetAdvice
         var size = fact is null ? "a large shared_buffers" : $"shared_buffers of {KnobMb(fact.Value)}";
         var needed = fact?.Metadata.GetValueOrDefault("huge_pages_needed") ?? 0;
         var sizing = needed > 0
-            ? $"The server reports it needs {needed.ToString("#,0", CultureInfo.InvariantCulture)} huge pages (shared_memory_size_in_huge_pages), so set vm.nr_hugepages to at least that, with a little headroom, as root with sysctl and in sysctl.conf so it survives a reboot. "
-            : "Read shared_memory_size_in_huge_pages (PostgreSQL 15 and later) or work out the shared memory size divided by the huge page size, and set vm.nr_hugepages to at least that, with a little headroom, as root with sysctl and in sysctl.conf so it survives a reboot. ";
+            ? $"The server reports it needs {needed.ToString("#,0", CultureInfo.InvariantCulture)} huge pages (shared_memory_size_in_huge_pages). On Linux, set vm.nr_hugepages to at least that, with a little headroom, as root with sysctl and in sysctl.conf so it survives a reboot, and confirm with `grep Huge /proc/meminfo`. "
+            : "Read shared_memory_size_in_huge_pages (PostgreSQL 15 and later) or work out the shared memory size divided by the huge page size. On Linux, set vm.nr_hugepages to at least that, with a little headroom, as root with sysctl and in sysctl.conf so it survives a reboot, and confirm with `grep Huge /proc/meminfo`. ";
 
         return new AdviceBlock(
             Headline: fact is null ? "Huge pages are off with a large shared_buffers" : $"Huge pages are off with {size}",
@@ -440,8 +440,10 @@ public static partial class PgTargetAdvice
                 sizing +
                 "Then set `huge_pages = try` (the server falls back to ordinary pages when none are reserved) or `huge_pages = on` in postgresql.conf. " +
                 "The setting only takes effect at server start, so it needs a restart. " +
-                "Counter-objective: with `huge_pages = on` the server refuses to start when the reserved pages are not enough, so reserve first and confirm with " +
-                "`grep Huge /proc/meminfo`, or use `try` until the reservation is proven. Reserved huge pages are taken from the host whether or not the server uses them, " +
+                "On Windows, grant the PostgreSQL service account the \"Lock pages in memory\" user right (secpol.msc, Local Policies, User Rights Assignment), then restart. " +
+                "On a managed service (RDS, Azure, Cloud SQL), set huge_pages in the service's parameter group if the service exposes it, because there is no host access. " +
+                "Counter-objective: with `huge_pages = on` the server refuses to start when the reserved pages are not enough, so reserve first, or use `try` until the reservation is proven. " +
+                "Reserved huge pages are taken from the host whether or not the server uses them, " +
                 "and a restart drops every connection and empties shared_buffers.");
     }
 
