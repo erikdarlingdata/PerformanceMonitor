@@ -75,6 +75,15 @@ internal static class PgTargetToolRecommendations
             new("get_pg_replication_stats", "The primary's view of the same standby, which keeps reading streaming while a paused replay applies nothing"),
             new("get_pg_server_config", "max_standby_streaming_delay and hot_standby_feedback, which decide how long replay waits for a query and whether it cancels it"),
         ],
+        [PgTargetFactKeys.StandbyConflicts] =
+        [
+            new("get_pg_server_config", "hot_standby_feedback, max_standby_streaming_delay and max_standby_archive_delay on the standby, which decide whether replay cancels a query or waits for it"),
+        ],
+        [PgTargetFactKeys.SyncStandbyMissing] =
+        [
+            new("get_pg_replication_stats", "Each connected standby with its sync_state, to see which named standby is missing"),
+            new("get_pg_server_config", "synchronous_standby_names and synchronous_commit as configured"),
+        ],
         [PgTargetFactKeys.JitShare] =
         [
             new("get_pg_top_queries", "jit_time_ms and jit_pct_of_exec_time for each statement in the window, to see which ones compile"),

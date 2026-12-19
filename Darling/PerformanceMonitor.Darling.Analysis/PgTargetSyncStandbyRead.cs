@@ -1,0 +1,254 @@
+/*
+ * Copyright (c) 2026 Erik Darling, Darling Data LLC
+ *
+ * This file is part of the SQL Server Performance Monitor.
+ *
+ * Licensed under the MIT License. See LICENSE file in the project root for full license information.
+ */
+
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.Text.RegularExpressions;
+using System.Threading.Tasks;
+using Microsoft.Extensions.Logging;
+using Npgsql;
+using PerformanceMonitor.Analysis;
+
+namespace PerformanceMonitor.Darling.Analysis;
+
+/// <summary>
+/// #12188: decides whether <c>synchronous_standby_names</c> requires more synchronous or quorum standbys than the newest stored <c>pg_stat_replication</c> sample shows
+/// connected. When it does, every commit on the primary waits for a standby that is not there.
+/// </summary>
+public static class SyncStandbyFinding
+{
+    /// <summary>How the setting reads.</summary>
+    public enum SettingKind
+    {
+        /// <summary>Empty: synchronous replication is off.</summary>
+        Off,
+        /// <summary>A form the parser knows, with <see cref="ParsedSetting.Required"/> standbys needed.</summary>
+        Required,
+        /// <summary>Text that is none of the documented forms. Never read as off.</summary>
+        Unparseable,
+    }
+
+    /// <param name="Required">How many standbys must confirm a commit: <c>n</c> of <c>FIRST n</c> or <c>ANY n</c>, 1 for a bare list or <c>*</c>. 0 unless <paramref name="Kind"/> is Required.</param>
+    /// <param name="Any">True for <c>ANY n</c> (quorum). False for <c>FIRST n</c>, the bare list and <c>*</c>.</param>
+    public sealed record ParsedSetting(SettingKind Kind, int Required, bool Any);
+
+    /// <summary>What the check concluded. Only <see cref="Fires"/> becomes a fact. The two not-stored statuses and <see cref="Unparseable"/> are answers of their own and never read as clear.</summary>
+    public enum Status
+    {
+        Fires,
+        Clear,
+        Off,
+        SettingNotStored,
+        SampleNotStored,
+        Unparseable,
+    }
+
+    public sealed record Verdict(Status Status, int Required, int? Connected, bool Any, string? Setting)
+    {
+        /// <summary>How many required standbys are not connected. 0 unless the status is <see cref="Status.Fires"/>.</summary>
+        public int Missing => Status == Status.Fires && Connected is { } connected ? Required - connected : 0;
+    }
+
+    /* num_sync ( names ), optionally after FIRST or ANY. The names are not split by the pattern: they may be double-quoted and hold commas or parentheses. */
+    private static readonly Regex s_numbered = new(
+        @"^\s*(?:(?<mode>FIRST|ANY)\s+)?(?<n>\d+)\s*\((?<list>.*)\)\s*$",
+        RegexOptions.IgnoreCase | RegexOptions.Singleline | RegexOptions.CultureInvariant);
+
+    /// <summary>
+    /// Reads <c>synchronous_standby_names</c>: <c>FIRST n (a, b)</c> and <c>n (a, b)</c> (the same), <c>ANY n (a, b)</c>, a bare list <c>a, b</c> (FIRST 1), <c>*</c> (FIRST 1
+    /// of any standby) and the empty string (off). A name may be double-quoted. A count of 0, a missing name or an unbalanced quote is <see cref="SettingKind.Unparseable"/>.
+    /// </summary>
+    public static ParsedSetting Parse(string? setting)
+    {
+        if (string.IsNullOrWhiteSpace(setting))
+            return new ParsedSetting(SettingKind.Off, 0, false);
+
+        var numbered = s_numbered.Match(setting);
+        if (numbered.Success)
+        {
+            if (!int.TryParse(numbered.Groups["n"].Value, NumberStyles.None, CultureInfo.InvariantCulture, out var n) || n < 1 || !ValidList(numbered.Groups["list"].Value))
+                return new ParsedSetting(SettingKind.Unparseable, 0, false);
+            var any = string.Equals(numbered.Groups["mode"].Value, "ANY", StringComparison.OrdinalIgnoreCase);
+            return new ParsedSetting(SettingKind.Required, n, any);
+        }
+
+        /* No count: a bare list, which PostgreSQL reads as FIRST 1. */
+        return ValidList(setting)
+            ? new ParsedSetting(SettingKind.Required, 1, false)
+            : new ParsedSetting(SettingKind.Unparseable, 0, false);
+    }
+
+    /// <summary>True when <paramref name="list"/> is one or more comma-separated names, each a bare word, <c>*</c> or a double-quoted string (<c>""</c> inside it is a quote).</summary>
+    private static bool ValidList(string list)
+    {
+        var names = 0;
+        var inQuote = false;
+        var current = new System.Text.StringBuilder();
+        for (var i = 0; i <= list.Length; i++)
+        {
+            var c = i < list.Length ? list[i] : ',';
+            if (c == '"')
+            {
+                inQuote = !inQuote;
+                current.Append(c);
+            }
+            else if (c == ',' && !inQuote)
+            {
+                if (current.ToString().Trim().Length == 0)
+                    return false;
+                names++;
+                current.Clear();
+            }
+            else if (!inQuote && (c == '(' || c == ')'))
+            {
+                return false;
+            }
+            else
+            {
+                current.Append(c);
+            }
+        }
+
+        return !inQuote && names > 0;
+    }
+
+    /// <summary>
+    /// The verdict from the setting's stored text (<c>null</c> when no snapshot holds it) and the number of connected standbys whose <c>sync_state</c> is <c>sync</c> or
+    /// <c>quorum</c> in the newest sample (<c>null</c> when no sample is stored). Order matters: a setting that is off needs no sample, and a missing sample is never read as zero.
+    /// </summary>
+    public static Verdict Decide(string? settingText, int? connectedSyncOrQuorum)
+    {
+        if (settingText is null)
+            return new Verdict(Status.SettingNotStored, 0, connectedSyncOrQuorum, false, null);
+
+        var parsed = Parse(settingText);
+        if (parsed.Kind == SettingKind.Off)
+            return new Verdict(Status.Off, 0, connectedSyncOrQuorum, false, settingText);
+        if (parsed.Kind == SettingKind.Unparseable)
+            return new Verdict(Status.Unparseable, 0, connectedSyncOrQuorum, false, settingText);
+        if (connectedSyncOrQuorum is not { } connected)
+            return new Verdict(Status.SampleNotStored, parsed.Required, null, parsed.Any, settingText);
+
+        return new Verdict(connected < parsed.Required ? Status.Fires : Status.Clear, parsed.Required, connected, parsed.Any, settingText);
+    }
+
+    /// <summary>The fact for a verdict that fires, or <c>null</c> for every other status. Value = standbys missing.</summary>
+    public static Fact? ToFact(Verdict verdict, int serverId)
+    {
+        ArgumentNullException.ThrowIfNull(verdict);
+        if (verdict.Status != Status.Fires)
+            return null;
+
+        var text = verdict.Setting!.Trim();
+        var fact = new Fact
+        {
+            Source = PgTargetSources.ConfigSource,
+            Key = PgTargetFactKeys.SyncStandbyMissing,
+            Value = verdict.Missing,
+            ServerId = serverId,
+            ObjectName = text.Length > 200 ? text[..200] : text,
+        };
+        fact.Metadata[PgTargetAdvice.SyncRequiredKey] = verdict.Required;
+        fact.Metadata[PgTargetAdvice.SyncConnectedKey] = verdict.Connected ?? 0;
+        return fact;
+    }
+}
+
+public sealed partial class PgTargetFactCollector
+{
+    /// <summary>How old the newest <c>pg_replication_stats</c> sample (or collector run) may be, against the window's end, and still describe who is connected now.</summary>
+    private static readonly TimeSpan s_syncSampleMaxAge = TimeSpan.FromMinutes(15);
+
+    /// <summary>
+    /// #12188: <c>PG_SYNC_STANDBY_MISSING</c>. Compares <c>synchronous_standby_names</c> of the newest config snapshot with the standbys the newest <c>pg_replication_stats</c>
+    /// sample shows as sync or quorum. A sample with no rows is not stored, so a primary whose last standby left has no newer row: a later successful run of the collector in
+    /// <c>collection_log</c> is then the witness that nobody is connected. With neither a sample nor a run in the last 15 minutes the connected count is not known, which the
+    /// verdict reports as <see cref="SyncStandbyFinding.Status.SampleNotStored"/>, never as clear. Only a firing verdict becomes a fact.
+    /// </summary>
+    private async Task ReadSyncStandbyFactAsync(AnalysisContext context, List<Fact> facts)
+    {
+        try
+        {
+            await using var connection = await _postgres.OpenConnectionAsync(StoreSessionNames.AnalysisFacts, context.CancellationToken);
+
+            var (anySnapshot, settings) = await ReadNamedSettingsAsync(connection, context, ["synchronous_standby_names"]);
+            /* A snapshot that lacks the setting is as unknown as no snapshot: the setting exists on every server that reports pg_settings. */
+            var setting = anySnapshot && settings.TryGetValue("synchronous_standby_names", out var text) ? text ?? string.Empty : null;
+
+            int? connected = null;
+            if (setting is not null && SyncStandbyFinding.Parse(setting).Kind == SyncStandbyFinding.SettingKind.Required)
+                connected = await ReadConnectedSyncStandbysAsync(connection, context);
+
+            var verdict = SyncStandbyFinding.Decide(setting, connected);
+            if (SyncStandbyFinding.ToFact(verdict, context.ServerId) is { } fact)
+            {
+                facts.Add(fact);
+            }
+            else if (verdict.Status is SyncStandbyFinding.Status.SettingNotStored or SyncStandbyFinding.Status.SampleNotStored or SyncStandbyFinding.Status.Unparseable)
+            {
+                _logger?.LogDebug(
+                    "[PgTargetFactCollector] synchronous standby check on server {ServerId} ({ServerName}) could not judge: {Status}, so it says nothing, which is not the same as clear.",
+                    context.ServerId, context.ServerName, verdict.Status);
+            }
+        }
+        catch (Exception ex) when (!AnalysisShutdown.IsExpectedAbandon(ex, context.CancellationToken))
+        {
+            ReportCollectionFailure(ex, context);
+        }
+    }
+
+    /// <summary>The standbys in sync or quorum state at the newest sample, 0 when a successful run after it stored no rows, <c>null</c> when neither a sample nor a run is recent.</summary>
+    private async Task<int?> ReadConnectedSyncStandbysAsync(NpgsqlConnection connection, AnalysisContext context)
+    {
+        using var cmd = new NpgsqlCommand(PgTargetSyncConnectedSql, connection) { CommandTimeout = FactCommandTimeoutSeconds };
+        cmd.Parameters.AddWithValue(context.ServerId);
+        cmd.Parameters.AddWithValue(AsNaive(context.TimeRangeEnd));
+        cmd.Parameters.AddWithValue(AsNaive(context.TimeRangeEnd - s_syncSampleMaxAge));
+
+        using var reader = await cmd.ExecuteReaderAsync(context.CancellationToken);
+        if (!await reader.ReadAsync(context.CancellationToken))
+            return null;
+
+        var count = reader.IsDBNull(0) ? 0 : (int)reader.GetInt64(0);
+        DateTime? sampleTime = reader.IsDBNull(1) ? null : reader.GetDateTime(1);
+        DateTime? lastRun = reader.IsDBNull(2) ? null : reader.GetDateTime(2);
+
+        if (sampleTime is { } sample && (lastRun is not { } run || run <= sample))
+            return count;
+        return lastRun is not null ? 0 : null;
+    }
+
+    /// <summary>
+    /// #12188: for server $1 at or before $2 and after $3, the rows of the newest <c>pg_replication_stats</c> sample whose <c>sync_state</c> is sync or quorum (column 0), that
+    /// sample's time (1) and the time of the newest SUCCESS run of the collector (2). One row.
+    /// </summary>
+    public const string PgTargetSyncConnectedSql = @"
+WITH newest AS (
+    SELECT MAX(collection_time) AS sample_time
+    FROM pg_replication_stats
+    WHERE server_id = $1
+    AND   collection_time > $3
+    AND   collection_time <= $2
+)
+SELECT
+    (SELECT count(*) FILTER (WHERE r.sync_state IN ('sync', 'quorum'))
+     FROM pg_replication_stats AS r
+     WHERE r.server_id = $1
+     AND   r.collection_time > $3
+     AND   r.collection_time = newest.sample_time) AS connected,
+    newest.sample_time,
+    (SELECT MAX(l.collection_time)
+     FROM collection_log AS l
+     WHERE l.server_id = $1
+     AND   l.collection_time > $3
+     AND   l.collection_time <= $2
+     AND   l.collector_name = 'pg_replication_stats'
+     AND   l.status = 'SUCCESS') AS last_run
+FROM newest";
+}
