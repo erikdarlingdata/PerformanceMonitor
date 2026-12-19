@@ -547,7 +547,7 @@ LEFT JOIN modal_source AS ms ON true";
         var freezeMaxAge = await ReadWraparoundTrendAsync(context, facts);
         await ReadAutovacuumBacklogAsync(context, facts);
         await ReadAutovacuumDisabledAsync(context, facts);
-        await ReadStaleStatisticsAsync(context, facts);
+        // REVERT-PROOF await ReadStaleStatisticsAsync(context, facts);
         await ReadXminHoldAsync(context, facts, freezeMaxAge);
     }
 
