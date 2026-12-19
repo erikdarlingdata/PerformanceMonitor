@@ -302,6 +302,7 @@ WHERE ts <= TIMESTAMP '{dataEnd}'";
                 {
                     using var q = connection.CreateCommand();
                     q.CommandText = "SELECT plan_id, count(*), sum(execution_count), min(last_execution_time), max(last_execution_time), min(collection_time), max(collection_time) FROM /*QSS*/v_query_store_stats WHERE server_id = " + ServerId + " AND query_id = 250 AND execution_type_desc = 'Regular' GROUP BY 1 ORDER BY 1";
+                    q.Parameters.Add(new DuckDBParameter { Value = ServerId });
                     q.CommandText = src.Apply(q, q.CommandText);
                     using var r = await q.ExecuteReaderAsync(TestContext.Current.CancellationToken);
                     var lines = new List<string>();
