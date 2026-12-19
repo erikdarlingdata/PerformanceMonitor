@@ -259,7 +259,7 @@ public static partial class PgTargetAdvice
                 Investigation = noSource
                     ? "pg_cpu_utilization has no row for this server in the window. The host's memory reaches the store only through AWS " +
                       "Performance Insights (Aurora) or, on a self-hosted target, through the optional system_stats extension into pg_host_stats " +
-                      "(CREATE EXTENSION system_stats, and GRANT monitor_system_stats to the monitoring login). Core PostgreSQL exposes no OS memory " +
+                      "(CREATE EXTENSION system_stats, and GRANT monitor_system_stats to the monitoring login; get_pg_host_stats says which is missing). Core PostgreSQL exposes no OS memory " +
                       "counter in any version, so on a stock target without either source this family is structurally unavailable, stated as such rather than read as \"no pressure\" or measured against a " +
                       "guessed total (the V136 rule)." + sumClause
                     : $"pg_cpu_utilization has {Num(samples)} rows for this server in the window but only {Num(withMemory)} carry memory_total_bytes: " +

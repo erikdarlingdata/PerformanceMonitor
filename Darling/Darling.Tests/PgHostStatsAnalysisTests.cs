@@ -114,7 +114,7 @@ INSERT INTO pg_host_stats
     (collection_id, collection_time, server_id, server_name, cpu_busy_percent, cpu_count, memory_total_bytes, memory_used_bytes, memory_free_bytes,
      memory_cache_bytes, data_dir_mount, data_dir_total_bytes, data_dir_used_bytes, data_dir_free_bytes)
 VALUES ($1, $2, $3, $4, $5, 8, $6, $7, $8, $9, '/data', $10, $11, $12)",
-                CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(now.AddMinutes(-20 + 5 * i)), ServerId, ServerName, 70.0 + 10 * i,
+                CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(now.AddMinutes(-12 + 4 * i)), ServerId, ServerName, 70.0 + 10 * i,
                 16 * GiB, 13 * GiB, 2 * GiB, 1 * GiB, 100 * GiB, 94 * GiB, 6 * GiB);
         }
 

@@ -47,7 +47,7 @@ public sealed class DarlingMcpFleetTools
         "fleet rollup (band counts, cross-server totals, worst-first ranking). Blocking/deadlock counts window " +
         "hours_back (default 1) ending now; collector-health fields use a separate scan, not hours_back. " +
         "cpu_source explains a missing total_cpu_percent: NotCollected is a real gap (get_collection_health); " +
-        "HostStats (self-hosted PostgreSQL, system_stats) fills it; NoSourceForEngine is a non-Aurora PostgreSQL with no host reading. PostgreSQL " +
+        "HostStats (self-hosted PostgreSQL, system_stats) fills it; NoSourceForEngine is structural. PostgreSQL " +
         "buffer_pool_mb and threads are always null (no DMV equivalent), not a gap. <<GUIDE>> " +
         "Gets the whole fleet's health at a glance: one pre-banded card per monitored server (CPU, memory, " +
         "blocking, deadlocks, worker threads, and collector health, each with a Healthy/Warning/Critical band), " +
