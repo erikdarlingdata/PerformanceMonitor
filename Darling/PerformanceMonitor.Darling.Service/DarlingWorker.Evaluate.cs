@@ -923,6 +923,7 @@ public sealed partial class DarlingWorker
                 var standing = hostCpu
                     ? null
                     : await DarlingPgCpuUtilizationReader.GetLatestAsync(_postgres, runtime.ServerId, now, cancellationToken);
+                readClock.Restart();
                 var standingHost = hostCpu
                     ? await DarlingPgHostStatsReader.GetLatestCpuAsync(_postgres, runtime.ServerId, now, cancellationToken)
                     : null;

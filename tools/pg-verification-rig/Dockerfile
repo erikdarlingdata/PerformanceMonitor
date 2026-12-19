@@ -14,4 +14,5 @@ RUN apt-get -o Acquire::Retries=5 update \
       postgresql-${PG_MAJOR}-pg-stat-kcache \
       postgresql-${PG_MAJOR}-pg-qualstats \
       postgresql-${PG_MAJOR}-hypopg \
+      postgresql-${PG_MAJOR}-system-stats \
  && rm -rf /var/lib/apt/lists/*
