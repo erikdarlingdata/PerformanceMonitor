@@ -23,6 +23,7 @@ namespace Darling.Tests;
 /// <summary>
 /// #12100 part B2: what a self-hosted target's <c>pg_host_stats</c> rows do to the analysis facts, the High CPU alert's read and the
 /// fleet card. The pure arms run anywhere, the live ones need <c>DARLING_TEST_PG</c>.
+/// #1776 own-store: the live test mints its own database through <c>ScratchPostgres</c>, so it does not race the shared store.
 /// </summary>
 public sealed class PgHostStatsAnalysisTests
 {
