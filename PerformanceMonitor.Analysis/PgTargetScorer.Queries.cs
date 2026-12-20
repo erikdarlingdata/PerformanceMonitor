@@ -153,11 +153,11 @@ public static partial class PgTargetScorer
     public const double BadActorOwnNormalBoost = 2.5;
 
     /// <summary>
-    /// #12213: the extra statement time, in seconds per hour of the window, a flagged database must reach before <c>PG_SLOWER_DATABASE</c> exists or
-    /// scores: 36, one percent of the window's wall time. Extra time is <c>(mean - median mean) x calls</c>. measured: a read of a real fleet's stored
-    /// statement rollup, 2026-12-20: about 1 in 16 flagged servers had a database at or over it on a 4 hour window, and the median flagged server's
-    /// worst was under 1 second per hour, so the floor keeps a cost a person can notice and drops a cheap statement's noise. A fact under it scores 0
-    /// and carries threshold_lineage = 1.
+    /// #12213: the extra statement time, in seconds per hour read, a flagged database must reach before <c>PG_SLOWER_DATABASE</c> exists or
+    /// scores: 36, one percent of an hour's wall time. Extra time is <c>(mean - median mean) x calls</c>. measured: on a real fleet's stored
+    /// statement rollup (2026-12-20 UTC) 36 is about the 94th percentile of each flagged server's worst database over a 4 hour window, and the median
+    /// flagged server's worst was under 1 second per hour. The rate is an average over the hours read, so a short burst counts for less on a longer
+    /// window. A fact under it scores 0 and carries threshold_lineage = 1.
     /// </summary>
     public const double SlowerDatabaseFloorSecondsPerHour = 36;
 

@@ -21,7 +21,8 @@ public sealed partial class PgTargetFactCollector
     /// #12050: <c>PG_SLOWER_DATABASE</c>. Reads, through <see cref="DarlingPgFingerprintFleetReader.ReadSlowerDatabasesAsync"/>, the databases of
     /// this server that <c>get_query_fleet_summary</c>'s PostgreSQL arm flags (<c>slower_than_median_x</c>): the same entries and the same
     /// <see cref="PgFingerprintSignal"/>, so the tool and the analysis agree on what is flagged. #12213: only a flagged database whose extra statement time,
-    /// <c>(mean - median mean) x calls</c>, reaches <see cref="PgTargetScorer.SlowerDatabaseFloorSecondsPerHour"/> per hour of the window is kept. The fact is made from the kept
+    /// <c>(mean - median mean) x calls</c>, reaches <see cref="PgTargetScorer.SlowerDatabaseFloorSecondsPerHour"/> per hour read is kept: the hours read run from the hour the window
+    /// starts in (the reader reads that first partial hour whole) to the end of the window, at least 1. The fact is made from the kept
     /// database with the most extra time (ties: the higher multiple, then fingerprint, then database name): its multiple of the median is the value, its fingerprint the
     /// object and its database the database name. The statement and database counts cover the kept databases only, and the databases the floor left out are counted beside them.
     /// A server with no kept database emits nothing. Transaction control and session housekeeping (COMMIT, SET, SELECT $1) are not candidates, and the read is one statement per server.
@@ -34,7 +35,10 @@ public sealed partial class PgTargetFactCollector
                 _postgres, context.ServerId, context.TimeRangeStart, context.TimeRangeEnd, context.CancellationToken);
             if (slower.Count == 0) return;
 
-            var windowHours = Math.Max(1.0, (context.TimeRangeEnd - context.TimeRangeStart).TotalHours);
+            /* #12213: the read takes the hour the window starts in whole, so its calls and means cover that hour to the window's end. */
+            var readFrom = new DateTime(
+                context.TimeRangeStart.Year, context.TimeRangeStart.Month, context.TimeRangeStart.Day, context.TimeRangeStart.Hour, 0, 0, context.TimeRangeStart.Kind);
+            var windowHours = Math.Max(1.0, (context.TimeRangeEnd - readFrom).TotalHours);
             var kept = slower
                 .Select(d => (Database: d, ExtraMs: (d.MeanExecTimeMs - d.MedianMeanExecTimeMs) * d.Calls))
                 .Where(d => d.ExtraMs / 1_000 / windowHours >= PgTargetScorer.SlowerDatabaseFloorSecondsPerHour)

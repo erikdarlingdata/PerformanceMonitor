@@ -48,13 +48,13 @@ public static class SlowerDatabaseFinding
     /// <summary>The metadata key carrying the multiple of the median an entry's mean must reach.</summary>
     public const string MinRatioKey = "min_ratio";
 
-    /// <summary>The metadata key carrying the named database's extra statement time per hour of the window, in seconds.</summary>
+    /// <summary>The metadata key carrying the named database's extra statement time per hour read, in seconds.</summary>
     public const string ExtraSecondsPerHourKey = "extra_seconds_per_hour";
 
     /// <summary>The metadata key carrying the named database's extra statement time in the window, in milliseconds.</summary>
     public const string ExtraMsKey = "extra_ms";
 
-    /// <summary>The metadata key carrying the analysis window's length in hours, at least 1.</summary>
+    /// <summary>The metadata key carrying the hours the read covers, from the hour the window starts in to its end, at least 1.</summary>
     public const string WindowHoursKey = "window_hours";
 
     /// <summary>The metadata key carrying how many flagged databases the time floor left out.</summary>

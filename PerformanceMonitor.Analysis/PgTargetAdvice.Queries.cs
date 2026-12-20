@@ -363,13 +363,15 @@ public static partial class PgTargetAdvice
         var minCalls = (int)Figure(SlowerDatabaseFinding.MinCallsKey);
         var minRatio = Figure(SlowerDatabaseFinding.MinRatioKey).ToString("0.#", CultureInfo.InvariantCulture);
         var others = statements > 1 || databases > 1
-            ? $" It is the one with the most extra time of {databases.ToString("#,0", CultureInfo.InvariantCulture)} database " + (databases == 1 ? "entry" : "entries") +
-              $" over the bars on {statements.ToString("#,0", CultureInfo.InvariantCulture)} " + (statements == 1 ? "statement." : "statements.")
+            ? $" Of {databases.ToString("#,0", CultureInfo.InvariantCulture)} database " + (databases == 1 ? "entry" : "entries") +
+              $" over all three bars, on {statements.ToString("#,0", CultureInfo.InvariantCulture)} " + (statements == 1 ? "statement" : "statements") + ", it has the most extra time."
             : string.Empty;
-        /* #12213: the extra statement time is the grade, so it is stated beside the two means. */
-        var extra = $"{FormatMs(Figure(SlowerDatabaseFinding.ExtraMsKey))} of extra statement time in the " +
-                    $"{Figure(SlowerDatabaseFinding.WindowHoursKey).ToString("#,0.##", CultureInfo.InvariantCulture)} hour window, " +
-                    $"{FormatMs(Figure(SlowerDatabaseFinding.ExtraSecondsPerHourKey) * 1_000)} an hour";
+        /* #12213: the extra statement time is the grade, so it is stated beside the two means. A fact stored without the figure has no such clause. */
+        var extra = fact is not null && fact.Metadata.ContainsKey(SlowerDatabaseFinding.ExtraMsKey)
+            ? $": {FormatMs(Figure(SlowerDatabaseFinding.ExtraMsKey))} of extra statement time in the " +
+              $"{Figure(SlowerDatabaseFinding.WindowHoursKey).ToString("#,0.##", CultureInfo.InvariantCulture)} hour window, " +
+              $"{FormatMs(Figure(SlowerDatabaseFinding.ExtraSecondsPerHourKey) * 1_000)} an hour"
+            : string.Empty;
         var leftOut = (int)Figure(SlowerDatabaseFinding.LeftOutByFloorKey);
         var leftOutNote = leftOut > 0
             ? $" The time bar left out {leftOut.ToString("#,0", CultureInfo.InvariantCulture)} more flagged database " + (leftOut == 1 ? "entry." : "entries.")
@@ -387,7 +389,7 @@ public static partial class PgTargetAdvice
                 : $"Statement fingerprint {fingerprint} averaged {Figure(SlowerDatabaseFinding.MeanExecMsKey).ToString("#,0.###", CultureInfo.InvariantCulture)} ms " +
                 $"a call over {Figure(SlowerDatabaseFinding.CallsKey).ToString("#,0", CultureInfo.InvariantCulture)} calls in {database}, against a median of " +
                 $"{Figure(SlowerDatabaseFinding.MedianMeanExecMsKey).ToString("#,0.###", CultureInfo.InvariantCulture)} ms across " +
-                $"{Figure(SlowerDatabaseFinding.ComparedEntriesKey).ToString("#,0", CultureInfo.InvariantCulture)} server and database entries that ran it: {extra}.{others}{leftOutNote} " +
+                $"{Figure(SlowerDatabaseFinding.ComparedEntriesKey).ToString("#,0", CultureInfo.InvariantCulture)} server and database entries that ran it{extra}.{others}{leftOutNote} " +
                 "The statement text is the same everywhere, so the difference is in what that database holds or how it plans the statement: " +
                 "stale statistics, a missing index or bloat. The time bar is " + FormatMs(PgTargetScorer.SlowerDatabaseFloorSecondsPerHour * 1_000) + " of extra statement time an hour, measured. " +
                 "The ratio bar is " + minRatio + " times the median mean and the call bar is " + minCalls.ToString("#,0", CultureInfo.InvariantCulture) +

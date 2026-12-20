@@ -196,12 +196,41 @@ public sealed class PgSlowerDatabaseFindingTests
         var without = PgTargetAdvice.Compose(PgTargetFactKeys.SlowerDatabase, new Dictionary<string, Fact> { [fact.Key] = fact })!.Investigation;
         Assert.Contains(inWindow, without, StringComparison.Ordinal);
         Assert.Contains(perHour, without, StringComparison.Ordinal);
-        Assert.DoesNotContain("17", without, StringComparison.Ordinal);
 
-        fact.Metadata[SlowerDatabaseFinding.LeftOutByFloorKey] = 17;
+        /* A count no other figure of the text can equal. */
+        const int leftOut = 987_654;
+        fact.Metadata[SlowerDatabaseFinding.LeftOutByFloorKey] = leftOut;
         var with = PgTargetAdvice.Compose(PgTargetFactKeys.SlowerDatabase, new Dictionary<string, Fact> { [fact.Key] = fact })!.Investigation;
-        Assert.Contains("17", with, StringComparison.Ordinal);
+        Assert.NotEqual(without, with);
+        Assert.True(with.Length > without.Length);
+        Assert.Contains(leftOut.ToString("#,0", CultureInfo.InvariantCulture), with, StringComparison.Ordinal);
         Assert.Contains(inWindow, with, StringComparison.Ordinal);
+    }
+
+    private static AdviceBlock AdviceOf(Fact fact) =>
+        PgTargetAdvice.Compose(PgTargetFactKeys.SlowerDatabase, new Dictionary<string, Fact> { [fact.Key] = fact })!;
+
+    /// <summary>
+    /// #12213: a fact stored before the time bar carries no extra time figures. Its advice does not state them as zeros, which is what a fact that
+    /// carries zeros gets, and it still has the investigation and the remediation.
+    /// </summary>
+    [Fact]
+    public void TheAdviceForAFactWithoutTheTimeFigures_DoesNotStateThemAsZeros_AndStillGuides()
+    {
+        var older = FactWith(null);
+        var zeros = FactWith(null);
+        zeros.Metadata[SlowerDatabaseFinding.ExtraMsKey] = 0;
+        zeros.Metadata[SlowerDatabaseFinding.ExtraSecondsPerHourKey] = 0;
+        zeros.Metadata[SlowerDatabaseFinding.WindowHoursKey] = 0;
+        var stated = FactWith(PgTargetScorer.SlowerDatabaseFloorSecondsPerHour * 4);
+
+        var block = AdviceOf(older);
+
+        Assert.NotEqual(AdviceOf(zeros).Investigation, block.Investigation);
+        Assert.NotEqual(AdviceOf(stated).Investigation, block.Investigation);
+        Assert.Contains(older.ObjectName!, block.Investigation, StringComparison.Ordinal);
+        Assert.False(string.IsNullOrWhiteSpace(block.Remediation));
+        Assert.Contains("`get_pg_plans`", block.Remediation, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -359,6 +388,29 @@ public sealed class PgSlowerDatabaseFindingTests
     }
 
     /// <summary>
+    /// #12213: the read takes the hour the window starts in whole, so the rate divides by the hours read and not by the window's own length. A window that
+    /// starts 45 minutes into the seeded hour reads 1.5 hours but spans 0.75 (raised to 1 by the minimum): a database over the floor per window hour is
+    /// under it per hour read.
+    /// </summary>
+    [Fact]
+    public async Task Collector_DividesTheExtraTimeByTheHoursRead_WhenTheWindowStartsOffTheHour()
+    {
+        const int startMinutes = 45;
+        var (quiet, _, _) = await RunAsync(
+            [AtTheMedian("tenant_a"), AtTheMedian("tenant_b"), OverTheMedian("tenant_c", 100, 0.7)], timeScale: 1, windowStartMinutes: startMinutes);
+        Assert.All(quiet.Values, list => Assert.Empty(list));
+
+        var extraMs = ExtraMsAt(1.2);
+        var (facts, _, _) = await RunAsync(
+            [AtTheMedian("tenant_a"), AtTheMedian("tenant_b"), OverTheMedian("tenant_c", 100, 1.2)], timeScale: 1, windowStartMinutes: startMinutes);
+        var fact = Assert.Single(facts[1]);
+        Assert.Equal("tenant_c", fact.DatabaseName);
+        Assert.Equal(WindowHours, fact.Metadata[SlowerDatabaseFinding.WindowHoursKey]);
+        Assert.Equal(extraMs, fact.Metadata[SlowerDatabaseFinding.ExtraMsKey], 1.0);
+        Assert.Equal(extraMs / 1_000 / WindowHours, fact.Metadata[SlowerDatabaseFinding.ExtraSecondsPerHourKey], 1e-6);
+    }
+
+    /// <summary>
     /// #12050: transaction control and session housekeeping group across the fleet like any statement, but a server that is slower at COMMIT has slow
     /// WAL flushes and not a statistics or index problem, so none of them is a slower-database candidate. The fleet listing keeps them.
     /// </summary>
@@ -401,7 +453,7 @@ public sealed class PgSlowerDatabaseFindingTests
     /// the collector emits for each server, and the fleet tool's answer for the statement when asked.
     /// </summary>
     private static async Task<(Dictionary<int, List<Fact>> Facts, string? Json, long RollupReads)> RunAsync(
-        Entry[] entries, bool fleetTool = false, string? fleetText = null, long timeScale = DefaultTimeScale)
+        Entry[] entries, bool fleetTool = false, string? fleetText = null, long timeScale = DefaultTimeScale, int windowStartMinutes = 0)
     {
         Assert.SkipWhen(string.IsNullOrEmpty(BaseConnectionString), "Set DARLING_TEST_PG to run the live slower-database fact pins.");
         var ct = TestContext.Current.CancellationToken;
@@ -431,8 +483,10 @@ VALUES ({Interlocked.Increment(ref _collectionId)}, '{H.AddMinutes(10 + next):yy
             await PgStatementFingerprintHourlyBuilder.BuildHoursAsync(store, serverId, [H], H, H.AddHours(1), ct);
         }
 
-        var windowStart = DateTime.SpecifyKind(H, DateTimeKind.Utc);
-        var windowEnd = windowStart.AddHours(WindowHours);
+        /* The window ends WindowHours after the seeded hour starts and begins windowStartMinutes into it: the reader takes that first hour whole. */
+        var hourStart = DateTime.SpecifyKind(H, DateTimeKind.Utc);
+        var windowStart = hourStart.AddMinutes(windowStartMinutes);
+        var windowEnd = hourStart.AddHours(WindowHours);
         var collector = new PgTargetFactCollector(postgres);
         var facts = new Dictionary<int, List<Fact>>();
         /* The reads of the rollup the collector makes (#12050): the read behind the fact is one statement per server, whatever number of candidate statements there are. */
