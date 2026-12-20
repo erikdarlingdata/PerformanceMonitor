@@ -48,6 +48,7 @@ public static partial class PgTargetAdvice
             PgTargetFactKeys.CpuDecomposition => ComposeCpuDecomposition(factsByKey),
             PgTargetFactKeys.HostDiskLow => ComposeHostDiskLow(factsByKey),
             PgTargetFactKeys.TlsCertificateExpiry => ComposeTlsCertificateExpiry(factsByKey),
+            PgTargetFactKeys.HostMountLow => ComposeHostMountLow(factsByKey),
             _ => null,
         };
 
@@ -138,6 +139,66 @@ public static partial class PgTargetAdvice
         return new AdviceBlock(
             Headline: $"Free space on the data directory mount is low: {free} free",
             Investigation: Where + $"The newest reading is {free} free, under {bar}. Both bars are chosen, not measured (threshold_lineage = 0).",
+            Remediation: Fix);
+    }
+
+    /// <summary>The metadata key that says how many tablespaces are known to live on the fact's subject mount (#12186).</summary>
+    public const string HostMountHoldersKey = "holders";
+
+    /// <summary>The metadata key for how many mounts of the host were graded, and how many of them are low (#12186).</summary>
+    public const string HostMountsGradedKey = "mounts_graded";
+
+    /// <summary>See <see cref="HostMountsGradedKey"/>.</summary>
+    public const string HostMountsLowKey = "mounts_low";
+
+    /// <summary>
+    /// Advice for <c>PG_HOST_MOUNT_LOW</c> (#12186): a mount of the host that is not the data directory's is running out of room. The mount is named with the
+    /// tablespaces known to live on it, and when none is known the finding says it is a mount on this server's host and the advice names a pg_wal or tablespace
+    /// volume as the usual cause. The bars are the data directory fact's and are chosen, not measured.
+    /// </summary>
+    private static AdviceBlock ComposeHostMountLow(IReadOnlyDictionary<string, Fact> facts)
+    {
+        var fact = KnobFact(facts, PgTargetFactKeys.HostMountLow);
+
+        const string Where =
+            "A volume of this server's host other than the data directory's is running out of room. The usual cause is a separate pg_wal volume (a full pg_wal " +
+            "volume ends in a PANIC and a server that will not start) or a tablespace volume. get_pg_disk_usage sizes pg_wal and the tablespaces, " +
+            "get_pg_replication_slots shows WAL retained for a slot that is not consuming it, and get_pg_host_stats lists every mount with its free bytes. ";
+
+        const string Fix =
+            "For a pg_wal volume, remove what holds WAL back before adding space: drop an inactive replication slot you do not need, fix the standby or the " +
+            "archive_command that stopped consuming it, and only then grow the volume. For a tablespace volume, look at the largest relations in it for bloat that " +
+            "a vacuum or a rebuild gives back, or move a relation with ALTER TABLE ... SET TABLESPACE, which rewrites it under an ACCESS EXCLUSIVE lock.";
+
+        if (fact is null)
+        {
+            return new AdviceBlock(
+                Headline: "Free space on a mount of this server's host is low",
+                Investigation: Where + "The reading was not frozen into this finding. get_pg_host_stats carries the newest free bytes of every mount with the time they were read.",
+                Remediation: Fix);
+        }
+
+        var free = KnobBytes(fact.Value);
+        var holders = KnobMeta(fact, HostMountHoldersKey) ?? 0;
+        var subject = string.IsNullOrEmpty(fact.ObjectName) ? "a mount on this server's host" : holders > 0 ? fact.ObjectName : $"a mount on this server's host ({fact.ObjectName})";
+        var hasTotal = fact.Metadata.TryGetValue(PgTargetScorer.LocalStorageTotalBytesKey, out var total) && total > 0;
+        var bar = hasTotal
+            ? $"{PercentText.Of(PgTargetScorer.LocalStorageLowFreeShare)} of the {KnobBytes(total)} mount"
+            : $"the {KnobBytes(PgTargetScorer.LocalStorageLowFreeBytes)} floor used when the total is not known";
+
+        var others = new StringBuilder();
+        for (var i = 1; i < fact.Ranked.Count; i++)
+            others.Append(i == 1 ? " Also low: " : ", ").Append(fact.Ranked[i].ObjectName).Append(" (").Append(KnobBytes(fact.Ranked[i].Value)).Append(" free)");
+        if ((KnobMeta(fact, HostMountsLowKey) ?? 0) > fact.Ranked.Count)
+            others.Append(", and more (get_pg_host_stats lists them)");
+        if (others.Length > 0) others.Append('.');
+
+        var graded = KnobMeta(fact, HostMountsGradedKey);
+        var scope = graded is > 0 ? $" {graded:0} real file system mounts other than the data directory's were graded." : string.Empty;
+
+        return new AdviceBlock(
+            Headline: $"Free space on {subject} is low: {free} free",
+            Investigation: Where + $"The newest reading of {subject} is {free} free, under {bar}. Both bars are chosen, not measured (threshold_lineage = 0)." + others + scope,
             Remediation: Fix);
     }
 

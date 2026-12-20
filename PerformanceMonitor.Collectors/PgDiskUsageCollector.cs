@@ -156,7 +156,7 @@ LEFT JOIN LATERAL (SELECT sum(l.size) AS bytes, count(*) AS files FROM pg_catalo
     /// <summary>The tablespace sizes, the statement that is run at most once an hour per target (#12107). NULL when the login may not size them (the same <c>pg_read_all_stats</c> test the main statement reports).</summary>
     internal const string TablespaceQueryText = @"
 SELECT CASE WHEN pg_catalog.pg_has_role(current_user, 'pg_read_all_stats', 'USAGE')
-            THEN (SELECT coalesce(jsonb_agg(jsonb_build_object('name', ts.spcname, 'bytes', pg_catalog.pg_tablespace_size(ts.oid)) ORDER BY ts.spcname), '[]'::jsonb)::text
+            THEN (SELECT coalesce(jsonb_agg(jsonb_build_object('name', ts.spcname, 'bytes', pg_catalog.pg_tablespace_size(ts.oid)) || CASE WHEN pg_catalog.pg_tablespace_location(ts.oid) <> '' THEN jsonb_build_object('location', pg_catalog.pg_tablespace_location(ts.oid)) ELSE '{}'::jsonb END ORDER BY ts.spcname), '[]'::jsonb)::text
                   FROM pg_catalog.pg_tablespace AS ts) END AS tablespaces";
 
     public override string Name => "pg_disk_usage";

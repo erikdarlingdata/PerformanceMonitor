@@ -379,6 +379,24 @@ LIMIT $1";
     /// </summary>
     public const string FetchMarkerStateKey = "last_fetch";
 
+    /// <summary>
+    /// The <c>collect.collector_state</c> key (under <see cref="CollectorName"/>) that says every stored text row of a server was stamped with its
+    /// statement fingerprint (#12181), written by <see cref="PgStatementTextStamp"/> in <see cref="MarkerFormat"/>. Key existence is the whole fact.
+    /// </summary>
+    public const string StoredTextStampedStateKey = "stored_text_stamped";
+
+    /// <summary>
+    /// The <c>collect.collector_state</c> key (under <see cref="CollectorName"/>) that says the fingerprint rollup rebuilt a server's hours that were built
+    /// before its stored text was stamped (#12181), written by <see cref="PgStatementFingerprintHourlyBuilder"/>. Key existence is the whole fact.
+    /// </summary>
+    public const string RollupRepairedStateKey = "rollup_repaired";
+
+    /// <summary>
+    /// The <c>collect.collector_state</c> key (under <see cref="CollectorName"/>) that holds the oldest hour a server's repair pass has rebuilt so far
+    /// (#12181), in <see cref="MarkerFormat"/>. The next tick continues below it, and the repair's end removes it.
+    /// </summary>
+    public const string RollupRepairCursorStateKey = "rollup_repair_cursor";
+
     /// <summary>The round-trip format of the fetch marker: ISO 8601 with seven fractional digits and no zone, which the
     /// store's <c>::timestamp</c> cast reads back exactly.</summary>
     public const string MarkerFormat = "O";

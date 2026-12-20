@@ -365,6 +365,13 @@ public static class PgTargetFactKeys
     /// </summary>
     public const string TlsCertificateExpiry = "PG_TLS_CERT_EXPIRY";
 
+    /// <summary>
+    /// Free space on a mount of a self-hosted target's host other than the one that holds the data directory (#12186), read from the <c>disks</c> of the newest
+    /// <c>pg_host_stats</c> row. One fact: Value is the free bytes of the tightest real file system mount, <c>ObjectName</c> names it and the tablespaces that live on it,
+    /// and <see cref="Fact.Ranked"/> carries the tightest low mounts. A pg_wal or tablespace volume is the usual cause, and a full pg_wal volume ends in a PANIC.
+    /// </summary>
+    public const string HostMountLow = "PG_HOST_MOUNT_LOW";
+
     /* ── Lane 3 — connection saturation. ── */
 
     public const string ConnectionSaturation = "PG_CONNECTION_SATURATION";

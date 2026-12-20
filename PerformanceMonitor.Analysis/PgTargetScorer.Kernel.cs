@@ -146,7 +146,8 @@ public static partial class PgTargetScorer
     private static partial double ScoreKernelFact(Fact fact)
     {
         /* #12100: the data-directory mount's free space, graded on the same chosen bars as PG_LOCAL_STORAGE_LOW. */
-        if (fact.Key == PgTargetFactKeys.HostDiskLow) return ScoreLocalStorageLow(fact);
+        /* #12186: the tightest other real mount of the host, graded on the same bars. */
+        if (fact.Key is PgTargetFactKeys.HostDiskLow or PgTargetFactKeys.HostMountLow) return ScoreLocalStorageLow(fact);
         if (fact.Key == PgTargetFactKeys.TlsCertificateExpiry) return ScoreTlsCertificateExpiry(fact);
         if (fact.Key != PgTargetFactKeys.CpuDecomposition) return 0.0;
 

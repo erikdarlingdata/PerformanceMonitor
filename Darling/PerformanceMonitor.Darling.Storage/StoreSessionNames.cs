@@ -60,6 +60,7 @@ public static class StoreSessionNames
     public const string RoleProvisioning = Slash + "role-provisioning";
     public const string PgIoHourly = Slash + "pg-io-hourly";
     public const string PgFingerprintHourly = Slash + "pg-fingerprint-hourly";
+    public const string PgTextStamp = Slash + "pg-text-stamp";
     public const string OverviewBaselines = Slash + "overview-baselines";
     public const string ModuleMap = Slash + "module-map";
     public const string PlanRegression = Slash + "plan-regression";

@@ -2732,6 +2732,13 @@ ORDER BY server_name";
                get the compact form that carries them all. The reply is built per count so the caveats attached below count
                against the budget too. */
             var collectorRows = result.ToList();
+            /* #12204: past the budget the rows left off are the ones that need the least. The logged rows come first in collectorRows and
+               rank by their own state, the rows appended after them rank last, and the reply names every row it leaves off. */
+            var cutEntries = collectorRows
+                .Select((row, index) => index < shownRows.Count
+                    ? (Row: row, Name: shownRows[index].CollectorName, Rank: CollectionHealthCutRank(shownRows[index]))
+                    : (Row: row, Name: McpResponseBudget.CollectorNameOf(row, McpHelpers.JsonOptions), Rank: McpResponseBudget.CutAppended))
+                .ToList();
             /* #6254: the Query Store collector's newest read source, when it has one. Empty with the replica setting off, and then the
                reply is the one it was before. Read after the memo like the run times above: it is a fact about the newest run. */
             var readSources = await DarlingDataReader.ReadCollectionHealthReadSourcesAsync(postgres, resolved.ServerId, windowStartUtc, cancellationToken);
@@ -2739,7 +2746,7 @@ ORDER BY server_name";
             var planFetchPending = await DarlingDataReader.ReadCollectionHealthPlanFetchPendingAsync(postgres, resolved.ServerId, windowStartUtc, cancellationToken);
             /* #7590: the server-level answer. Null (and so absent from the reply) while the last connect succeeded. */
             var serverConnection = await ReadServerConnectionAsync(postgres, resolved.ServerId, nowUtc, logger, cancellationToken);
-            Func<int, string> healthReply = collectorCount => DarlingDataReader.WithPlanFetchPending(McpHelpers.WithCollectorReadSource(DarlingCollectionCaveatReader.AttachToJson(JsonSerializer.Serialize(CollectionCaveatLedger.Shared.Attach(new
+            Func<IReadOnlyList<(object Row, string Name, int Rank)>, IReadOnlyList<(object Row, string Name, int Rank)>, string> healthReply = (keptEntries, leftOffEntries) => DarlingDataReader.WithPlanFetchPending(McpHelpers.WithCollectorReadSource(DarlingCollectionCaveatReader.AttachToJson(JsonSerializer.Serialize(CollectionCaveatLedger.Shared.Attach(McpResponseBudget.WithNamesAfter(new
             {
                 server = resolved.DisplayName,
                 /* #7590: set only while the service cannot connect to this server. The collector rows below are the last runs from before the
@@ -2903,14 +2910,15 @@ ORDER BY server_name";
                 collector_detail_note = full_detail
                     ? CollectorDetailNote.FullDetail
                     : CollectorDetailNote.Build(compactCount, shownRows.Count, partialCount, collectorRows.Count - shownRows.Count, explainedZeroCount),
-                /* #6180: the response-size cut, observed (see healthReply above). Null note and false flag when every collector fit. */
-                truncated = collectorCount < collectorRows.Count,
-                collectors_returned = collectorCount,
+                /* #6180: the response-size cut, observed (see healthReply above). Null note and false flag when every collector fit.
+                   #12204: a cut reply also carries collectors_omitted, the names of the rows left off, written after collectors_total. */
+                truncated = leftOffEntries.Count > 0,
+                collectors_returned = keptEntries.Count,
                 collectors_total = collectorRows.Count,
-                size_note = collectorCount < collectorRows.Count
-                    ? $"{collectorRows.Count - collectorCount} of {CountText.Plural(collectorRows.Count, "collector row")} {(collectorRows.Count - collectorCount == 1 ? "was" : "were")} left off the end to keep this answer within about 32 KB. Call again without full_detail: healthy collectors are then compacted and every collector fits."
+                size_note = leftOffEntries.Count > 0
+                    ? McpResponseBudget.CollectionHealthSizeNote(leftOffEntries.Count, collectorRows.Count, full_detail)
                     : null,
-                collectors = collectorRows.Take(collectorCount),
+                collectors = keptEntries.Select(e => e.Row).ToList(),
                 /* #3856: how old the collector half of this payload is, in whole seconds — the same field, the
                    same name and the same semantics get_fleet_overview has carried since #3735, because it is
                    now the same kind of reading: one 7-day scan per minute per host per server, shared by every
@@ -2923,8 +2931,8 @@ ORDER BY server_name";
                    nothing an existing consumer indexes by position moved — the same placement rule every
                    column of the statement behind it follows. */
                 collection_health_age_seconds = collectionHealthAgeSeconds
-            }, resolved.ServerId, McpHelpers.JsonOptions), McpHelpers.JsonOptions), collectionCaveats), readSources), planFetchPending);
-            return McpResponseBudget.FitPrefix(collectorRows.Count, healthReply).Json;
+            }, "collectors_total", "collectors_omitted", leftOffEntries.Select(e => e.Name).ToList(), McpHelpers.JsonOptions), resolved.ServerId, McpHelpers.JsonOptions), McpHelpers.JsonOptions), collectionCaveats), readSources), planFetchPending);
+            return McpResponseBudget.FitPrefixByRank(cutEntries, e => e.Rank, healthReply).Json;
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -3091,6 +3099,11 @@ ORDER BY server_name";
         CollectorHealthClassifier.IsExplainedZero(
             r.HealthStatus, r.CollectorName, r.RowsStored, r.TotalRuns, r.ErrorCount, r.SessionMissingCount,
             r.ExtensionMissingCount, r.PermissionDeniedCount, r.AbandonedCount, r.NoteCount);
+
+    /// <summary>#12204: how soon the row is left off when the reply is over the budget, from its own state and the one compact predicate
+    /// (<see cref="McpResponseBudget.CollectionHealthCutRank"/>). Field-for-field the twin product's.</summary>
+    internal static int CollectionHealthCutRank(CollectorHealth r) =>
+        McpResponseBudget.CollectionHealthCutRank(IsCollectionHealthCompactEligible(r), r.HealthStatus, r.ErrorCount, r.PermissionDeniedCount);
 
     /// <summary>The compact shape <see cref="IsCollectionHealthCompactEligible"/> rows get by default: enough
     /// to confirm the collector is fine and cheap (it ran, stored what it should, and did not cost much)
