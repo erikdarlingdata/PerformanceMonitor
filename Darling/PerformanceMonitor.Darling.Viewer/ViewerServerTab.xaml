@@ -6188,37 +6188,119 @@
                 <TextBlock Grid.Row="9" Text="Predicates and planner estimate error - index candidates, and columns the planner misjudges" FontWeight="SemiBold" Margin="0,10,0,2"/>
                 <TextBlock Grid.Row="10" x:Name="PgPredicateStatsNote" FontSize="12" Margin="0,0,0,6" TextWrapping="Wrap"
                            Foreground="{DynamicResource ForegroundMutedBrush}"/>
-                <DataGrid Grid.Row="11" x:Name="PgPredicateStatsGrid" Style="{StaticResource DarkGrid}" MinHeight="220" MaxHeight="420"
-                          ContextMenu="{StaticResource PredicateStatsContextMenu}"
-                          HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto" CanUserSortColumns="True">
-                    <DataGrid.Columns>
-                        <DataGridTextColumn Header="Database" Binding="{Binding DatabaseName}" Width="130"/>
-                        <DataGridTextColumn Header="Schema" Binding="{Binding SchemaName}" Width="100"/>
-                        <DataGridTextColumn Header="Table" Binding="{Binding TableName}" Width="160"/>
-                        <DataGridTextColumn Header="Column" Binding="{Binding ColumnName}" Width="150"/>
-                        <!-- The operator changes whether an index would help at all: '~~' is LIKE. -->
-                        <DataGridTextColumn Header="Op" Binding="{Binding Operator}" Width="70"/>
-                        <DataGridTextColumn Header="Filtered %" Binding="{Binding FilteredPct}" ElementStyle="{StaticResource NumericCell}" Width="100"/>
-                        <DataGridTextColumn Header="Rows Evaluated" Binding="{Binding RowsEvaluated}" ElementStyle="{StaticResource NumericCell}" Width="130"/>
-                        <!-- Large means the plan was built on a wrong row count, which an index alone
-                             will not fix - a different problem from poor selectivity. -->
-                        <DataGridTextColumn Header="Est. Error x" Binding="{Binding WorstEstimateErrorRatio}" ElementStyle="{StaticResource NumericCell}" Width="110"/>
-                        <!-- Usually NOT 1: the extension defaults to 1/max_connections, so these counts
-                             are a sample and the panel has to say so. -->
-                        <DataGridTextColumn Header="Sample Rate" Binding="{Binding SampleRate}" ElementStyle="{StaticResource NumericCell}" Width="110"/>
-                        <DataGridTextColumn Header="Query ID" Binding="{Binding QueryIdText}" SortMemberPath="QueryId" Width="170"/>
-                        <!-- #7428: the statement behind the Query ID, last so the numbers stay in view. -->
-                        <DataGridTemplateColumn Header="Statement" Width="*" MinWidth="200">
-                            <DataGridTemplateColumn.CellTemplate>
-                                <DataTemplate>
-                                    <TextBlock Text="{Binding StatementText, Converter={StaticResource OneLine}}" TextTrimming="CharacterEllipsis" MaxHeight="90" ToolTip="{Binding StatementText}"/>
-                                </DataTemplate>
-                            </DataGridTemplateColumn.CellTemplate>
-                        </DataGridTemplateColumn>
-                        <!-- Newest row per predicate, so the rows can come from different snapshots. -->
-                        <DataGridTextColumn Header="Collected" Binding="{Binding CaptureTime}" Width="150" SortMemberPath="CaptureTimeUtc"/>
-                    </DataGrid.Columns>
-                </DataGrid>
+                <StackPanel Grid.Row="11">
+                    <DataGrid x:Name="PgPredicateStatsGrid" Style="{StaticResource DarkGrid}" MinHeight="220" MaxHeight="420"
+                              ContextMenu="{StaticResource PredicateStatsContextMenu}"
+                              HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto" CanUserSortColumns="True">
+                        <DataGrid.Columns>
+                            <DataGridTextColumn Header="Database" Binding="{Binding DatabaseName}" Width="130"/>
+                            <DataGridTextColumn Header="Schema" Binding="{Binding SchemaName}" Width="100"/>
+                            <DataGridTextColumn Header="Table" Binding="{Binding TableName}" Width="160"/>
+                            <DataGridTextColumn Header="Column" Binding="{Binding ColumnName}" Width="150"/>
+                            <!-- The operator changes whether an index would help at all: '~~' is LIKE. -->
+                            <DataGridTextColumn Header="Op" Binding="{Binding Operator}" Width="70"/>
+                            <DataGridTextColumn Header="Filtered %" Binding="{Binding FilteredPct}" ElementStyle="{StaticResource NumericCell}" Width="100"/>
+                            <DataGridTextColumn Header="Rows Evaluated" Binding="{Binding RowsEvaluated}" ElementStyle="{StaticResource NumericCell}" Width="130"/>
+                            <!-- Large means the plan was built on a wrong row count, which an index alone
+                                 will not fix - a different problem from poor selectivity. -->
+                            <DataGridTextColumn Header="Est. Error x" Binding="{Binding WorstEstimateErrorRatio}" ElementStyle="{StaticResource NumericCell}" Width="110"/>
+                            <!-- Usually NOT 1: the extension defaults to 1/max_connections, so these counts
+                                 are a sample and the panel has to say so. -->
+                            <DataGridTextColumn Header="Sample Rate" Binding="{Binding SampleRate}" ElementStyle="{StaticResource NumericCell}" Width="110"/>
+                            <DataGridTextColumn Header="Query ID" Binding="{Binding QueryIdText}" SortMemberPath="QueryId" Width="170"/>
+                            <!-- #7428: the statement behind the Query ID, last so the numbers stay in view. -->
+                            <DataGridTemplateColumn Header="Statement" Width="*" MinWidth="200">
+                                <DataGridTemplateColumn.CellTemplate>
+                                    <DataTemplate>
+                                        <TextBlock Text="{Binding StatementText, Converter={StaticResource OneLine}}" TextTrimming="CharacterEllipsis" MaxHeight="90" ToolTip="{Binding StatementText}"/>
+                                    </DataTemplate>
+                                </DataGridTemplateColumn.CellTemplate>
+                            </DataGridTemplateColumn>
+                            <!-- Newest row per predicate, so the rows can come from different snapshots. -->
+                            <DataGridTextColumn Header="Collected" Binding="{Binding CaptureTime}" Width="150" SortMemberPath="CaptureTimeUtc"/>
+                        </DataGrid.Columns>
+                    </DataGrid>
+
+                    <!-- #12277 part C. The ranked candidates of the window, one tick per row (ten at most, one database), and ONE test_hypothetical_indexes command for the ticked rows.
+                         Results show below and replace nothing above. Same opt-in as the single check: no hypothetical-index login, no check. -->
+                    <TextBlock Text="Index candidates - tick up to 10 and check them against the planner at once" FontWeight="SemiBold" Margin="0,14,0,2"/>
+                    <TextBlock x:Name="PgIndexCandidatesNote" FontSize="12" Margin="0,0,0,6" TextWrapping="Wrap"
+                               Foreground="{DynamicResource ForegroundMutedBrush}"/>
+                    <DataGrid x:Name="PgIndexCandidatesGrid" Style="{StaticResource DarkGrid}" MinHeight="140" MaxHeight="360" AutoGenerateColumns="False"
+                              HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto" CanUserSortColumns="True">
+                        <DataGrid.Columns>
+                            <DataGridTemplateColumn Header="Check" Width="70">
+                                <DataGridTemplateColumn.CellTemplate>
+                                    <DataTemplate>
+                                        <CheckBox IsChecked="{Binding IsChecked, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" IsEnabled="{Binding CanCheck}"
+                                                  ToolTip="{Binding CheckTooltip}" HorizontalAlignment="Center"/>
+                                    </DataTemplate>
+                                </DataGridTemplateColumn.CellTemplate>
+                            </DataGridTemplateColumn>
+                            <DataGridTextColumn Header="Rank" Binding="{Binding Rank}" ElementStyle="{StaticResource NumericCell}" Width="60"/>
+                            <DataGridTextColumn Header="Database" Binding="{Binding Database}" Width="120"/>
+                            <DataGridTextColumn Header="Table" Binding="{Binding Table}" Width="180"/>
+                            <DataGridTextColumn Header="Columns" Binding="{Binding Columns}" Width="160"/>
+                            <DataGridTextColumn Header="Overlap" Binding="{Binding Overlap}" Width="90"/>
+                            <DataGridTextColumn Header="Sources" Binding="{Binding Sources}" Width="110"/>
+                            <DataGridTextColumn Header="Statements" Binding="{Binding StatementCount}" ElementStyle="{StaticResource NumericCell}" Width="100"/>
+                            <DataGridTextColumn Header="Rows Filtered" Binding="{Binding RowsFiltered}" ElementStyle="{StaticResource NumericCell}" Width="120"/>
+                            <DataGridTemplateColumn Header="Create statement" Width="*" MinWidth="240">
+                                <DataGridTemplateColumn.CellTemplate>
+                                    <DataTemplate>
+                                        <TextBlock Text="{Binding CreateStatement}" TextTrimming="CharacterEllipsis" ToolTip="{Binding CreateStatement}"/>
+                                    </DataTemplate>
+                                </DataGridTemplateColumn.CellTemplate>
+                            </DataGridTemplateColumn>
+                        </DataGrid.Columns>
+                    </DataGrid>
+                    <StackPanel Orientation="Horizontal" Margin="0,6,0,2">
+                        <Button x:Name="PgCheckSelectedButton" Content="Check selected" Padding="14,4" IsEnabled="False" Click="PgCheckSelected_Click"/>
+                        <TextBlock x:Name="PgCheckSelectedReason" FontSize="12" Margin="10,0,0,0" VerticalAlignment="Center" TextWrapping="Wrap" MaxWidth="900"
+                                   Foreground="{DynamicResource ForegroundMutedBrush}"/>
+                    </StackPanel>
+                    <TextBlock x:Name="PgIndexCandidateResultsNote" FontSize="12" Margin="0,2,0,6" TextWrapping="Wrap"
+                               Foreground="{DynamicResource ForegroundMutedBrush}"/>
+                    <DataGrid x:Name="PgIndexCandidateResultsGrid" Style="{StaticResource DarkGrid}" MinHeight="100" MaxHeight="420" AutoGenerateColumns="False"
+                              RowDetailsVisibilityMode="VisibleWhenSelected"
+                              HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto" CanUserSortColumns="True">
+                        <DataGrid.Columns>
+                            <DataGridTemplateColumn Header="Candidate" Width="*" MinWidth="260">
+                                <DataGridTemplateColumn.CellTemplate>
+                                    <DataTemplate>
+                                        <TextBlock Text="{Binding CreateStatement}" TextTrimming="CharacterEllipsis" ToolTip="{Binding CreateStatement}"/>
+                                    </DataTemplate>
+                                </DataGridTemplateColumn.CellTemplate>
+                            </DataGridTemplateColumn>
+                            <DataGridTextColumn Header="Status" Binding="{Binding Status}" Width="260"/>
+                            <DataGridTextColumn Header="Cost Before" Binding="{Binding CostBefore}" SortMemberPath="CostBefore" ElementStyle="{StaticResource NumericCell}" Width="110"/>
+                            <DataGridTextColumn Header="Cost After" Binding="{Binding CostAfter}" ElementStyle="{StaticResource NumericCell}" Width="110"/>
+                            <DataGridTextColumn Header="Saving %" Binding="{Binding SavingText}" SortMemberPath="SavingPct" ElementStyle="{StaticResource NumericCell}" Width="90"/>
+                            <DataGridTemplateColumn Header="Reason" Width="320">
+                                <DataGridTemplateColumn.CellTemplate>
+                                    <DataTemplate>
+                                        <TextBlock Text="{Binding Reason}" TextTrimming="CharacterEllipsis" ToolTip="{Binding Reason}"/>
+                                    </DataTemplate>
+                                </DataGridTemplateColumn.CellTemplate>
+                            </DataGridTemplateColumn>
+                        </DataGrid.Columns>
+                        <DataGrid.RowDetailsTemplate>
+                            <DataTemplate>
+                                <DataGrid ItemsSource="{Binding Statements}" Style="{StaticResource DarkGrid}" AutoGenerateColumns="False" IsReadOnly="True"
+                                          Margin="24,2,0,6" MaxHeight="200" HorizontalScrollBarVisibility="Auto">
+                                    <DataGrid.Columns>
+                                        <DataGridTextColumn Header="Query ID" Binding="{Binding QueryId}" Width="170"/>
+                                        <DataGridTextColumn Header="Status" Binding="{Binding Status}" Width="110"/>
+                                        <DataGridTextColumn Header="Cost Before" Binding="{Binding CostBefore}" ElementStyle="{StaticResource NumericCell}" Width="110"/>
+                                        <DataGridTextColumn Header="Cost After" Binding="{Binding CostAfter}" ElementStyle="{StaticResource NumericCell}" Width="110"/>
+                                        <DataGridTextColumn Header="Uses Index" Binding="{Binding UsesIndex}" Width="90"/>
+                                        <DataGridTextColumn Header="Reason" Binding="{Binding Reason}" Width="*" MinWidth="240"/>
+                                    </DataGrid.Columns>
+                                </DataGrid>
+                            </DataTemplate>
+                        </DataGrid.RowDetailsTemplate>
+                    </DataGrid>
+                </StackPanel>
 
                 <!-- #12052 sequence headroom. Sequences and the key columns they feed, fullest first. A sequence the monitoring login cannot read
                      shows its band as "not readable" and the Note column names the grant: it is never drawn as healthy. -->
