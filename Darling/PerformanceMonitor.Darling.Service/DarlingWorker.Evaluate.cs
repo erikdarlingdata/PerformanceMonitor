@@ -2940,7 +2940,7 @@ public sealed partial class DarlingWorker
 
         await EvaluatePgStandingFamilyAsync(
             runtime, snapshot, PostgresAlertEvaluator.ConnectionSaturationMetric, PostgresAlertEvaluator.ConnectionSaturationClearedTitle,
-            "PostgreSQL connection saturation",
+            "PostgreSQL connection saturation alert read",
             _ => $"{snapshot.ServerName}: connections are back under {PostgresAlertEvaluator.ConnectionWarningPercent:0}% of the usable ceiling",
             async () =>
             {
@@ -2952,7 +2952,7 @@ public sealed partial class DarlingWorker
 
         await EvaluatePgStandingFamilyAsync(
             runtime, snapshot, PostgresAlertEvaluator.IdleInTransactionMetric, PostgresAlertEvaluator.IdleInTransactionClearedTitle,
-            "PostgreSQL idle in transaction",
+            "PostgreSQL idle in transaction alert read",
             database => $"{snapshot.ServerName}: no session in {database} has been idle in a transaction past {PostgresAlertEvaluator.IdleInTransactionMinutes} minutes while holding back the vacuum horizon",
             async () =>
             {
@@ -2977,7 +2977,7 @@ public sealed partial class DarlingWorker
     /// The standing set is in memory, as the Long-Running Query alert's active flag is: after a restart a condition that cleared during the restart sends no notice.
     /// </summary>
     private async Task EvaluatePgStandingFamilyAsync(
-        ServerRuntime runtime, AlertServerSnapshot snapshot, string metricName, string clearedTitle, string readLabel,
+        ServerRuntime runtime, AlertServerSnapshot snapshot, string metricName, string clearedTitle, string alertReadName,
         Func<string, string> clearedMessage, Func<Task<PgStandingRead>> read, CancellationToken cancellationToken)
     {
         var readClock = Stopwatch.StartNew();
@@ -3062,8 +3062,8 @@ public sealed partial class DarlingWorker
         catch (Exception ex)
         {
             _logger.LogError(ex, "[{Server}] {Label} alert evaluation failed after {ElapsedMs} ms: {Message}",
-                runtime.Config.DisplayName, readLabel, readClock.ElapsedMilliseconds, ex.Message);
-            _readFailures.RecordReadFailure(snapshot.ServerKey, readLabel + " alert read", readClock.ElapsedMilliseconds);
+                runtime.Config.DisplayName, alertReadName, readClock.ElapsedMilliseconds, ex.Message);
+            _readFailures.RecordReadFailure(snapshot.ServerKey, alertReadName, readClock.ElapsedMilliseconds);
         }
     }
 
