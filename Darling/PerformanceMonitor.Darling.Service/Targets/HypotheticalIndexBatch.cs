@@ -288,7 +288,7 @@ public static class HypotheticalIndexBatch
     }
 
     /// <summary>The lines in the order the request named the statements: a statement refused before planning, or one that fails to plan, would otherwise come first.</summary>
-    private static IReadOnlyList<StatementLine> Ordered(CandidateInput candidate, List<StatementLine> lines)
+    private static List<StatementLine> Ordered(CandidateInput candidate, List<StatementLine> lines)
         => lines.OrderBy(l => candidate.Statements.ToList().FindIndex(x => x.QueryId == l.QueryId)).ToList();
 
     /// <summary>Why a statement is not planned, or null: no stored text, not one statement, or not a SELECT. The single check's guards, in the same order.</summary>
