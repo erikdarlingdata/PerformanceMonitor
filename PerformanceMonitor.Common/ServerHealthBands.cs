@@ -2287,6 +2287,8 @@ namespace PerformanceMonitor.Common
             /* #11009: Darling checks server_config hourly and stores a capture only when a value changed or the newest one is a
                day old, so most hourly runs succeed with 0 rows. That is its normal answer, not a stopped collector. */
             "server_config",
+            /* #12302: pg_slru_stats stores a cache's row only on change, after a start or every RefreshHours, so a quiet target logs many successful zero-row runs between rows. */
+            "pg_slru_stats",
             "running_jobs",
             "plan_correction",
             "pg_replication_slots",
