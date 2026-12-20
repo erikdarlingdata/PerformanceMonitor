@@ -26,7 +26,7 @@
     ".github/scripts/tests/run-ci-leg-plan-test.py": 156,
     ".github/scripts/tests/run-ci-leg-scan-check-test.py": 50,
     ".github/scripts/tests/run-ci-leg-start-pg-test.py": 6,
-    ".github/scripts/tests/run-script-tests-test.py": 3,
+    ".github/scripts/tests/run-script-tests-test.py": 40,
     ".github/scripts/tests/test-map-plumbing-test.py": 3,
     ".github/scripts/tests/time-mcp-reads-seeds-test.py": 6,
     ".github/scripts/tests/time-mcp-reads-test.py": 19,

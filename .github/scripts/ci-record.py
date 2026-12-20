@@ -780,7 +780,8 @@ def publish(data_dir, remote, recs, tries=PUSH_TRIES, before_push=None, window=N
         if p.returncode == 0:
             return written
         why = " ".join(p.stderr.split())[:300]
-    raise RuntimeError("%s failed %d times: %s" % (step, tries, why))
+    # The tries can fail at different steps, so the count is of tries and the step is the last one's (#12319).
+    raise RuntimeError("publish failed on all %d tries, the last at the %s: %s" % (tries, step, why))
 
 
 def bound_record(rec, unread=False):
@@ -1027,6 +1028,12 @@ def classes_order(runs, repo):
     return sorted(newest, key=lambda r: is_fork(r, repo))
 
 
+def warn_left(what, run_id):
+    """A workflow warning for a run left for a later sweep because a call ran past its limit, so a run left again and again shows in the
+    job summary (#12319). The line holds fixed text and the run's number: nothing from the run's own text reaches the command."""
+    print("::warning::CI record: %s of run %d is left for a later sweep, a call ran past its limit" % (what, int(run_id)))
+
+
 def cmd_record(args):
     clock = time.monotonic
     api = Api(args.budget, clock() + MAX_SWEEP_SECONDS, clock)
@@ -1059,6 +1066,7 @@ def cmd_record(args):
                 # A call ran past its own limit with time left to the sweep: this attempt gets no record now, a later sweep reads it
                 # again, and the sweep goes on with the next one (#12290).
                 print("leaving attempt %d of run %s for a later sweep: %s" % (attempt, rid, e))
+                warn_left("attempt %d" % attempt, rid)
 
     def record_classes(group):
         # A run is not skipped for its age: most artifacts expire after 7 days, but `darling-pg-failure-N` sets no retention-days, so an
@@ -1077,6 +1085,7 @@ def cmd_record(args):
                 rec = classes_record(api, args.repo, run, ended)
             except CallTooLong as e:
                 print("leaving the classes of run %s for a later sweep: %s" % (run["id"], e))
+                warn_left("the classes", run["id"])
                 continue
             first = False
             if rec is not None:
