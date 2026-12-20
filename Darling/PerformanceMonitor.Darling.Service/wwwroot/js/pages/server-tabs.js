@@ -1286,7 +1286,7 @@ export const POSTGRES_TABS = [
         1,
         "No freeze-headroom samples in this window."
       ),
-      /* #2719: Aurora only. get_pg_cpu_utilization reads AWS Performance Insights' os.cpuUtilization.total.avg
+      /* #2719, #12289: Aurora and plain Amazon RDS. get_pg_cpu_utilization reads AWS Performance Insights' os.cpuUtilization.total.avg
          over the RDS/PI API, which self-hosted PostgreSQL has no route to at all — not gated by major version
          or by an extension the way the rest of this tab's panels are, but by the target being Amazon Aurora in
          the first place. On a stock PostgreSQL target the panel is permanently empty and says so in its own
@@ -1299,11 +1299,11 @@ export const POSTGRES_TABS = [
         "sample_time",
         PG_CPU_SERIES,
         {
-          subtitle: ctx.label + ", Amazon Aurora only (AWS Performance Insights)",
+          subtitle: ctx.label + ", Amazon Aurora and RDS (AWS Performance Insights)",
           format: "pct",
           unit: "%",
-          emptyText: "No CPU samples in this window. This is an Amazon Aurora feature. On a stock PostgreSQL target this panel is permanently empty.",
-          /* Click-through 3: on a server that is not Aurora the read answers "not collected", and the panel is not drawn. */
+          emptyText: "No CPU samples in this window. This reads AWS Performance Insights, so it needs an Amazon Aurora or RDS target with Performance Insights on. On a self-hosted PostgreSQL target this panel is permanently empty.",
+          /* Click-through 3: on a server that is not Aurora or RDS the read answers "not collected", and the panel is not drawn. */
           hideWhenNotCollected: true,
           atTime: false,
         }

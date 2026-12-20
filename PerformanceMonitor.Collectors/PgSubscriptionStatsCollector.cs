@@ -64,7 +64,8 @@ public sealed class PgSubscriptionStatsCollector : PostgresCollectorDefinitionBa
         double? LagSeconds,
         long? ApplyErrorCount,
         long? SyncErrorCount,
-        DateTime? StatsReset);
+        DateTime? StatsReset,
+        long? SyncSeqErrorCount);
 
     /* leader_pid arrived in 16 with parallel apply, and pg_stat_subscription_stats in 15. Below those majors each is
        gated out as a typed NULL or an absent predicate, so the one statement runs on 10 and later (PgCollectorsOnOldTargetsLiveTests
@@ -75,14 +76,18 @@ public sealed class PgSubscriptionStatsCollector : PostgresCollectorDefinitionBa
        #12280: PostgreSQL 19 split sync_error_count into sync_table_error_count (errors during the initial table copy, the
        old column's meaning) and sync_seq_error_count (the new sequence synchronization worker), so 19 has no sync_error_count
        and the statement failed with 42703 on every cycle. The stored sync_error_count column keeps its meaning by reading
-       sync_table_error_count on 19 and later. The sequence worker's errors are not stored: that needs a store column. */
+       sync_table_error_count on 19 and later.
+
+       #12284: the sequence worker's count is stored in its own column, sync_seq_error_count (V389), read from 19 and later and
+       a typed NULL below it, so a blank means the server has no sequence worker, never zero errors. It is the last column. */
     internal static string BuildQueryText(int postgresMajorVersion)
     {
         var applyOnly = postgresMajorVersion >= 16 ? "AND a.leader_pid IS NULL" : string.Empty;
         var syncErrorColumn = postgresMajorVersion >= 19 ? "sync_table_error_count" : "sync_error_count";
+        var syncSeqErrors = postgresMajorVersion >= 19 ? "e.sync_seq_error_count::bigint" : "NULL::bigint";
         var errors = postgresMajorVersion >= 15
-            ? $"e.apply_error_count::bigint AS apply_error_count, e.{syncErrorColumn}::bigint AS sync_error_count, (e.stats_reset AT TIME ZONE 'UTC') AS stats_reset"
-            : "NULL::bigint AS apply_error_count, NULL::bigint AS sync_error_count, NULL::timestamp AS stats_reset";
+            ? $"e.apply_error_count::bigint AS apply_error_count, e.{syncErrorColumn}::bigint AS sync_error_count, (e.stats_reset AT TIME ZONE 'UTC') AS stats_reset, {syncSeqErrors} AS sync_seq_error_count"
+            : "NULL::bigint AS apply_error_count, NULL::bigint AS sync_error_count, NULL::timestamp AS stats_reset, NULL::bigint AS sync_seq_error_count";
         var errorsJoin = postgresMajorVersion >= 15
             ? "LEFT JOIN pg_catalog.pg_stat_subscription_stats AS e ON e.subid = s.oid"
             : string.Empty;
@@ -146,6 +151,7 @@ ORDER BY s.subname";
         new CollectorColumn("apply_error_count", CollectorColumnType.BigInt),
         new CollectorColumn("sync_error_count", CollectorColumnType.BigInt),
         new CollectorColumn("stats_reset", CollectorColumnType.Timestamp),
+        new CollectorColumn("sync_seq_error_count", CollectorColumnType.BigInt),
     };
 
     public override async ValueTask<List<Row>> ReadAsync(DbDataReader reader, CollectorContext context, CancellationToken cancellationToken)
@@ -167,7 +173,8 @@ ORDER BY s.subname";
                 LagSeconds: reader.IsDBNull(9) ? null : reader.GetDouble(9),
                 ApplyErrorCount: reader.IsDBNull(10) ? null : reader.GetInt64(10),
                 SyncErrorCount: reader.IsDBNull(11) ? null : reader.GetInt64(11),
-                StatsReset: reader.IsDBNull(12) ? null : reader.GetDateTime(12)));
+                StatsReset: reader.IsDBNull(12) ? null : reader.GetDateTime(12),
+                SyncSeqErrorCount: reader.IsDBNull(13) ? null : reader.GetInt64(13)));
         }
 
         return rows;
@@ -189,6 +196,7 @@ ORDER BY s.subname";
             .Value(row.LagSeconds)
             .Value(row.ApplyErrorCount)
             .Value(row.SyncErrorCount)
-            .Value(row.StatsReset);
+            .Value(row.StatsReset)
+            .Value(row.SyncSeqErrorCount);
     }
 }

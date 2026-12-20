@@ -506,6 +506,59 @@ public sealed class PgWaitInsightsLiveTests
         });
     }
 
+    /// <summary>
+    /// #12300: an instance whose describe answer reports Performance Insights off stores the waits sentence, not the CPU collector's, and the
+    /// Performance Insights call is never made.
+    /// </summary>
+    [Fact]
+    public async Task DescribeReportsOff_RaisesTheWaitsSentence_NotTheCpuSentence()
+    {
+        var cs = ConnectionString;
+        if (string.IsNullOrEmpty(cs))
+        {
+            return;
+        }
+
+        await WithStoreAsync(cs, async (postgres, connection, ct) =>
+        {
+            var pi = new StubPi();
+            var rds = new StubRds { PerformanceInsightsEnabled = false };
+
+            var ex = await Assert.ThrowsAsync<PerformanceInsightsOffException>(() =>
+                Ingestor(postgres, rds, pi, DateTime.UtcNow).IngestAsync(ServerId, ServerName, InstanceHost, cancellationToken: ct));
+
+            Assert.Equal(PerformanceInsightsOffException.WaitsSentence, ex.Message);
+            Assert.NotEqual(PerformanceInsightsOffException.Sentence, ex.Message);
+            Assert.IsType<PerformanceInsightsOffException>(ex.InnerException);
+            Assert.Empty(pi.Requests);
+        });
+    }
+
+    /// <summary>#12300: the Performance Insights call answering off, with a describe that omits the field, raises the waits sentence too.</summary>
+    [Fact]
+    public async Task PerformanceInsightsAnswersOff_RaisesTheWaitsSentence()
+    {
+        var cs = ConnectionString;
+        if (string.IsNullOrEmpty(cs))
+        {
+            return;
+        }
+
+        await WithStoreAsync(cs, async (postgres, connection, ct) =>
+        {
+            /* The not-authorized type with no IAM action in its text is the answer an instance with Performance Insights off gives. */
+            var pi = new StubPi { Fault = new PiModel.NotAuthorizedException("The specified resource is not authorized for this account") };
+            var rds = new StubRds { PerformanceInsightsEnabled = null };
+
+            var ex = await Assert.ThrowsAsync<PerformanceInsightsOffException>(() =>
+                Ingestor(postgres, rds, pi, DateTime.UtcNow).IngestAsync(ServerId, ServerName, InstanceHost, cancellationToken: ct));
+
+            Assert.Equal(PerformanceInsightsOffException.WaitsSentence, ex.Message);
+            Assert.NotEqual(PerformanceInsightsOffException.Sentence, ex.Message);
+            Assert.Single(pi.Requests);
+        });
+    }
+
     private static async Task<(string SqlId, string SqlText)[]> StoredRowsAsync(NpgsqlConnection connection, CancellationToken ct)
     {
         await using var command = new NpgsqlCommand(
