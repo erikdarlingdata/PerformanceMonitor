@@ -10,6 +10,7 @@ using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Data.Common;
+using System.Linq;
 using System.Text.Json.Nodes;
 using System.Threading;
 using System.Threading.Tasks;
@@ -30,8 +31,9 @@ namespace PerformanceMonitor.Collectors;
 /// states it.</para>
 ///
 /// <para><b>An unreadable part is NULL, never zero.</b> A directory function the monitoring login may not execute would raise 42501 and fail the whole row,
-/// so each call sits behind a <c>has_function_privilege</c> test inside a <c>CASE</c>, which PostgreSQL evaluates lazily, and the matching <c>*_readable</c>
-/// flag says which it was. The log directory is also gated on <c>logging_collector</c>: with it off the directory can be missing, and
+/// so each listing is a string handed to <c>query_to_xml</c> behind a <c>has_function_privilege</c> test inside a <c>CASE</c>, which PostgreSQL evaluates lazily, and the matching
+/// <c>*_readable</c> flag says which it was (#12190: a listing written as a plain <c>FROM pg_ls_waldir()</c> is checked for EXECUTE when the plan starts, so even behind a
+/// one-time filter it raised 42501 and no row was stored). The log directory is also gated on <c>logging_collector</c>: with it off the directory can be missing, and
 /// <c>pg_ls_logdir()</c> raises 58P01 for a directory that legitimately does not exist (the same gate <see cref="PgDeadlocksCollector"/> keeps).</para>
 ///
 /// <para><b>Aurora is out.</b> Aurora has no local <c>pg_wal</c> to fill and no archiver that means anything, so <see cref="AppliesTo"/> is false there and the
@@ -106,16 +108,29 @@ public sealed class PgDiskUsageCollector : PostgresCollectorDefinitionBase<PgDis
         var canTmp = listings
             ? "coalesce(pg_catalog.has_function_privilege(pg_catalog.to_regprocedure('pg_catalog.pg_ls_tmpdir()')::oid, 'EXECUTE'), false)"
             : "false";
+        /* #12190: PostgreSQL checks EXECUTE on a function when the plan starts, so a LATERAL listing behind a one-time filter on the privilege flag still raised 42501 for a login
+           without the grant (pg_ls_archive_statusdir, pg_ls_waldir, pg_ls_tmpdir, pg_ls_logdir) and the whole row was lost. Each listing is now the text of a query run by
+           query_to_xml, which executes under the calling login and only when its CASE branch is reached. A NULL column is left out of the XML, so a denied or absent
+           value reads back as NULL. #12107: one listing per directory, the sum and the count from the same scan. */
+        static string Listing(string gate, string query, params (string Column, string Type)[] columns) =>
+            "(SELECT " + string.Join(", ", columns.Select(c => $"(pg_catalog.xpath('/row/{c.Column}/text()', q.x))[1]::text::{c.Type} AS {c.Column}"))
+            + " FROM (SELECT CASE WHEN " + gate + " THEN pg_catalog.query_to_xml($q$" + query + "$q$, false, true, '') END AS x) AS q)";
+
         var readyFiles = listings
-            ? "(SELECT count(*) FROM pg_catalog.pg_ls_archive_statusdir() AS s WHERE s.name LIKE '%.ready')"
+            ? Listing("p.can_archive", "SELECT count(*) AS n FROM pg_catalog.pg_ls_archive_statusdir() AS s WHERE s.name LIKE '%.ready'", ("n", "bigint"))
             : "NULL";
-        /* #12107: one listing per directory, the sum and the count from the same scan. The WHERE on the gate is a one-time filter, so a directory the role cannot read
-           (or a server with logging off) is never listed, and the function that would raise for it is never called. */
         var tmpJoin = listings
-            ? "LEFT JOIN LATERAL (SELECT sum(t.size) AS bytes, count(*) AS files FROM pg_catalog.pg_ls_tmpdir() AS t WHERE p.can_tmp) AS tmp ON true"
+            ? "LEFT JOIN LATERAL " + Listing("p.can_tmp", "SELECT sum(t.size)::bigint AS bytes, count(*) AS files FROM pg_catalog.pg_ls_tmpdir() AS t", ("bytes", "bigint"), ("files", "bigint")) + " AS tmp ON true"
             : "";
         var tmpBytes = listings ? "coalesce(tmp.bytes, 0)" : "NULL";
         var tmpFiles = listings ? "tmp.files" : "NULL";
+        var walJoin = "LEFT JOIN LATERAL " + Listing("p.can_wal",
+            "SELECT sum(w.size)::bigint AS bytes, count(*) AS files, "
+            + "to_char(max(w.modification) FILTER (WHERE w.name LIKE '%.backup') AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS backup_at, "
+            + "(array_agg(w.name ORDER BY w.modification DESC, w.name DESC) FILTER (WHERE w.name LIKE '%.backup'))[1] AS backup_name FROM pg_catalog.pg_ls_waldir() AS w",
+            ("bytes", "bigint"), ("files", "bigint"), ("backup_at", "text"), ("backup_name", "text")) + " AS w ON true";
+        var logJoin = "LEFT JOIN LATERAL " + Listing("p.can_log AND p.logging_on", "SELECT sum(l.size)::bigint AS bytes, count(*) AS files FROM pg_catalog.pg_ls_logdir() AS l",
+            ("bytes", "bigint"), ("files", "bigint")) + " AS l ON true";
 
         return $@"
 WITH priv AS
@@ -152,16 +167,13 @@ SELECT
     p.can_tablespaces                                                                                       AS tablespaces_readable,
     jsonb_build_object('base_backup', CASE WHEN p.can_wal
         THEN jsonb_build_object('readable', true, 'name', w.backup_name,
-                                'modified', to_char(w.backup_at AT TIME ZONE 'UTC', 'YYYY-MM-DD""T""HH24:MI:SS""Z""'))
+                                'modified', w.backup_at)
         ELSE jsonb_build_object('readable', false) END)::text                                                 AS base_backup
 FROM pg_catalog.pg_stat_archiver AS a
 CROSS JOIN priv AS p
-LEFT JOIN LATERAL (SELECT sum(w.size) AS bytes, count(*) AS files,
-                          max(w.modification) FILTER (WHERE w.name LIKE '%.backup') AS backup_at,
-                          (array_agg(w.name ORDER BY w.modification DESC, w.name DESC) FILTER (WHERE w.name LIKE '%.backup'))[1] AS backup_name
-                   FROM pg_catalog.pg_ls_waldir() AS w WHERE p.can_wal) AS w ON true
+{walJoin}
 {tmpJoin}
-LEFT JOIN LATERAL (SELECT sum(l.size) AS bytes, count(*) AS files FROM pg_catalog.pg_ls_logdir() AS l WHERE p.can_log AND p.logging_on) AS l ON true";
+{logJoin}";
     }
 
     /// <summary>The tablespace sizes, the statement that is run at most once an hour per target (#12107). NULL when the login may not size them (the same <c>pg_read_all_stats</c> test the main statement reports).</summary>
