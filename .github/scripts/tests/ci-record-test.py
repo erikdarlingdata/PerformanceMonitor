@@ -936,20 +936,33 @@ for label, bad in unreadable:
 
 
 class BudgetApi(StubApi):
-    def __init__(self, routes, error):
+    def __init__(self, routes, error, at="/71/"):
         super().__init__(routes)
         self.error = error
+        self.at = at
 
     def raw(self, path):
-        if "/71/" in path:
+        if self.at in path:
             raise self.error
         return super().raw(path)
 
 
+BUDGET_ROUTES = {"repos/o/r/actions/runs/11/artifacts": ARTS3, "repos/o/r/actions/artifacts/70/zip": good_zip}
 for err in (cr.OutOfBudget("the call budget is spent"), RuntimeError("gh api failed")):
     check("unreadable: %s from the API call is not swallowed" % type(err).__name__,
-          tried(lambda: cr.classes_record(BudgetApi({"repos/o/r/actions/runs/11/artifacts": ARTS3, "repos/o/r/actions/artifacts/70/zip": good_zip}, err), REPO,
-                                          dict(RUN, run_attempt=1))), "raised " + type(err).__name__)
+          tried(lambda: cr.classes_record(BudgetApi(BUDGET_ROUTES, err), REPO, dict(RUN, run_attempt=1))), "raised " + type(err).__name__)
+
+# A sweep that ends inside a run's read (OutOfBudget at the second artifact) gives the line of what was read when the caller passes a list
+# for the reason: the artifact not read is counted as skipped, and the error is in the list (#12250). At the first artifact nothing was
+# read, and a call that gives no list sees the error: no line is written then.
+ended_late, ended_first = [], []
+stopped_err = cr.OutOfBudget("the sweep's time is spent")
+late_line = tried(lambda: cr.classes_record(BudgetApi(BUDGET_ROUTES, stopped_err), REPO, dict(RUN, run_attempt=1), ended_late))
+check("unreadable: an OutOfBudget at a later artifact, with a list for it, gives the line of what was read, the artifact not read counted as skipped, and the error in the list",
+      tried(lambda: (late_line["classes_ran"], late_line["skipped_artifacts"], ended_late)), (["E.F", "G.Good"], 1, [stopped_err]))
+check("unreadable: an OutOfBudget at the first artifact is raised and the list stays empty",
+      tried(lambda: (cr.classes_record(BudgetApi(BUDGET_ROUTES, stopped_err, "/70/"), REPO, dict(RUN, run_attempt=1), ended_first), ended_first)),
+      "raised OutOfBudget")
 
 # A record under every cap has no "truncated" key and is written as it always was: the same keys in the same order, and the line is the
 # compact JSON of the record as it was before bound_record ran, so a change bound_record makes to such a record fails the check.
@@ -1070,11 +1083,11 @@ def line_size(rec):
     return len(cr.record_line(rec).encode("utf-8"))
 
 
-def append_said(tmp, recs):
-    """(the lines append_lines wrote, what it printed)."""
+def append_said(tmp, recs, said=None):
+    """(the lines append_lines wrote, what it printed). `said` is the set of runs already named, shared between calls like a sweep's."""
     out = io.StringIO()
     with contextlib.redirect_stdout(out):
-        n = cr.append_lines(tmp, recs)
+        n = cr.append_lines(tmp, recs) if said is None else cr.append_lines(tmp, recs, said=said)
     return n, out.getvalue()
 
 
@@ -1083,26 +1096,40 @@ def day_records(tmp):
         return [json.loads(x) for x in f]
 
 
+# A record that would pass a day file's ceiling is written as a key-only line (#12250): `kind` when it has one, `run_id`, `attempt`,
+# `created_at`, `truncated` and, for a fork run, `fork`, and nothing else.
 # The ceiling is set so that the first record fits, the second (long lists) does not, and the third fits alone but not after the first two
-# are in the file or queued for it. The second keeps its null list null.
+# are in the file or queued for it.
 rec_a, rec_e = with_lists(4801, ["A"]), with_lists(4805, ["E", "F"])
 rec_b = dict(with_lists(4802, ["B%03d" % i for i in range(40)]), classes_ran=None)
-empty_of = lambda r: dict(r, failed=[], failed_jobs=[], classes_ran=r["classes_ran"] and [], truncated=True)
-ceiling = line_size(rec_a) + line_size(empty_of(rec_b)) + line_size(rec_e) - 1
+
+
+def key_line_of(r):
+    """The key-only line of record `r`, built field by field here."""
+    out = {k: r[k] for k in ("kind", "run_id", "attempt", "created_at") if k in r}
+    out["truncated"] = True
+    if r.get("fork") is True:
+        out["fork"] = True
+    return out
+
+
+ceiling = line_size(rec_a) + line_size(key_line_of(rec_b)) + line_size(rec_e) - 1
 with lowered("MAX_DAY_FILE_BYTES", ceiling):
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
         first = tried(lambda: append_said(tmp, [rec_a, rec_b]))
         got_lines = tried(lambda: day_records(tmp))
-        check("day ceiling: a record that fits is written whole, one that would pass the ceiling has its lists emptied, a null list kept and truncated set, and its key lands",
-              tried(lambda: (first[0], got_lines == [rec_a, empty_of(rec_b)], ("run", 4802, 1) in cr.recorded_keys(tmp))), (2, True, True))
+        check("day ceiling: a record that fits is written whole, one that would pass the ceiling is a line of its key fields only, and its key lands",
+              tried(lambda: (first[0], got_lines == [rec_a, key_line_of(rec_b)], ("run", 4802, 1) in cr.recorded_keys(tmp))), (2, True, True))
+        check("day ceiling: the key-only line of a run record is its run_id, attempt, created_at and truncated",
+              tried(lambda: got_lines[1]), {"run_id": 4802, "attempt": 1, "created_at": "2026-12-09T00:00:00Z", "truncated": True})
         check("day ceiling: one line is printed and it names the run that was cut",
               tried(lambda: (len(first[1].splitlines()), "4802" in first[1], "4801" in first[1])), (1, True, False))
         # The file's size on disk counts: a record that fits an empty file is cut after the two above.
         later = tried(lambda: append_said(tmp, [rec_e]))
-        check("day ceiling: the size of the file on disk counts", tried(lambda: (later[0], day_records(tmp)[-1] == empty_of(rec_e))), (1, True))
+        check("day ceiling: the size of the file on disk counts", tried(lambda: (later[0], day_records(tmp)[-1] == key_line_of(rec_e))), (1, True))
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
         queued = tried(lambda: append_said(tmp, [rec_a, rec_b, rec_e]))
-        check("day ceiling: the lines queued in the same call count", tried(lambda: (queued[0], day_records(tmp) == [rec_a, empty_of(rec_b), empty_of(rec_e)])), (3, True))
+        check("day ceiling: the lines queued in the same call count", tried(lambda: (queued[0], day_records(tmp) == [rec_a, key_line_of(rec_b), key_line_of(rec_e)])), (3, True))
 with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
     whole = tried(lambda: append_said(tmp, [rec_a, rec_b, rec_e]))
     check("day ceiling: with the ceiling at its value the same records are written whole and nothing is printed",
@@ -1110,7 +1137,7 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
 
 
 # The records of fork runs have their own share of a day file: a record with a true `fork` whose line would take the fork lines of its
-# day file (those on disk, and those queued in the call) past it is written emptied and truncated, with a printed line naming the run,
+# day file (those on disk, and those queued in the call) past it is written as a key-only line, with a printed line naming the run,
 # and a same-repo record queued after it in the same call is held only to the day file's ceiling.
 fork_a, fork_b = dict(with_lists(4901, ["A"]), fork=True, logs="ok"), dict(with_lists(4902, ["B%03d" % i for i in range(40)]), fork=True, logs="ok")
 same_c = dict(with_lists(4903, ["C%03d" % i for i in range(40)]), fork=False, logs="ok")
@@ -1120,18 +1147,18 @@ fork_share = line_size(fork_a) + line_size(fork_e) - 1
 with lowered("MAX_FORK_DAY_BYTES", fork_share):
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
         queued_f = tried(lambda: append_said(tmp, [fork_a, fork_b, same_c]))
-        check("fork share: a fork record past the fork share is written emptied and truncated, a same-repo record queued after it is written whole",
-              tried(lambda: (queued_f[0], day_records(tmp) == [fork_a, empty_of(fork_b), same_c])), (3, True))
+        check("fork share: a fork record past the fork share is written as a key-only line that keeps fork, a same-repo record queued after it is written whole",
+              tried(lambda: (queued_f[0], day_records(tmp) == [fork_a, key_line_of(fork_b), same_c])), (3, True))
         check("fork share: one line is printed and it names the fork run that was cut",
               tried(lambda: (len(queued_f[1].splitlines()), "4902" in queued_f[1], "4901" in queued_f[1], "4903" in queued_f[1])), (1, True, False, False))
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
         both_f = tried(lambda: append_said(tmp, [fork_a, fork_e]))
         check("fork share: the fork lines queued in the same call count",
-              tried(lambda: (both_f[0], day_records(tmp) == [fork_a, empty_of(fork_e)], "4905" in both_f[1])), (2, True, True))
+              tried(lambda: (both_f[0], day_records(tmp) == [fork_a, key_line_of(fork_e)], "4905" in both_f[1])), (2, True, True))
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
         tried(lambda: append_said(tmp, [fork_a]))
         later_f = tried(lambda: append_said(tmp, [fork_e]))
-        check("fork share: the fork lines already on disk count", tried(lambda: (later_f[0], day_records(tmp)[-1] == empty_of(fork_e))), (1, True))
+        check("fork share: the fork lines already on disk count", tried(lambda: (later_f[0], day_records(tmp)[-1] == key_line_of(fork_e))), (1, True))
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
         tried(lambda: append_said(tmp, [same_c]))
         after_same = tried(lambda: append_said(tmp, [fork_e]))
@@ -1141,6 +1168,80 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
     whole_f = tried(lambda: append_said(tmp, [fork_a, fork_b, same_c, fork_e]))
     check("fork share: with the share at its value the same records are written whole and nothing is printed",
           tried(lambda: (whole_f, day_records(tmp) == [fork_a, fork_b, same_c, fork_e])), ((4, ""), True))
+# Both sides of the share: fork lines that total exactly the share are written whole, and one byte less of share makes the later one a
+# key-only line (the check above, with the share at that value less one). The whole side passes without the key-only line.
+with lowered("MAX_FORK_DAY_BYTES", fork_share + 1):
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+        exact_f = tried(lambda: append_said(tmp, [fork_a, fork_e]))
+        check("fork share: fork lines that total exactly the share are written whole and nothing is printed (a boundary check)",
+              tried(lambda: (exact_f, day_records(tmp) == [fork_a, fork_e])), ((2, ""), True))
+
+# A record whose key-only line would still pass the higher size of the day file is left out (#12250): it is not in the file and its key is
+# not on the branch, so a later sweep reads the run again, and the line that names it is printed once per run in a sweep.
+hard_day = line_size(rec_a) + line_size(key_line_of(rec_b)) + line_size(key_line_of(rec_e)) - 1
+with lowered("MAX_DAY_FILE_BYTES", line_size(rec_a)), lowered("MAX_DAY_FILE_HARD_BYTES", hard_day):
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+        sweep_said = set()
+        left = tried(lambda: append_said(tmp, [rec_a, rec_b, rec_e], sweep_said))
+        check("day hard size: a record whose key-only line would pass it is not written and its key is not on the branch, the others are written",
+              tried(lambda: (left[0], day_records(tmp) == [rec_a, key_line_of(rec_b)], ("run", 4805, 1) in cr.recorded_keys(tmp))), (2, True, False))
+        check("day hard size: one printed line names the run that was left out",
+              tried(lambda: len([x for x in left[1].splitlines() if "4805" in x])), 1)
+        again = tried(lambda: append_said(tmp, [rec_e], sweep_said))
+        check("day hard size: the same run in the same sweep is not named again, and nothing is written", again, (0, ""))
+        later = tried(lambda: append_said(tmp, [rec_e]))
+        check("day hard size: a later sweep reads the run again and names it again",
+              tried(lambda: (later[0], len([x for x in later[1].splitlines() if "4805" in x]), ("run", 4805, 1) in cr.recorded_keys(tmp))), (0, 1, False))
+# The fork lines have a hard size of their own, and a same-repo record queued after a left-out fork record is held only to the day file's.
+hard_fork = line_size(fork_a) + line_size(key_line_of(fork_b)) + line_size(key_line_of(fork_e)) - 1
+with lowered("MAX_FORK_DAY_BYTES", line_size(fork_a)), lowered("MAX_FORK_DAY_HARD_BYTES", hard_fork):
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+        left_f = tried(lambda: append_said(tmp, [fork_a, fork_b, fork_e, same_c]))
+        check("fork hard size: a fork record whose key-only line would pass it is not written and its key is not on the branch, a same-repo record after it is written whole",
+              tried(lambda: (left_f[0], day_records(tmp) == [fork_a, key_line_of(fork_b), same_c], ("run", 4905, 1) in cr.recorded_keys(tmp))),
+              (3, True, False))
+        check("fork hard size: one printed line names the fork run that was left out",
+              tried(lambda: len([x for x in left_f[1].splitlines() if "4905" in x])), 1)
+
+# A key-only line is read like any other by the readers in this script: its key is found (so the run is not written again), and the bytes of
+# a key-only line of a fork run count for the fork share. A classes line keeps its kind.
+with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+    os.makedirs(os.path.join(tmp, "runs"))
+    key_fp = os.path.join(tmp, "runs", "2026-12-09.jsonl")
+    key_classes = key_line_of(dict(mk(4950), kind="classes"))
+    write_lines(key_fp, [fork_a, key_line_of(fork_b), key_classes])
+    fork_lines = sum(len(json.dumps(x, separators=(",", ":"))) + 1 for x in (fork_a, key_line_of(fork_b)))
+    seen_sizes = {}
+    seen_keys = tried(lambda: sorted(cr.recorded_keys(tmp, date(2026, 12, 9), date(2026, 12, 9), seen_sizes)))
+    check("key-only line: recorded_keys finds every key, and counts the bytes of the fork lines, a key-only one included",
+          (seen_keys, seen_sizes), ([("classes", 4950, 1), ("run", 4901, 1), ("run", 4902, 1)], {key_fp: fork_lines}))
+    check("key-only line: a record whose key is on the branch as a key-only line is not written again", tried(lambda: append_said(tmp, [fork_b])), (0, ""))
+with lowered("MAX_DAY_FILE_BYTES", 1):
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+        tried(lambda: append_said(tmp, [dict(mk(4951), kind="classes", fork=True, classes_ran=["A"], skipped_artifacts=2)]))
+        check("key-only line: a classes line of a fork run past a ceiling is exactly its kind, run_id, attempt, created_at, truncated and fork",
+              tried(lambda: day_records(tmp)),
+              [{"kind": "classes", "run_id": 4951, "attempt": 1, "created_at": "2026-12-09T00:00:00Z", "truncated": True, "fork": True}])
+
+# A day file is read once for its keys and its fork lines (#12250): a fork record queued for it does not read it a second time.
+read_paths = []
+real_open = open
+
+
+def counting_open(path, mode="r", *a, **kw):
+    if str(path).endswith("2026-12-09.jsonl") and "r" in mode:
+        read_paths.append(path)
+    return real_open(path, mode, *a, **kw)
+
+
+with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+    tried(lambda: append_said(tmp, [fork_a]))
+    cr.open = counting_open
+    try:
+        tried(lambda: append_said(tmp, [fork_e]))
+    finally:
+        del cr.open
+check("day file read: a day file with fork lines is opened for reading once when a fork record is queued for it", len(read_paths), 1)
 
 # A classes line of a fork run carries "fork": true, and one of a same-repo run has no such key and is written as the literal line below.
 c_fork = tried(lambda: cr.classes_record(api4, REPO, dict(RUN, run_attempt=2, head_repository={"full_name": "x/fork"})))
@@ -1447,14 +1548,15 @@ def runs_page(runs, path, cap=cr.MAX_QUERY_RESULTS):
     return body
 
 
-def sweep(tmp, name, rate_answers, runs=None, days=2, budget=500, fail_path=None, rc=None, seed=None, read_back=True, on_call=None, clock=None):
+def sweep(tmp, name, rate_answers, runs=None, days=2, budget=500, fail_path=None, rc=None, seed=None, read_back=True, on_call=None, clock=None,
+          answer=None):
     """One `record` sweep, with a stubbed `gh`, over `runs` (default: 30 failed runs on the 8th, one jobs call each). rate_answers: the
     rate_limit reads' replies in order (a (remaining, limit) pair, or None for a read that fails), the last one repeating. A call whose
     path contains `fail_path` fails every time with an HTTP 500. `rc`, a list, gets the sweep's exit code. Returns (run ids on the
     branch, the non-rate_limit calls, the rate_limit reads). `seed(remote, work_dir)` puts files on the remote's branch before the sweep, and
     `read_back=False` leaves the branch unread afterwards (None for the ids), for a branch that holds lines the checks do not parse.
     `on_call(path)` is called before each call other than a rate_limit read is answered. `clock`, a function, is the sweep's clock in the
-    place of time.monotonic. Both `subprocess.run` and `subprocess.Popen` answer a `gh` call from the stub (git runs for real), so no
+    place of time.monotonic. `answer(path)` gives a call's reply (bytes, or a value sent as JSON) or None to leave it to the defaults. Both `subprocess.run` and `subprocess.Popen` answer a `gh` call from the stub (git runs for real), so no
     check can start the real `gh`."""
     remote = os.path.join(tmp, name + ".git")
     sh("git", "init", "-q", "--bare", remote)
@@ -1481,6 +1583,9 @@ def sweep(tmp, name, rate_answers, runs=None, days=2, budget=500, fail_path=None
             on_call(path)
         if fail_path and fail_path in path:
             return subprocess.CompletedProcess(args, 1, b"", b"HTTP 500: Server Error")
+        given = answer(path) if answer else None
+        if given is not None:
+            return subprocess.CompletedProcess(args, 0, given if isinstance(given, bytes) else json.dumps(given).encode(), b"")
         if "workflows/pr.yml/runs" in path:
             body = runs_page(runs, path)
         elif "workflows/" in path:
@@ -1626,6 +1731,92 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
         got = tried(lambda: sweep(tmp, "deadline", [(900, 1000)], rc=rc, on_call=clock_runs_out, clock=lambda: now[0]))
     check("time limit: a sweep whose clock passes the deadline in the attempts loop publishes the records read before it and starts no classes pass",
           tried(lambda: (got[0], [c for c in got[1] if "/artifacts" in c], rc)), (list(range(1, 11)), [], [0]))
+
+    # The runs of the repository itself are read before the runs of forks in both passes (#12250). Runs 2 and 4 are the repository's, 1 and
+    # 3 a fork's. The six list calls come first: a budget of 8 ends the attempts pass after two runs, and a budget of 12 ends the classes
+    # pass after the two artifact lists of the repository's runs, newest first.
+    def mixed_run(i, own):
+        return {"id": i, "run_attempt": 1, "event": "push", "conclusion": "failure", "created_at": "2026-12-08T00:%02d:00Z" % i,
+                "head_repository": {"full_name": "o/r" if own else "x/fork"}}
+
+    def called_runs(calls, tail):
+        return [int(c.split("/runs/")[1].split("/")[0]) for c in calls if "/runs/" in c and tail in c]
+
+    mixed_runs = [mixed_run(3, False), mixed_run(2, True), mixed_run(1, False), mixed_run(4, True)]
+    with contextlib.redirect_stdout(io.StringIO()):
+        short_attempts = tried(lambda: sweep(tmp, "own-first-a", [(900, 1000)], runs=mixed_runs, budget=8))
+        short_classes = tried(lambda: sweep(tmp, "own-first-b", [(900, 1000)], runs=mixed_runs, budget=12))
+    check("read order: the attempts pass reads the repository's own runs first, oldest first, before any fork run",
+          tried(lambda: (called_runs(short_attempts[1], "/jobs"), short_attempts[0])), ([2, 4], [2, 4]))
+    check("read order: the classes pass reads the repository's own runs first, newest first, before any fork run",
+          tried(lambda: (called_runs(short_classes[1], "/jobs"), called_runs(short_classes[1], "/artifacts"))), ([2, 4, 1, 3], [4, 2]))
+
+    # The sweep's clock passes the deadline between two artifact reads of one run: the run's classes line holds the classes of the artifact
+    # read, counts the two artifacts not read in skipped_artifacts, and a second sweep does not read the run again.
+    zips_by_id = {100 + n: make_zip({"T/darling-timing-0-main-1-a1.xml": XML.replace("A.B", "K.N%d" % n)}) for n in (1, 2, 3)}
+    mid_run = [{"id": 7, "run_attempt": 1, "event": "push", "conclusion": "success", "created_at": "2026-12-08T00:07:00Z",
+                "head_repository": {"full_name": "o/r"}}]
+
+    def mid_answer(path):
+        if "/runs/7/artifacts" in path:
+            return {"artifacts": [{"id": 100 + n, "name": "ci-test-results-%d" % n, "size_in_bytes": 10, "expired": False} for n in (3, 1, 2)]}
+        if "/actions/artifacts/" in path:
+            return zips_by_id[int(path.split("/actions/artifacts/")[1].split("/")[0])]
+        return None
+
+    mid_now = [0.0]
+
+    def clock_after_first_zip(path):
+        if "/actions/artifacts/101/zip" in path:
+            mid_now[0] = MAX_SWEEP + 1
+
+    with contextlib.redirect_stdout(io.StringIO()):
+        first_sweep = tried(lambda: sweep(tmp, "mid-run", [(900, 1000)], runs=mid_run, answer=mid_answer, on_call=clock_after_first_zip,
+                                          clock=lambda: mid_now[0], read_back=False))
+        classes_lines = tried(lambda: [x for x in remote_all_lines(os.path.join(tmp, "mid-run.git")) if x.get("kind") == "classes"])
+        second_sweep = tried(lambda: sweep(tmp, "mid-run", [(900, 1000)], runs=mid_run, answer=mid_answer, read_back=False))
+    check("read order: a sweep that ends between two artifact reads of one run writes the line with the classes read and the artifacts not read counted as skipped",
+          tried(lambda: [(x["classes_ran"], x["skipped_artifacts"]) for x in classes_lines]), [(["E.F", "K.N1"], 2)])
+    check("read order: a second sweep does not read that run's artifacts again",
+          tried(lambda: called_runs(second_sweep[1], "/artifacts")), [])
+
+    # A publish that stops after its lines are written and before they are committed leaves them in the data folder. The last publish
+    # starts from a clean checkout of the branch tip, so every record is on the remote once and the printed total counts them (#12250).
+    def sweep_with_stopped_publish(name, seeded=False):
+        """(what sweep returns, the exit codes, what it printed) for a sweep whose first publish stops once, after its lines are written
+        and before the commit (`write_readme` raises on its first call). With `seeded` the remote has the branch, with one run outside
+        the sweep's window on it."""
+        real_readme, armed, stopped = cr.write_readme, [], []
+
+        def stop_once(data_dir):
+            if armed and not stopped:
+                stopped.append(True)
+                raise RuntimeError("the try stopped before its commit")
+            return real_readme(data_dir)
+
+        def seed(remote, work):
+            if seeded:
+                cr.sync(work, remote)
+                real_publish(work, remote, [mk(900, created="2026-12-01T00:00:00Z")])
+                sh("git", "-C", remote, "config", "uploadpack.allowFilter", "true")
+                sh("git", "-C", remote, "config", "uploadpack.allowAnySHA1InWant", "true")
+            armed.append(True)
+
+        out, rc = io.StringIO(), []
+        cr.write_readme = stop_once
+        try:
+            with contextlib.redirect_stdout(out):
+                got = tried(lambda: sweep(tmp, name, [(900, 1000)], rc=rc, seed=seed))
+        finally:
+            cr.write_readme = real_readme
+        return got, rc, out.getvalue()
+
+    got, rc, said = sweep_with_stopped_publish("stopped", seeded=True)
+    check("publish stopped before its commit: the last publish writes and sends every record once, and the printed total counts them",
+          tried(lambda: (got[0], rc, "wrote 30 lines" in said)), (list(range(1, 31)) + [900], [1], True))
+    got, rc, said = sweep_with_stopped_publish("stopped-new")
+    check("publish stopped before its commit: the same on a remote that has no branch yet",
+          tried(lambda: (got[0], rc, "wrote 30 lines" in said)), (list(range(1, 31)), [1], True))
 
 # -- a sweep reads and downloads only what its window can touch (#12235) -------------------------------------------------------------------
 # The window of a sweep with `days` 2 on 2026-12-09 is the 7th to the 9th (and the day before it for the keys). A run is recorded in the
@@ -1957,37 +2148,57 @@ check("time limit: an Api whose clock is at or past its deadline raises OutOfBud
 check("time limit: a call that starts before the deadline is made", before_deadline, (b"ok", 1))
 
 
-def hung(call):
-    """(what `call` raised or gave, whether each child process it started has ended, whether a child got to the end of its program) against
-    a child that sleeps for 30 seconds and then writes a marker file, with MAX_CALL_SECONDS set to 1. A child that is still running after
-    the call is stopped here."""
+def hung(call, seconds=("MAX_CALL_SECONDS", 1), only=lambda args: True, first_only=False, cut=None):
+    """(what `call` raised or gave, whether each child process it started had ended when `call` returned, whether a child got to the end
+    of its program) with the time limit `seconds` (a constant's name and value) set small. Each child that stands in for a call `only`
+    accepts (the first such call when `first_only`; with `cut` its time limit is that many seconds) blocks on a pipe this function holds
+    open until the end, so a child the script does not stop is still running when `call` returns, and is released here. A call that has
+    no time limit is not held: its child is released at once, so a script without a limit fails a check and does not wait for ever."""
     procs = []
+    gate_r, gate_w = os.pipe()
+    released = []
+
+    def release():
+        if not released:
+            released.append(True)
+            os.close(gate_w)
+
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as marker_dir:
         marker = os.path.join(marker_dir, "finished")
-        program = "import time\ntime.sleep(30)\nopen(%r, 'w').close()" % marker
+        program = "import sys\nsys.stdin.buffer.read(1)\nopen(%r, 'w').close()" % marker
 
         def start(args, *a, **kw):
-            procs.append(real_popen([sys.executable, "-I", "-c", program] + list(args)[1:], *a, **kw))
+            if not only(args) or (first_only and procs):
+                return real_popen(args, *a, **kw)
+            procs.append(real_popen([sys.executable, "-I", "-c", program] + list(args)[1:], *a, stdin=gate_r, **kw))
             return procs[-1]
 
-        subprocess.Popen = start
+        def run(args, *a, **kw):
+            if only(args) and not (first_only and procs):
+                if kw.get("timeout") is None:
+                    release()
+                elif cut:
+                    kw["timeout"] = cut
+            return real_run(args, *a, **kw)
+
+        subprocess.Popen, subprocess.run = start, run
         try:
-            with lowered("MAX_CALL_SECONDS", 1):
+            with lowered(*seconds):
                 try:
                     result = call()
                 except Exception as e:
                     result = e
+            ended = [p.poll() is not None for p in procs]
         finally:
-            subprocess.Popen = real_popen
-        ended = []
-        for p in procs:
-            try:
-                p.wait(timeout=60)
-                ended.append(True)
-            except subprocess.TimeoutExpired:
-                p.kill()
-                p.wait()
-                ended.append(False)
+            subprocess.Popen, subprocess.run = real_popen, real_run
+            release()
+            for p in procs:
+                try:
+                    p.wait(timeout=60)
+                except subprocess.TimeoutExpired:
+                    p.kill()
+                    p.wait()
+            os.close(gate_r)
         return result, ended, os.path.exists(marker)
 
 
@@ -2005,6 +2216,88 @@ check("time limit: a gh call with a byte limit that runs past MAX_CALL_SECONDS i
       (isinstance(limit_call[0], cr.OutOfBudget), limit_call[1], limit_call[2]), (True, [True], False))
 reserve_call = hung(lambda: cr.Api(10).check_reserve())
 check("time limit: a rate limit read that runs past MAX_CALL_SECONDS changes nothing, and its child has ended", reserve_call, (None, [True], False))
+
+
+# One `gh` call, and the rate limit read before it, run for at most the smaller of MAX_CALL_SECONDS and the time left to the sweep's
+# deadline, and at least 1 second while the deadline has not passed (#12250). The stub keeps the timeout each call is given.
+def timeouts_of(now, deadline):
+    """The timeouts of the calls `Api.raw` makes (the rate limit read first, then the call) for an Api whose clock reads `now`."""
+    seen = []
+
+    def stub(args, *a, **kw):
+        seen.append(kw.get("timeout"))
+        return subprocess.CompletedProcess(args, 0, b"ok", b"")
+
+    cr.subprocess.run = stub
+    try:
+        tried(lambda: cr.Api(10, deadline, lambda: now).raw("repos/o/r/actions/runs/1"))
+    finally:
+        cr.subprocess.run = real_run
+    return seen
+
+
+check("time limit: with 5 seconds to the deadline the rate limit read and the call are each given at most 5", tried(lambda: timeouts_of(95.0, 100.0)), [5, 5])
+check("time limit: with the deadline far off the calls are given MAX_CALL_SECONDS", tried(lambda: timeouts_of(0.0, 100000.0)), [cr.MAX_CALL_SECONDS] * 2)
+check("time limit: with under a second to a deadline that has not passed the calls are given 1 second",
+      tried(lambda: timeouts_of(99.5, 100.0)), [1, 1])
+
+
+def timer_seconds(now, deadline):
+    """The seconds the byte-limited path of `Api.raw` gives its timer, for an Api whose clock reads `now`."""
+    seen = []
+    real_timer = cr.threading.Timer
+
+    class Recording(real_timer):
+        def __init__(self, interval, *a, **kw):
+            seen.append(interval)
+            super().__init__(interval, *a, **kw)
+
+    cr.threading.Timer = Recording
+    cr.subprocess.Popen = lambda args, **kw: FakeGh(subprocess.CompletedProcess(args, 0, b"log", b""), kw)
+    try:
+        limited = cr.Api(10, deadline, lambda: now)
+        limited.check_reserve = lambda: None
+        tried(lambda: limited.raw("repos/o/r/actions/jobs/1/logs", limit=1000))
+    finally:
+        cr.threading.Timer = real_timer
+        cr.subprocess.Popen = real_popen
+    return seen
+
+
+check("time limit: a call with a byte limit is given the time left to the deadline too", tried(lambda: timer_seconds(95.0, 100.0)), [5])
+
+# A `git` call that does not end is stopped after MAX_GIT_SECONDS and counts as a failed try of its step, like a push that fails: a publish
+# whose first push hangs sends its lines with the next try, and with one try it fails. The hung push is a child blocked on a held pipe.
+git_timeouts = []
+
+
+def record_git_timeout(args, *a, **kw):
+    if args[0] == "git":
+        git_timeouts.append(kw.get("timeout"))
+    return real_run(args, *a, **kw)
+
+
+with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+    git_remote, git_work = os.path.join(tmp, "r.git"), os.path.join(tmp, "w")
+    sh("git", "init", "-q", "--bare", git_remote)
+    cr.subprocess.run = record_git_timeout
+    try:
+        tried(lambda: (cr.sync(git_work, git_remote), cr.publish(git_work, git_remote, [mk(1)])))
+    finally:
+        cr.subprocess.run = real_run
+check("time limit: every git call of a sync and a publish is given MAX_GIT_SECONDS", (len(git_timeouts) > 8, set(git_timeouts)),
+      (True, {const("MAX_GIT_SECONDS", 120)}))
+
+for tries, label in ((2, "the next try sends the lines"), (1, "the publish fails")):
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+        git_remote, git_work = os.path.join(tmp, "r.git"), os.path.join(tmp, "w")
+        sh("git", "init", "-q", "--bare", git_remote)
+        cr.sync(git_work, git_remote)
+        held = hung(lambda: cr.publish(git_work, git_remote, [mk(1)], tries=tries), ("MAX_GIT_SECONDS", 20),
+                    lambda args: args[0] == "git" and "push" in args, first_only=True, cut=1)
+        check("time limit: a git push that runs past MAX_GIT_SECONDS is stopped and counts as a failed try, %s" % label,
+              tried(lambda: (held[0] if tries == 2 else type(held[0]).__name__, held[1], held[2], remote_lines(git_remote, "2026-12-09"))),
+              (1, [True], False, [1]) if tries == 2 else ("RuntimeError", [True], False, None))
 
 if failures:
     print(f"{len(failures)} check(s) failed:")
