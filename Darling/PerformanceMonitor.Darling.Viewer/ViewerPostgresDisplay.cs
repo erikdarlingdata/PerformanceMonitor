@@ -824,6 +824,8 @@ internal static class PgDisplay
 
         /// <summary>#12050: the first 16 bytes of the sha256 of the normalized text, the same in every database and on every server. Blank where the text is withheld or not stored yet.</summary>
         public string StatementFingerprint { get; init; } = "";
+        /// <summary>#12201: the statement's top sampled waits as the web grid's Top Waits column words them (or the words for why there are none). Not sortable: it is a ranking in text.</summary>
+        public string TopWaits { get; init; } = "";
 
         public string Calls { get; init; } = "";
         public string TotalExecTimeMs { get; init; } = "";
@@ -882,6 +884,7 @@ internal static class PgDisplay
         /* #7731: the name, else "database <id>" with no thousands separator on the id (an oid is an identifier, not a count). */
         DatabaseId = row.DatabaseName ?? string.Create(CultureInfo.InvariantCulture, $"database {row.DatabaseId}"),
         StatementFingerprint = row.StatementFingerprint ?? string.Empty,
+        TopWaits = TopWaitsText(row.TopWaits),
         Calls = Count(row.Calls),
         TotalExecTimeMs = Count(row.TotalExecTimeMs),
         AvgExecTimeMs = row.Calls <= 0
@@ -932,6 +935,45 @@ internal static class PgDisplay
         JitFunctionsSort = row.JitFunctions is { } jitFunctionsSort ? Raw(jitFunctionsSort) : null,
         StddevExecTimeMsSort = row.StddevExecTimeMs,
     };
+
+    /// <summary>
+    /// #12201: the Top Waits cell, worded as the web grid words it (<c>pg-activity.js</c>, #12055): "Type:Event share%" for each of the statement's top events, comma separated, "CPU" for the
+    /// running-not-waiting sample, and for a statement with no events the words for why (No samples, Sampler off, Unreadable), never a blank that reads as "no waits". Null (the read was not made) is the dash.
+    /// </summary>
+    internal static string TopWaitsText(DarlingPgWaitSamplingReader.StatementTopWaits? waits)
+    {
+        if (waits is null)
+        {
+            return NotApplicableText;
+        }
+
+        if (waits.Top.Count == 0 || waits.Samples is not > 0)
+        {
+            return waits.Status switch
+            {
+                /* "ok" with no events or a total of 0 cannot come out of StatementWaitsRead.For (it drops zero-sample events, #12055), and if it ever did it is
+                   still a statement with nothing sampled, never the dash that means the read was not made. */
+                "no_samples" or "ok" => "No samples",
+                "sampler_off" => "Sampler off",
+                "unreadable" => "Unreadable",
+                _ => NotApplicableText,
+            };
+        }
+
+        var total = waits.Samples.Value;
+        return string.Join(", ", waits.Top.Select(w =>
+        {
+            var label = w.EventType == "CPU"
+                ? "CPU"
+                : string.Join(":", new[] { w.EventType, w.Event }.Where(part => !string.IsNullOrEmpty(part)));
+            if (label.Length == 0)
+            {
+                label = "Unknown";
+            }
+
+            return string.Create(CultureInfo.CurrentCulture, $"{label} {Math.Round((double)w.SampleCount / total * 100, 1):N1}%");
+        }));
+    }
 
     /// <summary>#12050: one row of the "By statement" grid, a statement fingerprint summed over the server's databases (the web twin is <c>group_by=fingerprint</c>).</summary>
     internal sealed class StatementFingerprintRow
@@ -2721,11 +2763,18 @@ internal static class PgDisplay
                 newest.LogReadable == true && newest.LogDirBytes is not null ? "The server log directory." : Unreadable));
         }
 
-        if (newest.TablespacesReadable == true && newest.Tablespaces is not null)
+        /* #12190: an array with only the base-backup element is a failed or denied sizing, shown as before the element existed. */
+        if (newest.TablespacesReadable == true && PgBaseBackupSeen.HasTablespaces(newest.Tablespaces))
         {
-            using var json = System.Text.Json.JsonDocument.Parse(newest.Tablespaces);
+            using var json = System.Text.Json.JsonDocument.Parse(newest.Tablespaces!);
             foreach (var item in json.RootElement.EnumerateArray())
             {
+                /* #12190: the base-backup element shares this array and has no name, so it is not a tablespace. */
+                if (!item.TryGetProperty("name", out _))
+                {
+                    continue;
+                }
+
                 list.Add(Line("Tablespace " + item.GetProperty("name").GetString(), item.GetProperty("bytes").GetInt64(), null,
                     newest.TablespaceMeasuredAt is { } measured
                         ? "Size of the tablespace, measured hourly (last " + measured.ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture) + " UTC)."
