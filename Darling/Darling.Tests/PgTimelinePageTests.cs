@@ -57,7 +57,7 @@ public sealed class PgTimelinePageTests
         var r = Run();
 
         Assert.Equal(new[] { "waits", "cpu", "tps", "temp", "checkpoints" }, Strings(r.GetProperty("stripKeys")));
-        Assert.Equal(new[] { "blocking", "deadlocks", "config", "restarts", "logs", "autovacuum", "events" }, Strings(r.GetProperty("rowKeys")));
+        Assert.Equal(new[] { "blocking", "deadlocks", "config", "restarts", "logs", "autovacuum", "events", "alerts" }, Strings(r.GetProperty("rowKeys")));
 
         /* The wait load is one line per class, the busiest first, from the one read's classes array. */
         Assert.Equal(new[] { "IO", "Lock" }, Strings(r.GetProperty("wait").GetProperty("labels")));
@@ -84,6 +84,27 @@ public sealed class PgTimelinePageTests
         Assert.Equal("None in this window.", r.GetProperty("deadlocks").GetProperty("note").GetString());
         Assert.Equal("configuration changes could not be read: boom", r.GetProperty("config").GetProperty("note").GetString());
         Assert.Equal("The collector for instance events did not run in this window.", r.GetProperty("events").GetProperty("note").GetString());
+    }
+
+    [Fact]
+    public void TheAlertsRow_KeepsOnlyAlertsInsideTheStartExclusiveEndInclusiveWindow_AndNamesEachWithItsSeverity()
+    {
+        var r = Run();
+
+        /* #12339: the alert read takes whole hours, so the row itself keeps (start, end]: the alert on the start instant and ones before it or
+           after the end are dropped, the one on the end instant stays. Oldest first, as every row is; a null severity adds no suffix. */
+        Assert.Equal(new[] { "No Severity", "High CPU (critical)", "On The End (warning)" }, Strings(r.GetProperty("alerts")));
+
+        /* A window whose only alert sits on the start instant is an answered true negative, not a status sentence. */
+        var onlyOnStart = r.GetProperty("alertsOnlyOnStart");
+        Assert.Equal(0, onlyOnStart.GetProperty("n").GetInt32());
+        Assert.Equal("None in this window.", onlyOnStart.GetProperty("note").GetString());
+    }
+
+    [Fact]
+    public void AnAlertsReadThatAnswersANonOkStatus_ShowsItsSentence_InPlaceOfMarks()
+    {
+        Assert.Equal("The collector for alerts did not run in this window.", Run().GetProperty("alertsUnavailable").GetString());
     }
 
     [Fact]

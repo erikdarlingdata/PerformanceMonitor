@@ -2245,8 +2245,8 @@ export const POSTGRES_TABS = [
   },
 
   /* #12276 part 4: the server's story on one time axis, with the events that explain it under the strips. The reads are named here, in
-     the registry, and drawn by pg-timeline.js. A brush over the strips asks get_pg_top_queries for exactly that range. Alerts are not
-     drawn: no PostgreSQL web read serves them. */
+     the registry, and drawn by pg-timeline.js. A brush over the strips asks get_pg_top_queries for exactly that range. The alerts row is
+     get_alert_history for this server (#12339). */
   {
     id: "timeline",
     label: "Timeline",
@@ -2262,6 +2262,7 @@ export const POSTGRES_TABS = [
         logs: "get_pg_log_events",
         vacuum: "get_pg_autovacuum_health",
         events: "get_pg_instance_events",
+        alerts: "get_alert_history",
         top: "get_pg_top_queries",
       }),
     ],

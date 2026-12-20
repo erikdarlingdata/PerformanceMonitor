@@ -91,13 +91,17 @@ function marksOf(rows, timeKey, textOf) {
 export const TIMELINE_READ_PARAMS = {
   waits: {}, cpu: {}, server: {}, checkpoints: {},
   blocking: {}, deadlocks: {}, config: {}, logs: { min_severity: "ERROR", limit: 50 }, vacuum: { limit: 20 }, events: { limit: 50 },
+  /* #12339: the alert log is the engine-neutral get_alert_history, scoped to this server by the same `server` parameter; newest first. */
+  alerts: { limit: 100 },
 };
 
 /**
  * The strips and marker rows from the reads' answers (`reads[key]` is `{ kind, data, message, status }` as readTool returns it).
- * One read's failure or status never reaches another strip: each keeps its own sentence.
+ * One read's failure or status never reaches another strip: each keeps its own sentence. `window` (`{ windowStart, windowEnd }` in epoch ms,
+ * as windowFromHours gives it) is the span the axis covers: the alert read takes whole hours, so a row at or before the start or after the
+ * end is dropped to keep the row to (start, end], the half-open span every windowed read answers.
  */
-export function buildTimeline(reads) {
+export function buildTimeline(reads, window) {
   /* Wait load by class: the busiest few classes as lines, the rest folded out of the legend by the cap (the read's total is not redrawn). */
   const loadPoints = rowsOf(reads.waits, "points");
   const classTotals = new Map();
@@ -164,6 +168,10 @@ export function buildTimeline(reads) {
     markerRow("autovacuum", "Autovacuum runs", "#4db6ac", reads.vacuum, "autovacuum runs", autovacuumMarks),
     markerRow("events", "Instance events", "#ce93d8", reads.events, "instance events",
       marksOf(rowsOf(reads.events, "events"), "event_time", (r) => r.event_kind || "Instance event"), TIMELINE_READ_PARAMS.events.limit),
+    markerRow("alerts", "Alerts", "#ff7043", reads.alerts, "alerts",
+      marksOf(rowsOf(reads.alerts, "alerts"), "alert_time", (r) => (r.metric_name || "Alert") + (r.severity ? " (" + r.severity + ")" : ""))
+        .filter((m) => !window || (m.t > window.windowStart && m.t <= window.windowEnd)),
+      TIMELINE_READ_PARAMS.alerts.limit),
   ];
   return { strips, rows };
 }

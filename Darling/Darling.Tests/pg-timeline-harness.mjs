@@ -32,8 +32,20 @@ const answers = {
   logs: data({ events: [{ occurred_at: T(3), severity: "FATAL", family: "error" }] }),
   vacuum: data({ tables: [{ database_name: "app", table_name: "orders", recent_runs: [{ occurred_at: T(1) }] }] }),
   events: envelope("unavailable", ""),
+  /* #12339: get_alert_history is newest first. The window is (T(0), T(60)]: T(0) itself and T(-5) and T(61) fall outside it. */
+  alerts: data({ alerts: [
+    { alert_time: T(61), metric_name: "Too Late", severity: "critical" },
+    { alert_time: T(60), metric_name: "On The End", severity: "warning" },
+    { alert_time: T(10), metric_name: "High CPU", severity: "critical" },
+    { alert_time: T(4), metric_name: "No Severity", severity: null },
+    { alert_time: T(0), metric_name: "On The Start", severity: "warning" },
+    { alert_time: T(-5), metric_name: "Too Early", severity: "critical" },
+  ] }),
 };
-const model = mod.buildTimeline(answers);
+const window = { windowStart: Date.parse(T(0)), windowEnd: Date.parse(T(60)) };
+const model = mod.buildTimeline(answers, window);
+const sentenceModel = mod.buildTimeline({ ...answers, alerts: envelope("unavailable", "") }, window);
+const emptyModel = mod.buildTimeline({ ...answers, alerts: data({ alerts: [{ alert_time: T(0), metric_name: "On The Start", severity: "warning" }] }) }, window);
 const strip = (k) => model.strips.find((s) => s.key === k);
 const row = (k) => model.rows.find((r) => r.key === k);
 
@@ -61,6 +73,9 @@ console.log(JSON.stringify({
   logs: { n: row("logs").markers.length, capNote: row("logs").capNote },
   autovacuum: row("autovacuum").markers.map((m) => m.text),
   events: { n: row("events").markers.length, note: row("events").note },
+  alerts: row("alerts").markers.map((m) => m.text),
+  alertsUnavailable: sentenceModel.rows.find((r) => r.key === "alerts").note,
+  alertsOnlyOnStart: { n: emptyModel.rows.find((r) => r.key === "alerts").markers.length, note: emptyModel.rows.find((r) => r.key === "alerts").note },
   sentences,
   brush: { a, b, backwards: mod.brushWindow(Date.parse(T(10)), Date.parse(T(0)), domain), none: mod.brushWindow(Date.parse(T(5)), Date.parse(T(5)), domain),
     clamped: mod.brushWindow(Date.parse(T(-30)), Date.parse(T(90)), domain), outside: mod.brushWindow(Date.parse(T(70)), Date.parse(T(80)), domain) },

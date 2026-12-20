@@ -9,7 +9,7 @@
 /*
  * #12276 part 4: the PostgreSQL Timeline tab. Stacked strips on ONE time axis (sampled wait load by class, CPU, transactions per second,
  * temp spill, checkpoints) and, under them, marker rows for the events that explain a bend in a strip (blocking roots, deadlocks,
- * configuration changes, restarts, log errors, autovacuum runs, instance events). A drag across any strip or row selects a range and
+ * configuration changes, restarts, log errors, autovacuum runs, instance events, alerts). A drag across any strip or row selects a range and
  * opens get_pg_top_queries for exactly that range (window_start, window_end).
  *
  * Every strip and row reads on its own and keeps its own answer: one that answers a status other than ok (empty, unavailable,
@@ -17,7 +17,7 @@
  * beyond placing each read's own rows on the axis. The read names arrive from the tab registry (server-tabs.js) so the registry still
  * names every read the tab draws.
  *
- * Not built: alerts. No PostgreSQL web read serves them, and the engine-neutral alert history is a different tab's question.
+ * The alerts row is get_alert_history for this server (#12339), the engine-neutral alert log; each mark names the alert and its severity.
  */
 import { el, mount, axisTime, windowFromHours, readToolWithinKeptHistory, keptWindowStrip, emptyStrip, readErrorStrip } from "../../util.js";
 import { clipToSpan, sharedDomain } from "../overview-strips.js";
@@ -237,9 +237,9 @@ export function fillPgTimeline(body, server, ctx, tools) {
     keys.forEach((key, i) => { reads[key] = results[i]; });
     if (results.every((r) => r.kind === "error")) return mount(body, readErrorStrip(results[0].message));
 
-    const model = buildTimeline(reads);
     const kept = results.map((r) => r.keptHours).filter(Boolean);
     const window = windowFromHours(kept.length ? Math.min(...kept) : ctx.hours);
+    const model = buildTimeline(reads, window);
     const domain = sharedDomain(model.strips, window, null);
     if (!domain) return mount(body, emptyStrip("No timeline data in this window."));
 
