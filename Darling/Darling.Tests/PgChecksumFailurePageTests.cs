@@ -64,4 +64,67 @@ public class PgChecksumFailurePageTests
         Assert.Equal(expectedRoute, FindingRouting.Classify(Finding(), FindingRoute.Digest, 1.5).Route);
         Assert.Equal(expectedRoute, FindingRouting.ClassifyPersisted(PgTargetFactKeys.ChecksumFailures, 0.2, 1, FindingRoute.Digest, severity, 1.5, null).Route);
     }
+
+    /// <summary>
+    /// #12203: a damaged page in the server log is the same signal as a failed checksum, so a lone corruption-log fact pages at the shipped
+    /// settings too. It scores its band (1.5, the notify bar), and a fact scored under the band stays in the digest.
+    /// </summary>
+    [Theory]
+    [InlineData(3.0, 1)]
+    [InlineData(0.0, 0)]
+    public async Task ACorruptionLogFinding_PagesAtDefaultSettings_OnlyWhenErrorsWereLogged(double events, int expectedPages)
+    {
+        var fact = new Fact
+        {
+            Source = PgTargetSources.DatabaseSource,
+            Key = PgTargetFactKeys.CorruptionLogEvents,
+            Value = events,
+            ServerId = 1,
+        };
+        var severity = PgTargetScorer.ScoreBase(fact);
+
+        AnalysisFinding Finding() => new()
+        {
+            ServerId = 1, ServerName = "PG01", Category = "pg_database", StoryPath = "PG_CORRUPTION_LOG_EVENTS", StoryPathHash = "corruptlog00001",
+            IncidentId = string.Empty, Severity = severity, Confidence = 0.2, FactCount = 1, RootFactKey = PgTargetFactKeys.CorruptionLogEvents, RootFactValue = events,
+            TimeRangeStart = new DateTime(2026, 12, 19, 1, 0, 0, DateTimeKind.Utc), TimeRangeEnd = new DateTime(2026, 12, 19, 2, 0, 0, DateTimeKind.Utc),
+        };
+
+        using var endpoint = new CapturingWebhookEndpoint();
+        var config = new DarlingConfig();
+        config.Webhooks.GenericUrl = endpoint.Url;
+        var settings = new DarlingAlertSettings(config);
+        var sender = new DarlingFindingAlertSender(
+            settings, new DiscardingHistoryStore(),
+            new WebhookAlertService(settings, DarlingAlertDeliverer.Branding, NullLogger<WebhookAlertService>.Instance, new DiscardingHistoryStore()),
+            NullLogger.Instance);
+        var notifier = new AnalysisNotificationService(sender, settings, f => f.ServerId.ToString(), NullLogger<AnalysisNotificationService>.Instance);
+        await notifier.NotifyAsync([Finding()]);
+        await notifier.FlushPendingAsync();
+
+        Assert.Equal(expectedPages, endpoint.Bodies.Count);
+
+        var expectedRoute = expectedPages == 1 ? FindingRoute.Page : FindingRoute.Digest;
+        Assert.Equal(expectedRoute, FindingRouting.Classify(Finding(), FindingRoute.Digest, 1.5).Route);
+        Assert.Equal(expectedRoute, FindingRouting.ClassifyPersisted(PgTargetFactKeys.CorruptionLogEvents, 0.2, 1, FindingRoute.Digest, severity, 1.5, null).Route);
+    }
+
+    /// <summary>
+    /// #12203: the page is gated on the score. A corruption-log finding scored under 1.5 stays in the digest, and so does a checksum finding.
+    /// </summary>
+    [Theory]
+    [InlineData("PG_CORRUPTION_LOG_EVENTS", 1.4)]
+    [InlineData("PG_CHECKSUM_FAILURES", 1.4)]
+    public void ALoneCorruptionFindingScoredUnderItsBand_StaysInTheDigest(string rootFactKey, double severity)
+    {
+        var finding = new AnalysisFinding
+        {
+            ServerId = 1, ServerName = "PG01", Category = "pg_database", StoryPath = rootFactKey, StoryPathHash = "lowscore0000001",
+            IncidentId = string.Empty, Severity = severity, Confidence = 0.2, FactCount = 1, RootFactKey = rootFactKey, RootFactValue = 1,
+            TimeRangeStart = new DateTime(2026, 12, 19, 1, 0, 0, DateTimeKind.Utc), TimeRangeEnd = new DateTime(2026, 12, 19, 2, 0, 0, DateTimeKind.Utc),
+        };
+
+        Assert.Equal(FindingRoute.Digest, FindingRouting.Classify(finding, FindingRoute.Digest, 1.5).Route);
+        Assert.Equal(FindingRoute.Digest, FindingRouting.ClassifyPersisted(rootFactKey, 0.2, 1, FindingRoute.Digest, severity, 1.5, null).Route);
+    }
 }
