@@ -114,11 +114,6 @@ jobs:
           docker exec darling-test-store psql -h 127.0.0.1 -U darling -d darlingtest -At \
             -c "select 'time zone: ' || current_setting('timezone') || ', preload: ' || current_setting('shared_preload_libraries')"
 
-          # #12284: PgDiskUsageLiveTests.TheTablespaceQuery_NamesTheLocationOfARealTablespace_AndNoneForTheBuiltInOnes needs an empty directory the
-          # server's OS user owns, and the server is in this container, so the test process cannot make it. Made here as that user (mode 700, as
-          # CREATE TABLESPACE requires), and its path is passed to the suite below in DARLING_TEST_PG_TABLESPACE_DIR.
-          docker exec -u postgres darling-test-store mkdir -m 700 /tmp/pm12186_tablespace
-
       # No --locked-mode: the lock file beside the project describes the Windows package graph (see the project file).
       - name: Build the suite without the Viewer
         timeout-minutes: 30
@@ -139,7 +134,6 @@ jobs:
         shell: bash
         env:
           DARLING_TEST_PG: Host=127.0.0.1;Port=5541;Username=darling;Database=darlingtest
-          DARLING_TEST_PG_TABLESPACE_DIR: /tmp/pm12186_tablespace
           TEST_CLASSES: ${{ github.event.inputs.classes }}
         run: bash .github/scripts/run-darling-linux-shard.sh "${{ matrix.shard }}" "${{ strategy.job-total }}" "${RUNNER_TEMP}/darling-linux-suite" "${TEST_CLASSES}"
 
