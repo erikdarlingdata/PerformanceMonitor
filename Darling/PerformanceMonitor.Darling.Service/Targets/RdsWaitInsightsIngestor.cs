@@ -206,9 +206,10 @@ public sealed class RdsWaitInsightsIngestor
         {
             throw assume;
         }
-        catch (PerformanceInsightsOffException)
+        catch (PerformanceInsightsOffException ex)
         {
-            throw;
+            /* #12300: the shared resource id lookup raises the CPU sentence, so the run stores the waits sentence whichever route raised it. */
+            throw new PerformanceInsightsOffException(PerformanceInsightsOffException.WaitsSentence, ex);
         }
         catch (Exception ex) when (PerformanceInsightsOffException.IsOffAnswer(ex) && described.Enabled != true)
         {
