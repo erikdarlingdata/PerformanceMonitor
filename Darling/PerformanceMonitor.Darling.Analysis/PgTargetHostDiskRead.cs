@@ -100,7 +100,7 @@ LIMIT 1";
     /// #12186: <c>PG_HOST_MOUNT_LOW</c>. Grades every real file system mount of the newest <c>disks</c> list other than the data directory's on the data directory
     /// fact's bars, so a full pg_wal or tablespace volume is found without knowing where it is mounted. One fact: the tightest mount is the subject and the low ones
     /// are ranked. The tablespaces of the newest <c>pg_disk_usage</c> snapshot that carries their locations are named on the mount that holds them. No stored mount
-    /// list leaves today's behaviour and says so in a collection caveat, and so does a list that is as long as the collector's cap.
+    /// list grades nothing and says nothing, and a list that is as long as the collector's cap says so in a collection caveat.
     /// </summary>
     private async Task ReadHostMountFactAsync(AnalysisContext context, List<Fact> facts)
     {
@@ -130,20 +130,9 @@ LIMIT 1";
             return;
         }
 
-        if (disks is null)
-        {
-            /* Aurora has no host stats by design, so the caveat would only be noise there. */
-            var registry = facts.Find(f => f.Key == PgTargetFactKeys.ServerMajorVersion);
-            if (registry is null || registry.Metadata.GetValueOrDefault("is_aurora") <= 0)
-            {
-                context.RecordCollectionCaveat(
-                    "hostdisk",
-                    "mounts",
-                    "No host stats were stored for this window, so the volumes other than the data directory's are not graded.");
-            }
-
-            return;
-        }
+        /* No stored list is the same silence as no data directory reading above: a target with no host stats is a state, not a read that failed, so a clean pass
+           carries no caveat for it (#12186). */
+        if (disks is null) return;
 
         try
         {
