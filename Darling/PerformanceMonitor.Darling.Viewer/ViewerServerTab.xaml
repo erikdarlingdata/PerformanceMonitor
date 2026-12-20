@@ -6292,8 +6292,8 @@
                             <DataGridTextColumn Header="Columns" Binding="{Binding Columns}" Width="160"/>
                             <DataGridTextColumn Header="Overlap" Binding="{Binding Overlap}" Width="90"/>
                             <DataGridTextColumn Header="Sources" Binding="{Binding Sources}" Width="110"/>
-                            <DataGridTextColumn Header="Statements" Binding="{Binding StatementCount}" ElementStyle="{StaticResource NumericCell}" Width="100"/>
-                            <DataGridTextColumn Header="Rows Filtered" Binding="{Binding RowsFiltered}" ElementStyle="{StaticResource NumericCell}" Width="120"/>
+                            <DataGridTextColumn Header="Statements" Binding="{Binding StatementCount}" SortMemberPath="StatementCountValue" ElementStyle="{StaticResource NumericCell}" Width="100"/>
+                            <DataGridTextColumn Header="Rows Filtered" Binding="{Binding RowsFiltered}" SortMemberPath="RowsFilteredValue" ElementStyle="{StaticResource NumericCell}" Width="120"/>
                             <DataGridTemplateColumn Header="Create statement" Width="*" MinWidth="240">
                                 <DataGridTemplateColumn.CellTemplate>
                                     <DataTemplate>
@@ -6322,8 +6322,8 @@
                                 </DataGridTemplateColumn.CellTemplate>
                             </DataGridTemplateColumn>
                             <DataGridTextColumn Header="Status" Binding="{Binding Status}" Width="260"/>
-                            <DataGridTextColumn Header="Cost Before" Binding="{Binding CostBefore}" SortMemberPath="CostBefore" ElementStyle="{StaticResource NumericCell}" Width="110"/>
-                            <DataGridTextColumn Header="Cost After" Binding="{Binding CostAfter}" ElementStyle="{StaticResource NumericCell}" Width="110"/>
+                            <DataGridTextColumn Header="Cost Before" Binding="{Binding CostBefore}" SortMemberPath="CostBeforeValue" ElementStyle="{StaticResource NumericCell}" Width="110"/>
+                            <DataGridTextColumn Header="Cost After" Binding="{Binding CostAfter}" SortMemberPath="CostAfterValue" ElementStyle="{StaticResource NumericCell}" Width="110"/>
                             <DataGridTextColumn Header="Saving %" Binding="{Binding SavingText}" SortMemberPath="SavingPct" ElementStyle="{StaticResource NumericCell}" Width="90"/>
                             <DataGridTemplateColumn Header="Reason" Width="320">
                                 <DataGridTemplateColumn.CellTemplate>
@@ -6340,8 +6340,8 @@
                                     <DataGrid.Columns>
                                         <DataGridTextColumn Header="Query ID" Binding="{Binding QueryId}" Width="170"/>
                                         <DataGridTextColumn Header="Status" Binding="{Binding Status}" Width="110"/>
-                                        <DataGridTextColumn Header="Cost Before" Binding="{Binding CostBefore}" ElementStyle="{StaticResource NumericCell}" Width="110"/>
-                                        <DataGridTextColumn Header="Cost After" Binding="{Binding CostAfter}" ElementStyle="{StaticResource NumericCell}" Width="110"/>
+                                        <DataGridTextColumn Header="Cost Before" Binding="{Binding CostBefore}" SortMemberPath="CostBeforeValue" ElementStyle="{StaticResource NumericCell}" Width="110"/>
+                                        <DataGridTextColumn Header="Cost After" Binding="{Binding CostAfter}" SortMemberPath="CostAfterValue" ElementStyle="{StaticResource NumericCell}" Width="110"/>
                                         <DataGridTextColumn Header="Uses Index" Binding="{Binding UsesIndex}" Width="90"/>
                                         <DataGridTextColumn Header="Reason" Binding="{Binding Reason}" Width="*" MinWidth="240"/>
                                     </DataGrid.Columns>
