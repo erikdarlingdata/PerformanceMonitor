@@ -322,8 +322,8 @@ public sealed class DarlingMcpPgTrendTools
                     intervals = b.Intervals,
                     counter_reset = b.CounterResets > 0,
                     counter_resets = b.CounterResets,
-                    /* The classes' rates added up (they share the bucket's denominator): the one series the web chart draws. */
-                    total_wait_ms_per_second = Math.Round(b.Classes.Sum(c => c.WaitMsPerSecond ?? 0), 3),
+                    /* The classes' load added up over the bucket's one denominator: the one series the web chart draws. */
+                    total_wait_ms_per_second = b.TotalWaitMsPerSecond is { } total ? Math.Round(total, 3) : (double?)null,
                     classes = b.Classes.Select(c => new
                     {
                         wait_class = c.WaitClass,

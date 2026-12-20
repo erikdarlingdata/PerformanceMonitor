@@ -869,7 +869,7 @@ public static class DarlingPgTrendReader
     /// reset (always 0 on the engine counters, whose collector re-baselines and writes no interval for a reset).
     /// </summary>
     public sealed record PgWaitLoadBucket(
-        DateTime BucketStartUtc, long Intervals, double? WatchedSeconds, long CounterResets, List<PgWaitLoadClass> Classes);
+        DateTime BucketStartUtc, long Intervals, double? WatchedSeconds, long CounterResets, double? TotalWaitMsPerSecond, List<PgWaitLoadClass> Classes);
 
     /// <summary>
     /// #12276: server-wide wait load by wait class on the engine counters (Aurora's <c>pg_wait_stats</c>), in buckets of <c>$4</c> minutes
@@ -925,7 +925,9 @@ public static class DarlingPgTrendReader
         SELECT b.bucket_start, b.intervals, b.watched_seconds, CAST(0 AS bigint) AS counter_resets,
                c.wait_class, c.events,
                CAST(c.wait_ms / NULLIF(b.watched_seconds, 0) AS double precision) AS wait_ms_per_second,
-               c.peak_wait_ms_per_second
+               c.peak_wait_ms_per_second,
+               /* The classes' load added up over the bucket's one denominator: 0 for a bucket where nothing waited, NULL only where nothing was watched. */
+               CAST(coalesce(SUM(c.wait_ms) OVER (PARTITION BY b.bucket_start), 0) / NULLIF(b.watched_seconds, 0) AS double precision) AS total_wait_ms_per_second
         FROM bucketed AS b
         LEFT JOIN by_class AS c ON c.bucket_start = b.bucket_start
         ORDER BY b.bucket_start, c.wait_class
@@ -1030,7 +1032,9 @@ public static class DarlingPgTrendReader
         SELECT b.bucket_start, b.intervals, b.watched_seconds, b.counter_resets,
                c.wait_class, c.events,
                CAST(c.wait_ms / NULLIF(b.watched_seconds, 0) AS double precision) AS wait_ms_per_second,
-               c.peak_wait_ms_per_second
+               c.peak_wait_ms_per_second,
+               /* The classes' load added up over the bucket's one denominator: 0 for a bucket where nothing waited, NULL only where nothing was watched. */
+               CAST(coalesce(SUM(c.wait_ms) OVER (PARTITION BY b.bucket_start), 0) / NULLIF(b.watched_seconds, 0) AS double precision) AS total_wait_ms_per_second
         FROM bucketed AS b
         LEFT JOIN by_class AS c ON c.bucket_start = b.bucket_start
         ORDER BY b.bucket_start, c.wait_class
@@ -1064,6 +1068,7 @@ public static class DarlingPgTrendReader
                     reader.GetInt64(1),
                     reader.IsDBNull(2) ? (double?)null : reader.GetDouble(2),
                     reader.GetInt64(3),
+                    reader.IsDBNull(8) ? (double?)null : reader.GetDouble(8),
                     new List<PgWaitLoadClass>()));
             }
 
