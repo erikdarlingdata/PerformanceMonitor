@@ -43,7 +43,9 @@ namespace PerformanceMonitor.Darling.Storage;
 /// earlier build of the product built it) holds its calls under the NULL fingerprint, and only the last <see cref="RebuildHours"/> hours are rebuilt. Once the
 /// stamp has finished, the repair pass (<see cref="RepairAsync"/>) rebuilds those hours in place, newest first, between passes 2 and 3 and inside the same tick
 /// budget, and records its progress in two <c>collect.collector_state</c> keys per server (<see cref="PgStatementText.RollupRepairCursorStateKey"/> while it
-/// runs, <see cref="PgStatementText.RollupRepairedStateKey"/> when it ended). The block never moves inward and an hour is never read as missing.</para>
+/// runs, <see cref="PgStatementText.RollupRepairedStateKey"/> when it ended). The block never moves inward and an hour is never read as missing. A batch reads the server's raw edge again
+/// after its builds and rolls back when a retention purge has moved it above the batch (<see cref="RepairOutcome.EdgeMoved"/>), and an hour that has raw rows but builds to no rollup row
+/// (every statement in it is the service's own) does not end the repair.</para>
 /// </summary>
 public static class PgStatementFingerprintHourlyBuilder
 {
@@ -92,7 +94,7 @@ public static class PgStatementFingerprintHourlyBuilder
     /// finish the stamp does not hold the fill for ever.
     /// </summary>
     public static readonly string ServersSql = FormattableString.Invariant($"""
-SELECT sv.server_id, (SELECT min(t.collection_time) FROM collect.pg_statement_stats AS t WHERE t.server_id = sv.server_id),
+SELECT sv.server_id, {OldestRawExpression("sv.server_id")},
        st.first_hour, st.built_through,
        {StateKeyExists(PgStatementText.StoredTextStampedStateKey)}
        OR COALESCE((SELECT v.applied_at FROM collect.darling_schema_version AS v WHERE v.version = {PgStatementFingerprint.Version}) <= $1::timestamp, FALSE),
@@ -105,6 +107,14 @@ LEFT JOIN collect.pg_statement_fingerprint_hourly_state AS st ON st.server_id = 
 WHERE sv.is_enabled
 ORDER BY sv.server_id;
 """);
+
+    /// <summary>The oldest raw time of the server named by <paramref name="serverIdExpression"/>: the edge the server list and a repair batch's edge check both read.</summary>
+    private static string OldestRawExpression(string serverIdExpression) => FormattableString.Invariant($"""
+(SELECT min(t.collection_time) FROM collect.pg_statement_stats AS t WHERE t.server_id = {serverIdExpression})
+""");
+
+    /// <summary>The oldest raw time of one server (#12181): `$1` server_id. A repair batch reads it again inside its transaction, after its builds and before it commits.</summary>
+    public static readonly string OldestRawSql = "SELECT " + OldestRawExpression("$1::integer") + ";";
 
     /// <summary>One builder per server at a time: `$1` server_id. False means another builder holds the lock.</summary>
     public const string LockSql = "SELECT pg_try_advisory_xact_lock(hashtextextended('pg_statement_fingerprint_hourly:' || $1::integer::text, 0));";
@@ -165,17 +175,52 @@ WHERE server_id = $1::integer AND collector_name = '{PgStatementText.CollectorNa
     /// </summary>
     public readonly record struct TickResult(int Built, int Failed, int Skipped, int Deferred, int Held, int Repaired, int RepairLeft);
 
-    /// <summary>What a repair batch did: Rebuilt (the hours were rebuilt and the cursor moved), Emptied (an hour that had rows would have been left with none, so the batch was rolled back) or Locked (another builder holds the server).</summary>
+    /// <summary>
+    /// What a repair batch did: Rebuilt (the hours were rebuilt and the cursor moved), Emptied (an hour that had rows has no raw row left, so the batch was rolled back),
+    /// EdgeMoved (the server's raw edge is now above the batch's oldest hour, or no raw row is left, so the batch was rolled back and the repair goes on next tick)
+    /// or Locked (another builder holds the server).
+    /// </summary>
     public enum RepairOutcome
     {
         Rebuilt,
         Emptied,
+        EdgeMoved,
         Locked,
     }
 
     private static DateTime Unspecified(DateTime value) => DateTime.SpecifyKind(value, DateTimeKind.Unspecified);
 
     private static DateTime FloorHour(DateTime value) => new(value.Year, value.Month, value.Day, value.Hour, 0, 0, DateTimeKind.Unspecified);
+
+    /// <summary>The oldest hour the repair pass may rebuild (#12181): the later of the block's first hour and the first whole hour at or after the oldest raw row plus <see cref="RepairMarginHours"/>.</summary>
+    private static DateTime RepairFloor(DateTime blockFirst, DateTime oldestRaw)
+    {
+        var margin = oldestRaw.AddHours(RepairMarginHours);
+        var marginHour = FloorHour(margin) < margin ? FloorHour(margin).AddHours(1) : FloorHour(margin);
+        return marginHour > blockFirst ? marginHour : blockFirst;
+    }
+
+    /// <summary>
+    /// Whether the batch's oldest hour is still at or above the repair floor of the server's raw edge as it is now. The edge only moves up (rows arrive with the current time
+    /// and the retention purge takes the oldest), so an edge that clears the batch here cleared it while the batch was built. No raw row left is no edge: false.
+    /// </summary>
+    private static async Task<bool> BatchClearsRawEdgeAsync(
+        NpgsqlConnection connection, NpgsqlTransaction transaction, int serverId, DateTime blockFirst, DateTime batchFirst, CancellationToken cancellationToken)
+    {
+        await using var read = new NpgsqlCommand(OldestRawSql, connection, transaction) { CommandTimeout = CommandTimeoutSeconds };
+        read.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Integer, Value = serverId });
+        return await read.ExecuteScalarAsync(cancellationToken) is DateTime oldestRaw && batchFirst >= RepairFloor(blockFirst, oldestRaw);
+    }
+
+    /// <summary>Whether the hour has any raw row the build reads (<see cref="PgStatementFingerprintHourly.HourHasRawRowsSql"/>).</summary>
+    private static async Task<bool> HourHasRawRowsAsync(
+        NpgsqlConnection connection, NpgsqlTransaction transaction, int serverId, DateTime hourStart, CancellationToken cancellationToken)
+    {
+        await using var read = new NpgsqlCommand(PgStatementFingerprintHourly.HourHasRawRowsSql, connection, transaction) { CommandTimeout = CommandTimeoutSeconds };
+        read.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Integer, Value = serverId });
+        read.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = Unspecified(hourStart) });
+        return (bool)(await read.ExecuteScalarAsync(cancellationToken))!;
+    }
 
     /// <summary>
     /// Builds the given consecutive hours of one server, oldest first, in ONE transaction and widens the built block to include them
@@ -192,7 +237,9 @@ WHERE server_id = $1::integer AND collector_name = '{PgStatementText.CollectorNa
     /// <summary>
     /// Rebuilds hours inside the server's built block in place (#12181), in ONE transaction under the server's lock: each hour is deleted and built again, so a reader
     /// sees an hour old or new and never missing, and the block does not move. The oldest hour rebuilt is stored as the repair cursor in the same transaction.
-    /// An hour that had rows and would be left with none (its raw rows are gone) rolls the whole batch back and reports <see cref="RepairOutcome.Emptied"/>.
+    /// An hour that had rows and would be left with none while it has no raw row either (its raw rows are gone) rolls the whole batch back and reports
+    /// <see cref="RepairOutcome.Emptied"/>. The batch reads the server's raw edge again after its builds, and one that is above the batch's oldest hour (see <see cref="RepairMarginHours"/>)
+    /// rolls it back too and reports <see cref="RepairOutcome.EdgeMoved"/>.
     /// </summary>
     public static async Task<(RepairOutcome Outcome, long Inserted)> RepairHoursAsync(
         NpgsqlConnection connection, int serverId, IReadOnlyList<DateTime> hours, DateTime firstHour, DateTime builtThrough, CancellationToken cancellationToken)
@@ -249,12 +296,22 @@ WHERE server_id = $1::integer AND collector_name = '{PgStatementText.CollectorNa
             var built = Convert.ToInt64(await build.ExecuteScalarAsync(cancellationToken));
             inserted += built;
 
-            /* A repair never empties an hour: rows that were there and no raw rows left to build them from mean the raw edge moved, so nothing of this batch stays. */
-            if (repairCursor is not null && removed > 0 && built == 0)
+            /* A repair never empties an hour whose raw rows are gone: rollup rows that were there and no raw row left to build them from, so nothing of this batch stays.
+               An hour that still has raw rows and builds to nothing (every statement in it is the service's own) is rightly empty. */
+            if (repairCursor is not null && removed > 0 && built == 0
+                && !await HourHasRawRowsAsync(connection, transaction, serverId, hourStart, cancellationToken))
             {
                 await transaction.RollbackAsync(cancellationToken);
                 return (RepairOutcome.Emptied, 0);
             }
+        }
+
+        /* A repair batch reads the raw edge again after its builds (#12181): a retention purge that committed since the tick read its server list can have taken part of
+           the batch's oldest hours, and an hour rebuilt from partly purged rows keeps fewer calls. The edge only moves up, so one that is above the batch now was above it then. */
+        if (repairCursor is not null && !await BatchClearsRawEdgeAsync(connection, transaction, serverId, firstHour, hours[0], cancellationToken))
+        {
+            await transaction.RollbackAsync(cancellationToken);
+            return (RepairOutcome.EdgeMoved, 0);
         }
 
         var lastEnd = hours[^1].AddHours(1);
@@ -389,9 +446,7 @@ WHERE server_id = $1::integer AND collector_name = '{PgStatementText.CollectorNa
 
             var top = blockThrough.AddHours(-RebuildHours);
             var cursor = server.RepairCursor is { } saved && saved < top ? saved : top;
-            var margin = server.OldestRaw.AddHours(RepairMarginHours);
-            var marginHour = FloorHour(margin) < margin ? FloorHour(margin).AddHours(1) : FloorHour(margin);
-            var floor = marginHour > blockFirst ? marginHour : blockFirst;
+            var floor = RepairFloor(blockFirst, server.OldestRaw);
             var run = new RepairRun(server, floor, cursor);
             if (!server.HadBlock || cursor <= floor)
             {
@@ -448,6 +503,14 @@ WHERE server_id = $1::integer AND collector_name = '{PgStatementText.CollectorNa
             if (outcome == RepairOutcome.Locked)
             {
                 counts.Skipped++;
+                run.Open = false;
+                return;
+            }
+
+            if (outcome == RepairOutcome.EdgeMoved)
+            {
+                /* Not an end: the cursor stays and the next tick reads the new edge, then goes on above it or ends the repair at its floor. */
+                logger.LogInformation("PostgreSQL statement fingerprint hourly rollup: the raw edge of server {ServerId} moved above the repair batch from {Hour:yyyy-MM-dd HH:mm}, so the batch was rolled back and the repair goes on next tick", server.ServerId, first);
                 run.Open = false;
                 return;
             }
