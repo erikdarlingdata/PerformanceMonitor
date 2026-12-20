@@ -647,7 +647,7 @@ public sealed class AdminServerEditBehaviourTests
                 ("host", "Server Name / Address"), ("display_name", "Display Name"), ("port", "Port"), ("auth", "Authentication"),
                 ("username", "Username"), ("encrypt_mode", "Encryption"), ("trust_server_certificate", "Trust server certificate"),
                 ("database", "Database"), ("read_only_intent", "Read-only intent"), ("multi_subnet_failover", "Multi-subnet failover"), ("query_store_replica", "QS replica"),
-                ("monthly_cost_usd", "Monthly Cost ($)"), ("aws_role_arn", "AWS role ARN"),
+                ("monthly_cost_usd", "Monthly Cost ($)"), ("aws_role_arn", "AWS role ARN"), ("azure_resource_id", "Azure resource id"),
             },
             fields);
         Assert.Equal(new[] { "Windows", "SQL", "ServicePrincipal", "ManagedIdentity" }, Pure("EDIT_AUTHS").EnumerateArray().Select(a => a.GetString()).ToArray());
@@ -659,18 +659,18 @@ public sealed class AdminServerEditBehaviourTests
     // true only when exactly true, and no secret, id or token comes along.
     [InlineData(
         """{"server_id":7,"display_name":"Orders","engine":"sqlserver","host":"sql-a","port":0,"database":null,"read_only_intent":true,"auth":"SQL","username":"sa","encrypt_mode":"mandatory","trust_server_certificate":true,"multi_subnet_failover":false,"monthly_cost_usd":1234.5,"modified_at":"2026-01-02T03:04:05.1234567Z"}""",
-        """{"engine":"sqlserver","host":"sql-a","display_name":"Orders","port":"","auth":"SQL","username":"sa","encrypt_mode":"Mandatory","trust_server_certificate":true,"database":"","read_only_intent":true,"multi_subnet_failover":false,"query_store_replica":"","monthly_cost_usd":"1234.5","aws_role_arn":"","aws_external_id_set":false,"aws_remove_role":false,"aws_clear_external_id":false}""")]
+        """{"engine":"sqlserver","host":"sql-a","display_name":"Orders","port":"","auth":"SQL","username":"sa","encrypt_mode":"Mandatory","trust_server_certificate":true,"database":"","read_only_intent":true,"multi_subnet_failover":false,"query_store_replica":"","monthly_cost_usd":"1234.5","aws_role_arn":"","azure_resource_id":"","aws_external_id_set":false,"aws_remove_role":false,"aws_clear_external_id":false}""")]
     // PostgreSQL always shows auth "SQL" and its port; an engine that is not sqlserver is PostgreSQL, whatever its case or spelling.
     [InlineData(
         """{"display_name":"Pg","engine":"postgres","host":"pg-a","port":5433,"database":"mon","read_only_intent":false,"auth":"Windows","username":"pgmon","encrypt_mode":"Optional","trust_server_certificate":"true","multi_subnet_failover":1,"monthly_cost_usd":0}""",
-        """{"engine":"postgres","host":"pg-a","display_name":"Pg","port":"5433","auth":"SQL","username":"pgmon","encrypt_mode":"Optional","trust_server_certificate":false,"database":"mon","read_only_intent":false,"multi_subnet_failover":false,"query_store_replica":"","monthly_cost_usd":"0","aws_role_arn":"","aws_external_id_set":false,"aws_remove_role":false,"aws_clear_external_id":false}""")]
+        """{"engine":"postgres","host":"pg-a","display_name":"Pg","port":"5433","auth":"SQL","username":"pgmon","encrypt_mode":"Optional","trust_server_certificate":false,"database":"mon","read_only_intent":false,"multi_subnet_failover":false,"query_store_replica":"","monthly_cost_usd":"0","aws_role_arn":"","azure_resource_id":"","aws_external_id_set":false,"aws_remove_role":false,"aws_clear_external_id":false}""")]
     [InlineData(
         """{"display_name":"X","engine":"MySQL","host":"h","port":3306,"auth":"SQL","username":"u","encrypt_mode":"Optional"}""",
-        """{"engine":"postgres","host":"h","display_name":"X","port":"3306","auth":"SQL","username":"u","encrypt_mode":"Optional","trust_server_certificate":false,"database":"","read_only_intent":false,"multi_subnet_failover":false,"query_store_replica":"","monthly_cost_usd":"0","aws_role_arn":"","aws_external_id_set":false,"aws_remove_role":false,"aws_clear_external_id":false}""")]
+        """{"engine":"postgres","host":"h","display_name":"X","port":"3306","auth":"SQL","username":"u","encrypt_mode":"Optional","trust_server_certificate":false,"database":"","read_only_intent":false,"multi_subnet_failover":false,"query_store_replica":"","monthly_cost_usd":"0","aws_role_arn":"","azure_resource_id":"","aws_external_id_set":false,"aws_remove_role":false,"aws_clear_external_id":false}""")]
     // An auth the list does not know shows as Windows, as the service's own word for it does; an unknown encryption mode stays as text.
     [InlineData(
         """{"display_name":"X","engine":"SQLServer","host":"h","auth":"Kerberos","username":null,"encrypt_mode":"Weird","monthly_cost_usd":12}""",
-        """{"engine":"sqlserver","host":"h","display_name":"X","port":"","auth":"Windows","username":"","encrypt_mode":"Weird","trust_server_certificate":false,"database":"","read_only_intent":false,"multi_subnet_failover":false,"query_store_replica":"","monthly_cost_usd":"12","aws_role_arn":"","aws_external_id_set":false,"aws_remove_role":false,"aws_clear_external_id":false}""")]
+        """{"engine":"sqlserver","host":"h","display_name":"X","port":"","auth":"Windows","username":"","encrypt_mode":"Weird","trust_server_certificate":false,"database":"","read_only_intent":false,"multi_subnet_failover":false,"query_store_replica":"","monthly_cost_usd":"12","aws_role_arn":"","azure_resource_id":"","aws_external_id_set":false,"aws_remove_role":false,"aws_clear_external_id":false}""")]
     public void TheFormValues_AreTheReadAsTheFormHoldsIt_Pure(string read, string expected)
     {
         var values = Pure("editFormValues", JsonNode.Parse(read));
