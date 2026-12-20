@@ -1,0 +1,8 @@
+{"Plan":{"Node Type":"Result","Total Cost":300.0,"Plan Rows":10,"Actual Rows":10,"Actual Loops":1,"Actual Total Time":120.0,"Plans":[
+  {"Node Type":"Aggregate","Strategy":"Plain","Parent Relationship":"InitPlan","Subplan Name":"InitPlan 1","Total Cost":150.0,"Plan Rows":1,"Actual Rows":1,"Actual Loops":1,"Actual Total Time":90.0,"Plans":[
+    {"Node Type":"Seq Scan","Parent Relationship":"Outer","Relation Name":"events","Alias":"e","Total Cost":140.0,"Plan Rows":50000,"Actual Rows":50000,"Actual Loops":1,"Actual Total Time":85.0}
+  ]},
+  {"Node Type":"Aggregate","Strategy":"Plain","Parent Relationship":"InitPlan","Subplan Name":"CTE totals","Total Cost":100.0,"Plan Rows":1,"Actual Rows":1,"Actual Loops":1,"Actual Total Time":60.0,"Plans":[
+    {"Node Type":"Seq Scan","Parent Relationship":"Outer","Relation Name":"sales","Alias":"s","Total Cost":90.0,"Plan Rows":20000,"Actual Rows":20000,"Actual Loops":1,"Actual Total Time":55.0}
+  ]}
+]}}

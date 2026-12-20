@@ -789,11 +789,13 @@ public sealed class DarlingMcpPgServerStateTools
                 old_segment_removals = s.Truncates,
                 samples = s.Samples,
                 counter_reset = s.ResetDuringWindow,
-                /* #12302: an interval with no logged run is left out of the figures, and a series that starts at a stored row from before the window has samples of 1 with no row in it. */
+                /* #12302: an interval with no logged run is left out of the figures. samples counts the rows inside the window (#12327), so a cache with only a base reads 0 and has_base true. */
                 interval_left_out = s.LeftOut,
                 has_base = s.HasBase,
             }).ToList();
             var slruLeftOut = slruRows.Any(s => s.LeftOut);
+            /* #12327: a no_change window is observed from the latest first row of a cache with no base, so the reply names that time. */
+            var slruObservedFrom = slruStatus == "no_change" ? DarlingPgWriteStatsReader.SlruObservedFrom(slruRows) : null;
 
 
             var payload = JsonSerializer.Serialize(new
@@ -849,12 +851,15 @@ public sealed class DarlingMcpPgServerStateTools
                     : null,
                 counter_reset = row.ResetDuringWindow,
                 slru_status = slruStatus,
+                slru_observed_from = slruObservedFrom,
                 slru_note = slruNotCollected
                     ? $"not_collected: pg_stat_slru exists from PostgreSQL 13 (this server runs {postgresMajor}), so no SLRU cache counters are collected here."
                     : slruStatus == "no_change"
-                        ? "no_change: the collector looked at pg_stat_slru in this window, every interval of it was observed and no counter moved, so every cache reads 0 and the figures are not missing. A cache with no stored row is unchanged, not unmeasured."
+                        ? (slruObservedFrom is null
+                            ? "no_change: the collector looked at pg_stat_slru in this window, every interval of it was observed and no counter moved, so every cache reads 0 and the figures are not missing. A cache with no stored row is unchanged, not unmeasured."
+                            : "no_change: the collector looked at pg_stat_slru in this window and no counter moved from slru_observed_from to its end, so every cache reads 0 for that part. A listed cache with no base has no stored row before its own first row, the latest of which is slru_observed_from, so its figures before that row are missing.")
                         : slruStatus == "no_sample_yet"
-                            ? "no_sample_yet: the window holds no two pg_stat_slru samples to difference and no successful collector run near its end to say a stored one is still current. The collector runs every 5 minutes, so the list fills once it has looked twice."
+                            ? "no_sample_yet: the slru list is empty, or no successful collector run lies near the window's end and no cache has two samples to difference, so a listed sample is not known to be current. The collector runs every 5 minutes."
                             : "Per SLRU cache over the window: read_pct is blocks_read over hit plus read. A cache with meets_block_floor false saw too few block accesses to judge, which is not the same as healthy. High Subtrans (named subtransaction from PostgreSQL 17) means subtransaction overflow (SAVEPOINT, EXCEPTION blocks), high MultiXactOffset or MultiXactMember (multixact_offset and multixact_member from 17) means many sessions locking the same rows."
                               + (slruLeftOut ? " An interval with no logged run is left out of the figures, so a movement in it is not shown." : ""),
                 /* #12302: Aurora keeps almost nothing in pg_stat_slru, so its own field says what a quiet cache means there without turning slru_status into a claim the rows do not make. Null on a stock server. */

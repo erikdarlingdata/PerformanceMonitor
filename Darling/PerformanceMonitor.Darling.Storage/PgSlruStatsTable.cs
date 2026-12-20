@@ -37,14 +37,16 @@ public static class PgSlruStatsTable
     public const string LookbackHours = "24";
 
     /// <summary>
-    /// The per-cache series both SLRU reads difference (#12302), as CTEs to follow <c>WITH</c>: <c>series_rows</c> (each cache's base row, its newest row at or before the
-    /// window's start inside <see cref="LookbackHours"/>, then its rows in (start, end]), <c>differenced</c> (LAG per cache with <see cref="ResetGuardSql"/>, which
+    /// The per-cache series both SLRU reads difference (#12302), as CTEs to follow <c>WITH</c>: <c>series_union</c> (each cache's base row, its newest row at or before the
+    /// window's start inside <see cref="LookbackHours"/>, then its rows in (start, end]), <c>series_rows</c> (the same without a name the server stopped reporting, #12327: a series
+    /// that is only a base whose <c>postmaster_start_time</c> differs from the newest row's, both known, because every cache the server reports stores a row when the
+    /// start time moves), <c>differenced</c> (LAG per cache with <see cref="ResetGuardSql"/>, which
     /// guards the base to first row interval too) and <c>counted</c> (<c>observed</c>: the row has no interval (a base, or a series' first row) or its interval is within the gap policy, tested first, or a successful <c>pg_slru_stats</c> run
     /// lies in the policy's span before its later row, because rows stored on change are far apart while the collector ran). A cache with a base and no row in the
     /// window moves by 0. Parameters: <c>$1</c> server, <c>$2</c>/<c>$3</c> window, <c>$4</c> the gap policy in seconds.
     /// </summary>
     public const string DifferencedCtes = $"""
-series_rows AS (
+series_union AS (
     (SELECT DISTINCT ON (name)
         name, collection_time, blks_zeroed, blks_hit, blks_read, blks_written, flushes, truncates, stats_reset, postmaster_start_time, true AS is_base
     FROM pg_slru_stats
@@ -59,6 +61,20 @@ series_rows AS (
     WHERE server_id = $1
     AND   collection_time > $2
     AND   collection_time <= $3
+),
+series_rows AS (
+    SELECT
+        u.name, u.collection_time, u.blks_zeroed, u.blks_hit, u.blks_read, u.blks_written, u.flushes, u.truncates, u.stats_reset, u.postmaster_start_time, u.is_base
+    FROM (
+        SELECT
+            s.*,
+            count(*) OVER (PARTITION BY s.name) AS series_len,
+            first_value(s.postmaster_start_time) OVER (ORDER BY s.collection_time DESC, s.name) AS newest_start
+        FROM series_union AS s
+    ) AS u
+    WHERE NOT (u.series_len = 1 AND u.is_base
+               AND u.postmaster_start_time IS NOT NULL AND u.newest_start IS NOT NULL
+               AND u.postmaster_start_time <> u.newest_start)
 ),
 differenced AS (
     SELECT
@@ -88,6 +104,7 @@ counted AS (
                 AND   l.collector_name = 'pg_slru_stats'
                 AND   l.status = 'SUCCESS'
                 AND   l.collection_time >= d.sampled_at - $4 * interval '1 second'
+                -- The service logs a run at its end, so the run that stored this row is not its own witness.
                 AND   l.collection_time < d.sampled_at)
         END AS observed
     FROM differenced AS d

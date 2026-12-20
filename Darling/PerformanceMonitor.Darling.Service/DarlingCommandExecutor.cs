@@ -389,6 +389,18 @@ WHERE status = 'in_progress'
                     command.TargetServerId!.Value, hypotheticalRequest, cancellationToken);
             }
 
+            case CommandKind.TestHypotheticalIndexes:
+            {
+                if (!HypotheticalIndexBatchRequest.TryParse(command.ArgsJson, out var batchRequest))
+                {
+                    return new CommandOutcome(false, "invalid args_json",
+                        ErrorJson("test_hypothetical_indexes args_json was missing or malformed"));
+                }
+
+                return await _host.TestHypotheticalIndexesAsync(
+                    command.TargetServerId!.Value, batchRequest, cancellationToken);
+            }
+
             case CommandKind.FetchActiveQueries:
                 /* Worker-delegated like fetch_plan (needs the target's LIVE connection to read the running-request
                    DMVs). Takes NO args — the target_server_id on the command row is the whole request; the host
@@ -594,6 +606,18 @@ WHERE status = 'in_progress'
                     ? new CommandPlan(CommandKind.TestHypotheticalIndex, null, null, "hypothetical index tested", null)
                     : Fail("test_hypothetical_index requires args_json with queryid, schemaName, tableName and a "
                            + "non-empty columns array of plain identifiers");
+
+            case "test_hypothetical_indexes":
+                /* #12277 part B: the batch form of test_hypothetical_index, on the same terms (worker-delegated, read-write seat only). Up to
+                   ten candidates in one request. A request over the bound parses and is refused by the worker with the bound in its answer. */
+                if (command.TargetServerId is null)
+                {
+                    return Fail("test_hypothetical_indexes requires target_server_id");
+                }
+
+                return HypotheticalIndexBatchRequest.TryParse(command.ArgsJson, out _)
+                    ? new CommandPlan(CommandKind.TestHypotheticalIndexes, null, null, "hypothetical indexes tested", null)
+                    : Fail("test_hypothetical_indexes requires args_json with databaseName and a candidates array of createStatement and queryIds");
 
             case "undo_plan_change":
                 /* #5632 step 9: a person's undo of a plan force or unforce, run in the service because only the service can read the remediation
@@ -1316,6 +1340,9 @@ public enum CommandKind
     /// (#2612). Nothing is executed, nothing is written, and the experiment is undone before the call returns.</summary>
     TestHypotheticalIndex,
 
+    /// <summary><c>test_hypothetical_indexes</c> (#12277 part B): the batch form of <see cref="TestHypotheticalIndex"/>, up to ten candidates on one sign-in.</summary>
+    TestHypotheticalIndexes,
+
     /// <summary>Bad arguments or an unknown command_type — report failed without touching the store.</summary>
     Fail,
 }
@@ -1466,6 +1493,10 @@ public interface IDarlingCommandHost
     /// the candidate exists only inside one session, and the session is cleaned before this returns.</para>
     /// </summary>
     Task<CommandOutcome> TestHypotheticalIndexAsync(int serverId, HypotheticalIndexRequest request, CancellationToken cancellationToken);
+
+    /// <summary>The batch form of <see cref="TestHypotheticalIndexAsync"/> (#12277 part B). A host that does not implement it refuses, so a host written before it needs no change.</summary>
+    Task<CommandOutcome> TestHypotheticalIndexesAsync(int serverId, HypotheticalIndexBatchRequest request, CancellationToken cancellationToken)
+        => Task.FromResult(new CommandOutcome(false, "not supported", "{\"success\":false,\"error\":\"test_hypothetical_indexes is not supported by this host\"}"));
 
     /// <summary>
     /// <c>fetch_active_queries</c>: read the LIVE running-request DMV snapshot from the target server on demand

@@ -135,6 +135,25 @@ export function buildPgQueryBody(d, deps) {
         ),
       ]);
     }),
+    /* #12055: the waits Performance Insights stored for this queryid, its own section beside the sampler's. Absent from an answer of a service that predates it. */
+    ...(d.insights_waits
+      ? [section("Performance Insights waits", d.insights_waits.status, d.insights_waits.message, () => {
+          const iw = d.insights_waits;
+          const events = Array.isArray(iw.events) ? iw.events : [];
+          return el("div", {}, [
+            el("div", { class: "muted", text: fmtNum(iw.session_seconds || 0, 1) + " session-seconds of this statement" }),
+            table(
+              [
+                { label: "Type", cell: (r) => document.createTextNode(text(r.event_type)) },
+                { label: "Event", cell: (r) => document.createTextNode(text(r.event)) },
+                { label: "Session-seconds", cell: (r) => document.createTextNode(num(r.session_seconds, (v) => fmtNum(v, 1))) },
+                { label: "% of statement", cell: (r) => document.createTextNode(num(r.pct_of_statement_session_seconds, (v) => fmtNum(v, 1))) },
+              ],
+              events
+            ),
+          ]);
+        })]
+      : []),
     section("OS CPU and device I/O", k.status, k.message, () =>
       table(
         [

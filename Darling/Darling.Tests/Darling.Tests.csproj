@@ -110,6 +110,8 @@
     <None Include="Fixtures\Deadlocks\*.xml" CopyToOutputDirectory="PreserveNewest" />
     <!-- Statement-filter XML walk fixtures (#4348): plan XML carrying canary values. -->
     <None Include="Fixtures\StatementScrub\*.xml" CopyToOutputDirectory="PreserveNewest" />
+    <!-- #12275 part 2: auto_explain plans the PostgreSQL plan tree is checked against, in C# and in the web page's JS. -->
+    <None Include="Fixtures\pg-plan-tree\*.json" CopyToOutputDirectory="PreserveNewest" />
     <None Include="Fixtures\FinOpsInventory\golden.json" CopyToOutputDirectory="PreserveNewest" />
     <None Include="Fixtures\FinOpsRecommendations\golden.json" CopyToOutputDirectory="PreserveNewest" />
     <None Include="Fixtures\FinOpsApplicationConnections\golden.json" CopyToOutputDirectory="PreserveNewest" />

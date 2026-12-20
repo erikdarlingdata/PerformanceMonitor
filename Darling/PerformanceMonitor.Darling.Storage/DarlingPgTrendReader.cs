@@ -857,6 +857,235 @@ public static class DarlingPgTrendReader
     }
 
     /// <summary>
+    /// #12276: one wait class in one bucket of <see cref="GetWaitLoadBucketsAsync"/>. <c>Events</c> is the waits that completed (engine
+    /// counters) or the samples gained (sampler). <c>WaitMsPerSecond</c> is the class's wait time over the seconds the bucket's collections
+    /// covered, so the classes of one bucket share a denominator and add up to the bucket's load. <c>Peak</c> is the busiest single collection.
+    /// </summary>
+    public sealed record PgWaitLoadClass(string WaitClass, long Events, double? WaitMsPerSecond, double? PeakWaitMsPerSecond);
+
+    /// <summary>
+    /// #12276: one bucket of the server-wide wait load. A bucket holding collections with no gain in any class is a point with an empty
+    /// <c>Classes</c> list (the server did not wait), never a missing one. <c>CounterResets</c> counts the collections that spanned a profile
+    /// reset (always 0 on the engine counters, whose collector re-baselines and writes no interval for a reset).
+    /// </summary>
+    public sealed record PgWaitLoadBucket(
+        DateTime BucketStartUtc, long Intervals, double? WatchedSeconds, long CounterResets, double? TotalWaitMsPerSecond, List<PgWaitLoadClass> Classes);
+
+    /// <summary>
+    /// #12276: server-wide wait load by wait class on the engine counters (Aurora's <c>pg_wait_stats</c>), in buckets of <c>$4</c> minutes
+    /// aligned on <see cref="TrendBucketSql.OriginSql"/>, so any other trend read with the same width and window shares its edges. The
+    /// collector stores per-collection deltas (never negative: it re-baselines at a reset and writes no interval), so a bucket sums them. A
+    /// bucket's denominator is its collections' cadences summed (the shortest interval any rated row of a collection measured), the rule
+    /// <see cref="WaitTrendEngineBucketedSql"/> uses. The generic <c>Extension</c> / <c>Extension</c> event is left out (#8916): background
+    /// workers sleep in it around the clock. A class with no wait time in a bucket is not listed.
+    /// <para>$1 server_id, $2/$3 window (naive UTC), $4 bucket width in minutes. One row per (bucket, class), and one row with a NULL class for
+    /// a bucket where nothing waited.</para>
+    /// </summary>
+    public const string WaitLoadEngineSql = $"""
+        WITH per_collection AS (
+            SELECT collection_time, MIN(sample_interval_seconds) AS cadence_seconds
+            FROM pg_wait_stats
+            WHERE server_id = $1
+            AND   collection_time > $2
+            AND   collection_time <= $3
+            AND   sample_interval_seconds > 0
+            GROUP BY collection_time
+        ),
+        bucketed AS (
+            SELECT GREATEST(date_bin(CAST($4 AS integer) * INTERVAL '1 minute', collection_time, {TrendBucketSql.OriginSql}), $2) AS bucket_start,
+                   CAST(SUM(cadence_seconds) AS double precision) AS watched_seconds,
+                   COUNT(*)                                       AS intervals
+            FROM per_collection
+            GROUP BY 1
+        ),
+        class_collection AS (
+            SELECT w.collection_time, w.wait_type AS wait_class,
+                   SUM(w.delta_waits)                 AS waits,
+                   SUM(w.delta_wait_time_us) / 1000.0 AS wait_ms
+            FROM pg_wait_stats AS w
+            WHERE w.server_id = $1
+            AND   w.collection_time > $2
+            AND   w.collection_time <= $3
+            AND   w.sample_interval_seconds > 0
+            AND   w.wait_type IS NOT NULL
+            AND   NOT (w.wait_type IS NOT DISTINCT FROM 'Extension' AND w.wait_event IS NOT DISTINCT FROM 'Extension')
+            GROUP BY w.collection_time, w.wait_type
+        ),
+        by_class AS (
+            SELECT GREATEST(date_bin(CAST($4 AS integer) * INTERVAL '1 minute', c.collection_time, {TrendBucketSql.OriginSql}), $2) AS bucket_start,
+                   c.wait_class,
+                   CAST(SUM(c.waits) AS bigint) AS events,
+                   SUM(c.wait_ms)               AS wait_ms,
+                   CAST(MAX(c.wait_ms / NULLIF(p.cadence_seconds, 0)) AS double precision) AS peak_wait_ms_per_second
+            FROM class_collection AS c
+            JOIN per_collection AS p ON p.collection_time = c.collection_time
+            GROUP BY 1, 2
+            HAVING SUM(c.wait_ms) > 0
+        )
+        SELECT b.bucket_start, b.intervals, b.watched_seconds, CAST(0 AS bigint) AS counter_resets,
+               c.wait_class, c.events,
+               CAST(c.wait_ms / NULLIF(b.watched_seconds, 0) AS double precision) AS wait_ms_per_second,
+               c.peak_wait_ms_per_second,
+               /* The classes' load added up over the bucket's one denominator: 0 for a bucket where nothing waited, NULL only where nothing was watched. */
+               CAST(coalesce(SUM(c.wait_ms) OVER (PARTITION BY b.bucket_start), 0) / NULLIF(b.watched_seconds, 0) AS double precision) AS total_wait_ms_per_second
+        FROM bucketed AS b
+        LEFT JOIN by_class AS c ON c.bucket_start = b.bucket_start
+        ORDER BY b.bucket_start, c.wait_class
+        """;
+
+    /// <summary>
+    /// #12276: server-wide wait load by wait class on the sampler (<c>pg_wait_sampling</c>), the same shape as
+    /// <see cref="WaitLoadEngineSql"/>. Every series (event type, event, query id) is differenced against its previous row by
+    /// <c>DarlingPgWaitSamplingReader.PrevCountSql</c>, so the first sighting is credited by the window read's rule and a counter that goes
+    /// backwards is taken WHOLE (never a negative) and flags the capture. The class's gain at a capture is the sum of its series' gains times
+    /// each series' profile period. A bucket's denominator is the seconds the profiler watched in its captures (the stored <c>sampled_ms</c>,
+    /// else the gap to the previous capture), taken over every capture of the window whether or not a class moved, so a quiet capture still
+    /// counts. Points are the captures after the window's first capture (its base). <c>CPU</c> (the backend was not waiting) and the generic
+    /// <c>Extension</c> / <c>Extension</c> event are left out, as <see cref="DominantWaitEventSql"/> leaves them out of its choice.
+    /// <para>$1 server_id, $2/$3 window (naive UTC), $4 bucket width in minutes.</para>
+    /// </summary>
+    public static readonly string WaitLoadSampledSql = $$"""
+        WITH {{PgWaitSamplingLookback.Ctes(server: 1, start: 2, end: 3)}},
+        per_series AS (
+            SELECT event_type, event, query_id, collection_time,
+                   CAST(SUM(sample_count) AS bigint) AS sample_count,
+                   MAX(profile_period_ms)            AS profile_period_ms
+            FROM pg_wait_sampling
+            WHERE server_id = $1
+            AND   event_type IS NOT NULL
+            AND   event_type <> 'CPU'
+            AND   NOT (event_type IS NOT DISTINCT FROM 'Extension' AND event IS NOT DISTINCT FROM 'Extension')
+            AND   {{PgWaitSamplingLookback.ScanFrom}}
+            AND   collection_time <= $3
+            GROUP BY event_type, event, query_id, collection_time
+        ),
+        series AS (
+            SELECT w.collection_time, w.event_type, w.sample_count, w.profile_period_ms,
+                   {{DarlingPgWaitSamplingReader.PrevCountSql}} AS prev_count,
+                   f.first_at
+            FROM per_series AS w
+            CROSS JOIN first_snapshot AS f
+            CROSS JOIN lookback AS l
+        ),
+        gains AS (
+            SELECT collection_time, event_type,
+                   /* The new value is taken WHOLE across a reset, as WaitTrendSql takes it. */
+                   CASE WHEN prev_count IS NULL THEN 0
+                        WHEN sample_count < prev_count THEN sample_count
+                        ELSE sample_count - prev_count
+                   END AS delta_samples,
+                   coalesce(sample_count < prev_count, false) AS is_reset,
+                   profile_period_ms
+            FROM series
+            WHERE collection_time > first_at
+        ),
+        class_capture AS (
+            SELECT collection_time, event_type AS wait_class,
+                   CAST(SUM(delta_samples) AS bigint) AS samples,
+                   CAST(SUM(delta_samples * coalesce(profile_period_ms, 0)::double precision) AS double precision) AS wait_ms
+            FROM gains
+            GROUP BY collection_time, event_type
+        ),
+        captures AS (
+            SELECT collection_time, MAX(sampled_ms) AS sampled_ms
+            FROM pg_wait_sampling
+            WHERE server_id = $1
+            AND   collection_time >= $2
+            AND   collection_time >= (SELECT first_at FROM first_snapshot)
+            AND   collection_time <= $3
+            GROUP BY collection_time
+        ),
+        per_capture AS (
+            SELECT d.collection_time,
+                   CASE WHEN coalesce(d.sampled_ms / 1000.0, d.interval_seconds) > 0
+                        THEN CAST(coalesce(d.sampled_ms / 1000.0, d.interval_seconds) AS double precision)
+                   END AS watched_seconds,
+                   coalesce(r.is_reset, false) AS is_reset
+            FROM (
+                SELECT collection_time, sampled_ms,
+                       extract(epoch FROM (collection_time - LAG(collection_time) OVER (ORDER BY collection_time))) AS interval_seconds
+                FROM captures
+            ) AS d
+            LEFT JOIN (SELECT collection_time, bool_or(is_reset) AS is_reset FROM gains GROUP BY collection_time) AS r
+                   ON r.collection_time = d.collection_time
+            WHERE d.collection_time > (SELECT first_at FROM first_snapshot)
+        ),
+        bucketed AS (
+            SELECT GREATEST(date_bin(CAST($4 AS integer) * INTERVAL '1 minute', collection_time, {{TrendBucketSql.OriginSql}}), $2) AS bucket_start,
+                   CAST(SUM(watched_seconds) AS double precision) AS watched_seconds,
+                   COUNT(*)                                       AS intervals,
+                   COUNT(*) FILTER (WHERE is_reset)               AS counter_resets
+            FROM per_capture
+            GROUP BY 1
+        ),
+        by_class AS (
+            SELECT GREATEST(date_bin(CAST($4 AS integer) * INTERVAL '1 minute', c.collection_time, {{TrendBucketSql.OriginSql}}), $2) AS bucket_start,
+                   c.wait_class,
+                   CAST(SUM(c.samples) AS bigint) AS events,
+                   SUM(c.wait_ms)                 AS wait_ms,
+                   CAST(MAX(c.wait_ms / NULLIF(p.watched_seconds, 0)) AS double precision) AS peak_wait_ms_per_second
+            FROM class_capture AS c
+            JOIN per_capture AS p ON p.collection_time = c.collection_time
+            GROUP BY 1, 2
+            HAVING SUM(c.samples) > 0
+        )
+        SELECT b.bucket_start, b.intervals, b.watched_seconds, b.counter_resets,
+               c.wait_class, c.events,
+               CAST(c.wait_ms / NULLIF(b.watched_seconds, 0) AS double precision) AS wait_ms_per_second,
+               c.peak_wait_ms_per_second,
+               /* The classes' load added up over the bucket's one denominator: 0 for a bucket where nothing waited, NULL only where nothing was watched. */
+               CAST(coalesce(SUM(c.wait_ms) OVER (PARTITION BY b.bucket_start), 0) / NULLIF(b.watched_seconds, 0) AS double precision) AS total_wait_ms_per_second
+        FROM bucketed AS b
+        LEFT JOIN by_class AS c ON c.bucket_start = b.bucket_start
+        ORDER BY b.bucket_start, c.wait_class
+        """;
+
+    /// <summary>
+    /// #12276: the server's wait load by wait class in buckets of <paramref name="bucketMinutes"/>, from <see cref="WaitLoadEngineSql"/>
+    /// on the engine counters or <see cref="WaitLoadSampledSql"/> on the sampler. One <see cref="PgWaitLoadBucket"/> per bucket that holds a
+    /// collection with a measured interval.
+    /// </summary>
+    public static async Task<List<PgWaitLoadBucket>> GetWaitLoadBucketsAsync(
+        NpgsqlDataSource postgres, int serverId, DateTime startUtc, DateTime endUtc, int bucketMinutes, PgWaitTrendArm arm,
+        CancellationToken cancellationToken = default)
+    {
+        var buckets = new List<PgWaitLoadBucket>();
+        await using var command = postgres.CreateCommand(arm == PgWaitTrendArm.EngineCumulative ? WaitLoadEngineSql : WaitLoadSampledSql);
+        command.CommandTimeout = StorageCommandDeadlines.McpReadSeconds;
+        command.Parameters.AddWithValue(serverId);
+        /* Kind-Unspecified at the BIND, per the store's naive-UTC discipline (see GetWaitTrendAsync). */
+        command.Parameters.AddWithValue(DateTime.SpecifyKind(startUtc, DateTimeKind.Unspecified));
+        command.Parameters.AddWithValue(DateTime.SpecifyKind(endUtc, DateTimeKind.Unspecified));
+        command.Parameters.AddWithValue(bucketMinutes);
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            var bucketStart = reader.GetDateTime(0);
+            if (buckets.Count == 0 || buckets[^1].BucketStartUtc != bucketStart)
+            {
+                buckets.Add(new PgWaitLoadBucket(
+                    bucketStart,
+                    reader.GetInt64(1),
+                    reader.IsDBNull(2) ? (double?)null : reader.GetDouble(2),
+                    reader.GetInt64(3),
+                    reader.IsDBNull(8) ? (double?)null : reader.GetDouble(8),
+                    new List<PgWaitLoadClass>()));
+            }
+
+            if (!reader.IsDBNull(4))
+            {
+                buckets[^1].Classes.Add(new PgWaitLoadClass(
+                    reader.GetString(4),
+                    reader.IsDBNull(5) ? 0 : reader.GetInt64(5),
+                    reader.IsDBNull(6) ? (double?)null : reader.GetDouble(6),
+                    reader.IsDBNull(7) ? (double?)null : reader.GetDouble(7)));
+            }
+        }
+
+        return buckets;
+    }
+
+    /// <summary>
     /// #12273: one bucket of a statement's resource series. <c>TempBlksRead</c>, <c>TempBlksWritten</c> and <c>WalBytes</c> are the
     /// bucket's differenced increments. <c>WalBytes</c> is null when no row of the bucket carries a WAL counter (a server that does not
     /// report it), which is not a measured zero. <c>IntervalSeconds</c> is the seconds the differenced intervals cover, summed over the
@@ -1668,6 +1897,99 @@ public static class DarlingPgTrendReader
         GROUP BY 1
         ORDER BY 1
         """;
+
+    /// <summary>
+    /// #12276: the server's transactions and temp bytes per second, bucketed. Every database's counters are differenced on
+    /// their own series first, then summed per snapshot, so a database that appears or resets inside the window cannot make
+    /// the total go backwards. The shared-relations row (NULL name) is a series like any other. A negative step, or a moved
+    /// <c>stats_reset</c>, takes the new value whole and flags the interval, the rule <see cref="DatabaseTrendSql"/> follows.
+    /// The first row of each database's series has no interval and contributes nothing, so a database created inside the
+    /// window enters the total at its second sample. The interval a snapshot covers is the SHORTEST any database reports for
+    /// it, which is the collection cycle: a database that was away for a while reports a longer one and must not stretch the rate.
+    /// <para>$1 server_id, $2/$3 window (naive UTC), $4 bucket width in minutes. Buckets are cut by the same
+    /// <see cref="TrendBucketSql.OriginSql"/> and window start as <see cref="DatabaseTrendSql"/>, so two reads share edges.</para>
+    /// </summary>
+    public static readonly string ServerTrendSql = $"""
+        WITH sampled AS (
+            SELECT
+                collection_time,
+                CAST(extract(epoch FROM (collection_time - LAG(collection_time) OVER series)) AS double precision) AS interval_seconds,
+                xact_commit,
+                xact_rollback,
+                temp_bytes,
+                xact_commit   - LAG(xact_commit)   OVER series AS raw_xact_commit,
+                xact_rollback - LAG(xact_rollback) OVER series AS raw_xact_rollback,
+                temp_bytes    - LAG(temp_bytes)    OVER series AS raw_temp_bytes,
+                (ROW_NUMBER() OVER series > 1
+                 AND stats_reset IS DISTINCT FROM LAG(stats_reset) OVER series) AS reset_here
+            FROM pg_database_stats
+            WHERE server_id = $1
+            AND   collection_time >= $2
+            AND   collection_time <= $3
+            WINDOW series AS (PARTITION BY database_name ORDER BY collection_time)
+        ),
+        per_snapshot AS (
+            SELECT
+                collection_time,
+                MIN(interval_seconds) AS interval_seconds,
+                SUM(CASE WHEN raw_xact_commit   < 0 THEN xact_commit   ELSE raw_xact_commit   END) AS xact_commit,
+                SUM(CASE WHEN raw_xact_rollback < 0 THEN xact_rollback ELSE raw_xact_rollback END) AS xact_rollback,
+                SUM(CASE WHEN raw_temp_bytes    < 0 THEN temp_bytes    ELSE raw_temp_bytes    END) AS temp_bytes,
+                bool_or(reset_here OR LEAST(raw_xact_commit, raw_xact_rollback, raw_temp_bytes) < 0) AS counter_reset
+            FROM sampled
+            WHERE interval_seconds IS NOT NULL
+            GROUP BY collection_time
+        )
+        SELECT
+            GREATEST(date_bin(CAST($4 AS integer) * INTERVAL '1 minute', collection_time, {TrendBucketSql.OriginSql}), $2) AS bucket_start,
+            CAST(SUM(xact_commit) AS bigint)   AS xact_commit,
+            CAST(SUM(xact_rollback) AS bigint) AS xact_rollback,
+            CASE WHEN SUM(interval_seconds) > 0
+                 THEN (SUM(xact_commit) + SUM(xact_rollback))::double precision / SUM(interval_seconds)
+            END                                AS transactions_per_second,
+            CAST(SUM(temp_bytes) AS bigint)    AS temp_bytes,
+            CASE WHEN SUM(interval_seconds) > 0
+                 THEN SUM(temp_bytes)::double precision / SUM(interval_seconds)
+            END                                AS temp_bytes_per_second,
+            bool_or(counter_reset)             AS counter_reset,
+            COUNT(*)                           AS intervals
+        FROM per_snapshot
+        GROUP BY 1
+        ORDER BY 1
+        """;
+
+    /// <summary>One bucket of <see cref="ServerTrendSql"/>.</summary>
+    public sealed record PgServerTrendPoint(
+        DateTime CollectionTimeUtc, long XactCommit, long XactRollback, double? TransactionsPerSecond,
+        long TempBytes, double? TempBytesPerSecond, bool CounterReset, long Intervals);
+
+    /// <summary>#12276: the server-wide transaction and temp-byte trend, one point per bucket (empty when fewer than two snapshots fall in the window).</summary>
+    public static async Task<List<PgServerTrendPoint>> GetServerTrendAsync(
+        NpgsqlDataSource postgres, int serverId, DateTime startUtc, DateTime endUtc, int bucketMinutes, CancellationToken cancellationToken = default)
+    {
+        var points = new List<PgServerTrendPoint>();
+        await using var command = postgres.CreateCommand(ServerTrendSql);
+        command.CommandTimeout = StorageCommandDeadlines.McpReadSeconds;
+        command.Parameters.AddWithValue(serverId);
+        command.Parameters.AddWithValue(DateTime.SpecifyKind(startUtc, DateTimeKind.Unspecified));
+        command.Parameters.AddWithValue(DateTime.SpecifyKind(endUtc, DateTimeKind.Unspecified));
+        command.Parameters.AddWithValue(bucketMinutes);
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            points.Add(new PgServerTrendPoint(
+                reader.GetDateTime(0),
+                reader.IsDBNull(1) ? 0 : reader.GetInt64(1),
+                reader.IsDBNull(2) ? 0 : reader.GetInt64(2),
+                reader.IsDBNull(3) ? (double?)null : reader.GetDouble(3),
+                reader.IsDBNull(4) ? 0 : reader.GetInt64(4),
+                reader.IsDBNull(5) ? (double?)null : reader.GetDouble(5),
+                !reader.IsDBNull(6) && reader.GetBoolean(6),
+                reader.GetInt64(7)));
+        }
+
+        return points;
+    }
 
     /// <summary>
     /// The (backend_type, context) pair that moved the most I/O in the window, so a caller that has not

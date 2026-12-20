@@ -317,7 +317,7 @@ public static class HypotheticalIndexExperiment
     /* #7567: every statement this experiment sends to the monitored server is marked (PgOwnStatement), so the hypothetical-index
        login's entries in pg_stat_statements are told apart from the application's. The marker trails: a DO block and a SET carry it
        before their semicolon the same as a SELECT, and the statement text the experiment binds into a GUC is untouched. */
-    private static async Task ExecuteAsync(
+    internal static async Task ExecuteAsync(
         NpgsqlConnection connection, DbTransaction transaction, string sql, CancellationToken cancellationToken)
     {
         await using var command = new NpgsqlCommand(PgOwnStatement.Mark(sql), connection, (NpgsqlTransaction)transaction)
@@ -362,7 +362,7 @@ public static class HypotheticalIndexExperiment
              LIMIT 1) AS database_search_path
         """;
 
-    private static async Task<(string HypopgSchema, string ApplicationSearchPath)> ReadExperimentNamesAsync(
+    internal static async Task<(string HypopgSchema, string ApplicationSearchPath)> ReadExperimentNamesAsync(
         NpgsqlConnection connection, DbTransaction transaction, CancellationToken cancellationToken)
     {
         await using var command = new NpgsqlCommand(PgOwnStatement.Mark(ExperimentNamesSql), connection, (NpgsqlTransaction)transaction)
@@ -380,7 +380,7 @@ public static class HypotheticalIndexExperiment
         return (schema, searchPath);
     }
 
-    private static async Task<string?> ScalarTextAsync(
+    internal static async Task<string?> ScalarTextAsync(
         NpgsqlConnection connection, DbTransaction transaction, string sql, string argument, CancellationToken cancellationToken)
     {
         await using var command = new NpgsqlCommand(PgOwnStatement.Mark(sql), connection, (NpgsqlTransaction)transaction)
@@ -774,7 +774,7 @@ public static class HypotheticalIndexExperiment
         $pm$;
         """;
 
-    private static async Task<string?> ExplainAsync(
+    internal static async Task<string?> ExplainAsync(
         NpgsqlConnection connection, DbTransaction transaction, string statementText, CancellationToken cancellationToken)
     {
         /* The guard sits AT the sink as well as at the entry point, so a second caller of this method
