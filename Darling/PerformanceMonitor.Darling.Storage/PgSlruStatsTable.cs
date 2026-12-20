@@ -38,8 +38,8 @@ public static class PgSlruStatsTable
 
     /// <summary>
     /// The per-cache series both SLRU reads difference (#12302), as CTEs to follow <c>WITH</c>: <c>series_rows</c> (each cache's base row, its newest row at or before the
-    /// window's start inside <see cref="LookbackHours"/>, then its rows in (start, end]), <c>differenced</c> (LAG per cache with <see cref="ResetGuardSql"/>, which so
-    /// guards the base to first row interval too) and <c>counted</c> (<c>observed</c>: the interval is within the gap policy, or a successful <c>pg_slru_stats</c> run
+    /// window's start inside <see cref="LookbackHours"/>, then its rows in (start, end]), <c>differenced</c> (LAG per cache with <see cref="ResetGuardSql"/>, which
+    /// guards the base to first row interval too) and <c>counted</c> (<c>observed</c>: the interval is within the gap policy, tested first, or a successful <c>pg_slru_stats</c> run
     /// lies in the policy's span before its later row, because rows stored on change are far apart while the collector ran). A cache with a base and no row in the
     /// window moves by 0. Parameters: <c>$1</c> server, <c>$2</c>/<c>$3</c> window, <c>$4</c> the gap policy in seconds.
     /// </summary>
@@ -79,15 +79,17 @@ differenced AS (
 counted AS (
     SELECT
         d.*,
-        d.interval_sec <= $4
-        OR EXISTS (
-            SELECT 1
-            FROM collection_log AS l
-            WHERE l.server_id = $1
-            AND   l.collector_name = 'pg_slru_stats'
-            AND   l.status = 'SUCCESS'
-            AND   l.collection_time >= d.sampled_at - $4 * interval '1 second'
-            AND   l.collection_time < d.sampled_at) AS observed
+        CASE
+            WHEN d.interval_sec <= $4 THEN true
+            ELSE EXISTS (
+                SELECT 1
+                FROM collection_log AS l
+                WHERE l.server_id = $1
+                AND   l.collector_name = 'pg_slru_stats'
+                AND   l.status = 'SUCCESS'
+                AND   l.collection_time >= d.sampled_at - $4 * interval '1 second'
+                AND   l.collection_time < d.sampled_at)
+        END AS observed
     FROM differenced AS d
 )
 """;

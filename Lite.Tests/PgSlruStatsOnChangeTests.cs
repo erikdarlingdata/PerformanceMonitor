@@ -192,18 +192,74 @@ public sealed class PgSlruStatsOnChangeTests
     }
 
     [Fact]
-    public async Task ARowOlderThanTheRefreshInterval_IsStoredAgain_WithEqualCounters_AndOneInsideItIsNot()
+    public async Task ARowAsOldAsTheRefreshInterval_IsStoredAgain_WithEqualCounters_AndOneAMinuteYoungerIsNot()
+    {
+        var refresh = TimeSpan.FromHours(PgSlruStatsCollector.RefreshHours);
+        var first = await Cycle(null, T0, Cache("Subtrans", 100, 5), Cache("Xact", 900));
+        var stored = Stored(null, first.Context);
+
+        var justInside = await Cycle(stored, T0 + refresh - TimeSpan.FromMinutes(1), Cache("Subtrans", 100, 5), Cache("Xact", 900));
+        Assert.Empty(justInside.Rows);
+
+        var atTheInterval = await Cycle(stored, T0 + refresh, Cache("Subtrans", 100, 5), Cache("Xact", 900));
+        Assert.Equal(new[] { "Subtrans", "Xact" }, Names(atTheInterval.Rows));
+
+        var after = await Cycle(Stored(stored, atTheInterval.Context), T0 + refresh + TimeSpan.FromMinutes(5), Cache("Subtrans", 100, 5), Cache("Xact", 900));
+        Assert.Empty(after.Rows);
+    }
+
+    [Fact]
+    public async Task StateThatDoesNotParse_ReadsAsNoLastSample_AndStoresTheCache()
     {
         var first = await Cycle(null, T0, Cache("Subtrans", 100, 5), Cache("Xact", 900));
         var stored = Stored(null, first.Context);
 
-        var inside = await Cycle(stored, T0.AddHours(1), Cache("Subtrans", 100, 5), Cache("Xact", 900));
-        Assert.Empty(inside.Rows);
+        /* One cache's line is damaged and the other's is intact: only the damaged one has no last sample. The service run token is this run's, so nothing else stores. */
+        var lines = stored[PgSlruStatsCollector.LastStoredStateKey].Split('\n', StringSplitOptions.RemoveEmptyEntries);
+        var damagedLine = new Dictionary<string, string>(stored)
+        {
+            [PgSlruStatsCollector.LastStoredStateKey] = string.Join("\n", lines.Select(l => l.StartsWith("Xact\t", StringComparison.Ordinal) ? "Xact\tnot-a-time\tx" : l)) + "\n",
+        };
+        var oneDamaged = await Cycle(damagedLine, T0.AddMinutes(5), Cache("Subtrans", 100, 5), Cache("Xact", 900));
+        Assert.Equal("Xact", Assert.Single(oneDamaged.Rows).Name);
 
-        var outside = await Cycle(stored, T0.AddHours(25), Cache("Subtrans", 100, 5), Cache("Xact", 900));
-        Assert.Equal(new[] { "Subtrans", "Xact" }, Names(outside.Rows));
+        var wholeTextDamaged = new Dictionary<string, string>(stored) { [PgSlruStatsCollector.LastStoredStateKey] = "this is not a stored sample" };
+        var allDamaged = await Cycle(wholeTextDamaged, T0.AddMinutes(5), Cache("Subtrans", 100, 5), Cache("Xact", 900));
+        Assert.Equal(new[] { "Subtrans", "Xact" }, Names(allDamaged.Rows));
 
-        var after = await Cycle(Stored(stored, outside.Context), T0.AddHours(25).AddMinutes(5), Cache("Subtrans", 100, 5), Cache("Xact", 900));
+        /* The stored row replaces the damaged state, so the next sample compares as usual. */
+        var next = await Cycle(Stored(damagedLine, oneDamaged.Context), T0.AddMinutes(10), Cache("Subtrans", 100, 5), Cache("Xact", 900));
+        Assert.Empty(next.Rows);
+    }
+
+    [Fact]
+    public async Task AClockThatSteppedBack_PutsTheLastStoredRowInTheFuture_AndStoresTheCache()
+    {
+        var first = await Cycle(null, T0.AddHours(1), Cache("Subtrans", 100, 5), Cache("Xact", 900));
+        var stored = Stored(null, first.Context);
+
+        var steppedBack = await Cycle(stored, T0, Cache("Subtrans", 100, 5), Cache("Xact", 900));
+        Assert.Equal(new[] { "Subtrans", "Xact" }, Names(steppedBack.Rows));
+
+        /* The row stored at the earlier time is the one later samples are measured against. */
+        var next = await Cycle(Stored(stored, steppedBack.Context), T0.AddMinutes(5), Cache("Subtrans", 100, 5), Cache("Xact", 900));
+        Assert.Empty(next.Rows);
+    }
+
+    [Fact]
+    public async Task ACacheMissingFromOneReadAndBackInTheNext_IsStoredWhenItReturns()
+    {
+        var first = await Cycle(null, T0, Cache("Subtrans", 100, 5), Cache("Xact", 900));
+        var stored = Stored(null, first.Context);
+
+        /* Subtrans moves while Xact is absent, so the state saved after that read holds no sample of Xact. */
+        var withoutXact = await Cycle(stored, T0.AddMinutes(5), Cache("Subtrans", 101, 5));
+        Assert.Equal("Subtrans", Assert.Single(withoutXact.Rows).Name);
+
+        var returned = await Cycle(Stored(stored, withoutXact.Context), T0.AddMinutes(10), Cache("Subtrans", 101, 5), Cache("Xact", 900));
+        Assert.Equal("Xact", Assert.Single(returned.Rows).Name);
+
+        var after = await Cycle(Stored(Stored(stored, withoutXact.Context), returned.Context), T0.AddMinutes(15), Cache("Subtrans", 101, 5), Cache("Xact", 900));
         Assert.Empty(after.Rows);
     }
 }

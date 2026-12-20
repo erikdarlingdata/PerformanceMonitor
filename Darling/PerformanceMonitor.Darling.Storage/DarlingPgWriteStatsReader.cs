@@ -565,9 +565,10 @@ public static class DarlingPgWriteStatsReader
 
     /// <summary>One SLRU cache's counters over a window (#12136): the figures differenced per cache with a reset guard on its own <c>stats_reset</c>. Hit and read
     /// are NULL-safe sums over the intervals that held no reset, so <c>ReadPct</c> is null when the cache saw no block at all. <c>Samples</c> counts the series rows,
-    /// the base row (#12302) included, and <c>HasBase</c> says the series starts at a stored row before the window.</summary>
+    /// the base row (#12302) included, and <c>HasBase</c> says the series starts at a stored row before the window. <c>LeftOut</c> says an interval of the window was left out of the sums
+    /// because no run was logged in the gap policy before its later row, so a movement in it is not in the figures.</summary>
     public sealed record PgSlruRow(
-        string Name, long BlksHit, long BlksRead, long BlksZeroed, long BlksWritten, long Flushes, long Truncates, int Samples, bool ResetDuringWindow, bool HasBase = false)
+        string Name, long BlksHit, long BlksRead, long BlksZeroed, long BlksWritten, long Flushes, long Truncates, int Samples, bool ResetDuringWindow, bool HasBase = false, bool LeftOut = false)
     {
         /// <summary>Read share of hit plus read blocks, percent. Null when the window held no block access for this cache.</summary>
         public double? ReadPct => BlksHit + BlksRead > 0 ? BlksRead * 100.0 / (BlksHit + BlksRead) : null;
@@ -594,7 +595,8 @@ SELECT
     CAST(coalesce(SUM(raw_truncates) FILTER (WHERE observed AND NOT reset_here), 0) AS bigint),
     CAST(count(*) AS integer),
     coalesce(bool_or(reset_here), false),
-    coalesce(bool_or(is_base), false)
+    coalesce(bool_or(is_base), false),
+    coalesce(bool_or(interval_sec IS NOT NULL AND NOT observed), false)
 FROM counted
 GROUP BY name
 ORDER BY name
@@ -617,14 +619,17 @@ SELECT EXISTS (
     AND   collection_time <= $3)
 """;
 
-    /// <summary>The <c>slru_status</c> word (#12302). <c>ok</c> when a counter moved. <c>no_change</c> when the collector ran in the window and the caches have a base or two
-    /// samples but none moved, which is a look that found nothing, not a missing sample. <c>no_sample_yet</c> otherwise, and <c>ok</c> for two samples with no run logged.</summary>
+    /// <summary>The <c>slru_status</c> word (#12302). <c>ok</c> when a counter moved. <c>no_change</c> when the collector ran in the window, the caches have a base or two
+    /// samples, none moved, and the whole window was observed: no interval of any cache was left out and no cache had a reset, which is a look that found nothing, not a missing
+    /// sample. A window with an interval left out or a reset keeps the answer samples give, <c>ok</c>, because the movement may sit in what the figures leave out.
+    /// <c>no_sample_yet</c> otherwise.</summary>
     public static string SlruStatus(IReadOnlyList<PgSlruRow> rows, bool collectorRan)
     {
         ArgumentNullException.ThrowIfNull(rows);
         if (rows.Any(r => r.Moved)) return "ok";
         var looked = HasDifferencedSample(rows) || rows.Any(r => r.HasBase);
-        if (collectorRan && looked) return "no_change";
+        var wholeWindowObserved = !rows.Any(r => r.LeftOut || r.ResetDuringWindow);
+        if (collectorRan && looked && wholeWindowObserved) return "no_change";
         return HasDifferencedSample(rows) ? "ok" : "no_sample_yet";
     }
 
@@ -660,7 +665,7 @@ SELECT EXISTS (
             if (reader.IsDBNull(0)) continue;
             rows.Add(new PgSlruRow(
                 reader.GetString(0), reader.GetInt64(1), reader.GetInt64(2), reader.GetInt64(3), reader.GetInt64(4), reader.GetInt64(5), reader.GetInt64(6),
-                reader.GetInt32(7), reader.GetBoolean(8), reader.GetBoolean(9)));
+                reader.GetInt32(7), reader.GetBoolean(8), reader.GetBoolean(9), reader.GetBoolean(10)));
         }
 
         return rows;

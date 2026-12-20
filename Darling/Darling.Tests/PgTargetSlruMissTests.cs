@@ -346,7 +346,45 @@ VALUES ($1, $2, $3, $4, $5, 0, $5, timestamp '2020-02-01')",
             var list = doc.RootElement.GetProperty("slru").EnumerateArray().ToList();
             Assert.Equal(2, list.Count);
             Assert.All(list, c => { Assert.Equal(0, c.GetProperty("blocks_hit").GetInt64()); Assert.Equal(0, c.GetProperty("blocks_read").GetInt64()); });
-            Assert.Contains("no_change", doc.RootElement.GetProperty("slru_note").GetString(), StringComparison.Ordinal);
+        });
+
+    [Fact]
+    public Task AFirstRowAfterAnUnloggedGap_WithCountersThatDifferFromTheBase_AndQuietLoggedRunsAfterIt_IsNotNoChange() =>
+        RunSparseAsync(MonitoredEngineKind.Postgres, async (connection, postgres, ct) =>
+        {
+            var (start, end) = HourWindow();
+            /* The base is three hours before the window and the first row 10 minutes into it, with no run logged in the hour before that row: the interval, and whatever moved in it, is left out.
+               Runs are logged from 15 minutes in and nothing is stored after the row, so the counters read 0 although the cache did move. */
+            await InsertCacheAsync(connection, ct, SparseId, SparseName, "Xact", start.AddHours(-3), hit: 1_000, read: 100);
+            await InsertCacheAsync(connection, ct, SparseId, SparseName, "Xact", start.AddMinutes(10), hit: 9_000, read: 900);
+            await PlantRunsAsync(connection, ct, SparseId, SparseName, start.AddMinutes(15), end);
+            await PlantWriteStatsAsync(connection, ct, SparseId, SparseName, start.AddMinutes(10), start.AddMinutes(40));
+
+            using var doc = await WriteStatsToolAsync(postgres, SparseName, end);
+            Assert.Equal("ok", doc.RootElement.GetProperty("slru_status").GetString());
+            var cache = Assert.Single(doc.RootElement.GetProperty("slru").EnumerateArray());
+            Assert.Equal(2, cache.GetProperty("samples").GetInt32());
+            Assert.Equal(0, cache.GetProperty("blocks_hit").GetInt64());
+            Assert.Equal(0, cache.GetProperty("blocks_read").GetInt64());
+        });
+
+    [Fact]
+    public Task AWindowWhoseOnlyRowIsAResetRow_IsNotNoChange() =>
+        RunSparseAsync(MonitoredEngineKind.Postgres, async (connection, postgres, ct) =>
+        {
+            var (start, end) = HourWindow();
+            /* The base is before a stats reset and the one row in the window is after it, with a run logged every five minutes: the reset interval adds nothing, so the counters read 0 although the cache did move. */
+            await InsertCacheAsync(connection, ct, SparseId, SparseName, "Xact", start.AddMinutes(-30), hit: 5_000_000, read: 4_000_000, statsReset: new DateTime(2020, 1, 1, 0, 0, 0, DateTimeKind.Unspecified));
+            await InsertCacheAsync(connection, ct, SparseId, SparseName, "Xact", start.AddMinutes(10), hit: 100, read: 50, statsReset: new DateTime(2020, 1, 2, 0, 0, 0, DateTimeKind.Unspecified));
+            await PlantRunsAsync(connection, ct, SparseId, SparseName, start.AddMinutes(-30), end);
+            await PlantWriteStatsAsync(connection, ct, SparseId, SparseName, start.AddMinutes(10), start.AddMinutes(40));
+
+            using var doc = await WriteStatsToolAsync(postgres, SparseName, end);
+            Assert.Equal("ok", doc.RootElement.GetProperty("slru_status").GetString());
+            var cache = Assert.Single(doc.RootElement.GetProperty("slru").EnumerateArray());
+            Assert.True(cache.GetProperty("counter_reset").GetBoolean());
+            Assert.Equal(0, cache.GetProperty("blocks_hit").GetInt64());
+            Assert.Equal(0, cache.GetProperty("blocks_read").GetInt64());
         });
 
     [Fact]
@@ -368,10 +406,12 @@ VALUES ($1, $2, $3, $4, $5, 0, $5, timestamp '2020-02-01')",
 
             using var doc = await WriteStatsToolAsync(postgres, SparseName, end);
             Assert.Equal("ok", doc.RootElement.GetProperty("slru_status").GetString());
-            var note = doc.RootElement.GetProperty("slru_note").GetString()!;
-            Assert.Contains("subtransaction", note, StringComparison.Ordinal);
-            Assert.Contains("multixact_offset", note, StringComparison.Ordinal);
-            Assert.Contains("MultiXactMember", note, StringComparison.Ordinal);
+            var listed = Assert.Single(doc.RootElement.GetProperty("slru").EnumerateArray());
+            Assert.Equal("Subtrans", listed.GetProperty("name").GetString());
+            Assert.Equal(900, listed.GetProperty("blocks_hit").GetInt64());
+            Assert.Equal(200, listed.GetProperty("blocks_read").GetInt64());
+            Assert.Equal(2, listed.GetProperty("samples").GetInt32());
+            Assert.False(listed.GetProperty("counter_reset").GetBoolean());
         });
 
     [Fact]

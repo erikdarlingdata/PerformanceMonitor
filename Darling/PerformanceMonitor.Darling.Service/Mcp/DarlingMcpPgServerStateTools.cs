@@ -772,7 +772,7 @@ public sealed class DarlingMcpPgServerStateTools
             var slruRows = slruNotCollected
                 ? new List<DarlingPgWriteStatsReader.PgSlruRow>()
                 : await DarlingPgWriteStatsReader.GetPgSlruAsync(postgres, resolved.ServerId, requestedStart, windowEnd, cancellationToken);
-            /* #12302: a cache stored only when a counter moves has no row in a quiet window, so the run log says whether the collector looked: a window it looked at where nothing moved is no_change, not no_sample_yet. */
+            /* #12302: a cache stored only when a counter moves has no row in a quiet window, so the run log says whether the collector looked: a window it looked at whole (no interval left out, no reset) where nothing moved is no_change, not no_sample_yet. */
             var slruRan = !slruNotCollected
                 && await DarlingPgWriteStatsReader.GetPgSlruCollectorRanAsync(postgres, resolved.ServerId, requestedStart, windowEnd, cancellationToken);
             var slruStatus = slruNotCollected ? "not_collected" : DarlingPgWriteStatsReader.SlruStatus(slruRows, slruRan);
@@ -848,7 +848,7 @@ public sealed class DarlingMcpPgServerStateTools
                 slru_note = slruNotCollected
                     ? $"not_collected: pg_stat_slru exists from PostgreSQL 13 (this server runs {postgresMajor}), so no SLRU cache counters are collected here."
                     : slruStatus == "no_change"
-                        ? "no_change: the collector looked at pg_stat_slru in this window and no counter moved since the last stored sample, so every cache reads 0 and the figures are not missing. A cache with no stored row is unchanged, not unmeasured."
+                        ? "no_change: the collector looked at pg_stat_slru in this window, every interval of it was observed and no counter moved, so every cache reads 0 and the figures are not missing. A cache with no stored row is unchanged, not unmeasured."
                         : slruStatus == "no_sample_yet"
                             ? "no_sample_yet: the window holds no two pg_stat_slru samples to difference and no logged look at a stored one. The collector runs every 5 minutes, so the list fills once it has looked twice."
                             : "Per SLRU cache over the window: read_pct is blocks_read over hit plus read. A cache with meets_block_floor false saw too few block accesses to judge, which is not the same as healthy. High Subtrans (named subtransaction from PostgreSQL 17) means subtransaction overflow (SAVEPOINT, EXCEPTION blocks), high MultiXactOffset or MultiXactMember (multixact_offset and multixact_member from 17) means many sessions locking the same rows.",
