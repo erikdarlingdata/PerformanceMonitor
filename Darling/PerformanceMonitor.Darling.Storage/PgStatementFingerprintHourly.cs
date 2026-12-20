@@ -148,7 +148,7 @@ cut AS (
         )
 """;
 
-    /// <summary>The rollup arm's hour range as constants, `r` the rollup row (#12311): <c>roll_from</c> is at or above $1 and <c>cut_at</c> is at most the end hour (or $1 when that is later), so no row is removed.</summary>
+    /// <summary>The rollup arm's hour range as constants, <c>r</c> the rollup row (#12311): <c>roll_from</c> is at or above $1 and <c>cut_at</c> is at most the end hour (or $1 when that is later), so no row is removed.</summary>
     internal const string RollupWindowBoundSql = "r.hour_start >= $1::timestamp AND r.hour_start < greatest(date_trunc('hour', $2::timestamp), $1::timestamp)";
 
     /// <summary>
