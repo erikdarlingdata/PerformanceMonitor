@@ -359,6 +359,19 @@ public sealed class PgQueryDetailLiveTests
             for (var i = 0; i < databases; i++)
             {
                 await InsertDatabaseStatementAsync(connection, ct, now.AddMinutes(-20), Flipped, 1000 + i, $"tenant_{i:000}", i + 1, 10.0 * (i + 1));
+                /* Two kernel samples a database (the read differences newest against oldest) and one predicate. */
+                foreach (var (at, user) in new[] { (now.AddMinutes(-50), 10.0), (now.AddMinutes(-10), 10.0 + i + 1) })
+                {
+                    await DarlingMcpTestData.ExecAsync(connection, ct,
+                        "INSERT INTO pg_kernel_stats (collection_id, collection_time, server_id, server_name, database_name, query_id, exec_user_time_ms, exec_system_time_ms, plan_cpu_time_ms, exec_read_bytes, exec_write_bytes, minor_faults, major_faults, stats_since) "
+                        + "VALUES ($1, $2, $3, $4, $5, $6, $7, 0, 0, 8192, 0, 0, 0, $8)",
+                        CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(at), ServerId, ServerName, $"tenant_{i:000}", Flipped, user, DarlingMcpTestData.Naive(now.AddDays(-1)));
+                }
+
+                await DarlingMcpTestData.ExecAsync(connection, ct,
+                    "INSERT INTO pg_predicate_stats (collection_id, collection_time, server_id, server_name, database_name, schema_name, table_name, column_name, operator, query_id, sample_count, rows_evaluated, rows_filtered, worst_estimate_error_ratio, sample_rate) "
+                    + "VALUES ($1, $2, $3, $4, $5, 'public', 't', 'c', '=', $6, 120, 1000, $7, 1.5, 0.01)",
+                    CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(now.AddMinutes(-10)), ServerId, ServerName, $"tenant_{i:000}", Flipped, 100L + i);
             }
 
             var page = await DarlingPgStatementReader.GetPgQueryDetailStatementsAsync(
@@ -383,6 +396,21 @@ public sealed class PgQueryDetailLiveTests
             Assert.Empty(none.Rows);
             Assert.Equal(databases, none.AllRowCount);
             Assert.Equal(0, none.MatchedCount);
+
+            var cap = PgQueryDetailRead.PartRowCap;
+            var (pRows, pTotal) = await DarlingPgPredicateStatsReader.GetPgPredicateStatsForQueryAsync(postgres, ServerId, now.AddHours(-2), now, cap, Flipped, null, ct);
+            Assert.Equal(cap, pRows.Count);
+            Assert.Equal(databases, pTotal);
+            var (oneRows, oneTotal) = await DarlingPgPredicateStatsReader.GetPgPredicateStatsForQueryAsync(postgres, ServerId, now.AddHours(-2), now, cap, Flipped, "tenant_007", ct);
+            Assert.Equal("tenant_007", Assert.Single(oneRows).DatabaseName);
+            Assert.Equal(1, oneTotal);
+
+            var all = await DarlingPgKernelStatsReader.GetPgKernelStatsSummaryAsync(postgres, ServerId, now.AddHours(-2), now, Flipped, null, ct);
+            Assert.Equal(databases, all.Databases);
+            Assert.Equal(databases * (databases + 1) / 2.0, all.ExecUserTimeMs);
+            var oneK = await DarlingPgKernelStatsReader.GetPgKernelStatsSummaryAsync(postgres, ServerId, now.AddHours(-2), now, Flipped, "tenant_009", ct);
+            Assert.Equal(1, oneK.Databases);
+            Assert.Equal(10.0, oneK.ExecUserTimeMs);
         });
     }
 }
