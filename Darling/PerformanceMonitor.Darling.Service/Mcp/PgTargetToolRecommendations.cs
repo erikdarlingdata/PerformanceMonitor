@@ -157,10 +157,10 @@ internal static class PgTargetToolRecommendations
             new("get_pg_log_events", "The corruption family (SQLSTATE XX001, XX002): each error's time, database and message, which name the relation file, index or block"),
             new("get_pg_database_stats", "The per-database checksum_failures counter, the independent check for damaged pages"),
         ],
+        /* #12187: get_pg_host_stats is named in the advice text and not listed here: a recommendation adds it to the /core closure, which is then 91 tools and past the ruled 70 to 90 band. */
         [PgTargetFactKeys.PgLogDiskFull] =
         [
             new("get_pg_log_events", "The error family (SQLSTATE 53100): each error's time, database and message"),
-            new("get_pg_host_stats", "The data and WAL volumes' free space over time"),
             new("get_pg_server_config", "temp_file_limit and the other settings the advice names"),
         ],
         [PgTargetFactKeys.PgLogOutOfMemory] =
