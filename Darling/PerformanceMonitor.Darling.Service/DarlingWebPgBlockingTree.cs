@@ -55,7 +55,7 @@ internal static class DarlingWebPgBlockingTree
                 ["asked_at"] = McpHelpers.FormatUtcInstant(asOfUtc),
                 ["captured_at"] = result.CapturedAt is { } at ? McpHelpers.FormatUtcInstant(at) : null,
                 ["truncated"] = result.Tree.Truncated,
-                ["message"] = Message(result),
+                ["message"] = Message(result.Status),
                 ["roots"] = roots,
             }.ToJsonString(McpHelpers.JsonOptions);
         }
@@ -64,11 +64,6 @@ internal static class DarlingWebPgBlockingTree
             return McpHelpers.FormatError("get_pg_blocking_tree", ex);
         }
     }
-
-    private static string? Message(DarlingPgBlockingReader.PgBlockingTreeResult result) => result.EdgesPurged
-        ? "The blocking collector ran at that time and stored blocking rows, but the capture's rows are no longer stored, so nothing is known about blocking then. " +
-          "That is not the same as nobody being blocked."
-        : Message(result.Status);
 
     private static string? Message(string status) => status switch
     {

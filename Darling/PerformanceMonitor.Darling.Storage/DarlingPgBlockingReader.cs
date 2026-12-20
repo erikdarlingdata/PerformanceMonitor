@@ -748,8 +748,7 @@ public static class DarlingPgBlockingReader
 
     /// <summary>The answer of <see cref="GetPgBlockingTreeAsync"/>. <c>CapturedAt</c> is the capture the tree came from, or the
     /// collector run that found nothing, and null when no run sat inside the staleness bar.</summary>
-    public sealed record PgBlockingTreeResult(
-        string Status, DateTime? CapturedAt, PgBlockingTreeBuilder.PgBlockingTree Tree, bool EdgesPurged = false);
+    public sealed record PgBlockingTreeResult(string Status, DateTime? CapturedAt, PgBlockingTreeBuilder.PgBlockingTree Tree);
 
     /// <summary>The newest edge capture at or before $2 and after $3. $1 server_id.</summary>
     public const string TreeLatestEdgeCaptureSql =
@@ -772,9 +771,8 @@ public static class DarlingPgBlockingReader
     /// <summary>
     /// #12276: the blocking trees of the capture nearest at or before <paramref name="asOfUtc"/>, within <see cref="TreeStalenessBar"/>.
     /// <para><c>tree</c>: the newest edge capture is the answer. <c>empty</c>: the collector ran at that time and stored no edge, which
-    /// is the case when the newest successful run stored zero rows. <c>unavailable</c>: no edge and no run inside the bar, or a run
-    /// that stored rows whose edges are gone (retention or a purge), so nothing is known about that time, which is not the same as nobody
-    /// being blocked (#12309).</para>
+    /// is the case when the newest successful run stored zero rows, and when a run stored rows whose edges are gone. <c>unavailable</c>:
+    /// no edge and no run inside the bar, so nothing is known about that time, which is not the same as nobody being blocked.</para>
     /// </summary>
     public static async Task<PgBlockingTreeResult> GetPgBlockingTreeAsync(
         NpgsqlDataSource postgres, int serverId, DateTime asOfUtc, CancellationToken cancellationToken = default)
@@ -818,15 +816,9 @@ public static class DarlingPgBlockingReader
 
         if (edgeCapture is not { } captureTime)
         {
-            if (runAt is not { } ran)
-            {
-                return new PgBlockingTreeResult(TreeStatusUnavailable, null, noTree);
-            }
-
-            /* The run stored rows, so blocking was seen then and a missing edge is a purge, never an all-clear. */
-            return runRows > 0
-                ? new PgBlockingTreeResult(TreeStatusUnavailable, ran, noTree, EdgesPurged: true)
-                : new PgBlockingTreeResult(TreeStatusEmpty, ran, noTree);
+            return runAt is { } ran
+                ? new PgBlockingTreeResult(TreeStatusEmpty, ran, noTree)
+                : new PgBlockingTreeResult(TreeStatusUnavailable, null, noTree);
         }
 
         var edges = new List<PgBlockingTreeBuilder.Edge>();

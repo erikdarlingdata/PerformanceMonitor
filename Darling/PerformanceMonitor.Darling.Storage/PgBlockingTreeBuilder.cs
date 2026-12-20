@@ -210,48 +210,16 @@ public static class PgBlockingTreeBuilder
             roots.Add(Session(pid, 1));
         }
 
-        /* A cycle nothing else leads into has no root by absence: it is a root of its own. Two chained cycles are drawn upstream
-           first, so the downstream one hangs under it instead of standing as a root that hides it is queued behind (#12309). */
-        var undrawn = cycles.Where(c => !drawnCycles.Contains(c)).OrderBy(c => c[0]).ToList();
-        var reach = undrawn.ToDictionary(c => c, c => ReachableFrom(blockedBy, c));
-        while (undrawn.Count > 0)
+        /* A cycle nothing else leads into has no root by absence: it is a root of its own. */
+        foreach (var cycle in cycles.OrderBy(c => c[0]))
         {
-            var next = undrawn.FirstOrDefault(c => !undrawn.Any(o => !ReferenceEquals(o, c) && c.Any(reach[o].Contains))) ?? undrawn[0];
-            undrawn.Remove(next);
-            if (drawnCycles.Add(next))
+            if (drawnCycles.Add(cycle))
             {
-                roots.Add(CycleNode(next, 1));
+                roots.Add(CycleNode(cycle, 1));
             }
-
-            undrawn.RemoveAll(c => drawnCycles.Contains(c));
         }
 
         return new PgBlockingTree(roots, truncated);
-    }
-
-    /// <summary>Every pid the given blockers reach by following blocker-to-victim edges.</summary>
-    private static HashSet<int> ReachableFrom(Dictionary<int, SortedSet<int>> blockedBy, int[] start)
-    {
-        var seen = new HashSet<int>();
-        var queue = new Queue<int>(start);
-        while (queue.Count > 0)
-        {
-            var pid = queue.Dequeue();
-            if (!blockedBy.TryGetValue(pid, out var victims))
-            {
-                continue;
-            }
-
-            foreach (var v in victims)
-            {
-                if (seen.Add(v))
-                {
-                    queue.Enqueue(v);
-                }
-            }
-        }
-
-        return seen;
     }
 
     /// <summary>The strongly connected sets of two or more pids (or one pid blocking itself), members ascending, found without recursion.</summary>
