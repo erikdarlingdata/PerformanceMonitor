@@ -114,7 +114,7 @@ export function pgPlanTreeView(tree) {
 
   const body = tree.rows.map((r) => {
     const cells = [
-      el("td", { class: "plan-tree-node", style: "padding-left:" + (0.6 + r.depth * 1.2) + "rem" }, [
+      el("td", { class: "plan-tree-node", style: "padding-left:" + (0.6 + r.depth * 1.2).toFixed(1) + "rem" }, [
         el("span", { text: r.label }),
         r.isHottest ? el("span", { class: "badge plan-tree-badge", text: "hottest" }) : null,
       ]),
