@@ -2757,7 +2757,7 @@ COPY (
                 _duckDb, PerformanceMonitorLite.Analysis.DuckDbFactCollector.TextsTable, floor, cancellationToken).ConfigureAwait(false);
             var spans = await _duckDb.WarmArchiveSpansAsync(DuckDbInitializer.FactPassArchiveSpans, cancellationToken).ConfigureAwait(false);
             var elapsed = System.Diagnostics.Stopwatch.GetElapsedTime(started);
-            /* #12240: a warm that read only spans (a start with no archived statement stats) is logged too. One that read nothing is not, unless it was slow. */
+            /* #12240: logged when the warm read footers or spans, or was slow. */
             if (footers > 0 || spans > 0 || elapsed > ReadLockWaitTally.SlowReadThreshold)
             {
                 _logger?.LogInformation(
