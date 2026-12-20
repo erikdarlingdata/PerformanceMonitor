@@ -120,6 +120,9 @@ LIMIT $4";
     /// <c>database_id</c> OIDs (the collector's key; #3540 A11c — an OID is reused across DROP / CREATE and this
     /// read reproduces the key as written) are listed rather than summed away.</para>
     ///
+    /// <para><c>wal_bytes</c> is NULL on a server where no statement in the window carries a WAL figure above zero (#12244), the same
+    /// rule <c>get_pg_top_queries</c> applies: the <c>wal_signal</c> CTE asks the whole server's window, not this statement alone.</para>
+    ///
     /// <para><b>The text is what <c>pg_statement_text</c> holds — normalised, captured hourly, keyed on
     /// <c>(server_id, queryid)</c>, never live SQL</b> (V73 / the V86 privacy design). NULL when none has been
     /// captured yet, and the JSON then says <c>null</c> rather than an empty string. <c>hashtext()</c> of it is
@@ -209,6 +212,17 @@ differenced AS (
         ORDER BY collection_time
     )
 ),
+/* #12244: whether any statement of the server, in this window, carries a cumulative WAL figure above zero (the flag WalBytesWindowSql reads).
+   False on a server that accounts no WAL per statement, where this statement's wal_bytes is NULL and not a zero. EXISTS stops at the first row;
+   the in_window scan above reads the same (server_id, collection_time) range, filtering on queryid only after it. */
+wal_signal AS (
+    SELECT EXISTS (SELECT 1
+                   FROM pg_statement_stats
+                   WHERE server_id = $1
+                   AND   collection_time >= $2
+                   AND   collection_time <= $3
+                   AND   " + DarlingPgStatementReader.WalReportedRowSql + @") AS window_reports_wal
+),
 /* The seed rows are the baseline for the first in-window sample and are not samples of the window. */
 stmt_series AS (
     SELECT *
@@ -243,6 +257,7 @@ SELECT
     hashtext(MAX(t.query_text))                                  AS text_hash,
     MAX(t.first_seen)                                            AS text_first_seen
 FROM stmt_series AS s
+CROSS JOIN wal_signal
 LEFT JOIN pg_statement_text AS t
        ON  t.server_id = $1
        AND t.queryid = $4
@@ -374,7 +389,7 @@ HAVING COUNT(*) > 0";
             shared_blks_read = reader.IsDBNull(5) ? 0L : Convert.ToInt64(reader.GetValue(5)),
             temp_blks_read = reader.IsDBNull(6) ? 0L : Convert.ToInt64(reader.GetValue(6)),
             temp_blks_written = reader.IsDBNull(7) ? 0L : Convert.ToInt64(reader.GetValue(7)),
-            /* Null, not 0, when the target never reported WAL (#6836): a zero here reads as a measurement. */
+            /* Null, not 0, when the target never reported WAL (#6836) or no statement of the window carries any (#12244): a zero here reads as a measurement. */
             wal_bytes = reader.IsDBNull(8) ? (long?)null : Convert.ToInt64(reader.GetValue(8)),
             snapshot_count = reader.IsDBNull(9) ? 0L : Convert.ToInt64(reader.GetValue(9)),
             first_snapshot = reader.IsDBNull(10) ? null : reader.GetDateTime(10).ToString("o", CultureInfo.InvariantCulture),

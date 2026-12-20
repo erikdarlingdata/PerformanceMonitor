@@ -44,7 +44,8 @@ public static class DarlingPgStatementReader
         long? OrcacheBlocksHit,
         long TempBlocksRead,
         long TempBlocksWritten,
-        /* Nullable from #6836 on: NULL when the target's pg_stat_statements has no WAL counters (before 1.8). */
+        /* Nullable from #6836 on: NULL when the target's pg_stat_statements has no WAL counters (before 1.8). Also NULL from #12244 on when
+           no statement of the window carries a WAL figure above zero, which is how a server that accounts no WAL per statement reads. */
         long? WalBytes,
         long? MaxPeakMemBytes,
         /* #2219: the statement text, or null when none has been captured for this queryid yet. Null is the
@@ -92,8 +93,11 @@ public static class DarlingPgStatementReader
     /// widen every consumer's projection or invite a reader to sum it.</para>
     /// <para>Zero when the window holds no rows: the <c>HAVING</c> admits only shapes that ran, so a
     /// zero total and an empty page are the same fact stated twice.</para>
+    /// <para><c>WindowReportsWal</c> (#12244) is whether any shape of the window, on or off the page, carries a cumulative WAL figure
+    /// above zero. False means the server accounts no WAL per statement and every row's <c>WalBytes</c> is null. True when the page is empty
+    /// or the caller built the page without reading it.</para>
     /// </summary>
-    public sealed record PgTopQueriesPage(List<PgStatementRow> Rows, long WindowTotalExecTimeMs);
+    public sealed record PgTopQueriesPage(List<PgStatementRow> Rows, long WindowTotalExecTimeMs, bool WindowReportsWal = true);
 
     /// <summary>
     /// The row cap the unpaged read binds — the <c>50</c> this query carried as a literal <c>LIMIT</c> from the
@@ -113,9 +117,20 @@ public static class DarlingPgStatementReader
     /// apart: <c>GREATEST(NULL - NULL, 0)</c> is 0 in PostgreSQL, so a series that never reported WAL differences to 0.
     /// <see cref="PgTopQueriesSql"/> and the bad-actor detail read (<c>PgTargetDrillDownCollector</c>) both splice this
     /// text, so the rule lives once (#6836).
+    /// <para>#12244: also NULL when <c>window_reports_wal</c> is false. That one-row column is supplied by each statement's
+    /// <c>wal_signal</c> CTE and says whether any statement of the server, in the read's window, carries a cumulative WAL figure above
+    /// zero (<see cref="WalReportedRowSql"/>). A server that accounts no WAL per statement (Aurora keeps the columns at zero) reports
+    /// NULL on every statement, not a zero that reads as a measurement. A server where any statement has a figure keeps true zeros.</para>
     /// </summary>
     public const string WalBytesWindowSql =
-        "CASE WHEN COUNT(raw_wal_bytes) = 0 THEN NULL ELSE CAST(coalesce(SUM(d_wal_bytes), 0) AS bigint) END";
+        "CASE WHEN COUNT(raw_wal_bytes) = 0 OR NOT bool_or(window_reports_wal) THEN NULL ELSE CAST(coalesce(SUM(d_wal_bytes), 0) AS bigint) END";
+
+    /// <summary>
+    /// #12244: one stored row that carries a cumulative WAL figure above zero, as a boolean expression over the stored columns. Both
+    /// statements that splice <see cref="WalBytesWindowSql"/> take their server-wide <c>window_reports_wal</c> from it, the top-queries
+    /// read as <c>bool_or</c> over the statements it already groups and the drill-down as an <c>EXISTS</c> over the same window.
+    /// </summary>
+    public const string WalReportedRowSql = "(coalesce(wal_bytes, 0) > 0 OR coalesce(wal_records, 0) > 0)";
 
     /// <summary>
     /// #7909: how far before a window's start the per-series seed lookup reaches for the series' latest stored row, the
@@ -204,8 +219,10 @@ public static class DarlingPgStatementReader
             SELECT
                 differenced.queryid AS queryid,
                 differenced.database_id AS database_id,
-                SUM(differenced.delta_total_exec_time_ms) AS total_ms
-            FROM (SELECT queryid, database_id, user_id, delta_total_exec_time_ms
+                SUM(differenced.delta_total_exec_time_ms) AS total_ms,
+                /* #12244: whether any row of this key carries a cumulative WAL figure above zero. top reduces it to one flag for the server. */
+                bool_or({WalReportedRowSql}) AS reports_wal
+            FROM (SELECT queryid, database_id, user_id, delta_total_exec_time_ms, wal_bytes, wal_records
                   FROM pg_statement_stats
                   WHERE server_id = $1
                   AND   collection_time > $2
@@ -222,10 +239,17 @@ public static class DarlingPgStatementReader
             AND   ($5 OR NOT {IsServiceStatementSql})
         ),
         top AS (
-            SELECT queryid, database_id, CAST(SUM(total_ms) OVER () AS bigint) AS window_total_exec_time_ms
+            SELECT queryid, database_id, CAST(SUM(total_ms) OVER () AS bigint) AS window_total_exec_time_ms,
+                   /* #12244: like the window total, a window aggregate over every key grp kept, taken before the cap, so a writer that is not on the page still counts. */
+                   bool_or(reports_wal) OVER () AS window_reports_wal
             FROM grp
             ORDER BY total_ms DESC
             LIMIT $4
+        ),
+        /* #12244: the one-row flag WalBytesWindowSql reads. False when no statement of the window carries a WAL figure above zero, which is how a server that accounts none (Aurora) reads. */
+        wal_signal AS (
+            SELECT coalesce(bool_or(window_reports_wal), false) AS window_reports_wal
+            FROM top
         ),
         in_window AS (
             SELECT
@@ -426,6 +450,7 @@ public static class DarlingPgStatementReader
             (array_agg(differenced.database_name ORDER BY differenced.collection_time DESC)
                 FILTER (WHERE differenced.database_name IS NOT NULL))[1] AS database_name
         FROM differenced
+        CROSS JOIN wal_signal
         /* #8054: joined here for own_entries alone, the small column is_service_statement reads. The $5 filter and the cap now run in
            grp and top (#10418), which join it the same way. The text column is not referenced under the aggregate, so a stored
            statement's text is never fetched per sample. */
@@ -467,7 +492,9 @@ public static class DarlingPgStatementReader
             ranked.mean_exec_time_ms,
             ranked.jit_measured_exec_time_ms,
             /* #12050: NULL until the text fetch stores the statement, and for a statement the sensitive filter withholds. */
-            txt.statement_fingerprint::text AS statement_fingerprint
+            txt.statement_fingerprint::text AS statement_fingerprint,
+            /* #12244: the server-wide WAL flag, one value on every row, for the caller that says why wal_bytes is null. */
+            (SELECT window_reports_wal FROM wal_signal) AS window_reports_wal
         FROM ranked
         LEFT JOIN collect.pg_statement_text AS txt
                ON  txt.server_id = $1
@@ -505,6 +532,7 @@ public static class DarlingPgStatementReader
     {
         var rows = new List<PgStatementRow>();
         long windowTotalExecTimeMs = 0;
+        var windowReportsWal = true;
         await using var command = postgres.CreateCommand(PgTopQueriesSql);
         command.CommandTimeout = StorageCommandDeadlines.McpReadSeconds;
         command.Parameters.AddWithValue(serverId);
@@ -523,6 +551,7 @@ public static class DarlingPgStatementReader
             /* Same value on every row by construction (OVER () with no partition); reading it on each is
                cheaper than a branch and the last write wins with the same number. */
             windowTotalExecTimeMs = reader.IsDBNull(15) ? 0 : reader.GetInt64(15);
+            windowReportsWal = reader.IsDBNull(24) || reader.GetBoolean(24);
             rows.Add(new PgStatementRow(
                 reader.GetInt64(0),
                 reader.IsDBNull(1) ? 0 : reader.GetInt64(1),
@@ -553,7 +582,7 @@ public static class DarlingPgStatementReader
                 reader.IsDBNull(23) ? null : reader.GetString(23)));
         }
 
-        return new PgTopQueriesPage(rows, windowTotalExecTimeMs);
+        return new PgTopQueriesPage(rows, windowTotalExecTimeMs, windowReportsWal);
     }
 
     /// <summary>
