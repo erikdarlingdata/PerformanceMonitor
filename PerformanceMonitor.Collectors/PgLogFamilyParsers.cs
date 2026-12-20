@@ -45,9 +45,10 @@ public sealed class PgCorruptionEventParser : IPgLogFamilyParser
 }
 
 /// <summary>
-/// The <c>error</c> family (#3601): any entry at WARNING or worse, whatever it says.
+/// The <c>error</c> family (#3601): any entry at WARNING or worse, whatever it says, plus the postmaster's LOG-level
+/// <c>could not fork</c> line (#12187), the one entry kept below WARNING.
 ///
-/// <para><b>Severity is the whole recogniser, on purpose.</b> A SQL Server DBA's "check the error log"
+/// <para><b>Severity is the recogniser, on purpose, bar the one #12187 line.</b> A SQL Server DBA's "check the error log"
 /// means "show me everything the engine thought was wrong", and PostgreSQL's severity label is exactly
 /// that judgment, made by the server. Classifying on message text instead would enumerate error shapes
 /// and miss the one that mattered. The cost is that a deadlock's <c>ERROR:  deadlock detected</c> lands
@@ -73,7 +74,12 @@ public sealed class PgErrorEventParser : IPgLogFamilyParser
 
     public bool TryParse(in PgLogEntry entry, out PgLogEvent logEvent)
     {
-        if (PgLogEntry.RankOf(entry.Severity) < PgLogEntry.RankOf("WARNING"))
+        /* #12187: the postmaster writes a failed fork() at LOG, under WARNING, so severity alone would drop it. It is the one LOG
+           shape this family keeps: a server that cannot start a backend is refusing every new connection, and the OS process limit
+           is the only thing that names why. Matched on the English text (the line carries no SQLSTATE: LOG is 00000). */
+        if (PgLogEntry.RankOf(entry.Severity) < PgLogEntry.RankOf("WARNING")
+            && !(string.Equals(entry.Severity, "LOG", StringComparison.Ordinal)
+                 && entry.Message.StartsWith("could not fork", StringComparison.Ordinal)))
         {
             logEvent = default;
             return false;

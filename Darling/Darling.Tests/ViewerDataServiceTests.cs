@@ -517,7 +517,7 @@ public sealed class ViewerSchemaVersionGateTests
             RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Viewer", "MainWindow.xaml.cs"));
         var gate = System.Text.RegularExpressions.Regex.Match(
             main,
-            @"version < ViewerDataService\.RequiredStoreSchemaVersion\)\s*\{.*?ShowConnectionFailure\(.*?\);\s*return;\s*\}",
+            @"ViewerDataService\.StoreIsBehind\(storeRead, ViewerDataService\.RequiredStoreSchemaVersion\)[^{]*\{.*?ShowConnectionFailure\(.*?\);\s*return;\s*\}",
             System.Text.RegularExpressions.RegexOptions.Singleline);
         Assert.True(gate.Success, "MainWindow no longer refuses a store below the required version at connect");
 
@@ -740,6 +740,10 @@ public sealed class ViewerSchemaVersionGateTests
             System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!;
         var allTrue = Enumerable.Repeat((object)true, map.GetParameters().Length).ToArray();
         Assert.Equal(ViewerDataService.RequiredStoreSchemaVersion, (int)map.Invoke(null, allTrue)!);
+
+        /* #12106: a store that has every sentinel but V377's (the write stats' timeline and recovery columns) is a V376 store and maps to 376, not 377. */
+        var allButV377 = AllTrueExcept(map, "hasPgWriteStatsTimeline");
+        Assert.Equal(376, (int)map.Invoke(null, allButV377)!);
 
         /* #12100: a store that has every sentinel but V376's (the host stats table's index) is a V375 store and maps to 375, not 376. */
         var allButV376 = AllTrueExcept(map, "hasPgHostStats");

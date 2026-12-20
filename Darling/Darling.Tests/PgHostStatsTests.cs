@@ -74,15 +74,18 @@ public sealed class PgHostStatsLiveTests
         await command.ExecuteNonQueryAsync(ct);
     }
 
+    private static string FsLiteral(IReadOnlyDictionary<string, string?>? fsTypes, string mount) =>
+        fsTypes is not null && fsTypes.TryGetValue(mount, out var fs) ? (fs is null ? "NULL::text" : $"'{fs}'::text") : "'ext4'::text";
+
     /// <summary>The five functions the collector calls, as SQL stand-ins with the extension's own column names, in their own schema. The CPU row is Linux-shaped or Windows-shaped.</summary>
-    private static string StandIns(string schema, bool linux, IReadOnlyList<(string Mount, long Total, long Used, long Free)> disks)
+    private static string StandIns(string schema, bool linux, IReadOnlyList<(string Mount, long Total, long Used, long Free)> disks, IReadOnlyDictionary<string, string?>? fsTypes = null)
     {
         var cpu = linux
             ? "SELECT 20::float4, 1::float4, 5::float4, 60::float4, 10::float4, 1::float4, 3::float4, NULL::float4, NULL::float4, NULL::float4, NULL::float4"
             : "SELECT NULL::float4, NULL::float4, NULL::float4, NULL::float4, NULL::float4, NULL::float4, NULL::float4, 30::float4, 42::float4, 12::float4, 1::float4";
         var load = linux ? "SELECT 3.456::float4, 2::float4, 1::float4, 0.5::float4" : "SELECT NULL::float4, NULL::float4, NULL::float4, NULL::float4";
         var diskRows = string.Join(" UNION ALL ", disks.Select(d =>
-            $"SELECT '{d.Mount.Replace("'", "''", StringComparison.Ordinal)}'::text, 'fs'::text, NULL::text, 0, 'ext4'::text, {d.Total}::int8, {d.Used}::int8, {d.Free}::int8, 0::int8, 0::int8, 0::int8"));
+            $"SELECT '{d.Mount.Replace("'", "''", StringComparison.Ordinal)}'::text, 'fs'::text, NULL::text, 0, {FsLiteral(fsTypes, d.Mount)}, {d.Total}::int8, {d.Used}::int8, {d.Free}::int8, 0::int8, 0::int8, 0::int8"));
         return $@"
 DROP SCHEMA IF EXISTS {schema} CASCADE;
 CREATE SCHEMA {schema};
@@ -157,6 +160,38 @@ CREATE FUNCTION {schema}.pg_sys_disk_info(OUT mount_point text, OUT file_system 
         Assert.Equal(new[] { 10_000L, 8_000L, 7_000L, 5_000L }, disks.RootElement.EnumerateArray().Select(d => d.GetProperty("total_bytes").GetInt64()).ToArray());
 
         await ExecAsync(connection, "DROP SCHEMA pm12100_linux CASCADE", ct);
+    }
+
+    /// <summary>
+    /// #12186: on a Docker host every container overlay reports the root file system's size, so with more overlays than the mount cap the cut, largest first, used to
+    /// drop a small pg_wal volume. The pseudo types go before the cut, a mount whose type is NULL stays, and the data directory reading still comes from the root overlay.
+    /// </summary>
+    [Fact]
+    public async Task TheCollectorQuery_DropsPseudoFileSystemsBeforeTheMountCap_SoASmallRealVolumeIsKept()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(RequireLivePostgres(), ct, plainPostgres: true);
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+
+        var mounts = new List<(string Mount, long Total, long Used, long Free)> { ("/", 10_000L, 9_000L, 1_000L), ("/pgwal", 100L, 90L, 10L), ("/nofs", 50L, 25L, 25L) };
+        var fsTypes = new Dictionary<string, string?> { ["/"] = "overlay", ["/pgwal"] = "ext4", ["/nofs"] = null };
+        for (var i = 0; i < PgHostStatsCollector.MaxDisks + 8; i++)
+        {
+            mounts.Add(($"/var/lib/docker/overlay2/{i:00}/merged", 10_000L, 9_000L, 1_000L));
+            fsTypes[$"/var/lib/docker/overlay2/{i:00}/merged"] = i % 2 == 0 ? "overlay" : "tmpfs";
+        }
+
+        await ExecAsync(connection, StandIns("pm12186_overlay", linux: true, mounts, fsTypes), ct);
+
+        var row = Assert.Single(await RunAsync(connection, "pm12186_overlay", ct));
+
+        using var disks = JsonDocument.Parse(row.Disks!);
+        var listed = disks.RootElement.EnumerateArray().Select(d => d.GetProperty("mount").GetString()).ToList();
+        Assert.Equal(new[] { "/pgwal", "/nofs" }, listed);
+        Assert.Equal("/", row.DataDirMount);
+
+        await ExecAsync(connection, "DROP SCHEMA pm12186_overlay CASCADE", ct);
     }
 
     [Fact]

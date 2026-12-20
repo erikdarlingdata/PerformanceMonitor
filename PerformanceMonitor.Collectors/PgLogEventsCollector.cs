@@ -43,7 +43,8 @@ namespace PerformanceMonitor.Collectors;
 /// this is the same call. A busy target's operator lowers the cadence per server as for deadlocks.</para>
 ///
 /// <para><b>What the target has to have on for each family to carry anything.</b> <c>error</c> needs only
-/// <c>log_min_messages</c> at WARNING or lower (the default); <c>connection</c> needs
+/// <c>log_min_messages</c> at WARNING or lower (the default; its LOG-level <c>could not fork</c> line, #12187, needs only LOG or
+/// lower); <c>connection</c> needs
 /// <c>log_connections</c> / <c>log_disconnections</c>; <c>lock_wait</c> needs <c>log_lock_waits</c>;
 /// <c>temp_file</c> needs <c>log_temp_files</c>; <c>autovacuum</c> needs <c>log_autovacuum_min_duration</c> (and, for its
 /// analyze runs on PostgreSQL 19 and later, <c>log_autoanalyze_min_duration</c>, since 19 logs vacuum and analyze
