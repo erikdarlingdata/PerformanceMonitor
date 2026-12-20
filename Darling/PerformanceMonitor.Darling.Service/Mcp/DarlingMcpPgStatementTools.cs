@@ -555,7 +555,13 @@ public sealed class DarlingMcpPgStatementTools
                 postgres, resolved.ServerId, parsedQueryId, string.IsNullOrWhiteSpace(database) ? null : database.Trim(), start, windowEnd, bucketMinutes,
                 (collector, ct) => QueryDetailGateAsync(postgres, resolved.ServerId, resolved.DisplayName, collector, start, windowEnd, hours_back, ct),
                 logger, cancellationToken);
-            return BuildQueryDetailJson(resolved.DisplayName, hours_back, detail);
+            /* #6984, #4966: the window floor the other windowed reads carry. A SQL Server target answers not_collected at the top, which carries no notice
+               (the engine never collects it), as the top-queries read does. */
+            var notice = detail.Status == PgQueryDetailStatus.NotCollected
+                ? null
+                : await DarlingMcpWindowNotice.ReadForToolAsync(
+                    postgres, "get_pg_query_detail", resolved.ServerName, start, windowEnd, emptyAnswer: detail.Status == PgQueryDetailStatus.Empty, logger, cancellationToken);
+            return BuildQueryDetailJson(resolved.DisplayName, hours_back, detail, notice);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -591,8 +597,9 @@ public sealed class DarlingMcpPgStatementTools
         value is { } v && double.IsFinite(v) ? Math.Round(v, digits) : null;
 
     /// <summary>#12273: the get_pg_query_detail body, split out so the wire shape is asserted without a tool call.</summary>
-    internal static string BuildQueryDetailJson(string serverName, int hoursBack, PgQueryDetail d)
+    internal static string BuildQueryDetailJson(string serverName, int hoursBack, PgQueryDetail d, McpWindowNotice? windowNotice = null)
     {
+        var notice = windowNotice ?? McpWindowNotice.Unavailable;
         var rows = d.Databases;
         var totalCalls = rows.Sum(r => r.Calls);
         var totalMs = rows.Sum(r => r.TotalExecTimeMs);
@@ -612,11 +619,14 @@ public sealed class DarlingMcpPgStatementTools
         var waits = d.Waits.Value;
         var regression = d.Regression.Value;
 
-        return JsonSerializer.Serialize(new
+        return DarlingMcpWindowNotice.Finish(JsonSerializer.Serialize(new
         {
             status = d.Status,
             message = d.Message,
             server = serverName,
+            effective_start = notice.EffectiveStart,
+            window_truncated = notice.WindowTruncated,
+            truncation_note = notice.TruncationNote,
             queryid = d.QueryId.ToString(CultureInfo.InvariantCulture),
             database = d.Database,
             window = new
@@ -755,6 +765,6 @@ public sealed class DarlingMcpPgStatementTools
                     leaf_fact_key = f.LeafFactKey,
                 }),
             },
-        }, McpHelpers.JsonOptions);
+        }, McpHelpers.JsonOptions), notice);
     }
 }
