@@ -243,7 +243,7 @@ public static class PgBlockingTreeBuilder
             index[start] = low[start] = next++;
             stack.Push(start);
             onStack.Add(start);
-            work.Push((start, VictimsOf(blockedBy, start)));
+            work.Push((start, VictimsOf(blockedBy, start).GetEnumerator()));
 
             while (work.Count > 0)
             {
@@ -251,16 +251,16 @@ public static class PgBlockingTreeBuilder
                 if (victims.MoveNext())
                 {
                     var w = victims.Current;
-                    if (!index.ContainsKey(w))
+                    if (!index.TryGetValue(w, out var wIndex))
                     {
                         index[w] = low[w] = next++;
                         stack.Push(w);
                         onStack.Add(w);
-                        work.Push((w, VictimsOf(blockedBy, w)));
+                        work.Push((w, VictimsOf(blockedBy, w).GetEnumerator()));
                     }
                     else if (onStack.Contains(w))
                     {
-                        low[node] = Math.Min(low[node], index[w]);
+                        low[node] = Math.Min(low[node], wIndex);
                     }
 
                     continue;
@@ -298,8 +298,8 @@ public static class PgBlockingTreeBuilder
         return result;
     }
 
-    private static IEnumerator<int> VictimsOf(Dictionary<int, SortedSet<int>> blockedBy, int pid) =>
-        (blockedBy.TryGetValue(pid, out var victims) ? victims : new SortedSet<int>()).GetEnumerator();
+    private static SortedSet<int> VictimsOf(Dictionary<int, SortedSet<int>> blockedBy, int pid) =>
+        blockedBy.TryGetValue(pid, out var victims) ? victims : new SortedSet<int>();
 
     /// <summary>The collector's vanished-blocker sentinel (0) is an unknown id, not a backend.</summary>
     private static string? BackendIdText(long id) => id <= 0 ? null : id.ToString(System.Globalization.CultureInfo.InvariantCulture);
