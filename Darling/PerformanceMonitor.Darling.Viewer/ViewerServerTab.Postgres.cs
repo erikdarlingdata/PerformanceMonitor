@@ -1886,6 +1886,7 @@ public partial class ViewerServerTab
 
         await LoadPgColumnStatsAsync(startUtc, endUtc, timer);
         await LoadPgIndexBloatAsync(startUtc, endUtc, timer);
+        await LoadPgIndexCandidatesAsync(startUtc, endUtc);
         await LoadPgPredicateStatsAsync(startUtc, endUtc, timer);
         await LoadPgSequenceCapacityAsync(startUtc, endUtc, timer);
         await LoadPgIndexGapsAsync(startUtc, endUtc, timer);
