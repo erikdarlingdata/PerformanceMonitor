@@ -6021,6 +6021,7 @@
                     <RowDefinition Height="Auto"/>
                     <RowDefinition Height="Auto"/>
                     <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="Auto"/>
                 </Grid.RowDefinitions>
                 <TextBlock Grid.Row="0" x:Name="PgStorageNote" FontSize="12" Margin="0,0,0,8" TextWrapping="Wrap"
                            Foreground="{DynamicResource ForegroundMutedBrush}"/>
@@ -6215,8 +6216,7 @@
                 <TextBlock Grid.Row="9" Text="Predicates and planner estimate error - index candidates, and columns the planner misjudges" FontWeight="SemiBold" Margin="0,10,0,2"/>
                 <TextBlock Grid.Row="10" x:Name="PgPredicateStatsNote" FontSize="12" Margin="0,0,0,6" TextWrapping="Wrap"
                            Foreground="{DynamicResource ForegroundMutedBrush}"/>
-                <StackPanel Grid.Row="11">
-                    <DataGrid x:Name="PgPredicateStatsGrid" Style="{StaticResource DarkGrid}" MinHeight="220" MaxHeight="420"
+                <DataGrid Grid.Row="11" x:Name="PgPredicateStatsGrid" Style="{StaticResource DarkGrid}" MinHeight="220" MaxHeight="420"
                               ContextMenu="{StaticResource PredicateStatsContextMenu}"
                               HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto" CanUserSortColumns="True">
                         <DataGrid.Columns>
@@ -6248,6 +6248,7 @@
                         </DataGrid.Columns>
                     </DataGrid>
 
+                <StackPanel Grid.Row="12">
                     <!-- #12277 part C. The ranked candidates of the window, one tick per row (ten at most, one database), and ONE test_hypothetical_indexes command for the ticked rows.
                          Results show below and replace nothing above. Same opt-in as the single check: no hypothetical-index login, no check. -->
                     <TextBlock Text="Index candidates - tick up to 10 and check them against the planner at once" FontWeight="SemiBold" Margin="0,14,0,2"/>
@@ -6331,10 +6332,10 @@
 
                 <!-- #12052 sequence headroom. Sequences and the key columns they feed, fullest first. A sequence the monitoring login cannot read
                      shows its band as "not readable" and the Note column names the grant: it is never drawn as healthy. -->
-                <TextBlock Grid.Row="12" Text="Sequence capacity - how close each sequence and its key column are to the end of their range" FontWeight="SemiBold" Margin="0,10,0,2"/>
-                <TextBlock Grid.Row="13" x:Name="PgSequenceCapacityNote" FontSize="12" Margin="0,0,0,6" TextWrapping="Wrap"
+                <TextBlock Grid.Row="13" Text="Sequence capacity - how close each sequence and its key column are to the end of their range" FontWeight="SemiBold" Margin="0,10,0,2"/>
+                <TextBlock Grid.Row="14" x:Name="PgSequenceCapacityNote" FontSize="12" Margin="0,0,0,6" TextWrapping="Wrap"
                            Foreground="{DynamicResource ForegroundMutedBrush}"/>
-                <DataGrid Grid.Row="14" x:Name="PgSequenceCapacityGrid" Style="{StaticResource DarkGrid}" MinHeight="160" MaxHeight="420"
+                <DataGrid Grid.Row="15" x:Name="PgSequenceCapacityGrid" Style="{StaticResource DarkGrid}" MinHeight="160" MaxHeight="420"
                           HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto" CanUserSortColumns="True">
                     <DataGrid.Columns>
                         <DataGridTextColumn Header="Database" Binding="{Binding DatabaseName}" Width="130"/>
@@ -6360,10 +6361,10 @@
 
                 <!-- #12096, #12097 disk usage. The WAL archiver, its backlog, pg_wal, temp files, the log directory and the tablespaces of a self-hosted server.
                      A part the login cannot read is blank with the reason in Detail: it is never drawn as zero. -->
-                <TextBlock Grid.Row="15" Text="Disk usage - the WAL archiver and the space PostgreSQL itself uses" FontWeight="SemiBold" Margin="0,10,0,2"/>
-                <TextBlock Grid.Row="16" x:Name="PgDiskUsageNote" FontSize="12" Margin="0,0,0,6" TextWrapping="Wrap"
+                <TextBlock Grid.Row="16" Text="Disk usage - the WAL archiver and the space PostgreSQL itself uses" FontWeight="SemiBold" Margin="0,10,0,2"/>
+                <TextBlock Grid.Row="17" x:Name="PgDiskUsageNote" FontSize="12" Margin="0,0,0,6" TextWrapping="Wrap"
                            Foreground="{DynamicResource ForegroundMutedBrush}"/>
-                <DataGrid Grid.Row="17" x:Name="PgDiskUsageGrid" Style="{StaticResource DarkGrid}" MinHeight="160" MaxHeight="420"
+                <DataGrid Grid.Row="18" x:Name="PgDiskUsageGrid" Style="{StaticResource DarkGrid}" MinHeight="160" MaxHeight="420"
                           HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto" CanUserSortColumns="True">
                     <DataGrid.Columns>
                         <DataGridTextColumn Header="Item" Binding="{Binding Item}" Width="240"/>
@@ -6380,10 +6381,10 @@
                     </DataGrid.Columns>
                 </DataGrid>
                 <!-- #12103 pg_cron jobs. Failing jobs first, with the outcome of the runs that finished in the window. -->
-                <TextBlock Grid.Row="18" Text="pg_cron jobs - the outcome of each scheduled job's runs" FontWeight="SemiBold" Margin="0,10,0,2"/>
-                <TextBlock Grid.Row="19" x:Name="PgCronJobsNote" FontSize="12" Margin="0,0,0,6" TextWrapping="Wrap"
+                <TextBlock Grid.Row="19" Text="pg_cron jobs - the outcome of each scheduled job's runs" FontWeight="SemiBold" Margin="0,10,0,2"/>
+                <TextBlock Grid.Row="20" x:Name="PgCronJobsNote" FontSize="12" Margin="0,0,0,6" TextWrapping="Wrap"
                            Foreground="{DynamicResource ForegroundMutedBrush}"/>
-                <DataGrid Grid.Row="20" x:Name="PgCronJobsGrid" Style="{StaticResource DarkGrid}" MinHeight="160" MaxHeight="420"
+                <DataGrid Grid.Row="21" x:Name="PgCronJobsGrid" Style="{StaticResource DarkGrid}" MinHeight="160" MaxHeight="420"
                           HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto" CanUserSortColumns="True">
                     <DataGrid.Columns>
                         <DataGridTextColumn Header="Job" Binding="{Binding Job}" Width="200"/>
@@ -6407,10 +6408,10 @@
                 </DataGrid>
 
                 <!-- #12137 index gaps. Duplicate and overlapping indexes and foreign keys with no supporting index, from the newest daily capture. -->
-                <TextBlock Grid.Row="21" Text="Index gaps - duplicate and overlapping indexes, and foreign keys with no supporting index" FontWeight="SemiBold" Margin="0,10,0,2"/>
-                <TextBlock Grid.Row="22" x:Name="PgIndexGapsNote" FontSize="12" Margin="0,0,0,6" TextWrapping="Wrap"
+                <TextBlock Grid.Row="22" Text="Index gaps - duplicate and overlapping indexes, and foreign keys with no supporting index" FontWeight="SemiBold" Margin="0,10,0,2"/>
+                <TextBlock Grid.Row="23" x:Name="PgIndexGapsNote" FontSize="12" Margin="0,0,0,6" TextWrapping="Wrap"
                            Foreground="{DynamicResource ForegroundMutedBrush}"/>
-                <DataGrid Grid.Row="23" x:Name="PgIndexGapsGrid" Style="{StaticResource DarkGrid}" MinHeight="160" MaxHeight="420"
+                <DataGrid Grid.Row="24" x:Name="PgIndexGapsGrid" Style="{StaticResource DarkGrid}" MinHeight="160" MaxHeight="420"
                           HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto" CanUserSortColumns="True">
                     <DataGrid.Columns>
                         <DataGridTextColumn Header="Database" Binding="{Binding DatabaseName}" Width="130"/>
