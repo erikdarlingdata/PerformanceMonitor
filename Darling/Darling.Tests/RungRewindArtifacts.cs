@@ -1296,6 +1296,9 @@ ALTER TABLE collect.pg_statement_text DROP COLUMN IF EXISTS statement_fingerprin
         // V389 (#12284): the sequence synchronization error count on the subscription stats, no probe sentinel (a rung after V385 adds none). The rewind drops the column, so a re-run of V389 adds it again, empty.
         new(389, null,
             @"ALTER TABLE IF EXISTS collect.pg_subscription_stats DROP COLUMN IF EXISTS sync_seq_error_count;"),
+        // V391 (#12276): the lock the blocked backend waits for on the blocking edges, no probe sentinel (a rung after V385 adds none). The rewind drops the four columns, so a re-run of V391 adds them again, empty.
+        new(391, null,
+            @"ALTER TABLE IF EXISTS collect.pg_blocking_edges DROP COLUMN IF EXISTS blocked_lock_type, DROP COLUMN IF EXISTS blocked_lock_mode, DROP COLUMN IF EXISTS blocked_lock_relation_oid, DROP COLUMN IF EXISTS blocked_lock_relation_name;"),
     ];
 
     /// <summary>

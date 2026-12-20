@@ -90,4 +90,14 @@ public sealed class ZeroIsNormalCollectorTests
         Assert.False(CollectorHealthClassifier.IsZeroNormalCollector("wait_stats"));
         Assert.False(CollectorHealthClassifier.IsZeroNormalCollector(null));
     }
+
+    [Fact]
+    public void AQuietPgSlruStatsTarget_LoggingZeroRowRunsBetweenRows_DoesNotReadAsAProducedThenStoppedCollector()
+    {
+        /* #12302: a cache's row is stored on change, so a quiet target logs about 71 successful zero-row five-minute runs between rows. */
+        var now = new DateTime(2026, 9, 18, 12, 0, 0, DateTimeKind.Utc);
+
+        Assert.False(CollectorHealthClassifier.ProducedThenStopped("pg_slru_stats", 71, now.AddHours(-6), now, 5));
+        Assert.False(CollectorHealthClassifier.CanProduceThenStop("pg_slru_stats"));
+    }
 }

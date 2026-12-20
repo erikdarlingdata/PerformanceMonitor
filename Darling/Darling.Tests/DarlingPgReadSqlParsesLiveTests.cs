@@ -96,6 +96,10 @@ public sealed class DarlingPgReadSqlParsesLiveTests
            PgBlockingCaptureCountsByServerSql (both in the parse-checked population). Not statements, and verified where they are spliced. */
         "DarlingPgBlockingReader.PgBlockingCaptureFilter",
         "DarlingPgBlockingReader.PgBlockingCaptureLogWhere",
+        /* #12276: the three status words get_pg_blocking_tree answers with, labels and not statements. */
+        "DarlingPgBlockingReader.TreeStatusTree",
+        "DarlingPgBlockingReader.TreeStatusEmpty",
+        "DarlingPgBlockingReader.TreeStatusUnavailable",
         /* #7551: the suppression rule as one boolean expression, spliced into PgTableBloatSql and PgTableBloatTotalsSql (both in
            the parse-checked population). Not a statement, and verified where it is spliced. */
         "DarlingPgTableBloatReader.UnpublishableConditionSql",
@@ -112,6 +116,10 @@ public sealed class DarlingPgReadSqlParsesLiveTests
            leaves out anything listed here. TrendSql (a reader field, in the parse-checked population) splices it, and the anomaly read
            PgTargetAnomalyDetector.MaintenanceShapeWindowSql splices it too (parsed in PgTargetAnomalyTests), so it is verified where it is used. */
         "DarlingPgAutovacuumWorkersReader.BusyShareCtes",
+        /* #12274: the has_capacity_history column, one EXISTS expression spliced into the fleet card's Performance Insights read
+           (FleetPgCpuSql, in the parse-checked population) and the two viewer card reads (ServerSummaryPgCpuSql and the fleet summary read). Not a
+           statement, and verified where it is spliced. */
+        "DarlingPgCpuUtilizationReader.HasCapacityHistoryColumn",
         /* #6836: the window's WAL aggregate, one CASE expression spliced into PgTopQueriesSql (in the parse-checked
            population) and into the bad-actor detail read of PgTargetDrillDownCollector. Not a statement, and verified
            where it is spliced. */

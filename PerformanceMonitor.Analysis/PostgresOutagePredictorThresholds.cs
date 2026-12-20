@@ -140,4 +140,16 @@ public static class PostgresOutagePredictorThresholds
     /// <summary>Retained WAL behind a slot at which it becomes a finding; the terminal
     /// <c>wal_status</c> values fire at any size.</summary>
     public const long SlotRetainedWalWarningBytes = 10L * 1024 * 1024 * 1024;
+
+    /* Standby replay lag (#12303). The stalled-standby fact (<c>StandbyStalledFinding</c>) and the Replication Lag alert judge the same standby on the same
+       age and the same consecutive-sample count, so both aliases point here and neither copies a number. */
+
+    /// <summary>The replay age, in seconds, past which a standby with WAL waiting to be applied counts as lagging. CHOSEN, not measured: five minutes is longer than a replay
+    /// conflict wait (<c>max_standby_streaming_delay</c> defaults to 30 seconds) and a checkpoint on the standby, and short enough that a reader on it already sees stale data.
+    /// A standby's <c>recovery_min_apply_delay</c> is added to it.</summary>
+    public const double StandbyReplayLagSeconds = 300;
+
+    /// <summary>How many consecutive samples a standby must stand over its bars before it counts: one sample can catch a few bytes of in-flight WAL on an idle primary or a
+    /// receiver between restarts, and is not a stall. Fewer stored samples than this is no verdict.</summary>
+    public const int StandbyPersistSamples = 3;
 }

@@ -85,7 +85,11 @@ public sealed class PgBlockingCollector : PostgresCollectorDefinitionBase<PgBloc
         long BlockingQueryDurationMs,
         int BlockedPidCount,
         bool BlockingIsIdleInTransaction,
-        bool QueryTextMayBeTruncated);
+        bool QueryTextMayBeTruncated,
+        string? BlockedLockType = null,
+        string? BlockedLockMode = null,
+        long? BlockedLockRelationOid = null,
+        string? BlockedLockRelationName = null);
 
     /* The synthetic backend identity is worth explaining because it looks like noise. A pid is reused: on a
        busy instance the same number can be two different backends within one retention window, so a history
@@ -151,6 +155,26 @@ fan_out AS
     SELECT blocking_pid, count(*)::int AS blocked_pid_count
     FROM edges
     GROUP BY blocking_pid
+),
+" + /* #12276: the lock each blocked backend is waiting for, its one ungranted pg_locks row. pg_locks is read ONCE here and
+   joined by pid, never as a per-edge subquery, and only when an edge exists (the one-time EXISTS), so a healthy instance pays
+   nothing for it. A backend waits for one lock at a time, so one row is the rule. When several are ungranted (a parallel
+   leader's workers do not share its pid, so this is not their case, but the view allows it) DISTINCT ON keeps the same row
+   every run: a relation lock before one with no relation (transactionid, virtualxid), then by lock type, mode, database and
+   relation. */ @"
+waiting_locks AS
+(
+    SELECT DISTINCT ON (l.pid)
+        l.pid,
+        l.locktype::text                                        AS lock_type,
+        l.mode::text                                            AS lock_mode,
+        l.database                                              AS lock_database,
+        l.relation                                              AS lock_relation
+    FROM pg_catalog.pg_locks AS l
+    WHERE EXISTS (SELECT 1 FROM edges)
+    AND   NOT l.granted
+    AND   l.pid IN (SELECT e.blocked_pid FROM edges AS e)
+    ORDER BY l.pid, (l.relation IS NULL), l.locktype, l.mode, l.database, l.relation
 )
 SELECT
     e.blocked_backend_id,
@@ -205,7 +229,14 @@ SELECT
             >= pg_size_bytes(current_setting('track_activity_query_size'))
      OR octet_length(coalesce(blocker.query, ''))
             >= pg_size_bytes(current_setting('track_activity_query_size'))
-    )                                                           AS query_text_may_be_truncated
+    )                                                           AS query_text_may_be_truncated,
+    wl.lock_type                                                AS blocked_lock_type,
+    wl.lock_mode                                                AS blocked_lock_mode,
+    wl.lock_relation::bigint                                    AS blocked_lock_relation_oid,
+    " + /* The name only when the lock's database is the one this connection is in, because pg_class is that database's
+       catalog: another database's oid can match a local table by accident, and naming it would be wrong. The oid stays
+       either way, as PgLockStatsCollector stores it. */ @"
+    c.relname::text                                             AS blocked_lock_relation_name
 FROM edges AS e
 JOIN activity AS blocked
   ON  blocked.pid = e.blocked_pid
@@ -213,6 +244,11 @@ LEFT JOIN activity AS blocker
   ON  blocker.pid = e.blocking_pid
 JOIN fan_out AS f
   ON  f.blocking_pid = e.blocking_pid
+LEFT JOIN waiting_locks AS wl
+  ON  wl.pid = e.blocked_pid
+LEFT JOIN pg_catalog.pg_class AS c
+  ON  c.oid = wl.lock_relation
+  AND wl.lock_database = (SELECT d.oid FROM pg_catalog.pg_database AS d WHERE d.datname = current_database())
 ORDER BY f.blocked_pid_count DESC, e.blocking_pid, e.blocked_pid";
 
     public override string Name => "pg_blocking";
@@ -258,6 +294,12 @@ ORDER BY f.blocked_pid_count DESC, e.blocking_pid, e.blocked_pid";
         new CollectorColumn("blocked_pid_count", CollectorColumnType.Integer),
         new CollectorColumn("blocking_is_idle_in_transaction", CollectorColumnType.Boolean),
         new CollectorColumn("query_text_may_be_truncated", CollectorColumnType.Boolean),
+        /* #12276 (V391): the lock the blocked backend waits for. NULL when it had no ungranted pg_locks row at the read, and on
+           rows stored before the rung. The oid is BIGINT for the reason PgLockStatsCollector gives. */
+        new CollectorColumn("blocked_lock_type", CollectorColumnType.Varchar),
+        new CollectorColumn("blocked_lock_mode", CollectorColumnType.Varchar),
+        new CollectorColumn("blocked_lock_relation_oid", CollectorColumnType.BigInt),
+        new CollectorColumn("blocked_lock_relation_name", CollectorColumnType.Varchar),
     };
 
     public override async ValueTask<List<Row>> ReadAsync(DbDataReader reader, CollectorContext context, CancellationToken cancellationToken)
@@ -292,7 +334,11 @@ ORDER BY f.blocked_pid_count DESC, e.blocking_pid, e.blocked_pid";
                 BlockingQueryDurationMs: reader.IsDBNull(22) ? -1 : reader.GetInt64(22),
                 BlockedPidCount: reader.IsDBNull(23) ? 1 : reader.GetInt32(23),
                 BlockingIsIdleInTransaction: !reader.IsDBNull(24) && reader.GetBoolean(24),
-                QueryTextMayBeTruncated: !reader.IsDBNull(25) && reader.GetBoolean(25)));
+                QueryTextMayBeTruncated: !reader.IsDBNull(25) && reader.GetBoolean(25),
+                BlockedLockType: Text(reader, 26),
+                BlockedLockMode: Text(reader, 27),
+                BlockedLockRelationOid: reader.IsDBNull(28) ? null : reader.GetInt64(28),
+                BlockedLockRelationName: Text(reader, 29)));
         }
 
         /* Zero rows is the overwhelmingly common case and the healthy one. It must never read as a failure —
@@ -332,6 +378,10 @@ ORDER BY f.blocked_pid_count DESC, e.blocking_pid, e.blocked_pid";
             .Value(row.BlockingQueryDurationMs)
             .Value(row.BlockedPidCount)
             .Value(row.BlockingIsIdleInTransaction)
-            .Value(row.QueryTextMayBeTruncated);
+            .Value(row.QueryTextMayBeTruncated)
+            .Value(row.BlockedLockType)
+            .Value(row.BlockedLockMode)
+            .Value(row.BlockedLockRelationOid)
+            .Value(row.BlockedLockRelationName);
     }
 }

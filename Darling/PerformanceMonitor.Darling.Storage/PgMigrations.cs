@@ -4382,6 +4382,8 @@ END $$;";
         new Migration(PgWaitInsightsDbId.Version, "pg-wait-insights-db-id", PgWaitInsightsDbId.MigrationSql),
         /* V389 (#12284): collect.pg_subscription_stats.sync_seq_error_count, one nullable bigint column with no default and no backfill, a catalog change only. An older build never names the column, so a rollback reads nothing differently. */
         new Migration(PgSubscriptionSeqErrorCount.Version, "pg-subscription-seq-error-count", PgSubscriptionSeqErrorCount.MigrationSql),
+        /* V391 (#12276): collect.pg_blocking_edges gains the lock the blocked backend waits for, four nullable columns with no default and no backfill, a catalog change only. V391 is a reserved number. An older build never names the columns, so a rollback reads nothing differently, and the rows it stores leave them NULL, which the blocking tree read shows as not captured. */
+        new Migration(PgBlockingEdgeLocks.Version, "pg-blocking-edge-locks", PgBlockingEdgeLocks.MigrationSql),
     };
 
     /// <summary>
@@ -9102,7 +9104,11 @@ CREATE TABLE IF NOT EXISTS collect.pg_blocking_edges (
     blocking_query_duration_ms bigint,
     blocked_pid_count integer,
     blocking_is_idle_in_transaction boolean,
-    query_text_may_be_truncated boolean
+    query_text_may_be_truncated boolean,
+    blocked_lock_type text,
+    blocked_lock_mode text,
+    blocked_lock_relation_oid bigint,
+    blocked_lock_relation_name text
 );
 
 CREATE INDEX IF NOT EXISTS idx_pg_blocking_edges_time

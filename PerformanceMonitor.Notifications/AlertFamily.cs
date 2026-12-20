@@ -142,6 +142,8 @@ public static class AlertFamily
         /* #12274: connections near the ceiling and a transaction left open are both capacity and health of the server, the Performance room. */
         ["PostgreSQL Connection Saturation"] = Performance,
         ["PostgreSQL Idle In Transaction"] = Performance,
+        /* #12274: a standby that is behind or gone is the replication slot alert's neighbour, the same room. */
+        ["PostgreSQL Replication Lag"] = Performance,
 
         /* ---- agent-jobs: the PostgreSQL scheduler's twin of "Failed Agent Job" ---- */
         /* #12103: a pg_cron job that failed is for whoever owns the job, as a failed Agent job is. */

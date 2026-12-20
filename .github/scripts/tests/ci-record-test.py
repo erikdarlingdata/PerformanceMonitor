@@ -1967,6 +1967,15 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
               tried(lambda: (called_runs(call_stop_again[1], "/artifacts"), sorted(line_facts(x) for x in stopped_after))),
               ([9], [(8, ["E.F", "K.N1", "K.N2"], 0, False), (9, ["E.F", "K.N1", "K.N2"], 0, False)]))
 
+    # A run left for a slow call is named in a workflow warning, so a run left again and again shows in the job summary (#12319). The
+    # warning holds fixed text and the run's number.
+    classes_out = io.StringIO()
+    with contextlib.redirect_stdout(classes_out):
+        tried(lambda: sweep(tmp, "call-warn", [(900, 1000)], runs=two_runs, answer=two_answer, on_call=stop_run_9_download, read_back=False))
+    classes_warnings = [x for x in classes_out.getvalue().splitlines() if x.startswith("::warning::")]
+    check("call limit: a run left for a slow download is named in one workflow warning that carries its number and not the other run's",
+          [("run 9 " in x, "run 8 " in x) for x in classes_warnings], [(True, False)])
+
     # A run left for a slow call is not read through, so the next run is still the one that gets a line when the sweep's time ends inside
     # its reads: run 9's first download is stopped, then the clock passes the deadline after run 8's first artifact.
     left_now = [0.0]
@@ -1992,12 +2001,14 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
         if "runs/2/attempts/1/jobs" in path:
             raise subprocess.TimeoutExpired(["gh"], cr.MAX_CALL_SECONDS)
 
-    rc = []
-    with contextlib.redirect_stdout(io.StringIO()):
+    rc, attempt_out = [], io.StringIO()
+    with contextlib.redirect_stdout(attempt_out):
         left_attempt = tried(lambda: sweep(tmp, "call-stop-attempt", [(900, 1000)], runs=three, on_call=stop_run_2_jobs, rc=rc))
         left_again = tried(lambda: sweep(tmp, "call-stop-attempt", [(900, 1000)], runs=three))
     check("call limit: a call that runs past its own limit in the attempts pass leaves that attempt with no record, the other runs are recorded, and the sweep exits 0",
           tried(lambda: (left_attempt[0], rc)), ([1, 3], [0]))
+    check("call limit: the attempt left in the attempts pass is named in one workflow warning that carries the run's number",
+          [("attempt 1 of run 2 " in x) for x in attempt_out.getvalue().splitlines() if x.startswith("::warning::")], [True])
     check("call limit: a later sweep records the attempt that was left",
           tried(lambda: left_again[0]), [1, 2, 3])
 
@@ -2186,7 +2197,39 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
         cr.restart = real_restart
         cr.git = real_git
     check("publish: a restart that fails on every try ends with an error that names the failed step and does not say a push failed, and no push ran",
-          ("ls-remote" in publish_error, "push" in publish_error, pushes), (True, False, []))
+          ("ls-remote" in publish_error, "restart of the" in publish_error, "push" in publish_error, pushes), (True, True, False, []))
+
+# Tries that fail at different steps (a refused push, then restarts that fail) end with an error that gives the count of tries once and
+# names the last step, so the count is not read as the count of that step's failures (#12319).
+with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+    remote, work = published_folder(tmp, "mixed")
+    restarts, pushes = [], []
+
+    def restart_fails(*a):
+        restarts.append(1)
+        raise RuntimeError("git ls-remote failed: the remote cannot be read")
+
+    real_git = cr.git
+
+    def git_refuses_push(data_dir, *args, **kw):
+        if args and args[0] == "push":
+            pushes.append(1)
+            return subprocess.CompletedProcess(args, 1, "", "! [rejected] ci-data (fetch first)")
+        return real_git(data_dir, *args, **kw)
+
+    cr.restart, cr.git = restart_fails, git_refuses_push
+    try:
+        mixed_error = ""
+        try:
+            cr.publish(work, remote, [mk(2)], tries=3)
+        except RuntimeError as e:
+            mixed_error = str(e)
+    finally:
+        cr.restart, cr.git = real_restart, real_git
+    check("publish: tries that fail at different steps end with an error that counts the tries once, before the step, and names the last step",
+          (len(pushes), len(restarts), "restart of the" in mixed_error, mixed_error.count("3"), mixed_error.find("3") < mixed_error.find("restart of the"),
+           "push to" in mixed_error),
+          (1, 2, True, 1, True, False))
 
 # -- a sweep reads and downloads only what its window can touch (#12235) -------------------------------------------------------------------
 # The window of a sweep with `days` 2 on 2026-12-09 is the 7th to the 9th, for the files read and for the keys. A run is recorded in the

@@ -65,7 +65,7 @@ public static class DarlingPgStandbyStatsReader
 
     /// <summary>How many of the newest samples <see cref="PgStandbyRow.Recent"/> holds. The stalled verdict needs its condition on every one of them, the
     /// same consecutive-sample count the alert persistence gate uses, so one sample that catches a few bytes of in-flight WAL on an idle primary does not fire it.</summary>
-    public const int RecentSamples = 3;
+    public const int RecentSamples = PerformanceMonitor.Analysis.PostgresOutagePredictorThresholds.StandbyPersistSamples;
 
     /* $1 server_id, $2 window start, $3 window end, the same bounds as below. The newest samples, newest first. */
     public const string PgStandbyRecentSql = """

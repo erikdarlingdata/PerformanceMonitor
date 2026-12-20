@@ -97,6 +97,7 @@ public sealed class ServerPageTabsTests
         ["get_pg_cron_jobs"] = "pg_cron_job_runs",
         ["get_pg_sequence_capacity"] = "pg_sequence_capacity",
         ["get_pg_index_gaps"] = "pg_index_gaps",
+        ["get_pg_index_candidates"] = "pg_index_gaps",
         ["get_pg_subscriptions"] = "pg_subscription_stats",
         ["get_pg_disk_usage"] = "pg_disk_usage",
         ["get_pg_autovacuum_workers"] = "pg_autovacuum_workers",
@@ -128,6 +129,7 @@ public sealed class ServerPageTabsTests
                as get_pg_server_config / get_pg_server_config_changes above. */
             ["get_pg_logging_audit"] = "pg_server_config",
             ["get_pg_blocking"] = "pg_blocking",
+            ["get_pg_blocking_tree"] = "pg_blocking",
             ["get_pg_io_stats"] = "pg_io_stats",
             ["get_pg_autovacuum_health"] = "pg_autovacuum_stats",
             ["get_pg_replication_slots"] = "pg_replication_slots",

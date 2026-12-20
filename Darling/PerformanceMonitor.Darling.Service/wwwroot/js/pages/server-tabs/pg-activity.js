@@ -10,7 +10,8 @@ import { fmtMs, el, disclosure, trendSubject } from "../../util.js";
 import { detailColumn, firstSentence, spillWord, cacheWord, rollbackWord, evictionNoteShort, pgTopWaitsHint, pgInsightsNotJoinedLine } from "../../pg-grid-text.js";
 import { plainText } from "../../plain-text.js";
 import { setPanelSignal, getPanelSignal } from "../../panels.js";
-import { codeDisclosure, listCell, pgQueryIdText, fanout, pickerControl } from "./shared.js";
+import { codeDisclosure, listCell, pgQueryIdText, fanout, pickerControl, withPgQueryLinks } from "./shared.js";
+import { pgBlockingTreeColumn } from "../block-chain.js";
 
 /**
  * A duration cell that honours the PostgreSQL collectors' −1 "not applicable" sentinel.
@@ -566,9 +567,10 @@ export function pgTopQueryPanels(read, server, ctx) {
         subtitle: ctx.label + (byStatement ? ", by total execution time, one row per statement across databases" : ", by total execution time"),
         viz: "table",
         rowsKey: "queries",
-        columns: byStatement ? PG_TOP_FINGERPRINT_COLUMNS : PG_TOP_QUERY_COLUMNS,
+        /* #12273: the Query ID opens the statement's own page. The by-statement grid has no Query ID column. */
+        columns: byStatement ? PG_TOP_FINGERPRINT_COLUMNS : withPgQueryLinks(PG_TOP_QUERY_COLUMNS, server),
         /* #12055: the Top Waits hint by the answer's instrument, and one line under the grid when Performance Insights holds the window's waits. */
-        ...(byStatement ? {} : { columnsFrom: pgTopQueryColumnsFor, noteBelowFrom: pgInsightsNotJoinedLine }),
+        ...(byStatement ? {} : { columnsFrom: (data) => withPgQueryLinks(pgTopQueryColumnsFor(data), server), noteBelowFrom: pgInsightsNotJoinedLine }),
         emptyText: "No query statistics in this window.",
         noteKey: "evictions.note",
         noteShort: evictionNoteShort,
@@ -607,6 +609,11 @@ export const PG_BLOCKING_CHAIN_COLUMNS = [
   { key: "recommended_action", label: "Action", wrap: true },
 ];
 
+/** #12276: the Blocking Chains grid with its row action, which opens every blocking tree of the capture the row came from. */
+export function pgBlockingChainColumns(server, treeRead) {
+  return [...PG_BLOCKING_CHAIN_COLUMNS, pgBlockingTreeColumn(server, treeRead)];
+}
+
 export const PG_BLOCKING_CYCLE_COLUMNS = [
   { key: "captured_at", label: "When", format: "time" },
   { key: "participant_count", label: "Participants", format: "int" },
@@ -617,6 +624,14 @@ export const PG_BLOCKING_CYCLE_COLUMNS = [
   { key: "blocked_behind_pids", label: "Queued PIDs", render: (row) => listCell(row.blocked_behind_pids) },
   { key: "finding", label: "Finding", clamp: true },
 ];
+
+/* The tree read's name lives here, not in the tab registry, so the registry names each read once per tab (NoTab_FetchesTheSameReadTwice). */
+const PG_BLOCKING_TREE_READ = "get_pg_blocking_tree";
+
+/** #12276: the Lock Cycles grid with the same row action as the Blocking Chains grid. A cycle row carries the captured_at of the capture it came from. */
+export function pgBlockingCycleColumns(server) {
+  return [...PG_BLOCKING_CYCLE_COLUMNS, pgBlockingTreeColumn(server, PG_BLOCKING_TREE_READ)];
+}
 
 /* The read's own `*_finding` prose travels beside each number, because none of these three is actionable
    from the figure alone — a 99% cache hit ratio is meaningless without knowing the working set, and a

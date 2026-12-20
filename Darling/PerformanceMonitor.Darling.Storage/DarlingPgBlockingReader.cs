@@ -736,4 +736,122 @@ public static class DarlingPgBlockingReader
 
         return counts;
     }
+
+    /// <summary>#12276: how far behind the asked time a capture may sit and still answer for it. The blocking collector runs about
+    /// once a minute (the cadence is tunable), so five minutes is a few missed runs. A capture older than that is no evidence for
+    /// the asked time.</summary>
+    public static readonly TimeSpan TreeStalenessBar = TimeSpan.FromMinutes(5);
+
+    public const string TreeStatusTree = "tree";
+    public const string TreeStatusEmpty = "empty";
+    public const string TreeStatusUnavailable = "unavailable";
+
+    /// <summary>The answer of <see cref="GetPgBlockingTreeAsync"/>. <c>CapturedAt</c> is the capture the tree came from, or the
+    /// collector run that found nothing, and null when no run sat inside the staleness bar.</summary>
+    public sealed record PgBlockingTreeResult(
+        string Status, DateTime? CapturedAt, PgBlockingTreeBuilder.PgBlockingTree Tree, bool EdgesPurged = false);
+
+    /// <summary>The newest edge capture at or before $2 and after $3. $1 server_id.</summary>
+    public const string TreeLatestEdgeCaptureSql =
+        "SELECT max(collection_time) FROM pg_blocking_edges WHERE server_id = $1 AND collection_time <= $2 AND collection_time > $3";
+
+    /// <summary>The newest successful collector run at or before $2 and after $3, with the rows it stored. $1 server_id.</summary>
+    public const string TreeLatestRunSql =
+        "SELECT l.collection_time, l.rows_collected FROM collection_log AS l WHERE " + PgBlockingCaptureFilter +
+        " AND l.server_id = $1 AND l.collection_time <= $2 AND l.collection_time > $3 ORDER BY l.collection_time DESC LIMIT 1";
+
+    /// <summary>The pairs of one capture. $1 server_id, $2 the capture's collection_time.</summary>
+    public const string TreeEdgesSql = """
+        SELECT blocked_pid, blocked_backend_id, blocked_state, blocked_query, blocked_xact_duration_ms,
+               blocked_wait_event_type, blocked_wait_event, blocked_query_duration_ms,
+               blocking_pid, blocking_backend_id, blocking_state, blocking_query, blocking_xact_duration_ms,
+               blocked_lock_type, blocked_lock_mode, blocked_lock_relation_oid, blocked_lock_relation_name
+        FROM pg_blocking_edges
+        WHERE server_id = $1 AND collection_time = $2 AND blocked_pid IS NOT NULL AND blocking_pid IS NOT NULL
+        """;
+
+    /// <summary>
+    /// #12276: the blocking trees of the capture nearest at or before <paramref name="asOfUtc"/>, within <see cref="TreeStalenessBar"/>.
+    /// <para><c>tree</c>: the newest edge capture is the answer. <c>empty</c>: the collector ran at that time and stored no edge, which
+    /// is the case when the newest successful run stored zero rows. <c>unavailable</c>: no edge and no run inside the bar, or a run
+    /// that stored rows whose edges are gone (retention or a purge), so nothing is known about that time, which is not the same as nobody
+    /// being blocked (#12309).</para>
+    /// </summary>
+    public static async Task<PgBlockingTreeResult> GetPgBlockingTreeAsync(
+        NpgsqlDataSource postgres, int serverId, DateTime asOfUtc, CancellationToken cancellationToken = default)
+    {
+        var asOf = DateTime.SpecifyKind(asOfUtc, DateTimeKind.Unspecified);
+        var floor = asOf - TreeStalenessBar;
+        var noTree = new PgBlockingTreeBuilder.PgBlockingTree(Array.Empty<PgBlockingTreeBuilder.PgBlockingTreeNode>(), false);
+
+        DateTime? edgeCapture;
+        await using (var command = postgres.CreateCommand(TreeLatestEdgeCaptureSql))
+        {
+            command.CommandTimeout = StorageCommandDeadlines.McpReadSeconds;
+            command.Parameters.AddWithValue(serverId);
+            command.Parameters.AddWithValue(asOf);
+            command.Parameters.AddWithValue(floor);
+            var value = await command.ExecuteScalarAsync(cancellationToken);
+            edgeCapture = value is DateTime captured ? captured : null;
+        }
+
+        DateTime? runAt = null;
+        long runRows = 0;
+        await using (var command = postgres.CreateCommand(TreeLatestRunSql))
+        {
+            command.CommandTimeout = StorageCommandDeadlines.McpReadSeconds;
+            command.Parameters.AddWithValue(serverId);
+            command.Parameters.AddWithValue(asOf);
+            command.Parameters.AddWithValue(floor);
+            await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+            if (await reader.ReadAsync(cancellationToken))
+            {
+                runAt = reader.GetDateTime(0);
+                runRows = reader.IsDBNull(1) ? 0 : reader.GetInt32(1);
+            }
+        }
+
+        /* A later run that stored nothing means blocking had cleared by then, whatever an older capture held. */
+        if (runAt is { } latestRun && runRows == 0 && (edgeCapture is null || latestRun > edgeCapture))
+        {
+            return new PgBlockingTreeResult(TreeStatusEmpty, latestRun, noTree);
+        }
+
+        if (edgeCapture is not { } captureTime)
+        {
+            if (runAt is not { } ran)
+            {
+                return new PgBlockingTreeResult(TreeStatusUnavailable, null, noTree);
+            }
+
+            /* The run stored rows, so blocking was seen then and a missing edge is a purge, never an all-clear. */
+            return runRows > 0
+                ? new PgBlockingTreeResult(TreeStatusUnavailable, ran, noTree, EdgesPurged: true)
+                : new PgBlockingTreeResult(TreeStatusEmpty, ran, noTree);
+        }
+
+        var edges = new List<PgBlockingTreeBuilder.Edge>();
+        await using (var command = postgres.CreateCommand(TreeEdgesSql))
+        {
+            command.CommandTimeout = StorageCommandDeadlines.McpReadSeconds;
+            command.Parameters.AddWithValue(serverId);
+            command.Parameters.AddWithValue(captureTime);
+            await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+            while (await reader.ReadAsync(cancellationToken))
+            {
+                edges.Add(new PgBlockingTreeBuilder.Edge(
+                    reader.GetInt32(0), reader.IsDBNull(1) ? 0 : reader.GetInt64(1), reader.IsDBNull(2) ? null : reader.GetString(2),
+                    reader.IsDBNull(3) ? null : reader.GetString(3), reader.IsDBNull(4) ? null : reader.GetInt64(4),
+                    reader.IsDBNull(5) ? null : reader.GetString(5), reader.IsDBNull(6) ? null : reader.GetString(6),
+                    reader.IsDBNull(7) ? null : reader.GetInt64(7),
+                    reader.GetInt32(8), reader.IsDBNull(9) ? 0 : reader.GetInt64(9), reader.IsDBNull(10) ? null : reader.GetString(10),
+                    reader.IsDBNull(11) ? null : reader.GetString(11), reader.IsDBNull(12) ? null : reader.GetInt64(12),
+                    new PgBlockingTreeBuilder.PgBlockingLock(
+                        reader.IsDBNull(13) ? null : reader.GetString(13), reader.IsDBNull(14) ? null : reader.GetString(14),
+                        reader.IsDBNull(15) ? null : reader.GetInt64(15), reader.IsDBNull(16) ? null : reader.GetString(16))));
+            }
+        }
+
+        return new PgBlockingTreeResult(TreeStatusTree, captureTime, PgBlockingTreeBuilder.Build(edges));
+    }
 }

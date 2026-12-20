@@ -1282,6 +1282,18 @@ public sealed class AlertReadFailureSurfaceTests
             var raw = ReadSource(relative);
             foreach (Match m in Regex.Matches(raw, s_recordCall))
             {
+                /* #12303: EvaluatePgStandingFamilyAsync records its failure under the name its caller passes as 'alertReadName', so each of its three families
+                   has its own. The name is a parameter, so it is read off the three call sites, which each pass a literal right after the cleared title. */
+                if (m.Groups["nameConst"].Value == "alertReadName")
+                {
+                    foreach (Match family in Regex.Matches(raw, @"ClearedTitle,\s+""(?<n>PostgreSQL [^""]+ alert read)"","))
+                    {
+                        names.Add((family.Groups["n"].Value, relative));
+                    }
+
+                    continue;
+                }
+
                 names.Add((ResolveReadName(m), relative));
             }
         }

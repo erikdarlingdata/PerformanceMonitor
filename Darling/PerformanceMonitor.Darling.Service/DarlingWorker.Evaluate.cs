@@ -710,6 +710,20 @@ public sealed partial class DarlingWorker
     }
 
     /// <summary>
+    /// Whether this target's High CPU reading comes from <c>pg_host_stats</c> (the <c>system_stats</c> extension) rather than from
+    /// Performance Insights (#12274, #12100). True only for a target that is neither Aurora nor plain RDS: Aurora and plain RDS both
+    /// land <c>pg_cpu_utilization</c> rows, and RDS offers no <c>system_stats</c> extension. <c>IsAwsRds</c> comes from the endpoint host.
+    /// </summary>
+    /// <summary>
+    /// True when the connection string's host is an Aurora cluster endpoint (<c>cluster-</c>, <c>cluster-ro-</c> or <c>cluster-custom-</c>) (#12274).
+    /// Only Aurora has those, so the target is Aurora whatever the Aurora probe said (it answers "not Aurora" on any error).
+    /// </summary>
+    internal static bool PgHostIsRdsClusterEndpoint(string connectionString) =>
+        RdsEndpoint.TryParse(new NpgsqlConnectionStringBuilder(connectionString).Host) is { Kind: not RdsEndpointKind.Instance };
+
+    internal static bool PgCpuUsesHostStats(CollectorTargetInfo target) => !target.IsAurora && !target.IsAwsRds;
+
+    /// <summary>
     /// The tier a PostgreSQL "High CPU" fire wears (#3653, A8e — the PostgreSQL host's half of what #3660
     /// did for <c>AlertEngine.GradeCpuFire</c>): Critical when the CPU health band bands the reading Critical,
     /// Warning otherwise. Pure, so the boundary can be pinned without a store or a deliverer fake, the same
@@ -864,7 +878,12 @@ public sealed partial class DarlingWorker
             /* #12100: a self-hosted target has no Performance Insights rows. Its host CPU comes from pg_host_stats (the system_stats
                extension), read into the same sample shape: the host's busy percent is a share of every processor it has, so it stands in
                the capacity column and the gate thresholds it as it does an ACU percent. Aurora keeps pg_cpu_utilization. */
-            var hostCpu = !runtime.Target.IsAurora;
+            var hostCpu = PgCpuUsesHostStats(runtime.Target);
+            /* #12274: a plain RDS instance reads Performance Insights like Aurora but publishes no ACU figure and has no serverless
+               allocation, so it skips the 60-minute history floor below. It is NOT provisioned by definition: IsAwsRds also parses Aurora
+               endpoints and the Aurora probe answers "not Aurora" on any error, so a Serverless v2 target can look plain. The stored samples
+               stay the authority (a row with an ACU figure in the week says serverless), and a cluster endpoint is Aurora by its name. */
+            var plainRds = !hostCpu && !runtime.Target.IsAurora && !PgHostIsRdsClusterEndpoint(runtime.ConnectionString);
             var samplesRead = hostCpu
                 ? DarlingPgHostStatsReader.GetCpuSamplesSinceAsync(
                     _postgres, runtime.ServerId, priorRecord.LastObservedSampleUtc, now, cancellationToken)
@@ -902,7 +921,8 @@ public sealed partial class DarlingWorker
                breach. The standing-condition arm further down reads it lazily when only the latest reading lacks a figure. */
             var knownProvisionedMemo = await PgCpuBatchKnownProvisionedAsync(
                 samples,
-                () => DarlingPgCpuUtilizationReader.IsKnownProvisionedAsync(_postgres, runtime.ServerId, now, cancellationToken));
+                () => DarlingPgCpuUtilizationReader.IsKnownProvisionedAsync(
+                    _postgres, runtime.ServerId, now, waiveHistoryFloor: plainRds, cancellationToken: cancellationToken));
             readClock.Restart();
             async Task<bool> KnownProvisionedAsync()
             {
@@ -912,7 +932,7 @@ public sealed partial class DarlingWorker
                 }
 
                 var provisioned = await DarlingPgCpuUtilizationReader.IsKnownProvisionedAsync(
-                    _postgres, runtime.ServerId, now, cancellationToken);
+                    _postgres, runtime.ServerId, now, waiveHistoryFloor: plainRds, cancellationToken: cancellationToken);
                 readClock.Restart();
                 knownProvisionedMemo = provisioned;
                 return provisioned;
@@ -1085,7 +1105,13 @@ public sealed partial class DarlingWorker
                    outcome's tier into the persisted context (#2090, DarlingAlertDeliverer.SendAndRecordAsync)
                    before the row is written — the path every Tier-0 and Poison Wait fire in this file already
                    rides — so the history grids and get_alert_history read the tier this fire wore. */
-                var grade = GradePgCpuFire(reading.CpuPercent, reading.AcuUtilizationPercent);
+                /* #12274: a plain RDS fire is graded on its own reading, the figure the card bands it on. "Plain" here is the same
+                   decision the gate made: not Aurora by probe or endpoint, and the stored samples show no ACU figure. */
+                var grade = GradePgCpuFire(
+                    reading.CpuPercent,
+                    FleetCpuProvenance.CapacityInputPercent(
+                        reading.AcuUtilizationPercent, reading.CpuPercent, FleetCpuSource.PerformanceInsights,
+                        isAurora: !plainRds || knownProvisionedMemo != true));
 
                 var delivery = await _alertDeliverer.DeliverAndReportAsync(
                     new AlertOutcome(
@@ -2973,7 +2999,7 @@ public sealed partial class DarlingWorker
     }
 
     /// <summary>
-    /// #12274: the connection saturation and the idle in transaction alerts, each read as <c>{Status, NewestSampleUtc, values}</c> and judged by
+    /// #12274: the connection saturation, idle in transaction and replication lag alerts, each read as <c>{Status, NewestSampleUtc, values}</c> and judged by
     /// <see cref="PostgresAlertEvaluator"/>. Their own pass beside the Tier 0 group, because they are standing alerts with a cleared notice, which that group does not send.
     /// </summary>
     private async Task EvaluatePgConnectionAlertsAsync(
@@ -3027,6 +3053,27 @@ public sealed partial class DarlingWorker
                 return new PgStandingRead(read.Status, read.NewestSampleUtc, PostgresAlertEvaluator.EvaluateIdleInTransaction(read));
             },
             cancellationToken);
+
+        await EvaluatePgStandingFamilyAsync(
+            runtime, snapshot, PostgresAlertEvaluator.ReplicationLagMetric, PostgresAlertEvaluator.ReplicationLagClearedTitle,
+            "PostgreSQL replication lag alert read",
+            standby => $"{snapshot.ServerName}: {standby} is no longer behind on both WAL bytes and replay age, and is in the newest samples again",
+            async () =>
+            {
+                var collectorMinutes = CollectorScheduleDefaults.EffectiveRecurringIntervalMinutes(
+                    StoreConfigProvider.ResolveSchedule("pg_replication_stats", runtime.ServerId, _scheduleOverrides).FrequencyMinutes);
+                var read = await adapter.GetReplicationLagAsync(runtime.ServerId, collectorMinutes, cancellationToken);
+                /* #12303: the run is judged the way the other two families judge theirs: older than the larger of two cycles of the collector's own cadence and ten minutes is no sample, so a stopped
+                   collector neither re-pages on its last breaching sample at each cooldown nor clears a standing alert. */
+                if (read.Status == PostgresReadStatus.Ok && IsPgLongRunningSampleStale(read.NewestSampleUtc, DateTime.UtcNow, collectorMinutes))
+                {
+                    read = read with { Status = PostgresReadStatus.NoSample };
+                }
+
+                return new PgStandingRead(read.Status, read.NewestSampleUtc, PostgresAlertEvaluator.EvaluateReplicationLag(read));
+            },
+            cancellationToken,
+            (PostgresAlertEvaluator.ReplicationLagBreachSamples, PostgresAlertEvaluator.ReplicationLagClearSamples));
     }
 
     /// <summary>
@@ -3134,7 +3181,7 @@ public sealed partial class DarlingWorker
         {
             _logger.LogError(ex, "[{Server}] {Label} alert evaluation failed after {ElapsedMs} ms: {Message}",
                 runtime.Config.DisplayName, alertReadName, readClock.ElapsedMilliseconds, ex.Message);
-            _readFailures.RecordReadFailure(snapshot.ServerKey, "PostgreSQL connection and idle in transaction alert read", readClock.ElapsedMilliseconds);
+            _readFailures.RecordReadFailure(snapshot.ServerKey, alertReadName, readClock.ElapsedMilliseconds);
         }
     }
 
