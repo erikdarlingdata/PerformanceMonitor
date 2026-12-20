@@ -21,6 +21,10 @@ import { withheldDisplayText } from "../../mute-context.js";
 
 /* ─────────────────────────── shared cell renderers ─────────────────────────── */
 
+/* #12273: the Query ID cell as a link to the per-query page, and the columns of a grid with it applied. Defined in pg-query-link.js so
+   analysis-findings.js, which this file imports, can use it too. */
+export { pgQueryIdLink, withPgQueryLinks } from "../pg-query-link.js";
+
 /** Query-text cell: a truncated one-liner that expands to the full statement (mono) — the B2 disclosure. */
 export function codeDisclosure(rawText) {
   if (rawText == null || rawText === "") return document.createTextNode("—");
