@@ -222,6 +222,9 @@ public static class FindingRouting
             return new FindingRouteDecision(FindingRoute.Page,
                 "detector-measured: the same-statement pileup is a directly observed convoy against its own baseline: 1.0 by construction, not a lone fact.");
 
+        if (IsPageBlockingChecksumFailure(rootFactKey, severity))
+            return new FindingRouteDecision(FindingRoute.Page, ChecksumFailureReason);
+
         if (recurringWeeks is { } weeks)
             return HeldBy(uncorroboratedRoute, RecurringReason(weeks));
 
@@ -271,6 +274,7 @@ public static class FindingRouting
     {
         if (string.Equals(rootFactKey, StoryConfidence.AbsolutionRootKey, StringComparison.Ordinal)
             || string.Equals(rootFactKey, StoryConfidence.PileupRootKey, StringComparison.Ordinal)
+            || IsPageBlockingChecksumFailure(rootFactKey, severity)
             || recurringWeeks is not null
             || factCount >= 2)
         {
@@ -302,6 +306,18 @@ public static class FindingRouting
             ? new FindingRouteDecision(FindingRoute.Page, "uncorroborated: a lone fact at the 0.20 floor, no co-fire check matched. Paged because analysis.uncorroborated_route is 'page'.")
             : new FindingRouteDecision(FindingRoute.Digest, "uncorroborated: a lone fact at the 0.20 floor, no co-fire check matched.");
     }
+
+    private const string ChecksumFailureReason =
+        "checksum: a monitored PostgreSQL server reported data page checksum failures, so its storage returned a damaged page. A lone fact here is silent corruption, not noise.";
+
+    /// <summary>
+    /// #12203: the PostgreSQL checksum-failure fact pages on its own. A failed checksum means the storage returned a damaged page, and nothing else
+    /// would corroborate it, so waiting for the digest leaves corruption unreported. Gated on the score so only a fact that scored
+    /// <see cref="PgTargetScorer.ChecksumFailuresBand"/> pages, which is any failure the counter recorded.
+    /// </summary>
+    private static bool IsPageBlockingChecksumFailure(string? rootFactKey, double severity)
+        => string.Equals(rootFactKey, PgTargetFactKeys.ChecksumFailures, StringComparison.Ordinal)
+           && severity >= PgTargetScorer.ChecksumFailuresBand;
 
     private static bool IsOneFactAtTheBar(double severity, double notifySeverity)
         => severity < notifySeverity + OneFactPageMargin;
