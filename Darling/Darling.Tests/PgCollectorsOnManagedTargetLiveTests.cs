@@ -83,14 +83,14 @@ public sealed class PgCollectorsOnManagedTargetLiveTests(ITestOutputHelper outpu
                 config, MonitoredServerConnection.BuildConnectionString(config, password), NullLogger.Instance, ct);
             var kind = Environment.GetEnvironmentVariable("DARLING_TEST_PG_MANAGED_KIND");
             output.WriteLine($"{variable}: kind {kind}, profile {Environment.GetEnvironmentVariable("DARLING_TEST_PG_MANAGED_PROFILE")}, "
-                + $"server_version_num {runtime.Target.PostgresVersionNum}, IsAurora {runtime.Target.IsAurora}, IsAwsRds {runtime.IsAwsRds}");
+                + $"server_version_num {runtime.Target.PostgresVersionNum}, IsAurora {runtime.Target.IsAurora}, IsAwsRds {runtime.Target.IsAwsRds}");
             if (kind == "aurora")
             {
                 Assert.True(runtime.Target.IsAurora, "the kit made an Aurora cluster, but the connect probe did not detect Aurora");
             }
             else if (kind == "rds")
             {
-                Assert.True(runtime.IsAwsRds && !runtime.Target.IsAurora, "the kit made an RDS PostgreSQL instance, but the connect probe did not detect plain RDS");
+                Assert.True(runtime.Target.IsAwsRds && !runtime.Target.IsAurora, "the kit made an RDS PostgreSQL instance, but the connect probe did not detect plain RDS");
             }
 
             await LogTargetFactsAsync(MonitoredServerConnection.BuildConnectionString(config, password), ct);
