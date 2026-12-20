@@ -147,7 +147,7 @@ public sealed class PgCollectorsOnManagedTargetLiveTests(ITestOutputHelper outpu
 
             foreach (var (name, outcome) in outcomes)
             {
-                output.WriteLine($"OUTCOME {name}: {outcome}");
+                output.WriteLine($"OUTCOME {(variable.EndsWith("READER", StringComparison.Ordinal) ? "reader" : "writer")} {name}: {outcome}");
             }
 
             Assert.True(wrong.Count == 0, $"{wrong.Count} collector run(s) threw an unclassified error against the managed target:{Environment.NewLine}{string.Join(Environment.NewLine, wrong)}");
