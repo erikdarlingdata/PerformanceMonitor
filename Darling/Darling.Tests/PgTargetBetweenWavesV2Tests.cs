@@ -262,16 +262,19 @@ public sealed class PgTargetBetweenWavesV2Tests
         var lite = Description(RepoFile.ReadRepoFile("Lite", "Mcp", "McpAnalysisTools.cs"));
         /* #10096: Darling reads both windows under one family time budget and Lite reads them with none, so Darling's
            guide carries one sentence Lite's does not. #11813: Darling's head says its windows "end with" zero facts, Lite's
-           "had" zero. Every other character is the same. */
+           "had" zero. #12240: Lite's guide carries one sentence about its archive read warm, which Darling does not have.
+           Every other character is the same. */
+        const string liteArchiveWarm = " A comparison whose windows start further back than the lookback the archive read warm covers at start reads archive files that were not warmed, so its first call is slower than later ones.";
         const string darlingTimeBudget = " Both windows read their fact families under the one time budget analyze_server gives its family reads, counted from the start of the call. A family that either window had not finished reading by then is taken out of both windows, so none of its facts is compared and none counts as new, worse, better or resolved: families_left_out ([{family, reason, budget_seconds, read_it_with}]) names it with reason time_budget and the caveat says which window left it out. The field is absent when every read finished. A comparison with families left out is partial, and summary says so: coverage_caveat is true and budgeted_families_compared and budgeted_families_left_out count the families that run under the time budget (on PostgreSQL other families run outside it and are in neither count). The other summary counts stay numbers and agree with families and facts.";
         const string darlingEmptyWindows = "unavailable = BOTH windows end with zero facts.";
         const string liteEmptyWindows = "unavailable = BOTH windows had zero facts.";
         Assert.Contains(darlingTimeBudget, darling, StringComparison.Ordinal);
         Assert.Contains(darlingEmptyWindows, darling, StringComparison.Ordinal);
         Assert.Contains(liteEmptyWindows, lite, StringComparison.Ordinal);
+        Assert.Contains(liteArchiveWarm, lite, StringComparison.Ordinal);
         Assert.Equal(
             darling.Replace(darlingTimeBudget, string.Empty, StringComparison.Ordinal).Replace(darlingEmptyWindows, liteEmptyWindows, StringComparison.Ordinal),
-            lite);
+            lite.Replace(liteArchiveWarm, string.Empty, StringComparison.Ordinal));
         Assert.Contains("(SQL Server: CPU %, read latency, connections; PostgreSQL: transactions/sec, session count, deadlocks/hour, CPU as % of capacity, read latency, replay lag bytes, WAL bytes/sec)", darling, StringComparison.Ordinal);
         /* The seven named are exactly the seven ComparisonBanding maps to a pg_ metric (#3713's seam, extended by the
            v2 exit-check residue for the I/O, replication and WAL buckets). */

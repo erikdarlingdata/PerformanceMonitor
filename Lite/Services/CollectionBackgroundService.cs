@@ -510,12 +510,15 @@ public class CollectionBackgroundService : BackgroundService
         [
             /* #9994 part 2: first, so the newest-row table is fresh before archival moves rows out of the hot table. */
             new HousekeepingStep("query_store_interval_newest", token => RunQueryStoreIntervalNewestIfDueAsync(token)),
-            /* #12229: once per start, ahead of archival. The analysis loop waits on the same first-round gate, so its first pass starts with this
-               one; the warm serves the first comparison a person or a tool asks for, which finds the archive footers and spans read. */
-            new HousekeepingStep("archive_read_warm", token => RunArchiveReadWarmOnceAsync(token)),
             new HousekeepingStep("archival", token => RunArchivalIfDueAsync(token)),
             new HousekeepingStep("retention", _ => RunRetentionIfDueAsync()),
-            /* #12229: after retention, whose view rebuild makes the archive spans cold again; reads them only when archival or retention changed the archive. */
+            /* #12229: once per start. It follows the first tick's archival and retention (#12240), whose changes to the archive would otherwise
+               make a warm ahead of them read the same spans again, so the first tick warms once. A tick that archives and deletes nothing
+               still warms here. The analysis loop waits on the same first-round gate; the warm serves the first comparison a person or a tool
+               asks for, which finds the archive footers and spans read. */
+            new HousekeepingStep("archive_read_warm", token => RunArchiveReadWarmOnceAsync(token)),
+            /* #12229: after retention, whose view rebuild makes the archive spans cold again. It warms only when the archive view generation
+               differs from the last warm's (#12240): every change to the archive's files and every view rebuild outside this loop moves it. */
             new HousekeepingStep("archive_read_warm_after_pass", token => RunArchiveReadWarmAfterPassAsync(token)),
             new HousekeepingStep("findings_cleanup", _ => RunFindingsCleanupIfDueAsync()),
             new HousekeepingStep("dismissed_alerts_cleanup", _ => RunDismissedAlertsCleanupIfDueAsync()),
@@ -902,11 +905,15 @@ public class CollectionBackgroundService : BackgroundService
 
     private bool _archiveReadWarmDone;
 
+    /// <summary>The archive view generation as it was when the last warm began (#12240). Null until a warm ends.</summary>
+    private long? _archiveReadWarmedGeneration;
+
     /// <summary>
-    /// #12229: once per start, on the maintenance loop's first tick and ahead of archival, reads the archive footer ranges and spans the first
-    /// analysis comparison would read cold (<see cref="ArchiveService.WarmArchiveReadsAsync"/>). It takes one slot of the shared archive
-    /// limiter at a time and holds the store's read lock for one file's footer at a time, never across files. The stop token ends it quietly
-    /// and leaves the step to run again.
+    /// #12229: once per start, on the maintenance loop's first tick and after that tick's archival and retention (#12240), reads the archive
+    /// footer ranges and spans the first analysis comparison would read cold (<see cref="ArchiveService.WarmArchiveReadsAsync"/>). A pass or a
+    /// delete in the same tick has changed the archive by then, so the step after this one has nothing to repeat. It takes one slot of the
+    /// shared archive limiter at a time and holds the store's read lock for one file's footer at a time, never across files. The stop token
+    /// ends it quietly and leaves the step to run again.
     /// </summary>
     private async Task RunArchiveReadWarmOnceAsync(CancellationToken stoppingToken)
     {
@@ -915,10 +922,13 @@ public class CollectionBackgroundService : BackgroundService
             return;
         }
 
+        var generation = _duckDb?.ArchiveViewGeneration ?? 0;
         await _archiveService.WarmArchiveReadsAsync(stoppingToken);
         if (!stoppingToken.IsCancellationRequested)
         {
             _archiveReadWarmDone = true;
+            _archiveReadWarmedGeneration = generation;
+            _archiveReadWarmPending = false;
         }
     }
 
@@ -926,23 +936,29 @@ public class CollectionBackgroundService : BackgroundService
     private bool _archiveReadWarmPending;
 
     /// <summary>
-    /// #12229: after archival and retention in the same tick, reads the archive footers and spans again when either changed the archive
-    /// (<c>_archiveReadWarmPending</c>). It follows retention because retention's rebuild of the views is the last change in a tick that
-    /// makes the spans cold. A tick that changed nothing reads nothing. The stop token ends it quietly and leaves the warm pending.
+    /// #12229: after archival and retention in the same tick, reads the archive footers and spans again when archival moved the view generation
+    /// (<c>_archiveReadWarmPending</c>) or the generation differs from the last warm's (#12240), which also catches a view rebuild outside this
+    /// loop. It follows retention because retention's rebuild of the views is the last change in a tick that makes the spans cold. A tick that
+    /// changed nothing reads nothing. The stop token ends it quietly and leaves the warm due.
     /// </summary>
     private async Task RunArchiveReadWarmAfterPassAsync(CancellationToken stoppingToken)
     {
-        if (_archiveService == null || !_archiveReadWarmPending)
+        if (_archiveService == null || !ArchiveReadWarmDue())
         {
             return;
         }
 
+        var generation = _duckDb?.ArchiveViewGeneration ?? 0;
         await _archiveService.WarmArchiveReadsAsync(stoppingToken);
         if (!stoppingToken.IsCancellationRequested)
         {
+            _archiveReadWarmedGeneration = generation;
             _archiveReadWarmPending = false;
         }
     }
+
+    private bool ArchiveReadWarmDue() =>
+        _archiveReadWarmPending || (_archiveReadWarmedGeneration is { } warmed && warmed != (_duckDb?.ArchiveViewGeneration ?? 0));
 
     /// <summary>
     /// #11388: once per start, on the maintenance loop's first tick, builds the Query Store derived files a format change left out. The

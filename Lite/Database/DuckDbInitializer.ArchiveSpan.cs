@@ -31,6 +31,42 @@ internal readonly record struct ArchiveFileStamp(string Name, string Path, long 
 internal readonly record struct ArchiveWindow(string Table, string TimeColumn, DateTime StartUtc, bool PruneFiles = false);
 
 /// <summary>
+/// #12240: the (table, time column) pairs the analysis fact passes plan an archive read for. A fact pass names its pair here
+/// (<c>PlanArchiveReadAsync(FactArchiveSpans.WaitStats, ...)</c>) and the archive read warm reads <see cref="All"/>, so a pair a pass plans is a
+/// pair the warm reads. A span is cached per table and column, so a column that differs from a pass's would warm nothing.
+/// </summary>
+internal static class FactArchiveSpans
+{
+    internal static readonly (string Table, string Column) WaitStats = ("wait_stats", "collection_time");
+    internal static readonly (string Table, string Column) BlockingSnapshots = ("dmv_blocking_snapshots", "collection_time");
+    internal static readonly (string Table, string Column) RunningJobs = ("running_jobs", "collection_time");
+    internal static readonly (string Table, string Column) SessionStats = ("session_stats", "collection_time");
+    internal static readonly (string Table, string Column) FileIoStats = ("file_io_stats", "collection_time");
+    internal static readonly (string Table, string Column) TempdbStats = ("tempdb_stats", "collection_time");
+    internal static readonly (string Table, string Column) DatabaseSizeStats = ("database_size_stats", "collection_time");
+    internal static readonly (string Table, string Column) QueryStats = ("query_stats", "collection_time");
+    internal static readonly (string Table, string Column) QueryStoreStats = ("query_store_stats", "last_execution_time");
+    internal static readonly (string Table, string Column) ProcedureStats = ("procedure_stats", "collection_time");
+    internal static readonly (string Table, string Column) TraceFlags = ("trace_flags", "capture_time");
+    internal static readonly (string Table, string Column) MemoryStats = ("memory_stats", "collection_time");
+    internal static readonly (string Table, string Column) CpuSchedulerStats = ("cpu_scheduler_stats", "collection_time");
+    internal static readonly (string Table, string Column) MemoryGrantStats = ("memory_grant_stats", "collection_time");
+    internal static readonly (string Table, string Column) MemoryClerks = ("memory_clerks", "collection_time");
+    internal static readonly (string Table, string Column) CpuUtilizationStats = ("cpu_utilization_stats", "collection_time");
+    internal static readonly (string Table, string Column) PerfmonStats = ("perfmon_stats", "collection_time");
+    internal static readonly (string Table, string Column) PlanCacheStats = ("plan_cache_stats", "collection_time");
+    internal static readonly (string Table, string Column) MemoryPressureEvents = ("memory_pressure_events", "collection_time");
+
+    /// <summary>Every pair above, in the order the passes ask.</summary>
+    internal static readonly IReadOnlyList<(string Table, string Column)> All =
+    [
+        WaitStats, BlockingSnapshots, RunningJobs, SessionStats, FileIoStats, TempdbStats, DatabaseSizeStats, QueryStats, QueryStoreStats,
+        ProcedureStats, TraceFlags, MemoryStats, CpuSchedulerStats, MemoryGrantStats, MemoryClerks, CpuUtilizationStats, PerfmonStats,
+        PlanCacheStats, MemoryPressureEvents,
+    ];
+}
+
+/// <summary>
 /// The archive span check (#7256), on the store so <c>LocalDataService</c> and every reader that holds only a
 /// <see cref="DuckDbInitializer"/> (the analysis drill-downs and fact collectors, the investigation evidence capture) run the
 /// same code. A <c>v_</c> view is the hot table <c>UNION ALL</c> every Parquet file, and a statement over it reads each file's
@@ -130,33 +166,10 @@ public partial class DuckDbInitializer
     }
 
     /// <summary>
-    /// #12229: the (table, time column) pairs the analysis fact passes plan an archive read for, in the order the passes ask. They are the
-    /// first two arguments of each <c>PlanArchiveReadAsync</c> in <c>Analysis/DuckDbFactCollector*.cs</c> (Waits, Activity, Storage, QueryPerf,
-    /// Config and Resources), each written there as its own literal, so a pair added to a collector is added here too. A span is cached per
-    /// table and column, so a column that differs from a collector's is a different cache entry and warms nothing.
+    /// #12229: the (table, time column) pairs the warm reads: the ones the analysis fact passes plan an archive read for, from the one list the
+    /// passes and the warm share (<see cref="FactArchiveSpans.All"/>, #12240).
     /// </summary>
-    internal static readonly IReadOnlyList<(string Table, string Column)> FactPassArchiveSpans =
-    [
-        ("wait_stats", "collection_time"),
-        ("dmv_blocking_snapshots", "collection_time"),
-        ("running_jobs", "collection_time"),
-        ("session_stats", "collection_time"),
-        ("file_io_stats", "collection_time"),
-        ("tempdb_stats", "collection_time"),
-        ("database_size_stats", "collection_time"),
-        ("query_stats", "collection_time"),
-        ("query_store_stats", "last_execution_time"),
-        ("procedure_stats", "collection_time"),
-        ("trace_flags", "capture_time"),
-        ("memory_stats", "collection_time"),
-        ("cpu_scheduler_stats", "collection_time"),
-        ("memory_grant_stats", "collection_time"),
-        ("memory_clerks", "collection_time"),
-        ("cpu_utilization_stats", "collection_time"),
-        ("perfmon_stats", "collection_time"),
-        ("plan_cache_stats", "collection_time"),
-        ("memory_pressure_events", "collection_time"),
-    ];
+    internal static readonly IReadOnlyList<(string Table, string Column)> FactPassArchiveSpans = FactArchiveSpans.All;
 
     /// <summary>
     /// #12229: reads the archive span of each pair of <paramref name="pairs"/> in turn, so the first analysis read after a start (or after an
@@ -520,6 +533,10 @@ public partial class DuckDbInitializer
     /// <summary>The same plan for one table.</summary>
     internal Task<ArchiveReadPlan> PlanArchiveReadAsync(string table, string timeColumn, DateTime windowStartUtc, CancellationToken cancellationToken) =>
         PlanArchiveReadAsync(cancellationToken, new ArchiveWindow(table, timeColumn, windowStartUtc));
+
+    /// <summary>The same plan for one pair of <see cref="FactArchiveSpans"/> (#12240).</summary>
+    internal Task<ArchiveReadPlan> PlanArchiveReadAsync((string Table, string Column) span, DateTime windowStartUtc, CancellationToken cancellationToken) =>
+        PlanArchiveReadAsync(span.Table, span.Column, windowStartUtc, cancellationToken);
 }
 
 /// <summary>

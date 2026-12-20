@@ -75,7 +75,7 @@ LIMIT " + FactRanked.MaxObjects + ";";
     /// <summary>#11634: the archive window of a fact read over <c>v_query_stats</c> whose every view reference filters <c>collection_time</c> at or after
     /// the analysis window's start. The plan opts in to the files cut, and each statement passes that start to <see cref="ArchiveReadPlan.Apply"/>.</summary>
     private ArchiveWindow QueryStatsWindow(AnalysisContext context) =>
-        new("query_stats", "collection_time", context.TimeRangeStart, PruneFiles: QueryStatsPruneFilesForTests);
+        new(FactArchiveSpans.QueryStats.Table, FactArchiveSpans.QueryStats.Column, context.TimeRangeStart, PruneFiles: QueryStatsPruneFilesForTests);
 
     /// <summary>#11657: the plan of a read of <c>v_query_stats</c> by <paramref name="family"/> (<see cref="QueryStatsWindow"/>), noted for the pass's
     /// slow line, which says how many archive files the read kept.</summary>
@@ -650,7 +650,7 @@ ORDER BY worker_ratio DESC, database_name, query_hash, query_plan_hash";
             /* #11246: the drill-down of this pass reads the window the fact is scored on, from here on. */
             PlanRegressionHandover.SetWindow(context, costWindow);
             var planStarted = Stopwatch.GetTimestamp();
-            var plan = await _duckDb.PlanArchiveReadAsync(context.CancellationToken, new ArchiveWindow("query_store_stats", "last_execution_time", costWindow.ScanStart, PruneFiles: true));
+            var plan = await _duckDb.PlanArchiveReadAsync(context.CancellationToken, new ArchiveWindow(FactArchiveSpans.QueryStoreStats.Table, FactArchiveSpans.QueryStoreStats.Column, costWindow.ScanStart, PruneFiles: true));
             var archivePlanTime = Stopwatch.GetElapsedTime(planStarted);
             var failuresWall = TimeSpan.Zero;
 
@@ -895,7 +895,7 @@ ORDER BY worker_ratio DESC, database_name, query_hash, query_plan_hash";
     {
         try
         {
-            var plan = await _duckDb.PlanArchiveReadAsync("procedure_stats", "collection_time", context.TimeRangeStart, context.CancellationToken);
+            var plan = await _duckDb.PlanArchiveReadAsync(FactArchiveSpans.ProcedureStats, context.TimeRangeStart, context.CancellationToken);
             using var readLock = _duckDb.AcquireReadLock(context.CancellationToken);
             using var connection = _duckDb.CreateConnection();
             await connection.OpenAsync(context.CancellationToken);
