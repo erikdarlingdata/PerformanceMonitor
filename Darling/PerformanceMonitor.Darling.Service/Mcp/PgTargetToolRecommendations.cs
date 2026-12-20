@@ -150,6 +150,7 @@ internal static class PgTargetToolRecommendations
         [PgTargetFactKeys.FkWithoutIndex] =
         [
             new("get_pg_index_gaps", "Each foreign key with no supporting index: its columns in key order, the referenced table, the referencing table's size and the CREATE INDEX CONCURRENTLY line"),
+            new("get_pg_index_candidates", "Every unindexed foreign key together with the sampled predicate columns on the same tables, the indexes each overlaps and the table's write rate, each with a CREATE INDEX line that is not run"),
             new("get_pg_lock_stats", "Lock waits on the referencing table"),
         ],
         [PgTargetFactKeys.PostureFsync] = ConfigReads(),
