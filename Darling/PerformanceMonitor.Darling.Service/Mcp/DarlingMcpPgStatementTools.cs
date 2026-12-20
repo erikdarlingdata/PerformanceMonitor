@@ -20,6 +20,7 @@ using Npgsql;
 using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Common;
 using PerformanceMonitor.Darling.Storage;
+using StatementWaitsRead = PerformanceMonitor.Darling.Storage.DarlingPgWaitSamplingReader.StatementWaitsRead;
 
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
@@ -153,7 +154,7 @@ public sealed class DarlingMcpPgStatementTools
                not-collected branch above, which carries no notice. */
             var notice = await DarlingMcpWindowNotice.ReadForToolAsync(
                 postgres, "get_pg_top_queries", resolved.ServerName, now.AddHours(-hours_back), now, emptyAnswer: false, logger, cancellationToken);
-            var statementWaits = await ReadStatementWaitsAsync(
+            var statementWaits = await DarlingPgWaitSamplingReader.ReadStatementWaitsAsync(
                 postgres, resolved.ServerId, now.AddHours(-hours_back), now, page.Rows.Take(limit).Select(r => r.QueryId).Distinct().ToList(), logger, cancellationToken);
             return BuildTopQueriesJson(resolved.DisplayName, hours_back, page, limit, evictions, notice, full_text, statementWaits);
         }
@@ -357,74 +358,19 @@ public sealed class DarlingMcpPgStatementTools
         }, McpHelpers.JsonOptions), notice);
     }
 
-    /// <summary>The most events a statement row lists (#12055).</summary>
-    internal const int TopWaitsPerStatement = 3;
-
     /// <summary>
-    /// #12055: the sampler's answer for one page of statements. <see cref="Status"/> is the read's own state: <c>ok</c> (the store was read), <c>sampler_off</c> (it was
-    /// read and no sampler has ever recorded on this server) or <c>unreadable</c> (the read failed). A statement absent from <see cref="ByQuery"/> was not seen in the window.
-    /// </summary>
-    internal sealed record StatementWaitsRead(
-        string Status, string? Instrument, IReadOnlyDictionary<long, List<DarlingPgWaitSamplingReader.StatementWait>> ByQuery,
-        DateTime? CoveredFromUtc = null, bool PartialWindow = false)
-    {
-        public static StatementWaitsRead Unreadable { get; } = new("unreadable", null, new Dictionary<long, List<DarlingPgWaitSamplingReader.StatementWait>>());
-    }
-
-    /// <summary>
-    /// #12055: reads the page's statements' waits and the instrument that fed them. The drill-down is an addition to the statement list, so a failed read here
-    /// answers <c>unreadable</c> on every row and the list itself still returns (a cancelled read still cancels).
-    /// </summary>
-    internal static async Task<StatementWaitsRead> ReadStatementWaitsAsync(
-        NpgsqlDataSource postgres, int serverId, DateTime startUtc, DateTime endUtc, IReadOnlyCollection<long> queryIds,
-        ILogger? logger, CancellationToken cancellationToken)
-    {
-        try
-        {
-            var byQuery = await DarlingPgWaitSamplingReader.GetStatementWaitsAsync(postgres, serverId, startUtc, endUtc, queryIds, cancellationToken);
-            var instrument = await DarlingPgWaitSamplingReader.GetWaitInstrumentAsync(postgres, serverId, cancellationToken);
-            var firstReading = await DarlingPgWaitSamplingReader.GetFirstReadingAsync(postgres, serverId, startUtc, endUtc, cancellationToken);
-            /* The sampler is off for this window when it made no collection in it and either never recorded an instrument or last recorded one before the
-               window began. The instrument row is kept forever, so a sampler that ran once and stopped must not read as one that ran and saw nothing of
-               these statements (#12055). Its stamp is refreshed hourly, so a recorded instrument stamped inside the window with no collection means the sampler
-               ran and saw nothing. */
-            var off = firstReading == null && (instrument == null || instrument.RecordedAtUtc < startUtc);
-            /* Collections that begin after the window's start by more than one cadence mean the shares cover part of the window only: the sampler started, or
-               its retention begins, partway through it. The default cadence is used, not the server's own override. */
-            var partial = firstReading != null
-                && firstReading.Value > startUtc.AddMinutes(CollectorScheduleDefaults.All["pg_wait_sampling"].FrequencyMinutes);
-            return new StatementWaitsRead(off ? "sampler_off" : "ok", instrument?.Instrument, byQuery, firstReading, partial);
-        }
-        catch (Exception ex) when (ex is not OperationCanceledException)
-        {
-            logger?.LogWarning(ex, "get_pg_top_queries: the sampled waits of the page's statements could not be read");
-            return StatementWaitsRead.Unreadable;
-        }
-    }
-
-    /// <summary>
-    /// #12055: one statement's row of the drill-down. The three events with the most samples (ties by name), each with its share of the statement's samples of
-    /// EVERY event, so three shares need not reach 100. No sample is <c>waits</c> null with <c>no_samples</c>, never an empty list, which would read as
-    /// "this statement never waited".
+    /// #12055: one statement's row of the drill-down. The sampled read and its ordering live in <see cref="DarlingPgWaitSamplingReader"/> so the desktop Viewer
+    /// reads the same answer (#12201). No sample is <c>waits</c> null with a status that says why, never an empty list, which would read as "this statement never waited".
     /// </summary>
     internal static (object? Waits, long? Samples, string Status) ShapeStatementWaits(StatementWaitsRead read, long queryId)
     {
-        if (read.Status == "unreadable")
+        var summary = read.For(queryId);
+        if (summary.Samples is not { } total)
         {
-            return (null, null, "unreadable");
+            return (null, null, summary.Status);
         }
 
-        if (!read.ByQuery.TryGetValue(queryId, out var all) || all.Count == 0)
-        {
-            return (null, null, read.Status == "sampler_off" ? "sampler_off" : "no_samples");
-        }
-
-        long total = all.Sum(w => w.SampleCount);
-        var top = all
-            .OrderByDescending(w => w.SampleCount)
-            .ThenBy(w => w.EventType, StringComparer.Ordinal)
-            .ThenBy(w => w.Event, StringComparer.Ordinal)
-            .Take(TopWaitsPerStatement)
+        var top = summary.Top
             .Select(w => new
             {
                 event_type = w.EventType,

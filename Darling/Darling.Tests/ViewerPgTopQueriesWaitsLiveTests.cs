@@ -1,0 +1,170 @@
+/*
+ * Copyright (c) 2026 Erik Darling, Darling Data LLC
+ *
+ * This file is part of the SQL Server Performance Monitor.
+ *
+ * Licensed under the MIT License. See LICENSE file in the project root for full license information.
+ */
+
+using System;
+using System.Globalization;
+using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
+using Npgsql;
+using PerformanceMonitor.Collectors;
+using PerformanceMonitor.Darling.Service.Mcp;
+using PerformanceMonitor.Darling.Storage;
+using PerformanceMonitor.Darling.Viewer;
+using Xunit;
+
+namespace Darling.Tests;
+
+/// <summary>
+/// #12201: the desktop Viewer's top-queries read carries each statement's top sampled waits, from the read the <c>get_pg_top_queries</c> tool uses (#12055). A statement
+/// the sampler saw reads its events, a statement it did not see reads no samples, and a server where no sampler has recorded reads sampler off: the grid cell says
+/// which, never a blank that reads as "no waits".
+/// </summary>
+[Collection("live-postgres")]
+public sealed class ViewerPgTopQueriesWaitsLiveTests
+{
+    private const int SampledServerId = -853995;
+    private const string SampledServerName = "pg-viewer-waits";
+    private const int OffServerId = -853996;
+    private const string OffServerName = "pg-viewer-waits-off";
+    private const long LockedQueryId = 1401;
+    private const long UnsampledQueryId = 1402;
+
+    private static string? ConnectionString => Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+
+    [Fact]
+    public async Task AStatementTheSamplerSawCarriesItsTopWaitsInTheViewerRow_AndOneItDidNotSeeReadsNoSamples()
+    {
+        var cs = ConnectionString;
+        Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to a Postgres connection string to run the live Viewer waits test.");
+
+        var ct = TestContext.Current.CancellationToken;
+        using var connection = new NpgsqlConnection(cs);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        await DeleteRowsAsync(connection, ct);
+
+        var bodySucceeded = false;
+        try
+        {
+            await RegisterAsync(connection, SampledServerId, SampledServerName, ct);
+            var t0 = LiveClock.NowNotAfterReal().AddMinutes(-30);
+            var t2 = t0.AddMinutes(10);
+            foreach (var id in new[] { LockedQueryId, UnsampledQueryId })
+            {
+                await SeedStatementAsync(connection, ct, SampledServerId, SampledServerName, t0, id, deltaCalls: 0, deltaMs: 0);
+                await SeedStatementAsync(connection, ct, SampledServerId, SampledServerName, t2, id, deltaCalls: 10, deltaMs: 1_000);
+            }
+
+            /* 80 Lock samples, 20 IO and 20 CPU inside the window (the counters are cumulative: the head start of 100 is not the window's). */
+            await SeedWaitAsync(connection, ct, SampledServerId, SampledServerName, t0, "Lock", "relation", LockedQueryId, 100);
+            await SeedWaitAsync(connection, ct, SampledServerId, SampledServerName, t2, "Lock", "relation", LockedQueryId, 180);
+            await SeedWaitAsync(connection, ct, SampledServerId, SampledServerName, t0, "IO", "DataFileRead", LockedQueryId, 0);
+            await SeedWaitAsync(connection, ct, SampledServerId, SampledServerName, t2, "IO", "DataFileRead", LockedQueryId, 20);
+            await SeedWaitAsync(connection, ct, SampledServerId, SampledServerName, t0, "CPU", "Running", LockedQueryId, 0);
+            await SeedWaitAsync(connection, ct, SampledServerId, SampledServerName, t2, "CPU", "Running", LockedQueryId, 20);
+            await DarlingMcpTestData.ExecAsync(connection, ct,
+                "INSERT INTO collector_state (server_id, collector_name, state_key, state_value, updated_at) VALUES ($1, 'pg_wait_sampling', 'instrument', $2, $3)",
+                SampledServerId, PgWaitInstrument.ServiceSampled, DarlingMcpTestData.Naive(t2));
+
+            await using var viewer = new ViewerDataService(cs!);
+            var rows = await viewer.GetPgTopQueriesAsync(SampledServerId, t0.AddMinutes(-5), t2.AddMinutes(5), ct);
+
+            var locked = rows.Single(r => r.QueryId == LockedQueryId);
+            Assert.NotNull(locked.TopWaits);
+            Assert.Equal("ok", locked.TopWaits!.Status);
+            Assert.Equal(120, locked.TopWaits.Samples);
+            Assert.Equal(new[] { "Lock:relation", "IO:DataFileRead", "CPU:Running" }, locked.TopWaits.Top.Select(w => w.EventType + ":" + w.Event).ToArray());
+            Assert.Equal(new[] { 80L, 20L, 20L }, locked.TopWaits.Top.Select(w => w.SampleCount).ToArray());
+
+            string Share(double pct) => pct.ToString("N1", CultureInfo.CurrentCulture) + "%";
+            Assert.Equal($"Lock:relation {Share(66.7)}, IO:DataFileRead {Share(16.7)}, CPU {Share(16.7)}", PgDisplay.Statement(locked).TopWaits);
+
+            var unsampled = rows.Single(r => r.QueryId == UnsampledQueryId);
+            Assert.Equal("no_samples", unsampled.TopWaits!.Status);
+            Assert.Empty(unsampled.TopWaits.Top);
+            Assert.Equal("No samples", PgDisplay.Statement(unsampled).TopWaits);
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(cs!, bodySucceeded, async (cleanup, cleanupCt) => await DeleteRowsAsync(cleanup, cleanupCt));
+        }
+    }
+
+    [Fact]
+    public async Task AServerWhereNoSamplerHasRecorded_ReadsSamplerOffInTheViewerRow_NotABlank()
+    {
+        var cs = ConnectionString;
+        Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to a Postgres connection string to run the live Viewer waits test.");
+
+        var ct = TestContext.Current.CancellationToken;
+        using var connection = new NpgsqlConnection(cs);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        await DeleteRowsAsync(connection, ct);
+
+        var bodySucceeded = false;
+        try
+        {
+            await RegisterAsync(connection, OffServerId, OffServerName, ct);
+            var t0 = LiveClock.NowNotAfterReal().AddMinutes(-30);
+            await SeedStatementAsync(connection, ct, OffServerId, OffServerName, t0, LockedQueryId, deltaCalls: 0, deltaMs: 0);
+            await SeedStatementAsync(connection, ct, OffServerId, OffServerName, t0.AddMinutes(10), LockedQueryId, deltaCalls: 10, deltaMs: 1_000);
+
+            await using var viewer = new ViewerDataService(cs!);
+            var row = Assert.Single(await viewer.GetPgTopQueriesAsync(OffServerId, t0.AddMinutes(-5), t0.AddMinutes(15), ct));
+
+            Assert.NotNull(row.TopWaits);
+            Assert.Equal("sampler_off", row.TopWaits!.Status);
+            Assert.Empty(row.TopWaits.Top);
+            Assert.Equal("Sampler off", PgDisplay.Statement(row).TopWaits);
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(cs!, bodySucceeded, async (cleanup, cleanupCt) => await DeleteRowsAsync(cleanup, cleanupCt));
+        }
+    }
+
+    private static async Task RegisterAsync(NpgsqlConnection connection, int serverId, string serverName, CancellationToken ct)
+    {
+        await DarlingMcpTestData.RegisterServerAsync(connection, serverId, serverName, ct);
+        await DarlingMcpTestData.ExecAsync(connection, ct, "UPDATE servers SET engine_kind = $2 WHERE server_id = $1", serverId, MonitoredEngineKind.Postgres);
+    }
+
+    private static async Task SeedStatementAsync(
+        NpgsqlConnection connection, CancellationToken ct, int serverId, string serverName, DateTime collectionTimeUtc, long queryId, long deltaCalls, long deltaMs) =>
+        await DarlingMcpTestData.ExecAsync(connection, ct, @"
+INSERT INTO pg_statement_stats
+    (collection_id, collection_time, server_id, server_name, queryid, database_id, user_id, toplevel,
+     calls, total_exec_time_ms, max_exec_time_ms, rows_returned, delta_calls, delta_total_exec_time_ms, delta_rows)
+VALUES ($1, $2, $3, $4, $5, 16384, 10, TRUE, 100, 5000, 91.5, 250, $6, $7, 0)",
+            CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(collectionTimeUtc), serverId, serverName, queryId, deltaCalls, deltaMs);
+
+    private static async Task SeedWaitAsync(
+        NpgsqlConnection connection, CancellationToken ct, int serverId, string serverName, DateTime collectionTimeUtc, string eventType, string eventName, long queryId, long sampleCount) =>
+        await DarlingMcpTestData.ExecAsync(connection, ct, @"
+INSERT INTO pg_wait_sampling
+    (collection_id, collection_time, server_id, server_name, event_type, event, query_id, sample_count, profile_period_ms, backend_count, sampled_ms)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 1000, 2, 30000)",
+            CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(collectionTimeUtc), serverId, serverName, eventType, eventName, queryId, sampleCount);
+
+    private static async Task DeleteRowsAsync(NpgsqlConnection connection, CancellationToken ct)
+    {
+        foreach (var id in new[] { SampledServerId, OffServerId })
+        {
+            await DarlingMcpTestData.ExecAsync(connection, ct, "DELETE FROM pg_wait_sampling WHERE server_id = $1", id);
+            await DarlingMcpTestData.ExecAsync(connection, ct, "DELETE FROM collector_state WHERE server_id = $1", id);
+            await DarlingMcpTestData.ExecAsync(connection, ct, "DELETE FROM pg_statement_stats WHERE server_id = $1", id);
+            await DarlingMcpTestData.ExecAsync(connection, ct, "DELETE FROM pg_statement_text WHERE server_id = $1", id);
+            await DarlingMcpTestData.ExecAsync(connection, ct, "DELETE FROM servers WHERE server_id = $1", id);
+            await DarlingMcpTestData.ExecAsync(connection, ct, "DELETE FROM config_monitored_servers WHERE server_id = $1", id);
+        }
+    }
+}

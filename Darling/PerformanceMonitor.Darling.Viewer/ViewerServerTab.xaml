@@ -5172,6 +5172,8 @@
                                     <DataGridTextColumn Header="Total (ms)" Binding="{Binding TotalExecTimeMs}" SortMemberPath="TotalExecTimeMsSort" ElementStyle="{StaticResource NumericCell}" Width="110"/>
                                     <DataGridTextColumn Header="Avg (ms)" Binding="{Binding AvgExecTimeMs}" SortMemberPath="AvgExecTimeMsSort" ElementStyle="{StaticResource NumericCell}" Width="100"/>
                                     <DataGridTextColumn Header="Max (ms)" Binding="{Binding MaxExecTimeMs}" ElementStyle="{StaticResource NumericCell}" Width="100"/>
+                                    <!-- #12201: the statement's top sampled waits, worded as the web grid words them. A ranking in text, so not sortable. -->
+                                    <DataGridTextColumn Header="Top Waits" Binding="{Binding TopWaits}" CanUserSort="False" Width="260"/>
                                     <DataGridTextColumn Header="Rows" Binding="{Binding RowsReturned}" SortMemberPath="RowsReturnedSort" ElementStyle="{StaticResource NumericCell}" Width="100"/>
                                     <DataGridTextColumn Header="Cache Hit %" Binding="{Binding CacheHitPct}" SortMemberPath="CacheHitPctSort" ElementStyle="{StaticResource NumericCell}" Width="110"/>
                                     <DataGridTextColumn Header="Temp Read" Binding="{Binding TempRead}" SortMemberPath="TempReadSort" Width="120"/>

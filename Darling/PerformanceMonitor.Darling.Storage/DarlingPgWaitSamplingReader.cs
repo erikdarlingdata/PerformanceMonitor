@@ -11,6 +11,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
+using Microsoft.Extensions.Logging;
 using Npgsql;
 using PerformanceMonitor.Collectors;
 
@@ -325,6 +326,81 @@ public static class DarlingPgWaitSamplingReader
 
     /// <summary>One (event type, event) of one statement: samples observed in the window, already differenced.</summary>
     public sealed record StatementWait(string? EventType, string? Event, long SampleCount);
+
+    /// <summary>The most events a statement row lists (#12055).</summary>
+    public const int TopWaitsPerStatement = 3;
+
+    /// <summary>
+    /// #12055: the sampler's answer for one page of statements. <see cref="Status"/> is the read's own state: <c>ok</c> (the store was read), <c>sampler_off</c> (it was
+    /// read and no sampler has ever recorded on this server) or <c>unreadable</c> (the read failed). A statement absent from <see cref="ByQuery"/> was not seen in the window.
+    /// </summary>
+    public sealed record StatementWaitsRead(
+        string Status, string? Instrument, IReadOnlyDictionary<long, List<StatementWait>> ByQuery,
+        DateTime? CoveredFromUtc = null, bool PartialWindow = false)
+    {
+        public static StatementWaitsRead Unreadable { get; } = new("unreadable", null, new Dictionary<long, List<StatementWait>>());
+
+        /// <summary>
+        /// #12055: one statement's row of the drill-down, shared by the tool and the Viewer so they cannot disagree. The events with the most samples (ties by name,
+        /// <see cref="TopWaitsPerStatement"/> of them), each with its samples, and the statement's samples of EVERY event, so the shares need not reach 100. No sample is
+        /// an empty <see cref="StatementTopWaits.Top"/> with a status that says why (<c>no_samples</c>, <c>sampler_off</c>, <c>unreadable</c>), never an empty list that would
+        /// read as "this statement never waited".
+        /// </summary>
+        public StatementTopWaits For(long queryId)
+        {
+            if (Status == "unreadable")
+            {
+                return new StatementTopWaits("unreadable", [], null);
+            }
+
+            if (!ByQuery.TryGetValue(queryId, out var all) || all.Count == 0)
+            {
+                return new StatementTopWaits(Status == "sampler_off" ? "sampler_off" : "no_samples", [], null);
+            }
+
+            var top = all
+                .OrderByDescending(w => w.SampleCount)
+                .ThenBy(w => w.EventType, StringComparer.Ordinal)
+                .ThenBy(w => w.Event, StringComparer.Ordinal)
+                .Take(TopWaitsPerStatement)
+                .ToList();
+            return new StatementTopWaits("ok", top, all.Sum(w => w.SampleCount));
+        }
+    }
+
+    /// <summary>#12055: one statement's top waits. <see cref="Samples"/> is the statement's samples of every event (the denominator of each share), null when there is none.</summary>
+    public sealed record StatementTopWaits(string Status, IReadOnlyList<StatementWait> Top, long? Samples);
+
+    /// <summary>
+    /// #12055: reads the page's statements' waits and the instrument that fed them. The drill-down is an addition to the statement list, so a failed read here
+    /// answers <c>unreadable</c> on every row and the list itself still returns (a cancelled read still cancels).
+    /// </summary>
+    public static async Task<StatementWaitsRead> ReadStatementWaitsAsync(
+        NpgsqlDataSource postgres, int serverId, DateTime startUtc, DateTime endUtc, IReadOnlyCollection<long> queryIds,
+        ILogger? logger, CancellationToken cancellationToken = default)
+    {
+        try
+        {
+            var byQuery = await GetStatementWaitsAsync(postgres, serverId, startUtc, endUtc, queryIds, cancellationToken);
+            var instrument = await GetWaitInstrumentAsync(postgres, serverId, cancellationToken);
+            var firstReading = await GetFirstReadingAsync(postgres, serverId, startUtc, endUtc, cancellationToken);
+            /* The sampler is off for this window when it made no collection in it and either never recorded an instrument or last recorded one before the
+               window began. The instrument row is kept forever, so a sampler that ran once and stopped must not read as one that ran and saw nothing of
+               these statements (#12055). Its stamp is refreshed hourly, so a recorded instrument stamped inside the window with no collection means the sampler
+               ran and saw nothing. */
+            var off = firstReading == null && (instrument == null || instrument.RecordedAtUtc < startUtc);
+            /* Collections that begin after the window's start by more than one cadence mean the shares cover part of the window only: the sampler started, or
+               its retention begins, partway through it. The default cadence is used, not the server's own override. */
+            var partial = firstReading != null
+                && firstReading.Value > startUtc.AddMinutes(CollectorScheduleDefaults.All["pg_wait_sampling"].FrequencyMinutes);
+            return new StatementWaitsRead(off ? "sampler_off" : "ok", instrument?.Instrument, byQuery, firstReading, partial);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            logger?.LogWarning(ex, "The sampled waits of the page's statements could not be read");
+            return StatementWaitsRead.Unreadable;
+        }
+    }
 
     /* #12055: the drill-down on get_pg_top_queries asks for the waits of the page's statements only (query_id = ANY($4)), not of the window. Same
        differencing as PgWaitSamplingSql, newest reading after the start edge against the oldest at or after it, whole newest when the counter went
