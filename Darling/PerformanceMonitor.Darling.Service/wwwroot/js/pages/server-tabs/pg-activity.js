@@ -7,7 +7,7 @@
  */
 
 import { fmtMs, el, disclosure, trendSubject } from "../../util.js";
-import { detailColumn, firstSentence, spillWord, cacheWord, rollbackWord, evictionNoteShort } from "../../pg-grid-text.js";
+import { detailColumn, firstSentence, spillWord, cacheWord, rollbackWord, evictionNoteShort, pgTopWaitsHint, pgInsightsNotJoinedLine } from "../../pg-grid-text.js";
 import { plainText } from "../../plain-text.js";
 import { setPanelSignal, getPanelSignal } from "../../panels.js";
 import { codeDisclosure, listCell, pgQueryIdText, fanout, pickerControl } from "./shared.js";
@@ -447,6 +447,12 @@ const PG_WAITS_STATUS_WORDS = {
   unreadable: "Unreadable",
 };
 
+/** #12055: the grid's columns with the Top Waits hint worded by the answer's instrument. */
+export function pgTopQueryColumnsFor(data) {
+  const hint = pgTopWaitsHint(data);
+  return PG_TOP_QUERY_COLUMNS.map((c) => (c.key === "waits" ? { ...c, hint } : c));
+}
+
 /** One sampled wait as "Type:Event". CPU / Running is a sample where the backend was not waiting, so it reads "CPU". */
 function pgWaitLabel(w) {
   if (w.event_type === "CPU") return "CPU";
@@ -561,6 +567,8 @@ export function pgTopQueryPanels(read, server, ctx) {
         viz: "table",
         rowsKey: "queries",
         columns: byStatement ? PG_TOP_FINGERPRINT_COLUMNS : PG_TOP_QUERY_COLUMNS,
+        /* #12055: the Top Waits hint by the answer's instrument, and one line under the grid when Performance Insights holds the window's waits. */
+        ...(byStatement ? {} : { columnsFrom: pgTopQueryColumnsFor, noteBelowFrom: pgInsightsNotJoinedLine }),
         emptyText: "No query statistics in this window.",
         noteKey: "evictions.note",
         noteShort: evictionNoteShort,

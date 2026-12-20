@@ -726,7 +726,7 @@ public partial class ViewerServerTab
         var byStatement = PgTopByStatementCheckBox.IsChecked == true;
         /* #12201: the Top Waits read feeds the per-query grid, which the ticked box hides, so it runs only while that grid is shown. */
         var statementsTask = statementsGatedOff
-            ? Task.FromResult(new List<DarlingPgStatementReader.PgStatementRow>())
+            ? Task.FromResult(new ViewerDataService.PgTopQueriesRead(new List<DarlingPgStatementReader.PgStatementRow>(), null))
             : Timed(timer, "PostgreSQL top queries read", _dataService.GetPgTopQueriesAsync(_server.ServerId, startUtc, endUtc, withWaits: !byStatement));
 
         var fingerprintsTask = byStatement && !statementsGatedOff
@@ -781,8 +781,8 @@ public partial class ViewerServerTab
                 : $"{counts.CapturesWithBlocking:N0} of {counts.CapturesTotal:N0} captures in this window "
                   + $"saw blocking{(chains.Count == 0 && cycles.Count == 0 ? ", and none of them produced a chain or a cycle in view" : "")}.";
 
-        ClientStep(timer, "PostgreSQL top queries grid build", () => PgTopQueriesGrid.ItemsSource = statementsTask.Result.Select(PgDisplay.Statement).ToList());
-        PgStatementsNote.Text = PanelNote("pg_statement_stats", statementsTask.Result.Count,
+        ClientStep(timer, "PostgreSQL top queries grid build", () => PgTopQueriesGrid.ItemsSource = statementsTask.Result.Rows.Select(PgDisplay.Statement).ToList());
+        PgStatementsNote.Text = PanelNote("pg_statement_stats", statementsTask.Result.Rows.Count,
             "No statement accumulated execution time in this window.");
         /* #12050: one of the two grids is drawn. The empty note of the grouped one says why when per-query rows exist and none has a fingerprint. */
         PgTopQueriesGrid.Visibility = byStatement ? Visibility.Collapsed : Visibility.Visible;
@@ -791,7 +791,7 @@ public partial class ViewerServerTab
         {
             var fingerprints = fingerprintsTask.Result;
             ClientStep(timer, "PostgreSQL top statements grid build", () => PgTopFingerprintsGrid.ItemsSource = PgDisplay.StatementFingerprints(fingerprints));
-            if (PgDisplay.StatementFingerprintEmptyNote(fingerprints, statementsTask.Result.Count) is { } emptyNote)
+            if (PgDisplay.StatementFingerprintEmptyNote(fingerprints, statementsTask.Result.Rows.Count) is { } emptyNote)
             {
                 PgStatementsNote.Text = emptyNote;
             }
@@ -805,6 +805,12 @@ public partial class ViewerServerTab
         if (!statementsGatedOff && PgStatementEvictionNote.Build(evictionsTask.Result) is { } evictionNote)
         {
             PgStatementsNote.Text += " " + evictionNote;
+        }
+
+        /* #12055: the per-query grid only, since the grouped one carries no waits. */
+        if (!byStatement && PgDisplay.InsightsNotJoinedNote(statementsTask.Result.Waits) is { } insightsNote)
+        {
+            PgStatementsNote.Text += " " + insightsNote;
         }
 
         ClientStep(timer, "PostgreSQL database stats grid build", () => PgDatabaseStatsGrid.ItemsSource = databasesTask.Result.Select(PgDisplay.Database).ToList());

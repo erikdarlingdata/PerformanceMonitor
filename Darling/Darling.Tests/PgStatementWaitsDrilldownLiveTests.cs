@@ -35,6 +35,10 @@ public sealed class PgStatementWaitsDrilldownLiveTests
     private const string PartialServerName = "pg-statement-waits-partial";
     private const int FullServerId = -853994;
     private const string FullServerName = "pg-statement-waits-full";
+    private const int InsightsServerId = -853997;
+    private const string InsightsServerName = "pg-statement-waits-insights";
+    private const int PermissionsServerId = -853998;
+    private const string PermissionsServerName = "pg-statement-waits-pi-permissions";
     private const long LockedQueryId = 1301;
     private const long ReadingQueryId = 1302;
     private const long UnsampledQueryId = 1303;
@@ -324,6 +328,73 @@ public sealed class PgStatementWaitsDrilldownLiveTests
         }
     }
 
+    /// <summary>
+    /// #12055: an Aurora target with Performance Insights rows in the window. Its rows are keyed by Performance Insights' own statement id, so they never join to a statement row: the
+    /// answer says <c>not_joined</c>, and each statement's waits are the sampler's alone (nothing is added from Performance Insights). A window with no Performance Insights rows and a newest
+    /// run that lacked the grant says <c>permissions</c>.
+    /// </summary>
+    [Fact]
+    public async Task PerformanceInsightsRowsInTheWindow_ReadNotJoined_WithTheSamplersWaitsAlone_AndARefusedGrantReadsPermissions()
+    {
+        var cs = ConnectionString;
+        Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to a Postgres connection string to run the live statement waits test.");
+
+        var ct = TestContext.Current.CancellationToken;
+        using var connection = new NpgsqlConnection(cs);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        await DeleteRowsAsync(connection, ct);
+
+        await using var dataSource = NpgsqlDataSource.Create(cs!);
+        var bodySucceeded = false;
+        try
+        {
+            var t0 = LiveClock.NowNotAfterReal().AddMinutes(-30);
+            var t2 = t0.AddMinutes(10);
+            foreach (var (id, name) in new[] { (InsightsServerId, InsightsServerName), (PermissionsServerId, PermissionsServerName) })
+            {
+                await RegisterAsync(connection, id, name, ct);
+                await SeedStatementAsync(connection, ct, id, name, t0, LockedQueryId, deltaCalls: 0, deltaMs: 0);
+                await SeedStatementAsync(connection, ct, id, name, t2, LockedQueryId, deltaCalls: 10, deltaMs: 1_000);
+                await SeedWaitAsync(connection, ct, t0, "Lock", "relation", LockedQueryId, 100, id, name);
+                await SeedWaitAsync(connection, ct, t2, "Lock", "relation", LockedQueryId, 160, id, name);
+            }
+
+            /* Performance Insights' statement id is its own (db.sql_tokenized.id), a string no queryid equals, and its load in the window is far above the sampler's 60 samples. */
+            await DarlingMcpTestData.ExecAsync(connection, ct,
+                @"INSERT INTO collect.pg_wait_insights
+                      (collection_id, collection_time, server_id, server_name, window_start, window_end, sql_id, sql_text, wait_event_type, wait_event, active_sessions)
+                  VALUES ($1, $2, $3, $4, $5, $6, 'PISTATEMENT01', 'SELECT 1', 'Lock', 'relation', 2.5)",
+                CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(t2), InsightsServerId, InsightsServerName,
+                DarlingMcpTestData.Naive(t2.AddMinutes(-1)), DarlingMcpTestData.Naive(t2));
+            await DarlingMcpTestData.ExecAsync(connection, ct,
+                @"INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected)
+                  VALUES ($1, $2, $3, 'pg_wait_insights', $4, 12, 'PERMISSIONS', 0)",
+                CollectionIdGenerator.Next(), PermissionsServerId, PermissionsServerName, DarlingMcpTestData.Naive(t2));
+
+            var joined = JsonDocument.Parse(await DarlingMcpPgStatementTools.GetPgTopQueries(dataSource, InsightsServerName, 5)).RootElement;
+            Assert.False(joined.TryGetProperty("status", out var joinedStatus) && joinedStatus.GetString() == "error", $"the read threw instead of executing: {joined}");
+            var source = joined.GetProperty("waits_source");
+            Assert.Equal("sampler", source.GetProperty("source").GetString());
+            Assert.Equal("not_joined", source.GetProperty("performance_insights").GetProperty("status").GetString());
+            var row = joined.GetProperty("queries").EnumerateArray().Single();
+            Assert.Equal(60, row.GetProperty("waits_samples").GetInt64());
+            var wait = Assert.Single(row.GetProperty("waits").EnumerateArray());
+            Assert.Equal(60, wait.GetProperty("samples").GetInt64());
+
+            var refused = JsonDocument.Parse(await DarlingMcpPgStatementTools.GetPgTopQueries(dataSource, PermissionsServerName, 5)).RootElement;
+            var refusedInsights = refused.GetProperty("waits_source").GetProperty("performance_insights");
+            Assert.Equal("permissions", refusedInsights.GetProperty("status").GetString());
+            Assert.Contains("pi:DescribeDimensionKeys", refusedInsights.GetProperty("note").GetString());
+            Assert.Equal(60, refused.GetProperty("queries").EnumerateArray().Single().GetProperty("waits_samples").GetInt64());
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(cs!, bodySucceeded, async (cleanup, cleanupCt) => await DeleteRowsAsync(cleanup, cleanupCt));
+        }
+    }
+
     private static async Task RegisterAsync(NpgsqlConnection connection, int serverId, string serverName, CancellationToken ct)
     {
         await DarlingMcpTestData.RegisterServerAsync(connection, serverId, serverName, ct);
@@ -350,8 +421,10 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 1000, 2, 30000)",
 
     private static async Task DeleteRowsAsync(NpgsqlConnection connection, CancellationToken ct)
     {
-        foreach (var id in new[] { ServerId, OffServerId, PartialServerId, FullServerId })
+        foreach (var id in new[] { ServerId, OffServerId, PartialServerId, FullServerId, InsightsServerId, PermissionsServerId })
         {
+            await DarlingMcpTestData.ExecAsync(connection, ct, "DELETE FROM collect.pg_wait_insights WHERE server_id = $1", id);
+            await DarlingMcpTestData.ExecAsync(connection, ct, "DELETE FROM collection_log WHERE server_id = $1", id);
             await DarlingMcpTestData.ExecAsync(connection, ct, "DELETE FROM pg_wait_sampling WHERE server_id = $1", id);
             await DarlingMcpTestData.ExecAsync(connection, ct, "DELETE FROM collector_state WHERE server_id = $1", id);
             await DarlingMcpTestData.ExecAsync(connection, ct, "DELETE FROM pg_statement_stats WHERE server_id = $1", id);
