@@ -450,7 +450,7 @@ public sealed class McpToolGuideHeadsPgTrendCpuTests
     public void CpuUtilizationTail_CorrectsTheAuroraOnlyClaim()
     {
         var served = McpToolGuideTests.Served("get_pg_cpu_utilization");
-        Assert.Contains("Aurora and plain Amazon RDS for PostgreSQL (#12289), when Performance Insights is on. A self-hosted target has no route here and this is not_collected for it", served.Tail!, StringComparison.Ordinal);
+        Assert.Contains("Aurora and plain Amazon RDS for PostgreSQL, when Performance Insights is on. A self-hosted target has no route here and this is not_collected for it", served.Tail!, StringComparison.Ordinal);
         Assert.DoesNotContain("Aurora and RDS only", served.Tail!, StringComparison.Ordinal);
     }
 }

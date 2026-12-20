@@ -49,6 +49,33 @@ public partial class ViewerServerTab
         ProcedureStatsGrid.MouseDoubleClick += ProcedureStatsGrid_MouseDoubleClick;
         QueryStoreGrid.MouseDoubleClick += QueryStoreGrid_MouseDoubleClick;
         QueryStoreRegressionsGrid.MouseDoubleClick += QueryStoreRegressionsGrid_MouseDoubleClick;
+        WirePgQueryDetailDrillDowns();
+    }
+
+    /// <summary>
+    /// #12273: a double-click on a row of a PostgreSQL grid that carries a queryid opens <see cref="PgQueryDetailWindow"/> for that id over the toolbar's
+    /// window. The five grids are Top Query Shapes, Captured Plans, Predicate Stats, Sampled Waits and OS CPU by Query. A row with no statement (id 0)
+    /// or no id opens nothing. Each row maps its id through <see cref="PgQueryDetailSections.KeyFor(string?)"/>, which keeps it as the text of an int64.
+    /// </summary>
+    private void WirePgQueryDetailDrillDowns()
+    {
+        PgTopQueriesGrid.MouseDoubleClick += (s, e) => OpenPgQueryDetail(e, PgQueryDetailSections.KeyFor((PgTopQueriesGrid.SelectedItem as PgDisplay.StatementRow)?.QueryId));
+        PgCapturedPlansGrid.MouseDoubleClick += (s, e) => OpenPgQueryDetail(e, PgQueryDetailSections.KeyFor((PgCapturedPlansGrid.SelectedItem as PgDisplay.CapturedPlanRow)?.QueryId));
+        PgPredicateStatsGrid.MouseDoubleClick += (s, e) => OpenPgQueryDetail(e, PgQueryDetailSections.KeyFor((PgPredicateStatsGrid.SelectedItem as PgDisplay.PredicateStatRow)?.QueryId));
+        PgWaitSamplingGrid.MouseDoubleClick += (s, e) => OpenPgQueryDetail(e, PgQueryDetailSections.KeyFor((PgWaitSamplingGrid.SelectedItem as PgDisplay.WaitSamplingRow)?.QueryId));
+        PgKernelStatsGrid.MouseDoubleClick += (s, e) => OpenPgQueryDetail(e, PgQueryDetailSections.KeyFor((PgKernelStatsGrid.SelectedItem as PgDisplay.KernelStatRow)?.QueryId));
+    }
+
+    private void OpenPgQueryDetail(MouseButtonEventArgs e, string? queryId)
+    {
+        if (!DataGridRowHit.IsOnRow(e.OriginalSource) || queryId is null) return;
+
+        var (startUtc, endUtc) = GetWindowUtc();
+        var window = new PgQueryDetailWindow(_dataService, _server, queryId, startUtc, endUtc)
+        {
+            Owner = Window.GetWindow(this),
+        };
+        window.ShowDialog();
     }
 
     /// <summary>Maps a Top-Queries grid row to its history-window key, or null when the row can't open one

@@ -56,10 +56,15 @@ public static class MonitoredEngineKind
     /// Aurora-only panels needs to know it from the fleet payload without a second round-trip.</summary>
     public const string AuroraPostgres = "aurora-postgres";
 
+    /// <summary>Azure Database for PostgreSQL (flexible server), probed at connect from the <c>azure.extensions</c> setting (#12297). A separate
+    /// token for the reason <see cref="AuroraPostgres"/> is one: the collectors gate on it (the server log is not readable through SQL there), and
+    /// the read surfaces know it from the registry without a second round-trip. It rides the existing text column, so it needs no store rung.</summary>
+    public const string AzurePostgres = "azure-postgres";
+
     /// <summary>Every token the store may hold, for the tests that hold the vocabulary to the writers and
     /// for anything that wants to enumerate rather than switch. NULL — "not known" — is deliberately absent:
     /// it is the absence of a token, not one of them.</summary>
-    public static readonly IReadOnlyList<string> All = new[] { SqlServer, Postgres, AuroraPostgres };
+    public static readonly IReadOnlyList<string> All = new[] { SqlServer, Postgres, AuroraPostgres, AzurePostgres };
 
     /// <summary>
     /// The token for a live target, from the facts the connector probed. Total: every
@@ -71,7 +76,7 @@ public static class MonitoredEngineKind
     {
         ArgumentNullException.ThrowIfNull(target);
 
-        return For(target.Engine, target.IsAurora);
+        return For(target.Engine, target.IsAurora, target.IsAzurePostgres);
     }
 
     /// <summary>
@@ -81,12 +86,12 @@ public static class MonitoredEngineKind
     /// Aurora-versus-stock decision is made in exactly one place; a second copy of it beside a probe reader
     /// is how a surface ends up disagreeing with the registry about the same server.
     /// </summary>
-    public static string For(CollectorTargetEngine engine, bool isAurora) => engine switch
+    public static string For(CollectorTargetEngine engine, bool isAurora, bool isAzurePostgres = false) => engine switch
     {
         /* Aurora-ness is a PostgreSQL fact only; the SQL Server side has no such flavour split (RDS for
            SQL Server runs the same T-SQL against the same DMVs, which is why it rides on
            CollectorTargetInfo.IsAwsRds and not on this axis). */
-        CollectorTargetEngine.PostgreSql => isAurora ? AuroraPostgres : Postgres,
+        CollectorTargetEngine.PostgreSql => isAurora ? AuroraPostgres : isAzurePostgres ? AzurePostgres : Postgres,
         _ => SqlServer,
     };
 
@@ -98,7 +103,7 @@ public static class MonitoredEngineKind
     public static CollectorTargetEngine? EngineOf(string? engineKind) => Normalize(engineKind) switch
     {
         SqlServer => CollectorTargetEngine.SqlServer,
-        Postgres or AuroraPostgres => CollectorTargetEngine.PostgreSql,
+        Postgres or AuroraPostgres or AzurePostgres => CollectorTargetEngine.PostgreSql,
         _ => null,
     };
 
@@ -129,6 +134,10 @@ public static class MonitoredEngineKind
     public static bool IsAurora(string? engineKind) =>
         string.Equals(Normalize(engineKind), AuroraPostgres, StringComparison.Ordinal);
 
+    /// <summary>True when the store says this target is Azure Database for PostgreSQL specifically (#12297).</summary>
+    public static bool IsAzurePostgres(string? engineKind) =>
+        string.Equals(Normalize(engineKind), AzurePostgres, StringComparison.Ordinal);
+
     /// <summary>
     /// How the token reads in a sentence an operator sees. The single copy, for the same reason
     /// <see cref="CollectorEngineCapability.DescribeEngineEdition"/> is: two description tables in one repo
@@ -139,6 +148,7 @@ public static class MonitoredEngineKind
         SqlServer => "SQL Server",
         Postgres => "PostgreSQL",
         AuroraPostgres => "Aurora PostgreSQL",
+        AzurePostgres => "Azure Database for PostgreSQL",
         _ => "an unrecognised engine",
     };
 
