@@ -673,7 +673,7 @@ LIMIT 1";
     /// #12333: the Sampled Waits grid's rows, chosen the way the web's <c>get_pg_wait_sampling</c> chooses. Performance Insights is read first and, when its page holds
     /// a row (<see cref="PgDisplay.WaitInsightsAnswers"/>), it answers and the sampler is not read, so the two are never added. Otherwise the sampler answers.
     /// </summary>
-    public async Task<PgDisplay.WaitSamplingGridView> GetPgWaitSamplingGridAsync(
+    internal async Task<PgDisplay.WaitSamplingGridView> GetPgWaitSamplingGridAsync(
         int serverId, DateTime startUtc, DateTime endUtc, int limit, CancellationToken cancellationToken = default)
     {
         var insights = await DarlingPgWaitSamplingReader.GetPgWaitInsightsPageAsync(_dataSource, serverId, startUtc, endUtc, limit, cancellationToken);
