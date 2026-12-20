@@ -670,6 +670,20 @@ LIMIT 1";
         DarlingPgWaitSamplingReader.GetPgWaitSamplingAsync(_dataSource, serverId, startUtc, endUtc, limit, cancellationToken);
 
     /// <summary>
+    /// #12333: the Sampled Waits grid's rows, chosen the way the web's <c>get_pg_wait_sampling</c> chooses. Performance Insights is read first and, when its page holds
+    /// a row (<see cref="PgDisplay.WaitInsightsAnswers"/>), it answers and the sampler is not read, so the two are never added. Otherwise the sampler answers.
+    /// </summary>
+    internal async Task<PgDisplay.WaitSamplingGridView> GetPgWaitSamplingGridAsync(
+        int serverId, DateTime startUtc, DateTime endUtc, int limit, CancellationToken cancellationToken = default)
+    {
+        var insights = await DarlingPgWaitSamplingReader.GetPgWaitInsightsPageAsync(_dataSource, serverId, startUtc, endUtc, limit, cancellationToken);
+        var sampler = PgDisplay.WaitInsightsAnswers(insights)
+            ? []
+            : await GetPgWaitSamplingAsync(serverId, startUtc, endUtc, limit, cancellationToken);
+        return PgDisplay.WaitSamplingGridFor(insights, sampler);
+    }
+
+    /// <summary>
     /// #12273: everything the store knows about one queryid in the window, the read the MCP tool <c>get_pg_query_detail</c> answers from. The id is the text
     /// of a 64-bit integer (a negative 19-digit id included) and is parsed here, never passed through a double. The gate (#12320) is the viewer's copy of the
     /// tool's, so a part with no row reads <c>not_collected</c>, <c>precondition</c>, <c>empty</c> or <c>unavailable</c> and never an all-clear for a collector
