@@ -423,6 +423,9 @@ public sealed class PgDiskUsageLiveTests
         const string newerByTime = "0000000100000000000000F0.00000028.backup";
         const string newerByName = "0000000100000000000000F1.00000060.backup";
         var walDirectory = Path.Combine(dataDirectory!, "pg_wal");
+        /* #12280: the files are given their times, and removed, by this process, so the test needs pg_wal on its own file system. It is skipped before the server writes anything, because a
+           file COPY left in a pg_wal this process cannot reach would stay there for every later class on that cluster. */
+        SkipUnlessThisProcessCanWriteTo(walDirectory, "the server's pg_wal");
         var newerTime = DateTime.UtcNow.AddMinutes(-5);
         var files = new[] { newerByTime, newerByName };
         try
@@ -477,7 +480,11 @@ public sealed class PgDiskUsageLiveTests
         /* The directory sits beside the data directory: the server is surely on that volume, and a tablespace on another volume (a temp folder) was not sizeable on every host. */
         var dataDirectory = (string)(await ScalarAsync(connection, "SELECT current_setting('data_directory')", ct))!;
         var parent = Path.GetDirectoryName(dataDirectory.TrimEnd('/', '\\'));
-        Assert.SkipWhen(string.IsNullOrEmpty(parent) || !Directory.Exists(parent), "The server's data directory is not on a path this test can reach, so it cannot make a tablespace directory for it.");
+        Assert.SkipWhen(string.IsNullOrEmpty(parent), "The server's data directory has no parent this test can name, so it cannot make a tablespace directory for it.");
+        /* #12280: the parent can exist on the test host while the data directory is a path inside the server's container (the host's own /var/lib/postgresql, owned by another user), so the
+           data directory itself must be visible, and the parent writable, before this process makes a directory the server is told to use. */
+        Assert.SkipWhen(!Directory.Exists(dataDirectory), $"The server's data directory '{dataDirectory}' is not on this test process's file system (the server runs in a container or on another host), so it cannot make a tablespace directory for it.");
+        SkipUnlessThisProcessCanWriteTo(parent!, "the directory beside the server's data directory");
 
         /* A tablespace is cluster-wide: one a failed run left behind would break every later sizing read, so it goes first. */
         await DropTestTablespacesAsync(scratch.ConnectionString);
@@ -529,6 +536,26 @@ public sealed class PgDiskUsageLiveTests
         {
             await DropTestTablespacesAsync(scratch.ConnectionString);
             Directory.Delete(directory, recursive: true);
+        }
+    }
+
+    /// <summary>
+    /// #12280: skips the test, with the reason, when <paramref name="directory"/> is not a directory this process can create a file in. Two tests here put a file in, or beside, the server's data
+    /// directory from the test process, which holds when the server is a local process of the same user (the Windows test cluster) and not when the server is a container: there the path the
+    /// server reports is inside the container, absent from the test host, or present and owned by another user.
+    /// </summary>
+    private static void SkipUnlessThisProcessCanWriteTo(string directory, string what)
+    {
+        Assert.SkipWhen(!Directory.Exists(directory), $"{what} ('{directory}') is not on this test process's file system (the server runs in a container or on another host).");
+        var probe = Path.Combine(directory, "pm12280_probe_" + Guid.NewGuid().ToString("N")[..8]);
+        try
+        {
+            File.WriteAllBytes(probe, Array.Empty<byte>());
+            File.Delete(probe);
+        }
+        catch (Exception ex) when (ex is UnauthorizedAccessException or IOException)
+        {
+            Assert.Skip($"{what} ('{directory}') cannot be written by this test process ({ex.GetType().Name}: {ex.Message}), so a file the server and this process share cannot be made there.");
         }
     }
 
