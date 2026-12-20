@@ -98,7 +98,7 @@ public sealed class DarlingMcpPgStatementTools
 
         /* A range reads from its own start; a trailing window from its end back. hoursBack is the whole hours the window covers, which the answer's hours_back
            and the retention gates below read. */
-        var windowStart = windowEnd.AddHours(-(hours_back ?? 24));
+        var windowStart = isRange ? rangeStart : windowEnd.AddHours(-(hours_back ?? 24));
         var hoursBack = isRange ? (int)Math.Ceiling((windowEnd - windowStart).TotalHours) : hours_back ?? 24;
         validation = McpHelpers.ValidateTop(limit);
         if (validation != null) return validation;
