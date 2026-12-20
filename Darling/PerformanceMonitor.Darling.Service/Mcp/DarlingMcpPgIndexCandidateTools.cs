@@ -58,7 +58,9 @@ public sealed class DarlingMcpPgIndexCandidateTools
     private static double? Round(double? v) => v is { } d ? Math.Round(d, 4) : null;
 
     /// <summary>One source's state: <c>used</c> (it supplied rows), <c>empty</c> (it read clean and found none), <c>not_collected</c>, <c>precondition</c> or <c>unavailable</c>.</summary>
-    internal sealed record SourceResult(string Name, string State, string? Reason, int Rows);
+    /// <param name="CapturedAt">When the rows were captured: the newest <c>pg_index_gaps</c> capture, or the newest predicate row (#12317). Null when the source supplied none.</param>
+    /// <param name="Truncated">True for a source cut at <paramref name="Cap"/> rows: what is built from it covers the busiest rows only.</param>
+    internal sealed record SourceResult(string Name, string State, string? Reason, int Rows, DateTime? CapturedAt = null, bool Truncated = false, int? Cap = null);
 
     [DarlingToolAccess(ToolAccess.Read)]
     [McpServerTool(Name = "get_pg_index_candidates"), Description(
@@ -73,11 +75,16 @@ public sealed class DarlingMcpPgIndexCandidateTools
     public static async Task<string> GetPgIndexCandidates(
         NpgsqlDataSource postgres,
         [Description("Server name or display name.")] string? server_name = null,
-        [Description("Hours of captures ending at as_of (default 48). The newest row of each predicate, and the newest foreign key capture, in the window are read.")] int hours_back = DefaultHoursBack,
+        [Description("Hours of captures ending at as_of (default 48). The newest row of each predicate, the newest foreign key capture and the newest index usage capture of each table, in the window, are read.")] int hours_back = DefaultHoursBack,
         [Description("Limit to one database. Omit for all databases.")] string? database_name = null,
-        [Description("Maximum candidates to list. Default 25, most 100. The summary counts every candidate.")] int limit = DefaultListed,
+        [Description("Maximum candidates to list. Default 25, most 100. The summary counts every candidate built from the rows read, which are the busiest predicate rows only when summary.predicates_truncated is true.")] int limit = DefaultListed,
         [Description(McpHelpers.AsOfDescription)] string? as_of = null,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default) =>
+        GetPgIndexCandidatesCore(postgres, server_name, hours_back, database_name, limit, as_of, DarlingPgIndexCandidateReader.MaxPredicates, cancellationToken);
+
+    /// <summary>The tool body, with the predicate cap a parameter so a test can reach it with a few rows (#12317).</summary>
+    internal static async Task<string> GetPgIndexCandidatesCore(
+        NpgsqlDataSource postgres, string? server_name, int hours_back, string? database_name, int limit, string? as_of, int maxPredicates, CancellationToken cancellationToken)
     {
         if (limit < 1 || limit > MaxListed)
             return McpHelpers.Refusal("limit", $"Invalid limit value '{limit}'. Must be 1-{MaxListed}.");
@@ -96,11 +103,18 @@ public sealed class DarlingMcpPgIndexCandidateTools
 
             /* Source 1: pg_qualstats. A read that throws is "unavailable" and never an empty source. */
             List<DarlingPgIndexCandidateReader.QualstatsRow> qualstats = [];
+            var predicatesTruncated = false;
             try
             {
-                qualstats = await DarlingPgIndexCandidateReader.ReadQualstatsAsync(postgres, resolved.ServerId, start, windowEnd, database_name, cancellationToken);
+                var read = await DarlingPgIndexCandidateReader.ReadQualstatsAsync(postgres, resolved.ServerId, start, windowEnd, database_name, maxPredicates, cancellationToken);
+                qualstats = read.Rows;
+                predicatesTruncated = read.Truncated;
+                /* A read cut at the cap says so: every count built from it is the busiest predicates' count, not the population's (#12317). */
                 sources.Add(qualstats.Count > 0
-                    ? new SourceResult(PgIndexCandidates.SourceQualstats, SourceOk, null, qualstats.Count)
+                    ? new SourceResult(
+                        PgIndexCandidates.SourceQualstats, SourceOk,
+                        predicatesTruncated ? $"More than {maxPredicates} predicate rows matched, so the counts cover the busiest {maxPredicates} predicate rows (by rows filtered) and not every predicate." : null,
+                        qualstats.Count, qualstats.Max(q => q.CollectedAt), predicatesTruncated, predicatesTruncated ? maxPredicates : null)
                     : await MissAsync(
                         postgres, resolved, PgIndexCandidates.SourceQualstats, QualstatsCollector,
                         await DarlingEngineCapability.NotCollectedStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "pg_predicate_stats", cancellationToken)
@@ -120,9 +134,9 @@ public sealed class DarlingMcpPgIndexCandidateTools
                 gaps = await DarlingPgIndexGapsReader.ReadAsync(postgres, resolved.ServerId, start, windowEnd, database_name, null, cancellationToken);
                 foreignKeys = gaps.Where(g => g.Kind == PgIndexGapsCollector.KindForeignKey).ToList();
                 sources.Add(foreignKeys.Count > 0
-                    ? new SourceResult(PgIndexCandidates.SourceForeignKey, SourceOk, null, foreignKeys.Count)
+                    ? new SourceResult(PgIndexCandidates.SourceForeignKey, SourceOk, null, foreignKeys.Count, gaps.Max(g => g.CapturedAt))
                     : gaps.Count > 0
-                        ? new SourceResult(PgIndexCandidates.SourceForeignKey, "empty", $"The pg_index_gaps capture of {Format(gaps.Max(g => g.CapturedAt))} lists no foreign key without an index.", 0)
+                        ? new SourceResult(PgIndexCandidates.SourceForeignKey, "empty", $"The pg_index_gaps capture of {Format(gaps.Max(g => g.CapturedAt))} lists no foreign key without an index.", 0, gaps.Max(g => g.CapturedAt))
                         : await MissAsync(
                             postgres, resolved, PgIndexCandidates.SourceForeignKey, CollectorTable,
                             await DarlingEngineCapability.NotCollectedStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "pg_index_gaps", cancellationToken)
@@ -148,7 +162,7 @@ public sealed class DarlingMcpPgIndexCandidateTools
                 try
                 {
                     existing = await DarlingPgIndexCandidateReader.ReadExistingIndexesAsync(
-                        postgres, resolved.ServerId, windowEnd.AddDays(-PgIndexGapsFinding.CounterLookbackDays), windowEnd,
+                        postgres, resolved.ServerId, start, windowEnd,
                         tables.Select(t => ((string?)t.Item1, (string?)t.Item2, (string?)t.Item3)).ToList(), cancellationToken);
                 }
                 catch (Exception ex) when (ex is not OperationCanceledException)
@@ -165,6 +179,9 @@ public sealed class DarlingMcpPgIndexCandidateTools
                     warnings.Add($"The table write counters could not be read ({ex.Message}), so write_cost is null for every candidate.");
                 }
             }
+
+            if (predicatesTruncated)
+                warnings.Add($"The predicate read was cut at {maxPredicates} rows, so summary counts, rows_filtered and filtered_pct cover the busiest {maxPredicates} predicate rows and not every predicate.");
 
             var ranked = PgIndexCandidates.Build(qualstats, foreignKeys, existing, rates);
             var listed = ranked.Take(limit).ToList();
@@ -186,10 +203,11 @@ public sealed class DarlingMcpPgIndexCandidateTools
                 effective_start = notice.EffectiveStart,
                 window_truncated = notice.WindowTruncated,
                 truncation_note = notice.TruncationNote,
-                sources = sources.Select(s => new { name = s.Name, state = s.State, reason = s.Reason, rows = s.Rows }),
+                sources = sources.Select(s => new { name = s.Name, state = s.State, reason = s.Reason, rows = s.Rows, captured_at = Format(s.CapturedAt), truncated = s.Truncated, cap = s.Cap }),
                 warnings,
                 summary = new
                 {
+                    predicates_truncated = predicatesTruncated,
                     candidates = ranked.Count,
                     from_qualstats = ranked.Count(c => c.Sources.Contains(PgIndexCandidates.SourceQualstats)),
                     from_foreign_keys = ranked.Count(c => c.Sources.Contains(PgIndexCandidates.SourceForeignKey)),

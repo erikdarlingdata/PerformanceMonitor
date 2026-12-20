@@ -62,6 +62,16 @@ INSERT INTO pg_index_gaps
 VALUES ($1, $2, $3, $4, 'app', 'public', $5, 'fk_without_index', $6, $6, $7, 'public', 'customers', 20000000, false, false, $8)",
             CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(at), ServerId, ServerName, table, columns, table + "_fk", partitioned);
 
+    private static Task IndexAsync(NpgsqlConnection c, CancellationToken ct, DateTime at, string table, string index, string columns) =>
+        DarlingMcpTestData.ExecAsync(c, ct, @"
+INSERT INTO pg_index_usage_stats
+    (collection_id, collection_time, server_id, server_name, database_name, schema_name, table_name, index_name, index_scans,
+     tuples_read, tuples_fetched, blocks_read, blocks_hit, index_bytes, table_bytes, is_unique, is_primary_key, is_valid, is_ready,
+     is_replica_identity, is_partial, is_expression, supports_constraint, index_method, column_count, index_definition, stats_reset)
+VALUES ($1, $2, $3, $4, 'app', 'public', $5, $6, 5, 0, 0, 0, 0, 1000000, 20000000, false, false, true, true,
+        false, false, false, false, 'btree', 1, 'CREATE INDEX ' || $6 || ' ON public.' || $5 || ' USING btree (' || $7 || ')', NULL)",
+            CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(at), ServerId, ServerName, table, index, columns);
+
     private static Task RunAsync(NpgsqlConnection c, CancellationToken ct, DateTime at, string collector) =>
         DarlingMcpTestData.ExecAsync(c, ct,
             @"INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected)
@@ -137,6 +147,73 @@ VALUES ($1, $2, $3, $4, 'app', 'public', 'orders', 1000000000, 122070, 0, 0, 100
         Assert.True(fk.GetProperty("is_partitioned").GetBoolean());
         Assert.Equal(JsonValueKind.Null, fk.GetProperty("write_cost").ValueKind);
         Assert.Equal("unknown", fk.GetProperty("overlap").GetProperty("kind").GetString());
+
+        /* #12317: a data source says when its rows were captured, the newest foreign key capture and the newest predicate row. */
+        static DateTime At(JsonElement root, string source) =>
+            DateTime.Parse(root.GetProperty("sources").EnumerateArray().Single(s => s.GetProperty("name").GetString() == source).GetProperty("captured_at").GetString()!,
+                null, System.Globalization.DateTimeStyles.RoundtripKind).ToUniversalTime();
+        Assert.Equal(now.AddHours(-3), At(root, "qualstats"));
+        Assert.Equal(now.AddHours(-6), At(root, "fk"));
+        Assert.False(root.GetProperty("summary").GetProperty("predicates_truncated").GetBoolean());
+        Assert.All(root.GetProperty("sources").EnumerateArray(), s => Assert.False(s.GetProperty("truncated").GetBoolean()));
+    }
+
+    [Fact]
+    public async Task APredicateReadCutAtItsCap_SaysSoOnTheSourceTheSummaryAndTheWarnings_AndOneAtTheCapDoesNot()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var (scratch, connection, source) = await OpenAsync(ct);
+        await using var _s = scratch;
+        await using var _c = connection;
+        await using var _d = source;
+
+        var now = DarlingMcpTestData.TruncateToSeconds(DateTime.UtcNow);
+        /* Cap plus one predicate rows: the cap is three here, so four columns of one table. */
+        foreach (var column in new[] { "a", "b", "c", "d" })
+            await PredicateAsync(connection, ct, now.AddHours(-3), "orders", column);
+
+        using var cut = JsonDocument.Parse(await DarlingMcpPgIndexCandidateTools.GetPgIndexCandidatesCore(source, ServerName, 48, null, 25, null, maxPredicates: 3, ct));
+        var qualstats = cut.RootElement.GetProperty("sources").EnumerateArray().Single(s => s.GetProperty("name").GetString() == "qualstats");
+        Assert.Equal("used", qualstats.GetProperty("state").GetString());
+        Assert.True(qualstats.GetProperty("truncated").GetBoolean());
+        Assert.Equal(3, qualstats.GetProperty("cap").GetInt32());
+        Assert.Equal(3, qualstats.GetProperty("rows").GetInt32());
+        Assert.Contains("busiest 3", qualstats.GetProperty("reason").GetString());
+        Assert.True(cut.RootElement.GetProperty("summary").GetProperty("predicates_truncated").GetBoolean());
+        Assert.Equal(3, cut.RootElement.GetProperty("summary").GetProperty("candidates").GetInt32());
+        Assert.Contains(cut.RootElement.GetProperty("warnings").EnumerateArray(), w => w.GetString()!.Contains("busiest 3", StringComparison.Ordinal));
+
+        /* Exactly the cap is the whole set, not a cut one. */
+        using var whole = JsonDocument.Parse(await DarlingMcpPgIndexCandidateTools.GetPgIndexCandidatesCore(source, ServerName, 48, null, 25, null, maxPredicates: 4, ct));
+        Assert.False(whole.RootElement.GetProperty("summary").GetProperty("predicates_truncated").GetBoolean());
+        Assert.Equal(4, whole.RootElement.GetProperty("summary").GetProperty("candidates").GetInt32());
+        Assert.Empty(whole.RootElement.GetProperty("warnings").EnumerateArray());
+    }
+
+    [Fact]
+    public async Task AnIndexAbsentFromTheNewestUsageCaptureOfItsTable_IsNotCountedAsExisting()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var (scratch, connection, source) = await OpenAsync(ct);
+        await using var _s = scratch;
+        await using var _c = connection;
+        await using var _d = source;
+
+        var now = DarlingMcpTestData.TruncateToSeconds(DateTime.UtcNow);
+        await PredicateAsync(connection, ct, now.AddHours(-3), "orders", "customer_id");
+        await PredicateAsync(connection, ct, now.AddHours(-3), "orders", "status", queryId: 8);
+        /* The first capture has an index on customer_id. The newer capture of the same table does not: it was dropped in between. */
+        await IndexAsync(connection, ct, now.AddHours(-30), "orders", "ix_orders_cust", "customer_id");
+        await IndexAsync(connection, ct, now.AddHours(-30), "orders", "ix_orders_status", "status");
+        await IndexAsync(connection, ct, now.AddHours(-2), "orders", "ix_orders_status", "status");
+
+        using var doc = await ReadAsync(source, ct);
+        var candidates = doc.RootElement.GetProperty("candidates").EnumerateArray().ToList();
+        var dropped = candidates.Single(c => c.GetProperty("columns")[0].GetString() == "customer_id");
+        Assert.Equal("none", dropped.GetProperty("overlap").GetProperty("kind").GetString());
+        var kept = candidates.Single(c => c.GetProperty("columns")[0].GetString() == "status");
+        Assert.Equal("same", kept.GetProperty("overlap").GetProperty("kind").GetString());
+        Assert.Equal(1, doc.RootElement.GetProperty("summary").GetProperty("already_served").GetInt32());
     }
 
     [Fact]
