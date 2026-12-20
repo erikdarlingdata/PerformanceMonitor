@@ -517,8 +517,8 @@ def cmd_record(args):
 
 
 def month_paths(names, month):
-    """The paths of `names` (as `git ls-tree --name-only` prints them) that hold `month`: runs/<month>.jsonl first when the branch has
-    it, then every runs/<month>-<DD>.jsonl in name order (#12232)."""
+    """The paths of `names` that hold `month`: runs/<month>.jsonl first when the branch has it, then every runs/<month>-<DD>.jsonl in
+    name order (#12232)."""
     pat = re.compile(r"runs/%s(-[0-9]{2})?\.jsonl" % re.escape(month))
     hits = [n for n in names if pat.fullmatch(n)]
     return sorted(hits, key=lambda n: (n != "runs/%s.jsonl" % month, n))
@@ -530,16 +530,19 @@ def cmd_read(args):
         print("--month is YYYY-MM", file=sys.stderr)
         return 2
     if args.remote.startswith("-"):
-        print("--remote is a remote's name or URL", file=sys.stderr)
+        print("--remote is the name of a remote", file=sys.stderr)
         return 2
     env = auth_env(args.remote)
     ref = "refs/remotes/%s/%s" % (args.remote, BRANCH)
     subprocess.run(["git", "fetch", "-q", args.remote, BRANCH + ":" + ref], check=True, env={**os.environ, **env})
-    ls = subprocess.run(["git", "ls-tree", "--name-only", ref, "runs/"], capture_output=True, text=True, encoding="utf-8")
+    ls = subprocess.run(["git", "ls-tree", ref, "runs/"], capture_output=True, text=True, encoding="utf-8")
     if ls.returncode != 0:
         print("git ls-tree %s failed: %s" % (ref, ls.stderr.strip()[:200]), file=sys.stderr)
         return 1
-    paths = month_paths(ls.stdout.splitlines(), month)
+    # Each line is `<mode> <type> <object>\t<path>`: a regular file is mode 100644 and type blob.
+    entries = [line.partition("\t") for line in ls.stdout.splitlines()]
+    files = [path for info, _, path in entries if info.split()[:2] == ["100644", "blob"]]
+    paths = month_paths(files, month)
     if not paths:
         print("no runs/%s.jsonl and no day file of that month on %s" % (month, ref), file=sys.stderr)
         return 1
@@ -565,7 +568,7 @@ def main(argv):
     r.set_defaults(fn=cmd_record)
     d = sub.add_parser("read")
     d.add_argument("--month", default="")
-    d.add_argument("--remote", default="origin")
+    d.add_argument("--remote", default="origin", help="the name of a remote of this clone")
     d.set_defaults(fn=cmd_read)
     args = ap.parse_args(argv)
     if args.cmd == "record" and not re.fullmatch(r"[\w.-]+/[\w.-]+", args.repo):

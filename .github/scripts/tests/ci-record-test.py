@@ -325,19 +325,25 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
     runs_dir = os.path.join(tmp, "runs")
     os.makedirs(runs_dir)
     classes = {"kind": "classes", "run_id": 1, "attempt": 1, "created_at": "2026-12-09T08:00:00Z", "classes_ran": None, "skipped_artifacts": 0}
-    write_lines(os.path.join(runs_dir, "2026-12.jsonl"), [mk(1, created="2026-12-05T00:00:00Z"), dict(classes, created_at="2026-12-05T00:00:00Z")])
+    month_file = os.path.join(runs_dir, "2026-12.jsonl")
+    write_lines(month_file, [mk(1, created="2026-12-05T00:00:00Z"), dict(classes, created_at="2026-12-05T00:00:00Z")])
+    with open(month_file, "rb") as f:
+        month_before = f.read()
     written = cr.append_lines(tmp, [mk(1, created="2026-12-09T00:00:00Z"), classes, mk(1, attempt=2), mk(1, attempt=2)])
     keys = []
     for fn in sorted(os.listdir(runs_dir)):
         with open(os.path.join(runs_dir, fn), encoding="utf-8") as f:
             keys += [cr.run_key(json.loads(x)) for x in f]
-    check("day files: a key in a month file is not written again, and a key twice in one call is written once",
-          (written, sorted(keys)), (1, [("classes", 1, 1), ("run", 1, 1), ("run", 1, 2)]))
+    with open(month_file, "rb") as f:
+        month_after = f.read()
+    check("day files: a key in a month file is not written again, a key twice in one call is written once, and the new key is in its day file",
+          (written, sorted(keys), month_after == month_before, ids_in(os.path.join(runs_dir, "2026-12-09.jsonl"))),
+          (1, [("classes", 1, 1), ("run", 1, 1), ("run", 1, 2)], True, [1]))
 
 # -- the files the script reads and writes ---------------------------------------------------------------------------------------------
 # A record's day must be a date, and the day file it goes to must be a regular file. runs/ holds day files and month files by name, and
 # any other entry is left alone.
-BAD_DATES = [None, "", "soon", "2026-12", "2026/12/09", "2026-12-0x", "../../x/yyy", "2026-12-09".translate({c: c + 0xFF10 - 48 for c in range(48, 58)})]
+BAD_DATES = [None, "", "soon", "2026-12", "2026/12/09", "2026-12-0x", "20261220T05:00:00Z", "2026-12-09".translate({c: c + 0xFF10 - 48 for c in range(48, 58)})]
 with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
     got = []
     for bad in BAD_DATES:
@@ -457,7 +463,14 @@ def month_print(reader, month, remote="origin"):
             code = cr.cmd_read(argparse.Namespace(month=month, remote=remote))
     finally:
         os.chdir(prev)
-    return code, [json.loads(x)["run_id"] for x in out.getvalue().splitlines()], err.getvalue()
+    # A printed line that is not a JSON record stays as text, so a wrong print shows in the check.
+    ids = []
+    for x in out.getvalue().splitlines():
+        try:
+            ids.append(json.loads(x)["run_id"])
+        except (ValueError, TypeError, KeyError):
+            ids.append(x)
+    return code, ids, err.getvalue()
 
 
 with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
@@ -467,6 +480,7 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
     cr.sync(work, remote)
     seed_month_file(work, "2026-12", [1, 2])
     seed_month_file(work, "2026-11", [3])
+    seed_month_file(work, "2026-09", [20])
     cr.git(work, "add", "runs")
     cr.git(work, "commit", "-q", "-m", "Month files")
     cr.git(work, "push", "-q", "origin", "HEAD:refs/heads/ci-data")
@@ -482,6 +496,7 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
     check("month print: the month file, then the day files of that month, and no other month's", month_print(reader, "2026-12")[:2], (0, [1, 2, 10, 11, 12]))
     check("month print: another month", month_print(reader, "2026-11")[:2], (0, [3, 13]))
     check("month print: a month with day files and no month file", month_print(reader, "2027-01")[:2], (0, [14]))
+    check("month print: a month with a month file and no day file", month_print(reader, "2026-09")[:2], (0, [20]))
     code, ids, err = month_print(reader, "2026-10")
     check("month print: a month the branch holds nothing of prints nothing, says so and fails", (code, ids, "2026-10" in err), (1, [], True))
     # Only YYYY-MM is a month: a year, a day or other text fails and prints no line, though day files of it are on the branch.
@@ -491,7 +506,7 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
         got.append((code != 0, ids))
     check("month print: a month that is not YYYY-MM fails and prints nothing", got, [(True, [])] * 4)
     try:
-        code, ids, err = month_print(reader, "2026-12", remote="--upload-pack=x")
+        code, ids, err = month_print(reader, "2026-12", remote="-x")
         got = (code != 0, ids)
     except subprocess.CalledProcessError:
         got = "ran git"
@@ -511,6 +526,27 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
     finally:
         cr.subprocess.run = orig_run
     check("month print: a tree listing that fails prints nothing and says why", (code, ids, "tree-read-failed" in err), (1, [], True))
+
+    # A folder and a link named like day files of the month are not printed, only the regular files (the link is made in the index, so
+    # this runs on a system that makes no links either).
+    remote_b = os.path.join(tmp, "remote-b.git")
+    sh("git", "init", "-q", "--bare", remote_b)
+    work_b = os.path.join(tmp, "wb")
+    cr.sync(work_b, remote_b)
+    seed_month_file(work_b, "2027-02", [30])
+    write_lines(os.path.join(work_b, "runs", "2027-02-05.jsonl"), [mk(31, created="2027-02-05T00:00:00Z")])
+    os.makedirs(os.path.join(work_b, "runs", "2027-02-03.jsonl"))
+    write_lines(os.path.join(work_b, "runs", "2027-02-03.jsonl", "part"), [mk(32, created="2027-02-03T00:00:00Z")])
+    cr.git(work_b, "add", "runs")
+    link = subprocess.run(["git", "-C", work_b, "hash-object", "-w", "--stdin"], input="elsewhere.jsonl", capture_output=True, text=True,
+                          encoding="utf-8", check=True).stdout.strip()
+    sh("git", "-C", work_b, "update-index", "--add", "--cacheinfo", "120000,%s,runs/2027-02-04.jsonl" % link)
+    cr.git(work_b, "commit", "-q", "-m", "A folder and a link named like day files")
+    cr.git(work_b, "push", "-q", "origin", "HEAD:refs/heads/ci-data")
+    reader_b = os.path.join(tmp, "reader-b")
+    sh("git", "init", "-q", reader_b)
+    sh("git", "-C", reader_b, "remote", "add", "origin", remote_b)
+    check("month print: a folder and a link named like a day file are not printed", month_print(reader_b, "2027-02")[:2], (0, [30, 31]))
 
 # A file that is not a day or month file, and a folder under runs/ (also one named like a day file), are neither read nor written.
 STRAY = {"runs/notes.txt": "not a json line\n", "runs/archive/part": "not a json line\n", "runs/2026-12-31.jsonl/part": "not a json line\n"}
