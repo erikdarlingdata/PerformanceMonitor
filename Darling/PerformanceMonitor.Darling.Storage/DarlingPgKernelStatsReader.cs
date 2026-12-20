@@ -86,7 +86,7 @@ public static class DarlingPgKernelStatsReader
        rows look anything up. The text store is keyed on (server_id, queryid) with that pair as its PRIMARY KEY
        (#2219), so the join is an index lookup per row on every store and cannot multiply a row, including when
        one query id appears under two databases: both rows carry the same text. */
-    public const string PgKernelStatsSql = """
+    private static string BuildPgKernelStatsSql(string rankedCte) => $"""
         WITH newest AS (
             SELECT DISTINCT ON (database_name, query_id)
                    database_name, query_id, exec_user_time_ms, exec_system_time_ms,
@@ -142,6 +142,21 @@ public static class DarlingPgKernelStatsReader
                 collection_time
             FROM paired
         ),
+        {rankedCte}
+        SELECT
+            r.database_name, r.query_id, r.user_ms, r.system_ms, r.read_bytes, r.write_bytes,
+            r.major_faults, r.counter_reset, r.collection_time, r.window_total_cpu_ms,
+            t.query_text
+        FROM ranked AS r
+        LEFT JOIN collect.pg_statement_text AS t
+               ON  t.server_id = $1
+               AND t.queryid   = r.query_id
+        ORDER BY r.user_ms + r.system_ms DESC, r.database_name, r.query_id
+        LIMIT $4
+        """;
+
+    /// <summary>The kernel read as it has always run: the window's first <c>$4</c> series by CPU. $1 server_id, $2/$3 window, $4 row cap.</summary>
+    public static readonly string PgKernelStatsSql = BuildPgKernelStatsSql("""
         ranked AS (
             SELECT
                 database_name,
@@ -158,17 +173,45 @@ public static class DarlingPgKernelStatsReader
             ORDER BY user_ms + system_ms DESC, database_name, query_id
             LIMIT $4
         )
-        SELECT
-            r.database_name, r.query_id, r.user_ms, r.system_ms, r.read_bytes, r.write_bytes,
-            r.major_faults, r.counter_reset, r.collection_time, r.window_total_cpu_ms,
-            t.query_text
-        FROM ranked AS r
-        LEFT JOIN collect.pg_statement_text AS t
-               ON  t.server_id = $1
-               AND t.queryid   = r.query_id
-        ORDER BY r.user_ms + r.system_ms DESC, r.database_name, r.query_id
-        LIMIT $4
-        """;
+        """);
+
+    /// <summary>
+    /// #12273: the same read pinned to one queryid in <c>$5</c>, one row per database that ran it. The pin sits after the window
+    /// aggregate and before the cap, so the id is returned even when it ranks below <c>$4</c> and <c>window_total_cpu_ms</c> stays the
+    /// whole window's CPU. Its own statement so the unpinned read keeps its plan.
+    /// </summary>
+    public static readonly string PgKernelStatsPinnedSql = BuildPgKernelStatsSql("""
+        ranked AS (
+            SELECT
+                database_name,
+                query_id,
+                user_ms,
+                system_ms,
+                read_bytes,
+                write_bytes,
+                major_faults,
+                counter_reset,
+                collection_time,
+                window_total_cpu_ms
+            FROM (
+                SELECT
+                    database_name,
+                    query_id,
+                    user_ms,
+                    system_ms,
+                    read_bytes,
+                    write_bytes,
+                    major_faults,
+                    counter_reset,
+                    collection_time,
+                    SUM(user_ms + system_ms) OVER () AS window_total_cpu_ms
+                FROM differenced
+            ) AS windowed
+            WHERE query_id = $5
+            ORDER BY user_ms + system_ms DESC, database_name, query_id
+            LIMIT $4
+        )
+        """);
 
     /// <summary>The rows alone — the WPF Viewer's grid, which has no column for the window total.</summary>
     public static async Task<List<PgKernelStatRow>> GetPgKernelStatsAsync(
@@ -180,15 +223,25 @@ public static class DarlingPgKernelStatsReader
     /// The paged read: <paramref name="limit"/> rows, most CPU first, and the whole window's CPU beside them.
     /// The MCP tool asks for <c>limit + 1</c> so it can OBSERVE truncation rather than infer it.
     /// </summary>
+    public static Task<PgKernelStatsPage> GetPgKernelStatsPageAsync(
+        NpgsqlDataSource postgres, int serverId, DateTime startUtc, DateTime endUtc, int limit,
+        CancellationToken cancellationToken = default) =>
+        GetPgKernelStatsPageAsync(postgres, serverId, startUtc, endUtc, limit, queryId: null, cancellationToken);
+
+    /// <summary>
+    /// #12273: the paged read pinned to <paramref name="queryId"/> (null reads exactly what the overload above reads). A pinned read
+    /// returns that id, one row per database that ran it, even when it ranks below <paramref name="limit"/>, and the page total stays
+    /// the whole window's CPU.
+    /// </summary>
     public static async Task<PgKernelStatsPage> GetPgKernelStatsPageAsync(
         NpgsqlDataSource postgres, int serverId, DateTime startUtc, DateTime endUtc, int limit,
-        CancellationToken cancellationToken = default)
+        long? queryId, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(postgres);
 
         var rows = new List<PgKernelStatRow>();
         double windowTotalCpuMs = 0;
-        await using var command = postgres.CreateCommand(PgKernelStatsSql);
+        await using var command = postgres.CreateCommand(queryId is null ? PgKernelStatsSql : PgKernelStatsPinnedSql);
         command.CommandTimeout = StorageCommandDeadlines.McpReadSeconds;
         command.Parameters.AddWithValue(serverId);
         /* SpecifyKind(Unspecified) at the BIND — see any sibling reader: Npgsql infers timestamptz from
@@ -197,6 +250,8 @@ public static class DarlingPgKernelStatsReader
         command.Parameters.AddWithValue(DateTime.SpecifyKind(startUtc, DateTimeKind.Unspecified));
         command.Parameters.AddWithValue(DateTime.SpecifyKind(endUtc, DateTimeKind.Unspecified));
         command.Parameters.AddWithValue(limit);
+        if (queryId is not null)
+            command.Parameters.AddWithValue(queryId.Value);
 
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         while (await reader.ReadAsync(cancellationToken))

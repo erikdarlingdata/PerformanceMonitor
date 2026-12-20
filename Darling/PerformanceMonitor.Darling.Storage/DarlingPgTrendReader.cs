@@ -856,6 +856,148 @@ public static class DarlingPgTrendReader
         return points;
     }
 
+    /// <summary>
+    /// #12273: one bucket of a statement's resource series. <c>TempBlksRead</c>, <c>TempBlksWritten</c> and <c>WalBytes</c> are the
+    /// bucket's differenced increments. <c>WalBytes</c> is null when no row of the bucket carries a WAL counter (a server that does not
+    /// report it), which is not a measured zero. <c>IntervalSeconds</c> is the seconds the differenced intervals cover, summed over the
+    /// bucket's snapshots. <c>CounterResets</c> is how many (series, snapshot) steps were a reset: a credited sample with an earlier row,
+    /// or a measured sample whose counter went backwards.
+    /// </summary>
+    public sealed record PgQueryResourceBucket(
+        DateTime BucketStartUtc,
+        long Rows,
+        long TempBlksRead,
+        long TempBlksWritten,
+        long? WalBytes,
+        double IntervalSeconds,
+        long CounterResets);
+
+    /// <summary>
+    /// #12273: one statement's rows, temp block and WAL increments over time, bucketed. <c>temp_blks_*</c> and <c>wal_bytes</c> are stored
+    /// as cumulative columns, and each series (database, user, toplevel) is read with the increment rule the top queries read applies to
+    /// the same columns (#7909, <c>DarlingPgStatementReader.PgTopQueriesSql</c>, the <c>differenced</c> CTE), so for one id and window the
+    /// two reads agree: a sample whose <c>delta_calls = calls</c> (a first sighting, or a reset the collector could date) is credited its
+    /// cumulative figure, a sample with <c>delta_calls = 0</c> (an interval the collector could not measure) contributes 0, and any other
+    /// sample is <c>GREATEST(x - LAG(x), 0)</c> against its series' previous stored row. The previous row of the first in-window sample
+    /// is looked up to <see cref="DarlingPgStatementReader.SeedLookbackSql"/> before the window (the collector stores a row only for a
+    /// pass with new calls). A counter reset is counted in two cases: a credited sample that has an earlier row in the series (a dated
+    /// reset), and a measured sample on which a counter went backwards, which is clamped to 0 on that counter. A NULL WAL counter has no
+    /// figure, so WAL stays NULL for a bucket where the store holds none. Rows are the stored <c>delta_rows</c> of every in-window sample,
+    /// first sightings included. The sampler's own <c>pg_sleep</c> is out, as in the top queries read (#12088). Series that share a
+    /// snapshot time share its interval, so the interval is the snapshot's MAX, not a sum over series, and it leaves out a step that
+    /// contributed nothing measured (<c>delta_calls = 0</c>, or a counter that went backwards), so a rate over it is not too quiet.
+    /// $1 server_id, $2 queryid, $3/$4 window (naive UTC), $5 the bucket width in minutes.
+    /// </summary>
+    public static readonly string QueryResourceBucketedSql = $"""
+        WITH series AS (
+            SELECT
+                p.collection_time,
+                p.calls,
+                p.delta_calls,
+                p.delta_rows,
+                p.temp_blks_read,
+                p.temp_blks_written,
+                p.wal_bytes,
+                LAG(p.collection_time)    OVER w AS prev_time,
+                LAG(p.temp_blks_read)     OVER w AS prev_temp_read,
+                LAG(p.temp_blks_written)  OVER w AS prev_temp_written,
+                LAG(p.wal_bytes)          OVER w AS prev_wal
+            FROM pg_statement_stats AS p
+            WHERE p.server_id = $1
+            AND   p.queryid = $2
+            AND   p.collection_time >= CAST($3 AS timestamp) - {DarlingPgStatementReader.SeedLookbackSql}
+            AND   p.collection_time <= $4
+            AND   {PerformanceMonitor.Collectors.PgWaitSamplingCollector.NotSamplerSleepOnStats("p")}
+            WINDOW w AS (PARTITION BY p.database_id, p.user_id, p.toplevel ORDER BY p.collection_time)
+        ),
+        classified AS (
+            SELECT
+                *,
+                /* #7909, #12273: the classification PgTopQueriesSql makes. A NULL delta_calls is neither, and takes the difference. */
+                coalesce(delta_calls = calls, false)                                   AS is_credit,
+                NOT coalesce(delta_calls = calls, false) AND coalesce(delta_calls = 0, false) AS is_unmeasured
+            FROM series
+            WHERE collection_time > $3
+        ),
+        stepped AS (
+            SELECT
+                collection_time,
+                delta_rows,
+                wal_bytes,
+                extract(epoch FROM (collection_time - prev_time)) AS interval_seconds,
+                is_unmeasured,
+                /* A credited sample with an earlier row in its series is a dated reset. A measured sample whose counter went backwards is a reset the difference clamps. */
+                (is_credit AND prev_time IS NOT NULL)
+                    OR (NOT is_credit AND NOT is_unmeasured
+                        AND (coalesce(temp_blks_read < prev_temp_read, false)
+                          OR coalesce(temp_blks_written < prev_temp_written, false)
+                          OR coalesce(wal_bytes < prev_wal, false)))                    AS is_reset,
+                NOT is_credit AND NOT is_unmeasured
+                    AND (coalesce(temp_blks_read < prev_temp_read, false)
+                      OR coalesce(temp_blks_written < prev_temp_written, false)
+                      OR coalesce(wal_bytes < prev_wal, false))                         AS is_clamped,
+                CASE WHEN is_credit THEN temp_blks_read    WHEN is_unmeasured THEN 0 ELSE GREATEST(temp_blks_read    - prev_temp_read,    0) END AS d_temp_read,
+                CASE WHEN is_credit THEN temp_blks_written WHEN is_unmeasured THEN 0 ELSE GREATEST(temp_blks_written - prev_temp_written, 0) END AS d_temp_written,
+                CASE WHEN is_credit THEN wal_bytes         WHEN is_unmeasured THEN 0 ELSE GREATEST(wal_bytes         - prev_wal,           0) END AS d_wal
+            FROM classified
+        ),
+        per_snapshot AS (
+            SELECT
+                collection_time,
+                SUM(coalesce(delta_rows, 0))                                              AS delta_rows,
+                SUM(coalesce(d_temp_read, 0))                                             AS temp_read,
+                SUM(coalesce(d_temp_written, 0))                                          AS temp_written,
+                CASE WHEN COUNT(wal_bytes) = 0 THEN NULL ELSE SUM(coalesce(d_wal, 0)) END AS wal,
+                MAX(interval_seconds) FILTER (WHERE NOT is_unmeasured AND NOT is_clamped) AS interval_seconds,
+                COUNT(*) FILTER (WHERE is_reset)                                          AS resets
+            FROM stepped
+            GROUP BY collection_time
+        )
+        SELECT
+            GREATEST(date_bin(CAST($5 AS integer) * INTERVAL '1 minute', collection_time, {TrendBucketSql.OriginSql}), $3) AS bucket_start,
+            CAST(SUM(delta_rows) AS bigint)                  AS delta_rows,
+            CAST(SUM(temp_read) AS bigint)                   AS temp_blks_read,
+            CAST(SUM(temp_written) AS bigint)                AS temp_blks_written,
+            CAST(SUM(wal) AS bigint)                         AS wal_bytes,
+            CAST(SUM(interval_seconds) AS double precision)  AS interval_seconds,
+            CAST(SUM(resets) AS bigint)                      AS counter_resets
+        FROM per_snapshot
+        GROUP BY 1
+        ORDER BY 1
+        """;
+
+    /// <summary>Runs <see cref="QueryResourceBucketedSql"/> (#12273): one point per bucket holding a differenced snapshot of the statement.</summary>
+    public static async Task<List<PgQueryResourceBucket>> GetQueryResourceBucketsAsync(
+        NpgsqlDataSource postgres, int serverId, long queryId, DateTime startUtc, DateTime endUtc, int bucketMinutes,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(postgres);
+
+        var points = new List<PgQueryResourceBucket>();
+        await using var command = postgres.CreateCommand(QueryResourceBucketedSql);
+        command.CommandTimeout = StorageCommandDeadlines.McpReadSeconds;
+        command.Parameters.AddWithValue(serverId);
+        command.Parameters.AddWithValue(queryId);
+        /* Kind-Unspecified at the BIND, per the store's naive-UTC discipline (see GetQueryDurationBucketsAsync). */
+        command.Parameters.AddWithValue(DateTime.SpecifyKind(startUtc, DateTimeKind.Unspecified));
+        command.Parameters.AddWithValue(DateTime.SpecifyKind(endUtc, DateTimeKind.Unspecified));
+        command.Parameters.AddWithValue(bucketMinutes);
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            points.Add(new PgQueryResourceBucket(
+                DateTime.SpecifyKind(reader.GetDateTime(0), DateTimeKind.Utc),
+                reader.IsDBNull(1) ? 0 : reader.GetInt64(1),
+                reader.IsDBNull(2) ? 0 : reader.GetInt64(2),
+                reader.IsDBNull(3) ? 0 : reader.GetInt64(3),
+                reader.IsDBNull(4) ? null : reader.GetInt64(4),
+                reader.IsDBNull(5) ? 0 : reader.GetDouble(5),
+                reader.IsDBNull(6) ? 0 : reader.GetInt64(6)));
+        }
+
+        return points;
+    }
+
     public static async Task<List<PgQueryDurationTrendPoint>> GetQueryDurationTrendAsync(
         NpgsqlDataSource postgres, int serverId, long queryId, DateTime startUtc, DateTime endUtc,
         CancellationToken cancellationToken = default)
