@@ -410,7 +410,7 @@ internal static class PgDisplay
         WindowPeakMinMultiXidAgeSort = Raw(row.WindowPeakMinMultiXidAge),
     };
 
-    /// <summary>One line of the Freeze floor tables grid (#12133): a relation that holds a database's oldest unfrozen id.</summary>
+    /// <summary>One line of the Freeze floor tables grid (#12133): one of the 20 oldest relations by unfrozen id across all databases.</summary>
     internal sealed class WraparoundTableRow
     {
         public string DatabaseName { get; init; } = "";

@@ -1366,7 +1366,7 @@ public partial class ViewerServerTab
             "No per-database freeze headroom has been collected in this window.", string.Empty,
             ClearedRows.Wraparound(wraparoundTask.Result.Count - wraparoundCurrent.Count)));
 
-        /* #12133: which relation holds each database's freeze floor, beside the per-database headroom it explains. The collector is hourly, so a window shorter than that can hold no capture. */
+        /* #12133: the 20 oldest relations across all databases, beside the per-database headroom it explains. The collector is hourly, so a window shorter than that can hold no capture. */
         if (PgCollectorIsGatedOff("pg_wraparound_tables"))
         {
             PgWraparoundTablesGrid.ItemsSource = null;
@@ -1381,7 +1381,7 @@ public partial class ViewerServerTab
                 ? PanelNoteParts("pg_wraparound_tables", 0,
                     "No relation was collected for this server in this window.",
                     "No relation was collected for this server in this window. The collector runs once an hour, so a window shorter than that can hold no capture. "
-                    + "It lists the 20 oldest relations of each database, so a database with no relation at all reads the same way.")
+                    + "It lists the 20 oldest relations across all databases, so a database with no relation at all reads the same way.")
                 : new PanelNoteText($"{CountText.Plural(wraparoundTableRows.Count, "relation")} from the newest capture, oldest unfrozen id first"
                   + (temporary == 0 ? "" : $", {temporary} of them temporary (autovacuum cannot clean another session's temporary table, and a crashed session's leftover is the usual cause)")
                   + ". A TOAST relation names the table it belongs to, and vacuuming that table is what freezes it. A blank MultiXID age is a relation with no multixact id.", null));

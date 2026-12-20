@@ -279,7 +279,7 @@ public sealed partial class ViewerDataService
         int serverId, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken = default) =>
         DarlingPgWraparoundReader.GetPgWraparoundAsync(_dataSource, serverId, startUtc, endUtc, includeCleared: true, cancellationToken: cancellationToken);
 
-    /// <summary>Vacuum tab, panel 5 (#12133): the relations that hold each database's freeze floor, from the newest capture in the window, the same read <c>get_pg_wraparound_tables</c> serves.</summary>
+    /// <summary>Vacuum tab, panel 5 (#12133): the 20 oldest relations across all databases (the ones that hold the freeze floors), from the newest capture in the window, the same read <c>get_pg_wraparound_tables</c> serves.</summary>
     public async Task<List<DarlingPgWraparoundTablesReader.PgWraparoundTableRow>> GetPgWraparoundTablesAsync(
         int serverId, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken = default)
     {

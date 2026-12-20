@@ -452,6 +452,7 @@ GROUP BY 1";
             }
             catch (Exception ex) when (!AnalysisAbandon.IsExpected(ex, token))
             {
+                AppLogger.Debug("DuckDbFactCollector", $"Plan regression interval-day note failed for {context.ServerName} (server {context.ServerId}), reads [unknown]: {ex}");
                 intervalNote = " [unknown]";
             }
             PlanRegressionDaysForTests = (daysFromFiles, daysAsIntervals);
