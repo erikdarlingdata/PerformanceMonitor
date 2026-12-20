@@ -431,6 +431,7 @@ public sealed class PgDiskUsageLiveTests
         finally
         {
             await ScalarAsync("RESET ROLE");
+            await ScalarAsync($"DROP OWNED BY {role}");
             await ScalarAsync($"DROP ROLE {role}");
         }
     }
