@@ -269,6 +269,20 @@ public static class PgTargetFactKeys
     /// <summary>#12134: the newest <c>pg_replication_slot_stats</c> sample holds at least <see cref="PgTargetScorer.CapacityHeadroomWarning"/> of <c>max_replication_slots</c>
     /// slots. Same shape as <see cref="WalSenderHeadroom"/>: Value = slots / <c>max_replication_slots</c>, a measured finding with no CONFIG_PG_ prefix.</summary>
     public const string ReplicationSlotHeadroom = "PG_REPLICATION_SLOT_HEADROOM";
+    /// <summary>#12134: the newest <c>pg_database_stats</c> capture holds at least <see cref="PgTargetScorer.CapacityHeadroomWarning"/> of the shared lock table:
+    /// non-fast-path <c>pg_locks</c> rows over <c>max_locks_per_transaction</c> x (<c>max_connections</c> + <c>max_prepared_transactions</c>), the size the documentation gives.
+    /// Past it a statement fails with "out of shared memory". Same shape as <see cref="WalSenderHeadroom"/>: Value = used / limit, <c>Metadata</c> carries <c>used</c>, <c>limit</c>
+    /// and the value of <c>max_locks_per_transaction</c>. Never emitted when the count could not be made (NULL), a setting is missing, or the capture is older than the freshness bound.</summary>
+    public const string LockTableHeadroom = "PG_LOCK_TABLE_HEADROOM";
+    /// <summary>#12134: the newest capture holds at least the warning share of <c>max_worker_processes</c> in background worker rows of <c>pg_stat_activity</c> (parallel workers,
+    /// logical replication workers and extension workers). Past it "could not register background process" is raised. Same shape as <see cref="WalSenderHeadroom"/>.</summary>
+    public const string BackgroundWorkerHeadroom = "PG_BACKGROUND_WORKER_HEADROOM";
+    /// <summary>#12134: the newest capture holds at least the warning share of <c>max_prepared_transactions</c> in <c>pg_prepared_xacts</c> rows. Past it PREPARE TRANSACTION fails with
+    /// "maximum number of prepared transactions reached". Same shape as <see cref="WalSenderHeadroom"/>.</summary>
+    public const string PreparedTransactionHeadroom = "PG_PREPARED_TRANSACTION_HEADROOM";
+    /// <summary>#12134: the oldest prepared transaction of the newest capture is older than <see cref="PgTargetScorer.PreparedTransactionAgeWarningSeconds"/>. A prepared transaction
+    /// survives a restart, pins the xmin horizon and keeps its locks until a COMMIT PREPARED or ROLLBACK PREPARED. Value = its age in seconds, <c>Metadata</c> carries the count.</summary>
+    public const string PreparedTransactionAge = "PG_PREPARED_TRANSACTION_AGE";
     /// <summary>Context facts (value-bearing, base 0) lane 3's saturation fact reads at SCORE time.</summary>
     public const string ConfigMaxConnections = "CONFIG_PG_MAX_CONNECTIONS";
     public const string ConfigSuperuserReserved = "CONFIG_PG_SUPERUSER_RESERVED";

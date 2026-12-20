@@ -113,6 +113,7 @@ public static partial class PgTargetAdvice
                 or PgTargetFactKeys.WalSenderHeadroom or PgTargetFactKeys.ReplicationSlotHeadroom or PgTargetFactKeys.InvalidIndex or PgTargetFactKeys.StandbyStalled
                 or PgTargetFactKeys.StandbyConflicts or PgTargetFactKeys.SyncStandbyMissing
                 or PgTargetFactKeys.DuplicateIndex or PgTargetFactKeys.FkWithoutIndex
+                or PgTargetFactKeys.LockTableHeadroom or PgTargetFactKeys.BackgroundWorkerHeadroom or PgTargetFactKeys.PreparedTransactionHeadroom or PgTargetFactKeys.PreparedTransactionAge
                 => ComposeConfig(rootFactKey, factsByKey),
             _ when rootFactKey.StartsWith(PgTargetFactKeys.ConfigPrefix, StringComparison.Ordinal)
                 => ComposeConfig(rootFactKey, factsByKey),

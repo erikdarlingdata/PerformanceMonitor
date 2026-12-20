@@ -4366,6 +4366,8 @@ END $$;";
         new Migration(PgIndexGapsTable.Version, "pg-index-gaps", PgIndexGapsTable.MigrationSql),
         /* V381 (#12135): three nullable columns on collect.pg_autovacuum_stats for partitioned parent rows (is_partitioned_parent, parent_reltuples, partition_live_tuples), no default and no backfill, a catalog change only. An older build never names them and reads a parent row as an ordinary table with no pending work. */
         new Migration(PgAutovacuumPartitionedParent.Version, "pg-autovacuum-partitioned-parent", PgAutovacuumPartitionedParent.MigrationSql),
+        /* V382 (#12134): four nullable gauge columns, no default and no backfill, on collect.pg_database_stats (lock table entries, background worker slots, prepared transactions and the age of the oldest). No new table. V376 to V381 belong to open pull requests and this number renumbers when they merge. An older build never names the columns and its COPY lists the older ones, so a rollback reads nothing differently. */
+        new Migration(PgCapacityGaugeColumns.Version, "pg-capacity-gauge-columns", PgCapacityGaugeColumns.MigrationSql),
         /* V385 (#12180): collect.darling_store_versions(), the applied rung ids for the Viewer's connect gate. The first rung of the order-free ladder: ids above V375 are unique, ascend in this list and may leave gaps (V377 to V384 belong to open rung PRs). Nothing is scanned and no table is altered. */
         new Migration(PgStoreVersionsFunction.Version, "store-versions-function", PgStoreVersionsFunction.MigrationSql),
     };
@@ -9228,7 +9230,11 @@ CREATE TABLE IF NOT EXISTS collect.pg_database_stats (
     sessions bigint,
     sessions_abandoned bigint,
     sessions_fatal bigint,
-    sessions_killed bigint
+    sessions_killed bigint,
+    lock_table_entries integer,
+    background_worker_count integer,
+    prepared_xact_count integer,
+    oldest_prepared_xact_seconds bigint
 );
 
 CREATE INDEX IF NOT EXISTS idx_pg_database_stats_time
