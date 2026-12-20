@@ -1468,7 +1468,7 @@ export const POSTGRES_TABS = [
        extension is installed, and the panel says so when it is not. The note says it before the reader
        clicks, because one empty grid among three could be read as a fault. */
     note: "The blocking panels cover every PostgreSQL target. Top Query Shapes needs the pg_stat_statements extension (Amazon Aurora uses aurora_stat_statements() instead).",
-    noteInfo: "Top Query Shapes fills wherever pg_stat_statements is installed, and the panel says so when it is not. Amazon Aurora adds I/O source, peak memory and WAL columns that are blank elsewhere. The blocking panels work everywhere, standbys included.",
+    noteInfo: "Top Query Shapes fills wherever pg_stat_statements is installed, and the panel says so when it is not. Amazon Aurora adds I/O source and peak memory columns that are blank elsewhere. The WAL columns are filled wherever pg_stat_statements is 1.8 or later (PostgreSQL 13 and later) and blank on PostgreSQL 12 and older. The blocking panels work everywhere, standbys included.",
     build: (server, ctx) => [
       /* One read, three panels, and the FIRST of them is the denominator. get_pg_blocking is a periodic SAMPLE,
          not an event log: PostgreSQL records nothing unless asked, so "no chains" is ambiguous between a quiet
