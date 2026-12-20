@@ -636,9 +636,12 @@ public sealed class PgWaitInsightsLiveTests
         });
     }
 
-    /// <summary>#12293: an answer whose only statement is the service's own is a successful read of nothing to store: no row is written and the run is not a failure.</summary>
+    /// <summary>
+    /// #12293: an answer whose only statement is the service's own is a successful read of nothing to store: no row is written and the run is not a failure.
+    /// The read for the window then answers from the sampler.
+    /// </summary>
     [Fact]
-    public async Task AnAnswerOfOnlyTheServicesOwnStatement_StoresNoRow_AndTheRunSucceeds()
+    public async Task AnAnswerOfOnlyTheServicesOwnStatement_StoresNoRow_AndTheReadAnswersFromTheSampler()
     {
         var cs = ConnectionString;
         if (string.IsNullOrEmpty(cs))
@@ -657,15 +660,18 @@ public sealed class PgWaitInsightsLiveTests
             Assert.True(outcome.SourceReached);
             Assert.Equal(0, outcome.Rows);
             Assert.Empty(await StoredRowsAsync(connection, ct));
+
+            await SeedSamplerRowsAsync(connection, ct, DateTime.UtcNow);
+            AssertSamplerAnswer(await ToolAsync(postgres, ct));
         });
     }
 
     /// <summary>
-    /// #12293: a window with a successful run and no stored row is one Performance Insights was read for and found nothing of the application's in (the collector stores none of
-    /// the service's own), so the tool answers from Performance Insights with no waits. A window with no run, or only a refused one, keeps the sampler's answer.
+    /// #12293: a window with a successful run and no stored row answers from the sampler, whatever the run log says: a run can make no Performance Insights call at all, and its
+    /// rows can be gone while the log stays. The sampler's rows are on the answer.
     /// </summary>
     [Fact]
-    public async Task AWindowWithASuccessfulRunAndNoRow_AnswersFromPerformanceInsights_AndOneWithNoRunDoesNot()
+    public async Task AWindowWithASuccessfulRunAndNoRow_AnswersFromTheSampler()
     {
         var cs = ConnectionString;
         if (string.IsNullOrEmpty(cs))
@@ -675,26 +681,43 @@ public sealed class PgWaitInsightsLiveTests
 
         await WithStoreAsync(cs, async (postgres, connection, ct) =>
         {
-            var at = DateTime.UtcNow.AddMinutes(-10);
+            var now = DateTime.UtcNow;
+            await SeedRunAsync(connection, ct, now.AddMinutes(-10), "SUCCESS");
+            await SeedSamplerRowsAsync(connection, ct, now);
 
-            async Task<JsonElement> ToolAsync() =>
-                JsonDocument.Parse(await DarlingMcpPgWaitSamplingTools.GetPgWaitSampling(postgres, ServerName, hours_back: 1, limit: 10, cancellationToken: ct)).RootElement;
+            var page = await DarlingPgWaitSamplingReader.GetPgWaitInsightsPageAsync(postgres, ServerId, now.AddHours(-1), now.AddHours(1), 10, ct);
+            Assert.Empty(page.Rows);
+            Assert.False(page.OnlyServiceStatements);
 
-            static bool FromPerformanceInsights(JsonElement json) =>
-                json.TryGetProperty("source", out var source) && source.GetString() == "performance_insights";
-
-            Assert.False(FromPerformanceInsights(await ToolAsync()));
-
-            await SeedRunAsync(connection, ct, at, "PERMISSIONS");
-            Assert.False(FromPerformanceInsights(await ToolAsync()));
-
-            await SeedRunAsync(connection, ct, at, "SUCCESS");
-            var json = await ToolAsync();
-            Assert.True(FromPerformanceInsights(json));
-            Assert.Equal(0, json.GetProperty("waits_returned").GetInt32());
-            Assert.Equal(0, json.GetProperty("waits").GetArrayLength());
-            Assert.Equal(0.0, json.GetProperty("total_session_seconds").GetDouble(), 3);
+            AssertSamplerAnswer(await ToolAsync(postgres, ct));
         });
+    }
+
+    private const long SamplerQueryId = 7001;
+
+    /// <summary>Two cumulative captures of one extension-sampled series (100, then 160) 30 and 10 minutes before <paramref name="now"/>: the window gains 60 samples.</summary>
+    private static async Task SeedSamplerRowsAsync(NpgsqlConnection connection, CancellationToken ct, DateTime now)
+    {
+        foreach (var (at, count) in new[] { (now.AddMinutes(-30), 100L), (now.AddMinutes(-10), 160L) })
+        {
+            await DarlingMcpTestData.ExecAsync(connection, ct,
+                @"INSERT INTO collect.pg_wait_sampling
+                      (collection_id, collection_time, server_id, server_name, event_type, event, query_id, sample_count, profile_period_ms, backend_count)
+                  VALUES ($1, $2, $3, $4, 'IO', 'DataFileRead', $5, $6, 10, 1)",
+                PerformanceMonitor.Collectors.CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(at), ServerId, ServerName, SamplerQueryId, count);
+        }
+    }
+
+    private static async Task<JsonElement> ToolAsync(NpgsqlDataSource postgres, CancellationToken ct) =>
+        JsonDocument.Parse(await DarlingMcpPgWaitSamplingTools.GetPgWaitSampling(postgres, ServerName, hours_back: 1, limit: 10, cancellationToken: ct)).RootElement;
+
+    private static void AssertSamplerAnswer(JsonElement json)
+    {
+        Assert.Equal("sampler", json.GetProperty("source").GetString());
+        var waits = json.GetProperty("waits");
+        Assert.Equal(1, waits.GetArrayLength());
+        Assert.Equal(SamplerQueryId.ToString(System.Globalization.CultureInfo.InvariantCulture), waits[0].GetProperty("queryid").GetString());
+        Assert.Equal(60, waits[0].GetProperty("samples").GetInt64());
     }
 
     /// <summary>One <c>pg_wait_insights</c> run in <c>collection_log</c> at <paramref name="at"/> with the given status and no rows.</summary>
@@ -730,6 +753,7 @@ public sealed class PgWaitInsightsLiveTests
     private static async Task DeleteRowsAsync(NpgsqlConnection connection, CancellationToken ct)
     {
         await DarlingMcpTestData.ExecAsync(connection, ct, "DELETE FROM collect.pg_wait_insights WHERE server_id = $1", ServerId);
+        await DarlingMcpTestData.ExecAsync(connection, ct, "DELETE FROM collect.pg_wait_sampling WHERE server_id = $1", ServerId);
         await DarlingMcpTestData.ExecAsync(connection, ct, "DELETE FROM collection_log WHERE server_id = $1", ServerId);
         await DarlingMcpTestData.ExecAsync(connection, ct, "DELETE FROM collector_state WHERE server_id = $1", ServerId);
         await DarlingMcpTestData.ExecAsync(connection, ct, "DELETE FROM servers WHERE server_id = $1", ServerId);
