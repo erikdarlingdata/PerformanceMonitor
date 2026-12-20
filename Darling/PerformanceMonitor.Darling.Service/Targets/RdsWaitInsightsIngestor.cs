@@ -138,6 +138,7 @@ public sealed class RdsWaitInsightsIngestor
         var store = new RdsStorePhase(StoreClock);
         var described = new RdsCpuIngestor.DescribedPerformanceInsights();
         List<PgWaitInsightsCollector.Row> rows;
+        var ownStatementsLeftOut = 0;
 
         try
         {
@@ -175,7 +176,7 @@ public sealed class RdsWaitInsightsIngestor
 
                 using var pi = _piClientFactory(parsed.Region, role);
                 var response = await pi.DescribeDimensionKeysAsync(BuildRequest(dbiResourceId, start, end), cancellationToken);
-                rows = BuildRows(response, start, end);
+                rows = BuildRows(response, start, end, out ownStatementsLeftOut);
             }
             catch (Exception ex) when (_lookups is not null && ex is not (OperationCanceledException or NpgsqlException))
             {
@@ -224,6 +225,11 @@ public sealed class RdsWaitInsightsIngestor
                 ex.Message, RdsLogUnavailableException.IsAuthorizationRefusal(ex), ex);
         }
 
+        if (ownStatementsLeftOut > 0)
+        {
+            _logger?.LogDebug("Performance Insights waits for {Server}: {Count} of the service's own statement(s) left out of the stored rows.", storageName, ownStatementsLeftOut);
+        }
+
         if (rows.Count == 0)
         {
             return RdsIngestOutcome.Read(0) with { StoreMs = store.ElapsedMs };
@@ -255,8 +261,18 @@ public sealed class RdsWaitInsightsIngestor
     /// is at or after the requested end (AWS's documented contract), so storing it would start the next window past seconds this one never asked for
     /// (#12179 review). The average is Performance Insights' over its aligned window and is read here as the load over the requested one.
     /// </summary>
-    internal static List<PgWaitInsightsCollector.Row> BuildRows(DescribeDimensionKeysResponse response, DateTime requestedStart, DateTime requestedEnd)
+    internal static List<PgWaitInsightsCollector.Row> BuildRows(DescribeDimensionKeysResponse response, DateTime requestedStart, DateTime requestedEnd) =>
+        BuildRows(response, requestedStart, requestedEnd, out _);
+
+    /// <summary>
+    /// The rows of <see cref="BuildRows(DescribeDimensionKeysResponse, DateTime, DateTime)"/>, and in <paramref name="ownStatementsLeftOut"/> how many of the answer's statements were the service's own
+    /// (#12293): the wait sampler's sleep is Performance Insights load but not the application's, so no row is stored for it. A key with no text, or an application's own <c>pg_sleep</c>, is kept.
+    /// The 25 statements are still asked for (the service's ceiling), so a window holding one of the service's own stores at most 24.
+    /// </summary>
+    internal static List<PgWaitInsightsCollector.Row> BuildRows(
+        DescribeDimensionKeysResponse response, DateTime requestedStart, DateTime requestedEnd, out int ownStatementsLeftOut)
     {
+        ownStatementsLeftOut = 0;
         var rows = new List<PgWaitInsightsCollector.Row>();
         var start = requestedStart;
         var end = requestedEnd;
@@ -272,6 +288,14 @@ public sealed class RdsWaitInsightsIngestor
             }
 
             dimensions.TryGetValue(SqlTextDimension, out var sqlText);
+
+            /* #12293: the service's own statement (marker last, trailing white space ignored) is no row. The read applies the same test, in SQL, to rows already stored. */
+            if (PgOwnStatement.IsOwnTrimmed(sqlText))
+            {
+                ownStatementsLeftOut++;
+                continue;
+            }
+
             /* Verbatim, null when absent: a synthetic pi- value is stored as it came and simply never matches a queryid. An empty answer is the same as none. */
             dimensions.TryGetValue(SqlDbIdDimension, out var sqlDbId);
             if (string.IsNullOrEmpty(sqlDbId))

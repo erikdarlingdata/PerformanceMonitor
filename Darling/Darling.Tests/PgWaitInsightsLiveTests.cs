@@ -77,6 +77,27 @@ public sealed class PgWaitInsightsLiveTests
         /// <summary>#12055: the <c>db.sql_tokenized.db_id</c> to answer for a statement id. A statement not listed has none.</summary>
         public Dictionary<string, string> DbIds { get; } = new();
 
+        /// <summary>#12293: the keys to answer with instead of the two default statements. Each is built by <see cref="Statement"/>.</summary>
+        public List<PiModel.DimensionKeyDescription>? Keys { get; set; }
+
+        /// <summary>One answered key: the statement's id, its text (none when null) and its load per partition key.</summary>
+        public PiModel.DimensionKeyDescription Statement(string id, string? text, params double[] load)
+        {
+            var dimensions = new Dictionary<string, string> { ["db.sql_tokenized.id"] = id };
+
+            if (text is not null)
+            {
+                dimensions["db.sql_tokenized.statement"] = text;
+            }
+
+            if (DbIds.TryGetValue(id, out var dbId))
+            {
+                dimensions["db.sql_tokenized.db_id"] = dbId;
+            }
+
+            return new() { Dimensions = dimensions, Partitions = load.ToList(), Total = load.Sum() };
+        }
+
         public override Task<PiModel.DescribeDimensionKeysResponse> DescribeDimensionKeysAsync(
             PiModel.DescribeDimensionKeysRequest request, CancellationToken cancellationToken = default)
         {
@@ -87,15 +108,6 @@ public sealed class PgWaitInsightsLiveTests
                 throw Fault;
             }
 
-            PiModel.DimensionKeyDescription Statement(string id, string text, params double[] load) => new()
-            {
-                Dimensions = new Dictionary<string, string>(DbIds.TryGetValue(id, out var dbId)
-                    ? new Dictionary<string, string> { ["db.sql_tokenized.id"] = id, ["db.sql_tokenized.statement"] = text, ["db.sql_tokenized.db_id"] = dbId }
-                    : new Dictionary<string, string> { ["db.sql_tokenized.id"] = id, ["db.sql_tokenized.statement"] = text }),
-                Partitions = load.ToList(),
-                Total = load.Sum(),
-            };
-
             return Task.FromResult(new PiModel.DescribeDimensionKeysResponse
             {
                 AlignedStartTime = request.StartTime,
@@ -105,7 +117,7 @@ public sealed class PgWaitInsightsLiveTests
                     new PiModel.ResponsePartitionKey { Dimensions = new Dictionary<string, string> { ["db.wait_event.name"] = "DataFileRead", ["db.wait_event.type"] = "IO" } },
                     new PiModel.ResponsePartitionKey { Dimensions = new Dictionary<string, string> { ["db.wait_event.name"] = "CPU", ["db.wait_event.type"] = "CPU" } },
                 },
-                Keys = new List<PiModel.DimensionKeyDescription>
+                Keys = Keys ?? new List<PiModel.DimensionKeyDescription>
                 {
                     Statement("S-1", "SELECT * FROM orders WHERE id = ?", 0.5, 0.25),
                     Statement("S-2", "UPDATE stock SET qty = ? WHERE sku = ?", 0, 1.0),
@@ -493,6 +505,151 @@ public sealed class PgWaitInsightsLiveTests
             Assert.Null(DarlingMcpPgWaitSamplingTools.InsightsNote("SUCCESS"));
         });
     }
+
+    private static async Task<(string SqlId, string SqlText)[]> StoredRowsAsync(NpgsqlConnection connection, CancellationToken ct)
+    {
+        await using var command = new NpgsqlCommand(
+            "SELECT sql_id, sql_text FROM collect.pg_wait_insights WHERE server_id = $1 ORDER BY sql_id", connection);
+        command.Parameters.AddWithValue(ServerId);
+        var found = new List<(string, string)>();
+        await using var reader = await command.ExecuteReaderAsync(ct);
+        while (await reader.ReadAsync(ct))
+        {
+            found.Add((reader.GetString(0), reader.GetString(1)));
+        }
+
+        return found.ToArray();
+    }
+
+    /// <summary>
+    /// #12293: the collector leaves the service's own statement out of what it stores. Of three statements in the answer, the wait sampler's sleep (marker last) is one:
+    /// the other two are stored, and the application's own sleep, which has the same text without the marker, is one of them. The request still asks for 25.
+    /// </summary>
+    [Fact]
+    public async Task TheServicesOwnStatement_IsNotStored_AndAnApplicationsSleepIs()
+    {
+        var cs = ConnectionString;
+        if (string.IsNullOrEmpty(cs))
+        {
+            return;
+        }
+
+        await WithStoreAsync(cs, async (postgres, connection, ct) =>
+        {
+            var t0 = new DateTime(2026, 12, 1, 10, 0, 0, DateTimeKind.Utc);
+            var pi = new StubPi { AlignedEnd = t0 };
+            pi.Keys = new List<PiModel.DimensionKeyDescription>
+            {
+                pi.Statement("S-ORDERS", "SELECT * FROM orders WHERE id = ?", 0.5),
+                pi.Statement("S-SAMPLER", ServiceSleepStatement, 2.0),
+                pi.Statement("S-APP-SLEEP", SleepStatement, 0.25),
+            };
+
+            var outcome = await Ingestor(postgres, new StubRds(), pi, t0).IngestAsync(ServerId, ServerName, InstanceHost, cancellationToken: ct);
+
+            Assert.Equal(RdsWaitInsightsIngestor.TopStatements, Assert.Single(pi.Requests).GroupBy.Limit);
+            Assert.Equal(2, outcome.Rows);
+            var stored = await StoredRowsAsync(connection, ct);
+            Assert.Equal(new[] { "S-APP-SLEEP", "S-ORDERS" }, stored.Select(r => r.SqlId).ToArray());
+            Assert.DoesNotContain(stored, r => PerformanceMonitor.Collectors.PgOwnStatement.IsOwn(r.SqlText));
+        });
+    }
+
+    /// <summary>#12293: white space after the marker does not keep a service statement in, and a key with no statement text is not one, so it is stored.</summary>
+    [Fact]
+    public async Task AMarkerFollowedByWhiteSpace_IsNotStored_AndAKeyWithNoText_IsStored()
+    {
+        var cs = ConnectionString;
+        if (string.IsNullOrEmpty(cs))
+        {
+            return;
+        }
+
+        await WithStoreAsync(cs, async (postgres, connection, ct) =>
+        {
+            var t0 = new DateTime(2026, 12, 1, 10, 0, 0, DateTimeKind.Utc);
+            var pi = new StubPi { AlignedEnd = t0 };
+            pi.Keys = new List<PiModel.DimensionKeyDescription>
+            {
+                pi.Statement("S-ORDERS", "SELECT * FROM orders WHERE id = ?", 0.5),
+                pi.Statement("S-SAMPLER", ServiceSleepStatement + " \r\n\t ", 2.0),
+                pi.Statement("S-NO-TEXT", null, 0.25),
+            };
+
+            var outcome = await Ingestor(postgres, new StubRds(), pi, t0).IngestAsync(ServerId, ServerName, InstanceHost, cancellationToken: ct);
+
+            Assert.Equal(2, outcome.Rows);
+            Assert.Equal(new[] { "S-NO-TEXT", "S-ORDERS" }, (await StoredRowsAsync(connection, ct)).Select(r => r.SqlId).ToArray());
+        });
+    }
+
+    /// <summary>#12293: an answer whose only statement is the service's own is a successful read of nothing to store: no row is written and the run is not a failure.</summary>
+    [Fact]
+    public async Task AnAnswerOfOnlyTheServicesOwnStatement_StoresNoRow_AndTheRunSucceeds()
+    {
+        var cs = ConnectionString;
+        if (string.IsNullOrEmpty(cs))
+        {
+            return;
+        }
+
+        await WithStoreAsync(cs, async (postgres, connection, ct) =>
+        {
+            var t0 = new DateTime(2026, 12, 1, 10, 0, 0, DateTimeKind.Utc);
+            var pi = new StubPi { AlignedEnd = t0 };
+            pi.Keys = new List<PiModel.DimensionKeyDescription> { pi.Statement("S-SAMPLER", ServiceSleepStatement, 2.0, 1.0) };
+
+            var outcome = await Ingestor(postgres, new StubRds(), pi, t0).IngestAsync(ServerId, ServerName, InstanceHost, cancellationToken: ct);
+
+            Assert.True(outcome.SourceReached);
+            Assert.Equal(0, outcome.Rows);
+            Assert.Empty(await StoredRowsAsync(connection, ct));
+        });
+    }
+
+    /// <summary>
+    /// #12293: a window with a successful run and no stored row is one Performance Insights was read for and found nothing of the application's in (the collector stores none of
+    /// the service's own), so the tool answers from Performance Insights with no waits. A window with no run, or only a refused one, keeps the sampler's answer.
+    /// </summary>
+    [Fact]
+    public async Task AWindowWithASuccessfulRunAndNoRow_AnswersFromPerformanceInsights_AndOneWithNoRunDoesNot()
+    {
+        var cs = ConnectionString;
+        if (string.IsNullOrEmpty(cs))
+        {
+            return;
+        }
+
+        await WithStoreAsync(cs, async (postgres, connection, ct) =>
+        {
+            var at = DateTime.UtcNow.AddMinutes(-10);
+
+            async Task<JsonElement> ToolAsync() =>
+                JsonDocument.Parse(await DarlingMcpPgWaitSamplingTools.GetPgWaitSampling(postgres, ServerName, hours_back: 1, limit: 10, cancellationToken: ct)).RootElement;
+
+            static bool FromPerformanceInsights(JsonElement json) =>
+                json.TryGetProperty("source", out var source) && source.GetString() == "performance_insights";
+
+            Assert.False(FromPerformanceInsights(await ToolAsync()));
+
+            await SeedRunAsync(connection, ct, at, "PERMISSIONS");
+            Assert.False(FromPerformanceInsights(await ToolAsync()));
+
+            await SeedRunAsync(connection, ct, at, "SUCCESS");
+            var json = await ToolAsync();
+            Assert.True(FromPerformanceInsights(json));
+            Assert.Equal(0, json.GetProperty("waits_returned").GetInt32());
+            Assert.Equal(0, json.GetProperty("waits").GetArrayLength());
+            Assert.Equal(0.0, json.GetProperty("total_session_seconds").GetDouble(), 3);
+        });
+    }
+
+    /// <summary>One <c>pg_wait_insights</c> run in <c>collection_log</c> at <paramref name="at"/> with the given status and no rows.</summary>
+    private static Task SeedRunAsync(NpgsqlConnection connection, CancellationToken ct, DateTime at, string status) =>
+        DarlingMcpTestData.ExecAsync(connection, ct,
+            @"INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected)
+              VALUES ($1, $2, $3, 'pg_wait_insights', $4, 12, $5, 0)",
+            PerformanceMonitor.Collectors.CollectionIdGenerator.Next(), ServerId, ServerName, DarlingMcpTestData.Naive(at), status);
 
     private static async Task WithStoreAsync(
         string cs, Func<NpgsqlDataSource, NpgsqlConnection, CancellationToken, Task> body)

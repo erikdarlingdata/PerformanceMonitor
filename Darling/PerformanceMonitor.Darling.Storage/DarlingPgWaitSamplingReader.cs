@@ -412,12 +412,37 @@ public static class DarlingPgWaitSamplingReader
         """;
 
     /// <summary>Runs <see cref="InsightsInWindowSql"/>.</summary>
-    public static async Task<bool> HasInsightsRowsAsync(
-        NpgsqlDataSource postgres, int serverId, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken = default)
+    public static Task<bool> HasInsightsRowsAsync(
+        NpgsqlDataSource postgres, int serverId, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken = default) =>
+        ExistsInWindowAsync(postgres, InsightsInWindowSql, serverId, startUtc, endUtc, cancellationToken);
+
+    /// <summary>
+    /// #12293: whether a <c>pg_wait_insights</c> run succeeded in the window (start, end], from <c>collection_log</c>. The collector stores no row for a window whose statements
+    /// are all the service's own, so a successful run with no row means Performance Insights was read and held nothing of the application's. $1 server_id, $2 start, $3 end.
+    /// </summary>
+    public const string InsightsRunInWindowSql = """
+        SELECT EXISTS (
+            SELECT 1
+            FROM collection_log
+            WHERE server_id = $1
+            AND   collector_name = 'pg_wait_insights'
+            AND   status = 'SUCCESS'
+            AND   collection_time > $2
+            AND   collection_time <= $3
+        )
+        """;
+
+    /// <summary>Runs <see cref="InsightsRunInWindowSql"/>.</summary>
+    public static Task<bool> HasInsightsRunAsync(
+        NpgsqlDataSource postgres, int serverId, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken = default) =>
+        ExistsInWindowAsync(postgres, InsightsRunInWindowSql, serverId, startUtc, endUtc, cancellationToken);
+
+    private static async Task<bool> ExistsInWindowAsync(
+        NpgsqlDataSource postgres, string sql, int serverId, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(postgres);
 
-        await using var command = postgres.CreateCommand(InsightsInWindowSql);
+        await using var command = postgres.CreateCommand(sql);
         command.CommandTimeout = StorageCommandDeadlines.McpReadSeconds;
         command.Parameters.AddWithValue(serverId);
         command.Parameters.AddWithValue(DateTime.SpecifyKind(startUtc, DateTimeKind.Unspecified));
@@ -629,7 +654,8 @@ public static class DarlingPgWaitSamplingReader
 
     /// <summary>
     /// The Performance Insights page: the rows, most load first, and the whole window's session-seconds beside them, both without the service's own statements (#12293).
-    /// <see cref="OnlyServiceStatements"/> is true when the window holds Performance Insights rows and every one is the service's own: the page is then empty and Performance Insights still answers.
+    /// <see cref="OnlyServiceStatements"/> is true when the page is empty and Performance Insights was still read for the window: every row it holds is the service's own, or it holds a successful run and no row
+    /// (the collector stores none of the service's own, so a window of only those has no row). Performance Insights then still answers.
     /// </summary>
     public sealed record PgWaitInsightsPage(List<PgWaitInsightsRow> Rows, double WindowTotalSessionSeconds, bool OnlyServiceStatements = false);
 
@@ -652,7 +678,7 @@ public static class DarlingPgWaitSamplingReader
             WHERE server_id = $1
             AND   collection_time > $2
             AND   collection_time <= $3
-            AND   NOT {{PgOwnStatement.IsOwnSql(@"rtrim(sql_text, E' \t\r\n\f')")}}
+            AND   NOT {{PgOwnStatement.IsOwnTrimmedSql("sql_text")}}
             GROUP BY sql_id, sql_text, wait_event_type, wait_event
         )
         SELECT sql_id, sql_text, wait_event_type, wait_event, session_seconds,
@@ -664,7 +690,8 @@ public static class DarlingPgWaitSamplingReader
 
     /// <summary>
     /// Runs <see cref="PgWaitInsightsSql"/>. An empty page with <see cref="PgWaitInsightsPage.OnlyServiceStatements"/> false means Performance Insights wrote nothing in the window.
-    /// An empty page with it true means every row it wrote is the service's own (#12293), which <see cref="HasInsightsRowsAsync"/> says without the filter.
+    /// An empty page with it true means every row it wrote is the service's own, which <see cref="HasInsightsRowsAsync"/> says without the filter, or no row was written
+    /// and <see cref="HasInsightsRunAsync"/> finds a successful run (#12293).
     /// </summary>
     public static async Task<PgWaitInsightsPage> GetPgWaitInsightsPageAsync(
         NpgsqlDataSource postgres, int serverId, DateTime startUtc, DateTime endUtc, int limit,
@@ -693,8 +720,10 @@ public static class DarlingPgWaitSamplingReader
                 reader.IsDBNull(4) ? 0 : reader.GetDouble(4)));
         }
 
-        /* #12293: no row is left, so say whether that is because the window holds none or because every row is the service's own. */
-        var onlyServiceStatements = rows.Count == 0 && await HasInsightsRowsAsync(postgres, serverId, startUtc, endUtc, cancellationToken);
+        /* #12293: no row is left. Performance Insights still answered when the window holds a row (every one the service's own: older windows stored them) or a successful run (the collector stores no row of the service's own). */
+        var onlyServiceStatements = rows.Count == 0
+            && (await HasInsightsRowsAsync(postgres, serverId, startUtc, endUtc, cancellationToken)
+                || await HasInsightsRunAsync(postgres, serverId, startUtc, endUtc, cancellationToken));
         return new PgWaitInsightsPage(rows, total, onlyServiceStatements);
     }
 }
