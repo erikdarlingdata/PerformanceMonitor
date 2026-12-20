@@ -1950,7 +1950,7 @@ public sealed partial class DarlingWorker
     /// store has no counters for the table: the counters are filled on one capture in fifteen, a table the collector skipped has none, and a
     /// database the request did not name has no stored rows to match. Reads only the store, and collects nothing.
     /// </summary>
-    private async Task<List<object?>> ReadWriteCostNotesAsync(
+    internal async Task<List<object?>> ReadWriteCostNotesAsync(
         int serverId, string databaseName, IReadOnlyList<(string Schema, string Table)?> tables, CancellationToken cancellationToken)
     {
         var notes = new List<object?>();
@@ -1976,10 +1976,13 @@ public sealed partial class DarlingWorker
             await using var reader = await command.ExecuteReaderAsync(cancellationToken);
             if (await reader.ReadAsync(cancellationToken))
             {
-                for (var i = 0; i < 4; i++)
+                /* By the SQL's own aliases, not by position (#12330): PgTableCountersSql is shared with the table pages, and a column added to it
+                   would shift every ordinal here without a failure. NULL when no sample in the window carried the counter. */
+                var counters = new[] { "n_tup_ins", "n_tup_upd", "n_tup_del", "n_tup_hot_upd" };
+                for (var i = 0; i < counters.Length; i++)
                 {
-                    /* Columns 7 to 10 (zero-based): n_tup_ins, n_tup_upd, n_tup_del, n_tup_hot_upd (NULL when no sample in the window carried them). */
-                    sums[i] = reader.IsDBNull(7 + i) ? null : reader.GetInt64(7 + i);
+                    var ordinal = reader.GetOrdinal(counters[i]);
+                    sums[i] = reader.IsDBNull(ordinal) ? null : reader.GetInt64(ordinal);
                 }
             }
 

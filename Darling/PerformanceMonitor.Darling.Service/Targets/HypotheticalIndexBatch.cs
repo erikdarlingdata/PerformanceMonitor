@@ -33,8 +33,11 @@ namespace PerformanceMonitor.Darling.Service.Targets;
 /// undo a created index: the reset after each candidate does.</para>
 ///
 /// <para><b>One time budget for the whole batch</b> (<see cref="TimeBudgetSeconds"/>), because the command has one lease and every EXPLAIN may
-/// take up to <see cref="HypotheticalIndexExperiment.StatementTimeoutSeconds"/>. A candidate that cannot start inside it is reported
-/// <c>refused</c> with that reason, not left out.</para>
+/// take up to <see cref="HypotheticalIndexExperiment.StatementTimeoutSeconds"/>. The budget is checked before EVERY statement (each plan
+/// before, the creation, each plan after), not once per candidate: one candidate sends up to eleven statements, and a check per candidate let a
+/// batch run past the lease (#12330). A statement starts only when the time used plus its own client deadline
+/// (<see cref="HypotheticalIndexExperiment.ForwardCommandTimeoutSeconds"/>) stays under the budget. A candidate cut part way is reported
+/// <c>budget</c> with the statements it finished, and a candidate never started is <c>budget</c> too, not left out.</para>
 /// </summary>
 public static class HypotheticalIndexBatch
 {
@@ -51,13 +54,20 @@ public static class HypotheticalIndexBatch
     /// hypopg not installed).</summary>
     public const string Refused = "refused";
 
+    /// <summary>Candidate status: the time budget ran out before the candidate was finished or started (#12330). The statements it did finish
+    /// are listed, and no cost is compared. Check it in a request of its own.</summary>
+    public const string OverBudget = "budget";
+
     /// <summary>
-    /// How long the batch may keep starting work. The command's lease is five minutes without a heartbeat (see
-    /// <see cref="HypotheticalIndexExperiment.ForwardCommandTimeoutSeconds"/>), the open may take 15 s, and the last EXPLAIN started before
-    /// the budget may run <see cref="HypotheticalIndexExperiment.StatementTimeoutSeconds"/> past it, plus the reset. 150 s leaves the rest of
-    /// the lease for those.
+    /// How long the batch may keep starting work. <c>DarlingCommandExecutor.StaleCommandTimeout</c> reclaims the command 300 s after its last
+    /// heartbeat, while it still holds the target connection and a hypothetical index. A statement starts only when the time used plus its
+    /// client deadline (<see cref="HypotheticalIndexExperiment.ForwardCommandTimeoutSeconds"/>, 20 s) stays under this budget, so every
+    /// statement ends inside it. Worst case: 15 s to open the connection, then this budget, then the cleanup after the last statement, where
+    /// the first command that finds the server unresponsive spends its deadline and breaks the connection for the rest: one candidate
+    /// reset (20 s) and the final <c>hypopg_reset()</c> (<see cref="HypotheticalIndexExperiment.ResetCommandTimeoutSeconds"/>, 120 s).
+    /// 15 + 120 + 20 + 120 = 275 s, under the 300 s lease. At 150 s that sum is 305 s, over it.
     /// </summary>
-    public const int TimeBudgetSeconds = 150;
+    public const int TimeBudgetSeconds = 120;
 
     /// <summary>One statement a candidate serves. <paramref name="Text"/> is null when the store holds none for the queryid.</summary>
     public sealed record StatementInput(string QueryId, string? Text);
@@ -77,6 +87,13 @@ public static class HypotheticalIndexBatch
         string? HypotheticalIndexName, IReadOnlyList<StatementLine> Statements);
 
     private readonly record struct Before(double Cost, string? Reason);
+
+    /// <summary>The batch's time budget: whether one more statement may start (#12330).</summary>
+    private sealed class Allowance(TimeProvider clock, long started)
+    {
+        public bool CanStartStatement
+            => clock.GetElapsedTime(started).TotalSeconds + HypotheticalIndexExperiment.ForwardCommandTimeoutSeconds < TimeBudgetSeconds;
+    }
 
     /// <summary>Runs the batch on an OPEN connection that is the hypothetical-index login's. Returns one result per candidate, in order.
     /// <paramref name="clock"/> is the time source of the budget (null for the system clock).</summary>
@@ -105,7 +122,7 @@ public static class HypotheticalIndexBatch
             return candidates.Select(c => Result(c, Refused, c.Problem)).ToList();
         }
 
-        var started = clock.GetTimestamp();
+        var allowance = new Allowance(clock, clock.GetTimestamp());
         var results = new List<CandidateResult>(candidates.Count);
         var beforeByQuery = new Dictionary<string, Before>(StringComparer.Ordinal);
 
@@ -132,15 +149,14 @@ public static class HypotheticalIndexBatch
                     continue;
                 }
 
-                if (clock.GetElapsedTime(started).TotalSeconds >= TimeBudgetSeconds)
+                if (!allowance.CanStartStatement)
                 {
-                    results.Add(Result(candidate, Refused,
-                        $"The batch used its {TimeBudgetSeconds} second budget before this candidate. Check it in a request of its own."));
+                    results.Add(Result(candidate, OverBudget, BudgetReason(0, "before it started")));
                     continue;
                 }
 
                 results.Add(await CheckCandidateAsync(
-                    connection, transaction, hypopgSchema, candidate, beforeByQuery, cancellationToken));
+                    connection, transaction, hypopgSchema, candidate, beforeByQuery, allowance, cancellationToken));
             }
 
             return results;
@@ -175,7 +191,7 @@ public static class HypotheticalIndexBatch
 
     private static async Task<CandidateResult> CheckCandidateAsync(
         NpgsqlConnection connection, NpgsqlTransaction transaction, string hypopgSchema, CandidateInput candidate,
-        Dictionary<string, Before> beforeByQuery, CancellationToken cancellationToken)
+        Dictionary<string, Before> beforeByQuery, Allowance allowance, CancellationToken cancellationToken)
     {
         var lines = new List<StatementLine>();
         var planned = new List<(StatementInput Statement, double Before)>();
@@ -192,6 +208,13 @@ public static class HypotheticalIndexBatch
 
             if (!beforeByQuery.TryGetValue(statement.QueryId, out var before))
             {
+                if (!allowance.CanStartStatement)
+                {
+                    return new CandidateResult(
+                        candidate.CreateStatement, OverBudget, BudgetReason(lines.Count, "while planning the statements today"),
+                        null, null, null, null, Ordered(candidate, lines));
+                }
+
                 var (plan, failure) = await ExplainUnderSavepointAsync(connection, transaction, statement.Text!, cancellationToken);
                 before = failure is null && HypotheticalIndexExperiment.TotalCost(plan) > 0
                     ? new Before(HypotheticalIndexExperiment.TotalCost(plan), null)
@@ -217,6 +240,13 @@ public static class HypotheticalIndexBatch
 
         /* hypopg_create_index under a savepoint: a candidate on a table the login cannot read, or no hypopg at all, is this candidate's
            refusal and not the end of the batch. */
+        if (!allowance.CanStartStatement)
+        {
+            return new CandidateResult(
+                candidate.CreateStatement, OverBudget, BudgetReason(lines.Count, "before the hypothetical index was created"),
+                null, null, null, null, Ordered(candidate, lines));
+        }
+
         string? indexName;
         try
         {
@@ -244,10 +274,17 @@ public static class HypotheticalIndexBatch
         double costAfter = 0;
         var anyUsed = false;
         var comparedAny = false;
+        var cutByBudget = false;
         try
         {
             foreach (var (statement, before) in planned)
             {
+                if (!allowance.CanStartStatement)
+                {
+                    cutByBudget = true;
+                    break;
+                }
+
                 var (plan, failure) = await ExplainUnderSavepointAsync(connection, transaction, statement.Text!, cancellationToken);
                 var after = HypotheticalIndexExperiment.TotalCost(plan);
                 if (failure is not null || after <= 0)
@@ -271,6 +308,14 @@ public static class HypotheticalIndexBatch
             await HypotheticalIndexExperiment.ExecuteAsync(connection, transaction, $"SELECT {hypopgSchema}.hypopg_reset()", CancellationToken.None);
         }
 
+        if (cutByBudget)
+        {
+            /* The costs are left out: a sum over some of the statements is not the saving of the index. */
+            return new CandidateResult(
+                candidate.CreateStatement, OverBudget, BudgetReason(lines.Count, "while planning the statements with the index"),
+                null, null, null, indexName, Ordered(candidate, lines));
+        }
+
         if (!comparedAny)
         {
             return new CandidateResult(
@@ -286,6 +331,10 @@ public static class HypotheticalIndexBatch
                 "The planner did not use this index in any statement, so it would cost write throughput and disk and change none of these plans.",
                 costBefore, costAfter, 0, indexName, Ordered(candidate, lines));
     }
+
+    private static string BudgetReason(int finished, string where)
+        => $"The batch used its {TimeBudgetSeconds} second budget {where} ({finished} statement(s) of this candidate were finished). No saving is reported. "
+            + "Check this candidate in a request of its own.";
 
     /// <summary>The lines in the order the request named the statements: a statement refused before planning, or one that fails to plan, would otherwise come first.</summary>
     private static List<StatementLine> Ordered(CandidateInput candidate, List<StatementLine> lines)
