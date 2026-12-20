@@ -130,4 +130,45 @@ public sealed class ViewerPgIndexCandidateBatchTests
         Assert.Equal("7", line.QueryId);
         Assert.Equal("yes", line.UsesIndex);
     }
+
+    [Fact]
+    public void CandidateGrid_StatementsAndRowsFiltered_HaveNumbersThatSortNine_BeforeTenThousand()
+    {
+        /* #12345 The shown text sorts as text ("9" after "10,000"). The numbers beside it are what the grid's header click sorts on. */
+        var big = Candidate("big", statements: 10_000) with { RowsFiltered = 10_000 };
+        var small = Candidate("small", statements: 9) with { RowsFiltered = 9 };
+        var none = Candidate("fk_only", statements: 0) with { RowsFiltered = null };
+        var selection = new PgIndexCandidateSelection([big, small, none], loginReason: null);
+
+        Assert.True(string.CompareOrdinal(selection.Rows[0].StatementCount, selection.Rows[1].StatementCount) < 0);
+
+        Assert.Equal(["small", "big"], selection.Rows.Where(r => r.StatementCountValue is not null).OrderBy(r => r.StatementCountValue).Select(r => r.Candidate.Table).ToList());
+        Assert.Equal(["small", "big"], selection.Rows.Where(r => r.RowsFilteredValue is not null).OrderBy(r => r.RowsFilteredValue).Select(r => r.Candidate.Table).ToList());
+        Assert.Null(selection.Rows.Single(r => r.Candidate.Table == "fk_only").StatementCountValue);
+        Assert.Null(selection.Rows.Single(r => r.Candidate.Table == "fk_only").RowsFilteredValue);
+    }
+
+    [Fact]
+    public void ResultsGrid_CostBeforeAndAfter_HaveNumbersThatSortNine_BeforeTenThousand()
+    {
+        var json = """
+            {"candidates":[
+              {"create_statement":"big","status":"checked","cost_before":10000.0,"cost_after":10000.0,"saving_pct":1.0,"statements":[
+                 {"queryid":"1","status":"planned","cost_before":10000.0,"cost_after":10000.0,"uses_index":true,"reason":null}]},
+              {"create_statement":"small","status":"checked","cost_before":9.0,"cost_after":9.0,"saving_pct":2.0,"statements":[
+                 {"queryid":"2","status":"planned","cost_before":9.0,"cost_after":9.0,"uses_index":true,"reason":null}]},
+              {"create_statement":"none","status":"unplannable","reason":"no plan","cost_before":null,"cost_after":null,"saving_pct":null,"statements":[]}
+            ]}
+            """;
+
+        var rows = PgIndexCandidateResults.Parse(json);
+
+        Assert.Equal(["small", "big"], rows.Where(r => r.CostBeforeValue is not null).OrderBy(r => r.CostBeforeValue).Select(r => r.CreateStatement).ToList());
+        Assert.Equal(["small", "big"], rows.Where(r => r.CostAfterValue is not null).OrderBy(r => r.CostAfterValue).Select(r => r.CreateStatement).ToList());
+        Assert.Null(rows.Single(r => r.CreateStatement == "none").CostBeforeValue);
+
+        var lines = rows.SelectMany(r => r.Statements).ToList();
+        Assert.Equal(["2", "1"], lines.OrderBy(l => l.CostBeforeValue).Select(l => l.QueryId).ToList());
+        Assert.Equal(["2", "1"], lines.OrderBy(l => l.CostAfterValue).Select(l => l.QueryId).ToList());
+    }
 }

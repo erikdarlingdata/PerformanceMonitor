@@ -58,6 +58,11 @@ public sealed class PgIndexCandidateRow : INotifyPropertyChanged
 
     public string RowsFiltered => Candidate.RowsFiltered is { } r ? r.ToString("N0", CultureInfo.CurrentCulture) : string.Empty;
 
+    /* #12345 The two columns above are formatted text, so a header click would sort them as text (9 above 10,000). The grid's SortMemberPath names these numbers. A blank cell is null and sorts together. */
+    public int? StatementCountValue => Candidate.QueriesServed.Count == 0 ? null : Candidate.QueriesServed.Count;
+
+    public long? RowsFilteredValue => Candidate.RowsFiltered;
+
     public bool IsChecked
     {
         get => _isChecked;
@@ -205,12 +210,14 @@ public sealed class PgIndexCandidateSelection
 }
 
 /// <summary>One statement line under a checked candidate.</summary>
-public sealed record PgIndexCandidateStatementLine(string QueryId, string Status, string CostBefore, string CostAfter, string UsesIndex, string Reason);
+/// <remarks>#12345 CostBeforeValue and CostAfterValue are the numbers behind the two cost texts, for the grid's SortMemberPath. Null where the text is blank.</remarks>
+public sealed record PgIndexCandidateStatementLine(
+    string QueryId, string Status, string CostBefore, string CostAfter, string UsesIndex, string Reason, double? CostBeforeValue, double? CostAfterValue);
 
 /// <summary>One checked candidate in the results grid. Costs and saving are blank text, never 0, when the service gave none.</summary>
 public sealed record PgIndexCandidateResultRow(
     string CreateStatement, string StatusCode, string Status, string Reason, string CostBefore, string CostAfter, string SavingText,
-    double? SavingPct, IReadOnlyList<PgIndexCandidateStatementLine> Statements);
+    double? SavingPct, double? CostBeforeValue, double? CostAfterValue, IReadOnlyList<PgIndexCandidateStatementLine> Statements);
 
 /// <summary>Turns the <c>test_hypothetical_indexes</c> result into the rows of the results grid.</summary>
 public static class PgIndexCandidateResults
@@ -270,7 +277,9 @@ public static class PgIndexCandidateResults
                             lineBoth && statement.TryGetProperty("uses_index", out var uses) && uses.ValueKind is JsonValueKind.True or JsonValueKind.False
                                 ? (uses.GetBoolean() ? "yes" : "no")
                                 : string.Empty,
-                            Text(statement, "reason") ?? string.Empty));
+                            Text(statement, "reason") ?? string.Empty,
+                            lineBoth ? lineBefore : null,
+                            lineBoth ? lineAfter : null));
                     }
                 }
 
@@ -284,6 +293,8 @@ public static class PgIndexCandidateResults
                     bothCosts ? Cost(after) : string.Empty,
                     shownSaving is { } s ? s.ToString("N1", CultureInfo.CurrentCulture) : string.Empty,
                     shownSaving,
+                    bothCosts ? before : null,
+                    bothCosts ? after : null,
                     lines));
             }
         }
