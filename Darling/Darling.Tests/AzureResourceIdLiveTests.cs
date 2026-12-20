@@ -45,7 +45,7 @@ public sealed class AzureResourceIdLiveTests
         Assert.Equal(390, PgAzureResourceId.Version);
         Assert.Equal(2, await ColumnCountAsync(connection, ct));
 
-        await DarlingMcpTestData.RegisterServerAsync(connection, 912390, "azure-check", ct);
+        await DarlingMcpTestData.ExecAsync(connection, ct, "INSERT INTO config_monitored_servers (server_id, name, host, is_enabled) VALUES (912390, 'azure-check', 'azure-check', TRUE)");
         await DarlingMcpTestData.ExecAsync(connection, ct, "UPDATE config_monitored_servers SET azure_resource_id = $1 WHERE server_id = 912390", GoodId);
         await Assert.ThrowsAsync<PostgresException>(() => DarlingMcpTestData.ExecAsync(
             connection, ct, "UPDATE config_monitored_servers SET azure_resource_id = $1 WHERE server_id = 912390", "/subscriptions/x/resourceGroups/rg/providers/Microsoft.Sql/servers/a"));
