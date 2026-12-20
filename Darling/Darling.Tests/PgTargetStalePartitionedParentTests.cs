@@ -126,6 +126,64 @@ public sealed class PgTargetStalePartitionedParentTests
         }
     }
 
+    /// <summary>#12220: a database whose only partitioned parent was dropped has a newer pass of plain tables. The parent's
+    /// last stale sample must not stay the database's newest pass, so the fact stops firing at once (a sibling database
+    /// that still has its parent keeps firing, which shows the read is not simply off).</summary>
+    [Fact]
+    public async Task ADroppedOnlyParent_WithANewerPassOfPlainTables_FiresNoStaleStatisticsFact()
+    {
+        var (cs, ct) = (Environment.GetEnvironmentVariable("DARLING_TEST_PG"), TestContext.Current.CancellationToken);
+        Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to a Postgres connection string to run the partitioned parent statistics read.");
+
+        using var connection = new NpgsqlConnection(cs);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        await DeleteRowsAsync(connection, ct);
+        await using var postgres = NpgsqlDataSource.Create(cs!);
+
+        var bodySucceeded = false;
+        try
+        {
+            await PgTargetFactCollectorTests.RegisterServerAsync(connection, ServerId, ServerName, MonitoredEngineKind.Postgres, 18, ct);
+            var windowEnd = DateTime.SpecifyKind(new DateTime(DateTime.UtcNow.Ticks - (DateTime.UtcNow.Ticks % TimeSpan.TicksPerMinute)), DateTimeKind.Unspecified).AddMinutes(-1);
+            var windowStart = windowEnd.AddHours(-4);
+            var context = new AnalysisContext
+            {
+                ServerId = ServerId,
+                ServerName = ServerName,
+                TimeRangeStart = windowStart,
+                TimeRangeEnd = windowEnd,
+                ServerUtcOffset = TimeSpan.Zero,
+            };
+
+            for (var h = 0; h < 5; h++)
+            {
+                var at = windowStart.AddHours(h);
+
+                /* Stale for three samples, then dropped. It was the only parent of its database, whose later passes hold a plain table only. */
+                if (h <= 2)
+                    await PlantAsync(connection, at, "gone_parent", live: 9_000, reltuples: -1, threshold: 50, analyzed: false, ct, database: "onlydb");
+                await PlantAsync(connection, at, "plain_table", live: 5_000, reltuples: null, threshold: 550, analyzed: false, ct, parent: false, database: "onlydb");
+
+                /* A sibling database whose parent is still there and stale in every pass. */
+                await PlantAsync(connection, at, "live_parent", live: 50_000, reltuples: -1, threshold: 50, analyzed: false, ct, database: "otherdb");
+            }
+
+            var facts = await new PgTargetFactCollector(postgres).CollectFactsAsync(context);
+
+            var fact = Assert.Single(facts, f => f.Key == PgTargetFactKeys.StalePartitionedStatistics);
+            Assert.Equal(new[] { "public.live_parent" }, fact.Ranked.Select(r => r.ObjectName).ToArray());
+            Assert.DoesNotContain(facts, f => f.Key == PgTargetFactKeys.StalePartitionedStatistics && f.ObjectName == "public.gone_parent");
+
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(cs!, bodySucceeded, async (cleanup, cleanupCt) =>
+                await DeleteRowsAsync(cleanup, cleanupCt));
+        }
+    }
+
     [Fact]
     public void TheAdvice_NamesTheParentAnalyze_AndASchedule_NotAScaleFactor()
     {
@@ -243,7 +301,7 @@ VALUES ($1, $2, $3, $4, 'appdb', $5)", connection);
 
     private static async Task PlantAsync(
         NpgsqlConnection connection, DateTime at, string table, long live, long? reltuples, long threshold, bool analyzed, CancellationToken ct,
-        DateTime? analyzedAt = null, bool parent = true)
+        DateTime? analyzedAt = null, bool parent = true, string database = "appdb")
     {
         using var command = new NpgsqlCommand(@"
 INSERT INTO pg_autovacuum_stats
@@ -251,7 +309,7 @@ INSERT INTO pg_autovacuum_stats
      live_tuples, dead_tuples, mods_since_analyze, inserts_since_vacuum, vacuum_threshold, insert_vacuum_threshold,
      analyze_threshold, autovacuum_disabled, total_bytes, last_vacuum, last_autovacuum, last_analyze, last_autoanalyze,
      vacuum_count, autovacuum_count, analyze_count, autoanalyze_count, is_partitioned_parent, parent_reltuples, partition_live_tuples)
-VALUES ($1, $2, $3, $4, 'appdb', 'public', $5, $10, 0, $11, 0, -1, -1, $6, FALSE, 0,
+VALUES ($1, $2, $3, $4, $13, 'public', $5, $10, 0, $11, 0, -1, -1, $6, FALSE, 0,
         NULL, NULL, $7, NULL, 0, 0, 0, 0, $8, $9, $12)", connection);
         command.Parameters.AddWithValue(CollectionIdGenerator.Next());
         command.Parameters.AddWithValue(at);
@@ -266,6 +324,7 @@ VALUES ($1, $2, $3, $4, 'appdb', 'public', $5, $10, 0, $11, 0, -1, -1, $6, FALSE
         command.Parameters.AddWithValue(parent ? 0L : live);
         command.Parameters.AddWithValue(0L);
         command.Parameters.Add(new NpgsqlParameter { Value = parent ? live : DBNull.Value, NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Bigint });
+        command.Parameters.AddWithValue(database);
         await command.ExecuteNonQueryAsync(ct);
     }
 

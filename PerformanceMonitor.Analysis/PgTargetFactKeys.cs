@@ -270,7 +270,7 @@ public static class PgTargetFactKeys
     /// slots. Same shape as <see cref="WalSenderHeadroom"/>: Value = slots / <c>max_replication_slots</c>, a measured finding with no CONFIG_PG_ prefix.</summary>
     public const string ReplicationSlotHeadroom = "PG_REPLICATION_SLOT_HEADROOM";
     /// <summary>#12134: the newest <c>pg_database_stats</c> capture holds at least <see cref="PgTargetScorer.CapacityHeadroomWarning"/> of the shared lock table:
-    /// non-fast-path <c>pg_locks</c> rows over <c>max_locks_per_transaction</c> x (<c>max_connections</c> + <c>max_prepared_transactions</c>), the size the documentation gives.
+    /// non-fast-path <c>pg_locks</c> rows over <c>max_locks_per_transaction</c> x (MaxBackends + <c>max_prepared_transactions</c>), where MaxBackends is <c>max_connections</c> plus the autovacuum workers, the special worker processes, <c>max_worker_processes</c> and <c>max_wal_senders</c> (<c>PgCapacityHeadroomFinding.LockTableLimit</c>). When one of those terms is not in the settings snapshot the limit falls back to <c>max_locks_per_transaction</c> x (<c>max_connections</c> + <c>max_prepared_transactions</c>), the size the documentation gives, and is flagged as a lower bound.
     /// Past it a statement fails with "out of shared memory". Same shape as <see cref="WalSenderHeadroom"/>: Value = used / limit, <c>Metadata</c> carries <c>used</c>, <c>limit</c>
     /// and the value of <c>max_locks_per_transaction</c>. Never emitted when the count could not be made (NULL), a setting is missing, or the capture is older than the freshness bound.</summary>
     public const string LockTableHeadroom = "PG_LOCK_TABLE_HEADROOM";

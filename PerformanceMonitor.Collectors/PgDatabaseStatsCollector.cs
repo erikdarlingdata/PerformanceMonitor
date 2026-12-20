@@ -172,7 +172,7 @@ public sealed class PgDatabaseStatsCollector : PostgresCollectorDefinitionBase<P
 
         /* V382 (#12134): the instance-wide capacity gauges, taken once per capture and kept on the shared-objects row
            (datname IS NULL) only, so the other rows of the capture carry NULL and the table does not grow by four columns
-           per database. pg_stat_database emits that row on every version this collector runs on. Each is NULL, never zero,
+           per database. pg_stat_database has emitted that row since PostgreSQL 12, so on 10 and 11 there is no such row and these four gauges are missing, with no message. Each is NULL, never zero,
            when it could not be counted.
 
            lock_table_entries: pg_locks rows that are not fast-path. A fast-path lock (weak relation locks, up to 16 per
