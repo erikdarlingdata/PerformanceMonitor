@@ -4370,6 +4370,8 @@ END $$;";
         new Migration(PgCapacityGaugeColumns.Version, "pg-capacity-gauge-columns", PgCapacityGaugeColumns.MigrationSql),
         /* V383 (#12136): collect.pg_slru_stats, a new empty plain table with its (server, time) index. Nothing is scanned and no existing table is altered. An older build never reads or writes it, so a rollback reads nothing differently. */
         new Migration(PgSlruStatsTable.Version, "pg-slru-stats", PgSlruStatsTable.MigrationSql),
+        /* V384 (#12055): collect.pg_wait_insights, a new empty plain table with its (server, time) index. Nothing is scanned and no existing table is altered. An older build never reads or writes it, so a rollback reads nothing differently. V376 to V383 are open pull requests, so this renumbers when they merge. */
+        new Migration(PgWaitInsightsTable.Version, "pg-wait-insights", PgWaitInsightsTable.MigrationSql),
         /* V385 (#12180): collect.darling_store_versions(), the applied rung ids for the Viewer's connect gate. The first rung of the order-free ladder: ids above V375 are unique, ascend in this list and may leave gaps (V377 to V384 belong to open rung PRs). Nothing is scanned and no table is altered. */
         new Migration(PgStoreVersionsFunction.Version, "store-versions-function", PgStoreVersionsFunction.MigrationSql),
         /* V386 (#12134): collect.pg_database_stats.parallel_workers_to_launch and parallel_workers_launched, two nullable bigint columns with no default and no backfill, a catalog change only. V386 is a reserved number (Erik 12-19 reservation rule). An older build never names the columns, so a rollback reads nothing differently. */

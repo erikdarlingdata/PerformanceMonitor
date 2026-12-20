@@ -40,6 +40,17 @@ public sealed class PerformanceInsightsOffException : Exception
     {
     }
 
+    /// <summary>The sentence for a collector that reads Performance Insights for something other than CPU and host memory (#12055).</summary>
+    public const string WaitsSentence =
+        "Performance Insights is off on this instance. Waits by statement are not collected until it is turned on "
+        + "for the instance (the RDS or Aurora instance setting, which needs no IAM change). Nothing was read this cycle: "
+        + "this is NOT 'there were no waits'.";
+
+    public PerformanceInsightsOffException(string sentence, Exception? innerException)
+        : base(sentence, innerException)
+    {
+    }
+
     /// <summary>
     /// Whether <paramref name="ex"/> is the answer Performance Insights gives for an instance that has it off: its own
     /// <c>NotAuthorizedException</c> type, with a message that is none of the IAM refusal shapes. Keyed on the type first, as

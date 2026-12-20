@@ -582,7 +582,7 @@ public sealed class RdsCpuIngestor
     /// <see cref="RdsLogSource"/> rather than sharing one). That includes the null tests: a response
     /// collection the service omitted arrives as null, and LINQ over one raises an ArgumentNullException
     /// naming only "source", so each null goes into the message describing its own branch.</summary>
-    private static async Task<string> ResolveWriterAsync(
+    internal static async Task<string> ResolveWriterAsync(
         IAmazonRDS client, string clusterId, CancellationToken cancellationToken)
     {
         var clusters = await client.DescribeDBClustersAsync(
@@ -606,7 +606,7 @@ public sealed class RdsCpuIngestor
     /// the <c>DBInstanceIdentifier</c> name RDS log capture uses — a second API call this collector needs
     /// that the log route does not.
     /// </summary>
-    private static async Task<string> ResolveDbiResourceIdAsync(
+    internal static async Task<string> ResolveDbiResourceIdAsync(
         IAmazonRDS client, string instanceId, DescribedPerformanceInsights described, CancellationToken cancellationToken)
     {
         var instances = await client.DescribeDBInstancesAsync(
@@ -636,7 +636,7 @@ public sealed class RdsCpuIngestor
     /// describe ran (the resource id came from the shared cache) and when the field was absent. Only an explicit true
     /// keeps a later NotAuthorizedException from being read as Performance Insights off.
     /// </summary>
-    private sealed class DescribedPerformanceInsights
+    internal sealed class DescribedPerformanceInsights
     {
         public bool? Enabled { get; set; }
     }
