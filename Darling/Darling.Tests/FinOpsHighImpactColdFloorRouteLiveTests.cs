@@ -199,8 +199,8 @@ public sealed class FinOpsHighImpactColdFloorRouteLiveTests
         var hour = new DateTime(now.Year, now.Month, now.Day, now.Hour, 0, 0, DateTimeKind.Unspecified);
 
         /* #12225: a view whose oldest bucket sits exactly at its oldest chunk's range start takes its floor from the catalog, and the
-           inline measure these tests inject into never runs. A chunk range starts at midnight, so when the clock is in the first hour of
-           a day the bucket 169 hours back is that midnight and every test here failed (the run at 01:44 UTC did). The oldest row moves
+           inline measure these tests inject into never runs. A chunk range starts at midnight, so when the clock reads 01:00 to 01:59 UTC
+           the bucket 169 hours back is that midnight and every test here failed (the run at 01:44 UTC did). The oldest row moves
            one hour older then, which is still before the 168 hour read window. */
         var oldest = hour.AddHours(-169);
         if (oldest.Hour == 0)
