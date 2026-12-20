@@ -47,7 +47,7 @@ internal static class PgPlanCompareText
     internal const string Absent = "-";
 
     internal static string Figure(double? value) =>
-        (value ?? 0).ToString("#,##0.###", CultureInfo.InvariantCulture);
+        value is { } v ? v.ToString("#,##0.###", CultureInfo.InvariantCulture) : Absent;
 
     private static string Signed(double value) => value.ToString("+#,##0.###;-#,##0.###;0", CultureInfo.InvariantCulture);
 
@@ -168,6 +168,8 @@ internal static class PgPlanCompareChoices
     internal static IReadOnlyList<PgDisplay.CapturedPlanRow> Others(
         IEnumerable<PgDisplay.CapturedPlanRow> rows, PgDisplay.CapturedPlanRow current)
     {
+        if (current.QueryId == 0)
+            return [];
         return rows
             .Where(r => !ReferenceEquals(r, current) && r.QueryId == current.QueryId && !string.Equals(r.PlanHash, current.PlanHash, StringComparison.Ordinal))
             .OrderByDescending(r => r.LastSeen)
