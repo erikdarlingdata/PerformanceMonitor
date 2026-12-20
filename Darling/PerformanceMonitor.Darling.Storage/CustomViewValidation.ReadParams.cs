@@ -126,6 +126,8 @@ public static partial class CustomViewValidation
             ["get_pg_query_duration_trend"] = new ReadPanelParam[] { new("server", false), new("queryid", false), new("hours", false), new("as_of", false), new("bucket_minutes", false) },
             ["get_pg_query_detail"] = new ReadPanelParam[] { new("server", false), new("queryid", false), new("database", false), new("hours", false), new("as_of", false) },
             ["get_pg_io_trend"] = new ReadPanelParam[] { new("server", false), new("backend_type", false), new("context", false), new("hours", false), new("as_of", false), new("bucket_minutes", false) },
+            ["get_pg_server_trend"] = new ReadPanelParam[] { new("server", false), new("hours", false), new("as_of", false), new("bucket_minutes", false) },
+            ["get_pg_checkpoint_trend"] = new ReadPanelParam[] { new("server", false), new("hours", false), new("as_of", false), new("bucket_minutes", false) },
             ["get_pg_database_trend"] = new ReadPanelParam[] { new("server", false), new("database", false), new("hours", false), new("as_of", false), new("bucket_minutes", false) },
             ["get_pg_standby_stats"] = new ReadPanelParam[] { new("server", false), new("hours", false), new("as_of", false) },
             ["get_pg_replication_stats"] = new ReadPanelParam[] { new("server", false), new("hours", false), new("limit", false), new("as_of", false) },
