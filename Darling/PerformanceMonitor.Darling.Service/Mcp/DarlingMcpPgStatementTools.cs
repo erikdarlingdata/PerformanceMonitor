@@ -414,7 +414,11 @@ public sealed class DarlingMcpPgStatementTools
             return (null, null, "unreadable");
         }
 
-        if (!read.ByQuery.TryGetValue(queryId, out var all) || all.Count == 0)
+        /* An event with no sample in the window is no wait that happened in it: a statement whose every counter stayed flat has no samples, and a total of 0
+           would make the share below 0 / 0, NaN, which the tool's JSON options cannot write (the whole reply then fails). Dropped here, where both the MCP
+           tool and the web read take their shape, so the total is above 0 whenever a share is computed. */
+        var all = read.ByQuery.TryGetValue(queryId, out var seen) ? seen.Where(w => w.SampleCount > 0).ToList() : [];
+        if (all.Count == 0)
         {
             return (null, null, read.Status == "sampler_off" ? "sampler_off" : "no_samples");
         }
