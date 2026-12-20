@@ -134,6 +134,20 @@ public sealed class PgCollectorsOnManagedTargetLiveTests(ITestOutputHelper outpu
                 ? new DarlingCollectorRunner(store, new CollectorDeltaCalculator(), NullLogger<DarlingCollectorRunner>.Instance,
                     logHashKey: new PgLogHashKey(System.Security.Cryptography.RandomNumberGenerator.GetBytes(PgLogHashKey.KeyLength)))
                 : new DarlingCollectorRunner(store, new CollectorDeltaCalculator(), NullLogger<DarlingCollectorRunner>.Instance);
+            if (awsIdentity)
+            {
+                /* The test assembly switches the endpoint ownership check off for its older fixtures
+                   (RdsEndpointVerifier.TestOnlySkipCheck), and the runner's own verifier takes that default. The service's
+                   verifier enforces, and pg_instance_cluster's members come from that check, so the Performance Insights,
+                   control plane and CloudWatch ingestors get one enforcing verifier with the real login probe, as in the service. */
+                var verifier = RdsEndpointVerifier.ForTests(enforce: true);
+                runner.UseRdsCpuIngestorForTests(new RdsCpuIngestor(store, verifier: verifier));
+                runner.UseRdsWaitsIngestorForTests(new RdsWaitInsightsIngestor(store, verifier: verifier));
+                runner.UseRdsEventsIngestorForTests(new RdsInstanceEventsIngestor(store, verifier: verifier));
+                runner.UseRdsMetricsIngestorForTests(new RdsInstanceMetricsIngestor(store, verifier: verifier));
+                runner.UseRdsClusterIngestorForTests(new RdsInstanceClusterIngestor(store, verifier: verifier));
+            }
+
             var definitions = CollectorCatalog.All.Where(d => d.TargetEngine == CollectorTargetEngine.PostgreSql).ToList();
             var outcomes = new SortedDictionary<string, string>(StringComparer.Ordinal);
             var awsNotes = new Dictionary<string, string?>(StringComparer.Ordinal);
