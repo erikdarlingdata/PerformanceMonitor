@@ -2737,6 +2737,46 @@ COPY (
         }
     }
 
+    /// <summary>
+    /// #12229: reads what the first analysis comparison of a process would otherwise read cold: the footer ranges of the Query Store archive
+    /// files a compare's cost read cuts (<see cref="ArchiveIdBounds.WarmAsync"/>) and the archive span of each table the fact passes plan
+    /// (<see cref="DuckDbInitializer.WarmArchiveSpansAsync"/>). It runs once at start and again after an archive pass or a retention delete
+    /// changed the archive, which makes the spans cold and rewrites the files. Every read goes through one slot of the shared archive limiter
+    /// at a time and holds the store's read lock for one file or one span at a time, never across files, so a writer that replaces or deletes
+    /// archive files waits for one read at most. A stop ends it quietly, and a fault is logged and ends it: the read that needs
+    /// the value reads it itself. Returns the footers and the spans it read (a footer or span already kept is not counted), and (0, 0) when it ended early.
+    /// </summary>
+    internal async Task<(int Footers, int Spans)> WarmArchiveReadsAsync(CancellationToken cancellationToken)
+    {
+        try
+        {
+            var started = System.Diagnostics.Stopwatch.GetTimestamp();
+            var floor = DateTime.UtcNow - PerformanceMonitorLite.Analysis.DuckDbFactCollector.CompareCostScanLookback;
+            var footers = await ArchiveIdBounds.WarmAsync(
+                _duckDb, PerformanceMonitorLite.Analysis.DuckDbFactCollector.TextsTable, floor, cancellationToken).ConfigureAwait(false);
+            var spans = await _duckDb.WarmArchiveSpansAsync(DuckDbInitializer.FactPassArchiveSpans, cancellationToken).ConfigureAwait(false);
+            var elapsed = System.Diagnostics.Stopwatch.GetElapsedTime(started);
+            if (footers > 0 || elapsed > ReadLockWaitTally.SlowReadThreshold)
+            {
+                _logger?.LogInformation(
+                    "Archive reads warmed: {Footers} footer range file(s) and {Spans} archive span(s) in {Ms} ms",
+                    footers, spans, (long)elapsed.TotalMilliseconds);
+            }
+
+            return (footers, spans);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            /* Shutting down: a read reads what it needs. */
+        }
+        catch (Exception ex)
+        {
+            _logger?.LogWarning(ex, "The archive reads could not be warmed; the first read that needs them reads them");
+        }
+
+        return (0, 0);
+    }
+
     private string ResetMarkerPath => Path.Combine(_archivePath, ResetMarkerFileName);
     private string RestoreMarkerPath => Path.Combine(_archivePath, PreservedTableRestore.RestoreMarkerFileName);
     private string RestoreMarkerWritingPath => Path.Combine(_archivePath, PreservedTableRestore.RestoreMarkerWritingFileName);
