@@ -2173,14 +2173,14 @@ public static class MeasureCatalog
         /* ── pg_wait_sampling (pg_wait_sampling extension; stock-PostgreSQL wait profile) ── */
         new ComposeMeasure
         {
-            Key = "pg_waitsample_count", DisplayName = "Wait samples (cumulative)", Category = CatPgWaits, SourceTable = "pg_wait_sampling",
+            Key = "pg_waitsample_count", DisplayName = "Wait samples (cumulative; sampler: a point when moved, all hourly)", Category = CatPgWaits, SourceTable = "pg_wait_sampling",
             Archetype = MeasureArchetype.Gauge, Column = "sample_count",
             NativeUnit = "count", DefaultUnit = "count", UnitFamily = FamilyCount,
             DefaultTimeAgg = ComposeAggregate.Max, ValidAggs = GaugeAggs, AllowedDimensions = PgWaitSamplingDims,
         },
         new ComposeMeasure
         {
-            Key = "pg_waitsample_backend_count", DisplayName = "Backends seen waiting (extension: since profile start)", Category = CatPgWaits, SourceTable = "pg_wait_sampling",
+            Key = "pg_waitsample_backend_count", DisplayName = "Backends seen waiting (extension: since profile start; sampler: last window, 0 if unmoved)", Category = CatPgWaits, SourceTable = "pg_wait_sampling",
             Archetype = MeasureArchetype.Gauge, Column = "backend_count",
             NativeUnit = "count", DefaultUnit = "count", UnitFamily = FamilyCount,
             DefaultTimeAgg = ComposeAggregate.Max, ValidAggs = GaugeAggs, AllowedDimensions = PgWaitSamplingDims,
