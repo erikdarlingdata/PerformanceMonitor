@@ -1282,14 +1282,18 @@ public partial class ViewerServerTab
     {
         var (startUtc, endUtc) = GetWindowUtc();
 
-        /* Five reads, and the three data-start probes (#4966) started beside them: priced together. */
-        using var readFanOut = ViewerReadFanOut.Of(8);
+        /* Six reads, and the three data-start probes (#4966) started beside them: priced together. */
+        using var readFanOut = ViewerReadFanOut.Of(9);
 
         var sessionsTask = Timed(timer, "PostgreSQL session states read", _dataService.GetPgSessionStatesAsync(_server.ServerId, startUtc, endUtc, PgGridRowLimit));
         var xminTask = Timed(timer, "PostgreSQL xmin horizon read", _dataService.GetPgXminHorizonAsync(_server.ServerId, startUtc, endUtc));
         var autovacuumTask = Timed(timer, "PostgreSQL autovacuum read", _dataService.GetPgAutovacuumAsync(_server.ServerId, startUtc, endUtc, PgGridRowLimit));
         var wraparoundTask = Timed(timer, "PostgreSQL wraparound read", _dataService.GetPgWraparoundAsync(_server.ServerId, startUtc, endUtc));
         var planCaptureTask = Timed(timer, "PostgreSQL plan capture readiness read", _dataService.GetPgPlanCaptureReadinessAsync(_server.ServerId, startUtc, endUtc, PgGridRowLimit));
+        /* #12133: a gated-off collector is not read, so a standby or an engine that never runs it costs no query. */
+        var wraparoundTablesTask = PgCollectorIsGatedOff("pg_wraparound_tables")
+            ? Task.FromResult(new List<DarlingPgWraparoundTablesReader.PgWraparoundTableRow>())
+            : Timed(timer, "PostgreSQL wraparound tables read", _dataService.GetPgWraparoundTablesAsync(_server.ServerId, startUtc, endUtc));
 
         /* #4966: where each grid's table starts, kept OUT of the WhenAll so a probe that throws costs only its banner. */
         var sessionsStartTask = PgCollectorIsGatedOff("pg_session_states") ? Task.FromResult<DateTime?>(null) : Timed(timer, "PostgreSQL session states data start read", StartPgDataStartProbe("pg_session_states", startUtc, endUtc));
@@ -1300,7 +1304,7 @@ public partial class ViewerServerTab
         await AwaitReadWatchingProbeAsync(
             AwaitReadWatchingProbeAsync(
                 AwaitReadWatchingProbeAsync(
-                    Task.WhenAll(sessionsTask, xminTask, autovacuumTask, wraparoundTask, planCaptureTask),
+                    Task.WhenAll(sessionsTask, xminTask, autovacuumTask, wraparoundTask, planCaptureTask, wraparoundTablesTask),
                     sessionsStartTask, "PostgreSQL Session States"),
                 xminStartTask, "PostgreSQL Xmin Horizon"),
             autovacuumStartTask, "PostgreSQL Autovacuum");
@@ -1360,6 +1364,27 @@ public partial class ViewerServerTab
         ShowNote(PgWraparoundNote, PanelNoteParts("pg_wraparound_stats", wraparoundCurrent.Count,
             "No per-database freeze headroom has been collected in this window.", string.Empty,
             ClearedRows.Wraparound(wraparoundTask.Result.Count - wraparoundCurrent.Count)));
+
+        /* #12133: which relation holds each database's freeze floor, beside the per-database headroom it explains. The collector is hourly, so a window shorter than that can hold no capture. */
+        if (PgCollectorIsGatedOff("pg_wraparound_tables"))
+        {
+            PgWraparoundTablesGrid.ItemsSource = null;
+            ShowNote(PgWraparoundTablesNote, PanelNoteParts("pg_wraparound_tables", 0, string.Empty, string.Empty));
+        }
+        else
+        {
+            var wraparoundTableRows = PgDisplay.WraparoundTables(wraparoundTablesTask.Result);
+            ClientStep(timer, "PostgreSQL wraparound tables grid build", () => PgWraparoundTablesGrid.ItemsSource = wraparoundTableRows);
+            var temporary = wraparoundTableRows.Count(r => r.Temporary == "yes");
+            ShowNote(PgWraparoundTablesNote, wraparoundTableRows.Count == 0
+                ? PanelNoteParts("pg_wraparound_tables", 0,
+                    "No relation was collected for this server in this window.",
+                    "No relation was collected for this server in this window. The collector runs once an hour, so a window shorter than that can hold no capture. "
+                    + "It lists the 20 oldest relations of each database, so a database with no relation at all reads the same way.")
+                : new PanelNoteText($"{CountText.Plural(wraparoundTableRows.Count, "relation")} from the newest capture, oldest unfrozen id first"
+                  + (temporary == 0 ? "" : $", {temporary} of them temporary (autovacuum cannot clean another session's temporary table, and a crashed session's leftover is the usual cause)")
+                  + ". A TOAST relation names the table it belongs to, and vacuuming that table is what freezes it. A blank MultiXID age is a relation with no multixact id.", null));
+        }
 
         ClientStep(timer, "PostgreSQL plan capture grid build", () => PgPlanCaptureGrid.ItemsSource = planCaptureTask.Result.Select(PgDisplay.PlanCapture).ToList());
 
