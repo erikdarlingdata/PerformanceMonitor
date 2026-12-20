@@ -68,6 +68,9 @@ public sealed record PgQueryDetailKcache(double UserMs, double SystemMs, long Re
 /// <summary>The window's waits of the statement: its samples of every event and the top events.</summary>
 public sealed record PgQueryDetailWaits(long Samples, IReadOnlyList<StatementWait> Events);
 
+/// <summary>#12055: the window's waits of the statement from Performance Insights: the load of every event in session-seconds and the top events.</summary>
+public sealed record PgQueryDetailInsightsWaits(double SessionSeconds, IReadOnlyList<PgWaitInsightsEvent> Events);
+
 /// <summary>A stored finding whose root or leaf fact is this statement's <c>PG_BAD_ACTOR_&lt;queryid&gt;</c>.</summary>
 public sealed record PgQueryDetailFinding(
     DateTime AnalysisTime, double Severity, double Confidence, string Category, string StoryPath, string StoryText, string RootFactKey, string? LeafFactKey);
@@ -109,7 +112,9 @@ public sealed record PgQueryDetail(
     int DatabasesTotal = 0,
     bool DatabasesTruncated = false,
     int PredicatesTotal = 0,
-    bool PredicatesTruncated = false);
+    bool PredicatesTruncated = false,
+    /* #12055: the Performance Insights waits of this queryid, its own part beside the sampler's Waits: the two are separate sources and are never added. */
+    PgQueryDetailPart<PgQueryDetailInsightsWaits?>? InsightsWaits = null);
 
 /// <summary>
 /// #12273: the composite read behind <c>get_pg_query_detail</c> and the query page. It calls the pinned storage reads of one queryid, the plan flip
@@ -226,7 +231,8 @@ public static class PgQueryDetailRead
                 [],
                 new(PgQueryDetailStatus.NotCollected, message, null),
                 new(PgQueryDetailStatus.NotCollected, message, []),
-                new(PgQueryDetailStatus.NotCollected, message, []));
+                new(PgQueryDetailStatus.NotCollected, message, []),
+                InsightsWaits: new(PgQueryDetailStatus.NotCollected, message, null));
         }
 
         /* #12291: the totals and the count run over every database row that passes the filter, in SQL, and only the list is cut to the cap. */
@@ -293,6 +299,22 @@ public static class PgQueryDetailRead
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             waits = Failed<PgQueryDetailWaits?>("waits", null, ex);
+        }
+
+        /* Performance Insights waits (#12055): sql_db_id is the engine's statement id, which is the queryid for a plain decimal. The part asks the gate about the
+           pg_wait_insights collector, so a target with no Performance Insights collector reads not_collected and one whose collector ran reads empty. */
+        PgQueryDetailPart<PgQueryDetailInsightsWaits?> insightsWaits;
+        try
+        {
+            await Seam("insights_waits");
+            var events = await GetPgWaitInsightsForQueryAsync(postgres, serverId, queryId, startUtc, endUtc, InsightsEventsPerQuery, cancellationToken);
+            insightsWaits = events.Count > 0
+                ? new(PgQueryDetailStatus.Ok, null, new PgQueryDetailInsightsWaits(events.Sum(e => e.SessionSeconds), events))
+                : await Miss<PgQueryDetailInsightsWaits?>("pg_wait_insights", null, $"Performance Insights stored no wait of queryid {queryId} in this window.");
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            insightsWaits = Failed<PgQueryDetailInsightsWaits?>("insights waits", null, ex);
         }
 
         /* Kcache: per-database rows, summed. */
@@ -397,7 +419,7 @@ public static class PgQueryDetailRead
             queryId, database, startUtc, endUtc, bucketMinutes, status, message, text, fingerprint,
             statements is { AllRowCount: > 0, AllService: true }, shown, windowTotal,
             series, waits, kcache, plans, changes, regression, predicates, findings,
-            totals, matchedCount, matchedCount > shown.Count, predicatesTotal, predicatesTotal > predicates.Value.Count);
+            totals, matchedCount, matchedCount > shown.Count, predicatesTotal, predicatesTotal > predicates.Value.Count, insightsWaits);
     }
 
     /// <summary>The statement text and fingerprint the hourly capture stored for the id, null for either when none is.</summary>

@@ -373,7 +373,7 @@ public sealed class DarlingMcpPgStatementTools
 
     /// <summary>
     /// #12055: what this answer says about Performance Insights, or null when it claims nothing. <c>not_joined</c> means Performance Insights has rows in this window (never
-    /// that it is on), and its waits are by its own statement id, which is not a queryid. <c>permissions</c> and <c>off</c> are the newest Performance Insights run's setup
+    /// that it is on), and get_pg_wait_sampling carries each row's queryid (#12055). <c>permissions</c> and <c>off</c> are the newest Performance Insights run's setup
     /// state, worded by <see cref="DarlingMcpPgWaitSamplingTools.InsightsNote"/> as get_pg_wait_sampling words them.
     /// </summary>
     internal static object? ShapePerformanceInsights(bool? insightsRows, string? latestStatus)
@@ -383,7 +383,7 @@ public sealed class DarlingMcpPgStatementTools
             return new
             {
                 status = "not_joined",
-                note = "Performance Insights has waits for this window. get_pg_wait_sampling answers from them, by Performance Insights' own statement id, which is not joined to queryid. "
+                note = "Performance Insights has waits for this window. get_pg_wait_sampling answers from them and carries each row's queryid (Performance Insights' engine statement id) with that statement's calls and total execution ms. "
                      + "The per-statement waits here are the sampler's alone, and the two are never added.",
             };
         }
@@ -724,6 +724,21 @@ public sealed class DarlingMcpPgStatementTools
                     @event = w.Event,
                     samples = w.SampleCount,
                     pct_of_statement_samples = Finite((double)w.SampleCount / Math.Max(1, waits.Samples), 1),
+                }).ToList(),
+            },
+            /* #12055: the waits Performance Insights stored for this queryid (its sql_db_id), a source apart from the sampler's waits above, and the two are never added. A
+               part the read did not make (a caller built by hand) says nothing. */
+            insights_waits = d.InsightsWaits is null ? null : new
+            {
+                status = d.InsightsWaits.Status,
+                message = d.InsightsWaits.Message,
+                session_seconds = d.InsightsWaits.Value is null ? (double?)null : Finite(d.InsightsWaits.Value.SessionSeconds),
+                events = d.InsightsWaits.Value is null ? [] : d.InsightsWaits.Value.Events.Select(w => new
+                {
+                    event_type = w.EventType,
+                    @event = w.Event,
+                    session_seconds = Finite(w.SessionSeconds),
+                    pct_of_statement_session_seconds = Finite(w.SessionSeconds / Math.Max(double.Epsilon, d.InsightsWaits.Value.SessionSeconds) * 100, 1),
                 }).ToList(),
             },
             kcache = new

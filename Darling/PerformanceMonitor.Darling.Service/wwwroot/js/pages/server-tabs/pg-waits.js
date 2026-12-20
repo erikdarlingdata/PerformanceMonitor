@@ -61,7 +61,7 @@ export function pgWaitSamplingBackendsNote(data) {
   if (!data || typeof data !== "object") return null;
   /* #12055, #12179 review: an Aurora answer from Performance Insights has no Backends Seen column, so it says what its columns are instead. */
   if (data.source === "performance_insights") {
-    return "These rows are AWS Performance Insights' load by statement and wait, which samples the instance's active sessions every second. Session-seconds is average active sessions times the seconds covered, summed over the window, and % of Load is of the window's whole load. The statement is Performance Insights' tokenized text (literals removed), not the query id the other grids use.";
+    return "These rows are AWS Performance Insights' load by statement and wait, which samples the instance's active sessions every second. Session-seconds is average active sessions times the seconds covered, summed over the window, and % of Load is of the window's whole load. The statement is Performance Insights' tokenized text (literals removed). Query ID is the engine's statement id and joins the other grids, with Calls and Total Exec from the statement stats of the same window. A synthetic Performance Insights id has none, and a statement the statement stats did not hold in the window shows none either.";
   }
   if (data.instrument === "extension_sampled") {
     return "Backends Seen is the number of distinct backends pg_wait_sampling has recorded for that wait since its profile last started, a running total that only rises until a restart or a reset. It is not how many were waiting in this window or at once.";
@@ -93,10 +93,15 @@ export const PG_WAIT_SAMPLING_COLUMNS = [
    the sampler's queryid, samples, estimated wait or backends, so drawing PG_WAIT_SAMPLING_COLUMNS over them left six of its eight columns blank. */
 export const PG_WAIT_INSIGHTS_COLUMNS = [
   { key: "statement", label: "Statement", wrap: true, valueList: false, render: (row) => codeDisclosure(row.statement) },
+  /* #12055: the engine's statement id, null for a synthetic Performance Insights id. Calls and Total Exec come from the statement stats of the same window and are
+     null (blank) for a statement they did not hold, never 0. */
+  { key: "queryid", label: "Query ID", mono: true, display: pgQueryIdText() },
   { key: "event_type", label: "Type" },
   { key: "wait_event", label: "Event" },
   { key: "session_seconds", label: "Session-Seconds", format: "num2" },
   { key: "pct_of_load", label: "% of Load", format: "num1" },
+  { key: "calls", label: "Calls", format: "int" },
+  { key: "total_exec_ms", label: "Total Exec", format: "ms" },
 ];
 
 /* The columns to draw for an answer: the Performance Insights set when it says that is its source, else null (the panel's own sampler columns). */
