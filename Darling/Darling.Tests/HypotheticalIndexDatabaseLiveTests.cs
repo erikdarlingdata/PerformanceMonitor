@@ -9,7 +9,6 @@
 using System;
 using System.Collections.Generic;
 using System.Reflection;
-using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -25,9 +24,10 @@ using Xunit;
 namespace Darling.Tests;
 
 /// <summary>
-/// #12307: <c>test_hypothetical_index</c> signs in to the database the request names, and only to one the store collected for that server.
-/// A name the store never saw is refused before any sign-in. The check's own login is not set up here (its password variable is unset), so a
-/// name that passes the store lookup ends at the login refusal, which nothing sent to a server.
+/// #12307: <c>test_hypothetical_index</c> signs in to the database the request names. No list of the server's databases gates it: the store
+/// here holds no <c>pg_database_stats</c> row at all, as on a server whose collector is off, and a name or none still reaches the check's
+/// login. Only a name PostgreSQL cannot hold is refused. The check's own login is not set up here (its password variable is unset), so a request
+/// that is let through ends at the login refusal, which sent nothing to a server.
 /// </summary>
 [Collection("live-postgres")]
 public sealed class HypotheticalIndexDatabaseLiveTests
@@ -82,10 +82,10 @@ public sealed class HypotheticalIndexDatabaseLiveTests
     }
 
     [Fact]
-    public async Task ADatabaseTheStoreNeverCollected_IsRefusedBeforeAnySignIn_AndACollectedOneIsNot()
+    public async Task TheRequestsDatabase_IsNotGatedOnTheStoresDatabaseList_AndAMalformedNameIsRefused()
     {
         var baseCs = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
-        Assert.SkipWhen(string.IsNullOrEmpty(baseCs), "Set DARLING_TEST_PG to a Postgres connection string to run the hypothetical-index database pins.");
+        Assert.SkipWhen(string.IsNullOrEmpty(baseCs), "Set DARLING_TEST_PG to a Postgres connection string to run the hypothetical-index database test.");
         var ct = TestContext.Current.CancellationToken;
 
         await using var scratch = await ScratchPostgres.CreateAsync(baseCs!, ct);
@@ -105,38 +105,23 @@ public sealed class HypotheticalIndexDatabaseLiveTests
                 text.Parameters.AddWithValue(QueryId);
                 text.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = now });
                 await text.ExecuteNonQueryAsync(ct);
-
-                /* A database of this server and a database of another server: the lookup is per server. */
-                await using var stats = new NpgsqlCommand(
-                    "INSERT INTO collect.pg_database_stats (collection_id, collection_time, server_id, server_name, database_name) VALUES ($1, $2, $3, 'pg-12307', $4)", connection);
-                var id = 12_307_000L;
-                foreach (var (server, name) in new[] { (ServerId, "app2"), (ServerId + 1, "other_server_db") })
-                {
-                    stats.Parameters.Clear();
-                    stats.Parameters.AddWithValue(++id);
-                    stats.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = now });
-                    stats.Parameters.AddWithValue(server);
-                    stats.Parameters.AddWithValue(name);
-                    await stats.ExecuteNonQueryAsync(ct);
-                }
             }
 
             var worker = WorkerOver(postgres);
 
-            foreach (var unknown in new[] { "other_server_db", "typo" })
-            {
-                var refused = await RunAsync(worker, unknown);
-                Assert.False(refused.Success);
-                Assert.Equal("database not collected", refused.ResultStatus);
-                using var doc = JsonDocument.Parse(refused.ResultJson!);
-                Assert.Contains(unknown, doc.RootElement.GetProperty("error").GetString(), StringComparison.Ordinal);
-            }
-
-            /* A collected name, a blank one and none all pass the store lookup, and end at the login refusal. */
-            foreach (var passes in new string?[] { "app2", " app2 ", null, "  " })
+            /* A name no collector ever stored, a name with surrounding blanks, a blank one and none all reach the login refusal. */
+            foreach (var passes in new string?[] { "app2", " app2 ", null, "  ", new string('d', 63) })
             {
                 var outcome = await RunAsync(worker, passes);
                 Assert.Equal("hypothetical-index login not set up", outcome.ResultStatus);
+            }
+
+            /* A name PostgreSQL cannot hold is refused before any sign-in: a control character, or more than 63 bytes. */
+            foreach (var malformed in new[] { "app\0two", "app\ntwo", new string('d', 64), new string('é', 32) })
+            {
+                var refused = await RunAsync(worker, malformed);
+                Assert.False(refused.Success);
+                Assert.Equal("invalid database name", refused.ResultStatus);
             }
 
             bodySucceeded = true;

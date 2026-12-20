@@ -1744,27 +1744,16 @@ public sealed partial class DarlingWorker
                 JsonError($"no statement text is stored for queryid {queryId} on '{displayName}'. Text is refreshed on its own cadence and a major-version upgrade re-keys every queryid, so a statement first seen minutes ago genuinely has none yet. There is nothing to re-plan until it does."));
         }
 
-        /* #12307: the candidate's table lives in the database the request names, and the check signs in to that one. A name the store never
-           collected for this server is refused here, before any sign-in, so a typo or another server's database is not tried. The store's
-           pg_database_stats holds one row per database of pg_stat_database each capture, so it is the server's list. */
-        if (!string.IsNullOrWhiteSpace(request.DatabaseName))
+        /* #12307: the candidate's table lives in the database the request names, and the check signs in to that one. Which databases the
+           check can reach is the check login's own CONNECT grants, so no list of the server's databases is consulted (a collector that is off
+           or stale would refuse the monitoring connection's own database). A name PostgreSQL cannot hold is refused here: a control character
+           cannot be sent in the startup message, and the server cuts a longer name at 63 bytes, which would sign in to a different database. */
+        var requestedDatabase = request.DatabaseName?.Trim();
+        if (!string.IsNullOrEmpty(requestedDatabase)
+            && (requestedDatabase.Any(char.IsControl) || System.Text.Encoding.UTF8.GetByteCount(requestedDatabase) > 63))
         {
-            bool known;
-            await using (var databaseLookup = _postgres!.CreateCommand(
-                "SELECT EXISTS (SELECT 1 FROM collect.pg_database_stats WHERE server_id = $1 AND collection_time >= $2 AND database_name = $3)"))
-            {
-                databaseLookup.CommandTimeout = ServiceCommandDeadlines.CommandPlaneSeconds;
-                databaseLookup.Parameters.AddWithValue(serverId);
-                databaseLookup.Parameters.AddWithValue(DateTime.SpecifyKind(DateTime.UtcNow.AddDays(-7), DateTimeKind.Unspecified));
-                databaseLookup.Parameters.AddWithValue(request.DatabaseName.Trim());
-                known = (await databaseLookup.ExecuteScalarAsync(cancellationToken)) is true;
-            }
-
-            if (!known)
-            {
-                return new CommandOutcome(false, "database not collected",
-                    JsonError($"no database named '{CustomAlertEvaluator.SanitizeDisplayText(request.DatabaseName, HypotheticalIndexErrorMaxLength)}' has been collected on '{displayName}' in the last 7 days, so the check does not sign in to it. Use a database name from the server's database list"));
-            }
+            return new CommandOutcome(false, "invalid database name",
+                JsonError("databaseName must be the name of a database: no control characters and at most 63 bytes. Leave it out to use the monitoring connection's database."));
         }
 
         return await RunHypotheticalIndexCheckAsync(config, runtime, displayName, request, statementText, null, cancellationToken);
