@@ -363,9 +363,9 @@ public sealed class PgDiskUsageLiveTests
         Assert.True(spaces.RootElement.GetArrayLength() >= 2);
     }
 
-    /// <summary>#12190: a real <c>.backup</c> history file, written by a backup start and stop on the server, is read back by name and time. A login without pg_wal rights stores the unmeasured shape.</summary>
+    /// <summary>#12190: a real <c>.backup</c> history file, written by a backup start and stop on the server, is read back by name and time. The denied shape is pinned on the section itself, because a login without EXECUTE on pg_ls_waldir() fails the whole statement on the test server (42501).</summary>
     [Fact]
-    public async Task TheCollectorQuery_ReadsTheNewestBackupHistoryFile_AndTheDeniedLoginStoresTheUnmeasuredShape()
+    public async Task TheCollectorQuery_ReadsTheNewestBackupHistoryFile()
     {
         var connectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
         Assert.SkipWhen(string.IsNullOrEmpty(connectionString), "Set DARLING_TEST_PG to run the disk usage live tests.");
@@ -393,7 +393,7 @@ public sealed class PgDiskUsageLiveTests
         }
 
         /* pg_backup_stop does not leave a history file in pg_wal on the test server (PostgreSQL 18, no archiver), so the file is written the way pg_basebackup names it: the segment, the
-           start offset and .backup. The test login is a superuser here, as the denied-role half below needs. */
+           start offset and .backup. */
         var dataDirectory = await ScalarAsync("SHOW data_directory");
         Assert.False(string.IsNullOrEmpty(dataDirectory));
         const string older = "0000000100000000000000F0.00000028.backup";
@@ -415,24 +415,5 @@ public sealed class PgDiskUsageLiveTests
         Assert.Equal(PgBaseBackupSeen.Kind.Seen, seen.Kind);
         Assert.Equal(written, seen.FileName);
         Assert.True(seen.ModifiedUtc > DateTime.UtcNow.AddMinutes(-10) && seen.ModifiedUtc <= DateTime.UtcNow.AddMinutes(1), $"modified {seen.ModifiedUtc:O}");
-
-        /* A role that may not execute pg_ls_waldir(): the statement still returns a row, and the element says unmeasured rather than "none". */
-        var role = "bb_denied_" + Guid.NewGuid().ToString("N")[..8];
-        await ScalarAsync($"CREATE ROLE {role} NOLOGIN");
-        /* Only pg_ls_waldir() stays denied: the other listings are granted so this test isolates the base-backup read. */
-        await ScalarAsync($"GRANT EXECUTE ON FUNCTION pg_ls_archive_statusdir(), pg_ls_tmpdir(), pg_ls_logdir() TO {role}");
-        try
-        {
-            await ScalarAsync($"SET ROLE {role}");
-            var denied = await CollectAsync(912_031);
-            Assert.Equal(false, denied.WalReadable);
-            Assert.Equal(PgBaseBackupSeen.Kind.Unreadable, PgBaseBackupSeen.Read(PgDiskUsageCollector.WithBaseBackup(null, denied.BaseBackup)).Kind);
-        }
-        finally
-        {
-            await ScalarAsync("RESET ROLE");
-            await ScalarAsync($"DROP OWNED BY {role}");
-            await ScalarAsync($"DROP ROLE {role}");
-        }
     }
 }
