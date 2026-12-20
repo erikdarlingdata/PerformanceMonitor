@@ -45,6 +45,9 @@ public static class DarlingPgPlanCaptureReader
     /// names no statement. This is not the plan's own text: the plan is redacted at collection and carries none.</param>
     /// <param name="FirstSeen">#12273: the earliest collection time of this plan hash's captures in the window, beside
     /// <paramref name="LastSeen"/> (the latest). Equal to it for a plan captured once.</param>
+    /// <param name="LatestDurationMs">#12352: the <c>duration_ms</c> of the capture <paramref name="PlanJson"/> comes from, null when that
+    /// capture stored none. auto_explain JSON carries no Execution Time, so a rule that divides by the statement's time (the JIT share) needs this
+    /// beside the plan, the way <see cref="PgPlanLatestCapture.DurationMs"/> serves the MCP compare.</param>
     public sealed record PgPlanCaptureRow(
         long QueryId,
         string? PlanHash,
@@ -57,14 +60,17 @@ public static class DarlingPgPlanCaptureReader
         string? PlanJson,
         DateTime LastSeen,
         string? QueryText = null,
-        DateTime FirstSeen = default);
+        DateTime FirstSeen = default,
+        double? LatestDurationMs = null);
 
     /* The hash is of the plan's SHAPE (#5114), so the JSON of one group is NOT identical across its captures: they
        differ in costs, row estimates and runtime counters. The group is ranked and cut first, without the JSON, and
        the LATERAL then fetches the JSON of the group's latest collection cycle for the page only - a real capture's
        own numbers, and kilobyte-sized text is read for the rows returned rather than aggregated over every group.
        Two captures of one plan can share a cycle's timestamp, so max() picks one of them deterministically; the
-       lookup is an equality on that timestamp, bounded by the same (server_id, collection_time) index. The outer
+       lookup is an equality on that timestamp, bounded by the same (server_id, collection_time) index. #12352: the
+       duration is taken from the row max(plan_json) picks (array_agg ordered by plan_json DESC), not by its own max(),
+       so the JIT share divides by the statement time of the execution the plan came from. The outer
        LIMIT repeats the inner one, because the paged-read contract wants every such read to end in its bound. top_node_type and
        node_count are shape properties, so min() and max() over a group are exact.
 
@@ -85,7 +91,8 @@ public static class DarlingPgPlanCaptureReader
             latest.plan_json,
             g.last_seen,
             t.query_text,
-            g.first_seen
+            g.first_seen,
+            latest.duration_ms
         FROM (
             SELECT
                 query_id,
@@ -112,7 +119,9 @@ public static class DarlingPgPlanCaptureReader
             LIMIT $5
         ) AS g
         LEFT JOIN LATERAL (
-            SELECT max(c.plan_json) AS plan_json
+            SELECT max(c.plan_json) AS plan_json,
+                   (array_agg(c.duration_ms ORDER BY c.plan_json DESC, c.duration_ms DESC NULLS LAST)
+                       FILTER (WHERE c.plan_json IS NOT NULL))[1] AS duration_ms
             FROM pg_plan_capture AS c
             WHERE c.server_id = $1
             AND   c.collection_time = g.last_seen
@@ -284,7 +293,8 @@ public static class DarlingPgPlanCaptureReader
                 QueryText: reader.IsDBNull(10) ? null : reader.GetString(10),
                 FirstSeen: reader.IsDBNull(11)
                     ? default
-                    : DateTime.SpecifyKind(reader.GetDateTime(11), DateTimeKind.Utc)));
+                    : DateTime.SpecifyKind(reader.GetDateTime(11), DateTimeKind.Utc),
+                LatestDurationMs: reader.IsDBNull(12) ? null : Convert.ToDouble(reader.GetValue(12))));
         }
 
         return rows;

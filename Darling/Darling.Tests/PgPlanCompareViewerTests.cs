@@ -189,6 +189,27 @@ public sealed class PgPlanCompareViewerTests
         }
     }
 
+    /// <summary>A plan whose JIT timing is half a one second statement. The JSON has no Execution Time, so the share needs the capture's duration.</summary>
+    private const string JitPlan = """
+        {"Plan":{"Node Type":"Seq Scan","Relation Name":"orders","Plan Rows":10,"Actual Rows":10,"Actual Loops":1},
+         "JIT":{"Functions":40,"Timing":{"Generation":5.0,"Inlining":40.0,"Optimization":300.0,"Emission":150.0,"Total":495.0}}}
+        """;
+
+    [Fact]
+    public void TheWindowsCompare_RunsTheJitShareRule_WhenEachCapturesDurationIsPassed_AndSkipsItWhenNoneIs()
+    {
+        /* #12352: the window used to call Compare without the durations, so PGP06 was skipped for a pair the MCP tool runs it on. */
+        var withDurations = PgPlanCompareWindow.BuildComparison(JitPlan, JitPlan, 1000, 1000);
+        Assert.NotNull(withDurations);
+        Assert.DoesNotContain(withDurations.FindingsA.Skipped, s => s.RuleId == PgPlanRules.RuleJitShare);
+        Assert.DoesNotContain(withDurations.FindingsB.Skipped, s => s.RuleId == PgPlanRules.RuleJitShare);
+        Assert.Contains(withDurations.FindingsA.Findings, f => f.RuleId == PgPlanRules.RuleJitShare);
+
+        var without = PgPlanCompareWindow.BuildComparison(JitPlan, JitPlan, null, null);
+        Assert.NotNull(without);
+        Assert.Contains(without.FindingsA.Skipped, s => s.RuleId == PgPlanRules.RuleJitShare);
+    }
+
     [Fact]
     public void TheWindow_BuildsOneGridPerPlan_WhenBothPlansCompare_AndNoGridWhenOneHasNoText()
     {
