@@ -37,8 +37,14 @@ public sealed class CollectionHealthPayloadBudgetLiveTests
     /// <summary>#12167: how many collectors write a did-not-look note today (the AWS API collectors on a host that is not an RDS endpoint).</summary>
     private const int DidNotLookCollectors = 7;
 
-    /// <summary>#12167: how many of those can also hold older failed runs: pg_log_events throws on a missing log-hash key before it checks the host, and pg_deadlocks and pg_plan_capture run their file-read route on any connect where the Aurora probe fails.</summary>
+    /// <summary>#12167: how many of those also hold an older failed run and an older denied run: pg_log_events throws on a missing log-hash key before it checks the host, and pg_deadlocks and pg_plan_capture run their file-read route on any connect where the Aurora probe fails, so they can also be denied before the grant is made.</summary>
     private const int DidNotLookCollectorsWithAFailedRun = 3;
+
+    /// <summary>The text of the older failed run on a mixed row.</summary>
+    private const string FailedRunText = "Login failed for user 'darling_monitor'.";
+
+    /// <summary>The text of the older denied run on a mixed row: a PostgreSQL permission sentence, because the three mixed rows stand in for PostgreSQL collectors. The failed run is newer, so this text stays out of the reply.</summary>
+    private const string DeniedRunText = "permission denied for function pg_read_file";
 
     /// <summary>A did-not-look note about as long as the longest one a collector writes, built from the shared words so the gate that reads it matches.</summary>
     private static readonly string DidNotLookNote =
@@ -248,9 +254,11 @@ public sealed class CollectionHealthPayloadBudgetLiveTests
 
     /// <summary>
     /// #5748, Darling's twin of Lite's <c>McpReadToolBudgetTests.CollectionHealthWorstCaseAnswersUnder75PercentOfTheBudget</c>:
-    /// every SQL Server collector has mixed SUCCESS and ERROR runs, so no row can compact and every one is a partial_detail
-    /// row. That is the worst case, and each collector added moves it up by one row. A partial row leaves out every key
-    /// whose value is null, false or 0, so the answer stays at or under 75% of the default budget (24,576 B).
+    /// every SQL Server collector needs a look, so no row compacts and every one is a partial_detail row: the worst case for the
+    /// number of non-compact rows, and each collector added moves it up by one row. Three rows also hold an older failed run and an
+    /// older denied run, and they stand in for PostgreSQL collectors. A partial row leaves out every key whose value is null, false
+    /// or 0, so the answer stays at or under 75% of the default budget (24,576 B). The fixture does not widen a row further: a long
+    /// error text, a recovered note, or a denial on the other rows is not seeded here.
     /// </summary>
     [Fact]
     public async Task WorstCase_EveryCollectorNeedsALook_AnswersUnder75PercentOfTheBudget()
@@ -278,7 +286,7 @@ public sealed class CollectionHealthPayloadBudgetLiveTests
 
             /* #12167: seven rows are did-not-look collectors, on the longest names. Their newest run is a SUCCESS that stored nothing and
                carries the note, so each of those rows holds last_note, note_count and a zero-row finding. The first three, the longest
-               names, keep an older ERROR run: a row with both is the widest the read writes. */
+               names, keep a failed run and a denied run under that newest run. */
             var byNameLength = sqlServerCollectors.OrderByDescending(n => n.Length).ThenBy(n => n, StringComparer.Ordinal).ToArray();
             for (var rank = 0; rank < byNameLength.Length; rank++)
             {
@@ -288,9 +296,10 @@ public sealed class CollectionHealthPayloadBudgetLiveTests
                 for (var s = 0; s < 10; s++)
                 {
                     var failed = canFail && s % 6 == 0 && !(didNotLook && s == 0);
-                    await InsertLogRowAsync(connection, name, now.AddMinutes(-5 * s), failed ? "ERROR" : "SUCCESS", 100 + s,
-                        failed ? null : didNotLook ? 0 : 50 + s,
-                        failed ? "Login failed for user 'darling_monitor'." : didNotLook ? DidNotLookNote : null, ct);
+                    var denied = didNotLook && canFail && s == 7;
+                    await InsertLogRowAsync(connection, name, now.AddMinutes(-5 * s), failed ? "ERROR" : denied ? "PERMISSIONS" : "SUCCESS", 100 + s,
+                        failed || denied ? null : didNotLook ? 0 : 50 + s,
+                        failed ? FailedRunText : denied ? DeniedRunText : didNotLook ? DidNotLookNote : null, ct);
                 }
             }
 
@@ -304,6 +313,15 @@ public sealed class CollectionHealthPayloadBudgetLiveTests
             var notedRows = worstCaseDoc.RootElement.GetProperty("collectors").EnumerateArray()
                 .Count(r => r.TryGetProperty("last_note", out var lastNote) && lastNote.GetString() == DidNotLookNote);
             Assert.True(notedRows == DidNotLookCollectors, $"{DidNotLookCollectors} rows should carry the did-not-look note, {notedRows} do.");
+
+            /* The rows with a failed run are mixed: each also reports its errors and its last denied run. */
+            var mixedRows = worstCaseDoc.RootElement.GetProperty("collectors").EnumerateArray()
+                .Where(r => r.TryGetProperty("last_note", out var lastNote) && lastNote.GetString() == DidNotLookNote
+                    && r.TryGetProperty("errors", out var errors) && errors.GetInt64() > 0)
+                .ToArray();
+            Assert.True(mixedRows.Length == DidNotLookCollectorsWithAFailedRun, $"{DidNotLookCollectorsWithAFailedRun} rows should carry the note and errors, {mixedRows.Length} do.");
+            var deniedMixedRows = mixedRows.Count(r => r.TryGetProperty("last_denied_at", out _));
+            Assert.True(deniedMixedRows == DidNotLookCollectorsWithAFailedRun, $"{DidNotLookCollectorsWithAFailedRun} mixed rows should carry last_denied_at, {deniedMixedRows} do.");
 
             Assert.True(bytes <= McpResponseBudget.DefaultBytes * 3 / 4,
                 $"get_collection_health's worst case answered {bytes:N0} B, over 75% of the {McpResponseBudget.DefaultBytes:N0} B budget (#5748). {breakdown}");
