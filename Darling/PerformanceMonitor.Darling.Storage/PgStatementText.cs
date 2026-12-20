@@ -403,6 +403,13 @@ LIMIT $1";
     /// </summary>
     public const string RollupRepairCursorStateKey = "rollup_repair_cursor";
 
+    /// <summary>
+    /// The <c>collect.collector_state</c> key (under <see cref="CollectorName"/>) that holds the first hour of a server's built block as the tick read it where the
+    /// repair started (#12215), in <see cref="MarkerFormat"/>. The repair floors at it, so the hours the older fill builds after the start are not rebuilt. The batch that
+    /// writes the first cursor writes it, and the repair's end removes it.
+    /// </summary>
+    public const string RollupRepairFirstHourStateKey = "rollup_repair_first_hour";
+
     /// <summary>The round-trip format of the fetch marker: ISO 8601 with seven fractional digits and no zone, which the
     /// store's <c>::timestamp</c> cast reads back exactly.</summary>
     public const string MarkerFormat = "O";
