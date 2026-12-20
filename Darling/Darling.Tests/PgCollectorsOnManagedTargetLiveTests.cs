@@ -99,6 +99,11 @@ public sealed class PgCollectorsOnManagedTargetLiveTests(ITestOutputHelper outpu
             {
                 Assert.True(runtime.Target.IsAwsRds && !runtime.Target.IsAurora, "the kit made an RDS PostgreSQL instance, but the connect probe did not detect plain RDS");
             }
+            else if (kind == "azure")
+            {
+                // #12286: azure-pg-kit.ps1 made an Azure flexible server, which must not take the AWS routes.
+                Assert.False(runtime.Target.IsAurora || runtime.Target.IsAwsRds, "the kit made an Azure flexible server, but the connect probe detected Aurora or RDS");
+            }
 
             await LogTargetFactsAsync(MonitoredServerConnection.BuildConnectionString(config, password), ct);
 
@@ -246,6 +251,8 @@ public sealed class PgCollectorsOnManagedTargetLiveTests(ITestOutputHelper outpu
                 + "FROM unnest(ARRAY['pg_stat_statements', 'pg_buffercache', 'pg_wait_sampling', 'pg_stat_kcache', 'pg_qualstats', 'pg_cron', 'system_stats', 'log_fdw', 'aurora_stat_utils']) AS e",
             "SELECT current_setting('shared_preload_libraries', true) || ' | track_io_timing=' || current_setting('track_io_timing', true) || ' | in_recovery=' || pg_is_in_recovery()::text",
             "SELECT count(*)::text || ' aurora* functions' FROM pg_proc WHERE proname LIKE 'aurora%'",
+            // #12286: Azure flexible server's allow list is azure.extensions, not rds.extensions (null elsewhere).
+            "SELECT 'azure.extensions=' || coalesce(current_setting('azure.extensions', true), '(not set)')",
         })
         {
             await using var command = new NpgsqlCommand(sql, connection);
