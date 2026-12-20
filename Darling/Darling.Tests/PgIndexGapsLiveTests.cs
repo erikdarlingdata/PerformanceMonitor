@@ -294,11 +294,11 @@ INSERT INTO pg_index_gaps
      covering_columns, constraint_name, referenced_schema, referenced_table, index_bytes, covering_bytes, table_bytes, index_is_unique, index_backs_constraint, droppable)
 VALUES ($1, $2, 912139, 'idxgap-fixed', 'appdb', 'public', 'orders', $3, $4, $5, 'customer_id', 'customer_id', $6, 'public', 'customers', 8000000, 8000000, 20000000, false, false, $7)",
                 CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(at), kind, index, covering, constraint, index is null ? null : true);
-        async Task RunAsync(DateTime at, long durationMs, string? note) =>
+        async Task RunAsync(DateTime at, long durationMs, string? note, string collector = "pg_index_gaps") =>
             await DarlingMcpTestData.ExecAsync(connection, ct,
                 @"INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, error_message, rows_collected)
-                  VALUES ($1, 912139, 'idxgap-fixed', 'pg_index_gaps', $2, $3, 'SUCCESS', $4, 0)",
-                CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(at), durationMs, note);
+                  VALUES ($1, 912139, 'idxgap-fixed', $5, $2, $3, 'SUCCESS', $4, 0)",
+                CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(at), durationMs, note, collector);
         async Task<List<DarlingPgIndexGapsReader.PgIndexGapRow>> ReadAsync() =>
             await DarlingPgIndexGapsReader.ReadAsync(dataSource, 912139, now.AddHours(-PgIndexGapsFinding.WindowHours), now, null, null, ct);
         async Task<JsonDocument> ToolAsync() =>
@@ -310,6 +310,8 @@ VALUES ($1, $2, 912139, 'idxgap-fixed', 'appdb', 'public', 'orders', $3, $4, $5,
         using (var before = await ToolAsync())
             Assert.Equal(2, before.RootElement.GetProperty("findings").GetArrayLength());
         await RunAsync(now.AddHours(-6), 12, null);
+        /* The server is still collecting (another collector ran a minute ago), so the empty answer is not read as an offline one. */
+        await RunAsync(now.AddMinutes(-1), 12, null, "pg_database_stats");
 
         Assert.Empty(await ReadAsync());
         using (var cleared = await ToolAsync())
