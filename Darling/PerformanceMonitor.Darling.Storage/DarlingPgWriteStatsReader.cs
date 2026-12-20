@@ -320,14 +320,14 @@ public static class DarlingPgWriteStatsReader
         return points;
     }
 
-    /// <summary>#12276: how many distinct samples (capped at two) <c>pg_write_stats</c> holds in the window, and whether it holds any at all, so an empty checkpoint trend says too early, unavailable or quiet. The window start is inclusive, as <see cref="PgCheckpointTrendSql"/> reads it (#12325). $1 server_id, $2/$3 window (naive UTC).</summary>
+    /// <summary>#12276: how many distinct samples (capped at two) <c>pg_write_stats</c> holds in the window, and whether it holds any at all, so an empty checkpoint trend says too early, unavailable or quiet. The window is half-open, (start, end], like every windowed read (#12325). $1 server_id, $2/$3 window (naive UTC).</summary>
     public const string PgWriteStatsCoverageSql = """
         SELECT
             (SELECT count(*)
              FROM (SELECT DISTINCT collection_time
                    FROM pg_write_stats
                    WHERE server_id = $1
-                   AND   collection_time >= $2
+                   AND   collection_time > $2
                    AND   collection_time <= $3
                    LIMIT 2) AS windowed)                               AS samples_in_window,
             EXISTS (SELECT 1 FROM pg_write_stats WHERE server_id = $1) AS ever_collected

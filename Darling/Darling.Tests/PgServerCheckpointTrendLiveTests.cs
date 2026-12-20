@@ -191,12 +191,12 @@ VALUES ($1, $2, $3, $4, $5, $6, $5, $7, $8, $9)",
     }
 
     /// <summary>
-    /// The only sample sits exactly on the window start (10:00 on a one-hour window ending 11:00). The trend read takes it (the start is
-    /// inclusive) and has no interval to draw, so the answer is empty, not unavailable: a snapshot did land (#12325). The server trend shares
-    /// the same coverage bound over pg_database_stats.
+    /// The only sample sits exactly on the window start (10:00 on a one-hour window ending 11:00). Every windowed read is half-open, (start, end],
+    /// so that row belongs to the previous window and this window holds no sample: the answer is unavailable, not empty (#12325). The server
+    /// trend shares the same coverage bound over pg_database_stats.
     /// </summary>
     [Fact]
-    public async Task Trends_AOnlySampleOnTheWindowStart_IsEmptyNotUnavailable()
+    public async Task Trends_AOnlySampleOnTheWindowStart_BelongsToThePreviousWindow_SoUnavailable()
     {
         await RunAsync(async (connection, postgres, ct) =>
         {
@@ -205,9 +205,9 @@ VALUES ($1, $2, $3, $4, $5, $6, $5, $7, $8, $9)",
             await SeedDatabaseAsync(connection, ct, start, "appdb", 100, 1, 0);
 
             var checkpoint = Root(await DarlingMcpPgTrendTools.GetPgCheckpointTrend(postgres, ServerName, 1, AsOf, bucket_minutes: 5));
-            Assert.Equal("empty", checkpoint.GetProperty("status").GetString());
+            Assert.Equal("unavailable", checkpoint.GetProperty("status").GetString());
             var server = Root(await DarlingMcpPgTrendTools.GetPgServerTrend(postgres, ServerName, 1, AsOf, bucket_minutes: 5));
-            Assert.Equal("empty", server.GetProperty("status").GetString());
+            Assert.Equal("unavailable", server.GetProperty("status").GetString());
         });
     }
 
