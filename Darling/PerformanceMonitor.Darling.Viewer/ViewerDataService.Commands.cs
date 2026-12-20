@@ -358,11 +358,13 @@ WHERE command_id = $1
 
         var isAurora = probeResult.TryGetProperty("isAurora", out var aurora) && aurora.ValueKind == JsonValueKind.True;
 
+        var isAzurePostgres = probeResult.TryGetProperty("isAzurePostgres", out var azure) && azure.ValueKind == JsonValueKind.True;
+
         var engineKind =
             probeResult.TryGetProperty("engine", out var engineName)
             && engineName.ValueKind == JsonValueKind.String
             && Enum.TryParse<CollectorTargetEngine>(engineName.GetString(), ignoreCase: true, out var engine)
-                ? MonitoredEngineKind.For(engine, isAurora)
+                ? MonitoredEngineKind.For(engine, isAurora, isAzurePostgres)
                 : null;
 
         return MonitoredEngineVersion.DescribeEngineVersion(engineKind, sqlMajor, postgresMajor, engineEdition);
