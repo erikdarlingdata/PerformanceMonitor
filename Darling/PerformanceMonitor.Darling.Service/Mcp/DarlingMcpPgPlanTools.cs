@@ -373,7 +373,14 @@ public sealed class DarlingMcpPgPlanTools
 
             var expired = sides.Where(s => s.Matches.Count == 0).ToList();
             if (expired.Count > 0)
+            {
+                /* #12340: the engine and capture readiness answers analyze_pg_plan gives come first. plan_expired says a plan was held and aged out,
+                   which is false for a SQL Server target and for a server whose capture was never set up. */
+                var notReady = await CaptureNotSetUpStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, cancellationToken);
+                if (notReady != null) return notReady;
+
                 return PlanExpiredStatus(wantedQueryId, expired.Select(s => (s.Side, s.Prefix)).ToList());
+            }
 
             var captures = new List<DarlingPgPlanCaptureReader.PgPlanLatestCapture>();
             foreach (var side in sides)
@@ -672,16 +679,13 @@ public sealed class DarlingMcpPgPlanTools
     }
 
     /// <summary>
-    /// Separates the three reasons there is no plan, using what the store already knows.
-    ///
-    /// <para>The order matters and is not arbitrary. A server that cannot capture at all makes every other
-    /// explanation irrelevant, so the readiness facets are asked FIRST — and they are the only branch that
-    /// yields an actionable remedy. Only once capture is known to be possible does "this query never crossed
-    /// the threshold" become a true statement rather than a guess.</para>
+    /// The answer for a server that cannot hold a plan to find, or null when capture is set up (#12340). The engine gate comes first
+    /// (not_collected), then the capture readiness (precondition, or not_collected for the engine's plan attribution limit). The
+    /// empty answer of <c>analyze_pg_plan</c> and the plan_expired answer of <c>compare_pg_plans</c> both wait for null, so neither
+    /// says "nothing crossed the threshold" or "outside the retention" about a server that never captured.
     /// </summary>
-    private static async Task<string> NoPlansStatusAsync(
-        NpgsqlDataSource postgres, int serverId, string serverName, string displayName, long? wantedQueryId, int hoursBack,
-        DateTime start, DateTime end, ILogger? logger, CancellationToken cancellationToken = default)
+    private static async Task<string?> CaptureNotSetUpStatusAsync(
+        NpgsqlDataSource postgres, int serverId, string displayName, CancellationToken cancellationToken)
     {
         var gated = await DarlingEngineCapability.NotCollectedStatusAsync(
             postgres, serverId, displayName, "pg_plan_capture", cancellationToken);
@@ -723,6 +727,27 @@ public sealed class DarlingMcpPgPlanTools
         if (engineLimited)
         {
             return McpHelpers.Status("not_collected", PlanAttributionEngineLimitMessage, new { reason = "plan_attribution_engine_limit" });
+        }
+
+        return null;
+    }
+
+    /// <summary>
+    /// Separates the three reasons there is no plan, using what the store already knows.
+    ///
+    /// <para>The order matters and is not arbitrary. A server that cannot capture at all makes every other
+    /// explanation irrelevant, so the readiness facets are asked FIRST — and they are the only branch that
+    /// yields an actionable remedy. Only once capture is known to be possible does "this query never crossed
+    /// the threshold" become a true statement rather than a guess.</para>
+    /// </summary>
+    private static async Task<string> NoPlansStatusAsync(
+        NpgsqlDataSource postgres, int serverId, string serverName, string displayName, long? wantedQueryId, int hoursBack,
+        DateTime start, DateTime end, ILogger? logger, CancellationToken cancellationToken = default)
+    {
+        var notReady = await CaptureNotSetUpStatusAsync(postgres, serverId, displayName, cancellationToken);
+        if (notReady != null)
+        {
+            return notReady;
         }
 
         /* #4966: only the empty answer carries the window floor; not_collected and precondition above stay bare. */

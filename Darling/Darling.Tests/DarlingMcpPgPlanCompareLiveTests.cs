@@ -30,6 +30,8 @@ public sealed class DarlingMcpPgPlanCompareLiveTests
 {
     private const string ServerName = "darling-pg-plan-compare-e2e";
     private static readonly int ServerId = ServerIdHelper.GetDeterministicHashCode(ServerName);
+    private const string SqlServerName = "darling-pg-plan-compare-sql-e2e";
+    private static readonly int SqlServerId = ServerIdHelper.GetDeterministicHashCode(SqlServerName);
     private const long WantedQueryId = -8126435036642491494;
     private static string QueryId => WantedQueryId.ToString(CultureInfo.InvariantCulture);
 
@@ -147,6 +149,79 @@ public sealed class DarlingMcpPgPlanCompareLiveTests
     }
 
     [Fact]
+    public async Task ASqlServerTarget_AnswersNotCollected_NotPlanExpired()
+    {
+        var cs = ConnectionString;
+        Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to a Postgres connection string to run the live compare_pg_plans test.");
+
+        var ct = TestContext.Current.CancellationToken;
+        using var connection = new NpgsqlConnection(cs);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        await DeleteRowsAsync(connection, ct);
+
+        await using var postgres = NpgsqlDataSource.Create(cs!);
+        var bodySucceeded = false;
+
+        try
+        {
+            await DarlingMcpTestData.RegisterServerAsync(connection, SqlServerId, SqlServerName, ct);
+            await DarlingMcpTestData.ExecAsync(connection, ct,
+                "UPDATE servers SET engine_kind = $2 WHERE server_id = $1", SqlServerId, MonitoredEngineKind.SqlServer);
+
+            var compared = JsonDocument.Parse(await DarlingMcpPgPlanTools.ComparePgPlans(postgres, SqlServerName, QueryId, "1111", "2222")).RootElement;
+            var analyzed = JsonDocument.Parse(await DarlingMcpPgPlanTools.AnalyzePgPlan(postgres, SqlServerName, QueryId)).RootElement;
+            Assert.Equal("not_collected", compared.GetProperty("status").GetString());
+            Assert.Equal(analyzed.GetProperty("status").GetString(), compared.GetProperty("status").GetString());
+            Assert.Equal(analyzed.GetProperty("message").GetString(), compared.GetProperty("message").GetString());
+
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(cs!, bodySucceeded, async (cleanup, cleanupCt) => await DeleteRowsAsync(cleanup, cleanupCt));
+        }
+    }
+
+    [Fact]
+    public async Task APostgresTargetWhoseCaptureIsNotSetUp_GetsTheReadinessAnswerAnalyzeGives_NotPlanExpired()
+    {
+        var cs = ConnectionString;
+        Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to a Postgres connection string to run the live compare_pg_plans test.");
+
+        var ct = TestContext.Current.CancellationToken;
+        using var connection = new NpgsqlConnection(cs);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        await DeleteRowsAsync(connection, ct);
+
+        await using var postgres = NpgsqlDataSource.Create(cs!);
+        var bodySucceeded = false;
+
+        try
+        {
+            await RegisterPostgresAsync(connection, ct);
+            await DarlingMcpTestData.ExecAsync(connection, ct, @"
+INSERT INTO pg_plan_capture_readiness
+    (collection_id, collection_time, server_id, server_name, facet, is_satisfied, observed, detail)
+VALUES ($1, $2, $3, $4, 'library_loaded', FALSE, 'not loaded', 'auto_explain is not in shared_preload_libraries')",
+                CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(DateTime.UtcNow.AddMinutes(-2)), ServerId, ServerName);
+
+            var compared = JsonDocument.Parse(await DarlingMcpPgPlanTools.ComparePgPlans(postgres, ServerName, QueryId, "1111", "2222")).RootElement;
+            var analyzed = JsonDocument.Parse(await DarlingMcpPgPlanTools.AnalyzePgPlan(postgres, ServerName, QueryId)).RootElement;
+            Assert.Equal("precondition", analyzed.GetProperty("status").GetString());
+            Assert.Equal("precondition", compared.GetProperty("status").GetString());
+            Assert.Equal(analyzed.GetProperty("message").GetString(), compared.GetProperty("message").GetString());
+
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(cs!, bodySucceeded, async (cleanup, cleanupCt) => await DeleteRowsAsync(cleanup, cleanupCt));
+        }
+    }
+
+    [Fact]
     public async Task AMissingOrMalformedParameter_IsRefused_ByItsName()
     {
         var cs = ConnectionString;
@@ -206,9 +281,12 @@ VALUES ($1, $2, $3, $4, $5, $6, 100, 3, 'Seeded', $7)",
 
     private static async Task DeleteRowsAsync(NpgsqlConnection connection, CancellationToken ct)
     {
-        await DarlingMcpTestData.ExecAsync(connection, ct, "DELETE FROM pg_plan_capture WHERE server_id = $1", ServerId);
-        await DarlingMcpTestData.ExecAsync(connection, ct, "DELETE FROM pg_plan_capture_readiness WHERE server_id = $1", ServerId);
-        await DarlingMcpTestData.ExecAsync(connection, ct, "DELETE FROM servers WHERE server_id = $1", ServerId);
-        await DarlingMcpTestData.ExecAsync(connection, ct, "DELETE FROM config_monitored_servers WHERE server_id = $1", ServerId);
+        foreach (var id in new[] { ServerId, SqlServerId })
+        {
+            await DarlingMcpTestData.ExecAsync(connection, ct, "DELETE FROM pg_plan_capture WHERE server_id = $1", id);
+            await DarlingMcpTestData.ExecAsync(connection, ct, "DELETE FROM pg_plan_capture_readiness WHERE server_id = $1", id);
+            await DarlingMcpTestData.ExecAsync(connection, ct, "DELETE FROM servers WHERE server_id = $1", id);
+            await DarlingMcpTestData.ExecAsync(connection, ct, "DELETE FROM config_monitored_servers WHERE server_id = $1", id);
+        }
     }
 }

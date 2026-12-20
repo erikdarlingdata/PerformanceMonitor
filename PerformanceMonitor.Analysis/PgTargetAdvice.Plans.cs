@@ -559,9 +559,6 @@ public static partial class PgTargetAdvice
         return (name[..open], columns.Length == 0 ? null : columns);
     }
 
-    /// <summary>The two plan hashes' leading 48 bits, rendered back as the 12 hex characters they were read from —
-    /// a prefix the reader matches against <c>get_pg_plans</c>' full hashes. Empty when the collector could not
-    /// read them (a hash that was not 12 hex characters long).</summary>
     /// <summary>
     /// #12275 part 3: the next-step call for the flip, <c>compare_pg_plans</c> on the two plan hashes the fact carries (its leading 48 bits, which the
     /// tool takes as prefixes). Empty when the fact carries no prefixes, so a flip whose hashes could not be read names no call it cannot fill in.
@@ -575,6 +572,9 @@ public static partial class PgTargetAdvice
             queryId, ((long)before).ToString("x12", CultureInfo.InvariantCulture), ((long)after).ToString("x12", CultureInfo.InvariantCulture));
     }
 
+    /// <summary>The two plan hashes' leading 48 bits, rendered back as the 12 hex characters they were read from —
+    /// a prefix the reader matches against <c>get_pg_plans</c>' full hashes. Empty when the collector could not
+    /// read them (a hash that was not 12 hex characters long).</summary>
     private static string HashPrefixClause(Fact fact)
     {
         if (!fact.Metadata.TryGetValue("plan_hash_before_prefix", out var before) || !fact.Metadata.TryGetValue("plan_hash_after_prefix", out var after))
