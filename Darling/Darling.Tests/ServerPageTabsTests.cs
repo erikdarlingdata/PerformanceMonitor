@@ -31,7 +31,7 @@ namespace Darling.Tests;
 /// stale list of its own.</para>
 ///
 /// <para><b>Two registries since #2530.</b> <c>SERVER_TABS</c> is the SQL Server set and the default for a
-/// server whose engine the store makes no claim about; <c>POSTGRES_TABS</c> is the eight-tab PostgreSQL set, and
+/// server whose engine the store makes no claim about; <c>POSTGRES_TABS</c> is the nine-tab PostgreSQL set, and
 /// <c>serverTabsFor(card)</c> is the only thing that chooses. Several pins below scan ONE registry's region of
 /// the file rather than the whole file, because the two sets have different rules — a <c>get_pg_*</c> read is
 /// correct in one and a defect in the other — and a whole-file scan cannot tell them apart.</para>
@@ -693,10 +693,8 @@ public sealed class ServerPageTabsTests
         /* The written-down decision this test asks for: a read that answers ONE queryid has no tab panel, because a tab holds no queryid to ask it
            with. get_pg_query_detail is reached from a query's own page, which takes the id from the grid that lists it (#12273 part 3). */
         var needsAnId = new[] { "get_pg_query_detail" };
-        /* #12276: the server-wide and checkpoint trends are served over MCP and /api/read in this change, which carries no tab panel; a chart for each is the
-           follow-up. They leave this list when the Postgres registry draws them. */
-        var noPanelYet = new[] { "get_pg_server_trend", "get_pg_checkpoint_trend" };
-        var missing = served.Where(n => !onPg.Contains(n) && !needsAnId.Contains(n, StringComparer.Ordinal) && !noPanelYet.Contains(n, StringComparer.Ordinal)).ToArray();
+        /* #12276 part 4: the server-wide and checkpoint trends are strips on the Timeline tab, so no read is left without a panel. */
+        var missing = served.Where(n => !onPg.Contains(n) && !needsAnId.Contains(n, StringComparer.Ordinal)).ToArray();
         Assert.True(
             missing.Length == 0,
             "the service serves these PostgreSQL reads and no PostgreSQL tab shows them, so they are reachable " +
@@ -918,7 +916,7 @@ public sealed class ServerPageTabsTests
         /* Ids are unique WITHIN a registry — two tabs sharing one id makes the second unreachable and the bar's
            active state lie. ACROSS registries they may and do collide (overview, activity, waits, io), which is
            deliberate: those are the deep links that survive a server turning out to be the other engine. */
-        foreach (var (registry, expected) in new[] { ("SERVER_TABS", 13), ("POSTGRES_TABS", 8) })
+        foreach (var (registry, expected) in new[] { ("SERVER_TABS", 13), ("POSTGRES_TABS", 9) })
         {
             var ids = TabIdsIn(RegistryRegion(ServerTabsJs, registry));
             /* An exact count, not a floor. A floor would have let the prose in the CHANGELOG, the commit and

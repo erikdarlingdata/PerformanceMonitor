@@ -1,0 +1,123 @@
+/*
+ * Copyright (c) 2026 Erik Darling, Darling Data LLC
+ *
+ * This file is part of the SQL Server Performance Monitor.
+ *
+ * Licensed under the MIT License. See LICENSE file in the project root for full license information.
+ */
+
+using System.ComponentModel;
+using System.Diagnostics;
+using System.Text.Json;
+using Xunit;
+using static Darling.Tests.RepoFile;
+
+namespace Darling.Tests;
+
+/// <summary>
+/// #12276 part 4: the PostgreSQL Timeline tab's helpers, run as shipped in <c>pg-timeline-model.js</c> under Node (skipped when Node is not
+/// installed). One run prints everything, so the facts share one process: the strips and marker rows laid out from read answers, the
+/// sentence each status word gets in place of a chart, and the window parameters a brush gives <c>get_pg_top_queries</c>.
+/// </summary>
+public sealed class PgTimelinePageTests
+{
+    private static JsonElement Run()
+    {
+        var psi = new ProcessStartInfo("node") { RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false };
+        psi.ArgumentList.Add(PathTo("Darling", "Darling.Tests", "pg-timeline-harness.mjs"));
+        psi.ArgumentList.Add(PathTo("Darling", "PerformanceMonitor.Darling.Service", "wwwroot", "js"));
+
+        Process proc;
+        try
+        {
+            proc = Process.Start(psi)!;
+        }
+        catch (Win32Exception)
+        {
+            Assert.Skip("Node is not installed, so the shipped web script cannot be run.");
+            throw; // not reached: Assert.Skip throws
+        }
+
+        using (proc)
+        {
+            var error = proc.StandardError.ReadToEnd();
+            var output = proc.StandardOutput.ReadToEnd().Trim();
+            Assert.True(proc.WaitForExit(30000), "the timeline harness did not finish in 30 s");
+            Assert.True(proc.ExitCode == 0, "the timeline harness failed: " + error);
+            return JsonDocument.Parse(output.Split('\n')[0]).RootElement.Clone();
+        }
+    }
+
+    private static string[] Strings(JsonElement list) => list.EnumerateArray().Select(e => e.GetString()!).ToArray();
+
+    [Fact]
+    public void TheStripsAndRows_AreLaidOutFromTheReadAnswers_AndEachKeepsItsOwnSentence()
+    {
+        var r = Run();
+
+        Assert.Equal(new[] { "waits", "cpu", "tps", "temp", "checkpoints" }, Strings(r.GetProperty("stripKeys")));
+        Assert.Equal(new[] { "blocking", "deadlocks", "config", "restarts", "logs", "autovacuum", "events" }, Strings(r.GetProperty("rowKeys")));
+
+        /* The wait load is one line per class, the busiest first, from the one read's classes array. */
+        Assert.Equal(new[] { "IO", "Lock" }, Strings(r.GetProperty("wait").GetProperty("labels")));
+        Assert.Equal(2, r.GetProperty("wait").GetProperty("points").GetInt32());
+
+        /* A read that answered not_collected draws no line: its own sentence stands where the chart would be. */
+        var cpu = r.GetProperty("cpu");
+        Assert.Equal(0, cpu.GetProperty("points").GetInt32());
+        Assert.Equal("This server is not Aurora or RDS, so it has no Performance Insights CPU.", cpu.GetProperty("note").GetString());
+
+        /* Two strips share the one server-trend read, and a null checkpoint count is no point rather than a zero. */
+        Assert.Equal(new[] { 100.0, 120.0 }, r.GetProperty("tps").EnumerateArray().Select(e => e.GetDouble()).ToArray());
+        Assert.Equal(new[] { 0.0, 2048.0 }, r.GetProperty("temp").EnumerateArray().Select(e => e.GetDouble()).ToArray());
+        Assert.Equal(2, r.GetProperty("checkpoints").GetProperty("timed").GetInt32());
+        Assert.Equal(1, r.GetProperty("checkpoints").GetProperty("requested").GetInt32());
+
+        /* Restarts come from both trends' flags, each named for what it says. */
+        Assert.Equal(new[] { "Postmaster restart", "Stats reset or crash restart" }, Strings(r.GetProperty("restarts")));
+        Assert.Equal(new[] { "Root PID 77, 3 blocked" }, Strings(r.GetProperty("blocking")));
+        Assert.Equal(new[] { "app.orders" }, Strings(r.GetProperty("autovacuum")));
+        Assert.Equal(1, r.GetProperty("logs").GetProperty("n").GetInt32());
+
+        /* An answered true negative says none; a failed read and an unavailable collector each say their own thing, never an empty row. */
+        Assert.Equal("None in this window.", r.GetProperty("deadlocks").GetProperty("note").GetString());
+        Assert.Equal("configuration changes could not be read: boom", r.GetProperty("config").GetProperty("note").GetString());
+        Assert.Equal("The collector for instance events did not run in this window.", r.GetProperty("events").GetProperty("note").GetString());
+    }
+
+    [Fact]
+    public void EveryStatusWord_GetsASentence_AndAnAnswerWithDataGetsNone()
+    {
+        var s = Run().GetProperty("sentences");
+
+        Assert.Equal("Nothing was recorded for log errors in this window.", s.GetProperty("empty").GetString());
+        Assert.Equal("The collector for log errors did not run in this window.", s.GetProperty("unavailable").GetString());
+        Assert.Equal("This server does not collect log errors.", s.GetProperty("not_collected").GetString());
+        Assert.Equal("Collecting log errors needs a setup step on the monitored server first.", s.GetProperty("precondition").GetString());
+        Assert.Equal("log errors answered something_new.", s.GetProperty("something_new").GetString());
+        Assert.Equal("Nothing here.", s.GetProperty("ownText").GetString());
+        Assert.Equal("log errors could not be read: boom", s.GetProperty("error").GetString());
+        Assert.Equal(JsonValueKind.Null, s.GetProperty("data").ValueKind);
+    }
+
+    [Fact]
+    public void ABrush_GivesTheTopQueriesReadItsWindow_HalfOpenAndInsideTheAxis()
+    {
+        var brush = Run().GetProperty("brush");
+        var a = brush.GetProperty("a");
+        var b = brush.GetProperty("b");
+
+        Assert.Equal("2026-12-20T10:00:00Z", a.GetProperty("window_start").GetString());
+        Assert.Equal("2026-12-20T10:10:00Z", a.GetProperty("window_end").GetString());
+        /* (start, end]: brushes that meet at one instant share its stamp, so a sample at that instant is counted by the earlier range only. */
+        Assert.Equal(a.GetProperty("window_end").GetString(), b.GetProperty("window_start").GetString());
+        Assert.Equal("2026-12-20T10:20:00Z", b.GetProperty("window_end").GetString());
+
+        /* A drag right to left is the same span, a span with no width opens nothing, and a drag past the axis is held to it. */
+        Assert.Equal("2026-12-20T10:10:00Z", brush.GetProperty("backwards").GetProperty("window_end").GetString());
+        Assert.Equal(JsonValueKind.Null, brush.GetProperty("none").ValueKind);
+        Assert.Equal("2026-12-20T10:00:00Z", brush.GetProperty("clamped").GetProperty("window_start").GetString());
+        Assert.Equal("2026-12-20T11:00:00Z", brush.GetProperty("clamped").GetProperty("window_end").GetString());
+        Assert.Equal(JsonValueKind.Null, brush.GetProperty("outside").ValueKind);
+    }
+}

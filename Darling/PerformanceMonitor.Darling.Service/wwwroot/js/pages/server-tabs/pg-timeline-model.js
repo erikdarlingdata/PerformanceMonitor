@@ -1,0 +1,187 @@
+/*
+ * Copyright (c) 2026 Erik Darling, Darling Data LLC
+ *
+ * This file is part of the SQL Server Performance Monitor.
+ *
+ * Licensed under the MIT License. See LICENSE file in the project root for full license information.
+ */
+
+/*
+ * #12276 part 4: the Timeline tab's pure helpers, kept apart from the drawing in pg-timeline.js so they load with no page around them:
+ * the strips and marker rows laid out from the reads' answers, the sentence a status word gets in place of a chart, and the window
+ * parameters a brushed span gives get_pg_top_queries.
+ */
+import { parseUtc } from "../../util.js";
+
+const CLASS_COLORS = ["#2eaef1", "#ffb74d", "#ef5350", "#81c784", "#ce93d8", "#4db6ac", "#9aa5b1"];
+
+/** The sample time of a point list, in epoch ms, sorted; a point with no parseable time or no finite value is dropped. */
+export function toTimed(rows, xKey, valueOf) {
+  const out = [];
+  for (const r of rows || []) {
+    const d = parseUtc(r[xKey]);
+    const v = valueOf(r);
+    if (d && v != null && isFinite(v)) out.push({ t: d.getTime(), v });
+  }
+  return out.sort((a, b) => a.t - b.t);
+}
+
+/** The sentence a status word falls back to when the read gave no message of its own. */
+const STATUS_FALLBACKS = {
+  empty: (label) => "Nothing was recorded for " + label + " in this window.",
+  unavailable: (label) => "The collector for " + label + " did not run in this window.",
+  not_collected: (label) => "This server does not collect " + label + ".",
+  precondition: (label) => "Collecting " + label + " needs a setup step on the monitored server first.",
+};
+
+/**
+ * The sentence a strip or row shows in place of its chart, from the read's answer as readTool returns it (`{ kind, status, message }`),
+ * or null when the answer carries data. A status word other than ok always yields a sentence: the read's own text when it gave one,
+ * else one per word. A failed read says so, and a read that was never answered says that, so no strip is drawn as a quiet line.
+ */
+export function timelineStatusSentence(res, label) {
+  if (!res || res.kind === "aborted") return label + " was not read.";
+  if (res.kind === "error" || res.kind === "auth") return label + " could not be read: " + res.message;
+  if (res.kind === "empty") {
+    const text = typeof res.message === "string" ? res.message.trim() : "";
+    if (text) return text;
+    const fallback = STATUS_FALLBACKS[res.status];
+    return fallback ? fallback(label) : label + " answered " + (res.status || "nothing") + ".";
+  }
+  return null;
+}
+
+const rowsOf = (res, key) => (res && res.kind === "data" && res.data && Array.isArray(res.data[key]) ? res.data[key] : []);
+
+/** A strip: its series and, when no series has a point, the sentence that replaces the chart. */
+function strip(key, title, unit, res, label, series, extra) {
+  const hasPoints = series.some((s) => s.points.length > 0);
+  const status = timelineStatusSentence(res, label);
+  return {
+    key, title, unit, series, min: 0, ...(extra || {}),
+    note: hasPoints ? null : (status || "No " + label + " in this window."),
+    /* A status sentence on an answer that drew nothing: kept apart so the page can tell an answered "empty" from a read that said nothing. */
+    status: hasPoints ? null : status,
+  };
+}
+
+/** A marker row: its marks and, when there are none, the sentence that replaces them. */
+function markerRow(key, title, color, res, label, marks, limit) {
+  const status = timelineStatusSentence(res, label);
+  return {
+    key, title, color, markers: marks,
+    note: marks.length ? null : (status || "None in this window."),
+    status: marks.length ? null : status,
+    /* The read was capped: the newest rows came back, so older marks may be missing from the left of the axis. */
+    capNote: limit && marks.length >= limit ? "newest " + limit + " shown" : null,
+  };
+}
+
+/** The marks of a row list: one per row with a readable time, in time order. */
+function marksOf(rows, timeKey, textOf) {
+  const out = [];
+  for (const r of rows) {
+    const d = parseUtc(r && r[timeKey]);
+    if (d) out.push({ t: d.getTime(), text: textOf(r) });
+  }
+  return out.sort((a, b) => a.t - b.t);
+}
+
+/** The reads the timeline asks, by key: `[key, tool param overrides, row cap or 0]`. The tool name comes from the registry. */
+export const TIMELINE_READ_PARAMS = {
+  waits: {}, cpu: {}, server: {}, checkpoints: {},
+  blocking: {}, deadlocks: {}, config: {}, logs: { min_severity: "ERROR", limit: 50 }, vacuum: { limit: 20 }, events: { limit: 50 },
+};
+
+/**
+ * The strips and marker rows from the reads' answers (`reads[key]` is `{ kind, data, message, status }` as readTool returns it).
+ * One read's failure or status never reaches another strip: each keeps its own sentence.
+ */
+export function buildTimeline(reads) {
+  /* Wait load by class: the busiest few classes as lines, the rest folded out of the legend by the cap (the read's total is not redrawn). */
+  const loadPoints = rowsOf(reads.waits, "points");
+  const classTotals = new Map();
+  for (const p of loadPoints) for (const c of p.classes || []) {
+    if (c.wait_ms_per_second != null) classTotals.set(c.wait_class, (classTotals.get(c.wait_class) || 0) + c.wait_ms_per_second);
+  }
+  const classes = [...classTotals.entries()].sort((a, b) => b[1] - a[1]).slice(0, CLASS_COLORS.length - 1).map(([name]) => name);
+  const waitSeries = classes.map((name, i) => ({
+    label: name, color: CLASS_COLORS[i],
+    points: toTimed(loadPoints, "collection_time", (p) => {
+      const c = (p.classes || []).find((x) => x.wait_class === name);
+      return c ? c.wait_ms_per_second : null;
+    }),
+  }));
+
+  const checkpointRows = rowsOf(reads.checkpoints, "points");
+  const serverRows = rowsOf(reads.server, "points");
+  const strips = [
+    strip("waits", "Sampled wait load by class", "ms/s", reads.waits, "wait load", waitSeries),
+    strip("cpu", "CPU", "%", reads.cpu, "instance CPU", [
+      { label: "CPU", color: "#2eaef1", points: toTimed(rowsOf(reads.cpu, "samples"), "sample_time", (r) => r.cpu_percent) },
+    ], { max: 100 }),
+    strip("tps", "Transactions per second", "tx/s", reads.server, "server transactions", [
+      { label: "Transactions", color: "#81c784", points: toTimed(serverRows, "collection_time", (r) => r.transactions_per_second) },
+    ]),
+    strip("temp", "Temp spill", "bytes/s", reads.server, "temp-file spill", [
+      { label: "Temp bytes", color: "#ffb74d", points: toTimed(serverRows, "collection_time", (r) => r.temp_bytes_per_second) },
+    ]),
+    strip("checkpoints", "Checkpoints", "per bucket", reads.checkpoints, "checkpoints", [
+      { label: "Timed", color: "#9aa5b1", points: toTimed(checkpointRows, "collection_time", (r) => r.checkpoints_timed) },
+      { label: "Requested", color: "#ef5350", points: toTimed(checkpointRows, "collection_time", (r) => r.checkpoints_requested) },
+    ]),
+  ];
+
+  /* Restarts: a bucket the checkpoint trend flags as holding a postmaster restart, and a bucket the server trend flags counter_reset
+     (a stats reset or a crash restart). The two say different things, so each mark names its own. */
+  const restartMarks = [
+    ...marksOf(checkpointRows.filter((p) => p.restart === true), "collection_time", () => "Postmaster restart"),
+    ...marksOf(serverRows.filter((p) => p.counter_reset === true), "collection_time", () => "Stats reset or crash restart"),
+  ].sort((a, b) => a.t - b.t);
+  /* The row says a status sentence only when BOTH reads answered one: a restart is read from either, so one read that answered data and
+     found none is the true negative, whatever the other said. */
+  const restartRes = timelineStatusSentence(reads.checkpoints, "restarts") && timelineStatusSentence(reads.server, "restarts")
+    ? reads.checkpoints
+    : { kind: "data", data: {} };
+
+  const autovacuumMarks = [];
+  for (const t of rowsOf(reads.vacuum, "tables")) {
+    const runs = Array.isArray(t.recent_runs) ? t.recent_runs : t.recent_runs && Array.isArray(t.recent_runs.runs) ? t.recent_runs.runs : [];
+    for (const m of marksOf(runs, "occurred_at", () => (t.database_name ? t.database_name + "." : "") + (t.table_name || "a table"))) autovacuumMarks.push(m);
+  }
+  autovacuumMarks.sort((a, b) => a.t - b.t);
+
+  const rows = [
+    markerRow("blocking", "Blocking roots", "#ef5350", reads.blocking, "blocking",
+      marksOf(rowsOf(reads.blocking, "chains"), "captured_at", (r) => "Root PID " + r.root_pid + (r.total_victims != null ? ", " + r.total_victims + " blocked" : ""))),
+    markerRow("deadlocks", "Deadlocks", "#ab47bc", reads.deadlocks, "deadlocks",
+      marksOf(rowsOf(reads.deadlocks, "deadlocks"), "occurred_at", () => "Deadlock")),
+    markerRow("config", "Config changes", "#ffb74d", reads.config, "configuration changes",
+      marksOf(rowsOf(reads.config, "changes"), "changed_at", (r) => r.name + (r.new_value != null ? " = " + r.new_value : ""))),
+    markerRow("restarts", "Restarts", "#ef5350", restartRes, "restarts", restartMarks),
+    markerRow("logs", "Log errors", "#ef5350", reads.logs, "log errors",
+      marksOf(rowsOf(reads.logs, "events"), "occurred_at", (r) => (r.severity || "ERROR") + (r.family ? " " + r.family : "")), TIMELINE_READ_PARAMS.logs.limit),
+    markerRow("autovacuum", "Autovacuum runs", "#4db6ac", reads.vacuum, "autovacuum runs", autovacuumMarks),
+    markerRow("events", "Instance events", "#ce93d8", reads.events, "instance events",
+      marksOf(rowsOf(reads.events, "events"), "event_time", (r) => r.event_kind || "Instance event"), TIMELINE_READ_PARAMS.events.limit),
+  ];
+  return { strips, rows };
+}
+
+/**
+ * A brushed span of the axis, as the parameters get_pg_top_queries takes: whole-second ISO-8601 UTC stamps. The span is half-open,
+ * (window_start, window_end], like every windowed read, so a sample stamped exactly at the start belongs to the range before it and
+ * one stamped at the end belongs to this one. Both ends round the same way (to the nearest second) and are held inside the axis, so
+ * two brushes that meet at one instant (a to b, then b to c) get the same stamp for b and never count a sample twice. Returns null
+ * for a span with no width once rounded.
+ */
+export function brushWindow(fromMs, toMs, domain) {
+  if (!(isFinite(fromMs) && isFinite(toMs)) || !domain) return null;
+  const lo = Math.max(domain.from, Math.min(fromMs, toMs));
+  const hi = Math.min(domain.to, Math.max(fromMs, toMs));
+  const start = Math.round(lo / 1000) * 1000;
+  const end = Math.round(hi / 1000) * 1000;
+  if (!(end > start)) return null;
+  const iso = (ms) => new Date(ms).toISOString().replace(/\.\d{3}Z$/, "Z");
+  return { window_start: iso(start), window_end: iso(end) };
+}

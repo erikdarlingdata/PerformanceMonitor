@@ -56,6 +56,7 @@ import { systemEventsChartSpecs, COUNTERS_INTRO, counterChartsDrawn } from "./sy
 import { SQL_TAB_REACH, POSTGRES_TAB_REACH, withTabReach } from "./server-tab-reach.js";
 import { pgTopQueryPanels, PG_BLOCKING_STATS, PG_DATABASE_STATS, pgQueryDurationTrendSpecs, pgDatabaseTrendSpecs, PG_DEADLOCK_GRAPH_COLUMNS, PG_DEADLOCK_COLUMNS, PG_LOG_EVENT_COLUMNS, PG_INSTANCE_EVENT_COLUMNS, PG_INSTANCE_SIGNAL_COLUMNS, PG_INSTANCE_MEMBER_COLUMNS, PG_INSTANCE_MAINTENANCE_COLUMNS, pgInstanceSignalsNoteShort, PG_COLUMN_STATS_COLUMNS, PG_SEQUENCE_CAPACITY_COLUMNS, PG_DISK_USAGE_COLUMNS, PG_CRON_JOB_COLUMNS, PG_PREDICATE_COLUMNS, PG_LOCK_STATS_COLUMNS, PG_PLAN_COLUMNS, PG_PLAN_CAPTURE_READINESS_COLUMNS, PG_LOGGING_AUDIT_COLUMNS, pgBlockingChainColumns, pgBlockingCycleColumns, PG_DATABASE_COLUMNS } from "./server-tabs/pg-activity.js";
 import { PG_AUTOVACUUM_WORKER_COLUMNS } from "./server-tabs/pg-activity.js";
+import { pgTimelinePanel } from "./server-tabs/pg-timeline.js";
 import { PG_SERVER_CONFIG_COLUMNS, PG_CONFIG_CHANGE_COLUMNS, PG_AUDIT_COLUMNS } from "./server-tabs/pg-config.js";
 import { PG_IO_SUMMARY_STATS, pgIoTrendSpecs, PG_WRITE_STATS, pgWriteStatsBlankNote, PG_BUFFER_USAGE_COLUMNS, PG_IO_COLUMNS } from "./server-tabs/pg-io.js";
 import { momentStat, PG_CPU_SERIES, PG_EXTENSION_CENSUS_COLUMNS, PG_EXTENSION_COLUMNS, PG_HOST_SERIES, PG_HOST_STATS } from "./server-tabs/pg-overview.js";
@@ -2240,6 +2241,29 @@ export const POSTGRES_TABS = [
         "settings that differ from the default first, then ones pinned in a file at the default; pending restart means the file and the running server disagree",
         "No configuration snapshot has been collected yet. This collector runs hourly unless its schedule was changed, so a server registered within the last collection interval has not reached its first collection."
       ),
+    ],
+  },
+
+  /* #12276 part 4: the server's story on one time axis, with the events that explain it under the strips. The reads are named here, in
+     the registry, and drawn by pg-timeline.js. A brush over the strips asks get_pg_top_queries for exactly that range. Alerts are not
+     drawn: no PostgreSQL web read serves them. */
+  {
+    id: "timeline",
+    label: "Timeline",
+    build: (server, ctx) => [
+      pgTimelinePanel(server, ctx, {
+        waits: "get_pg_wait_load_trend",
+        cpu: "get_pg_cpu_utilization",
+        server: "get_pg_server_trend",
+        checkpoints: "get_pg_checkpoint_trend",
+        blocking: "get_pg_blocking",
+        deadlocks: "get_pg_deadlocks",
+        config: "get_pg_server_config_changes",
+        logs: "get_pg_log_events",
+        vacuum: "get_pg_autovacuum_health",
+        events: "get_pg_instance_events",
+        top: "get_pg_top_queries",
+      }),
     ],
   },
 ];
