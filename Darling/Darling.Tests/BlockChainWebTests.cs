@@ -148,7 +148,7 @@ public sealed class BlockChainWebTests
     {
         var r = Run("pgtwo");
         int[] Shapes(string k) => r.GetProperty(k).EnumerateArray().Skip(2).Select(n => n.GetInt32()).ToArray();
-        string[] Labels(string k) => r.GetProperty(k).EnumerateArray().Take(2).Select(n => n.GetString()).ToArray();
+        string?[] Labels(string k) => r.GetProperty(k).EnumerateArray().Take(2).Select(n => n.GetString()).ToArray();
 
         Assert.Equal(new[] { "Hide blocking tree", "Blocking tree" }, Labels("afterOpenA"));
         Assert.True(Shapes("afterOpenA")[0] > 0);
