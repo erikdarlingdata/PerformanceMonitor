@@ -636,6 +636,14 @@ public sealed partial class ServerEditLiveTests : IDisposable
             var azureUpdate = await Assert.ThrowsAsync<PostgresException>(() =>
                 ExecAsync(rig.Mcp, "UPDATE config_monitored_servers SET azure_resource_id = NULL WHERE server_id = 5192", ct));
             Assert.Equal("42501", azureUpdate.SqlState);
+            await ExecAsync(rig.Mcp, "SELECT config.set_monitored_server_azure_resource_id(5192, ' /subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/rg-data/providers/Microsoft.DBforPostgreSQL/flexibleServers/orders-db ')", ct);
+            Assert.Equal("/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/rg-data/providers/Microsoft.DBforPostgreSQL/flexibleServers/orders-db",
+                await ScalarAsync<string>(rig.Owner, "SELECT azure_resource_id FROM config_monitored_servers WHERE server_id = 5192", ct));
+            var badShape = await Assert.ThrowsAsync<PostgresException>(() =>
+                ExecAsync(rig.Mcp, "SELECT config.set_monitored_server_azure_resource_id(5192, '/subscriptions/x/resourceGroups/rg/providers/Microsoft.Sql/servers/a')", ct));
+            Assert.Equal("23514", badShape.SqlState);
+            await ExecAsync(rig.Mcp, "SELECT config.set_monitored_server_azure_resource_id(5192, '  ')", ct);
+            Assert.Null(await ScalarAsync<string?>(rig.Owner, "SELECT azure_resource_id FROM config_monitored_servers WHERE server_id = 5192", ct));
             Assert.Equal("arn:aws:iam::123456789012:role/a|tenant-1234",
                 await ScalarAsync<string>(rig.Owner, "SELECT concat_ws('|', aws_role_arn, aws_external_id) FROM config_monitored_servers WHERE server_id = 5192", ct));
 
