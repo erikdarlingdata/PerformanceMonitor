@@ -309,6 +309,7 @@ public class RollupSqlTests
     [InlineData("pg_wait_stats_hourly", "wait_type_id")]
     [InlineData("pg_wait_stats_hourly", "wait_event_id")]
     [InlineData("pg_cpu_utilization_hourly", "sample_time")]
+    [InlineData("pg_cpu_utilization_hourly", "memory_percent_avg")]
     [InlineData("pg_replication_slot_stats_hourly", "active_pid")]
     [InlineData("pg_replication_slot_stats_hourly", "is_temporary")]
     [InlineData("pg_replication_slot_stats_hourly", "two_phase")]
