@@ -2576,7 +2576,7 @@ internal static class PgDisplay
         /* #12190: an array with only the base-backup element is a failed or denied sizing, shown as before the element existed. */
         if (newest.TablespacesReadable == true && PgBaseBackupSeen.HasTablespaces(newest.Tablespaces))
         {
-            using var json = System.Text.Json.JsonDocument.Parse(newest.Tablespaces);
+            using var json = System.Text.Json.JsonDocument.Parse(newest.Tablespaces!);
             foreach (var item in json.RootElement.EnumerateArray())
             {
                 /* #12190: the base-backup element shares this array and has no name, so it is not a tablespace. */

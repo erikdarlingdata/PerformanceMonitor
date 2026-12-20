@@ -265,7 +265,7 @@ public sealed class DarlingMcpPgDiskUsageTools
         }
 
         var list = new List<object>();
-        using var json = JsonDocument.Parse(newest.Tablespaces);
+        using var json = JsonDocument.Parse(newest.Tablespaces!);
         foreach (var item in json.RootElement.EnumerateArray())
         {
             /* #12190: the base-backup element shares this array and has no name, so it is not a tablespace. */
