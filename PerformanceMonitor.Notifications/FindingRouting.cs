@@ -111,13 +111,18 @@ public sealed record FindingRoutingLens(double NotifySeverity, FindingRoute Unco
 ///   (every fact scored, none rooted — never notify-worthy anyway, but never a "lone fact" either) and the
 ///   same-statement pileup, which is a directly observed convoy against its own baseline, not a single
 ///   z-score excursion.</description></item>
+///   <item><description><b>A corruption root</b> (#12203): a story rooted at the PostgreSQL checksum-failure or
+///   corruption-log fact, scored at its band (<see cref="PgTargetScorer.ChecksumFailuresBand"/>,
+///   <see cref="PgTargetScorer.CorruptionLogEventsBand"/>). A bad page from the storage is not a lone fact to wait
+///   on, so it pages with no corroboration, and it is checked right after the two by-construction stories.</description></item>
 /// </list>
 /// <para><b>#7084: two rules narrow the list above.</b> A story carrying the recurrence label (the same weekday and
 /// hour for three weeks, <see cref="RecurrenceLabeler"/>) goes to the digest whatever else holds, severity and label
 /// unchanged. And a one-fact story whose severity is under the notify bar + <see cref="OneFactPageMargin"/> goes to the
 /// digest even with an amplifier match: one matched check alone no longer pages a finding this close to the bar.
 /// Both follow the same knob as the uncorroborated arm. The absolution and pileup stories are checked first and
-/// are exempt.</para>
+/// are exempt, and so is the corruption arm (#12203), which is checked ahead of the recurrence rule: corruption that
+/// recurs every night is still corruption, so a corruption story carrying the recurrence label still pages.</para>
 ///
 /// <para>Everything else is a lone fact with no corroboration and routes to the digest. The extremity escape
 /// (<c>FactScorer.IsExtremeAnomaly</c>, #3526) keeps its SEVERITY power — an extreme single still clears the

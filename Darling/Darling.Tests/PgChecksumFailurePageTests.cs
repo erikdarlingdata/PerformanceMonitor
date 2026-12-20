@@ -111,38 +111,27 @@ public class PgChecksumFailurePageTests
         Assert.Equal(expectedRoute, FindingRouting.ClassifyPersisted(PgTargetFactKeys.CorruptionLogEvents, 0.2, 1, FindingRoute.Digest, severity, 1.5, null).Route);
     }
 
-    /// <summary>
-    /// #12203: one damaged page fires both the checksum fact and the corruption-log fact (a checksum failure also writes an XX001 error to the
-    /// server log). The two facts run through the real story build, the incident clustering and the notifier at the shipped settings, and the
-    /// operator gets ONE page, whichever fact is processed first. Before the graph edge they were two incidents and two pages.
-    /// </summary>
-    [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public async Task ABothFactsOnOneServer_AreOneIncident_AndPageOnce(bool checksumFirst)
+    private static Fact ScoredCorruptionFact(string key, string? database)
     {
-        static Fact Scored(string key)
-        {
-            var fact = new Fact { Source = PgTargetSources.DatabaseSource, Key = key, Value = 3.0, ServerId = 1 };
-            fact.BaseSeverity = fact.Severity = PgTargetScorer.ScoreBase(fact);
-            return fact;
-        }
+        var fact = new Fact { Source = PgTargetSources.DatabaseSource, Key = key, Value = 3.0, ServerId = 1, DatabaseName = database };
+        fact.BaseSeverity = fact.Severity = PgTargetScorer.ScoreBase(fact);
+        return fact;
+    }
 
-        var checksum = Scored(PgTargetFactKeys.ChecksumFailures);
-        var log = Scored(PgTargetFactKeys.CorruptionLogEvents);
-        List<Fact> facts = checksumFirst ? [checksum, log] : [log, checksum];
-
+    /// <summary>Runs the facts through the real story build, the incident clustering and the notifier at the shipped settings,
+    /// and returns how many incidents the clustering made and how many pages left the notifier.</summary>
+    private static async Task<(int Incidents, int Pages)> IncidentsAndPagesAsync(List<Fact> facts)
+    {
         var engine = new InferenceEngine(new PgTargetRelationshipGraph());
         var stories = engine.BuildStories(facts);
         var incidents = engine.ClusterIntoIncidents(stories, facts);
         IncidentId.StampClusters("PG01", incidents);
-        Assert.Single(incidents);
 
         var findings = stories.Select(s => new AnalysisFinding
         {
             ServerId = 1, ServerName = "PG01", Category = "pg_database", StoryPath = s.StoryPath, StoryPathHash = s.StoryPathHash,
             IncidentId = s.IncidentId, Severity = s.Severity, Confidence = s.Confidence, FactCount = s.FactCount,
-            RootFactKey = s.RootFactKey, RootFactValue = s.RootFactValue,
+            RootFactKey = s.RootFactKey, RootFactValue = s.RootFactValue, DatabaseName = s.DatabaseName,
             TimeRangeStart = new DateTime(2026, 12, 19, 1, 0, 0, DateTimeKind.Utc), TimeRangeEnd = new DateTime(2026, 12, 19, 2, 0, 0, DateTimeKind.Utc),
         }).ToList();
 
@@ -158,7 +147,67 @@ public class PgChecksumFailurePageTests
         await notifier.NotifyAsync(findings);
         await notifier.FlushPendingAsync();
 
-        Assert.Single(endpoint.Bodies);
+        return (incidents.Count, endpoint.Bodies.Count);
+    }
+
+    /// <summary>
+    /// #12203: one damaged page fires both the checksum fact and the corruption-log fact (a checksum failure also writes an XX001 error to the
+    /// server log). The two facts run through the real story build, the incident clustering and the notifier at the shipped settings, and the
+    /// operator gets ONE page, whichever fact is processed first. Before the graph edge they were two incidents and two pages. The database
+    /// cases: the same name (any case) joins, and a fact with no database (shared catalogs, or log lines the collector could not attach to
+    /// one) is server-scoped and joins too.
+    /// </summary>
+    [Theory]
+    [InlineData(true, null, null)]
+    [InlineData(false, null, null)]
+    [InlineData(true, "orders", "orders")]
+    [InlineData(false, "orders", "orders")]
+    [InlineData(true, "orders", "ORDERS")]
+    [InlineData(true, "orders", null)]
+    [InlineData(false, null, "orders")]
+    public async Task ABothFactsOnOneServer_AreOneIncident_AndPageOnce(bool checksumFirst, string? checksumDatabase, string? logDatabase)
+    {
+        var checksum = ScoredCorruptionFact(PgTargetFactKeys.ChecksumFailures, checksumDatabase);
+        var log = ScoredCorruptionFact(PgTargetFactKeys.CorruptionLogEvents, logDatabase);
+        List<Fact> facts = checksumFirst ? [checksum, log] : [log, checksum];
+
+        var (incidents, pages) = await IncidentsAndPagesAsync(facts);
+
+        Assert.Equal(1, incidents);
+        Assert.Equal(1, pages);
+    }
+
+    /// <summary>
+    /// #12203 review: damage counted for database A and a corruption error logged for database B are two pages, not one. Before the edge
+    /// compared the database, the checksum-first order (the one the collector emits) walked from the checksum fact onto the log fact and made
+    /// one story, so the second database's damage rode on the first one's page.
+    /// </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ABothFactsInDifferentDatabases_AreTwoIncidents_AndPageTwice(bool checksumFirst)
+    {
+        var checksum = ScoredCorruptionFact(PgTargetFactKeys.ChecksumFailures, "orders");
+        var log = ScoredCorruptionFact(PgTargetFactKeys.CorruptionLogEvents, "billing");
+        List<Fact> facts = checksumFirst ? [checksum, log] : [log, checksum];
+
+        var (incidents, pages) = await IncidentsAndPagesAsync(facts);
+
+        Assert.Equal(2, incidents);
+        Assert.Equal(2, pages);
+    }
+
+    /// <summary>
+    /// #12203 review: the corruption arm is checked ahead of the recurrence rule, so corruption that repeats on a weekly schedule still pages
+    /// instead of going to the digest.
+    /// </summary>
+    [Theory]
+    [InlineData("PG_CHECKSUM_FAILURES")]
+    [InlineData("PG_CORRUPTION_LOG_EVENTS")]
+    public void ACorruptionFindingCarryingTheRecurrenceLabel_StillPages(string rootFactKey)
+    {
+        Assert.Equal(FindingRoute.Page,
+            FindingRouting.Classify(rootFactKey, 1, 0, 0, FindingRoute.Digest, 1.5, 1.5, recurringWeeks: 3).Route);
     }
 
     /// <summary>
