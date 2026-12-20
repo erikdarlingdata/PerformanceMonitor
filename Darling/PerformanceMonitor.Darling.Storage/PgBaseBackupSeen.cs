@@ -90,6 +90,35 @@ public static class PgBaseBackupSeen
         return new Reading(Kind.NotCollectedYet, null, null);
     }
 
+    /// <summary>
+    /// True when the stored <c>tablespaces</c> JSON holds a measured tablespace list: an array with at least one element that has a <c>name</c>. An array with only the
+    /// <c>base_backup</c> element (the tablespace sizing failed or was denied, and the collector added the element to a NULL) is the same as NULL for every reader of the
+    /// tablespaces, so a failed sizing never reads as an empty measured list. Every real measurement holds pg_default and pg_global, so a measured list is never empty.
+    /// </summary>
+    public static bool HasTablespaces(string? tablespacesJson)
+    {
+        if (string.IsNullOrEmpty(tablespacesJson))
+        {
+            return false;
+        }
+
+        using var doc = JsonDocument.Parse(tablespacesJson);
+        if (doc.RootElement.ValueKind != JsonValueKind.Array)
+        {
+            return false;
+        }
+
+        foreach (var item in doc.RootElement.EnumerateArray())
+        {
+            if (item.ValueKind == JsonValueKind.Object && item.TryGetProperty("name", out _))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
     /// <summary>The sentence a reader shows for <paramref name="reading"/>, always with the lower-bound wording and, where a file is missing, why that proves nothing.</summary>
     public static string Describe(Reading reading)
     {

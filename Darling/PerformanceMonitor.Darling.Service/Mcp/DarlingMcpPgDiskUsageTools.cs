@@ -243,7 +243,9 @@ public sealed class DarlingMcpPgDiskUsageTools
 
     private static object Tablespaces(DarlingPgDiskUsageReader.PgDiskUsageRow newest)
     {
-        if (newest.TablespacesReadable == true && newest.Tablespaces is null)
+        /* #12190: the stored array may hold only the base-backup element (a failed or denied sizing), which is no measurement: it reads like NULL. */
+        var sized = PgBaseBackupSeen.HasTablespaces(newest.Tablespaces);
+        if (newest.TablespacesReadable == true && !sized)
         {
             /* #12107: the login may size them, but this server's first measurement after a service start failed and there is no earlier one to carry. */
             return new
@@ -253,7 +255,7 @@ public sealed class DarlingMcpPgDiskUsageTools
             };
         }
 
-        if (newest.TablespacesReadable != true || newest.Tablespaces is null)
+        if (newest.TablespacesReadable != true || !sized)
         {
             return new
             {

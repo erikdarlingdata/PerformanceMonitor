@@ -2573,7 +2573,8 @@ internal static class PgDisplay
                 newest.LogReadable == true && newest.LogDirBytes is not null ? "The server log directory." : Unreadable));
         }
 
-        if (newest.TablespacesReadable == true && newest.Tablespaces is not null)
+        /* #12190: an array with only the base-backup element is a failed or denied sizing, shown as before the element existed. */
+        if (newest.TablespacesReadable == true && PgBaseBackupSeen.HasTablespaces(newest.Tablespaces))
         {
             using var json = System.Text.Json.JsonDocument.Parse(newest.Tablespaces);
             foreach (var item in json.RootElement.EnumerateArray())

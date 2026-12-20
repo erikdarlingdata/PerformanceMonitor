@@ -111,9 +111,20 @@ public sealed class PgDiskUsageCollector : PostgresCollectorDefinitionBase<PgDis
         /* #12190: PostgreSQL checks EXECUTE on a function when the plan starts, so a LATERAL listing behind a one-time filter on the privilege flag still raised 42501 for a login
            without the grant (pg_ls_archive_statusdir, pg_ls_waldir, pg_ls_tmpdir, pg_ls_logdir) and the whole row was lost. Each listing is now the text of a query run by
            query_to_xml, which executes under the calling login and only when its CASE branch is reached. A NULL column is left out of the XML, so a denied or absent
-           value reads back as NULL. #12107: one listing per directory, the sum and the count from the same scan. */
+           value reads back as NULL. #12107: one listing per directory, the sum and the count from the same scan.
+           The values are read back with substring() over the row's text, not xpath(): xpath() needs a server built with libxml and raises 0A000 without it, which would lose
+           the whole row for a login that has the grant, while query_to_xml is core and its row format is fixed (PgStatementStatsCollector reads it the same way). A text column
+           (a file name) is XML-escaped by query_to_xml, so it is unescaped here. */
+        static string Read(string column, string type)
+        {
+            var raw = $"pg_catalog.substring(q.x::pg_catalog.text, '<{column}>([^<]+)</{column}>')";
+            return type == "text"
+                ? $"pg_catalog.replace(pg_catalog.replace(pg_catalog.replace({raw}, '&lt;', '<'), '&gt;', '>'), '&amp;', '&')"
+                : $"{raw}::{type}";
+        }
+
         static string Listing(string gate, string query, params (string Column, string Type)[] columns) =>
-            "(SELECT " + string.Join(", ", columns.Select(c => $"(pg_catalog.xpath('/row/{c.Column}/text()', q.x))[1]::text::{c.Type} AS {c.Column}"))
+            "(SELECT " + string.Join(", ", columns.Select(c => Read(c.Column, c.Type) + " AS " + c.Column))
             + " FROM (SELECT CASE WHEN " + gate + " THEN pg_catalog.query_to_xml($q$" + query + "$q$, false, true, '') END AS x) AS q)";
 
         var readyFiles = listings
