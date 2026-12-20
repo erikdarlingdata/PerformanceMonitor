@@ -300,9 +300,12 @@ public sealed class CollectorEngineCapabilityTests
             return true;
         }
 
+        /* #12296: a collector that runs only on an Aurora or RDS endpoint is shut out of a self-hosted server, which the kind axis cannot see, so the
+           Viewer and get_collection_health say it through RdsEndpointGapMessage with this prose. */
         return MonitoredEngineKind.All
             .Where(kind => MonitoredEngineKind.EngineOf(kind) == definition.TargetEngine)
-            .Any(kind => !CollectorEngineCapability.IsCollectedOnEngineKind(definition, kind));
+            .Any(kind => !CollectorEngineCapability.IsCollectedOnEngineKind(definition, kind)
+                || CollectorEngineCapability.NeedsAwsRdsEndpoint(definition, kind));
     }
 
     /// <summary>

@@ -33,7 +33,7 @@ namespace PerformanceMonitor.Collectors;
 /// statement (literals removed). Neither is the <c>query_id</c> that <c>pg_stat_statements</c> and the sampler store, and the documentation
 /// does not promise a mapping from one to the other, so a reader never joins them.</para>
 ///
-/// <para><b>A plain table</b>, with no <c>query_id</c> column. Applies to Aurora only: that is where the sampler's gap is.</para>
+/// <para><b>A plain table</b>, with no <c>query_id</c> column. Applies to Aurora and plain RDS (#12289), the two targets that have Performance Insights.</para>
 /// </summary>
 public sealed class PgWaitInsightsCollector : PostgresCollectorDefinitionBase<PgWaitInsightsCollector.Row>
 {
@@ -72,9 +72,10 @@ public sealed class PgWaitInsightsCollector : PostgresCollectorDefinitionBase<Pg
 
     public override bool IsDarlingOnly => true;
 
-    /// <summary>Aurora only. <c>IsAurora</c> is probed from the engine, and the gap this collector closes (no waits by statement beside the
-    /// server-level counters) is Aurora's.</summary>
-    public override bool AppliesTo(CollectorTargetInfo target) => target.IsAurora;
+    /// <summary>Aurora and plain Amazon RDS for PostgreSQL (#12289). Performance Insights serves <c>db.load</c> by wait event and statement on both.
+    /// <c>IsAurora</c> is probed from the engine and <c>IsAwsRds</c> is derived from the endpoint host for a PostgreSQL target
+    /// (<c>DarlingServerConnector</c>), so a self-hosted server is neither.</summary>
+    public override bool AppliesTo(CollectorTargetInfo target) => target.IsAurora || target.IsAwsRds;
 
     public override bool RunsPerDatabase(CollectorTargetInfo target) => false;
 
