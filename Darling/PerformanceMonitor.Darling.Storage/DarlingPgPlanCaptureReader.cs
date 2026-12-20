@@ -68,7 +68,9 @@ public static class DarlingPgPlanCaptureReader
        the LATERAL then fetches the JSON of the group's latest collection cycle for the page only - a real capture's
        own numbers, and kilobyte-sized text is read for the rows returned rather than aggregated over every group.
        Two captures of one plan can share a cycle's timestamp, so max() picks one of them deterministically; the
-       lookup is an equality on that timestamp, bounded by the same (server_id, collection_time) index. The outer
+       lookup is an equality on that timestamp, bounded by the same (server_id, collection_time) index. #12352: the
+       duration is taken from the row max(plan_json) picks (array_agg ordered by plan_json DESC), not by its own max(),
+       so the JIT share divides by the statement time of the execution the plan came from. The outer
        LIMIT repeats the inner one, because the paged-read contract wants every such read to end in its bound. top_node_type and
        node_count are shape properties, so min() and max() over a group are exact.
 
@@ -118,7 +120,8 @@ public static class DarlingPgPlanCaptureReader
         ) AS g
         LEFT JOIN LATERAL (
             SELECT max(c.plan_json) AS plan_json,
-                   max(c.duration_ms) FILTER (WHERE c.plan_json IS NOT NULL) AS duration_ms
+                   (array_agg(c.duration_ms ORDER BY c.plan_json DESC, c.duration_ms DESC NULLS LAST)
+                       FILTER (WHERE c.plan_json IS NOT NULL))[1] AS duration_ms
             FROM pg_plan_capture AS c
             WHERE c.server_id = $1
             AND   c.collection_time = g.last_seen

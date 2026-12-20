@@ -193,6 +193,29 @@ VALUES ($1, $2, $3, $4, 'app', 'public', 't', 'c', '=', $5, 120, 1000, $6, 1.5, 
     }
 
     [Fact]
+    public async Task PlanCapture_TwoCapturesInOnePass_PairTheDurationWithThePlanShown()
+    {
+        await RunAsync(async (connection, postgres, ct) =>
+        {
+            var at = new DateTime(2026, 3, 10, 12, 0, 0, DateTimeKind.Utc);
+            // The greater plan_json text is the one max() shows; it has the SMALLER duration.
+            foreach (var (duration, planJson) in new (string, string)[] { ("9000.0", "{\"Plan\":{\"Node Type\":\"Seq Scan\",\"A\":1}}"), ("1500.0", "{\"Plan\":{\"Node Type\":\"Seq Scan\",\"B\":2}}") })
+            {
+                await DarlingMcpTestData.ExecAsync(connection, ct,
+                    "INSERT INTO pg_plan_capture (collection_id, collection_time, server_id, server_name, query_id, plan_hash, duration_ms, node_count, top_node_type, plan_json) "
+                    + "VALUES ($1, $2, $3, $4, $5, 'h1', " + duration + ", 3, 'Seq Scan', '" + planJson + "')",
+                    CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(at), ServerId, ServerName, Heavy);
+            }
+
+            var rows = await DarlingPgPlanCaptureReader.GetPgPlanCaptureAsync(
+                postgres, ServerId, at.AddHours(-1), at.AddHours(1), 10, Heavy, ct);
+            var row = Assert.Single(rows);
+            Assert.Contains("\"B\":2", row.PlanJson);
+            Assert.Equal(1500.0, row.LatestDurationMs);
+        });
+    }
+
+    [Fact]
     public async Task PlanCapture_CarriesTheFirstSeenTime_BesideTheLast()
     {
         await RunAsync(async (connection, postgres, ct) =>
