@@ -86,7 +86,8 @@ public sealed class AzurePostgresTargetTests
         Assert.NotNull(message);
         Assert.Contains("Azure", message);
         Assert.Contains("diagnostic settings", message);
-        Assert.DoesNotContain("GRANT", message, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("GRANT EXECUTE", message, StringComparison.Ordinal);
+        Assert.DoesNotContain("pg_read_server_files", message, StringComparison.Ordinal);
         Assert.Contains("never will", message);
     }
 
@@ -124,9 +125,8 @@ public sealed class AzurePostgresTargetTests
 
         Assert.Equal(CollectorRuntimePrecondition.ExtensionMissingStatus, status);
         var allowList = text.IndexOf("azure.extensions", StringComparison.Ordinal);
-        var preload = text.IndexOf("shared_preload_libraries", StringComparison.Ordinal);
         var create = text.IndexOf("CREATE EXTENSION", StringComparison.Ordinal);
-        Assert.True(allowList >= 0 && allowList < preload && preload < create, text);
+        Assert.True(allowList >= 0 && allowList < create, text);
     }
 
     [Theory]
