@@ -930,7 +930,7 @@ public class CollectionBackgroundService : BackgroundService
     private bool _archiveReadWarmPending;
 
     /// <summary>
-    /// #12229: after retention, the last change in a tick that makes the spans cold, reads the archive footers and spans again when a pass
+    /// #12229: after retention, the last change in a tick that makes the spans cold, reads the archive footers and spans again when archival or retention
     /// changed the archive (<c>_archiveReadWarmPending</c>) or the view generation differs from the last warm's (#12240), which also catches a
     /// view rebuild outside this loop. A tick that changed nothing reads nothing. The stop token ends it quietly and leaves the warm due.
     /// </summary>
