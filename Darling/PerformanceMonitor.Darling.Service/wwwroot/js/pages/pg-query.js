@@ -17,7 +17,8 @@ import { relativeSpec } from "../time-range.js";
 import { zoomableLineChart, chartZoomScope } from "../charts.js";
 import { pgPlanCell } from "./pg-plan-viewer.js";
 import { buildPgQueryBody } from "./pg-query-parts.js";
-import { pgQueryReadParams } from "./pg-query-link.js";
+import { pgQueryReadParams, pgQueryHref } from "./pg-query-link.js";
+import { loadPgPlanCompare } from "./pg-plan-compare-view.js";
 
 let heldSpec = relativeSpec(24 * 3600000);
 let loadToken = 0;
@@ -80,11 +81,21 @@ async function load(body, route) {
   const d = res.data;
   const plans = d.plans && d.plans.status === "ok" ? await plansByHash(route, w) : new Map();
   if (token !== loadToken) return;
-  mount(body, buildPgQueryBody(d, {
+  const page = buildPgQueryBody(d, {
     lineChart: (spec, id) => zoomableLineChart(spec, id, chartZoomScope(w.hours)),
     planCell: (row) => {
       const stored = plans.get(String(row.plan_hash));
       return stored ? pgPlanCell(route.server, stored) : null;
     },
-  }));
+    /* #12275 part 3: the link a plan change carries, to this page with the two plans to compare. */
+    compareHref: (from, to) => pgQueryHref(route.server, route.queryid, route.database, from, to),
+  });
+  /* The address's `plan` and `vs` open the compare pane above the statement's parts; it reads once per load, apart from the detail read. */
+  if (route.plan && route.vs) {
+    const compareHost = el("div", {});
+    mount(body, el("div", {}, [compareHost, page]));
+    loadPgPlanCompare(compareHost, route, () => token === loadToken);
+  } else {
+    mount(body, page);
+  }
 }

@@ -396,6 +396,7 @@ public sealed class McpPayloadContractCensusTests
         + @"|\b(?:Darling|Mcp)EngineCapability\.(?:(?:Fleet)?NotCollectedStatusAsync|PostgresTargetSqlServerReadStatusAsync)\("   // #6178: the fleet form asks the same question of every server; #7159: the PostgreSQL-target gate on the SQL Server-only summary reads
         + @"|\b(?:Darling|Mcp)RuntimePrecondition\.(?:StatusAsync|GatedOffStatusAsync)\("
         + @"|\bDarlingPgRdsOnlyStatus\.StatusAsync\("   // #12289: the not-collected answer for a stock server on a collector gated to Aurora or RDS
+        + @"|\bDarlingMcpPgPlanTools\.CaptureNotSetUpStatusAsync\("   // #12340: the engine gate and the plan capture readiness, both built by the gate producers above, ahead of an empty or plan_expired answer
         + @"|\bCollectAsync(?:<[^>]+>)?\(",
         RegexOptions.Compiled);
 
