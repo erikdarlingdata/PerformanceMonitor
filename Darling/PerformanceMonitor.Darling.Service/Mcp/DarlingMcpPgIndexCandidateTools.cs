@@ -72,7 +72,7 @@ public sealed class DarlingMcpPgIndexCandidateTools
         "overlap.kind compares the columns with the stored btree indexes of the table (valid, not partial, not an expression): same, covered_by (the candidate is a leading prefix of overlap.index), covers (overlap.index is a leading prefix of the candidate), none, or unknown (the table has no stored index row: the usage collector skips an index under 64 kB). A same or covered_by candidate ranks last. " +
         "write_cost is the table's inserts, updates and deletes a day over up to seven days of hourly counters, and hot_update_share the share of updates that were HOT (they touch no index), null when the counters are absent. A new index adds that write work. " +
         "create_statement uses CONCURRENTLY, and leaves it out when the foreign key capture says the table is partitioned (is_partitioned null: the store does not say, a partitioned table then refuses CONCURRENTLY). Candidates are ordered by overlap, then sources agreeing, then rows filtered, then table size.")]
-    public static async Task<string> GetPgIndexCandidates(
+    public static Task<string> GetPgIndexCandidates(
         NpgsqlDataSource postgres,
         [Description("Server name or display name.")] string? server_name = null,
         [Description("Hours of captures ending at as_of (default 48). The newest row of each predicate, the newest foreign key capture and the newest index usage capture of each table, in the window, are read.")] int hours_back = DefaultHoursBack,
