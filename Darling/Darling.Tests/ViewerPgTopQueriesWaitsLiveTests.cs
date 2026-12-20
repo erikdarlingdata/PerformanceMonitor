@@ -167,11 +167,10 @@ public sealed class ViewerPgTopQueriesWaitsLiveTests
             /* The statement read never touches the sampler's table, so a lock another session holds on it stops only the waits read, and the connection's lock timeout turns the wait into an error. */
             var viewerConnection = new NpgsqlConnectionStringBuilder(cs) { Options = "-c lock_timeout=500" }.ToString();
             List<DarlingPgStatementReader.PgStatementRow> rows;
-            await using (var holder = new NpgsqlConnection(cs))
+            /* The seeding connection holds the lock: it is the one whose search path the migration set, so the table name resolves on it. */
             {
-                await holder.OpenAsync(ct);
-                await using var transaction = await holder.BeginTransactionAsync(ct);
-                await DarlingMcpTestData.ExecAsync(holder, ct, "LOCK TABLE pg_wait_sampling IN ACCESS EXCLUSIVE MODE");
+                await using var transaction = await connection.BeginTransactionAsync(ct);
+                await DarlingMcpTestData.ExecAsync(connection, ct, "LOCK TABLE pg_wait_sampling IN ACCESS EXCLUSIVE MODE");
 
                 await using var viewer = new ViewerDataService(viewerConnection);
                 rows = await viewer.GetPgTopQueriesAsync(SampledServerId, t0.AddMinutes(-5), t2.AddMinutes(5), cancellationToken: ct);
