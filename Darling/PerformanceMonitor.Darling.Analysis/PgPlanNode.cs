@@ -84,7 +84,7 @@ internal sealed class PgPlanNode
     public double? TotalActualRows => HasActuals ? ActualRows!.Value * ActualLoops!.Value : null;
 
     /// <summary>Rows the filter removed over every loop. Null when the field is absent.</summary>
-    public double? TotalRowsRemovedByFilter => RowsRemovedByFilter is { } removed && ActualLoops is { } loops ? removed * loops : null;
+    public double? TotalRowsRemovedByFilter => RowsRemovedByFilter is { } removed && ActualLoops is { } loops ? removed : null;
 
     /// <summary>Milliseconds over every loop, children included. Null without timing.</summary>
     public double? TotalTimeMs => ActualTotalTimeMs is { } t && ActualLoops is { } loops ? t * loops : null;
