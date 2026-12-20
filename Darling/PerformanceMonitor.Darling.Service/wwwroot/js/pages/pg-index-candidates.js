@@ -13,9 +13,9 @@
  *
  * Only util.js is imported, so the helpers run under Node with a small fake DOM. The table drawer is handed in (see indexCandidatesRender).
  */
-import { el, noticeStrip } from "../util.js";
+import { el, captionStrip } from "../util.js";
 
-/** The sentence under the grid. It names the Viewer panel and the button, and offers nothing to click here. */
+/** The sentence under the grid. It names the Viewer panel and the button, and offers nothing to click here. It is a caption (what this page leaves to the Viewer), not a caveat about the data. */
 export const PG_INDEX_CANDIDATES_VIEWER_NOTE =
   "To check whether the planner would use these indexes, select them in the Viewer's Index candidates panel and choose Check selected.";
 
@@ -155,5 +155,5 @@ export const PG_INDEX_CANDIDATE_COLUMNS = [
  * (VIZ.table), handed in so this file needs nothing but util.js. The grid has no selection column and no button.
  */
 export function indexCandidatesRender(drawTable) {
-  return (data, desc) => el("div", {}, [drawTable(data, desc), noticeStrip(PG_INDEX_CANDIDATES_VIEWER_NOTE)]);
+  return (data, desc) => el("div", {}, [drawTable(data, desc), captionStrip(PG_INDEX_CANDIDATES_VIEWER_NOTE)]);
 }
