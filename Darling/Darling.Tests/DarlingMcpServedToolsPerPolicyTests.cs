@@ -288,6 +288,7 @@ public sealed class DarlingMcpServedToolsPerPolicyTests
         "get_pg_plan_capture_readiness 11111 FanOut server_name",
         "get_pg_plans 11111 FanOut server_name",
         "get_pg_predicate_stats 11111 FanOut server_name",
+        "get_pg_query_detail 11111 FanOut server_name",
         "get_pg_query_duration_trend 11111 FanOut server_name",
         "get_pg_replication_slots 11111 FanOut server_name",
         "get_pg_replication_stats 11111 FanOut server_name",

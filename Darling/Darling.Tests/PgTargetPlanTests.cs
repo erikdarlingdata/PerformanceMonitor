@@ -549,8 +549,8 @@ public sealed class PgTargetPlanTests
         Assert.Contains("cmd.Parameters.AddWithValue(PgTargetScorer.PlanRegressionRatioConcerning);", collector, StringComparison.Ordinal);
         Assert.Equal(50, PgTargetFactCollector.PlanFlipCandidateCount);
         Assert.Equal(2, PgTargetFactCollector.PlanStateLookbackDays);
-        /* Five command sites: lane 27's three and lane 30's two (the captures walk, the one witness read). */
-        Assert.Equal(5, Regex.Matches(collector, @"CommandTimeout = FactCommandTimeoutSeconds").Count);
+        /* Six command sites: lane 27's three and lane 30's two (the captures walk, the one witness read), and #12273's one pinned plan flip read. Each carries the fact timeout. */
+        Assert.Equal(6, Regex.Matches(collector, @"CommandTimeout = FactCommandTimeoutSeconds").Count);
         /* Lane 27's quantities take no rate; the ONLY division of observed time in the partial is lane 30's observed
            hours (captures per hour is a rate over OBSERVED time, #3538 A7), and it is never the nominal window. */
         Assert.Equal(2, Regex.Matches(collector, Regex.Escape("context.ObservedDurationMs / 3_600_000.0")).Count);

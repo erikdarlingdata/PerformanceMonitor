@@ -64,14 +64,14 @@ public static class DarlingPgPredicateStatsReader
 
        DISTINCT ON includes database_name because this collector runs per database and a column name is only
        unique within one - the #2599 lesson applied at the read as well as the write. */
-    private static string BuildPgPredicateStatsSql(string pinFilter) => $"""
+    private static string BuildPgPredicateStatsSql(string pinFilter, string rankedTotal = "", string selectTotal = "") => $"""
         WITH ranked AS (
         SELECT database_name, schema_name, table_name, column_name, operator, query_id,
                sample_count, rows_evaluated, rows_filtered,
                CASE WHEN rows_evaluated > 0
                     THEN (rows_filtered::double precision / rows_evaluated) * 100.0
                END AS filtered_pct,
-               worst_estimate_error_ratio, sample_rate, collection_time
+               worst_estimate_error_ratio, sample_rate, collection_time{rankedTotal}
         FROM (
             SELECT DISTINCT ON (database_name, schema_name, table_name, column_name, operator, query_id)
                    database_name, schema_name, table_name, column_name, operator, query_id,
@@ -91,7 +91,7 @@ public static class DarlingPgPredicateStatsReader
         SELECT r.database_name, r.schema_name, r.table_name, r.column_name, r.operator, r.query_id,
                r.sample_count, r.rows_evaluated, r.rows_filtered, r.filtered_pct,
                r.worst_estimate_error_ratio, r.sample_rate, r.collection_time,
-               t.query_text
+               t.query_text{selectTotal}
         FROM ranked AS r
         LEFT JOIN collect.pg_statement_text AS t
                ON  t.server_id = $1
@@ -110,6 +110,16 @@ public static class DarlingPgPredicateStatsReader
     /// read keeps its plan.
     /// </summary>
     public static readonly string PgPredicateStatsPinnedSql = BuildPgPredicateStatsSql("AND   query_id = $5");
+
+    /// <summary>
+    /// #12291: the pinned read the single-query page uses, with the <c>database</c> filter in <c>$6</c> (NULL keeps every database) applied in the
+    /// WHERE, ahead of the cap, and the count of every predicate that passes both in a <c>COUNT(*) OVER ()</c> column, taken before <c>LIMIT</c>. The cap
+    /// then bounds what reaches the service, however many databases ran the statement.
+    /// </summary>
+    public static readonly string PgPredicateStatsDetailSql = BuildPgPredicateStatsSql(
+        "AND   query_id = $5\n            AND   ($6::text IS NULL OR database_name = $6)",
+        ",\n               CAST(COUNT(*) OVER () AS bigint) AS matched_total",
+        ",\n               r.matched_total");
 
     public static Task<List<PgPredicateStatRow>> GetPgPredicateStatsAsync(
         NpgsqlDataSource postgres, int serverId, DateTime startUtc, DateTime endUtc, int limit,
@@ -140,25 +150,58 @@ public static class DarlingPgPredicateStatsReader
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         while (await reader.ReadAsync(cancellationToken))
         {
-            rows.Add(new PgPredicateStatRow(
-                DatabaseName: reader.IsDBNull(0) ? null : reader.GetString(0),
-                SchemaName: reader.IsDBNull(1) ? null : reader.GetString(1),
-                TableName: reader.IsDBNull(2) ? null : reader.GetString(2),
-                ColumnName: reader.IsDBNull(3) ? null : reader.GetString(3),
-                Operator: reader.IsDBNull(4) ? null : reader.GetString(4),
-                QueryId: reader.IsDBNull(5) ? 0 : reader.GetInt64(5),
-                SampleCount: reader.IsDBNull(6) ? 0 : reader.GetInt64(6),
-                RowsEvaluated: reader.IsDBNull(7) ? 0 : reader.GetInt64(7),
-                RowsFiltered: reader.IsDBNull(8) ? 0 : reader.GetInt64(8),
-                FilteredPct: reader.IsDBNull(9) ? null : reader.GetDouble(9),
-                WorstEstimateErrorRatio: reader.IsDBNull(10) ? 0 : reader.GetDouble(10),
-                SampleRate: reader.IsDBNull(11) ? 1.0 : reader.GetDouble(11),
-                CaptureTime: reader.IsDBNull(12)
-                    ? default
-                    : DateTime.SpecifyKind(reader.GetDateTime(12), DateTimeKind.Utc),
-                QueryText: reader.IsDBNull(13) ? null : reader.GetString(13)));
+            rows.Add(ReadRow(reader));
         }
 
         return rows;
     }
+
+    /// <summary>
+    /// #12291: at most <paramref name="limit"/> predicates of one queryid and the count of every predicate the id filtered on in the window
+    /// (after the optional <paramref name="database"/> filter), so the single-query page reports the total without reading the rows past its cap.
+    /// </summary>
+    public static async Task<(List<PgPredicateStatRow> Rows, int Total)> GetPgPredicateStatsForQueryAsync(
+        NpgsqlDataSource postgres, int serverId, DateTime startUtc, DateTime endUtc, int limit,
+        long queryId, string? database, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(postgres);
+
+        var rows = new List<PgPredicateStatRow>();
+        var total = 0;
+        await using var command = postgres.CreateCommand(PgPredicateStatsDetailSql);
+        command.CommandTimeout = StorageCommandDeadlines.McpReadSeconds;
+        command.Parameters.AddWithValue(serverId);
+        command.Parameters.AddWithValue(DateTime.SpecifyKind(startUtc, DateTimeKind.Unspecified));
+        command.Parameters.AddWithValue(DateTime.SpecifyKind(endUtc, DateTimeKind.Unspecified));
+        command.Parameters.AddWithValue(limit);
+        command.Parameters.AddWithValue(queryId);
+        command.Parameters.Add(new NpgsqlParameter { Value = string.IsNullOrEmpty(database) ? DBNull.Value : database, NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Text });
+
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            total = reader.IsDBNull(14) ? 0 : (int)reader.GetInt64(14);
+            rows.Add(ReadRow(reader));
+        }
+
+        return (rows, total);
+    }
+
+    private static PgPredicateStatRow ReadRow(NpgsqlDataReader reader) => new(
+        DatabaseName: reader.IsDBNull(0) ? null : reader.GetString(0),
+        SchemaName: reader.IsDBNull(1) ? null : reader.GetString(1),
+        TableName: reader.IsDBNull(2) ? null : reader.GetString(2),
+        ColumnName: reader.IsDBNull(3) ? null : reader.GetString(3),
+        Operator: reader.IsDBNull(4) ? null : reader.GetString(4),
+        QueryId: reader.IsDBNull(5) ? 0 : reader.GetInt64(5),
+        SampleCount: reader.IsDBNull(6) ? 0 : reader.GetInt64(6),
+        RowsEvaluated: reader.IsDBNull(7) ? 0 : reader.GetInt64(7),
+        RowsFiltered: reader.IsDBNull(8) ? 0 : reader.GetInt64(8),
+        FilteredPct: reader.IsDBNull(9) ? null : reader.GetDouble(9),
+        WorstEstimateErrorRatio: reader.IsDBNull(10) ? 0 : reader.GetDouble(10),
+        SampleRate: reader.IsDBNull(11) ? 1.0 : reader.GetDouble(11),
+        CaptureTime: reader.IsDBNull(12)
+            ? default
+            : DateTime.SpecifyKind(reader.GetDateTime(12), DateTimeKind.Utc),
+        QueryText: reader.IsDBNull(13) ? null : reader.GetString(13));
 }
