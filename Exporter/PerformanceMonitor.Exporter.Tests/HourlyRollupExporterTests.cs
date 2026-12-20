@@ -221,6 +221,8 @@ public class HourlyRollupExporterTests
         // #12053 (V367): the counters the collector fills on one capture in several. The spec reads them, so the fixture has them, NULL here.
         "conflicts", "checksum_failures", "tup_returned", "tup_fetched", "tup_inserted", "tup_updated", "tup_deleted",
         "session_time", "active_time", "idle_in_transaction_time", "sessions", "sessions_abandoned", "sessions_fatal", "sessions_killed",
+        // #12134 (V386): the PostgreSQL 18 parallel worker counters.
+        "parallel_workers_to_launch", "parallel_workers_launched",
     ];
 
     private static readonly string[] DatabaseStatsPgTypes =
@@ -230,9 +232,10 @@ public class HourlyRollupExporterTests
         "int4", "timestamp",
         "int8", "int8", "int8", "int8", "int8", "int8", "int8",
         "int8", "int8", "int8", "int8", "int8", "int8", "int8",
+        "int8", "int8",
     ];
 
-    private static readonly object[] UnfilledSessionCounters = Enumerable.Repeat<object>(DBNull.Value, 14).ToArray();
+    private static readonly object[] UnfilledSessionCounters = Enumerable.Repeat<object>(DBNull.Value, 16).ToArray();
 
     /// <summary>One sample a minute through the hour, the counter up by one each minute, with an optional sample
     /// one minute before the window: the previous hour's last sample.</summary>
@@ -317,11 +320,11 @@ public class HourlyRollupExporterTests
     [Fact]
     public async Task A_store_below_the_session_counter_rung_still_exports_the_hourly_table_with_those_columns_null()
     {
-        // #12059 review: the fourteen counters #12053 added are not on a store that has not reached that rung (the Exporter upgraded
+        // #12059 review: the sixteen counters #12053 and #12134 added are not on a store that has not reached that rung (the Exporter upgraded
         // before the service). The table must still export, the old counters rolled as before and the new ones NULL.
         var hour = new DateTime(2026, 9, 27, 3, 0, 0, DateTimeKind.Unspecified);
-        var oldNames = DatabaseStatsColumns.Take(DatabaseStatsColumns.Length - 14).ToArray();
-        var oldTypes = DatabaseStatsPgTypes.Take(DatabaseStatsPgTypes.Length - 14).ToArray();
+        var oldNames = DatabaseStatsColumns.Take(DatabaseStatsColumns.Length - 16).ToArray();
+        var oldTypes = DatabaseStatsPgTypes.Take(DatabaseStatsPgTypes.Length - 16).ToArray();
         var oldRows = CounterRows(hour, withSampleBeforeWindow: true).Select(r => r.Take(oldNames.Length).ToArray()).ToList();
         var reader = new FakeDbDataReader(oldNames, oldTypes, oldRows);
         var outDir = NewOutDir();

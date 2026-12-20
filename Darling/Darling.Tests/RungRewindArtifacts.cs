@@ -38,8 +38,8 @@ internal static class RungRewindArtifacts
         "WHERE s.server_id IS NOT NULL AND f.server_id IS NULL AND lower(f.collector_name) = lower(s.collector_name) LIMIT 1), " +
         "lower(s.collector_name) <> 'long_query_completions') WHERE s.enabled IS NULL";
 
-    /// <summary>One rung of the ladder. <c>DropSql</c> is null for a rung no live test rewinds below through this helper.</summary>
-    internal sealed record LadderRung(int Version, string ProbeParameter, string? DropSql = null);
+    /// <summary>One rung of the ladder. <c>ProbeParameter</c> is null for a rung after V385, which adds no probe sentinel (#12180: the Viewer reads the applied ids through <c>collect.darling_store_versions()</c>). <c>DropSql</c> is null for a rung no live test rewinds below through this helper.</summary>
+    internal sealed record LadderRung(int Version, string? ProbeParameter, string? DropSql = null);
 
     /// <summary>
     /// Every rung from V140 up, oldest first. Each parameter sits later in the probe's signature than the previous entry's, which
@@ -1281,6 +1281,9 @@ ALTER TABLE collect.pg_statement_text DROP COLUMN IF EXISTS statement_fingerprin
         // V385 (#12180): the applied-rung-ids function, the probe's last sentinel (found in the catalog by its signature). The rewind drops it, so a re-run of V385 creates it and its grants again.
         new(385, "hasStoreVersionsFunction",
             @"DROP FUNCTION IF EXISTS collect.darling_store_versions();"),
+        // V386 (#12134): the parallel worker counters on the database stats. No probe sentinel (a rung after V385 adds none). The rewind drops both columns, so a re-run of V386 adds them again, empty. Safe on a store that never had them.
+        new(386, null,
+            @"ALTER TABLE collect.pg_database_stats DROP COLUMN IF EXISTS parallel_workers_to_launch, DROP COLUMN IF EXISTS parallel_workers_launched;"),
     ];
 
     /// <summary>

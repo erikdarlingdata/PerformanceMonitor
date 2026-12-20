@@ -112,7 +112,7 @@ public sealed class PagerDutyAutoResolveRungTests
 
         /* Every sentinel true = a fully-migrated store, which must map to exactly this version. */
         var all = Enumerable.Repeat((object)true, arity).ToArray();
-        Assert.Equal(StorageVersion.SchemaVersion, (int)method.Invoke(null, all)!);
+        Assert.Equal(PgStoreVersionsFunction.Version, (int)method.Invoke(null, all)!);
 
         /* This rung's own arm answers for a store that stopped here. */
         var atThisRung = Enumerable.Range(0, arity).Select(i => (object)(i <= ProbeOrdinal)).ToArray();

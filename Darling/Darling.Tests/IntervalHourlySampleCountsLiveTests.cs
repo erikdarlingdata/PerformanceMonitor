@@ -83,7 +83,7 @@ public sealed class IntervalHourlySampleCountsLiveTests
                 Assert.Null(await WatermarkAsync(connection, view, ct));
             }
 
-            Assert.Equal(StorageVersion.SchemaVersion, await ProbedVersionAsync(connection, ct));
+            Assert.Equal(PgStoreVersionsFunction.Version, await ProbedVersionAsync(connection, ct));
 
             /* The ensure sweep gives neither child a refresh policy: both are frozen with their parents (#10226, FrozenRollupAggregates). */
             await TimescaleSupport.EnsureContinuousAggregatesAsync(connection, null, ct);
@@ -130,7 +130,7 @@ SELECT count(*) FROM (
             Assert.False(await RelationExistsAsync(connection, TimescaleSupport.ProcedureStatsIntervalHourlyView, ct));
             Assert.False(await RelationExistsAsync(connection, IntervalHourlySampleCounts.QueryStatsView, ct));
             Assert.False(await RelationExistsAsync(connection, IntervalHourlySampleCounts.ProcedureStatsView, ct));
-            Assert.Equal(StorageVersion.SchemaVersion, await ProbedVersionAsync(connection, ct));
+            Assert.Equal(PgStoreVersionsFunction.Version, await ProbedVersionAsync(connection, ct));
 
             /* The runner's probe finds no child, so it compiles the plain form. */
             foreach (var source in new[] { "query_stats", "procedure_stats" })

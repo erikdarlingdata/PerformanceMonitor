@@ -47,7 +47,7 @@ public sealed class XeSessionDatabasesRungTests
         {
             /* Fresh: the column, its type and its empty default. */
             await AssertColumnAsync(connection, ct);
-            Assert.Equal(StorageVersion.SchemaVersion, await ProbedVersionAsync(connection, ct));
+            Assert.Equal(PgStoreVersionsFunction.Version, await ProbedVersionAsync(connection, ct));
 
             /* One rung behind, holding a server registered before the rung. */
             await RungRewindArtifacts.DropSentinelsAboveAsync(connection, RungVersion - 1, ct);
@@ -59,7 +59,7 @@ public sealed class XeSessionDatabasesRungTests
             await PgMigrations.MigrateAsync(connection, ct);
 
             await AssertColumnAsync(connection, ct);
-            Assert.Equal(StorageVersion.SchemaVersion, await ProbedVersionAsync(connection, ct));
+            Assert.Equal(PgStoreVersionsFunction.Version, await ProbedVersionAsync(connection, ct));
             Assert.Equal(0, await ScalarAsync(connection, "SELECT coalesce(cardinality(xe_session_databases), -1) FROM config.config_monitored_servers WHERE server_id = 9", ct));
 
             /* The rung runs again on a store that already has the column. */

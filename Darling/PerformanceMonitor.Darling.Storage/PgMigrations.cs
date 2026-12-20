@@ -4372,6 +4372,8 @@ END $$;";
         new Migration(PgSlruStatsTable.Version, "pg-slru-stats", PgSlruStatsTable.MigrationSql),
         /* V385 (#12180): collect.darling_store_versions(), the applied rung ids for the Viewer's connect gate. The first rung of the order-free ladder: ids above V375 are unique, ascend in this list and may leave gaps (V377 to V384 belong to open rung PRs). Nothing is scanned and no table is altered. */
         new Migration(PgStoreVersionsFunction.Version, "store-versions-function", PgStoreVersionsFunction.MigrationSql),
+        /* V386 (#12134): collect.pg_database_stats.parallel_workers_to_launch and parallel_workers_launched, two nullable bigint columns with no default and no backfill, a catalog change only. V386 is a reserved number (Erik 12-19 reservation rule). An older build never names the columns, so a rollback reads nothing differently. */
+        new Migration(PgParallelWorkerCounters.Version, "pg-parallel-worker-counters", PgParallelWorkerCounters.MigrationSql),
     };
 
     /// <summary>
@@ -9236,7 +9238,9 @@ CREATE TABLE IF NOT EXISTS collect.pg_database_stats (
     lock_table_entries integer,
     background_worker_count integer,
     prepared_xact_count integer,
-    oldest_prepared_xact_seconds bigint
+    oldest_prepared_xact_seconds bigint,
+    parallel_workers_to_launch bigint,
+    parallel_workers_launched bigint
 );
 
 CREATE INDEX IF NOT EXISTS idx_pg_database_stats_time

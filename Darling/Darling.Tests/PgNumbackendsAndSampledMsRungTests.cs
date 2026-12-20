@@ -113,7 +113,7 @@ public sealed class PgNumbackendsAndSampledMsRungTests
         /* 72 since V136 (#3691) added pg_database_size_stats; this rung itself added none. Restated as the current
            census figure rather than as "unchanged from before", which is the claim the line makes. */
         Assert.Equal(72, TimescaleSupport.HypertableCount);
-        Assert.Equal(28, PgDatabaseStatsCollector.Instance.PayloadColumns.Count);
+        Assert.Equal(30, PgDatabaseStatsCollector.Instance.PayloadColumns.Count);
         Assert.Equal(7, PgWaitSamplingCollector.Instance.PayloadColumns.Count);
     }
 
@@ -248,8 +248,8 @@ public sealed class PgNumbackendsAndSampledMsLivePostgresTests
             /* pg_database_stats through the REAL writer: a populated level and the shared-relations row's NULL. */
             await WriteThroughTheCollectorAsync(connection, PgDatabaseStatsCollector.Instance, t1, new[]
             {
-                new PgDatabaseStatsCollector.Row("appdb", 1_000, 10, 500, 90_000, 4, 8_192, 0, null, 37, null, null, null, null, null, null, null, null, null, null, null, null, null, null),
-                new PgDatabaseStatsCollector.Row(null, 0, 0, 12, 300, 0, 0, 0, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null),
+                new PgDatabaseStatsCollector.Row("appdb", 1_000, 10, 500, 90_000, 4, 8_192, 0, null, 37, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null),
+                new PgDatabaseStatsCollector.Row(null, 0, 0, 12, 300, 0, 0, 0, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null),
             }, ct);
 
             /* pg_wait_sampling through the REAL writer, two cycles so the existing differencing read has an

@@ -266,8 +266,9 @@ public sealed class GrantHourlyRollupLiveTests
         await using var command = new NpgsqlCommand(ViewerDataService.StoreSchemaProbeSql, c);
         await using var reader = await command.ExecuteReaderAsync(ct);
         Assert.True(await reader.ReadAsync(ct));
-        /* The probe's sentinels run in rung order, so this rung's is found by its distance from the newest: each rung added above it moves it one column in. */
-        return reader.GetBoolean(reader.FieldCount - 1 - (LadderCounts.Above(RungVersion)));
+        /* The probe's sentinels run in rung order, so this rung's is found by its distance from the newest: each rung added above it moves it one column in, up to V385. The probe is frozen
+           there (#12180), so a rung after V385 has no column and is not counted (#12192: counting it read V353's column, which is done on a store without the aggregate). */
+        return reader.GetBoolean(reader.FieldCount - 1 - LadderCounts.ProbedAbove(RungVersion));
     }
 
     /// <summary>A TimescaleDB store the ensure sweep has built every aggregate on, with the background workers stopped so only the test refreshes.</summary>
