@@ -26,6 +26,8 @@ namespace Darling.Tests;
 /// #12299 part B: the Azure Monitor read of an Azure flexible server's CPU and memory. A fake handler and a fake credential stand in for Azure, so
 /// the tests state what is asked of it and what is stored. The live ones mint their own store (#1776 own-store, through <c>ScratchPostgres</c>).
 /// </summary>
+// #12337: one test judges how long the run took, so the class runs in the timing collection (#5602).
+[Collection("timing")]
 public sealed class AzureMonitorCpuIngestorTests : IDisposable
 {
     private const string Subscription = "11111111-2222-3333-4444-555555555555";
