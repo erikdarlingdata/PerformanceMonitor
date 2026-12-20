@@ -1923,7 +1923,7 @@ export const POSTGRES_TABS = [
         /* #7428: what Backends Seen counts differs by instrument, and the answer says which instrument fed it. */
         { noteFrom: pgWaitSamplingBackendsNote, noteQuiet: true,
           /* #12179 review: Aurora answers from Performance Insights when that collector has rows (source "performance_insights"), which has its own columns. */
-          columnsFrom: pgWaitSamplingColumnsFor,
+          columnsFrom: (data) => { const columns = pgWaitSamplingColumnsFor(data); return columns ? withPgQueryLinks(columns, server) : null; },
           /* #7684 item 4: a true negative says one plain sentence; the tool's long text (instrument names, the sampler's floor) is behind "More detail". */
           emptyLine: true }
       ),

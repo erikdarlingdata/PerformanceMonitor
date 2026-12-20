@@ -206,7 +206,7 @@ public sealed class GridToolsBehaviourTests
     {
         var r = Run("pgInsightsLine");
         Assert.Contains("Performance Insights has waits for this window", Str(r, "notJoined"));
-        Assert.Contains("does not match a Query ID", Str(r, "notJoined"));
+        Assert.Contains("with their Query IDs", Str(r, "notJoined"));
         Assert.Equal(JsonValueKind.Null, r.GetProperty("permissions").ValueKind);
         Assert.Equal(JsonValueKind.Null, r.GetProperty("none").ValueKind);
         Assert.Equal(JsonValueKind.Null, r.GetProperty("noSource").ValueKind);

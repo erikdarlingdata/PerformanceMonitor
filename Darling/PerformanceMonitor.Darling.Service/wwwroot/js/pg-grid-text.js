@@ -150,5 +150,5 @@ export function pgTopWaitsHint(data) {
 export function pgInsightsNotJoinedLine(data) {
   const insights = data && data.waits_source && typeof data.waits_source === "object" ? data.waits_source.performance_insights : null;
   if (!insights || insights.status !== "not_joined") return null;
-  return "Performance Insights has waits for this window, by its own statement id, which does not match a Query ID. The Top Waits here are the sampler's.";
+  return "Performance Insights has waits for this window, listed with their Query IDs under Sampled Waits. The Top Waits here are the sampler's.";
 }
