@@ -1217,11 +1217,11 @@ public sealed class DarlingPostgresAlertReadAdapter : IPostgresAlertReadAdapter
             }
 
             long? total = null;
-            var allocated = signals.FirstOrDefault(s => s.MetricName == "AllocatedStorage" && s.SourceId == signal.SourceId);
+            var allocated = signals.Where(s => s.MetricName == "AllocatedStorage" && s.SourceId == signal.SourceId).Select(s => (double?)s.Value).FirstOrDefault();
             var autoscaling = signals.Any(s => s.MetricName == "MaxAllocatedStorage" && s.SourceId == signal.SourceId);
-            if (!autoscaling && allocated is not null && allocated.Value >= free && allocated.Value > 0)
+            if (!autoscaling && allocated is { } size && size >= free && size > 0)
             {
-                total = (long)allocated.Value;
+                total = (long)size;
             }
 
             volumes.Add(new PostgresStorageVolume(
