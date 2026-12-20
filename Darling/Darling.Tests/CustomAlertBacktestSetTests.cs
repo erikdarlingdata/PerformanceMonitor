@@ -181,7 +181,9 @@ public sealed class CustomAlertBacktestSetTests
 
         Assert.Equal(CustomAlertBacktest.StopCap.Time, reference.StoppedBy);
         Assert.Equal(CustomAlertBacktest.StopCap.Time, batched.StoppedBy);
-        Assert.True(reference.QueriesRun > 10, reference.QueriesRun.ToString(CultureInfo.InvariantCulture));
+        // #12217: no absolute floor on the single reads. How many 50 ms delays fit in the 2 s cap depends on the runner (7 on a loaded
+        // one), and the replay's cap is a real clock. What the test holds is the sets against the singles on the same runner.
+        Assert.True(reference.QueriesRun > 0, reference.QueriesRun.ToString(CultureInfo.InvariantCulture));
         Assert.True(batched.QueriesRun >= reference.QueriesRun * 7 / 10, $"sets {batched.QueriesRun} against singles {reference.QueriesRun}");
         Assert.InRange(biggest, 8, 40); // the first set is 8 and none bets the remaining time
         Assert.True(batched.ElapsedMilliseconds < 10_000, batched.ElapsedMilliseconds.ToString(CultureInfo.InvariantCulture));
