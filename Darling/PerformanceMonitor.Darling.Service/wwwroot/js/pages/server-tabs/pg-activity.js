@@ -624,6 +624,11 @@ export const PG_BLOCKING_CYCLE_COLUMNS = [
   { key: "finding", label: "Finding", clamp: true },
 ];
 
+/** #12276: the Lock Cycles grid with the same row action as the Blocking Chains grid. A cycle row carries the captured_at of the capture it came from. */
+export function pgBlockingCycleColumns(server, treeRead) {
+  return [...PG_BLOCKING_CYCLE_COLUMNS, pgBlockingTreeColumn(server, treeRead)];
+}
+
 /* The read's own `*_finding` prose travels beside each number, because none of these three is actionable
    from the figure alone — a 99% cache hit ratio is meaningless without knowing the working set, and a
    rollback ratio is a fault only against what the application is supposed to do. */

@@ -763,7 +763,8 @@ public static class DarlingPgBlockingReader
     public const string TreeEdgesSql = """
         SELECT blocked_pid, blocked_backend_id, blocked_state, blocked_query, blocked_xact_duration_ms,
                blocked_wait_event_type, blocked_wait_event, blocked_query_duration_ms,
-               blocking_pid, blocking_backend_id, blocking_state, blocking_query, blocking_xact_duration_ms
+               blocking_pid, blocking_backend_id, blocking_state, blocking_query, blocking_xact_duration_ms,
+               blocked_lock_type, blocked_lock_mode, blocked_lock_relation_oid, blocked_lock_relation_name
         FROM pg_blocking_edges
         WHERE server_id = $1 AND collection_time = $2 AND blocked_pid IS NOT NULL AND blocking_pid IS NOT NULL
         """;
@@ -836,7 +837,10 @@ public static class DarlingPgBlockingReader
                     reader.IsDBNull(5) ? null : reader.GetString(5), reader.IsDBNull(6) ? null : reader.GetString(6),
                     reader.IsDBNull(7) ? null : reader.GetInt64(7),
                     reader.GetInt32(8), reader.IsDBNull(9) ? 0 : reader.GetInt64(9), reader.IsDBNull(10) ? null : reader.GetString(10),
-                    reader.IsDBNull(11) ? null : reader.GetString(11), reader.IsDBNull(12) ? null : reader.GetInt64(12)));
+                    reader.IsDBNull(11) ? null : reader.GetString(11), reader.IsDBNull(12) ? null : reader.GetInt64(12),
+                    new PgBlockingTreeBuilder.PgBlockingLock(
+                        reader.IsDBNull(13) ? null : reader.GetString(13), reader.IsDBNull(14) ? null : reader.GetString(14),
+                        reader.IsDBNull(15) ? null : reader.GetInt64(15), reader.IsDBNull(16) ? null : reader.GetString(16))));
             }
         }
 

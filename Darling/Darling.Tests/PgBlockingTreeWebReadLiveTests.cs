@@ -109,6 +109,41 @@ public sealed class PgBlockingTreeWebReadLiveTests
         });
     }
 
+    /* #12276 (V391): a stored lock comes back as captured with its type, mode, relation name and oid, and a row with none of it, which is what
+       every row from before the rung is, stays not captured. Before the rung every node said not_captured whatever was stored. */
+    [Fact]
+    public async Task AStoredWaitedForLock_IsCaptured_WithTheNameOrTheOidOnly_AndARowWithoutOneIsNotCaptured()
+    {
+        await RunAsync(async (server, cookie, capturedAt) =>
+        {
+            var answer = await ReadAsync(server, cookie, OtherServer, capturedAt);
+            var root = Assert.Single(answer.GetProperty("roots").EnumerateArray());
+            var byPid = root.GetProperty("children").EnumerateArray().ToDictionary(c => c.GetProperty("pid").GetInt32());
+            Assert.Equal(new[] { 901, 902, 903, 904 }, byPid.Keys.OrderBy(p => p).ToArray());
+
+            var named = byPid[902].GetProperty("lock");
+            Assert.Equal("captured", named.GetProperty("status").GetString());
+            Assert.Equal("relation", named.GetProperty("type").GetString());
+            Assert.Equal("AccessShareLock", named.GetProperty("mode").GetString());
+            Assert.Equal("orders", named.GetProperty("relation").GetString());
+            Assert.Equal(16401, named.GetProperty("relation_oid").GetInt64());
+
+            var oidOnly = byPid[903].GetProperty("lock");
+            Assert.Equal("captured", oidOnly.GetProperty("status").GetString());
+            Assert.Equal(JsonValueKind.Null, oidOnly.GetProperty("relation").ValueKind);
+            Assert.Equal(16777, oidOnly.GetProperty("relation_oid").GetInt64());
+
+            var transaction = byPid[904].GetProperty("lock");
+            Assert.Equal("captured", transaction.GetProperty("status").GetString());
+            Assert.Equal("transactionid", transaction.GetProperty("type").GetString());
+            Assert.Equal(JsonValueKind.Null, transaction.GetProperty("relation_oid").ValueKind);
+
+            Assert.Equal("not_captured", byPid[901].GetProperty("lock").GetProperty("status").GetString());
+            /* The root only blocks: it has no waited-for lock of its own on the stored pair. */
+            Assert.Equal("not_captured", root.GetProperty("lock").GetProperty("status").GetString());
+        });
+    }
+
     [Fact]
     public async Task ACollectorRunThatStoredNothing_IsEmpty_AndNoRunNearTheTime_IsUnavailable()
     {
@@ -196,10 +231,15 @@ public sealed class PgBlockingTreeWebReadLiveTests
         foreach (var (blocked, blocking) in pairs)
             await SeedEdgeAsync(connection, ct, TreeServerId, TreeServer, capturedAt, blocked, blocking);
         await SeedEdgeAsync(connection, ct, OtherServerId, OtherServer, capturedAt, 901, 900);
+        /* #12276 (V391): the other server's waiters carry the lock the collector read. 902 waits on a table of the connected database,
+           903 on a table of another database (the oid and no name), 904 on a transaction id (a type and a mode and no relation). */
+        await SeedEdgeAsync(connection, ct, OtherServerId, OtherServer, capturedAt, 902, 900, "relation", "AccessShareLock", 16401, "orders");
+        await SeedEdgeAsync(connection, ct, OtherServerId, OtherServer, capturedAt, 903, 900, "relation", "RowExclusiveLock", 16777, null);
+        await SeedEdgeAsync(connection, ct, OtherServerId, OtherServer, capturedAt, 904, 900, "transactionid", "ShareLock", null, null);
 
         /* Each collector run is logged after its capture, as the worker does. */
         await SeedRunAsync(connection, ct, TreeServerId, TreeServer, capturedAt.AddSeconds(5), pairs.Length);
-        await SeedRunAsync(connection, ct, OtherServerId, OtherServer, capturedAt.AddSeconds(5), 1);
+        await SeedRunAsync(connection, ct, OtherServerId, OtherServer, capturedAt.AddSeconds(5), 4);
         await SeedRunAsync(connection, ct, QuietServerId, QuietServer, capturedAt.AddSeconds(5), 0);
 
         async Task<int> AddTag(string name, int serverId)
@@ -230,7 +270,8 @@ public sealed class PgBlockingTreeWebReadLiveTests
               VALUES ($1, $2, $3, 'pg_blocking', $4, 12, 'SUCCESS', $5)",
             CollectionIdGenerator.Next(), serverId, serverName, at, rows);
 
-    private static Task SeedEdgeAsync(NpgsqlConnection connection, CancellationToken ct, int serverId, string serverName, DateTime at, int blockedPid, int blockingPid) =>
+    private static Task SeedEdgeAsync(NpgsqlConnection connection, CancellationToken ct, int serverId, string serverName, DateTime at, int blockedPid, int blockingPid,
+        string? lockType = null, string? lockMode = null, long? relationOid = null, string? relationName = null) =>
         DarlingMcpTestData.ExecAsync(connection, ct, @"
 INSERT INTO pg_blocking_edges
     (collection_id, collection_time, server_id, server_name, blocked_backend_id, blocked_pid, blocking_backend_id, blocking_pid,
@@ -238,11 +279,13 @@ INSERT INTO pg_blocking_edges
      blocked_wait_event, blocked_query, blocked_xact_duration_ms, blocked_query_duration_ms, blocking_username,
      blocking_application_name, blocking_client_addr, blocking_state, blocking_wait_event_type, blocking_wait_event,
      blocking_query, blocking_xact_duration_ms, blocking_query_duration_ms, blocked_pid_count,
-     blocking_is_idle_in_transaction, query_text_may_be_truncated)
+     blocking_is_idle_in_transaction, query_text_may_be_truncated,
+     blocked_lock_type, blocked_lock_mode, blocked_lock_relation_oid, blocked_lock_relation_name)
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'appdb', 'user1', 'app', '10.0.0.1', 'active', 'Lock', 'relation', $9,
-        100, 1500, 'user2', 'app', '10.0.0.2', 'idle in transaction', NULL, NULL, $10, 200, 200, 1, TRUE, FALSE)",
+        100, 1500, 'user2', 'app', '10.0.0.2', 'idle in transaction', NULL, NULL, $10, 200, 200, 1, TRUE, FALSE,
+        $11, $12, $13, $14)",
             CollectionIdGenerator.Next(), at, serverId, serverName,
             blockedPid * 1000L + 1, blockedPid,
             blockingPid == 100 ? RootBackendId : blockingPid * 1000L + 1, blockingPid,
-            "select " + blockedPid, "select " + blockingPid);
+            "select " + blockedPid, "select " + blockingPid, lockType, lockMode, relationOid, relationName);
 }

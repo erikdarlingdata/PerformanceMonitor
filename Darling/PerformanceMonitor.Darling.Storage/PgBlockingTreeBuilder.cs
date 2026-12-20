@@ -32,7 +32,16 @@ public static class PgBlockingTreeBuilder
     public sealed record Edge(
         int BlockedPid, long BlockedBackendId, string? BlockedState, string? BlockedQuery, long? BlockedXactMs,
         string? BlockedWaitEventType, string? BlockedWaitEvent, long? BlockedQueryMs,
-        int BlockingPid, long BlockingBackendId, string? BlockingState, string? BlockingQuery, long? BlockingXactMs);
+        int BlockingPid, long BlockingBackendId, string? BlockingState, string? BlockingQuery, long? BlockingXactMs,
+        PgBlockingLock? BlockedLock = null);
+
+    /// <summary>The lock a blocked backend waited for when the collector read it (#12276, V391): its type and mode, the relation oid and, when the
+    /// lock's database was the one the collector was connected to, the relation name. A transaction id wait has a type and a mode and no relation.</summary>
+    public sealed record PgBlockingLock(string? Type, string? Mode, long? RelationOid, string? RelationName)
+    {
+        /// <summary>Whether the collector stored a lock at all: false for a row from before V391 and for a waiter with no ungranted lock row.</summary>
+        public bool IsCaptured => Type is not null || Mode is not null;
+    }
 
     public sealed record PgBlockingTreeNode(
         string Kind,
@@ -44,7 +53,8 @@ public static class PgBlockingTreeBuilder
         string? WaitEvent,
         long? WaitAgeMs,
         IReadOnlyList<PgBlockingTreeNode> Members,
-        IReadOnlyList<PgBlockingTreeNode> Children);
+        IReadOnlyList<PgBlockingTreeNode> Children,
+        PgBlockingLock? Lock = null);
 
     public sealed record PgBlockingTree(IReadOnlyList<PgBlockingTreeNode> Roots, bool Truncated);
 
@@ -52,7 +62,7 @@ public static class PgBlockingTreeBuilder
     public const string CycleKind = "cycle";
 
     private sealed record Info(
-        string? BackendId, string? State, string? Query, long? XactAgeMs, string? WaitEvent, long? WaitAgeMs);
+        string? BackendId, string? State, string? Query, long? XactAgeMs, string? WaitEvent, long? WaitAgeMs, PgBlockingLock? Lock = null);
 
     public static PgBlockingTree Build(IReadOnlyCollection<Edge> edges)
     {
@@ -78,7 +88,7 @@ public static class PgBlockingTreeBuilder
             {
                 info[e.BlockedPid] = new Info(
                     BackendIdText(e.BlockedBackendId), e.BlockedState, e.BlockedQuery, e.BlockedXactMs,
-                    WaitText(e.BlockedWaitEventType, e.BlockedWaitEvent), e.BlockedQueryMs);
+                    WaitText(e.BlockedWaitEventType, e.BlockedWaitEvent), e.BlockedQueryMs, e.BlockedLock);
             }
 
             if (!info.ContainsKey(e.BlockingPid))
@@ -111,7 +121,7 @@ public static class PgBlockingTreeBuilder
         {
             var i = info.TryGetValue(pid, out var found) ? found : new Info(null, null, null, null, null, null);
             return new PgBlockingTreeNode(SessionKind, i.BackendId, pid, i.State, i.Query, i.XactAgeMs, i.WaitEvent, i.WaitAgeMs,
-                Array.Empty<PgBlockingTreeNode>(), ChildrenOf(new[] { pid }, depth));
+                Array.Empty<PgBlockingTreeNode>(), ChildrenOf(new[] { pid }, depth), i.Lock);
         }
 
         /* The nodes under the given blockers, one level down. A victim that is a cycle member becomes (once) its cycle's node. */
@@ -169,7 +179,7 @@ public static class PgBlockingTreeBuilder
             {
                 var i = info.TryGetValue(pid, out var found) ? found : new Info(null, null, null, null, null, null);
                 return new PgBlockingTreeNode(SessionKind, i.BackendId, pid, i.State, i.Query, i.XactAgeMs, i.WaitEvent, i.WaitAgeMs,
-                    Array.Empty<PgBlockingTreeNode>(), Array.Empty<PgBlockingTreeNode>());
+                    Array.Empty<PgBlockingTreeNode>(), Array.Empty<PgBlockingTreeNode>(), i.Lock);
             }).ToList();
 
             /* Sessions queued behind the cycle but not in it: drawn under the cycle node, never inside it. */
