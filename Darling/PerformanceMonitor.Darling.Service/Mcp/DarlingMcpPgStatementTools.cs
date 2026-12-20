@@ -18,6 +18,7 @@ using Microsoft.Extensions.Logging;
 using ModelContextProtocol.Server;
 using Npgsql;
 using PerformanceMonitor.Collectors;
+using PerformanceMonitor.Darling.Analysis;
 using PerformanceMonitor.Common;
 using PerformanceMonitor.Darling.Storage;
 using StatementWaitsRead = PerformanceMonitor.Darling.Storage.DarlingPgWaitSamplingReader.StatementWaitsRead;
@@ -511,5 +512,249 @@ public sealed class DarlingMcpPgStatementTools
             aurora_without_extension = false,
             note,
         };
+    }
+
+    [DarlingToolAccess(ToolAccess.Read)]
+    [McpServerTool(Name = "get_pg_query_detail"), Description("Gets everything stored about ONE PostgreSQL statement by queryid over the window ending at as_of (default 24h): its text, per-database totals, a time series of calls, execution time, rows, temp blocks and WAL, sampled waits, kernel CPU, captured plan shapes and their changes, the plan-flip regression, sampled predicates and its PG_BAD_ACTOR findings. queryid is a STRING (a 64-bit id, often negative). Every part carries its own status (ok, empty, not_collected, precondition, unavailable, unreadable), so one empty or failed source never blanks the rest. <<GUIDE>> database narrows databases, totals, kcache and predicates only: the series, waits, plans and findings are stored by queryid alone. waits.events are window totals per event, not a time series. kcache needs pg_stat_kcache and is not_collected on Amazon RDS and Aurora. regression compares the mean execution time before the first plan change with the mean after the last, from the stored per-interval deltas. plan_changes lists each plan hash in the order it first appeared. findings holds only cards whose root or leaf fact is this statement's PG_BAD_ACTOR fact from the latest analysis pass. A top-level empty means no statistics row: query_text is still returned when the hourly capture stored it.")]
+    public static async Task<string> GetPgQueryDetail(
+        NpgsqlDataSource postgres,
+        [Description("Server name or display name.")] string? server_name = null,
+        [Description("The queryid from get_pg_top_queries, as a string: PostgreSQL query ids are signed 64-bit and often negative.")] string? queryid = null,
+        [Description("Narrow the per-database parts (databases, totals, kcache, predicates) to one database name. Omit for every database that ran the statement.")] string? database = null,
+        [Description("Hours of history. Default 24.")] int hours_back = 24,
+        [Description(McpHelpers.AsOfDescription)] string? as_of = null,
+        ILogger? logger = null,
+        CancellationToken cancellationToken = default)
+    {
+        var (resolved, error) = await DarlingServerResolver.ResolveOrErrorForAnswerAsync(postgres, server_name, cancellationToken);
+        if (error != null) return error;
+
+        var validation = DarlingReadWindow.Validate(hours_back, as_of, out var windowEnd);
+        if (validation != null) return validation;
+
+        /* Taken as TEXT and parsed here, as get_pg_query_duration_trend does: a JSON number rounds a 64-bit id. */
+        if (string.IsNullOrWhiteSpace(queryid))
+        {
+            return McpHelpers.Refusal("queryid", "queryid is required: pass the value from get_pg_top_queries exactly as it appears.");
+        }
+
+        if (!long.TryParse(queryid.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsedQueryId))
+        {
+            return McpHelpers.Refusal(
+                "queryid",
+                $"queryid '{queryid}' is not a 64-bit integer. PostgreSQL query ids are signed and often negative; pass the value from get_pg_top_queries exactly as it appears.");
+        }
+
+        var start = windowEnd.AddHours(-hours_back);
+        var bucketError = TrendBuckets.Resolve(hours_back, null, 2, TrendBudget.Mcp(TrendBuckets.PgQueryDurationMaxPoints), out var bucketMinutes);
+        if (bucketError != null) return bucketError;
+
+        try
+        {
+            var detail = await PgQueryDetailRead.ReadAsync(
+                postgres, resolved.ServerId, parsedQueryId, string.IsNullOrWhiteSpace(database) ? null : database.Trim(), start, windowEnd, bucketMinutes,
+                (collector, ct) => QueryDetailGateAsync(postgres, resolved.ServerId, resolved.DisplayName, collector, start, windowEnd, hours_back, ct),
+                logger, cancellationToken);
+            return BuildQueryDetailJson(resolved.DisplayName, hours_back, detail);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            return McpHelpers.FormatError("get_pg_query_detail", ex);
+        }
+    }
+
+    /// <summary>
+    /// #12273: why a collector has no row for the query in the window, as a status word and a sentence per part. The engine gate first (not_collected, a
+    /// permanent gap), then the collector's own recorded precondition, then whether the collector ran in the window at all (empty when it did,
+    /// unavailable when it did not). The words are the ones the single-purpose tools answer with.
+    /// </summary>
+    internal static async Task<(string Status, string Message)?> QueryDetailGateAsync(
+        NpgsqlDataSource postgres, int serverId, string serverName, string collector, DateTime start, DateTime end, int hoursBack, CancellationToken cancellationToken)
+    {
+        if (await DarlingEngineCapability.NotCollectedMessageAsync(postgres, serverId, serverName, collector, cancellationToken) is { } engine)
+        {
+            return (PgQueryDetailStatus.NotCollected, engine);
+        }
+
+        if (await DarlingRuntimePrecondition.MessageAsync(postgres, serverId, serverName, collector, cancellationToken) is { } precondition)
+        {
+            return (PgQueryDetailStatus.Precondition, precondition);
+        }
+
+        var facts = await DarlingCollectorRunFactsReader.ReadAsync(postgres, serverId, collector, start, end, cancellationToken);
+        return facts.RanFoundNothing(collector, hoursBack, "rows for this statement", null, false, null) is { } ran
+            ? (PgQueryDetailStatus.Empty, ran)
+            : (PgQueryDetailStatus.Unavailable, $"The {collector} collector recorded no successful run on {serverName} in this window, so there is nothing to say about this statement from it.");
+    }
+
+    private static double? Finite(double? value, int digits = 3) =>
+        value is { } v && double.IsFinite(v) ? Math.Round(v, digits) : null;
+
+    /// <summary>#12273: the get_pg_query_detail body, split out so the wire shape is asserted without a tool call.</summary>
+    internal static string BuildQueryDetailJson(string serverName, int hoursBack, PgQueryDetail d)
+    {
+        var rows = d.Databases;
+        var totalCalls = rows.Sum(r => r.Calls);
+        var totalMs = rows.Sum(r => r.TotalExecTimeMs);
+
+        /* The duration and the resource buckets share one bucket grid; a bucket either read lacks still shows the other's figures. */
+        var resourceAt = d.Series.Value.Resources.ToDictionary(r => r.BucketStartUtc);
+        var points = d.Series.Value.Duration.Select(p =>
+        {
+            resourceAt.TryGetValue(p.CollectionTimeUtc, out var res);
+            return (At: p.CollectionTimeUtc, Calls: (long?)p.Calls, Ms: (double?)p.TotalExecMs, Mean: p.Calls > 0 ? (double?)p.MeanExecMs : null, Res: res);
+        }).ToList();
+        var durationAt = d.Series.Value.Duration.Select(p => p.CollectionTimeUtc).ToHashSet();
+        points.AddRange(d.Series.Value.Resources.Where(r => !durationAt.Contains(r.BucketStartUtc))
+            .Select(r => (At: r.BucketStartUtc, Calls: (long?)null, Ms: (double?)null, Mean: (double?)null, Res: r)));
+
+        var kcache = d.Kcache.Value;
+        var waits = d.Waits.Value;
+        var regression = d.Regression.Value;
+
+        return JsonSerializer.Serialize(new
+        {
+            status = d.Status,
+            message = d.Message,
+            server = serverName,
+            queryid = d.QueryId.ToString(CultureInfo.InvariantCulture),
+            database = d.Database,
+            window = new
+            {
+                start = McpHelpers.FormatUtcInstant(d.StartUtc),
+                end = McpHelpers.FormatUtcInstant(d.EndUtc),
+                hours_back = hoursBack,
+                bucket_minutes = d.BucketMinutes,
+            },
+            query_text = d.QueryText,
+            statement_fingerprint = d.StatementFingerprint,
+            service_statement = d.ServiceStatement,
+            databases = rows.Select(r => new
+            {
+                database = r.DatabaseName ?? $"database {r.DatabaseId}",
+                database_id = r.DatabaseId.ToString(CultureInfo.InvariantCulture),
+                calls = r.Calls,
+                total_exec_time_ms = r.TotalExecTimeMs,
+                mean_exec_time_ms = r.Calls > 0 ? Finite((double)r.TotalExecTimeMs / r.Calls) : null,
+                max_exec_time_ms = Finite(r.MaxExecTimeMs),
+                rows_returned = r.RowsReturned,
+            }),
+            totals = new
+            {
+                calls = totalCalls,
+                total_exec_time_ms = totalMs,
+                mean_exec_time_ms = totalCalls > 0 ? Finite((double)totalMs / totalCalls) : null,
+                rows_returned = rows.Sum(r => r.RowsReturned),
+                shared_blks_hit = rows.Sum(r => r.SharedBlocksHit),
+                shared_blks_read = rows.Sum(r => r.SharedBlocksRead),
+                temp_blks_read = rows.Sum(r => r.TempBlocksRead),
+                temp_blks_written = rows.Sum(r => r.TempBlocksWritten),
+                wal_bytes = rows.Any(r => r.WalBytes is not null) ? rows.Sum(r => r.WalBytes ?? 0) : (long?)null,
+                pct_of_window_time = d.WindowTotalExecTimeMs > 0 ? Finite((double)totalMs / d.WindowTotalExecTimeMs * 100, 2) : null,
+            },
+            series_status = d.Series.Status,
+            series_message = d.Series.Message,
+            series = points.OrderBy(p => p.At).Select(p => new
+            {
+                collection_time = McpHelpers.FormatUtcInstant(p.At),
+                calls = p.Calls,
+                total_exec_ms = Finite(p.Ms),
+                mean_exec_ms = Finite(p.Mean),
+                rows = p.Res?.Rows,
+                temp_blks_read = p.Res?.TempBlksRead,
+                temp_blks_written = p.Res?.TempBlksWritten,
+                wal_bytes = p.Res?.WalBytes,
+            }),
+            waits = new
+            {
+                status = d.Waits.Status,
+                message = d.Waits.Message,
+                samples = waits?.Samples,
+                events = waits is null ? [] : waits.Events.Select(w => new
+                {
+                    event_type = w.EventType,
+                    @event = w.Event,
+                    samples = w.SampleCount,
+                    pct_of_statement_samples = Finite((double)w.SampleCount / Math.Max(1, waits.Samples), 1),
+                }).ToList(),
+            },
+            kcache = new
+            {
+                status = d.Kcache.Status,
+                message = d.Kcache.Message,
+                user_ms = Finite(kcache?.UserMs),
+                system_ms = Finite(kcache?.SystemMs),
+                read_bytes = kcache?.ReadBytes,
+                write_bytes = kcache?.WriteBytes,
+            },
+            plans = new
+            {
+                status = d.Plans.Status,
+                message = d.Plans.Message,
+                shapes = d.Plans.Value.Select(s => new
+                {
+                    plan_hash = s.PlanHash,
+                    top_node_type = s.TopNodeType,
+                    node_count = s.NodeCount,
+                    captures = s.Captures,
+                    total_duration_ms = Finite(s.TotalDurationMs),
+                    max_duration_ms = Finite(s.MaxDurationMs),
+                    avg_duration_ms = Finite(s.AvgDurationMs),
+                    first_seen = McpHelpers.FormatUtcInstant(DateTime.SpecifyKind(s.FirstSeen, DateTimeKind.Utc)),
+                    last_seen = McpHelpers.FormatUtcInstant(DateTime.SpecifyKind(s.LastSeen, DateTimeKind.Utc)),
+                }),
+            },
+            plan_changes = d.PlanChanges.Select(c => new
+            {
+                at = McpHelpers.FormatUtcInstant(DateTime.SpecifyKind(c.At, DateTimeKind.Utc)),
+                from_plan_hash = c.FromPlanHash,
+                to_plan_hash = c.ToPlanHash,
+            }),
+            regression = new
+            {
+                status = d.Regression.Status,
+                message = d.Regression.Message,
+                mean_before_ms = Finite(regression?.MeanBeforeMs),
+                mean_after_ms = Finite(regression?.MeanAfterMs),
+                ratio = Finite(regression?.Ratio),
+                calls_before = regression?.CallsBefore,
+                calls_after = regression?.CallsAfter,
+                flip_time = regression is null ? null : McpHelpers.FormatUtcInstant(regression.FlipTimeUtc),
+            },
+            predicates = new
+            {
+                status = d.Predicates.Status,
+                message = d.Predicates.Message,
+                rows = d.Predicates.Value.Select(p => new
+                {
+                    database = p.DatabaseName,
+                    schema = p.SchemaName,
+                    table = p.TableName,
+                    column = p.ColumnName,
+                    @operator = p.Operator,
+                    sample_count = p.SampleCount,
+                    rows_evaluated = p.RowsEvaluated,
+                    rows_filtered = p.RowsFiltered,
+                    filtered_pct = Finite(p.FilteredPct),
+                    worst_estimate_error_ratio = Finite(p.WorstEstimateErrorRatio),
+                }),
+            },
+            findings = new
+            {
+                status = d.Findings.Status,
+                message = d.Findings.Message,
+                rows = d.Findings.Value.Select(f => new
+                {
+                    analysis_time = McpHelpers.FormatUtcInstant(DateTime.SpecifyKind(f.AnalysisTime, DateTimeKind.Utc)),
+                    severity = Finite(f.Severity),
+                    confidence = Finite(f.Confidence),
+                    category = f.Category,
+                    story_path = f.StoryPath,
+                    story_text = f.StoryText,
+                    root_fact_key = f.RootFactKey,
+                    leaf_fact_key = f.LeafFactKey,
+                }),
+            },
+        }, McpHelpers.JsonOptions);
     }
 }

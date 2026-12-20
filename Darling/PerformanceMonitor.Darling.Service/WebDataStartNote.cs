@@ -118,6 +118,7 @@ internal static class WebDataStartNote
            figures (the stat tiles are window totals), so none opts out of the note. The row caps keep rows by rank, which hides
            no time range: the coverage rule applies. */
         ["get_pg_top_queries"] = "pg_statement_stats",
+        ["get_pg_query_detail"] = "pg_statement_stats",
         ["get_pg_blocking"] = "pg_blocking_edges",
         ["get_pg_database_stats"] = "pg_database_stats",
         ["get_pg_session_states"] = "pg_session_states",
@@ -384,6 +385,7 @@ internal static class WebDataStartNote
         ["get_pg_replication_stats"] = "empty",
         ["get_pg_database_trend"] = "empty",
         ["get_pg_query_duration_trend"] = "empty",
+        ["get_pg_query_detail"] = "empty",
         ["get_pg_wait_trend"] = "empty",
         ["get_pg_io_trend"] = "empty",
         ["get_pg_plans"] = "empty",

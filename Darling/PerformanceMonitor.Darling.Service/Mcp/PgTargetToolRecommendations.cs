@@ -476,6 +476,7 @@ internal static class PgTargetToolRecommendations
     private static List<ToolRecommendation> PlanReads() =>
     [
         new("get_pg_plans", "The captured plans for the statement, both plan_hash values and when the flip was captured"),
+        new("get_pg_query_detail", "queryid=<the statement>: its plan shapes, plan changes and the before and after mean in one read, with totals, waits and kernel CPU beside them"),
         new("get_pg_top_queries", "The statement's mean time and calls over the window against its neighbours"),
         new("get_pg_query_duration_trend", "The statement's duration over time, where the step is"),
     ];

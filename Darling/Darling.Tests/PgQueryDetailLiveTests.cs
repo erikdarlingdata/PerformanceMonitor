@@ -1,0 +1,252 @@
+/*
+ * Copyright (c) 2026 Erik Darling, Darling Data LLC
+ *
+ * This file is part of the SQL Server Performance Monitor.
+ *
+ * Licensed under the MIT License. See LICENSE file in the project root for full license information.
+ */
+
+using System;
+using System.Linq;
+using System.Text.Json;
+using System.Threading;
+using System.Threading.Tasks;
+using Npgsql;
+using PerformanceMonitor.Collectors;
+using PerformanceMonitor.Darling.Analysis;
+using PerformanceMonitor.Darling.Service.Mcp;
+using PerformanceMonitor.Darling.Storage;
+using Xunit;
+
+namespace Darling.Tests;
+
+/// <summary>
+/// #12273: the composite read behind get_pg_query_detail. Each part has its own status for this query in this window, so a missing extension, a
+/// failed read or an unknown id never blanks the other parts, a 64-bit id survives as a string, a SQL Server target answers not_collected, and the
+/// plan flip read pinned to one id reads what the unpinned read reads for it.
+/// </summary>
+[Collection("live-postgres")]
+public sealed class PgQueryDetailLiveTests
+{
+    private const int ServerId = -1227302;
+    private const string ServerName = "pg-query-detail";
+    private const int SqlServerId = -1227303;
+    private const string SqlServerName = "pg-query-detail-sqlserver";
+    private const long Flipped = 2001;
+    private const long Steady = 2002;
+    private const long NineteenDigits = -9200000000000000001;
+
+    private static string? ConnectionString => Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+
+    private static async Task RunAsync(Func<NpgsqlConnection, NpgsqlDataSource, CancellationToken, Task> body)
+    {
+        var baseConnectionString = ConnectionString;
+        Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString), "Set DARLING_TEST_PG to a Postgres connection string to run the live query detail tests.");
+
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
+        var bodySucceeded = false;
+        try
+        {
+            await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+            await connection.OpenAsync(ct);
+            await PgMigrations.MigrateAsync(connection, ct);
+            await DarlingMcpTestData.RegisterServerAsync(connection, ServerId, ServerName, ct);
+            await DarlingMcpTestData.ExecAsync(connection, ct, "UPDATE servers SET engine_kind = $2 WHERE server_id = $1", ServerId, MonitoredEngineKind.Postgres);
+            await DarlingMcpTestData.RegisterServerAsync(connection, SqlServerId, SqlServerName, ct);
+            await DarlingMcpTestData.ExecAsync(connection, ct, "UPDATE servers SET engine_kind = $2 WHERE server_id = $1", SqlServerId, MonitoredEngineKind.SqlServer);
+            await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
+            await body(connection, postgres, ct);
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, static (_, _) => Task.CompletedTask);
+        }
+    }
+
+    private static Task InsertStatementAsync(NpgsqlConnection connection, CancellationToken ct, DateTime at, long queryId, long calls, double deltaMs) =>
+        DarlingMcpTestData.ExecAsync(connection, ct,
+            "INSERT INTO pg_statement_stats (collection_id, collection_time, server_id, server_name, queryid, database_id, user_id, toplevel, calls, total_exec_time_ms, min_exec_time_ms, max_exec_time_ms, mean_exec_time_ms, rows_returned, shared_blks_hit, shared_blks_read, shared_blks_dirtied, shared_blks_written, temp_blks_read, temp_blks_written, blk_read_time_ms, blk_write_time_ms, wal_records, wal_fpi, wal_bytes, delta_calls, delta_total_exec_time_ms, delta_rows, sample_interval_seconds) "
+            + "VALUES ($1, $2, $3, $4, $5, 1, 10, TRUE, $6, $7, 1.0, 20.0, 10.0, 100, 100, 10, 0, 0, 0, 0, 1.0, 0.0, 0, 0, 0, $6, $7, 5, 60)",
+            CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(at), ServerId, ServerName, queryId, calls, deltaMs);
+
+    private static Task InsertPlanAsync(NpgsqlConnection connection, CancellationToken ct, DateTime at, long queryId, string planHash) =>
+        DarlingMcpTestData.ExecAsync(connection, ct,
+            "INSERT INTO pg_plan_capture (collection_id, collection_time, server_id, server_name, query_id, plan_hash, duration_ms, node_count, top_node_type, plan_json) "
+            + "VALUES ($1, $2, $3, $4, $5, $6, 1200.0, 3, 'Seq Scan', '{\"Plan\":{\"Node Type\":\"Seq Scan\"}}')",
+            CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(at), ServerId, ServerName, queryId, planHash);
+
+    /// <summary>A statement that ran 100 calls at 10 ms under one plan and 100 calls at 50 ms after it changed to another, and a steady one beside it.</summary>
+    private static async Task SeedAsync(NpgsqlConnection connection, CancellationToken ct, DateTime now)
+    {
+        var before = now.AddMinutes(-40);
+        var flip = now.AddMinutes(-30);
+        var after = now.AddMinutes(-15);
+        await InsertStatementAsync(connection, ct, before, Flipped, 100, 1000);
+        await InsertStatementAsync(connection, ct, after, Flipped, 100, 5000);
+        await InsertStatementAsync(connection, ct, before, Steady, 100, 1000);
+        await InsertStatementAsync(connection, ct, after, Steady, 100, 1000);
+        await InsertPlanAsync(connection, ct, before.AddMinutes(-1), Flipped, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+        await InsertPlanAsync(connection, ct, flip, Flipped, "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb");
+        await InsertPlanAsync(connection, ct, before.AddMinutes(-1), Steady, "cccccccccccccccccccccccccccccccc");
+    }
+
+    private static Task<PgQueryDetail> ReadAsync(NpgsqlDataSource postgres, long queryId, DateTime now, PgQueryDetailGate? gate, CancellationToken ct) =>
+        PgQueryDetailRead.ReadAsync(postgres, ServerId, queryId, null, now.AddHours(-2), now, 5, gate, null, ct);
+
+    private static Task<(string Status, string Message)?> NoGate(string collector, CancellationToken ct) =>
+        Task.FromResult<(string Status, string Message)?>(null);
+
+    [Fact]
+    public async Task KcacheNotInstalled_IsPrecondition_AndTheOtherPartsStayOk()
+    {
+        await RunAsync(async (connection, postgres, ct) =>
+        {
+            var now = DateTime.UtcNow;
+            await SeedAsync(connection, ct, now);
+
+            var detail = await ReadAsync(postgres, Flipped, now,
+                (collector, _) => Task.FromResult<(string Status, string Message)?>(
+                    collector == "pg_kernel_stats" ? (PgQueryDetailStatus.Precondition, "pg_stat_kcache is not installed.") : null), ct);
+
+            Assert.Equal(PgQueryDetailStatus.Ok, detail.Status);
+            Assert.Equal(PgQueryDetailStatus.Precondition, detail.Kcache.Status);
+            Assert.Equal(PgQueryDetailStatus.Ok, detail.Series.Status);
+            Assert.Equal(PgQueryDetailStatus.Ok, detail.Plans.Status);
+            Assert.Equal(PgQueryDetailStatus.Ok, detail.Regression.Status);
+            Assert.Equal(2, detail.Plans.Value.Count);
+            var change = Assert.Single(detail.PlanChanges);
+            Assert.Equal("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", change.FromPlanHash);
+            Assert.Equal("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", change.ToPlanHash);
+        });
+    }
+
+    [Fact]
+    public async Task NegativeNineteenDigitId_RoundTripsAsAString()
+    {
+        await RunAsync(async (connection, postgres, ct) =>
+        {
+            var now = DateTime.UtcNow;
+            await InsertStatementAsync(connection, ct, now.AddMinutes(-20), NineteenDigits, 10, 100);
+
+            var json = await DarlingMcpPgStatementTools.GetPgQueryDetail(postgres, ServerName, NineteenDigits.ToString(System.Globalization.CultureInfo.InvariantCulture), null, 2, cancellationToken: ct);
+            var root = JsonDocument.Parse(json).RootElement;
+            Assert.Equal(JsonValueKind.String, root.GetProperty("queryid").ValueKind);
+            Assert.Equal("-9200000000000000001", root.GetProperty("queryid").GetString());
+            Assert.Equal("ok", root.GetProperty("status").GetString());
+        });
+    }
+
+    [Fact]
+    public async Task NonIntegerQueryId_IsRefused()
+    {
+        await RunAsync(async (_, postgres, ct) =>
+        {
+            var json = await DarlingMcpPgStatementTools.GetPgQueryDetail(postgres, ServerName, "12.5", null, 2, cancellationToken: ct);
+            Assert.Contains("not a 64-bit integer", json, StringComparison.Ordinal);
+        });
+    }
+
+    [Fact]
+    public async Task UnknownId_IsEmptyAtTheTop()
+    {
+        await RunAsync(async (connection, postgres, ct) =>
+        {
+            var now = DateTime.UtcNow;
+            await SeedAsync(connection, ct, now);
+
+            var detail = await ReadAsync(postgres, 987654321, now, NoGate, ct);
+
+            Assert.Equal(PgQueryDetailStatus.Empty, detail.Status);
+            Assert.Empty(detail.Databases);
+        });
+    }
+
+    [Fact]
+    public async Task SqlServerTarget_IsNotCollected()
+    {
+        await RunAsync(async (_, postgres, ct) =>
+        {
+            var json = await DarlingMcpPgStatementTools.GetPgQueryDetail(postgres, SqlServerName, "2001", null, 2, cancellationToken: ct);
+            var root = JsonDocument.Parse(json).RootElement;
+            Assert.Equal("not_collected", root.GetProperty("status").GetString());
+            Assert.Equal("not_collected", root.GetProperty("kcache").GetProperty("status").GetString());
+        });
+    }
+
+    [Fact]
+    public async Task PlanFlip_ShowsInRegression_AndThePinnedReadMatchesTheUnpinnedRowForThatId()
+    {
+        await RunAsync(async (connection, postgres, ct) =>
+        {
+            var now = DateTime.UtcNow;
+            await SeedAsync(connection, ct, now);
+            /* A second statement flips too, so the unpinned read has two rows and the pinned one must return only the id it was asked for. */
+            await InsertPlanAsync(connection, ct, now.AddMinutes(-30), Steady, "dddddddddddddddddddddddddddddddd");
+
+            var detail = await ReadAsync(postgres, Flipped, now, NoGate, ct);
+            var regression = detail.Regression.Value;
+            Assert.Equal(PgQueryDetailStatus.Ok, detail.Regression.Status);
+            Assert.NotNull(regression);
+            Assert.Equal(10.0, regression.MeanBeforeMs);
+            Assert.Equal(50.0, regression.MeanAfterMs);
+            Assert.Equal(5.0, regression.Ratio);
+
+            /* The unpinned statement is the one the PG_PLAN_REGRESSION fact reads: it still returns every flipped statement. */
+            var start = DateTime.SpecifyKind(now.AddHours(-2), DateTimeKind.Unspecified);
+            var end = DateTime.SpecifyKind(now, DateTimeKind.Unspecified);
+            await using var unpinned = postgres.CreateCommand(PgTargetFactCollector.PgTargetPlanFlipSql);
+            unpinned.Parameters.AddWithValue(ServerId);
+            unpinned.Parameters.AddWithValue(start);
+            unpinned.Parameters.AddWithValue(end);
+            unpinned.Parameters.AddWithValue(PgTargetFactCollector.PlanFlipCandidateCount);
+            unpinned.Parameters.AddWithValue(PgTargetScorer.PlanRegressionMinCallsPerSide);
+            unpinned.Parameters.AddWithValue(PgTargetScorer.PlanRegressionMinDeltaMs);
+            unpinned.Parameters.AddWithValue(PgTargetScorer.PlanRegressionRatioConcerning);
+            var ids = new System.Collections.Generic.List<long>();
+            await using (var reader = await unpinned.ExecuteReaderAsync(ct))
+            {
+                while (await reader.ReadAsync(ct))
+                {
+                    ids.Add(reader.GetInt64(0));
+                }
+            }
+
+            Assert.Equal([Flipped, Steady], ids.Order().ToArray());
+
+            var pinned = await PgTargetFactCollector.ReadPlanFlipForQueryAsync(postgres, ServerId, now.AddHours(-2), now, Steady, ct);
+            Assert.Equal(Steady, pinned!.QueryId);
+            Assert.Equal(1, pinned.FlippedStatements);
+        });
+    }
+
+    [Fact]
+    public async Task OnePartThrowing_LeavesThatPartUnreadable_AndTheOthersOk()
+    {
+        await RunAsync(async (connection, postgres, ct) =>
+        {
+            var now = DateTime.UtcNow;
+            await SeedAsync(connection, ct, now);
+
+            PgQueryDetailRead.ReadSeam.Value = part => part == "kcache" ? throw new InvalidOperationException("the kcache read failed") : Task.CompletedTask;
+            try
+            {
+                var detail = await ReadAsync(postgres, Flipped, now, NoGate, ct);
+
+                Assert.Equal(PgQueryDetailStatus.Unreadable, detail.Kcache.Status);
+                Assert.Equal(PgQueryDetailStatus.Ok, detail.Status);
+                Assert.Equal(PgQueryDetailStatus.Ok, detail.Series.Status);
+                Assert.Equal(PgQueryDetailStatus.Ok, detail.Plans.Status);
+                Assert.Equal(PgQueryDetailStatus.Ok, detail.Regression.Status);
+
+                PgQueryDetailRead.ReadSeam.Value = part => part == "plans" ? throw new OperationCanceledException() : Task.CompletedTask;
+                await Assert.ThrowsAsync<OperationCanceledException>(() => ReadAsync(postgres, Flipped, now, NoGate, ct));
+            }
+            finally
+            {
+                PgQueryDetailRead.ReadSeam.Value = null;
+            }
+        });
+    }
+}
