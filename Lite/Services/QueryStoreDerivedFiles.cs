@@ -81,6 +81,9 @@ internal static class QueryStoreDerivedFiles
        in-flight temp as an orphan. */
     private static readonly ConcurrentDictionary<string, SemaphoreSlim> s_folderGates = new(StringComparer.OrdinalIgnoreCase);
 
+    /// <summary>The gate of the archive's derived and day file folders: a pass sweeps every temp in them, so a writer of either holds it (#9994).</summary>
+    internal static SemaphoreSlim FolderGateFor(string archivePath) => s_folderGates.GetOrAdd(Path.GetFullPath(archivePath), _ => new SemaphoreSlim(1, 1));
+
     /// <summary>What one <see cref="ReconcileAsync"/> pass did.</summary>
     internal readonly record struct ReconcileResult(int Built, int Swept, int Failed);
 
@@ -156,7 +159,7 @@ internal static class QueryStoreDerivedFiles
     {
         ArgumentException.ThrowIfNullOrEmpty(archivePath);
 
-        var gate = s_folderGates.GetOrAdd(Path.GetFullPath(archivePath), _ => new SemaphoreSlim(1, 1));
+        var gate = FolderGateFor(archivePath);
         await gate.WaitAsync(cancellationToken).ConfigureAwait(false);
         var watch = Stopwatch.StartNew();
         try

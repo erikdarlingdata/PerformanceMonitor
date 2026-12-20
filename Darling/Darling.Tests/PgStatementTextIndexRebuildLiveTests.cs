@@ -18,8 +18,10 @@ using static Darling.Tests.QueryStoreIntervalRetentionTestKit;
 namespace Darling.Tests;
 
 /// <summary>
-/// #12193: the one-time rebuild of the stored statement text table's indexes. The primary key is bloated the way the stamp bloats it (rows inserted, most
-/// of them deleted, vacuumed), and a run rebuilds it only when every enabled server has its stamp key and no done marker exists, then writes the marker.
+/// #12193: the one-time rebuild of the stored statement text table's indexes. The three target indexes (the primary key and the two over last_seen) are
+/// bloated the way the stamp bloats them (rows inserted, most of them deleted, vacuumed), and a run rebuilds them only when every enabled server has its
+/// stamp key and no done marker exists, then writes the marker. The class also covers an invalid index copy that stays on the table (no marker, a retry,
+/// then a finish once the lock is gone) and a store with no server row at all.
 /// </summary>
 /* #1776 own-store: deliberately NOT [Collection("live-postgres")]. It reaches DARLING_TEST_PG only to create and drop its own database. */
 public sealed class PgStatementTextIndexRebuildLiveTests
@@ -297,6 +299,8 @@ VALUES (1, 1, 'SELECT 1', timestamp '2026-01-01', timestamp '2026-01-01'), (1, 2
         await using var postgres = NpgsqlDataSource.Create(new NpgsqlConnectionStringBuilder(scratch.ConnectionString) { Options = ShortLockTimeoutOptions }.ConnectionString);
         await SeedServersAsync(store, 1, ct);
         await WriteStampKeyAsync(store, 1, ct);
+        /* Autovacuum and autoanalyze stay away from the table, so the drop after the release cannot meet them (#12208). */
+        await ExecAsync(store, "ALTER TABLE collect.pg_statement_text SET (autovacuum_enabled = false)", ct);
         await LeaveAnInvalidCopyAsync(store, ct);
 
         await using (var lockTransaction = await holder.BeginTransactionAsync(ct))
@@ -308,6 +312,9 @@ VALUES (1, 1, 'SELECT 1', timestamp '2026-01-01', timestamp '2026-01-01'), (1, 2
             Assert.Equal(PgStatementTextIndexRebuild.Outcome.Retry, held.Outcome);
             Assert.Equal(0, held.Rebuild.Failed);
             Assert.StartsWith(PgStatementTextIndexRebuild.LeftoverStaysDetail, held.Rebuild.Detail, StringComparison.Ordinal);
+            var step = PgStatementTextIndexRebuild.StepCountsFor(held);
+            Assert.True(step.Failed >= 1, $"a retry over a leftover copy must record a failed count of at least 1, it recorded {step.Failed}");
+            Assert.Equal(held.Rebuild.Detail, step.Detail);
             Assert.Equal(1, await InvalidIndexesAsync(store, ct));
             Assert.Equal(0, await MarkersAsync(store, ct));
             await lockTransaction.CommitAsync(ct);

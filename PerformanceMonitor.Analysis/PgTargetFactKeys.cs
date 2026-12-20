@@ -240,6 +240,18 @@ public static class PgTargetFactKeys
     /// <c>DatabaseName</c> its database, <c>Ranked</c> the largest three, <c>Metadata</c> how many are not ready and how many are ready but invalid, and their bytes. Never
     /// emitted when no index is invalid in two samples.</summary>
     public const string InvalidIndex = "PG_INVALID_INDEX";
+    /// <summary>#12137: an index the stored <c>pg_index_gaps</c> capture marks <c>droppable</c> because another index on the table does its job (a duplicate, or a btree whose key
+    /// columns lead a wider one). An index that backs a constraint or is the replica identity is never counted. A measured finding on the config source like
+    /// <see cref="InvalidIndex"/> (no CONFIG_PG_ prefix, so <c>audit_config</c> lists no setting row), scored by <see cref="PgTargetScorer.DuplicateIndexSeverity"/> on the redundant
+    /// index's size and its table's stored write rate, lower when the index has scans. Value = how many indexes are droppable, <c>ObjectName</c> = the highest scoring as
+    /// <c>schema.index ON table COVERED BY covering_index</c>, <c>DatabaseName</c> its database, <c>Ranked</c> the top three, <c>Metadata</c> the subject's sizes, scan counts and write rate.
+    /// Never emitted when the newest capture lists no droppable index.</summary>
+    public const string DuplicateIndex = "PG_DUPLICATE_INDEX";
+    /// <summary>#12137: a foreign key whose columns no valid btree or hash index leads on the referencing table, so each delete or key update on the parent scans the child. Scored by
+    /// <see cref="PgTargetScorer.FkWithoutIndexSeverity"/> on the referencing table's size, raised by the parent's stored updates and deletes and by lock waits on the referencing table.
+    /// A measured finding on the config source like <see cref="InvalidIndex"/>. Value = how many foreign keys have no index, <c>ObjectName</c> = the highest scoring as
+    /// <c>schema.table (columns) -&gt; schema.parent</c>, <c>DatabaseName</c> its database, <c>Ranked</c> the top three. Never emitted when the newest capture lists none.</summary>
+    public const string FkWithoutIndex = "PG_FK_WITHOUT_INDEX";
 
     /// <summary>#12097: the WAL directory (<c>pg_wal</c>) is at least <see cref="PgTargetAdvice.WalGrowthMinBytes"/> bigger at the newest
     /// <c>pg_disk_usage</c> snapshot of the last day than at the oldest one, and at least half again its starting size. A measured trend and not a
@@ -257,6 +269,20 @@ public static class PgTargetFactKeys
     /// <summary>#12134: the newest <c>pg_replication_slot_stats</c> sample holds at least <see cref="PgTargetScorer.CapacityHeadroomWarning"/> of <c>max_replication_slots</c>
     /// slots. Same shape as <see cref="WalSenderHeadroom"/>: Value = slots / <c>max_replication_slots</c>, a measured finding with no CONFIG_PG_ prefix.</summary>
     public const string ReplicationSlotHeadroom = "PG_REPLICATION_SLOT_HEADROOM";
+    /// <summary>#12134: the newest <c>pg_database_stats</c> capture holds at least <see cref="PgTargetScorer.CapacityHeadroomWarning"/> of the shared lock table:
+    /// non-fast-path <c>pg_locks</c> rows over <c>max_locks_per_transaction</c> x (<c>max_connections</c> + <c>max_prepared_transactions</c>), the size the documentation gives.
+    /// Past it a statement fails with "out of shared memory". Same shape as <see cref="WalSenderHeadroom"/>: Value = used / limit, <c>Metadata</c> carries <c>used</c>, <c>limit</c>
+    /// and the value of <c>max_locks_per_transaction</c>. Never emitted when the count could not be made (NULL), a setting is missing, or the capture is older than the freshness bound.</summary>
+    public const string LockTableHeadroom = "PG_LOCK_TABLE_HEADROOM";
+    /// <summary>#12134: the newest capture holds at least the warning share of <c>max_worker_processes</c> in background worker rows of <c>pg_stat_activity</c> (parallel workers,
+    /// logical replication workers and extension workers). Past it "could not register background process" is raised. Same shape as <see cref="WalSenderHeadroom"/>.</summary>
+    public const string BackgroundWorkerHeadroom = "PG_BACKGROUND_WORKER_HEADROOM";
+    /// <summary>#12134: the newest capture holds at least the warning share of <c>max_prepared_transactions</c> in <c>pg_prepared_xacts</c> rows. Past it PREPARE TRANSACTION fails with
+    /// "maximum number of prepared transactions reached". Same shape as <see cref="WalSenderHeadroom"/>.</summary>
+    public const string PreparedTransactionHeadroom = "PG_PREPARED_TRANSACTION_HEADROOM";
+    /// <summary>#12134: the oldest prepared transaction of the newest capture is older than <see cref="PgTargetScorer.PreparedTransactionAgeWarningSeconds"/>. A prepared transaction
+    /// survives a restart, pins the xmin horizon and keeps its locks until a COMMIT PREPARED or ROLLBACK PREPARED. Value = its age in seconds, <c>Metadata</c> carries the count.</summary>
+    public const string PreparedTransactionAge = "PG_PREPARED_TRANSACTION_AGE";
     /// <summary>Context facts (value-bearing, base 0) lane 3's saturation fact reads at SCORE time.</summary>
     public const string ConfigMaxConnections = "CONFIG_PG_MAX_CONNECTIONS";
     public const string ConfigSuperuserReserved = "CONFIG_PG_SUPERUSER_RESERVED";
@@ -348,6 +374,13 @@ public static class PgTargetFactKeys
     /// analyzed. Source <c>pg_vacuum</c> (the same <c>pg_autovacuum_stats</c> read), no co-fire edges.
     /// </summary>
     public const string StaleStatistics = "PG_STALE_STATISTICS";
+    /// <summary>
+    /// A partitioned parent table whose own planner statistics are stale (#12135): autovacuum never analyzes a
+    /// partitioned parent, so its statistics stay at the last manual ANALYZE. Either the parent has never been analyzed
+    /// while its partitions hold rows, or its partitions' live rows have moved more than the analyze line away from the
+    /// estimate its last ANALYZE left, in consecutive hourly samples. Source <c>pg_vacuum</c>, no co-fire edges.
+    /// </summary>
+    public const string StalePartitionedStatistics = "PG_STALE_PARTITIONED_STATISTICS";
     public const string ConfigAutovacuumOff = "CONFIG_PG_AUTOVACUUM_OFF";
     /// <summary>Evidence-gated on <see cref="AutovacuumBacklog"/> (D5); NOT an advisory root.</summary>
     public const string ConfigMaintWorkMem = "CONFIG_PG_MAINT_WORK_MEM";
@@ -364,6 +397,18 @@ public static class PgTargetFactKeys
     /// vacuum family names it in the advice dispatcher the way it names <see cref="ConfigAutovacuumOff"/>.
     /// </summary>
     public const string ConfigAutovacuumDisabled = "CONFIG_PG_AUTOVACUUM_DISABLED";
+
+    /// <summary>
+    /// #12132: every autovacuum worker slot busy across consecutive per-minute samples of <c>pg_autovacuum_workers</c>
+    /// (source <c>pg_vacuum</c>). Value = the longest such run in minutes. Samples from a login that could not see other
+    /// backends are unmeasured, never counted as "no workers".
+    /// </summary>
+    public const string AutovacuumWorkersSaturated = "PG_AUTOVACUUM_WORKERS_SATURATED";
+    /// <summary>
+    /// #12132: one autovacuum worker still running on one relation past the bar (source <c>pg_vacuum</c>), from the worker's
+    /// own <c>xact_start</c> and its phase. Value = hours running. An anti-wraparound run rides the same fact with its flag set.
+    /// </summary>
+    public const string AutovacuumLongRun = "PG_AUTOVACUUM_LONG_RUN";
 
     /* ── Lane 5 — wait profile. Dynamic keys under one prefix; see WaitKey. ── */
 
@@ -612,11 +657,14 @@ public static class PgTargetFactKeys
     /// a database the role may not size) — the trend fact still speaks for the databases it can see. Lane 38.</summary>
     public const string AnomalyDatabaseGrowth = "ANOMALY_PG_DATABASE_GROWTH";
 
-    /* Wave 2 — declared so the name is settled; no stub, no lane in this wave. */
+    /* #12132 — the autovacuum worker profile against its own baseline. */
 
-    /// <summary>The autovacuum worker profile changing shape against its baseline
-    /// (<c>pg_autovacuum_workers</c>). Declared for wave 2; nothing emits, scores or composes it yet.</summary>
-    public const string MaintenanceShapeShift = "PG_MAINTENANCE_SHAPE_SHIFT";
+    /// <summary>The share of <c>autovacuum_max_workers</c> slots busy per readable <c>pg_autovacuum_workers</c> sample, against the
+    /// same hour-of-week baseline (<c>pg_autovacuum_workers</c> metric) — the z-score shape on the pair gate (the window's peak per-sample
+    /// share and its mean must both clear the cutoff). Folds onto <see cref="AutovacuumWorkersSaturated"/>. Samples with <c>readable</c>
+    /// false are left out of the window and the baseline alike, never read as zero. The value carries the <c>ANOMALY_PG_</c> prefix the
+    /// scorer, the advice and the reconciler route anomalies on (the name declared for it earlier lacked it and nothing emitted it).</summary>
+    public const string MaintenanceShapeShift = "ANOMALY_PG_MAINTENANCE_SHAPE_SHIFT";
 
     /* ── Prefixes and predicates the shared switches route on. ── */
 
@@ -797,6 +845,8 @@ public static class PgTargetFactKeys
             [AnomalyBadActorShare] = [BadActorFamily],
             /* lane 38 (#3691): the growth-rate deviation is the statistical reading of the trend the regular fact names. */
             [AnomalyDatabaseGrowth] = [DatabaseGrowth],
+            /* #12132: the worker busy share against its own hour-of-week normal is the statistical reading of the saturation the regular fact names. */
+            [MaintenanceShapeShift] = [AutovacuumWorkersSaturated],
         };
 
     /// <summary>The metadata prefix the wait-profile detector stamps its top contributors under —

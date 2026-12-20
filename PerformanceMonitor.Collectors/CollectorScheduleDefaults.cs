@@ -438,6 +438,8 @@ public static class CollectorScheduleDefaults
         ["pg_sequence_capacity"] = new(1440, 90),
         /* #12103 pg_cron job outcomes. Every 5 minutes, 30 days: a failed nightly job is read the next morning, and a run row is small. */
         ["pg_cron_job_runs"] = new(5, 30),
+        /* #12137 duplicate indexes and foreign keys without an index. DAILY, like pg_sequence_capacity: both change only with DDL, the read takes the newest run, and one run per database per day is one catalog read per connection. 30 days keeps a month of runs to show when a finding appeared. */
+        ["pg_index_gaps"] = new(1440, 30),
         /* #12101 logical replication subscribers. FIVE MINUTES and 90 days, the cadence of pg_replication_stats: a dead apply worker or a run of apply errors is worth minutes, not a day, and a few rows a run is nothing to store. */
         ["pg_subscription_stats"] = new(5, 90),
         /* #12133 the relations that hold the wraparound floor. HOURLY and 30 days: the oldest relation changes at the pace autovacuum freezes, not by the minute, and a few rows per database an hour is nothing to store. The server-level pg_wraparound_stats keeps its own finer cadence for the alert. */
@@ -479,6 +481,10 @@ public static class CollectorScheduleDefaults
            or a stuck slot fills pg_wal in minutes to hours, and the alert compares the archiver's failed count between two snapshots. One row per server per cycle. THIRTY
            DAYS of retention: the growth fact reads a day and the read shows a short trend. */
         ["pg_disk_usage"] = new(5, 30),
+        /* #12132 the autovacuum workers running now and how far each has got. ONE MINUTE, the autovacuum naptime and the cadence of pg_session_states: a worker that stays on one
+           table for hours shows as the same pid and relation in every sample, and a shorter run still shows when it overlaps a sample. A few rows per server per cycle. THIRTY DAYS
+           of retention: the facts read a day and the read shows the last samples. */
+        ["pg_autovacuum_workers"] = new(1, 30),
     };
 
     /// <summary>

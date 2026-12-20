@@ -710,10 +710,25 @@ LIMIT 1";
     public Task<List<DarlingPgCronJobReader.PgCronJobRow>> GetPgCronJobsAsync(
         int serverId, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken = default) =>
         DarlingPgCronJobReader.ReadJobsAsync(_dataSource, serverId, startUtc, endUtc, cancellationToken);
+
+    /// <summary>The findings of the newest stored <c>pg_index_gaps</c> capture in the window (#12137): duplicate and overlapping indexes with their scan counts, and foreign keys with no supporting index. The same read <c>get_pg_index_gaps</c> serves.</summary>
+    public Task<List<DarlingPgIndexGapsReader.PgIndexGapRow>> GetPgIndexGapsAsync(
+        int serverId, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken = default) =>
+        DarlingPgIndexGapsReader.ReadAsync(_dataSource, serverId, startUtc, endUtc, null, null, cancellationToken);
+
     /// <summary>The newest stored state of each logical replication subscription in the window, with its apply and sync errors across it (#12101), the same read <c>get_pg_subscriptions</c> serves.</summary>
     public Task<List<DarlingPgSubscriptionReader.PgSubscriptionRow>> GetPgSubscriptionsAsync(
         int serverId, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken = default) =>
         DarlingPgSubscriptionReader.ReadAsync(_dataSource, serverId, startUtc, endUtc, null, cancellationToken);
+    /// <summary>The workers of the newest autovacuum sample in the window and the window's saturation counts (#12132), the same reads <c>get_pg_autovacuum_workers</c> serves.</summary>
+    public async Task<(List<DarlingPgAutovacuumWorkersReader.PgAutovacuumWorkerRow> Newest, DarlingPgAutovacuumWorkersReader.PgAutovacuumWindow Window)> GetPgAutovacuumWorkersAsync(
+        int serverId, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken = default)
+    {
+        var newest = await DarlingPgAutovacuumWorkersReader.ReadNewestAsync(_dataSource, serverId, startUtc, endUtc, cancellationToken);
+        var window = await DarlingPgAutovacuumWorkersReader.ReadWindowAsync(_dataSource, serverId, startUtc, endUtc, cancellationToken);
+        return (newest, window);
+    }
+
     /// <summary>The oldest, the second newest and the newest stored disk usage snapshot of the window (#12096), the same read <c>get_pg_disk_usage</c> serves.</summary>
     public Task<List<DarlingPgDiskUsageReader.PgDiskUsageRow>> GetPgDiskUsageAsync(
         int serverId, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken = default) =>

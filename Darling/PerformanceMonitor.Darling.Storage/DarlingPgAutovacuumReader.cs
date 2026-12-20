@@ -69,6 +69,7 @@ public static class DarlingPgAutovacuumReader
                 last_vacuum, last_autovacuum, last_analyze, last_autoanalyze, autovacuum_count
             FROM pg_autovacuum_stats
             WHERE server_id = $1
+            AND   is_partitioned_parent IS NOT TRUE
             AND   collection_time > $2
             AND   collection_time <= $3
             ORDER BY database_name, schema_name, table_name, collection_time DESC
@@ -80,6 +81,7 @@ public static class DarlingPgAutovacuumReader
                 collection_time AS first_seen_at
             FROM pg_autovacuum_stats
             WHERE server_id = $1
+            AND   is_partitioned_parent IS NOT TRUE
             AND   collection_time >= $2
             AND   collection_time <= $3
             ORDER BY database_name, schema_name, table_name, collection_time ASC

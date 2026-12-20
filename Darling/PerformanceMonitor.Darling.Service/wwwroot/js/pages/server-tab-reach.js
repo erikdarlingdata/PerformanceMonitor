@@ -109,7 +109,7 @@ export const SQL_TAB_REACH = {
 export const POSTGRES_TAB_REACH = {
   overview: {
     reachReads: [
-      "get_analysis_findings", "get_collection_log", "get_pg_autovacuum_health", "get_pg_cpu_utilization",
+      "get_analysis_findings", "get_collection_log", "get_pg_autovacuum_health", "get_pg_autovacuum_workers", "get_pg_cpu_utilization",
       "get_pg_extensions", "get_pg_host_stats", "get_pg_replication_slots", "get_pg_wraparound_risk", "get_pg_xmin_horizon"
     ]
   },
@@ -144,7 +144,7 @@ export const POSTGRES_TAB_REACH = {
   },
   storage: {
     reachReads: [
-      "get_pg_index_bloat", "get_pg_index_usage", "get_pg_table_bloat"
+      "get_pg_index_bloat", "get_pg_index_gaps", "get_pg_index_usage", "get_pg_table_bloat"
     ]
   },
   config: {

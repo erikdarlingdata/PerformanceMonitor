@@ -106,6 +106,10 @@ public sealed class DarlingPgReadSqlParsesLiveTests
         "DarlingPgIndexUsageReader.StatsResetConditionSql",
         "DarlingPgIndexUsageReader.UnscannedConditionSql",
         "DarlingPgIndexUsageReader.InvalidConditionSql",
+        /* #12132: the busy-share CTE pair (samples, per_capture) that follows a WITH. Not a statement alone, and it holds the word SELECT, so QueryFields
+           leaves out anything listed here. TrendSql (a reader field, in the parse-checked population) splices it, and the anomaly read
+           PgTargetAnomalyDetector.MaintenanceShapeWindowSql splices it too (parsed in PgTargetAnomalyTests), so it is verified where it is used. */
+        "DarlingPgAutovacuumWorkersReader.BusyShareCtes",
         /* #6836: the window's WAL aggregate, one CASE expression spliced into PgTopQueriesSql (in the parse-checked
            population) and into the bad-actor detail read of PgTargetDrillDownCollector. Not a statement, and verified
            where it is spliced. */

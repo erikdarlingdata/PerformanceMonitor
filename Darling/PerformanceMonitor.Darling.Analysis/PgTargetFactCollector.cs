@@ -199,6 +199,7 @@ public sealed partial class PgTargetFactCollector : IFactCollector
             (Named(ReadSyncStandbyFactAsync), ReadSyncStandbyFactAsync),
             (Named(ReadSubscriptionStalledFactAsync), ReadSubscriptionStalledFactAsync),
             (Named(ReadInvalidIndexFactAsync), ReadInvalidIndexFactAsync),
+            (Named(ReadIndexGapsFactsAsync), ReadIndexGapsFactsAsync),
             (Named(ReadWalDirectoryGrowthFactAsync), ReadWalDirectoryGrowthFactAsync),
             (Named(ReadCapacityHeadroomFactsAsync), ReadCapacityHeadroomFactsAsync),
             (Named(ReadPendingRestartFactAsync), ReadPendingRestartFactAsync),

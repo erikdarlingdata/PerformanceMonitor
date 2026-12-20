@@ -11,6 +11,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Text.Json;
 using System.Threading.Tasks;
+using PerformanceMonitor.Collectors;
 using Xunit;
 
 namespace Darling.Tests;
@@ -92,6 +93,18 @@ public sealed class McpEveryReadWindowPartitionLiveTests : IClassFixture<McpEver
     private static readonly Dictionary<string, object?> s_collectionLogPage = new(StringComparer.Ordinal) { ["limit"] = PerformanceMonitor.Common.McpHelpers.MaxTop };
 
     /// <summary>
+    /// The page get_collection_log is asked for on one engine: the whole log as above, narrowed to one collector (#12137). The read also keeps its
+    /// reply within about 32 KB and leaves the oldest runs off the end, which at about 80 rows is a cut of its own, and the whole window of two
+    /// instants of an engine's collectors passes it once the engine has about 40: the cut falls among runs that tie on their time, in an order that
+    /// differs from one server to the next, so the answers differ for a reason that has nothing to do with the rows being counted. One collector
+    /// leaves one run per instant, which is the thing the rule is about, and it does not move when a collector is added.
+    /// </summary>
+    private static Dictionary<string, object?> CollectionLogPage(string engine) => new(s_collectionLogPage, StringComparer.Ordinal)
+    {
+        ["collector_name"] = CollectorCatalog.All.First(c => (c.TargetEngine == CollectorTargetEngine.SqlServer) == (engine == McpEveryReadStore.SqlServer)).Name,
+    };
+
+    /// <summary>
     /// The reads whose window is judged as one piece: its answer is a verdict on the whole window, set against the history before
     /// it, and no caller adds it to the answer for the window next to it. Such a read is reported as not held, with this reason, and
     /// is still held to one thing: a row after a window's end does not change the answer for it.
@@ -157,7 +170,7 @@ public sealed class McpEveryReadWindowPartitionLiveTests : IClassFixture<McpEver
             {
                 async Task<McpEveryReadAnswer> ReadAsync((int Hours, DateTime AsOf) window, string placement) => await _store.CallAsync(
                     tool.Name, _store.Arguments(tool, McpEveryReadStore.ServerName(engine, placement), window.Hours, window.AsOf,
-                        tool.Name == "get_collection_log" ? s_collectionLogPage : null));
+                        tool.Name == "get_collection_log" ? CollectionLogPage(engine) : null));
 
                 var answers = new Dictionary<(int Hours, DateTime AsOf, string Placement), string>();
                 async Task<string> AnswerAsync((int Hours, DateTime AsOf) window, string placement)

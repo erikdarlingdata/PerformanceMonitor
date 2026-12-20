@@ -132,12 +132,17 @@ public sealed class StoreSqlClockDisciplineTests
     /// <c>now()</c>, the start of the transaction, because the stamp has to follow its gate's grant: the purge's barrier
     /// (<c>QueryTagSightingStamps.cs:RestampBarrierClockSql</c>, a <c>clock_timestamp()</c> read under the move lock, no column
     /// compared) orders a stamp against its clock by that grant, and nothing bounds the time between a transaction's start and its gate.
+    /// <c>DarlingStoreMaintenanceReadinessReader.cs:LongTransactionsSql</c> is waived on its column TYPE (#12132): it compares
+    /// <c>pg_stat_activity.xact_start</c> of the store itself, a <c>timestamptz</c>, with <c>now()</c>, so a session time zone shifts neither
+    /// side. The scan keys on names, and <c>xact_start</c> became a naive name when <c>pg_autovacuum_workers</c> declared its copy (the
+    /// collector stores it with <c>AT TIME ZONE 'UTC'</c>).
     /// </summary>
     private static readonly HashSet<string> Waived = new(StringComparer.Ordinal)
     {
         "DarlingModuleMap.cs:RefreshSql",
         "QueryTagSightingWriter.cs:UpsertSql",
         "QueryTagSightingStamps.cs:StampSql",
+        "DarlingStoreMaintenanceReadinessReader.cs:LongTransactionsSql",
     };
 
     [Fact]

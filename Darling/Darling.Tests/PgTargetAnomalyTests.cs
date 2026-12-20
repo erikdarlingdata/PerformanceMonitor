@@ -79,6 +79,8 @@ public sealed class PgTargetAnomalyTests
         MetricNames.PgCpuBurnCores,
         /* lane 38 (#3691): the instance total's growth in bytes per day per collection over pg_database_size_stats. */
         MetricNames.PgDatabaseGrowthBytesPerDay,
+        /* #12132: the busy share of the autovacuum worker slots per readable sample over pg_autovacuum_workers. */
+        MetricNames.PgAutovacuumWorkers,
     ];
 
     private static readonly (string Metric, string Table)[] s_metricTables =
@@ -97,6 +99,7 @@ public sealed class PgTargetAnomalyTests
         (MetricNames.PgStatementMeanMs, "pg_statement_stats"),
         (MetricNames.PgCpuBurnCores, "pg_kernel_stats"),
         (MetricNames.PgDatabaseGrowthBytesPerDay, "pg_database_size_stats"),
+        (MetricNames.PgAutovacuumWorkers, "pg_autovacuum_workers"),
     ];
 
     /* ───────────────────────── the baselines ───────────────────────── */
@@ -104,7 +107,7 @@ public sealed class PgTargetAnomalyTests
     [Fact]
     public void TheServedPgMetricNames_ArePgPrefixed_ServedOnlyByThePgTargetProvider_AndEndInTheOneScaffold()
     {
-        Assert.Equal(12, s_pgMetricNames.Distinct(StringComparer.Ordinal).Count());
+        Assert.Equal(13, s_pgMetricNames.Distinct(StringComparer.Ordinal).Count());
         foreach (var metric in s_pgMetricNames)
         {
             Assert.StartsWith("pg_", metric, StringComparison.Ordinal);
@@ -148,13 +151,9 @@ public sealed class PgTargetAnomalyTests
         /* Lanes 11, 12, 15, 17, 27 and 28 filled pg_io_read_latency, pg_replay_lag_bytes, pg_wal_bytes_per_sec,
            pg_blocked_sessions, pg_statement_mean_ms and pg_cpu_burn_cores (each arm pinned in its own family's tests; the
            served ones also in s_pgMetricNames above); only the wave-2 name still answers null — it has no arm at all. */
-        foreach (var metric in new[] { MetricNames.PgAutovacuumWorkers })
-        {
-            Assert.StartsWith("pg_", metric, StringComparison.Ordinal);
-            Assert.DoesNotContain(metric, s_pgMetricNames);
-            Assert.Null(PgBaselineProvider.GetBaselineQuery(metric));
-            Assert.Null(PgTargetBaselineProvider.GetPgTargetBaselineQuery(metric));
-        }
+        /* #12132: pg_autovacuum_workers has an arm now (s_pgMetricNames pins its shape); the SQL Server provider still has none. */
+        Assert.Contains(MetricNames.PgAutovacuumWorkers, s_pgMetricNames);
+        Assert.Null(PgBaselineProvider.GetBaselineQuery(MetricNames.PgAutovacuumWorkers));
         Assert.Contains(MetricNames.PgBlockedSessions, s_pgMetricNames);
         Assert.Contains(MetricNames.PgStatementMeanMs, s_pgMetricNames);
         Assert.NotNull(PgTargetBaselineProvider.GetPgTargetBaselineQuery(MetricNames.PgReplayLagBytes));
@@ -169,7 +168,7 @@ public sealed class PgTargetAnomalyTests
         /* v3 (#3691 plumbing): both arms filled — the plan arm by lane 27, the kernel arm by lane 28 — and still routed here. */
         Assert.Contains("MetricNames.PgStatementMeanMs => StatementMeanMsBaselineQuery(),", provider, StringComparison.Ordinal);
         Assert.Contains("MetricNames.PgCpuBurnCores => CpuBurnCoresBaselineQuery(),", provider, StringComparison.Ordinal);
-        Assert.DoesNotContain("PgAutovacuumWorkers", provider, StringComparison.Ordinal);
+        Assert.Contains("MetricNames.PgAutovacuumWorkers => AutovacuumWorkersShareBaselineQuery(),", provider, StringComparison.Ordinal);
 
         foreach (var (file, lane) in new[]
         {
@@ -322,6 +321,8 @@ public sealed class PgTargetAnomalyTests
         PgTargetAnomalyDetector.StatementShareWindowSql,
         /* lane 38 (#3691): the instance-growth window read over pg_database_size_stats */
         PgTargetAnomalyDetector.DatabaseGrowthWindowSql,
+        /* #12132: the autovacuum worker busy-share window read over pg_autovacuum_workers */
+        PgTargetAnomalyDetector.MaintenanceShapeWindowSql,
     ];
 
     [Fact]
@@ -597,7 +598,7 @@ public sealed class PgTargetAnomalyTests
            cores busy; both z-score, both deviation-scored), plus lane 34's own-normal share of ONE statement
            (a keyed series — z-score, deviation-scored), plus lane 38's database-growth anomaly (the instance
            total's growth in bytes per day — z-score, deviation-scored, registered by the family that fills it). */
-        Assert.Equal(14, anomalyKeys.Count);
+        Assert.Equal(15, anomalyKeys.Count);
         Assert.True(PgTargetScorer.IsPgRatioAnomalyKey(PgTargetFactKeys.AnomalySampledWaitProfile));
         Assert.True(PgTargetScorer.IsDeviationScoredAnomalyKey(PgTargetFactKeys.AnomalyBlocking));
         Assert.True(PgTargetScorer.IsDeviationScoredAnomalyKey(PgTargetFactKeys.AnomalyPlanRegression));
@@ -851,7 +852,7 @@ public sealed class PgTargetAnomalyTests
             .Select(f => f.Name)
             .ToList();
         Assert.Equal(
-            new[] { "PgBlockedSessionsFallback", "PgBlockedSessionsFloor", "PgCpuBurnCoresFallback", "PgCpuBurnCoresFloor", "PgCpuFallbackPct", "PgCpuFloorPct", "PgDatabaseGrowthFallbackBytesPerDay", "PgDatabaseGrowthFloorBytesPerDay", "PgDeadlockRateFallbackPerHour", "PgDeadlockRateFloorPerHour", "PgIoLatencyFallbackMs", "PgIoLatencyFloorMs", "PgRatioAnomalyThreshold", "PgSampledWaitProfileFallbackMsPerSec", "PgSessionCountFallback", "PgSessionCountFloor", "PgStatementMeanMsFallback", "PgStatementMeanMsFloor", "PgTpsFallback", "PgTpsFloor", "PgWaitProfileFallbackMsPerSec", "PgWalBytesFallbackPerSec", "PgWalBytesFloorPerSec" },
+            new[] { "PgAutovacuumShareFallback", "PgAutovacuumShareFloor", "PgBlockedSessionsFallback", "PgBlockedSessionsFloor", "PgCpuBurnCoresFallback", "PgCpuBurnCoresFloor", "PgCpuFallbackPct", "PgCpuFloorPct", "PgDatabaseGrowthFallbackBytesPerDay", "PgDatabaseGrowthFloorBytesPerDay", "PgDeadlockRateFallbackPerHour", "PgDeadlockRateFloorPerHour", "PgIoLatencyFallbackMs", "PgIoLatencyFloorMs", "PgRatioAnomalyThreshold", "PgSampledWaitProfileFallbackMsPerSec", "PgSessionCountFallback", "PgSessionCountFloor", "PgStatementMeanMsFallback", "PgStatementMeanMsFloor", "PgTpsFallback", "PgTpsFloor", "PgWaitProfileFallbackMsPerSec", "PgWalBytesFallbackPerSec", "PgWalBytesFloorPerSec" },
             pgConstants.Order(StringComparer.Ordinal).ToArray());
 
         var lines = RepoFile.ReadRepoFile("PerformanceMonitor.Analysis", "Baselines", "AnomalyThresholds.cs").Replace("\r\n", "\n", StringComparison.Ordinal).Split('\n');

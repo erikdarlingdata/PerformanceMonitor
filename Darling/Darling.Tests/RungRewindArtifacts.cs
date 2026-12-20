@@ -1261,6 +1261,20 @@ ALTER TABLE collect.pg_statement_text DROP COLUMN IF EXISTS statement_fingerprin
         // V378 (#12133): the relations that hold the wraparound floor, the probe's sentinel (its index in the catalog). The rewind drops the table and its index with it, so a re-run of V378 creates both again, empty.
         new(378, "hasPgWraparoundTables",
             @"DROP TABLE IF EXISTS collect.pg_wraparound_tables;"),
+        // V379 (#12132): the autovacuum workers table, the probe's sentinel (its index in the catalog). The rewind drops the table and its index with it, so a re-run of V379 creates both again, empty.
+        new(379, "hasPgAutovacuumWorkers",
+            @"DROP TABLE IF EXISTS collect.pg_autovacuum_workers;"),
+        // V380 (#12137): the index gaps table, the probe's sentinel (its index in the catalog). The rewind drops the table and its index with it, so a re-run of V380 creates both again, empty.
+        new(380, "hasPgIndexGaps",
+            @"DROP TABLE IF EXISTS collect.pg_index_gaps;"),
+        // V381 (#12135): the partitioned parent columns on the autovacuum stats, the probe's sentinel (partition_live_tuples, in the catalog). The rewind drops the three columns, so a re-run of V381 adds them again, empty.
+        new(381, "hasPgAutovacuumPartitionedParent",
+            @"ALTER TABLE collect.pg_autovacuum_stats
+    DROP COLUMN IF EXISTS is_partitioned_parent, DROP COLUMN IF EXISTS parent_reltuples, DROP COLUMN IF EXISTS partition_live_tuples;"),
+        // V382 (#12134): the four gauge columns on pg_database_stats, the probe's sentinel (oldest_prepared_xact_seconds, in the catalog). The rewind drops them, so a re-run of V382 adds them again, empty.
+        new(382, "hasPgCapacityGaugeColumns",
+            @"ALTER TABLE collect.pg_database_stats
+    DROP COLUMN IF EXISTS lock_table_entries, DROP COLUMN IF EXISTS background_worker_count, DROP COLUMN IF EXISTS prepared_xact_count, DROP COLUMN IF EXISTS oldest_prepared_xact_seconds;"),
         // V385 (#12180): the applied-rung-ids function, the probe's last sentinel (found in the catalog by its signature). The rewind drops it, so a re-run of V385 creates it and its grants again.
         new(385, "hasStoreVersionsFunction",
             @"DROP FUNCTION IF EXISTS collect.darling_store_versions();"),
