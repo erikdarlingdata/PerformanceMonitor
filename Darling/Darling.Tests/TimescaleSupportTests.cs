@@ -2787,7 +2787,8 @@ LIMIT 1", connection))
         /* #11477: ten light starts (the band less :07) still exclude :00-:13, the io hourly at :29 excludes :29-:32 inside the heaviest window, and the tail
            at :59 excludes :59, nineteen minutes. */
         Assert.Equal(19, excludedByGuard.Length);
-        Assert.Equal(21, excludedByHeaviestWindow.Length);
+        /* #12342: the band is 25 minutes, so the heaviest window is the 20 minutes :14-:33. */
+        Assert.Equal(20, excludedByHeaviestWindow.Length);
         Assert.Contains(heaviestMinute + 1, excludedByHeaviestWindow);
         Assert.Empty(excludedByGuard.Intersect(TimescaleSupport.CompressionPhaseMinutes));
         Assert.Empty(excludedByHeaviestWindow.Intersect(TimescaleSupport.CompressionPhaseMinutes));
