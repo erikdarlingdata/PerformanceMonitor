@@ -69,17 +69,10 @@ export function pgQueryIdLink(server, queryid, database) {
   });
 }
 
-/**
- * Columns with the Query ID cell drawn as a link. `databaseKey` names the row field that holds the database, when it has one.
- * #12273: get_pg_top_queries fills that field with the label "database <id>" when no name is stored and says so in
- * `database_name_known: false`. A label is not a database the page can filter on, so the link then leaves `database` out and
- * the page reads the statement across databases. A row without the flag (another grid) keeps its database.
- */
+/** Columns with the Query ID cell drawn as a link. `databaseKey` names the row field that holds the database, when it has one. */
 export function withPgQueryLinks(columns, server, databaseKey = "database_name") {
   return columns.map((c) =>
-    c.key === "queryid"
-      ? { ...c, render: (row) => pgQueryIdLink(server, row ? row.queryid : null, row && databaseKey && row.database_name_known !== false ? row[databaseKey] : null) }
-      : c
+    c.key === "queryid" ? { ...c, render: (row) => pgQueryIdLink(server, row ? row.queryid : null, row && databaseKey ? row[databaseKey] : null) } : c
   );
 }
 
