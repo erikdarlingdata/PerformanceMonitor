@@ -157,7 +157,7 @@ AND   w.collection_time <= $3";
                 && registry is not null && registry.Metadata.GetValueOrDefault("is_aurora") < 1;
             /* #12299: an Azure server with a stored resource id reads Azure Monitor. Its cpu_percent is a share of fixed compute, graded as plain
                RDS is, and named for its own source. */
-            var azureMonitor = fixedCapacity && registry!.Metadata.GetValueOrDefault(PgTargetScorer.AzureMonitorKey) > 0;
+            var azureMonitor = false && fixedCapacity && registry!.Metadata.GetValueOrDefault(PgTargetScorer.AzureMonitorKey) > 0;
             var plainRds = fixedCapacity && !azureMonitor;
             var graded = banded ?? (fixedCapacity ? peakCpu : null);
             var fact = new Fact
