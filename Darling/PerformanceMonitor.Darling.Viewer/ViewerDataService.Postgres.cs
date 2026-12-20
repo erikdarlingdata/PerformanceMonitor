@@ -328,8 +328,7 @@ public sealed partial class ViewerDataService
            A failed read marks every row unreadable and the statements still return. */
         var waits = await DarlingPgWaitSamplingReader.ReadStatementWaitsAsync(
             _dataSource, serverId, startUtc, endUtc, rows.Select(r => r.QueryId).Distinct().ToList(), logger: null, cancellationToken);
-        _ = waits;
-        return rows;
+        return rows.Select(r => r with { TopWaits = waits.For(r.QueryId) }).ToList();
     }
 
     /// <summary>#12050: Activity tab, panel 4 with "By statement" ticked: the same window grouped by statement fingerprint across the server's databases. <paramref name="limit"/> is the row cap.</summary>
