@@ -775,28 +775,37 @@ def mkrun(i, created, **more):
     return dict({"id": i, "run_attempt": 1, "event": "push", "conclusion": "success", "created_at": created, "updated_at": created}, **more)
 
 
-def seed_branch(remote, work, files, readme=None):
-    """Put `files` (name under runs/ -> text) on the remote's ci-data in one commit, and let the remote filter what a fetch sends."""
+def seed_branch(remote, work, files, readme=None, extra=None, readme_link=None):
+    """Put `files` (name under runs/ -> text) on the remote's ci-data in one commit, and let the remote filter what a fetch sends.
+    `readme` (text or bytes) replaces the README, `extra` (name -> text) adds files at the top of the tree, and `readme_link` (a
+    target) makes README.md a link in the commit. The commit stores every file as written, whatever attributes it carries."""
     cr.sync(work, remote)
+    with open(os.path.join(work, ".git", "info", "attributes"), "w", encoding="utf-8", newline="\n") as f:
+        f.write("* -filter -ident -text -working-tree-encoding\n")
     if readme is not None:
-        with open(os.path.join(work, "README.md"), "w", encoding="utf-8", newline="\n") as f:
-            f.write(readme)
+        with open(os.path.join(work, "README.md"), "wb") as f:
+            f.write(readme if isinstance(readme, bytes) else readme.encode("utf-8"))
     os.makedirs(os.path.join(work, "runs"), exist_ok=True)
-    for name, text in files.items():
-        with open(os.path.join(work, "runs", name), "w", encoding="utf-8", newline="\n") as f:
+    for rel, text in list(extra.items() if extra else []) + [("runs/" + n, t) for n, t in files.items()]:
+        with open(os.path.join(work, rel), "w", encoding="utf-8", newline="\n") as f:
             f.write(text)
     cr.git(work, "add", "-A")
+    if readme_link is not None:
+        blob = subprocess.run(["git", "-C", work, "hash-object", "-w", "--stdin"], input=readme_link.encode(), capture_output=True, check=True).stdout.decode().strip()
+        sh("git", "-C", work, "update-index", "--add", "--cacheinfo", "120000,%s,README.md" % blob)
     cr.git(work, "commit", "-q", "-m", "Seed")
     cr.git(work, "push", "-q", "origin", "HEAD:refs/heads/ci-data")
     sh("git", "-C", remote, "config", "uploadpack.allowFilter", "true")
     sh("git", "-C", remote, "config", "uploadpack.allowAnySHA1InWant", "true")
 
 
-def swept(tmp, name, runs, files, days=2):
-    """The exit code of one sweep over `runs` against a branch seeded with `files`, as a list, or what the sweep raised."""
+def swept(tmp, name, runs, files, days=2, **seed_args):
+    """The exit code of one sweep over `runs` against a branch seeded with `files` (and the other seed_branch arguments), as a list, or
+    what the sweep raised."""
     rc = []
     try:
-        sweep(tmp, name, [(900, 1000)], runs=runs, days=days, rc=rc, seed=lambda remote, work: seed_branch(remote, work, files), read_back=False)
+        sweep(tmp, name, [(900, 1000)], runs=runs, days=days, rc=rc, seed=lambda remote, work: seed_branch(remote, work, files, **seed_args),
+              read_back=False)
     except Exception as e:
         return "raised " + type(e).__name__
     return rc
@@ -825,6 +834,17 @@ def tree_files(d):
     return sorted(out)
 
 
+def missing_objects(repo):
+    """How many objects reachable from HEAD the clone does not hold (the contents a filtered fetch left out)."""
+    return len([x for x in sh("git", "-C", repo, "rev-list", "--objects", "--missing=print", "HEAD").splitlines() if x.startswith("?")])
+
+
+def blob_bytes(repo, spec):
+    """The bytes of `git show spec`, or None when there is no such object."""
+    p = subprocess.run(["git", "-C", repo, "show", spec], capture_output=True)
+    return p.stdout if p.returncode == 0 else None
+
+
 with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
     # A run recorded in a month file of the window is not written again, and the month file is as it was.
     month_text = jl([mk(5, created="2026-12-08T10:00:00Z")])
@@ -844,12 +864,15 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
     # hold a line that would not parse, so a sweep that read one would fail.
     files = {"2026-11.jsonl": jl([mk(20, created="2026-11-26T10:00:00Z")]), "2026-11-25.jsonl": jl([mk(21, created="2026-11-25T00:00:00Z")]),
              "2026-12-02.jsonl": jl([mk(22, created="2026-12-02T10:00:00Z")]),
-             "2026-11-23.jsonl": NOT_JSON, "2026-10-31.jsonl": NOT_JSON, "2026-10.jsonl": NOT_JSON}
-    runs = [mkrun(20, "2026-11-26T10:00:00Z"), mkrun(21, "2026-11-25T00:00:00Z"), mkrun(22, "2026-12-02T10:00:00Z"), mkrun(23, "2026-12-09T01:00:00Z")]
+             "2026-11-24.jsonl": NOT_JSON, "2026-11-23.jsonl": NOT_JSON, "2026-10-31.jsonl": NOT_JSON, "2026-10.jsonl": NOT_JSON}
+    # Run 20 sits only in the November month file: it is not written again, so no day file of the 26th is made (it is not a success, so
+    # no classes line goes there either).
+    runs = [mkrun(20, "2026-11-26T10:00:00Z", conclusion="cancelled"), mkrun(21, "2026-11-25T00:00:00Z"), mkrun(22, "2026-12-02T10:00:00Z"),
+            mkrun(23, "2026-12-09T01:00:00Z")]
     rc = swept(tmp, "fourteen", runs, files, days=14)
-    got = run_ids(os.path.join(tmp, "fourteen.git"), ["2026-11.jsonl", "2026-11-25.jsonl", "2026-12-02.jsonl", "2026-12-09.jsonl"])
+    got = run_ids(os.path.join(tmp, "fourteen.git"), ["2026-11.jsonl", "2026-11-25.jsonl", "2026-11-26.jsonl", "2026-12-02.jsonl", "2026-12-09.jsonl"])
     check("window: with days 14 the keys come from the files of the window and its months, and no older file is read", (rc, got),
-          ([0], {"2026-11.jsonl": [20], "2026-11-25.jsonl": [21], "2026-12-02.jsonl": [22], "2026-12-09.jsonl": [23]}))
+          ([0], {"2026-11.jsonl": [20], "2026-11-25.jsonl": [21], "2026-11-26.jsonl": None, "2026-12-02.jsonl": [22], "2026-12-09.jsonl": [23]}))
 
     # A branch with many old day files and an old month file: none is read, checked out, downloaded or changed.
     old = {(date(2026, 1, 1) + timedelta(days=i)).strftime("%Y-%m-%d") + ".jsonl": "not a json line %d\n" % i for i in range(80)}
@@ -886,8 +909,8 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
         cr.sync(work2, remote, window)
         n = cr.publish(work, remote, [mk(5, created="2026-12-08T01:00:00Z"), mk(31, created="2026-12-09T01:00:00Z")], before_push=other_sweep_wins, window=window)
         after, before = tree_blobs(remote, "ci-data"), tree_blobs(remote, "ci-data~2")
-        got = (n, remote_lines(remote, "2026-12-09"), tree_files(work), {p: after.get(p) for p in ["runs/" + k for k in old]})
-        want = (1, [30, 31], ["README.md", "runs/2026-12-08.jsonl", "runs/2026-12-09.jsonl"], {p: before[p] for p in ["runs/" + k for k in old]})
+        got = (n, remote_lines(remote, "2026-12-09"), tree_files(work), {p: after.get(p) for p in ["runs/" + k for k in old]}, missing_objects(work))
+        want = (1, [30, 31], ["README.md", "runs/2026-12-08.jsonl", "runs/2026-12-09.jsonl"], {p: before[p] for p in ["runs/" + k for k in old]}, len(old))
     except Exception as e:
         got, want = "raised " + type(e).__name__, "no error"
     check("retry: a push that loses a race fetches the same way again and keeps the old files", got, want)
@@ -907,6 +930,66 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
     except Exception as e:
         got = "raised " + type(e).__name__
     check("README: a sweep rewrites a README whose text differs from the current one", got, (1, True, True))
+
+with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+    # A branch whose attributes ask for another encoding in the working tree: a day file is read as stored, and a record is written as stored.
+    seed_text = jl([mk(5, created="2026-12-08T01:00:00Z")])
+    rc = swept(tmp, "encoded", [mkrun(5, "2026-12-08T01:00:00Z"), mkrun(6, "2026-12-08T02:00:00Z")], {"2026-12-08.jsonl": seed_text},
+               extra={".gitattributes": "runs/*.jsonl working-tree-encoding=UTF-16\n"})
+    blob = blob_bytes(os.path.join(tmp, "encoded.git"), "ci-data:runs/2026-12-08.jsonl") or b""
+    try:
+        new = sorted(r["run_id"] for r in (json.loads(x) for x in blob.decode("utf-8").splitlines()) if r.get("kind") != "classes")
+    except ValueError:
+        new = "not UTF-8 lines"
+    check("attributes: a day file is read as stored and a record is written as stored, whatever the branch's attributes ask for",
+          (rc, blob.startswith(seed_text.encode("utf-8")), new), ([0], True, [5, 6]))
+
+with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+    # A README that is not valid UTF-8 is rewritten, and the sweep goes on.
+    rc = swept(tmp, "badreadme", [mkrun(6, "2026-12-08T02:00:00Z")], {}, readme=b"# CI data\n\xff\xfe not UTF-8\n")
+    remote = os.path.join(tmp, "badreadme.git")
+    check("README: a README that is not valid UTF-8 is rewritten and the sweep succeeds",
+          (rc, blob_bytes(remote, "ci-data:README.md") == cr.README.encode("utf-8"), run_ids(remote, ["2026-12-08.jsonl"])),
+          ([0], True, {"2026-12-08.jsonl": [6]}))
+
+with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+    # A README.md that is a link is left as it is: the sweep still records its runs, and the link stays a link.
+    try:
+        os.symlink("elsewhere.md", os.path.join(tmp, "probe"))
+        linked = True
+    except (OSError, NotImplementedError):
+        linked = False
+        print("ci-record-test.py: the README link check is skipped, this system does not make links for this user")
+    if linked:
+        # git makes the link in the working tree only when core.symlinks is true, which some systems leave off.
+        prev_env = {k: os.environ.get(k) for k in ("GIT_CONFIG_COUNT", "GIT_CONFIG_KEY_0", "GIT_CONFIG_VALUE_0")}
+        os.environ.update({"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "core.symlinks", "GIT_CONFIG_VALUE_0": "true"})
+        try:
+            rc = swept(tmp, "linkreadme", [mkrun(6, "2026-12-08T02:00:00Z")], {}, readme_link="elsewhere.md")
+        finally:
+            for k, v in prev_env.items():
+                if v is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = v
+        remote = os.path.join(tmp, "linkreadme.git")
+        entry = sh("git", "-C", remote, "ls-tree", "ci-data", "README.md")
+        check("README: a README.md that is a link is left a link and the sweep still records",
+              (rc, run_ids(remote, ["2026-12-08.jsonl"]), entry == sh("git", "-C", remote, "ls-tree", "ci-data~1", "README.md"), entry.startswith("120000"),
+               os.path.islink(os.path.join(tmp, "linkreadme-w", "README.md"))),
+              ([0], {"2026-12-08.jsonl": [6]}, True, True, True))
+
+with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+    # A record whose day is outside the days of the sweep is left for a later sweep, and the others are written.
+    out = io.StringIO()
+    try:
+        with contextlib.redirect_stdout(out):
+            n = cr.append_lines(tmp, [mk(1, created="2026-12-08T01:00:00Z"), mk(2, created="2026-12-01T01:00:00Z")], cr.window_names(date(2026, 12, 8), date(2026, 12, 9)))
+        got = (n, sorted(os.listdir(os.path.join(tmp, "runs"))), ids_in(os.path.join(tmp, "runs", "2026-12-08.jsonl")), "run 2 " in out.getvalue())
+    except Exception as e:
+        got = "raised " + type(e).__name__
+    check("window: a record created outside the days of the sweep is left out with a line and the others are written", got,
+          (1, ["2026-12-08.jsonl"], [1], True))
 
 
 # A newer gh refuses to output a response with terminal escape sequences, which every job log has, unless it is passed

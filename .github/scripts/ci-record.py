@@ -284,20 +284,25 @@ def append_lines(data_dir, recs, allowed=None):
     """Append the records the branch lacks to the file of the day they were created, runs/<YYYY-MM-DD>.jsonl. A day stays far under
     GitHub's 100 MB file limit, which a month file reached (#12232). A month file already on the branch is read and never written.
     The records already on the branch are looked up in the files of the days the records span (#12235). A record whose created_at
-    does not start with a date, whose day file is a link or not a regular file, or, when `allowed` (file names) is given, whose day
-    file is not among them, raises before anything is written. Returns how many were written."""
-    if not recs:
-        return 0
+    does not start with a date, or whose day file is a link or not a regular file, raises before anything is written. When `allowed`
+    (file names) is given, a record whose day file is not among them is left out with a printed line, for a later sweep. Returns how
+    many were written."""
     days = [record_day(rec) for rec in recs]
-    have = recorded_keys(data_dir, min(days), max(days))
+    names = [day.strftime("%Y-%m-%d") + ".jsonl" for day in days]
+    inside = []
+    for rec, day, name in zip(recs, days, names):
+        if allowed is not None and name not in allowed:
+            print("run %s was created outside the days this sweep covers, left for a later sweep" % rec.get("run_id"))
+        else:
+            inside.append((rec, day, name))
+    if not inside:
+        return 0
+    have = recorded_keys(data_dir, min(day for _, day, _ in inside), max(day for _, day, _ in inside))
     todo = []
-    for rec, day in zip(recs, days):
+    for rec, _day, name in inside:
         if run_key(rec) in have:
             continue
         have.add(run_key(rec))
-        name = day.strftime("%Y-%m-%d") + ".jsonl"
-        if allowed is not None and name not in allowed:
-            raise RuntimeError("run %s was created outside the days this checkout holds" % rec.get("run_id"))
         fp = os.path.join(data_dir, "runs", name)
         if os.path.lexists(fp) and (os.path.islink(fp) or not os.path.isfile(fp)):
             raise RuntimeError("%s is not a regular file" % fp)
@@ -342,29 +347,37 @@ day files. Read it with `git fetch origin ci-data` and `git show origin/ci-data:
 
 
 def write_readme(data_dir):
-    """Write README.md when its text is not the current README. Raises when README.md is a link or not a regular file."""
+    """Write README.md when its bytes are not the current README. Returns False, and leaves it, when README.md is a link or not a
+    regular file (it is then not staged)."""
     fp = os.path.join(data_dir, "README.md")
     if os.path.lexists(fp):
         if os.path.islink(fp) or not os.path.isfile(fp):
-            raise RuntimeError("%s is not a regular file" % fp)
-        with open(fp, encoding="utf-8") as f:
-            if f.read() == README:
-                return
-    with open(fp, "w", encoding="utf-8", newline="\n") as f:
-        f.write(README)
+            print("README.md is not a regular file, left as it is")
+            return False
+        with open(fp, "rb") as f:
+            if f.read() == README.encode("utf-8"):
+                return True
+    with open(fp, "wb") as f:
+        f.write(README.encode("utf-8"))
+    return True
 
 
 def sync(data_dir, remote, window=None):
     """Make data_dir hold the tip of ci-data, or a new orphan branch holding only a README when the remote has none. Returns True when
     the remote had the branch. With a window (the UTC days a sweep covers, see window_names) the fetch leaves out file contents and the
-    checkout holds only README.md and the files of the window, so the sweep downloads and reads a day's worth of the branch (#12235).
-    The commit still builds on the fetched tip, so the files left out stay in the tree as they are."""
+    checkout holds README.md, the day files of the window and the month files of the window's months (a month file from before day
+    files is still read while the window touches its month), and nothing else (#12235). The commit still builds on the fetched tip, so
+    the files left out stay in the tree as they are."""
     env = auth_env(remote)
     if not os.path.isdir(os.path.join(data_dir, ".git")):
         os.makedirs(data_dir, exist_ok=True)
         git(data_dir, "init", "-q")
         git(data_dir, "symbolic-ref", "HEAD", "refs/heads/" + BRANCH)
         git(data_dir, "remote", "add", "origin", remote)
+    # File contents are read and written as stored.
+    os.makedirs(os.path.join(data_dir, ".git", "info"), exist_ok=True)
+    with open(os.path.join(data_dir, ".git", "info", "attributes"), "w", encoding="utf-8", newline="\n") as f:
+        f.write("* -filter -ident -text -working-tree-encoding\n")
     have = git(data_dir, "ls-remote", "--exit-code", "--heads", "origin", BRANCH, check=False, env=env)
     if have.returncode == 0:
         if window is None:
@@ -400,8 +413,7 @@ def publish(data_dir, remote, recs, tries=PUSH_TRIES, before_push=None, window=N
         written = append_lines(data_dir, recs, allowed)
         if written == 0:
             return 0
-        write_readme(data_dir)
-        git(data_dir, "add", "runs", "README.md")
+        git(data_dir, "add", *(["runs", "README.md"] if write_readme(data_dir) else ["runs"]))
         ids = sorted(r["run_id"] for r in recs)
         git(data_dir, "commit", "-q", "-m", "Record %d runs (%d to %d)" % (written, ids[0], ids[-1]))
         if before_push:
@@ -540,8 +552,9 @@ def cmd_record(args):
     remote = args.remote or "https://github.com/%s.git" % args.repo
     today = datetime.now(timezone.utc).date()
     first_day = today - timedelta(days=args.days)
-    # The files read and checked out are those of the days the sweep lists (UTC, like the listing) and of the day before them.
-    window = (first_day - timedelta(days=1), today)
+    # The files read and checked out are those of the days the sweep lists (a run is recorded under its UTC creation day) and the month
+    # files of their months.
+    window = (first_day, today)
     exists = sync(args.data_dir, remote, window)
     have = recorded_keys(args.data_dir, *window)
     since = first_day.strftime("%Y-%m-%d")
