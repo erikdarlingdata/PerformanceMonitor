@@ -131,7 +131,7 @@ internal static class PgPlanCompare
         var differs = estimated.Differs || actual.Differs || exclusive.Differs || hit.Differs || read.Differs || temp.Differs;
 
         rows.Add(new PgPlanCompareRow(
-            "same", depth, rowB.Label, b.NodeType, Relation(b), IndexOf(b), a.Id, b.Id,
+            differs ? "changed" : "same", depth, rowB.Label, b.NodeType, Relation(b), IndexOf(b), a.Id, b.Id,
             estimated, actual, exclusive, hit, read, temp));
 
         var taken = new bool[b.Children.Count];
@@ -160,7 +160,7 @@ internal static class PgPlanCompare
 
         for (var i = 0; i < b.Children.Count; i++)
         {
-            if (!taken[i] && i < 0)
+            if (!taken[i])
                 Emit(b.Children[i], depth + 1, "added", treeB, rows);
         }
     }

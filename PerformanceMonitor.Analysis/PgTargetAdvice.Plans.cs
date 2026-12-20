@@ -217,8 +217,7 @@ public static partial class PgTargetAdvice
 
         var rem = new StringBuilder();
         rem.Append(CultureInfo.InvariantCulture, $"get_pg_plans for queryid {queryId} shows both plans and when each first appeared; get_pg_top_queries has the statement's text. ");
-        _ = CompareCall(fact, queryId);
-
+        rem.Append(CompareCall(fact, queryId));
         rem.Append(CultureInfo.InvariantCulture, $"The step is {after - before:#,##0.#} ms on every call, {callsAfter:N0} calls since the flip: ");
         rem.Append("PostgreSQL has no plan cache to force the earlier plan back into, so the levers are the planner's inputs: ANALYZE the tables the plan reads (one sample read each) if statistics went stale; a larger statistics target on the column whose estimate hinged the plan (more ANALYZE time and statistics space on it); plan_cache_mode = force_custom_plan when the statement is prepared and its generic plan is the bad one (planning time on every execution); or a rewrite that takes the flipping predicate out of the hinge (an application change).");
 
