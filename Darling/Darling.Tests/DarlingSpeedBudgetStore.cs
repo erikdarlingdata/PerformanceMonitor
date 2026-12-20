@@ -759,6 +759,13 @@ internal static partial class DarlingSpeedBudgetStore
                 return "'0x' || upper(substr(md5(k::text || '" + name + "'), 1, 16))";
             }
 
+            /* #12292: a procedure name carries one object type, as a real server's does (a schema's object names are unique across procedures, triggers and functions),
+               so the type is drawn from the name's own hash and the same 25 values. */
+            if (table.Name == "procedure_stats" && name == "object_type")
+            {
+                return "'object_type_' || (" + Hash("k * 131 + " + Math.Abs(StableHash(table.Name + ".object_name")) % 100000) + " % 25)";
+            }
+
             if (name == "login_name" || name == "usename") return "'app_login_' || (k % 20)";
             if (name == "host_name" || name == "client_addr") return "'APPHOST' || lpad((k % 40)::text, 2, '0')";
             if (name == "program_name" || name == "application_name") return "'App.Service' || (k % 15)";

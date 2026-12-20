@@ -134,6 +134,24 @@ public sealed class DarlingSpeedBudgetStoreTests : IClassFixture<DarlingSpeedBud
         }
     }
 
+    /// <summary>
+    /// #12292: a real server holds one object type for a (database, schema, object) name, because a schema's object names are unique across procedures, triggers and
+    /// functions. The top procedures mid read ranks its winners by name and answers from the raw rows when a winner holds two types, so a seed that gave one name
+    /// several types sent the first-call read down both paths.
+    /// </summary>
+    [Fact]
+    public async Task AProcedureName_CarriesOneObjectType()
+    {
+        var seeded = Seeded;
+        Assert.True(await CountAsync(seeded, "SELECT count(*) FROM collect.procedure_stats") > 0);
+        Assert.True(await CountAsync(seeded, "SELECT count(DISTINCT object_type) FROM collect.procedure_stats") > 1);
+
+        var split = await QueryAsync(seeded,
+            "SELECT server_id, database_name, schema_name, object_name, count(DISTINCT object_type) FROM collect.procedure_stats " +
+            "GROUP BY server_id, database_name, schema_name, object_name HAVING count(DISTINCT object_type) > 1 ORDER BY 1, 2, 3, 4 LIMIT 5");
+        Assert.Empty(split);
+    }
+
     [Fact]
     public async Task RowsPerServer_FollowTheServerScale_AndTheStoresCadence()
     {
