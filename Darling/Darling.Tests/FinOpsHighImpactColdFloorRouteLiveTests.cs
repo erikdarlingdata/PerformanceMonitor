@@ -197,14 +197,25 @@ public sealed class FinOpsHighImpactColdFloorRouteLiveTests
     {
         var now = DateTime.UtcNow;
         var hour = new DateTime(now.Year, now.Month, now.Day, now.Hour, 0, 0, DateTimeKind.Unspecified);
-        await PlantAsync(connection, ct, hour.AddHours(-169).AddMinutes(10), "0xBEFORE", 9, 9_000_000, 9_500_000, 90, 9, 111);
+
+        /* #12225: a view whose oldest bucket sits exactly at its oldest chunk's range start takes its floor from the catalog, and the
+           inline measure these tests inject into never runs. A chunk range starts at midnight, so when the clock is in the first hour of
+           a day the bucket 169 hours back is that midnight and every test here failed (the run at 01:44 UTC did). The oldest row moves
+           one hour older then, which is still before the 168 hour read window. */
+        var oldest = hour.AddHours(-169);
+        if (oldest.Hour == 0)
+        {
+            oldest = oldest.AddHours(-1);
+        }
+
+        await PlantAsync(connection, ct, oldest.AddMinutes(10), "0xBEFORE", 9, 9_000_000, 9_500_000, 90, 9, 111);
         await PlantAsync(connection, ct, hour.AddHours(-150).AddMinutes(10), "0xWEEKOLD", 7, 5_000_000, 5_500_000, 70, 7, 333);
         await PlantAsync(connection, ct, hour.AddHours(-30).AddMinutes(10), "0xYESTERDAY", 3, 2_000_000, 2_500_000, 30, 3, 444);
         await PlantAsync(connection, ct, hour.AddHours(-2).AddMinutes(10), "0xTODAY", 2, 1_000_000, 1_500_000, 20, 2, 0);
 
         await using (var refresh = new NpgsqlCommand($"CALL refresh_continuous_aggregate('collect.{IoView}'::regclass, $1::timestamp, $2::timestamp)", connection))
         {
-            refresh.Parameters.AddWithValue(hour.AddHours(-170));
+            refresh.Parameters.AddWithValue(hour.AddHours(-172));
             refresh.Parameters.AddWithValue(hour.AddHours(-1));
             await refresh.ExecuteNonQueryAsync(ct);
         }
