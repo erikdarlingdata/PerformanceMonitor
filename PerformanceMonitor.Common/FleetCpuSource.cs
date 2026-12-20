@@ -140,9 +140,10 @@ public static class FleetCpuProvenance
                 return FleetCpuSource.AzureMonitor;
             }
 
-            if (!hasAzureResourceId && !hostCpuPercent.HasValue)
+            if (!hostCpuPercent.HasValue)
             {
-                return FleetCpuSource.PreconditionAzureResourceId;
+                /* With an id the source exists and gave nothing yet (a collector to look at), which is not "no source for this engine". */
+                return hasAzureResourceId ? FleetCpuSource.NotCollected : FleetCpuSource.PreconditionAzureResourceId;
             }
         }
 
