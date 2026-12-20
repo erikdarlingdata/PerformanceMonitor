@@ -56,8 +56,9 @@ namespace PerformanceMonitor.Darling.Storage;
 ///
 /// <para><b>What else writes a listed table.</b> The INSERT, UPDATE and DELETE of the builders, the plan fetch and the prunes do not conflict with
 /// <c>REINDEX CONCURRENTLY</c>. VACUUM, ANALYZE, <c>CREATE INDEX CONCURRENTLY</c> and another rebuild of the table do. The closed-day rollup's VACUUM of
-/// the slicer table and every builder run inside the same hourly store-maintenance tick, ahead of this pass, and no <c>CREATE INDEX CONCURRENTLY</c>
-/// or ANALYZE of a table in <see cref="Targets"/> exists, so nothing the service runs overlaps a rebuild of those tables. Autovacuum gives way to the lock request, as it does to any
+/// the slicer table and every builder run inside the same hourly store-maintenance tick, ahead of this pass, and no ANALYZE of a table in
+/// <see cref="Targets"/> exists. The one-time background builds in <see cref="QueryStoreBackgroundIndexes.All"/> run outside the tick: while one
+/// builds an index on a listed table, a rebuild of that table waits for it. Autovacuum gives way to the lock request, as it does to any
 /// conflicting one.</para>
 ///
 /// <para><b>The step's detail</b> is <see cref="Result.Detail"/>: each rebuilt index with its bytes before and after, each leftover dropped and each
