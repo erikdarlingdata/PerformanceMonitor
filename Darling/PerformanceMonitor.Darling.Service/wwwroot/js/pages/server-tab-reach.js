@@ -128,7 +128,7 @@ export const POSTGRES_TAB_REACH = {
   waits: {
     collector: "pg_wait_sampling",
     reachReads: [
-      "get_pg_kernel_stats", "get_pg_wait_sampling", "get_pg_wait_stats", "get_pg_wait_trend"
+      "get_pg_kernel_stats", "get_pg_wait_load_trend", "get_pg_wait_sampling", "get_pg_wait_stats", "get_pg_wait_trend"
     ]
   },
   io: {

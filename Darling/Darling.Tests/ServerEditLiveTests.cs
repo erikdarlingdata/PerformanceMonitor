@@ -118,11 +118,14 @@ public sealed partial class ServerEditLiveTests : IDisposable
         await ExecAsync(owner, DarlingManagedRoles.BuildEditMonitoredServerFunctionSql("config"), ct);
         await ExecAsync(owner, DarlingManagedRoles.BuildEditMonitoredServerSeventeenWrapperSql("config"), ct);
         await ExecAsync(owner, DarlingManagedRoles.BuildEditMonitoredServerLegacyWrapperSql("config"), ct);
+        await ExecAsync(owner, DarlingManagedRoles.BuildSetAzureResourceIdFunctionSql("config"), ct);
         await ExecAsync(owner, $"GRANT EXECUTE ON FUNCTION config.edit_monitored_server({DarlingManagedRoles.EditMonitoredServerSignature}) TO {role}", ct);
         await ExecAsync(owner, $"GRANT EXECUTE ON FUNCTION config.edit_monitored_server({DarlingManagedRoles.EditMonitoredServerSeventeenSignature}) TO {role}", ct);
         await ExecAsync(owner, $"GRANT EXECUTE ON FUNCTION config.edit_monitored_server({DarlingManagedRoles.EditMonitoredServerLegacySignature}) TO {role}", ct);
+        await ExecAsync(owner, $"GRANT EXECUTE ON FUNCTION config.set_monitored_server_azure_resource_id({DarlingManagedRoles.SetAzureResourceIdSignature}) TO {role}", ct);
         await ExecAsync(owner, "INSERT INTO config_service (id) VALUES (1) ON CONFLICT DO NOTHING", ct);
-        var mcp = NpgsqlDataSource.Create(new NpgsqlConnectionStringBuilder(ownerString) { Username = role, Password = RolePassword }.ConnectionString);
+        /* Npgsql blanks an error's DETAIL unless asked: the login a person opens with psql gets it, so the rig's login does too (#12315). */
+        var mcp = NpgsqlDataSource.Create(new NpgsqlConnectionStringBuilder(ownerString) { Username = role, Password = RolePassword, IncludeErrorDetail = true }.ConnectionString);
         return new Rig(scratch, owner, mcp, role);
     }
 
@@ -632,6 +635,16 @@ public sealed partial class ServerEditLiveTests : IDisposable
             var externalUpdate = await Assert.ThrowsAsync<PostgresException>(() =>
                 ExecAsync(rig.Mcp, "UPDATE config_monitored_servers SET aws_external_id = 'tenant-5678' WHERE server_id = 5192", ct));
             Assert.Equal("42501", externalUpdate.SqlState);
+            /* #12299: the Azure resource id is written through its own function too, so the mcp role holds no UPDATE on the column. */
+            var azureUpdate = await Assert.ThrowsAsync<PostgresException>(() =>
+                ExecAsync(rig.Mcp, "UPDATE config_monitored_servers SET azure_resource_id = NULL WHERE server_id = 5192", ct));
+            Assert.Equal("42501", azureUpdate.SqlState);
+            Assert.Equal("saved", await ScalarAsync<string>(rig.Mcp, "SELECT config.set_monitored_server_azure_resource_id(5192, ' /subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/rg-data/providers/Microsoft.DBforPostgreSQL/flexibleServers/orders-db ')", ct));
+            Assert.Equal("/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/rg-data/providers/Microsoft.DBforPostgreSQL/flexibleServers/orders-db",
+                await ScalarAsync<string>(rig.Owner, "SELECT azure_resource_id FROM config_monitored_servers WHERE server_id = 5192", ct));
+            Assert.Equal("invalid_value", await ScalarAsync<string>(rig.Mcp, "SELECT config.set_monitored_server_azure_resource_id(5192, '/subscriptions/x/resourceGroups/rg/providers/Microsoft.Sql/servers/a')", ct));
+            await ExecAsync(rig.Mcp, "SELECT config.set_monitored_server_azure_resource_id(5192, '  ')", ct);
+            Assert.Null(await ScalarAsync<string?>(rig.Owner, "SELECT azure_resource_id FROM config_monitored_servers WHERE server_id = 5192", ct));
             Assert.Equal("arn:aws:iam::123456789012:role/a|tenant-1234",
                 await ScalarAsync<string>(rig.Owner, "SELECT concat_ws('|', aws_role_arn, aws_external_id) FROM config_monitored_servers WHERE server_id = 5192", ct));
 
@@ -639,7 +652,7 @@ public sealed partial class ServerEditLiveTests : IDisposable
             await ExecAsync(rig.Mcp, "UPDATE config_monitored_servers SET name = 'alpha-92b', is_enabled = TRUE, excluded_databases = ARRAY['model'] WHERE server_id = 5192", ct);
             var columns = await ScalarAsync<string>(rig.Owner,
                 "SELECT string_agg(attname, ',' ORDER BY attname) FROM pg_attribute WHERE attrelid = 'config.config_monitored_servers'::regclass "
-                + "AND attnum > 0 AND NOT attisdropped AND attname NOT IN ('aws_role_arn', 'aws_external_id', 'aws_external_id_set', 'hypothetical_index_username', 'hypothetical_index_encrypted_password', 'query_store_replica')", ct);
+                + "AND attnum > 0 AND NOT attisdropped AND attname NOT IN ('aws_role_arn', 'aws_external_id', 'aws_external_id_set', 'azure_resource_id', 'hypothetical_index_username', 'hypothetical_index_encrypted_password', 'query_store_replica')", ct);
             Assert.Equal(
                 string.Join(',', DarlingManagedRoles.McpMonitoredServerUpdateColumns.Split(',', StringSplitOptions.TrimEntries).Order(StringComparer.Ordinal)),
                 columns);
@@ -655,6 +668,44 @@ public sealed partial class ServerEditLiveTests : IDisposable
             Assert.Equal("saved", outcome);
             Assert.Equal("arn:aws:iam::123456789012:role/b|",
                 await ScalarAsync<string>(rig.Owner, "SELECT concat_ws('|', aws_role_arn, aws_external_id, '') FROM config_monitored_servers WHERE server_id = 5192", ct));
+            ok = true;
+        }
+        finally
+        {
+            await DropRoleAsync(rig, ok);
+        }
+    }
+
+    [Fact]
+    public async Task AsTheMcpRole_ARefusedAzureResourceId_AnswersInvalidValue_AndTheErrorCarriesNoOtherColumnOfTheRow()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var rig = await OpenAsync(ct);
+        var ok = false;
+        try
+        {
+            /* #12315: a definer function that lets the CHECK's error out hands this login the row in the error's DETAIL, including columns
+               its grants deny. The external id is a marker no id or message here can contain by chance. */
+            const string marker = "tenant-marker-7731";
+            await SeedServerAsync(rig.Owner, 5196, "alpha-96", "alpha-96.example.test", "integrated", null, null, ct);
+            await ExecAsync(rig.Owner,
+                $"UPDATE config_monitored_servers SET engine = 'postgres', port = 5432, aws_role_arn = 'arn:aws:iam::123456789012:role/a', aws_external_id = '{marker}' WHERE server_id = 5196", ct);
+
+            string? outcome = null;
+            var leaked = "";
+            try
+            {
+                outcome = await ScalarAsync<string>(rig.Mcp,
+                    "SELECT config.set_monitored_server_azure_resource_id(5196, '/subscriptions/x/resourceGroups/rg/providers/Microsoft.Sql/servers/a')", ct);
+            }
+            catch (PostgresException ex)
+            {
+                leaked = string.Join(" ", ex.MessageText, ex.Detail, ex.Where, ex.Hint);
+            }
+
+            Assert.DoesNotContain(marker, leaked, StringComparison.Ordinal);
+            Assert.True(outcome == "invalid_value", "outcome " + (outcome ?? "(none)") + " detail " + leaked);
+            Assert.Null(await ScalarAsync<string?>(rig.Owner, "SELECT azure_resource_id FROM config_monitored_servers WHERE server_id = 5196", ct));
             ok = true;
         }
         finally

@@ -7,6 +7,7 @@
  */
 
 using System;
+using System.Collections.Generic;
 using System.Globalization;
 using System.Threading;
 using System.Threading.Tasks;
@@ -27,12 +28,13 @@ public static class ViewerPgQueryDetailGate
     /// <summary>
     /// The status and sentence for one part's collector, or null for an analysis pass that finished in the window (the part then reads <c>empty</c> with its
     /// own text). The order is the service's: the analysis pass is its own log row and never a collector run, then <c>not_collected</c> (the engine never
-    /// collects it, a permanent gap), then <c>precondition</c> (the collector's latest run was a named skip), then <c>empty</c> when it ran in the window
+    /// collects it, or the collector runs only on an Aurora or RDS endpoint and this target has no run of it, a permanent gap), then <c>precondition</c> (the collector's latest run was a named skip), then <c>empty</c> when it ran in the window
     /// and <c>unavailable</c> when it did not. Each read is a delegate so one that is not needed is not made.
     /// </summary>
     internal static async Task<(string Status, string Message)?> DecideAsync(
         string collector, string serverName, int hoursBack, string? engineNote,
-        Func<Task<string?>> readPreconditionNote, Func<Task<CollectorRunFacts>> readRunFacts, Func<Task<bool>> readAnalysisPassRan)
+        Func<Task<string?>> readPreconditionNote, Func<Task<CollectorRunFacts>> readRunFacts, Func<Task<bool>> readAnalysisPassRan,
+        Func<Task<string?>>? readRdsEndpointGap = null)
     {
         if (collector == PgQueryDetailRead.AnalysisPassCollector)
         {
@@ -44,6 +46,13 @@ public static class ViewerPgQueryDetailGate
         if (engineNote is not null)
         {
             return (PgQueryDetailStatus.NotCollected, engineNote);
+        }
+
+        /* #12055: a collector gated to an Aurora or RDS endpoint (pg_wait_insights) is shut out of a self-hosted target, which the engine note cannot tell from RDS. The
+           run record can, and the service's gate asks it at the same place. */
+        if (readRdsEndpointGap is not null && await readRdsEndpointGap() is { } rdsOnly)
+        {
+            return (PgQueryDetailStatus.NotCollected, rdsOnly);
         }
 
         if (await readPreconditionNote() is { } precondition)
@@ -92,6 +101,7 @@ public sealed partial class ViewerDataService
     internal PgQueryDetailGate CreatePgQueryDetailGate(DarlingServer server, DateTime startUtc, DateTime endUtc)
     {
         var hoursBack = (int)Math.Max(1, Math.Round((endUtc - startUtc).TotalHours));
+        HashSet<string>? rdsEndpointRan = null;
         return (collector, cancellationToken) => ViewerPgQueryDetailGate.DecideAsync(
             collector, server.DisplayName, hoursBack,
             ViewerServerTab.EngineGapNote(server.DisplayName, server.EngineEdition, server.EngineKind, collector, server.AwsRdsKind),
@@ -109,7 +119,20 @@ public sealed partial class ViewerDataService
                 }
             },
             () => ReadPgQueryDetailRunFactsAsync(server.ServerId, collector, startUtc, endUtc, cancellationToken),
-            () => ReadPgQueryDetailAnalysisPassRanAsync(server.ServerId, startUtc, endUtc, cancellationToken));
+            () => ReadPgQueryDetailAnalysisPassRanAsync(server.ServerId, startUtc, endUtc, cancellationToken),
+            async () =>
+            {
+                /* The collectors of the stock kind that run only on an RDS endpoint and ran in the two days before the window end, read once per gate. */
+                try
+                {
+                    rdsEndpointRan ??= await GetPostgresRdsEndpointRunsAsync(server.ServerId, server.EngineKind, endUtc, cancellationToken);
+                    return RdsEndpointGap(server, collector, rdsEndpointRan);
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    return null;
+                }
+            });
     }
 
     private async Task<CollectorRunFacts> ReadPgQueryDetailRunFactsAsync(

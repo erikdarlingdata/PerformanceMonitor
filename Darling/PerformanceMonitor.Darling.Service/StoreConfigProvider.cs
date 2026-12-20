@@ -1004,7 +1004,7 @@ public sealed class StoreConfigProvider
         using var command = new NpgsqlCommand(@"
 SELECT server_id, name, host, database, auth, username, encrypt_mode, trust_server_certificate,
        read_only_intent, multi_subnet_failover, excluded_databases, monthly_cost_usd,
-       alert_delivery_mode_override, engine, port, is_enabled, aws_role_arn, query_store_replica, xe_session_databases
+       alert_delivery_mode_override, engine, port, is_enabled, aws_role_arn, query_store_replica, xe_session_databases, azure_resource_id
 FROM config_monitored_servers", connection) { CommandTimeout = ServiceCommandDeadlines.BootstrapSeconds };
         await using var reader = await command.ExecuteReaderAsync(ct);
         while (await reader.ReadAsync(ct))
@@ -1035,6 +1035,8 @@ FROM config_monitored_servers", connection) { CommandTimeout = ServiceCommandDea
                     QueryStoreReplica = reader.IsDBNull(17) ? null : reader.GetString(17),
                     /* V247 (#7639): compared, so a darling.json list that differs from the store's is reported. */
                     XeSessionDatabases = ReadTextArray(reader, 18),
+                    /* V390 (#12299): compared, so a darling.json id that differs from the store's is reported. */
+                    AzureResourceId = reader.IsDBNull(19) ? null : reader.GetString(19),
                 },
                 /* NOT NULL DEFAULT TRUE in the table, so the guard is for a store mid-migration; an unknown
                    enablement reads as ENABLED, which is the direction that keeps the drift visible. */
@@ -1380,6 +1382,16 @@ FROM config_monitored_servers", connection) { CommandTimeout = ServiceCommandDea
                 NoneIfBlank(Trimmed(AwsRoleSettings.Normalize(file.AwsRoleArn))),
                 NoneIfBlank(Trimmed(AwsRoleSettings.Normalize(store.AwsRoleArn))),
                 StringComparison.Ordinal,
+                false);
+
+            /* V390 (#12299): the Azure resource id a PostgreSQL server's Azure Monitor read uses. Not a connection setting either.
+               Azure compares the id without case, so this does too. */
+            AddDrift(
+                drift,
+                "azureResourceId",
+                NoneIfBlank(Trimmed(AzureResourceSettings.Normalize(file.AzureResourceId))),
+                NoneIfBlank(Trimmed(AzureResourceSettings.Normalize(store.AzureResourceId))),
+                StringComparison.OrdinalIgnoreCase,
                 false);
         }
         else
@@ -2191,8 +2203,8 @@ INSERT INTO config_monitored_servers (
     trust_server_certificate, read_only_intent, multi_subnet_failover, excluded_databases,
     monthly_cost_usd, capture_plans, alert_delivery_mode_override, engine, port, is_enabled, plan_force_bot_enabled,
     remediation_username, remediation_encrypted_password, aws_role_arn, aws_external_id,
-    hypothetical_index_username, hypothetical_index_encrypted_password, query_store_replica, xe_session_databases, created_at, modified_at)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, NULL, $14, $16, $17, TRUE, FALSE, $18, $19, $20, $21, $22, $23, $24, $25, $15, $15)
+    hypothetical_index_username, hypothetical_index_encrypted_password, query_store_replica, xe_session_databases, azure_resource_id, created_at, modified_at)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, NULL, $14, $16, $17, TRUE, FALSE, $18, $19, $20, $21, $22, $23, $24, $25, $26, $15, $15)
 ON CONFLICT (server_id) DO NOTHING", connection, transaction) { CommandTimeout = ServiceCommandDeadlines.BootstrapSeconds };
             /* THE ALLOCATION SITE. A darling.json entry has no StoredServerId, so this is the derivation —
                and this is where it is minted and made permanent. When new rows stop being hash-keyed
@@ -2247,6 +2259,8 @@ ON CONFLICT (server_id) DO NOTHING", connection, transaction) { CommandTimeout =
             AddNullableText(command, QueryStoreReplicaSetting.Normalize(server.QueryStoreReplica));
             /* V247 (#7639): the databases that get Extended Events sessions; an empty list is every database. */
             AddTextArray(command, server.XeSessionDatabases);
+            /* V390 (#12299): the Azure resource id, trimmed with blank as NULL. Seeded for a NEW row only. NULL is every server nobody set one on. */
+            AddNullableText(command, AzureResourceSettings.Normalize(server.AzureResourceId));
             await command.ExecuteNonQueryAsync(ct);
         }
 
@@ -2895,7 +2909,7 @@ SELECT name, host, database, auth, username, encrypted_password, encrypt_mode, t
        read_only_intent, multi_subnet_failover, excluded_databases, monthly_cost_usd, alert_delivery_mode_override,
        engine, port, server_id, plan_force_bot_enabled, remediation_username, remediation_encrypted_password,
        aws_role_arn, aws_external_id, hypothetical_index_username, hypothetical_index_encrypted_password,
-       query_store_replica, capture_plans, xe_session_databases, is_enabled
+       query_store_replica, capture_plans, xe_session_databases, is_enabled, azure_resource_id
 FROM config_monitored_servers WHERE is_enabled = TRUE OR $1
 ORDER BY name", connection) { CommandTimeout = ServiceCommandDeadlines.SerialLoopSeconds };
         /* Only a caller that hands in a set (--set-login-password, #9689) gets the disabled rows, and its set names them. The
@@ -3088,6 +3102,8 @@ ORDER BY name", connection) { CommandTimeout = ServiceCommandDeadlines.SerialLoo
             CapturePlans = reader.IsDBNull(24) ? null : reader.GetBoolean(24),
             /* V247 (#7639): the databases that get Extended Events sessions on Azure SQL Database. text[] NOT NULL DEFAULT '{}': empty is every database. */
             XeSessionDatabases = ReadTextArray(reader, 25),
+            /* V390 (#12299): the Azure resource id. Nullable with no default: NULL is every server nobody set one on, and no Azure Monitor read runs. */
+            AzureResourceId = reader.IsDBNull(27) ? null : reader.GetString(27),
         };
 
         /* #5366: the identity a sealed password is bound to is the row's own text, read through the one raw-row mapping

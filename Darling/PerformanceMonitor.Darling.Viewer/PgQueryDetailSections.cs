@@ -135,6 +135,16 @@ internal static class PgQueryDetailSections
             w => [Text(w.EventType), Text(w.Event), PgDisplay.Count(w.SampleCount)],
             waits is null ? null : $"{PgDisplay.Count(waits.Samples)} samples of this statement in the window."));
 
+        /* #12055: the waits Performance Insights stored for this queryid, a source apart from the sampler's above. A detail built without the part says nothing. */
+        if (d.InsightsWaits is { } insights)
+        {
+            var insightsWaits = insights.Value;
+            sections.Add(Make("insights_waits", "Performance Insights waits", insights.Status, insights.Message, insightsWaits?.Events ?? [],
+                ["Event type", "Event", "Session-seconds", "% of statement"],
+                w => [Text(w.EventType), Text(w.Event), Two(w.SessionSeconds), One(insightsWaits is { SessionSeconds: > 0 } ? w.SessionSeconds / insightsWaits.SessionSeconds * 100 : null)],
+                insightsWaits is null ? null : $"{Two(insightsWaits.SessionSeconds)} session-seconds of this statement in the window" + (insightsWaits.Truncated ? $", the busiest {PgDisplay.Count(insightsWaits.Events.Count)} events shown." : ".")));
+        }
+
         var kcache = d.Kcache.Value is { } k ? new[] { k } : Array.Empty<PgQueryDetailKcache>();
         sections.Add(Make("kcache", "OS CPU and I/O", d.Kcache.Status, d.Kcache.Message, kcache,
             ["User CPU (ms)", "System CPU (ms)", "Read", "Written", "Databases"],

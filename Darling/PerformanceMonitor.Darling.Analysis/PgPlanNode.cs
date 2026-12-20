@@ -36,6 +36,15 @@ internal sealed class PgPlanNode
     public string? IndexName { get; init; }
     public string? SubplanName { get; init; }
 
+    /// <summary>The <c>Alias</c> a scan carries (#12275 part 2), shown in the plan tree beside the relation.</summary>
+    public string? Alias { get; init; }
+
+    /// <summary>The <c>CTE Name</c> of a CTE Scan (#12275 part 2).</summary>
+    public string? CteName { get; init; }
+
+    /// <summary>The <c>Strategy</c> of an Aggregate, Setop or similar node, for example Hashed or Sorted (#12275 part 2).</summary>
+    public string? Strategy { get; init; }
+
     /// <summary>True when the node carries a <c>Filter</c> string. The text is not kept: it is redacted at collection and rules never read it.</summary>
     public bool HasFilter { get; init; }
 

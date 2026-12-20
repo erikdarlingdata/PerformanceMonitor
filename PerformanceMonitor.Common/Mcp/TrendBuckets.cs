@@ -191,6 +191,15 @@ internal static class TrendBuckets
     /// (at most 97), four hours 5-minute ones, a week 2-hour ones, and an hour or less still auto-sizes to one-minute points.</summary>
     public const int PgWaitTrendMcpAutoPoints = 120;
 
+    /// <summary><c>get_pg_wait_load_trend</c> (#12276): about 450 bytes a point (a stamp, the interval count and up to five wait classes with
+    /// a count, a rate and a peak each), so a week at 30-minute points stays under 256 KB.</summary>
+    public const int PgWaitLoadMaxPoints = 500;
+
+    /// <summary><c>get_pg_wait_load_trend</c>'s own MCP auto-sizing target, narrower than the shared <see cref="McpPointBudget"/> for the
+    /// same reason as <see cref="PgIoMcpAutoPoints"/>: at about 450 bytes a point 50 keeps the answer under about 28 KB at any window (a day
+    /// is 30-minute points, four hours 5-minute ones, an hour or less one-minute ones).</summary>
+    public const int PgWaitLoadMcpAutoPoints = 50;
+
     /// <summary><c>get_pg_cpu_utilization</c> (#4193): about 500 bytes a point, the widest of the family — the
     /// CPU/ACU pair (each with its own peak), the capacity trio and the six V136 host-memory columns.</summary>
     public const int PgCpuMaxPoints = 500;

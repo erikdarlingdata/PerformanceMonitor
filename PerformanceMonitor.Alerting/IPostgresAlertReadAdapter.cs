@@ -96,6 +96,13 @@ public interface IPostgresAlertReadAdapter
         int serverId, int collectorMinutes, CancellationToken cancellationToken = default);
 
     /// <summary>
+    /// #12274: the free space of each volume the server has a source for. A self-hosted server reads the data directory's volume and the other real mounts of the newest <c>pg_host_stats</c> row
+    /// (the <c>system_stats</c> extension). An RDS instance reads <c>FreeStorageSpace</c> and its stored allocated size, an Aurora instance <c>FreeLocalStorage</c>.
+    /// <see cref="PostgresReadStatus.Precondition"/> when a self-hosted server has no <c>system_stats</c> (or its grant), <see cref="PostgresReadStatus.NoSample"/> when the source is set up and stored nothing fresh.
+    /// </summary>
+    Task<PostgresStorageRead> GetStorageAsync(int serverId, CancellationToken cancellationToken = default);
+
+    /// <summary>
     /// Accumulated wait time per poison wait event over the alert's window (#2711) — an ACCUMULATION, the
     /// one departure from this interface's "current state" convention, because the poison condition is
     /// defined by recent accrual rather than a level (see

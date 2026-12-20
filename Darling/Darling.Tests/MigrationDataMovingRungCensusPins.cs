@@ -630,6 +630,13 @@ public sealed class MigrationDataMovingRungCensusPins
             + "bounded by each target's pg_stat_statements.max and aged out on last_seen, not one row per collection, so it is far smaller than the raw tables "
             + "the floor-setting rungs read. The two rollup tables the rung creates are new and empty. It does not set the floor and does not move the "
             + "MigrationLockWaitTimeoutSeconds multiple."),
+        new(
+            390,
+            SetsTheFloor: false,
+            "#12299: ADD CONSTRAINT ... CHECK on config.config_monitored_servers (created by an earlier rung) validates every existing row, so it does touch pre-existing data - "
+            + "but the table is the server registry, one row per monitored server, so the scan is over a few dozen rows and the new azure_resource_id column is NULL on "
+            + "every one of them. The two ADD COLUMNs (that one and collect.pg_cpu_utilization.memory_percent) are nullable with no default, so each is catalog-only and "
+            + "rewrites no row. Milliseconds, so it does not set the floor and does not move the MigrationLockWaitTimeoutSeconds multiple."),
     ];
 
     /// <summary>

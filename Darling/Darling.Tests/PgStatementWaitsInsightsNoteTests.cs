@@ -53,7 +53,7 @@ public sealed class PgStatementWaitsInsightsNoteTests
         Assert.Equal("sampler", source.GetProperty("source").GetString());
         var insights = source.GetProperty("performance_insights");
         Assert.Equal("not_joined", insights.GetProperty("status").GetString());
-        Assert.Contains("not joined to queryid", insights.GetProperty("note").GetString());
+        Assert.Contains("carries each row's queryid", insights.GetProperty("note").GetString());
         Assert.DoesNotContain("reads the same rows", source.GetProperty("note").GetString());
 
         var row = JsonDocument.Parse(json).RootElement.GetProperty("queries")[0];

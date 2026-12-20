@@ -4,6 +4,11 @@
     "managed": false,
     "connectionString": "file:/run/secrets/store_connection"
   },
+  "azureMonitor": {
+    "// azureMonitor": "Azure Database for PostgreSQL flexible servers only (#12299). credential is chain (default), managedIdentity (optional clientId) or servicePrincipal (tenantId, clientId and secret as an env: or file: reference, never the secret itself). allowedAzureSubscriptions lists the subscription ids a server's azureResourceId may name from the web or MCP. The identity needs the Monitoring Reader role on the server.",
+    "credential": "chain",
+    "allowedAzureSubscriptions": []
+  },
   "servers": [
     {
       "host": "your-sql-server.example.com,1433",

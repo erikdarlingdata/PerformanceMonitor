@@ -136,7 +136,8 @@ CREATE TABLE collect.pg_cpu_utilization (
     memory_cached_bytes bigint,
     memory_buffers_bytes bigint,
     memory_active_bytes bigint,
-    configured_memory_bytes bigint
+    configured_memory_bytes bigint,
+    memory_percent double precision
 );
 
 CREATE TABLE collect.pg_write_stats (

@@ -126,6 +126,7 @@ public sealed class McpEveryReadWindowPartitionLiveTests : IClassFixture<McpEver
     private static readonly Dictionary<string, string> s_differencedAtReadTime = new(StringComparer.Ordinal)
     {
         ["get_pg_write_stats"] = BaselineOnTheStart,
+        ["get_pg_checkpoint_trend"] = BaselineOnTheStart,
     };
 
     /// <summary>

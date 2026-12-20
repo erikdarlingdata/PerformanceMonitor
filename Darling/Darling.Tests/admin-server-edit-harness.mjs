@@ -491,8 +491,12 @@ try {
   /* The save cases: which server's form, what the user changes, and what the service answers. `answer(body, n)` is called for the
      n-th PATCH (1 first) with the body it was sent; it may also change what the list read answers next. `typed` types SECRET into
      the password box; `down` makes the transport fail; `again` presses Save a second time after the first answer. */
+  const AZURE_ID = "/subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/rg/providers/Microsoft.DBforPostgreSQL/flexibleServers/pg1";
   const SAVES = {
     nochange: { id: 1, edits: {}, answer: () => updated("Alpha") },
+    /* #12299: the Azure resource id box on a PostgreSQL server's form. Typed text goes out, and a cleared box over a stored id sends null. */
+    azuretyped: { id: 2, edits: { azure_resource_id: "  " + AZURE_ID + " " }, answer: () => updated("Bravo") },
+    azurecleared: { id: 2, read: { azure_resource_id: AZURE_ID }, edits: { azure_resource_id: "" }, answer: () => updated("Bravo") },
     connfail: { id: 3, edits: { host: "charlie-two" }, typed: true, answer: () => ({ status: 200, body: { status: "connection_failed", message: "Could not connect to charlie-two: login failed for user 'sa'." } }) },
     forbidden: { id: 1, edits: { display_name: "Alpha Two" }, answer: () => ({ status: 403, body: { error: "This account has read-only access." } }) },
     gone: {
@@ -819,6 +823,7 @@ try {
       const c = SAVES[kind];
       if (!c) throw new Error("unknown save case " + kind);
       seed();
+      if (c.read) state.byId = { ...state.byId, [c.id]: { ...state.byId[c.id], ...c.read } };
       const expired = [];
       util.onSessionExpired((message, login) => expired.push({ message, login }));
       await mountPage("servers");

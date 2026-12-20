@@ -266,11 +266,11 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)",
     private static string AsOf(DateTime end) => end.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", CultureInfo.InvariantCulture);
 
     private static Task InsertCacheAsync(
-        NpgsqlConnection connection, CancellationToken ct, int serverId, string serverName, string name, DateTime at, long hit, long read, DateTime? statsReset = null) =>
+        NpgsqlConnection connection, CancellationToken ct, int serverId, string serverName, string name, DateTime at, long hit, long read, DateTime? statsReset = null, DateTime? postmasterStart = null) =>
         DarlingMcpTestData.ExecAsync(connection, ct, @"
 INSERT INTO pg_slru_stats (collection_id, collection_time, server_id, server_name, name, blks_zeroed, blks_hit, blks_read, blks_written, blks_exists, flushes, truncates, stats_reset, postmaster_start_time)
-VALUES ($1, $2, $3, $4, $5, 0, $6, $7, 0, 0, 0, 0, $8, timestamp '2020-02-01')",
-            CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(at), serverId, serverName, name, hit, read, statsReset);
+VALUES ($1, $2, $3, $4, $5, 0, $6, $7, 0, 0, 0, 0, $8, coalesce($9, timestamp '2020-02-01'))",
+            CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(at), serverId, serverName, name, hit, read, statsReset, postmasterStart);
 
     /// <summary>Successful pg_slru_stats runs every five minutes from <paramref name="from"/> to <paramref name="to"/>, rows the collector stored or not.</summary>
     private static Task PlantRunsAsync(NpgsqlConnection connection, CancellationToken ct, int serverId, string serverName, DateTime from, DateTime to) =>
@@ -336,7 +336,7 @@ VALUES ($1, $2, $3, $4, $5, 0, $5, timestamp '2020-02-01')",
             /* No run is logged in the window: the bases alone are no answer. */
             var unlooked = await ReadAsync(postgres, SparseId, start, end, ct);
             Assert.Equal("Subtrans,Xact", string.Join(",", unlooked.Select(r => r.Name)));
-            Assert.All(unlooked, r => { Assert.Equal(1, r.Samples); Assert.Equal(0, r.BlksHit + r.BlksRead); });
+            Assert.All(unlooked, r => { Assert.Equal(0, r.Samples); Assert.True(r.HasBase); Assert.Equal(0, r.BlksHit + r.BlksRead); });
             using (var before = await WriteStatsToolAsync(postgres, SparseName, end))
                 Assert.Equal("no_sample_yet", before.RootElement.GetProperty("slru_status").GetString());
 
@@ -363,7 +363,7 @@ VALUES ($1, $2, $3, $4, $5, 0, $5, timestamp '2020-02-01')",
             using var doc = await WriteStatsToolAsync(postgres, SparseName, end);
             Assert.Equal("ok", doc.RootElement.GetProperty("slru_status").GetString());
             var cache = Assert.Single(doc.RootElement.GetProperty("slru").EnumerateArray());
-            Assert.Equal(2, cache.GetProperty("samples").GetInt32());
+            Assert.Equal(1, cache.GetProperty("samples").GetInt32());
             Assert.Equal(0, cache.GetProperty("blocks_hit").GetInt64());
             Assert.Equal(0, cache.GetProperty("blocks_read").GetInt64());
         });
@@ -401,8 +401,113 @@ VALUES ($1, $2, $3, $4, $5, 0, $5, timestamp '2020-02-01')",
             using var doc = await WriteStatsToolAsync(postgres, SparseName, end, hoursBack: 6);
             Assert.Equal("no_sample_yet", doc.RootElement.GetProperty("slru_status").GetString());
             var cache = Assert.Single(doc.RootElement.GetProperty("slru").EnumerateArray());
-            Assert.Equal(1, cache.GetProperty("samples").GetInt32());
+            Assert.Equal(0, cache.GetProperty("samples").GetInt32());
             Assert.Equal(0, cache.GetProperty("blocks_hit").GetInt64());
+        });
+
+    [Fact]
+    public Task CachesWithOneRowInTheWindowAndNoBase_AndQuietRunsToItsEnd_AreNoChange_ObservedFromTheLatestFirstRow() =>
+        RunSparseAsync(MonitoredEngineKind.Postgres, async (connection, postgres, ct) =>
+        {
+            var (start, end) = HourWindow();
+            /* Each cache stored one row in the window and none before it, and the collector logged a run every five minutes to the window's end without storing another, so the counters equal the row from then on (#12327). */
+            await InsertCacheAsync(connection, ct, SparseId, SparseName, "Subtrans", start.AddMinutes(10), hit: 9_000, read: 1_000);
+            await InsertCacheAsync(connection, ct, SparseId, SparseName, "Xact", start.AddMinutes(20), hit: 5_000, read: 0);
+            await PlantRunsAsync(connection, ct, SparseId, SparseName, start.AddMinutes(5), end);
+            await PlantWriteStatsAsync(connection, ct, SparseId, SparseName, start.AddMinutes(10), start.AddMinutes(40));
+
+            using var doc = await WriteStatsToolAsync(postgres, SparseName, end);
+            Assert.Equal("no_change", doc.RootElement.GetProperty("slru_status").GetString());
+            Assert.Equal(start.AddMinutes(20), doc.RootElement.GetProperty("slru_observed_from").GetDateTime());
+            var list = doc.RootElement.GetProperty("slru").EnumerateArray().ToList();
+            Assert.Equal(2, list.Count);
+            Assert.All(list, c =>
+            {
+                Assert.Equal(1, c.GetProperty("samples").GetInt32());
+                Assert.False(c.GetProperty("has_base").GetBoolean());
+                Assert.Equal(0, c.GetProperty("blocks_hit").GetInt64());
+                Assert.Equal(0, c.GetProperty("blocks_read").GetInt64());
+            });
+        });
+
+    [Fact]
+    public Task ACacheWithABaseBesideACacheWithOneRowInTheWindow_AndQuietRunsToItsEnd_IsNoChange_ObservedFromTheSingleRow() =>
+        RunSparseAsync(MonitoredEngineKind.Postgres, async (connection, postgres, ct) =>
+        {
+            var (start, end) = HourWindow();
+            await InsertCacheAsync(connection, ct, SparseId, SparseName, "Xact", start.AddMinutes(-30), hit: 5_000, read: 0);
+            await InsertCacheAsync(connection, ct, SparseId, SparseName, "Subtrans", start.AddMinutes(20), hit: 9_000, read: 1_000);
+            await PlantRunsAsync(connection, ct, SparseId, SparseName, start.AddMinutes(-30), end);
+            await PlantWriteStatsAsync(connection, ct, SparseId, SparseName, start.AddMinutes(10), start.AddMinutes(40));
+
+            using var doc = await WriteStatsToolAsync(postgres, SparseName, end);
+            Assert.Equal("no_change", doc.RootElement.GetProperty("slru_status").GetString());
+            Assert.Equal(start.AddMinutes(20), doc.RootElement.GetProperty("slru_observed_from").GetDateTime());
+            var caches = doc.RootElement.GetProperty("slru").EnumerateArray().ToDictionary(c => c.GetProperty("name").GetString()!);
+            Assert.True(caches["Xact"].GetProperty("has_base").GetBoolean());
+            Assert.Equal(0, caches["Xact"].GetProperty("samples").GetInt32());
+            Assert.False(caches["Subtrans"].GetProperty("has_base").GetBoolean());
+            Assert.Equal(1, caches["Subtrans"].GetProperty("samples").GetInt32());
+        });
+
+    [Fact]
+    public Task EveryCacheWithABase_AndQuietRunsToTheEnd_IsNoChangeWithNoObservedFrom_AndABaseOnlyCacheReadsZeroSamples() =>
+        RunSparseAsync(MonitoredEngineKind.Postgres, async (connection, postgres, ct) =>
+        {
+            var (start, end) = HourWindow();
+            await InsertCacheAsync(connection, ct, SparseId, SparseName, "Subtrans", start.AddMinutes(-30), hit: 9_000, read: 1_000);
+            await InsertCacheAsync(connection, ct, SparseId, SparseName, "Xact", start.AddMinutes(-30), hit: 5_000, read: 0);
+            await PlantRunsAsync(connection, ct, SparseId, SparseName, start.AddMinutes(-30), end);
+            await PlantWriteStatsAsync(connection, ct, SparseId, SparseName, start.AddMinutes(10), start.AddMinutes(40));
+
+            using var doc = await WriteStatsToolAsync(postgres, SparseName, end);
+            Assert.Equal("no_change", doc.RootElement.GetProperty("slru_status").GetString());
+            Assert.Equal(JsonValueKind.Null, doc.RootElement.GetProperty("slru_observed_from").ValueKind);
+            var list = doc.RootElement.GetProperty("slru").EnumerateArray().ToList();
+            Assert.Equal(2, list.Count);
+            Assert.All(list, c =>
+            {
+                Assert.Equal(0, c.GetProperty("samples").GetInt32());
+                Assert.True(c.GetProperty("has_base").GetBoolean());
+            });
+        });
+
+    [Fact]
+    public Task ASingleRowInTheWindow_WithNoRunNearItsEnd_IsNoSampleYet_WithNoObservedFrom() =>
+        RunSparseAsync(MonitoredEngineKind.Postgres, async (connection, postgres, ct) =>
+        {
+            /* A six hour window with one row 10 minutes in and no base. Quiet runs are logged only around that row, so nothing says the counters still equal it at the window's end. */
+            var end = HourWindow().End;
+            var start = end.AddHours(-6);
+            await InsertCacheAsync(connection, ct, SparseId, SparseName, "Xact", start.AddMinutes(10), hit: 5_000, read: 0);
+            await PlantRunsAsync(connection, ct, SparseId, SparseName, start.AddMinutes(5), start.AddMinutes(15));
+            await PlantWriteStatsAsync(connection, ct, SparseId, SparseName, start.AddMinutes(10), start.AddMinutes(40));
+
+            using var doc = await WriteStatsToolAsync(postgres, SparseName, end, hoursBack: 6);
+            Assert.Equal("no_sample_yet", doc.RootElement.GetProperty("slru_status").GetString());
+            Assert.Equal(JsonValueKind.Null, doc.RootElement.GetProperty("slru_observed_from").ValueKind);
+            var cache = Assert.Single(doc.RootElement.GetProperty("slru").EnumerateArray());
+            Assert.Equal(1, cache.GetProperty("samples").GetInt32());
+        });
+
+    [Fact]
+    public Task ACacheNameThatIsOnlyABase_WithAnOlderPostmasterStartTime_IsNotListed_AndIsListedWhenItsStartTimeIsUnknown() =>
+        RunSparseAsync(MonitoredEngineKind.Postgres, async (connection, postgres, ct) =>
+        {
+            var (start, end) = HourWindow();
+            /* A restart before the window moved postmaster_start_time, and the caches the server reports stored a row under the new one. The old name has only a base from before the restart (#12327). */
+            await InsertCacheAsync(connection, ct, SparseId, SparseName, "OldName", start.AddHours(-3), hit: 1_000, read: 100, postmasterStart: new DateTime(2020, 1, 1, 0, 0, 0, DateTimeKind.Unspecified));
+            await InsertCacheAsync(connection, ct, SparseId, SparseName, "Subtrans", start.AddMinutes(-20), hit: 100, read: 10);
+            await InsertCacheAsync(connection, ct, SparseId, SparseName, "Xact", start.AddMinutes(-20), hit: 100, read: 10);
+            await InsertCacheAsync(connection, ct, SparseId, SparseName, "Xact", start.AddMinutes(10), hit: 400, read: 10);
+
+            var listed = await ReadAsync(postgres, SparseId, start, end, ct);
+            Assert.Equal("Subtrans,Xact", string.Join(",", listed.Select(r => r.Name)));
+
+            /* A base with no known start time cannot be told from a name the server still reports, so it stays. */
+            await DarlingMcpTestData.ExecAsync(connection, ct, "UPDATE pg_slru_stats SET postmaster_start_time = NULL WHERE server_id = $1 AND name = 'OldName'", SparseId);
+            var kept = await ReadAsync(postgres, SparseId, start, end, ct);
+            Assert.Equal("OldName,Subtrans,Xact", string.Join(",", kept.Select(r => r.Name)));
         });
 
     [Fact]
@@ -452,7 +557,7 @@ VALUES ($1, $2, $3, $4, $5, 0, $5, timestamp '2020-02-01')",
             await PlantWriteStatsAsync(connection, ct, SparseId, SparseName, start.AddMinutes(10), start.AddMinutes(40));
 
             var row = Assert.Single(await ReadAsync(postgres, SparseId, start, end, ct));
-            Assert.Equal(2, row.Samples);
+            Assert.Equal(1, row.Samples);
             Assert.False(row.ResetDuringWindow);
             Assert.Equal(900, row.BlksHit);
             Assert.Equal(200, row.BlksRead);
@@ -463,7 +568,7 @@ VALUES ($1, $2, $3, $4, $5, 0, $5, timestamp '2020-02-01')",
             Assert.Equal("Subtrans", listed.GetProperty("name").GetString());
             Assert.Equal(900, listed.GetProperty("blocks_hit").GetInt64());
             Assert.Equal(200, listed.GetProperty("blocks_read").GetInt64());
-            Assert.Equal(2, listed.GetProperty("samples").GetInt32());
+            Assert.Equal(1, listed.GetProperty("samples").GetInt32());
             Assert.False(listed.GetProperty("counter_reset").GetBoolean());
         });
 
@@ -479,7 +584,7 @@ VALUES ($1, $2, $3, $4, $5, 0, $5, timestamp '2020-02-01')",
 
             var row = Assert.Single(await ReadAsync(postgres, SparseId, start, end, ct));
             Assert.True(row.ResetDuringWindow);
-            Assert.Equal(3, row.Samples);
+            Assert.Equal(2, row.Samples);
             Assert.Equal(200, row.BlksHit);
             Assert.Equal(30, row.BlksRead);
         });
@@ -501,7 +606,7 @@ VALUES ($1, $2, $3, $4, $5, 0, $5, timestamp '2020-02-01')",
             Assert.Equal(1, subtrans.Samples);
             Assert.Equal(0, subtrans.BlksHit);
             var xact = Assert.Single(rows, r => r.Name == "Xact");
-            Assert.Equal(2, xact.Samples);
+            Assert.Equal(1, xact.Samples);
             Assert.Equal(900, xact.BlksHit);
         });
 
@@ -515,7 +620,7 @@ VALUES ($1, $2, $3, $4, $5, 0, $5, timestamp '2020-02-01')",
             await InsertCacheAsync(connection, ct, SparseId, SparseName, "Xact", start.AddMinutes(10), hit: 9_000, read: 900);
 
             var row = Assert.Single(await ReadAsync(postgres, SparseId, start, end, ct));
-            Assert.Equal(2, row.Samples);
+            Assert.Equal(1, row.Samples);
             Assert.Equal(0, row.BlksHit);
             Assert.Equal(0, row.BlksRead);
         });
@@ -767,7 +872,8 @@ VALUES ($1, $2, $3, $4, $5, $6, '8kB', 'Resource Usage / Memory', 'postmaster', 
             Assert.Equal("Subtrans,Xact", string.Join(",", onChange.Select(r => r.Name)));
             Assert.True(onChange.Single(r => r.Name == "Subtrans").BlksHit > 0, "the busy cache must move over the window or equal zeroes prove nothing");
 
-            static DarlingPgWriteStatsReader.PgSlruRow Differences(DarlingPgWriteStatsReader.PgSlruRow row) => row with { Samples = 0, HasBase = false };
+            static (string, long, long, long, long, long, long, bool, bool) Differences(DarlingPgWriteStatsReader.PgSlruRow row) =>
+                (row.Name, row.BlksHit, row.BlksRead, row.BlksZeroed, row.BlksWritten, row.Flushes, row.Truncates, row.ResetDuringWindow, row.LeftOut);
             Assert.Equal(dense.Select(Differences), onChange.Select(Differences));
             bodySucceeded = true;
         }

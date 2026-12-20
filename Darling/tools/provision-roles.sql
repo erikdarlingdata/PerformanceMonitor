@@ -884,6 +884,18 @@ GRANT SELECT (xe_session_databases) ON config.config_monitored_servers TO viewer
 $v247x$;
    END IF;
 END $$;
+-- V390 (#12299): the Azure resource id of a server. Non-secret: an ARM id is an identifier, as sensitive as the host it must match. Guarded on the column, so a store
+-- below V390 still commits the rest of the carve.
+DO $$
+BEGIN
+   IF EXISTS (SELECT 1 FROM pg_catalog.pg_attribute
+              WHERE attrelid = pg_catalog.to_regclass('config.config_monitored_servers')
+                AND attname = 'azure_resource_id' AND NOT attisdropped) THEN
+      EXECUTE $v390a$
+GRANT SELECT (azure_resource_id) ON config.config_monitored_servers TO viewer;
+$v390a$;
+   END IF;
+END $$;
 
 -- 2b-2. The SAME carve for web: it reads exactly what viewer reads (the web host connects as it, not as viewer), so the column
 --     lists are the 2b lists with the role swapped, and a column added to one is added to the other.
@@ -1059,6 +1071,18 @@ GRANT SELECT (xe_session_databases) ON config.config_monitored_servers TO web;
 $v247x$;
    END IF;
 END $$;
+-- V390 (#12299): the Azure resource id of a server. Non-secret: an ARM id is an identifier, as sensitive as the host it must match. Guarded on the column, so a store
+-- below V390 still commits the rest of the carve.
+DO $$
+BEGIN
+   IF EXISTS (SELECT 1 FROM pg_catalog.pg_attribute
+              WHERE attrelid = pg_catalog.to_regclass('config.config_monitored_servers')
+                AND attname = 'azure_resource_id' AND NOT attisdropped) THEN
+      EXECUTE $v390a$
+GRANT SELECT (azure_resource_id) ON config.config_monitored_servers TO web;
+$v390a$;
+   END IF;
+END $$;
 
 -- 2c. The SAME carve for mcp (#3914): it reads exactly what viewer reads, so it is denied exactly the same
 --     secret columns -- the column lists are identical to 2b's, and the drift test holds both to the C# list.
@@ -1220,6 +1244,18 @@ BEGIN
       EXECUTE $v247x$
 GRANT SELECT (xe_session_databases) ON config.config_monitored_servers TO mcp;
 $v247x$;
+   END IF;
+END $$;
+-- V390 (#12299): the Azure resource id of a server. Non-secret: an ARM id is an identifier, as sensitive as the host it must match. Guarded on the column, so a store
+-- below V390 still commits the rest of the carve.
+DO $$
+BEGIN
+   IF EXISTS (SELECT 1 FROM pg_catalog.pg_attribute
+              WHERE attrelid = pg_catalog.to_regclass('config.config_monitored_servers')
+                AND attname = 'azure_resource_id' AND NOT attisdropped) THEN
+      EXECUTE $v390a$
+GRANT SELECT (azure_resource_id) ON config.config_monitored_servers TO mcp;
+$v390a$;
    END IF;
 END $$;
 -- The collector run times (V160, #4938): get_collection_health reads them as mcp. The blanket config SELECT above
@@ -1744,6 +1780,31 @@ $fn$;
 REVOKE ALL ON FUNCTION config.edit_monitored_server(integer, timestamp, text[], text, text, integer, text, boolean, text, text, text, text, boolean, boolean, numeric) FROM PUBLIC;
 REVOKE EXECUTE ON FUNCTION config.edit_monitored_server(integer, timestamp, text[], text, text, integer, text, boolean, text, text, text, text, boolean, boolean, numeric) FROM viewer;
 GRANT EXECUTE ON FUNCTION config.edit_monitored_server(integer, timestamp, text[], text, text, integer, text, boolean, text, text, text, text, boolean, boolean, numeric) TO web, mcp;
+
+-- #12299: the Azure resource id of a server is written through its own function, called in the edit's transaction after
+--     edit_monitored_server has locked the row, checked modified_at and stamped it. Neither viewer nor mcp holds an UPDATE
+--     on the column, for the reason the AWS role does not: it decides which cloud resource the service reads with its own credential.
+CREATE OR REPLACE FUNCTION config.set_monitored_server_azure_resource_id(
+   p_server_id integer,
+   p_azure_resource_id text)
+RETURNS text
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp
+AS $fn$
+BEGIN
+   UPDATE config.config_monitored_servers AS s
+      SET azure_resource_id = NULLIF(btrim(p_azure_resource_id), '')
+    WHERE s.server_id = p_server_id;
+   RETURN 'saved';
+EXCEPTION WHEN integrity_constraint_violation THEN
+   -- The table's own error text is not passed on: its DETAIL names the whole row, built with the owner's rights (#12315).
+   RETURN 'invalid_value';
+END;
+$fn$;
+REVOKE ALL ON FUNCTION config.set_monitored_server_azure_resource_id(integer, text) FROM PUBLIC;
+REVOKE EXECUTE ON FUNCTION config.set_monitored_server_azure_resource_id(integer, text) FROM viewer;
+GRANT EXECUTE ON FUNCTION config.set_monitored_server_azure_resource_id(integer, text) TO web, mcp;
 
 -- #6334: the known-pattern entries' writes. The web editor (web) and the Viewer (admin) write config.config_known_patterns only
 --     through these three functions, and the MCP create_known_pattern / update_known_pattern / delete_known_pattern tools (#6398) call the same
@@ -4288,6 +4349,7 @@ BEGIN
    'config.edit_monitored_server(integer, timestamp, text[], text, text, integer, text, boolean, text, text, text, text, boolean, boolean, numeric, text, text, text)',
    'config.edit_monitored_server(integer, timestamp, text[], text, text, integer, text, boolean, text, text, text, text, boolean, boolean, numeric, text, text)',
    'config.edit_monitored_server(integer, timestamp, text[], text, text, integer, text, boolean, text, text, text, text, boolean, boolean, numeric)',
+   'config.set_monitored_server_azure_resource_id(integer, text)',
    'config.insert_known_pattern(integer, text, time, text, integer, text, text, timestamp)',
    'config.update_known_pattern(bigint, integer, text, time, text, integer, text, timestamp, text)',
    'config.delete_known_pattern(bigint)',

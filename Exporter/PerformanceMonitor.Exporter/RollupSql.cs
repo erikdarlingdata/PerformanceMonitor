@@ -383,6 +383,8 @@ public static class RollupSql
                 [
                     new(RollupRuleKind.Gauge, ["cpu_percent", "acu_utilization_percent", "serverless_capacity_acu", "memory_active_bytes", "memory_cached_bytes", "memory_buffers_bytes"]),
                     new(RollupRuleKind.GaugeMin, ["memory_free_bytes"]),
+                    // #12299 (V390): the Azure flexible server memory percent, NULL on every other row. A store below V390 lacks the column, so it is a NULL column there.
+                    new(RollupRuleKind.Gauge, ["memory_percent"], AbsentColumnType: "DOUBLE"),
                     new(RollupRuleKind.Last, ["max_configured_acu", "memory_total_bytes", "configured_memory_bytes"]),
                     // The metric source's own timestamp of the sample; collection_time is when the store collected it, minutes later.
                     new(RollupRuleKind.Last, ["sample_time"]),

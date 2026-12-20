@@ -376,7 +376,7 @@ public sealed class DarlingMcpPgStatementTools
 
     /// <summary>
     /// #12055: what this answer says about Performance Insights, or null when it claims nothing. <c>not_joined</c> means Performance Insights has rows in this window (never
-    /// that it is on), and its waits are by its own statement id, which is not a queryid. <c>permissions</c> and <c>off</c> are the newest Performance Insights run's setup
+    /// that it is on), and get_pg_wait_sampling carries each row's queryid (#12055). <c>permissions</c> and <c>off</c> are the newest Performance Insights run's setup
     /// state, worded by <see cref="DarlingMcpPgWaitSamplingTools.InsightsNote"/> as get_pg_wait_sampling words them.
     /// </summary>
     internal static object? ShapePerformanceInsights(bool? insightsRows, string? latestStatus)
@@ -386,7 +386,7 @@ public sealed class DarlingMcpPgStatementTools
             return new
             {
                 status = "not_joined",
-                note = "Performance Insights has waits for this window. get_pg_wait_sampling answers from them, by Performance Insights' own statement id, which is not joined to queryid. "
+                note = "Performance Insights has waits for this window. get_pg_wait_sampling answers from them and carries each row's queryid (Performance Insights' engine statement id) with that statement's calls and total execution ms. "
                      + "The per-statement waits here are the sampler's alone, and the two are never added.",
             };
         }
@@ -518,7 +518,7 @@ public sealed class DarlingMcpPgStatementTools
     }
 
     [DarlingToolAccess(ToolAccess.Read)]
-    [McpServerTool(Name = "get_pg_query_detail"), Description("Gets everything stored about ONE PostgreSQL statement by queryid over the window ending at as_of (default 24h): its text, per-database totals, a time series of calls, execution time, rows, temp blocks and WAL, sampled waits, kernel CPU, captured plan shapes and their changes, the plan-flip regression, sampled predicates and its PG_BAD_ACTOR findings. queryid is a STRING (a 64-bit id, often negative). Every part carries its own status (ok, empty, not_collected, precondition, unavailable, unreadable), so one empty or failed source never blanks the rest. <<GUIDE>> database narrows databases, totals, kcache and predicates only: the series, waits, plans and findings are stored by queryid alone. waits.events are window totals per event, not a time series. kcache needs pg_stat_kcache and is not_collected on Amazon RDS and Aurora. regression compares the mean execution time before the first plan change with the mean after the last, from the stored per-interval deltas. plan_changes lists each plan hash in the order it first appeared. findings holds only cards whose root or leaf fact is this statement's PG_BAD_ACTOR fact from the latest analysis pass. A top-level empty means no statistics row: query_text is still returned when the hourly capture stored it.")]
+    [McpServerTool(Name = "get_pg_query_detail"), Description("Gets everything stored about ONE PostgreSQL statement by queryid over the window ending at as_of (default 24h): its text, per-database totals, a time series of calls, execution time, rows, temp blocks and WAL, sampled waits, kernel CPU, captured plan shapes and their changes, the plan-flip regression, sampled predicates and its PG_BAD_ACTOR findings. queryid is a STRING (a 64-bit id, often negative). Every part carries its own status (ok, empty, not_collected, precondition, unavailable, unreadable), so one empty or failed source never blanks the rest. <<GUIDE>> database narrows databases, totals, kcache and predicates only: the series, waits, plans and findings are stored by queryid alone. waits.events are window totals per event, not a time series. insights_waits is the same question answered from AWS Performance Insights (session_seconds per event for this queryid), a separate source never added to waits: not_collected on a target with no Performance Insights collector, empty when the collector ran and stored no wait of this id. kcache needs pg_stat_kcache and is not_collected on Amazon RDS and Aurora. regression compares the mean execution time before the first plan change with the mean after the last, from the stored per-interval deltas. plan_changes lists each plan hash in the order it first appeared. findings holds only cards whose root or leaf fact is this statement's PG_BAD_ACTOR fact from the latest analysis pass. A top-level empty means no statistics row: query_text is still returned when the hourly capture stored it.")]
     public static async Task<string> GetPgQueryDetail(
         NpgsqlDataSource postgres,
         [Description("Server name or display name.")] string? server_name = null,
@@ -592,6 +592,13 @@ public sealed class DarlingMcpPgStatementTools
         if (await DarlingEngineCapability.NotCollectedMessageAsync(postgres, serverId, serverName, collector, cancellationToken) is { } engine)
         {
             return (PgQueryDetailStatus.NotCollected, engine);
+        }
+
+        /* #12055: a collector gated to an Aurora or RDS endpoint (pg_wait_insights) is shut out of a self-hosted target, which the kind axis above cannot tell from
+           RDS. Its run record can, so a target with no run of it answers not_collected, as the single-purpose reads do (#12289, #12296). */
+        if (await DarlingPgRdsOnlyStatus.GapMessageAsync(postgres, serverId, serverName, end, collector, cancellationToken) is { } rdsOnly)
+        {
+            return (PgQueryDetailStatus.NotCollected, rdsOnly);
         }
 
         if (await DarlingRuntimePrecondition.MessageAsync(postgres, serverId, serverName, collector, cancellationToken) is { } precondition)
@@ -727,6 +734,23 @@ public sealed class DarlingMcpPgStatementTools
                     @event = w.Event,
                     samples = w.SampleCount,
                     pct_of_statement_samples = Finite((double)w.SampleCount / Math.Max(1, waits.Samples), 1),
+                }).ToList(),
+            },
+            /* #12055: the waits Performance Insights stored for this queryid (its sql_db_id), a source apart from the sampler's waits above, and the two are never added. A
+               part the read did not make (a caller built by hand) says nothing. */
+            insights_waits = d.InsightsWaits is null ? null : new
+            {
+                status = d.InsightsWaits.Status,
+                message = d.InsightsWaits.Message,
+                /* session_seconds is the statement's load over EVERY event of the window, the denominator of each share, and truncated says the listed events are its busiest. */
+                session_seconds = d.InsightsWaits.Value is null ? (double?)null : Finite(d.InsightsWaits.Value.SessionSeconds),
+                truncated = d.InsightsWaits.Value?.Truncated ?? false,
+                events = d.InsightsWaits.Value is null ? [] : d.InsightsWaits.Value.Events.Select(w => new
+                {
+                    event_type = w.EventType,
+                    @event = w.Event,
+                    session_seconds = Finite(w.SessionSeconds),
+                    pct_of_statement_session_seconds = Finite(w.SessionSeconds / Math.Max(double.Epsilon, d.InsightsWaits.Value.SessionSeconds) * 100, 1),
                 }).ToList(),
             },
             kcache = new

@@ -85,7 +85,7 @@ public sealed class PgQueryPageBehaviourTests
             Assert.Equal(0, one.GetProperty("charts").GetInt32());
             Assert.Equal(0, one.GetProperty("plans").GetInt32());
             var rows = one.GetProperty("rows").EnumerateArray().ToList();
-            Assert.Equal(7, rows.Count);
+            Assert.Equal(8, rows.Count);
             foreach (var row in rows)
             {
                 var part = Str(row, "part");
@@ -99,7 +99,7 @@ public sealed class PgQueryPageBehaviourTests
 
         // The same page with every part ok draws them, so the check above is not an empty page passing.
         var ok = Run("allOk");
-        Assert.Equal(7, ok.GetProperty("sections").GetInt32());
+        Assert.Equal(8, ok.GetProperty("sections").GetInt32());
         Assert.True(ok.GetProperty("charts").GetInt32() >= 2);
         Assert.Equal(1, ok.GetProperty("plans").GetInt32());
         Assert.Equal(0, ok.GetProperty("strips").GetInt32());

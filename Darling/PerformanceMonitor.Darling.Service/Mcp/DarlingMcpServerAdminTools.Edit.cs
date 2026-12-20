@@ -71,7 +71,7 @@ public sealed partial class DarlingMcpServerAdminTools
     [
         "display_name", "host", "port", "database", "read_only_intent", "auth", "username", "password",
         "encrypt_mode", "trust_server_certificate", "multi_subnet_failover", "query_store_replica", "monthly_cost_usd", "aws_role_arn", "aws_external_id",
-        "expected_modified_at",
+        "azure_resource_id", "expected_modified_at",
     ];
 
     /// <summary>The two per-server settings only the MCP surface may set (#9635): the web route's role cannot write them.</summary>
@@ -108,6 +108,7 @@ public sealed partial class DarlingMcpServerAdminTools
         ["monthly_cost_usd"] = "monthly_cost_usd",
         ["aws_role_arn"] = "aws_role_arn",
         ["aws_external_id"] = "aws_external_id",
+        ["azure_resource_id"] = "azure_resource_id",
         ["capture_plans"] = "capture_plans",
         ["alert_delivery_mode_override"] = "alert_delivery_mode_override",
     };
@@ -180,6 +181,22 @@ public sealed partial class DarlingMcpServerAdminTools
     /// <summary>The refusal when a role is set or changed to one the list does not allow (#5452).</summary>
     internal const string EditAwsRoleNotListedText =
         "That AWS role is not on the list of roles the web and MCP may set. Add it to allowedAwsRoles in darling.json and restart the service.";
+
+    /// <summary>
+    /// The text that refuses an Azure resource id this surface may not set, or null when it may: no list, or a subscription not on it
+    /// (#12299). Only an id being SET or CHANGED is checked; clearing and an unchanged id never are.
+    /// </summary>
+    internal static string? AzureResourceListRefusal(string? newId, string? storedId, AzureSubscriptionAllowlist allowlist)
+    {
+        if (newId is null || string.Equals(newId, storedId, StringComparison.Ordinal))
+        {
+            return null;
+        }
+
+        return allowlist.Count == 0
+            ? AzureResourceSettings.NoSubscriptionListMessage
+            : allowlist.IsAllowed(newId) ? null : AzureResourceSettings.SubscriptionNotAllowedMessage;
+    }
 
     /// <summary>
     /// The text that refuses a role this surface may not set, or null when it may: no list, or a role not on it. Only a
@@ -623,6 +640,9 @@ LIMIT 1";
                 return Outcome(EditStatus.Invalid, AwsRoleSettings.ExternalIdNeedsRoleMessage);
             case ServerEditWriteKind.InvalidValue:
                 return Outcome(EditStatus.Invalid, EditInvalidValueText);
+            case ServerEditWriteKind.AzureResourceRefused:
+                /* The store's own check of an Azure resource id the app-side rules let through (#12315): the app's refusal text. */
+                return Outcome(EditStatus.Invalid, AzureResourceSettings.InvalidResourceIdMessage);
             case ServerEditWriteKind.Conflict:
                 /* Same shape as the pre-probe conflict: the current non-secret values, so the caller can retry. */
                 if (await store.ReadRowAsync(serverId, cancellationToken) is { } currentRow)
@@ -693,6 +713,7 @@ LIMIT 1";
                 case "capture_plans": previous[field] = row.CapturePlans; break;
                 case "alert_delivery_mode_override": previous[field] = row.AlertDeliveryModeOverride; break;
                 case "aws_role_arn": previous[field] = row.AwsRoleArn; break;
+                case "azure_resource_id": previous[field] = row.AzureResourceId; break;
             }
         }
 
@@ -846,6 +867,7 @@ LIMIT 1";
         alert_delivery_mode_override = row.AlertDeliveryModeOverride,
         aws_role_arn = row.AwsRoleArn,
         aws_external_id_set = row.AwsExternalIdSet,
+        azure_resource_id = row.AzureResourceId,
         modified_at = ModifiedAtToken(row.ModifiedAt),
     };
 
@@ -931,6 +953,10 @@ LIMIT 1";
         /// <summary>True when the request names the external ID: null in <see cref="AwsExternalId"/> then means "clear it".</summary>
         public bool HasAwsExternalId { get; set; }
         public string? AwsExternalId { get; set; }
+
+        /// <summary>True when the request names the Azure resource id (#12299): null in <see cref="AzureResourceId"/> then means "remove it". An id left out is kept.</summary>
+        public bool HasAzureResourceId { get; set; }
+        public string? AzureResourceId { get; set; }
         public string? ExpectedModifiedAt { get; set; }
     }
 
@@ -1211,6 +1237,26 @@ LIMIT 1";
                     }
 
                     break;
+                case "azure_resource_id":
+                    if (node is not null && !TryEditString(node, out _))
+                    {
+                        return (null, "azure_resource_id must be text, or null to remove it.");
+                    }
+
+                    /* #12299: absent or blank keeps the stored id; only an explicit null removes it, as the role does. */
+                    var azureText = node is null ? null : AzureResourceSettings.Normalize(TryGetString(body, "azure_resource_id"));
+                    if (node is null || azureText is not null)
+                    {
+                        if (AzureResourceSettings.ValidateResourceId(azureText) is { } azureShapeError)
+                        {
+                            return (null, azureShapeError);
+                        }
+
+                        changes.HasAzureResourceId = true;
+                        changes.AzureResourceId = azureText;
+                    }
+
+                    break;
                 case "expected_modified_at":
                     if (!TryEditString(node, out var token) || string.IsNullOrWhiteSpace(token))
                     {
@@ -1347,9 +1393,10 @@ LIMIT 1";
     /// (probe rule b) or when the row switches INTO one of those modes, and it is never reused across modes; a
     /// switch out of them clears the stored secret; a row that stores no secret needs none.
     /// </summary>
-    internal static (ServerEditPlan? Plan, string? Error) PlanEdit(ServerEditRow row, ServerEditChanges c, PasswordKeyStatus key, AwsRoleAllowlist? allowlist = null)
+    internal static (ServerEditPlan? Plan, string? Error) PlanEdit(ServerEditRow row, ServerEditChanges c, PasswordKeyStatus key, AwsRoleAllowlist? allowlist = null, AzureSubscriptionAllowlist? azureSubscriptions = null)
     {
         allowlist ??= AwsRoleAllowlist.Current;
+        azureSubscriptions ??= AzureSubscriptionAllowlist.Current;
         var host = c.Host ?? row.Host;
         var port = c.Port ?? row.Port;
         var database = c.HasDatabase ? c.Database : row.Database;
@@ -1418,6 +1465,19 @@ LIMIT 1";
         if (AwsRoleSettings.RoleChangeNeedsExternalId(row.AwsRoleArn, newRole, row.AwsExternalIdSet, c.HasAwsExternalId))
         {
             return (null, AwsRoleSettings.RoleChangeNeedsExternalIdMessage);
+        }
+
+        /* #12299: the Azure resource id. Absent keeps the stored id, an explicit null removes it. The id the row ends with must fit the host the row
+           ends with (a host change that strands the id is refused), and one set or changed must name a listed subscription. */
+        var newAzure = c.HasAzureResourceId ? c.AzureResourceId : row.AzureResourceId;
+        if (AzureResourceSettings.Validate(newAzure, isPostgres, host) is { } azureRefusal)
+        {
+            return (null, azureRefusal);
+        }
+
+        if (AzureResourceListRefusal(newAzure, row.AzureResourceId, azureSubscriptions) is { } azureListRefusal)
+        {
+            return (null, azureListRefusal);
         }
 
         if (secretMode)
@@ -1500,6 +1560,7 @@ LIMIT 1";
         Set("alert_delivery_mode_override", NpgsqlDbType.Text, deliveryOverride, !string.Equals(deliveryOverride, row.AlertDeliveryModeOverride, StringComparison.OrdinalIgnoreCase));
 
         Set("aws_role_arn", NpgsqlDbType.Text, newRole, !string.Equals(newRole, row.AwsRoleArn, StringComparison.Ordinal));
+        Set("azure_resource_id", NpgsqlDbType.Text, newAzure, !string.Equals(newAzure, row.AzureResourceId, StringComparison.Ordinal));
 
         /* The external ID rides with a role that stays: a typed one replaces the stored one (it cannot be compared, so it
            always counts as a change), null clears it, and a cleared role takes it along inside the store's function. */
@@ -1581,7 +1642,7 @@ LIMIT 1";
         MultiSubnetFailover = c.MultiSubnetFailover, MonthlyCostUsd = c.MonthlyCostUsd, ExpectedModifiedAt = c.ExpectedModifiedAt,
         HasCapturePlans = c.HasCapturePlans, CapturePlans = c.CapturePlans,
         HasAlertDeliveryModeOverride = c.HasAlertDeliveryModeOverride, AlertDeliveryModeOverride = c.AlertDeliveryModeOverride,
-        HasAwsRole = c.HasAwsRole, AwsRoleArn = c.AwsRoleArn, HasAwsExternalId = c.HasAwsExternalId, AwsExternalId = c.AwsExternalId,
+        HasAwsRole = c.HasAwsRole, AwsRoleArn = c.AwsRoleArn, HasAwsExternalId = c.HasAwsExternalId, AwsExternalId = c.AwsExternalId, HasAzureResourceId = c.HasAzureResourceId, AzureResourceId = c.AzureResourceId,
         HasQueryStoreReplica = c.HasQueryStoreReplica, QueryStoreReplica = c.QueryStoreReplica,
     };
 
@@ -1592,12 +1653,12 @@ LIMIT 1";
         int ServerId, string Name, string Host, int Port, string? Database, bool ReadOnlyIntent, string Engine, string Auth,
         string? Username, string EncryptMode, bool TrustServerCertificate, bool MultiSubnetFailover, decimal MonthlyCostUsd,
         DateTime ModifiedAt, string? AwsRoleArn = null, bool AwsExternalIdSet = false, string? QueryStoreReplica = null,
-        bool? CapturePlans = null, string? AlertDeliveryModeOverride = null);
+        bool? CapturePlans = null, string? AlertDeliveryModeOverride = null, string? AzureResourceId = null);
 
     /// <summary><c>Occupied</c>: another definition holds the address the edit moves to. <c>ActualOccupied</c>: another
     /// definition holds the storage key the probe's connected database gives (#5240), the refusal
     /// <see cref="ActualIdentityCollision"/> gives before the write. Neither commits.</summary>
-    internal enum ServerEditWriteKind { Written, NotFound, Conflict, Occupied, PasswordNeeded, ActualOccupied, ReferenceRefused, RemediationKept, ExternalIdNeeded, ExternalIdNeedsRole, InvalidValue, TargetHeld }
+    internal enum ServerEditWriteKind { Written, NotFound, Conflict, Occupied, PasswordNeeded, ActualOccupied, ReferenceRefused, RemediationKept, ExternalIdNeeded, ExternalIdNeedsRole, InvalidValue, TargetHeld, AzureResourceRefused }
 
     internal sealed record ServerEditWrite(ServerEditWriteKind Kind, DateTime ModifiedAt, string? Detail = null);
 
@@ -1637,7 +1698,7 @@ LIMIT 1";
     internal const string ReadEditRowSql = @"
 SELECT server_id, name, host, port, database, read_only_intent, engine, auth, username, encrypt_mode,
        trust_server_certificate, multi_subnet_failover, monthly_cost_usd, modified_at, aws_role_arn, aws_external_id_set,
-       query_store_replica, capture_plans, alert_delivery_mode_override
+       query_store_replica, capture_plans, alert_delivery_mode_override, azure_resource_id
 FROM config_monitored_servers WHERE server_id = $1";
 
     internal const string OtherServersSql =
@@ -1685,7 +1746,7 @@ FROM config_monitored_servers WHERE server_id = $1";
         {
             new NpgsqlParameter<int> { TypedValue = serverId }, // $1
             new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = expectedModifiedAt }, // $2
-            new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, Value = sets.Select(s => s.Column).Where(c => !IsSettingColumn(c)).ToArray() }, // $3
+            new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, Value = sets.Select(s => s.Column).Where(c => !IsSettingColumn(c) && c != AzureResourceColumn).ToArray() }, // $3
         };
         foreach (var (column, dbType) in EditFunctionColumns)
         {
@@ -1695,6 +1756,16 @@ FROM config_monitored_servers WHERE server_id = $1";
 
         return parameters;
     }
+
+    /// <summary>The Azure resource id column (#12299). It is written by <see cref="SetAzureResourceIdSql"/> after the edit function, which does not know it.</summary>
+    internal const string AzureResourceColumn = "azure_resource_id";
+
+    /// <summary>
+    /// The write of the Azure resource id (#12299): the owner-owned <c>config.set_monitored_server_azure_resource_id</c>, run in the edit's transaction
+    /// after <c>edit_monitored_server</c> has locked the row, checked <c>modified_at</c> and stamped it. <c>$1</c> is the id, <c>$2</c> the new value
+    /// (null clears it). The web route's role and the mcp role hold no UPDATE on the column. The answer is <c>saved</c> or <c>invalid_value</c> (#12315).
+    /// </summary>
+    internal const string SetAzureResourceIdSql = "SELECT config.set_monitored_server_azure_resource_id($1, $2)";
 
     /// <summary>The two columns the edit writes by UPDATE instead of through the function (#9635): the function knows neither.</summary>
     private static bool IsSettingColumn(string column) =>
@@ -1733,7 +1804,8 @@ FROM config_monitored_servers WHERE server_id = $1";
                 reader.IsDBNull(12) ? 0m : reader.GetDecimal(12), reader.GetDateTime(13),
                 reader.IsDBNull(14) ? null : reader.GetString(14), !reader.IsDBNull(15) && reader.GetBoolean(15),
                 reader.IsDBNull(16) ? null : reader.GetString(16),
-                reader.IsDBNull(17) ? null : reader.GetBoolean(17), reader.IsDBNull(18) ? null : reader.GetString(18));
+                reader.IsDBNull(17) ? null : reader.GetBoolean(17), reader.IsDBNull(18) ? null : reader.GetString(18),
+                reader.IsDBNull(19) ? null : reader.GetString(19));
         }
 
         public async Task<List<string>> LoadOtherStorageKeysAsync(int serverId, CancellationToken cancellationToken)
@@ -1828,6 +1900,26 @@ FROM config_monitored_servers WHERE server_id = $1";
                     break;
                 default:
                     throw new InvalidOperationException("The edit function answered an outcome this build does not know.");
+            }
+
+            if (sets.FirstOrDefault(set => set.Column == AzureResourceColumn) is { } azureSet)
+            {
+                try
+                {
+                    await using var azureCall = new NpgsqlCommand(SetAzureResourceIdSql, connection) { Transaction = transaction };
+                    azureCall.CommandTimeout = McpCommandDeadlines.ReadSeconds;
+                    azureCall.Parameters.Add(new NpgsqlParameter<int> { TypedValue = serverId }); // $1
+                    azureCall.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = azureSet.Value ?? DBNull.Value }); // $2
+                    if (!string.Equals(await azureCall.ExecuteScalarAsync(cancellationToken) as string, "saved", StringComparison.Ordinal))
+                    {
+                        /* Returns without a commit, so the edit function's write is undone with it (#12315). */
+                        return new ServerEditWrite(ServerEditWriteKind.AzureResourceRefused, expectedModifiedAt);
+                    }
+                }
+                catch (PostgresException ex) when (ex.SqlState is PostgresErrorCodes.UndefinedFunction or PostgresErrorCodes.InsufficientPrivilege)
+                {
+                    throw new InvalidOperationException(EditStoreNeedsRolesText, ex);
+                }
             }
 
             if (sets.Any(set => IsSettingColumn(set.Column)))

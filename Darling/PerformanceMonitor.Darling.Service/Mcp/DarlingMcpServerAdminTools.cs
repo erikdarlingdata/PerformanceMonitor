@@ -841,6 +841,12 @@ public sealed partial class DarlingMcpServerAdminTools
             entry["aws_role_arn"] = row.AwsRoleArn;
         }
 
+        /* #12299: the Azure resource id comes back with the re-add. It is an identifier, not a secret. */
+        if (row.AzureResourceId is not null)
+        {
+            entry["azure_resource_id"] = row.AzureResourceId;
+        }
+
         /* #9635: the two per-server settings come back with the re-add. NULL (follow the service) is what an entry without them stores. */
         if (row.CapturePlans is not null)
         {
@@ -914,11 +920,14 @@ ORDER BY d.host, d.database";
     /// <summary><see cref="ParseRequest(string)"/> with the password key's status named, so a test can ask what a
     /// healthy key and a key that is not ready each answer for a literal password.</summary>
     internal static (List<ParsedServerEntry> Entries, List<ServerResult> Invalid, string? WholeError) ParseRequest(
-        string servers_json, PasswordKeyStatus key, bool allowSecretReferences = false, AwsRoleAllowlist? awsRoleAllowlist = null)
+        string servers_json, PasswordKeyStatus key, bool allowSecretReferences = false, AwsRoleAllowlist? awsRoleAllowlist = null,
+        AzureSubscriptionAllowlist? azureSubscriptionAllowlist = null)
     {
         /* #5452: the roles this surface may set. The host command line (allowSecretReferences) is the operator's own and is
            not held to the list; the service runs a role only if it is listed. Null means the list in use. */
         var roleList = allowSecretReferences ? null : awsRoleAllowlist ?? AwsRoleAllowlist.Current;
+        /* #12299: the same for the Azure subscriptions a resource id may name. */
+        var subscriptionList = allowSecretReferences ? null : azureSubscriptionAllowlist ?? AzureSubscriptionAllowlist.Current;
         var entries = new List<ParsedServerEntry>();
         var invalid = new List<ServerResult>();
 
@@ -944,7 +953,7 @@ ORDER BY d.host, d.database";
 
         for (var i = 0; i < array.Count; i++)
         {
-            var (entry, result) = ParseEntry(i, array[i], key, allowSecretReferences, roleList);
+            var (entry, result) = ParseEntry(i, array[i], key, allowSecretReferences, roleList, subscriptionList);
             if (entry != null)
             {
                 entries.Add(entry);
@@ -962,7 +971,7 @@ ORDER BY d.host, d.database";
     /// problem. The service honors Windows, SQL, and the two non-interactive Entra modes (ServicePrincipal,
     /// ManagedIdentity); the interactive Entra modes (MFA/device-code/default-credential) are rejected — they
     /// cannot run headless (#3484).</summary>
-    private static (ParsedServerEntry? Entry, ServerResult? Result) ParseEntry(int index, JsonNode? node, PasswordKeyStatus key, bool allowSecretReferences, AwsRoleAllowlist? roleList)
+    private static (ParsedServerEntry? Entry, ServerResult? Result) ParseEntry(int index, JsonNode? node, PasswordKeyStatus key, bool allowSecretReferences, AwsRoleAllowlist? roleList, AzureSubscriptionAllowlist? subscriptionList)
     {
         if (node is not JsonObject obj)
         {
@@ -1140,6 +1149,24 @@ ORDER BY d.host, d.database";
             return (null, Invalid(awsListRefusal));
         }
 
+        /* #12299: the Azure resource id of a flexible server. Blank is "not set"; the shape, PostgreSQL only, the host and the name match are
+           AzureResourceSettings' own; and, from the web and MCP, its subscription must be on the list. */
+        if (obj["azure_resource_id"] is not null && TryGetString(obj, "azure_resource_id") is null)
+        {
+            return (null, Invalid("azure_resource_id must be text."));
+        }
+
+        var azureResourceId = AzureResourceSettings.Normalize(TryGetString(obj, "azure_resource_id"));
+        if (AzureResourceSettings.Validate(azureResourceId, engine != EngineSqlServer, host) is { } azureError)
+        {
+            return (null, Invalid(azureError));
+        }
+
+        if (subscriptionList is not null && AzureResourceListRefusal(azureResourceId, null, subscriptionList) is { } azureListRefusal)
+        {
+            return (null, Invalid(azureListRefusal));
+        }
+
         if (obj["query_store_replica"] is not null && TryGetString(obj, "query_store_replica") is null)
         {
             return (null, Invalid("query_store_replica must be text."));
@@ -1172,6 +1199,7 @@ ORDER BY d.host, d.database";
             QueryStoreReplica = queryStoreReplica,
             AwsRoleArn = awsRole,
             AwsExternalId = awsExternalId,
+            AzureResourceId = azureResourceId,
             Name = displayName,
             Host = host,
             Database = database,
@@ -1365,8 +1393,8 @@ INSERT INTO config_monitored_servers (
     server_id, name, host, database, auth, username, encrypted_password, encrypt_mode,
     trust_server_certificate, read_only_intent, multi_subnet_failover, excluded_databases,
     monthly_cost_usd, capture_plans, alert_delivery_mode_override, engine, port, is_enabled, created_at, modified_at,
-    aws_role_arn, aws_external_id, query_store_replica)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $20, $21, $15, $16, TRUE, $14, $14, $17, $18, $19)
+    aws_role_arn, aws_external_id, query_store_replica, azure_resource_id)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $20, $21, $15, $16, TRUE, $14, $14, $17, $18, $19, $22)
 ON CONFLICT (server_id) DO NOTHING";
 
     /// <summary>
@@ -1524,6 +1552,7 @@ ON CONFLICT (server_id) DO NOTHING";
         AddNullableText(command, QueryStoreReplicaSetting.Normalize(config.QueryStoreReplica));                                       // $19 (#6254)
         command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Boolean, Value = (object?)config.CapturePlans ?? DBNull.Value }); // $20 (#9635)
         AddNullableText(command, config.AlertDeliveryModeOverride?.ToString());                                                       // $21 (#9635)
+        AddNullableText(command, AzureResourceSettings.Normalize(config.AzureResourceId));                                            // $22 (#12299)
         var written = await command.ExecuteNonQueryAsync(cancellationToken);
         await transaction.CommitAsync(cancellationToken);
         return written;
