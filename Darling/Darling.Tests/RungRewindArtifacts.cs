@@ -1261,6 +1261,9 @@ ALTER TABLE collect.pg_statement_text DROP COLUMN IF EXISTS statement_fingerprin
         // V378 (#12133): the relations that hold the wraparound floor, the probe's sentinel (its index in the catalog). The rewind drops the table and its index with it, so a re-run of V378 creates both again, empty.
         new(378, "hasPgWraparoundTables",
             @"DROP TABLE IF EXISTS collect.pg_wraparound_tables;"),
+        // V385 (#12180): the applied-rung-ids function, the probe's last sentinel (found in the catalog by its signature). The rewind drops it, so a re-run of V385 creates it and its grants again.
+        new(385, "hasStoreVersionsFunction",
+            @"DROP FUNCTION IF EXISTS collect.darling_store_versions();"),
     ];
 
     /// <summary>

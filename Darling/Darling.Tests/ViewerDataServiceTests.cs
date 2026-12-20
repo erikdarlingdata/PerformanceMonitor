@@ -517,7 +517,7 @@ public sealed class ViewerSchemaVersionGateTests
             RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Viewer", "MainWindow.xaml.cs"));
         var gate = System.Text.RegularExpressions.Regex.Match(
             main,
-            @"version < ViewerDataService\.RequiredStoreSchemaVersion\)\s*\{.*?ShowConnectionFailure\(.*?\);\s*return;\s*\}",
+            @"ViewerDataService\.StoreIsBehind\(storeRead, ViewerDataService\.RequiredStoreSchemaVersion\)[^{]*\{.*?ShowConnectionFailure\(.*?\);\s*return;\s*\}",
             System.Text.RegularExpressions.RegexOptions.Singleline);
         Assert.True(gate.Success, "MainWindow no longer refuses a store below the required version at connect");
 
@@ -741,9 +741,14 @@ public sealed class ViewerSchemaVersionGateTests
         var allTrue = Enumerable.Repeat((object)true, map.GetParameters().Length).ToArray();
         Assert.Equal(ViewerDataService.RequiredStoreSchemaVersion, (int)map.Invoke(null, allTrue)!);
 
-        /* #12133: a store that has every sentinel but V378's (the wraparound relations table's index) is a V377 store and maps to 377, not 378. */
+        /* #12133: a store that has every sentinel but V385's (the applied-rung-ids function) is a V378 store and maps to 378. Rungs are order-free from V376 on (#12180), so
+           a store with V385 but not V378's index still maps to V385: the V385 arm needs V377's marks, not V378's. */
+        var allButV385 = AllTrueExcept(map, "hasStoreVersionsFunction");
+        Assert.Equal(378, (int)map.Invoke(null, allButV385)!);
         var allButV378 = AllTrueExcept(map, "hasPgWraparoundTables");
-        Assert.Equal(377, (int)map.Invoke(null, allButV378)!);
+        Assert.Equal(385, (int)map.Invoke(null, allButV378)!);
+        var v377Only = AllTrueExcept(map, "hasStoreVersionsFunction", "hasPgWraparoundTables");
+        Assert.Equal(377, (int)map.Invoke(null, v377Only)!);
 
         /* #12106: a store that has every sentinel but V377's (the write stats' timeline and recovery columns) is a V376 store and maps to 376, not 377. */
         var allButV377 = AllTrueExcept(map, "hasPgWriteStatsTimeline");
