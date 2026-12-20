@@ -558,7 +558,7 @@ public sealed class DarlingMcpPgStatementTools
             /* #6984, #4966: the window floor the other windowed reads carry. A SQL Server target answers not_collected at the top, which carries no notice
                (the engine never collects it), as the top-queries read does. */
             var notice = detail.Status == PgQueryDetailStatus.NotCollected
-                ? null
+                ? McpWindowNotice.Unavailable
                 : await DarlingMcpWindowNotice.ReadForToolAsync(
                     postgres, "get_pg_query_detail", resolved.ServerName, start, windowEnd, emptyAnswer: detail.Status == PgQueryDetailStatus.Empty, logger, cancellationToken);
             return BuildQueryDetailJson(resolved.DisplayName, hours_back, detail, notice);
