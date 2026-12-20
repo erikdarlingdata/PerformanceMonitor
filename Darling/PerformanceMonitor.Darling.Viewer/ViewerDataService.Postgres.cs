@@ -320,9 +320,22 @@ public sealed partial class ViewerDataService
         DarlingPgStatementReader.GetEvictionInfoAsync(_dataSource, serverId, startUtc, endUtc, cancellationToken);
 
     /// <summary>Activity tab, panel 4 — top statement shapes by total execution time.</summary>
-    public Task<List<DarlingPgStatementReader.PgStatementRow>> GetPgTopQueriesAsync(
-        int serverId, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken = default) =>
-        DarlingPgStatementReader.GetPgTopQueriesAsync(_dataSource, serverId, startUtc, endUtc, cancellationToken);
+    public async Task<List<DarlingPgStatementReader.PgStatementRow>> GetPgTopQueriesAsync(
+        int serverId, DateTime startUtc, DateTime endUtc, bool withWaits = true, CancellationToken cancellationToken = default)
+    {
+        var rows = await DarlingPgStatementReader.GetPgTopQueriesAsync(_dataSource, serverId, startUtc, endUtc, cancellationToken);
+        /* A caller whose grid is hidden (the "By statement" view shows the grouped grid instead) skips the waits read: its rows keep no waits, which the cell words as the dash. */
+        if (rows.Count == 0 || !withWaits)
+        {
+            return rows;
+        }
+
+        /* #12201: the grid's Top Waits column reads the statements' sampled waits through the read the get_pg_top_queries tool uses (#12055), so the two cannot disagree.
+           A failed read marks every row unreadable and the statements still return. */
+        var waits = await DarlingPgWaitSamplingReader.ReadStatementWaitsAsync(
+            _dataSource, serverId, startUtc, endUtc, rows.Select(r => r.QueryId).Distinct().ToList(), logger: null, cancellationToken);
+        return rows.Select(r => r with { TopWaits = waits.For(r.QueryId) }).ToList();
+    }
 
     /// <summary>#12050: Activity tab, panel 4 with "By statement" ticked: the same window grouped by statement fingerprint across the server's databases. <paramref name="limit"/> is the row cap.</summary>
     public Task<DarlingPgStatementReader.PgFingerprintGroupPage> GetPgTopFingerprintsAsync(

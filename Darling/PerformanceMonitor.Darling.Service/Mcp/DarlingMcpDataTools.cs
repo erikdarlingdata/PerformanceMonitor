@@ -2727,11 +2727,18 @@ ORDER BY server_name";
                the process-wide ledger because the scheduled sweep builds a fresh analysis service per pass.
                A different layer from the collector rows above: 43 healthy collectors above a family the pass timed out reading. */
             var collectionCaveats = await DarlingCollectionCaveatReader.ReadAsync(postgres, resolved.ServerId, logger, cancellationToken);
-            /* #6180: full_detail serves ~30 fields for every collector (52 KB measured), past the shared response target. The
-               collectors are cut from the end to fit it, whole rows only, and the reply says how many it kept and how to
-               get the compact form that carries them all. The reply is built per count so the caveats attached below count
-               against the budget too. */
+            /* #6180, #12204, #12214: full_detail serves ~30 fields for every collector (52 KB measured), past the shared response target.
+               Past the budget whole rows are left off by need: the appended rows first, then the healthy rows, the explained zeros, the
+               HEALTHY rows that need a look, the rows with a band other than HEALTHY, and last the rows with an error or a denial. The
+               logged rows come first in collectorRows and rank by their own state, the rows appended after them rank last, and the reply
+               says how many rows it kept and names every row it leaves off.
+               The reply is built per count so the caveats attached below count against the budget too. */
             var collectorRows = result.ToList();
+            var cutEntries = collectorRows
+                .Select((row, index) => index < shownRows.Count
+                    ? (Row: row, Name: shownRows[index].CollectorName, Rank: CollectionHealthCutRank(shownRows[index]))
+                    : (Row: row, Name: McpResponseBudget.CollectorNameOf(row, McpHelpers.JsonOptions), Rank: McpResponseBudget.CutAppended))
+                .ToList();
             /* #6254: the Query Store collector's newest read source, when it has one. Empty with the replica setting off, and then the
                reply is the one it was before. Read after the memo like the run times above: it is a fact about the newest run. */
             var readSources = await DarlingDataReader.ReadCollectionHealthReadSourcesAsync(postgres, resolved.ServerId, windowStartUtc, cancellationToken);
@@ -2739,7 +2746,7 @@ ORDER BY server_name";
             var planFetchPending = await DarlingDataReader.ReadCollectionHealthPlanFetchPendingAsync(postgres, resolved.ServerId, windowStartUtc, cancellationToken);
             /* #7590: the server-level answer. Null (and so absent from the reply) while the last connect succeeded. */
             var serverConnection = await ReadServerConnectionAsync(postgres, resolved.ServerId, nowUtc, logger, cancellationToken);
-            Func<int, string> healthReply = collectorCount => DarlingDataReader.WithPlanFetchPending(McpHelpers.WithCollectorReadSource(DarlingCollectionCaveatReader.AttachToJson(JsonSerializer.Serialize(CollectionCaveatLedger.Shared.Attach(new
+            Func<IReadOnlyList<(object Row, string Name, int Rank)>, IReadOnlyList<(object Row, string Name, int Rank)>, string> healthReply = (keptEntries, leftOffEntries) => DarlingDataReader.WithPlanFetchPending(McpHelpers.WithCollectorReadSource(DarlingCollectionCaveatReader.AttachToJson(JsonSerializer.Serialize(CollectionCaveatLedger.Shared.Attach(McpResponseBudget.WithNamesAfter(new
             {
                 server = resolved.DisplayName,
                 /* #7590: set only while the service cannot connect to this server. The collector rows below are the last runs from before the
@@ -2903,14 +2910,15 @@ ORDER BY server_name";
                 collector_detail_note = full_detail
                     ? CollectorDetailNote.FullDetail
                     : CollectorDetailNote.Build(compactCount, shownRows.Count, partialCount, collectorRows.Count - shownRows.Count, explainedZeroCount),
-                /* #6180: the response-size cut, observed (see healthReply above). Null note and false flag when every collector fit. */
-                truncated = collectorCount < collectorRows.Count,
-                collectors_returned = collectorCount,
+                /* #6180: the response-size cut, observed (see healthReply above). Null note and false flag when every collector fit.
+                   #12204: a cut reply also carries collectors_omitted, the names of the rows left off, written after collectors_total. */
+                truncated = leftOffEntries.Count > 0,
+                collectors_returned = keptEntries.Count,
                 collectors_total = collectorRows.Count,
-                size_note = collectorCount < collectorRows.Count
-                    ? $"{collectorRows.Count - collectorCount} of {CountText.Plural(collectorRows.Count, "collector row")} {(collectorRows.Count - collectorCount == 1 ? "was" : "were")} left off the end to keep this answer within about 32 KB. Call again without full_detail: healthy collectors are then compacted and every collector fits."
+                size_note = leftOffEntries.Count > 0
+                    ? McpResponseBudget.CollectionHealthSizeNote(leftOffEntries.Count, collectorRows.Count, full_detail)
                     : null,
-                collectors = collectorRows.Take(collectorCount),
+                collectors = keptEntries.Select(e => e.Row).ToList(),
                 /* #3856: how old the collector half of this payload is, in whole seconds — the same field, the
                    same name and the same semantics get_fleet_overview has carried since #3735, because it is
                    now the same kind of reading: one 7-day scan per minute per host per server, shared by every
@@ -2920,11 +2928,12 @@ ORDER BY server_name";
                    visibility, #3735's own): a memo whose hit is indistinguishable from a fresh read has not
                    reported, and a caller watching a collector it just fixed needs to know whether it is reading
                    a minute-old answer before concluding the fix did not take. Trailing, after collectors, so
-                   nothing an existing consumer indexes by position moved — the same placement rule every
-                   column of the statement behind it follows. */
+                   nothing an existing consumer indexes by position moved in a reply that fits — the same placement
+                   rule every column of the statement behind it follows. A cut reply carries collectors_omitted after
+                   collectors_total (#12204), so the keys after that one sit a place later in it. */
                 collection_health_age_seconds = collectionHealthAgeSeconds
-            }, resolved.ServerId, McpHelpers.JsonOptions), McpHelpers.JsonOptions), collectionCaveats), readSources), planFetchPending);
-            return McpResponseBudget.FitPrefix(collectorRows.Count, healthReply).Json;
+            }, "collectors_total", "collectors_omitted", leftOffEntries.Select(e => e.Name).ToList(), McpHelpers.JsonOptions), resolved.ServerId, McpHelpers.JsonOptions), McpHelpers.JsonOptions), collectionCaveats), readSources), planFetchPending);
+            return McpResponseBudget.FitPrefixByRank(cutEntries, e => e.Rank, healthReply).Json;
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -3091,6 +3100,12 @@ ORDER BY server_name";
         CollectorHealthClassifier.IsExplainedZero(
             r.HealthStatus, r.CollectorName, r.RowsStored, r.TotalRuns, r.ErrorCount, r.SessionMissingCount,
             r.ExtensionMissingCount, r.PermissionDeniedCount, r.AbandonedCount, r.NoteCount);
+
+    /// <summary>#12204, #12214: how soon the row is left off when the reply is over the budget, from its own state, the one compact predicate,
+    /// the #9086 explained-zero predicate and its band (<see cref="McpResponseBudget.CollectionHealthCutRank"/>). Field-for-field the twin product's.</summary>
+    internal static int CollectionHealthCutRank(CollectorHealth r) =>
+        McpResponseBudget.CollectionHealthCutRank(
+            IsCollectionHealthCompactEligible(r), IsCollectionHealthExplainedZero(r), r.HealthStatus, r.ErrorCount, r.PermissionDeniedCount);
 
     /// <summary>The compact shape <see cref="IsCollectionHealthCompactEligible"/> rows get by default: enough
     /// to confirm the collector is fine and cheap (it ran, stored what it should, and did not cost much)

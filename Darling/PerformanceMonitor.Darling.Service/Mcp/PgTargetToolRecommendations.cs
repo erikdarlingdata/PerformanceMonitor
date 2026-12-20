@@ -213,6 +213,14 @@ internal static class PgTargetToolRecommendations
             new("get_pg_replication_slots", "Retained WAL per slot, when an inactive slot is holding it"),
             new("get_pg_table_bloat", "The relations whose rebuild would give space back"),
         ],
+        /* #12186: a mount of the host other than the data directory's, usually a pg_wal or tablespace volume. Only tools
+           already in the /core closure: get_pg_disk_usage and get_pg_host_stats are named in the advice prose, which the
+           closure does not read, so the closure stays inside its ruled band. */
+        [PgTargetFactKeys.HostMountLow] =
+        [
+            new("get_pg_replication_slots", "Retained WAL per slot, when an inactive slot is holding it"),
+            new("get_pg_table_bloat", "The relations whose rebuild would give space back, for a tablespace volume"),
+        ],
         [PgTargetFactKeys.ConnectionSaturation] =
         [
             new("get_pg_session_states", "Sessions by state over the window, and the redacted share"),

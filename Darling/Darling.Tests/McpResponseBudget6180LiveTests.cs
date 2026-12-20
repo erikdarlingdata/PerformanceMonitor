@@ -368,6 +368,127 @@ public sealed class McpResponseBudgetFitPrefixTests
         Assert.Equal(0, McpResponseBudget.FitPrefix(0, Reply, budgetBytes: 10).Count);
     }
 
+    /// <summary>
+    /// #12214: <see cref="McpResponseBudget.FitPrefixByRank"/> with an item of each of the six ranks. Past the budget the appended items
+    /// are left off first, then the item of the highest rank after them, and the kept list and the left-off list both reach the reply in reply order.
+    /// </summary>
+    [Fact]
+    public void FitPrefixByRank_LeavesAppendedItemsOffFirst_AndBothListsKeepReplyOrder()
+    {
+        var items = new (string Name, int Rank)[]
+        {
+            ("i0", McpResponseBudget.CutHealthy),
+            ("i1", McpResponseBudget.CutFailing),
+            ("i2", McpResponseBudget.CutAppended),
+            ("i3", McpResponseBudget.CutNeedsLook),
+            ("i4", McpResponseBudget.CutAppended),
+            ("i5", McpResponseBudget.CutExplainedZero),
+            ("i6", McpResponseBudget.CutHealthy),
+            ("i7", McpResponseBudget.CutNotHealthy),
+        };
+
+        /* A reply is the kept names and the count left off, and every name is two characters, so its size picks a kept count. */
+        var leftOffByReply = new System.Collections.Generic.Dictionary<string, string[]>(StringComparer.Ordinal);
+        string Reply(
+            System.Collections.Generic.IReadOnlyList<(string Name, int Rank)> kept,
+            System.Collections.Generic.IReadOnlyList<(string Name, int Rank)> leftOff)
+        {
+            var reply = string.Join(",", kept.Select(i => i.Name)) + "|" + leftOff.Count;
+            leftOffByReply[reply] = leftOff.Select(i => i.Name).ToArray();
+            return reply;
+        }
+
+        static int BudgetFor(int keptCount) => (3 * keptCount) + 1;
+
+        var (six, sixReply) = McpResponseBudget.FitPrefixByRank(items, i => i.Rank, Reply, budgetBytes: BudgetFor(6));
+        Assert.Equal(6, six);
+        Assert.Equal("i0,i1,i3,i5,i6,i7|2", sixReply);
+        Assert.Equal(new[] { "i2", "i4" }, leftOffByReply[sixReply]);
+
+        var (five, fiveReply) = McpResponseBudget.FitPrefixByRank(items, i => i.Rank, Reply, budgetBytes: BudgetFor(5));
+        Assert.Equal(5, five);
+        Assert.Equal("i0,i1,i3,i5,i7|3", fiveReply);
+        Assert.Equal(new[] { "i2", "i4", "i6" }, leftOffByReply[fiveReply]);
+
+        var (four, fourReply) = McpResponseBudget.FitPrefixByRank(items, i => i.Rank, Reply, budgetBytes: BudgetFor(4));
+        Assert.Equal(4, four);
+        Assert.Equal("i1,i3,i5,i7|4", fourReply);
+        Assert.Equal(new[] { "i0", "i2", "i4", "i6" }, leftOffByReply[fourReply]);
+
+        var (two, twoReply) = McpResponseBudget.FitPrefixByRank(items, i => i.Rank, Reply, budgetBytes: BudgetFor(2));
+        Assert.Equal(2, two);
+        Assert.Equal("i1,i7|6", twoReply);
+        Assert.Equal(new[] { "i0", "i2", "i3", "i4", "i5", "i6" }, leftOffByReply[twoReply]);
+    }
+
+    /// <summary>
+    /// #12214: the rank of a get_collection_health row from its own state, one row of inputs per group: a row that compacts wins over everything, an error
+    /// or a denied run wins over the band and over an explained zero, a band other than HEALTHY with no error or denial is not healthy, an explained zero
+    /// ranks apart, and every other row needs a look. The six ranks are strictly ordered, the longest kept first.
+    /// </summary>
+    [Fact]
+    public void CollectionHealthCutRank_RanksEachGroupOfRows_AndTheSixRanksAreStrictlyOrdered()
+    {
+        const string Healthy = CollectorHealthClassifier.Healthy;
+
+        Assert.Equal(McpResponseBudget.CutHealthy, McpResponseBudget.CollectionHealthCutRank(
+            compactEligible: true, explainedZero: true, healthStatus: "STOPPED", errorCount: 3, permissionDeniedCount: 2));
+
+        Assert.Equal(McpResponseBudget.CutFailing, McpResponseBudget.CollectionHealthCutRank(
+            compactEligible: false, explainedZero: true, healthStatus: Healthy, errorCount: 1, permissionDeniedCount: 0));
+        Assert.Equal(McpResponseBudget.CutFailing, McpResponseBudget.CollectionHealthCutRank(
+            compactEligible: false, explainedZero: false, healthStatus: "STOPPED", errorCount: 0, permissionDeniedCount: 1));
+        Assert.Equal(McpResponseBudget.CutFailing, McpResponseBudget.CollectionHealthCutRank(
+            compactEligible: false, explainedZero: false, healthStatus: "FAILING", errorCount: 2, permissionDeniedCount: 0));
+
+        foreach (var band in new[] { "STOPPED", "WARNING", "FAILING" })
+        {
+            Assert.Equal(McpResponseBudget.CutNotHealthy, McpResponseBudget.CollectionHealthCutRank(
+                compactEligible: false, explainedZero: false, healthStatus: band, errorCount: 0, permissionDeniedCount: 0));
+        }
+
+        Assert.Equal(McpResponseBudget.CutExplainedZero, McpResponseBudget.CollectionHealthCutRank(
+            compactEligible: false, explainedZero: true, healthStatus: Healthy, errorCount: 0, permissionDeniedCount: 0));
+
+        Assert.Equal(McpResponseBudget.CutNeedsLook, McpResponseBudget.CollectionHealthCutRank(
+            compactEligible: false, explainedZero: false, healthStatus: Healthy, errorCount: 0, permissionDeniedCount: 0));
+
+        var longestKeptFirst = new[]
+        {
+            McpResponseBudget.CutFailing, McpResponseBudget.CutNotHealthy, McpResponseBudget.CutNeedsLook,
+            McpResponseBudget.CutExplainedZero, McpResponseBudget.CutHealthy, McpResponseBudget.CutAppended,
+        };
+        Assert.All(longestKeptFirst.Zip(longestKeptFirst.Skip(1), (kept, left) => (kept, left)), pair => Assert.True(pair.kept < pair.left));
+    }
+
+    /// <summary>
+    /// #12214: through the shared cut, a row whose band is not HEALTHY is kept after the rows with an error and before the HEALTHY rows that need a look,
+    /// whatever their names. The not-healthy row is named last and the did-not-look rows first, so a cut by name alone would keep them, and the budget
+    /// holds two of the four rows.
+    /// </summary>
+    [Fact]
+    public void CollectionHealthCutRank_KeepsANotHealthyRowAfterRowsWithErrors_AndBeforeDidNotLookRows()
+    {
+        var rows = new (string Name, int Rank)[]
+        {
+            ("a", McpResponseBudget.CollectionHealthCutRank(false, false, CollectorHealthClassifier.Healthy, 0, 0)),
+            ("b", McpResponseBudget.CollectionHealthCutRank(false, false, CollectorHealthClassifier.Healthy, 0, 0)),
+            ("c", McpResponseBudget.CollectionHealthCutRank(false, false, CollectorHealthClassifier.Failing, 4, 0)),
+            ("d", McpResponseBudget.CollectionHealthCutRank(false, false, CollectorHealthClassifier.Stopped, 0, 0)),
+        };
+
+        /* A reply is the kept names and the count left off, and every name is one character, so its size picks a kept count. */
+        string Reply(
+            System.Collections.Generic.IReadOnlyList<(string Name, int Rank)> kept,
+            System.Collections.Generic.IReadOnlyList<(string Name, int Rank)> leftOff) =>
+            string.Join(",", kept.Select(i => i.Name)) + "|" + leftOff.Count;
+
+        var (count, reply) = McpResponseBudget.FitPrefixByRank(rows, i => i.Rank, Reply, budgetBytes: 5);
+
+        Assert.Equal(2, count);
+        Assert.Equal("c,d|2", reply);
+    }
+
     [Fact]
     public void ComparisonFactRows_AreCutFromTheStableTail_AndEveryKeptRowIsWhole()
     {

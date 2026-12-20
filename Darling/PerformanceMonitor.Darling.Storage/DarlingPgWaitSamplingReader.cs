@@ -8,9 +8,12 @@
 
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
+using Microsoft.Extensions.Logging;
 using Npgsql;
+using PerformanceMonitor.Collectors;
 
 namespace PerformanceMonitor.Darling.Storage;
 
@@ -80,6 +83,58 @@ public static class DarlingPgWaitSamplingReader
     /// </summary>
     public sealed record PgWaitSamplingPage(List<PgWaitSamplingRow> Rows, long WindowTotalSamples);
 
+    /* #12055: where the window's readings start, and what a series that first appears AFTER that point is differenced from. Shared by this read and
+       StatementWaitsSql, so the two tools cannot disagree about a series.
+
+       The profile is cumulative and the read differences the newest reading against the oldest one in the window. A series with no reading at the window's
+       first collection was not in the profile then (the extension arm ships every key it has, the sampler arm its tally), so it started from nothing and its
+       first reading in the window is a count made inside it. Differenced against itself it lost that first reading, and a series with one reading read 0
+       and dropped out. first_at is the server's first collection in the window, found over ALL its rows, never over the rows a caller filters to.
+
+       Not applied when the first collection already holds 500 keys: both arms cut a collection at 500 keys, so a series missing from it may have been
+       below the cut and arrive later with a count that is not its own first, and counting that whole would overstate it. The old reading (first reading
+       as the base) stands there. A profile reset keeps its own rule: a newest reading below the base is the whole newest reading. */
+    public const string FirstSnapshotCte = """
+        first_snapshot AS (
+            SELECT s.first_at,
+                   (SELECT count(*) FROM pg_wait_sampling AS k WHERE k.server_id = $1 AND k.collection_time = s.first_at) AS key_count
+            FROM (
+                SELECT min(collection_time) AS first_at
+                FROM pg_wait_sampling
+                WHERE server_id = $1
+                AND   collection_time >= $2
+                AND   collection_time <= $3
+            ) AS s
+        )
+        """;
+
+    /// <summary>Keys a collection holds at most, from either arm, as SQL text: the extension arm's LIMIT and the sampler's tally are both
+    /// <c>PgWaitSamplingCollector.SamplerTallyCap</c>. A first collection AT it may have cut a series that returns later, so the starting-from-0 rule stands down.</summary>
+    public const string FirstSnapshotKeyCap = "500";
+
+    /* Ties FirstSnapshotKeyCap to the collector's cap at COMPILE time: an interpolated const string cannot take an int constant, so the text is
+       a literal, and this division by zero stops the build the day SamplerTallyCap is no longer 500. */
+    public const int KeyCapIsTheTallyCap = 1 / (PgWaitSamplingCollector.SamplerTallyCap == 500 ? 1 : 0);
+
+    /// <summary>
+    /// #12055: the previous reading to difference a series' row against in the per-collection (LAG) copies of this read, as the
+    /// second argument of <c>coalesce(LAG(sample_count) OVER (...), </c>this<c>)</c>. 0 for the series' first in-window sighting when it
+    /// comes after the window's first collection and that collection held fewer than <c>PgWaitSamplingCollector.SamplerTallyCap</c> keys (the
+    /// series was not in the profile at the window's start, so the sighting is a count made inside the window), NULL otherwise
+    /// (the sighting contributes nothing, as before). Needs <c>FirstSnapshotCte</c> joined as <c>f</c> and the row's table as <c>w</c>.
+    /// Every reader of sampled waits uses this rule or the edge copies' <c>StartingReading</c>, so none disagrees about a series.
+    /// </summary>
+    public const string FirstSightingBaseSql = $$"""
+        CASE WHEN w.collection_time > f.first_at AND f.key_count < {{FirstSnapshotKeyCap}} THEN 0 END
+        """;
+
+    private const string StartingReading = $$"""
+        CASE WHEN e.oldest_collection_time > f.first_at AND f.key_count < {{FirstSnapshotKeyCap}}
+                 THEN 0
+                 ELSE e.oldest_sample_count
+            END
+        """;
+
     /* #11776: newest and oldest per key come out of ONE grouped pass over the window, each an ordered array_agg: the
        newest over the samples after the start edge, the oldest over the samples at or after it. A join of two per-key
        results on the compound key has to be written IS NOT DISTINCT FROM so a NULL query id still pairs, and PostgreSQL
@@ -110,13 +165,14 @@ public static class DarlingPgWaitSamplingReader
        pair as its PRIMARY KEY (#2219), so the join is an index lookup per row on every store and cannot
        multiply a row: one text per id by construction. Query id 0 and NULL find nothing and read as null. The
        outer ORDER BY repeats the inner keys plus query_id, so a tie between two statements is stable, and the outer LIMIT repeats the cap (a no-op, the page is already that size) so the cap stays the last word of the statement. */
-    public const string PgWaitSamplingSql = """
+    public const string PgWaitSamplingSql = $$"""
         WITH edges AS (
             SELECT event_type, event, query_id,
                    (array_agg(sample_count ORDER BY collection_time DESC, sample_count DESC, profile_period_ms DESC, backend_count DESC) FILTER (WHERE collection_time > $2))[1] AS newest_sample_count,
                    (array_agg(profile_period_ms ORDER BY collection_time DESC, sample_count DESC, profile_period_ms DESC, backend_count DESC) FILTER (WHERE collection_time > $2))[1] AS profile_period_ms,
                    (array_agg(backend_count ORDER BY collection_time DESC, sample_count DESC, profile_period_ms DESC, backend_count DESC) FILTER (WHERE collection_time > $2))[1] AS backend_count,
                    max(collection_time) FILTER (WHERE collection_time > $2) AS collection_time,
+                   min(collection_time) AS oldest_collection_time,
                    (array_agg(sample_count ORDER BY collection_time ASC, sample_count ASC, profile_period_ms ASC, backend_count ASC))[1] AS oldest_sample_count
             FROM pg_wait_sampling
             WHERE server_id = $1
@@ -124,6 +180,7 @@ public static class DarlingPgWaitSamplingReader
             AND   collection_time <= $3
             GROUP BY event_type, event, query_id
         ),
+        {{FirstSnapshotCte}},
         ranked AS (
         SELECT *
         FROM (
@@ -137,7 +194,8 @@ public static class DarlingPgWaitSamplingReader
             END AS sample_count,
             e.profile_period_ms,
             e.backend_count,
-            (n.sample_count < o.sample_count) AS counter_reset,
+            /* Against the series' OWN oldest reading, not the starting base: a series first seen mid-window starts from 0, which nothing falls below. */
+            (n.sample_count < e.oldest_sample_count) AS counter_reset,
             e.collection_time,
             SUM(CASE WHEN n.sample_count < o.sample_count
                      THEN n.sample_count
@@ -145,7 +203,8 @@ public static class DarlingPgWaitSamplingReader
                 END) OVER () AS window_total_samples
         FROM edges AS e
         CROSS JOIN LATERAL (SELECT e.newest_sample_count AS sample_count) AS n
-        CROSS JOIN LATERAL (SELECT e.oldest_sample_count AS sample_count) AS o
+        CROSS JOIN first_snapshot AS f
+        CROSS JOIN LATERAL (SELECT {{StartingReading}} AS sample_count) AS o
         /* A key with no sample after the start edge has no newest reading and is not a wait that happened in the window. */
         WHERE e.collection_time IS NOT NULL
         ) AS moved
@@ -263,5 +322,191 @@ public static class DarlingPgWaitSamplingReader
         }
 
         return new PgWaitSamplingPage(rows, windowTotalSamples);
+    }
+
+    /// <summary>One (event type, event) of one statement: samples observed in the window, already differenced.</summary>
+    public sealed record StatementWait(string? EventType, string? Event, long SampleCount);
+
+    /// <summary>The most events a statement row lists (#12055).</summary>
+    public const int TopWaitsPerStatement = 3;
+
+    /// <summary>
+    /// #12055: the sampler's answer for one page of statements. <see cref="Status"/> is the read's own state: <c>ok</c> (the store was read), <c>sampler_off</c> (it was
+    /// read and no sampler has ever recorded on this server) or <c>unreadable</c> (the read failed). A statement absent from <see cref="ByQuery"/> was not seen in the window.
+    /// </summary>
+    public sealed record StatementWaitsRead(
+        string Status, string? Instrument, IReadOnlyDictionary<long, List<StatementWait>> ByQuery,
+        DateTime? CoveredFromUtc = null, bool PartialWindow = false)
+    {
+        public static StatementWaitsRead Unreadable { get; } = new("unreadable", null, new Dictionary<long, List<StatementWait>>());
+
+        /// <summary>
+        /// #12055: one statement's row of the drill-down, shared by the tool and the Viewer so they cannot disagree. The events with the most samples (ties by name,
+        /// <see cref="TopWaitsPerStatement"/> of them), each with its samples, and the statement's samples of EVERY event, so the shares need not reach 100. No sample is
+        /// an empty <see cref="StatementTopWaits.Top"/> with a status that says why (<c>no_samples</c>, <c>sampler_off</c>, <c>unreadable</c>), never an empty list that would
+        /// read as "this statement never waited".
+        /// </summary>
+        public StatementTopWaits For(long queryId)
+        {
+            if (Status == "unreadable")
+            {
+                return new StatementTopWaits("unreadable", [], null);
+            }
+
+            /* An event with no sample in the window is no wait that happened in it: a statement whose every counter stayed flat has no samples, and a total of 0
+               would make a share 0 / 0, NaN, which the tool's JSON options cannot write (the whole reply then fails). Dropped here, where the tool and the
+               Viewer both take their shape, so the total is above 0 whenever a share is computed. */
+            var all = ByQuery.TryGetValue(queryId, out var seen) ? seen.Where(w => w.SampleCount > 0).ToList() : [];
+            if (all.Count == 0)
+            {
+                return new StatementTopWaits(Status == "sampler_off" ? "sampler_off" : "no_samples", [], null);
+            }
+
+            var top = all
+                .OrderByDescending(w => w.SampleCount)
+                .ThenBy(w => w.EventType, StringComparer.Ordinal)
+                .ThenBy(w => w.Event, StringComparer.Ordinal)
+                .Take(TopWaitsPerStatement)
+                .ToList();
+            return new StatementTopWaits("ok", top, all.Sum(w => w.SampleCount));
+        }
+    }
+
+    /// <summary>#12055: one statement's top waits. <see cref="Samples"/> is the statement's samples of every event (the denominator of each share), null when there is none.</summary>
+    public sealed record StatementTopWaits(string Status, IReadOnlyList<StatementWait> Top, long? Samples);
+
+    /// <summary>
+    /// #12055: reads the page's statements' waits and the instrument that fed them. The drill-down is an addition to the statement list, so a failed read here
+    /// answers <c>unreadable</c> on every row and the list itself still returns (a cancelled read still cancels).
+    /// </summary>
+    public static async Task<StatementWaitsRead> ReadStatementWaitsAsync(
+        NpgsqlDataSource postgres, int serverId, DateTime startUtc, DateTime endUtc, IReadOnlyCollection<long> queryIds,
+        ILogger? logger, CancellationToken cancellationToken = default)
+    {
+        try
+        {
+            var byQuery = await GetStatementWaitsAsync(postgres, serverId, startUtc, endUtc, queryIds, cancellationToken);
+            var instrument = await GetWaitInstrumentAsync(postgres, serverId, cancellationToken);
+            var firstReading = await GetFirstReadingAsync(postgres, serverId, startUtc, endUtc, cancellationToken);
+            /* The sampler is off for this window when it made no collection in it and either never recorded an instrument or last recorded one before the
+               window began. The instrument row is kept forever, so a sampler that ran once and stopped must not read as one that ran and saw nothing of
+               these statements (#12055). Its stamp is refreshed hourly, so a recorded instrument stamped inside the window with no collection means the sampler
+               ran and saw nothing. */
+            var off = firstReading == null && (instrument == null || instrument.RecordedAtUtc < startUtc);
+            /* Collections that begin after the window's start by more than one cadence mean the shares cover part of the window only: the sampler started, or
+               its retention begins, partway through it. The default cadence is used, not the server's own override. */
+            var partial = firstReading != null
+                && firstReading.Value > startUtc.AddMinutes(CollectorScheduleDefaults.All["pg_wait_sampling"].FrequencyMinutes);
+            return new StatementWaitsRead(off ? "sampler_off" : "ok", instrument?.Instrument, byQuery, firstReading, partial);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            logger?.LogWarning(ex, "The sampled waits of the page's statements could not be read");
+            return StatementWaitsRead.Unreadable;
+        }
+    }
+
+    /* #12055: the drill-down on get_pg_top_queries asks for the waits of the page's statements only (query_id = ANY($4)), not of the window. Same
+       differencing as PgWaitSamplingSql, newest reading after the start edge against the oldest at or after it, whole newest when the counter went
+       backwards (a reset), so a statement's waits here equal what get_pg_wait_sampling reports for it. The table has no database_name (see above),
+       so the key is the query id alone: a queryid that two databases share reads the same waits on both of its rows. */
+    public const string StatementWaitsSql = $$"""
+        WITH edges AS (
+            SELECT event_type, event, query_id,
+                   (array_agg(sample_count ORDER BY collection_time DESC, sample_count DESC) FILTER (WHERE collection_time > $2))[1] AS newest_sample_count,
+                   (array_agg(sample_count ORDER BY collection_time ASC, sample_count ASC))[1] AS oldest_sample_count,
+                   min(collection_time) AS oldest_collection_time
+            FROM pg_wait_sampling
+            WHERE server_id = $1
+            AND   collection_time >= $2
+            AND   collection_time <= $3
+            AND   query_id = ANY($4)
+            GROUP BY event_type, event, query_id
+        ),
+        {{FirstSnapshotCte}}
+        SELECT e.event_type, e.event, e.query_id,
+               CASE WHEN e.newest_sample_count < o.sample_count
+                    THEN e.newest_sample_count
+                    ELSE e.newest_sample_count - coalesce(o.sample_count, 0)
+               END AS sample_count
+        FROM edges AS e
+        CROSS JOIN first_snapshot AS f
+        CROSS JOIN LATERAL (SELECT {{StartingReading}} AS sample_count) AS o
+        /* A key with no sample after the start edge has no newest reading, and a series that did not move is not a wait that happened in the window. */
+        WHERE e.newest_sample_count IS NOT NULL
+        """;
+
+    /// <summary>The server's first collection in the window, over every statement: where the sampler's coverage of the window starts (#12055).</summary>
+    public const string FirstReadingSql = """
+        SELECT min(collection_time)
+        FROM pg_wait_sampling
+        WHERE server_id = $1
+        AND   collection_time >= $2
+        AND   collection_time <= $3
+        """;
+
+    /// <summary>Runs <see cref="FirstReadingSql"/>: the UTC time of the sampler's first collection in the window, or null when it made none.</summary>
+    public static async Task<DateTime?> GetFirstReadingAsync(
+        NpgsqlDataSource postgres, int serverId, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(postgres);
+
+        await using var command = postgres.CreateCommand(FirstReadingSql);
+        command.CommandTimeout = StorageCommandDeadlines.McpReadSeconds;
+        command.Parameters.AddWithValue(serverId);
+        command.Parameters.AddWithValue(DateTime.SpecifyKind(startUtc, DateTimeKind.Unspecified));
+        command.Parameters.AddWithValue(DateTime.SpecifyKind(endUtc, DateTimeKind.Unspecified));
+
+        var value = await command.ExecuteScalarAsync(cancellationToken);
+        return value is DateTime first ? DateTime.SpecifyKind(first, DateTimeKind.Utc) : null;
+    }
+
+    /// <summary>
+    /// The sampled waits of <paramref name="queryIds"/> in the window, every (event type, event) a statement was seen in with its samples, keyed by query
+    /// id. A statement with no moved series is absent from the dictionary: the caller reads that as "no samples", never as an empty list of waits.
+    /// </summary>
+    public static async Task<Dictionary<long, List<StatementWait>>> GetStatementWaitsAsync(
+        NpgsqlDataSource postgres, int serverId, DateTime startUtc, DateTime endUtc, IReadOnlyCollection<long> queryIds,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(postgres);
+        ArgumentNullException.ThrowIfNull(queryIds);
+
+        var byQuery = new Dictionary<long, List<StatementWait>>();
+        if (queryIds.Count == 0)
+        {
+            return byQuery;
+        }
+
+        await using var command = postgres.CreateCommand(StatementWaitsSql);
+        command.CommandTimeout = StorageCommandDeadlines.McpReadSeconds;
+        command.Parameters.AddWithValue(serverId);
+        command.Parameters.AddWithValue(DateTime.SpecifyKind(startUtc, DateTimeKind.Unspecified));
+        command.Parameters.AddWithValue(DateTime.SpecifyKind(endUtc, DateTimeKind.Unspecified));
+        command.Parameters.AddWithValue(queryIds.ToArray());
+
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            var samples = reader.IsDBNull(3) ? 0 : reader.GetInt64(3);
+            if (samples <= 0)
+            {
+                continue;
+            }
+
+            var queryId = reader.GetInt64(2);
+            if (!byQuery.TryGetValue(queryId, out var list))
+            {
+                list = [];
+                byQuery[queryId] = list;
+            }
+
+            list.Add(new StatementWait(
+                reader.IsDBNull(0) ? null : reader.GetString(0),
+                reader.IsDBNull(1) ? null : reader.GetString(1),
+                samples));
+        }
+
+        return byQuery;
     }
 }

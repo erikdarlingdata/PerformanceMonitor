@@ -243,7 +243,9 @@ public sealed class DarlingMcpPgDiskUsageTools
 
     private static object Tablespaces(DarlingPgDiskUsageReader.PgDiskUsageRow newest)
     {
-        if (newest.TablespacesReadable == true && newest.Tablespaces is null)
+        /* #12190: the stored array may hold only the base-backup element (a failed or denied sizing), which is no measurement: it reads like NULL. */
+        var sized = PgBaseBackupSeen.HasTablespaces(newest.Tablespaces);
+        if (newest.TablespacesReadable == true && !sized)
         {
             /* #12107: the login may size them, but this server's first measurement after a service start failed and there is no earlier one to carry. */
             return new
@@ -253,7 +255,7 @@ public sealed class DarlingMcpPgDiskUsageTools
             };
         }
 
-        if (newest.TablespacesReadable != true || newest.Tablespaces is null)
+        if (newest.TablespacesReadable != true || !sized)
         {
             return new
             {
@@ -263,9 +265,15 @@ public sealed class DarlingMcpPgDiskUsageTools
         }
 
         var list = new List<object>();
-        using var json = JsonDocument.Parse(newest.Tablespaces);
+        using var json = JsonDocument.Parse(newest.Tablespaces!);
         foreach (var item in json.RootElement.EnumerateArray())
         {
+            /* #12190: the base-backup element shares this array and has no name, so it is not a tablespace. */
+            if (!item.TryGetProperty("name", out _))
+            {
+                continue;
+            }
+
             list.Add(new { name = item.GetProperty("name").GetString(), bytes = item.GetProperty("bytes").GetInt64() });
         }
 
