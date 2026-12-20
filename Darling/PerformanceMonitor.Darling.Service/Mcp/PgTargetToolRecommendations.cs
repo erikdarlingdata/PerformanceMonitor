@@ -110,6 +110,26 @@ internal static class PgTargetToolRecommendations
             new("get_pg_replication_slots", "Every slot, active or not, with the WAL each retains, to find one to drop before raising the limit"),
             new("get_pg_server_config", "max_replication_slots as configured, and whether a restart is pending"),
         ],
+        [PgTargetFactKeys.LockTableHeadroom] =
+        [
+            new("get_pg_lock_stats", "The locks held by type and mode, to find the transaction or statement that holds the most"),
+            new("get_pg_server_config", "max_locks_per_transaction, max_connections and max_prepared_transactions as configured"),
+        ],
+        [PgTargetFactKeys.BackgroundWorkerHeadroom] =
+        [
+            new("get_pg_session_states", "Sessions by backend type, including the parallel and logical replication workers the limit counts"),
+            new("get_pg_server_config", "max_worker_processes, max_parallel_workers and the replication limits as configured"),
+        ],
+        [PgTargetFactKeys.PreparedTransactionHeadroom] =
+        [
+            new("get_pg_xmin_horizon", "The oldest prepared transaction among the holders of the xmin horizon"),
+            new("get_pg_server_config", "max_prepared_transactions as configured, and whether a restart is pending"),
+        ],
+        [PgTargetFactKeys.PreparedTransactionAge] =
+        [
+            new("get_pg_xmin_horizon", "The oldest prepared transaction among the holders of the xmin horizon, with its gid and owner"),
+            new("get_pg_lock_stats", "The locks a prepared transaction still holds, which wait for its COMMIT PREPARED or ROLLBACK PREPARED"),
+        ],
         [PgTargetFactKeys.PendingRestart] =
         [
             new("get_pg_server_config", "Each setting marked pending_restart with the value the server is running now, and its source file and line"),

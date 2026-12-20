@@ -1271,6 +1271,10 @@ ALTER TABLE collect.pg_statement_text DROP COLUMN IF EXISTS statement_fingerprin
         new(381, "hasPgAutovacuumPartitionedParent",
             @"ALTER TABLE collect.pg_autovacuum_stats
     DROP COLUMN IF EXISTS is_partitioned_parent, DROP COLUMN IF EXISTS parent_reltuples, DROP COLUMN IF EXISTS partition_live_tuples;"),
+        // V382 (#12134): the four gauge columns on pg_database_stats, the probe's sentinel (oldest_prepared_xact_seconds, in the catalog). The rewind drops them, so a re-run of V382 adds them again, empty.
+        new(382, "hasPgCapacityGaugeColumns",
+            @"ALTER TABLE collect.pg_database_stats
+    DROP COLUMN IF EXISTS lock_table_entries, DROP COLUMN IF EXISTS background_worker_count, DROP COLUMN IF EXISTS prepared_xact_count, DROP COLUMN IF EXISTS oldest_prepared_xact_seconds;"),
         // V385 (#12180): the applied-rung-ids function, the probe's last sentinel (found in the catalog by its signature). The rewind drops it, so a re-run of V385 creates it and its grants again.
         new(385, "hasStoreVersionsFunction",
             @"DROP FUNCTION IF EXISTS collect.darling_store_versions();"),
