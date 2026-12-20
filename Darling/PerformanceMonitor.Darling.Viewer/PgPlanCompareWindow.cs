@@ -24,7 +24,8 @@ namespace PerformanceMonitor.Darling.Viewer;
 /// </summary>
 internal sealed class PgPlanCompareWindow : Window
 {
-    internal PgPlanCompareWindow(string title, string planJsonA, string planJsonB, string labelA, string labelB)
+    internal PgPlanCompareWindow(
+        string title, string planJsonA, string planJsonB, string labelA, string labelB, double? durationMsA = null, double? durationMsB = null)
     {
         /* Built in code, so the theme is merged here: DarkGrid and DarkGridRow live in ViewerDarkTheme.xaml (#12326). */
         Resources.MergedDictionaries.Add(new ResourceDictionary { Source = new Uri("pack://application:,,,/PerformanceMonitor.Darling.Viewer;component/ViewerDarkTheme.xaml") });
@@ -37,7 +38,7 @@ internal sealed class PgPlanCompareWindow : Window
         SetResourceReference(BackgroundProperty, "BackgroundDarkBrush");
 
         var unavailable = PgPlanCompareText.Unavailable(planJsonA, planJsonB);
-        var comparison = unavailable is null ? PgPlanCompare.Compare(planJsonA, planJsonB) : null;
+        var comparison = unavailable is null ? BuildComparison(planJsonA, planJsonB, durationMsA, durationMsB) : null;
         var sentence = unavailable ?? (comparison is null ? PgPlanCompareText.NotJsonSentence : PgPlanCompareText.Sentence(comparison));
 
         var status = new TextBlock { Text = sentence, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(8, 8, 8, 4), FontWeight = FontWeights.SemiBold };
@@ -68,6 +69,14 @@ internal sealed class PgPlanCompareWindow : Window
 
         Content = root;
     }
+
+    /// <summary>
+    /// #12352: the compare with each capture's duration, as the <c>compare_pg_plans</c> tool passes it. auto_explain JSON has no Execution Time,
+    /// so without the durations the JIT share rule (PGP06) is skipped for a pair the tool and the web page run it on. A null duration stays
+    /// null and the rule skips, as before.
+    /// </summary>
+    internal static PgPlanComparison? BuildComparison(string planJsonA, string planJsonB, double? durationMsA, double? durationMsB) =>
+        PgPlanCompare.Compare(planJsonA, planJsonB, durationMsA, durationMsB);
 
     /// <summary>One plan: its caption, its node grid and its findings.</summary>
     private DockPanel Side(string caption, PgPlanComparison comparison, bool sideA)
@@ -136,7 +145,8 @@ internal sealed class PgPlanCompareWindow : Window
     {
         var (a, b) = PgPlanCompareChoices.Order(first, second);
         var window = new PgPlanCompareWindow(
-            "PostgreSQL plan compare, query " + a.QueryIdText, a.PlanJson, b.PlanJson, PgPlanCompareChoices.Label(a), PgPlanCompareChoices.Label(b));
+            "PostgreSQL plan compare, query " + a.QueryIdText, a.PlanJson, b.PlanJson, PgPlanCompareChoices.Label(a), PgPlanCompareChoices.Label(b),
+            a.LatestDurationMs, b.LatestDurationMs);
         if (owner != null)
             window.Owner = owner;
         window.Show();
