@@ -116,9 +116,12 @@ def failed_test_legs(jobs):
 
 
 def failing_tests(log_text):
-    """The test names on the [FAIL] lines, in log order, once each."""
+    """The test names on the [FAIL] lines, in log order, once each. Lines end at "\\n" only and one trailing "\\r" is dropped, as in
+    ci-record.py, so a form feed or U+2028 inside a line does not split it (#12250)."""
     seen = []
-    for line in log_text.splitlines():
+    for line in log_text.split("\n"):
+        if line.endswith("\r"):
+            line = line[:-1]
         m = FAIL_LINE.match(line)
         if m:
             name = m.group("test")

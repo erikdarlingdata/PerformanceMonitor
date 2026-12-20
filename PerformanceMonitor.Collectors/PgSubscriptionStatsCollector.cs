@@ -70,12 +70,18 @@ public sealed class PgSubscriptionStatsCollector : PostgresCollectorDefinitionBa
        gated out as a typed NULL or an absent predicate, so the one statement runs on 10 and later (PgCollectorsOnOldTargetsLiveTests
        runs it on 10, 13, 14, 16, 17, 18 and 19). pg_stat_subscription_stats and its three columns are 15 and later. The apply worker is
        the row with no relid (not a sync worker) and no leader (not a parallel apply worker). A subscription with no
-       worker still has that row, with a NULL pid. subconninfo is never named. */
+       worker still has that row, with a NULL pid. subconninfo is never named.
+
+       #12280: PostgreSQL 19 split sync_error_count into sync_table_error_count (errors during the initial table copy, the
+       old column's meaning) and sync_seq_error_count (the new sequence synchronization worker), so 19 has no sync_error_count
+       and the statement failed with 42703 on every cycle. The stored sync_error_count column keeps its meaning by reading
+       sync_table_error_count on 19 and later. The sequence worker's errors are not stored: that needs a store column. */
     internal static string BuildQueryText(int postgresMajorVersion)
     {
         var applyOnly = postgresMajorVersion >= 16 ? "AND a.leader_pid IS NULL" : string.Empty;
+        var syncErrorColumn = postgresMajorVersion >= 19 ? "sync_table_error_count" : "sync_error_count";
         var errors = postgresMajorVersion >= 15
-            ? "e.apply_error_count::bigint AS apply_error_count, e.sync_error_count::bigint AS sync_error_count, (e.stats_reset AT TIME ZONE 'UTC') AS stats_reset"
+            ? $"e.apply_error_count::bigint AS apply_error_count, e.{syncErrorColumn}::bigint AS sync_error_count, (e.stats_reset AT TIME ZONE 'UTC') AS stats_reset"
             : "NULL::bigint AS apply_error_count, NULL::bigint AS sync_error_count, NULL::timestamp AS stats_reset";
         var errorsJoin = postgresMajorVersion >= 15
             ? "LEFT JOIN pg_catalog.pg_stat_subscription_stats AS e ON e.subid = s.oid"

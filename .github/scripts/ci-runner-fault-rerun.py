@@ -118,8 +118,12 @@ def gh_rerun_failed(repo: str, run_id: int) -> None:
 
 
 def log_lines(text: str) -> "list[str]":
-    """The log's lines without the byte-order mark the job log starts with and without terminal colour codes."""
-    return [ANSI.sub("", line).lstrip("﻿") for line in text.splitlines()]
+    """The log's lines without the byte-order mark the job log starts with and without terminal colour codes. Lines end at "\\n" only
+    and one trailing "\\r" is dropped, as in ci-record.py, so a form feed or U+2028 inside a line does not split it (#12250)."""
+    lines = text.split("\n")
+    if lines[-1] == "":
+        lines.pop()
+    return [ANSI.sub("", line[:-1] if line.endswith("\r") else line).lstrip("﻿") for line in lines]
 
 
 def exit_codes_of(lines: "list[str]") -> "list[str]":

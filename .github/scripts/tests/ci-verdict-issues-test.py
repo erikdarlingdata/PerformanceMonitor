@@ -113,6 +113,10 @@ check("log: a line with no timestamp still parses", vi.failing_tests(f"    {TEST
 check("log: order is the log's", vi.failing_tests(f"{TS} {TEST_B} [FAIL]\n{TS} {TEST_A} [FAIL]\n"), [TEST_B, TEST_A])
 check("log: a theory's display name keeps its arguments", vi.failing_tests(f'{TS}     Ns.Class.Method(value: "a b", n: 2) [FAIL]\n'),
       ['Ns.Class.Method(value: "a b", n: 2)'])
+# Lines end at "\n" only and one trailing "\r" is dropped, as in ci-record.py (#12250).
+check("log: a form feed or U+2028 inside a name does not split the line, and a CRLF log names the same tests",
+      (vi.failing_tests(f'{TS}     Ns.Class.Method(value: "a\u2028b") [FAIL]\n'), vi.failing_tests(f"{TS} {TEST_B} [FAIL]\r\n{TS} {TEST_A} [FAIL]\r\n")),
+      (['Ns.Class.Method(value: "a\u2028b")'], [TEST_B, TEST_A]))
 
 # --- which jobs count ------------------------------------------------------------------------------------------------
 

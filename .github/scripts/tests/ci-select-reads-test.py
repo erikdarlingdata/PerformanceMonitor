@@ -124,6 +124,25 @@ with tempfile.TemporaryDirectory() as root:
     check("scan_classes no trait", "Reads=Lite" in scanned["darling"]["PlainTests"], False)
     check("scan_classes trait darling", "Reads=Darling" in scanned["lite"]["DarlingReaderTests"], True)
 
+# --- runner log result lines: read by a string check, and the same tests are found as before (#12250) -----------------------------
+# These are boundary checks of the old rule too: a well-formed log selects what it selected before.
+RUNNER_LOG = ("xUnit.net v3 In-Process Runner v3.0\r\n"
+              "    Lite.Tests.A.Fails [FAIL]\r\n"
+              "      Lite.Tests.A.Printed [FAIL]\r\n"
+              "    Lite.Tests.B.Case(x: 1) [FAIL]\r\n"
+              "    Lite.Tests.B.Ok [PASS]\r\n"
+              "    Lite.Tests.C.NoGap[FAIL]\r\n"
+              "    Lite.Tests.D.Tab\t[FAIL]   \r\n"
+              "    [FAIL]\r\n"
+              "=== TEST EXECUTION SUMMARY ===\r\n"
+              "   Lite.Tests  Total: 5, Errors: 0, Failed: 3, Skipped: 0, Not Run: 0, Time: 1.0s\r\n")
+check("runner log: the failed tests of a well-formed log", sorted(cs.failed_tests_of_log(RUNNER_LOG)),
+      ["Lite.Tests.A.Fails", "Lite.Tests.B.Case", "Lite.Tests.D.Tab"])
+judged = [cs.judge_segment(seg) for seg in cs.runner_segments(RUNNER_LOG)]
+check("runner log: a segment's failed names, passed names and counts",
+      [(j["names"], sorted(j["passed"]), j["failed"], j["errors"]) for j in judged if j],
+      [(["Lite.Tests.A.Fails", "Lite.Tests.B.Case", "Lite.Tests.D.Tab"], ["Lite.Tests.B.Ok"], 3, 0)])
+
 if failures:
     print("\n".join(failures))
     sys.exit(1)
