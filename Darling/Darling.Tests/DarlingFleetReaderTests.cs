@@ -153,7 +153,7 @@ public sealed class DarlingFleetReaderSqlTests
         var predicate = DarlingFleetReader.SqlServerCollectedTargetSql;
 
         Assert.StartsWith("(s.engine_kind IS NULL OR ", predicate, StringComparison.Ordinal);
-        Assert.Contains("lower(btrim(s.engine_kind)) NOT IN ('" + MonitoredEngineKind.Postgres + "', '" + MonitoredEngineKind.AuroraPostgres + "')", predicate, StringComparison.Ordinal);
+        Assert.Contains("lower(btrim(s.engine_kind)) NOT IN ('" + MonitoredEngineKind.Postgres + "', '" + MonitoredEngineKind.AuroraPostgres + "', '" + MonitoredEngineKind.AzurePostgres + "')", predicate, StringComparison.Ordinal);
 
         /* Every PostgreSQL token the vocabulary has is named, and no SQL Server one. */
         foreach (var kind in MonitoredEngineKind.All)

@@ -153,7 +153,7 @@ ORDER BY sort_order, lower(name)";
     /// give the same answer about the same row.</para></summary>
     internal const string SqlServerCollectedTargetSql =
         "(s.engine_kind IS NULL OR lower(btrim(s.engine_kind)) NOT IN ('"
-        + MonitoredEngineKind.Postgres + "', '" + MonitoredEngineKind.AuroraPostgres + "'))";
+        + MonitoredEngineKind.Postgres + "', '" + MonitoredEngineKind.AuroraPostgres + "', '" + MonitoredEngineKind.AzurePostgres + "'))";
 
     /// <summary>Latest SQL + other-process CPU per server (newest ring-buffer sample). $ none.
     ///
