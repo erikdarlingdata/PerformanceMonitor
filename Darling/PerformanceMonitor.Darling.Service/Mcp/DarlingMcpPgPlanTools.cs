@@ -198,7 +198,8 @@ public sealed class DarlingMcpPgPlanTools
                 return BuildAnalysisJson(resolved.DisplayName, wantedQueryId, null, null, plan, PgPlanRules.Analyze(plan, null), "supplied");
             }
 
-            var validation = DarlingReadWindow.Validate(PlanCaptureRetentionHours, null, out var windowEnd);
+            /* Only the window end (the read clock) is wanted: the search reaches back the whole retention, past the 168 hour ceiling a caller may ask for. */
+            var validation = DarlingReadWindow.Validate(1, null, out var windowEnd);
             if (validation != null) return validation;
             var start = windowEnd.AddHours(-PlanCaptureRetentionHours);
 
