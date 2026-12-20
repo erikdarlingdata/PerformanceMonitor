@@ -884,7 +884,7 @@ public sealed class AdminServerEditBehaviourTests
         Assert.Equal("PostgreSQL", form.GetProperty("engine").GetString());
         // No auth radios, no read-only intent and no multi-subnet failover; the port is there, blank when stored as 0.
         Assert.Equal(
-            new[] { "engine", "host", "display_name", "port", "username", "password", "encrypt_mode", "trust_server_certificate", "database", "monthly_cost_usd", "aws_role_arn", "aws_remove_role", "aws_external_id", "aws_clear_external_id" },
+            new[] { "engine", "host", "display_name", "port", "username", "password", "encrypt_mode", "trust_server_certificate", "database", "monthly_cost_usd", "aws_role_arn", "aws_remove_role", "aws_external_id", "aws_clear_external_id", "azure_resource_id" },
             Strings(form.GetProperty("keys")));
         Assert.Empty(form.GetProperty("auth").EnumerateArray());
         Assert.Equal(port, form.GetProperty("values").GetProperty("port").GetString());
