@@ -8,6 +8,7 @@
 
 using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.Linq;
 using PerformanceMonitor.Alerting;
 using PerformanceMonitor.Darling.Analysis;
 using PerformanceMonitor.Darling.Service;
@@ -93,40 +94,48 @@ public sealed class PgReplicationLagAlertsTests
         Assert.Null(DarlingPostgresAlertReadAdapter.CloudWatchLagSeconds("AuroraReplicaLagMaximum", 5000));
     }
 
-    private static List<PostgresAlertEvaluator.Finding> Gate(ConcurrentDictionary<string, DarlingWorker.PgGateMemory> memory, bool breaching, bool advance = true)
+    private static readonly System.DateTime s_first = new(2026, 12, 20, 12, 0, 0, System.DateTimeKind.Utc);
+
+    private static readonly string[] s_noSubjects = [];
+
+    /// <summary>One collection through the host's gate with this alert's counts: the standby is breaching or not, at the nth collection, and the open subjects come back.</summary>
+    private static HashSet<string> Collect(ConcurrentDictionary<string, (PersistenceState State, System.DateTime? LastSampleUtc)> gate, int collection, bool breaching)
     {
-        var findings = breaching
-            ? PostgresAlertEvaluator.EvaluateReplicationLag(Read(Primary(11 * Gb, 400)))
-            : new List<PostgresAlertEvaluator.Finding>();
-        return DarlingWorker.PgGatedFindings(memory, "1|lag|", findings, advance, StandbyStalledFinding.PersistSamples, 2);
+        var subjects = breaching
+            ? PostgresAlertEvaluator.EvaluateReplicationLag(Read(Primary(11 * Gb, 400))).Select(f => f.Subject).ToHashSet()
+            : new HashSet<string>(s_noSubjects);
+        return DarlingWorker.PgGateObserve(
+            gate, "1|lag|", s_first.AddMinutes(collection), subjects,
+            PostgresAlertEvaluator.ReplicationLagBreachSamples, PostgresAlertEvaluator.ReplicationLagClearSamples);
     }
 
     [Fact]
     public void OneBreachingSampleDoesNotFire_ThreeDo_AndOneDipDoesNotClearButTwoDo()
     {
-        var memory = new ConcurrentDictionary<string, DarlingWorker.PgGateMemory>();
-        Assert.Empty(Gate(memory, true));
-        Assert.Empty(Gate(memory, true));
-        /* The same capture seen again is not a collection. */
-        Assert.Empty(Gate(memory, true, advance: false));
-        Assert.Single(Gate(memory, true));
+        Assert.Equal(StandbyStalledFinding.PersistSamples, PostgresAlertEvaluator.ReplicationLagBreachSamples);
+        var gate = new ConcurrentDictionary<string, (PersistenceState State, System.DateTime? LastSampleUtc)>();
+        Assert.Empty(Collect(gate, 1, true));
+        Assert.Empty(Collect(gate, 2, true));
+        /* The same collection seen again is not another one. */
+        Assert.Empty(Collect(gate, 2, true));
+        Assert.Single(Collect(gate, 3, true));
 
-        /* One dip leaves the alert standing, with its text. */
-        Assert.Single(Gate(memory, false));
-        Assert.Single(Gate(memory, true));
-        Assert.Single(Gate(memory, false));
-        /* The second dip in a row resolves it. */
-        Assert.Empty(Gate(memory, false));
-        Assert.Empty(memory);
+        /* One dip leaves the alert open. */
+        Assert.Single(Collect(gate, 4, false));
+        Assert.Single(Collect(gate, 5, true));
+        Assert.Single(Collect(gate, 6, false));
+        /* The second dip in a row closes it. */
+        Assert.Empty(Collect(gate, 7, false));
+        Assert.Empty(gate);
     }
 
     [Fact]
     public void ABreachThatNeverReachesThreeInARow_LeavesNothingBehind()
     {
-        var memory = new ConcurrentDictionary<string, DarlingWorker.PgGateMemory>();
-        Assert.Empty(Gate(memory, true));
-        Assert.Empty(Gate(memory, true));
-        Assert.Empty(Gate(memory, false));
-        Assert.Empty(memory);
+        var gate = new ConcurrentDictionary<string, (PersistenceState State, System.DateTime? LastSampleUtc)>();
+        Assert.Empty(Collect(gate, 1, true));
+        Assert.Empty(Collect(gate, 2, true));
+        Assert.Empty(Collect(gate, 3, false));
+        Assert.Empty(gate);
     }
 }
