@@ -28,7 +28,7 @@ public static class DarlingPgWraparoundTablesReader
         DateTime CapturedAt);
 
     /* The newest capture is one indexed max over the server and the window, taken without the database filter so a named database is judged against the same run.
-       The sort is the older of the two counters, because either one stops writes. $1 server_id, $2 window start, $3 window end, $4 database name or NULL for all. */
+       The sort is the older of the two raw ages (both counters wrap at 2^31, which pct_toward_wraparound is measured against), so the first row is the nearest wall. It is not the relation the alert for one counter names: the tool marks each database's oldest relation per counter itself (holds_floor_of), over every row this read returns. $1 server_id, $2 window start, $3 window end, $4 database name or NULL for all. */
     public const string RowsSql = """
         SELECT database_name, schema_name, relation_name, relkind, owner_schema, owner_table,
                xid_age, multixid_age, relpages, is_temp, collection_time
