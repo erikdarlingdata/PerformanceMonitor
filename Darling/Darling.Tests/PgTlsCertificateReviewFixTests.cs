@@ -39,6 +39,7 @@ namespace Darling.Tests;
 /// server that stopped offering TLS stops showing its certificate, a failed write warns (once an hour), a certificate that starts in the future grades
 /// critical, the daily probe of a server whose connection verifies the certificate, and the finding's way to the alert sender.
 /// </summary>
+/* #1776 own-store: the live tests mint their own scratch database through ScratchPostgres. */
 [Collection("timing")]
 public sealed class PgTlsCertificateReviewFixTests
 {
