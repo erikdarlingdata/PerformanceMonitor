@@ -2911,6 +2911,56 @@ public sealed partial class DarlingWorker
         }
     }
 
+    /* #12274: the replication lag alert's gate memory (per server|metric|subject) and the newest collector instant each server's gate has counted. In memory, as the standing set is. */
+    private readonly ConcurrentDictionary<string, PgGateMemory> _pgGateMemory = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, DateTime> _pgGateLastSample = new(StringComparer.Ordinal);
+
+    /// <summary>#12274: one subject's gate state and its newest finding, so a finding that sits through a dip under <see cref="AlertPersistenceGate"/> still has its text to show.</summary>
+    internal sealed record PgGateMemory(PersistenceState State, PostgresAlertEvaluator.Finding? Last);
+
+    /// <summary>
+    /// #12274: the findings that count after <see cref="AlertPersistenceGate"/>: a subject pages once its finding has stood on <paramref name="breachSamples"/> consecutive collections, and a
+    /// standing subject clears only after <paramref name="clearSamples"/> consecutive collections without one, so one breaching sample does not page and one dip does not clear.
+    /// <paramref name="advance"/> is false when the read saw no new collection: the memory is read, not counted. A read that did not answer never reaches here, so a stale sample freezes the gate too.
+    /// </summary>
+    internal static List<PostgresAlertEvaluator.Finding> PgGatedFindings(
+        ConcurrentDictionary<string, PgGateMemory> memory, string prefix, IReadOnlyList<PostgresAlertEvaluator.Finding> findings,
+        bool advance, int breachSamples, int clearSamples)
+    {
+        var now = findings.ToDictionary(f => f.Subject, StringComparer.Ordinal);
+        var subjects = memory.Keys.Where(k => k.StartsWith(prefix, StringComparison.Ordinal)).Select(k => k[prefix.Length..])
+            .Union(now.Keys, StringComparer.Ordinal).ToList();
+        var result = new List<PostgresAlertEvaluator.Finding>();
+        foreach (var subject in subjects)
+        {
+            var key = prefix + subject;
+            var prior = memory.TryGetValue(key, out var held) ? held : new PgGateMemory(PersistenceState.Initial, null);
+            now.TryGetValue(subject, out var current);
+            var state = prior.State;
+            if (advance)
+            {
+                state = AlertPersistenceGate.Evaluate(state, current is not null, breachSamples, clearSamples).State;
+            }
+
+            var last = current ?? prior.Last;
+            if (!state.Firing && state.ConsecutiveBreaches == 0)
+            {
+                memory.TryRemove(key, out _);
+            }
+            else
+            {
+                memory[key] = new PgGateMemory(state, last);
+            }
+
+            if (state.Firing && last is not null)
+            {
+                result.Add(last);
+            }
+        }
+
+        return result;
+    }
+
     /// <summary>#12274: what one standing-alert family's read came back with: whether it answered, the capture time it was judged on, and the findings it produced.</summary>
     internal sealed record PgStandingRead(PostgresReadStatus Status, DateTime? NewestSampleUtc, IReadOnlyList<PostgresAlertEvaluator.Finding> Findings);
 
@@ -2979,7 +3029,23 @@ public sealed partial class DarlingWorker
                 var collectorMinutes = CollectorScheduleDefaults.EffectiveRecurringIntervalMinutes(
                     StoreConfigProvider.ResolveSchedule("pg_replication_stats", runtime.ServerId, _scheduleOverrides).FrequencyMinutes);
                 var read = await adapter.GetReplicationLagAsync(runtime.ServerId, collectorMinutes, cancellationToken);
-                return new PgStandingRead(read.Status, read.NewestSampleUtc, PostgresAlertEvaluator.EvaluateReplicationLag(read));
+                if (read.Status != PostgresReadStatus.Ok)
+                {
+                    return new PgStandingRead(read.Status, read.NewestSampleUtc, []);
+                }
+
+                /* One gate observation per new collector instant, so a sweep that finds the same capture again counts nothing. */
+                var stampKey = string.Create(CultureInfo.InvariantCulture, $"{snapshot.ServerKey}|{PostgresAlertEvaluator.ReplicationLagMetric}");
+                var advance = read.NewestSampleUtc is { } stamp && (!_pgGateLastSample.TryGetValue(stampKey, out var seen) || stamp > seen);
+                if (advance)
+                {
+                    _pgGateLastSample[stampKey] = read.NewestSampleUtc!.Value;
+                }
+
+                var gated = PgGatedFindings(
+                    _pgGateMemory, stampKey + "|", PostgresAlertEvaluator.EvaluateReplicationLag(read), advance,
+                    StandbyStalledFinding.PersistSamples, AlertEngine.CpuClearSamples);
+                return new PgStandingRead(read.Status, read.NewestSampleUtc, gated);
             },
             cancellationToken);
     }
@@ -3077,7 +3143,7 @@ public sealed partial class DarlingWorker
         {
             _logger.LogError(ex, "[{Server}] {Label} alert evaluation failed after {ElapsedMs} ms: {Message}",
                 runtime.Config.DisplayName, alertReadName, readClock.ElapsedMilliseconds, ex.Message);
-            _readFailures.RecordReadFailure(snapshot.ServerKey, alertReadName, readClock.ElapsedMilliseconds);
+            _readFailures.RecordReadFailure(snapshot.ServerKey, "PostgreSQL connection and idle in transaction alert read", readClock.ElapsedMilliseconds);
         }
     }
 

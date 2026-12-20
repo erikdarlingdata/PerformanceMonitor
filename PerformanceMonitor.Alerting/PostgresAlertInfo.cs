@@ -411,8 +411,8 @@ public sealed record PostgresIdleInTransactionRead(
     IReadOnlyList<PostgresIdleInTransactionHolder> Holders);
 
 /// <summary>
-/// #12274: one standby's lag as the alert judges it. <see cref="Bytes"/> and <see cref="Seconds"/> are what held on every one of the newest samples (the minimum across them,
-/// the consecutive-sample rule of the <c>PG_STANDBY_STALLED</c> fact), so the alert never fires off one sample that caught a few bytes of in-flight WAL.
+/// #12274: one standby's lag as the alert judges it. <see cref="Bytes"/> and <see cref="Seconds"/> are the newest sample's. The host counts consecutive samples through <c>AlertPersistenceGate</c>
+/// (the consecutive-sample rule of the <c>PG_STANDBY_STALLED</c> fact), so one sample that caught a few bytes of in-flight WAL does not page.
 /// </summary>
 /// <param name="Standby">The standby: its <c>application_name</c> (with the client address when set) on a primary, the replica's instance id from CloudWatch, or the monitored standby's own name.</param>
 /// <param name="Bytes">WAL bytes behind, or null when the source has no byte figure. A row with no bytes never fires: age alone is what an idle primary produces.</param>

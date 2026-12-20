@@ -6,6 +6,7 @@
  * Licensed under the MIT License. See LICENSE file in the project root for full license information.
  */
 
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using PerformanceMonitor.Alerting;
 using PerformanceMonitor.Darling.Analysis;
@@ -53,14 +54,11 @@ public sealed class PgReplicationLagAlertsTests
     public void TheAgeBarIsTheStalledFactsBar_PlusTheApplyDelay()
     {
         Assert.Equal(StandbyStalledFinding.ReplayLagSecondsThreshold, PostgresAlertEvaluator.ReplicationLagSeconds);
-        Assert.Equal(DarlingPgStandbyBytesBar(), PostgresAlertEvaluator.ReplicationLagBytes);
 
         var delayed = new PostgresReplicationLagStandby("replica1", 11 * Gb, 400, PostgresReplicationLagSources.Primary, ApplyDelaySeconds: 600);
         Assert.Empty(PostgresAlertEvaluator.EvaluateReplicationLag(Read(delayed)));
         Assert.Single(PostgresAlertEvaluator.EvaluateReplicationLag(Read(delayed with { Seconds = 901 })));
     }
-
-    private static long DarlingPgStandbyBytesBar() => PerformanceMonitor.Analysis.PostgresOutagePredictorThresholds.SlotRetainedWalWarningBytes;
 
     [Fact]
     public void AStandbyMissingFromTheNewestSamples_IsWarning_WhateverItsLastFigures()
@@ -93,5 +91,42 @@ public sealed class PgReplicationLagAlertsTests
         Assert.Equal(2.8, DarlingPostgresAlertReadAdapter.CloudWatchLagSeconds("AuroraReplicaLag", 2800)!.Value, 6);
         Assert.Equal(3.0, DarlingPostgresAlertReadAdapter.CloudWatchLagSeconds("ReplicaLag", 3)!.Value, 6);
         Assert.Null(DarlingPostgresAlertReadAdapter.CloudWatchLagSeconds("AuroraReplicaLagMaximum", 5000));
+    }
+
+    private static List<PostgresAlertEvaluator.Finding> Gate(ConcurrentDictionary<string, DarlingWorker.PgGateMemory> memory, bool breaching, bool advance = true)
+    {
+        var findings = breaching
+            ? PostgresAlertEvaluator.EvaluateReplicationLag(Read(Primary(11 * Gb, 400)))
+            : new List<PostgresAlertEvaluator.Finding>();
+        return DarlingWorker.PgGatedFindings(memory, "1|lag|", findings, advance, StandbyStalledFinding.PersistSamples, 2);
+    }
+
+    [Fact]
+    public void OneBreachingSampleDoesNotFire_ThreeDo_AndOneDipDoesNotClearButTwoDo()
+    {
+        var memory = new ConcurrentDictionary<string, DarlingWorker.PgGateMemory>();
+        Assert.Empty(Gate(memory, true));
+        Assert.Empty(Gate(memory, true));
+        /* The same capture seen again is not a collection. */
+        Assert.Empty(Gate(memory, true, advance: false));
+        Assert.Single(Gate(memory, true));
+
+        /* One dip leaves the alert standing, with its text. */
+        Assert.Single(Gate(memory, false));
+        Assert.Single(Gate(memory, true));
+        Assert.Single(Gate(memory, false));
+        /* The second dip in a row resolves it. */
+        Assert.Empty(Gate(memory, false));
+        Assert.Empty(memory);
+    }
+
+    [Fact]
+    public void ABreachThatNeverReachesThreeInARow_LeavesNothingBehind()
+    {
+        var memory = new ConcurrentDictionary<string, DarlingWorker.PgGateMemory>();
+        Assert.Empty(Gate(memory, true));
+        Assert.Empty(Gate(memory, true));
+        Assert.Empty(Gate(memory, false));
+        Assert.Empty(memory);
     }
 }

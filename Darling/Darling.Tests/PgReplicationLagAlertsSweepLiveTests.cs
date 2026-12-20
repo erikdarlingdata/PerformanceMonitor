@@ -59,6 +59,14 @@ INSERT INTO pg_replication_stats (collection_id, collection_time, server_id, ser
 VALUES ($1, $2, $3, $4, 'replica1', '10.0.0.2', 'streaming', 'async', 0, $5, $5, $5, $5, $6, $6, $6, $2)",
                 CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(at), ServerId, ServerName, bytesBehind, lagMs);
 
+        /// <summary>One collection: the collector's clock and the standby's sample at the same instant, then one sweep.</summary>
+        public async Task ObserveAsync(DateTime at, long bytesBehind, double lagMs)
+        {
+            await ClockAsync(at);
+            await StandbyAsync(at, bytesBehind, lagMs);
+            await Sweep();
+        }
+
         public async Task<int> RowsAsync(string metricOrTitle)
         {
             await using var command = Source.CreateCommand("SELECT count(*) FROM config_alert_log WHERE server_id = $1 AND metric_name = $2");
@@ -124,31 +132,31 @@ VALUES ($1, $2, $3, $4, 'replica1', '10.0.0.2', 'streaming', 'async', 0, $5, $5,
     private const string Subject = "replica1 (10.0.0.2)";
 
     [Fact]
-    public async Task Lag_PagesWhenBytesAndAgeHeldOnTheNewestSamples_AndClearsOnceTheyDoNot()
+    public async Task Lag_PagesOnTheThirdBreachingCollection_ASingleDipDoesNotClear_AndTwoDoes()
     {
         await RunAsync(async h =>
         {
             var now = DarlingMcpTestData.TruncateToSeconds(DateTime.UtcNow);
-            for (var minutes = 5; minutes >= 1; minutes--)
-            {
-                await h.ClockAsync(now.AddMinutes(-minutes));
-            }
 
-            /* Three samples, each 12 GB behind with a 400 second replay age. */
-            await h.StandbyAsync(now.AddMinutes(-3), 12 * Gb, 400_000);
-            await h.StandbyAsync(now.AddMinutes(-2), 12 * Gb, 400_000);
-            await h.StandbyAsync(now.AddMinutes(-1), 12 * Gb, 400_000);
+            /* 12 GB behind with a 400 second replay age: one and two collections page nothing, the third pages once. */
+            await h.ObserveAsync(now.AddMinutes(-6), 12 * Gb, 400_000);
+            await h.ObserveAsync(now.AddMinutes(-5), 12 * Gb, 400_000);
+            Assert.Equal(0, await h.RowsAsync(PostgresAlertEvaluator.ReplicationLagMetric));
+            await h.ObserveAsync(now.AddMinutes(-4), 12 * Gb, 400_000);
+            Assert.Equal(1, await h.RowsAsync(PostgresAlertEvaluator.ReplicationLagMetric));
+
+            /* Sweeping the same capture again counts nothing and pages nothing. */
             await h.Sweep();
             Assert.Equal(1, await h.RowsAsync(PostgresAlertEvaluator.ReplicationLagMetric));
 
-            /* Inside the cooldown the same level pages no second time. */
-            await h.Sweep();
-            Assert.Equal(1, await h.RowsAsync(PostgresAlertEvaluator.ReplicationLagMetric));
+            /* The standby catches up for one collection, then falls behind again: no cleared notice. */
+            await h.ObserveAsync(now.AddMinutes(-3), 0, 0);
+            await h.ObserveAsync(now.AddMinutes(-2), 12 * Gb, 400_000);
+            Assert.Equal(0, await h.RowsAsync(PostgresAlertEvaluator.ReplicationLagClearedTitle));
 
-            /* The standby catches up: the newest of the last three has nothing behind, so the condition no longer holds on every sample. One cleared notice. */
-            await h.ClockAsync(now);
-            await h.StandbyAsync(now, 0, 0);
-            await h.Sweep();
+            /* Two collections caught up in a row: one cleared notice. */
+            await h.ObserveAsync(now.AddMinutes(-1), 0, 0);
+            await h.ObserveAsync(now, 0, 0);
             await h.Sweep();
             Assert.Equal(1, await h.RowsAsync(PostgresAlertEvaluator.ReplicationLagClearedTitle));
         });
@@ -160,58 +168,63 @@ VALUES ($1, $2, $3, $4, 'replica1', '10.0.0.2', 'streaming', 'async', 0, $5, $5,
         await RunAsync(async h =>
         {
             var now = DarlingMcpTestData.TruncateToSeconds(DateTime.UtcNow);
-            await h.ClockAsync(now.AddMinutes(-1));
-            /* Two quiet samples then one spike: the stalled rule needs the condition on all three. */
-            await h.StandbyAsync(now.AddMinutes(-3), 0, 1_000);
-            await h.StandbyAsync(now.AddMinutes(-2), 0, 1_000);
-            await h.StandbyAsync(now.AddMinutes(-1), 12 * Gb, 400_000);
-            await h.Sweep();
-            Assert.Equal(0, await h.RowsAsync(PostgresAlertEvaluator.ReplicationLagMetric));
-
-            /* An idle primary: nothing behind, a replay age of two hours, on every sample. */
-            await h.StandbyAsync(now.AddMinutes(-3).AddSeconds(1), 0, 7_200_000);
-            await h.StandbyAsync(now.AddMinutes(-2).AddSeconds(1), 0, 7_200_000);
-            await h.StandbyAsync(now.AddSeconds(-30), 0, 7_200_000);
-            await h.Sweep();
+            /* A spike, a return to quiet, a spike: never three in a row. */
+            await h.ObserveAsync(now.AddMinutes(-9), 12 * Gb, 400_000);
+            await h.ObserveAsync(now.AddMinutes(-8), 0, 1_000);
+            await h.ObserveAsync(now.AddMinutes(-7), 12 * Gb, 400_000);
+            await h.ObserveAsync(now.AddMinutes(-6), 0, 1_000);
+            /* An idle primary: nothing behind, a replay age of two hours, on every collection. */
+            await h.ObserveAsync(now.AddMinutes(-5), 0, 7_200_000);
+            await h.ObserveAsync(now.AddMinutes(-4), 0, 7_200_000);
+            await h.ObserveAsync(now.AddMinutes(-3), 0, 7_200_000);
+            await h.ObserveAsync(now.AddMinutes(-2), 0, 7_200_000);
             Assert.Equal(0, await h.RowsAsync(PostgresAlertEvaluator.ReplicationLagMetric));
         });
     }
 
     [Fact]
-    public async Task Lag_AStandbyMissingFromTheNewestSamples_PagesAWarning()
+    public async Task Lag_AStandbyMissingFromTheNewestSamples_PagesAWarning_OnTheThirdCollection_AndClearsWhenItIsBack()
     {
         await RunAsync(async h =>
         {
             var now = DarlingMcpTestData.TruncateToSeconds(DateTime.UtcNow);
-            for (var minutes = 12; minutes >= 1; minutes--)
-            {
-                await h.ClockAsync(now.AddMinutes(-minutes));
-            }
-
-            /* The standby streamed until ten minutes ago and has no row since, while the collector kept running. */
+            /* The standby streamed until twelve minutes ago and has no row since, while the collector kept running. */
+            await h.StandbyAsync(now.AddMinutes(-14), 0, 1_000);
+            await h.StandbyAsync(now.AddMinutes(-13), 0, 1_000);
             await h.StandbyAsync(now.AddMinutes(-12), 0, 1_000);
-            await h.StandbyAsync(now.AddMinutes(-11), 0, 1_000);
-            await h.StandbyAsync(now.AddMinutes(-10), 0, 1_000);
+            await h.ClockAsync(now.AddMinutes(-9));
+            await h.Sweep();
+            await h.ClockAsync(now.AddMinutes(-8));
+            await h.Sweep();
+            Assert.Equal(0, await h.RowsAsync(PostgresAlertEvaluator.ReplicationLagMetric));
+            await h.ClockAsync(now.AddMinutes(-7));
             await h.Sweep();
             Assert.Equal(1, await h.RowsAsync(PostgresAlertEvaluator.ReplicationLagMetric));
+
+            /* It reconnects and stays: two collections with a row, then the cleared notice. */
+            await h.ObserveAsync(now.AddMinutes(-2), 0, 1_000);
+            await h.ObserveAsync(now.AddMinutes(-1), 0, 1_000);
+            Assert.Equal(1, await h.RowsAsync(PostgresAlertEvaluator.ReplicationLagClearedTitle));
         });
     }
 
     [Fact]
-    public async Task Lag_ACollectorClockTooOldToJudge_FreezesAStandingAlert()
+    public async Task Lag_ACollectorRunWithNoStandbyRows_ClearsAStandingAlert_AndATooOldClockFreezesIt()
     {
         await RunAsync(async h =>
         {
             var now = DarlingMcpTestData.TruncateToSeconds(DateTime.UtcNow);
-            /* The newest collector instant is two hours old, past the freshness window: the read has no answer, and the standby's missing rows prove nothing. */
+            /* The collector clock is two hours old, past the freshness window: the read has no answer, and nothing clears. */
             await h.ClockAsync(now.AddHours(-2));
-            await h.StandbyAsync(now.AddHours(-2), 0, 1_000);
             h.MarkStanding(PostgresAlertEvaluator.ReplicationLagMetric, Subject);
-
             await h.Sweep();
-
             Assert.Equal(0, await h.RowsAsync(PostgresAlertEvaluator.ReplicationLagClearedTitle));
             Assert.Equal(0, await h.RowsAsync(PostgresAlertEvaluator.ReplicationLagMetric));
+
+            /* A fresh collector run that stored no standby row at all (a table that stores nothing when nothing is wrong) is an answer: the standing alert clears. */
+            await h.ClockAsync(now.AddMinutes(-1));
+            await h.Sweep();
+            Assert.Equal(1, await h.RowsAsync(PostgresAlertEvaluator.ReplicationLagClearedTitle));
         });
     }
 }

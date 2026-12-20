@@ -930,10 +930,10 @@ public sealed class DarlingPostgresAlertReadAdapter : IPostgresAlertReadAdapter
 
     /// <summary>
     /// #12274: each standby the primary stored in the lookback ($2, naive UTC), against the collector's clock: the newest <c>pg_database_stats</c> instant inside the freshness floor ($3).
-    /// <c>min_bytes</c> and <c>min_lag_ms</c> are the smallest value across the standby's newest $5 samples, and NULL unless all $5 exist and all carry the figure, so a condition counts only when it
-    /// held on every one of them (the <c>PG_STANDBY_STALLED</c> rule). <c>missing</c> is the fact's <c>standby_gone</c> rule: the standby's last row is older than twice the collector cadence
+    /// <c>bytes</c> and <c>lag_ms</c> are the standby's newest sample. The consecutive-sample rule of <c>PG_STANDBY_STALLED</c> is the host's, through <c>AlertPersistenceGate</c>,
+    /// one observation per new capture. <c>missing</c> is the fact's <c>standby_gone</c> rule: the standby's last row is older than twice the collector cadence
     /// ($4 minutes, at least 2 minutes) before that clock. The clock is another table's, because when the only standby is the one that left, <c>pg_replication_stats</c> has no newer row to measure from.
-    /// <c>$1</c> is the server id. One row with only the clock when no standby was stored.
+    /// <c>$1</c> is the server id. One row with only the clock when no standby was stored: the collector ran and found no standby, an answered read that clears a standing alert.
     /// </summary>
     internal const string ReplicationLagSql = """
         WITH clock AS (
@@ -952,10 +952,8 @@ public sealed class DarlingPostgresAlertReadAdapter : IPostgresAlertReadAdapter
         agg AS (
             SELECT application_name, client_addr,
                    max(collection_time) AS last_seen,
-                   CASE WHEN count(replay_bytes_behind) FILTER (WHERE rn <= $5) = $5
-                        THEN min(replay_bytes_behind) FILTER (WHERE rn <= $5) END AS min_bytes,
-                   CASE WHEN count(replay_lag_ms) FILTER (WHERE rn <= $5) = $5
-                        THEN min(replay_lag_ms) FILTER (WHERE rn <= $5) END AS min_lag_ms
+                   max(replay_bytes_behind) FILTER (WHERE rn = 1) AS bytes,
+                   max(replay_lag_ms) FILTER (WHERE rn = 1) AS lag_ms
             FROM ranked
             GROUP BY application_name, client_addr
         )
@@ -963,8 +961,8 @@ public sealed class DarlingPostgresAlertReadAdapter : IPostgresAlertReadAdapter
             c.newest,
             a.application_name,
             a.client_addr,
-            a.min_bytes,
-            a.min_lag_ms,
+            a.bytes,
+            a.lag_ms,
             coalesce(a.last_seen < c.newest - greatest(make_interval(mins => $4::int * 2), INTERVAL '2 minutes'), FALSE) AS missing
         FROM clock AS c
         LEFT JOIN agg AS a
@@ -999,7 +997,6 @@ public sealed class DarlingPostgresAlertReadAdapter : IPostgresAlertReadAdapter
             command.Parameters.AddWithValue(DateTime.SpecifyKind(now - ReplicationKnownLookback, DateTimeKind.Unspecified));
             command.Parameters.AddWithValue(DateTime.SpecifyKind(now - DarlingPgInstanceReader.ConnectionsFreshness, DateTimeKind.Unspecified));
             command.Parameters.AddWithValue(collectorMinutes);
-            command.Parameters.AddWithValue(DarlingPgStandbyStatsReader.RecentSamples);
             await using var reader = await command.ExecuteReaderAsync(cancellationToken);
             newest = null;
             while (await reader.ReadAsync(cancellationToken))
@@ -1045,12 +1042,13 @@ public sealed class DarlingPostgresAlertReadAdapter : IPostgresAlertReadAdapter
         /* The monitored server's own state when it is a standby: the stalled fact's lag rule, applied to its newest samples. */
         var standbyRow = await DarlingPgStandbyStatsReader.GetPgStandbyStatsAsync(
             _postgres, serverId, now - TimeSpan.FromMinutes(StandbyStalledFinding.FreshMinutes), now, cancellationToken);
-        if (standbyRow is not null && StandbyStalledFinding.Decide(standbyRow.Recent) is { ReplayLagging: true })
+        if (standbyRow is not null
+            && StandbyStalledFinding.Decide(standbyRow.ReceiverStatus, standbyRow.ReplayPauseState, standbyRow.ReplayLagBytes, standbyRow.ReplayLagSeconds, standbyRow.ApplyDelaySeconds) is { ReplayLagging: true })
         {
             standbys.Add(new PostgresReplicationLagStandby(
                 "this standby",
-                standbyRow.Recent.Min(r => r.ReplayLagBytes),
-                standbyRow.Recent.Min(r => r.ReplayLagSeconds),
+                standbyRow.ReplayLagBytes,
+                standbyRow.ReplayLagSeconds,
                 PostgresReplicationLagSources.Standby,
                 ApplyDelaySeconds: standbyRow.ApplyDelaySeconds ?? 0));
         }
