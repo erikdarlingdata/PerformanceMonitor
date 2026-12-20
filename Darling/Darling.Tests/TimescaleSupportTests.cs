@@ -2734,7 +2734,7 @@ LIMIT 1", connection))
         var heaviestMinute = TimescaleSupport.RefreshPhaseMinutesFor(TimescaleSupport.HeaviestHourlyRefreshView);
 
         Assert.Equal(
-            new[] { 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58 },
+            new[] { 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58 },
             TimescaleSupport.CompressionPhaseMinutes.ToArray());
         Assert.Equal(TimescaleSupport.CompressionPhaseBandMinutes, TimescaleSupport.CompressionPhaseMinutes.Count);
 
@@ -3084,7 +3084,8 @@ LIMIT 1", connection))
            two numbers, by almost nothing, so the ordering argument is nearly gone and the coupling is the
            load-bearing one. The next light member would reverse it, and this assertion is where that shows. */
         /* #10226: 1,020 - 896 = 124 s at the 1,260 s window. */
-        Assert.Equal(124, alternative - ceiling);
+        /* #12342: 960 - 896 = 64 s at the 1,200 s window. */
+        Assert.Equal(64, alternative - ceiling);
 
         /* The chosen line still clears the ceiling; the alternative would too. Stated as the verdicts the
            classifier produces where it can be (the ceiling against the shipped line) and as the inequality
@@ -3099,7 +3100,8 @@ LIMIT 1", connection))
             $"the chosen {TimescaleSupport.RefreshSlotWarningSeconds} s line no longer sits above the "
             + $"{ceiling} s recorded ceiling");
         /* #10226: 1,050 - 1,020 = 30 s at the 1,260 s window. */
-        Assert.Equal(30, TimescaleSupport.RefreshSlotWarningSeconds - alternative);
+        /* #12342: 1,000 - 960 = 40 s at the 1,200 s window. */
+        Assert.Equal(40, TimescaleSupport.RefreshSlotWarningSeconds - alternative);
 
         /* THE COUPLING, as the derivations rather than as prose. The alternative is the slot less one guard
            band, so it moves with the light class's declared width; the chosen line tracks only the window.
@@ -3492,7 +3494,8 @@ LIMIT 1", connection))
             + "collapsed to a coincidence again — re-read #3174 and Q12 rather than editing this assertion");
         /* #5329: 950 - 900 = 50 s (was 150 s at the 1,260 s window). */
         /* #10226: the freeze takes the window back to 1,260 s, so 1,050 - 900 = 150 s. */
-        Assert.Equal(150, TimescaleSupport.RefreshSlotWarningSeconds - (hourlyCadenceSeconds * ShippedWarnPercent / 100));
+        /* #12342: the line is 1,000 s, so 1,000 - 900 = 100 s. */
+        Assert.Equal(100, TimescaleSupport.RefreshSlotWarningSeconds - (hourlyCadenceSeconds * ShippedWarnPercent / 100));
         Assert.True(
             hourlyCadenceSeconds * ShippedWarnPercent / 100 <= TimescaleSupport.RefreshSlotWarningSeconds
             && TimescaleSupport.RefreshSlotWarningSeconds < TimescaleSupport.RefreshPhaseSlotSeconds,

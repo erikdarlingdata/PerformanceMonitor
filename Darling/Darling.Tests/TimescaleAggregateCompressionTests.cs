@@ -280,7 +280,8 @@ public sealed class TimescaleAggregateCompressionTests
         Assert.Equal(
             TimescaleSupport.MinutesInHourlyCadence - HourlyRefreshLineage.HierarchicalPairs().Count - minute,
             TimescaleSupport.CompressionMinuteClearanceMinutes(minute));
-        Assert.Equal(25, TimescaleSupport.CompressionMinuteClearanceMinutes(minute));
+        /* #12342: 60 - 1 - 33 = 26 from the daily band's minute (:33) to the tail refresh. */
+        Assert.Equal(26, TimescaleSupport.CompressionMinuteClearanceMinutes(minute));
 
         /* THE HOURS: one per aggregate in registry order from hour 1, distinct, never the midnight hour, all
            inside the day. Asserted as identities against the registry so a new aggregate is placed without
