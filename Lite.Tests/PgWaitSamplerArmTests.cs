@@ -754,7 +754,11 @@ public sealed class PgWaitSamplerArmTests
     public void StateKeysDeclareEveryPiece_SoTheHostLoadsAndPersistsThem()
     {
         Assert.Equal(
-            new[] { PgWaitSamplingCollector.InstrumentStateKey, PgWaitSamplingCollector.TallyStateKey, PgWaitSamplingCollector.SamplerFullAtStateKey },
+            new[]
+            {
+                PgWaitSamplingCollector.InstrumentStateKey, PgWaitSamplingCollector.TallyStateKey, PgWaitSamplingCollector.SamplerFullAtStateKey,
+                PgWaitSamplingCollector.ExtensionWrittenStateKey, PgWaitSamplingCollector.ExtensionFullAtStateKey,
+            },
             PgWaitSamplingCollector.Instance.StateKeys);
     }
 

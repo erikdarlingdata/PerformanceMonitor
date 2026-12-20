@@ -72,8 +72,9 @@ namespace PerformanceMonitor.Collectors;
 /// itself — <see cref="SamplerSnapshotsPerCycle"/> one-second snapshots per cycle, run as ONE multi-statement
 /// command so the whole window is one collection and one <c>collection_log</c> row — and accumulates the
 /// tallies across cycles in its own per-server state (<see cref="TallyStateKey"/>) so the rows it writes are
-/// CUMULATIVE like the extension's. Unlike the extension arm, the sampler writes a series only when its window moved it,
-/// the whole tally once an hour (<see cref="SamplerFullAtStateKey"/>) and one heartbeat row when nothing moved (#12233). Which arm ran is
+/// CUMULATIVE like the extension's. Both arms write a series only when its count moved (#12233, #12234): the sampler when its window
+/// moved it, the extension arm when the profile's count differs from the one it last wrote (<see cref="ExtensionWrittenStateKey"/>). Each
+/// writes the whole profile once an hour (<see cref="SamplerFullAtStateKey"/>, <see cref="ExtensionFullAtStateKey"/>) and one heartbeat row when nothing moved. Which arm ran is
 /// recorded beside the tally (<see cref="InstrumentStateKey"/>, a <see cref="PgWaitInstrument"/> token) so
 /// every read can disclose the grain it is serving. It is the same shape as <c>cpu_utilization</c>'s
 /// Azure-vs-ring-buffer fork and <c>pg_statement_stats</c>' Aurora-vs-vanilla one: a target-aware definition,
@@ -205,6 +206,15 @@ public sealed class PgWaitSamplingCollector : PostgresCollectorDefinitionBase<Pg
     /// <summary>Minutes after which the sampler arm writes every key of its tally again (#12233). Between full captures a
     /// capture writes only the series its window moved, so a series that stays flat still has a row at least this often.</summary>
     public const int SamplerFullCaptureMinutes = 60;
+
+    /// <summary>The state key holding the count the extension arm last wrote for each series (#12234), in the tally's line format and
+    /// capped at <see cref="SamplerTallyCap"/> keys. A capture writes a series whose count differs from it, or that it does not hold.
+    /// The sampler arm clears it each cycle it runs, so an arm switch never differences against a stale record.</summary>
+    public const string ExtensionWrittenStateKey = "extension_written";
+
+    /// <summary>The state key holding the time of the extension arm's last whole-profile capture (#12234), round-trip UTC text.
+    /// Set only by a capture that wrote the whole profile, and saved with <see cref="ExtensionWrittenStateKey"/> once the rows are written.</summary>
+    public const string ExtensionFullAtStateKey = "extension_full_at";
 
     /// <summary>One-second snapshots per cycle on the sampler arm — the window is this many seconds. See the
     /// type header for why thirty and not the whole cycle.</summary>
@@ -452,7 +462,10 @@ LIMIT " + SamplerTallyCap;
     /// before the cycle and persists them after — the #1962 mechanism for state a MAX() over the table cannot
     /// recover, which a tally the table only holds as its LAST written value is.
     /// </summary>
-    public override IReadOnlyList<string> StateKeys { get; } = new[] { InstrumentStateKey, TallyStateKey, SamplerFullAtStateKey };
+    public override IReadOnlyList<string> StateKeys { get; } = new[]
+    {
+        InstrumentStateKey, TallyStateKey, SamplerFullAtStateKey, ExtensionWrittenStateKey, ExtensionFullAtStateKey,
+    };
 
     /// <summary><c>pg_stat_activity.query_id</c> arrived in PostgreSQL 14. 0 is "unknown", which every gate
     /// here reads as newest.</summary>
@@ -509,11 +522,11 @@ LIMIT " + SamplerTallyCap;
            ParseTally reads as "start over", so the fallback starts at zero and the read reports the reset. */
         context.PendingState[TallyStateKey] = string.Empty;
 
-        var rows = new List<Row>();
+        var profile = new List<Row>();
 
         while (await reader.ReadAsync(cancellationToken))
         {
-            rows.Add(new Row(
+            profile.Add(new Row(
                 EventType: reader.IsDBNull(0) ? null : reader.GetString(0),
                 Event: reader.IsDBNull(1) ? null : reader.GetString(1),
                 QueryId: reader.IsDBNull(2) ? 0 : reader.GetInt64(2),
@@ -526,7 +539,87 @@ LIMIT " + SamplerTallyCap;
                 SampledMs: null));
         }
 
-        return rows;
+        return SelectExtensionRows(profile, context);
+    }
+
+    /// <summary>
+    /// The rows the extension arm writes for one read of the profile (#12234): the series whose count differs from the one this arm last
+    /// wrote, or that it does not hold, and the whole profile when <see cref="ExtensionFullCaptureDue"/> says so. A capture where nothing
+    /// moved writes the heaviest series, so no capture is empty, and a capture whose profile read is empty writes nothing. The record of
+    /// counts goes into <see cref="CollectorContext.PendingState"/>, which the host saves only once the rows are written.
+    /// </summary>
+    private static List<Row> SelectExtensionRows(List<Row> profile, CollectorContext context)
+    {
+        if (profile.Count == 0)
+        {
+            context.PendingState[ExtensionWrittenStateKey] = string.Empty;
+            return profile;
+        }
+
+        var counts = new Dictionary<(string Type, string Event, long? QueryId), long>();
+        foreach (var row in profile)
+        {
+            counts[ExtensionKey(row)] = row.SampleCount;
+        }
+
+        var remembered = ParseTally(context.State.TryGetValue(ExtensionWrittenStateKey, out var carried) ? carried : null);
+        var full = ExtensionFullCaptureDue(context.State, context.CollectionTime, remembered, counts);
+
+        /* The profile is the record, so a series that leaves it and returns is written again. Past the cap the lightest keys go,
+           as on the sampler arm, and a key outside the record is written at every capture. */
+        var record = counts.Count > SamplerTallyCap
+            ? SamplerRowOrder(counts).Take(SamplerTallyCap).ToDictionary(kv => kv.Key, kv => kv.Value)
+            : counts;
+        context.PendingState[ExtensionWrittenStateKey] = SerializeTally(record);
+        if (full)
+        {
+            context.PendingState[ExtensionFullAtStateKey] = FormatFullAt(context.CollectionTime);
+            return profile;
+        }
+
+        var moved = profile.Where(row => !remembered.TryGetValue(ExtensionKey(row), out var prior) || prior != row.SampleCount).ToList();
+        if (moved.Count == 0)
+        {
+            /* Nothing moved: the heaviest series is the heartbeat, so no capture is empty. */
+            var heaviest = SamplerRowOrder(counts).First().Key;
+            moved.Add(profile.First(row => ExtensionKey(row) == heaviest));
+        }
+
+        return moved;
+    }
+
+    private static (string Type, string Event, long? QueryId) ExtensionKey(Row row) =>
+        (row.EventType ?? string.Empty, row.Event ?? string.Empty, row.QueryId);
+
+    /// <summary>
+    /// True when the extension arm's capture at <paramref name="captureTime"/> writes the whole profile (#12234): the carried instrument is not
+    /// the extension arm (the previous capture came from the sampler, so its rows are no base for this arm), no whole capture is recorded, the
+    /// recorded time does not parse or is after this capture, <see cref="SamplerFullCaptureMinutes"/> or more have passed, or a series reads
+    /// lower than the count recorded for it (the profile was reset, which a whole capture marks for every series at once).
+    /// The clock is the host's collection time, so a test passes any instant.
+    /// </summary>
+    internal static bool ExtensionFullCaptureDue(
+        IReadOnlyDictionary<string, string> state,
+        DateTime captureTime,
+        IReadOnlyDictionary<(string Type, string Event, long? QueryId), long> remembered,
+        IReadOnlyDictionary<(string Type, string Event, long? QueryId), long> profile)
+    {
+        if (!state.TryGetValue(InstrumentStateKey, out var instrument)
+            || instrument != PgWaitInstrument.ExtensionSampled
+            || FullCaptureTimeDue(state, ExtensionFullAtStateKey, captureTime))
+        {
+            return true;
+        }
+
+        foreach (var (key, prior) in remembered)
+        {
+            if (profile.TryGetValue(key, out var now) && now < prior)
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /// <summary>
@@ -654,6 +747,8 @@ LIMIT " + SamplerTallyCap;
 
         context.PendingState[TallyStateKey] = SerializeTally(tally);
         context.PendingState[InstrumentStateKey] = PgWaitInstrument.ServiceSampled;
+        /* #12234: the extension arm's record of written counts is cleared every cycle this arm runs, so a switch back never differences against it. */
+        context.PendingState[ExtensionWrittenStateKey] = string.Empty;
 
         /* #12233: a series is written when this window moved it. The tally keeps every key; a capture whose full-capture
            hour has run out writes the whole tally and stamps the time with the tally, and the host saves both only once
@@ -698,9 +793,18 @@ LIMIT " + SamplerTallyCap;
     /// </summary>
     internal static bool SamplerFullCaptureDue(IReadOnlyDictionary<string, string> state, DateTime captureTime)
     {
-        if (!state.TryGetValue(InstrumentStateKey, out var instrument)
+        return !state.TryGetValue(InstrumentStateKey, out var instrument)
             || instrument != PgWaitInstrument.ServiceSampled
-            || !state.TryGetValue(SamplerFullAtStateKey, out var text)
+            || FullCaptureTimeDue(state, SamplerFullAtStateKey, captureTime);
+    }
+
+    /// <summary>
+    /// True when the whole-capture time under <paramref name="fullAtKey"/> is missing, does not parse, is after <paramref name="captureTime"/>,
+    /// or is <see cref="SamplerFullCaptureMinutes"/> or more before it. One rule for both arms.
+    /// </summary>
+    private static bool FullCaptureTimeDue(IReadOnlyDictionary<string, string> state, string fullAtKey, DateTime captureTime)
+    {
+        if (!state.TryGetValue(fullAtKey, out var text)
             || !DateTime.TryParse(
                 text,
                 System.Globalization.CultureInfo.InvariantCulture,
@@ -772,8 +876,8 @@ LIMIT " + SamplerTallyCap;
         /* No deltas here. The profile is CUMULATIVE and is stored that way on purpose: a reset or a restart
            makes the counter go backwards, and a delta computed in the collector would publish a large
            negative wait at exactly the moment someone reset the profile to investigate something. The read
-           owns that subtraction and can recognise the reset. The sampler arm hands this writer a row for a series
-           its window moved, for every key at a full capture and for one heartbeat key when nothing moved (#12233);
+           owns that subtraction and can recognise the reset. Both arms hand this writer a row for a series that
+           moved, for every key at a full capture and for one heartbeat key when nothing moved (#12233, #12234);
            a series without a row in a capture is unchanged since its last one. */
         writer
             .Value(row.EventType)
