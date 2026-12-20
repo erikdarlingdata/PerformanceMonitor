@@ -40,6 +40,13 @@ namespace Darling.Tests;
 [Collection("live-postgres")]
 public sealed class PgCollectorsOnManagedTargetLiveTests(ITestOutputHelper output)
 {
+    /// <summary>
+    /// The log readers the worker's dispatch table (<c>DarlingWorker.s_dispatch</c>) sends to the AWS log API on Aurora and
+    /// RDS instead of <see cref="DarlingCollectorRunner.RunAsync{TRow}"/>. Run through RunAsync they would take the
+    /// self-hosted pg_read_file route, which no managed target has, and report a PERMISSIONS fault the product never shows.
+    /// </summary>
+    private static readonly HashSet<string> AwsLogRouteCollectors = new(StringComparer.Ordinal) { "pg_deadlocks", "pg_log_events", "pg_plan_capture" };
+
     [Theory]
     [InlineData("DARLING_TEST_PG_MANAGED_TARGET")]
     [InlineData("DARLING_TEST_PG_MANAGED_READER")]
@@ -107,6 +114,12 @@ public sealed class PgCollectorsOnManagedTargetLiveTests(ITestOutputHelper outpu
                     if (!CollectorCatalog.AppliesTo(definition, runtime.Target))
                     {
                         outcomes[definition.Name] = "gated off by the catalog for this target";
+                        continue;
+                    }
+
+                    if ((runtime.Target.IsAurora || runtime.Target.IsAwsRds) && AwsLogRouteCollectors.Contains(definition.Name))
+                    {
+                        outcomes[definition.Name] = "not run here: AWS log API route on this target";
                         continue;
                     }
 
@@ -183,6 +196,10 @@ public sealed class PgCollectorsOnManagedTargetLiveTests(ITestOutputHelper outpu
                 return status == "ERROR" ? null : $"not available, {status}: {explanation}";
             case PgPlanCapturePreconditionException:
                 return $"not available, precondition: {ex.Message}";
+            case NotSupportedException when ex.Message.Contains("has no SQL route", StringComparison.Ordinal):
+                // pg_cpu_utilization, pg_wait_insights and the pg_instance_* readers: the worker sends them to the AWS APIs
+                // (Performance Insights, CloudWatch, the RDS control plane), which need an AWS identity this test does not have.
+                return "not run here: AWS API route";
             case InvalidOperationException when ex.Message == PgLogHashKey.UnavailableMessage:
                 // A service setting (the log-hash key) this test does not load, not a fault of the target.
                 return "not run here: needs the service's log-hash key";
@@ -223,15 +240,16 @@ public sealed class PgCollectorsOnManagedTargetLiveTests(ITestOutputHelper outpu
         await connection.OpenAsync(ct);
         foreach (var sql in new[]
         {
-            "SELECT current_setting('rds.extensions', true)",
-            "SELECT current_setting('shared_preload_libraries', true)",
-            "SELECT current_setting('track_io_timing', true)",
-            "SELECT string_agg(name || coalesce('=' || installed_version, ''), ', ' ORDER BY name) FROM pg_available_extensions WHERE name IN ('pg_stat_statements', 'auto_explain', 'pg_buffercache', 'pg_wait_sampling', 'pg_stat_kcache', 'pg_qualstats', 'pg_cron', 'system_stats', 'log_fdw', 'aurora_stat_utils')",
-            "SELECT string_agg(p.proname, ', ' ORDER BY p.proname) FROM pg_proc AS p WHERE p.proname LIKE 'aurora%'",
+            // Which extensions the collectors probe for are on the RDS allow list, and which are created in this database.
+            "SELECT string_agg(e || ' allowed=' || (e = ANY (string_to_array(replace(coalesce(current_setting('rds.extensions', true), ''), ' ', ''), ',')))::text "
+                + "|| ' created=' || EXISTS (SELECT FROM pg_extension WHERE extname = e)::text, '; ') "
+                + "FROM unnest(ARRAY['pg_stat_statements', 'pg_buffercache', 'pg_wait_sampling', 'pg_stat_kcache', 'pg_qualstats', 'pg_cron', 'system_stats', 'log_fdw', 'aurora_stat_utils']) AS e",
+            "SELECT current_setting('shared_preload_libraries', true) || ' | track_io_timing=' || current_setting('track_io_timing', true) || ' | in_recovery=' || pg_is_in_recovery()::text",
+            "SELECT count(*)::text || ' aurora* functions' FROM pg_proc WHERE proname LIKE 'aurora%'",
         })
         {
             await using var command = new NpgsqlCommand(sql, connection);
-            output.WriteLine($"FACT {sql}: {await command.ExecuteScalarAsync(ct)}");
+            output.WriteLine($"FACT {await command.ExecuteScalarAsync(ct)}");
         }
     }
 
