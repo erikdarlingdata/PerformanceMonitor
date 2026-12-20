@@ -15,6 +15,7 @@ using System.Threading.Tasks;
 using Npgsql;
 using PerformanceMonitor.Analysis.Baselines;
 using PerformanceMonitor.Collectors;
+using PerformanceMonitor.Common;
 using PerformanceMonitor.Darling.Storage;
 
 namespace PerformanceMonitor.Darling.Viewer;
@@ -180,12 +181,49 @@ public sealed partial class ViewerDataService
             ? DarlingPgIoReader.NotCollectedForVersionMessage(server.DisplayName, server.PostgresMajorVersion)
             : null;
 
+    /// <summary>
+    /// #12296: the sentence for a collector that runs only on an Aurora or RDS endpoint, on a server of the stock kind that has no run of it on record.
+    /// The stock kind covers self-hosted and RDS servers and the store keeps no RDS fact for a PostgreSQL target, so the engine gate cannot say which this
+    /// is, and the collector's own run record does, as it does for the MCP reads. <paramref name="rdsEndpointRan"/> is the collectors of that kind with a
+    /// run in the two days before the window end (<see cref="GetPostgresRdsEndpointRunsAsync"/>), and null when it was not read, which makes no claim.
+    /// </summary>
+    internal static string? RdsEndpointGap(DarlingServer server, string collectorName, IReadOnlyCollection<string>? rdsEndpointRan) =>
+        rdsEndpointRan is null
+            ? null
+            : CollectorEngineCapability.RdsEndpointGapMessage(server.DisplayName, server.EngineKind, collectorName, rdsEndpointRan.Contains(collectorName));
+
+    /// <summary>The collectors that run only on an Aurora or RDS endpoint and have a run for this server in the two days before <paramref name="endUtc"/> (#12296).</summary>
+    public async Task<HashSet<string>> GetPostgresRdsEndpointRunsAsync(
+        int serverId, string? engineKind, DateTime endUtc, CancellationToken cancellationToken = default)
+    {
+        var ran = new HashSet<string>(StringComparer.Ordinal);
+        if (!MonitoredEngineKind.IsPostgres(engineKind))
+        {
+            return ran;
+        }
+
+        var names = CollectorCatalog.All
+            .Where(d => CollectorEngineCapability.NeedsAwsRdsEndpoint(d, engineKind))
+            .Select(d => d.Name)
+            .ToList();
+        foreach (var fact in await GetPostgresCollectorLogFactsAsync(serverId, endUtc - CollectorEngineCapability.RdsEndpointRunLookback, endUtc, names, cancellationToken))
+        {
+            if (fact.Runs > 0)
+            {
+                ran.Add(fact.CollectorName);
+            }
+        }
+
+        return ran;
+    }
+
     public static List<PostgresCollectorHealthRow> BuildPostgresCollectorHealth(
         DarlingServer server,
         IReadOnlyList<ICollectorSchemaInfo> postgresCollectors,
         IReadOnlyList<PostgresCollectorLogFacts> logFacts,
         IReadOnlyCollection<string>? extensionsNotOffered = null,
-        bool? postgresIsInRecovery = null)
+        bool? postgresIsInRecovery = null,
+        IReadOnlyCollection<string>? rdsEndpointRan = null)
     {
         ArgumentNullException.ThrowIfNull(server);
         ArgumentNullException.ThrowIfNull(postgresCollectors);
@@ -200,7 +238,8 @@ public sealed partial class ViewerDataService
                PostgreSQL major is judged by PostgresVersionGap below, so a version gap keeps its own status. */
             var engineGap = CollectorEngineCapability.NotCollectedMessage(
                 server.DisplayName, server.EngineEdition, server.EngineKind, definition.Name, awsRdsKind: AwsRdsKind.None, extensionsNotOffered,
-                postgresIsInRecovery: postgresIsInRecovery);
+                postgresIsInRecovery: postgresIsInRecovery)
+                ?? RdsEndpointGap(server, definition.Name, rdsEndpointRan);
             /* #8918: a PostgreSQL 15 target has no pg_stat_io, so pg_io_stats never runs there. That is a gap, not a collector that should have run. */
             var gap = engineGap ?? PostgresVersionGap(server, definition.Name);
 

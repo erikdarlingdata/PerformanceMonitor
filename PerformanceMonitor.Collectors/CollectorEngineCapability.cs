@@ -668,6 +668,32 @@ public static class CollectorEngineCapability
         return applying.Count > 0 && applying.All(t => t.IsAwsRds);
     }
 
+    /// <summary>How far back a run of an RDS-endpoint collector counts as "it ran for this server" (#12296). The same two days the MCP reads use
+    /// (<c>DarlingWorker.WatermarkFloorLookback</c>), kept here because the Viewer cannot reference the service.</summary>
+    public static readonly TimeSpan RdsEndpointRunLookback = TimeSpan.FromDays(2);
+
+    /// <summary>
+    /// #12296: the not-collected sentence for a collector that runs only on an Aurora or RDS endpoint (<see cref="NeedsAwsRdsEndpoint"/>) when a
+    /// PostgreSQL server of the stock kind has no run of it on record, or <c>null</c> when it does or the collector has no such gate. The stock
+    /// kind covers self-hosted and RDS servers and the store holds no RDS fact for a PostgreSQL target, so <see cref="NotCollectedMessage"/> cannot
+    /// say which this server is: the collector's own run record does (the worker dispatches it on an RDS endpoint and never otherwise). This is the
+    /// decision <c>DarlingPgRdsOnlyStatus</c> makes for the MCP reads, for the surfaces that cannot reach the service.
+    /// </summary>
+    /// <param name="ranRecently">True when the collector has a run for this server within <see cref="RdsEndpointRunLookback"/> of the window end.</param>
+    public static string? RdsEndpointGapMessage(string serverName, string? engineKind, string collectorName, bool ranRecently)
+    {
+        if (ranRecently || CollectorCatalog.Find(collectorName) is not { } definition || !NeedsAwsRdsEndpoint(definition, engineKind))
+        {
+            return null;
+        }
+
+        return $"{serverName} runs {MonitoredEngineKind.DescribeEngineKind(engineKind)}, and the {collectorName} collector has not run for it in the last two days. " +
+               $"The service sends it only to a target whose connection host is an Aurora or RDS endpoint, so this server does not collect {CapturePathOf(collectorName)}. " +
+               "That is an engine capability gap, not a collection outage, with two exceptions. " +
+               "One is an RDS instance reached through a custom DNS name or a proxy: monitor it by its own RDS endpoint. " +
+               "The other is an RDS endpoint whose collector stopped more than two days ago: the collection log shows why.";
+    }
+
     /// <summary>
     /// #12021: the not-collected sentence for a PostgreSQL collector this server's stored facts keep out, or <c>null</c> when it makes no claim.
     /// Two facts decide it: the role (<paramref name="isInRecovery"/>: <c>pg_is_in_recovery()</c>, a read replica) and the major version. Each is

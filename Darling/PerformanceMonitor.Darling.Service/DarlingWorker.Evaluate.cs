@@ -706,6 +706,7 @@ public sealed partial class DarlingWorker
         await EvaluatePgPoisonWaitAsync(runtime, snapshot, config, cancellationToken);
         await EvaluatePgCpuAsync(runtime, snapshot, config, cancellationToken);
         await EvaluatePgCapacityCeilingAsync(runtime, snapshot, config, cancellationToken);
+        await EvaluatePgConnectionAlertsAsync(runtime, snapshot, config, cancellationToken);
     }
 
     /// <summary>
@@ -2907,6 +2908,233 @@ public sealed partial class DarlingWorker
             /* NOT counted by #3013's swallowed-read counter: a history WRITE, not a condition read. */
             _logger.LogWarning("Could not record Postgres alert resolution for {Server}/{Metric}: {Message}",
                 serverName, metricName, ex.Message);
+        }
+    }
+
+    /// <summary>#12274: what one standing-alert family's read came back with: whether it answered, the capture time it was judged on, and the findings it produced.</summary>
+    internal sealed record PgStandingRead(PostgresReadStatus Status, DateTime? NewestSampleUtc, IReadOnlyList<PostgresAlertEvaluator.Finding> Findings);
+
+    /// <summary>
+    /// #12274: the subjects whose standing alert a read clears. Only an answered read clears: a read with no sample (the collector stored nothing inside the freshness window)
+    /// freezes every standing alert where it stands, because silence is not health (#3653). An answered read clears each standing subject that has no finding now.
+    /// </summary>
+    internal static List<string> PgStandingToClear(
+        IEnumerable<string> standingSubjects, PostgresReadStatus status, IReadOnlyCollection<string> firingSubjects) =>
+        status != PostgresReadStatus.Ok
+            ? new List<string>()
+            : standingSubjects.Where(subject => !firingSubjects.Contains(subject)).ToList();
+
+    /// <summary>
+    /// #12287: runs the persistence gate over one answered read of a standing-alert family and returns the subjects whose incident is open after it. A subject breaching now advances
+    /// its streak toward <paramref name="breachSamples"/>, a subject not breaching advances its clear streak toward <paramref name="clearSamples"/>, and an open subject stays open through
+    /// the clear streak, so one dip under the line neither closes it nor sends a cleared notice. The streak moves once per collection: a sweep that reads the same sample instant again counts nothing
+    /// (the sweep is 30 seconds and the collector a minute). A subject with no streak and no open incident is dropped from the state.
+    /// </summary>
+    internal static HashSet<string> PgGateObserve(
+        ConcurrentDictionary<string, (PersistenceState State, DateTime? LastSampleUtc)> gateState, string prefix, DateTime? sampleUtc,
+        IReadOnlySet<string> breachingSubjects, int breachSamples, int clearSamples)
+    {
+        var subjects = new HashSet<string>(breachingSubjects, StringComparer.Ordinal);
+        foreach (var key in gateState.Keys)
+        {
+            if (key.StartsWith(prefix, StringComparison.Ordinal))
+            {
+                subjects.Add(key[prefix.Length..]);
+            }
+        }
+
+        var open = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var subject in subjects)
+        {
+            var key = prefix + subject;
+            var (state, last) = gateState.TryGetValue(key, out var prior) ? prior : (PersistenceState.Initial, (DateTime?)null);
+            if (sampleUtc is null || last != sampleUtc)
+            {
+                state = AlertPersistenceGate.Evaluate(state, breachingSubjects.Contains(subject), breachSamples, clearSamples).State;
+                last = sampleUtc ?? last;
+            }
+
+            if (state.Firing)
+            {
+                open.Add(subject);
+            }
+
+            if (state.Firing || state.ConsecutiveBreaches > 0)
+            {
+                gateState[key] = (state, last);
+            }
+            else
+            {
+                gateState.TryRemove(key, out _);
+            }
+        }
+
+        return open;
+    }
+
+    /// <summary>
+    /// #12274: the connection saturation and the idle in transaction alerts, each read as <c>{Status, NewestSampleUtc, values}</c> and judged by
+    /// <see cref="PostgresAlertEvaluator"/>. Their own pass beside the Tier 0 group, because they are standing alerts with a cleared notice, which that group does not send.
+    /// </summary>
+    private async Task EvaluatePgConnectionAlertsAsync(
+        ServerRuntime runtime, AlertServerSnapshot snapshot, DarlingConfig config, CancellationToken cancellationToken)
+    {
+        if (_postgres is null || _alertDeliverer is null)
+        {
+            return;
+        }
+
+        var adapter = new DarlingPostgresAlertReadAdapter(_postgres);
+
+        await EvaluatePgStandingFamilyAsync(
+            runtime, snapshot, PostgresAlertEvaluator.ConnectionSaturationMetric, PostgresAlertEvaluator.ConnectionSaturationClearedTitle,
+            "PostgreSQL connection saturation alert read",
+            _ => $"{snapshot.ServerName}: connections are back under {PostgresAlertEvaluator.ConnectionWarningPercent:0}% of the usable ceiling",
+            async () =>
+            {
+                var read = await adapter.GetConnectionSaturationAsync(runtime.ServerId, cancellationToken);
+                /* #12287: the count is judged the way the idle read is: a sample older than the larger of two cycles of the collector's effective cadence and ten minutes is no sample,
+                   so a stopped collector neither re-pages on its last breaching sample at every cooldown nor clears a standing alert. */
+                var collectorMinutes = CollectorScheduleDefaults.EffectiveRecurringIntervalMinutes(
+                    StoreConfigProvider.ResolveSchedule("pg_database_stats", runtime.ServerId, _scheduleOverrides).FrequencyMinutes);
+                if (read.Status == PostgresReadStatus.Ok && IsPgLongRunningSampleStale(read.NewestSampleUtc, DateTime.UtcNow, collectorMinutes))
+                {
+                    read = read with { Status = PostgresReadStatus.NoSample };
+                }
+
+                var finding = PostgresAlertEvaluator.EvaluateConnectionSaturation(read);
+                return new PgStandingRead(read.Status, read.NewestSampleUtc, finding is null ? [] : [finding]);
+            },
+            cancellationToken,
+            (PostgresAlertEvaluator.ConnectionSaturationBreachSamples, PostgresAlertEvaluator.ConnectionSaturationClearSamples));
+
+        await EvaluatePgStandingFamilyAsync(
+            runtime, snapshot, PostgresAlertEvaluator.IdleInTransactionMetric, PostgresAlertEvaluator.IdleInTransactionClearedTitle,
+            "PostgreSQL idle in transaction alert read",
+            database => $"{snapshot.ServerName}: no session in {database} has been idle in a transaction past {PostgresAlertEvaluator.IdleInTransactionMinutes} minutes while holding back the vacuum horizon",
+            async () =>
+            {
+                var read = await adapter.GetIdleInTransactionAsync(runtime.ServerId, cancellationToken);
+                /* The capture is an exception capture, so it is judged the way the Long-Running Query page judges its own: a capture older than the larger of
+                   two cycles of the collector's effective cadence and ten minutes is no sample, and a standing alert stays standing. */
+                var collectorMinutes = CollectorScheduleDefaults.EffectiveRecurringIntervalMinutes(
+                    StoreConfigProvider.ResolveSchedule("pg_session_states", runtime.ServerId, _scheduleOverrides).FrequencyMinutes);
+                if (read.Status == PostgresReadStatus.Ok && IsPgLongRunningSampleStale(read.NewestSampleUtc, DateTime.UtcNow, collectorMinutes))
+                {
+                    read = read with { Status = PostgresReadStatus.NoSample };
+                }
+
+                return new PgStandingRead(read.Status, read.NewestSampleUtc, PostgresAlertEvaluator.EvaluateIdleInTransaction(read));
+            },
+            cancellationToken);
+    }
+
+    /// <summary>
+    /// #12274: one standing-alert family. An answered read fires each finding (a cooldown per subject and severity, so a climb from Warning to Critical pages at once), remembers
+    /// the subject as standing, and sends a cleared notice for each standing subject the read no longer shows. A read with no sample does neither (<see cref="PgStandingToClear"/>).
+    /// The standing set is in memory, as the Long-Running Query alert's active flag is: after a restart a condition that cleared during the restart sends no notice.
+    /// </summary>
+    private async Task EvaluatePgStandingFamilyAsync(
+        ServerRuntime runtime, AlertServerSnapshot snapshot, string metricName, string clearedTitle, string alertReadName,
+        Func<string, string> clearedMessage, Func<Task<PgStandingRead>> read, CancellationToken cancellationToken,
+        (int BreachSamples, int ClearSamples)? gate = null)
+    {
+        var readClock = Stopwatch.StartNew();
+        try
+        {
+            var result = await read();
+            readClock.Restart();
+            if (result.Status != PostgresReadStatus.Ok)
+            {
+                return;
+            }
+
+            var now = DateTime.UtcNow;
+            var cooldown = TimeSpan.FromMinutes(Math.Max(1, _alertCooldownMinutes));
+            var prefix = string.Create(CultureInfo.InvariantCulture, $"{snapshot.ServerKey}|{metricName}|");
+
+            var firing = result.Findings.Select(f => f.Subject).ToHashSet(StringComparer.Ordinal);
+            IReadOnlyList<PostgresAlertEvaluator.Finding> findings = result.Findings;
+            if (gate is { } persistence)
+            {
+                /* #12287: a presence-shaped condition pages at K consecutive collections and closes after the clear count, so one breaching sample pages nothing and one dip clears nothing. */
+                var gateOpen = PgGateObserve(
+                    _pgStandingGate, string.Create(CultureInfo.InvariantCulture, $"{snapshot.ServerKey}|{metricName}|"), result.NewestSampleUtc,
+                    firing, persistence.BreachSamples, persistence.ClearSamples);
+                findings = result.Findings.Where(f => gateOpen.Contains(f.Subject)).ToList();
+                firing = gateOpen;
+            }
+
+            var standing = _pgStandingSubjects.Keys
+                .Where(k => k.StartsWith(prefix, StringComparison.Ordinal))
+                .Select(k => k[prefix.Length..])
+                .ToList();
+            foreach (var subject in PgStandingToClear(standing, result.Status, firing))
+            {
+                _pgStandingSubjects.TryRemove(prefix + subject, out _);
+                await NotifyPgResolutionAsync(snapshot.ServerKey, snapshot.ServerName, metricName, clearedTitle, clearedMessage(subject));
+                readClock.Restart();
+            }
+
+            foreach (var finding in findings)
+            {
+                _pgStandingSubjects[prefix + finding.Subject] = true;
+
+                var cooldownKey = string.Create(CultureInfo.InvariantCulture, $"{prefix}{finding.Subject}|{finding.Severity}");
+                if (LastFiredStamp.TryGet(_lastPgStandingAlert, cooldownKey, now, out var last) && now - last < cooldown)
+                {
+                    continue;
+                }
+
+                _lastPgStandingAlert[cooldownKey] = now;
+
+                var mute = JudgeMute(new AlertMuteContext
+                {
+                    ServerName = snapshot.ServerName,
+                    ServerId = snapshot.ServerId,
+                    MetricName = finding.MetricName,
+                    DatabaseName = metricName == PostgresAlertEvaluator.IdleInTransactionMetric ? finding.Subject : null,
+                });
+
+                var delivery = await _alertDeliverer!.DeliverAndReportAsync(
+                    new AlertOutcome(
+                        snapshot.ServerKey,
+                        snapshot.ServerName,
+                        finding.MetricName,
+                        finding.CurrentValue,
+                        finding.ThresholdValue,
+                        Context: AlertSampleAge.Stamp(
+                            new AlertContext
+                            {
+                                Incidents = new List<AlertIncident>
+                                {
+                                    BuildPgSubjectIncident(snapshot.FingerprintServerName, finding.MetricName, finding.Subject, finding.Subject),
+                                },
+                            },
+                            "collection", result.NewestSampleUtc, now),
+                        DetailText: null,
+                        finding.NumericCurrentValue,
+                        finding.NumericThresholdValue,
+                        Muted: mute.Muted,
+                        Severity: finding.Severity,
+                        ShortMessage: finding.ShortMessage,
+                        Hold: mute.Hold),
+                    cancellationToken);
+                readClock.Restart();
+
+                /* #4795: a send that reached no channel gets its cooldown stamp back-dated, so the next sweep that still sees the condition fires it again. */
+                AfterPgFire(finding.MetricName, _lastPgStandingAlert, cooldownKey, now, cooldown, delivery);
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "[{Server}] {Label} alert evaluation failed after {ElapsedMs} ms: {Message}",
+                runtime.Config.DisplayName, alertReadName, readClock.ElapsedMilliseconds, ex.Message);
+            _readFailures.RecordReadFailure(snapshot.ServerKey, "PostgreSQL connection and idle in transaction alert read", readClock.ElapsedMilliseconds);
         }
     }
 

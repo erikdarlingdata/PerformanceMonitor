@@ -378,41 +378,10 @@ public sealed class DarlingMcpPgInstanceEventsTools
     /// The collector runs every 5 to 15 minutes on an RDS endpoint, so a live one has a row inside the floor. A target whose collector last ran
     /// longer ago than that answers as not collected too, and the text says "in the last two days", never "never".</para>
     /// </summary>
-    private static async Task<string?> StockPostgresStatusAsync(
-        NpgsqlDataSource postgres, int serverId, string serverName, DateTime windowEnd, CancellationToken cancellationToken)
-    {
-        try
-        {
-            var (_, engineKind, _, _) = await DarlingEngineCapability.ReadServerEngineAsync(postgres, serverId, cancellationToken);
-            if (!string.Equals(engineKind, MonitoredEngineKind.Postgres, StringComparison.OrdinalIgnoreCase))
-            {
-                return null;
-            }
-
-            await using var command = postgres.CreateCommand(
-                "SELECT EXISTS (SELECT 1 FROM collection_log WHERE server_id = $1 AND collector_name = 'pg_instance_events' AND collection_time >= $2 AND collection_time <= $3)");
-            command.CommandTimeout = McpCommandDeadlines.ReadSeconds;
-            DarlingMcpReadParameters.AddInt(command, serverId);
-            DarlingMcpReadParameters.AddTimestamp(command, windowEnd - DarlingWorker.WatermarkFloorLookback);
-            DarlingMcpReadParameters.AddTimestamp(command, windowEnd);
-            if ((bool)(await command.ExecuteScalarAsync(cancellationToken))!)
-            {
-                return null;
-            }
-
-            return McpHelpers.Status(
-                "not_collected",
-                $"{serverName} runs {MonitoredEngineKind.DescribeEngineKind(engineKind)}, and the pg_instance_events collector has not run for it in the last two days. "
-                + "That collector reads the AWS control plane, which only an Aurora or Amazon RDS instance has, and the service sends it only to a "
-                + "target whose connection host is an Aurora or RDS endpoint. So this server does not collect "
-                + "the failover, restart, parameter-change and maintenance events AWS reports for an Aurora or RDS instance. "
-                + "That is an engine capability gap, not a collection outage: checking collection health or enabling a collector cannot change it, with two exceptions."
-                + " One is an RDS instance reached through a custom DNS name or a proxy: monitor it by its own RDS endpoint."
-                + " The other is an RDS endpoint whose collector stopped more than two days ago: get_collector_schedules and get_collection_log show why.");
-        }
-        catch (Exception ex) when (ex is not OperationCanceledException)
-        {
-            return null;
-        }
-    }
+    private static Task<string?> StockPostgresStatusAsync(
+        NpgsqlDataSource postgres, int serverId, string serverName, DateTime windowEnd, CancellationToken cancellationToken) =>
+        DarlingPgRdsOnlyStatus.StatusAsync(
+            postgres, serverId, serverName, windowEnd, "pg_instance_events",
+            "That collector reads the AWS control plane, which only an Aurora or Amazon RDS instance has",
+            "the failover, restart, parameter-change and maintenance events AWS reports for an Aurora or RDS instance", cancellationToken);
 }

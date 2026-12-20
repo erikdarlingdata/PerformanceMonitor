@@ -73,6 +73,21 @@ public interface IPostgresAlertReadAdapter
         int serverId, CancellationToken cancellationToken = default);
 
     /// <summary>
+    /// #12274: the connection count at the newest <c>pg_database_stats</c> instant over the usable ceiling (max_connections less the reserved slots, the ceiling
+    /// <c>PG_CONNECTION_SATURATION</c> uses), as <c>{Status, NewestSampleUtc, values}</c>. <see cref="PostgresReadStatus.NoSample"/> when the collector stored no instant inside the
+    /// freshness window or no config snapshot gives the ceiling.
+    /// </summary>
+    Task<PostgresConnectionSaturationRead> GetConnectionSaturationAsync(
+        int serverId, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// #12274: the sessions of the newest <c>pg_session_states</c> capture that are idle in a transaction past the alert's line and hold back the vacuum horizon, one row per database.
+    /// <see cref="PostgresReadStatus.NoSample"/> when no capture lies inside the freshness window.
+    /// </summary>
+    Task<PostgresIdleInTransactionRead> GetIdleInTransactionAsync(
+        int serverId, CancellationToken cancellationToken = default);
+
+    /// <summary>
     /// Accumulated wait time per poison wait event over the alert's window (#2711) — an ACCUMULATION, the
     /// one departure from this interface's "current state" convention, because the poison condition is
     /// defined by recent accrual rather than a level (see
