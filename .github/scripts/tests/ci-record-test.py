@@ -403,7 +403,8 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
         dirs["link"] = linked
     except (OSError, NotImplementedError):
         print("ci-record-test.py: the runs/ link check is skipped, this system does not make links for this user")
-    calls = {"read": lambda d: cr.recorded_keys(d), "write": lambda d: cr.append_lines(d, [mk(8)])}
+    calls = {"read": lambda d: cr.recorded_keys(d), "windowed read": lambda d: cr.recorded_keys(d, date(2026, 12, 9), date(2026, 12, 9)),
+             "write": lambda d: cr.append_lines(d, [mk(8)])}
     got = {}
     for label, d in dirs.items():
         for what, call in calls.items():
@@ -562,6 +563,22 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
     except subprocess.CalledProcessError:
         got = "ran git"
     check("month print: a remote that starts with a dash fails and prints nothing", got, (True, []))
+
+    # Every git call of the month print is given MAX_GIT_SECONDS (#12250).
+    read_timeouts, read_run = [], subprocess.run
+
+    def record_read_timeout(args, **kw):
+        if args[0] == "git":
+            read_timeouts.append(kw.get("timeout"))
+        return read_run(args, **kw)
+
+    cr.subprocess.run = record_read_timeout
+    try:
+        got = month_print(reader, "2026-12")[:2]
+    finally:
+        cr.subprocess.run = read_run
+    check("month print: every git call is given MAX_GIT_SECONDS", (got, len(read_timeouts) >= 3, set(read_timeouts)),
+          ((0, [1, 2, 10, 11, 12]), True, {getattr(cr, "MAX_GIT_SECONDS", 120)}))
 
     # A tree listing that fails says why on stderr and fails, as its own case apart from a month the branch lacks.
     orig_run = subprocess.run
@@ -862,6 +879,13 @@ unmarked = []
 check("dropped: a long log line is counted when [FAIL] is in its last 64 characters and not when it is elsewhere or missing",
       tried(lambda: (cr.failed_tests_of_log("".join(STAMP + x + "\n" for x in (plain_long, head_marker, tail_marker, "    Good.Tests.Case [FAIL]")), unmarked), unmarked)),
       ([("Good.Tests", "Case")], [len(STAMP + tail_marker)]))
+# The last 64 characters are those left after colour codes and trailing white space are removed (#12250).
+coloured_tail = "    Long.Tests.Case" + "x" * MAX_LOG_LINE + " [FAIL]" + "\x1b[0m" * 20 + " " * 40
+far_tail = "    Long.Tests.Case" + "x" * MAX_LOG_LINE + " [FAIL]" + "\x1b[0m" * 20 + "z" * 70
+marked_lines = []
+check("dropped: a long line whose [FAIL] is followed by colour codes and spaces past 64 characters is counted, and one whose [FAIL] is far from its end is not",
+      tried(lambda: (cr.failed_tests_of_log("".join(STAMP + x + "\n" for x in (coloured_tail, far_tail)), marked_lines), marked_lines)),
+      ([], [len(STAMP + coloured_tail)]))
 r_plain = tried(lambda: failing_run(["Job"], log_of(["A.B.One", "C.D.Two"]) + STAMP + plain_long + "\n"))
 check("dropped: a run with a long log line that has no result marker is recorded as it is and is not marked truncated",
       tried(lambda: (names_of(r_plain), "truncated" in r_plain)), ([("A.B", "One"), ("C.D", "Two")], False))
@@ -933,6 +957,34 @@ for label, bad in unreadable:
     check("unreadable: one line is printed with the run id and nothing from the artifact (%s)" % label,
           (len(out.getvalue().splitlines()), "11" in out.getvalue(), any(x in out.getvalue() for x in ("9999", "zip file", "digits", "timing")), "P/" in out.getvalue()),
           (1, True, False, False))
+
+# The line for an artifact that cannot be read carries the error's type name and not its text (#12250).
+try:
+    zipfile.ZipFile(io.BytesIO(b"not a zip"))
+    bad_type, bad_text = "", ""
+except Exception as e:
+    bad_type, bad_text = type(e).__name__, str(e)
+stub_bad = StubApi({"repos/o/r/actions/runs/11/artifacts": ARTS3, "repos/o/r/actions/artifacts/70/zip": b"not a zip", "repos/o/r/actions/artifacts/71/zip": good_zip})
+out = io.StringIO()
+with contextlib.redirect_stdout(out):
+    tried(lambda: cr.classes_record(stub_bad, REPO, dict(RUN, run_attempt=1)))
+check("unreadable: the printed line carries the type name of the error and not its text",
+      (bad_type != "" and bad_type in out.getvalue(), bad_text != "" and bad_text in out.getvalue()), (True, False))
+
+# A file inside an artifact that is over MAX_MEMBER_BYTES is not read and the artifact counts once in skipped_artifacts, while the
+# artifact's other files are read (#12250).
+small_a, small_b = XML.replace("A.B", "G.Good"), XML.replace("A.B", "H.Other")
+big_member = XML.replace("A.B", "Big.Class") + " " * 3000
+member_zip = make_zip({"P/big-timing-a1.xml": big_member, "P/darling-timing-0-main-1-a1.xml": small_a, "P/lite-timing-0-main-1-a1.xml": small_b})
+ARTS1 = {"artifacts": [{"id": 70, "name": "ci-test-results-0", "size_in_bytes": 10, "expired": False}]}
+real_member_cap, cr.MAX_MEMBER_BYTES = cr.MAX_MEMBER_BYTES, max(len(small_a), len(small_b)) + 10
+try:
+    stub_member = StubApi({"repos/o/r/actions/runs/11/artifacts": ARTS1, "repos/o/r/actions/artifacts/70/zip": member_zip})
+    c_member = tried(lambda: cr.classes_record(stub_member, REPO, dict(RUN, run_attempt=1)))
+finally:
+    cr.MAX_MEMBER_BYTES = real_member_cap
+check("member size: an artifact with one file over the limit counts once as skipped, and the classes of its other files are read",
+      tried(lambda: (c_member["skipped_artifacts"], c_member["classes_ran"])), (1, ["E.F", "G.Good", "H.Other"]))
 
 
 class BudgetApi(StubApi):
@@ -1819,7 +1871,7 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
           tried(lambda: (got[0], rc, "wrote 30 lines" in said)), (list(range(1, 31)), [1], True))
 
 # -- a sweep reads and downloads only what its window can touch (#12235) -------------------------------------------------------------------
-# The window of a sweep with `days` 2 on 2026-12-09 is the 7th to the 9th (and the day before it for the keys). A run is recorded in the
+# The window of a sweep with `days` 2 on 2026-12-09 is the 7th to the 9th, for the files read and for the keys. A run is recorded in the
 # file of its creation day, or in the month file of its month, so no older file is read, checked out or sent again.
 NOT_JSON = "not a json line\n"
 
@@ -1974,6 +2026,25 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
     check("retry: a push that loses a race fetches the same way again and keeps the old files", got, want)
 
 with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+    # A sync with no window after a windowed one in the same folder leaves every file of the branch in the checkout, and the patterns of a
+    # windowed sync are not cone patterns (#12250).
+    remote = os.path.join(tmp, "remote.git")
+    sh("git", "init", "-q", "--bare", remote)
+    every_day = {"2026-12-0%d.jsonl" % d: jl([mk(d, created="2026-12-0%dT01:00:00Z" % d)]) for d in range(1, 10)}
+    seed_branch(remote, os.path.join(tmp, "seed"), every_day)
+    work = os.path.join(tmp, "w")
+    try:
+        cr.sync(work, remote, (date(2026, 12, 8), date(2026, 12, 9)))
+        cone = cr.git(work, "config", "--get", "core.sparseCheckoutCone", check=False)
+        windowed = tree_files(work)
+        cr.sync(work, remote)
+        got = (windowed, tree_files(work), (cone.returncode, cone.stdout.strip()))
+        want = (["README.md", "runs/2026-12-08.jsonl", "runs/2026-12-09.jsonl"], ["README.md"] + ["runs/" + n for n in sorted(every_day)], (0, "false"))
+    except Exception as e:
+        got, want = "raised " + type(e).__name__, "no error"
+    check("sync: with no window after a windowed sync the checkout is full, and a windowed sync sets the cone setting to false", got, want)
+
+with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
     # A branch made before day files has a README that describes month files: the next sweep that records something rewrites it.
     remote = os.path.join(tmp, "remote.git")
     sh("git", "init", "-q", "--bare", remote)
@@ -2048,6 +2119,18 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
         got = "raised " + type(e).__name__
     check("window: a record created outside the days of the sweep is left out with a line and the others are written", got,
           (1, ["2026-12-08.jsonl"], [1], True))
+
+with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+    # An earlier attempt whose own metadata gives another creation day is recorded under the day the listing gave for its run (#12250).
+    rc = []
+    run5 = mkrun(5, "2026-12-08T10:00:00Z", run_attempt=2)
+    earlier = {"id": 5, "run_attempt": 1, "status": "completed", "conclusion": "success", "event": "push", "created_at": "2026-12-06T23:00:00Z",
+               "updated_at": "2026-12-06T23:30:00Z"}
+    ids, _calls, _reads = sweep(tmp, "attemptday", [(900, 1000)], runs=[run5], rc=rc,
+                                answer=lambda p: earlier if p.endswith("/runs/5/attempts/1") else None)
+    remote = os.path.join(tmp, "attemptday.git")
+    check("attempts: an earlier attempt whose own creation day differs from the listing's is recorded under the listing's day",
+          (rc, ids, run_ids(remote, ["2026-12-08.jsonl", "2026-12-06.jsonl"])), ([0], [5, 5], {"2026-12-08.jsonl": [5, 5], "2026-12-06.jsonl": None}))
 
 
 # A newer gh refuses to output a response with terminal escape sequences, which every job log has, unless it is passed

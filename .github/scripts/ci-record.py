@@ -13,11 +13,11 @@ attempt to `runs/<YYYY-MM-DD>.jsonl` (the day the run was created) on an orphan 
 `record` is a sweep, not an event handler: it lists the completed runs of the last --days days, skips every run and attempt already on
 the branch, reads the rest oldest first, and publishes one commit. A run is recorded in the file of its creation day (or the month file
 of its month), so the sweep fetches the branch without file contents, checks out README.md and the files of the days it covers, and reads
-only those (#12235). Nothing from the triggering event is read, so it does not matter
-which event started it, and two sweeps that overlap record each run once (the key is run id plus attempt, checked again after every
-push race). A sweep stops reading at --budget API calls, when the token's hourly quota is nearly gone (see Api.check_reserve), or at
-a call that keeps failing, at the sweep's time limit (MAX_SWEEP_SECONDS) or at one `gh` call that runs past MAX_CALL_SECONDS, and
-publishes what it has, and the next sweep starts at the oldest run left. A failing call makes it exit 1.
+only those (#12235). Nothing from the triggering event is read, so it does not matter which event started it, and two sweeps that
+overlap record each run once (the key is run id plus attempt, checked again after every push race). A sweep stops reading at --budget
+API calls, when the token's hourly quota is nearly gone (see Api.check_reserve), or at a call that keeps failing, at the sweep's time
+limit (MAX_SWEEP_SECONDS) or at one `gh` call that runs past MAX_CALL_SECONDS, and publishes what it has, and the next sweep starts at
+the oldest run left. A failing call makes it exit 1.
 
 A line holds: run_id, attempt, workflow, event, branch, head_sha, pr (the pull request number, or null), fork, conclusion, created_at,
 finished_at, failed_jobs (the names of the jobs that ended in failure), failed (each failed test's class and method, from the `[FAIL]`
@@ -29,7 +29,7 @@ every run is recorded, newest runs first (the artifacts expire after 7 days). It
 `{"kind":"classes","run_id":..,"attempt":..,"created_at":..,"classes_ran":[..],"skipped_artifacts":N}`: the distinct classes whose tests
 passed or failed in the run's xunit XML, `[]` when XML was read and no test in it passed or failed, or null when the run uploaded none
 that can still be read. `skipped_artifacts` counts the result artifacts left unread for size (over MAX_ARTIFACT_BYTES, or a zip whose
-XML is over MAX_ZIP_XML_BYTES), those past MAX_RESULT_ARTIFACTS_PER_RUN and those that cannot be read, so a reader can tell a classes_ran
+XML is over MAX_ZIP_XML_BYTES), those with a file over MAX_MEMBER_BYTES, those past MAX_RESULT_ARTIFACTS_PER_RUN and those that cannot be read, so a reader can tell a classes_ran
 that lacks those artifacts' classes (a failed Darling shard that uploaded a crash dump is the likely one) from a complete one. It is 0
 when none were skipped. A classes line of a fork run also carries `"fork":true` (a same-repo line has no such key). A reader joins
 the line to the run's line on run_id and attempt. A run line has no "kind". A run whose classes line is missing was not reached yet, or its artifacts expired first.
@@ -125,7 +125,7 @@ MAX_GIT_SECONDS = 120
 _ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 # A job log line is `<UTC time stamp> <text>`, and the shard scripts add a `[darling 6-main] ` tag in front of the runner's own line. That
 # line is 4 spaces, the test's display name and `[FAIL]`. Its output and stack trace are indented 6, so a `[FAIL]` a test prints itself
-# is not a result line (see ci-select.py _FAIL_LINE).
+# is not a result line (ci-select.py _result_name reads a result line the same way, but splits a log with splitlines(), #12250).
 _LOG_STAMP = re.compile(r"^\S+Z (?:\[[^\]]+\] )?")
 _TEST_TAG = re.compile(r"<test\s[^<>]{0,%d}>" % MAX_TAG_CHARS)
 _TEST_START = re.compile(r"<test\s")
@@ -158,15 +158,15 @@ def split_test_name(raw):
 
 def failed_tests_of_log(text, dropped=None):
     """The failed tests of one job's log, as a sorted list of (class, method). A line longer than MAX_LOG_LINE_CHARS is not read, and
-    when `[FAIL]` is in its last 64 characters (it could have been a result line) its length is added to the list `dropped` when one
-    is given. A result line is 4 spaces, a name that starts with a non-space, white space and `[FAIL]`. Lines end at "\\n" only, and
-    one trailing "\\r" is dropped (#12257)."""
+    when `[FAIL]` is in its last 64 characters, after colour codes and trailing white space are removed (it could have been a result
+    line), its length is added to the list `dropped` when one is given. A result line is 4 spaces, a name that starts with a non-space,
+    white space and `[FAIL]`. Lines end at "\\n" only, and one trailing "\\r" is dropped (#12257, #12250)."""
     out = set()
     for line in text.split("\n"):
         if line.endswith("\r"):
             line = line[:-1]
         if len(line) > MAX_LOG_LINE_CHARS:
-            if dropped is not None and "[FAIL]" in line[-64:]:
+            if dropped is not None and "[FAIL]" in _ANSI.sub("", line[-(MAX_LOG_LINE_CHARS + 64):]).rstrip()[-64:]:
                 dropped.append(len(line))
             continue
         s = _LOG_STAMP.sub("", _ANSI.sub("", line).lstrip("﻿"), count=1).rstrip()
@@ -204,9 +204,10 @@ def _of_attempt(name, attempt):
     return attempt is None or m is None or int(m.group(1)) == attempt
 
 
-def classes_of_artifact_zip(data, attempt=None, dropped=None):
+def classes_of_artifact_zip(data, attempt=None, dropped=None, oversize=None):
     """The classes whose tests ran, from the XML files inside one result artifact's zip bytes (timing files: `*timing*.xml`, and with
-    `attempt` only the files of that run attempt, see _of_attempt; `dropped` is passed to classes_of_xunit). A file counts as read only
+    `attempt` only the files of that run attempt, see _of_attempt; `dropped` is passed to classes_of_xunit). A file over
+    MAX_MEMBER_BYTES is not read, and the number of those is added to the list `oversize` when one is given (#12250). A file counts as read only
     when it holds `</assembly>`: one cut off by a runner that died mid-write is left out, so it cannot read as a run where every test
     was skipped. None when the zip holds no such file to read. Raises ArtifactTooLarge when the files to read hold more than
     MAX_ZIP_XML_BYTES (the artifact is skipped). Raises BadZipFile when a file to read is stored with a method other than stored or
@@ -215,8 +216,11 @@ def classes_of_artifact_zip(data, attempt=None, dropped=None):
     with warnings.catch_warnings():
         warnings.simplefilter("error")
         with zipfile.ZipFile(io.BytesIO(data)) as z:
-            members = [i for i in z.infolist() if "timing" in i.filename.rsplit("/", 1)[-1] and i.filename.endswith(".xml")
-                       and i.file_size <= MAX_MEMBER_BYTES and _of_attempt(i.filename, attempt)]
+            named = [i for i in z.infolist() if "timing" in i.filename.rsplit("/", 1)[-1] and i.filename.endswith(".xml")
+                     and _of_attempt(i.filename, attempt)]
+            members = [i for i in named if i.file_size <= MAX_MEMBER_BYTES]
+            if oversize is not None and len(members) < len(named):
+                oversize.append(len(named) - len(members))
             if any(i.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED) for i in members):
                 raise zipfile.BadZipFile("a file uses a compression method that is not read")
             if sum(i.file_size for i in members) > MAX_ZIP_XML_BYTES:
@@ -595,22 +599,27 @@ def sync(data_dir, remote, window=None):
         git(data_dir, "init", "-q")
         git(data_dir, "symbolic-ref", "HEAD", "refs/heads/" + BRANCH)
         git(data_dir, "remote", "add", "origin", remote)
-    # File contents are read and written as stored.
+    # File contents are read and written as stored. The info folder is made here for the attributes and the sparse patterns.
     os.makedirs(os.path.join(data_dir, ".git", "info"), exist_ok=True)
     with open(os.path.join(data_dir, ".git", "info", "attributes"), "w", encoding="utf-8", newline="\n") as f:
         f.write("* -filter -ident -text -working-tree-encoding\n")
     have = git(data_dir, "ls-remote", "--exit-code", "--heads", "origin", BRANCH, check=False, env=env)
     if have.returncode == 0:
         if window is None:
-            git(data_dir, "config", "core.sparseCheckout", "false")
             git(data_dir, "fetch", "-q", "--depth", "1", "origin", BRANCH, env=env)
+            patterns = ["/*"]
         else:
             git(data_dir, "fetch", "-q", "--depth", "1", "--filter=blob:none", "origin", BRANCH, env=env)
-            os.makedirs(os.path.join(data_dir, ".git", "info"), exist_ok=True)
-            with open(os.path.join(data_dir, ".git", "info", "sparse-checkout"), "w", encoding="utf-8", newline="\n") as f:
-                f.write("".join("/%s\n" % p for p in ["README.md"] + ["runs/" + n for n in window_names(*window)]))
-            git(data_dir, "config", "core.sparseCheckout", "true")
+            patterns = ["/%s" % p for p in ["README.md"] + ["runs/" + n for n in window_names(*window)]]
+        # The patterns are not cone patterns. Without a window they select everything, so the checkout is full whatever an earlier
+        # call in this folder set, and sparse checkout is then switched off (#12250).
+        with open(os.path.join(data_dir, ".git", "info", "sparse-checkout"), "w", encoding="utf-8", newline="\n") as f:
+            f.write("".join("%s\n" % p for p in patterns))
+        git(data_dir, "config", "core.sparseCheckoutCone", "false")
+        git(data_dir, "config", "core.sparseCheckout", "true")
         git(data_dir, "checkout", "-q", "-B", BRANCH, "FETCH_HEAD", env=env)
+        if window is None:
+            git(data_dir, "config", "core.sparseCheckout", "false")
         return True
     if have.returncode != 2:
         raise RuntimeError("git ls-remote failed: " + " ".join(have.stderr.split())[:300])
@@ -794,7 +803,8 @@ def classes_record(api, repo, run, ended=None):
     """The classes line of a run's latest attempt, or None when the budget cannot cover every download. Artifacts belong to a run
     and a re-run overwrites them, so only the latest attempt can be read. The first MAX_RESULT_ARTIFACTS_PER_RUN of them, in order of
     name and id, are downloaded (#12257). `skipped_artifacts` counts the unexpired result artifacts left unread for size (over
-    MAX_ARTIFACT_BYTES, or XML over MAX_ZIP_XML_BYTES) or for that limit, those that cannot be read, and, when the sweep ends after at
+    MAX_ARTIFACT_BYTES, or XML over MAX_ZIP_XML_BYTES) or for that limit, those with a file over MAX_MEMBER_BYTES (the other files of
+    such an artifact are read), those that cannot be read, and, when the sweep ends after at
     least one download of the run and the caller gave a list `ended` (OutOfBudget is appended to it), those not yet read: their classes
     are missing from `classes_ran`. Without `ended`, and when the sweep ends before the run's first download, OutOfBudget is raised and
     nothing is written for the run (#12250). The line of a fork run carries "fork": true."""
@@ -819,17 +829,21 @@ def classes_record(api, repo, run, ended=None):
             if ended is not None:
                 ended.append(e)
             break
+        member_over = []
         try:
-            got = None if data is None else classes_of_artifact_zip(data, attempt, dropped)
+            got = None if data is None else classes_of_artifact_zip(data, attempt, dropped, member_over)
         except ArtifactTooLarge:
             skipped += 1
             continue
-        except Exception:
+        except Exception as e:
             # The try holds only the read of the zip: the API call above and its budget errors are outside it. An artifact that cannot
-            # be read, whatever the error, is skipped and counted like one that is too large.
-            print("run %s: an artifact that cannot be read is skipped" % run["id"])
+            # be read, whatever the error, is skipped and counted like one that is too large. The line names the error's type only.
+            print("run %s: an artifact that cannot be read is skipped (%s)" % (run["id"], type(e).__name__))
             skipped += 1
             continue
+        if member_over:
+            # A file over MAX_MEMBER_BYTES is left unread, so the artifact counts once as skipped (#12250).
+            skipped += 1
         if got is not None:
             classes |= got
             read = True
@@ -925,10 +939,13 @@ def cmd_record(args):
         print("branch %s, %d runs and attempts to record since %s" % ("exists" if exists else "is new", len(todo), since))
         for run, attempt, latest in todo:
             if attempt != latest:
-                # An earlier attempt's own metadata (the list holds only the latest).
+                # An earlier attempt's own metadata (the list holds only the latest). Its record is filed under the creation day the
+                # listing gave for the run, so a later sweep that lists the run finds the record in the file it reads (#12250).
+                listed_at = run["created_at"]
                 run = api.json("repos/%s/actions/runs/%d/attempts/%d" % (args.repo, run["id"], attempt))
                 if run is None or run.get("status") != "completed":
                     continue
+                run["created_at"] = listed_at
             recs.append(attempt_record(api, args.repo, run, attempt, latest, pr_cache))
         if recs and not args.dry_run:
             # The attempt records land before the slower classes pass (#12257). A publish that fails leaves `sent` alone and its lines in a
@@ -987,10 +1004,26 @@ def cmd_read(args):
     if args.remote.startswith("-"):
         print("--remote is the name of a remote", file=sys.stderr)
         return 2
+    try:
+        return read_month(args, month)
+    except GitTimeout as e:
+        print(str(e), file=sys.stderr)
+        return 1
+
+
+def read_month(args, month):
+    """The body of cmd_read. Each `git` call takes MAX_GIT_SECONDS, like the calls of a sweep (#12250)."""
     env = auth_env(args.remote)
     ref = "refs/remotes/%s/%s" % (args.remote, BRANCH)
-    subprocess.run(["git", "fetch", "-q", args.remote, BRANCH + ":" + ref], check=True, env={**os.environ, **env})
-    ls = subprocess.run(["git", "ls-tree", "--full-tree", ref, "runs/"], capture_output=True, text=True, encoding="utf-8")
+
+    def run_git(*argv, **kw):
+        try:
+            return subprocess.run(["git", *argv], timeout=MAX_GIT_SECONDS, **kw)
+        except subprocess.TimeoutExpired:
+            raise GitTimeout("git %s ran longer than %d seconds" % (" ".join(argv[:2]), MAX_GIT_SECONDS)) from None
+
+    run_git("fetch", "-q", args.remote, BRANCH + ":" + ref, check=True, env={**os.environ, **env})
+    ls = run_git("ls-tree", "--full-tree", ref, "runs/", capture_output=True, text=True, encoding="utf-8")
     if ls.returncode != 0:
         print("git ls-tree %s failed: %s" % (ref, ls.stderr.strip()[:200]), file=sys.stderr)
         return 1
@@ -1002,7 +1035,7 @@ def cmd_read(args):
         print("no runs/%s.jsonl and no day file of that month on %s" % (month, ref), file=sys.stderr)
         return 1
     for path in paths:
-        p = subprocess.run(["git", "show", "%s:%s" % (ref, path)], capture_output=True, text=True, encoding="utf-8")
+        p = run_git("show", "%s:%s" % (ref, path), capture_output=True, text=True, encoding="utf-8")
         if p.returncode != 0:
             print("git show %s:%s failed: %s" % (ref, path, p.stderr.strip()[:200]), file=sys.stderr)
             return 1
