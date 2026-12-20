@@ -1264,6 +1264,9 @@ ALTER TABLE collect.pg_statement_text DROP COLUMN IF EXISTS statement_fingerprin
         // V379 (#12132): the autovacuum workers table, the probe's sentinel (its index in the catalog). The rewind drops the table and its index with it, so a re-run of V379 creates both again, empty.
         new(379, "hasPgAutovacuumWorkers",
             @"DROP TABLE IF EXISTS collect.pg_autovacuum_workers;"),
+        // V380 (#12137): the index gaps table, the probe's sentinel (its index in the catalog). The rewind drops the table and its index with it, so a re-run of V380 creates both again, empty.
+        new(380, "hasPgIndexGaps",
+            @"DROP TABLE IF EXISTS collect.pg_index_gaps;"),
         // V385 (#12180): the applied-rung-ids function, the probe's last sentinel (found in the catalog by its signature). The rewind drops it, so a re-run of V385 creates it and its grants again.
         new(385, "hasStoreVersionsFunction",
             @"DROP FUNCTION IF EXISTS collect.darling_store_versions();"),

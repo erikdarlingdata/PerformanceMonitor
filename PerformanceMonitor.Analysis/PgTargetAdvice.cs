@@ -112,6 +112,7 @@ public static partial class PgTargetAdvice
             PgTargetFactKeys.SequenceHeadroom or PgTargetFactKeys.JitShare or PgTargetFactKeys.SubscriptionStalled or PgTargetFactKeys.WalDirectoryGrowth
                 or PgTargetFactKeys.WalSenderHeadroom or PgTargetFactKeys.ReplicationSlotHeadroom or PgTargetFactKeys.InvalidIndex or PgTargetFactKeys.StandbyStalled
                 or PgTargetFactKeys.StandbyConflicts or PgTargetFactKeys.SyncStandbyMissing
+                or PgTargetFactKeys.DuplicateIndex or PgTargetFactKeys.FkWithoutIndex
                 => ComposeConfig(rootFactKey, factsByKey),
             _ when rootFactKey.StartsWith(PgTargetFactKeys.ConfigPrefix, StringComparison.Ordinal)
                 => ComposeConfig(rootFactKey, factsByKey),

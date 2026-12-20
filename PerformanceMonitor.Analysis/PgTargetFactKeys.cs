@@ -240,6 +240,18 @@ public static class PgTargetFactKeys
     /// <c>DatabaseName</c> its database, <c>Ranked</c> the largest three, <c>Metadata</c> how many are not ready and how many are ready but invalid, and their bytes. Never
     /// emitted when no index is invalid in two samples.</summary>
     public const string InvalidIndex = "PG_INVALID_INDEX";
+    /// <summary>#12137: an index the stored <c>pg_index_gaps</c> capture marks <c>droppable</c> because another index on the table does its job (a duplicate, or a btree whose key
+    /// columns lead a wider one). An index that backs a constraint or is the replica identity is never counted. A measured finding on the config source like
+    /// <see cref="InvalidIndex"/> (no CONFIG_PG_ prefix, so <c>audit_config</c> lists no setting row), scored by <see cref="PgTargetScorer.DuplicateIndexSeverity"/> on the redundant
+    /// index's size and its table's stored write rate, lower when the index has scans. Value = how many indexes are droppable, <c>ObjectName</c> = the highest scoring as
+    /// <c>schema.index ON table COVERED BY covering_index</c>, <c>DatabaseName</c> its database, <c>Ranked</c> the top three, <c>Metadata</c> the subject's sizes, scan counts and write rate.
+    /// Never emitted when the newest capture lists no droppable index.</summary>
+    public const string DuplicateIndex = "PG_DUPLICATE_INDEX";
+    /// <summary>#12137: a foreign key whose columns no valid btree or hash index leads on the referencing table, so each delete or key update on the parent scans the child. Scored by
+    /// <see cref="PgTargetScorer.FkWithoutIndexSeverity"/> on the referencing table's size, raised by the parent's stored updates and deletes and by lock waits on the referencing table.
+    /// A measured finding on the config source like <see cref="InvalidIndex"/>. Value = how many foreign keys have no index, <c>ObjectName</c> = the highest scoring as
+    /// <c>schema.table (columns) -&gt; schema.parent</c>, <c>DatabaseName</c> its database, <c>Ranked</c> the top three. Never emitted when the newest capture lists none.</summary>
+    public const string FkWithoutIndex = "PG_FK_WITHOUT_INDEX";
 
     /// <summary>#12097: the WAL directory (<c>pg_wal</c>) is at least <see cref="PgTargetAdvice.WalGrowthMinBytes"/> bigger at the newest
     /// <c>pg_disk_usage</c> snapshot of the last day than at the oldest one, and at least half again its starting size. A measured trend and not a

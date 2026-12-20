@@ -4362,6 +4362,8 @@ END $$;";
         new Migration(PgWraparoundTablesTable.Version, "pg-wraparound-tables", PgWraparoundTablesTable.MigrationSql),
         /* V379 (#12132): collect.pg_autovacuum_workers, a new empty plain table with its (server, time) index. Nothing is scanned and no existing table is altered. An older build never reads or writes it, so a rollback reads nothing differently. */
         new Migration(PgAutovacuumWorkersTable.Version, "pg-autovacuum-workers", PgAutovacuumWorkersTable.MigrationSql),
+        /* V380 (#12137): collect.pg_index_gaps, a new empty plain table with its (server, time) index. Nothing is scanned and no existing table is altered. An older build never reads or writes it, so a rollback reads nothing differently. */
+        new Migration(PgIndexGapsTable.Version, "pg-index-gaps", PgIndexGapsTable.MigrationSql),
         /* V385 (#12180): collect.darling_store_versions(), the applied rung ids for the Viewer's connect gate. The first rung of the order-free ladder: ids above V375 are unique, ascend in this list and may leave gaps (V377 to V384 belong to open rung PRs). Nothing is scanned and no table is altered. */
         new Migration(PgStoreVersionsFunction.Version, "store-versions-function", PgStoreVersionsFunction.MigrationSql),
     };

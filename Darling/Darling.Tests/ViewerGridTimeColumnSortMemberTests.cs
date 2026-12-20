@@ -200,6 +200,7 @@ public sealed class ViewerGridTimeColumnSortMemberTests
         { "ViewerServerTab.xaml", "PgSequenceCapacityGrid", "CaptureTime", Name(typeof(PgDisplay.SequenceCapacityRow)), "CaptureTimeUtc" },
         { "ViewerServerTab.xaml", "PgWraparoundTablesGrid", "CaptureTime", Name(typeof(PgDisplay.WraparoundTableRow)), "CaptureTimeUtc" },
         { "ViewerServerTab.xaml", "PgCronJobsGrid", "LastRunEnded", Name(typeof(PgDisplay.PgCronJobDisplayRow)), "LastRunEndedUtc" },
+        { "ViewerServerTab.xaml", "PgIndexGapsGrid", "CaptureTime", Name(typeof(PgDisplay.IndexGapRow)), "CaptureTimeUtc" },
         { "ViewerServerTab.xaml", "PgSubscriptionsGrid", "CaptureTime", Name(typeof(PgDisplay.SubscriptionRow)), "CaptureTimeUtc" },
         { "ViewerServerTab.xaml", "PgDiskUsageGrid", "CaptureTime", Name(typeof(PgDisplay.DiskUsageRow)), "CaptureTimeUtc" },
         { "ViewerServerTab.xaml", "PgPlanCaptureGrid", "CaptureTime", Name(typeof(PgDisplay.PlanCaptureRow)), "CaptureTimeUtc" },
