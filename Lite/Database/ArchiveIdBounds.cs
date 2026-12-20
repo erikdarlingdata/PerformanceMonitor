@@ -122,14 +122,15 @@ internal static class ArchiveIdBounds
                 try
                 {
                     using var slot = await (limiter ?? ArchiveReadLimiter.Shared).EnterAsync(cancellationToken);
-                    /* The slot first, then the store's read lock, as every archive read takes them. The lock is entered and released inside
-                       the one pool-thread delegate (it is thread-affine), and it ends before the yield below so a waiting writer gets in. */
+                    /* The slot first, then the store's read lock, as every archive read takes them. The lock is thread-affine, so the delegate
+                       is synchronous: it blocks its pool thread until the footer is read and releases the lock on that same thread. The hold
+                       ends before the yield below so a waiting writer gets in. */
                     var readIt = await Task.Run(
-                        async () =>
+                        () =>
                         {
                             using var readLock = duckDb.AcquireReadLock(cancellationToken);
                             if (IsKept(file)) return false;
-                            Keep(file, await ReadFooterAsync(connection, file.Path, cancellationToken));
+                            Keep(file, ReadFooterAsync(connection, file.Path, cancellationToken).GetAwaiter().GetResult());
                             return true;
                         },
                         cancellationToken);
