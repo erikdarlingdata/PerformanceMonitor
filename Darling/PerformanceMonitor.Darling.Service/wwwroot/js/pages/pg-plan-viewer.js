@@ -108,6 +108,8 @@ export function pgPlanTreeView(tree) {
 
   const heads = [["Node", false], ["Est. rows", true]];
   if (!tree.hasActuals) heads.push(["Cost", true]);
+  /* #12275 part 3: the compare pane's rows carry no loop count (the compare answer has none), so its trees drop that column. */
+  else if (tree.noLoops) heads.push(["Actual rows", true], ["Off by", true]);
   else heads.push(["Actual rows", true], ["Loops", true], ["Off by", true]);
   if (tree.hasTiming) heads.push(["Own ms", true], ["% of plan", true]);
   if (tree.hasBuffers) heads.push(["Shared hit", true], ["Shared read", true], ["Temp blocks", true]);
@@ -117,16 +119,17 @@ export function pgPlanTreeView(tree) {
       el("td", { class: "plan-tree-node", style: "padding-left:" + (0.6 + r.depth * 1.2).toFixed(1) + "rem" }, [
         el("span", { text: r.label }),
         r.isHottest ? el("span", { class: "badge plan-tree-badge", text: "hottest" }) : null,
+        /* #12275 part 3: a compare row says whether the node is the same, changed, added or removed, and by how much it changed. */
+        r.mark ? el("span", { class: "badge plan-tree-mark plan-tree-mark-" + r.mark, text: r.mark }) : null,
+        r.note ? el("div", { class: "muted plan-tree-note", text: r.note }) : null,
       ]),
       el("td", { class: "num", text: cellOrDash(r.planRows) }),
     ];
     if (!tree.hasActuals) cells.push(el("td", { class: "num", text: cellOrDash(r.totalCost) }));
     else {
-      cells.push(
-        el("td", { class: "num", text: cellOrDash(r.actualRows) }),
-        el("td", { class: "num", text: cellOrDash(r.loops) }),
-        el("td", { class: "num", text: r.misestimate === null ? "" : nf(r.misestimate, 0) + "x" }),
-      );
+      cells.push(el("td", { class: "num", text: cellOrDash(r.actualRows) }));
+      if (!tree.noLoops) cells.push(el("td", { class: "num", text: cellOrDash(r.loops) }));
+      cells.push(el("td", { class: "num", text: r.misestimate === null ? "" : nf(r.misestimate, 0) + "x" }));
     }
     if (tree.hasTiming) {
       cells.push(
@@ -141,7 +144,7 @@ export function pgPlanTreeView(tree) {
         el("td", { class: "num", text: cellOrDash(r.tempBlocks) }),
       );
     }
-    return el("tr", { class: r.isHottest ? "plan-tree-row plan-tree-hot" : "plan-tree-row" }, cells);
+    return el("tr", { class: (r.isHottest ? "plan-tree-row plan-tree-hot" : "plan-tree-row") + (r.mark ? " plan-tree-row-" + r.mark : "") }, cells);
   });
 
   return el("div", { class: "plan-tree" }, [

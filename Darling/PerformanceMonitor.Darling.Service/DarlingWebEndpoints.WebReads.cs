@@ -285,6 +285,8 @@ public static partial class DarlingWebEndpoints
                round trip through a JSON number has already been rounded, and the tool rejects one it
                cannot parse exactly rather than silently matching nothing. */
             ["get_pg_plans"] = (c, pg, an) => DarlingMcpPgPlanTools.GetPgPlans(pg, Server(c), Hours(c, 24), Rows(c, "limit", 10), Str(c, "query_id"), AsOf(c), full_text: QueryBool(c, "full_text", true), cancellationToken: c.RequestAborted),
+            /* #12275 part 3: two stored plans of one statement, node by node. The hashes are hex prefixes of the plan_hash get_pg_plans lists, read over the plan capture's own retention, so no window comes in. */
+            ["compare_pg_plans"] = (c, pg, an) => DarlingMcpPgPlanTools.ComparePgPlans(pg, Server(c), Str(c, "query_id"), Str(c, "plan_hash_a"), Str(c, "plan_hash_b"), cancellationToken: c.RequestAborted),
             ["get_pg_plan_capture_readiness"] = (c, pg, an) => DarlingMcpPgPlanTools.GetPgPlanCaptureReadiness(pg, Server(c), Hours(c, 24), Rows(c, "limit", 25), as_of: AsOf(c), cancellationToken: c.RequestAborted),
             ["get_pg_logging_audit"] = (c, pg, an) => DarlingMcpPgLoggingAuditTools.GetPgLoggingAudit(pg, Server(c), cancellationToken: c.RequestAborted),
             ["get_pg_wraparound_risk"] = (c, pg, an) => DarlingMcpPgWraparoundTools.GetPgWraparoundRisk(pg, Server(c), Hours(c, 24), as_of: AsOf(c), cancellationToken: c.RequestAborted),

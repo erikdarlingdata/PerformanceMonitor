@@ -188,6 +188,7 @@ internal static class WebReadReach
         ["get_pg_top_queries"] = List("pg_statement_stats"),
         ["get_pg_query_detail"] = List("pg_statement_stats"),
         ["get_pg_plans"] = List("pg_plan_capture"),
+        ["compare_pg_plans"] = List("pg_plan_capture"),
         ["get_pg_io_stats"] = List("pg_io_stats"),
         ["get_pg_wait_stats"] = List("pg_wait_stats"),
         ["get_pg_wait_sampling"] = List("pg_wait_sampling"),

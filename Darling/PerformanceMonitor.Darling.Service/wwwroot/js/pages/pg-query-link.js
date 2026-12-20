@@ -15,21 +15,22 @@
 
 import { el, storeHash } from "../util.js";
 
-/** The hash of the per-query page for one statement. The database is left out when it is not given. */
-export function pgQueryHref(server, queryid, database) {
+/** The hash of the per-query page for one statement. The database is left out when it is not given. `plan` and `vs` (#12275 part 3) are the two plan hashes the page compares, both or neither. */
+export function pgQueryHref(server, queryid, database, plan, vs) {
   const parts = ["server=" + encodeURIComponent(String(server)), "queryid=" + encodeURIComponent(String(queryid))];
   if (database != null && database !== "") parts.push("database=" + encodeURIComponent(String(database)));
+  if (plan != null && plan !== "" && vs != null && vs !== "") parts.push("plan=" + encodeURIComponent(String(plan)), "vs=" + encodeURIComponent(String(vs)));
   return storeHash("#/pg-query") + "?" + parts.join("&");
 }
 
-/** The route's query text as `{ server, queryid, database }`: strings, with a missing part as null. */
+/** The route's query text as `{ server, queryid, database, plan, vs }`: strings, with a missing part as null. */
 export function pgQueryParams(query) {
   const p = new URLSearchParams(query || "");
   const get = (k) => {
     const v = p.get(k);
     return v == null || v === "" ? null : v;
   };
-  return { server: get("server"), queryid: get("queryid"), database: get("database") };
+  return { server: get("server"), queryid: get("queryid"), database: get("database"), plan: get("plan"), vs: get("vs") };
 }
 
 /** The route a location hash names, `{ name: "pgQuery", server, queryid, database }`, or null when the hash is another page's. */
@@ -81,6 +82,16 @@ export function withPgQueryLinks(columns, server, databaseKey = "database_name")
       ? { ...c, render: (row) => pgQueryIdLink(server, row ? row.queryid : null, row && databaseKey && row.database_name_known !== false ? row[databaseKey] : null) }
       : c
   );
+}
+
+/**
+ * The compare a plan regression finding's advice names, `compare_pg_plans(query_id: <id>, plan_hash_a: <hex>, plan_hash_b: <hex>)`
+ * (#12275 part 3), as `{ queryid, plan, vs }` strings, or null when the text names none. The advice writes the call only when the
+ * finding carries both hashes, so a finding without them gets no link.
+ */
+export function planCompareCall(text) {
+  const m = /compare_pg_plans\(query_id: (-?\d+), plan_hash_a: ([0-9a-f]+), plan_hash_b: ([0-9a-f]+)\)/.exec(String(text || ""));
+  return m ? { queryid: m[1], plan: m[2], vs: m[3] } : null;
 }
 
 /** The queryid inside a finding's root fact key, `PG_BAD_ACTOR_<queryid>`, or null for any other key. */
