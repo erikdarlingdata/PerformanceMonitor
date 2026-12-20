@@ -1924,9 +1924,7 @@ public sealed partial class DarlingWorker
         && a.AwsRoleKey == b.AwsRoleKey
         && a.ExcludedDatabases.SequenceEqual(b.ExcludedDatabases, StringComparer.OrdinalIgnoreCase)
         /* #7639: the Azure XE-session database list is read from the runtime's connect-time Config (the hourly ensure, the long-query creates and the long-query state key), and Config is init-only, so an edit has to reconnect the runtime to reach them. */
-        && a.XeSessionDatabases.SequenceEqual(b.XeSessionDatabases, StringComparer.OrdinalIgnoreCase)
-        /* #12299: the Azure resource id reaches CollectorTargetInfo and the runtime's Config only at connect (DarlingServerConnector), so an edit has to reconnect the runtime for the next Azure Monitor read to use it. Compared as the connector reads it (trimmed, blank is null). */
-        && string.Equals(AzureResourceSettings.Normalize(a.AzureResourceId), AzureResourceSettings.Normalize(b.AzureResourceId), StringComparison.Ordinal);
+        && a.XeSessionDatabases.SequenceEqual(b.XeSessionDatabases, StringComparer.OrdinalIgnoreCase);
 
     /// <summary>
     /// #4732: whether a runtime this body connected still describes the server it was installed on. False when
