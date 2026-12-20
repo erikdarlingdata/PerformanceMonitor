@@ -1522,8 +1522,11 @@ public sealed partial class DarlingWorker
         }
     }
 
-    /// <summary>The step detail of the fingerprint rollup: the hours the tick's budget did not reach, the older hours held for the stored text stamp, and the hours still to repair after the stamp (#12181).</summary>
-    internal static string? FingerprintHourlyDetail(int deferred, int held, int repairLeft)
+    /// <summary>
+    /// The step detail of the fingerprint rollup: the hours the tick's budget did not reach, the older hours held for the stored text stamp, the hours the repair rebuilt in the tick, the hours still to repair after the
+    /// stamp (#12181) and the servers whose repair made no progress for a run of ticks (#12215).
+    /// </summary>
+    internal static string? FingerprintHourlyDetail(int deferred, int held, int repaired, int repairLeft, int repairStalled)
     {
         var parts = new List<string>();
         if (DeferredText(deferred) is { } deferredText)
@@ -1536,9 +1539,19 @@ public sealed partial class DarlingWorker
             parts.Add($"{held} older hour(s) held until the stored statement text is stamped");
         }
 
+        if (repaired > 0)
+        {
+            parts.Add($"{repaired} hour(s) repaired");
+        }
+
         if (repairLeft > 0)
         {
             parts.Add($"{repairLeft} hour(s) left to repair");
+        }
+
+        if (repairStalled > 0)
+        {
+            parts.Add($"{repairStalled} server(s) with no repair progress for {PgStatementFingerprintHourlyBuilder.RepairStalledHours} hours or more");
         }
 
         return parts.Count == 0 ? null : string.Join(", ", parts);
@@ -1556,7 +1569,7 @@ public sealed partial class DarlingWorker
             await PassSteps.StepAsync(StorePassSteps.StoreMaintenancePass, "pg_statement_fingerprint_hourly", async () =>
             {
                 var tick = await PgStatementFingerprintHourlyBuilder.RunTickAsync(_postgres!, DateTime.UtcNow, _logger, stoppingToken);
-                return new StorePassSteps.StepCounts(Built: tick.Built + tick.Repaired, Failed: tick.Failed, Detail: FingerprintHourlyDetail(tick.Deferred, tick.Held, tick.RepairLeft));
+                return new StorePassSteps.StepCounts(Built: tick.Built + tick.Repaired, Failed: tick.Failed, Detail: FingerprintHourlyDetail(tick.Deferred, tick.Held, tick.Repaired, tick.RepairLeft, tick.RepairStalled));
             });
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
@@ -1780,7 +1793,8 @@ public sealed partial class DarlingWorker
     /// <summary>
     /// #12193: rebuilds the stored statement text table's indexes once, after the stamp has written every enabled server's text rows
     /// (<see cref="PgStatementTextIndexRebuild"/>). A tick that finds the rebuild done or the stamp still running records a skipped step and
-    /// reads one row or one short list. Its own catch-all: nothing here can fail the tick.
+    /// reads one row or one short list, and a tick that must retry records a failed step (<see cref="PgStatementTextIndexRebuild.StepCountsFor"/>).
+    /// Its own catch-all: nothing here can fail the tick.
     /// </summary>
     private async Task RebuildPgStatementTextIndexesAsync(CancellationToken stoppingToken)
     {
@@ -1789,13 +1803,7 @@ public sealed partial class DarlingWorker
             await PassSteps.StepAsync(StorePassSteps.StoreMaintenancePass, PgStatementTextIndexRebuild.StepName, async () =>
             {
                 var result = await PgStatementTextIndexRebuild.RunOnceAsync(_postgres!, _logger, stoppingToken);
-                return result.Outcome switch
-                {
-                    PgStatementTextIndexRebuild.Outcome.NotDue => new StorePassSteps.StepCounts(Skipped: true, Detail: PgStatementTextIndexRebuild.NotDueDetail),
-                    PgStatementTextIndexRebuild.Outcome.NotReady => new StorePassSteps.StepCounts(Skipped: true, Detail: PgStatementTextIndexRebuild.NotReadyDetail),
-                    _ => new StorePassSteps.StepCounts(
-                        Built: result.Rebuild.Rebuilt, Removed: result.Rebuild.Dropped, Failed: result.Rebuild.Failed, Detail: result.Rebuild.Detail),
-                };
+                return PgStatementTextIndexRebuild.StepCountsFor(result);
             });
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
