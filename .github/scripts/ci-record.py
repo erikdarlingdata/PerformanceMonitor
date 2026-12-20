@@ -28,9 +28,9 @@ every run is recorded, newest runs first (the artifacts expire after 7 days). It
 `{"kind":"classes","run_id":..,"attempt":..,"created_at":..,"classes_ran":[..],"skipped_artifacts":N}`: the distinct classes whose tests
 passed or failed in the run's xunit XML, `[]` when XML was read and no test in it passed or failed, or null when the run uploaded none
 that can still be read. `skipped_artifacts` counts the result artifacts left unread for size (over MAX_ARTIFACT_BYTES, or a zip whose
-XML is over MAX_ZIP_XML_BYTES), so a reader can tell a classes_ran that lacks those artifacts' classes (a failed Darling shard that
-uploaded a crash dump is the likely one) from a complete one. It is 0 when none were skipped. A reader joins the line to the run's line
-on run_id and attempt. A run line has no "kind". A run whose classes line is missing was not reached yet, or its artifacts expired first.
+XML is over MAX_ZIP_XML_BYTES) and those that cannot be read, so a reader can tell a classes_ran that lacks those artifacts' classes (a
+failed Darling shard that uploaded a crash dump is the likely one) from a complete one. It is 0 when none were skipped. A reader joins
+the line to the run's line on run_id and attempt. A run line has no "kind". A run whose classes line is missing was not reached yet, or its artifacts expired first.
 
 Limits a reader should know:
   * The classes line holds only what the run's artifacts hold. A green Nightly run usually uploads no Darling XML (nightly.yml uploads the
@@ -46,7 +46,8 @@ Limits a reader should know:
 What it reads is data and never code: the run's metadata, its jobs, the failed jobs' log text (read line by line) and the xunit XML
 inside the run's result artifacts (matched with a regex, size-capped, never handed to an XML parser, and never extracted to disk).
 What one run can add to a sweep is bounded: see MAX_LOG_LINE_CHARS, MAX_TAG_CHARS, MAX_LIST_ENTRIES, MAX_NAME_CHARS and MAX_LINE_BYTES.
-A record where a list or name cap applied has `"truncated": true`, and its lists are then the first entries of the full list.
+A record where a cap applied, an over-long input was not read or the size limit cut a list has `"truncated": true`, and its lists are
+then the first entries of the full list (a name is capped in characters and the limit is in bytes, so a list can be shorter than its cap).
 It writes only to `ci-data`. The caller checks out no pull request code."""
 import argparse
 import base64
@@ -58,6 +59,7 @@ import subprocess
 import sys
 import time
 import zipfile
+import zlib
 from datetime import date, datetime, timedelta, timezone
 
 BRANCH = "ci-data"
@@ -83,7 +85,8 @@ RATE_RESERVE_MIN = 200
 RATE_RESERVE_DIVISOR = 5
 # What one run can add to a sweep: a log line longer than MAX_LOG_LINE_CHARS and a test tag longer than MAX_TAG_CHARS are not read, a
 # record's lists keep MAX_LIST_ENTRIES entries and its names MAX_NAME_CHARS characters (a record where a cap applied carries
-# "truncated": true), and a line over MAX_LINE_BYTES is written with its lists emptied (#12249).
+# "truncated": true, as it is when an over-long line or tag was not read), and a line over MAX_LINE_BYTES is written with its lists cut to
+# their first entries (#12249).
 MAX_LOG_LINE_CHARS = 4000
 MAX_TAG_CHARS = 4000
 MAX_LIST_ENTRIES = 2000
@@ -96,6 +99,7 @@ _ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 # is not a result line (see ci-select.py _FAIL_LINE).
 _LOG_STAMP = re.compile(r"^\S+Z (?:\[[^\]]+\] )?")
 _TEST_TAG = re.compile(r"<test\s[^<>]{0,%d}>" % MAX_TAG_CHARS)
+_TEST_START = re.compile(r"<test\s")
 _ATTR_RESULT = re.compile(r'\sresult="([^"]*)"')
 _ATTR_TYPE = re.compile(r'\stype="([^"]*)"')
 # The shard scripts name each timing file `...-a<run attempt>.xml`.
@@ -118,12 +122,15 @@ def split_test_name(raw):
     return (cls, method) if dot else ("", name)
 
 
-def failed_tests_of_log(text):
-    """The failed tests of one job's log, as a sorted list of (class, method). A line longer than MAX_LOG_LINE_CHARS is not read. A
-    result line is 4 spaces, a name that starts with a non-space, white space and `[FAIL]`."""
+def failed_tests_of_log(text, dropped=None):
+    """The failed tests of one job's log, as a sorted list of (class, method). A line longer than MAX_LOG_LINE_CHARS is not read, and
+    its length is added to the list `dropped` when one is given. A result line is 4 spaces, a name that starts with a non-space, white
+    space and `[FAIL]`."""
     out = set()
     for line in text.splitlines():
         if len(line) > MAX_LOG_LINE_CHARS:
+            if dropped is not None:
+                dropped.append(len(line))
             continue
         s = _LOG_STAMP.sub("", _ANSI.sub("", line).lstrip("﻿"), count=1).rstrip()
         if not (s.endswith("[FAIL]") and s.startswith("    ") and len(s) > 4 and not s[4].isspace()):
@@ -135,10 +142,16 @@ def failed_tests_of_log(text):
     return sorted(out)
 
 
-def classes_of_xunit(text):
-    """The classes with a test that passed or failed in one xunit XML file's text (a skipped or not-run test did not run)."""
+def classes_of_xunit(text, dropped=None):
+    """The classes with a test that passed or failed in one xunit XML file's text (a skipped or not-run test did not run). The number
+    of `<test` tags that are not read (over MAX_TAG_CHARS) is added to the list `dropped` when one is given."""
     out = set()
-    for tag in _TEST_TAG.findall(text):
+    tags = _TEST_TAG.findall(text)
+    if dropped is not None:
+        unread = sum(1 for _ in _TEST_START.finditer(text)) - len(tags)
+        if unread > 0:
+            dropped.append(unread)
+    for tag in tags:
         r = _ATTR_RESULT.search(tag)
         t = _ATTR_TYPE.search(tag)
         if r and t and r.group(1) in ("Pass", "Fail") and t.group(1):
@@ -153,11 +166,12 @@ def _of_attempt(name, attempt):
     return attempt is None or m is None or int(m.group(1)) == attempt
 
 
-def classes_of_artifact_zip(data, attempt=None):
+def classes_of_artifact_zip(data, attempt=None, dropped=None):
     """The classes whose tests ran, from the XML files inside one result artifact's zip bytes (timing files: `*timing*.xml`, and with
-    `attempt` only the files of that run attempt, see _of_attempt). A file counts as read only when it holds `</assembly>`: one cut
-    off by a runner that died mid-write is left out, so it cannot read as a run where every test was skipped. None when the zip holds no
-    such file to read. Raises ArtifactTooLarge when the files to read hold more than MAX_ZIP_XML_BYTES (the artifact is skipped)."""
+    `attempt` only the files of that run attempt, see _of_attempt; `dropped` is passed to classes_of_xunit). A file counts as read only
+    when it holds `</assembly>`: one cut off by a runner that died mid-write is left out, so it cannot read as a run where every test
+    was skipped. None when the zip holds no such file to read. Raises ArtifactTooLarge when the files to read hold more than
+    MAX_ZIP_XML_BYTES (the artifact is skipped)."""
     out, read = set(), False
     with zipfile.ZipFile(io.BytesIO(data)) as z:
         members = [i for i in z.infolist() if "timing" in i.filename.rsplit("/", 1)[-1] and i.filename.endswith(".xml")
@@ -169,7 +183,7 @@ def classes_of_artifact_zip(data, attempt=None):
             with z.open(info) as f:
                 text = f.read(MAX_MEMBER_BYTES + 1).decode("utf-8", "replace")
             if "</assembly>" in text:
-                out |= classes_of_xunit(text)
+                out |= classes_of_xunit(text, dropped)
                 read = True
     return out if read else None
 
@@ -224,7 +238,7 @@ class Api:
             if "404" in err or "410" in err or "Not Found" in err or "expired" in err.lower():
                 return None
             time.sleep(2 * (attempt + 1))
-        raise RuntimeError("gh api failed for " + path.split("?")[0] + ": " + err.strip()[:200])
+        raise RuntimeError("gh api failed for " + path.split("?")[0] + ": " + " ".join(err.split())[:200])
 
     def json(self, path):
         data = self.raw(path)
@@ -296,20 +310,22 @@ def record_day(rec):
 
 
 def record_line(rec):
-    """The line written for a record. A line over MAX_LINE_BYTES (a backstop: bound_record keeps a record far under it) is written with
-    its lists emptied and "truncated": true, and a printed line names the run. Raises RuntimeError naming the run when it is still over
-    (#12249)."""
+    """The line written for a record. A name is capped in characters and MAX_LINE_BYTES is in serialized bytes, so a record of capped
+    names can pass it. A line over it is written with "truncated": true and its lists cut to their first entries: the longest of
+    `failed`, `failed_jobs` and `classes_ran` is halved (a list of one becomes empty, a null list stays null) until the line fits, and a
+    printed line names the run. Raises RuntimeError naming the run when it is still over with every list empty (#12249)."""
     line = json.dumps(rec, separators=(",", ":")) + "\n"
     if len(line.encode("utf-8")) <= MAX_LINE_BYTES:
         return line
     rec = dict(rec, truncated=True)
-    for key in ("failed", "failed_jobs", "classes_ran"):
-        if rec.get(key) is not None:
-            rec[key] = []
-    line = json.dumps(rec, separators=(",", ":")) + "\n"
-    if len(line.encode("utf-8")) > MAX_LINE_BYTES:
-        raise RuntimeError("run %s is over %d bytes with its lists emptied, nothing is written" % (rec.get("run_id"), MAX_LINE_BYTES))
-    print("run %s is over %d bytes, written with its lists emptied" % (rec.get("run_id"), MAX_LINE_BYTES))
+    while len(line.encode("utf-8")) > MAX_LINE_BYTES:
+        keys = [k for k in ("failed", "failed_jobs", "classes_ran") if rec.get(k)]
+        if not keys:
+            raise RuntimeError("run %s is over %d bytes with its lists emptied, nothing is written" % (rec.get("run_id"), MAX_LINE_BYTES))
+        longest = max(keys, key=lambda k: len(rec[k]))
+        rec[longest] = rec[longest][:len(rec[longest]) // 2]
+        line = json.dumps(rec, separators=(",", ":")) + "\n"
+    print("run %s is over %d bytes, written with its lists cut" % (rec.get("run_id"), MAX_LINE_BYTES))
     return line
 
 
@@ -317,10 +333,10 @@ def append_lines(data_dir, recs, allowed=None, wrote=None):
     """Append the records the branch lacks to the file of the day they were created, runs/<YYYY-MM-DD>.jsonl. A day stays far under
     GitHub's 100 MB file limit, which a month file reached (#12232). A month file already on the branch is read and never written.
     The records already on the branch are looked up in the files of the days the records span (#12235). A record whose created_at
-    does not start with a date, whose day file is a link or not a regular file, or whose line is over MAX_LINE_BYTES when its lists
-    are emptied (see record_line) raises before anything is written. When `allowed` (file names) is given, a record whose day file is
-    not among them is left out with a printed line, for a later sweep. Returns how many were written, and adds the paths of the files
-    written (relative to data_dir) to the list `wrote` when one is given."""
+    does not start with a date, whose day file is a link or not a regular file, or whose line is over MAX_LINE_BYTES with its lists
+    empty (see record_line, which cuts the lists first) raises before anything is written. When `allowed` (file names) is given, a
+    record whose day file is not among them is left out with a printed line, for a later sweep. Returns how many were written, and adds
+    the paths of the files written (relative to data_dir) to the list `wrote` when one is given."""
     days = [record_day(rec) for rec in recs]
     names = [day.strftime("%Y-%m-%d") + ".jsonl" for day in days]
     inside = []
@@ -378,8 +394,9 @@ by `.github/workflows/ci-record.yml` (#11106). Runs from before day files are in
 file would pass GitHub's 100 MB file limit, #12232): those files are only read now. A month holds its month file, if it has one, and its
 day files. Read it with `git fetch origin ci-data` and `git show origin/ci-data:runs/<file>`, or
 `python .github/scripts/ci-record.py read --month <YYYY-MM>`, which prints every file of the month. Fields are described in
-`.github/scripts/ci-record.py`. A line with `"truncated": true` had a list cut to its first entries or a name cut to its first characters, so
-its lists are not complete. This branch holds data only and is written by CI alone.
+`.github/scripts/ci-record.py`. A line with `"truncated": true` had a name cut to its first characters, an over-long log line or tag left
+unread, or a list cut: its lists hold the first entries of the full list, and a list can be shorter than the cap of 2000 entries when
+the size limit cut it. This branch holds data only and is written by CI alone.
 """
 
 
@@ -429,7 +446,7 @@ def sync(data_dir, remote, window=None):
         git(data_dir, "checkout", "-q", "-B", BRANCH, "FETCH_HEAD", env=env)
         return True
     if have.returncode != 2:
-        raise RuntimeError("git ls-remote failed: " + have.stderr.strip()[:300])
+        raise RuntimeError("git ls-remote failed: " + " ".join(have.stderr.split())[:300])
     if git(data_dir, "rev-parse", "-q", "--verify", "HEAD", check=False).returncode != 0:
         with open(os.path.join(data_dir, "README.md"), "w", encoding="utf-8", newline="\n") as f:
             f.write(README)
@@ -463,32 +480,37 @@ def publish(data_dir, remote, recs, tries=PUSH_TRIES, before_push=None, window=N
     raise RuntimeError("push to %s failed %d times: %s" % (BRANCH, tries, " ".join(p.stderr.split())[:300]))
 
 
-def bound_record(rec):
-    """Keep a record's lists to their first MAX_LIST_ENTRIES entries (they are sorted) and its names to MAX_NAME_CHARS characters, and
-    mark it "truncated": true when a cap applied. A record under every cap comes back as it was. A null list stays null (#12249)."""
-    cut = []
+def bound_record(rec, unread=False):
+    """Keep a record's names to MAX_NAME_CHARS characters, drop the entries a cut made equal to an earlier one (the order is kept), then
+    keep each list to its first MAX_LIST_ENTRIES entries (they are sorted). The record is marked "truncated": true when a cap applied or
+    when `unread` says an over-long input was not read. A record under every cap comes back as it was. A null list stays null (#12249)."""
+    cut = [unread]
 
     def name(v):
         if isinstance(v, str) and len(v) > MAX_NAME_CHARS:
-            cut.append(v)
+            cut[0] = True
             return v[:MAX_NAME_CHARS]
         return v
 
-    def head(items):
-        if len(items) > MAX_LIST_ENTRIES:
-            cut.append(items)
-            return items[:MAX_LIST_ENTRIES]
-        return items
+    def bounded(items, fix, key):
+        seen, out = set(), []
+        for item in (fix(i) for i in items):
+            if key(item) not in seen:
+                seen.add(key(item))
+                out.append(item)
+        if len(out) < len(items) or len(out) > MAX_LIST_ENTRIES:
+            cut[0] = True
+        return out[:MAX_LIST_ENTRIES]
 
     for key in ("workflow", "branch"):
         if key in rec:
             rec[key] = name(rec[key])
     for key in ("failed_jobs", "classes_ran"):
         if rec.get(key) is not None:
-            rec[key] = [name(n) for n in head(rec[key])]
+            rec[key] = bounded(rec[key], name, lambda n: n)
     if rec.get("failed") is not None:
-        rec["failed"] = [{"class": name(f["class"]), "method": name(f["method"])} for f in head(rec["failed"])]
-    if cut:
+        rec["failed"] = bounded(rec["failed"], lambda f: {"class": name(f["class"]), "method": name(f["method"])}, lambda f: (f["class"], f["method"]))
+    if cut[0]:
         rec["truncated"] = True
     return rec
 
@@ -496,6 +518,7 @@ def bound_record(rec):
 def attempt_record(api, repo, run, attempt, latest, pr_cache):
     """One run attempt's line. `run` is the run's metadata for that attempt."""
     rid = run["id"]
+    dropped = []
     rec = {
         "run_id": rid, "attempt": attempt, "workflow": run.get("name"), "event": run.get("event"),
         "branch": run.get("head_branch"), "head_sha": run.get("head_sha"), "pr": None,
@@ -532,17 +555,18 @@ def attempt_record(api, repo, run, attempt, latest, pr_cache):
                 if text is None:
                     expired += 1
                 else:
-                    tests |= set(failed_tests_of_log(text.decode("utf-8", "replace")))
+                    tests |= set(failed_tests_of_log(text.decode("utf-8", "replace"), dropped))
             rec["failed"] = [{"class": c, "method": m} for c, m in sorted(tests)]
             # `partial`: some failed job's log expired, so `failed` may lack tests that failed in it.
             rec["logs"] = "ok" if not expired else "expired" if expired == len(bad) else "partial"
-    return bound_record(rec)
+    return bound_record(rec, bool(dropped))
 
 
 def classes_record(api, repo, run):
     """The classes line of a run's latest attempt, or None when the budget cannot cover every download. Artifacts belong to a run
     and a re-run overwrites them, so only the latest attempt can be read. `skipped_artifacts` counts the unexpired result artifacts
-    left unread for size (over MAX_ARTIFACT_BYTES, or XML over MAX_ZIP_XML_BYTES): their classes are missing from `classes_ran`."""
+    left unread for size (over MAX_ARTIFACT_BYTES, or XML over MAX_ZIP_XML_BYTES) and those that cannot be read: their classes are
+    missing from `classes_ran`."""
     attempt = int(run["run_attempt"])
     arts = api.json("repos/%s/actions/runs/%d/artifacts?per_page=100" % (repo, run["id"])) or {}
     named = [a for a in arts.get("artifacts", []) if XUNIT_ARTIFACT.match(a["name"]) and not a.get("expired")]
@@ -550,12 +574,18 @@ def classes_record(api, repo, run):
     skipped = len(named) - len(want)
     if len(want) > api.left():
         return None
-    classes, read = set(), False
+    classes, read, dropped = set(), False, []
     for a in want:
         data = api.raw("repos/%s/actions/artifacts/%d/zip" % (repo, a["id"]))
         try:
-            got = None if data is None else classes_of_artifact_zip(data, attempt)
+            got = None if data is None else classes_of_artifact_zip(data, attempt, dropped)
         except ArtifactTooLarge:
+            skipped += 1
+            continue
+        except (zipfile.BadZipFile, zlib.error, ValueError, EOFError, OSError, RuntimeError):
+            # Only the read of the zip is covered: the API call above and its budget errors are not. An artifact that cannot be read is
+            # skipped and counted like one that is too large.
+            print("run %s: an artifact that cannot be read is skipped" % run["id"])
             skipped += 1
             continue
         if got is not None:
@@ -563,7 +593,7 @@ def classes_record(api, repo, run):
             read = True
     # [] is XML read with no passed or failed test in it (all skipped), null is no XML read at all.
     return bound_record({"kind": "classes", "run_id": run["id"], "attempt": attempt, "created_at": run["created_at"],
-                         "classes_ran": sorted(classes) if read else None, "skipped_artifacts": skipped})
+                         "classes_ran": sorted(classes) if read else None, "skipped_artifacts": skipped}, bool(dropped))
 
 
 def _stamp(t):

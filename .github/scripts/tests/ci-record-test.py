@@ -633,9 +633,10 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
           (sorted(list(STRAY) + ["runs/2026-12.jsonl", "runs/2026-12-20.jsonl"]), list(STRAY.values())))
 
 # -- what one run can add to a sweep is bounded (#12249) -------------------------------------------------------------------------------
-# A log line and a test tag over their length limits are not read, a record's lists and names are capped and the record says so, and a
-# line over the size limit is written with its lists emptied. The limits are read from the script, with the values the issue names as
-# the fallback, so a copy of the script without them still runs every check below and reports each failure.
+# A log line and a test tag over their length limits are not read and the record says so, a record's lists and names are capped and the
+# record says so, and a line over the size limit is written with its lists cut to their first entries. The limits are read from the
+# script, with the values the issue names as the fallback, so a copy of the script without them still runs every check below and reports
+# each failure.
 MAX_LOG_LINE = getattr(cr, "MAX_LOG_LINE_CHARS", 4000)
 MAX_TAG = getattr(cr, "MAX_TAG_CHARS", 4000)
 MAX_LIST = getattr(cr, "MAX_LIST_ENTRIES", 2000)
@@ -690,17 +691,18 @@ check("xunit: a tag over the limit is not read and the normal tag beside it is",
       sorted(cr.classes_of_xunit(over_tag + '<test result="Pass" type="Short.Class" />' + over_tag)), ["Short.Class"])
 
 
-def failing_run(job_names, log_text, **run_fields):
-    """A failed run whose failed jobs are `job_names`, each with the log `log_text`."""
+def failing_run(job_names, log_text, only_first=False, **run_fields):
+    """A failed run whose failed jobs are `job_names`, each with the log `log_text` (with `only_first`, the first job has it and the
+    others an empty log)."""
     jobs = [{"id": i + 1, "name": n, "conclusion": "failure"} for i, n in enumerate(job_names)]
-    stub = StubApi({"repos/o/r/actions/runs/11/attempts/1/jobs": {"total_count": len(jobs), "jobs": jobs},
-                    "repos/o/r/actions/jobs/": log_text.encode()})
+    logs = {"repos/o/r/actions/jobs/1/logs": log_text.encode(), "repos/o/r/actions/jobs/": b""} if only_first else {"repos/o/r/actions/jobs/": log_text.encode()}
+    stub = StubApi({"repos/o/r/actions/runs/11/attempts/1/jobs": {"total_count": len(jobs), "jobs": jobs}, **logs})
     return cr.attempt_record(stub, REPO, dict(RUN, pull_requests=[{"number": 1}], **run_fields), 1, 1, {})
 
 
-def classes_line(types):
-    """The classes line of a run whose one result artifact holds a passed test of each class in `types`."""
-    xml = "<assemblies><assembly><collection>" + "".join('<test result="Pass" type="%s" />' % t for t in types) + "</collection></assembly></assemblies>"
+def classes_line(types, extra=""):
+    """The classes line of a run whose one result artifact holds a passed test of each class in `types`, then the text `extra`."""
+    xml = "<assemblies><assembly><collection>" + "".join('<test result="Pass" type="%s" />' % t for t in types) + extra + "</collection></assembly></assemblies>"
     stub = StubApi({"repos/o/r/actions/runs/11/artifacts": {"artifacts": ARTS["artifacts"][:1]},
                     "repos/o/r/actions/artifacts/50/zip": make_zip({"a-timing.xml": xml})})
     return cr.classes_record(stub, REPO, dict(RUN, run_attempt=1))
@@ -708,6 +710,35 @@ def classes_line(types):
 
 def log_of(names):
     return "".join(STAMP + "    %s [FAIL]\n" % n for n in names)
+
+
+def written_line(rec):
+    """(the bytes append_lines writes for `rec`, that line parsed, what it printed)."""
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            cr.append_lines(tmp, [rec])
+        with open(os.path.join(tmp, "runs", rec["created_at"][:10] + ".jsonl"), "rb") as f:
+            raw = f.read()
+    return raw, json.loads(raw), out.getvalue()
+
+
+def written_or_error(rec):
+    """written_line(rec), or empty bytes, an empty line and "raised <type>" so one failing check does not stop the rest."""
+    try:
+        return written_line(rec)
+    except Exception as e:
+        return b"", {}, "raised " + type(e).__name__
+
+
+def wide(i):
+    """A class name of exactly MAX_NAME characters that serializes to 6 bytes a character (`\\u00e9`)."""
+    return "%04d" % i + "\u00e9" * (MAX_NAME - 4)
+
+
+def prefix_kept(cut_list, full_list):
+    """True when `cut_list` is not empty, is shorter than `full_list` and is its first entries."""
+    return 0 < len(cut_list) < len(full_list) and cut_list == full_list[:len(cut_list)]
 
 
 def names_of(rec):
@@ -752,33 +783,133 @@ check("caps: names of exactly the cap are kept and the record is not marked",
       tried(lambda: (names_of(r_exact), r_exact["failed_jobs"], len(r_exact["workflow"]), len(r_exact["branch"]), "truncated" in r_exact)),
       ([("K" * MAX_NAME, "M" * MAX_NAME)], ["J" * MAX_NAME], MAX_NAME, MAX_NAME, False))
 
+# Two names that differ only after the cap are one entry once cut, in the place of the first, in every list.
+twin_a, twin_b = "T" * MAX_NAME + "a", "T" * MAX_NAME + "b"
+r_twins = tried(lambda: failing_run([twin_a, twin_b, "Z"], log_of([twin_a + ".Same", twin_b + ".Same", "N.M.Other"])))
+check("caps: names that differ only after the cap leave one entry in the failed tests and the failed jobs",
+      tried(lambda: (names_of(r_twins), r_twins["failed_jobs"], r_twins["truncated"])),
+      ([("N.M", "Other"), ("T" * MAX_NAME, "Same")], ["T" * MAX_NAME, "Z"], True))
+c_twins = tried(lambda: classes_line([twin_a, twin_b]))
+check("caps: class names that differ only after the cap leave one entry in classes_ran",
+      tried(lambda: (c_twins["classes_ran"], c_twins["truncated"])), (["T" * MAX_NAME], True))
+
+# An over-long input that is not read marks the record, and what is read beside it is recorded.
+over_line = "    Long.Tests.Case" + "x" * MAX_LOG_LINE + " [FAIL]"
+dropped_lines, dropped_tags = [], []
+check("dropped: a log line over the limit is not read, the line beside it is, and its length goes in the out list",
+      tried(lambda: (cr.failed_tests_of_log(STAMP + over_line + "\n" + STAMP + "    Good.Tests.Case [FAIL]\n", dropped_lines), dropped_lines)),
+      ([("Good.Tests", "Case")], [len(STAMP + over_line)]))
+check("dropped: tags over the limit are not read, the tag beside them is, and their count goes in the out list",
+      tried(lambda: (sorted(cr.classes_of_xunit(over_tag + '<test result="Pass" type="Short.Class" />' + over_tag, dropped_tags)), dropped_tags)),
+      (["Short.Class"], [2]))
+kept_lines, kept_tags = [], []
+check("dropped: a tag and a line of exactly the limit leave the out lists empty",
+      tried(lambda: (cr.failed_tests_of_log(STAMP + at_limit + "\n", kept_lines), cr.classes_of_xunit(at_tag, kept_tags), kept_lines, kept_tags)),
+      ([("T", "n" * (room - 2))], {"Long.Class"}, [], []))
+r_long = tried(lambda: failing_run(["Job"], log_of(["A.B.One", "C.D.Two"]) + STAMP + over_line + "\n"))
+check("dropped: a run with an over-long log line beside normal failed lines records the normal ones and is marked truncated",
+      tried(lambda: (names_of(r_long), r_long["truncated"])), ([("A.B", "One"), ("C.D", "Two")], True))
+c_long = tried(lambda: classes_line(["Short.Class"], over_tag))
+check("dropped: a classes line with an over-long tag beside a normal one lists the normal one and is marked truncated",
+      tried(lambda: (c_long["classes_ran"], c_long["truncated"])), (["Short.Class"], True))
+
+# An artifact that cannot be read is skipped and counted, the run's other artifacts are still read, and the line is still written. A
+# budget or call error from the API is not one of them and goes on up.
+ARTS3 = {"artifacts": [{"id": 70 + i, "name": "ci-test-results-%d" % i, "size_in_bytes": 10, "expired": False} for i in range(2)]}
+good_zip = make_zip({"P/darling-timing-0-main-1-a1.xml": XML.replace("A.B", "G.Good")})
+for label, bad in (("bytes that are not a zip", b"not a zip"),
+                   ("a member name with a number that does not parse", make_zip({"P/darling-timing-0-main-1-a" + "9" * 5000 + ".xml": XML}))):
+    stub_bad = StubApi({"repos/o/r/actions/runs/11/artifacts": ARTS3, "repos/o/r/actions/artifacts/70/zip": bad, "repos/o/r/actions/artifacts/71/zip": good_zip})
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out):
+        c_bad = tried(lambda: cr.classes_record(stub_bad, REPO, dict(RUN, run_attempt=1)))
+    got_line = tried(lambda: written_or_error(c_bad)[1]["skipped_artifacts"])
+    check("unreadable: an artifact with %s is skipped and counted, the other is read and the line is written" % label,
+          tried(lambda: (c_bad["classes_ran"], c_bad["skipped_artifacts"], got_line, "truncated" in c_bad)), (["E.F", "G.Good"], 1, 1, False))
+    check("unreadable: one line is printed with the run id and nothing from the artifact (%s)" % label,
+          (len(out.getvalue().splitlines()), "11" in out.getvalue(), any(x in out.getvalue() for x in ("9999", "zip file", "digits", "timing")), "P/" in out.getvalue()),
+          (1, True, False, False))
+
+
+class BudgetApi(StubApi):
+    def __init__(self, routes, error):
+        super().__init__(routes)
+        self.error = error
+
+    def raw(self, path):
+        if "/71/" in path:
+            raise self.error
+        return super().raw(path)
+
+
+for err in (cr.OutOfBudget("the call budget is spent"), RuntimeError("gh api failed")):
+    check("unreadable: %s from the API call is not swallowed" % type(err).__name__,
+          tried(lambda: cr.classes_record(BudgetApi({"repos/o/r/actions/runs/11/artifacts": ARTS3, "repos/o/r/actions/artifacts/70/zip": good_zip}, err), REPO,
+                                          dict(RUN, run_attempt=1))), "raised " + type(err).__name__)
+
 # A record under every cap has no "truncated" key and is written as it always was: the same keys in the same order, and the line is the
-# compact JSON of the record.
-r_small = cr.attempt_record(api, REPO, dict(RUN), 1, 1, {})
+# compact JSON of the record as it was before bound_record ran, so a change bound_record makes to such a record fails the check.
+before_bound = []
+real_bound = cr.bound_record
+cr.bound_record = lambda rec, *a, **k: (before_bound.append(json.dumps(rec, separators=(",", ":")) + "\n"), real_bound(rec, *a, **k))[1]
+try:
+    r_small = cr.attempt_record(api, REPO, dict(RUN), 1, 1, {})
+    c_small = cr.classes_record(api4, REPO, dict(RUN, run_attempt=2))
+finally:
+    cr.bound_record = real_bound
 KEYS = ["run_id", "attempt", "workflow", "event", "branch", "head_sha", "pr", "fork", "conclusion", "created_at", "finished_at", "failed_jobs", "failed", "logs"]
-c_small = cr.classes_record(api4, REPO, dict(RUN, run_attempt=2))
 check("record: a record under every cap has the keys it always had and no truncated key",
       (list(r_small), list(c_small)), (KEYS, ["kind", "run_id", "attempt", "created_at", "classes_ran", "skipped_artifacts"]))
 with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
     cr.append_lines(tmp, [r_small, c_small])
     with open(os.path.join(tmp, "runs", "2026-12-09.jsonl"), "rb") as f:
         written = f.read()
-check("record: the line written for a record under every cap is its compact JSON",
-      written, "".join(json.dumps(x, separators=(",", ":")) + "\n" for x in (r_small, c_small)).encode("utf-8"))
+check("record: the line written for a record under every cap is its compact JSON from before bound_record ran",
+      (len(before_bound), written), (2, "".join(before_bound).encode("utf-8")))
 
-# The size backstop: a line over MAX_LINE bytes is written with its lists emptied and the record marked, and one that is still over raises
-# before anything is written. A hand-built record, since the caps keep a real one far under it.
+# The size backstop: a name is capped in characters and the limit is in serialized bytes, so a record of capped names can pass the limit.
+# A line over MAX_LINE bytes is written with its longest list halved until it fits (a list of one becomes empty) and the record marked,
+# and one that is still over with every list empty raises before anything is written.
 big = {"failed": [{"class": "c" * 1000 + str(i), "method": "m"} for i in range(MAX_LINE // 1000 + 100)], "failed_jobs": ["j"], "classes_ran": None}
 with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
     out = io.StringIO()
     with contextlib.redirect_stdout(out):
         n = tried(lambda: cr.append_lines(tmp, [dict(mk(4711), **big), mk(4712)]))
     lines = tried(lambda: open(os.path.join(tmp, "runs", "2026-12-09.jsonl"), "rb").read().splitlines())
-    check("backstop: a line over the size limit is written under it with its lists emptied and the record marked",
+    check("backstop: a line over the size limit is written under it with its longest list halved, the others kept and the record marked",
           tried(lambda: (n, [len(x) < MAX_LINE for x in lines], [(json.loads(x)["run_id"], json.loads(x).get("failed"), json.loads(x).get("failed_jobs"),
                                                               json.loads(x).get("classes_ran"), json.loads(x).get("truncated")) for x in lines])),
-          (2, [True, True], [(4711, [], [], None, True), (4712, None, None, None, None)]))
+          (2, [True, True], [(4711, big["failed"][:len(big["failed"]) // 2], ["j"], None, True), (4712, None, None, None, None)]))
     check("backstop: one line is printed and it names the run", (len(out.getvalue().splitlines()), "4711" in out.getvalue(), "4712" in out.getvalue()), (1, True, False))
+
+# A record of MAX_LIST capped names whose characters serialize to several bytes each passes the size limit: it is written under it, marked,
+# and each list holds the first entries of its capped, sorted list.
+wide_names = [wide(i) for i in range(MAX_LIST)]
+r_wide = tried(lambda: failing_run(wide_names, "".join(STAMP + "    %s.%s [FAIL]\n" % (n, "\u00e9" * MAX_NAME) for n in wide_names), only_first=True))
+raw_w, w, said_w = written_or_error(r_wide)
+check("backstop: a record of capped names that is over the size limit in bytes is written under it, marked, with each list's first entries",
+      tried(lambda: (len(r_wide["failed"]), len(r_wide["failed_jobs"]), "truncated" in r_wide, len(raw_w) <= MAX_LINE, w["truncated"],
+                     prefix_kept(w["failed"], r_wide["failed"]), prefix_kept(w["failed_jobs"], r_wide["failed_jobs"]))),
+      (MAX_LIST, MAX_LIST, False, True, True, True, True))
+c_wide = tried(lambda: classes_line(wide_names))
+raw_c, c_w, said_c = written_or_error(c_wide)
+check("backstop: a classes line of capped names over the size limit in bytes is written under it, marked, with the first classes",
+      tried(lambda: (len(c_wide["classes_ran"]), "truncated" in c_wide, len(raw_c) <= MAX_LINE, c_w["truncated"], prefix_kept(c_w["classes_ran"], c_wide["classes_ran"]))),
+      (MAX_LIST, False, True, True, True))
+check("backstop: a size cut prints one line naming the run", (len(said_w.splitlines()), "11" in said_w, len(said_c.splitlines())), (1, True, 1))
+
+# Only one list is long: the others keep every entry.
+r_one = tried(lambda: failing_run(["Job A", "Job B"], "".join(STAMP + "    %s.%s [FAIL]\n" % (n, "\u00e9" * MAX_NAME) for n in wide_names)))
+raw_o, one_w, _said = written_or_error(r_one)
+check("backstop: a record with one long list cuts that list and keeps the others whole",
+      tried(lambda: (len(raw_o) <= MAX_LINE, one_w["truncated"], one_w["failed_jobs"], one_w["logs"], prefix_kept(one_w["failed"], r_one["failed"]))),
+      (True, True, ["Job A", "Job B"], "ok", True))
+# A list of one becomes empty, and a null list stays null.
+single = dict(mk(4740), failed=[{"class": "c" * MAX_LINE, "method": "m"}], failed_jobs=["j"], classes_ran=None)
+with contextlib.redirect_stdout(io.StringIO()):
+    one_line = tried(lambda: json.loads(cr.record_line(single)))
+check("backstop: a list of one that does not fit becomes empty, the others are kept and a null list stays null",
+      tried(lambda: (one_line["failed"], one_line["failed_jobs"], one_line["classes_ran"], one_line["truncated"])), ([], ["j"], None, True))
 with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
     try:
         cr.append_lines(tmp, [mk(4720), dict(mk(4721), head_sha="s" * MAX_LINE)])
@@ -843,6 +974,26 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
     finally:
         cr.subprocess.run = real_run_git
     check("git: an error's text is joined on one line", ("\n" in got, "first line second line third line" in got), (False, True))
+    # A remote git cannot read says why on one line, and so does a gh call that keeps failing.
+    try:
+        cr.sync(os.path.join(tmp, "c"), os.path.join(tmp, "no-such-remote.git"))
+        got = "no error"
+    except RuntimeError as e:
+        got = str(e)
+    check("sync: a remote that cannot be read fails with its error text on one line", ("\n" in got, got != "no error"), (False, True))
+    cr.subprocess.run = lambda args, **kw: subprocess.CompletedProcess(args, 1, b"", b"first line\n\n  second   line\nthird line\n")
+    real_sleep, cr.time.sleep = cr.time.sleep, lambda s: None
+    try:
+        gh_api = cr.Api(10)
+        gh_api.check_reserve = lambda: None
+        gh_api.raw("repos/o/r/actions/runs/1")
+        got = "no error"
+    except RuntimeError as e:
+        got = str(e)
+    finally:
+        cr.subprocess.run = real_run_git
+        cr.time.sleep = real_sleep
+    check("api: a call that keeps failing fails with its error text on one line", ("\n" in got, "first line second line third line" in got), (False, True))
 
 # -- the rate-limit reserve for the other workflows (#11106) ---------------------------------------------------------------------------
 # GITHUB_TOKEN's hourly quota is shared by every workflow in the repository. A sweep reads `gh api rate_limit` (free) before its first
