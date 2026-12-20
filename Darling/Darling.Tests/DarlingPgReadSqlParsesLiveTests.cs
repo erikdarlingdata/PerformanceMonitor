@@ -112,6 +112,10 @@ public sealed class DarlingPgReadSqlParsesLiveTests
            leaves out anything listed here. TrendSql (a reader field, in the parse-checked population) splices it, and the anomaly read
            PgTargetAnomalyDetector.MaintenanceShapeWindowSql splices it too (parsed in PgTargetAnomalyTests), so it is verified where it is used. */
         "DarlingPgAutovacuumWorkersReader.BusyShareCtes",
+        /* #12274: the has_capacity_history column, one EXISTS expression spliced into the fleet card's Performance Insights read
+           (FleetPgCpuSql, in the parse-checked population) and the two viewer card reads (ServerSummaryPgCpuSql and the fleet summary read). Not a
+           statement, and verified where it is spliced. */
+        "DarlingPgCpuUtilizationReader.HasCapacityHistoryColumn",
         /* #6836: the window's WAL aggregate, one CASE expression spliced into PgTopQueriesSql (in the parse-checked
            population) and into the bad-actor detail read of PgTargetDrillDownCollector. Not a statement, and verified
            where it is spliced. */
