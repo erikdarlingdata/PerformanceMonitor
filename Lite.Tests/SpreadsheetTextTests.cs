@@ -200,7 +200,7 @@ public sealed class SpreadsheetTextTests
         Assert.Equal(-5, dataValue);
     }
 
-    // Columns whose header is a TextBlock, a StackPanel (filter button and title) or a plain string (#12259).
+    // Columns whose header is a TextBlock, a StackPanel or DockPanel (filter button and title) or a plain string (#12259).
     private static DataGrid BuildElementHeaderGrid()
     {
         var grid = new DataGrid();
@@ -211,6 +211,11 @@ public sealed class SpreadsheetTextTests
             Binding = new Binding(nameof(Row.Name)),
         });
         grid.Columns.Add(new DataGridTextColumn { Header = "Plain", Binding = new Binding(nameof(Row.Name)) });
+        grid.Columns.Add(new DataGridTextColumn
+        {
+            Header = new DockPanel { Children = { new Button { Content = "f" }, new TextBlock { Text = "Severity" } } },
+            Binding = new Binding(nameof(Row.Name)),
+        });
         grid.ItemsSource = new[] { new Row { Name = "a", Value = 1 } };
         return grid;
     }
@@ -220,7 +225,7 @@ public sealed class SpreadsheetTextTests
     {
         var texts = RunSta(() => BuildElementHeaderGrid().Columns.Select(DataGridClipboardBehavior.GetHeaderText).ToArray());
 
-        Assert.Equal(new[] { "Rows, total", "Database", "Plain" }, texts);
+        Assert.Equal(new[] { "Rows, total", "Database", "Plain", "Severity" }, texts);
     }
 
     [Fact]
@@ -240,7 +245,7 @@ public sealed class SpreadsheetTextTests
             return header.ClipboardRowContent.Select(c => c.Content).ToArray();
         });
 
-        Assert.Equal(new object?[] { "Rows, total", "Database", "Plain" }, content);
+        Assert.Equal(new object?[] { "Rows, total", "Database", "Plain", "Severity" }, content);
     }
 
     [Fact]
@@ -253,8 +258,8 @@ public sealed class SpreadsheetTextTests
                     DataGridExport.BuildCsv(grid, ",").Replace("\r\n", "\n"));
         });
 
-        Assert.Equal("Rows, total\tDatabase\tPlain", copy.Split('\n')[0]);
-        Assert.Equal("\"Rows, total\",Database,Plain", csv.Split('\n')[0]);
+        Assert.Equal("Rows, total\tDatabase\tPlain\tSeverity", copy.Split('\n')[0]);
+        Assert.Equal("\"Rows, total\",Database,Plain,Severity", csv.Split('\n')[0]);
     }
 
     [Theory]

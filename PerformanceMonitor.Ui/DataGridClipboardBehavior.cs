@@ -14,7 +14,7 @@ namespace PerformanceMonitor.Ui;
 
 /// <summary>
 /// Attached behavior that fixes DataGrid clipboard copy when column headers
-/// are elements: a StackPanel (e.g. filter button + text) or a TextBlock. Without this, copied headers
+/// are elements: a panel (e.g. filter button + text in a StackPanel or DockPanel) or a TextBlock. Without this, copied headers
 /// show "System.Windows.Controls.StackPanel" or "System.Windows.Controls.TextBlock" instead of the column name.
 /// </summary>
 public static class DataGridClipboardBehavior
@@ -38,20 +38,20 @@ public static class DataGridClipboardBehavior
     }
 
     /// <summary>
-    /// Extracts the display text from a DataGrid column header: the text of a TextBlock or StackPanel
+    /// Extracts the display text from a DataGrid column header: the text of a TextBlock or panel
     /// header (see <see cref="ElementHeaderText"/>), else the header's ToString.
     /// </summary>
     public static string GetHeaderText(DataGridColumn column) =>
         ElementHeaderText(column.Header) ?? column.Header?.ToString() ?? "";
 
     /// <summary>
-    /// A TextBlock header's own text, or a StackPanel header's first TextBlock; null for any other header.
+    /// A TextBlock header's own text, or the first TextBlock of a panel header (StackPanel, DockPanel); null for any other header.
     /// Both header readers use it so they cannot drift apart (#12259).
     /// </summary>
     private static string? ElementHeaderText(object? header) => header switch
     {
         TextBlock textBlock => textBlock.Text,
-        StackPanel panel => panel.Children.OfType<TextBlock>().FirstOrDefault()?.Text,
+        Panel panel => panel.Children.OfType<TextBlock>().FirstOrDefault()?.Text,
         _ => null,
     };
 
