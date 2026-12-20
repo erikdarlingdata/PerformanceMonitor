@@ -250,4 +250,167 @@ public sealed class PgQueryDetailLiveTests
             }
         });
     }
+
+    /// <summary>#12291: one statement row per database, named, with calls and execution time that differ per database so a sum over a subset is detectable.</summary>
+    private static Task InsertDatabaseStatementAsync(NpgsqlConnection connection, CancellationToken ct, DateTime at, long queryId, int databaseId, string databaseName, long calls, double deltaMs) =>
+        DarlingMcpTestData.ExecAsync(connection, ct,
+            "INSERT INTO pg_statement_stats (collection_id, collection_time, server_id, server_name, queryid, database_id, database_name, user_id, toplevel, calls, total_exec_time_ms, min_exec_time_ms, max_exec_time_ms, mean_exec_time_ms, rows_returned, shared_blks_hit, shared_blks_read, shared_blks_dirtied, shared_blks_written, temp_blks_read, temp_blks_written, blk_read_time_ms, blk_write_time_ms, wal_records, wal_fpi, wal_bytes, delta_calls, delta_total_exec_time_ms, delta_rows, sample_interval_seconds) "
+            + "VALUES ($1, $2, $3, $4, $5, $6, $7, 10, TRUE, $8, $9, 1.0, 20.0, 10.0, 100, 100, 10, 0, 0, 0, 0, 1.0, 0.0, 0, 0, 0, $8, $9, 5, 60)",
+            CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(at), ServerId, ServerName, queryId, databaseId, databaseName, calls, deltaMs);
+
+    private const int ManyDatabases = 120;
+
+    /// <summary>One queryid in 120 databases: database i ran i + 1 calls for 10 x (i + 1) ms, so the heaviest is tenant_119 and the lightest, ranked 120th, is tenant_000.</summary>
+    private static async Task SeedManyDatabasesAsync(NpgsqlConnection connection, CancellationToken ct, DateTime now)
+    {
+        for (var i = 0; i < ManyDatabases; i++)
+        {
+            await InsertDatabaseStatementAsync(connection, ct, now.AddMinutes(-20), Flipped, 1000 + i, $"tenant_{i:000}", i + 1, 10.0 * (i + 1));
+        }
+    }
+
+    [Fact]
+    public async Task FindingsStoreThatCannotBeRead_IsUnreadable_AndTheOtherPartsStayOk()
+    {
+        await RunAsync(async (connection, postgres, ct) =>
+        {
+            var now = DateTime.UtcNow;
+            await SeedAsync(connection, ct, now);
+            await DarlingMcpTestData.ExecAsync(connection, ct, "ALTER TABLE analysis_findings RENAME TO analysis_findings_unreadable");
+
+            var detail = await ReadAsync(postgres, Flipped, now, NoGate, ct);
+
+            Assert.Equal(PgQueryDetailStatus.Unreadable, detail.Findings.Status);
+            Assert.Equal(PgQueryDetailStatus.Ok, detail.Status);
+            Assert.Equal(PgQueryDetailStatus.Ok, detail.Series.Status);
+            Assert.Equal(PgQueryDetailStatus.Ok, detail.Plans.Status);
+            Assert.Equal(PgQueryDetailStatus.Ok, detail.Regression.Status);
+        });
+    }
+
+    [Fact]
+    public async Task NoAnalysisPassInTheWindow_FindingsAreUnavailable_NotEmpty()
+    {
+        await RunAsync(async (connection, postgres, ct) =>
+        {
+            var now = DateTime.UtcNow;
+            await SeedAsync(connection, ct, now);
+
+            var withoutPass = JsonDocument.Parse(await DarlingMcpPgStatementTools.GetPgQueryDetail(postgres, ServerName, "2001", null, 2, cancellationToken: ct)).RootElement;
+            Assert.Equal("unavailable", withoutPass.GetProperty("findings").GetProperty("status").GetString());
+
+            await DarlingMcpTestData.ExecAsync(connection, ct,
+                "INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, error_message, rows_collected, sql_duration_ms, duckdb_duration_ms) "
+                + "VALUES ($1, $2, $3, $4, $5, 100, $6, NULL, 0, 80, 20)",
+                CollectionIdGenerator.Next(), ServerId, ServerName, AnalysisPassRow.CollectorName, DarlingMcpTestData.Naive(now.AddMinutes(-10)), AnalysisPassRow.Analyzed);
+
+            var withPass = JsonDocument.Parse(await DarlingMcpPgStatementTools.GetPgQueryDetail(postgres, ServerName, "2001", null, 2, cancellationToken: ct)).RootElement;
+            Assert.Equal("empty", withPass.GetProperty("findings").GetProperty("status").GetString());
+        });
+    }
+
+    [Fact]
+    public async Task StatementInMoreDatabasesThanTheCap_TotalsCoverEveryDatabase_AndSaysTruncated()
+    {
+        await RunAsync(async (connection, postgres, ct) =>
+        {
+            var now = DateTime.UtcNow;
+            await SeedManyDatabasesAsync(connection, ct, now);
+
+            var root = JsonDocument.Parse(await DarlingMcpPgStatementTools.GetPgQueryDetail(postgres, ServerName, "2001", null, 2, cancellationToken: ct)).RootElement;
+
+            Assert.Equal(ManyDatabases * (ManyDatabases + 1) / 2, root.GetProperty("totals").GetProperty("calls").GetInt64());
+            Assert.Equal(10L * (ManyDatabases * (ManyDatabases + 1) / 2), root.GetProperty("totals").GetProperty("total_exec_time_ms").GetInt64());
+            Assert.Equal(ManyDatabases, root.GetProperty("databases_total").GetInt32());
+            Assert.Equal(PgQueryDetailRead.PartRowCap, root.GetProperty("databases_returned").GetInt32());
+            Assert.Equal(PgQueryDetailRead.PartRowCap, root.GetProperty("databases").GetArrayLength());
+            Assert.True(root.GetProperty("truncated").GetBoolean());
+        });
+    }
+
+    [Fact]
+    public async Task DatabaseFilter_FindsTheDatabaseTheCapWouldHaveDropped()
+    {
+        await RunAsync(async (connection, postgres, ct) =>
+        {
+            var now = DateTime.UtcNow;
+            await SeedManyDatabasesAsync(connection, ct, now);
+
+            /* tenant_000 ran the fewest calls, so it ranks 120th of 120. */
+            var root = JsonDocument.Parse(await DarlingMcpPgStatementTools.GetPgQueryDetail(postgres, ServerName, "2001", "tenant_000", 2, cancellationToken: ct)).RootElement;
+
+            Assert.Equal("ok", root.GetProperty("status").GetString());
+            var only = Assert.Single(root.GetProperty("databases").EnumerateArray());
+            Assert.Equal("tenant_000", only.GetProperty("database").GetString());
+            Assert.Equal(1, root.GetProperty("totals").GetProperty("calls").GetInt64());
+            Assert.Equal(1, root.GetProperty("databases_total").GetInt32());
+            Assert.False(root.GetProperty("truncated").GetBoolean());
+        });
+    }
+
+    /// <summary>#12291: a statement run in 300 databases moves at most the cap of rows (and their text) out of the store, while the count and the sums still cover all 300, with and without the database filter.</summary>
+    [Fact]
+    public async Task StatementInThreeHundredDatabases_TheReadReturnsAtMostTheCapOfRows_AndTheTotalsCoverAll()
+    {
+        await RunAsync(async (connection, postgres, ct) =>
+        {
+            const int databases = 300;
+            var now = DateTime.UtcNow;
+            for (var i = 0; i < databases; i++)
+            {
+                await InsertDatabaseStatementAsync(connection, ct, now.AddMinutes(-20), Flipped, 1000 + i, $"tenant_{i:000}", i + 1, 10.0 * (i + 1));
+                /* Two kernel samples a database (the read differences newest against oldest) and one predicate. */
+                foreach (var (at, user) in new[] { (now.AddMinutes(-50), 10.0), (now.AddMinutes(-10), 10.0 + i + 1) })
+                {
+                    await DarlingMcpTestData.ExecAsync(connection, ct,
+                        "INSERT INTO pg_kernel_stats (collection_id, collection_time, server_id, server_name, database_name, query_id, exec_user_time_ms, exec_system_time_ms, plan_cpu_time_ms, exec_read_bytes, exec_write_bytes, minor_faults, major_faults, stats_since) "
+                        + "VALUES ($1, $2, $3, $4, $5, $6, $7, 0, 0, 8192, 0, 0, 0, $8)",
+                        CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(at), ServerId, ServerName, $"tenant_{i:000}", Flipped, user, DarlingMcpTestData.Naive(now.AddDays(-1)));
+                }
+
+                await DarlingMcpTestData.ExecAsync(connection, ct,
+                    "INSERT INTO pg_predicate_stats (collection_id, collection_time, server_id, server_name, database_name, schema_name, table_name, column_name, operator, query_id, sample_count, rows_evaluated, rows_filtered, worst_estimate_error_ratio, sample_rate) "
+                    + "VALUES ($1, $2, $3, $4, $5, 'public', 't', 'c', '=', $6, 120, 1000, $7, 1.5, 0.01)",
+                    CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(now.AddMinutes(-10)), ServerId, ServerName, $"tenant_{i:000}", Flipped, 100L + i);
+            }
+
+            var page = await DarlingPgStatementReader.GetPgQueryDetailStatementsAsync(
+                postgres, ServerId, now.AddHours(-2), now, PgQueryDetailRead.PartRowCap, Flipped, null, ct);
+
+            Assert.Equal(PgQueryDetailRead.PartRowCap, page.Rows.Count);
+            Assert.Equal(databases, page.AllRowCount);
+            Assert.Equal(databases, page.MatchedCount);
+            Assert.Equal(databases * (databases + 1) / 2, page.Totals.Calls);
+            Assert.Equal("tenant_299", page.Rows[0].DatabaseName);
+
+            var one = await DarlingPgStatementReader.GetPgQueryDetailStatementsAsync(
+                postgres, ServerId, now.AddHours(-2), now, PgQueryDetailRead.PartRowCap, Flipped, "tenant_000", ct);
+            var only = Assert.Single(one.Rows);
+            Assert.Equal("tenant_000", only.DatabaseName);
+            Assert.Equal(databases, one.AllRowCount);
+            Assert.Equal(1, one.MatchedCount);
+            Assert.Equal(1, one.Totals.Calls);
+
+            var none = await DarlingPgStatementReader.GetPgQueryDetailStatementsAsync(
+                postgres, ServerId, now.AddHours(-2), now, PgQueryDetailRead.PartRowCap, Flipped, "no_such_database", ct);
+            Assert.Empty(none.Rows);
+            Assert.Equal(databases, none.AllRowCount);
+            Assert.Equal(0, none.MatchedCount);
+
+            var cap = PgQueryDetailRead.PartRowCap;
+            var (pRows, pTotal) = await DarlingPgPredicateStatsReader.GetPgPredicateStatsForQueryAsync(postgres, ServerId, now.AddHours(-2), now, cap, Flipped, null, ct);
+            Assert.Equal(cap, pRows.Count);
+            Assert.Equal(databases, pTotal);
+            var (oneRows, oneTotal) = await DarlingPgPredicateStatsReader.GetPgPredicateStatsForQueryAsync(postgres, ServerId, now.AddHours(-2), now, cap, Flipped, "tenant_007", ct);
+            Assert.Equal("tenant_007", Assert.Single(oneRows).DatabaseName);
+            Assert.Equal(1, oneTotal);
+
+            var all = await DarlingPgKernelStatsReader.GetPgKernelStatsSummaryAsync(postgres, ServerId, now.AddHours(-2), now, Flipped, null, ct);
+            Assert.Equal(databases, all.Databases);
+            Assert.Equal(databases * (databases + 1) / 2.0, all.ExecUserTimeMs);
+            var oneK = await DarlingPgKernelStatsReader.GetPgKernelStatsSummaryAsync(postgres, ServerId, now.AddHours(-2), now, Flipped, "tenant_009", ct);
+            Assert.Equal(1, oneK.Databases);
+            Assert.Equal(10.0, oneK.ExecUserTimeMs);
+        });
+    }
 }

@@ -73,6 +73,13 @@ public sealed record PgQueryDetailFinding(
     DateTime AnalysisTime, double Severity, double Confidence, string Category, string StoryPath, string StoryText, string RootFactKey, string? LeafFactKey);
 
 /// <summary>
+/// #12291: the statistics totals of one queryid, summed over EVERY database row the read returned (the database filter applied, the display cap not),
+/// so a statement that ran in more databases than <see cref="PgQueryDetailRead.PartRowCap"/> still totals to its whole figures.
+/// </summary>
+public sealed record PgQueryDetailTotals(
+    long Calls, long TotalExecTimeMs, long RowsReturned, long SharedBlocksHit, long SharedBlocksRead, long TempBlocksRead, long TempBlocksWritten, long? WalBytes);
+
+/// <summary>
 /// #12273: everything the store knows about one queryid in a window. <see cref="Status"/> is <c>ok</c>, <c>empty</c> (no stats row, the text
 /// is still returned when stored), <c>not_collected</c> (a SQL Server target) or <c>unreadable</c> (the statistics read failed).
 /// </summary>
@@ -96,7 +103,13 @@ public sealed record PgQueryDetail(
     IReadOnlyList<PgQueryDetailPlanChange> PlanChanges,
     PgQueryDetailPart<PgQueryDetailRegression?> Regression,
     PgQueryDetailPart<IReadOnlyList<PgPredicateStatRow>> Predicates,
-    PgQueryDetailPart<IReadOnlyList<PgQueryDetailFinding>> Findings);
+    PgQueryDetailPart<IReadOnlyList<PgQueryDetailFinding>> Findings,
+    /* #12291: Databases holds at most PartRowCap rows. Totals and DatabasesTotal cover every database the read returned, and DatabasesTruncated says the list was cut. */
+    PgQueryDetailTotals? Totals = null,
+    int DatabasesTotal = 0,
+    bool DatabasesTruncated = false,
+    int PredicatesTotal = 0,
+    bool PredicatesTruncated = false);
 
 /// <summary>
 /// #12273: the composite read behind <c>get_pg_query_detail</c> and the query page. It calls the pinned storage reads of one queryid, the plan flip
@@ -107,11 +120,14 @@ public sealed record PgQueryDetail(
 /// </summary>
 public static class PgQueryDetailRead
 {
-    /// <summary>The rows a pinned read may return per part: one per database for the statistics and kcache, the columns of the statement for predicates.</summary>
+    /// <summary>The rows the answer lists per part: one per database for the statistics, the columns of the statement for predicates. A cap on what is SHOWN only (#12291).</summary>
     internal const int PartRowCap = 100;
 
     /// <summary>Test seam: awaited at the start of each part's read, by part name, so a test can make one part throw.</summary>
     internal static readonly AsyncLocal<Func<string, Task>?> ReadSeam = new();
+
+    /// <summary>The name the findings part asks the gate about: the scheduled analysis pass's own log row, which is never a collector run (#12291).</summary>
+    public const string AnalysisPassCollector = "analysis_pass";
 
     public static async Task<PgQueryDetail> ReadAsync(
         NpgsqlDataSource postgres, int serverId, long queryId, string? database, DateTime startUtc, DateTime endUtc, int bucketMinutes,
@@ -153,18 +169,19 @@ public static class PgQueryDetailRead
             }
         }
 
-        /* The statistics rows, one per database that ran the id. They also settle the top level, so they run first. */
-        List<PgStatementRow> rows = [];
+        /* The statistics rows, one per database that ran the id. They also settle the top level, so they run first. #12291: the database filter, the totals
+           and the counts are taken in SQL over every database, and at most PartRowCap rows with their text come back. */
+        List<PgStatementRow> shown = [];
+        PgQueryDetailStatementsPage? statements = null;
         long windowTotal = 0;
         string status;
         string? message = null;
         try
         {
             await Seam("statistics");
-            var page = await GetPgTopQueriesPageAsync(
-                postgres, serverId, startUtc, endUtc, PartRowCap, includeServiceStatements: true, queryId, cancellationToken);
-            rows = page.Rows.Where(r => r.QueryId == queryId).ToList();
-            windowTotal = page.WindowTotalExecTimeMs;
+            statements = await GetPgQueryDetailStatementsAsync(postgres, serverId, startUtc, endUtc, PartRowCap, queryId, database, cancellationToken);
+            shown = statements.Rows;
+            windowTotal = statements.WindowTotalExecTimeMs;
             status = PgQueryDetailStatus.Ok;
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
@@ -174,7 +191,7 @@ public static class PgQueryDetailRead
             message = $"The statistics read failed: {ex.Message}";
         }
 
-        if (status == PgQueryDetailStatus.Ok && rows.Count == 0)
+        if (status == PgQueryDetailStatus.Ok && statements is { AllRowCount: 0 })
         {
             status = PgQueryDetailStatus.Empty;
             message = $"No statement statistics for queryid {queryId} in this window. pg_stat_statements evicts statements under memory pressure, so an id that was there earlier can be gone rather than idle.";
@@ -212,11 +229,16 @@ public static class PgQueryDetailRead
                 new(PgQueryDetailStatus.NotCollected, message, []));
         }
 
-        var shown = string.IsNullOrEmpty(database) ? rows : rows.Where(r => string.Equals(r.DatabaseName, database, StringComparison.Ordinal)).ToList();
+        /* #12291: the totals and the count run over every database row that passes the filter, in SQL, and only the list is cut to the cap. */
+        var matchedCount = statements?.MatchedCount ?? 0;
+        var sums = statements?.Totals;
+        var totals = new PgQueryDetailTotals(
+            sums?.Calls ?? 0, sums?.TotalExecTimeMs ?? 0, sums?.RowsReturned ?? 0, sums?.SharedBlocksHit ?? 0,
+            sums?.SharedBlocksRead ?? 0, sums?.TempBlocksRead ?? 0, sums?.TempBlocksWritten ?? 0, sums?.WalBytes);
 
         /* The text, when no statistics row carries it: the hourly text store is keyed on queryid alone. */
-        var text = rows.Select(r => r.QueryText).FirstOrDefault(t => t is not null);
-        var fingerprint = rows.Select(r => r.StatementFingerprint).FirstOrDefault(f => f is not null);
+        var text = shown.Select(r => r.QueryText).FirstOrDefault(t => t is not null);
+        var fingerprint = shown.Select(r => r.StatementFingerprint).FirstOrDefault(f => f is not null);
         if (text is null)
         {
             try
@@ -278,11 +300,9 @@ public static class PgQueryDetailRead
         try
         {
             await Seam("kcache");
-            var page = await GetPgKernelStatsPageAsync(postgres, serverId, startUtc, endUtc, PartRowCap, queryId, cancellationToken);
-            var kRows = FilterDatabase(page.Rows.Where(r => r.QueryId == queryId), r => r.DatabaseName, database).ToList();
-            kcache = kRows.Count > 0
-                ? new(PgQueryDetailStatus.Ok, null, new PgQueryDetailKcache(
-                    kRows.Sum(r => r.ExecUserTimeMs), kRows.Sum(r => r.ExecSystemTimeMs), kRows.Sum(r => r.ExecReadBytes), kRows.Sum(r => r.ExecWriteBytes), kRows.Count))
+            var k = await GetPgKernelStatsSummaryAsync(postgres, serverId, startUtc, endUtc, queryId, database, cancellationToken);
+            kcache = k.Databases > 0
+                ? new(PgQueryDetailStatus.Ok, null, new PgQueryDetailKcache(k.ExecUserTimeMs, k.ExecSystemTimeMs, k.ExecReadBytes, k.ExecWriteBytes, k.Databases))
                 : await Miss<PgQueryDetailKcache?>("pg_kernel_stats", null, $"No kernel CPU or device bytes of queryid {queryId} in this window.");
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
@@ -336,12 +356,12 @@ public static class PgQueryDetailRead
 
         /* Predicates. */
         PgQueryDetailPart<IReadOnlyList<PgPredicateStatRow>> predicates;
+        var predicatesTotal = 0;
         try
         {
             await Seam("predicates");
-            var pRows = FilterDatabase(
-                (await GetPgPredicateStatsAsync(postgres, serverId, startUtc, endUtc, PartRowCap, queryId, cancellationToken)).Where(r => r.QueryId == queryId),
-                r => r.DatabaseName, database).ToList();
+            var (pRows, pTotal) = await GetPgPredicateStatsForQueryAsync(postgres, serverId, startUtc, endUtc, PartRowCap, queryId, database, cancellationToken);
+            predicatesTotal = pTotal;
             predicates = pRows.Count > 0
                 ? new(PgQueryDetailStatus.Ok, null, pRows)
                 : await Miss<IReadOnlyList<PgPredicateStatRow>>("pg_predicate_stats", [], $"No sampled predicate of queryid {queryId} in this window.");
@@ -351,20 +371,22 @@ public static class PgQueryDetailRead
             predicates = Failed<IReadOnlyList<PgPredicateStatRow>>("predicates", [], ex);
         }
 
-        /* Findings: only this statement's PG_BAD_ACTOR root or leaf. */
+        /* Findings: only this statement's PG_BAD_ACTOR root or leaf. The read throws on a failure (#12291), so a store that cannot be read is unreadable and
+           never the empty of "the pass raised no finding". */
         PgQueryDetailPart<IReadOnlyList<PgQueryDetailFinding>> findings;
         try
         {
             await Seam("findings");
             var key = PgTargetFactKeys.BadActorKeyPrefix + queryId.ToString(CultureInfo.InvariantCulture);
-            var mine = (await new PgFindingStore(postgres, logger).GetLatestFindingsAsync(serverId))
+            var mine = (await new PgFindingStore(postgres, logger).ReadLatestFindingsAsync(serverId, cancellationToken))
                 .Where(f => string.Equals(f.RootFactKey, key, StringComparison.Ordinal) || string.Equals(f.LeafFactKey, key, StringComparison.Ordinal))
                 .OrderByDescending(f => f.Severity)
                 .Select(f => new PgQueryDetailFinding(f.AnalysisTime, f.Severity, f.Confidence, f.Category, f.StoryPath, f.StoryText, f.RootFactKey, f.LeafFactKey))
                 .ToList();
+            /* #3553: no finding is an all-clear only when a pass ran in the window. The gate answers for the analysis pass's own log row. */
             findings = mine.Count > 0
                 ? new(PgQueryDetailStatus.Ok, null, mine)
-                : new(PgQueryDetailStatus.Empty, $"The latest analysis pass raised no finding for queryid {queryId}.", []);
+                : await Miss<IReadOnlyList<PgQueryDetailFinding>>(AnalysisPassCollector, [], $"The latest analysis pass raised no finding for queryid {queryId}.");
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -373,12 +395,10 @@ public static class PgQueryDetailRead
 
         return new PgQueryDetail(
             queryId, database, startUtc, endUtc, bucketMinutes, status, message, text, fingerprint,
-            rows.Count > 0 && rows.All(r => r.IsServiceStatement), shown, windowTotal,
-            series, waits, kcache, plans, changes, regression, predicates, findings);
+            statements is { AllRowCount: > 0, AllService: true }, shown, windowTotal,
+            series, waits, kcache, plans, changes, regression, predicates, findings,
+            totals, matchedCount, matchedCount > shown.Count, predicatesTotal, predicatesTotal > predicates.Value.Count);
     }
-
-    private static IEnumerable<T> FilterDatabase<T>(IEnumerable<T> rows, Func<T, string?> name, string? database) =>
-        string.IsNullOrEmpty(database) ? rows : rows.Where(r => string.Equals(name(r), database, StringComparison.Ordinal));
 
     /// <summary>The statement text and fingerprint the hourly capture stored for the id, null for either when none is.</summary>
     internal const string StoredTextSql = """

@@ -8,7 +8,8 @@ engine has: the `aurora_stat_*` functions, `aurora_replica_status`, a reader ins
 
 ## Prerequisites
 
-- PowerShell 7 and AWS CLI v2, signed in to an account where you may create RDS, EC2 security groups and parameter groups.
+- PowerShell 7 and AWS CLI v2, signed in to an account where you may create RDS, EC2 security groups and parameter groups,
+  and for `-WithApiIdentity` (#12288) IAM users with an inline policy and an access key.
 - A default VPC in the region (the kit uses its default subnets, which are public).
 - A machine that runs the tests and reaches the endpoint on 5432. The security group opens 5432 to the caller's egress
   address only (`https://checkip.amazonaws.com`, as a /32). Pass `-AllowCidr a.b.c.d/32,e.f.g.h/32` when the tests run
@@ -19,8 +20,11 @@ engine has: the `aurora_stat_*` functions, `aurora_replica_status`, a reader ins
 
 ```powershell
 # Aurora PostgreSQL: Serverless v2 writer (0.5 to 2 ACU) plus a reader, the full profile, the newest default engine version.
-./Darling/tools/managed-pg/managed-pg-kit.ps1 -Mode Up -Engine aurora -Reader -Profile full
+./Darling/tools/managed-pg/managed-pg-kit.ps1 -Mode Up -Engine aurora -Reader -Profile full -WithApiIdentity
 # The first line names the run id. Every other mode takes it.
+# -WithApiIdentity (#12288) also makes the run's read-only AWS identity, so the AWS-routed collectors run too.
+# For a run that is already up without one:
+./Darling/tools/managed-pg/managed-pg-kit.ps1 -Mode Identity -RunId <id>
 
 # Point the live class at it, the way the nightly points the old-target class at local containers.
 foreach ($line in @(./Darling/tools/managed-pg/managed-pg-kit.ps1 -Mode Env -RunId <id>)) { $name, $value = $line -split '=', 2; [Environment]::SetEnvironmentVariable($name, $value) }
@@ -46,6 +50,14 @@ endpoint, when there is one), `DARLING_TEST_PG_MANAGED_KIND` (`aurora` or `rds`)
 The connection strings carry `SSL Mode=Require` and `Passfile=<state folder>\pgpass`, never the password itself. To run
 the tests on another machine, copy the pgpass line there by a private route and point `Passfile=` at it.
 
+When the run has an AWS identity, `Env` also prints `DARLING_TEST_PG_MANAGED_AWS_KEYFILE=<state folder>\aws-key`, the
+path of a two-line file (`AWS_ACCESS_KEY_ID=...`, `AWS_SECRET_ACCESS_KEY=...`), never the key. The identity is one IAM user
+per run (`pmk-<run id>-api` under the path `/pm-test/`, tagged like the rest), with one inline policy that allows only
+the read actions the AWS-routed collectors call: `rds:DescribeDBInstances`, `rds:DescribeDBClusters`,
+`rds:DescribeDBLogFiles`, `rds:DownloadDBLogFilePortion`, `pi:GetResourceMetrics`, `pi:DescribeDimensionKeys`,
+`rds:DescribeEvents`, `rds:DescribePendingMaintenanceActions` and `cloudwatch:GetMetricData`. Copy the key file the same
+private way as the pgpass file and point the variable at it.
+
 ## The test class
 
 `Darling/Darling.Tests/PgCollectorsOnManagedTargetLiveTests.cs` connects the way the service does (`EncryptMode`
@@ -59,6 +71,16 @@ runs every PostgreSQL collector in `CollectorCatalog.All` that applies to the ta
 - `gated off by the catalog for this target`,
 - `WRONG: <exception>`, which fails the test: the product has no classification for that failure, so an operator would
   see a raw error.
+
+With `DARLING_TEST_PG_MANAGED_AWS_KEYFILE` set (#12288), the class also runs the collectors the worker sends to the AWS
+APIs on Aurora and RDS, through the runner entries the worker's dispatch table calls: `pg_deadlocks`, `pg_log_events` and
+`pg_plan_capture` (the RDS log API), `pg_cpu_utilization` and `pg_wait_insights` (Performance Insights),
+`pg_instance_events` and `pg_instance_cluster` (the RDS control plane) and `pg_instance_metrics` (CloudWatch). The key
+goes into the test process's environment for the run, so the SDK's default credential chain finds it, the route the
+service takes for a server with no AWS role. Their outcomes use the worker's own catch arms: Performance Insights off is
+`EXTENSION_MISSING`, a log setting the reader cannot use is `PERMISSIONS`. An AWS refusal under the kit's identity is
+`WRONG`, because the policy holds every action the product names. Without the variable those collectors print
+`not run here`, as before.
 
 It also prints `FACT` lines: `rds.extensions`, `shared_preload_libraries`, `track_io_timing`, which of the optional
 extensions the collectors probe for are available, and the `aurora*` functions the engine has. It skips when the target
@@ -97,7 +119,8 @@ minutes and deleting one roughly 5 to 10, and the meter runs the whole time, so 
 ## Teardown and sweep
 
 Every resource carries `pm-test=managed-pg-kit` and `pm-test-run=<run id>`: the security group, the DB subnet group, the
-parameter group(s), the cluster and every instance. `-Mode Down` deletes the run's instances (no final snapshot), then the
+parameter group(s), the cluster, every instance and the IAM user. `-Mode Down` first deletes the IAM user's access keys,
+its inline policy and the user, then the run's instances (no final snapshot), then the
 cluster, then the parameter groups, the subnet group and the security group (each retried while AWS still reports it in
 use), then lists by tag again and prints `verify (run <id>, by tag): Instances=0 Clusters=0 ...`. It fails when anything
 is left. `-Mode Sweep` does the same for every run, for a run whose state folder is gone or whose Up died part way.
@@ -105,7 +128,8 @@ Neither mode deletes anything without the `pm-test=managed-pg-kit` tag, and the 
 used.
 
 The password is generated per run, written only to the state folder (outside the repository), and reaches the AWS CLI
-through a `--cli-input-json` file deleted after the call. `Down` deletes the password and pgpass files.
+through a `--cli-input-json` file deleted after the call. The access key is written only to `aws-key` in the same folder
+and never printed. `Down` deletes the password, pgpass and aws-key files.
 
 ## What the first run recorded (Aurora PostgreSQL 17.9, RDS PostgreSQL 18.3)
 
@@ -116,14 +140,16 @@ through a `--cli-input-json` file deleted after the call. `Down` deletes the pas
 - Aurora creates `pg_stat_statements` in `postgres` by default. RDS preloads it but does not create it, and
   `pg_statement_stats` reports `EXTENSION_MISSING` until someone runs `CREATE EXTENSION pg_stat_statements`.
 - The reader instance gets the catalog's recovery gates (`pg_autovacuum_stats`, `pg_index_bloat` and others are off).
+- With the AWS identity (#12288, Aurora 17.9 writer and reader): every AWS-routed collector ran. With `full` they landed
+  rows or reported an empty window. With `bare` (Performance Insights off) `pg_cpu_utilization` and `pg_wait_insights`
+  report `EXTENSION_MISSING`. Aurora's own defaults for `track_io_timing` (on) and `log_autovacuum_min_duration`
+  (10000) equal the `full` values, so a reset does not change what the target shows for those two.
 
 ## What a managed target cannot test
 
 - Superuser-only paths: the master user holds `rds_superuser`, not superuser. Anything that needs `pg_read_file` on the
   server's log directory or `ALTER SYSTEM` behaves as it does for a customer's RDS login.
-- The AWS routes: on Aurora and RDS the worker sends `pg_deadlocks`, `pg_log_events` and `pg_plan_capture` to the RDS log
-  API, and `pg_cpu_utilization`, `pg_wait_insights` and the `pg_instance_*` readers to Performance Insights, CloudWatch
-  and the RDS control plane. Those need an AWS identity and the instance id in the server's registration, so the class
-  reports them as `not run here` instead of running them.
+- The AWS routes under an AWS role: the kit's identity is read through the default credential chain, so the
+  per-server role path (`AwsRoleKey`, STS assume-role) is not exercised.
 - Extensions outside the RDS allow list (see above). Each run prints the allow list answer as a `FACT` line.
 - Operating system metrics and failover timing: the host is not reachable and a failover is not part of a run.
