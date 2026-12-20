@@ -5,6 +5,7 @@ No check talks to GitHub: the API is a stub and the `ci-data` remote is a bare r
 copied from the failed job of run 48199067436 (the shard scripts tag each runner line with `[darling 6-main] ` after the time stamp)."""
 import argparse
 import contextlib
+import copy
 import importlib.util
 import io
 import json
@@ -14,6 +15,7 @@ import subprocess
 import sys
 import tempfile
 import urllib.parse
+import warnings
 import zipfile
 from datetime import date, datetime, timedelta
 
@@ -793,6 +795,36 @@ c_twins = tried(lambda: classes_line([twin_a, twin_b]))
 check("caps: class names that differ only after the cap leave one entry in classes_ran",
       tried(lambda: (c_twins["classes_ran"], c_twins["truncated"])), (["T" * MAX_NAME], True))
 
+# Two pairs that are in order before the cut and out of order after it (the classes are equal once cut, the methods are not) are sorted again.
+pair_a, pair_b = "K" * MAX_NAME + "a", "K" * MAX_NAME + "b"
+r_pairs = tried(lambda: failing_run(["Job"], log_of([pair_a + ".Z", pair_b + ".A"])))
+check("caps: failed stays sorted by class and method after the class names are cut",
+      tried(lambda: (names_of(r_pairs), r_pairs["truncated"])), ([("K" * MAX_NAME, "A"), ("K" * MAX_NAME, "Z")], True))
+
+# A list far over the cap keeps the first MAX_LIST entries of its sorted input, as it does when no name is cut, and the entries after the
+# one that proves the cap are not looked at.
+far_tests = ["N.T%05d.Method" % i for i in range(3 * MAX_LIST)]
+r_far = tried(lambda: failing_run(["Job"], log_of(reversed(far_tests))))
+check("caps: failed tests far over the list cap keep the first entries in sorted order and mark the record",
+      tried(lambda: (names_of(r_far) == [("N.T%05d" % i, "Method") for i in range(MAX_LIST)], len(r_far["failed"]), r_far["truncated"])), (True, MAX_LIST, True))
+
+
+class CountedList(list):
+    """A list that counts the entries handed out when it is iterated."""
+    reads = 0
+
+    def __iter__(self):
+        for item in super().__iter__():
+            self.reads += 1
+            yield item
+
+
+far_jobs = CountedList("Job %05d" % i for i in range(3 * MAX_LIST))
+r_count = tried(lambda: cr.bound_record({"failed_jobs": far_jobs, "classes_ran": None}))
+check("caps: a list far over the cap is cut after the entry that proves the cap",
+      tried(lambda: (r_count["failed_jobs"] == ["Job %05d" % i for i in range(MAX_LIST)], r_count["classes_ran"], r_count["truncated"], far_jobs.reads <= MAX_LIST + 1)),
+      (True, None, True, True))
+
 # An over-long input that is not read marks the record, and what is read beside it is recorded.
 over_line = "    Long.Tests.Case" + "x" * MAX_LOG_LINE + " [FAIL]"
 dropped_lines, dropped_tags = [], []
@@ -812,13 +844,75 @@ check("dropped: a run with an over-long log line beside normal failed lines reco
 c_long = tried(lambda: classes_line(["Short.Class"], over_tag))
 check("dropped: a classes line with an over-long tag beside a normal one lists the normal one and is marked truncated",
       tried(lambda: (c_long["classes_ran"], c_long["truncated"])), (["Short.Class"], True))
+# A skipped log line marks the record only when `[FAIL]` is in its last 64 characters (it could have been a result line).
+plain_long = "    Printed output " + "x" * MAX_LOG_LINE
+head_marker = "    Long.Tests.Case [FAIL] " + "x" * MAX_LOG_LINE
+tail_marker = "    Long.Tests.Case" + "x" * MAX_LOG_LINE + " [FAIL]" + " " * 40
+unmarked = []
+check("dropped: a long log line is counted when [FAIL] is in its last 64 characters and not when it is elsewhere or missing",
+      tried(lambda: (cr.failed_tests_of_log("".join(STAMP + x + "\n" for x in (plain_long, head_marker, tail_marker, "    Good.Tests.Case [FAIL]")), unmarked), unmarked)),
+      ([("Good.Tests", "Case")], [len(STAMP + tail_marker)]))
+r_plain = tried(lambda: failing_run(["Job"], log_of(["A.B.One", "C.D.Two"]) + STAMP + plain_long + "\n"))
+check("dropped: a run with a long log line that has no result marker is recorded as it is and is not marked truncated",
+      tried(lambda: (names_of(r_plain), "truncated" in r_plain)), ([("A.B", "One"), ("C.D", "Two")], False))
 
 # An artifact that cannot be read is skipped and counted, the run's other artifacts are still read, and the line is still written. A
 # budget or call error from the API is not one of them and goes on up.
 ARTS3 = {"artifacts": [{"id": 70 + i, "name": "ci-test-results-%d" % i, "size_in_bytes": 10, "expired": False} for i in range(2)]}
 good_zip = make_zip({"P/darling-timing-0-main-1-a1.xml": XML.replace("A.B", "G.Good")})
-for label, bad in (("bytes that are not a zip", b"not a zip"),
-                   ("a member name with a number that does not parse", make_zip({"P/darling-timing-0-main-1-a" + "9" * 5000 + ".xml": XML}))):
+TIMING = "P/darling-timing-0-main-1-a1.xml"
+
+
+def zip_with_method(method):
+    """A zip whose one timing file is stored with the compression method `method`."""
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as z:
+        z.writestr(TIMING, XML, compress_type=method)
+    return buf.getvalue()
+
+
+def lzma_zip_overwritten():
+    """A zip whose one timing file is stored with LZMA and whose compressed stream (after the 4 header and 5 property bytes) is overwritten."""
+    data = bytearray(zip_with_method(zipfile.ZIP_LZMA))
+    info = zipfile.ZipFile(io.BytesIO(bytes(data))).infolist()[0]
+    at = info.header_offset
+    first = at + 30 + int.from_bytes(data[at + 26:at + 28], "little") + int.from_bytes(data[at + 28:at + 30], "little")
+    data[first + 9:first + info.compress_size] = b"\xff" * (info.compress_size - 9)
+    return bytes(data)
+
+
+def two_entries_for_one_offset():
+    """A zip whose directory lists its one timing file twice, at the same offset."""
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+        z.writestr(TIMING, XML)
+        z.filelist.append(copy.copy(z.filelist[0]))
+    return buf.getvalue()
+
+
+def read_gives_warning(data):
+    """True when this Python's zip module warns while it reads every file of `data` (the warning for two entries at one offset is newer)."""
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        try:
+            with zipfile.ZipFile(io.BytesIO(data)) as z:
+                for i in z.infolist():
+                    with z.open(i) as f:
+                        f.read()
+        except Warning:
+            return True
+        except Exception:
+            return False
+    return False
+
+
+unreadable = [("bytes that are not a zip", b"not a zip"),
+              ("a member name with a number that does not parse", make_zip({"P/darling-timing-0-main-1-a" + "9" * 5000 + ".xml": XML})),
+              ("an LZMA member whose compressed data is overwritten", lzma_zip_overwritten()),
+              ("a valid BZIP2 member", zip_with_method(zipfile.ZIP_BZIP2))]
+if read_gives_warning(two_entries_for_one_offset()):
+    unreadable.append(("two directory entries for one offset", two_entries_for_one_offset()))
+for label, bad in unreadable:
     stub_bad = StubApi({"repos/o/r/actions/runs/11/artifacts": ARTS3, "repos/o/r/actions/artifacts/70/zip": bad, "repos/o/r/actions/artifacts/71/zip": good_zip})
     out = io.StringIO()
     with contextlib.redirect_stdout(out):
@@ -850,7 +944,7 @@ for err in (cr.OutOfBudget("the call budget is spent"), RuntimeError("gh api fai
 # A record under every cap has no "truncated" key and is written as it always was: the same keys in the same order, and the line is the
 # compact JSON of the record as it was before bound_record ran, so a change bound_record makes to such a record fails the check.
 before_bound = []
-real_bound = cr.bound_record
+real_bound = getattr(cr, "bound_record", lambda rec, *a, **k: rec)
 cr.bound_record = lambda rec, *a, **k: (before_bound.append(json.dumps(rec, separators=(",", ":")) + "\n"), real_bound(rec, *a, **k))[1]
 try:
     r_small = cr.attempt_record(api, REPO, dict(RUN), 1, 1, {})

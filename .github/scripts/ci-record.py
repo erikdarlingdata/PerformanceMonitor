@@ -46,8 +46,9 @@ Limits a reader should know:
 What it reads is data and never code: the run's metadata, its jobs, the failed jobs' log text (read line by line) and the xunit XML
 inside the run's result artifacts (matched with a regex, size-capped, never handed to an XML parser, and never extracted to disk).
 What one run can add to a sweep is bounded: see MAX_LOG_LINE_CHARS, MAX_TAG_CHARS, MAX_LIST_ENTRIES, MAX_NAME_CHARS and MAX_LINE_BYTES.
-A record where a cap applied, an over-long input was not read or the size limit cut a list has `"truncated": true`, and its lists are
-then the first entries of the full list (a name is capped in characters and the limit is in bytes, so a list can be shorter than its cap).
+A record where a cap applied, an over-long tag or a log line that ends in `[FAIL]` was not read, or the size limit cut a list has
+`"truncated": true`, and its lists are then the first entries of the full list (a name is capped in characters and the limit is in
+bytes, so a list can be shorter than its cap).
 It writes only to `ci-data`. The caller checks out no pull request code."""
 import argparse
 import base64
@@ -58,8 +59,8 @@ import re
 import subprocess
 import sys
 import time
+import warnings
 import zipfile
-import zlib
 from datetime import date, datetime, timedelta, timezone
 
 BRANCH = "ci-data"
@@ -85,8 +86,8 @@ RATE_RESERVE_MIN = 200
 RATE_RESERVE_DIVISOR = 5
 # What one run can add to a sweep: a log line longer than MAX_LOG_LINE_CHARS and a test tag longer than MAX_TAG_CHARS are not read, a
 # record's lists keep MAX_LIST_ENTRIES entries and its names MAX_NAME_CHARS characters (a record where a cap applied carries
-# "truncated": true, as it is when an over-long line or tag was not read), and a line over MAX_LINE_BYTES is written with its lists cut to
-# their first entries (#12249).
+# "truncated": true, as it is when an over-long tag or an over-long line that ends in `[FAIL]` was not read), and a line over
+# MAX_LINE_BYTES is written with its lists cut to their first entries (#12249).
 MAX_LOG_LINE_CHARS = 4000
 MAX_TAG_CHARS = 4000
 MAX_LIST_ENTRIES = 2000
@@ -124,12 +125,12 @@ def split_test_name(raw):
 
 def failed_tests_of_log(text, dropped=None):
     """The failed tests of one job's log, as a sorted list of (class, method). A line longer than MAX_LOG_LINE_CHARS is not read, and
-    its length is added to the list `dropped` when one is given. A result line is 4 spaces, a name that starts with a non-space, white
-    space and `[FAIL]`."""
+    when `[FAIL]` is in its last 64 characters (it could have been a result line) its length is added to the list `dropped` when one
+    is given. A result line is 4 spaces, a name that starts with a non-space, white space and `[FAIL]`."""
     out = set()
     for line in text.splitlines():
         if len(line) > MAX_LOG_LINE_CHARS:
-            if dropped is not None:
+            if dropped is not None and "[FAIL]" in line[-64:]:
                 dropped.append(len(line))
             continue
         s = _LOG_STAMP.sub("", _ANSI.sub("", line).lstrip("﻿"), count=1).rstrip()
@@ -171,20 +172,25 @@ def classes_of_artifact_zip(data, attempt=None, dropped=None):
     `attempt` only the files of that run attempt, see _of_attempt; `dropped` is passed to classes_of_xunit). A file counts as read only
     when it holds `</assembly>`: one cut off by a runner that died mid-write is left out, so it cannot read as a run where every test
     was skipped. None when the zip holds no such file to read. Raises ArtifactTooLarge when the files to read hold more than
-    MAX_ZIP_XML_BYTES (the artifact is skipped)."""
+    MAX_ZIP_XML_BYTES (the artifact is skipped). Raises BadZipFile when a file to read is stored with a method other than stored or
+    deflated, and any warning the zip module gives is raised as an error, so the artifact is skipped."""
     out, read = set(), False
-    with zipfile.ZipFile(io.BytesIO(data)) as z:
-        members = [i for i in z.infolist() if "timing" in i.filename.rsplit("/", 1)[-1] and i.filename.endswith(".xml")
-                   and i.file_size <= MAX_MEMBER_BYTES and _of_attempt(i.filename, attempt)]
-        if sum(i.file_size for i in members) > MAX_ZIP_XML_BYTES:
-            print("skipping an artifact: its XML files hold more than %d bytes" % MAX_ZIP_XML_BYTES)
-            raise ArtifactTooLarge()
-        for info in members:
-            with z.open(info) as f:
-                text = f.read(MAX_MEMBER_BYTES + 1).decode("utf-8", "replace")
-            if "</assembly>" in text:
-                out |= classes_of_xunit(text, dropped)
-                read = True
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        with zipfile.ZipFile(io.BytesIO(data)) as z:
+            members = [i for i in z.infolist() if "timing" in i.filename.rsplit("/", 1)[-1] and i.filename.endswith(".xml")
+                       and i.file_size <= MAX_MEMBER_BYTES and _of_attempt(i.filename, attempt)]
+            if any(i.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED) for i in members):
+                raise zipfile.BadZipFile("a file uses a compression method that is not read")
+            if sum(i.file_size for i in members) > MAX_ZIP_XML_BYTES:
+                print("skipping an artifact: its XML files hold more than %d bytes" % MAX_ZIP_XML_BYTES)
+                raise ArtifactTooLarge()
+            for info in members:
+                with z.open(info) as f:
+                    text = f.read(MAX_MEMBER_BYTES + 1).decode("utf-8", "replace")
+                if "</assembly>" in text:
+                    out |= classes_of_xunit(text, dropped)
+                    read = True
     return out if read else None
 
 
@@ -394,9 +400,9 @@ by `.github/workflows/ci-record.yml` (#11106). Runs from before day files are in
 file would pass GitHub's 100 MB file limit, #12232): those files are only read now. A month holds its month file, if it has one, and its
 day files. Read it with `git fetch origin ci-data` and `git show origin/ci-data:runs/<file>`, or
 `python .github/scripts/ci-record.py read --month <YYYY-MM>`, which prints every file of the month. Fields are described in
-`.github/scripts/ci-record.py`. A line with `"truncated": true` had a name cut to its first characters, an over-long log line or tag left
-unread, or a list cut: its lists hold the first entries of the full list, and a list can be shorter than the cap of 2000 entries when
-the size limit cut it. This branch holds data only and is written by CI alone.
+`.github/scripts/ci-record.py`. A line with `"truncated": true` had a name cut to its first characters, an over-long tag or an over-long
+log line that ends in `[FAIL]` left unread, or a list cut: its lists hold the first entries of the full list, and a list can be shorter
+than the cap of 2000 entries when the size limit cut it. This branch holds data only and is written by CI alone.
 """
 
 
@@ -481,26 +487,35 @@ def publish(data_dir, remote, recs, tries=PUSH_TRIES, before_push=None, window=N
 
 
 def bound_record(rec, unread=False):
-    """Keep a record's names to MAX_NAME_CHARS characters, drop the entries a cut made equal to an earlier one (the order is kept), then
-    keep each list to its first MAX_LIST_ENTRIES entries (they are sorted). The record is marked "truncated": true when a cap applied or
-    when `unread` says an over-long input was not read. A record under every cap comes back as it was. A null list stays null (#12249)."""
-    cut = [unread]
+    """Keep a record's names to MAX_NAME_CHARS characters and each list to its first MAX_LIST_ENTRIES distinct cut entries. A sorted list
+    is walked in order, an entry a cut made equal to an earlier one is dropped, and the walk stops at the entry after the last one kept.
+    A list with a cut name is sorted again, so it stays in order. The record is marked "truncated": true when a cap applied or when
+    `unread` says an over-long input was not read. A record under every cap comes back as it was. A null list stays null (#12249)."""
+    cut, cuts = [unread], [0]
 
     def name(v):
         if isinstance(v, str) and len(v) > MAX_NAME_CHARS:
             cut[0] = True
+            cuts[0] += 1
             return v[:MAX_NAME_CHARS]
         return v
 
     def bounded(items, fix, key):
-        seen, out = set(), []
-        for item in (fix(i) for i in items):
+        seen, out, over, before = set(), [], False, cuts[0]
+        for item in items:
+            item = fix(item)
             if key(item) not in seen:
                 seen.add(key(item))
                 out.append(item)
-        if len(out) < len(items) or len(out) > MAX_LIST_ENTRIES:
+                if len(out) > MAX_LIST_ENTRIES:
+                    out.pop()
+                    over = True
+                    break
+        if over or len(out) < len(items):
             cut[0] = True
-        return out[:MAX_LIST_ENTRIES]
+        if cuts[0] != before:
+            out.sort(key=key)
+        return out
 
     for key in ("workflow", "branch"):
         if key in rec:
@@ -582,9 +597,9 @@ def classes_record(api, repo, run):
         except ArtifactTooLarge:
             skipped += 1
             continue
-        except (zipfile.BadZipFile, zlib.error, ValueError, EOFError, OSError, RuntimeError):
-            # Only the read of the zip is covered: the API call above and its budget errors are not. An artifact that cannot be read is
-            # skipped and counted like one that is too large.
+        except Exception:
+            # The try holds only the read of the zip: the API call above and its budget errors are outside it. An artifact that cannot
+            # be read, whatever the error, is skipped and counted like one that is too large.
             print("run %s: an artifact that cannot be read is skipped" % run["id"])
             skipped += 1
             continue
