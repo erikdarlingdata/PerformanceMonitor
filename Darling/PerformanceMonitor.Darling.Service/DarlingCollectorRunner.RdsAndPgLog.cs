@@ -774,13 +774,7 @@ LIMIT 1";
         }
     }
 
-    /* #12337 security review: no redirect is followed (the management endpoint never legitimately redirects a metrics read) and the answer is capped
-       at MaxResponseBytes. DarlingCloudIdentityProbe caps at 257 bytes, far under a metrics answer, so this cap is 4 MiB. */
-    private static readonly System.Net.Http.HttpClient AzureMonitorHttp = new(new System.Net.Http.SocketsHttpHandler { AllowAutoRedirect = false })
-    {
-        Timeout = Targets.AzureMonitorCpuIngestor.RequestTimeout,
-        MaxResponseContentBufferSize = Targets.AzureMonitorCpuIngestor.MaxResponseBytes,
-    };
+    private static readonly System.Net.Http.HttpClient AzureMonitorHttp = new() { Timeout = Targets.AzureMonitorCpuIngestor.RequestTimeout };
 
     private Targets.AzureMonitorCpuIngestor? _azureCpu;
 
