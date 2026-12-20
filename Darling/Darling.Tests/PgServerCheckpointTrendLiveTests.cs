@@ -114,8 +114,9 @@ public sealed class PgServerCheckpointTrendLiveTests
 
     /// <summary>
     /// Samples a minute apart where the postmaster restarts between 10:02 and 10:03 (the start time moves). The shutdown checkpoint is one
-    /// more requested checkpoint and 40 ms of write time, so the 10:00 five-minute bucket holding the restart says so and a bucket
-    /// without one does not. A reset of the checkpointer's stats at 10:07 takes the new value whole and sets counter_reset.
+    /// more requested checkpoint and 40 ms of write time. Neither can be told from the workload's (#3955), so the 10:00 five-minute bucket
+    /// holding the restart says so and has no requested or write figure (null, #12325), while its timed count stays. A bucket without a restart
+    /// states all three. A reset of the checkpointer's stats at 10:07 takes the new value whole and sets counter_reset.
     /// </summary>
     [Fact]
     public async Task CheckpointTrend_DifferencesPerBucket_AndAnInsideRestartSetsTheFlag()
@@ -152,11 +153,11 @@ VALUES ($1, $2, $3, $4, $5, $6, $5, $7, $8, $9)",
             var points = root.GetProperty("points").EnumerateArray().ToArray();
             Assert.Equal(2, points.Length);
 
-            /* 10:00 bucket: the intervals stamped 10:01 to 10:04. Timed +1 +1 +0 +1 = 3, requested +0 +2 +1 +0 = 3, write 500 + 500 + 40 + 500 = 1,540. The restart is in it. */
+            /* 10:00 bucket: the intervals stamped 10:01 to 10:04. Timed +1 +1 +0 +1 = 3. The restart is in it, so requested (+0 +2 +1 +0 = 3) and write (500 + 500 + 40 + 500 = 1,540) are unknown, not 3 and 1,540. */
             Assert.StartsWith("2026-03-04T10:00:00", points[0].GetProperty("collection_time").GetString()!, StringComparison.Ordinal);
             Assert.Equal(3, points[0].GetProperty("checkpoints_timed").GetInt64());
-            Assert.Equal(3, points[0].GetProperty("checkpoints_requested").GetInt64());
-            Assert.Equal(1_540.0, points[0].GetProperty("write_ms").GetDouble(), 1);
+            Assert.Equal(JsonValueKind.Null, points[0].GetProperty("checkpoints_requested").ValueKind);
+            Assert.Equal(JsonValueKind.Null, points[0].GetProperty("write_ms").ValueKind);
             Assert.True(points[0].GetProperty("restart").GetBoolean());
             Assert.False(points[0].GetProperty("counter_reset").GetBoolean());
 
@@ -186,6 +187,27 @@ VALUES ($1, $2, $3, $4, $5, $6, $5, $7, $8, $9)",
             await SeedWriteAsync(connection, ct, new DateTime(2026, 3, 4, 10, 30, 0), 7);
             var tooEarly = Root(await DarlingMcpPgTrendTools.GetPgCheckpointTrend(postgres, ServerName, 2, AsOf, bucket_minutes: 5));
             Assert.Equal("empty", tooEarly.GetProperty("status").GetString());
+        });
+    }
+
+    /// <summary>
+    /// The only sample sits exactly on the window start (10:00 on a one-hour window ending 11:00). The trend read takes it (the start is
+    /// inclusive) and has no interval to draw, so the answer is empty, not unavailable: a snapshot did land (#12325). The server trend shares
+    /// the same coverage bound over pg_database_stats.
+    /// </summary>
+    [Fact]
+    public async Task Trends_AOnlySampleOnTheWindowStart_IsEmptyNotUnavailable()
+    {
+        await RunAsync(async (connection, postgres, ct) =>
+        {
+            var start = new DateTime(2026, 3, 4, 10, 0, 0);
+            await SeedWriteAsync(connection, ct, start, 5);
+            await SeedDatabaseAsync(connection, ct, start, "appdb", 100, 1, 0);
+
+            var checkpoint = Root(await DarlingMcpPgTrendTools.GetPgCheckpointTrend(postgres, ServerName, 1, AsOf, bucket_minutes: 5));
+            Assert.Equal("empty", checkpoint.GetProperty("status").GetString());
+            var server = Root(await DarlingMcpPgTrendTools.GetPgServerTrend(postgres, ServerName, 1, AsOf, bucket_minutes: 5));
+            Assert.Equal("empty", server.GetProperty("status").GetString());
         });
     }
 

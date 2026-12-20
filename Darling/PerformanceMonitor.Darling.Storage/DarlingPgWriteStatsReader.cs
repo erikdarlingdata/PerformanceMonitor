@@ -241,8 +241,9 @@ public static class DarlingPgWriteStatsReader
     /// #12276: checkpoints per bucket. Each interval is the difference of two consecutive samples of <c>num_timed</c>,
     /// <c>num_requested</c> and <c>checkpoint_write_time_ms</c>. A negative step (or a moved <c>checkpointer_stats_reset</c>) takes the new value
     /// whole and flags the bucket <c>counter_reset</c>, never a negative. A bucket holding a postmaster restart by <see cref="PostmasterRestart.SpansSql"/>
-    /// is flagged <c>restart</c>: the shutdown checkpoint is counted as requested and adds its own write time (#3955), so the flag says the figures
-    /// of that bucket include it. A column the major version does not supply stays NULL (the bucket's SUM is NULL only when no interval carried it).
+    /// is flagged <c>restart</c>, and its requested count and write time are NULL (#3955, #12325): the shutdown checkpoint is counted as requested
+    /// and adds its own write time, so those two are unknown for the interval, the way the window read states none of them. <c>num_timed</c> does
+    /// not move on a restart and stays. A column the major version does not supply stays NULL (the bucket's SUM is NULL only when no interval carried it).
     /// <para>$1 server_id, $2/$3 window (naive UTC), $4 bucket width in minutes, cut the way <see cref="DarlingPgTrendReader.ServerTrendSql"/> cuts them.</para>
     /// </summary>
     public static readonly string PgCheckpointTrendSql = $$"""
@@ -268,8 +269,13 @@ public static class DarlingPgWriteStatsReader
         SELECT
             GREATEST(date_bin(CAST($4 AS integer) * INTERVAL '1 minute', collection_time, {{TrendBucketSql.OriginSql}}), $2) AS bucket_start,
             CAST(SUM(CASE WHEN raw_timed     < 0 THEN num_timed     ELSE raw_timed     END) AS bigint) AS checkpoints_timed,
-            CAST(SUM(CASE WHEN raw_requested < 0 THEN num_requested ELSE raw_requested END) AS bigint) AS checkpoints_requested,
-            CAST(SUM(CASE WHEN raw_write_ms  < 0 THEN checkpoint_write_time_ms ELSE raw_write_ms END) AS double precision) AS write_ms,
+            /* A bucket holding any restart interval has no requested or write figure: SUM would skip a NULL interval and state the rest as the bucket's. */
+            CASE WHEN bool_or(restarted_here) THEN NULL
+                 ELSE CAST(SUM(CASE WHEN raw_requested < 0 THEN num_requested ELSE raw_requested END) AS bigint)
+            END AS checkpoints_requested,
+            CASE WHEN bool_or(restarted_here) THEN NULL
+                 ELSE CAST(SUM(CASE WHEN raw_write_ms < 0 THEN checkpoint_write_time_ms ELSE raw_write_ms END) AS double precision)
+            END AS write_ms,
             bool_or(reset_here OR LEAST(raw_timed, raw_requested, raw_write_ms) < 0) AS counter_reset,
             bool_or(restarted_here) AS restart,
             COUNT(*) AS intervals
@@ -314,14 +320,14 @@ public static class DarlingPgWriteStatsReader
         return points;
     }
 
-    /// <summary>#12276: how many distinct samples (capped at two) <c>pg_write_stats</c> holds in the window, and whether it holds any at all, so an empty checkpoint trend says too early, unavailable or quiet. $1 server_id, $2/$3 window (naive UTC).</summary>
+    /// <summary>#12276: how many distinct samples (capped at two) <c>pg_write_stats</c> holds in the window, and whether it holds any at all, so an empty checkpoint trend says too early, unavailable or quiet. The window start is inclusive, as <see cref="PgCheckpointTrendSql"/> reads it (#12325). $1 server_id, $2/$3 window (naive UTC).</summary>
     public const string PgWriteStatsCoverageSql = """
         SELECT
             (SELECT count(*)
              FROM (SELECT DISTINCT collection_time
                    FROM pg_write_stats
                    WHERE server_id = $1
-                   AND   collection_time > $2
+                   AND   collection_time >= $2
                    AND   collection_time <= $3
                    LIMIT 2) AS windowed)                               AS samples_in_window,
             EXISTS (SELECT 1 FROM pg_write_stats WHERE server_id = $1) AS ever_collected
