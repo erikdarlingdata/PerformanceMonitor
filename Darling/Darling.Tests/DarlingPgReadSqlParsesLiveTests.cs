@@ -116,6 +116,9 @@ public sealed class DarlingPgReadSqlParsesLiveTests
            population) and into the bad-actor detail read of PgTargetDrillDownCollector. Not a statement, and verified
            where it is spliced. */
         "DarlingPgStatementReader.WalBytesWindowSql",
+        /* #12244: the row predicate behind the window's WAL flag, spliced into PgTopQueriesSql (in the parse-checked population) and into
+           the bad-actor detail read of PgTargetDrillDownCollector. A boolean expression, not a statement, and verified where it is spliced. */
+        "DarlingPgStatementReader.WalReportedRowSql",
         /* #7909: the seed lookup's bound, one INTERVAL literal spliced into PgTopQueriesSql (in the parse-checked population)
            and into the bad-actor detail read of PgTargetDrillDownCollector (executed on a real store by
            PgOldVersionReadPathLiveTests and DarlingPgTopQueriesLiveTests). Not a statement, and verified where it is spliced. */

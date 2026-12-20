@@ -325,7 +325,7 @@ public sealed class DarlingPgTopQueriesLiveTests
             var topQueriesRow = Assert.Single(root.GetProperty("queries").EnumerateArray());
 
             /* The same four-hour window the tool read, through the drill-down for a finding rooted at this statement. */
-            var end = LiveClock.Now();
+            var end = SeedNow();
             var key = PgTargetFactKeys.BadActorKey(OutOfRangeQueryId);
             var context = new AnalysisContext
             {
@@ -351,6 +351,119 @@ public sealed class DarlingPgTopQueriesLiveTests
             await LiveStoreCleanup.RunAsync(cs!, bodySucceeded, async (cleanup, cleanupCt) =>
                 await DeleteRowsAsync(cleanup, cleanupCt));
         }
+    }
+
+    /// <summary>
+    /// #12244: a server whose captures carry zero in every statement's WAL columns (Aurora keeps them at zero) does not report statement WAL.
+    /// A statement that ran in the window reads its other figures and a null WAL figure, on the page and in the tool's answer, which carries the note.
+    /// </summary>
+    [Fact]
+    public async Task AServerWhoseCapturesCarryNoWalAnywhere_ReadsNullWal_ForAStatementThatRanInTheWindow()
+    {
+        var (page, answer) = await PageAndAnswerAsync(limit: 10, async (connection, ct) =>
+        {
+            var t0 = MinutesAgo(30);
+            foreach (var queryId in new[] { OutOfRangeQueryId, OutOfRangeQueryId + 1 })
+            {
+                await SeedStatsAsync(connection, ct, t0, queryId, deltaCalls: 10, deltaTimeMs: 100, deltaRows: 1_000, walBytes: 0, calls: 100, walRecords: 0);
+                await SeedStatsAsync(connection, ct, t0.AddSeconds(60), queryId, deltaCalls: 10, deltaTimeMs: 100, deltaRows: 1_000, walBytes: 0, calls: 110, walRecords: 0);
+            }
+        });
+
+        Assert.Equal(2, page.Rows.Count);
+        Assert.All(page.Rows, row =>
+        {
+            Assert.Equal(20, row.Calls);
+            Assert.Null(row.WalBytes);
+        });
+
+        var queries = answer.GetProperty("queries").EnumerateArray().ToArray();
+        Assert.Equal(2, queries.Length);
+        Assert.All(queries, q => Assert.Equal(JsonValueKind.Null, q.GetProperty("wal_bytes").ValueKind));
+        Assert.Equal(JsonValueKind.String, answer.GetProperty("wal_note").ValueKind);
+    }
+
+    /// <summary>
+    /// #12244: where any statement has a stored WAL figure above zero the server reports it, so a statement that wrote nothing keeps its zero and the
+    /// writer keeps its own figure. The tool carries no WAL note.
+    /// </summary>
+    [Fact]
+    public async Task AServerWhereOneStatementHasAWalFigure_KeepsAZeroOnItsOtherStatements_AndTheWritersFigure()
+    {
+        const long Reader = OutOfRangeQueryId;
+        const long Writer = OutOfRangeQueryId + 1;
+        var (page, answer) = await PageAndAnswerAsync(limit: 10, async (connection, ct) =>
+        {
+            var t0 = MinutesAgo(30);
+            await SeedStatsAsync(connection, ct, t0, Reader, deltaCalls: 10, deltaTimeMs: 100, deltaRows: 1_000, walBytes: 0, calls: 100);
+            await SeedStatsAsync(connection, ct, t0.AddSeconds(60), Reader, deltaCalls: 10, deltaTimeMs: 100, deltaRows: 1_000, walBytes: 0, calls: 110);
+            await SeedStatsAsync(connection, ct, t0, Writer, deltaCalls: 10, deltaTimeMs: 100, deltaRows: 1_000, walBytes: 1_000, calls: 100);
+            await SeedStatsAsync(connection, ct, t0.AddSeconds(60), Writer, deltaCalls: 10, deltaTimeMs: 100, deltaRows: 1_000, walBytes: 4_000, calls: 110);
+        });
+
+        Assert.Equal(0L, Assert.Single(page.Rows, r => r.QueryId == Reader).WalBytes);
+        Assert.Equal(3_000L, Assert.Single(page.Rows, r => r.QueryId == Writer).WalBytes);
+        Assert.True(answer.TryGetProperty("wal_note", out var note) && note.ValueKind == JsonValueKind.Null);
+    }
+
+    /// <summary>
+    /// #12244: the server-wide signal covers every statement of the window, not the returned page. The tool fetches <c>limit + 1</c> rows, so
+    /// with a limit of one the writer ranks third, past that fetch as well as past the page, and the statement that is shown still reads a zero.
+    /// Only a record count above zero is enough to report, too.
+    /// </summary>
+    [Fact]
+    public async Task AWriterOffThePage_StillMakesTheStatementOnThePageReadZero_AndARecordCountAloneCounts()
+    {
+        const long Reader = OutOfRangeQueryId;
+        const long Middle = OutOfRangeQueryId + 2;
+        const long Writer = OutOfRangeQueryId + 1;
+        var (page, answer) = await PageAndAnswerAsync(limit: 1, async (connection, ct) =>
+        {
+            var t0 = MinutesAgo(30);
+            await SeedStatsAsync(connection, ct, t0, Reader, deltaCalls: 10, deltaTimeMs: 900, deltaRows: 1_000, walBytes: 0, calls: 100, walRecords: 0);
+            await SeedStatsAsync(connection, ct, t0.AddSeconds(60), Reader, deltaCalls: 10, deltaTimeMs: 900, deltaRows: 1_000, walBytes: 0, calls: 110, walRecords: 0);
+            /* Ranks second by execution time, so it takes the tool's extra fetched row and leaves the writer past it. */
+            await SeedStatsAsync(connection, ct, t0, Middle, deltaCalls: 10, deltaTimeMs: 400, deltaRows: 1_000, walBytes: 0, calls: 100, walRecords: 0);
+            await SeedStatsAsync(connection, ct, t0.AddSeconds(60), Middle, deltaCalls: 10, deltaTimeMs: 400, deltaRows: 1_000, walBytes: 0, calls: 110, walRecords: 0);
+            /* The writer's only figure is a record count: no byte figure, no WAL on any other column. */
+            await SeedStatsAsync(connection, ct, t0, Writer, deltaCalls: 10, deltaTimeMs: 10, deltaRows: 1_000, walBytes: 0, calls: 100, walRecords: 50);
+            await SeedStatsAsync(connection, ct, t0.AddSeconds(60), Writer, deltaCalls: 10, deltaTimeMs: 10, deltaRows: 1_000, walBytes: 0, calls: 110, walRecords: 80);
+        });
+
+        var row = Assert.Single(answer.GetProperty("queries").EnumerateArray());
+        Assert.Equal(0L, row.GetProperty("wal_bytes").GetInt64());
+        Assert.True(answer.TryGetProperty("wal_note", out var note) && note.ValueKind == JsonValueKind.Null);
+
+        Assert.Equal(Reader, Assert.Single(page.Rows).QueryId);
+        Assert.Equal(0L, page.Rows[0].WalBytes);
+    }
+
+    /// <summary>
+    /// #12244: the PG_BAD_ACTOR drill-down takes its WAL flag over every statement row of the server in the window: null for a statement on a
+    /// server that records no WAL, and a zero once another statement of the server has a figure.
+    /// </summary>
+    [Fact]
+    public async Task TheBadActorDrillDown_ReadsNullWalOnAServerThatRecordsNone_AndZeroOnceAnotherStatementHasAFigure()
+    {
+        const long Writer = OutOfRangeQueryId + 1;
+        var (before, after) = await ReadOverAsync(
+            async (connection, ct) =>
+            {
+                var t0 = MinutesAgo(30);
+                await SeedStatsAsync(connection, ct, t0, OutOfRangeQueryId, deltaCalls: 10, deltaTimeMs: 100, deltaRows: 1_000, walBytes: 0, calls: 100);
+                await SeedStatsAsync(connection, ct, t0.AddSeconds(60), OutOfRangeQueryId, deltaCalls: 10, deltaTimeMs: 100, deltaRows: 1_000, walBytes: 0, calls: 110);
+            },
+            async (dataSource, ct) =>
+            {
+                var none = await BadActorDetailAsync(dataSource, OutOfRangeQueryId, ct);
+                await using var connection = await dataSource.OpenConnectionAsync(ct);
+                await SeedStatsAsync(connection, ct, MinutesAgo(20), Writer, deltaCalls: 10, deltaTimeMs: 100, deltaRows: 1_000, walBytes: 2_000, calls: 100);
+                return (none, await BadActorDetailAsync(dataSource, OutOfRangeQueryId, ct));
+            });
+
+        Assert.Equal(20, before.GetProperty("calls").GetInt64());
+        Assert.Equal(JsonValueKind.Null, before.GetProperty("wal_bytes").ValueKind);
+        Assert.Equal(0L, after.GetProperty("wal_bytes").GetInt64());
     }
 
     /// <summary>
@@ -392,7 +505,7 @@ public sealed class DarlingPgTopQueriesLiveTests
             },
             async (dataSource, ct) =>
             {
-                var end = LiveClock.Now();
+                var end = SeedNow();
                 var start = end.AddHours(-4);
                 return (
                     await DarlingPgStatementReader.GetPgTopQueriesPageAsync(dataSource, ServerId, start, end, Limit, includeServiceStatements: true, ct),
@@ -446,7 +559,7 @@ public sealed class DarlingPgTopQueriesLiveTests
             },
             async (dataSource, ct) =>
             {
-                var end = LiveClock.Now();
+                var end = SeedNow();
                 var start = end.AddHours(-4);
                 var page = await DarlingPgStatementReader.GetPgTopQueriesPageAsync(dataSource, ServerId, start, end, Limit, includeServiceStatements: true, ct);
                 var plan = await ExplainTopQueriesAsync(dataSource, start, end, Limit, ct);
@@ -481,7 +594,7 @@ public sealed class DarlingPgTopQueriesLiveTests
             },
             async (dataSource, ct) =>
             {
-                var end = LiveClock.Now();
+                var end = SeedNow();
                 var start = end.AddHours(-4);
                 var sql = PgTargetDrillDownCollector.PgTargetTempSpillStatementsSql;
                 var cap = PgTargetDrillDownCollector.TempSpillStatementCap;
@@ -666,10 +779,40 @@ public sealed class DarlingPgTopQueriesLiveTests
     private static async Task<string> DarlingMcpPgTopQueries(NpgsqlDataSource dataSource) =>
         await DarlingMcpPgStatementTools.GetPgTopQueries(dataSource, ServerName, 4);
 
-    /// <summary>#5608: the one clock this class seeds and reads by. <c>LiveClock.Now()</c> rather than <c>AnchoredEnd()</c>: every
-    /// assert here is a sum over the window, a seed lookup bounded a day before it, or the row count a join in the plan emits, and
-    /// none of those changes with where a chunk boundary falls inside the window; only the scan nodes beneath the join do.</summary>
-    private static DateTime MinutesAgo(int minutes) => LiveClock.Now().AddMinutes(-minutes);
+    /// <summary>#12244: seeds a stock PostgreSQL target, then reads the four-hour page the reader returns and the tool's answer for the same <paramref name="limit"/>.</summary>
+    private static async Task<(DarlingPgStatementReader.PgTopQueriesPage Page, JsonElement Answer)> PageAndAnswerAsync(
+        int limit, Func<NpgsqlConnection, CancellationToken, Task> seed) =>
+        await ReadOverAsync(seed, async (dataSource, ct) =>
+        {
+            var end = SeedNow();
+            var page = await DarlingPgStatementReader.GetPgTopQueriesPageAsync(dataSource, ServerId, end.AddHours(-4), end, limit, ct);
+            var answer = JsonDocument.Parse(await DarlingMcpPgStatementTools.GetPgTopQueries(dataSource, ServerName, 4, limit)).RootElement;
+            Assert.False(
+                answer.TryGetProperty("status", out var status) && status.GetString() == "error",
+                $"the read threw instead of executing: {answer}");
+            return (page, answer);
+        });
+
+    /// <summary>#12244: the PG_BAD_ACTOR drill-down detail for <paramref name="queryId"/> over the last four hours.</summary>
+    private static async Task<JsonElement> BadActorDetailAsync(NpgsqlDataSource dataSource, long queryId, CancellationToken ct)
+    {
+        var end = SeedNow();
+        var key = PgTargetFactKeys.BadActorKey(queryId);
+        var context = new AnalysisContext
+        {
+            ServerId = ServerId, ServerName = ServerName, TimeRangeStart = end.AddHours(-4), TimeRangeEnd = end,
+            ServerUtcOffset = TimeSpan.Zero, CancellationToken = ct
+        };
+        var finding = new AnalysisFinding { RootFactKey = key, StoryPath = key, PathKeys = [key], Severity = 1.0 };
+        await new PgTargetDrillDownCollector(dataSource).EnrichFindingsAsync([finding], context);
+        return JsonSerializer.SerializeToElement(finding.DrillDown!["pg_bad_actor_statements"]).GetProperty(key);
+    }
+
+    /// <summary>#5608: the one clock this class seeds and reads by. The tool reads back through the product's clock, so the seed
+    /// is never after the real clock: <c>LiveClock.NowNotAfterReal()</c>, the earlier of the test clock and the real clock.</summary>
+    private static DateTime SeedNow() => LiveClock.NowNotAfterReal();
+
+    private static DateTime MinutesAgo(int minutes) => SeedNow().AddMinutes(-minutes);
 
     private static async Task SetEngineKindAsync(NpgsqlConnection connection, CancellationToken ct, string kind) =>
         await DarlingMcpTestData.ExecAsync(connection, ct,
@@ -677,21 +820,21 @@ public sealed class DarlingPgTopQueriesLiveTests
 
     private static async Task SeedStatsAsync(
         NpgsqlConnection connection, CancellationToken ct, DateTime collectionTimeUtc,
-        long queryId, long deltaCalls, long deltaTimeMs, long deltaRows, long walBytes, long calls = 100, long sharedBlksRead = 5) =>
+        long queryId, long deltaCalls, long deltaTimeMs, long deltaRows, long walBytes, long calls = 100, long sharedBlksRead = 5, long? walRecords = null) =>
         await DarlingMcpTestData.ExecAsync(connection, ct, @"
 INSERT INTO pg_statement_stats
     (collection_id, collection_time, server_id, server_name, queryid, database_id, user_id, toplevel,
      calls, total_exec_time_ms, max_exec_time_ms, rows_returned,
      shared_blks_hit, shared_blks_read, storage_blks_read, orcache_blks_hit,
-     temp_blks_read, temp_blks_written, wal_bytes, max_exec_peakmem_bytes,
+     temp_blks_read, temp_blks_written, wal_bytes, wal_records, max_exec_peakmem_bytes,
      delta_calls, delta_total_exec_time_ms, delta_rows)
 VALUES ($1, $2, $3, $4, $5, 16384, 10, TRUE,
         $10, 5000, 91.5, 250,
         10, $11, 3, 2,
-        0, 0, $6, 2097152,
+        0, 0, $6, $12, 2097152,
         $7, $8, $9)",
             CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(collectionTimeUtc), ServerId, ServerName,
-            queryId, walBytes, deltaCalls, deltaTimeMs, deltaRows, calls, sharedBlksRead);
+            queryId, walBytes, deltaCalls, deltaTimeMs, deltaRows, calls, sharedBlksRead, walRecords);
 
     private static async Task SeedTextAsync(
         NpgsqlConnection connection, CancellationToken ct, long queryId, string text) =>
@@ -699,7 +842,7 @@ VALUES ($1, $2, $3, $4, $5, 16384, 10, TRUE,
 INSERT INTO pg_statement_text (server_id, queryid, query_text, first_seen, last_seen)
 VALUES ($1, $2, $3, $4, $4)
 ON CONFLICT (server_id, queryid) DO UPDATE SET query_text = EXCLUDED.query_text",
-            ServerId, queryId, text, DarlingMcpTestData.Naive(LiveClock.Now()));
+            ServerId, queryId, text, DarlingMcpTestData.Naive(SeedNow()));
 
     /// <summary>The service-own entry list the hourly text fetch stores for a queryid (#7567), as JSON text.</summary>
     private static async Task SeedOwnEntriesAsync(NpgsqlConnection connection, CancellationToken ct, long queryId, string ownEntriesJson) =>
@@ -745,7 +888,7 @@ SELECT $1, $2 + q.i,
        (SELECT string_agg(md5((q.i * 1000 + j)::text), '') FROM generate_series(1, 190) AS j),
        $3, $3
 FROM generate_series(1, $4) AS q(i)",
-            ServerId, OutOfRangeQueryId, DarlingMcpTestData.Naive(LiveClock.Now()), statements);
+            ServerId, OutOfRangeQueryId, DarlingMcpTestData.Naive(SeedNow()), statements);
 
     private static async Task DeleteStatsAsync(NpgsqlConnection connection, CancellationToken ct) =>
         await DarlingMcpTestData.ExecAsync(connection, ct,
