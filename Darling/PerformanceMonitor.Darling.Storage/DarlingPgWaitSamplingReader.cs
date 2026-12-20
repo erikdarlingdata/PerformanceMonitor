@@ -60,7 +60,8 @@ public static class DarlingPgWaitSamplingReader
     /// interval was observed", which is exactly the arithmetic below. This reader does NOT yet make that
     /// correction: it reports the estimate as observed and leaves the rate to the consumer, which is the
     /// follow-on lane's change, not this rung's.</para></param>
-    /// <param name="BackendCount">#12245: on the service sampler the peak in one capture of the window (the most distinct backends any one capture saw this series in); on the
+    /// <param name="BackendCount">#12245, #12269: on the service sampler the peak in one capture, over the captures whose samples the row counts (the most distinct backends any one
+    /// of them saw this series in; a capture it was differenced from is not one of them, and after a counter reset only the captures since it are); on the
     /// extension the profile's running figure at the newest row.</param>
     /// <param name="CounterReset">True when the profile was reset inside the window, so the figure covers
     /// only the time since the reset rather than the whole window.</param>
@@ -222,7 +223,8 @@ public static class DarlingPgWaitSamplingReader
                    (array_agg(profile_period_ms ORDER BY collection_time DESC, sample_count DESC, profile_period_ms DESC, backend_count DESC) FILTER (WHERE collection_time > $2))[1] AS profile_period_ms,
                    (array_agg(backend_count ORDER BY collection_time DESC, sample_count DESC, profile_period_ms DESC, backend_count DESC) FILTER (WHERE collection_time > $2))[1] AS newest_backend_count,
                    (array_agg(sampled_ms IS NOT NULL ORDER BY collection_time DESC, sample_count DESC, profile_period_ms DESC, backend_count DESC) FILTER (WHERE collection_time > $2))[1] AS newest_is_sampler,
-                   max(backend_count) FILTER (WHERE collection_time > f.first_at AND sampled_ms IS NOT NULL) AS peak_backend_count,
+                   array_agg(sample_count ORDER BY collection_time ASC, sample_count ASC, profile_period_ms ASC, backend_count ASC) FILTER (WHERE collection_time > f.first_at AND sampled_ms IS NOT NULL) AS sampler_counts,
+                   array_agg(backend_count ORDER BY collection_time ASC, sample_count ASC, profile_period_ms ASC, backend_count ASC) FILTER (WHERE collection_time > f.first_at AND sampled_ms IS NOT NULL) AS sampler_backends,
                    max(collection_time) FILTER (WHERE collection_time > $2) AS collection_time,
                    max(collection_time) FILTER (WHERE {{PgWaitSamplingLookback.BaseRows}}) AS base_collection_time,
                    (array_agg(sample_count ORDER BY collection_time DESC, sample_count ASC, profile_period_ms ASC, backend_count ASC) FILTER (WHERE {{PgWaitSamplingLookback.BaseRows}}))[1] AS base_sample_count,
@@ -247,10 +249,15 @@ public static class DarlingPgWaitSamplingReader
                  ELSE n.sample_count - coalesce(o.sample_count, 0)
             END AS sample_count,
             e.profile_period_ms,
-            /* #12245: a sampler row holds the backends of its own capture, so the figure is the peak over the captures after K1.
-               A series differenced from its first row after K1 keeps that row's backends in the peak (#12269).
-               The extension's running figure is the newest row's. */
-            CASE WHEN e.newest_is_sampler THEN e.peak_backend_count ELSE e.newest_backend_count END AS backend_count,
+            /* #12245, #12269: a sampler row holds the backends of its own capture, so the figure is the peak over the captures whose samples the row counts.
+               Counts only rise, so those are the sampler rows above the starting reading, or after a reset the rows at or below the newest reading.
+               The base row and K1 are in no peak. The extension's running figure is the newest row's. */
+            CASE WHEN e.newest_is_sampler
+                 THEN (SELECT max(u.backends)
+                       FROM unnest(e.sampler_counts, e.sampler_backends) AS u(samples, backends)
+                       WHERE CASE WHEN rs.fell THEN u.samples <= e.newest_sample_count ELSE u.samples > o.sample_count END)
+                 ELSE e.newest_backend_count
+            END AS backend_count,
             /* Against the series' OWN base reading (its newest row at or before K1, else its first row after it), not the starting base: a series first seen mid-window starts from 0, which nothing falls below. */
             (n.sample_count < CASE WHEN e.base_collection_time IS NOT NULL THEN e.base_sample_count ELSE e.first_sample_count END) AS counter_reset,
             e.collection_time,
@@ -263,6 +270,9 @@ public static class DarlingPgWaitSamplingReader
         CROSS JOIN first_snapshot AS f
         CROSS JOIN lookback AS l
         CROSS JOIN LATERAL (SELECT {{StartingReading}} AS sample_count) AS o
+        /* The samples are the newest reading whole when it is below the starting reading or the series' own base (#12269). */
+        CROSS JOIN LATERAL (SELECT (n.sample_count < o.sample_count
+                                    OR n.sample_count < CASE WHEN e.base_collection_time IS NOT NULL THEN e.base_sample_count ELSE e.first_sample_count END) AS fell) AS rs
         /* A key with no sample after the start edge has no newest reading and is not a wait that happened in the window. */
         WHERE e.collection_time IS NOT NULL
         ) AS moved
