@@ -30,10 +30,10 @@ namespace PerformanceMonitor.Darling.Service.Mcp;
 internal static class DarlingPgRdsOnlyStatus
 {
     /// <summary>
-    /// #12299: the <c>precondition</c> answer for an Azure flexible server that has no Azure resource id stored, so the CPU collector never runs for it, or
+    /// #12299: the words of the <c>precondition</c> answer for an Azure flexible server that has no Azure resource id stored, so the CPU collector never runs for it, or
     /// null for every other target (a stored id makes the read an ordinary empty or unavailable one). A failed read makes no claim.
     /// </summary>
-    internal static async Task<string?> AzureResourceIdPreconditionAsync(
+    internal static async Task<string?> AzureResourceIdMissingAsync(
         NpgsqlDataSource postgres, int serverId, string serverName, CancellationToken cancellationToken)
     {
         try
@@ -53,11 +53,9 @@ internal static class DarlingPgRdsOnlyStatus
                 return null;
             }
 
-            return McpHelpers.Status(
-                "precondition",
-                $"{serverName} is an Azure Database for PostgreSQL flexible server with no Azure resource id stored, so its CPU and memory are not read from Azure Monitor. "
+            return $"{serverName} is an Azure Database for PostgreSQL flexible server with no Azure resource id stored, so its CPU and memory are not read from Azure Monitor. "
                 + "Set the server's azure_resource_id (edit_server, or the Azure resource id field in the add-server dialog) and the collector reads them from the next run. "
-                + "Nothing else is missing: the engine does support this read.");
+                + "Nothing else is missing: the engine does support this read.";
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
