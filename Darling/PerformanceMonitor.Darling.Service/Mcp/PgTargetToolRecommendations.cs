@@ -170,6 +170,11 @@ internal static class PgTargetToolRecommendations
             new("get_pg_write_stats", "wal_buffers_full, WAL records and the WAL write and sync times over the window"),
             new("get_pg_server_config", "wal_buffers and track_wal_io_timing as configured"),
         ],
+        [PgTargetFactKeys.SlruMiss] =
+        [
+            new("get_pg_write_stats", "The slru list: each SLRU cache's blocks, reads and read share over the window"),
+            new("get_pg_wait_stats", "SubtransSLRU and MultiXact LWLock waits beside the cache misses"),
+        ],
         [PgTargetFactKeys.BackendFsync] =
         [
             new("get_pg_write_stats", "buffers_backend_fsync, checkpoint counts and bgwriter activity over the window"),

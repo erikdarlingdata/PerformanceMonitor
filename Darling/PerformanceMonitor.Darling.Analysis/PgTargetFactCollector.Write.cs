@@ -8,6 +8,8 @@
 
 using System;
 using System.Collections.Generic;
+using System.Globalization;
+using System.Linq;
 using System.Threading.Tasks;
 using Npgsql;
 using PerformanceMonitor.Analysis;
@@ -252,6 +254,7 @@ SELECT
             var checkpointBuffers = await ReadCheckpointPressureAsync(context, facts, connection, isAurora, major);
             await ReadWalVolumeAsync(context, facts, connection, isAurora, major, checkpointBuffers);
             await ReadWalPressureAsync(context, facts, connection, major);
+            await ReadSlruMissAsync(context, facts, connection, major);
         }
         catch (Exception ex) when (!AnalysisShutdown.IsExpectedAbandon(ex, context.CancellationToken))
         {
@@ -490,6 +493,135 @@ AND   c.name IN ('wal_buffers', 'track_wal_io_timing', 'checkpoint_completion_ta
                 fsyncFact.Metadata["bgwriter_flush_after_bytes"] = bgwriterFlushBytes;
             facts.Add(fsyncFact);
         }
+    }
+
+    /// <summary>
+    /// #12136: the cache-miss share of the SLRU caches (<c>pg_slru_stats</c>, PostgreSQL 13+), differenced per cache over the window the way
+    /// <see cref="PgTargetWalPressureSql"/> differences its families: per-sample <c>LAG</c> partitioned by cache name, a guard on the cache's own
+    /// <c>stats_reset</c> (<c>pg_stat_reset_slru</c> resets one cache at a time), the instance's <c>postmaster_start_time</c> and a counter that went down (<see cref="PgSlruStatsTable.ResetGuardSql"/>), and the gap policy (<c>$4</c>). An interval a reset
+    /// falls in contributes nothing, so a rewound counter can never read as a miss, and the sums are a floor.
+    /// </summary>
+    public const string PgTargetSlruSql = @"
+WITH differenced AS (
+    SELECT
+        name,
+        blks_hit  - LAG(blks_hit)  OVER series AS raw_hit,
+        blks_read - LAG(blks_read) OVER series AS raw_read,
+        extract(epoch FROM (collection_time - LAG(collection_time) OVER series)) AS interval_sec,
+        " + PgSlruStatsTable.ResetGuardSql + @" AS reset_here
+    FROM pg_slru_stats
+    WHERE server_id = $1
+    AND   collection_time >= $2
+    AND   collection_time <= $3
+    WINDOW series AS (PARTITION BY name ORDER BY collection_time)
+)
+SELECT
+    name,
+    CAST(coalesce(SUM(raw_hit)  FILTER (WHERE interval_sec <= $4 AND NOT reset_here), 0) AS bigint) AS hit_total,
+    CAST(coalesce(SUM(raw_read) FILTER (WHERE interval_sec <= $4 AND NOT reset_here), 0) AS bigint) AS read_total,
+    CAST(count(*) FILTER (WHERE reset_here) AS integer) AS reset_count
+FROM differenced
+GROUP BY name";
+
+    /// <summary>#12136: the SLRU buffer settings (PostgreSQL 17+) in the newest <c>pg_server_config</c> snapshot, bound as <see cref="PgTargetWalSettingsSql"/> is.</summary>
+    public const string PgTargetSlruSettingsSql = @"
+SELECT
+    c.name,
+    c.setting,
+    c.unit,
+    c.collection_time
+FROM pg_server_config AS c
+WHERE c.server_id = $1
+AND   c.collection_time >= $3
+AND   c.collection_time = (
+          SELECT MAX(collection_time)
+          FROM pg_server_config
+          WHERE server_id = $1
+          AND   collection_time >= $3
+          AND   collection_time <= $2)
+AND   coalesce(c.source, '') NOT IN ('client', 'session', 'override')
+AND   c.database_name IS NULL
+AND   c.role_name IS NULL
+AND   c.name IN ('subtransaction_buffers', 'multixact_member_buffers', 'multixact_offset_buffers', 'transaction_buffers', 'commit_timestamp_buffers')";
+
+    /// <summary>The watched caches: the metadata prefix the fact and its advice share, from the name <c>pg_stat_slru</c> reports (letters only, case ignored: the
+    /// PostgreSQL 17 names read <c>subtransaction</c>, <c>transaction</c> and <c>commit_timestamp</c> where 13 to 16 read <c>Subtrans</c>, <c>Xact</c> and <c>CommitTs</c>).
+    /// Null for a cache the finding does not watch (Notify, Serial, other).</summary>
+    internal static string? SlruPrefix(string name)
+    {
+        var letters = new string(name.Where(char.IsLetter).ToArray()).ToLowerInvariant();
+        return letters switch
+        {
+            "subtrans" or "subtransaction" => "subtrans",
+            "multixactmember" => "multixact_member",
+            "multixactoffset" => "multixact_offset",
+            "xact" or "transaction" => "xact",
+            "committs" or "committimestamp" => "committs",
+            _ => null,
+        };
+    }
+
+    /// <summary>
+    /// #12136: <c>PG_SLRU_MISS</c> from <see cref="PgTargetSlruSql"/>. A cache is measured only when it saw at least <see cref="PgTargetScorer.SlruMinimumBlocks"/> hit plus
+    /// read blocks over the window, so an idle server emits nothing. The fact is emitted when at least one watched cache is measured, with each measured cache's share
+    /// beside the worst. A server with no rows (below PostgreSQL 13, or before the first collection) emits nothing: that is no evidence, not a clean bill, and the
+    /// MCP read says which of the two applies.
+    /// </summary>
+    private async Task ReadSlruMissAsync(AnalysisContext context, List<Fact> facts, NpgsqlConnection connection, int major)
+    {
+        var measured = new List<(string Prefix, double Pct, long Blocks, long Reads)>();
+        var resets = 0;
+        using (var cmd = new NpgsqlCommand(PgTargetSlruSql, connection) { CommandTimeout = FactCommandTimeoutSeconds })
+        {
+            cmd.Parameters.AddWithValue(context.ServerId);
+            cmd.Parameters.AddWithValue(AsNaive(context.TimeRangeStart));
+            cmd.Parameters.AddWithValue(AsNaive(context.TimeRangeEnd));
+            cmd.Parameters.AddWithValue(CollectorDeltaCalculator.DefaultMaxGapSeconds);
+            using var reader = await cmd.ExecuteReaderAsync(context.CancellationToken);
+            while (await reader.ReadAsync(context.CancellationToken))
+            {
+                var prefix = reader.IsDBNull(0) ? null : SlruPrefix(reader.GetString(0));
+                if (prefix is null) continue;
+                var hit = ToInt64(reader.GetValue(1));
+                var read = ToInt64(reader.GetValue(2));
+                resets += Convert.ToInt32(reader.GetValue(3));
+                var blocks = hit + read;
+                if (blocks < PgTargetScorer.SlruMinimumBlocks) continue;
+                measured.Add((prefix, read * 100.0 / blocks, blocks, read));
+            }
+        }
+
+        if (measured.Count == 0) return;
+        var worst = measured.OrderByDescending(m => m.Pct).First();
+        var fact = new Fact
+        {
+            Source = PgTargetSources.WriteSource,
+            Key = PgTargetFactKeys.SlruMiss,
+            Value = worst.Pct,
+            ServerId = context.ServerId,
+            Metadata =
+            {
+                ["reset_count"] = resets,
+                ["pg_major"] = major,
+                ["observed_ms"] = context.ObservedDurationMs,
+            },
+        };
+        foreach (var m in measured)
+        {
+            fact.Metadata[m.Prefix + "_read_pct"] = m.Pct;
+            fact.Metadata[m.Prefix + "_blocks"] = m.Blocks;
+            fact.Metadata[m.Prefix + "_reads"] = m.Reads;
+        }
+
+        if (major >= 17)
+        {
+            var (settings, _) = await ReadWalSettingsAsync(context, connection, PgTargetSlruSettingsSql);
+            foreach (var (prefix, setting) in new[] { ("subtrans", "subtransaction_buffers"), ("multixact_member", "multixact_member_buffers"), ("multixact_offset", "multixact_offset_buffers"), ("xact", "transaction_buffers"), ("committs", "commit_timestamp_buffers") })
+                if (settings.TryGetValue(setting, out var value) && double.TryParse(value.Setting, NumberStyles.Float, CultureInfo.InvariantCulture, out var buffers))
+                    fact.Metadata[prefix + "_buffers_setting"] = buffers;
+        }
+
+        facts.Add(fact);
     }
 
     /// <summary>The WAL and flush-spreading settings of the newest config snapshot and its age in minutes against the window end, the

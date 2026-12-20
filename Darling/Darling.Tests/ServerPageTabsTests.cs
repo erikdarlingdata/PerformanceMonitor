@@ -68,6 +68,8 @@ public sealed class ServerPageTabsTests
     private static readonly Dictionary<string, string[]> AlsoReadBy = new(StringComparer.Ordinal)
     {
         ["get_pg_instance_events"] = ["pg_instance_metrics", "pg_instance_cluster"],
+        /* #12136: get_pg_write_stats lists the SLRU caches (pg_slru_stats) beside the checkpoint and WAL figures. */
+        ["get_pg_write_stats"] = ["pg_slru_stats"],
     };
 
     /// <summary>
