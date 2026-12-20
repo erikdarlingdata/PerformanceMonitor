@@ -141,4 +141,35 @@ public sealed class BlockChainWebTests
         Assert.Equal(0, r.GetProperty("buttons").GetInt32());
         Assert.Equal("—", r.GetProperty("cellText").GetString());
     }
+
+    /// <summary>#12276: the PostgreSQL blocking tree. One keyed <c>get_pg_blocking_tree</c> read on the click, one list per root, a lock cycle drawn as
+    /// a node that lists its members with the session queued behind it under it, and the collected statement drawn as text.</summary>
+    [Fact]
+    public void ThePostgresTree_ReadsOnceByCaptureTime_AndDrawsEachRootAndTheCycleWithItsQueue()
+    {
+        var r = Run("pgtree");
+        Assert.Equal("Blocking tree", r.GetProperty("before").GetString());
+        var request = Assert.Single(r.GetProperty("reads").EnumerateArray());
+        Assert.Equal("srv", request.GetProperty("server").GetString());
+        Assert.Equal("2026-01-01T12:00:00.0000000Z", request.GetProperty("captured_at").GetString());
+
+        var shape = r.GetProperty("shape").EnumerateArray().Select(n => n.GetProperty("title").GetString()).ToArray();
+        Assert.Equal(new[]
+        {
+            "PID 100 - lead blocker", "PID 101", "PID 102",
+            "Lock cycle - PIDs 300, 301", "PID 300", "PID 301", "PID 310",
+        }, shape);
+        Assert.Equal("Hide blocking tree", r.GetProperty("label").GetString());
+        Assert.Equal(0, r.GetProperty("injectedElements").GetInt32());
+        Assert.Equal(6, r.GetProperty("lockText").GetInt32());
+        Assert.Equal("—", r.GetProperty("noCaptureCellText").GetString());
+    }
+
+    [Fact]
+    public void ThePostgresTree_ForACaptureTheCollectorMissed_SaysWhy_AndDrawsNoTree()
+    {
+        var r = Run("pgunavailable");
+        Assert.Equal(0, r.GetProperty("nodes").GetInt32());
+        Assert.Contains("no run within five minutes", r.GetProperty("text").GetString(), StringComparison.Ordinal);
+    }
 }

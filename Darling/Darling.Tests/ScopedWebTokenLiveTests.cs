@@ -45,6 +45,7 @@ public sealed class ScopedWebTokenLiveTests
         ["/api/read/get_active_query_plan_xml"] = "requires collection_time",
         ["/api/read/get_query_repro_script"] = "requires query_hash",
         ["/api/read/get_block_chain"] = "requires event_time",
+        ["/api/read/get_pg_blocking_tree"] = "requires captured_at",
         ["/api/read/get_query_store_query_history"] = "requires database_name",
         ["/api/read/get_plan_force_precheck"] = "requires database_name",
         ["/api/read/get_object_usage"] = "requires database_name",

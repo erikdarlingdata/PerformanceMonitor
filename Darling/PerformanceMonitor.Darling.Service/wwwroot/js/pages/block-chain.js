@@ -69,6 +69,94 @@ export function drawBlockChain(answer) {
   return host;
 }
 
+/* #12276: the PostgreSQL blocking tree, drawn with the same list, title and field markup as the SQL Server tree above so the
+   one stylesheet and the one dock panel serve both. get_pg_blocking_tree rebuilds the trees of one stored capture. A node is a
+   session or a cycle: a cycle lists its members and is never walked into, and the sessions queued behind it hang under it. */
+
+/** The label line of one PostgreSQL node: the backend pid, or the pids of a cycle. */
+function pgNodeTitle(n, isRoot) {
+  if (n.kind === "cycle") return "Lock cycle - PIDs " + (Array.isArray(n.members) ? n.members.map((m) => m.pid).join(", ") : n.pid);
+  return "PID " + n.pid + (isRoot ? " - lead blocker" : "");
+}
+
+/** The fields a PostgreSQL node shows, as [label, text] pairs in a fixed order; a field the capture did not hold is left out. */
+function pgNodeFields(n) {
+  const fields = [];
+  if (n.state) fields.push(["State", n.state]);
+  if (n.wait_event) fields.push(["Wait event", n.wait_event]);
+  if (n.wait_age_ms != null) fields.push(["Waited", fmtMs(n.wait_age_ms)]);
+  if (n.xact_age_ms != null) fields.push(["Transaction age", fmtMs(n.xact_age_ms)]);
+  const lock = n.lock || {};
+  if (lock.status === "not_captured") fields.push(["Lock", "not captured"]);
+  else if (lock.status) {
+    const held = [lock.type, lock.mode, lock.relation].filter((v) => v).join(" ");
+    fields.push(["Lock", held ? lock.status + ": " + held : lock.status]);
+  }
+  if (n.backend_id) fields.push(["Backend id", n.backend_id]);
+  return fields;
+}
+
+function drawFields(item, fields) {
+  if (fields.length === 0) return;
+  const list = el("dl", { class: "block-chain-fields" });
+  for (const [label, text] of fields) {
+    list.appendChild(el("dt", { text: label }));
+    list.appendChild(el("dd", { text: String(text) }));
+  }
+  item.appendChild(list);
+}
+
+function drawChildren(item, children, draw) {
+  if (!Array.isArray(children) || children.length === 0) return;
+  const sub = el("ul", { class: "block-chain-children" });
+  for (const child of children) sub.appendChild(draw(child));
+  item.appendChild(sub);
+}
+
+function drawPgNode(n, isRoot) {
+  const item = el("li", { class: "block-chain-node" + (isRoot && n.kind !== "cycle" ? " block-chain-apex" : "") });
+  item.appendChild(el("div", { class: "block-chain-title", text: pgNodeTitle(n, isRoot) }));
+  if (n.kind === "cycle") {
+    /* The members are listed, each with its own state and statement, and not walked into. */
+    drawChildren(item, n.members, (m) => drawPgSession(m));
+    if (Array.isArray(n.children) && n.children.length > 0) {
+      item.appendChild(el("div", { class: "block-chain-title", text: "Queued behind the cycle" }));
+      drawChildren(item, n.children, (c) => drawPgNode(c, false));
+    }
+    return item;
+  }
+  drawPgSession(n, item);
+  drawChildren(item, n.children, (c) => drawPgNode(c, false));
+  return item;
+}
+
+/** The fields and statement of one session. Given an `item` it fills that node; without one it makes a member's own list item. */
+function drawPgSession(n, into) {
+  const item = into || el("li", { class: "block-chain-node" });
+  if (!into) item.appendChild(el("div", { class: "block-chain-title", text: "PID " + n.pid }));
+  drawFields(item, pgNodeFields(n));
+  if (n.query) {
+    const details = el("details", { class: "block-chain-sql" });
+    details.appendChild(el("summary", { text: n.query_truncated ? "SQL (cut)" : "SQL" }));
+    details.appendChild(el("pre", { text: withheldDisplayText(n.query) }));
+    item.appendChild(details);
+  }
+  return item;
+}
+
+/** The trees of one get_pg_blocking_tree answer, as a `.block-chain` div: one list per root, a notice when the depth limit cut one. */
+export function drawPgBlockingTree(answer) {
+  const host = el("div", { class: "block-chain" });
+  if (answer.truncated) host.appendChild(noticeStrip("A chain is deeper than the tree draws, so its lowest levels are left off."));
+  const roots = Array.isArray(answer.roots) ? answer.roots : [];
+  for (const root of roots) {
+    const list = el("ul", { class: "block-chain-tree" });
+    list.appendChild(drawPgNode(root, true));
+    host.appendChild(list);
+  }
+  return host;
+}
+
 /* What each opened row holds, by the row's own identity (server, event time, blocked session), so a grid that draws again
    (the page's refresh redraws every row) finds its chain still open and already read instead of closing it or reading it a
    second time. `body` is the one panel element: the read fills it in, whichever cell currently holds it. Oldest entries are
@@ -86,68 +174,94 @@ function entryFor(key) {
   return entry;
 }
 
-/** Reads the chain into the entry's panel (once, until it has loaded). */
-async function load(server, row, entry) {
+/** Reads into the entry's panel (once, until it has loaded). `spec` says what to read and how each answer is drawn:
+ *  { loading, tool, params, draws(data) -> bool, drawn(data) -> Element, none, error }. */
+async function load(entry, spec) {
   if (entry.loaded || entry.pending) return;
   entry.pending = true;
   const body = entry.body;
   body.textContent = "";
-  body.appendChild(loadingStrip("Reading the block chain…"));
+  body.appendChild(loadingStrip(spec.loading));
   let res;
   try {
-    res = await readTool("get_block_chain", {
-      server,
-      event_time: row.event_time,
-      blocked_spid: row.blocked_spid,
-      blocked_ecid: row.blocked_ecid == null ? 0 : row.blocked_ecid,
-    });
+    res = await readTool(spec.tool, spec.params);
   } catch (e) {
     res = { kind: "error", message: String((e && e.message) || e) };
   }
   entry.pending = false;
   body.textContent = "";
-  if (res.kind === "data" && res.data && res.data.chain) {
+  const data = res && res.kind === "data" ? res.data : null;
+  if (data && spec.draws(data)) {
     entry.loaded = true;
-    body.appendChild(drawBlockChain(res.data));
-  } else if (res.kind === "empty" || (res.kind === "data" && res.data && res.data.status === "empty")) {
+    body.appendChild(spec.drawn(data));
+  } else if (res.kind === "empty" || (data && (data.status === "empty" || data.status === "unavailable"))) {
     entry.loaded = true;
-    body.appendChild(emptyStrip((res.data && res.data.message) || res.message || NONE_TEXT));
+    body.appendChild(emptyStrip((data && data.message) || res.message || spec.none));
   } else {
-    body.appendChild(errorStrip((res && res.message) || "The block chain could not be read."));
+    body.appendChild(errorStrip((res && res.message) || spec.error));
   }
 }
 
-/** The Block chain cell of one Blocking row: a button that reads the chain once and shows it in a panel under the row (the
- *  stored-plan panel's placement, js/plan-row.js, not inside the last column), and hides it again. A row without its event
- *  time or blocked session has nothing to key the read on, so it is a dash. */
-export function blockChainCell(server, row) {
-  if (!row || row.event_time == null || row.event_time === "" || row.blocked_spid == null) return document.createTextNode("—");
-  const ecid = row.blocked_ecid == null ? 0 : row.blocked_ecid;
-  const entry = entryFor([server, row.event_time, row.blocked_spid, ecid].join("|"));
+/** The button cell of one row: it reads once and shows the answer in a panel under the row (the stored-plan panel's placement,
+ *  js/plan-row.js, not inside the last column), and hides it again. */
+function actionCell(entry, spec, labels) {
   const host = el("div", { class: "plan-cell" });
   const draw = () => {
     while (host.firstChild) host.removeChild(host.firstChild);
     const button = el("button", {
       type: "button",
       class: "btn grid-tool",
-      text: entry.open ? "Hide block chain" : "Block chain",
+      text: entry.open ? labels.hide : labels.show,
       "aria-expanded": entry.open ? "true" : "false",
-      title: "Show the lead blocker and the sessions it blocks, for this report",
+      title: labels.title,
     });
     button.addEventListener("click", () => {
       entry.open = !entry.open;
       draw();
-      if (entry.open) load(server, row, entry);
+      if (entry.open) load(entry, spec);
     });
     host.appendChild(button);
     if (entry.open) dockPanelUnderRow(host, entry.body);
     else undockPanel(host);
   };
   draw();
-  /* A row drawn again while its chain is open and not yet read (a refresh landed mid-read) joins the read in flight; one that
+  /* A row drawn again while its answer is open and not yet read (a refresh landed mid-read) joins the read in flight; one that
      is open and read just shows it. Neither starts a second read. */
-  if (entry.open) load(server, row, entry);
+  if (entry.open) load(entry, spec);
   return host;
+}
+
+/** The Block chain cell of one Blocking row. A row without its event time or blocked session has nothing to key the read on, so
+ *  it is a dash. */
+export function blockChainCell(server, row) {
+  if (!row || row.event_time == null || row.event_time === "" || row.blocked_spid == null) return document.createTextNode("—");
+  const ecid = row.blocked_ecid == null ? 0 : row.blocked_ecid;
+  const entry = entryFor([server, row.event_time, row.blocked_spid, ecid].join("|"));
+  return actionCell(entry, {
+    loading: "Reading the block chain…",
+    tool: "get_block_chain",
+    params: { server, event_time: row.event_time, blocked_spid: row.blocked_spid, blocked_ecid: ecid },
+    draws: (data) => !!data.chain,
+    drawn: drawBlockChain,
+    none: NONE_TEXT,
+    error: "The block chain could not be read.",
+  }, { show: "Block chain", hide: "Hide block chain", title: "Show the lead blocker and the sessions it blocks, for this report" });
+}
+
+/** #12276: the Blocking tree cell of one PostgreSQL Blocking Chains row, keyed on the capture the row came from. A row with no
+ *  capture time has nothing to key the read on, so it is a dash. */
+export function pgBlockingTreeCell(server, row) {
+  if (!row || row.captured_at == null || row.captured_at === "") return document.createTextNode("—");
+  const entry = entryFor(["pg", server, row.captured_at].join("|"));
+  return actionCell(entry, {
+    loading: "Reading the blocking tree…",
+    tool: "get_pg_blocking_tree",
+    params: { server, captured_at: row.captured_at },
+    draws: (data) => data.status === "tree" && Array.isArray(data.roots),
+    drawn: drawPgBlockingTree,
+    none: "No blocking tree could be rebuilt for this capture.",
+    error: "The blocking tree could not be read.",
+  }, { show: "Blocking tree", hide: "Hide blocking tree", title: "Show every blocking tree of the capture this chain was sampled in" });
 }
 
 /** The column that carries the cell, in the shape the Blocking grid's other action columns use. */
@@ -156,6 +270,19 @@ export function blockChainColumn(server) {
     key: "block_chain_action",
     label: "Block chain",
     render: (row) => blockChainCell(server, row),
+    sortable: false,
+    filter: false,
+    csv: false,
+    copy: false,
+  };
+}
+
+/** #12276: the column that carries the PostgreSQL cell, in the same shape. */
+export function pgBlockingTreeColumn(server) {
+  return {
+    key: "pg_blocking_tree_action",
+    label: "Blocking tree",
+    render: (row) => pgBlockingTreeCell(server, row),
     sortable: false,
     filter: false,
     csv: false,

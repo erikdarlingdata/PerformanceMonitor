@@ -48,6 +48,19 @@ const node = (spid, over = {}, children = []) => ({
   login_name: "svc", host_name: "web1", client_app: "app", contentious_object: null, tran_started: null,
   sql_text: "UPDATE t SET c = 1", sql_text_truncated: false, children, ...over,
 });
+const pgNode = (pid, over = {}, children = []) => ({
+  kind: "session", backend_id: String(pid) + "0001", pid, state: "active", query: "select " + pid, query_truncated: false,
+  xact_age_ms: 1200, wait_event: "Lock: relation", wait_age_ms: 900,
+  lock: { status: "not_captured", type: null, mode: null, relation: null }, children, ...over,
+});
+const pgAnswer = (over = {}) => ({
+  status: "tree", server: "srv", asked_at: "2026-01-01T12:00:00.0000000Z", captured_at: "2026-01-01T12:00:00.0000000Z", truncated: false, message: null,
+  roots: [
+    pgNode(100, { query: "SELECT '" + HOSTILE + "'" }, [pgNode(101, {}, [pgNode(102)])]),
+    { ...pgNode(300, { state: null, query: null }), kind: "cycle", backend_id: null, members: [pgNode(300), pgNode(301)], children: [pgNode(310)] },
+  ],
+  ...over,
+});
 const HOSTILE = "<img src=x onerror=alert(1)>";
 const chainAnswer = () => ({
   status: "ok", server: "srv", event_time: "2026-01-01T12:00:00.0000000Z", session_id: 58, session_ecid: 0,
@@ -60,7 +73,7 @@ const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "block-chain-"));
 try {
   fs.cpSync(jsDir, scratch, { recursive: true });
   fs.writeFileSync(path.join(scratch, "package.json"), '{ "type": "module" }');
-  const { blockChainCell } = await import(pathToFileURL(path.join(scratch, "pages", "block-chain.js")).href);
+  const { blockChainCell, pgBlockingTreeCell } = await import(pathToFileURL(path.join(scratch, "pages", "block-chain.js")).href);
 
   const tick = () => new Promise((r) => setTimeout(r, 30));
   const walk = (n, acc = []) => { acc.push(n); n.children.forEach((c) => walk(c, acc)); return acc; };
@@ -131,6 +144,28 @@ try {
       out.otherLabel = button(other).textContent;
       out.otherShape = shape(other).length;
       out.reads = readsOf().length;
+    },
+    /* #12276: the PostgreSQL tree: one list per root, a cycle node that lists its members and the sessions queued behind it. */
+    pgtree: async () => {
+      reply = () => ({ status: 200, body: pgAnswer() });
+      const row = { captured_at: "2026-01-01T12:00:00.0000000Z", root_pid: 100 };
+      const cell = pgBlockingTreeCell("srv", row);
+      out.before = button(cell).textContent;
+      button(cell).fire("click"); await tick();
+      out.reads = urls.filter((u) => u.includes("/get_pg_blocking_tree")).map((u) => Object.fromEntries(new URL(u, "http://x").searchParams));
+      out.shape = shape(cell);
+      out.label = button(cell).textContent;
+      const all = walk(cell);
+      out.injectedElements = all.filter((n) => n.tag === "img" || n.tag === "script").length;
+      out.lockText = all.filter((n) => n.tag === "dd" && n.textContent === "not captured").length;
+      out.noCaptureCellText = pgBlockingTreeCell("srv", { root_pid: 100 }).textContent;
+    },
+    pgunavailable: async () => {
+      reply = () => ({ status: 200, body: { status: "unavailable", message: "The blocking collector has no run within five minutes before that time.", captured_at: null, truncated: false, roots: [] } });
+      const cell = pgBlockingTreeCell("srv", { captured_at: "2026-01-01T12:00:00.0000000Z" });
+      button(cell).fire("click"); await tick();
+      out.text = cell.textContent;
+      out.nodes = shape(cell).length;
     },
     nokey: async () => {
       out.cellText = blockChainCell("srv", { blocked_spid: 58 }).textContent;
