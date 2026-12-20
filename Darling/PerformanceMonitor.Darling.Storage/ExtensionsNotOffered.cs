@@ -69,6 +69,24 @@ HAVING count(*) FILTER (WHERE a.state IS DISTINCT FROM 'absent') = 0";
         .ToArray();
 
     /// <summary>
+    /// #8913, #12336: the optional extensions the newest census shows as absent on ONE server, asked only for an Aurora target and a collector in
+    /// <see cref="CollectorEngineCapability.AuroraOptionalExtensionCollectors"/>, so no other read pays for it. Null when no read applies, the
+    /// census has no answer for the server or the read fails, which makes no claim. The service's <c>not_collected</c> envelope and the Viewer's
+    /// source answer both ask here, so neither can leave the Aurora census out of the engine gate.
+    /// </summary>
+    public static async Task<IReadOnlyCollection<string>?> ForCollectorAsync(
+        NpgsqlDataSource postgres, int serverId, string? engineKind, string collectorName, int commandTimeoutSeconds, CancellationToken cancellationToken)
+    {
+        if (!MonitoredEngineKind.IsAurora(engineKind) || !CollectorEngineCapability.AuroraOptionalExtensionCollectors.Contains(collectorName))
+        {
+            return null;
+        }
+
+        var byServer = await ReadAsync(postgres, serverId, commandTimeoutSeconds, cancellationToken);
+        return byServer.TryGetValue(serverId, out var names) ? names : null;
+    }
+
+    /// <summary>
     /// The absent extensions by server, for one server or (<paramref name="serverId"/> null) every server. A failed read answers none,
     /// as <see cref="FleetEngineGatedCollectors.ReadAsync"/> does: with no evidence the precondition wording stands.
     /// </summary>

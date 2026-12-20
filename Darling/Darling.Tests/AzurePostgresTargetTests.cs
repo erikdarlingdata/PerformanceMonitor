@@ -159,9 +159,8 @@ public sealed class AzurePostgresTargetTests
 
     // ---- review of #12312: Azure answers for the RDS-only and extension reads ----
 
-    /// <summary>The five collectors gated on Aurora or an RDS endpoint answer not_collected on an Azure kind (Azure is never an RDS endpoint), and stay unclaimed on a stock server, which can be RDS.</summary>
+    /// <summary>The four collectors gated on Aurora or an RDS endpoint answer not_collected on an Azure kind (Azure is never an RDS endpoint), and stay unclaimed on a stock server, which can be RDS.</summary>
     [Theory]
-    [InlineData("pg_cpu_utilization")]
     [InlineData("pg_instance_events")]
     [InlineData("pg_instance_metrics")]
     [InlineData("pg_wait_insights")]
@@ -173,6 +172,13 @@ public sealed class AzurePostgresTargetTests
         Assert.NotNull(message);
         Assert.Contains("Azure Database for PostgreSQL", message);
         Assert.Null(CollectorEngineCapability.NotCollectedMessage("pg", 0, MonitoredEngineKind.Postgres, collector, AwsRdsKind.None));
+    }
+
+    /// <summary>#12299 part B: <c>pg_cpu_utilization</c> is no longer an engine gap on an Azure kind. A flexible server with a resource id reads Azure Monitor, so the engine answer claims nothing.</summary>
+    [Fact]
+    public void PgCpuUtilization_IsNotAnEngineGap_OnTheAzureKind()
+    {
+        Assert.Null(CollectorEngineCapability.NotCollectedMessage("az", 0, MonitoredEngineKind.AzurePostgres, "pg_cpu_utilization", AwsRdsKind.None));
     }
 
     /// <summary>A stored extension fault on an Azure kind is a gap and not a setup step: the read answers not_collected naming Azure before it looks at the fault, and self-hosted keeps the precondition.</summary>

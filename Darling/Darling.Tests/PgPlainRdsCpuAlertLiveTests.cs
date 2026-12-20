@@ -224,6 +224,68 @@ public sealed class PgPlainRdsCpuAlertLiveTests
         });
     }
 
+    private const string AzureResourceId =
+        "/subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/rg/providers/Microsoft.DBforPostgreSQL/flexibleServers/pg-azure";
+
+    [Fact]
+    public async Task AnAzureTargetWithAResourceIdAt97_PagesCriticalAndNamesAzureMonitor()
+    {
+        await RunAsync(async h =>
+        {
+            await h.SeedAsync(97, 6);
+            var life = h.StartLife(isAwsRds: false, isAzurePostgres: true, azureResourceId: AzureResourceId);
+
+            await life.CpuPass();
+
+            Assert.Contains(await h.RowsAsync(), r => r.Metric == AlertEngine.CpuPersistenceMetric);
+            var body = string.Concat(h.Endpoint.Bodies);
+            Assert.Contains("Azure Monitor CPU", body, StringComparison.Ordinal);
+            Assert.DoesNotContain("ACU", body, StringComparison.Ordinal);
+            Assert.DoesNotContain("allocated", body, StringComparison.Ordinal);
+            Assert.Contains("\"Severity\":\"Critical\"", await h.ContextJsonAsync(), StringComparison.Ordinal);
+        });
+    }
+
+    [Fact]
+    public void AzureAlertSourceFollowsTheResourceId_AndOnlyAnAzureReadingLeavesHostStats()
+    {
+        var withId = new CollectorTargetInfo { IsAzurePostgres = true, AzureResourceId = AzureResourceId };
+        var noId = new CollectorTargetInfo { IsAzurePostgres = true };
+        var other = new CollectorTargetInfo { AzureResourceId = AzureResourceId };
+
+        Assert.Equal(FleetCpuSource.AzureMonitor, DarlingWorker.PgCpuSource(withId));
+        Assert.Equal(FleetCpuSource.PerformanceInsights, DarlingWorker.PgCpuSource(noId));
+        Assert.Equal(FleetCpuSource.PerformanceInsights, DarlingWorker.PgCpuSource(other));
+        Assert.False(DarlingWorker.PgCpuUsesHostStats(withId));
+        Assert.True(DarlingWorker.PgCpuUsesHostStats(noId));
+        Assert.Equal(AlertSeverityLevel.Critical, DarlingWorker.GradePgCpuFire(97.0, null, FleetCpuSource.AzureMonitor));
+        Assert.Equal(AlertSeverityLevel.Warning, DarlingWorker.GradePgCpuFire(97.0, null));
+    }
+
+    [Fact]
+    public void TheViewerCardNamesTheAzureSources()
+    {
+        var now = new DateTime(2026, 9, 10, 12, 0, 0, DateTimeKind.Utc);
+        var card = new ServerSummaryItem
+        {
+            ServerName = "pg-azure", ServerId = 2, InstanceCpuPercent = 97.0, IsPostgres = true, IsAzurePostgres = true,
+            HasAzureResourceId = true, LastCollectionTime = now.AddSeconds(-30),
+        };
+        card.ApplyFreshness(now);
+        Assert.Equal(FleetCpuSource.AzureMonitor, card.CpuSource);
+        Assert.Equal(HealthSeverity.Critical, card.CpuSeverity);
+        Assert.Equal("Azure Monitor", card.CpuDetail);
+
+        var noId = new ServerSummaryItem
+        {
+            ServerName = "pg-azure", ServerId = 2, IsPostgres = true, IsAzurePostgres = true, LastCollectionTime = now.AddSeconds(-30),
+        };
+        noId.ApplyFreshness(now);
+        Assert.Equal(FleetCpuSource.PreconditionAzureResourceId, noId.CpuSource);
+        Assert.Equal("set the Azure resource id", noId.CpuDetail);
+        Assert.Null(ServerSummaryItem.CpuSourceLabel(FleetCpuSource.PerformanceInsights));
+    }
+
     [Fact]
     public async Task ASelfHostedTargetStillReadsHostStats_SoStrayInstanceCpuRowsPageNothing()
     {
@@ -250,7 +312,7 @@ public sealed class PgPlainRdsCpuAlertLiveTests
         public required CapturingWebhookEndpoint Endpoint { get; init; }
         public required CancellationToken Ct { get; init; }
 
-        public Life StartLife(bool isAwsRds, string host = "unused")
+        public Life StartLife(bool isAwsRds, string host = "unused", string? azureResourceId = null, bool isAzurePostgres = false)
         {
             var config = new DarlingConfig();
             config.Webhooks.GenericUrl = Endpoint.Url;
@@ -280,7 +342,10 @@ public sealed class PgPlainRdsCpuAlertLiveTests
             {
                 Config = new MonitoredServer { Name = ServerName, Host = ServerName },
                 ConnectionString = "Host=" + host,
-                Target = new CollectorTargetInfo { IsAurora = false, IsAwsRds = isAwsRds },
+                Target = new CollectorTargetInfo
+                {
+                    IsAurora = false, IsAwsRds = isAwsRds, IsAzurePostgres = isAzurePostgres, AzureResourceId = azureResourceId,
+                },
                 StorageName = ServerName,
                 ServerId = ServerId,
             };

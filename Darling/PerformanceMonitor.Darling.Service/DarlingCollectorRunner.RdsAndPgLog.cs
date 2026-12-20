@@ -774,6 +774,23 @@ LIMIT 1";
         }
     }
 
+    /* #12337 security review: no redirect is followed (the management endpoint never legitimately redirects a metrics read) and the answer is capped
+       at MaxResponseBytes. DarlingCloudIdentityProbe caps at 257 bytes, far under a metrics answer, so this cap is 4 MiB. */
+    private static readonly System.Net.Http.HttpClient AzureMonitorHttp = new(new System.Net.Http.SocketsHttpHandler { AllowAutoRedirect = false })
+    {
+        Timeout = Targets.AzureMonitorCpuIngestor.RequestTimeout,
+        MaxResponseContentBufferSize = Targets.AzureMonitorCpuIngestor.MaxResponseBytes,
+    };
+
+    private Targets.AzureMonitorCpuIngestor? _azureCpu;
+
+    internal Targets.AzureMonitorCpuIngestor PublishedAzureCpuIngestor()
+        => LazyInitializer.EnsureInitialized(ref _azureCpu, () => new Targets.AzureMonitorCpuIngestor(
+            _postgres, AzureMonitorHttp, () => Targets.AzureMonitorCredentials.Current.Get(), _logger));
+
+    /// <summary>#12299: hands this runner the Azure Monitor ingestor <see cref="PublishedAzureCpuIngestor"/> returns, so a test can run the worker's dispatch over a fake handler and credential.</summary>
+    internal void UseAzureCpuIngestorForTests(Targets.AzureMonitorCpuIngestor ingestor) => Volatile.Write(ref _azureCpu, ingestor);
+
     /// <summary>
     /// Instance CPU for Aurora and RDS Postgres, read from the AWS Performance Insights API (#2719) — the
     /// third "reach the target a different way" collector alongside <see cref="IngestRdsPlansAsync"/> and
@@ -785,11 +802,23 @@ LIMIT 1";
     public async Task<CollectorRunResult> IngestPgCpuAsync(
         ServerRuntime server, CancellationToken cancellationToken)
     {
-        var rdsCpu = PublishedRdsCpuIngestor();
-
         var host = new NpgsqlConnectionStringBuilder(server.ConnectionString).Host ?? string.Empty;
 
         var started = Stopwatch.GetTimestamp();
+
+        /* #12299 part B: an Azure flexible server with a resource id is read from Azure Monitor, the one source it has. The Aurora and RDS path
+           below is not reached for it: an Azure host is never an RDS endpoint. */
+        if (server.Target.IsAzurePostgres)
+        {
+            var azure = await PublishedAzureCpuIngestor().IngestAsync(
+                server.ServerId, server.StorageName, host, server.Config.AzureResourceId, cancellationToken);
+            var (azureSqlMs, azureStorageMs) = RdsRunPhases((long)Stopwatch.GetElapsedTime(started).TotalMilliseconds, azure.StoreMs);
+
+            return new CollectorRunResult(azure.Rows, azureSqlMs, azureStorageMs, CollectorContext.NoMeasurements,
+                azure.Rows == 0 ? "no new Azure Monitor CPU samples this cycle" : null);
+        }
+
+        var rdsCpu = PublishedRdsCpuIngestor();
 
         var outcome = await rdsCpu.IngestAsync(
             server.ServerId, server.StorageName, host, server.ConnectionString, server.Config.AwsRoleKey, cancellationToken);

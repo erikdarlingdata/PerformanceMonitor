@@ -71,6 +71,15 @@ public static partial class PgTargetScorer
     /// fixed capacity, is stamped <see cref="CpuCapacityMeasuredKey"/> = 1 and is graded on the same two bars as the fleet card.</summary>
     public const string PlainRdsKey = "plain_rds";
 
+    /// <summary>1 on a <c>PG_CPU_PERCENT</c> fact read from Azure Monitor (#12299): an Azure flexible server with a resource id stored. Its
+    /// <c>cpu_percent</c> is a share of fixed compute, so the fact is graded as a plain RDS reading is, but it names Azure Monitor and not
+    /// Performance Insights. With <see cref="UnavailableKey"/> it marks an Azure server whose resource id is stored and whose window holds no row.</summary>
+    public const string AzureMonitorKey = "azure_monitor";
+
+    /// <summary>1 on an Azure Monitor fact whose window carries no <c>pg_cpu_utilization</c> row: the source exists and gave nothing, which is
+    /// different from a target that has no source at all.</summary>
+    public const string UnavailableKey = "unavailable";
+
     /// <summary>
     /// Percent of the configured capacity ceiling at which the instance is CONCERNING (0.5) and CRITICAL (1.0), and
     /// — the warning bar — the line the load-family anomaly confirmer reads (<c>PgTargetScorer.Anomaly.cs</c>).

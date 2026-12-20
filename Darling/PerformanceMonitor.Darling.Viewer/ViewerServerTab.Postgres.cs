@@ -1920,12 +1920,60 @@ public partial class ViewerServerTab
 
         await LoadPgColumnStatsAsync(startUtc, endUtc, timer);
         await LoadPgIndexBloatAsync(startUtc, endUtc, timer);
+        await LoadPgIndexCandidatesAsync(startUtc, endUtc);
         await LoadPgPredicateStatsAsync(startUtc, endUtc, timer);
         await LoadPgSequenceCapacityAsync(startUtc, endUtc, timer);
         await LoadPgIndexGapsAsync(startUtc, endUtc, timer);
         await LoadPgDiskUsageAsync(startUtc, endUtc, timer);
         await LoadPgCronJobsAsync(startUtc, endUtc, timer);
     }
+
+    /// <summary>
+    /// Loads the index candidate list for the window (#12277 part C). A failure shows its sentence on the panel and never breaks the tab. It lives with the other PostgreSQL loaders: the
+    /// panel rules and the check button are in <c>ViewerServerTab.PgIndexCandidates.cs</c>.
+    /// </summary>
+    private async Task LoadPgIndexCandidatesAsync(DateTime startUtc, DateTime endUtc)
+    {
+        try
+        {
+            var hasLogin = await _dataService.HasHypotheticalIndexLoginAsync(_server.ServerId);
+            _pgCandidateLoginReason = hasLogin switch
+            {
+                true => null,
+                false => HypotheticalIndexLoginText.NoLogin(_server.DisplayName),
+                null => "Whether this server has a hypothetical-index login could not be read from the store.",
+            };
+
+            var read = await _dataService.GetPgIndexCandidatesAsync(_server.ServerId, _server.DisplayName, startUtc, endUtc);
+            var rows = read.Candidates.Take(PgIndexCandidateListLimit).ToList();
+
+            _pgCandidateSelection = new PgIndexCandidateSelection(rows, _pgCandidateLoginReason);
+            _pgCandidateSelection.Changed += UpdatePgCandidateButton;
+            PgIndexCandidatesGrid.ItemsSource = _pgCandidateSelection.Rows;
+
+            /* A new window ranks new candidates, so the result of the last check is no longer about this list (#12336). */
+            PgIndexCandidateResultsGrid.ItemsSource = null;
+            PgIndexCandidateResultsNote.Text = string.Empty;
+
+            PgIndexCandidatesNote.Text = PgIndexCandidateNote.Compose(read.Sources, read.Candidates.Count, rows.Count, read.Notes);
+
+            UpdatePgCandidateButton();
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _pgCandidateSelection = null;
+            PgIndexCandidatesGrid.ItemsSource = null;
+            /* A new window ranks new candidates, so the result of the last check is no longer about this list (#12336). */
+            PgIndexCandidateResultsGrid.ItemsSource = null;
+            PgIndexCandidateResultsNote.Text = string.Empty;
+
+            PgIndexCandidatesNote.Text = $"The index candidates could not be read: {ex.Message}";
+            UpdatePgCandidateButton();
+        }
+    }
+
+    /// <summary>The panel lists the busiest candidates only: the check takes ten, so a longer list is a scroll with nothing behind it.</summary>
+    private const int PgIndexCandidateListLimit = 50;
 
     /// <summary>
     /// How close each sequence and its key column are to the end of their range (#12052).

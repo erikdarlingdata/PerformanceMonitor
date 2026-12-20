@@ -8,6 +8,7 @@
 
 using System;
 using Npgsql;
+using PerformanceMonitor.Darling.Storage;
 
 namespace PerformanceMonitor.Darling.Service.Targets;
 
@@ -26,10 +27,7 @@ internal static class HypotheticalIndexLogin
     public const string ApplicationName = "PerformanceMonitorDarling-HypotheticalIndex";
 
     /// <summary>The grants the login needs, as one sentence the refusals and the docs share.</summary>
-    public const string GrantsText =
-        "CONNECT on the database, USAGE on the schemas of the statements to test (and on the schema hypopg is installed in), "
-        + "and SELECT on the tables those statements read. It needs no write grants and no pg_monitor, pg_read_all_stats, "
-        + "pg_read_all_data or superuser role.";
+    public const string GrantsText = HypotheticalIndexLoginText.GrantsText;
 
     /// <summary>What the check's sign-in needs from the server, and what to change when the server does not offer it. The rule the remediation login follows.</summary>
     public const string SignInRule =
@@ -76,11 +74,7 @@ internal static class HypotheticalIndexLogin
         var reference = server.HypotheticalIndexEncryptedPassword;
         if (string.IsNullOrWhiteSpace(userName) || string.IsNullOrWhiteSpace(reference))
         {
-            return (null,
-                $"The hypothetical-index check needs its own PostgreSQL login on '{displayName}', and none is set. The check never runs under the "
-                + "monitoring login. Create a login with " + GrantsText + " Its password must be a SCRAM-SHA-256 password. Then set "
-                + "hypotheticalIndexUsername and hypotheticalIndexEncryptedPassword for this server: the login name, and an env:NAME or "
-                + "file:path reference to its password.");
+            return (null, HypotheticalIndexLoginText.NoLogin(displayName));
         }
 
         if (!DarlingSecretSource.IsReference(reference))

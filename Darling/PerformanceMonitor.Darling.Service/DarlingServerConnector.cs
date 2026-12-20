@@ -763,6 +763,8 @@ SELECT pg_catalog.current_setting('performance_monitor.is_aurora', true)";
                 PostgresVersionNum = versionNum,
                 IsAurora = isAurora,
                 IsAzurePostgres = isAzurePostgres,
+                /* V390 (#12299): the stored resource id, which turns the Azure Monitor read on for this server. */
+                AzureResourceId = AzureResourceSettings.Normalize(config.AzureResourceId),
                 /* #2633: derived from the ENDPOINT, because nothing else here can see it. IsAwsRds is
                    probed with a T-SQL detection query on the SQL Server path, so before this it was
                    silently false for every PostgreSQL target — which made the second half of

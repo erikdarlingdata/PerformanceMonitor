@@ -1,0 +1,70 @@
+/* #12277: runs the shipped Index candidates helpers (wwwroot/js/pages/pg-index-candidates.js, with util.js) on a small fake DOM and prints what a
+   scenario did as one line of JSON. PgIndexCandidatesPageBehaviourTests starts it as
+       node web-pg-index-candidates-harness.mjs <path to the js folder> <scenario>
+   Only the DOM is a stand-in. The table drawer is a spy, so the test sees what the page adds around it. */
+import { pathToFileURL } from "node:url";
+
+class FakeNode {
+  constructor(tag) { this.tag = tag; this.children = []; this.attrs = {}; this.parent = null; this._text = ""; this.className = ""; this.style = {}; this.dataset = {}; }
+  get firstChild() { return this.children[0] || null; }
+  get textContent() { return this._text + this.children.map((c) => c.textContent).join(""); }
+  set textContent(v) { this._text = String(v); this.children = []; }
+  setAttribute(k, v) { this.attrs[k] = String(v); }
+  getAttribute(k) { return this.attrs[k]; }
+  appendChild(c) { c.parent = this; this.children.push(c); return c; }
+  removeChild(c) { this.children = this.children.filter((x) => x !== c); c.parent = null; return c; }
+  addEventListener() {}
+  all(pred, acc = []) { if (pred(this)) acc.push(this); for (const c of this.children) c.all && c.all(pred, acc); return acc; }
+}
+class FakeText extends FakeNode { constructor(t) { super("#text"); this._text = t; } }
+globalThis.Node = FakeNode;
+globalThis.document = { body: new FakeNode("body"), createElement: (t) => new FakeNode(t), createTextNode: (t) => new FakeText(t) };
+globalThis.location = { hash: "#/server" };
+globalThis.fetch = async () => { throw new Error("no fetch expected"); };
+
+const root = process.argv[2];
+const scenario = process.argv[3];
+const page = await import(pathToFileURL(root + "/pages/pg-index-candidates.js").href);
+
+const full = {
+  rank: 1, database: "app", schema: "public", table: "orders", columns: ["customer_id", "created_at"],
+  create_statement: "CREATE INDEX ON public.orders (customer_id, created_at);",
+  sources: ["qualstats", "fk"], is_partitioned: false, queries_served_total: 12,
+  queries_served: [{ queryid: "-8126435036642491494", sampled_executions: 1500 }, { queryid: "42", sampled_executions: 7 }],
+  evidence: { rows_filtered: 90000, filtered_pct: 99.5, sample_rate: 0.5, table_bytes: 1048576, constraint: "orders_customer_fk" },
+  overlap: { kind: "covered_by", index: "orders_cust_idx" },
+  write_cost: { ins_upd_del_per_day: 0, hot_update_share: 0.25, span_seconds: 86400 },
+  verification: { status: "not_run" },
+};
+/* A foreign key candidate no predicate named, on a table with no stored index row and no write counters. */
+const bare = {
+  rank: 2, database: "app", schema: "public", table: "items", columns: ["order_id"],
+  create_statement: "CREATE INDEX ON public.items (order_id);", sources: ["fk"], is_partitioned: null,
+  queries_served_total: 0, queries_served: [],
+  evidence: { rows_filtered: null, filtered_pct: null, sample_rate: null, table_bytes: 2048, constraint: "items_order_fk" },
+  overlap: { kind: "unknown", index: null }, write_cost: null, verification: { status: "not_run" },
+};
+
+const out = {};
+if (scenario === "rows") {
+  out.rows = page.candidateRows([full, bare]);
+} else if (scenario === "notes") {
+  const note = (state, reason) => page.sourceNotesText({ sources: [{ name: "qualstats", state, reason }, { name: "fk", state: "used", reason: null }], warnings: [] });
+  out.used = page.sourceNotesText({ sources: [{ name: "qualstats", state: "used" }, { name: "fk", state: "used" }], warnings: [] });
+  for (const state of ["empty", "unavailable", "not_collected", "precondition"]) out[state] = note(state, "reason for " + state);
+  out.noReason = note("unavailable", null);
+  out.warned = page.sourceNotesText({ sources: [{ name: "fk", state: "used" }], warnings: ["The predicate read was cut."] });
+  out.none = page.sourceNotesText({});
+} else if (scenario === "render") {
+  const spy = { calls: 0 };
+  const drawTable = () => { spy.calls++; return document.createElement("table"); };
+  const node = page.indexCandidatesRender(drawTable)({ candidates: [full] }, {});
+  out.tableCalls = spy.calls;
+  out.text = node.textContent;
+  out.controls = node.all((n) => ["input", "button", "select", "a"].includes(n.tag)).length;
+  out.tablesInside = node.all((n) => n.tag === "table").length;
+  out.columns = page.PG_INDEX_CANDIDATE_COLUMNS.map((c) => c.key);
+} else {
+  throw new Error("unknown scenario " + scenario);
+}
+console.log(JSON.stringify(out));
