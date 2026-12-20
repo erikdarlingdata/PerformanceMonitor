@@ -97,8 +97,8 @@ public static class DarlingPgCpuUtilizationReader
     /// skipped, because there is no serverless allocation to wait on, but no row in the lookback may carry a capacity figure. That
     /// keeps the stored samples the authority when the Aurora probe answered "not Aurora" wrongly (it treats any error as no).</param>
     public static async Task<bool> IsKnownProvisionedAsync(
-        NpgsqlDataSource postgres, int serverId, DateTime nowUtc, CancellationToken cancellationToken = default,
-        bool waiveHistoryFloor = false)
+        NpgsqlDataSource postgres, int serverId, DateTime nowUtc, bool waiveHistoryFloor = false,
+        CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(postgres);
 

@@ -922,7 +922,7 @@ public sealed partial class DarlingWorker
             var knownProvisionedMemo = await PgCpuBatchKnownProvisionedAsync(
                 samples,
                 () => DarlingPgCpuUtilizationReader.IsKnownProvisionedAsync(
-                    _postgres, runtime.ServerId, now, cancellationToken, waiveHistoryFloor: plainRds));
+                    _postgres, runtime.ServerId, now, waiveHistoryFloor: plainRds, cancellationToken: cancellationToken));
             readClock.Restart();
             async Task<bool> KnownProvisionedAsync()
             {
@@ -932,7 +932,7 @@ public sealed partial class DarlingWorker
                 }
 
                 var provisioned = await DarlingPgCpuUtilizationReader.IsKnownProvisionedAsync(
-                    _postgres, runtime.ServerId, now, cancellationToken, waiveHistoryFloor: plainRds);
+                    _postgres, runtime.ServerId, now, waiveHistoryFloor: plainRds, cancellationToken: cancellationToken);
                 readClock.Restart();
                 knownProvisionedMemo = provisioned;
                 return provisioned;
