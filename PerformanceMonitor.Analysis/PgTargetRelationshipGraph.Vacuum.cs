@@ -105,6 +105,11 @@ public sealed partial class PgTargetRelationshipGraph
         AddEdge(PgTargetFactKeys.ConfigAutovacuumDisabled, PgTargetFactKeys.ConfigAutovacuumOff, VacuumCategory,
             "CONFIG_PG_AUTOVACUUM_OFF fired: autovacuum is off server-wide as well, so re-enabling the table alone changes nothing until the launcher runs",
             facts => Fired(facts, PgTargetFactKeys.ConfigAutovacuumOff));
+
+        /* #12132: the busy share against its own hour-of-week normal → the saturation it is the statistical reading of. */
+        AddEdge(PgTargetFactKeys.MaintenanceShapeShift, PgTargetFactKeys.AutovacuumWorkersSaturated, VacuumCategory,
+            "PG_AUTOVACUUM_WORKERS_SATURATED fired: the workers' busy share this window is unusual for this hour of the week, and the saturated run is the same shift measured by its length",
+            facts => Fired(facts, PgTargetFactKeys.AutovacuumWorkersSaturated));
     }
 
     /// <summary>Whether the two facts name the SAME table — <see cref="Fact.DatabaseName"/> and

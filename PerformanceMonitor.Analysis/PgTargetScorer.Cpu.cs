@@ -61,6 +61,11 @@ public static partial class PgTargetScorer
     public const string CpuPeakAgeSecondsKey = "peak_age_s";
     public const string CpuLatestAgeSecondsKey = "latest_age_s";
 
+    /// <summary>1 when the fact was read from <c>pg_host_stats</c> (a self-hosted target's <c>system_stats</c> extension, #12100) and not from
+    /// <c>pg_cpu_utilization</c>. A host reading is busy percent of every processor the host has, so it is stamped
+    /// <see cref="CpuCapacityMeasuredKey"/> = 1 and graded on the same two bars.</summary>
+    public const string HostSourceKey = "host_source";
+
     /// <summary>
     /// Percent of the configured capacity ceiling at which the instance is CONCERNING (0.5) and CRITICAL (1.0), and
     /// — the warning bar — the line the load-family anomaly confirmer reads (<c>PgTargetScorer.Anomaly.cs</c>).

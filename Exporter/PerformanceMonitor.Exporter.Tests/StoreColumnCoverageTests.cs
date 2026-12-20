@@ -65,6 +65,13 @@ public sealed class StoreColumnCoverageTests : IClassFixture<StoreColumnCoverage
                 ["server_id"] = "local to one store; server_name carries the server's identity in every export",
                 ["collection_id"] = "store-local row id of the collection sweep; no meaning outside the store",
             },
+            ["pg_database_stats"] = new Dictionary<string, string>
+            {
+                ["lock_table_entries"] = "#12134: a point-in-time capacity gauge on the shared-objects row, read live by the headroom finding; it is not summed or differenced, so an hourly figure adds nothing",
+                ["background_worker_count"] = "#12134: same as lock_table_entries",
+                ["prepared_xact_count"] = "#12134: same as lock_table_entries",
+                ["oldest_prepared_xact_seconds"] = "#12134: same as lock_table_entries",
+            },
             ["query_stats"] = new Dictionary<string, string>
             {
                 ["query_text"] = "carried by the query_text dimension through query_text_digest, which is read",
@@ -86,6 +93,11 @@ public sealed class StoreColumnCoverageTests : IClassFixture<StoreColumnCoverage
             ["pg_statement_text"] = new Dictionary<string, string>
             {
                 ["statement_fingerprint"] = "derived from query_text (#12050): a hash of the text the export already carries",
+            },
+            ["pg_write_stats"] = new Dictionary<string, string>
+            {
+                ["timeline_id"] = "a state reading, not a counter; the promotion read uses the raw table (#12106), so the hourly rollup does not carry it",
+                ["in_recovery"] = "a state reading, not a counter; the promotion read uses the raw table (#12106), so the hourly rollup does not carry it",
             },
             ["ag_database_replica_states"] = new Dictionary<string, string>
             {

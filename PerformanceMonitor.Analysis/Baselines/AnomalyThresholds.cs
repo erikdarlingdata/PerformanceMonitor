@@ -435,6 +435,20 @@ public static class AnomalyThresholds
     /// the next release.</summary>
     public const double PgBlockedSessionsFallback = 10.0;                 // distinct blocked sessions in one capture
 
+    // #12132: the autovacuum worker busy-share z-detector's floor and fallback (PgTargetAnomalyDetector.Maintenance.cs).
+
+    /// <summary>Magnitude floor for the autovacuum worker busy-share z-detector: the share of <c>autovacuum_max_workers</c> slots busy in
+    /// one readable sample. A server whose workers are idle or one-in-three busy on both sides of the comparison has a baseline of
+    /// near zeros and a small stddev, so a second worker starting would read as many sigmas. Under half the slots busy a deviation is
+    /// ordinary vacuum traffic whatever the arithmetic says, so both the peak and the window mean must clear this. unmeasured: chosen,
+    /// not measured; calibrate against the per-sample share in pg_autovacuum_workers before the next release.
+    /// The detector stamps <c>threshold_lineage = 0</c>.</summary>
+    public const double PgAutovacuumShareFloor = 0.5;                     // share of worker slots busy in one sample
+
+    /// <summary>Absolute-fallback bar for the busy share on an untrustworthy baseline (a young store, or 30 days of an idle autovacuum):
+    /// every slot busy, the same line <c>PG_AUTOVACUUM_WORKERS_SATURATED</c> counts. unmeasured: chosen, not measured, as the floor.</summary>
+    public const double PgAutovacuumShareFallback = 1.0;                  // share of worker slots busy in one sample
+
     // lane 27 (#3691, v3): the per-call statement-mean z-detector's floor and fallback (PgTargetAnomalyDetector.Plans.cs).
     // Lane 39 pointed that detector at the KEYED per-queryid series and kept the server-wide one as its cold fallback;
     // these two bars are shared by both arms (the floor on each, the fallback only on the server-wide arm, whose

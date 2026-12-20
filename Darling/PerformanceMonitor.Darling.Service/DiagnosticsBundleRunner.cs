@@ -543,6 +543,18 @@ SELECT to_regclass('collect.store_statement_history') IS NOT NULL AND to_regclas
             stored = Convert.ToInt64(await command.ExecuteScalarAsync(ct) ?? 0L, CultureInfo.InvariantCulture);
         }
 
+        /* #12180: from V376 on the maximum no longer says which rungs ran, so the bundle also names the ids this build has that the store lacks, and the ids the store has that this build lacks. */
+        var stampedIds = new List<int>();
+        await using (var idsCommand = postgres.CreateCommand("SELECT version FROM darling_schema_version"))
+        {
+            idsCommand.CommandTimeout = ServiceCommandDeadlines.CliStoreReadSeconds;
+            await using var idsReader = await idsCommand.ExecuteReaderAsync(ct);
+            while (await idsReader.ReadAsync(ct))
+            {
+                stampedIds.Add(idsReader.GetInt32(0));
+            }
+        }
+
         /* #5718: the bundle's host section stays on the stored store size (the get_store_host tool's own
            read), not the live --check-settings one: a support bundle must not wait on a slow store, and the
            live size walk is the read that measured 5.8 s mean / 30.7 s max. The section is the tool's whole
@@ -554,6 +566,8 @@ SELECT to_regclass('collect.store_statement_history') IS NOT NULL AND to_regclas
         {
             ["schema_version_stored"] = stored,
             ["schema_version_compiled"] = StorageVersion.SchemaVersion,
+            ["schema_versions_missing"] = new JsonArray(PgMigrations.MissingRungIds(stampedIds).Select(id => (JsonNode?)JsonValue.Create(id)).ToArray()),
+            ["schema_versions_unknown"] = new JsonArray(PgMigrations.UnknownRungIds(stampedIds).Select(id => (JsonNode?)JsonValue.Create(id)).ToArray()),
             ["host"] = host,
             ["password_key"] = await PasswordKeyInfoAsync(postgres, ct),
         };

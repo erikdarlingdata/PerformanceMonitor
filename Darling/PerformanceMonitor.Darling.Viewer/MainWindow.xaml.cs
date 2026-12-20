@@ -446,8 +446,8 @@ public partial class MainWindow : Window
                column). Probe the store's effective version via information_schema — the darling_schema_version
                table is owner-only — and block if it is behind this build. NEVER migrate from the viewer: that
                is the service's job. The probe fails open (null), so a healthy store is never falsely blocked. */
-            var storeVersion = await _dataService.GetStoreSchemaVersionAsync();
-            if (storeVersion is int version && version < ViewerDataService.RequiredStoreSchemaVersion)
+            var storeRead = await _dataService.ReadStoreSchemaVersionAsync();
+            if (ViewerDataService.StoreIsBehind(storeRead, ViewerDataService.RequiredStoreSchemaVersion) && storeRead.Version is int version)
             {
                 /* The store answered, so this is not Unreachable — but the seat probe never ran, so the
                    field stays at "Seat: --" rather than claiming a verdict nothing measured (#2479). */

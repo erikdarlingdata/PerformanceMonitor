@@ -109,6 +109,23 @@ export const PG_BLOAT_COLUMNS = [
 /* Both scan figures are shown. The lifetime count is what anyone querying the server directly would see, so
    omitting it would make this grid look like it disagreed with psql; the windowed one is the answer to the
    question actually being asked, and only stored history can produce it. */
+/* #12137: duplicate and overlapping indexes and foreign keys with no supporting index, one list in the order the read ranks it. An index row fills index and covering_index, a foreign key row fills constraint and references. */
+export const PG_INDEX_GAPS_COLUMNS = [
+  { key: "kind", label: "Kind" },
+  { key: "database", label: "Database" },
+  { key: "schema", label: "Schema" },
+  { key: "table", label: "Table" },
+  { key: "index", label: "Redundant Index" },
+  { key: "covering_index", label: "Covered By" },
+  { key: "constraint", label: "Foreign Key" },
+  { key: "columns", label: "Columns" },
+  { key: "index_bytes", label: "Index Size", format: "bytes" },
+  { key: "table_bytes", label: "Table Size", format: "bytes" },
+  { key: "scans", label: "Scans", format: "int" },
+  { key: "covering_scans", label: "Covering Scans", format: "int" },
+  { key: "droppable", label: "Droppable" },
+];
+
 export const PG_INDEX_USAGE_COLUMNS = [
   { key: "database", label: "Database" },
   { key: "schema", label: "Schema" },
