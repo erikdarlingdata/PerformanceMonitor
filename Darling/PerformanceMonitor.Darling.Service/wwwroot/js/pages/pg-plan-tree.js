@@ -14,9 +14,9 @@
    - Inclusive ms = `Actual Total Time` x loops. Below a `Gather` / `Gather Merge` (any depth) the loops are divided by
      (`Workers Launched` + 1) first, because the per-loop time there is an average over the processes that ran it.
    - Exclusive ms = inclusive minus the sum of the children's inclusive, never below 0 (an InitPlan or CTE child can run
-     longer than the node it hangs from). Share = exclusive / the sum of every node's exclusive (#12326), so the shares add up to 1 and none passes it;
+     longer than the node it hangs from). Null when the node or any child has no timing. Share = exclusive / the sum of every node's exclusive (#12326), so the shares add up to 1 and none passes it;
      null when that sum is 0.
-   - Misestimate = max(actual, estimate) / max(min(actual, estimate), 1), reported from 10 up, only with actual rows.
+   - Misestimate = max(actual, estimate) / max(min(actual, estimate), 1), reported from 10 up, needing only `Actual Rows` and `Plan Rows` (both per loop).
    - The hottest node has the largest exclusive ms (the first in plan order on a tie). A plan with no timing has none.
    - A figure the plan did not carry is null, never 0.
    The plan is untrusted: every read checks the type, and nothing here builds markup. */
@@ -40,24 +40,24 @@ function rootNodeOf(plan) {
   return typeof plan["Node Type"] === "string" ? plan : null;
 }
 
-/** "Seq Scan on orders o", "Index Scan using ix on orders o", "Hash Join (Inner)", "Aggregate [Hashed]", "InitPlan 1: Aggregate". */
+/** "Seq Scan on public.orders o", "Index Scan using ix on sales.orders o", "Hash Join (Inner)", "Aggregate (Hashed) [InitPlan 1]". Same string as PgPlanTree.Label in C#. */
 export function pgPlanNodeLabel(node) {
   let label = node["Node Type"];
-  const strategy = text(node, "Strategy");
-  if (strategy) label += " [" + strategy + "]";
-  const join = text(node, "Join Type");
-  if (join) label += " (" + join + ")";
+  const qualifiers = [text(node, "Join Type"), text(node, "Strategy")].filter((q) => q !== null);
+  if (qualifiers.length > 0) label += " (" + qualifiers.join(", ") + ")";
   const index = text(node, "Index Name");
   if (index) label += " using " + index;
-  const target = text(node, "Relation Name") ?? text(node, "CTE Name");
+  const relation = text(node, "Relation Name");
+  const target = relation ?? text(node, "CTE Name");
   if (target) {
     const schema = text(node, "Schema");
-    label += " on " + (schema && text(node, "Relation Name") ? schema + "." : "") + target;
-    const alias = text(node, "Alias");
-    if (alias && alias !== target) label += " " + alias;
+    label += " on " + (schema && relation ? schema + "." : "") + target;
   }
+  /* PostgreSQL's own text prints the alias only when it differs from the relation. */
+  const alias = text(node, "Alias");
+  if (alias && alias !== target) label += " " + alias;
   const sub = text(node, "Subplan Name");
-  if (sub) label = sub + ": " + label;
+  if (sub) label += " [" + sub + "]";
   return label;
 }
 
@@ -105,7 +105,7 @@ export function buildPgPlanTree(plan) {
       misestimate: null,
       isHottest: false,
     };
-    if (actualRows !== null && loops !== null && planRows !== null) {
+    if (actualRows !== null && planRows !== null) {
       const factor = Math.max(actualRows, planRows) / Math.max(Math.min(actualRows, planRows), 1);
       if (factor >= MISESTIMATE_FROM) row.misestimate = factor;
     }
@@ -130,7 +130,9 @@ export function buildPgPlanTree(plan) {
   for (const r of rows) {
     if (r.inclusiveMs === null) continue;
     hasTiming = true;
-    const kids = r.directChildren.reduce((sum, k) => sum + (k.inclusiveMs ?? 0), 0);
+    /* A child with no timing leaves this node's own time unknown (null), never "the child counted as 0" (#12326, as PgPlanTree does). */
+    if (r.directChildren.some((k) => k.inclusiveMs === null)) continue;
+    const kids = r.directChildren.reduce((sum, k) => sum + k.inclusiveMs, 0);
     r.exclusiveMs = Math.max(0, r.inclusiveMs - kids);
   }
   const rootInclusiveMs = rows[0].inclusiveMs;
@@ -148,7 +150,7 @@ export function buildPgPlanTree(plan) {
 
   return {
     rows,
-    hasActuals: rows.some((r) => r.actualRows !== null && r.loops !== null),
+    hasActuals: rows.some((r) => r.actualRows !== null),
     hasTiming,
     hasBuffers: rows.some((r) => r.sharedHit !== null || r.sharedRead !== null || r.tempBlocks !== null),
     rootInclusiveMs,

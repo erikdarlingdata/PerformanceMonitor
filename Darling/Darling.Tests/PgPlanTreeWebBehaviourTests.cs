@@ -124,8 +124,8 @@ public sealed class PgPlanTreeWebBehaviourTests
         var shares = Column(t, "share");
         Assert.All(shares, s => Assert.InRange(s!.Value, 0.0, 1.0));
         Assert.Equal(1.0, shares.Sum(s => s!.Value), 3);
-        Assert.StartsWith("InitPlan 1: Aggregate", t.GetProperty("rows")[1].GetProperty("label").GetString());
-        Assert.StartsWith("CTE totals: Aggregate", t.GetProperty("rows")[3].GetProperty("label").GetString());
+        Assert.Equal("Aggregate (Plain) [InitPlan 1]", t.GetProperty("rows")[1].GetProperty("label").GetString());
+        Assert.Equal("Aggregate (Plain) [CTE totals]", t.GetProperty("rows")[3].GetProperty("label").GetString());
     }
 
     [Fact]
@@ -161,7 +161,7 @@ public sealed class PgPlanTreeWebBehaviourTests
         Assert.Equal(JsonValueKind.Null, noTiming.GetProperty("hottest").ValueKind);
         Assert.Equal(JsonValueKind.Null, noTiming.GetProperty("ms").ValueKind);
         Assert.Equal(500.0, noTiming.GetProperty("mis").GetDouble());
-        Assert.Equal("InitPlan 1: Index Scan using ix on sales.orders o", e.GetProperty("label").GetString());
+        Assert.Equal("Index Scan using ix on sales.orders o [InitPlan 1]", e.GetProperty("label").GetString());
         // 9 against 1 is under the line, 10 is on it; an actual of 0 against 100 is a factor of 100 (the divisor floors at 1).
         Assert.Equal(JsonValueKind.Null, e.GetProperty("threshold")[0].ValueKind);
         Assert.Equal(10.0, e.GetProperty("threshold")[1].GetDouble());
@@ -179,4 +179,31 @@ public sealed class PgPlanTreeWebBehaviourTests
         Assert.Equal(1, e.GetProperty("array").GetInt32());
         Assert.Equal(3, e.GetProperty("text").GetInt32());
     }
+
+    [Fact]
+    public void EveryFixturesRows_MatchTheExpectedTable_TheViewerSuiteReadsToo()
+    {
+        // The same Fixtures/pg-plan-tree/expected-rows.json is read by PgPlanTreeTests, so the web page and the Viewer agree on every row's
+        // label, exclusive time, misestimate and hottest flag (#12326).
+        using var table = JsonDocument.Parse(File.ReadAllText(PathTo("Darling", "Darling.Tests", "Fixtures", "pg-plan-tree", "expected-rows.json")));
+        foreach (var fixture in table.RootElement.EnumerateObject())
+        {
+            var tree = Run(fixture.Name[..^".json".Length]);
+            var rows = tree.GetProperty("rows").EnumerateArray().ToArray();
+            var expected = fixture.Value.EnumerateArray().ToArray();
+            Assert.True(expected.Length == rows.Length, $"{fixture.Name}: expected {expected.Length} rows, got {rows.Length}");
+            for (var i = 0; i < expected.Length; i++)
+            {
+                var where = $"{fixture.Name} row {i}";
+                var label = rows[i].GetProperty("label").GetString();
+                Assert.True(expected[i].GetProperty("label").GetString() == label, $"{where}: label expected '{expected[i].GetProperty("label").GetString()}', got '{label}'");
+                AssertMs([Number(expected[i], "exclusiveMs")], [Number(rows[i], "exclusiveMs")]);
+                AssertMs([Number(expected[i], "misestimate")], [Number(rows[i], "misestimate")]);
+                Assert.True(expected[i].GetProperty("hottest").GetBoolean() == rows[i].GetProperty("isHottest").GetBoolean(), $"{where}: hottest differs");
+            }
+        }
+    }
+
+    private static double? Number(JsonElement row, string name) =>
+        row.GetProperty(name).ValueKind == JsonValueKind.Null ? null : row.GetProperty(name).GetDouble();
 }

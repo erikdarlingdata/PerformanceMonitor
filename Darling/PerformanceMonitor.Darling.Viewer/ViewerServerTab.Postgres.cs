@@ -1235,7 +1235,7 @@ public partial class ViewerServerTab
                 + "panel stays empty by design.")
             : new PanelNoteText($"{CountText.Plural(rows.Count, "plan shape")}, ranked by TOTAL time - a plan that takes 40ms constantly "
               + "costs more than one that took 900ms once. Captures counts how often the collector SAW "
-              + "the plan, not how often it ran. Double-click a row to open its plan as a tree. Plan JSON is redacted at collection: query text is "
+              + "the plan, not how often it ran. Double-click a row to open its statement, right-click and choose Open plan tree to open its plan. Plan JSON is redacted at collection: query text is "
               + "dropped and literals are replaced, so nothing here carries customer values."
               + (orphans > 0
                   ? $" {CountText.Plural(orphans, "plan")} {(orphans == 1 ? "has" : "have")} no query id, so {(orphans == 1 ? "it" : "they")} cannot be joined to a statement. A zero id means "
@@ -1243,10 +1243,11 @@ public partial class ViewerServerTab
                   : string.Empty), null));
     }
 
-    /// <summary>#12275 part 2: a captured plan opens as a tree, with the stored JSON on its second tab.</summary>
-    private void PgCapturedPlansGrid_MouseDoubleClick(object sender, System.Windows.Input.MouseButtonEventArgs e)
+    /// <summary>#12275 part 2: a captured plan opens as a tree, with the stored JSON on its second tab. Opened from the row's context menu because a double-click opens the statement (#12273).</summary>
+    private void OpenPgPlanTree_Click(object sender, RoutedEventArgs e)
     {
-        if (!DataGridRowHit.IsOnRow(e.OriginalSource) || PgCapturedPlansGrid.SelectedItem is not PgDisplay.CapturedPlanRow row)
+        if (sender is not MenuItem menuItem
+            || DataGridHelpers.FindParentDataGrid(menuItem)?.CurrentItem is not PgDisplay.CapturedPlanRow row)
         {
             return;
         }

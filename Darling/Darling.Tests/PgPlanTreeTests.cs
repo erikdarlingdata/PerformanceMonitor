@@ -9,6 +9,7 @@
 using System;
 using System.IO;
 using System.Linq;
+using System.Text.Json;
 using PerformanceMonitor.Darling.Analysis;
 using Xunit;
 
@@ -145,4 +146,30 @@ public sealed class PgPlanTreeTests
         Assert.Contains("75%", summary);
         Assert.Contains("75% of the time spent in the plan's nodes", summary);
     }
+
+    [Fact]
+    public void EveryFixturesRows_MatchTheExpectedTable_TheWebSuiteReadsToo()
+    {
+        /* The same Fixtures/pg-plan-tree/expected-rows.json is read by PgPlanTreeWebBehaviourTests, so the Viewer and the web page agree on every
+           row's label, exclusive time, misestimate and hottest flag (#12326). An untimed child leaves its parent's exclusive time unknown, a node
+           with rows and no loops still shows its misestimate, and a relation carries its schema. */
+        using var table = JsonDocument.Parse(File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "Fixtures", "pg-plan-tree", "expected-rows.json")));
+        foreach (var fixture in table.RootElement.EnumerateObject())
+        {
+            var rows = Rows(fixture.Name);
+            var expected = fixture.Value.EnumerateArray().ToArray();
+            Assert.True(expected.Length == rows.Count, $"{fixture.Name}: expected {expected.Length} rows, got {rows.Count}");
+            for (var i = 0; i < expected.Length; i++)
+            {
+                var where = $"{fixture.Name} row {i}";
+                Assert.True(expected[i].GetProperty("label").GetString() == rows[i].Label, $"{where}: label expected '{expected[i].GetProperty("label").GetString()}', got '{rows[i].Label}'");
+                AssertMs([Number(expected[i], "exclusiveMs")], [rows[i].ExclusiveMs]);
+                AssertMs([Number(expected[i], "misestimate")], [rows[i].Misestimate]);
+                Assert.True(expected[i].GetProperty("hottest").GetBoolean() == rows[i].IsHottest, $"{where}: hottest expected {expected[i].GetProperty("hottest").GetBoolean()}, got {rows[i].IsHottest}");
+            }
+        }
+    }
+
+    private static double? Number(JsonElement row, string name) =>
+        row.GetProperty(name).ValueKind == JsonValueKind.Null ? null : row.GetProperty(name).GetDouble();
 }

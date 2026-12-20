@@ -16,7 +16,7 @@ namespace PerformanceMonitor.Darling.Analysis;
 /// <summary>One row of the plan tree: a node, its depth and the figures the tree shows. A figure the plan did not carry is null, never 0.</summary>
 /// <param name="NodeId">The node's pre-order position (<see cref="PgPlanNode.Id"/>).</param>
 /// <param name="Depth">0 for the root.</param>
-/// <param name="Label">Node type plus join type, strategy, index, relation or CTE, alias and subplan name.</param>
+/// <param name="Label">Node type plus join type and strategy, index, schema-qualified relation or CTE, alias and subplan name, for example <c>Aggregate (Hashed) [InitPlan 1]</c>.</param>
 /// <param name="TotalCost">The planner's cost for the node, children included.</param>
 /// <param name="PlanRows">The estimate for one loop.</param>
 /// <param name="ActualRows">Rows per loop, as PostgreSQL reports them.</param>
@@ -167,9 +167,12 @@ internal static class PgPlanTree
         if (!string.IsNullOrEmpty(node.IndexName))
             label += $" using {node.IndexName}";
 
+        /* A relation is shown schema-qualified, as the web page shows it (#12326). A CTE has no schema. */
         var target = !string.IsNullOrEmpty(node.RelationName) ? node.RelationName : node.CteName;
         if (!string.IsNullOrEmpty(target))
-            label += $" on {target}";
+            label += !string.IsNullOrEmpty(node.RelationName) && !string.IsNullOrEmpty(node.SchemaName)
+                ? $" on {node.SchemaName}.{target}"
+                : $" on {target}";
         /* PostgreSQL's own text prints the alias only when it differs from the relation. */
         if (!string.IsNullOrEmpty(node.Alias) && node.Alias != target)
             label += $" {node.Alias}";

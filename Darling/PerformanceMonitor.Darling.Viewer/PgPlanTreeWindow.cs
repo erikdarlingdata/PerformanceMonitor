@@ -67,6 +67,11 @@ internal sealed class PgPlanTreeWindow : Window
 {
     internal PgPlanTreeWindow(string planJson)
     {
+        /* DarkGrid and DarkGridRow live in ViewerDarkTheme.xaml, which a code-built window never merges on its own: without this, FindResource
+           throws when the window builds its grid, and the Viewer goes down with it (#12326). PgQueryDetailWindow does the same in XAML. */
+        Resources.MergedDictionaries.Add(new ResourceDictionary { Source = new Uri("pack://application:,,,/PerformanceMonitor.Darling.Viewer;component/ViewerDarkTheme.xaml") });
+        Resources.Add("NumericCell", new Style(typeof(TextBlock)) { Setters = { new Setter(TextBlock.TextAlignmentProperty, TextAlignment.Right) } });
+
         Title = "PostgreSQL plan";
         Width = 1250;
         Height = 650;
