@@ -65,7 +65,7 @@ public sealed class IoHourlySampleCountsLiveTests
             var applied = await PgMigrations.MigrateAsync(connection, ct);
 
             /* V331 and every rung above it run again. */
-            Assert.Equal(StorageVersion.SchemaVersion - IoHourlySampleCounts.Version + 1, applied);
+            Assert.Equal(LadderCounts.From(IoHourlySampleCounts.Version), applied);
             foreach (var (parent, child, _) in IoHourlySampleCounts.Pairs)
             {
                 Assert.True(await RelationExistsAsync(connection, child, ct), child);

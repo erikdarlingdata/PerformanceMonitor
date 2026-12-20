@@ -1258,6 +1258,9 @@ ALTER TABLE collect.pg_statement_text DROP COLUMN IF EXISTS statement_fingerprin
         // V377 (#12106): the write stats' timeline and recovery columns, the probe's sentinel (the last column in the catalog). The rewind drops both, so a re-run of V377 adds them again, empty.
         new(377, "hasPgWriteStatsTimeline",
             @"ALTER TABLE collect.pg_write_stats DROP COLUMN IF EXISTS timeline_id, DROP COLUMN IF EXISTS in_recovery;"),
+        // V385 (#12180): the applied-rung-ids function, the probe's last sentinel (found in the catalog by its signature). The rewind drops it, so a re-run of V385 creates it and its grants again.
+        new(385, "hasStoreVersionsFunction",
+            @"DROP FUNCTION IF EXISTS collect.darling_store_versions();"),
     ];
 
     /// <summary>
