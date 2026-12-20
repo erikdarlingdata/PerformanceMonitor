@@ -226,6 +226,7 @@ internal static class WebReadReach
         ["get_pg_extensions"] = Snapshot("pg_extension_availability"),
         ["get_pg_index_usage"] = Snapshot("pg_index_usage_stats"),
         ["get_pg_index_gaps"] = Snapshot("pg_index_gaps"),
+        ["get_pg_index_candidates"] = Snapshot("pg_index_gaps"),
         ["get_pg_table_bloat"] = Snapshot("pg_table_bloat_stats"),
 
         /* No collector feeds these: analysis, alerts, fleet, and the monitoring tool's own self-monitoring. */

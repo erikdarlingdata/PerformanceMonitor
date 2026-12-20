@@ -119,6 +119,7 @@ public static partial class DarlingWebEndpoints
         "/api/read/get_pg_database_stats",
         "/api/read/get_pg_index_usage",
         "/api/read/get_pg_index_gaps",
+        "/api/read/get_pg_index_candidates",
         "/api/read/get_pg_table_bloat",
         "/api/read/get_pg_session_states",
         "/api/read/get_wait_stats",
