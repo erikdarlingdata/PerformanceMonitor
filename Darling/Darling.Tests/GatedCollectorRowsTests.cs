@@ -317,11 +317,12 @@ public sealed class GatedCollectorRowsLiveTests
                 await LogAsync(connection, id, server, name, 5, ct);
 
             var expectedGated = CollectorCatalog.All
-                .Where(d => d.TargetEngine == CollectorTargetEngine.PostgreSql && (!CollectorEngineCapability.IsCollectedOnEngineKind(d, MonitoredEngineKind.Postgres) || d.Name == "pg_io_stats"))
+                .Where(d => d.TargetEngine == CollectorTargetEngine.PostgreSql && (!CollectorEngineCapability.IsCollectedOnEngineKind(d, MonitoredEngineKind.Postgres) || CollectorEngineCapability.NeedsAwsRdsEndpoint(d, MonitoredEngineKind.Postgres) || d.Name == "pg_io_stats"))
                 .Select(d => d.Name).Where(n => n != "pg_wait_stats").OrderBy(n => n, StringComparer.Ordinal).ToArray();
-            // #12289: pg_cpu_utilization and pg_wait_insights run on plain RDS, whose kind is this same "postgres", so the kind no longer gates them.
-            Assert.DoesNotContain("pg_cpu_utilization", expectedGated);
-            Assert.DoesNotContain("pg_wait_insights", expectedGated);
+            // #12289, #12296: pg_cpu_utilization and pg_wait_insights run on plain RDS, whose kind is this same "postgres", so the kind no longer gates them.
+            // This server has no run of either on record, which is what a self-hosted server looks like, so they are still listed as not collected.
+            Assert.Contains("pg_cpu_utilization", expectedGated);
+            Assert.Contains("pg_wait_insights", expectedGated);
             // #12027: the stored major (15) rides the per-server read too, so pg_io_stats (PostgreSQL 16 or later) is listed as the fleet form lists it.
             Assert.Contains("pg_io_stats", expectedGated);
 
