@@ -4380,6 +4380,8 @@ END $$;";
         new Migration(PgServerCertificateTable.Version, "pg-server-certificate", PgServerCertificateTable.MigrationSql),
         /* V388 (#12055): collect.pg_wait_insights.sql_db_id, one nullable text column with no default and no backfill, a catalog change only. An older build never names the column, so a rollback reads nothing differently. */
         new Migration(PgWaitInsightsDbId.Version, "pg-wait-insights-db-id", PgWaitInsightsDbId.MigrationSql),
+        /* V389 (#12284): collect.pg_subscription_stats.sync_seq_error_count, one nullable bigint column with no default and no backfill, a catalog change only. An older build never names the column, so a rollback reads nothing differently. */
+        new Migration(PgSubscriptionSeqErrorCount.Version, "pg-subscription-seq-error-count", PgSubscriptionSeqErrorCount.MigrationSql),
     };
 
     /// <summary>
