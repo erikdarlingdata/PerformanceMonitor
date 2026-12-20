@@ -88,10 +88,12 @@ public static class PgIndexGapsFinding
         {
             var f = new Dictionary<string, double>(StringComparer.Ordinal)
             {
-                [PgTargetAdvice.IndexGapIndexBytesKey] = x.Row.IndexBytes ?? 0,
                 [PgTargetAdvice.IndexGapOverlappingKey] = x.Row.Kind == PgIndexGapsCollector.KindOverlapping ? 1 : 0,
                 [PgTargetAdvice.IndexGapPartitionedKey] = x.Row.IsPartitioned == true ? 1 : 0,
             };
+            /* A size the collector could not take (a partitioned index on PostgreSQL 11 or older stores NULL) is left out, so the advice says "size unknown" and never "0 bytes" (#12137 review). */
+            if (x.Row.IndexBytes is { } ib)
+                f[PgTargetAdvice.IndexGapIndexBytesKey] = ib;
             if (x.Row.CoveringBytes is { } cb)
                 f[PgTargetAdvice.IndexGapCoveringBytesKey] = cb;
             if (x.Row.Scans is { } s)
@@ -120,7 +122,9 @@ public static class PgIndexGapsFinding
         };
         foreach (var (key, value) in Figures(top))
             fact.Metadata[key] = value;
-        fact.Metadata[PgTargetAdvice.IndexGapReclaimableBytesKey] = droppable.Sum(x => x.Row.IndexBytes ?? 0);
+        /* "X in all" is a total, so it is stated only when every index in it has a stored size: a partial sum would read as the whole. */
+        if (droppable.All(x => x.Row.IndexBytes is not null))
+            fact.Metadata[PgTargetAdvice.IndexGapReclaimableBytesKey] = droppable.Sum(x => x.Row.IndexBytes!.Value);
         foreach (var x in droppable.Take(FactRanked.MaxObjects))
             fact.Ranked.Add(new RankedObject(Name(x.Row), x.Row.DatabaseName, x.Row.IndexBytes ?? 0, Figures(x)));
         return fact;
@@ -161,9 +165,11 @@ public static class PgIndexGapsFinding
         {
             var f = new Dictionary<string, double>(StringComparer.Ordinal)
             {
-                [PgTargetAdvice.IndexGapTableBytesKey] = x.Row.TableBytes ?? 0,
                 [PgTargetAdvice.IndexGapPartitionedKey] = x.Row.IsPartitioned == true ? 1 : 0,
             };
+            /* A size the collector could not take (a partitioned table on PostgreSQL 11 or older stores NULL) is left out, so the advice says "size unknown" and never "0 bytes" (#12137 review). */
+            if (x.Row.TableBytes is { } tb)
+                f[PgTargetAdvice.IndexGapTableBytesKey] = tb;
             if (x.Churn is { } c)
                 f[PgTargetAdvice.IndexGapParentChurnKey] = Math.Round(c, 0);
             if (x.Wait is { Captures: > 0 } w)
