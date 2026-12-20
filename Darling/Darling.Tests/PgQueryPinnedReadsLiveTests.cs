@@ -59,12 +59,12 @@ public sealed class PgQueryPinnedReadsLiveTests
 
     private static Task InsertStatementAsync(
         NpgsqlConnection connection, CancellationToken ct, DateTime at, long queryId, long userId, long calls, double deltaMs,
-        long tempRead, long tempWritten, long? walBytes, long deltaRows = 5) =>
+        long tempRead, long tempWritten, long? walBytes, long deltaRows = 5, long? deltaCalls = null, long databaseId = 1) =>
         DarlingMcpTestData.ExecAsync(connection, ct,
             "INSERT INTO pg_statement_stats (collection_id, collection_time, server_id, server_name, queryid, database_id, user_id, toplevel, calls, total_exec_time_ms, min_exec_time_ms, max_exec_time_ms, mean_exec_time_ms, rows_returned, shared_blks_hit, shared_blks_read, shared_blks_dirtied, shared_blks_written, temp_blks_read, temp_blks_written, blk_read_time_ms, blk_write_time_ms, wal_records, wal_fpi, wal_bytes, delta_calls, delta_total_exec_time_ms, delta_rows, sample_interval_seconds) "
-            + "VALUES ($1, $2, $3, $4, $5, 1, $6, TRUE, $7, $8, 1.0, 20.0, 10.0, 100, 100, 10, 0, 0, $9, $10, 1.0, 0.0, 0, 0, $11, $12, $13, $14, 60)",
+            + "VALUES ($1, $2, $3, $4, $5, $15, $6, TRUE, $7, $8, 1.0, 20.0, 10.0, 100, 100, 10, 0, 0, $9, $10, 1.0, 0.0, 0, 0, $11, $12, $13, $14, 60)",
             CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(at), ServerId, ServerName, queryId, userId, calls, deltaMs,
-            tempRead, tempWritten, walBytes, calls, deltaMs, deltaRows);
+            tempRead, tempWritten, walBytes, deltaCalls ?? calls, deltaMs, deltaRows, databaseId);
 
     [Fact]
     public async Task TopQueries_PinnedId_IsReturnedBelowTheLimit_AndTheTotalStaysTheWindows()
@@ -204,20 +204,20 @@ VALUES ($1, $2, $3, $4, 'app', 'public', 't', 'c', '=', $5, 120, 1000, $6, 1.5, 
             long[] wal = [1000, 3000, 6000, 500, 1500, 2500];
             for (var i = 0; i < 6; i++)
             {
-                await InsertStatementAsync(connection, ct, baseTime.AddMinutes(i), Heavy, 10, 10 * (i + 1), 10.0, tempRead[i], tempWritten[i], wal[i]);
+                await InsertStatementAsync(connection, ct, baseTime.AddMinutes(i), Heavy, 10, 10 * (i + 1), 10.0, tempRead[i], tempWritten[i], wal[i], deltaCalls: 10);
             }
 
             /* Series two (user 11), same snapshots, no WAL counter and a steady 10 temp blocks read a minute, so the interval is the
                snapshot's and not doubled, and a NULL WAL is not read as a reset or as zero. */
             for (var i = 0; i < 6; i++)
             {
-                await InsertStatementAsync(connection, ct, baseTime.AddMinutes(i), Heavy, 11, 10 * (i + 1), 10.0, 1000 + (10 * i), 0, null);
+                await InsertStatementAsync(connection, ct, baseTime.AddMinutes(i), Heavy, 11, 10 * (i + 1), 10.0, 1000 + (10 * i), 0, null, deltaCalls: 10);
             }
 
             /* A second query with no WAL counter on any row. */
             for (var i = 0; i < 3; i++)
             {
-                await InsertStatementAsync(connection, ct, baseTime.AddMinutes(i), Middle, 10, 10 * (i + 1), 10.0, 100 * i, 0, null);
+                await InsertStatementAsync(connection, ct, baseTime.AddMinutes(i), Middle, 10, 10 * (i + 1), 10.0, 100 * i, 0, null, deltaCalls: 10);
             }
 
             var start = baseTime.AddMinutes(-30);
@@ -226,18 +226,124 @@ VALUES ($1, $2, $3, $4, 'app', 'public', 't', 'c', '=', $5, 120, 1000, $6, 1.5, 
             var buckets = await DarlingPgTrendReader.GetQueryResourceBucketsAsync(postgres, ServerId, Heavy, start, end, 60, ct);
             var bucket = Assert.Single(buckets);
             Assert.Equal(baseTime, bucket.BucketStartUtc);
-            /* Five steps in the window per series. Series one: (200 + 300 + 0 + 100 + 100) read, 40 written, 7000 WAL, one reset. Series two: 50 read. */
-            Assert.Equal(750, bucket.TempBlksRead);
-            Assert.Equal(40, bucket.TempBlksWritten);
-            Assert.Equal(7000L, bucket.WalBytes);
+            /* The store's own rule (#7909): the first row of each series is a first sighting (delta_calls = calls), credited its cumulative figure.
+               Series one: 100 + 200 + 300 + 0 (the clamped step) + 100 + 100 read, 10 + 10 + 10 + 0 + 10 + 10 written, 1000 + 2000 + 3000 + 0 + 1000 + 1000 WAL,
+               one reset. Series two: 1000 + five steps of 10 read. The first sighting has no earlier row, so the five steps are the interval. */
+            Assert.Equal(1850, bucket.TempBlksRead);
+            Assert.Equal(50, bucket.TempBlksWritten);
+            Assert.Equal(8000L, bucket.WalBytes);
             Assert.Equal(1, bucket.CounterResets);
             Assert.Equal(300.0, bucket.IntervalSeconds);
-            Assert.Equal(50, bucket.Rows);
+            Assert.Equal(60, bucket.Rows);
 
             var noWal = Assert.Single(await DarlingPgTrendReader.GetQueryResourceBucketsAsync(postgres, ServerId, Middle, start, end, 60, ct));
             Assert.Null(noWal.WalBytes);
             Assert.Equal(200, noWal.TempBlksRead);
+            Assert.Equal(15, noWal.Rows);
             Assert.Equal(0, noWal.CounterResets);
+        });
+    }
+
+    /// <summary>The window's top queries figure for one id, the number the resource series has to equal (#7909, #12273).</summary>
+    private static async Task<DarlingPgStatementReader.PgStatementRow> TopRowAsync(NpgsqlDataSource postgres, long queryId, DateTime start, DateTime end, CancellationToken ct)
+    {
+        var page = await DarlingPgStatementReader.GetPgTopQueriesPageAsync(postgres, ServerId, start, end, 5, true, queryId, ct);
+        return Assert.Single(page.Rows);
+    }
+
+    [Fact]
+    public async Task ResourceBuckets_ADatedResetThatComesBackAboveTheOldValue_IsCreditedAndCountedLikeTopQueries()
+    {
+        await RunAsync(async (connection, postgres, ct) =>
+        {
+            var baseTime = new DateTime(2026, 3, 10, 12, 0, 0, DateTimeKind.Utc);
+            await InsertStatementAsync(connection, ct, baseTime, Heavy, 10, 100, 10.0, 100, 10, 1000);
+            /* A reset the collector dated: calls and delta_calls are both 50, and the counters come back ABOVE the old values. */
+            await InsertStatementAsync(connection, ct, baseTime.AddMinutes(1), Heavy, 10, 50, 10.0, 500, 70, 9000);
+
+            var start = baseTime.AddMinutes(-30);
+            var end = baseTime.AddMinutes(30);
+            var top = await TopRowAsync(postgres, Heavy, start, end, ct);
+            var bucket = Assert.Single(await DarlingPgTrendReader.GetQueryResourceBucketsAsync(postgres, ServerId, Heavy, start, end, 60, ct));
+
+            Assert.Equal(600, top.TempBlocksRead);
+            Assert.Equal(top.TempBlocksRead, bucket.TempBlksRead);
+            Assert.Equal(top.TempBlocksWritten, bucket.TempBlksWritten);
+            Assert.Equal(80, bucket.TempBlksWritten);
+            Assert.Equal(1, bucket.CounterResets);
+        });
+    }
+
+    [Fact]
+    public async Task ResourceBuckets_AnUnmeasuredInterval_ContributesNothing_AndItsTimeIsNotInTheInterval()
+    {
+        await RunAsync(async (connection, postgres, ct) =>
+        {
+            var baseTime = new DateTime(2026, 3, 10, 12, 0, 0, DateTimeKind.Utc);
+            await InsertStatementAsync(connection, ct, baseTime, Heavy, 10, 10, 10.0, 100, 0, 1000, deltaCalls: 10);
+            /* delta_calls = 0: the collector could not measure this interval, so its 300 temp blocks are not credited. */
+            await InsertStatementAsync(connection, ct, baseTime.AddMinutes(1), Heavy, 10, 20, 10.0, 400, 0, 4000, deltaCalls: 0);
+            await InsertStatementAsync(connection, ct, baseTime.AddMinutes(2), Heavy, 10, 30, 10.0, 450, 0, 4500, deltaCalls: 10);
+
+            var start = baseTime.AddMinutes(-30);
+            var end = baseTime.AddMinutes(30);
+            var top = await TopRowAsync(postgres, Heavy, start, end, ct);
+            var bucket = Assert.Single(await DarlingPgTrendReader.GetQueryResourceBucketsAsync(postgres, ServerId, Heavy, start, end, 60, ct));
+
+            Assert.Equal(150, top.TempBlocksRead);
+            Assert.Equal(top.TempBlocksRead, bucket.TempBlksRead);
+            Assert.Equal(1500L, bucket.WalBytes);
+            Assert.Equal(0, bucket.CounterResets);
+            Assert.Equal(60.0, bucket.IntervalSeconds);
+        });
+    }
+
+    [Fact]
+    public async Task ResourceBuckets_AStatementWhoseOnlyInWindowRowIsItsFirstSighting_ReturnsItsRowsAndFigures()
+    {
+        await RunAsync(async (connection, postgres, ct) =>
+        {
+            var at = new DateTime(2026, 3, 10, 12, 0, 0, DateTimeKind.Utc);
+            await InsertStatementAsync(connection, ct, at, Heavy, 10, 25, 10.0, 70, 8, 900, deltaRows: 7);
+
+            var start = at.AddMinutes(-30);
+            var end = at.AddMinutes(30);
+            var top = await TopRowAsync(postgres, Heavy, start, end, ct);
+            var bucket = Assert.Single(await DarlingPgTrendReader.GetQueryResourceBucketsAsync(postgres, ServerId, Heavy, start, end, 60, ct));
+
+            Assert.Equal(7, bucket.Rows);
+            Assert.Equal(70, top.TempBlocksRead);
+            Assert.Equal(top.TempBlocksRead, bucket.TempBlksRead);
+            Assert.Equal(900L, bucket.WalBytes);
+            Assert.Equal(0, bucket.CounterResets);
+        });
+    }
+
+    [Fact]
+    public async Task ResourceBuckets_LeaveTheSamplersOwnSleepOut_AsTopQueriesDoes()
+    {
+        await RunAsync(async (connection, postgres, ct) =>
+        {
+            const long ServiceUserId = 10;
+            const long AppUserId = 11;
+            await DarlingMcpTestData.RegisterServerAsync(connection, ServerId, ServerName, ct);
+            var at = new DateTime(2026, 3, 10, 12, 0, 0, DateTimeKind.Utc);
+            await DarlingMcpTestData.ExecAsync(connection, ct,
+                "INSERT INTO pg_statement_text (server_id, queryid, query_text, first_seen, last_seen, own_entries) VALUES ($1, $2, $3, $4, $4, $5::jsonb)",
+                ServerId, Heavy, PgOwnStatement.Mark("SELECT pg_sleep($1)"), DarlingMcpTestData.Naive(at),
+                string.Create(System.Globalization.CultureInfo.InvariantCulture, $"[{{\"u\":{ServiceUserId},\"d\":1}}]"));
+            /* The service's own entry of the sleep, and an application's own pg_sleep under the same queryid (not an own entry, so it stays). */
+            await InsertStatementAsync(connection, ct, at, Heavy, ServiceUserId, 30, 30000.0, 1000, 0, 0);
+            await InsertStatementAsync(connection, ct, at, Heavy, AppUserId, 3, 30.0, 5, 0, 0);
+
+            var start = at.AddMinutes(-30);
+            var end = at.AddMinutes(30);
+            var top = await TopRowAsync(postgres, Heavy, start, end, ct);
+            var bucket = Assert.Single(await DarlingPgTrendReader.GetQueryResourceBucketsAsync(postgres, ServerId, Heavy, start, end, 60, ct));
+
+            Assert.Equal(5, top.TempBlocksRead);
+            Assert.Equal(top.TempBlocksRead, bucket.TempBlksRead);
+            Assert.Equal(5, bucket.Rows);
         });
     }
 }
