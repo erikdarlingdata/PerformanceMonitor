@@ -347,4 +347,42 @@ public sealed class PgQueryDetailLiveTests
             Assert.False(root.GetProperty("truncated").GetBoolean());
         });
     }
+
+    /// <summary>#12291: a statement run in 300 databases moves at most the cap of rows (and their text) out of the store, while the count and the sums still cover all 300, with and without the database filter.</summary>
+    [Fact]
+    public async Task StatementInThreeHundredDatabases_TheReadReturnsAtMostTheCapOfRows_AndTheTotalsCoverAll()
+    {
+        await RunAsync(async (connection, postgres, ct) =>
+        {
+            const int databases = 300;
+            var now = DateTime.UtcNow;
+            for (var i = 0; i < databases; i++)
+            {
+                await InsertDatabaseStatementAsync(connection, ct, now.AddMinutes(-20), Flipped, 1000 + i, $"tenant_{i:000}", i + 1, 10.0 * (i + 1));
+            }
+
+            var page = await DarlingPgStatementReader.GetPgQueryDetailStatementsAsync(
+                postgres, ServerId, now.AddHours(-2), now, PgQueryDetailRead.PartRowCap, Flipped, null, ct);
+
+            Assert.Equal(PgQueryDetailRead.PartRowCap, page.Rows.Count);
+            Assert.Equal(databases, page.AllRowCount);
+            Assert.Equal(databases, page.MatchedCount);
+            Assert.Equal(databases * (databases + 1) / 2, page.Totals.Calls);
+            Assert.Equal("tenant_299", page.Rows[0].DatabaseName);
+
+            var one = await DarlingPgStatementReader.GetPgQueryDetailStatementsAsync(
+                postgres, ServerId, now.AddHours(-2), now, PgQueryDetailRead.PartRowCap, Flipped, "tenant_000", ct);
+            var only = Assert.Single(one.Rows);
+            Assert.Equal("tenant_000", only.DatabaseName);
+            Assert.Equal(databases, one.AllRowCount);
+            Assert.Equal(1, one.MatchedCount);
+            Assert.Equal(1, one.Totals.Calls);
+
+            var none = await DarlingPgStatementReader.GetPgQueryDetailStatementsAsync(
+                postgres, ServerId, now.AddHours(-2), now, PgQueryDetailRead.PartRowCap, Flipped, "no_such_database", ct);
+            Assert.Empty(none.Rows);
+            Assert.Equal(databases, none.AllRowCount);
+            Assert.Equal(0, none.MatchedCount);
+        });
+    }
 }

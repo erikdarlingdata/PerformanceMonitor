@@ -86,8 +86,9 @@ public static class DarlingPgKernelStatsReader
        rows look anything up. The text store is keyed on (server_id, queryid) with that pair as its PRIMARY KEY
        (#2219), so the join is an index lookup per row on every store and cannot multiply a row, including when
        one query id appears under two databases: both rows carry the same text. */
-    private static string BuildPgKernelStatsSql(string rankedCte) => $"""
-        WITH newest AS (
+    /// <summary>The newest-minus-oldest differencing of every (database, query) series in the window, the CTEs both the ranked read and the #12291 summary read build on. $1 server_id, $2/$3 window.</summary>
+    private const string DifferencedCtes = """
+        newest AS (
             SELECT DISTINCT ON (database_name, query_id)
                    database_name, query_id, exec_user_time_ms, exec_system_time_ms,
                    exec_read_bytes, exec_write_bytes, major_faults, stats_since, collection_time
@@ -141,7 +142,11 @@ public static class DarlingPgKernelStatsReader
                 counter_reset,
                 collection_time
             FROM paired
-        ),
+        )
+        """;
+
+    private static string BuildPgKernelStatsSql(string rankedCte) => $"""
+        WITH {DifferencedCtes}
         {rankedCte}
         SELECT
             r.database_name, r.query_id, r.user_ms, r.system_ms, r.read_bytes, r.write_bytes,
@@ -213,6 +218,29 @@ public static class DarlingPgKernelStatsReader
         )
         """);
 
+    /// <summary>
+    /// #12291: the single-query page's kernel read as ONE row of sums over every database that ran <c>$4</c> (narrowed to <c>$5</c> when not NULL; $1 server_id, $2/$3 window),
+    /// taken in SQL over the differenced series, so no per-database row and no statement text reaches the service. The sums are the ones the page
+    /// adds up from the rows: the same differenced figures, the same database filter. A NULL <c>database_name</c> is out under a filter, as the C#
+    /// comparison it replaces had it.
+    /// </summary>
+    public static readonly string PgKernelStatsSummarySql = $"""
+        WITH {DifferencedCtes},
+        pinned AS (
+            SELECT user_ms, system_ms, read_bytes, write_bytes
+            FROM differenced
+            WHERE query_id = $4
+            AND   ($5::text IS NULL OR database_name = $5)
+        )
+        SELECT
+            CAST(coalesce(SUM(user_ms), 0) AS double precision),
+            CAST(coalesce(SUM(system_ms), 0) AS double precision),
+            CAST(coalesce(SUM(read_bytes), 0) AS bigint),
+            CAST(coalesce(SUM(write_bytes), 0) AS bigint),
+            CAST(COUNT(*) AS integer)
+        FROM pinned
+        """;
+
     /// <summary>The rows alone — the WPF Viewer's grid, which has no column for the window total.</summary>
     public static async Task<List<PgKernelStatRow>> GetPgKernelStatsAsync(
         NpgsqlDataSource postgres, int serverId, DateTime startUtc, DateTime endUtc, int limit,
@@ -278,5 +306,29 @@ public static class DarlingPgKernelStatsReader
         }
 
         return new PgKernelStatsPage(rows, windowTotalCpuMs);
+    }
+
+    /// <summary>The sums of one queryid's kernel figures over the databases that ran it, and how many they are (#12291). Zero databases is the all-zero summary.</summary>
+    public sealed record PgKernelStatsSummary(double ExecUserTimeMs, double ExecSystemTimeMs, long ExecReadBytes, long ExecWriteBytes, int Databases);
+
+    /// <summary>#12291: one row of <see cref="PgKernelStatsSummarySql"/>. Nothing but the five sums crosses to the service.</summary>
+    public static async Task<PgKernelStatsSummary> GetPgKernelStatsSummaryAsync(
+        NpgsqlDataSource postgres, int serverId, DateTime startUtc, DateTime endUtc, long queryId, string? database,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(postgres);
+
+        await using var command = postgres.CreateCommand(PgKernelStatsSummarySql);
+        command.CommandTimeout = StorageCommandDeadlines.McpReadSeconds;
+        command.Parameters.AddWithValue(serverId);
+        command.Parameters.AddWithValue(DateTime.SpecifyKind(startUtc, DateTimeKind.Unspecified));
+        command.Parameters.AddWithValue(DateTime.SpecifyKind(endUtc, DateTimeKind.Unspecified));
+        command.Parameters.AddWithValue(queryId);
+        command.Parameters.Add(new NpgsqlParameter { Value = string.IsNullOrEmpty(database) ? DBNull.Value : database, NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Text });
+
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        return await reader.ReadAsync(cancellationToken)
+            ? new PgKernelStatsSummary(reader.GetDouble(0), reader.GetDouble(1), reader.GetInt64(2), reader.GetInt64(3), reader.GetInt32(4))
+            : new PgKernelStatsSummary(0, 0, 0, 0, 0);
     }
 }
