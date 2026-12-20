@@ -1089,6 +1089,9 @@ function formNode(f) {
       checkRow(f, "aws_remove_role", "Remove AWS role"),
       externalIdRow,
       checkRow(f, "aws_clear_external_id", "Clear external ID"),
+      /* #12299: the box buildEditBody already reads. A cleared box over a stored id sends null. */
+      el("h4", { class: "section-title", text: "Azure Database for PostgreSQL (optional)" }),
+      textRow(f, "azure_resource_id", "Azure resource id: blank removes the stored id", { autocomplete: "off", ...KEEP_FROM_PASSWORD_MANAGERS }).row,
     );
   }
   rows.push(
