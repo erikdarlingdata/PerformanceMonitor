@@ -440,6 +440,8 @@ public static class CollectorScheduleDefaults
         ["pg_cron_job_runs"] = new(5, 30),
         /* #12101 logical replication subscribers. FIVE MINUTES and 90 days, the cadence of pg_replication_stats: a dead apply worker or a run of apply errors is worth minutes, not a day, and a few rows a run is nothing to store. */
         ["pg_subscription_stats"] = new(5, 90),
+        /* #12133 the relations that hold the wraparound floor. HOURLY and 30 days: the oldest relation changes at the pace autovacuum freezes, not by the minute, and a few rows per database an hour is nothing to store. The server-level pg_wraparound_stats keeps its own finer cadence for the alert. */
+        ["pg_wraparound_tables"] = new(60, 30),
         /* #12100 host CPU, memory, load and free disk through system_stats. FIVE MINUTES: the CPU figure is a sample of a fraction of a second, so a coarser cadence would miss a spike, and the extension's CPU read sleeps about 150 ms. One row per server per cycle. THIRTY DAYS of retention, the same as the other five-minute plain tables. */
         ["pg_host_stats"] = new(5, 30),
         /* #2719 instance CPU. FIVE MINUTES, deliberately looser than the 1-minute cadence the SQL Server

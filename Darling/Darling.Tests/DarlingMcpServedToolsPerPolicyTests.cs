@@ -301,6 +301,7 @@ public sealed class DarlingMcpServedToolsPerPolicyTests
         "get_pg_wait_stats 11111 FanOut server_name",
         "get_pg_wait_trend 11111 FanOut server_name",
         "get_pg_wraparound_risk 11111 FanOut server_name",
+        "get_pg_wraparound_tables 11111 FanOut server_name",
         "get_pg_write_stats 11111 FanOut server_name",
         "get_pg_xmin_horizon 11111 FanOut server_name",
         "get_plan_cache_bloat 11111 FanOut server_name",
