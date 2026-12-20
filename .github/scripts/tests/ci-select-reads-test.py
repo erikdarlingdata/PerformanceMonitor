@@ -143,6 +143,22 @@ check("runner log: a segment's failed names, passed names and counts",
       [(j["names"], sorted(j["passed"]), j["failed"], j["errors"]) for j in judged if j],
       [(["Lite.Tests.A.Fails", "Lite.Tests.B.Case", "Lite.Tests.D.Tab"], ["Lite.Tests.B.Ok"], 3, 0)])
 
+# --- _log_lines: where a line ends and which colour codes go (#12290) ------------------------------------------------------------
+LINE_ENDS = ["\n", "\r\n", "\r", "\x0b", "\x0c", "\x1c", "\x1d", "\x1e", "\x85", chr(0x2028), chr(0x2029)]
+check("log lines: every line-ending character splits a line, and a tab or a unit separator does not",
+      ([cs._log_lines("a" + end + "b") for end in LINE_ENDS if cs._log_lines("a" + end + "b") != ["a", "b"]],
+       cs._log_lines("a\tb\x1fc")), ([], ["a\tb\x1fc"]))
+check("log lines: the end of the text and blank lines",
+      (cs._log_lines(""), cs._log_lines("a\nb\n"), cs._log_lines("\n"), cs._log_lines("a\n\nb"), cs._log_lines("a\r\r\nb")),
+      ([], ["a", "b"], [""], ["a", "", "b"], ["a", "", "b"]))
+BOM = chr(0xFEFF)
+check("log lines: colour codes are removed, and a byte-order mark only at the start of a line",
+      cs._log_lines("\x1b[31mred\x1b[0m plain \x1b[1;32mgreen\x1b[K\n" + BOM + "\x1b[33mx\x1b[0m\na" + BOM + "b"),
+      ["red plain green", "x", "a" + BOM + "b"])
+COLOURED = "\x1b[31m    Ns.Cls.One [FAIL]\x1b[0m\x0c\x1b[32m    Ns.Cls.Two [FAIL]\x1b[0m\r\n"
+check("log lines: a line with colour codes that ends at a form feed gives its two lines without the codes, and both are result lines",
+      (cs._log_lines(COLOURED), sorted(cs.failed_tests_of_log(COLOURED))), (["    Ns.Cls.One [FAIL]", "    Ns.Cls.Two [FAIL]"], ["Ns.Cls.One", "Ns.Cls.Two"]))
+
 if failures:
     print("\n".join(failures))
     sys.exit(1)
