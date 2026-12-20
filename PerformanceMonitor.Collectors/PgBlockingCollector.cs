@@ -230,8 +230,8 @@ SELECT
      OR octet_length(coalesce(blocker.query, ''))
             >= pg_size_bytes(current_setting('track_activity_query_size'))
     )                                                           AS query_text_may_be_truncated,
-    wl.lock_type                                                AS blocked_lock_type,
-    wl.lock_mode                                                AS blocked_lock_mode,
+    NULL::text AS blocked_lock_type,
+    NULL::text AS blocked_lock_mode,
     wl.lock_relation::bigint                                    AS blocked_lock_relation_oid,
     " + /* The name only when the lock's database is the one this connection is in, because pg_class is that database's
        catalog: another database's oid can match a local table by accident, and naming it would be wrong. The oid stays
