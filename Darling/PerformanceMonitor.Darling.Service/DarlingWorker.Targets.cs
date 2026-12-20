@@ -2759,7 +2759,7 @@ LIMIT 1";
             CollectorTargetFault.Unclassified when isAurora
                 && string.Equals(ex.SqlState, PostgresErrorCodes.NoDataFound, StringComparison.Ordinal)
                 && string.Equals(collectorName, "pg_statement_stats", StringComparison.Ordinal) => ("PERMISSIONS",
-                $"{ex.MessageText} (SQLSTATE {ex.SqlState}): Aurora's aurora_stat_statements() refuses to answer because pg_stat_statements is "
+                $"{ex.MessageText} (SQLSTATE {ex.SqlState}): Aurora's per-statement read refuses to answer because pg_stat_statements is "
                 + "not loaded on this cluster. NOT a missing grant. Add pg_stat_statements to shared_preload_libraries in the cluster parameter "
                 + "group (a static parameter: reboot the writer and each reader instance for it to apply), then run CREATE EXTENSION "
                 + "pg_stat_statements in the database this collector connects to if it is not created there. Recorded as a non-fatal skip because "
