@@ -98,7 +98,7 @@ public sealed class HypotheticalIndexDatabaseLiveTests
                 await connection.OpenAsync(ct);
                 await PgMigrations.MigrateAsync(connection, ct);
 
-                var now = DateTime.UtcNow;
+                var now = DateTime.SpecifyKind(DateTime.UtcNow, DateTimeKind.Unspecified);
                 await using var text = new NpgsqlCommand(
                     "INSERT INTO collect.pg_statement_text (server_id, queryid, query_text, first_seen, last_seen) VALUES ($1, $2, 'SELECT a FROM t WHERE a = $1', $3, $3)", connection);
                 text.Parameters.AddWithValue(ServerId);
