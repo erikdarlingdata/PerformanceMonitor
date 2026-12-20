@@ -421,6 +421,50 @@ public sealed class ViewerPostgresTabsTests
         Assert.Contains(setup, vanilla.Explanation, StringComparison.Ordinal);
     }
 
+    /// <summary>
+    /// #12296: <c>pg_cpu_utilization</c> and <c>pg_wait_insights</c> run on Aurora and plain RDS, and a stock-kind server is self-hosted or RDS. The kind
+    /// axis no longer gates them, so the Overview grid asks the run record: no run of either for a stock-kind server is an engine gap (not a fault), a run
+    /// means RDS and the collector is expected, and an unread record makes no claim.
+    /// </summary>
+    [Fact]
+    public void TheOverviewGrid_SaysAStockServerWithNoRunsDoesNotCollectTheRdsOnlyCollectors_AndAnRdsServerWithRunsDoes()
+    {
+        var collectors = ViewerPostgresTabs.PostgresCollectors();
+        var rdsOnly = new[] { "pg_cpu_utilization", "pg_wait_insights" };
+        var none = Array.Empty<ViewerDataService.PostgresCollectorLogFacts>();
+
+        var selfHosted = ViewerDataService.BuildPostgresCollectorHealth(
+            Server(MonitoredEngineKind.Postgres), collectors, none, rdsEndpointRan: new HashSet<string>());
+        foreach (var name in rdsOnly)
+        {
+            var row = selfHosted.Single(r => r.Collector == name);
+            Assert.True(row.IsPermanentGap, name);
+            Assert.False(row.IsFault, name);
+            Assert.Equal("Not collected on this engine", row.Status);
+            Assert.Contains("Aurora or RDS endpoint", row.Explanation, StringComparison.Ordinal);
+        }
+
+        var rds = ViewerDataService.BuildPostgresCollectorHealth(
+            Server(MonitoredEngineKind.Postgres), collectors, none, rdsEndpointRan: new HashSet<string>(rdsOnly));
+        foreach (var name in rdsOnly)
+        {
+            Assert.False(rds.Single(r => r.Collector == name).IsPermanentGap, name);
+        }
+
+        var unread = ViewerDataService.BuildPostgresCollectorHealth(Server(MonitoredEngineKind.Postgres), collectors, none);
+        Assert.All(rdsOnly, name => Assert.False(unread.Single(r => r.Collector == name).IsPermanentGap, name));
+
+        /* Aurora has the fact in its kind, so an Aurora server with no runs is a collector to chase, not a gap. */
+        var aurora = ViewerDataService.BuildPostgresCollectorHealth(
+            Server(MonitoredEngineKind.AuroraPostgres), collectors, none, rdsEndpointRan: new HashSet<string>());
+        foreach (var name in rdsOnly)
+        {
+            var row = aurora.Single(r => r.Collector == name);
+            Assert.False(row.IsPermanentGap, name);
+            Assert.True(row.IsFault, name);
+        }
+    }
+
     // ── Empty-state prose ────────────────────────────────────────────────────────────────────────
 
     /// <summary>

@@ -64,7 +64,7 @@ public static class DarlingPgPredicateStatsReader
 
        DISTINCT ON includes database_name because this collector runs per database and a column name is only
        unique within one - the #2599 lesson applied at the read as well as the write. */
-    public const string PgPredicateStatsSql = """
+    private static string BuildPgPredicateStatsSql(string pinFilter) => $"""
         WITH ranked AS (
         SELECT database_name, schema_name, table_name, column_name, operator, query_id,
                sample_count, rows_evaluated, rows_filtered,
@@ -81,6 +81,7 @@ public static class DarlingPgPredicateStatsReader
             WHERE server_id = $1
             AND   collection_time > $2
             AND   collection_time <= $3
+            {pinFilter}
             ORDER BY database_name, schema_name, table_name, column_name, operator, query_id,
                      collection_time DESC
         ) AS latest
@@ -100,20 +101,41 @@ public static class DarlingPgPredicateStatsReader
         LIMIT $4
         """;
 
+    /// <summary>The predicate read as it has always run: the window's first <c>$4</c> predicates by rows filtered. $1 server_id, $2/$3 window, $4 row cap.</summary>
+    public static readonly string PgPredicateStatsSql = BuildPgPredicateStatsSql("");
+
+    /// <summary>
+    /// #12273: the same read pinned to one queryid in <c>$5</c>. The pin is in the window's WHERE, ahead of the cap, so every predicate
+    /// the id filtered on is a candidate for the page however it would have ranked among the rest. Its own statement so the unpinned
+    /// read keeps its plan.
+    /// </summary>
+    public static readonly string PgPredicateStatsPinnedSql = BuildPgPredicateStatsSql("AND   query_id = $5");
+
+    public static Task<List<PgPredicateStatRow>> GetPgPredicateStatsAsync(
+        NpgsqlDataSource postgres, int serverId, DateTime startUtc, DateTime endUtc, int limit,
+        CancellationToken cancellationToken = default) =>
+        GetPgPredicateStatsAsync(postgres, serverId, startUtc, endUtc, limit, queryId: null, cancellationToken);
+
+    /// <summary>
+    /// #12273: the read pinned to <paramref name="queryId"/> (null reads exactly what the overload above reads). A pinned read returns
+    /// the predicates that id filtered on even when they rank below <paramref name="limit"/> among the window's.
+    /// </summary>
     public static async Task<List<PgPredicateStatRow>> GetPgPredicateStatsAsync(
         NpgsqlDataSource postgres, int serverId, DateTime startUtc, DateTime endUtc, int limit,
-        CancellationToken cancellationToken = default)
+        long? queryId, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(postgres);
 
         var rows = new List<PgPredicateStatRow>();
-        await using var command = postgres.CreateCommand(PgPredicateStatsSql);
+        await using var command = postgres.CreateCommand(queryId is null ? PgPredicateStatsSql : PgPredicateStatsPinnedSql);
         command.CommandTimeout = StorageCommandDeadlines.McpReadSeconds;
         command.Parameters.AddWithValue(serverId);
         /* SpecifyKind(Unspecified) at the BIND, the convention every PostgreSQL read here follows. */
         command.Parameters.AddWithValue(DateTime.SpecifyKind(startUtc, DateTimeKind.Unspecified));
         command.Parameters.AddWithValue(DateTime.SpecifyKind(endUtc, DateTimeKind.Unspecified));
         command.Parameters.AddWithValue(limit);
+        if (queryId is not null)
+            command.Parameters.AddWithValue(queryId.Value);
 
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         while (await reader.ReadAsync(cancellationToken))

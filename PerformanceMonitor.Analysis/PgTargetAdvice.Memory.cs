@@ -60,7 +60,7 @@ public static partial class PgTargetAdvice
         Headline: "The host's reclaimable memory is measurably short (Aurora)",
         Investigation:
             "The OS's reclaimable share, (memory_free_bytes + memory_cached_bytes) / memory_total_bytes from " +
-            "pg_cpu_utilization's row (AWS Performance Insights os.memory.*, collected for Aurora targets only), read " +
+            "pg_cpu_utilization's row (AWS Performance Insights os.memory.*, collected for Aurora and Amazon RDS targets), read " +
             "minute by minute over the window and graded at its worst SUSTAINED point: the lowest share the host held for " +
             "three consecutive one-minute samples, so a single dip while a maintenance job ran never pages. The 10 % / 3 % " +
             "bars are measured against the dogfood fleet (50 Aurora clusters, 7 days, 2026-09-29): no cluster came near the line, so the bar sits in the measured empty interval (threshold_lineage = 1). On Aurora the storage tier makes the OS page cache matter less than on stock PostgreSQL, but this fact is " +
