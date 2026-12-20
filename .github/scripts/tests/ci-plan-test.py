@@ -774,14 +774,15 @@ check("compiled: the enum header with no name flags the change and names nothing
 r = ready_run([SHARED], selection=sel(shared_diff=_unnamed, compiled=cs.compiled_readers(tempfile.mkdtemp(), cs.compiled_names([SHARED], _unnamed), [])))
 check("map: a const or enum change with no readable name is FULL, not narrowed to no readers (#10554)", (r.get("areas"), r.get("darling_scope")), ("all", "full"))
 # On the real tree, a change to HealthSeverity names the classes that name it and not the whole suite (#10554: the words of
-# the doc comments that say "enum <word>" had selected every class).
+# the doc comments that say "enum <word>" had selected every class). The bound is the whole suite, not a share of it,
+# because more classes name HealthSeverity as features land (#12346).
 _real_idx = cs.test_file_index(cs.ROOT)
 _hs = cs.compiled_readers(cs.ROOT, {"HealthSeverity"}, _real_idx)
 _hs_named = {(s_, c_) for s_, v_ in _hs["named"].items() for c_ in v_}
 _hs_direct = {(s_, c_) for s_, _f, cls_, _g, w_ in _real_idx if "HealthSeverity" in w_ for c_ in cls_}
 _all_classes = {(s_, c_) for s_, _f, cls_, _g, _w in _real_idx for c_ in cls_}
-check("compiled: a HealthSeverity change selects the classes that name it, a small part of the suite (#10554)",
-      (bool(_hs_direct), _hs_direct <= _hs_named, len(_hs_named) < len(_all_classes) // 4), (True, True, True))
+check("compiled: a HealthSeverity change selects the classes that name it, not the whole suite (#10554)",
+      (bool(_hs_direct), _hs_direct <= _hs_named, len(_hs_named) < len(_all_classes)), (True, True, True))
 # #10590: a pull request that edits a single-line const and the continuation line of a multiline const (its `const T Name =` header
 # is an unchanged context line) names both consts, so the readers of the multiline one run. A second multiline const sits in another
 # shared file whose diff holds no const header line. A test-project file that holds only an enum whose member reads a changed const
