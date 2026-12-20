@@ -208,7 +208,7 @@ VALUES ($1, $2, $3, $4, $5, true)",
     }
 
     [Fact]
-    public async Task NoHostStats_KeepsToday_AndSaysTheOtherVolumesAreNotGraded()
+    public async Task NoHostStats_KeepsToday_AndCarriesNoCaveat()
     {
         var cs = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
         Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to run the host mount live test.");
@@ -221,7 +221,8 @@ VALUES ($1, $2, $3, $4, $5, true)",
         var facts = await new PgTargetFactCollector(postgres).CollectFactsAsync(context);
 
         Assert.DoesNotContain(facts, f => f.Key == PgTargetFactKeys.HostMountLow);
-        Assert.Contains(context.CollectionFailures, f => f.Outcome == CollectionFailureOutcome.Caveat && f.Message.Contains("other than the data directory's are not graded", StringComparison.Ordinal));
+        /* A target with no host stats is a state, not a failed read: a clean pass carries no collection caveat (PgTargetCollectionCaveatsLiveTests). */
+        Assert.Empty(context.CollectionFailures);
     }
 
     /// <summary>
