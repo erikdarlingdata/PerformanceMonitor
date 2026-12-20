@@ -521,6 +521,8 @@ public static class DarlingPgWaitSamplingReader
     /// summed over the read window as session-seconds (average active sessions times the seconds of the window it averaged). Only an Aurora target writes the
     /// table, so a window with no rows says nothing about the target and the caller falls back to the sampler. The statement is Performance Insights' own
     /// tokenized one: <c>sql_id</c> is <c>db.sql_tokenized.id</c>, which is not the <c>query_id</c> of <c>pg_wait_sampling</c>, so nothing here joins to it.
+    /// A row belongs to the window (start, end], placed by its <c>collection_time</c>: the half-open window the other store reads use, so two windows that meet at an instant
+    /// count the row stamped on it once (#12179 CI, McpEveryReadWindowPartitionLiveTests).
     /// $1 server_id, $2 start, $3 end, $4 limit.
     /// </summary>
     public const string PgWaitInsightsSql = """
@@ -529,7 +531,7 @@ public static class DarlingPgWaitSamplingReader
                    SUM(active_sessions * GREATEST(EXTRACT(EPOCH FROM (window_end - window_start)), 0))::double precision AS session_seconds
             FROM pg_wait_insights
             WHERE server_id = $1
-            AND   collection_time >= $2
+            AND   collection_time > $2
             AND   collection_time <= $3
             GROUP BY sql_id, sql_text, wait_event_type, wait_event
         )
