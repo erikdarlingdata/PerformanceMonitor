@@ -137,7 +137,7 @@ public sealed class PgPlanTreeWebBehaviourTests
         Assert.All(Column(t, "exclusiveMs"), Assert.Null);
         Assert.All(Column(t, "misestimate"), Assert.Null);
         Assert.Equal(["Hash Join (Inner)", "Seq Scan on orders o", "Hash", "Seq Scan on customers c"], t.GetProperty("rows").EnumerateArray().Select(r => r.GetProperty("label").GetString()).ToArray());
-        Assert.False(t.GetProperty("rows").EnumerateArray().Any(r => r.GetProperty("isHottest").GetBoolean()));
+        Assert.DoesNotContain(true, t.GetProperty("rows").EnumerateArray().Select(r => r.GetProperty("isHottest").GetBoolean()));
     }
 
     [Fact]
