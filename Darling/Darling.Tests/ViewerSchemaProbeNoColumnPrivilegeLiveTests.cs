@@ -78,8 +78,8 @@ public sealed class ViewerSchemaProbeNoColumnPrivilegeLiveTests
 
             var version = (int)map.Invoke(null, asRole.Cast<object>().ToArray())!;
             var lost = names.Where((_, i) => owner[i] && !asRole[i]).ToList();
-            Assert.True(StorageVersion.SchemaVersion == version,
-                $"the role maps the store to {version}, not {StorageVersion.SchemaVersion}; sentinels true for the owner and false for the role: {string.Join(", ", lost)}");
+            Assert.True(PgStoreVersionsFunction.Version == version,
+                $"the role maps the store to {version}, not {PgStoreVersionsFunction.Version}; sentinels true for the owner and false for the role: {string.Join(", ", lost)}");
             bodySucceeded = true;
         }
         finally
