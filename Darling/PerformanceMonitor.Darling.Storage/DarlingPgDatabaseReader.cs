@@ -29,6 +29,14 @@ namespace PerformanceMonitor.Darling.Storage;
 /// </summary>
 public static class DarlingPgDatabaseReader
 {
+    /// <summary>The name shown for PostgreSQL's NULL-<c>datname</c> row of <c>pg_stat_database</c>: activity against
+    /// SHARED relations (<c>pg_database</c>, <c>pg_authid</c> and the rest of the cluster-wide catalog), which
+    /// belongs to no single database (#12246). The MCP reads and the Viewer label that row with this text rather
+    /// than filter it, because its block counters are real and dropping it would overstate every other database's
+    /// hit ratio. A real database may legally carry the same name, so a reader tells the two apart by
+    /// <see cref="PgDatabaseRow.DatabaseName"/> being null, never by this text.</summary>
+    public const string SharedRelationsLabel = "(shared relations)";
+
     public sealed record PgDatabaseRow(
         string? DatabaseName,
         long XactCommit,

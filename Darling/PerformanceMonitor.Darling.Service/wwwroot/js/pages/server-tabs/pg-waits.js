@@ -59,6 +59,10 @@ export function pgWaitTrendSpecs(ctx) {
 /* #7428: what the Backends Seen column counts, by the instrument the answer names. Null where the answer does not say, so no claim is made. */
 export function pgWaitSamplingBackendsNote(data) {
   if (!data || typeof data !== "object") return null;
+  /* #12055, #12179 review: an Aurora answer from Performance Insights has no Backends Seen column, so it says what its columns are instead. */
+  if (data.source === "performance_insights") {
+    return "These rows are AWS Performance Insights' load by statement and wait, which samples the instance's active sessions every second. Session-seconds is average active sessions times the seconds covered, summed over the window, and % of Load is of the window's whole load. The statement is Performance Insights' tokenized text (literals removed), not the query id the other grids use.";
+  }
   if (data.instrument === "extension_sampled") {
     return "Backends Seen is the number of distinct backends pg_wait_sampling has recorded for that wait since its profile last started, a running total that only rises until a restart or a reset. It is not how many were waiting in this window or at once.";
   }
@@ -83,6 +87,22 @@ export const PG_WAIT_SAMPLING_COLUMNS = [
      hourly capture reaches the id, and always null for "no statement". */
   { key: "query_text", label: "Query", wrap: true, valueList: false, render: (row) => codeDisclosure(row.query_text) },
 ];
+
+/* #12055, #12179 review: the columns of the answer get_pg_wait_sampling gives from AWS Performance Insights (source "performance_insights"), which
+   an Aurora target answers with whenever that collector has rows in the window. Its rows carry the statement and the load in session-seconds, and none of
+   the sampler's queryid, samples, estimated wait or backends, so drawing PG_WAIT_SAMPLING_COLUMNS over them left six of its eight columns blank. */
+export const PG_WAIT_INSIGHTS_COLUMNS = [
+  { key: "statement", label: "Statement", wrap: true, valueList: false, render: (row) => codeDisclosure(row.statement) },
+  { key: "event_type", label: "Type" },
+  { key: "wait_event", label: "Event" },
+  { key: "session_seconds", label: "Session-Seconds", format: "num2" },
+  { key: "pct_of_load", label: "% of Load", format: "num1" },
+];
+
+/* The columns to draw for an answer: the Performance Insights set when it says that is its source, else null (the panel's own sampler columns). */
+export function pgWaitSamplingColumnsFor(data) {
+  return data && typeof data === "object" && data.source === "performance_insights" ? PG_WAIT_INSIGHTS_COLUMNS : null;
+}
 
 /* #2629: OS CPU per query shape. Total first because it is the ranking, then the user/system split, because
    system time dominated by kernel work is a different finding from user time dominated by the planner.

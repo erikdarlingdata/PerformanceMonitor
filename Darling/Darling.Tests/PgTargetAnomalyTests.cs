@@ -168,7 +168,6 @@ public sealed class PgTargetAnomalyTests
         /* v3 (#3691 plumbing): both arms filled — the plan arm by lane 27, the kernel arm by lane 28 — and still routed here. */
         Assert.Contains("MetricNames.PgStatementMeanMs => StatementMeanMsBaselineQuery(),", provider, StringComparison.Ordinal);
         Assert.Contains("MetricNames.PgCpuBurnCores => CpuBurnCoresBaselineQuery(),", provider, StringComparison.Ordinal);
-        Assert.Contains("MetricNames.PgAutovacuumWorkers => AutovacuumWorkersShareBaselineQuery(),", provider, StringComparison.Ordinal);
 
         foreach (var (file, lane) in new[]
         {

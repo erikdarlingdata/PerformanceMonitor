@@ -116,7 +116,7 @@ internal static class ViewerPostgresTabs
             ViewerServerTab.PgVacuumInnerTabIndex,
             "vacuum",
             "Vacuum",
-            /* pg_wraparound_tables (V378, #12133) is the relations that hold each database's freeze floor, beside the per-database headroom it explains. It is PLACED here and drawn by the panel that follows (#12133); get_pg_wraparound_tables serves it over MCP. */
+            /* pg_wraparound_tables (V378, #12133) is the 20 oldest relations across all databases, beside the per-database headroom it explains. It is PLACED here and drawn by the panel that follows (#12133); get_pg_wraparound_tables serves it over MCP. */
             new[] { "pg_session_states", "pg_xmin_horizon", "pg_autovacuum_stats", "pg_autovacuum_workers", "pg_wraparound_stats", "pg_wraparound_tables", "pg_plan_capture_readiness" },
             /* One tab, four panels, in causal order. Read separately each of the four looks survivable.
 
@@ -146,7 +146,7 @@ internal static class ViewerPostgresTabs
             /* Two instruments for one question, and which of them has rows says what the server
                offers: pg_wait_stats is Aurora-native, pg_wait_sampling is the extension (#2603) that
                brings wait analysis to everything else. */
-            new[] { "pg_wait_stats", "pg_wait_sampling" },
+            new[] { "pg_wait_stats", "pg_wait_sampling", "pg_wait_insights" },
             null),
 
         new ViewerPostgresTab(

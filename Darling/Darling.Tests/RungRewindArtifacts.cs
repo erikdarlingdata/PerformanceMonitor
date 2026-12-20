@@ -1278,6 +1278,9 @@ ALTER TABLE collect.pg_statement_text DROP COLUMN IF EXISTS statement_fingerprin
         // V383 (#12136): the SLRU cache counters table, the probe's sentinel (its index in the catalog). The rewind drops the table and its index with it, so a re-run of V383 creates both again, empty.
         new(383, "hasPgSlruStats",
             @"DROP TABLE IF EXISTS collect.pg_slru_stats;"),
+        // V384 (#12055): the Performance Insights waits table, the probe's sentinel (its index in the catalog). The rewind drops the table and its index with it, so a re-run of V384 creates both again, empty.
+        new(384, "hasPgWaitInsights",
+            @"DROP TABLE IF EXISTS collect.pg_wait_insights;"),
         // V385 (#12180): the applied-rung-ids function, the probe's last sentinel (found in the catalog by its signature). The rewind drops it, so a re-run of V385 creates it and its grants again.
         new(385, "hasStoreVersionsFunction",
             @"DROP FUNCTION IF EXISTS collect.darling_store_versions();"),

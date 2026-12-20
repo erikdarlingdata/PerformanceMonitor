@@ -14,7 +14,7 @@ namespace Darling.Tests;
 
 /// <summary>
 /// #7731: the Viewer's Top Query Shapes grid names the database. The name when the row has one, else <c>database &lt;id&gt;</c> with the id
-/// printed plainly (no thousands separator: an oid is an identifier, not a count).
+/// printed plainly (no thousands separator: an oid is an identifier, not a count). The per-database counters grid names its rows here too (#12246).
 /// </summary>
 public class ViewerPostgresDatabaseNameTests
 {
@@ -34,5 +34,17 @@ public class ViewerPostgresDatabaseNameTests
     public void ARowWithoutAName_ShowsDatabaseAndThePlainId()
     {
         Assert.Equal("database 16384", PgDisplay.Statement(Row(16384, null)).DatabaseId);
+    }
+
+    private static DarlingPgDatabaseReader.PgDatabaseRow CounterRow(string? databaseName) => new(
+        DatabaseName: databaseName, XactCommit: 10, XactRollback: 1, BlksRead: 5, BlksHit: 50,
+        TempFiles: 2, TempBytes: 4096, Deadlocks: 0, StatsResetCount: 0, CounterRewindCount: 0,
+        StatsReset: null, SampleCount: 12, FirstSampleAt: null, LastSampleAt: null, PeakNumbackends: 3);
+
+    /// <summary>#12246: the per-database counters grid shows PostgreSQL's NULL-name shared relations row under the MCP reads' label.</summary>
+    [Fact]
+    public void TheCountersRowWithoutAName_ShowsTheSharedRelationsLabel()
+    {
+        Assert.Equal(DarlingPgDatabaseReader.SharedRelationsLabel, PgDisplay.Database(CounterRow(null)).DatabaseName);
     }
 }
