@@ -139,7 +139,7 @@ internal sealed class AzureMonitorCpuIngestor
             }
         }
 
-        var rows = Parse(body, watermark);
+        var rows = Parse(body, null);
         if (rows.Count == 0)
         {
             return RdsIngestOutcome.Read(0) with { StoreMs = store.ElapsedMs };
