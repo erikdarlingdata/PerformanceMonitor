@@ -321,6 +321,8 @@ public sealed class HypotheticalIndexBatchLiveTests : IClassFixture<ScramTlsClus
             Environment.SetEnvironmentVariable(PasswordVariable, null);
             NpgsqlConnection.ClearAllPools();
             PostgresTargetProvider.ClearPools();
+            /* No TimescaleDB job worker is left running in the database when the drop goes ahead (#5480). */
+            await ScratchPostgres.QuiesceTimescaleJobsAsync(admin, Database);
             foreach (var sql in new[]
             {
                 $"SELECT pg_catalog.pg_terminate_backend(pid) FROM pg_catalog.pg_stat_activity WHERE datname = '{Database}'",
