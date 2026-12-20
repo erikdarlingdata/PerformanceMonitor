@@ -1621,7 +1621,7 @@ export const POSTGRES_TABS = [
         "get_pg_disk_usage",
         { server, hours: ctx.hours },
         "snapshots",
-        PG_DISK_USAGE_COLUMNS, PG_CRON_JOB_COLUMNS,
+        PG_DISK_USAGE_COLUMNS,
         ctx.label + ", what PostgreSQL itself uses on disk and the WAL archiver's counters (every 5 minutes). Free space on the volume is not available from core PostgreSQL",
         "No disk usage snapshot in this window. The collector runs every 5 minutes and does not run on Aurora. The MCP read explains each part, including the grant a missing figure needs."
       ),
