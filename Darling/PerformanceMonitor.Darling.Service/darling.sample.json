@@ -187,8 +187,9 @@
   // Azure Monitor (#12299): how the service signs in to read CPU and memory for an Azure Database for PostgreSQL flexible server,
   // and which Azure subscriptions a server's "azureResourceId" may name. A server's resource id (/subscriptions/{guid}/resourceGroups/{group}/
   // providers/Microsoft.DBforPostgreSQL/flexibleServers/{name}) is set per server from the web, MCP or "azureResourceId" in "servers"; its server
-  // name must be the first label of the host, which must end .postgres.database.azure.com. An id saved from the web, MCP or the desktop viewer
-  // is refused unless its subscription is listed in "allowedAzureSubscriptions" (a server in the "servers" list above is listed by its own id).
+  // name must be the first label of the host, which must end .postgres.database.azure.com. An id saved from the web or MCP is refused unless
+  // its subscription is listed in "allowedAzureSubscriptions" (a server in the "servers" list above is listed by its own id). The desktop viewer
+  // cannot read this list, so it stores an id as typed, and the service reads Azure only for a listed subscription.
   // "credential": "chain" (default: environment, workload identity, then managed identity), "managedIdentity" (optional "clientId" for a
   // user-assigned identity) or "servicePrincipal" (needs "tenantId", "clientId" and "secret"). "secret" is an env:NAME or file:/path
   // reference only: a secret written here is refused at load. The identity needs the Monitoring Reader role on the server. Read at start.

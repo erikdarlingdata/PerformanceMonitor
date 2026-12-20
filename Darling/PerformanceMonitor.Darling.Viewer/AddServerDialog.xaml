@@ -103,6 +103,15 @@
             </StackPanel>
             <TextBlock x:Name="AwsExternalIdState" TextWrapping="Wrap" Foreground="{DynamicResource ForegroundMutedBrush}" FontSize="11" Margin="110,0,0,4"/>
             <TextBlock x:Name="AwsRoleNote" TextWrapping="Wrap" Foreground="{DynamicResource ForegroundMutedBrush}" FontSize="11"/>
+
+            <!-- #12299: the Azure resource id of an Azure Database for PostgreSQL flexible server, so the service can read Azure metrics for
+                 it. Blank = none. Clearing the box on an edit clears the stored id. -->
+            <StackPanel Orientation="Horizontal" Margin="0,8,0,4">
+                <TextBlock Text="Azure resource ID:" Foreground="{DynamicResource ForegroundBrush}" VerticalAlignment="Center" Width="110"/>
+                <TextBox x:Name="AzureResourceIdBox" Width="360"
+                         ToolTip="Optional. The ARM id of an Azure Database for PostgreSQL flexible server, such as /subscriptions/{guid}/resourceGroups/{group}/providers/Microsoft.DBforPostgreSQL/flexibleServers/{name}. The host must be {name}.postgres.database.azure.com. Blank means none."/>
+            </StackPanel>
+            <TextBlock x:Name="AzureResourceIdNote" TextWrapping="Wrap" Foreground="{DynamicResource ForegroundMutedBrush}" FontSize="11"/>
         </StackPanel>
 
         <!-- Authentication. The credential source is either inline per-server auth or a shared credential

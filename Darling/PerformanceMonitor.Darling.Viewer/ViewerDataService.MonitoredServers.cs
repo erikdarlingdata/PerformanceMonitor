@@ -54,15 +54,18 @@ public sealed partial class ViewerDataService
         "server_id, name, host, database, auth, username, encrypted_password, encrypt_mode, " +
         "trust_server_certificate, read_only_intent, multi_subnet_failover, excluded_databases, " +
         "monthly_cost_usd, capture_plans, is_enabled, alert_delivery_mode_override, engine, port, " +
-        "aws_role_arn, aws_external_id, query_store_replica";
+        "aws_role_arn, aws_external_id, query_store_replica, azure_resource_id";
 
     /* #6254: query_store_replica ($21) is the host (or listener) a Query Store read may use instead of the primary. The viewer
        reads it into every row and writes it back normalized (QueryStoreReplicaSetting), because the password it seals is bound
        to it: a viewer that dropped or changed it would seal a password the service cannot open.
        #5452: aws_role_arn and aws_external_id ($19, $20) are the per-server AWS role. aws_external_id_set is NOT a
-       column a write names: the store computes it (a stored generated column), so an INSERT that listed it would fail. */
+       column a write names: the store computes it (a stored generated column), so an INSERT that listed it would fail.
+       #12299: azure_resource_id ($22) is the per-server Azure resource id. The upsert rewrites it from the dialog, which is filled with
+       the stored one, so a blank box clears it. The role this seat writes with holds INSERT and UPDATE on the table, so the write needs no
+       function (the web and MCP roles hold no UPDATE and go through config.set_monitored_server_azure_resource_id). */
     private const string MonitoredServerValues =
-        "$1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, " +
+        "$1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, " +
         "(now() AT TIME ZONE 'UTC'), (now() AT TIME ZONE 'UTC')";
 
     /// <summary>Upsert by <c>server_id</c> — the Edit save. ON CONFLICT rewrites every field but
@@ -92,12 +95,13 @@ ON CONFLICT (server_id) DO UPDATE SET
     port = EXCLUDED.port,
     aws_role_arn = EXCLUDED.aws_role_arn,
     query_store_replica = EXCLUDED.query_store_replica,
-    /* The stored external ID is never read back to this seat: it is replaced only when $22 says one was typed or the
+    azure_resource_id = EXCLUDED.azure_resource_id,
+    /* The stored external ID is never read back to this seat: it is replaced only when $23 says one was typed or the
        box was cleared, and a cleared role takes it along (the table's check needs a role for an ID). A role that
        changes with nothing typed clears it too, because an external ID belongs to the role it was set for. */
     aws_external_id = CASE
         WHEN EXCLUDED.aws_role_arn IS NULL THEN NULL
-        WHEN $22 THEN EXCLUDED.aws_external_id
+        WHEN $23 THEN EXCLUDED.aws_external_id
         WHEN EXCLUDED.aws_role_arn IS DISTINCT FROM config_monitored_servers.aws_role_arn THEN NULL
         ELSE config_monitored_servers.aws_external_id END,
     modified_at = (now() AT TIME ZONE 'UTC')";
@@ -145,7 +149,7 @@ ON CONFLICT (server_id) DO NOTHING";
 SELECT server_id, name, host, database, auth, username, encrypt_mode,
        trust_server_certificate, read_only_intent, multi_subnet_failover, excluded_databases,
        monthly_cost_usd, capture_plans, is_enabled, created_at, alert_delivery_mode_override, engine, port,
-       aws_role_arn, aws_external_id_set, query_store_replica
+       aws_role_arn, aws_external_id_set, query_store_replica, azure_resource_id
 FROM config_monitored_servers
 ORDER BY name";
 
@@ -157,7 +161,7 @@ ORDER BY name";
 SELECT server_id, name, host, database, auth, username, encrypted_password, encrypt_mode,
        trust_server_certificate, read_only_intent, multi_subnet_failover, excluded_databases,
        monthly_cost_usd, capture_plans, is_enabled, created_at, alert_delivery_mode_override, engine, port,
-       aws_role_arn, aws_external_id_set, query_store_replica
+       aws_role_arn, aws_external_id_set, query_store_replica, azure_resource_id
 FROM config_monitored_servers
 WHERE server_id = $1";
 
@@ -170,7 +174,7 @@ WHERE server_id = $1";
 SELECT server_id, name, host, database, auth, username, encrypt_mode,
        trust_server_certificate, read_only_intent, multi_subnet_failover, excluded_databases,
        monthly_cost_usd, capture_plans, is_enabled, created_at, alert_delivery_mode_override, engine, port,
-       aws_role_arn, aws_external_id_set, query_store_replica
+       aws_role_arn, aws_external_id_set, query_store_replica, azure_resource_id
 FROM config_monitored_servers
 WHERE server_id = $1";
 
@@ -210,7 +214,7 @@ WHERE server_id = $1";
 SELECT server_id, name, host, database, auth, username, encrypt_mode,
        trust_server_certificate, read_only_intent, multi_subnet_failover, excluded_databases,
        monthly_cost_usd, capture_plans, is_enabled, created_at, alert_delivery_mode_override, engine, port,
-       aws_role_arn, aws_external_id_set, query_store_replica
+       aws_role_arn, aws_external_id_set, query_store_replica, azure_resource_id
 FROM config_monitored_servers
 WHERE host = $1
 AND   database IS NOT DISTINCT FROM $2
@@ -607,7 +611,7 @@ GROUP BY s.server_id";
         await using var command = new NpgsqlCommand(MonitoredServerUpsertSql, connection, transaction);
         command.CommandTimeout = ViewerCommandDeadlines.CurrentInteractiveReadSeconds;
         BindMonitoredServer(command, row);
-        command.Parameters.Add(new NpgsqlParameter<bool> { TypedValue = row.AwsExternalIdSent });       // $22
+        command.Parameters.Add(new NpgsqlParameter<bool> { TypedValue = row.AwsExternalIdSent });       // $23
         try
         {
             await ExecuteWriteAsync(command, cancellationToken);
@@ -1046,7 +1050,7 @@ WHERE server_id = $1";
         await ExecuteWriteAsync(command, cancellationToken);
     }
 
-    /// <summary>Binds the 21 upsert/insert parameters ($1..$21) from a row (created_at/modified_at are server-side).</summary>
+    /// <summary>Binds the 22 upsert/insert parameters ($1..$22) from a row (created_at/modified_at are server-side).</summary>
     private static void BindMonitoredServer(NpgsqlCommand command, MonitoredServerRow row)
     {
         /* #6254: every write of a row binds here. A replica with a protocol prefix or a path is a connection the service would open with
@@ -1054,6 +1058,12 @@ WHERE server_id = $1";
         if (QueryStoreReplicaSetting.Refusal(row.QueryStoreReplica) is { } replicaRefusal)
         {
             throw new ArgumentException(replicaRefusal, nameof(row));
+        }
+
+        /* #12299: the store's own check refuses a malformed id with a database error, so the row's writer gets the sentence first. */
+        if (AzureResourceSettings.ValidateResourceId(AzureResourceSettings.Normalize(row.AzureResourceId)) is { } azureRefusal)
+        {
+            throw new ArgumentException(azureRefusal, nameof(row));
         }
 
         command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = row.ServerId });                 // $1
@@ -1082,6 +1092,8 @@ WHERE server_id = $1";
         AddNullableText(command, row.AwsExternalId);                                                     // $20
         /* #6254: written normalized (trimmed, blank = NULL), the form the service binds the password under. */
         AddNullableText(command, QueryStoreReplicaSetting.Normalize(row.QueryStoreReplica));            // $21
+        /* #12299: written normalized (trimmed, blank = NULL), the form the store's own check and the service read. */
+        AddNullableText(command, AzureResourceSettings.Normalize(row.AzureResourceId));                  // $22
     }
 
     private static MonitoredServerRow ReadMonitoredServerRow(NpgsqlDataReader reader) => new()
@@ -1108,6 +1120,7 @@ WHERE server_id = $1";
         AwsRoleArn = reader.IsDBNull(19) ? null : reader.GetString(19),
         AwsExternalIdSet = reader.GetBoolean(20),
         QueryStoreReplica = reader.IsDBNull(21) ? null : reader.GetString(21),
+        AzureResourceId = reader.IsDBNull(22) ? null : reader.GetString(22),
     };
 
     /// <summary>
@@ -1143,6 +1156,7 @@ WHERE server_id = $1";
         AwsRoleArn = reader.IsDBNull(18) ? null : reader.GetString(18),
         AwsExternalIdSet = reader.GetBoolean(19),
         QueryStoreReplica = reader.IsDBNull(20) ? null : reader.GetString(20),
+        AzureResourceId = reader.IsDBNull(21) ? null : reader.GetString(21),
     };
 
     private static void AddTextArray(NpgsqlCommand command, IEnumerable<string>? values) =>
@@ -1255,6 +1269,11 @@ public sealed class MonitoredServerRow
     /// <summary>The host (or listener), optionally with a port, a Query Store read may use instead of the primary (#6254); null
     /// or blank = off. Stored in <c>query_store_replica</c> and a field of the connection identity: the password is sealed for it.</summary>
     public string? QueryStoreReplica { get; set; }
+
+    /// <summary>The Azure resource id of an Azure Database for PostgreSQL flexible server target (#12299), or null. Stored in
+    /// <c>azure_resource_id</c>. The service reads Azure metrics with it only when its subscription is listed in
+    /// <c>azureMonitor.allowedAzureSubscriptions</c> or a darling.json server names it.</summary>
+    public string? AzureResourceId { get; set; }
 
     /// <summary>Server-set creation time (read-only, from the store's <c>created_at</c>); null when not read.</summary>
     public DateTime? CreatedAt { get; set; }
