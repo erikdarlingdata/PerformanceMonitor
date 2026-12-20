@@ -397,17 +397,19 @@ public static class DarlingPgWaitSamplingReader
     public const int TopWaitsPerStatement = 3;
 
     /// <summary>
-    /// #12055: whether <c>collect.pg_wait_insights</c> holds a row for this server in the window (start, end], the window <c>get_pg_wait_sampling</c> answers from Performance
-    /// Insights by. Performance Insights keys its rows by its own statement id, which is not a queryid, so those rows never join to a statement row: this only says they exist.
+    /// #12055: whether <c>collect.pg_wait_insights</c> holds a row for this server in the window (start, end] that is not the service's own statement (#12293), the rule
+    /// <c>get_pg_wait_sampling</c> answers from Performance Insights by. Performance Insights keys its rows by its own statement id, which is not a queryid, so those rows never
+    /// join to a statement row: this only says they exist. A row whose text ends with <see cref="PgOwnStatement.Marker"/> is the service's own and does not count.
     /// $1 server_id, $2 start, $3 end.
     /// </summary>
-    public const string InsightsInWindowSql = """
+    public static readonly string InsightsInWindowSql = $$"""
         SELECT EXISTS (
             SELECT 1
             FROM pg_wait_insights
             WHERE server_id = $1
             AND   collection_time > $2
             AND   collection_time <= $3
+            AND   NOT {{PgOwnStatement.IsOwnTrimmedSql("sql_text")}}
         )
         """;
 
@@ -429,7 +431,7 @@ public static class DarlingPgWaitSamplingReader
     /// <summary>
     /// #12055: the sampler's answer for one page of statements. <see cref="Status"/> is the read's own state: <c>ok</c> (the store was read), <c>sampler_off</c> (it was
     /// read and no sampler has ever recorded on this server) or <c>unreadable</c> (the read failed). A statement absent from <see cref="ByQuery"/> was not seen in the window.
-    /// <see cref="InsightsRows"/> is whether Performance Insights holds rows for the window (null when that probe failed, which costs the line about it and never the sampler's rows).
+    /// <see cref="InsightsRows"/> is whether Performance Insights holds a row for the window that is not the service's own (#12293; null when that probe failed, which costs the line about it and never the sampler's rows).
     /// </summary>
     public sealed record StatementWaitsRead(
         string Status, string? Instrument, IReadOnlyDictionary<long, List<StatementWait>> ByQuery,
@@ -627,7 +629,10 @@ public static class DarlingPgWaitSamplingReader
     /// <summary>One statement and wait of the Performance Insights read (#12055): its tokenized statement, the wait, and the load as session-seconds.</summary>
     public sealed record PgWaitInsightsRow(string? SqlId, string? SqlText, string? EventType, string? Event, double SessionSeconds);
 
-    /// <summary>The Performance Insights page: the rows, most load first, and the whole window's session-seconds beside them.</summary>
+    /// <summary>
+    /// The Performance Insights page: the rows, most load first, and the whole window's session-seconds beside them, both without the service's own statements (#12293).
+    /// Performance Insights answers a window only when the page holds a row. Every other window answers from the sampler.
+    /// </summary>
     public sealed record PgWaitInsightsPage(List<PgWaitInsightsRow> Rows, double WindowTotalSessionSeconds);
 
     /// <summary>
@@ -637,9 +642,11 @@ public static class DarlingPgWaitSamplingReader
     /// tokenized one: <c>sql_id</c> is <c>db.sql_tokenized.id</c>, which is not the <c>query_id</c> of <c>pg_wait_sampling</c>, so nothing here joins to it.
     /// A row belongs to the window (start, end], placed by its <c>collection_time</c>: the half-open window the other store reads use, so two windows that meet at an instant
     /// count the row stamped on it once (#12179 CI, McpEveryReadWindowPartitionLiveTests).
+    /// A row whose text ends with <see cref="PgOwnStatement.Marker"/> (trailing white space ignored) is one of the service's own statements, the wait sampler's <c>pg_sleep</c> above all,
+    /// which Performance Insights counts as load: it is left out of the rows and of the window's total (#12293). A NULL text is kept.
     /// $1 server_id, $2 start, $3 end, $4 limit.
     /// </summary>
-    public const string PgWaitInsightsSql = """
+    public static readonly string PgWaitInsightsSql = $$"""
         WITH agg AS (
             SELECT sql_id, sql_text, wait_event_type, wait_event,
                    SUM(active_sessions * GREATEST(EXTRACT(EPOCH FROM (window_end - window_start)), 0))::double precision AS session_seconds
@@ -647,6 +654,7 @@ public static class DarlingPgWaitSamplingReader
             WHERE server_id = $1
             AND   collection_time > $2
             AND   collection_time <= $3
+            AND   NOT {{PgOwnStatement.IsOwnTrimmedSql("sql_text")}}
             GROUP BY sql_id, sql_text, wait_event_type, wait_event
         )
         SELECT sql_id, sql_text, wait_event_type, wait_event, session_seconds,
@@ -656,7 +664,7 @@ public static class DarlingPgWaitSamplingReader
         LIMIT $4
         """;
 
-    /// <summary>Runs <see cref="PgWaitInsightsSql"/>. An empty page means Performance Insights wrote nothing in the window.</summary>
+    /// <summary>Runs <see cref="PgWaitInsightsSql"/>. An empty page means the window holds no stored row that is not the service's own, and the caller answers from the sampler (#12293).</summary>
     public static async Task<PgWaitInsightsPage> GetPgWaitInsightsPageAsync(
         NpgsqlDataSource postgres, int serverId, DateTime startUtc, DateTime endUtc, int limit,
         CancellationToken cancellationToken = default)
