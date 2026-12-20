@@ -564,11 +564,12 @@ public static class DarlingPgWriteStatsReader
     }
 
     /// <summary>One SLRU cache's counters over a window (#12136): the figures differenced per cache with a reset guard on its own <c>stats_reset</c>. Hit and read
-    /// are NULL-safe sums over the intervals that held no reset, so <c>ReadPct</c> is null when the cache saw no block at all. <c>Samples</c> counts the series rows,
-    /// the base row (#12302) included, and <c>HasBase</c> says the series starts at a stored row before the window. <c>LeftOut</c> says an interval of the window was left out of the sums
-    /// because no run was logged in the gap policy before its later row, so a movement in it is not in the figures.</summary>
+    /// are NULL-safe sums over the intervals that held no reset, so <c>ReadPct</c> is null when the cache saw no block at all. <c>Samples</c> counts the stored rows inside the window (#12327),
+    /// so the base row (#12302) is not in it, and <c>HasBase</c> says the series starts at a stored row before the window. <c>LeftOut</c> says an interval of the window was left out of the sums
+    /// because no run was logged in the gap policy before its later row, so a movement in it is not in the figures. <c>FirstSampleUtc</c> is the time of the cache's first series row, its base row when it has one.</summary>
     public sealed record PgSlruRow(
-        string Name, long BlksHit, long BlksRead, long BlksZeroed, long BlksWritten, long Flushes, long Truncates, int Samples, bool ResetDuringWindow, bool HasBase = false, bool LeftOut = false)
+        string Name, long BlksHit, long BlksRead, long BlksZeroed, long BlksWritten, long Flushes, long Truncates, int Samples, bool ResetDuringWindow, bool HasBase = false, bool LeftOut = false,
+        DateTime? FirstSampleUtc = null)
     {
         /// <summary>Read share of hit plus read blocks, percent. Null when the window held no block access for this cache.</summary>
         public double? ReadPct => BlksHit + BlksRead > 0 ? BlksRead * 100.0 / (BlksHit + BlksRead) : null;
@@ -593,18 +594,19 @@ SELECT
     CAST(coalesce(SUM(raw_written)  FILTER (WHERE observed AND NOT reset_here), 0) AS bigint),
     CAST(coalesce(SUM(raw_flushes)  FILTER (WHERE observed AND NOT reset_here), 0) AS bigint),
     CAST(coalesce(SUM(raw_truncates) FILTER (WHERE observed AND NOT reset_here), 0) AS bigint),
-    CAST(count(*) AS integer),
+    CAST(count(*) FILTER (WHERE NOT is_base) AS integer),
     coalesce(bool_or(reset_here), false),
     coalesce(bool_or(is_base), false),
-    coalesce(bool_or(interval_sec IS NOT NULL AND NOT observed), false)
+    coalesce(bool_or(interval_sec IS NOT NULL AND NOT observed), false),
+    min(sampled_at)
 FROM counted
 GROUP BY name
 ORDER BY name
 """;
 
-    /// <summary>True when some cache has two samples in its series, the least that yields one interval (#12136, review). One stored sample is a row with zero deltas, which is
+    /// <summary>True when some cache has two rows in its series, the least that yields one interval (#12136, review): its rows in the window plus its base. One stored row is a row with zero deltas, which is
     /// no answer yet, not an "ok" read.</summary>
-    public static bool HasDifferencedSample(IReadOnlyList<PgSlruRow> rows) => rows.Any(r => r.Samples >= 2);
+    public static bool HasDifferencedSample(IReadOnlyList<PgSlruRow> rows) => rows.Any(r => r.Samples + (r.HasBase ? 1 : 0) >= 2);
 
     /// <summary>Whether a successful <c>pg_slru_stats</c> run lies in the window's last gap policy span (#12302). A cache stored only when a counter moves has no row in a quiet window, so the run
     /// log is what says the collector looked. A quiet run proves the counters equal the last stored row up to that run, so the window's head and middle are proven by the next run and
@@ -622,18 +624,25 @@ SELECT EXISTS (
     AND   collection_time >= $3 - $4 * interval '1 second')
 """;
 
-    /// <summary>The <c>slru_status</c> word (#12302). <c>ok</c> when a counter moved. <c>no_change</c> when the collector ran near the window's end, the caches have a base or two
-    /// samples, none moved, and the whole window was observed: no interval of any cache was left out and no cache had a reset, which is a look that found nothing, not a missing
-    /// sample. A window with an interval left out or a reset keeps the answer samples give, <c>ok</c>, because the movement may sit in what the figures leave out.
-    /// <c>no_sample_yet</c> otherwise.</summary>
+    /// <summary>The <c>slru_status</c> word (#12302). <c>ok</c> when a counter moved. <c>no_change</c> when the collector ran near the window's end, the list is not empty, none moved, and the whole window was
+    /// observed: no interval of any cache was left out and no cache had a reset, which is a look that found nothing, not a missing sample. Every listed cache has a stored row, and a successful run
+    /// that stored nothing after it proves the counters equal to it (#12327), so a cache needs no base and no second row. A window with an interval left out or a reset keeps the answer samples give,
+    /// <c>ok</c>, because the movement may sit in what the figures leave out. <c>no_sample_yet</c> otherwise.</summary>
     public static string SlruStatus(IReadOnlyList<PgSlruRow> rows, bool collectorRan)
     {
         ArgumentNullException.ThrowIfNull(rows);
         if (rows.Any(r => r.Moved)) return "ok";
-        var looked = HasDifferencedSample(rows) || rows.Any(r => r.HasBase);
         var wholeWindowObserved = !rows.Any(r => r.LeftOut || r.ResetDuringWindow);
-        if (collectorRan && looked && wholeWindowObserved) return "no_change";
+        if (collectorRan && rows.Count > 0 && wholeWindowObserved) return "no_change";
         return HasDifferencedSample(rows) ? "ok" : "no_sample_yet";
+    }
+
+    /// <summary>The time from which a <c>no_change</c> window is observed (#12327): the latest first-row time among the caches with no base, because the part of the window before a cache's first
+    /// stored row holds nothing for it. Null when every cache has a base, so the whole window is observed.</summary>
+    public static DateTime? SlruObservedFrom(IReadOnlyList<PgSlruRow> rows)
+    {
+        ArgumentNullException.ThrowIfNull(rows);
+        return rows.Where(r => !r.HasBase).Select(r => r.FirstSampleUtc).Max();
     }
 
     public static async Task<bool> GetPgSlruCollectorRanAsync(
@@ -669,7 +678,8 @@ SELECT EXISTS (
             if (reader.IsDBNull(0)) continue;
             rows.Add(new PgSlruRow(
                 reader.GetString(0), reader.GetInt64(1), reader.GetInt64(2), reader.GetInt64(3), reader.GetInt64(4), reader.GetInt64(5), reader.GetInt64(6),
-                reader.GetInt32(7), reader.GetBoolean(8), reader.GetBoolean(9), reader.GetBoolean(10)));
+                reader.GetInt32(7), reader.GetBoolean(8), reader.GetBoolean(9), reader.GetBoolean(10),
+                reader.IsDBNull(11) ? null : DateTime.SpecifyKind(reader.GetDateTime(11), DateTimeKind.Utc)));
         }
 
         return rows;
