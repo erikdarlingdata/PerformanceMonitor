@@ -669,6 +669,23 @@ LIMIT 1";
         int serverId, DateTime startUtc, DateTime endUtc, int limit, CancellationToken cancellationToken = default) =>
         DarlingPgWaitSamplingReader.GetPgWaitSamplingAsync(_dataSource, serverId, startUtc, endUtc, limit, cancellationToken);
 
+    /// <summary>
+    /// #12273: everything the store knows about one queryid in the window, the read the MCP tool <c>get_pg_query_detail</c> answers from. The id is the text
+    /// of a 64-bit integer (a negative 19-digit id included) and is parsed here, never passed through a double. No gate is given, so a part with no row reads
+    /// <c>empty</c> and the window says what was looked for. Throws <see cref="ArgumentException"/> for text that is not an int64.
+    /// </summary>
+    public Task<PerformanceMonitor.Darling.Analysis.PgQueryDetail> GetPgQueryDetailAsync(
+        int serverId, string queryId, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken = default)
+    {
+        if (!PgQueryDetailSections.TryParseQueryId(queryId, out var id))
+        {
+            throw new ArgumentException($"queryid '{queryId}' is not a 64-bit integer.", nameof(queryId));
+        }
+
+        return PerformanceMonitor.Darling.Analysis.PgQueryDetailRead.ReadAsync(
+            _dataSource, serverId, id, null, startUtc, endUtc, PgTrendBucketMinutes(startUtc, endUtc), null, null, cancellationToken);
+    }
+
     /// <summary>Which instrument is feeding this server's sampled waits (#3604) — the collector's own recorded
     /// arm, so the panel note can say whether the grid is the extension's 10 ms profile or the service's
     /// one-second floor. Null when no cycle has recorded one.</summary>
