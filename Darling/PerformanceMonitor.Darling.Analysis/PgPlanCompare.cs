@@ -160,7 +160,7 @@ internal static class PgPlanCompare
 
         for (var i = 0; i < b.Children.Count; i++)
         {
-            if (false)
+            if (!taken[i] && i < 0)
                 Emit(b.Children[i], depth + 1, "added", treeB, rows);
         }
     }
