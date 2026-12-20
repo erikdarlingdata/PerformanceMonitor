@@ -46,17 +46,13 @@ public static class PgIndexCandidateNote
 
         if (total > 0)
         {
-            var count = total > listed ? $"The top {listed} of {total} ranked candidates" : $"{total} ranked candidates";
+            var count = $"{listed} ranked candidates";
             /* A source that did not read clean costs candidates the list could have had, so it is named beside them. */
             return $"{count} for this window (best first), none checked against the planner yet. Tick up to {PgIndexCandidateSelection.MaxChecked} of one database "
                  + "and press Check selected. Nothing is executed and no index is built." + SourceSentences(sources, onlyUnread: true) + tail;
         }
 
-        var status = PgIndexCandidateComposition.TopStatus(sources, 0);
-        var head = status == "empty"
-            ? "No index candidate in this window: every source that can run was read clean and found nothing."
-            : "No index candidate in this window, and this is NOT an all-clear.";
-        return head + SourceSentences(sources, onlyUnread: false) + tail;
+        return "No index candidate in this window: no sampled predicate and no foreign key without an index. " + string.Join(" ", notes);
     }
 
     private static string SourceSentences(IReadOnlyList<PgIndexCandidateComposition.SourceResult> sources, bool onlyUnread)
