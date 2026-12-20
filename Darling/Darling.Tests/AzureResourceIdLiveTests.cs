@@ -17,7 +17,7 @@ namespace Darling.Tests;
 /// <summary>
 /// #12299 (V390): a store at V389 gains <c>config.config_monitored_servers.azure_resource_id</c> and <c>collect.pg_cpu_utilization.memory_percent</c>
 /// from the rung, the rung applies once, and the CHECK refuses a value that is not an ARM id of a flexible server while keeping a blank as NULL.
-/// The test mints its own database through <c>ScratchPostgres</c>.
+/// #1776 own-store: the test mints its own database through <c>ScratchPostgres</c>.
 /// </summary>
 public sealed class AzureResourceIdLiveTests
 {
