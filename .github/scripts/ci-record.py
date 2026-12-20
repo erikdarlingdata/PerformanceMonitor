@@ -76,6 +76,7 @@ import io
 import json
 import os
 import re
+import signal
 import subprocess
 import sys
 import tempfile
@@ -129,6 +130,8 @@ MAX_FORK_DAY_HARD_BYTES = 12 * 1024 * 1024
 MAX_SWEEP_SECONDS = 12 * 60
 MAX_CALL_SECONDS = 180
 MAX_GIT_SECONDS = 120
+# The seconds a `git` call that ran past MAX_GIT_SECONDS is given to end after it is asked to stop, before it is killed (#12250).
+GIT_STOP_SECONDS = 5
 
 _ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 # A job log line is `<UTC time stamp> <text>`, and the shard scripts add a `[darling 6-main] ` tag in front of the runner's own line. That
@@ -543,23 +546,52 @@ def append_lines(data_dir, recs, allowed=None, wrote=None, said=None):
     return len(todo)
 
 
+def stop_git(proc, posix):
+    """Ends the `git` process `proc` that ran past its time and returns once git itself has ended, reading no pipe. With `posix` git leads
+    its own process group: the group gets SIGTERM (so git can remove its lock files), and SIGKILL when git has ended or GIT_STOP_SECONDS
+    have passed, so a helper git started does not outlive the call. Without it (Windows) the process is terminated, and killed when it
+    has not ended GIT_STOP_SECONDS later (#12250)."""
+    if posix:
+        try:
+            os.killpg(proc.pid, signal.SIGTERM)
+        except ProcessLookupError:
+            pass
+        try:
+            proc.wait(timeout=GIT_STOP_SECONDS)
+        except subprocess.TimeoutExpired:
+            pass
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+    else:
+        proc.terminate()
+        try:
+            proc.wait(timeout=GIT_STOP_SECONDS)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+    proc.wait()
+
+
 def git(data_dir, *args, check=True, env=None):
-    """One `git` call in `data_dir`. A call that runs past MAX_GIT_SECONDS is asked to stop (terminate, so git can remove its lock files),
-    killed when it has not stopped 5 seconds later, and raises GitTimeout (#12250)."""
+    """One `git` call in `data_dir`. A call that runs past MAX_GIT_SECONDS is asked to stop and then killed (see stop_git: on POSIX the
+    whole process group, on Windows only the process, which ends without a chance to clean up) and raises GitTimeout. No pipe is read
+    after the timeout, so a process git started that keeps the pipes open cannot make the call last longer (#12250)."""
     e = dict(os.environ)
     e.update(env or {})
     cmd = ["git", "-C", data_dir, "-c", "user.name=github-actions[bot]",
            "-c", "user.email=41898282+github-actions[bot]@users.noreply.github.com", *args]
-    with subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace", env=e) as proc:
+    posix = os.name == "posix"
+    with subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace", env=e,
+                          start_new_session=posix) as proc:
         try:
             out, err = proc.communicate(timeout=MAX_GIT_SECONDS)
         except subprocess.TimeoutExpired:
-            proc.terminate()
-            try:
-                proc.communicate(timeout=5)
-            except subprocess.TimeoutExpired:
-                proc.kill()
-                proc.communicate()
+            stop_git(proc, posix)
+            if not posix:
+                # On Windows a thread of `communicate` still reads each pipe, and closing a pipe waits for that read, which lasts as long
+                # as a helper of git holds the other end. The threads keep the pipes until the helper ends.
+                proc.stdout = proc.stderr = None
             raise GitTimeout("git " + " ".join(args[:2]) + " ran longer than %d seconds" % MAX_GIT_SECONDS) from None
     p = subprocess.CompletedProcess(cmd, proc.returncode, out, err)
     if check and p.returncode != 0:
@@ -842,7 +874,7 @@ def classes_record(api, repo, run, ended=None):
     such an artifact are read), those that cannot be read, and the artifacts not yet read when the sweep's time ends inside the run.
     That partial line is written only when the sweep's time ended it (an OutOfBudget with `time_stop`: not the quota reserve and not a
     rate-limit answer), after at least one download of the run, and the caller gave a list `ended` (the error is appended to it), which
-    the caller does for the first run of a group, the run that had the whole pass's time. Its `classes_ran` lacks the classes of the
+    the caller does for the first run of a group, the run that had the time left to the pass. Its `classes_ran` lacks the classes of the
     unread artifacts, so the line has "truncated": true. In every other case OutOfBudget is raised and nothing is written for the run,
     so a later sweep reads it again (#12250). The line of a fork run carries "fork": true."""
     attempt = int(run["run_attempt"])

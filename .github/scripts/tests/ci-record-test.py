@@ -11,6 +11,7 @@ import io
 import json
 import os
 import re
+import select
 import subprocess
 import sys
 import tempfile
@@ -2382,31 +2383,47 @@ check("time limit: an Api whose clock is at or past its deadline raises OutOfBud
 check("time limit: a call that starts before the deadline is made", before_deadline, (b"ok", 1))
 
 
+unbounded_reads = []
+
+
 class CutPopen(real_popen):
     """A child process whose `communicate` is given at most `cut` seconds when `cut` is set (a `git` call's time limit is the timeout of
-    its `communicate`), and whose `communicate` with no time limit calls `release`."""
+    its `communicate`). With `ready` set its first character of stdout, which the child writes once it is set up, is read before that
+    time starts. A `communicate` with no time limit reads the pipes to their end whatever holds them: it is recorded in `unbounded_reads`
+    (a failure of the check that reads them) and calls `release`, so a held child does not make the test run wait for ever."""
     cut = None
     release = None
+    ready = False
 
     def communicate(self, input=None, timeout=None):
         if timeout is None:
+            unbounded_reads.append(self.args)
             if self.release:
                 self.release()
-        elif self.cut:
-            timeout = min(timeout, self.cut)
+        else:
+            if self.ready:
+                self.ready = False
+                self.stdout.read(1)
+            if self.cut:
+                timeout = min(timeout, self.cut)
         return super().communicate(input, timeout)
 
 
-def hung(call, seconds=("MAX_CALL_SECONDS", 1), only=lambda args: True, first_only=False, cut=None):
+def hung(call, seconds=("MAX_CALL_SECONDS", 1), only=lambda args: True, first_only=False, cut=None, program=None, pass_fds=(), ready=False,
+         after=None):
     """(what `call` raised or gave, whether each child process it started had ended when `call` returned, whether a child got to the end
-    of its program) with the time limit `seconds` (a constant's name and value) set small. Each child that stands in for a call `only`
-    accepts (the first such call when `first_only`; with `cut` its time limit is that many seconds) blocks on a pipe this function holds
-    open until the end, so a child the script does not stop is still running when `call` returns, and is released here. A call that has
-    no time limit is not held: its child is released at once, so a script without a limit fails a check and does not wait for ever. A
-    `subprocess.run` call's limit is its `timeout`, and a `Popen` call's is the `timeout` of its `communicate`."""
+    of its program, how many `communicate` calls without a time limit there were, what `after` gave) with the time limit `seconds` (a
+    constant's name and value) set small. Each child that stands in for a call `only` accepts (the first such call when `first_only`; with
+    `cut` its time limit is that many seconds) runs `program` (a function of the path of its marker file, which the program creates at
+    its end) or by default blocks on a pipe this function holds open until the end, so a child the script does not stop is still running
+    when `call` returns, and is released here. `pass_fds` stay open in the child, and `ready` makes `communicate` wait for the child's
+    first character of stdout. `after(marker)` runs when `call` has returned, before the release. A call that has no time limit is not
+    held: its child is released at once, so a script without a limit fails a check and does not wait for ever. A `subprocess.run` call's
+    limit is its `timeout`, and a `Popen` call's is the `timeout` of its `communicate`."""
     procs = []
     gate_r, gate_w = os.pipe()
     released = []
+    del unbounded_reads[:]
 
     def release():
         if not released:
@@ -2415,13 +2432,13 @@ def hung(call, seconds=("MAX_CALL_SECONDS", 1), only=lambda args: True, first_on
 
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as marker_dir:
         marker = os.path.join(marker_dir, "finished")
-        program = "import sys\nsys.stdin.buffer.read(1)\nopen(%r, 'w').close()" % marker
+        text = program(marker) if program else "import sys\nsys.stdin.buffer.read(1)\nopen(%r, 'w').close()" % marker
 
         def start(args, *a, **kw):
             if not only(args) or (first_only and procs):
                 return real_popen(args, *a, **kw)
-            procs.append(CutPopen([sys.executable, "-I", "-c", program] + list(args)[1:], *a, stdin=gate_r, **kw))
-            procs[-1].cut, procs[-1].release = cut, release
+            procs.append(CutPopen([sys.executable, "-I", "-c", text] + list(args)[1:], *a, stdin=gate_r, pass_fds=pass_fds, **kw))
+            procs[-1].cut, procs[-1].release, procs[-1].ready = cut, release, ready
             return procs[-1]
 
         def run(args, *a, **kw):
@@ -2440,6 +2457,8 @@ def hung(call, seconds=("MAX_CALL_SECONDS", 1), only=lambda args: True, first_on
                 except Exception as e:
                     result = e
             ended = [p.poll() is not None for p in procs]
+            extra = after(marker) if after else None
+            unbounded = len(unbounded_reads)
         finally:
             subprocess.Popen, subprocess.run = real_popen, real_run
             release()
@@ -2450,7 +2469,7 @@ def hung(call, seconds=("MAX_CALL_SECONDS", 1), only=lambda args: True, first_on
                     p.kill()
                     p.wait()
             os.close(gate_r)
-        return result, ended, os.path.exists(marker)
+        return result, ended, os.path.exists(marker), unbounded, extra
 
 
 def child_api():
@@ -2466,7 +2485,7 @@ limit_call = hung(lambda: child_api().raw("repos/o/r/actions/jobs/1/logs", limit
 check("time limit: a gh call with a byte limit that runs past MAX_CALL_SECONDS is stopped and raises OutOfBudget, and its child has ended",
       (isinstance(limit_call[0], cr.OutOfBudget), limit_call[1], limit_call[2]), (True, [True], False))
 reserve_call = hung(lambda: cr.Api(10).check_reserve())
-check("time limit: a rate limit read that runs past MAX_CALL_SECONDS changes nothing, and its child has ended", reserve_call, (None, [True], False))
+check("time limit: a rate limit read that runs past MAX_CALL_SECONDS changes nothing, and its child has ended", reserve_call[:3], (None, [True], False))
 
 
 # One `gh` call, and the rate limit read before it, run for at most the smaller of MAX_CALL_SECONDS and the time left to the sweep's
@@ -2552,6 +2571,98 @@ for tries, label in ((2, "the next try sends the lines"), (1, "the publish fails
         check("time limit: a git push that runs past MAX_GIT_SECONDS is stopped and counts as a failed try, %s" % label,
               tried(lambda: (held[0] if tries == 2 else type(held[0]).__name__, held[1], held[2], remote_lines(git_remote, "2026-12-09"))),
               (1, [True], False, [1]) if tries == 2 else ("RuntimeError", [True], False, None))
+
+# A process git starts can keep git's pipes open after git itself is gone (its network helper, for one). A `git` call that ran past its time
+# must not read a pipe to its end afterwards, or the call lasts as long as that process (#12250). The stand-in for git starts a second
+# process that holds the pipes it inherited, blocked on the pipe `hung` holds, and writes `r` to its stdout once it is set up. `probe_w`
+# stays open in both processes (POSIX), so the end of file of `probe_r` says every one of them has ended.
+POSIX = os.name == "posix"
+
+
+def git_with_helper(leader_ignores_term, helper_ignores_term, helper_apart, wait_for_end):
+    """(the exception `git` raised, whether its process ended, how many pipe reads had no time limit, (the helper has not reached the end
+    of its program, the helper still holds the probe pipe or None off POSIX), whether the helper ended once released or None off POSIX)
+    for a `git` call whose stand-in starts a helper. `helper_apart` puts the helper in a session of its own, outside git's process group.
+    The helper is released after `git` returned; `wait_for_end` is how long the first look at the probe waits for its end of file."""
+    probe_r, probe_w = os.pipe() if POSIX else (None, None)
+    helper = ["import signal, sys", "signal.signal(signal.SIGTERM, signal.SIG_IGN)" if helper_ignores_term else "",
+              "sys.stdout.write('r')", "sys.stdout.flush()", "sys.stdin.buffer.read(1)"]
+
+    def program(marker):
+        helper_text = "\n".join(helper + ["open(%r, 'w').close()" % (marker + "-helper")])
+        # The helper is given the standard handles by name: on Windows a child started with none given inherits no handle of its parent.
+        # Only the helper reads the pipe `hung` holds: on Windows the start of a process that shares a pipe with a reader waits for the read.
+        return "\n".join(["import signal, subprocess, sys, threading", "signal.signal(signal.SIGTERM, signal.SIG_IGN)" if leader_ignores_term else "",
+                          "subprocess.Popen([sys.executable, '-I', '-c', %r], stdin=sys.stdin, stdout=sys.stdout, stderr=sys.stderr, "
+                          "start_new_session=%r%s)" % (helper_text, helper_apart and POSIX, ", pass_fds=(%d,)" % probe_w if POSIX else ""),
+                          "threading.Event().wait()"])
+
+    def after(marker):
+        open_probe = None
+        if POSIX:
+            os.close(probe_w)
+            open_probe = not select.select([probe_r], [], [], wait_for_end)[0]
+        return not os.path.exists(marker + "-helper"), open_probe
+
+    def git_call():
+        with lowered("GIT_STOP_SECONDS", 1):
+            return cr.git(tempfile.gettempdir(), "status")
+
+    got = hung(git_call, ("MAX_GIT_SECONDS", 20), lambda args: args[0] == "git", first_only=True, cut=1, program=program,
+               pass_fds=(probe_w,) if POSIX else (), ready=True, after=after)
+    helper_ended = None
+    if POSIX:
+        helper_ended = bool(select.select([probe_r], [], [], 30)[0]) and os.read(probe_r, 1) == b""
+        os.close(probe_r)
+    return type(got[0]).__name__, got[1], got[3], got[4], helper_ended
+
+
+# The helper is outside git's process group (a session of its own) and holds the pipes: `git` returns, and the helper is still there.
+check("time limit: a git call that runs past MAX_GIT_SECONDS returns while a process git started still holds its pipes, and reads no pipe to its end",
+      tried(lambda: git_with_helper(False, False, True, 0)),
+      ("GitTimeout", [True], 0, (True, True if POSIX else None), True if POSIX else None))
+
+if POSIX:
+    # git ignores SIGTERM and so does its helper in the same process group: the group is killed once git has had GIT_STOP_SECONDS to end.
+    check("time limit: a git call that ignores the request to stop is killed with its process group",
+          tried(lambda: git_with_helper(True, True, False, 10)), ("GitTimeout", [True], 0, (True, False), True))
+    # git ends at SIGTERM and its helper in the group does not: the kill of the group is sent although git has ended.
+    check("time limit: a helper in git's process group that outlives git's end at the request to stop is killed",
+          tried(lambda: git_with_helper(False, True, False, 10)), ("GitTimeout", [True], 0, (True, False), True))
+
+
+class StubbornGit:
+    """A `git` process that records the calls made to end it; its waits with a time limit time out until it is killed, unless it `ends`
+    at `terminate`."""
+
+    def __init__(self, ends):
+        self.calls, self.ends = [], ends
+
+    def terminate(self):
+        self.calls.append("terminate")
+
+    def kill(self):
+        self.calls.append("kill")
+
+    def wait(self, timeout=None):
+        self.calls.append("wait" if timeout is None else "wait(%s)" % timeout)
+        if timeout is not None and not self.ends and "kill" not in self.calls:
+            raise subprocess.TimeoutExpired("git", timeout)
+        return 0
+
+
+# Without a process group (Windows) a `git` call is terminated, and killed when it has not ended: TerminateProcess ends a real child, so
+# the kill is reached here through a stand-in that does not end, on every platform.
+def stopped_calls(ends):
+    stuck = StubbornGit(ends)
+    with lowered("GIT_STOP_SECONDS", 3):
+        cr.stop_git(stuck, False)
+    return stuck.calls
+
+
+check("time limit: a git process without a process group is terminated, and killed when it has not ended after GIT_STOP_SECONDS",
+      (tried(lambda: stopped_calls(False)), tried(lambda: stopped_calls(True))),
+      (["terminate", "wait(3)", "kill", "wait"], ["terminate", "wait(3)", "wait"]))
 
 if failures:
     print(f"{len(failures)} check(s) failed:")
