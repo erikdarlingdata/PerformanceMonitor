@@ -3044,7 +3044,7 @@ public sealed partial class DarlingWorker
 
                 var gated = PgGatedFindings(
                     _pgGateMemory, stampKey + "|", PostgresAlertEvaluator.EvaluateReplicationLag(read), advance,
-                    StandbyStalledFinding.PersistSamples, AlertEngine.CpuClearSamples);
+                    1, 1);
                 return new PgStandingRead(read.Status, read.NewestSampleUtc, gated);
             },
             cancellationToken);
