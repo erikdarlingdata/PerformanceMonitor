@@ -277,6 +277,7 @@ public sealed class DarlingMcpServedToolsPerPolicyTests
         "get_pg_extensions 11111 FanOut server_name",
         "get_pg_host_stats 11111 FanOut server_name",
         "get_pg_index_bloat 11111 FanOut server_name",
+        "get_pg_index_candidates 11111 FanOut server_name",
         "get_pg_index_gaps 11111 FanOut server_name",
         "get_pg_index_usage 11111 FanOut server_name",
         "get_pg_instance_events 11111 FanOut server_name",
