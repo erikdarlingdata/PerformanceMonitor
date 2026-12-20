@@ -254,7 +254,7 @@ by_event AS (
         /* #7428: only the service sampler's backend_count is a count of one collection's backends (sampled_ms is set
            on its rows). The extension's is the distinct pids in the module's cumulative profile, which only rises until a
            reset, so a peak of it would put 'seen waiting in one collection' on a figure that is not that. NULL there.
-           #12269: only a row with a previous reading adds samples (the window's first collection and a series with no base add none), so only those rows are in the peak. */
+           #12269: only a row with a previous reading adds samples, so only those rows are in the peak. */
         MAX(backend_count) FILTER (WHERE sampled_ms IS NOT NULL AND delta_samples IS NOT NULL) AS peak_backends,
         CAST(count(*) FILTER (WHERE reset_here) AS integer)                 AS reset_count
     FROM deltas
