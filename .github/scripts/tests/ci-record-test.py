@@ -4,6 +4,7 @@
 No check talks to GitHub: the API is a stub and the `ci-data` remote is a bare repository in a temp folder. The failed-test log lines are
 copied from the failed job of run 48199067436 (the shard scripts tag each runner line with `[darling 6-main] ` after the time stamp)."""
 import argparse
+import contextlib
 import importlib.util
 import io
 import json
@@ -275,10 +276,63 @@ def mk(run_id, attempt=1, created="2026-12-09T00:00:00Z"):
     return {"run_id": run_id, "attempt": attempt, "created_at": created, "conclusion": "success"}
 
 
-def remote_lines(remote, month):
-    out = sh("git", "-C", remote, "show", "ci-data:runs/%s.jsonl" % month)
-    return [json.loads(x)["run_id"] for x in out.splitlines()]
+def remote_lines(remote, name):
+    """The run ids in `runs/<name>.jsonl` (a day `YYYY-MM-DD`, or a month `YYYY-MM`) on the remote's ci-data, or None when the branch
+    has no such file."""
+    p = subprocess.run(["git", "-C", remote, "show", "ci-data:runs/%s.jsonl" % name], capture_output=True, text=True, encoding="utf-8")
+    return [json.loads(x)["run_id"] for x in p.stdout.splitlines()] if p.returncode == 0 else None
 
+
+def remote_all_lines(remote):
+    """Every line of every file under runs/ on the remote's ci-data."""
+    names = sh("git", "-C", remote, "ls-tree", "--name-only", "ci-data", "runs/").splitlines()
+    return [json.loads(x) for n in names for x in sh("git", "-C", remote, "show", "ci-data:" + n).splitlines()]
+
+
+# -- one file per day (#12232) ---------------------------------------------------------------------------------------------------------
+# GitHub refuses a file over 100 MB, which December's month file reached. A record goes to the file of the day it was created, and a
+# month file already on the branch counts for the keys it holds and is never written.
+
+
+def ids_in(path):
+    """The run ids of a JSON lines file, or None when it does not exist."""
+    if not os.path.exists(path):
+        return None
+    with open(path, encoding="utf-8") as f:
+        return [json.loads(x)["run_id"] for x in f if x.strip()]
+
+
+def write_lines(path, recs):
+    with open(path, "w", encoding="utf-8", newline="\n") as f:
+        for r in recs:
+            f.write(json.dumps(r, separators=(",", ":")) + "\n")
+
+
+with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+    runs_dir = os.path.join(tmp, "runs")
+    os.makedirs(runs_dir)
+    month_file = os.path.join(runs_dir, "2026-12.jsonl")
+    write_lines(month_file, [mk(1, created="2026-12-05T00:00:00Z")])
+    with open(month_file, "rb") as f:
+        month_before = f.read()
+    written = cr.append_lines(tmp, [mk(2, created="2026-12-09T23:59:59Z"), mk(3, created="2026-12-10T00:00:00Z"), mk(4, created="2026-12-09T00:00:00Z")])
+    check("day files: records land in the file of the day they were created",
+          (written, ids_in(os.path.join(runs_dir, "2026-12-09.jsonl")), ids_in(os.path.join(runs_dir, "2026-12-10.jsonl"))), (3, [2, 4], [3]))
+    with open(month_file, "rb") as f:
+        check("day files: a month file on the branch is left as it is", f.read(), month_before)
+
+with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+    runs_dir = os.path.join(tmp, "runs")
+    os.makedirs(runs_dir)
+    classes = {"kind": "classes", "run_id": 1, "attempt": 1, "created_at": "2026-12-09T08:00:00Z", "classes_ran": None, "skipped_artifacts": 0}
+    write_lines(os.path.join(runs_dir, "2026-12.jsonl"), [mk(1, created="2026-12-05T00:00:00Z"), dict(classes, created_at="2026-12-05T00:00:00Z")])
+    written = cr.append_lines(tmp, [mk(1, created="2026-12-09T00:00:00Z"), classes, mk(1, attempt=2), mk(1, attempt=2)])
+    keys = []
+    for fn in sorted(os.listdir(runs_dir)):
+        with open(os.path.join(runs_dir, fn), encoding="utf-8") as f:
+            keys += [cr.run_key(json.loads(x)) for x in f]
+    check("day files: a key in a month file is not written again, and a key twice in one call is written once",
+          (written, sorted(keys)), (1, [("classes", 1, 1), ("run", 1, 1), ("run", 1, 2)]))
 
 with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
     remote = os.path.join(tmp, "remote.git")
@@ -287,7 +341,7 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
 
     # The branch is missing: the first sweep creates it, with a README and the month's file.
     check("publish: a missing branch is created", (cr.sync(work, remote), cr.publish(work, remote, [mk(1), mk(2, created="2026-11-30T23:00:00Z")])), (False, 2))
-    check("publish: the lines land in their creation month's file", (remote_lines(remote, "2026-12"), remote_lines(remote, "2026-11")), ([1], [2]))
+    check("publish: the lines land in their creation day's file", (remote_lines(remote, "2026-12-09"), remote_lines(remote, "2026-11-30")), ([1], [2]))
     check("publish: the README is on the branch", "CI data" in sh("git", "-C", remote, "show", "ci-data:README.md"), True)
 
     # A second sweep over the same runs writes nothing and makes no commit.
@@ -313,7 +367,7 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
 
     n = cr.publish(work3, remote, [mk(4), mk(5)], before_push=other_sweep_wins)
     check("publish race: the loser writes only what the winner did not", n, 1)
-    check("publish race: every run is on the branch once", sorted(remote_lines(remote, "2026-12")), [1, 1, 3, 4, 5])
+    check("publish race: every run is on the branch once", sorted(remote_lines(remote, "2026-12-09") or []), [1, 1, 3, 4, 5])
     log = sh("git", "-C", remote, "log", "--format=%s", "ci-data")
     check("publish race: history is linear and keeps the winner's commit", ("Record 2 runs (3 to 4)" in log, "Record 1 runs (4 to 5)" in log), (True, True))
 
@@ -331,6 +385,51 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
         check("publish: a push that loses every try raises", "no error", "an error")
     except RuntimeError:
         pass
+
+# The month print: the month file when the branch has one, then every day file of the month in name order, and no other month's.
+
+
+def seed_month_file(work, month, run_ids):
+    os.makedirs(os.path.join(work, "runs"), exist_ok=True)
+    write_lines(os.path.join(work, "runs", month + ".jsonl"), [mk(i, created=month + "-05T00:00:00Z") for i in run_ids])
+
+
+def month_print(reader, month):
+    """cmd_read's exit code, the run ids it prints and what it says on stderr, run inside the clone `reader` (its `origin` is the remote)."""
+    out, err, prev = io.StringIO(), io.StringIO(), os.getcwd()
+    os.chdir(reader)
+    try:
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = cr.cmd_read(argparse.Namespace(month=month, remote="origin"))
+    finally:
+        os.chdir(prev)
+    return code, [json.loads(x)["run_id"] for x in out.getvalue().splitlines()], err.getvalue()
+
+
+with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+    remote = os.path.join(tmp, "remote.git")
+    sh("git", "init", "-q", "--bare", remote)
+    work = os.path.join(tmp, "w")
+    cr.sync(work, remote)
+    seed_month_file(work, "2026-12", [1, 2])
+    seed_month_file(work, "2026-11", [3])
+    cr.git(work, "add", "runs")
+    cr.git(work, "commit", "-q", "-m", "Month files")
+    cr.git(work, "push", "-q", "origin", "HEAD:refs/heads/ci-data")
+    # The sweep after the month files are on the branch: what the branch lacks goes to day files, and a run it has is not written again.
+    n = cr.publish(work, remote, [mk(10, created="2026-12-20T05:00:00Z"), mk(11, created="2026-12-20T06:00:00Z"), mk(12, created="2026-12-21T01:00:00Z"),
+                                  mk(13, created="2026-11-30T01:00:00Z"), mk(14, created="2027-01-01T00:00:00Z"), mk(1, created="2026-12-05T00:00:00Z")])
+    check("day files: a sweep over a branch with month files writes only the runs it lacks", n, 5)
+    check("day files: the new runs are in their days' files and the month files are as they were",
+          [remote_lines(remote, d) for d in ("2026-12-20", "2026-12-21", "2026-12", "2026-11")], [[10, 11], [12], [1, 2], [3]])
+    reader = os.path.join(tmp, "reader")
+    sh("git", "init", "-q", reader)
+    sh("git", "-C", reader, "remote", "add", "origin", remote)
+    check("month print: the month file, then the day files of that month, and no other month's", month_print(reader, "2026-12")[:2], (0, [1, 2, 10, 11, 12]))
+    check("month print: another month", month_print(reader, "2026-11")[:2], (0, [3, 13]))
+    check("month print: a month with day files and no month file", month_print(reader, "2027-01")[:2], (0, [14]))
+    code, ids, err = month_print(reader, "2026-10")
+    check("month print: a month the branch holds nothing of prints nothing, says so and fails", (code, ids, "2026-10" in err), (1, [], True))
 
 # -- the rate-limit reserve for the other workflows (#11106) ---------------------------------------------------------------------------
 # GITHUB_TOKEN's hourly quota is shared by every workflow in the repository. A sweep reads `gh api rate_limit` (free) before its first
@@ -415,8 +514,7 @@ def sweep(tmp, name, rate_answers, runs=None, days=2, budget=500, fail_path=None
         cr.time.sleep = real_sleep
     if rc is not None:
         rc.append(code)
-    lines = [json.loads(x) for x in sh("git", "-C", remote, "show", "ci-data:runs/2026-12.jsonl").splitlines()]
-    return sorted(x["run_id"] for x in lines if x.get("kind") != "classes"), api_calls, rate_reads
+    return sorted(x["run_id"] for x in remote_all_lines(remote) if x.get("kind") != "classes"), api_calls, rate_reads
 
 
 with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
