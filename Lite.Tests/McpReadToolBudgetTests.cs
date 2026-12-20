@@ -373,6 +373,387 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)",
             $"get_collection_health's worst case answered {bytes:N0} B, over 75% of the {McpResponseBudget.DefaultBytes:N0} B budget (#5748). " + breakdown);
     }
 
+    /// <summary>#12204: a made-up error text longer than the 500-character preview, so a failing row is as wide as a partial row gets.</summary>
+    private static readonly string LongFailedRunText = string.Concat(Enumerable.Repeat("a made up failure sentence with plain words ", 14));
+
+    /// <summary>
+    /// #12204: every SQL Server collector, by need. The collector that sorts first is healthy and compacts. The collector that sorts last and
+    /// every other collector but four hold failing runs with <paramref name="failedText"/> (three of them also a denied run, and all of them a
+    /// did-not-look note on the seven longest names), and those four only carry the did-not-look note. Returns the names of each group.
+    /// </summary>
+    private async Task<(HashSet<string> Failing, HashSet<string> NeedsLook, HashSet<string> Healthy)> SeedByNeedAsync(string failedText)
+    {
+        var now = TruncateToSeconds(DateTime.UtcNow.AddMinutes(-1));
+        var ordered = CollectorCatalog.All
+            .Where(d => d.TargetEngine == CollectorTargetEngine.SqlServer)
+            .Select(d => d.Name)
+            .OrderBy(n => n, StringComparer.Ordinal)
+            .ToArray();
+        var healthy = ordered[0];
+        var failingLast = ordered[^1];
+        var others = ordered.Skip(1).SkipLast(1).OrderByDescending(n => n.Length).ThenBy(n => n, StringComparer.Ordinal).ToArray();
+
+        var seedConn = await SeedConnectionAsync();
+        using var batch = new SeedBatch(_duckDb, seedConn);
+        var failing = new HashSet<string>(StringComparer.Ordinal) { failingLast };
+        var needsLook = new HashSet<string>(StringComparer.Ordinal);
+        for (var rank = 0; rank < others.Length; rank++)
+        {
+            var didNotLook = rank < DidNotLookCollectors;
+            var canFail = !didNotLook || rank < DidNotLookCollectorsWithAFailedRun;
+            (canFail ? failing : needsLook).Add(others[rank]);
+            await SeedRunsAsync(others[rank], didNotLook, canFail, failedText, now);
+        }
+
+        await SeedRunsAsync(failingLast, didNotLook: false, canFail: true, failedText, now);
+        for (var i = 0; i < 6; i++)
+            await InsertCollectionLogRunAsync(healthy, Naive(now.AddHours(-i * 24 - 1)), "SUCCESS", 100.0 + i * 15, null, 50 + i * 5);
+
+        batch.Commit();
+        return (failing, needsLook, new HashSet<string>(StringComparer.Ordinal) { healthy });
+    }
+
+    /// <summary>The worst-case seed of one collector (#5748, #12167): ten runs five minutes apart, an ERROR run on the first and the seventh unless the collector only did not look.</summary>
+    private async Task SeedRunsAsync(string collector, bool didNotLook, bool canFail, string failedText, DateTime now)
+    {
+        for (var s = 0; s < CollectionLogSamplesPerCollector; s++)
+        {
+            var failed = canFail && s % 6 == 0 && !(didNotLook && s == 0);
+            var denied = didNotLook && canFail && s == 7;
+            await InsertCollectionLogRunAsync(collector, Naive(now.AddMinutes(-5 * s)), failed ? "ERROR" : denied ? "PERMISSIONS" : "SUCCESS", 100.0 + s,
+                failed ? failedText : denied ? DeniedRunText : didNotLook ? DidNotLookNote : null,
+                failed || denied ? null : didNotLook ? 0 : 50 + s);
+        }
+    }
+
+    private Task InsertCollectionLogRunAsync(string collector, DateTime time, string status, double durationMs, string? error, int? rows) =>
+        ExecAsync(
+            @"INSERT INTO collection_log
+    (log_id, server_id, server_name, collector_name, collection_time,
+     duration_ms, status, error_message, rows_collected, sql_duration_ms, duckdb_duration_ms)
+VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)",
+            _nextId--, _serverId, ServerName, collector, time, durationMs, status, error, rows, 80.0, 20.0);
+
+    /// <summary>
+    /// #12204: a reply over the budget keeps the rows that need a look and names the rows it leaves off. Every collector but one holds failing
+    /// runs with a long error text, so the reply is over 32,768 B and is cut. The collector that sorts first is healthy and the one that sorts
+    /// last is failing. The reply stays inside the budget, says it was cut, counts and names every row once, and leaves a healthy row off before
+    /// any row that needs a look.
+    /// </summary>
+    [Fact]
+    public async Task CollectionHealthOverTheBudget_KeepsTheRowsThatNeedALook_AndNamesTheRowsLeftOff()
+    {
+        var (failing, needsLook, healthy) = await SeedByNeedAsync(LongFailedRunText);
+
+        var json = await McpHealthTools.GetCollectionHealth(_dataService, _serverManager);
+        var bytes = Encoding.UTF8.GetByteCount(json);
+        TestContext.Current.TestOutputHelper?.WriteLine($"over-budget get_collection_health: {bytes:N0} bytes, budget {McpResponseBudget.DefaultBytes:N0}.");
+        Assert.True(bytes <= McpResponseBudget.DefaultBytes, $"a cut reply is {bytes:N0} bytes, over the {McpResponseBudget.DefaultBytes:N0}-byte budget.");
+
+        using var doc = JsonDocument.Parse(json);
+        var root = doc.RootElement;
+        Assert.True(root.GetProperty("truncated").GetBoolean(), "the seeded store is over the budget, so the reply must say it was cut.");
+
+        var kept = root.GetProperty("collectors").EnumerateArray().Select(r => r.GetProperty("collector").GetString()!).ToArray();
+        var omitted = root.GetProperty("collectors_omitted").EnumerateArray().Select(n => n.GetString()!).ToArray();
+        TestContext.Current.TestOutputHelper?.WriteLine($"kept {kept.Length}, left off {omitted.Length}, total {root.GetProperty("collectors_total").GetInt32()}.");
+
+        Assert.NotEmpty(omitted);
+        Assert.Equal(kept.Length, root.GetProperty("collectors_returned").GetInt32());
+        Assert.Equal(root.GetProperty("collectors_total").GetInt32(), root.GetProperty("collectors_returned").GetInt32() + omitted.Length);
+        Assert.Equal(failing.Count + needsLook.Count + healthy.Count, kept.Length + omitted.Length);
+        Assert.Empty(kept.Intersect(omitted, StringComparer.Ordinal));
+        Assert.Equal(omitted.Length, omitted.Distinct(StringComparer.Ordinal).Count());
+        Assert.Equal(JsonValueKind.String, root.GetProperty("size_note").ValueKind);
+
+        /* The healthy row that sorts first goes before every row that needs a look. A row with a failing run is left off only once every row
+           that does not fail is gone, and a row that needs a look only once every healthy row is gone. */
+        Assert.Contains(healthy.Single(), omitted);
+        Assert.DoesNotContain(kept, n => healthy.Contains(n));
+        Assert.True(!omitted.Any(failing.Contains) || kept.All(failing.Contains),
+            "a row with a failing run is left off while a row that does not fail is kept.");
+        Assert.True(!omitted.Any(needsLook.Contains) || !kept.Any(healthy.Contains),
+            "a row that needs a look is left off while a healthy row is kept.");
+    }
+
+    /// <summary>
+    /// #12204: a full_detail reply is over the budget on any store this width, and its cut uses the same need, read from each row's state: the
+    /// rows that need a look stay and only healthy rows are left off, though they sort first and last and the rows that need a look sort in between.
+    /// </summary>
+    [Fact]
+    public async Task CollectionHealthFullDetailOverTheBudget_LeavesOffOnlyHealthyRows_AndNamesThem()
+    {
+        var now = TruncateToSeconds(DateTime.UtcNow.AddMinutes(-1));
+        var sqlServerCollectors = CollectorCatalog.All
+            .Where(d => d.TargetEngine == CollectorTargetEngine.SqlServer)
+            .Select(d => d.Name)
+            .ToArray();
+
+        /* Four collectors that need a look and that sort in the middle and late: a failing band, a denial a later success did not clear,
+           a missing session and a zero-row snapshot that is not an event collector. Every other collector is healthy and compacts. */
+        var needsLook = new[] { "wait_stats", "query_store_health", "plan_cache_stats", "database_scoped_config" };
+        Assert.All(needsLook, name => Assert.Contains(name, sqlServerCollectors));
+
+        var seedConn = await SeedConnectionAsync();
+        using (var batch = new SeedBatch(_duckDb, seedConn))
+        {
+            foreach (var name in sqlServerCollectors)
+            {
+                switch (name)
+                {
+                    case "wait_stats":
+                        for (var i = 0; i < 5; i++)
+                            await InsertCollectionLogRunAsync(name, Naive(now.AddHours(-i * 6)), "ERROR", 120, FailedRunText, null);
+                        break;
+
+                    case "query_store_health":
+                        await InsertCollectionLogRunAsync(name, Naive(now.AddDays(-6)), "PERMISSIONS", 50, DeniedRunText, null);
+                        for (var i = 0; i < 4; i++)
+                            await InsertCollectionLogRunAsync(name, Naive(now.AddHours(-i * 12)), "SUCCESS", 60, null, 12);
+                        break;
+
+                    case "plan_cache_stats":
+                        for (var i = 0; i < 2; i++)
+                            await InsertCollectionLogRunAsync(name, Naive(now.AddDays(-1).AddHours(-i)), "SESSION_MISSING", 40, null, null);
+                        for (var i = 0; i < 6; i++)
+                            await InsertCollectionLogRunAsync(name, Naive(now.AddHours(-i * 24 - 1)), "SUCCESS", 100 + i * 15, null, 50 + i * 5);
+                        break;
+
+                    case "database_scoped_config":
+                        for (var i = 0; i < 8; i++)
+                            await InsertCollectionLogRunAsync(name, Naive(now.AddHours(-i * 18)), "SUCCESS", 30, null, 0);
+                        break;
+
+                    default:
+                        for (var i = 0; i < 6; i++)
+                            await InsertCollectionLogRunAsync(name, Naive(now.AddHours(-i * 24 - 1)), "SUCCESS", 100 + i * 15, null, 50 + i * 5);
+                        break;
+                }
+            }
+
+            batch.Commit();
+        }
+
+        var json = await McpHealthTools.GetCollectionHealth(_dataService, _serverManager, full_detail: true);
+        var bytes = Encoding.UTF8.GetByteCount(json);
+        TestContext.Current.TestOutputHelper?.WriteLine($"over-budget full_detail get_collection_health: {bytes:N0} bytes, budget {McpResponseBudget.DefaultBytes:N0}.");
+        Assert.True(bytes <= McpResponseBudget.DefaultBytes, $"a cut reply is {bytes:N0} bytes, over the {McpResponseBudget.DefaultBytes:N0}-byte budget.");
+
+        using var doc = JsonDocument.Parse(json);
+        var root = doc.RootElement;
+        Assert.True(root.GetProperty("truncated").GetBoolean(), "full_detail on this store is over the budget, so the reply must say it was cut.");
+        var kept = root.GetProperty("collectors").EnumerateArray().Select(r => r.GetProperty("collector").GetString()!).ToArray();
+        var omitted = root.GetProperty("collectors_omitted").EnumerateArray().Select(n => n.GetString()!).ToArray();
+
+        Assert.NotEmpty(omitted);
+        Assert.Equal(kept.Length, root.GetProperty("collectors_returned").GetInt32());
+        Assert.Equal(sqlServerCollectors.Length, kept.Length + omitted.Length);
+        Assert.Empty(kept.Intersect(omitted, StringComparer.Ordinal));
+        Assert.All(needsLook, name => Assert.Contains(name, kept));
+        Assert.Empty(omitted.Intersect(needsLook, StringComparer.Ordinal));
+    }
+
+    /// <summary>
+    /// #12204: a reply that fits carries no <c>collectors_omitted</c>, says it was not cut, and lists its rows in collector-name order, the
+    /// order the store reads them in, with the healthy row that sorts first in its place at the head.
+    /// </summary>
+    [Fact]
+    public async Task CollectionHealthThatFits_HasNoOmittedNames_AndKeepsNameOrder()
+    {
+        var (failing, needsLook, healthy) = await SeedByNeedAsync(FailedRunText);
+
+        /* The store's own collector-name order, from the same table the read orders in. */
+        var storeOrder = new List<string>();
+        using (var readLock = _duckDb.AcquireReadLock())
+        {
+            var conn = await SeedConnectionAsync();
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText = "SELECT DISTINCT collector_name FROM collection_log WHERE server_id = $1 ORDER BY collector_name";
+            cmd.Parameters.Add(new DuckDBParameter { Value = _serverId });
+            using var reader = await cmd.ExecuteReaderAsync();
+            while (await reader.ReadAsync())
+                storeOrder.Add(reader.GetString(0));
+        }
+
+        var json = await McpHealthTools.GetCollectionHealth(_dataService, _serverManager);
+        Assert.True(Encoding.UTF8.GetByteCount(json) <= McpResponseBudget.DefaultBytes);
+
+        using var doc = JsonDocument.Parse(json);
+        var root = doc.RootElement;
+        Assert.False(root.GetProperty("truncated").GetBoolean());
+        Assert.False(root.TryGetProperty("collectors_omitted", out _), "a reply that fits names no rows left off.");
+        Assert.Equal(root.GetProperty("collectors_total").GetInt32(), root.GetProperty("collectors_returned").GetInt32());
+        Assert.Equal(failing.Count + needsLook.Count + healthy.Count, root.GetProperty("collectors_total").GetInt32());
+
+        var rows = root.GetProperty("collectors").EnumerateArray().ToArray();
+        Assert.Equal(storeOrder.ToArray(), rows.Select(r => r.GetProperty("collector").GetString()!).ToArray());
+        Assert.Equal(healthy.Single(), rows[0].GetProperty("collector").GetString());
+        Assert.True(rows.Single(r => healthy.Contains(r.GetProperty("collector").GetString()!)).TryGetProperty("compact", out _),
+            "the seeded healthy collector compacts, so it is a row of the healthy group.");
+    }
+
+    /// <summary>#12214: how many collectors fail with a long error text in the cut-order fixtures: few enough that those rows fit the budget on their own, with room left for some of the rows after them.</summary>
+    private const int FailingRowsBeforeTheCut = 26;
+
+    /// <summary>#12214: how one collector's runs are seeded for the cut-order tests.</summary>
+    private enum CutRole
+    {
+        /// <summary>Succeeds with rows stored: the row compacts.</summary>
+        Healthy,
+
+        /// <summary>Fails with a long error text.</summary>
+        Failing,
+
+        /// <summary>Succeeds with nothing stored and a did-not-look note.</summary>
+        DidNotLook,
+
+        /// <summary>Succeeds with nothing stored and no note: a zero the finding explains when the collector's zero is its normal answer (#9086).</summary>
+        ExplainedZero,
+
+        /// <summary>Succeeded days ago and has not run since: a band other than HEALTHY with no error and no denial.</summary>
+        Stopped,
+    }
+
+    private static string[] SqlServerCollectorNames() =>
+        CollectorCatalog.All
+            .Where(d => d.TargetEngine == CollectorTargetEngine.SqlServer)
+            .Select(d => d.Name)
+            .OrderBy(n => n, StringComparer.Ordinal)
+            .ToArray();
+
+    /// <summary>The seed of one collector in a cut-order fixture (#12214).</summary>
+    private async Task SeedRoleAsync(string collector, CutRole role, DateTime now)
+    {
+        switch (role)
+        {
+            case CutRole.Failing:
+                await SeedRunsAsync(collector, didNotLook: false, canFail: true, LongFailedRunText, now);
+                break;
+
+            case CutRole.DidNotLook:
+                await SeedRunsAsync(collector, didNotLook: true, canFail: false, LongFailedRunText, now);
+                break;
+
+            case CutRole.ExplainedZero:
+                for (var s = 0; s < CollectionLogSamplesPerCollector; s++)
+                    await InsertCollectionLogRunAsync(collector, Naive(now.AddMinutes(-5 * s)), "SUCCESS", 100.0 + s, null, 0);
+                break;
+
+            case CutRole.Stopped:
+                for (var i = 0; i < 6; i++)
+                    await InsertCollectionLogRunAsync(collector, Naive(now.AddDays(-5).AddMinutes(-5 * i)), "SUCCESS", 100.0 + i * 15, null, 50 + i * 5);
+                break;
+
+            case CutRole.Healthy:
+                for (var i = 0; i < 6; i++)
+                    await InsertCollectionLogRunAsync(collector, Naive(now.AddHours(-i * 24 - 1)), "SUCCESS", 100.0 + i * 15, null, 50 + i * 5);
+                break;
+
+            default:
+                throw new ArgumentOutOfRangeException(nameof(role), role, null);
+        }
+    }
+
+    /// <summary>#12214: the rank a row seeded as <paramref name="role"/> has, which is the group the fixture stands for.</summary>
+    private static int ExpectedCutRank(CutRole role) => role switch
+    {
+        CutRole.Healthy => McpResponseBudget.CutHealthy,
+        CutRole.Failing => McpResponseBudget.CutFailing,
+        CutRole.DidNotLook => McpResponseBudget.CutNeedsLook,
+        CutRole.ExplainedZero => McpResponseBudget.CutExplainedZero,
+        CutRole.Stopped => McpResponseBudget.CutNotHealthy,
+        _ => throw new ArgumentOutOfRangeException(nameof(role), role, null),
+    };
+
+    /// <summary>#12214: seeds <paramref name="roles"/> (collector, role), checks that every seeded row ranks as its role says, then reads the reply, which must be over the budget and cut. Returns the names of the rows kept and the rows left off.</summary>
+    private async Task<(string[] Kept, string[] Omitted)> SeedAndReadCutReplyAsync(IEnumerable<(string Collector, CutRole Role)> roles)
+    {
+        var now = TruncateToSeconds(DateTime.UtcNow.AddMinutes(-1));
+        var seedConn = await SeedConnectionAsync();
+        using (var batch = new SeedBatch(_duckDb, seedConn))
+        {
+            foreach (var (collector, role) in roles)
+                await SeedRoleAsync(collector, role, now);
+            batch.Commit();
+        }
+
+        /* The cut order is only the one under test when each row is in the state its role names, so the tool's own rank of each seeded row is checked first. */
+        var seeded = await _dataService.GetCollectionHealthAsync(_serverId);
+        foreach (var (collector, role) in roles)
+        {
+            var actual = McpHealthTools.CollectionHealthCutRank(seeded.Single(r => string.Equals(r.CollectorName, collector, StringComparison.Ordinal)));
+            Assert.True(actual == ExpectedCutRank(role), $"{collector} is seeded as {role} and ranks {actual}, not {ExpectedCutRank(role)}.");
+        }
+
+        var json = await McpHealthTools.GetCollectionHealth(_dataService, _serverManager);
+        var bytes = Encoding.UTF8.GetByteCount(json);
+        TestContext.Current.TestOutputHelper?.WriteLine($"over-budget get_collection_health: {bytes:N0} bytes, budget {McpResponseBudget.DefaultBytes:N0}.");
+        Assert.True(bytes <= McpResponseBudget.DefaultBytes, $"a cut reply is {bytes:N0} bytes, over the {McpResponseBudget.DefaultBytes:N0}-byte budget.");
+
+        using var doc = JsonDocument.Parse(json);
+        var root = doc.RootElement;
+        Assert.True(root.GetProperty("truncated").GetBoolean(), "the seeded store is over the budget, so the reply must say it was cut.");
+        var kept = root.GetProperty("collectors").EnumerateArray().Select(r => r.GetProperty("collector").GetString()!).ToArray();
+        var omitted = root.GetProperty("collectors_omitted").EnumerateArray().Select(n => n.GetString()!).ToArray();
+        Assert.Equal(roles.Count(), kept.Length + omitted.Length);
+        return (kept, omitted);
+    }
+
+    /// <summary>
+    /// #12214: over the budget, a zero the finding explains (#9086) is left off before a did-not-look row, whatever their names. The explained
+    /// zeros are the catalog's collectors whose zero is their normal answer, and the first of them sorts before most of the did-not-look rows,
+    /// which take the latest names, so a cut by name alone would keep it and leave a later did-not-look row off. The first row is healthy and the
+    /// next rows fail with a long error text and fit the budget on their own. The cut reaches the did-not-look rows, and by then every explained
+    /// zero is gone.
+    /// </summary>
+    [Fact]
+    public async Task CollectionHealthOverTheBudget_LeavesOffExplainedZerosBeforeDidNotLookRows_WhateverTheirNames()
+    {
+        var ordered = SqlServerCollectorNames();
+        var healthy = ordered[0];
+        var explainedZero = ordered.Skip(1)
+            .Where(n => CollectorHealthClassifier.IsZeroNormalCollector(n) && !CollectorHealthClassifier.IsEventCollector(n))
+            .ToArray();
+        Assert.NotEmpty(explainedZero);
+        var rest = ordered.Skip(1).Except(explainedZero).ToArray();
+        var failing = rest.Take(FailingRowsBeforeTheCut).ToArray();
+        var didNotLook = rest.Skip(FailingRowsBeforeTheCut).ToArray();
+        Assert.Contains(didNotLook, n => string.CompareOrdinal(n, explainedZero[0]) > 0);
+
+        var (kept, omitted) = await SeedAndReadCutReplyAsync(
+            new[] { (healthy, CutRole.Healthy) }
+                .Concat(explainedZero.Select(n => (n, CutRole.ExplainedZero)))
+                .Concat(failing.Select(n => (n, CutRole.Failing)))
+                .Concat(didNotLook.Select(n => (n, CutRole.DidNotLook))));
+
+        Assert.Contains(healthy, omitted);
+        Assert.All(failing, name => Assert.Contains(name, kept));
+        Assert.Contains(omitted, n => didNotLook.Contains(n));
+        Assert.All(explainedZero, name => Assert.Contains(name, omitted));
+    }
+
+    /// <summary>
+    /// #12214: over the budget, a row with an error is kept while a row in a band other than HEALTHY with no error and no denial (a collector that
+    /// stopped running) is left off. The stopped row ranks <see cref="McpResponseBudget.CutNotHealthy"/> and sorts before every row with an error, so
+    /// a cut by name alone would keep it and leave a row with an error off.
+    /// </summary>
+    [Fact]
+    public async Task CollectionHealthOverTheBudget_KeepsRowsWithErrors_BeforeAStoppedRow()
+    {
+        var ordered = SqlServerCollectorNames();
+        var healthy = ordered[0];
+        var stopped = ordered[1];
+        var failing = ordered.Skip(2).ToArray();
+
+        var (kept, omitted) = await SeedAndReadCutReplyAsync(
+            new[] { (healthy, CutRole.Healthy), (stopped, CutRole.Stopped) }
+                .Concat(failing.Select(n => (n, CutRole.Failing))));
+
+        Assert.Contains(stopped, omitted);
+        Assert.All(kept, name => Assert.Contains(name, failing));
+        Assert.Contains(omitted, n => failing.Contains(n));
+    }
+
     /// <summary>The byte breakdown #5748 asked for: partial rows, split into key names, null/false/0 values and the
     /// rest, and the bytes outside the rows.</summary>
     private static string CollectionHealthBreakdown(string json)

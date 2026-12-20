@@ -391,17 +391,29 @@ public sealed class DarlingPostgresAlertReadAdapter : IPostgresAlertReadAdapter
     /// <summary>
     /// The top three statements by sampled waits on one event over the window (#7082). Same differencing as
     /// <c>DarlingPgWaitSamplingReader.PgWaitSamplingSql</c>: the cumulative sample count at the newest capture
-    /// less the one at the oldest, and the whole count when the profile was reset inside the window. Query id 0
+    /// less the one at the oldest, and the whole count when the profile was reset inside the window. A statement
+    /// first seen after the window's first capture starts from 0 (#12055, the reader's <c>FirstSnapshotCte</c> rule,
+    /// with no upper bound here as the read has none), so a statement with one reading counts in full. Query id 0
     /// is work that belongs to no statement and a NULL id is a target that does not report one: neither names a
     /// statement.
     /// </summary>
-    internal const string PoisonStatementsSampledSql = """
+    internal const string PoisonStatementsSampledSql = $$"""
+        WITH first_snapshot AS (
+            SELECT s.first_at,
+                   (SELECT count(*) FROM pg_wait_sampling AS k WHERE k.server_id = $1 AND k.collection_time = s.first_at) AS key_count
+            FROM (
+                SELECT min(collection_time) AS first_at
+                FROM pg_wait_sampling
+                WHERE server_id = $1
+                AND   collection_time >= $2
+            ) AS s
+        )
         SELECT x.query_id, x.samples, t.query_text
         FROM (
             SELECT n.query_id,
-                   CASE WHEN n.sample_count < o.sample_count
+                   CASE WHEN n.sample_count < b.sample_count
                         THEN n.sample_count
-                        ELSE n.sample_count - coalesce(o.sample_count, 0)
+                        ELSE n.sample_count - b.sample_count
                    END AS samples
             FROM (
                 SELECT DISTINCT ON (query_id) query_id, sample_count
@@ -415,7 +427,7 @@ public sealed class DarlingPostgresAlertReadAdapter : IPostgresAlertReadAdapter
                 ORDER BY query_id, collection_time DESC
             ) AS n
             LEFT JOIN (
-                SELECT DISTINCT ON (query_id) query_id, sample_count
+                SELECT DISTINCT ON (query_id) query_id, sample_count, collection_time
                 FROM pg_wait_sampling
                 WHERE server_id = $1
                 AND   collection_time >= $2
@@ -425,6 +437,13 @@ public sealed class DarlingPostgresAlertReadAdapter : IPostgresAlertReadAdapter
                 AND   query_id <> 0
                 ORDER BY query_id, collection_time ASC
             ) AS o ON o.query_id = n.query_id
+            CROSS JOIN first_snapshot AS f
+            CROSS JOIN LATERAL (
+                SELECT CASE WHEN o.collection_time > f.first_at AND f.key_count < {{DarlingPgWaitSamplingReader.FirstSnapshotKeyCap}}
+                            THEN 0
+                            ELSE coalesce(o.sample_count, 0)
+                       END AS sample_count
+            ) AS b
         ) AS x
         LEFT JOIN pg_statement_text AS t ON t.server_id = $1 AND t.queryid = x.query_id
         WHERE x.samples > 0

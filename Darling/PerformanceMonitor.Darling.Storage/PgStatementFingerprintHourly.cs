@@ -66,6 +66,16 @@ CREATE TABLE IF NOT EXISTS collect.pg_statement_fingerprint_hourly_state
     internal const string NotServiceStatementSql =
         "NOT coalesce(jsonb_contains(t.own_entries, jsonb_build_array(jsonb_build_object('u', s.user_id, 'd', s.database_id))), false)";
 
+    /// <summary>The raw rows of one (server, hour) that <see cref="BuildHourSql"/> reads, before it leaves statements out by their text: `x` is the stats row, $1 server_id, $2 the hour start (naive UTC).</summary>
+    internal const string HourRawRowsWhereSql =
+        "x.server_id = $1::integer AND x.collection_time >= $2::timestamp AND x.collection_time < $2::timestamp + interval '1 hour' AND x.delta_calls > 0";
+
+    /// <summary>
+    /// Whether one (server, hour) has any raw row <see cref="BuildHourSql"/> reads (#12181): $1 server_id, $2 the hour start. An hour with such rows that builds to no rollup
+    /// row is rightly empty (every statement in it is the service's own), and an hour with none has lost its raw rows.
+    /// </summary>
+    public const string HourHasRawRowsSql = $"SELECT EXISTS (SELECT 1 FROM collect.pg_statement_stats AS x WHERE {HourRawRowsWhereSql});";
+
     /// <summary>
     /// Builds one (server, hour): $1 server_id, $2 the hour start (naive UTC). Returns the rows inserted. The caller deletes the hour's rows
     /// first, in the same transaction. Hours are independent (the sums are of stored deltas), so no seed and no order are needed.
@@ -85,9 +95,7 @@ CREATE TABLE IF NOT EXISTS collect.pg_statement_fingerprint_hourly_state
                 SELECT x.queryid, x.database_id, x.user_id, max(x.database_name) AS database_name,
                        sum(x.delta_calls) AS delta_calls, sum(x.delta_total_exec_time_ms) AS delta_total_exec_time_ms, sum(x.delta_rows) AS delta_rows
                 FROM collect.pg_statement_stats AS x
-                WHERE x.server_id = $1::integer
-                AND   x.collection_time >= $2::timestamp AND x.collection_time < $2::timestamp + interval '1 hour'
-                AND   x.delta_calls > 0
+                WHERE {HourRawRowsWhereSql}
                 GROUP BY x.queryid, x.database_id, x.user_id
             ) AS s
             LEFT JOIN collect.pg_statement_text AS t ON t.server_id = $1::integer AND t.queryid = s.queryid

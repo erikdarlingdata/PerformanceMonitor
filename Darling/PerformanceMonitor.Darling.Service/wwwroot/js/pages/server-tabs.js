@@ -2188,7 +2188,7 @@ export const POSTGRES_TABS = [
       tablePanel(
         "Index Gaps",
         "get_pg_index_gaps",
-        { server, hours: 48, limit: 50 },
+        { server, hours: ctx.hours, limit: 50 },
         "findings",
         PG_INDEX_GAPS_COLUMNS,
         ctx.label + ", duplicate indexes first, then overlapping indexes, then foreign keys with no supporting index (daily capture)",

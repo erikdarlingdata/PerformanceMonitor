@@ -453,6 +453,8 @@ public static partial class PgTargetAdvice
     public const string WalSpanHoursKey = "span_hours";
     public const string WalArchiveReadyFilesKey = "archive_ready_files";
     public const string WalArchivingKey = "archiving";
+    /// <summary>#12190: unix seconds of the newest <c>.backup</c> history file seen in pg_wal, a lower bound. Absent when none was seen or pg_wal could not be listed.</summary>
+    public const string WalBaseBackupSeenKey = "base_backup_seen_unix";
 
     private static AdviceBlock ComposeWalDirectoryGrowth(IReadOnlyDictionary<string, Fact> facts)
     {
@@ -466,6 +468,11 @@ public static partial class PgTargetAdvice
         var backlog = fact is not null && fact.Metadata.TryGetValue(WalArchiveReadyFilesKey, out var ready) ? ready : (double?)null;
 
         var span = hours > 0 ? $" over {hours.ToString("0.#", CultureInfo.InvariantCulture)} hours" : string.Empty;
+        /* #12190: information beside the archiver line, never a finding: the file is a lower bound, and a server without it is not stated as having no backup. */
+        var backupLine = fact is not null && fact.Metadata.TryGetValue(WalBaseBackupSeenKey, out var seenUnix)
+            ? $" A base backup was seen at {DateTimeOffset.FromUnixTimeSeconds((long)seenUnix).UtcDateTime.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture)} UTC (lower bound): the newest .backup history file in pg_wal. " +
+              "A missing file proves nothing, because WAL cleanup removes it and standby or snapshot backups and pgBackRest, Barman or WAL-G leave none."
+            : string.Empty;
         /* #12150: with no fact there are no sizes and no archiver state to state, so the headline names no figure and the archiver line says where to read it. */
         var archiveLine = fact is null
             ? "Whether the archiver is the cause is not stored with this finding: get_pg_disk_usage shows its backlog and last failure."
@@ -487,7 +494,7 @@ public static partial class PgTargetAdvice
             Investigation:
                 "PostgreSQL keeps WAL segments until a checkpoint has passed them and nothing still needs them. A directory that keeps growing means " +
                 "something holds segments back: a failing or slow archive_command, a replication slot whose consumer is behind or gone, a large wal_keep_size, " +
-                "checkpoints that cannot finish, or a burst of writes under a big max_wal_size. " + archiveLine + figuresNote,
+                "checkpoints that cannot finish, or a burst of writes under a big max_wal_size. " + archiveLine + backupLine + figuresNote,
             Remediation:
                 "Check get_pg_disk_usage for the archiver's failures and backlog, get_pg_replication_slots for a slot that retains WAL, and get_pg_server_config " +
                 "for max_wal_size and wal_keep_size. Fix the archive_command or drop an abandoned slot rather than deleting files from pg_wal, which corrupts " +

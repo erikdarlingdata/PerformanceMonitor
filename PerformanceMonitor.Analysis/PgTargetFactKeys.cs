@@ -182,8 +182,9 @@ public static class PgTargetFactKeys
     public const string ConfigStatStatementsEviction = "CONFIG_PG_STAT_STATEMENTS_EVICTION";
     /// <summary>#12050: a database of this server runs one statement (one fingerprint, across databases) at least twice as slow, by mean execution
     /// time, as the median database does, with at least 50 calls on each side. Presence-based like the eviction fact: it exists only when the fleet read
-    /// flags such a database and scores past the 0.5 line (<see cref="PgTargetScorer.SlowerDatabaseSeverity"/>). Value = the worst flagged entry's multiple of the
-    /// median, <c>ObjectName</c> = the statement fingerprint, <c>DatabaseName</c> = the slow database, <c>Metadata</c> = <see cref="SlowerDatabaseFinding"/>'s keys.
+    /// flags such a database whose extra statement time per hour reaches <see cref="PgTargetScorer.SlowerDatabaseFloorSecondsPerHour"/> (#12213), and scores from 0.5 at the floor
+    /// to 1.0 at <see cref="PgTargetScorer.SlowerDatabaseCeilingSecondsPerHour"/>. Value = the multiple of the median of the flagged database with the most extra time, <c>ObjectName</c> = the
+    /// statement fingerprint, <c>DatabaseName</c> = the slow database, <c>Metadata</c> = <see cref="SlowerDatabaseFinding"/>'s keys.
     /// Emitted on <see cref="PgTargetSources.QueriesSource"/> beside the bad actors, because it is a measured symptom of statement timing and not a setting: not a <c>CONFIG_PG_</c> key, so <c>audit_config</c> never projects it, and not an advisory root.</summary>
     public const string SlowerDatabase = "PG_SLOWER_DATABASE";
     /// <summary>#12052: a sequence, or the integer key column it feeds, is at or past the warning band of
@@ -331,6 +332,13 @@ public static class PgTargetFactKeys
     /// in the window (#12100). Source <c>pg_kernel</c> (shown as "PostgreSQL host"). Aurora has no such row and gets no fact.
     /// </summary>
     public const string HostDiskLow = "PG_HOST_DISK_LOW";
+
+    /// <summary>
+    /// Free space on a mount of a self-hosted target's host other than the one that holds the data directory (#12186), read from the <c>disks</c> of the newest
+    /// <c>pg_host_stats</c> row. One fact: Value is the free bytes of the tightest real file system mount, <c>ObjectName</c> names it and the tablespaces that live on it,
+    /// and <see cref="Fact.Ranked"/> carries the tightest low mounts. A pg_wal or tablespace volume is the usual cause, and a full pg_wal volume ends in a PANIC.
+    /// </summary>
+    public const string HostMountLow = "PG_HOST_MOUNT_LOW";
 
     /* ── Lane 3 — connection saturation. ── */
 

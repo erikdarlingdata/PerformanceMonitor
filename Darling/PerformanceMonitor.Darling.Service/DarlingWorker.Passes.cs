@@ -1355,6 +1355,9 @@ public sealed partial class DarlingWorker
 
         /* #12050: the PostgreSQL statement fingerprint rollup, same contract as the I/O one above: its own method, its own catch-all, one awaited
            statement, outside the TimescaleDB gate (plain tables), budget-bounded to 2 minutes, ahead of the PLAN_REGRESSION builder. */
+        /* #12181: the stored statement text stamp, same contract (its own method, its own catch-all, one awaited statement), 60 s budget. It runs first:
+           the rollup builds a server's older hours once the server's text rows are stamped. */
+        await StampPgStatementTextAsync(stoppingToken);
         await BuildPgStatementFingerprintHourlyAsync(stoppingToken);
 
         /* #10435: the ninth tenant, same contract: its own method, its own catch-all, one awaited statement. The Overview baseline writer
@@ -1388,6 +1391,10 @@ public sealed partial class DarlingWorker
            PostgreSQL I/O rollup before the PLAN_REGRESSION builder), so it never rebuilds an index a builder is deleting from and inserting into. It
            takes the builders' gate, which keeps it from a catch-up run. Its own method, its own catch-all. */
         await RebuildBloatedStoreIndexesAsync(stoppingToken);
+
+        /* #12193: the one-time rebuild of the stored statement text table's indexes, after the stamp and the fingerprint rollup above and after the
+           rebuild above (each is awaited, so no two rebuilds overlap). Its own method, its own catch-all. */
+        await RebuildPgStatementTextIndexesAsync(stoppingToken);
     }
 
     /// <summary>
@@ -1493,6 +1500,51 @@ public sealed partial class DarlingWorker
     }
 
     /// <summary>
+    /// A tenant of the hourly store-maintenance tick (#12181): stamps the stored statement text rows with their fingerprint, ahead of the fingerprint
+    /// rollup, which builds a server's older hours only after its stamp finished (see <see cref="PgStatementTextStamp.RunTickAsync(NpgsqlDataSource, ILogger, CancellationToken)"/>).
+    /// Its own catch-all: nothing here can fail the tick.
+    /// </summary>
+    private async Task StampPgStatementTextAsync(CancellationToken stoppingToken)
+    {
+        try
+        {
+            await PassSteps.StepAsync(StorePassSteps.StoreMaintenancePass, "pg_statement_text_stamp", async () =>
+            {
+                var tick = await PgStatementTextStamp.RunTickAsync(_postgres!, _logger, stoppingToken);
+                return new StorePassSteps.StepCounts(
+                    Built: tick.Stamped, Failed: tick.Failed,
+                    Detail: tick.Left > 0 ? $"{tick.Finished} server(s) finished, {tick.Left} left for the next tick" : null);
+            });
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _logger.LogWarning("PostgreSQL stored statement text stamp could not run; the next hourly tick retries: {Message}", ex.Message);
+        }
+    }
+
+    /// <summary>The step detail of the fingerprint rollup: the hours the tick's budget did not reach, the older hours held for the stored text stamp, and the hours still to repair after the stamp (#12181).</summary>
+    internal static string? FingerprintHourlyDetail(int deferred, int held, int repairLeft)
+    {
+        var parts = new List<string>();
+        if (DeferredText(deferred) is { } deferredText)
+        {
+            parts.Add(deferredText);
+        }
+
+        if (held > 0)
+        {
+            parts.Add($"{held} older hour(s) held until the stored statement text is stamped");
+        }
+
+        if (repairLeft > 0)
+        {
+            parts.Add($"{repairLeft} hour(s) left to repair");
+        }
+
+        return parts.Count == 0 ? null : string.Join(", ", parts);
+    }
+
+    /// <summary>
     /// A tenant of the hourly store-maintenance tick (#12050): builds the hourly rollup of PostgreSQL statement activity by statement fingerprint that
     /// the PostgreSQL arm of <c>get_query_fleet_summary</c> reads, one failure-isolated pass (see
     /// <see cref="PgStatementFingerprintHourlyBuilder.RunTickAsync(NpgsqlDataSource, DateTime, ILogger, CancellationToken)"/>). Its own catch-all: nothing here can fail the tick.
@@ -1504,7 +1556,7 @@ public sealed partial class DarlingWorker
             await PassSteps.StepAsync(StorePassSteps.StoreMaintenancePass, "pg_statement_fingerprint_hourly", async () =>
             {
                 var tick = await PgStatementFingerprintHourlyBuilder.RunTickAsync(_postgres!, DateTime.UtcNow, _logger, stoppingToken);
-                return new StorePassSteps.StepCounts(Built: tick.Built, Failed: tick.Failed, Detail: DeferredText(tick.Deferred));
+                return new StorePassSteps.StepCounts(Built: tick.Built + tick.Repaired, Failed: tick.Failed, Detail: FingerprintHourlyDetail(tick.Deferred, tick.Held, tick.RepairLeft));
             });
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
@@ -1722,6 +1774,33 @@ public sealed partial class DarlingWorker
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             _logger.LogWarning("Store index rebuild could not run; the next hourly tick retries: {Message}", ex.Message);
+        }
+    }
+
+    /// <summary>
+    /// #12193: rebuilds the stored statement text table's indexes once, after the stamp has written every enabled server's text rows
+    /// (<see cref="PgStatementTextIndexRebuild"/>). A tick that finds the rebuild done or the stamp still running records a skipped step and
+    /// reads one row or one short list. Its own catch-all: nothing here can fail the tick.
+    /// </summary>
+    private async Task RebuildPgStatementTextIndexesAsync(CancellationToken stoppingToken)
+    {
+        try
+        {
+            await PassSteps.StepAsync(StorePassSteps.StoreMaintenancePass, PgStatementTextIndexRebuild.StepName, async () =>
+            {
+                var result = await PgStatementTextIndexRebuild.RunOnceAsync(_postgres!, _logger, stoppingToken);
+                return result.Outcome switch
+                {
+                    PgStatementTextIndexRebuild.Outcome.NotDue => new StorePassSteps.StepCounts(Skipped: true, Detail: PgStatementTextIndexRebuild.NotDueDetail),
+                    PgStatementTextIndexRebuild.Outcome.NotReady => new StorePassSteps.StepCounts(Skipped: true, Detail: PgStatementTextIndexRebuild.NotReadyDetail),
+                    _ => new StorePassSteps.StepCounts(
+                        Built: result.Rebuild.Rebuilt, Removed: result.Rebuild.Dropped, Failed: result.Rebuild.Failed, Detail: result.Rebuild.Detail),
+                };
+            });
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _logger.LogWarning("PostgreSQL stored statement text index rebuild could not run; the next hourly tick retries: {Message}", ex.Message);
         }
     }
 

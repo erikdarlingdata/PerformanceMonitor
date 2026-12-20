@@ -56,7 +56,22 @@ public sealed class PgAutovacuumWorkersTests
         };
         var rows = await PgAutovacuumWorkersCollector.Instance.ReadAsync(reader, context, ct);
 
-        /* The scratch server is idle, so the sample is the one row of "no worker": no pid, a count of 0, the setting and the visibility flag. */
+        /* pg_stat_activity is cluster-wide, and the scratch database is one of many on the shared test server: a worker vacuuming another test's
+           database (a CI run showed pid 1800 here) is a real worker, and the query rightly reports it. A sample with a worker has one row per worker, every
+           one carrying the same count and the visibility flag. The "no worker" row below needs a cluster with none running, so it is checked on that sample. */
+        if (rows.Any(r => r.Pid is not null))
+        {
+            Assert.All(rows, r =>
+            {
+                Assert.NotNull(r.Pid);
+                Assert.Equal(rows.Count, r.WorkersRunning);
+                Assert.True(r.MaxWorkers > 0);
+                Assert.True(r.Readable);
+            });
+            return;
+        }
+
+        /* No worker is running, so the sample is the one row of "no worker": no pid, a count of 0, the setting and the visibility flag. */
         var row = Assert.Single(rows);
         Assert.Null(row.Pid);
         Assert.Equal(0, row.WorkersRunning);

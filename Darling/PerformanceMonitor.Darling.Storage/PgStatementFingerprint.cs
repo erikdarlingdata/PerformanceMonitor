@@ -32,10 +32,9 @@ namespace PerformanceMonitor.Darling.Storage;
 ///
 /// <para><b>No backfill in the migration.</b> The table holds one row per statement per server and can reach millions of rows, and a
 /// backfill is a rewrite of every row (and of the indexes on <c>last_seen</c>) in one transaction. The rung adds a nullable column
-/// (a catalog change) and an index, and the hourly text fetch fills the column: <see cref="PgStatementText.UpsertSql"/> writes the fingerprint
-/// of every fetched row whose stored fingerprint is still NULL, so a statement still in a target's <c>pg_stat_statements</c> is filled by the
-/// first fetch after the upgrade. A statement that already left the target's view keeps a NULL fingerprint until it is seen again, and ages
-/// out of the table on its own.</para>
+/// (a catalog change) and an index. <see cref="PgStatementText.UpsertSql"/> writes the fingerprint of every fetched row whose stored fingerprint is
+/// still NULL, and <see cref="PgStatementTextStamp"/> stamps the rows the fetch does not see again, in short batches on the hourly maintenance tick.
+/// A row written by an older build after a server's stamp finished keeps a NULL fingerprint until it is fetched again.</para>
 ///
 /// <para>An older build ignores the column, so a rollback reads nothing differently.</para>
 /// </summary>
