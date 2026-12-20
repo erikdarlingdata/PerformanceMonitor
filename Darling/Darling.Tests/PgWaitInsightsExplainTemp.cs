@@ -30,7 +30,7 @@ SELECT g * 100 + e, now() at time zone 'utc' - make_interval(mins => w * 5), -12
 FROM generate_series(1, 600) g, generate_series(0, 9) w, generate_series(1, 1) e");
         await DarlingMcpTestData.ExecAsync(connection, ct, @"
 INSERT INTO collect.pg_statement_stats (collection_id, collection_time, server_id, server_name, queryid, database_id, user_id, toplevel, calls, total_exec_time_ms, delta_calls, delta_total_exec_time_ms, delta_rows)
-SELECT g * 1000 + s, now() at time zone 'utc' - make_interval(mins => s), srv, 'x', CASE WHEN g % 2 = 0 THEN (g + 1000) ELSE -(g + 1000) END, 1, 10, true, 100, 1000, 5, 50, 0
+SELECT g * 1000 + s, now() at time zone 'utc' - make_interval(mins => s * 16), srv, 'x', CASE WHEN g % 2 = 0 THEN (g + 1000) ELSE -(g + 1000) END, 1, 10, true, 100, 1000, 5, 50, 0
 FROM generate_series(1, 700) g, generate_series(1, 85) s, unnest(ARRAY[-120553, -120554]) srv");
         await DarlingMcpTestData.ExecAsync(connection, ct, "ANALYZE collect.pg_wait_insights; ANALYZE collect.pg_statement_stats");
 
