@@ -173,11 +173,17 @@ The desktop set differs in two more ways:
 - The database filter of a server is hidden at a PostgreSQL target. It drives the SQL Server database-scoped reads and nothing else. A filter that no view consults is worse than no filter.
 - The Blocking panel prints its sampling denominator above the grid, whether or not the grid has rows. `pg_blocking` is a periodic sample, not an event log. So "two chains" means something different in a window of 60 captures than in a window of 4. An absent capture and a capture that found nothing are the same absence of rows in the stored edge list.
 
-#### Two PostgreSQL capture paths are Amazon Aurora-only
+#### Some PostgreSQL capture paths are Amazon Aurora-only
 
-On a stock PostgreSQL target, two panels are permanently empty, and that is not a fault. `get_pg_wait_stats` reads `aurora_stat_system_waits()`. `get_pg_top_queries` reads `aurora_stat_statements()`. Core PostgreSQL has an equivalent of neither, in any version. Both reads answer `not_collected` there. The answer names the server, the engine and the collector, and says that the gap is permanent. Both tabs carry a note that says so before you click.
+Three collectors run only on an Aurora target, and on a stock PostgreSQL target the panel each one feeds has no data. That is not a fault. Each gate follows what the connect probe finds, not configuration.
 
-Waits is the only tab that is wholly Aurora-only. The other half of Activity, the blocking panels, is collected at every PostgreSQL target, including standbys, where a recovery conflict is blocking that happens nowhere else. Waits is shown at stock PostgreSQL on purpose. This way the tab set does not change shape between two PostgreSQL servers in one fleet, and the Aurora capability is discoverable from a stock instance.
+- `pg_wait_stats` feeds the Wait Events panel on the Waits tab. It reads `aurora_stat_system_waits()`, which core PostgreSQL does not have in any version. The read answers `not_collected` there. The answer names the server, the engine and the collector, and says that the gap is permanent. The Waits tab carries a note that says so before you click.
+- `pg_cpu_utilization` feeds the Instance CPU panel. It reads AWS Performance Insights, and self-hosted PostgreSQL has no route to that. The panel is empty there and says so in its own words.
+- `pg_wait_insights` also reads Performance Insights, by statement, and feeds Sampled Waits on Aurora (`get_pg_wait_sampling` says `source` is `performance_insights` when it answers from here). It is not a gap elsewhere, because Sampled Waits fills on every PostgreSQL target from the service sampler, and Wait Trend fills everywhere.
+
+`get_pg_top_queries` is not Aurora-only. The `pg_statement_stats` collector reads `aurora_stat_statements()` on Aurora and the core `pg_stat_statements` function on every other PostgreSQL target, so Top Query Shapes fills wherever the `pg_stat_statements` extension is installed. Where it is not installed, the read answers with the `CREATE EXTENSION` step to run, not with a permanent gap. Aurora adds the I/O source split and per-statement peak memory, and those columns are blank on other targets. The WAL columns are filled wherever `pg_stat_statements` is 1.8 or later (PostgreSQL 13 and later). They are blank only on PostgreSQL 12 and older, or where an older extension version was kept through an upgrade. The Activity tab note says this.
+
+The Waits tab is shown at stock PostgreSQL on purpose, although its Wait Events panel is not drawn there. This way the tab set does not change shape between two PostgreSQL servers in one fleet, and the Aurora capability is discoverable from a stock instance. The other half of Activity, the blocking panels, is collected at every PostgreSQL target, including standbys, where a recovery conflict is blocking that happens nowhere else.
 
 #### Three PostgreSQL capture paths are writer-only
 
