@@ -1235,6 +1235,28 @@ public sealed class AdminServerEditBehaviourTests
         AssertPasswordGone(page, connected: false);
     }
 
+    // #12299 review: azure_resource_id was in the edit model but the form drew no box for it, so an Azure id could not be typed or removed.
+    [Fact]
+    public void AzureResourceIdBox_TypedText_IsSentTrimmed()
+    {
+        var after = Run("save:azuretyped").GetProperty("after");
+
+        var body = Assert.Single(Patches(after)).GetProperty("body");
+        Assert.Equal(
+            "/subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/rg/providers/Microsoft.DBforPostgreSQL/flexibleServers/pg1",
+            body.GetProperty("azure_resource_id").GetString());
+        Assert.Equal(new[] { "azure_resource_id", "expected_modified_at" }, body.EnumerateObject().Select(p => p.Name).OrderBy(n => n, StringComparer.Ordinal).ToArray());
+    }
+
+    [Fact]
+    public void AzureResourceIdBox_ClearedOverAStoredId_SendsNull()
+    {
+        var after = Run("save:azurecleared").GetProperty("after");
+
+        var body = Assert.Single(Patches(after)).GetProperty("body");
+        Assert.Equal(JsonValueKind.Null, body.GetProperty("azure_resource_id").ValueKind);
+    }
+
     [Fact]
     public void ASaveThatTestedTheConnection_SaysSo()
     {
