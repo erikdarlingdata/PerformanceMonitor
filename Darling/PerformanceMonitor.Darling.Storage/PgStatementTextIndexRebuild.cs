@@ -27,7 +27,7 @@ namespace PerformanceMonitor.Darling.Storage;
 /// <see cref="PgStatementText.CollectorName"/>, key <see cref="PgStatementText.StoredTextIndexesRebuiltStateKey"/>: with it the pass reads that one row and
 /// does nothing else. Without it the pass waits until every enabled server that holds stored text has its <see cref="PgStatementText.StoredTextStampedStateKey"/> key (a rebuild
 /// while the stamp still writes would be undone by it). A disabled server and a server with no stored text hold nothing, and there is no time limit on the wait. A server enabled again
-/// after the marker is stamped later, and its index growth is not rebuilt.</para>
+/// after the marker is written is stamped later, and the growth that stamp causes is not rebuilt (#12208).</para>
 ///
 /// <para><b>How.</b> <see cref="StoreIndexRebuild"/> with <see cref="Targets"/> does the work: it drops the invalid <c>_ccnew</c> and <c>_ccold</c> copies a failed build left on the table, then rebuilds each
 /// index the store's estimate says would give back <see cref="RebuildThresholdBytes"/> with <c>REINDEX INDEX CONCURRENTLY</c>, one at a time and with no
@@ -86,6 +86,21 @@ public static class PgStatementTextIndexRebuild
 
     /// <summary>What a run did. <paramref name="Rebuild"/> is the rebuild pass's result, default unless the pass ran.</summary>
     public readonly record struct Result(Outcome Outcome, StoreIndexRebuild.Result Rebuild);
+
+    /// <summary>
+    /// The step row a run records (#12208). A retry records a failed count of at least 1, so its outcome reads failed: the pass did not finish and no marker
+    /// is written. A retry over a leftover copy counts 1 with the leftover detail, and a retry after a failed rebuild keeps the rebuild's own count and detail.
+    /// A finished run records what the rebuild counted, and a run with nothing to do is skipped.
+    /// </summary>
+    public static StorePassSteps.StepCounts StepCountsFor(Result result) => result.Outcome switch
+    {
+        Outcome.NotDue => new StorePassSteps.StepCounts(Skipped: true, Detail: NotDueDetail),
+        Outcome.NotReady => new StorePassSteps.StepCounts(Skipped: true, Detail: NotReadyDetail),
+        Outcome.Retry => new StorePassSteps.StepCounts(
+            Built: result.Rebuild.Rebuilt, Removed: result.Rebuild.Dropped, Failed: Math.Max(1, result.Rebuild.Failed), Detail: result.Rebuild.Detail),
+        _ => new StorePassSteps.StepCounts(
+            Built: result.Rebuild.Rebuilt, Removed: result.Rebuild.Dropped, Failed: result.Rebuild.Failed, Detail: result.Rebuild.Detail),
+    };
 
     private static readonly string MarkerExistsSql = FormattableString.Invariant($"""
 SELECT EXISTS (SELECT 1 FROM collect.collector_state

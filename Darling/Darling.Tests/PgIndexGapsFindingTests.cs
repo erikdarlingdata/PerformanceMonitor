@@ -149,6 +149,27 @@ public sealed class PgIndexGapsFindingTests
         Assert.Contains("blocks writes to the parent table", fkAdvice.Remediation);
     }
 
+    /// <summary>
+    /// #12137 review: a partitioned parent on PostgreSQL 11 or older is stored with a NULL size (the tree cannot be walked there). The fact leaves the figure out, so the advice says the size
+    /// is unknown and the reclaimable total is not stated, where it used to print "0 bytes" and a total that counted the index as zero.
+    /// </summary>
+    [Fact]
+    public void ANullSizeIsLeftOutOfTheFact_AndTheAdviceSaysUnknown_NeverZero()
+    {
+        var unsized = Dup("ix_unused", "ix_keeper", 300 * Mb, 0) with { IndexBytes = null, CoveringBytes = null };
+        var dup = PgIndexGapsFinding.DuplicateFact([unsized, Dup("ix_other", "ix_keeper", 50 * Mb, 0)], NoRates, s_now, 7)!;
+        Assert.DoesNotContain(PgTargetAdvice.IndexGapReclaimableBytesKey, dup.Metadata.Keys);
+        var unsizedRow = Assert.Single(dup.Ranked, r => r.ObjectName.Contains("ix_unused", StringComparison.Ordinal));
+        Assert.DoesNotContain(PgTargetAdvice.IndexGapIndexBytesKey, unsizedRow.Figures!.Keys);
+        var dupAdvice = PgTargetAdvice.Compose(dup.Key, Lookup(dup))!;
+        Assert.Contains("ix_unused ON orders (size unknown", dupAdvice.Investigation, StringComparison.Ordinal);
+        Assert.DoesNotContain(" in all)", dupAdvice.Headline, StringComparison.Ordinal);
+
+        var fk = PgIndexGapsFinding.ForeignKeyFact([Fk("orders", "customers", 0) with { TableBytes = null, IsPartitioned = true }], NoRates, NoLocks, 7)!;
+        Assert.DoesNotContain(PgTargetAdvice.IndexGapTableBytesKey, fk.Metadata.Keys);
+        Assert.DoesNotContain(PgTargetAdvice.IndexGapTableBytesKey, fk.Ranked[0].Figures!.Keys);
+    }
+
     private static async Task ExecAsync(NpgsqlConnection connection, CancellationToken ct, string sql, params object?[] args)
     {
         await using var cmd = new NpgsqlCommand(sql, connection);
