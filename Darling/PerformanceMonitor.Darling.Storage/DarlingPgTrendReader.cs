@@ -1670,6 +1670,99 @@ public static class DarlingPgTrendReader
         """;
 
     /// <summary>
+    /// #12276: the server's transactions and temp bytes per second, bucketed. Every database's counters are differenced on
+    /// their own series first, then summed per snapshot, so a database that appears or resets inside the window cannot make
+    /// the total go backwards. The shared-relations row (NULL name) is a series like any other. A negative step, or a moved
+    /// <c>stats_reset</c>, takes the new value whole and flags the interval, the rule <see cref="DatabaseTrendSql"/> follows.
+    /// The first row of each database's series has no interval and contributes nothing, so a database created inside the
+    /// window enters the total at its second sample. The interval a snapshot covers is the SHORTEST any database reports for
+    /// it, which is the collection cycle: a database that was away for a while reports a longer one and must not stretch the rate.
+    /// <para>$1 server_id, $2/$3 window (naive UTC), $4 bucket width in minutes. Buckets are cut by the same
+    /// <see cref="TrendBucketSql.OriginSql"/> and window start as <see cref="DatabaseTrendSql"/>, so two reads share edges.</para>
+    /// </summary>
+    public static readonly string ServerTrendSql = $"""
+        WITH sampled AS (
+            SELECT
+                collection_time,
+                CAST(extract(epoch FROM (collection_time - LAG(collection_time) OVER series)) AS double precision) AS interval_seconds,
+                xact_commit,
+                xact_rollback,
+                temp_bytes,
+                xact_commit   - LAG(xact_commit)   OVER series AS raw_xact_commit,
+                xact_rollback - LAG(xact_rollback) OVER series AS raw_xact_rollback,
+                temp_bytes    - LAG(temp_bytes)    OVER series AS raw_temp_bytes,
+                (ROW_NUMBER() OVER series > 1
+                 AND stats_reset IS DISTINCT FROM LAG(stats_reset) OVER series) AS reset_here
+            FROM pg_database_stats
+            WHERE server_id = $1
+            AND   collection_time >= $2
+            AND   collection_time <= $3
+            WINDOW series AS (PARTITION BY database_name ORDER BY collection_time)
+        ),
+        per_snapshot AS (
+            SELECT
+                collection_time,
+                MIN(interval_seconds) AS interval_seconds,
+                SUM(CASE WHEN raw_xact_commit   < 0 THEN xact_commit   ELSE raw_xact_commit   END) AS xact_commit,
+                SUM(CASE WHEN raw_xact_rollback < 0 THEN xact_rollback ELSE raw_xact_rollback END) AS xact_rollback,
+                SUM(CASE WHEN raw_temp_bytes    < 0 THEN temp_bytes    ELSE raw_temp_bytes    END) AS temp_bytes,
+                bool_or(reset_here OR LEAST(raw_xact_commit, raw_xact_rollback, raw_temp_bytes) < 0) AS counter_reset
+            FROM sampled
+            WHERE interval_seconds IS NOT NULL
+            GROUP BY collection_time
+        )
+        SELECT
+            GREATEST(date_bin(CAST($4 AS integer) * INTERVAL '1 minute', collection_time, {TrendBucketSql.OriginSql}), $2) AS bucket_start,
+            CAST(SUM(xact_commit) AS bigint)   AS xact_commit,
+            CAST(SUM(xact_rollback) AS bigint) AS xact_rollback,
+            CASE WHEN SUM(interval_seconds) > 0
+                 THEN (SUM(xact_commit) + SUM(xact_rollback))::double precision / SUM(interval_seconds)
+            END                                AS transactions_per_second,
+            CAST(SUM(temp_bytes) AS bigint)    AS temp_bytes,
+            CASE WHEN SUM(interval_seconds) > 0
+                 THEN SUM(temp_bytes)::double precision / SUM(interval_seconds)
+            END                                AS temp_bytes_per_second,
+            bool_or(counter_reset)             AS counter_reset,
+            COUNT(*)                           AS intervals
+        FROM per_snapshot
+        GROUP BY 1
+        ORDER BY 1
+        """;
+
+    /// <summary>One bucket of <see cref="ServerTrendSql"/>.</summary>
+    public sealed record PgServerTrendPoint(
+        DateTime CollectionTimeUtc, long XactCommit, long XactRollback, double? TransactionsPerSecond,
+        long TempBytes, double? TempBytesPerSecond, bool CounterReset, long Intervals);
+
+    /// <summary>#12276: the server-wide transaction and temp-byte trend, one point per bucket (empty when fewer than two snapshots fall in the window).</summary>
+    public static async Task<List<PgServerTrendPoint>> GetServerTrendAsync(
+        NpgsqlDataSource postgres, int serverId, DateTime startUtc, DateTime endUtc, int bucketMinutes, CancellationToken cancellationToken = default)
+    {
+        var points = new List<PgServerTrendPoint>();
+        await using var command = postgres.CreateCommand(ServerTrendSql);
+        command.CommandTimeout = StorageCommandDeadlines.McpReadSeconds;
+        command.Parameters.AddWithValue(serverId);
+        command.Parameters.AddWithValue(DateTime.SpecifyKind(startUtc, DateTimeKind.Unspecified));
+        command.Parameters.AddWithValue(DateTime.SpecifyKind(endUtc, DateTimeKind.Unspecified));
+        command.Parameters.AddWithValue(bucketMinutes);
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            points.Add(new PgServerTrendPoint(
+                reader.GetDateTime(0),
+                reader.IsDBNull(1) ? 0 : reader.GetInt64(1),
+                reader.IsDBNull(2) ? 0 : reader.GetInt64(2),
+                reader.IsDBNull(3) ? (double?)null : reader.GetDouble(3),
+                reader.IsDBNull(4) ? 0 : reader.GetInt64(4),
+                reader.IsDBNull(5) ? (double?)null : reader.GetDouble(5),
+                !reader.IsDBNull(6) && reader.GetBoolean(6),
+                reader.GetInt64(7)));
+        }
+
+        return points;
+    }
+
+    /// <summary>
     /// The (backend_type, context) pair that moved the most I/O in the window, so a caller that has not
     /// chosen one gets the combination that actually dominates this server.
     ///

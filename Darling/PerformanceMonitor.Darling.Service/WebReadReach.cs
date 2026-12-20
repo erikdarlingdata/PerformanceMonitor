@@ -132,6 +132,8 @@ internal static class WebReadReach
         ["get_pg_query_duration_trend"] = Trend("pg_statement_stats"),
         ["get_pg_io_trend"] = Trend("pg_io_stats", RawTrendHours),
         ["get_pg_database_trend"] = Trend("pg_database_stats", RawTrendHours),
+        ["get_pg_server_trend"] = Trend("pg_database_stats", RawTrendHours),
+        ["get_pg_checkpoint_trend"] = Trend("pg_write_stats", RawTrendHours),
 
         /* Lists, rankings and unbucketed series. */
         ["get_top_queries_by_cpu"] = List("query_stats"),

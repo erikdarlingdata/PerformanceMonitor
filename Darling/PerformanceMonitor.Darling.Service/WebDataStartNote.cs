@@ -129,6 +129,8 @@ internal static class WebDataStartNote
            (no rollup, no second tier), and the page draws each as a grid of points. Captured Plans windows on the capture's
            collection_time and groups by plan shape under a cap ranked by total duration. */
         ["get_pg_database_trend"] = "pg_database_stats",
+        ["get_pg_server_trend"] = "pg_database_stats",
+        ["get_pg_checkpoint_trend"] = "pg_write_stats",
         ["get_pg_query_duration_trend"] = "pg_statement_stats",
         ["get_pg_wait_trend"] = "pg_wait_sampling",
         ["get_pg_io_trend"] = "pg_io_stats",
@@ -384,6 +386,8 @@ internal static class WebDataStartNote
         ["get_pg_io_stats"] = "empty",
         ["get_pg_replication_stats"] = "empty",
         ["get_pg_database_trend"] = "empty",
+        ["get_pg_server_trend"] = "empty",
+        ["get_pg_checkpoint_trend"] = "empty",
         ["get_pg_query_duration_trend"] = "empty",
         ["get_pg_query_detail"] = "empty",
         ["get_pg_wait_trend"] = "empty",

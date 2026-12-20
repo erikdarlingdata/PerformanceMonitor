@@ -112,6 +112,8 @@ public sealed class ServerPageTabsTests
         ["get_pg_query_duration_trend"] = "pg_statement_stats",
         ["get_pg_io_trend"] = "pg_io_stats",
         ["get_pg_database_trend"] = "pg_database_stats",
+        ["get_pg_server_trend"] = "pg_database_stats",
+        ["get_pg_checkpoint_trend"] = "pg_write_stats",
         ["get_pg_deadlock_detail"] = "pg_deadlocks",
         ["get_pg_log_events"] = "pg_log_events",
         ["get_pg_instance_events"] = "pg_instance_events",
