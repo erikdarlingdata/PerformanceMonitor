@@ -28,8 +28,8 @@ public sealed class ViewerPgDiskUsageTablespacesTests
     {
         const string element = "{\"base_backup\":{\"readable\":true,\"name\":\"0000000100000000000000F0.00000028.backup\",\"modified\":\"2026-12-01T11:00:00Z\"}}";
 
-        var asNull = ViewerPostgresDisplay.DiskUsage(new[] { Row(null, null) }).Where(r => r.Item.StartsWith("Tablespace", StringComparison.Ordinal)).ToList();
-        var elementOnly = ViewerPostgresDisplay.DiskUsage(new[] { Row("[" + element + "]", null) }).Where(r => r.Item.StartsWith("Tablespace", StringComparison.Ordinal)).ToList();
+        var asNull = PgDisplay.DiskUsage(new[] { Row(null, null) }).Where(r => r.Item.StartsWith("Tablespace", StringComparison.Ordinal)).ToList();
+        var elementOnly = PgDisplay.DiskUsage(new[] { Row("[" + element + "]", null) }).Where(r => r.Item.StartsWith("Tablespace", StringComparison.Ordinal)).ToList();
 
         var line = Assert.Single(asNull);
         Assert.Equal("Tablespaces", line.Item);
@@ -37,7 +37,7 @@ public sealed class ViewerPgDiskUsageTablespacesTests
         Assert.Equal(line.Item, same.Item);
         Assert.Equal(line.Detail, same.Detail);
 
-        var listed = ViewerPostgresDisplay.DiskUsage(new[] { Row("[{\"name\":\"pg_default\",\"bytes\":1000}," + element + "]", s_now.AddMinutes(-20)) })
+        var listed = PgDisplay.DiskUsage(new[] { Row("[{\"name\":\"pg_default\",\"bytes\":1000}," + element + "]", s_now.AddMinutes(-20)) })
             .Where(r => r.Item.StartsWith("Tablespace", StringComparison.Ordinal)).ToList();
         Assert.Equal("Tablespace pg_default", Assert.Single(listed).Item);
     }
