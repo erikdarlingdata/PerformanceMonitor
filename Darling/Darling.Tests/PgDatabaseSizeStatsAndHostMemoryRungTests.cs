@@ -279,7 +279,8 @@ public sealed class PgDatabaseSizeStatsAndHostMemoryLivePostgresTests
                exact single-rung climb belongs to the top rung's own test. The CPU table is a hypertable here
                (the fixture store converts them), so this is the ADD COLUMN the fleet will run. */
             await DarlingMcpTestData.ExecAsync(connection, ct, "DROP TABLE IF EXISTS collect.pg_database_size_stats");
-            foreach (var column in new[] { "memory_total_bytes", "memory_free_bytes", "memory_cached_bytes", "memory_buffers_bytes", "memory_active_bytes", "configured_memory_bytes" })
+            /* memory_percent (V390, #12299) is dropped with them: the climb re-adds it, and left in place it would sit before the six. */
+            foreach (var column in new[] { "memory_total_bytes", "memory_free_bytes", "memory_cached_bytes", "memory_buffers_bytes", "memory_active_bytes", "configured_memory_bytes", "memory_percent" })
             {
                 await DarlingMcpTestData.ExecAsync(connection, ct, $"ALTER TABLE collect.pg_cpu_utilization DROP COLUMN IF EXISTS {column}");
             }
@@ -329,11 +330,11 @@ public sealed class PgDatabaseSizeStatsAndHostMemoryLivePostgresTests
                     rows.Add((reader.GetString(0), reader.GetString(1), reader.GetString(2), reader.GetBoolean(3)));
                 }
 
-                /* The six, LAST, after the nine V106 columns, each nullable with no default. */
+                /* The six, after the nine V106 columns, then V390's memory_percent (#12299), each nullable with no default. */
                 Assert.Equal(
-                    new[] { "memory_total_bytes", "memory_free_bytes", "memory_cached_bytes", "memory_buffers_bytes", "memory_active_bytes", "configured_memory_bytes" },
+                    new[] { "memory_total_bytes", "memory_free_bytes", "memory_cached_bytes", "memory_buffers_bytes", "memory_active_bytes", "configured_memory_bytes", "memory_percent" },
                     rows.Select(r => r.Item1).ToArray());
-                Assert.All(rows, r => { Assert.Equal("bigint", r.Item2); Assert.Equal("YES", r.Item3); Assert.True(r.Item4, $"{r.Item1} has a DEFAULT"); });
+                Assert.All(rows, r => { Assert.Equal(r.Item1 == "memory_percent" ? "double precision" : "bigint", r.Item2); Assert.Equal("YES", r.Item3); Assert.True(r.Item4, $"{r.Item1} has a DEFAULT"); });
             }
 
             var t1 = DarlingMcpTestData.TruncateToSeconds(DateTime.UtcNow).AddMinutes(-10);
