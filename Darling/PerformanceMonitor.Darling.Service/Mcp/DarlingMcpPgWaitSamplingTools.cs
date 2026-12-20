@@ -101,7 +101,8 @@ public sealed class DarlingMcpPgWaitSamplingTools
                 return TimedOutAnswer(resolved.DisplayName, hours_back, windowEnd);
             }
 
-            if (insightsPage.Rows.Count > 0)
+            /* #12293: a window whose only rows are the service's own statements answers from Performance Insights too, with an empty page: it saw the load and none of it is the application's. */
+            if (insightsPage.Rows.Count > 0 || insightsPage.OnlyServiceStatements)
             {
                 /* #12179 review, #4966: Performance Insights answers on any row, so where ITS rows start in the window is said here: the collector may have started
                    inside the window, and its retention (14 days) is shorter than the sampler's (30). The sampler's rows are not merged in to fill the gap. A failed probe
@@ -263,6 +264,7 @@ public sealed class DarlingMcpPgWaitSamplingTools
                  + "Only the 25 busiest statements of each collection window are kept. The statement is Performance Insights' tokenized text (literals removed) and "
                  + "statement_id is its db.sql_tokenized.id. It is NOT the queryid that get_pg_top_queries and the sampler use, and the two are not joined. "
                  + "This read does not add the sampler's rows to these. "
+                 + "The service's own statements are left out of the rows and of total_session_seconds. "
                  + "When effective_start is later than the window asked for, Performance Insights rows cover only the time since then (the collector started inside the window, or its 14-day retention is shorter than the window), and the sampler's rows for the earlier time are not added.",
         }, McpHelpers.JsonOptions);
         return notice is null || notice.Value.IsUnavailable ? DarlingMcpWindowNotice.WithoutKeys(json) : json;

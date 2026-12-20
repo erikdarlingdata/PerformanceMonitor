@@ -627,8 +627,11 @@ public static class DarlingPgWaitSamplingReader
     /// <summary>One statement and wait of the Performance Insights read (#12055): its tokenized statement, the wait, and the load as session-seconds.</summary>
     public sealed record PgWaitInsightsRow(string? SqlId, string? SqlText, string? EventType, string? Event, double SessionSeconds);
 
-    /// <summary>The Performance Insights page: the rows, most load first, and the whole window's session-seconds beside them.</summary>
-    public sealed record PgWaitInsightsPage(List<PgWaitInsightsRow> Rows, double WindowTotalSessionSeconds);
+    /// <summary>
+    /// The Performance Insights page: the rows, most load first, and the whole window's session-seconds beside them, both without the service's own statements (#12293).
+    /// <see cref="OnlyServiceStatements"/> is true when the window holds Performance Insights rows and every one is the service's own: the page is then empty and Performance Insights still answers.
+    /// </summary>
+    public sealed record PgWaitInsightsPage(List<PgWaitInsightsRow> Rows, double WindowTotalSessionSeconds, bool OnlyServiceStatements = false);
 
     /// <summary>
     /// Waits by statement from Performance Insights (#12055): <c>collect.pg_wait_insights</c>, one row per statement and wait event per collection window,
@@ -637,9 +640,11 @@ public static class DarlingPgWaitSamplingReader
     /// tokenized one: <c>sql_id</c> is <c>db.sql_tokenized.id</c>, which is not the <c>query_id</c> of <c>pg_wait_sampling</c>, so nothing here joins to it.
     /// A row belongs to the window (start, end], placed by its <c>collection_time</c>: the half-open window the other store reads use, so two windows that meet at an instant
     /// count the row stamped on it once (#12179 CI, McpEveryReadWindowPartitionLiveTests).
+    /// A row whose text ends with <see cref="PgOwnStatement.Marker"/> (trailing white space ignored) is one of the service's own statements, the wait sampler's <c>pg_sleep</c> above all,
+    /// which Performance Insights counts as load: it is left out of the rows and of the window's total (#12293). A NULL text is kept.
     /// $1 server_id, $2 start, $3 end, $4 limit.
     /// </summary>
-    public const string PgWaitInsightsSql = """
+    public static readonly string PgWaitInsightsSql = $$"""
         WITH agg AS (
             SELECT sql_id, sql_text, wait_event_type, wait_event,
                    SUM(active_sessions * GREATEST(EXTRACT(EPOCH FROM (window_end - window_start)), 0))::double precision AS session_seconds
@@ -647,6 +652,7 @@ public static class DarlingPgWaitSamplingReader
             WHERE server_id = $1
             AND   collection_time > $2
             AND   collection_time <= $3
+            AND   NOT {{PgOwnStatement.IsOwnSql(@"rtrim(sql_text, E' \t\r\n\f')")}}
             GROUP BY sql_id, sql_text, wait_event_type, wait_event
         )
         SELECT sql_id, sql_text, wait_event_type, wait_event, session_seconds,
@@ -656,7 +662,10 @@ public static class DarlingPgWaitSamplingReader
         LIMIT $4
         """;
 
-    /// <summary>Runs <see cref="PgWaitInsightsSql"/>. An empty page means Performance Insights wrote nothing in the window.</summary>
+    /// <summary>
+    /// Runs <see cref="PgWaitInsightsSql"/>. An empty page with <see cref="PgWaitInsightsPage.OnlyServiceStatements"/> false means Performance Insights wrote nothing in the window.
+    /// An empty page with it true means every row it wrote is the service's own (#12293), which <see cref="HasInsightsRowsAsync"/> says without the filter.
+    /// </summary>
     public static async Task<PgWaitInsightsPage> GetPgWaitInsightsPageAsync(
         NpgsqlDataSource postgres, int serverId, DateTime startUtc, DateTime endUtc, int limit,
         CancellationToken cancellationToken = default)
@@ -684,6 +693,8 @@ public static class DarlingPgWaitSamplingReader
                 reader.IsDBNull(4) ? 0 : reader.GetDouble(4)));
         }
 
-        return new PgWaitInsightsPage(rows, total);
+        /* #12293: no row is left, so say whether that is because the window holds none or because every row is the service's own. */
+        var onlyServiceStatements = rows.Count == 0 && await HasInsightsRowsAsync(postgres, serverId, startUtc, endUtc, cancellationToken);
+        return new PgWaitInsightsPage(rows, total, onlyServiceStatements);
     }
 }

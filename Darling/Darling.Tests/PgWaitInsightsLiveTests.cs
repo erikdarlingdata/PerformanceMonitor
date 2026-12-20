@@ -327,6 +327,119 @@ public sealed class PgWaitInsightsLiveTests
         });
     }
 
+    private const string SleepStatement = "SELECT pg_sleep(?)";
+
+    /// <summary>The wait sampler's sleep as Performance Insights stores it: the statement, a line break and the service's marker comment (#12293).</summary>
+    private static readonly string ServiceSleepStatement = SleepStatement + "\n" + PerformanceMonitor.Collectors.PgOwnStatement.Marker;
+
+    /// <summary>One stored Performance Insights row of the 300-second collection window ending at <paramref name="at"/>. Its load is <paramref name="sessions"/> times 300 session-seconds.</summary>
+    private static Task SeedInsightsRowAsync(
+        NpgsqlConnection connection, CancellationToken ct, DateTime at, string sqlId, string? sqlText, string eventType, string wait, double sessions) =>
+        DarlingMcpTestData.ExecAsync(connection, ct,
+            @"INSERT INTO collect.pg_wait_insights
+                  (collection_id, collection_time, server_id, server_name, window_start, window_end, sql_id, sql_text, wait_event_type, wait_event, active_sessions)
+              VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)",
+            PerformanceMonitor.Collectors.CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(at), ServerId, ServerName,
+            DarlingMcpTestData.Naive(at.AddMinutes(-5)), DarlingMcpTestData.Naive(at), sqlId, sqlText, eventType, wait, sessions);
+
+    /// <summary>
+    /// #12293: the service's own statements are on neither the page nor the window's total. The wait sampler's sleep is the largest load in the window, so it would lead
+    /// the page and make most of the total. Each share is of the ordinary statement and the application's own sleep, which has the same text without the marker and stays.
+    /// </summary>
+    [Fact]
+    public async Task TheServicesOwnStatement_IsOnNeitherThePageNorTheWindowTotal()
+    {
+        var cs = ConnectionString;
+        if (string.IsNullOrEmpty(cs))
+        {
+            return;
+        }
+
+        await WithStoreAsync(cs, async (postgres, connection, ct) =>
+        {
+            var at = DateTime.UtcNow.AddMinutes(-10);
+            await SeedInsightsRowAsync(connection, ct, at, "S-ORDERS", "SELECT * FROM orders WHERE id = ?", "CPU", "CPU", 0.5);
+            await SeedInsightsRowAsync(connection, ct, at, "S-SAMPLER", ServiceSleepStatement, "Timeout", "PgSleep", 2.0);
+            await SeedInsightsRowAsync(connection, ct, at, "S-APP-SLEEP", SleepStatement, "Timeout", "PgSleep", 0.25);
+
+            var page = await DarlingPgWaitSamplingReader.GetPgWaitInsightsPageAsync(postgres, ServerId, at.AddHours(-1), at.AddHours(1), 10, ct);
+            Assert.Equal(2, page.Rows.Count);
+            Assert.Equal("S-ORDERS", page.Rows[0].SqlId);
+            Assert.Equal("S-APP-SLEEP", page.Rows[1].SqlId);
+            Assert.Equal(150.0, page.Rows[0].SessionSeconds, 3);
+            Assert.Equal(75.0, page.Rows[1].SessionSeconds, 3);
+            Assert.Equal(225.0, page.WindowTotalSessionSeconds, 3);
+
+            var json = JsonDocument.Parse(await DarlingMcpPgWaitSamplingTools.GetPgWaitSampling(postgres, ServerName, hours_back: 1, limit: 10, cancellationToken: ct)).RootElement;
+            Assert.Equal("performance_insights", json.GetProperty("source").GetString());
+            Assert.Equal(225.0, json.GetProperty("total_session_seconds").GetDouble(), 3);
+            var waits = json.GetProperty("waits");
+            Assert.Equal(2, waits.GetArrayLength());
+            Assert.Equal("S-ORDERS", waits[0].GetProperty("statement_id").GetString());
+            Assert.Equal(66.7, waits[0].GetProperty("pct_of_load").GetDouble(), 1);
+            Assert.Equal("S-APP-SLEEP", waits[1].GetProperty("statement_id").GetString());
+            Assert.Equal(33.3, waits[1].GetProperty("pct_of_load").GetDouble(), 1);
+        });
+    }
+
+    /// <summary>#12293: white space after the marker does not hide a service statement, and a row with no text at all is not one, so it stays.</summary>
+    [Fact]
+    public async Task AMarkerFollowedByWhiteSpace_IsLeftOutToo_AndARowWithNoText_IsKept()
+    {
+        var cs = ConnectionString;
+        if (string.IsNullOrEmpty(cs))
+        {
+            return;
+        }
+
+        await WithStoreAsync(cs, async (postgres, connection, ct) =>
+        {
+            var at = DateTime.UtcNow.AddMinutes(-10);
+            await SeedInsightsRowAsync(connection, ct, at, "S-ORDERS", "SELECT * FROM orders WHERE id = ?", "CPU", "CPU", 0.5);
+            await SeedInsightsRowAsync(connection, ct, at, "S-SAMPLER", ServiceSleepStatement + " \r\n\t ", "Timeout", "PgSleep", 2.0);
+            await SeedInsightsRowAsync(connection, ct, at, "S-NO-TEXT", null, "IO", "DataFileRead", 0.25);
+
+            var page = await DarlingPgWaitSamplingReader.GetPgWaitInsightsPageAsync(postgres, ServerId, at.AddHours(-1), at.AddHours(1), 10, ct);
+            Assert.Equal(2, page.Rows.Count);
+            Assert.Equal("S-ORDERS", page.Rows[0].SqlId);
+            Assert.Equal("S-NO-TEXT", page.Rows[1].SqlId);
+            Assert.Null(page.Rows[1].SqlText);
+            Assert.Equal(75.0, page.Rows[1].SessionSeconds, 3);
+            Assert.Equal(225.0, page.WindowTotalSessionSeconds, 3);
+        });
+    }
+
+    /// <summary>
+    /// #12293: a window whose every Performance Insights row is the service's own still answers from Performance Insights, with no waits and a total of 0: it saw the
+    /// load and none of it is the application's, which the sampler's one second in thirty would not say better.
+    /// </summary>
+    [Fact]
+    public async Task AWindowOfOnlyTheServicesOwnStatements_AnswersFromPerformanceInsights_WithNoWaits()
+    {
+        var cs = ConnectionString;
+        if (string.IsNullOrEmpty(cs))
+        {
+            return;
+        }
+
+        await WithStoreAsync(cs, async (postgres, connection, ct) =>
+        {
+            var at = DateTime.UtcNow.AddMinutes(-10);
+            await SeedInsightsRowAsync(connection, ct, at.AddMinutes(-5), "S-SAMPLER", ServiceSleepStatement, "Timeout", "PgSleep", 1.0);
+            await SeedInsightsRowAsync(connection, ct, at, "S-SAMPLER", ServiceSleepStatement, "Timeout", "PgSleep", 1.0);
+
+            var page = await DarlingPgWaitSamplingReader.GetPgWaitInsightsPageAsync(postgres, ServerId, at.AddHours(-1), at.AddHours(1), 10, ct);
+            Assert.Empty(page.Rows);
+            Assert.Equal(0.0, page.WindowTotalSessionSeconds, 3);
+
+            var json = JsonDocument.Parse(await DarlingMcpPgWaitSamplingTools.GetPgWaitSampling(postgres, ServerName, hours_back: 1, limit: 10, cancellationToken: ct)).RootElement;
+            Assert.Equal("performance_insights", json.GetProperty("source").GetString());
+            Assert.Equal(0, json.GetProperty("waits_returned").GetInt32());
+            Assert.Equal(0, json.GetProperty("waits").GetArrayLength());
+            Assert.Equal(0.0, json.GetProperty("total_session_seconds").GetDouble(), 3);
+        });
+    }
+
     [Fact]
     public async Task RefusedGrant_StoresNothing_AndTheSamplerAnswerNamesTheGrant()
     {
