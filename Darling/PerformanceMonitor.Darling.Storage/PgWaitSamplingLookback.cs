@@ -71,10 +71,10 @@ public static class PgWaitSamplingLookback
        of its largest capture) and covered (no gap between consecutive captures over MaxGapMinutes, counting the stretch from its start to its first
        capture). The head [K1, K1 + Minutes]: head_max_keys (rows of its largest capture, K1 included) and head_covered (no gap over MaxGapMinutes
        from K1 on, and its last capture within MaxGapMinutes of K1 + Minutes). A covered head under the key cap holds a full capture, so a series
-       first written after it was in no full capture and is new. Needs $1 (server), $2 (the window's start) and the first-capture CTE as
-       first_snapshot. */
+       first written after it was in no full capture and is new. MATERIALIZED, so a statement that joins the row to every series row scans once.
+       Needs $1 (server), $2 (the window's start) and the first-capture CTE as first_snapshot. */
     public const string Cte = $$"""
-        lookback AS (
+        lookback AS MATERIALIZED (
             SELECT coalesce(count(*) FILTER (WHERE c.collection_time < c.first_at), 0) > 0 AS has_earlier,
                    coalesce(max(c.key_count) FILTER (WHERE c.collection_time <= c.first_at), 0) AS max_keys,
                    coalesce(count(*) FILTER (WHERE c.collection_time <= c.first_at) > 0
