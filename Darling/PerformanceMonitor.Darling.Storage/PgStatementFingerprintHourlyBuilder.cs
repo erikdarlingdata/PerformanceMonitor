@@ -45,7 +45,8 @@ namespace PerformanceMonitor.Darling.Storage;
 /// budget, and records its progress in two <c>collect.collector_state</c> keys per server (<see cref="PgStatementText.RollupRepairCursorStateKey"/> while it
 /// runs, <see cref="PgStatementText.RollupRepairedStateKey"/> when it ended). The block never moves inward and an hour is never read as missing. A batch reads the server's raw edge again
 /// after its builds and rolls back when a retention purge has moved it above the batch (<see cref="RepairOutcome.EdgeMoved"/>), and an hour that has raw rows but builds to no rollup row
-/// (every statement in it is the service's own) does not end the repair.</para>
+/// (every statement in it is the service's own) does not end the repair. The repair floors at the block's first hour as the tick read it where the repair started (#12215), ends under the server's lock,
+/// and a server whose repair has made no progress for <see cref="RepairStalledHours"/> hours is counted in the tick's result.</para>
 /// </summary>
 public static class PgStatementFingerprintHourlyBuilder
 {
@@ -87,9 +88,20 @@ public static class PgStatementFingerprintHourlyBuilder
     public const int RepairBatchHours = 6;
 
     /// <summary>
+    /// A server whose repair has not moved for this many hours (the last cursor write, or the stamp's end when no batch has committed) and made no progress in the tick
+    /// is counted as a server with no repair progress (#12215). The tick is hourly, so this is a run of ticks whose batches failed or found the server's lock held.
+    /// </summary>
+    public const int RepairStalledHours = 6;
+
+    /// <summary>The longest the check for NULL-fingerprint rows at a repair start (<see cref="RepairNullRowsSql"/>) may run before the repair goes on as if it had found some.</summary>
+    private const int RepairNullRowsTimeoutSeconds = 10;
+
+    /// <summary>
     /// The enabled servers: server_id, the oldest raw time, first_hour and built_through of the state row (NULL when none), whether the server is
-    /// ready for the older hours (#12181), whether its stored text stamp finished, whether its repair pass ended and the oldest hour that pass has
-    /// rebuilt so far (NULL when none). It is ready when the stored text stamp finished (<see cref="PgStatementText.StoredTextStampedStateKey"/>, key
+    /// ready for the older hours (#12181), whether its stored text stamp finished, whether its repair pass ended, the stored cursor text (the oldest hour that
+    /// pass has rebuilt so far, NULL when none) with the time it was written, the time the stamp finished and the stored first hour of the repair (#12215, text).
+    /// The state values come back as text and are parsed by the caller, so one value that is not a time is NULL for its server and does not fail the list.
+    /// It is ready when the stored text stamp finished (<see cref="PgStatementText.StoredTextStampedStateKey"/>, key
     /// existence only), or when V371 was applied at or before `$1`, the tick's time less <see cref="StampWaitHours"/> (naive UTC), so a store that cannot
     /// finish the stamp does not hold the fill for ever.
     /// </summary>
@@ -100,12 +112,20 @@ SELECT sv.server_id, {OldestRawExpression("sv.server_id")},
        OR COALESCE((SELECT v.applied_at FROM collect.darling_schema_version AS v WHERE v.version = {PgStatementFingerprint.Version}) <= $1::timestamp, FALSE),
        {StateKeyExists(PgStatementText.StoredTextStampedStateKey)},
        {StateKeyExists(PgStatementText.RollupRepairedStateKey)},
-       (SELECT m.state_value::timestamp FROM collect.collector_state AS m
-        WHERE m.server_id = sv.server_id AND m.collector_name = '{PgStatementText.CollectorName}' AND m.state_key = '{PgStatementText.RollupRepairCursorStateKey}')
+       cur.state_value, cur.updated_at, stamp.updated_at, fh.state_value
 FROM collect.servers AS sv
 LEFT JOIN collect.pg_statement_fingerprint_hourly_state AS st ON st.server_id = sv.server_id
+{StateKeyRow("cur", PgStatementText.RollupRepairCursorStateKey)}
+{StateKeyRow("stamp", PgStatementText.StoredTextStampedStateKey)}
+{StateKeyRow("fh", PgStatementText.RollupRepairFirstHourStateKey)}
 WHERE sv.is_enabled
 ORDER BY sv.server_id;
+""");
+
+    /// <summary>The row of one state key of the server of the surrounding query (<c>sv</c>) under the text collector's name, as a left join (the key is unique per server).</summary>
+    private static string StateKeyRow(string alias, string stateKey) => FormattableString.Invariant($"""
+LEFT JOIN collect.collector_state AS {alias}
+       ON {alias}.server_id = sv.server_id AND {alias}.collector_name = '{PgStatementText.CollectorName}' AND {alias}.state_key = '{stateKey}'
 """);
 
     /// <summary>The oldest raw time of the server named by <paramref name="serverIdExpression"/>: the edge the server list and a repair batch's edge check both read.</summary>
@@ -148,15 +168,36 @@ EXISTS (SELECT 1 FROM collect.collector_state AS m
                WHERE m.server_id = sv.server_id AND m.collector_name = '{PgStatementText.CollectorName}' AND m.state_key = '{stateKey}')
 """);
 
-    /// <summary>Writes the repair cursor in the batch's transaction (#12181): `$1` server id, `$2` the oldest hour the batch rebuilt (<see cref="PgStatementText.MarkerFormat"/>), `$3` the time of the write.</summary>
+    /// <summary>The guard of a repair write (#12215): true while the server's repaired key does not exist, so a batch that starts after another builder ended the repair writes no cursor and no first hour beside it. `$1` server id.</summary>
+    private const string RepairNotEndedSql = $"""
+WHERE NOT EXISTS (SELECT 1 FROM collect.collector_state AS r
+                  WHERE r.server_id = $1::integer AND r.collector_name = '{PgStatementText.CollectorName}' AND r.state_key = '{PgStatementText.RollupRepairedStateKey}')
+""";
+
+    /// <summary>Writes the repair cursor in the batch's transaction (#12181): `$1` server id, `$2` the oldest hour the batch rebuilt (<see cref="PgStatementText.MarkerFormat"/>), `$3` the time of the write. Writes nothing once the repaired key exists (#12215).</summary>
     public static readonly string RepairCursorUpsertSql = FormattableString.Invariant($"""
 INSERT INTO collect.collector_state (server_id, collector_name, state_key, state_value, updated_at)
-VALUES ($1::integer, '{PgStatementText.CollectorName}', '{PgStatementText.RollupRepairCursorStateKey}', $2, $3::timestamp)
+SELECT $1::integer, '{PgStatementText.CollectorName}', '{PgStatementText.RollupRepairCursorStateKey}', $2, $3::timestamp
+{RepairNotEndedSql}
 ON CONFLICT (server_id, collector_name, state_key)
 DO UPDATE SET state_value = EXCLUDED.state_value, updated_at = EXCLUDED.updated_at;
 """);
 
-    /// <summary>Ends a server's repair in one statement (#12181): writes the repaired key and removes the cursor. `$1` server id, `$2` the time text, `$3` the time of the write.</summary>
+    /// <summary>
+    /// Writes the first hour of the block as the tick read it where the repair started (#12215), in the transaction of the batch that writes the first cursor: `$1` server id, `$2` the hour
+    /// (<see cref="PgStatementText.MarkerFormat"/>), `$3` the time of the write. A key that exists is left alone, and nothing is written once the repaired key exists.
+    /// </summary>
+    public static readonly string RepairFirstHourInsertSql = FormattableString.Invariant($"""
+INSERT INTO collect.collector_state (server_id, collector_name, state_key, state_value, updated_at)
+SELECT $1::integer, '{PgStatementText.CollectorName}', '{PgStatementText.RollupRepairFirstHourStateKey}', $2, $3::timestamp
+{RepairNotEndedSql}
+ON CONFLICT (server_id, collector_name, state_key) DO NOTHING;
+""");
+
+    /// <summary>
+    /// Ends a server's repair in one statement (#12181): writes the repaired key and removes the cursor and the first hour. `$1` server id, `$2` the time text, `$3` the time of the write.
+    /// The caller runs it in a transaction that holds the server's lock (#12215).
+    /// </summary>
     public static readonly string RepairEndSql = FormattableString.Invariant($"""
 WITH repaired AS (
     INSERT INTO collect.collector_state (server_id, collector_name, state_key, state_value, updated_at)
@@ -166,14 +207,42 @@ WITH repaired AS (
     RETURNING 1
 )
 DELETE FROM collect.collector_state
-WHERE server_id = $1::integer AND collector_name = '{PgStatementText.CollectorName}' AND state_key = '{PgStatementText.RollupRepairCursorStateKey}';
+WHERE server_id = $1::integer AND collector_name = '{PgStatementText.CollectorName}'
+  AND state_key IN ('{PgStatementText.RollupRepairCursorStateKey}', '{PgStatementText.RollupRepairFirstHourStateKey}');
 """);
 
     /// <summary>
-    /// What one tick did. Deferred counts hours the tick's time budget did not reach, Held the older hours of servers that wait for the stored text stamp
-    /// (#12181), Repaired the hours the repair pass rebuilt in place and RepairLeft the hours it still has to rebuild.
+    /// Whether a server has a rollup row under the NULL fingerprint in the hours its repair would rebuild (#12215): `$1` server id, `$2` the oldest hour, `$3` the end (exclusive). An hour built
+    /// before its text was stamped holds its calls under the NULL fingerprint, so none in the range means there is nothing for the repair to regroup. One EXISTS over the server's
+    /// rows of the range, asked once where a repair starts.
     /// </summary>
-    public readonly record struct TickResult(int Built, int Failed, int Skipped, int Deferred, int Held, int Repaired, int RepairLeft);
+    public const string RepairNullRowsSql = """
+SELECT EXISTS (SELECT 1 FROM collect.pg_statement_fingerprint_hourly
+               WHERE server_id = $1::integer AND hour_start >= $2::timestamp AND hour_start < $3::timestamp AND statement_fingerprint IS NULL);
+""";
+
+    /// <summary>
+    /// What one tick did. Deferred counts hours the tick's time budget did not reach, Held the older hours of servers that wait for the stored text stamp
+    /// (#12181), Repaired the hours the repair pass rebuilt in place, RepairLeft the hours it still has to rebuild and RepairStalled the servers whose repair
+    /// made no progress in the tick and has not moved for <see cref="RepairStalledHours"/> hours (#12215).
+    /// </summary>
+    public readonly record struct TickResult(int Built, int Failed, int Skipped, int Deferred, int Held, int Repaired, int RepairLeft, int RepairStalled);
+
+    /// <summary>
+    /// The places a tick asks whether more work may start (#12215, a test seam beside the tick's time budget): before a build of pass 1, before an older hour of pass 2 or 3
+    /// and before a repair batch. A test cuts a tick by pass or by batch at the point it names, whatever else the code asks.
+    /// </summary>
+    public enum TickStep
+    {
+        /// <summary>A build of pass 1: the newest hour of a server with no block, or a batch after a block's end.</summary>
+        Newer,
+
+        /// <summary>One older hour of pass 2 or 3.</summary>
+        Older,
+
+        /// <summary>One batch of the repair pass.</summary>
+        Repair,
+    }
 
     /// <summary>
     /// What a repair batch did: Rebuilt (the hours were rebuilt and the cursor moved), Emptied (an hour that had rows has no raw row left, so the batch was rolled back),
@@ -230,7 +299,7 @@ WHERE server_id = $1::integer AND collector_name = '{PgStatementText.CollectorNa
     public static async Task<long?> BuildHoursAsync(
         NpgsqlConnection connection, int serverId, IReadOnlyList<DateTime> hours, DateTime firstHour, DateTime builtThrough, CancellationToken cancellationToken)
     {
-        var (outcome, inserted) = await BuildInTransactionAsync(connection, serverId, hours, firstHour, builtThrough, null, cancellationToken);
+        var (outcome, inserted) = await BuildInTransactionAsync(connection, serverId, hours, firstHour, builtThrough, null, null, cancellationToken);
         return outcome == RepairOutcome.Locked ? null : inserted;
     }
 
@@ -241,8 +310,16 @@ WHERE server_id = $1::integer AND collector_name = '{PgStatementText.CollectorNa
     /// <see cref="RepairOutcome.Emptied"/>. The batch reads the server's raw edge again after its builds, and one that is above the batch's oldest hour (see <see cref="RepairMarginHours"/>)
     /// rolls it back too and reports <see cref="RepairOutcome.EdgeMoved"/>.
     /// </summary>
+    public static Task<(RepairOutcome Outcome, long Inserted)> RepairHoursAsync(
+        NpgsqlConnection connection, int serverId, IReadOnlyList<DateTime> hours, DateTime firstHour, DateTime builtThrough, CancellationToken cancellationToken) =>
+        RepairHoursAsync(connection, serverId, hours, firstHour, builtThrough, null, cancellationToken);
+
+    /// <summary>
+    /// <see cref="RepairHoursAsync(NpgsqlConnection, int, IReadOnlyList{DateTime}, DateTime, DateTime, CancellationToken)"/> that also stores <paramref name="repairFirstHour"/> (#12215) in the
+    /// same transaction as the cursor, when it is not null: the first hour of the block as the tick read it where the repair started. Neither is written once the repaired key exists.
+    /// </summary>
     public static async Task<(RepairOutcome Outcome, long Inserted)> RepairHoursAsync(
-        NpgsqlConnection connection, int serverId, IReadOnlyList<DateTime> hours, DateTime firstHour, DateTime builtThrough, CancellationToken cancellationToken)
+        NpgsqlConnection connection, int serverId, IReadOnlyList<DateTime> hours, DateTime firstHour, DateTime builtThrough, DateTime? repairFirstHour, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(hours);
         if (hours.Count == 0)
@@ -250,11 +327,11 @@ WHERE server_id = $1::integer AND collector_name = '{PgStatementText.CollectorNa
             return (RepairOutcome.Rebuilt, 0);
         }
 
-        return await BuildInTransactionAsync(connection, serverId, hours, firstHour, builtThrough, hours[0], cancellationToken);
+        return await BuildInTransactionAsync(connection, serverId, hours, firstHour, builtThrough, hours[0], repairFirstHour, cancellationToken);
     }
 
     private static async Task<(RepairOutcome Outcome, long Inserted)> BuildInTransactionAsync(
-        NpgsqlConnection connection, int serverId, IReadOnlyList<DateTime> hours, DateTime firstHour, DateTime builtThrough, DateTime? repairCursor, CancellationToken cancellationToken)
+        NpgsqlConnection connection, int serverId, IReadOnlyList<DateTime> hours, DateTime firstHour, DateTime builtThrough, DateTime? repairCursor, DateTime? repairFirstHour, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(connection);
         ArgumentNullException.ThrowIfNull(hours);
@@ -333,6 +410,15 @@ WHERE server_id = $1::integer AND collector_name = '{PgStatementText.CollectorNa
             await save.ExecuteNonQueryAsync(cancellationToken);
         }
 
+        if (repairCursor is not null && repairFirstHour is { } startHour)
+        {
+            await using var record = new NpgsqlCommand(RepairFirstHourInsertSql, connection, transaction) { CommandTimeout = CommandTimeoutSeconds };
+            record.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Integer, Value = serverId });
+            record.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = Unspecified(startHour).ToString(PgStatementText.MarkerFormat, CultureInfo.InvariantCulture) });
+            record.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = Unspecified(DateTime.UtcNow) });
+            await record.ExecuteNonQueryAsync(cancellationToken);
+        }
+
         await transaction.CommitAsync(cancellationToken);
         return (RepairOutcome.Rebuilt, inserted);
     }
@@ -343,7 +429,8 @@ WHERE server_id = $1::integer AND collector_name = '{PgStatementText.CollectorNa
     /// before those rows are stamped is stored under the NULL fingerprint and only the last <see cref="RebuildHours"/> built hours are ever rebuilt (see <see cref="ServersSql"/>).
     /// </summary>
     private sealed class ServerFill(
-        int serverId, DateTime floor, DateTime oldestRaw, DateTime? firstHour, DateTime? builtThrough, bool ready, bool stamped, bool repaired, DateTime? repairCursor)
+        int serverId, DateTime floor, DateTime oldestRaw, DateTime? firstHour, DateTime? builtThrough, bool ready, bool stamped, bool repaired, DateTime? repairCursor,
+        DateTime? repairCursorAt, DateTime? stampedAt, DateTime? repairFirstHour)
     {
         public int ServerId { get; } = serverId;
         public DateTime Floor { get; } = floor;
@@ -363,6 +450,15 @@ WHERE server_id = $1::integer AND collector_name = '{PgStatementText.CollectorNa
 
         /// <summary>The oldest hour the repair pass has rebuilt so far, or null when it has not started.</summary>
         public DateTime? RepairCursor { get; } = repairCursor;
+
+        /// <summary>The block's first hour as the server list read it when the tick started (#12215), before the tick's own builds moved it.</summary>
+        public DateTime? ListedFirstHour { get; } = firstHour;
+
+        /// <summary>The block's first hour recorded where the repair started (#12215), or null when none is stored.</summary>
+        public DateTime? RepairFirstHour { get; } = repairFirstHour;
+
+        /// <summary>When the repair last moved (#12215): its cursor's write, or the end of the stamp when no batch has committed. Null when neither is known.</summary>
+        public DateTime? RepairMovedAt { get; } = repairCursorAt ?? stampedAt;
     }
 
     /// <summary>One server's repair in this tick: the repair floor, the oldest hour rebuilt so far, and whether the tick still works on it or has ended it.</summary>
@@ -377,6 +473,12 @@ WHERE server_id = $1::integer AND collector_name = '{PgStatementText.CollectorNa
 
         /// <summary>The repair ended for good: the repaired key is written.</summary>
         public bool Ended { get; set; }
+
+        /// <summary>The first hour to store with the first cursor (#12215): set where the repair starts, cleared once a batch committed it.</summary>
+        public DateTime? RecordFirstHour { get; set; }
+
+        /// <summary>A batch committed in this tick.</summary>
+        public bool Progressed { get; set; }
     }
 
     /// <summary>The counts one tick reports, shared by its phases.</summary>
@@ -389,6 +491,7 @@ WHERE server_id = $1::integer AND collector_name = '{PgStatementText.CollectorNa
         public int Held;
         public int Repaired;
         public int RepairLeft;
+        public int RepairStalled;
     }
 
     /// <summary>
@@ -428,14 +531,26 @@ WHERE server_id = $1::integer AND collector_name = '{PgStatementText.CollectorNa
     /// <summary>
     /// The repair pass (#12181): rebuilds in place the hours of each server whose stored text stamp finished and whose repair has not ended, newest first, from
     /// <see cref="RebuildHours"/> before the end of its block (pass 1 rebuilds those on every tick) down to its repair floor, the later of the block's first hour
-    /// and the first whole hour at or after the oldest raw row plus <see cref="RepairMarginHours"/>, recomputed on every tick. Hours below the floor are not
+    /// and the first whole hour at or after the oldest raw row plus <see cref="RepairMarginHours"/>. The block's first hour is the one the tick read where the repair
+    /// started, stored with the first cursor (#12215), so the hours the older fill builds after that carry the fingerprint already and are not rebuilt. A repair under
+    /// way with no stored hour (a cursor written before it existed) floors at the block's first hour as each tick reads it. Hours below the floor are not
     /// touched. A batch is <see cref="RepairBatchHours"/> hours in one transaction that also stores the cursor, the due servers take one batch each in turn so
-    /// none of them starves the others, and no batch starts once the tick's budget is spent. A server that had no block when the tick started has no hour built
-    /// under the NULL fingerprint, so it ends at once, and so does a server whose cursor is at or below its floor (the raw edge moved past it).
+    /// none of them starves the others, and no batch starts once the tick's budget is spent.
+    ///
+    /// <para>A server with no block when the tick started (its block was created by pass 1 in this tick, or by no pass yet) has no hour built under the NULL fingerprint, so it ends at
+    /// once. A server that pass 1 deferred or skipped has no block yet and gets the repaired key on a later tick. So does a server whose cursor is at or below its floor
+    /// (the raw edge moved past it). A server whose rollup has no NULL-fingerprint row in the hours the repair would rebuild ends at once too (#12215, one
+    /// <see cref="RepairNullRowsSql"/> where the repair starts). A stamped server with no raw row in a closed hour is not in the tick's list: every hour of its block has lost
+    /// its raw rows, so the repair has nothing to rebuild, and its repair ends.</para>
     /// </summary>
     private static async Task RepairAsync(
-        NpgsqlConnection connection, List<ServerFill> servers, TickCounts counts, Func<TimeSpan> elapsed, ILogger logger, CancellationToken cancellationToken)
+        NpgsqlConnection connection, List<ServerFill> servers, List<int> serversWithoutRaw, DateTime nowUtc, TickCounts counts, Func<TickStep, bool> mayStart, ILogger logger, CancellationToken cancellationToken)
     {
+        foreach (var serverId in serversWithoutRaw)
+        {
+            await EndRepairAsync(connection, serverId, counts, logger, cancellationToken);
+        }
+
         var runs = new List<RepairRun>();
         foreach (var server in servers)
         {
@@ -446,12 +561,19 @@ WHERE server_id = $1::integer AND collector_name = '{PgStatementText.CollectorNa
 
             var top = blockThrough.AddHours(-RebuildHours);
             var cursor = server.RepairCursor is { } saved && saved < top ? saved : top;
-            var floor = RepairFloor(blockFirst, server.OldestRaw);
-            var run = new RepairRun(server, floor, cursor);
-            if (!server.HadBlock || cursor <= floor)
+            var started = server.RepairCursor is null && server.RepairFirstHour is null;
+            var floorHour = server.RepairFirstHour ?? (started ? server.ListedFirstHour ?? blockFirst : blockFirst);
+            var floor = RepairFloor(floorHour, server.OldestRaw);
+            var run = new RepairRun(server, floor, cursor) { RecordFirstHour = started ? floorHour : null };
+            if (!server.HadBlock || cursor <= floor
+                || (started && !await HasNullRowsAsync(connection, server.ServerId, floor, cursor, logger, cancellationToken)))
             {
-                await EndRepairAsync(connection, run, counts, logger, cancellationToken);
-                continue;
+                run.Open = false;
+                run.Ended = await EndRepairAsync(connection, server.ServerId, counts, logger, cancellationToken);
+                if (run.Ended)
+                {
+                    continue;
+                }
             }
 
             runs.Add(run);
@@ -462,7 +584,7 @@ WHERE server_id = $1::integer AND collector_name = '{PgStatementText.CollectorNa
         {
             foreach (var run in runs.FindAll(r => r.Open))
             {
-                if (elapsed() >= TickBudget)
+                if (!mayStart(TickStep.Repair))
                 {
                     spent = true;
                     break;
@@ -474,10 +596,40 @@ WHERE server_id = $1::integer AND collector_name = '{PgStatementText.CollectorNa
 
         foreach (var run in runs)
         {
-            if (!run.Ended)
+            if (run.Ended)
             {
-                counts.RepairLeft += (int)(run.Cursor - run.Floor).TotalHours;
+                continue;
             }
+
+            counts.RepairLeft += Math.Max(0, (int)(run.Cursor - run.Floor).TotalHours);
+
+            /* A repair that made no progress in this tick and has not moved for RepairStalledHours: its batches fail or find the server's lock held. */
+            if (!run.Progressed && run.Server.RepairMovedAt is { } movedAt && nowUtc - movedAt >= TimeSpan.FromHours(RepairStalledHours))
+            {
+                counts.RepairStalled++;
+            }
+        }
+    }
+
+    /// <summary>
+    /// Whether the server has a rollup row under the NULL fingerprint in [<paramref name="from"/>, <paramref name="to"/>) (<see cref="RepairNullRowsSql"/>). A check that fails or runs
+    /// longer than <see cref="RepairNullRowsTimeoutSeconds"/> says yes (logged), so the repair goes on as if the check were not there.
+    /// </summary>
+    private static async Task<bool> HasNullRowsAsync(
+        NpgsqlConnection connection, int serverId, DateTime from, DateTime to, ILogger logger, CancellationToken cancellationToken)
+    {
+        try
+        {
+            await using var read = new NpgsqlCommand(RepairNullRowsSql, connection) { CommandTimeout = RepairNullRowsTimeoutSeconds };
+            read.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Integer, Value = serverId });
+            read.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = Unspecified(from) });
+            read.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = Unspecified(to) });
+            return (bool)(await read.ExecuteScalarAsync(cancellationToken))!;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            logger.LogWarning(ex, "PostgreSQL statement fingerprint hourly rollup: looking for hours to repair on server {ServerId} failed, so its repair starts without the check: {Message}", serverId, ex.Message);
+            return true;
         }
     }
 
@@ -499,7 +651,7 @@ WHERE server_id = $1::integer AND collector_name = '{PgStatementText.CollectorNa
 
         try
         {
-            var (outcome, _) = await RepairHoursAsync(connection, server.ServerId, batch, server.FirstHour!.Value, server.BuiltThrough!.Value, cancellationToken);
+            var (outcome, _) = await RepairHoursAsync(connection, server.ServerId, batch, server.FirstHour!.Value, server.BuiltThrough!.Value, run.RecordFirstHour, cancellationToken);
             if (outcome == RepairOutcome.Locked)
             {
                 counts.Skipped++;
@@ -518,7 +670,8 @@ WHERE server_id = $1::integer AND collector_name = '{PgStatementText.CollectorNa
             if (outcome == RepairOutcome.Emptied)
             {
                 logger.LogInformation("PostgreSQL statement fingerprint hourly rollup: the raw rows of server {ServerId} below {Hour:yyyy-MM-dd HH:mm} are gone, so its repair ends", server.ServerId, run.Cursor);
-                await EndRepairAsync(connection, run, counts, logger, cancellationToken);
+                run.Open = false;
+                run.Ended = await EndRepairAsync(connection, server.ServerId, counts, logger, cancellationToken);
                 return;
             }
         }
@@ -533,30 +686,53 @@ WHERE server_id = $1::integer AND collector_name = '{PgStatementText.CollectorNa
 
         counts.Repaired += batch.Count;
         run.Cursor = first;
+        run.RecordFirstHour = null;
+        run.Progressed = true;
         if (first <= run.Floor)
         {
-            await EndRepairAsync(connection, run, counts, logger, cancellationToken);
+            run.Open = false;
+            run.Ended = await EndRepairAsync(connection, server.ServerId, counts, logger, cancellationToken);
         }
     }
 
-    /// <summary>Ends a server's repair: writes the repaired key and removes the cursor in one statement. A failure is logged and the next tick ends the repair.</summary>
-    private static async Task EndRepairAsync(NpgsqlConnection connection, RepairRun run, TickCounts counts, ILogger logger, CancellationToken cancellationToken)
+    /// <summary>
+    /// Ends a server's repair in a transaction that holds the server's lock (#12215): writes the repaired key and removes the cursor and the first hour in one statement. A batch of
+    /// another builder either commits before this does, and its cursor is removed here, or starts after it and writes none (<see cref="RepairNotEndedSql"/>), so no cursor stays beside the
+    /// repaired key. Returns false when the lock is held (counted as skipped) or the statement failed (logged): the next tick ends the repair.
+    /// </summary>
+    private static async Task<bool> EndRepairAsync(NpgsqlConnection connection, int serverId, TickCounts counts, ILogger logger, CancellationToken cancellationToken)
     {
-        run.Open = false;
         var now = Unspecified(DateTime.UtcNow);
         try
         {
-            await using var end = new NpgsqlCommand(RepairEndSql, connection) { CommandTimeout = CommandTimeoutSeconds };
-            end.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Integer, Value = run.Server.ServerId });
-            end.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = now.ToString(PgStatementText.MarkerFormat, CultureInfo.InvariantCulture) });
-            end.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = now });
-            await end.ExecuteNonQueryAsync(cancellationToken);
-            run.Ended = true;
+            await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
+            await using (var @lock = new NpgsqlCommand(LockSql, connection, transaction) { CommandTimeout = CommandTimeoutSeconds })
+            {
+                @lock.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Integer, Value = serverId });
+                if (!(bool)(await @lock.ExecuteScalarAsync(cancellationToken))!)
+                {
+                    await transaction.RollbackAsync(cancellationToken);
+                    counts.Skipped++;
+                    return false;
+                }
+            }
+
+            await using (var end = new NpgsqlCommand(RepairEndSql, connection, transaction) { CommandTimeout = CommandTimeoutSeconds })
+            {
+                end.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Integer, Value = serverId });
+                end.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = now.ToString(PgStatementText.MarkerFormat, CultureInfo.InvariantCulture) });
+                end.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = now });
+                await end.ExecuteNonQueryAsync(cancellationToken);
+            }
+
+            await transaction.CommitAsync(cancellationToken);
+            return true;
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             counts.Failed++;
-            logger.LogWarning(ex, "PostgreSQL statement fingerprint hourly rollup: ending the repair of server {ServerId} failed and is retried next tick: {Message}", run.Server.ServerId, ex.Message);
+            logger.LogWarning(ex, "PostgreSQL statement fingerprint hourly rollup: ending the repair of server {ServerId} failed and is retried next tick: {Message}", serverId, ex.Message);
+            return false;
         }
     }
 
@@ -575,12 +751,30 @@ WHERE server_id = $1::integer AND collector_name = '{PgStatementText.CollectorNa
     }
 
     /// <summary><see cref="RunTickAsync(NpgsqlDataSource, DateTime, ILogger, CancellationToken)"/> with the elapsed time supplied (a test seam).</summary>
-    public static async Task<TickResult> RunTickAsync(
+    public static Task<TickResult> RunTickAsync(
         NpgsqlDataSource dataSource, DateTime nowUtc, ILogger logger, Func<TimeSpan> elapsed, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(elapsed);
+        return RunTickCoreAsync(dataSource, nowUtc, logger, _ => elapsed() < TickBudget, cancellationToken);
+    }
+
+    /// <summary>
+    /// <see cref="RunTickAsync(NpgsqlDataSource, DateTime, ILogger, CancellationToken)"/> with a say at each <see cref="TickStep"/> (#12215, a test seam): <paramref name="mayStart"/> returns false to
+    /// refuse the next piece of work at that point, and the pass ends there as it does when the time budget is spent. The real time budget applies as well.
+    /// </summary>
+    public static Task<TickResult> RunTickAsync(
+        NpgsqlDataSource dataSource, DateTime nowUtc, ILogger logger, Func<TickStep, bool> mayStart, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(mayStart);
+        var clock = Stopwatch.StartNew();
+        return RunTickCoreAsync(dataSource, nowUtc, logger, step => clock.Elapsed < TickBudget && mayStart(step), cancellationToken);
+    }
+
+    private static async Task<TickResult> RunTickCoreAsync(
+        NpgsqlDataSource dataSource, DateTime nowUtc, ILogger logger, Func<TickStep, bool> mayStart, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(dataSource);
         ArgumentNullException.ThrowIfNull(logger);
-        ArgumentNullException.ThrowIfNull(elapsed);
 
         var counts = new TickCounts();
         var ceiling = FloorHour(nowUtc.AddMinutes(-CloseMarginMinutes));
@@ -593,6 +787,7 @@ WHERE server_id = $1::integer AND collector_name = '{PgStatementText.CollectorNa
         }
 
         var servers = new List<ServerFill>();
+        var serversWithoutRaw = new List<int>();
         await using (var list = new NpgsqlCommand(ServersSql, connection)
         {
             CommandTimeout = CommandTimeoutSeconds,
@@ -602,8 +797,15 @@ WHERE server_id = $1::integer AND collector_name = '{PgStatementText.CollectorNa
         {
             while (await reader.ReadAsync(cancellationToken))
             {
+                /* #12215: a stamped server whose repair has not ended and that has no raw row in a closed hour has nothing left to repair: it is out of the passes, and its repair ends. */
+                var repairDue = reader.GetBoolean(5) && !reader.GetBoolean(6);
                 if (reader.IsDBNull(1))
                 {
+                    if (repairDue)
+                    {
+                        serversWithoutRaw.Add(reader.GetInt32(0));
+                    }
+
                     continue;
                 }
 
@@ -613,14 +815,22 @@ WHERE server_id = $1::integer AND collector_name = '{PgStatementText.CollectorNa
                 var floor = oldest > fillFloor ? oldest : fillFloor;
                 if (floor >= ceiling)
                 {
+                    if (repairDue)
+                    {
+                        serversWithoutRaw.Add(reader.GetInt32(0));
+                    }
+
                     continue;
                 }
 
                 DateTime? blockFirst = reader.IsDBNull(2) ? null : reader.GetDateTime(2);
                 DateTime? blockThrough = reader.IsDBNull(3) ? null : reader.GetDateTime(3);
-                DateTime? repairCursor = reader.IsDBNull(7) ? null : reader.GetDateTime(7);
+
+                /* The state values of the repair are text: one that is not a time reads as NULL for its server (#12215). */
                 servers.Add(new ServerFill(
-                    reader.GetInt32(0), floor, oldestRaw, blockFirst, blockThrough, reader.GetBoolean(4), reader.GetBoolean(5), reader.GetBoolean(6), repairCursor));
+                    reader.GetInt32(0), floor, oldestRaw, blockFirst, blockThrough, reader.GetBoolean(4), reader.GetBoolean(5), reader.GetBoolean(6),
+                    ParseStateTime(reader.IsDBNull(7) ? null : reader.GetString(7)), reader.IsDBNull(8) ? null : reader.GetDateTime(8),
+                    reader.IsDBNull(9) ? null : reader.GetDateTime(9), ParseStateTime(reader.IsDBNull(10) ? null : reader.GetString(10))));
             }
         }
 
@@ -629,7 +839,7 @@ WHERE server_id = $1::integer AND collector_name = '{PgStatementText.CollectorNa
         {
             if (server.BuiltThrough is not { } builtThrough || server.FirstHour is not { } firstHour)
             {
-                if (elapsed() >= TickBudget)
+                if (!mayStart(TickStep.Newer))
                 {
                     counts.Deferred++;
                     continue;
@@ -655,7 +865,7 @@ WHERE server_id = $1::integer AND collector_name = '{PgStatementText.CollectorNa
                     batch.Add(h);
                 }
 
-                if (elapsed() >= TickBudget)
+                if (!mayStart(TickStep.Newer))
                 {
                     counts.Deferred += batch.Count;
                     hour = batchEnd;
@@ -677,7 +887,7 @@ WHERE server_id = $1::integer AND collector_name = '{PgStatementText.CollectorNa
         {
             if (lastPass)
             {
-                await RepairAsync(connection, servers, counts, elapsed, logger, cancellationToken);
+                await RepairAsync(connection, servers, serversWithoutRaw, nowUtc, counts, mayStart, logger, cancellationToken);
             }
 
             foreach (var server in servers)
@@ -702,7 +912,7 @@ WHERE server_id = $1::integer AND collector_name = '{PgStatementText.CollectorNa
                 var target = lastPass || server.Floor > recentFloor ? server.Floor : recentFloor;
                 while (server.FirstHour is { } edge && edge > target)
                 {
-                    if (elapsed() >= TickBudget)
+                    if (!mayStart(TickStep.Older))
                     {
                         if (lastPass)
                         {
@@ -721,8 +931,12 @@ WHERE server_id = $1::integer AND collector_name = '{PgStatementText.CollectorNa
         }
 
         logger.LogInformation(
-            "PostgreSQL statement fingerprint hourly rollup: built {Built} hour(s), failed {Failed}, skipped {Skipped}, deferred {Deferred}, held {Held}, repaired {Repaired}, repair left {RepairLeft}",
-            counts.Built, counts.Failed, counts.Skipped, counts.Deferred, counts.Held, counts.Repaired, counts.RepairLeft);
-        return new TickResult(counts.Built, counts.Failed, counts.Skipped, counts.Deferred, counts.Held, counts.Repaired, counts.RepairLeft);
+            "PostgreSQL statement fingerprint hourly rollup: built {Built} hour(s), failed {Failed}, skipped {Skipped}, deferred {Deferred}, held {Held}, repaired {Repaired}, repair left {RepairLeft}, repair stalled {RepairStalled}",
+            counts.Built, counts.Failed, counts.Skipped, counts.Deferred, counts.Held, counts.Repaired, counts.RepairLeft, counts.RepairStalled);
+        return new TickResult(counts.Built, counts.Failed, counts.Skipped, counts.Deferred, counts.Held, counts.Repaired, counts.RepairLeft, counts.RepairStalled);
     }
+
+    /// <summary>A stored state time (<see cref="PgStatementText.MarkerFormat"/>), or null when it is missing or is not a time (#12215).</summary>
+    private static DateTime? ParseStateTime(string? text) =>
+        text is not null && DateTime.TryParse(text, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var value) ? Unspecified(value) : null;
 }
