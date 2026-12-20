@@ -38,7 +38,9 @@ internal static class RdsCopyWriter
         IReadOnlyList<TRow> rows,
         string storedWhat,
         string storedFrom,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        string? trailingDoubleColumn = null,
+        Func<TRow, double?>? trailingDouble = null)
     {
         /* Naive UTC, the store's convention for every collector timestamp: the columns are `timestamp`
            without a zone, and letting Kind=Utc through makes Npgsql infer timestamptz and shift the value
@@ -69,7 +71,7 @@ internal static class RdsCopyWriter
         try
         {
             using (var importer = await connection.BeginBinaryImportAsync(
-                PgCollectorRowWriter.CopyCommandFor(definition), startDeadline.Token))
+                CopyCommand(definition, trailingDoubleColumn), startDeadline.Token))
             {
                 copyPhase = StoreCopyPhase.Data;
 
@@ -98,6 +100,20 @@ internal static class RdsCopyWriter
                     writer.BeginPayload();
                     definition.WritePayload(row, writer, NullContext(serverId, storageName, collectionTime));
                     writer.EndPayload(definition.PayloadColumns.Count);
+
+                    /* #12299 part B: one column the payload does not declare, written after it. The Azure Monitor read stores memory_percent here. */
+                    if (trailingDoubleColumn is not null)
+                    {
+                        if (trailingDouble!(row) is { } extra)
+                        {
+                            await importer.WriteAsync(extra, NpgsqlTypes.NpgsqlDbType.Double, cancellationToken);
+                        }
+                        else
+                        {
+                            await importer.WriteNullAsync(cancellationToken);
+                        }
+                    }
+
                     written++;
                 }
 
@@ -130,6 +146,19 @@ internal static class RdsCopyWriter
             "Stored {Count} {What} for {Server} from {Source}.", written, storedWhat, storageName, storedFrom);
 
         return written;
+    }
+
+    /// <summary>The collector's COPY command, with <paramref name="trailingColumn"/> named last when it is given.</summary>
+    private static string CopyCommand(ICollectorSchemaInfo definition, string? trailingColumn)
+    {
+        var command = PgCollectorRowWriter.CopyCommandFor(definition);
+        if (trailingColumn is null)
+        {
+            return command;
+        }
+
+        var close = command.IndexOf(") FROM STDIN", StringComparison.Ordinal);
+        return close < 0 ? throw new InvalidOperationException("The COPY command has no column list to extend.") : command.Insert(close, ", " + trailingColumn);
     }
 
     /* WritePayload takes a context for the collectors that consult deltas or watermarks. The RDS ingestors

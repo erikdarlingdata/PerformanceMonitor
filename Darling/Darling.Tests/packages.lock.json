@@ -66,6 +66,14 @@
           "System.Memory.Data": "10.0.10"
         }
       },
+      "Azure.Identity": {
+        "type": "Transitive",
+        "resolved": "1.21.0",
+        "contentHash": "GeFv8sGwRKvDKwI2WFy8r0mhmlxEVZg24Sit2NogTjiSO8RVjllWM65OT6e1sKjOvG8V74y7hAbaELUUPjZQSw==",
+        "dependencies": {
+          "Azure.Core": "1.53.0"
+        }
+      },
       "HarfBuzzSharp": {
         "type": "Transitive",
         "resolved": "8.3.1.1",
@@ -825,6 +833,7 @@
           "AWSSDK.PI": "[4.1.0.6, )",
           "AWSSDK.RDS": "[4.1.3.3, )",
           "AWSSDK.SecurityToken": "[4.1.3.3, )",
+          "Azure.Identity": "[1.21.0, )",
           "BlackwellSystems.Gcf": "[1.1.0, )",
           "Microsoft.Data.SqlClient": "[8.0.0, )",
           "Microsoft.Data.SqlClient.Extensions.Azure": "[8.0.0, )",

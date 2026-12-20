@@ -334,6 +334,49 @@ GROUP BY s.server_id";
         }
     }
 
+    /// <summary>The Azure servers that have a resource id stored (#12299). The id itself is never read here, only whether one is set.</summary>
+    internal const string AzureResourceIdServersSql =
+        "SELECT server_id FROM config_monitored_servers WHERE azure_resource_id IS NOT NULL";
+
+    /// <summary>
+    /// Fills <see cref="DarlingServer.HasAzureResourceId"/> (#12299). A store older than V390 has no column, so nothing is read and every Azure
+    /// server reads as having none. A failed read leaves the list as it was, because a flag is never worth losing the sidebar over.
+    /// </summary>
+    private async Task AttachAzureResourceIdAsync(List<DarlingServer> servers, CancellationToken cancellationToken)
+    {
+        if (!servers.Any(x => x.IsAzurePostgres))
+        {
+            return;
+        }
+
+        try
+        {
+            var version = _cachedStoreSchemaVersion ??= await GetStoreSchemaVersionAsync(cancellationToken);
+            if (version is not int known || known < PgAzureResourceId.Version)
+            {
+                return;
+            }
+
+            var withId = new HashSet<int>();
+            await using var command = _dataSource.CreateCommand(AzureResourceIdServersSql);
+            command.CommandTimeout = ViewerCommandDeadlines.CurrentInteractiveReadSeconds;
+            await using var reader = await command.ExecuteReaderAsync(ViewerReadScope.Effective(cancellationToken));
+            while (await reader.ReadAsync(cancellationToken))
+            {
+                withId.Add(reader.GetInt32(0));
+            }
+
+            foreach (var server in servers)
+            {
+                server.HasAzureResourceId = withId.Contains(server.ServerId);
+            }
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            ViewerLogger.Warn("App", $"Azure resource id flag read failed: {ex.Message}");
+        }
+    }
+
     /// <summary>The store version that added <c>collect.servers.is_aws_rds</c> (V225, #6894). An older store has no column, so no server
     /// reads as Amazon RDS and the Agent surfaces keep their old text.</summary>
     internal const int AwsRdsStoreSchemaVersion = 225;
@@ -453,6 +496,7 @@ GROUP BY s.server_id";
 
         await AttachSameMachineAsync(servers, cancellationToken);
         await AttachAwsRdsAsync(servers, cancellationToken);
+        await AttachAzureResourceIdAsync(servers, cancellationToken);
         return servers;
     }
 

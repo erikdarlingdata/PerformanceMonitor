@@ -3988,6 +3988,20 @@ LIMIT 1";
                 fanout: null, phases: null, drain: null, fetchPhases: null, sweepPeerMaxMs: peerMaxAtDispatchMs, _logger, cancellationToken);
             return 0;
         }
+        catch (AzureMonitorPreconditionException ex)
+        {
+            /* #12299 part B: the Azure Monitor read cannot run until an operator fixes a setting (the stored resource id, its subscription
+               on the allow list, the credential's role, the secret reference). Nothing was read and no row is written. PERMISSIONS, the
+               status every health surface bands as a setup step with the stored sentence as the remedy, written on every sweep. The
+               message names the failed check and never a secret or a token. */
+            _logger.LogWarning("  [{Server}] {Collector} => PERMISSIONS: the Azure Monitor read is not set up",
+                server.Config.DisplayName, collectorName);
+
+            await LogRunAsync(
+                server, runtime, collectorName, "PERMISSIONS", 0, runClock.ElapsedMilliseconds, 0, ex.Message,
+                fanout: null, phases: null, drain: null, fetchPhases: null, sweepPeerMaxMs: peerMaxAtDispatchMs, _logger, cancellationToken);
+            return 0;
+        }
         catch (RdsEndpointMismatchException ex)
         {
             /* The host is not the endpoint AWS reports for the id parsed from it, or the target did not accept a fresh

@@ -69,6 +69,40 @@ internal static class DarlingPgRdsOnlyStatus
         }
     }
 
+    /// <summary>
+    /// #12299: the words of the <c>precondition</c> answer for an Azure flexible server that has no Azure resource id stored, so the CPU collector never runs for it, or
+    /// null for every other target (a stored id makes the read an ordinary empty or unavailable one). A failed read makes no claim.
+    /// </summary>
+    internal static async Task<string?> AzureResourceIdMissingAsync(
+        NpgsqlDataSource postgres, int serverId, string serverName, CancellationToken cancellationToken)
+    {
+        try
+        {
+            var (_, engineKind, _, _) = await DarlingEngineCapability.ReadServerEngineAsync(postgres, serverId, cancellationToken);
+            if (!MonitoredEngineKind.IsAzurePostgres(engineKind))
+            {
+                return null;
+            }
+
+            await using var command = postgres.CreateCommand(
+                "SELECT EXISTS (SELECT 1 FROM config_monitored_servers WHERE server_id = $1 AND azure_resource_id IS NOT NULL)");
+            command.CommandTimeout = McpCommandDeadlines.ReadSeconds;
+            DarlingMcpReadParameters.AddInt(command, serverId);
+            if ((bool)(await command.ExecuteScalarAsync(cancellationToken))!)
+            {
+                return null;
+            }
+
+            return $"{serverName} is an Azure Database for PostgreSQL flexible server with no Azure resource id stored, so its CPU and memory are not read from Azure Monitor. "
+                + "Set the server's azure_resource_id (edit_server, or the Azure resource id field in the add-server dialog) and the collector reads them from the next run. "
+                + "Nothing else is missing: the engine does support this read.";
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            return null;
+        }
+    }
+
     /// <param name="collectorName">The collector whose last run decides.</param>
     /// <param name="sourceClause">What the collector reads and why a stock server lacks it, ending before the sentence that says the service's routing.</param>
     /// <param name="lacking">What this server therefore does not collect, completing "So this server does not collect ...".</param>

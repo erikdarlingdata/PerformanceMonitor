@@ -87,6 +87,9 @@ public sealed class PgTargetFactCollectorTests
            because "how many minutes of the window did the collector actually observe" is a question only the log
            answers. Not a v_ view, not a SQL Server table by another name; nothing else is admitted. */
         tables.Add("collection_log");
+        /* #12299: the registry read asks whether an Azure resource id is stored, which only config_monitored_servers holds. Read for that one
+           flag and never for display. */
+        tables.Add("config_monitored_servers");
         /* #7567: the top-statements read leaves out the service's own statements, which only pg_statement_text can
            name (the marker comment is in the stored text, and pg_statement_stats keeps none). A real store table, read
            only for that anti-join and never for display: the text itself stays the drill-down's. */
