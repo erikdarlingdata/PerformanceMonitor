@@ -538,15 +538,25 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
     os.makedirs(os.path.join(work_b, "runs", "2027-02-03.jsonl"))
     write_lines(os.path.join(work_b, "runs", "2027-02-03.jsonl", "part"), [mk(32, created="2027-02-03T00:00:00Z")])
     cr.git(work_b, "add", "runs")
-    link = subprocess.run(["git", "-C", work_b, "hash-object", "-w", "--stdin"], input="elsewhere.jsonl", capture_output=True, text=True,
-                          encoding="utf-8", check=True).stdout.strip()
-    sh("git", "-C", work_b, "update-index", "--add", "--cacheinfo", "120000,%s,runs/2027-02-04.jsonl" % link)
-    cr.git(work_b, "commit", "-q", "-m", "A folder and a link named like day files")
+
+    def index_entry(mode, path, data):
+        blob = subprocess.run(["git", "-C", work_b, "hash-object", "-w", "--stdin"], input=data, capture_output=True, check=True).stdout.decode().strip()
+        sh("git", "-C", work_b, "update-index", "--add", "--cacheinfo", "%s,%s,%s" % (mode, blob, path))
+
+    index_entry("120000", "runs/2027-02-04.jsonl", b"elsewhere.jsonl")
+    # A day file committed with the executable bit is a regular file too.
+    index_entry("100755", "runs/2027-03-02.jsonl", (json.dumps(mk(40, created="2027-03-02T00:00:00Z"), separators=(",", ":")) + "\n").encode())
+    cr.git(work_b, "commit", "-q", "-m", "A folder, a link and an executable file named like day files")
     cr.git(work_b, "push", "-q", "origin", "HEAD:refs/heads/ci-data")
     reader_b = os.path.join(tmp, "reader-b")
     sh("git", "init", "-q", reader_b)
     sh("git", "-C", reader_b, "remote", "add", "origin", remote_b)
     check("month print: a folder and a link named like a day file are not printed", month_print(reader_b, "2027-02")[:2], (0, [30, 31]))
+    check("month print: a day file with the executable bit is printed", month_print(reader_b, "2027-03")[:2], (0, [40]))
+    # Run from a folder of the clone, the print is the same as from its root.
+    os.makedirs(os.path.join(reader_b, "sub", "deeper"))
+    check("month print: run from a subfolder of the clone prints what the root prints",
+          [month_print(os.path.join(reader_b, *d), "2027-02")[:2] for d in (["sub"], ["sub", "deeper"])], [(0, [30, 31])] * 2)
 
 # A file that is not a day or month file, and a folder under runs/ (also one named like a day file), are neither read nor written.
 STRAY = {"runs/notes.txt": "not a json line\n", "runs/archive/part": "not a json line\n", "runs/2026-12-31.jsonl/part": "not a json line\n"}
