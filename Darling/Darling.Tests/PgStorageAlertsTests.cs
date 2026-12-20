@@ -97,6 +97,19 @@ public sealed class PgStorageAlertsTests
     }
 
     [Fact]
+    public void ACriticalGbBarAboveTheManagedFloor_StillPagesCritical_WithoutWarningFirst()
+    {
+        /* diskCriticalFreeGb 20 is above the 10 GB managed floor: 15 GB free is under the critical bar, so it pages Critical (#12314). 25 GB free is over both. */
+        var bars = s_bars with { CriticalGb = 20 };
+        var rds = new PostgresStorageVolume("RDS storage (db1)", 15 * Gb, null, null, PostgresStorageSources.Rds);
+        Assert.Equal(AlertSeverityLevel.Critical, Assert.Single(PostgresAlertEvaluator.EvaluateStorage(Read(rds), bars)).Severity);
+        Assert.Empty(PostgresAlertEvaluator.EvaluateStorage(Read(rds with { FreeBytes = 25 * Gb }), bars));
+
+        var aurora = new PostgresStorageVolume("Aurora local storage (w1)", 15 * Gb, null, null, PostgresStorageSources.AuroraLocal);
+        Assert.Equal(AlertSeverityLevel.Critical, Assert.Single(PostgresAlertEvaluator.EvaluateStorage(Read(aurora), bars)).Severity);
+    }
+
+    [Fact]
     public void AnRdsVolumeWithAutoscalingOn_IsJudgedOnTheGbFloorOnly_NeverOnPercent()
     {
         var autoscaling = new PostgresStorageVolume("RDS storage (db1)", 40 * Gb, null, null, PostgresStorageSources.Rds);
@@ -160,6 +173,19 @@ public sealed class PgStorageAlertsTests
 
         var stale = DarlingPostgresAlertReadAdapter.GradeCloudStorage([Signal("db1", "FreeStorageSpace", 1 * (double)Gb, s_at.AddHours(-3)), allocated], floor);
         Assert.Equal(PostgresReadStatus.NoSample, stale.Status);
+    }
+
+    [Fact]
+    public void ALeftoverMaxAllocatedStorageRow_OlderThanTheAllocatedSize_IsNotAutoscaling_AndTheVolumeGetsItsPercent()
+    {
+        /* The ingestor stores MaxAllocatedStorage only while autoscaling is on, so a row older than the newest AllocatedStorage row is left over from before it was turned off (#12314). */
+        var floor = s_at.AddMinutes(-30);
+        var free = Signal("db1", "FreeStorageSpace", 40 * (double)Gb, s_at);
+        var leftover = Signal("db1", "MaxAllocatedStorage", 1000 * (double)Gb, s_at.AddHours(-5));
+        var allocated = Signal("db1", "AllocatedStorage", 500 * (double)Gb, s_at.AddHours(-1));
+
+        var volume = Assert.Single(DarlingPostgresAlertReadAdapter.GradeCloudStorage([free, allocated, leftover], floor).Volumes);
+        Assert.Equal(8, volume.FreePercent!.Value, 3);
     }
 
     [Fact]

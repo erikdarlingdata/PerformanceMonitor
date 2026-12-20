@@ -7,7 +7,6 @@
  */
 
 using System;
-using System.Collections.Concurrent;
 using System.Globalization;
 using System.Linq;
 using System.Reflection;
@@ -88,13 +87,6 @@ VALUES ($1, $2, $3, $4, $2, $5, $6, $7, 'bytes')",
             command.Parameters.AddWithValue(ServerId);
             command.Parameters.AddWithValue(metricOrTitle);
             return (int)(long)(await command.ExecuteScalarAsync(Ct))!;
-        }
-
-        public void MarkStanding(string metric, string subject)
-        {
-            var standing = (ConcurrentDictionary<string, bool>)typeof(DarlingWorker)
-                .GetField("_pgStandingSubjects", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(Worker)!;
-            standing[string.Create(CultureInfo.InvariantCulture, $"{ServerId}|{metric}|{subject}")] = true;
         }
     }
 
@@ -260,27 +252,36 @@ VALUES ($1, $2, $3, $4, $2, $5, $6, $7, 'bytes')",
     }
 
     [Fact]
-    public async Task NoSystemStats_IsAPrecondition_AndFreezesAStandingAlert_WhileAnAnsweringReadClearsIt()
+    public async Task NoSystemStats_IsAPrecondition_AndFreezesAStandingAlert_WhileAnAnsweringReadClearsItAfterTwoCollections()
     {
         await RunAsync(async h =>
         {
             var now = DarlingMcpTestData.TruncateToSeconds(DateTime.UtcNow);
-            h.MarkStanding(Metric, "/data");
 
-            /* The collector ran into the missing extension: no host row exists, and the standing alert is neither cleared nor re-paged. */
+            /* The alert opens the real way, on three breaching collections, so the persistence gate holds its state (a seeded standing subject has none, and clears on one answered read). */
+            await h.ObserveHostAsync(now.AddMinutes(-6), 8);
+            await h.ObserveHostAsync(now.AddMinutes(-5), 8);
+            await h.ObserveHostAsync(now.AddMinutes(-4), 8);
+            Assert.Equal(1, await h.RowsAsync(Metric));
+
+            /* The host rows fall out of the freshness window and the collector runs into the missing extension: no host row is read, and the standing alert is neither cleared nor re-paged. */
+            await DarlingMcpTestData.ExecAsync(h.Connection, h.Ct, "UPDATE pg_host_stats SET collection_time = collection_time - interval '3 hours' WHERE server_id = $1", ServerId);
             await h.CollectorRanAsync("pg_host_stats", "EXTENSION_MISSING", now.AddMinutes(-3));
             await h.Sweep();
             await h.Sweep();
             Assert.Equal(0, await h.RowsAsync(Cleared));
-            Assert.Equal(0, await h.RowsAsync(Metric));
+            Assert.Equal(1, await h.RowsAsync(Metric));
 
-            /* The same silence with no run at all (no_sample) freezes it too. */
+            /* The same silence with no collector run at all (no_sample) freezes it too. */
+            await DarlingMcpTestData.ExecAsync(h.Connection, h.Ct, "DELETE FROM collection_log WHERE server_id = $1", ServerId);
             await h.Sweep();
             Assert.Equal(0, await h.RowsAsync(Cleared));
+            Assert.Equal(1, await h.RowsAsync(Metric));
 
-            /* Once the extension is in and a host row shows plenty free, two answered collections close it. */
+            /* Once the extension is in and host rows show plenty free, the first answered collection closes nothing and the second sends the cleared notice. */
+            await h.ObserveHostAsync(now.AddMinutes(-2), 80);
+            Assert.Equal(0, await h.RowsAsync(Cleared));
             await h.ObserveHostAsync(now.AddMinutes(-1), 80);
-            await h.ObserveHostAsync(now, 80);
             Assert.Equal(1, await h.RowsAsync(Cleared));
         });
     }

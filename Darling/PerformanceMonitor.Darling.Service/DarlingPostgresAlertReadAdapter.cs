@@ -1228,11 +1228,15 @@ public sealed class DarlingPostgresAlertReadAdapter : IPostgresAlertReadAdapter
             }
 
             long? total = null;
-            var allocated = signals.Where(s => s.MetricName == "AllocatedStorage" && s.SourceId == signal.SourceId).Select(s => (double?)s.Value).FirstOrDefault();
-            var autoscaling = signals.Any(s => s.MetricName == "MaxAllocatedStorage" && s.SourceId == signal.SourceId);
-            if (!autoscaling && allocated is { } size && size >= free && size > 0)
+            var allocatedRow = signals.Where(s => s.MetricName == "AllocatedStorage" && s.SourceId == signal.SourceId)
+                .Select(s => (DarlingPgInstanceEventsReader.PgInstanceSignalRow?)s).FirstOrDefault();
+            /* A MaxAllocatedStorage row older than the AllocatedStorage row is a leftover from before autoscaling was turned off (the ingestor stores the ceiling only while it is set), so it
+               counts only when it is at least as new as the allocated size (#12314). */
+            var autoscaling = allocatedRow is { } allocatedSignal
+                && signals.Any(s => s.MetricName == "MaxAllocatedStorage" && s.SourceId == signal.SourceId && s.MetricTimeUtc >= allocatedSignal.MetricTimeUtc);
+            if (!autoscaling && allocatedRow is { } sized && sized.Value >= free && sized.Value > 0)
             {
-                total = (long)size;
+                total = (long)sized.Value;
             }
 
             volumes.Add(new PostgresStorageVolume(

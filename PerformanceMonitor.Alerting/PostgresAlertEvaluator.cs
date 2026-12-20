@@ -598,16 +598,18 @@ public static class PostgresAlertEvaluator
 
             var cloud = volume.Source is PostgresStorageSources.Rds or PostgresStorageSources.AuroraLocal;
             var freeGb = volume.FreeBytes / 1024.0 / 1024.0 / 1024.0;
-            var gbBar = cloud ? CloudStorageFloorGb : bars.WarningGb;
+            /* A managed volume's warning bar is the fixed floor, but a critical GB bar set above it must still page: the bar is the larger of the two, and a managed volume at or under the critical
+               bars is low whether or not it is under the warning bar, so Critical never needs Warning first (#12314). */
+            var gbBar = cloud ? Math.Max(CloudStorageFloorGb, bars.CriticalGb) : bars.WarningGb;
             var percentBar = bars.WarningPercent;
-            var low = (volume.FreePercent is { } p && percentBar > 0 && p < percentBar) || (gbBar > 0 && freeGb < gbBar);
+            var critical = (volume.FreePercent is { } cp && bars.CriticalPercent > 0 && cp <= bars.CriticalPercent)
+                || (bars.CriticalGb > 0 && freeGb <= bars.CriticalGb);
+            var low = (volume.FreePercent is { } p && percentBar > 0 && p < percentBar) || (gbBar > 0 && freeGb < gbBar) || (cloud && critical);
             if (!low)
             {
                 continue;
             }
 
-            var critical = (volume.FreePercent is { } cp && bars.CriticalPercent > 0 && cp <= bars.CriticalPercent)
-                || (bars.CriticalGb > 0 && freeGb <= bars.CriticalGb);
             var thresholdText = volume.FreePercent is null
                 ? string.Create(CultureInfo.InvariantCulture, $"{gbBar} GB")
                 : AlertContextBuilders.FormatLowDiskThreshold(percentBar, gbBar);
