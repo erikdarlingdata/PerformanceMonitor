@@ -164,7 +164,7 @@ public sealed class PgIndexCandidateSelection
             {
                 row.SetEnabled(false, NoStatementText);
             }
-            else if (ticked.Count > MaxChecked)
+            else if (ticked.Count >= MaxChecked)
             {
                 row.SetEnabled(false, AtMostText);
             }
@@ -211,7 +211,7 @@ public sealed record PgIndexCandidateResultRow(
 /// <summary>Turns the <c>test_hypothetical_indexes</c> result into the rows of the results grid.</summary>
 public static class PgIndexCandidateResults
 {
-    public const string BudgetText = "budget";
+    public const string BudgetText = "not checked: the time budget ran out, check it again on its own";
 
     /// <summary>The candidate status in plain words. An unknown word is shown as it came rather than guessed at.</summary>
     public static string StatusText(string? code) => code switch
@@ -290,7 +290,7 @@ public static class PgIndexCandidateResults
 
         /* Saving descending with NULLs last. OrderBy is stable, so candidates with equal or no saving keep the order they were sent in (rank order). */
         return rows
-            .OrderBy(r => 0)
+            .OrderBy(r => r.SavingPct is null ? 1 : 0)
             .ThenByDescending(r => r.SavingPct ?? 0d)
             .ToList();
     }
