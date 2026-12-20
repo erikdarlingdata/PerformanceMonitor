@@ -129,8 +129,8 @@ public sealed class PgPlanRulesTests
     }
 
     /// <summary>One Index Scan whose Filter removes 400 rows per loop to return 2, over 50 loops.</summary>
-    private static string FilteredIndexScan(int loops) => $$"""
-        {"Plan":{"Node Type":"Index Scan","Relation Name":"orders","Index Name":"orders_customer_idx","Total Cost":40.0,"Plan Rows":2,"Actual Rows":2,"Actual Loops":{{loops}},"Actual Total Time":0.5,"Filter":"(status = ?)","Rows Removed by Filter":400}}
+    private static string FilteredIndexScan(int loops) => $$$"""
+        {"Plan":{"Node Type":"Index Scan","Relation Name":"orders","Index Name":"orders_customer_idx","Total Cost":40.0,"Plan Rows":2,"Actual Rows":2,"Actual Loops":{{{loops}}},"Actual Total Time":0.5,"Filter":"(status = ?)","Rows Removed by Filter":400}}
         """;
 
     [Fact]
