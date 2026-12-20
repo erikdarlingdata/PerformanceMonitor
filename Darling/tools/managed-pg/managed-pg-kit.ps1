@@ -7,13 +7,18 @@
 .DESCRIPTION
   -Mode Up       create the target: security group (5432 open to -AllowCidr only), DB subnet group in the default VPC,
                  parameter group(s) with -Profile applied, then the Aurora cluster with a Serverless v2 writer (and a
-                 reader with -Reader) or one RDS PostgreSQL instance. Waits until every instance is available.
+                 reader with -Reader) or one RDS PostgreSQL instance. Waits until every instance is available. With
+                 -WithApiIdentity it then does what -Mode Identity does.
+  -Mode Identity #12288: give an existing run a read-only AWS identity for the AWS-routed collectors: a tagged IAM user
+                 with one inline policy (only the read actions in $ApiIdentityActions) and one access key, written to
+                 <run folder>\aws-key. -Mode Env then names that file (DARLING_TEST_PG_MANAGED_AWS_KEYFILE), never the key.
   -Mode Profile  apply -Profile to an existing run: parameter group values, Performance Insights per instance, and a
                  reboot of every instance when a static parameter (shared_preload_libraries) changed.
   -Mode Env      print the NAME=VALUE lines PgCollectorsOnManagedTargetLiveTests reads, the shape start-test-pg.ps1
                  -Mode Env prints. The password is NOT in them: the connection string names a pgpass file (Passfile=).
   -Mode Status   one line per resource of the run.
-  -Mode Down     delete every resource tagged with -RunId, wait, then verify by tag that none is left.
+  -Mode Down     delete every resource tagged with -RunId (the IAM user first, with its key and policy), wait, then verify
+                 by tag that none is left.
   -Mode Sweep    the same for every run: anything tagged pm-test=managed-pg-kit, whatever its run id.
 
   State (resource names, endpoints, the generated master password, the pgpass file) lives under -StateDir\<run id>,
@@ -29,7 +34,9 @@
 #>
 [CmdletBinding()]
 param(
-    [Parameter(Mandatory)][ValidateSet('Up', 'Profile', 'Env', 'Status', 'Down', 'Sweep')][string] $Mode,
+    [Parameter(Mandatory)][ValidateSet('Up', 'Identity', 'Profile', 'Env', 'Status', 'Down', 'Sweep')][string] $Mode,
+    # #12288: Up also makes the run's read-only AWS identity (what -Mode Identity makes for a run that is already up).
+    [switch] $WithApiIdentity,
     # Up makes one when empty (printed on the first line). Every other mode but Sweep needs it.
     [string] $RunId,
     [ValidateSet('aurora', 'rds')][string] $Engine = 'aurora',
@@ -55,6 +62,16 @@ $KitTagKey = 'pm-test'
 $KitTagValue = 'managed-pg-kit'
 $RunTagKey = 'pm-test-run'
 $MasterUser = 'pmadmin'
+# #12288: the IAM user -WithApiIdentity makes lives under this path, so Down and Sweep list only kit users before the tag check.
+$IamPath = '/pm-test/'
+$ApiPolicyName = 'pmk-collector-reads'
+# Every AWS action the AWS-routed PostgreSQL collectors call (Darling.Service/Targets), and nothing else.
+$ApiIdentityActions = @(
+    'rds:DescribeDBInstances', 'rds:DescribeDBClusters',                     # endpoint to instance, Performance Insights resource id
+    'rds:DescribeDBLogFiles', 'rds:DownloadDBLogFilePortion',                # pg_deadlocks, pg_log_events, pg_plan_capture
+    'pi:GetResourceMetrics', 'pi:DescribeDimensionKeys',                     # pg_cpu_utilization, pg_wait_insights
+    'rds:DescribeEvents', 'rds:DescribePendingMaintenanceActions',           # pg_instance_events, pg_instance_cluster
+    'cloudwatch:GetMetricData')                                              # pg_instance_metrics
 
 if (-not $Region) {
     $Region = (& aws configure get region 2>$null)
@@ -401,6 +418,7 @@ function Invoke-Up {
     Wait-Instances (Get-InstanceIds $state)
     Get-Endpoints $state
     Save-State $state
+    if ($WithApiIdentity) { New-ApiIdentity $state }
     Write-Output "run $RunId is up. Next: -Mode Env -RunId $RunId"
 }
 
@@ -417,6 +435,40 @@ function Invoke-Profile {
     Write-Output "run $RunId now has profile $Profile$(if ($staticChanged) { ' (rebooted)' })"
 }
 
+function New-ApiIdentity([hashtable] $State) {
+    <# #12288: the AWS identity the AWS-routed collectors read under. One IAM user per run, tagged like everything else, with
+       one inline policy holding only the read actions the service's code paths call: the RDS log API (pg_deadlocks,
+       pg_log_events, pg_plan_capture), Performance Insights (pg_cpu_utilization, pg_wait_insights), the RDS control plane
+       (pg_instance_events, pg_instance_cluster) and CloudWatch (pg_instance_metrics). The secret goes to <run folder>\aws-key
+       and nowhere else: it is never printed and never passed on a command line. #>
+    $user = "pmk-$($State.RunId)-api"
+    $folder = Get-RunFolder $State.RunId
+    Write-Host "creating IAM user $user (read-only AWS identity for the collectors)"
+    $tagArgs = Get-TagArgs $State.RunId
+    $null = Invoke-Aws iam create-user --user-name $user --path $IamPath @tagArgs
+    $State.ApiUser = $user
+    Save-State $State
+    $policy = @{
+        Version   = '2012-10-17'
+        Statement = @(@{
+            Sid      = 'PmManagedPgKitCollectorReads'
+            Effect   = 'Allow'
+            Action   = $ApiIdentityActions
+            Resource = '*'
+        })
+    }
+    $policyFile = Join-Path $folder 'api-policy.json'
+    $policy | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $policyFile -Encoding utf8NoBOM
+    try { $null = Invoke-Aws iam put-user-policy --user-name $user --policy-name $ApiPolicyName --policy-document "file://$policyFile" }
+    finally { Remove-Item -LiteralPath $policyFile -ErrorAction SilentlyContinue }
+    $key = (Invoke-Aws iam create-access-key --user-name $user).AccessKey
+    Set-Content -LiteralPath (Join-Path $folder 'aws-key') -Encoding utf8NoBOM -Value @(
+        "AWS_ACCESS_KEY_ID=$($key.AccessKeyId)",
+        "AWS_SECRET_ACCESS_KEY=$($key.SecretAccessKey)")
+    $key = $null
+    Write-Output "run $($State.RunId) has an AWS identity ($user, $(@($ApiIdentityActions).Count) read actions). -Mode Env names its key file."
+}
+
 function Invoke-Env {
     $state = Read-State $RunId
     $passfile = Join-Path (Get-RunFolder $RunId) 'pgpass'
@@ -427,6 +479,9 @@ function Invoke-Env {
         DARLING_TEST_PG_MANAGED_PROFILE = $state.Profile
     }
     if ($state.ReaderEndpoint) { $vars.DARLING_TEST_PG_MANAGED_READER = & $c $state.ReaderEndpoint }
+    # #12288: the path of the key file, never the key, the same way the connection strings name the pgpass file.
+    $keyFile = Join-Path (Get-RunFolder $RunId) 'aws-key'
+    if (Test-Path -LiteralPath $keyFile) { $vars.DARLING_TEST_PG_MANAGED_AWS_KEYFILE = $keyFile }
     foreach ($k in $vars.Keys) { Write-Output "$k=$($vars[$k])" }
 }
 
@@ -441,7 +496,11 @@ function Test-HasKitTag($tags, [string] $Id) {
 function Get-KitResources([string] $Id) {
     <# Every kit resource that still exists, found by tag (all runs when $Id is empty). Only resources that carry
        pm-test=managed-pg-kit are ever returned, so Down and Sweep cannot reach anything the kit did not make. #>
-    $found = [ordered]@{ Instances = @(); Clusters = @(); ClusterParameterGroups = @(); DbParameterGroups = @(); SubnetGroups = @(); SecurityGroups = @() }
+    $found = [ordered]@{ Instances = @(); Clusters = @(); ClusterParameterGroups = @(); DbParameterGroups = @(); SubnetGroups = @(); SecurityGroups = @(); IamUsers = @() }
+    # #12288: IAM users under the kit's path, then the tags decide, the same two steps as the parameter groups below.
+    foreach ($u in @((Invoke-Aws iam list-users --path-prefix $IamPath).Users)) {
+        if (Test-HasKitTag (Invoke-Aws iam list-user-tags --user-name $u.UserName).Tags $Id) { $found.IamUsers += $u.UserName }
+    }
     foreach ($d in @((Invoke-Aws rds describe-db-instances).DBInstances)) {
         if (Test-HasKitTag $d.TagList $Id) { $found.Instances += $d.DBInstanceIdentifier }
     }
@@ -481,6 +540,18 @@ function Invoke-UntilReleased([string] $What, [scriptblock] $Delete) {
 function Remove-KitResources([string] $Id) {
     $scope = if ($Id) { "run $Id" } else { 'every kit run' }
     $r = Get-KitResources $Id
+    # #12288: the AWS identity first, so its key stops working before anything else is torn down. A user cannot be deleted
+    # while it holds a key or an inline policy, so those go first.
+    foreach ($user in $r.IamUsers) {
+        foreach ($k in @((Invoke-Aws iam list-access-keys --user-name $user).AccessKeyMetadata)) {
+            $null = Invoke-Aws iam delete-access-key --user-name $user --access-key-id $k.AccessKeyId
+        }
+        foreach ($p in @((Invoke-Aws iam list-user-policies --user-name $user).PolicyNames)) {
+            $null = Invoke-Aws iam delete-user-policy --user-name $user --policy-name $p
+        }
+        $null = Invoke-Aws iam delete-user --user-name $user
+        Write-Host "deleted IAM user $user, its access key(s) and inline policy"
+    }
     foreach ($instance in $r.Instances) {
         Write-Host "deleting instance $instance"
         $d = (Invoke-Aws rds describe-db-instances --db-instance-identifier $instance).DBInstances[0]
@@ -516,7 +587,7 @@ function Remove-KitResources([string] $Id) {
     $total = ($left.Values | ForEach-Object { @($_).Count } | Measure-Object -Sum).Sum
     if ($total -gt 0) { throw "$total kit resource(s) are still there for $scope; run -Mode Down or -Mode Sweep again" }
     if ($Id -and (Test-Path -LiteralPath (Get-RunFolder $Id))) {
-        Remove-Item -LiteralPath (Join-Path (Get-RunFolder $Id) 'password.txt'), (Join-Path (Get-RunFolder $Id) 'pgpass') -ErrorAction SilentlyContinue
+        Remove-Item -LiteralPath (Join-Path (Get-RunFolder $Id) 'password.txt'), (Join-Path (Get-RunFolder $Id) 'pgpass'), (Join-Path (Get-RunFolder $Id) 'aws-key') -ErrorAction SilentlyContinue
     }
 }
 
@@ -527,6 +598,12 @@ function Invoke-Status {
 
 switch ($Mode) {
     'Up' { Invoke-Up }
+    'Identity' {
+        if (-not $RunId) { throw '-Mode Identity needs -RunId' }
+        $state = Read-State $RunId
+        if ($state.ContainsKey('ApiUser') -and $state.ApiUser) { throw "run '$RunId' already has an AWS identity ($($state.ApiUser))" }
+        New-ApiIdentity $state
+    }
     'Profile' { if (-not $RunId) { throw '-Mode Profile needs -RunId' }; Invoke-Profile }
     'Env' { if (-not $RunId) { throw '-Mode Env needs -RunId' }; Invoke-Env }
     'Status' { Invoke-Status }
