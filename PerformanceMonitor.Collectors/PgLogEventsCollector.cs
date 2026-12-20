@@ -189,11 +189,15 @@ WHERE " + PgServerLogTail.NoStderrLogFileMarkerSql;
     public override string TargetTable => "pg_log_events";
 
     /// <summary>
-    /// Every PostgreSQL target, for the reason its two siblings give: gating on the engine would report
+    /// Every PostgreSQL target except Azure, for the reason its two siblings give: gating on the engine would report
     /// the log as a PERMANENT gap on Aurora and RDS, which is false — those targets reach the same table
     /// through the RDS log API (<c>RdsLogEventIngestor</c>). The route is chosen at dispatch.
+    ///
+    /// <para><b>Azure Database for PostgreSQL is the exception (#12297).</b> Azure keeps <c>logging_collector</c> off and owns <c>pg_read_file</c>, so neither road
+    /// reaches the server log from SQL (it ships only through diagnostic settings or the server logs download), and no grant changes that. A false
+    /// here is the engine-capability gap the read surfaces report as not_collected, naming Azure.</para>
     /// </summary>
-    public override bool AppliesTo(CollectorTargetInfo target) => true;
+    public override bool AppliesTo(CollectorTargetInfo target) => !target.IsAzurePostgres;
 
     /// <summary>Server-wide: one log holds every database's events.</summary>
     public override bool RunsPerDatabase(CollectorTargetInfo target) => false;

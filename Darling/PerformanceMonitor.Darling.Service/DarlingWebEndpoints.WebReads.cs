@@ -280,6 +280,7 @@ public static partial class DarlingWebEndpoints
                 ? DarlingMcpDataTools.GetTopQueriesRanked(pg, Server(c), Hours(c, 24), Rows(c, "top", 20), databases, QueryBool(c, "parallel_only", false), QueryInt(c, "min_dop", null, 0), group_by: "query_hash", as_of: AsOf(c), detail: Str(c, "detail") ?? "summary", order_by: Str(c, "order_by"), cancellationToken: c.RequestAborted, tag: Str(c, "tag"), logger: logger)
                 : DatabaseNamesRefusal(c),
             ["get_pg_top_queries"] = (c, pg, an) => DarlingMcpPgStatementTools.GetPgTopQueries(pg, Server(c), Hours(c, 24), Rows(c, "limit", 20), full_text: QueryBool(c, "full_text", true), as_of: AsOf(c), group_by: Str(c, "group_by") ?? "query_id", cancellationToken: c.RequestAborted),
+            ["get_pg_query_detail"] = (c, pg, an) => DarlingMcpPgStatementTools.GetPgQueryDetail(pg, Server(c), Str(c, "queryid"), Str(c, "database"), Hours(c, 24), AsOf(c), cancellationToken: c.RequestAborted),
             /* query_id arrives as TEXT and is passed through as text (#2548): a queryid that made a
                round trip through a JSON number has already been rounded, and the tool rejects one it
                cannot parse exactly rather than silently matching nothing. */
@@ -333,6 +334,10 @@ public static partial class DarlingWebEndpoints
             ["get_pg_standby_stats"] = (c, pg, an) => DarlingMcpPgStandbyStatsTools.GetPgStandbyStats(pg, Server(c), Hours(c, 24), as_of: AsOf(c), cancellationToken: c.RequestAborted),
             ["get_pg_replication_stats"] = (c, pg, an) => DarlingMcpPgReplicationStatsTools.GetPgReplicationStats(pg, Server(c), Hours(c, 24), Rows(c, "limit", 25), as_of: AsOf(c), cancellationToken: c.RequestAborted),
             ["get_pg_blocking"] = (c, pg, an) => DarlingMcpPgBlockingTools.GetPgBlocking(pg, Server(c), Hours(c, 24), Rows(c, "limit", 50), as_of: AsOf(c), cancellationToken: c.RequestAborted),
+            /* #12276: the web-only PostgreSQL blocking tree of one capture. A captured_at that is missing or unreadable is refused, never defaulted. */
+            ["get_pg_blocking_tree"] = (c, pg, an) => !RequireText(c, "captured_at", out var pgTreeCapturedAt)
+                ? MissingParam("captured_at")
+                : DarlingWebPgBlockingTree.GetPgBlockingTree(pg, Server(c), pgTreeCapturedAt, c.RequestAborted),
             ["get_pg_database_stats"] = (c, pg, an) => DarlingMcpPgDatabaseTools.GetPgDatabaseStats(pg, Server(c), Hours(c, 24), Rows(c, "limit", 20), as_of: AsOf(c), cancellationToken: c.RequestAborted),
             ["get_pg_index_usage"] = (c, pg, an) => DarlingMcpPgIndexUsageTools.GetPgIndexUsage(pg, Server(c), Hours(c, 168), Rows(c, "limit", 25), as_of: AsOf(c), cancellationToken: c.RequestAborted),
             ["get_pg_table_bloat"] = (c, pg, an) => DarlingMcpPgTableBloatTools.GetPgTableBloat(pg, Server(c), Hours(c, 168), Rows(c, "limit", 25), as_of: AsOf(c), cancellationToken: c.RequestAborted),

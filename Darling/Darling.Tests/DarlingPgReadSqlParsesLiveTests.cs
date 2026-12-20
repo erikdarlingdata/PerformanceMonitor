@@ -96,6 +96,10 @@ public sealed class DarlingPgReadSqlParsesLiveTests
            PgBlockingCaptureCountsByServerSql (both in the parse-checked population). Not statements, and verified where they are spliced. */
         "DarlingPgBlockingReader.PgBlockingCaptureFilter",
         "DarlingPgBlockingReader.PgBlockingCaptureLogWhere",
+        /* #12276: the three status words get_pg_blocking_tree answers with, labels and not statements. */
+        "DarlingPgBlockingReader.TreeStatusTree",
+        "DarlingPgBlockingReader.TreeStatusEmpty",
+        "DarlingPgBlockingReader.TreeStatusUnavailable",
         /* #7551: the suppression rule as one boolean expression, spliced into PgTableBloatSql and PgTableBloatTotalsSql (both in
            the parse-checked population). Not a statement, and verified where it is spliced. */
         "DarlingPgTableBloatReader.UnpublishableConditionSql",
@@ -190,6 +194,9 @@ public sealed class DarlingPgReadSqlParsesLiveTests
         "DarlingPgWaitSamplingReader.FirstSnapshotKeyCap",
         "DarlingPgWaitSamplingReader.PrevCountSql",
         "DarlingPgWaitSamplingReader.StartingReading",
+        /* #12291: the kernel read's newest, oldest, paired and differenced CTEs, one WITH list that ends before its next CTE, spliced into PgKernelStatsSql,
+           PgKernelStatsPinnedSql and PgKernelStatsSummarySql, all in the parse-checked population. Not a statement alone, verified where it is spliced. */
+        "DarlingPgKernelStatsReader.DifferencedCtes",
     };
 
     private static string? ConnectionString => Environment.GetEnvironmentVariable("DARLING_TEST_PG");

@@ -145,6 +145,21 @@ ORDER BY lower(database_name), database_name";
         string collectorName,
         CancellationToken cancellationToken = default)
     {
+        var (message, status) = await ReadMessageAsync(postgres, serverId, serverName, collectorName, cancellationToken);
+        return message is null ? null : McpHelpers.Status(CollectorRuntimePrecondition.StatusWord, message, CollectorRuntimePrecondition.StructuredReason(collectorName, status));
+    }
+
+    /// <summary>
+    /// #12273: the message of <see cref="StatusAsync"/> without its envelope, for a composite answer that carries its own status word per
+    /// part. Null when the collector recorded no precondition on its most recent run, or the read failed.
+    /// </summary>
+    public static async Task<string?> MessageAsync(
+        NpgsqlDataSource postgres, int serverId, string serverName, string collectorName, CancellationToken cancellationToken = default) =>
+        (await ReadMessageAsync(postgres, serverId, serverName, collectorName, cancellationToken)).Message;
+
+    private static async Task<(string? Message, string? Status)> ReadMessageAsync(
+        NpgsqlDataSource postgres, int serverId, string serverName, string collectorName, CancellationToken cancellationToken)
+    {
         string? status;
         string? errorMessage;
         DateTime? observedUtc;
@@ -156,13 +171,10 @@ ORDER BY lower(database_name), database_name";
         }
         catch (Exception)
         {
-            return null;
+            return (null, null);
         }
 
-        var message = CollectorRuntimePrecondition.CollectionOutcomeMessage(
-            serverName, collectorName, status, errorMessage, observedUtc);
-
-        return message is null ? null : McpHelpers.Status(CollectorRuntimePrecondition.StatusWord, message, CollectorRuntimePrecondition.StructuredReason(collectorName, status));
+        return (CollectorRuntimePrecondition.CollectionOutcomeMessage(serverName, collectorName, status, errorMessage, observedUtc), status);
     }
 
     /// <summary>

@@ -121,6 +121,7 @@ public sealed class ServerPageTabsTests
         ["get_pg_standby_stats"] = "pg_standby_stats",
             ["get_pg_top_queries"] = "pg_statement_stats",
             ["get_pg_plans"] = "pg_plan_capture",
+            ["get_pg_query_detail"] = "pg_statement_stats",
             ["get_pg_plan_capture_readiness"] = "pg_plan_capture_readiness",
             /* #3607: a READ over the config collector's table, not a collector of its own - the audit is
                computed from the newest pg_server_config snapshot, so its not_collected gate names that
@@ -128,6 +129,7 @@ public sealed class ServerPageTabsTests
                as get_pg_server_config / get_pg_server_config_changes above. */
             ["get_pg_logging_audit"] = "pg_server_config",
             ["get_pg_blocking"] = "pg_blocking",
+            ["get_pg_blocking_tree"] = "pg_blocking",
             ["get_pg_io_stats"] = "pg_io_stats",
             ["get_pg_autovacuum_health"] = "pg_autovacuum_stats",
             ["get_pg_replication_slots"] = "pg_replication_slots",
@@ -685,7 +687,10 @@ public sealed class ServerPageTabsTests
         Assert.NotEmpty(served);
 
         var onPg = ReadNamesIn(RegistryRegion(js, "POSTGRES_TABS"));
-        var missing = served.Where(n => !onPg.Contains(n)).ToArray();
+        /* The written-down decision this test asks for: a read that answers ONE queryid has no tab panel, because a tab holds no queryid to ask it
+           with. get_pg_query_detail is reached from a query's own page, which takes the id from the grid that lists it (#12273 part 3). */
+        var needsAnId = new[] { "get_pg_query_detail" };
+        var missing = served.Where(n => !onPg.Contains(n) && !needsAnId.Contains(n, StringComparer.Ordinal)).ToArray();
         Assert.True(
             missing.Length == 0,
             "the service serves these PostgreSQL reads and no PostgreSQL tab shows them, so they are reachable " +

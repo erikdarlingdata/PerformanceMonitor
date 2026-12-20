@@ -106,6 +106,7 @@ public static partial class DarlingWebEndpoints
         "get_alert_details",
         "get_overview_baselines",
         "get_block_chain",
+        "get_pg_blocking_tree",
         "get_alert_badge_summary",
     };
 
