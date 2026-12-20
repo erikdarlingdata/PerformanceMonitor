@@ -8,11 +8,14 @@
 
 using System;
 using System.Collections.Generic;
+using System.Data;
+using System.Data.Common;
 using System.Globalization;
 using System.Linq;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
+using Microsoft.Extensions.Logging.Abstractions;
 using Npgsql;
 using PerformanceMonitor.Analysis;
 using PerformanceMonitor.Collectors;
@@ -52,7 +55,16 @@ public sealed class PgTargetSlruMissTests
     private const string SparseFactName = "darling-pg-slru-sparse-fact";
     private static readonly int SparseFactId = ServerIdHelper.GetDeterministicHashCode(SparseFactName);
 
-    private static readonly int[] AllIds = [BusyId, IdleId, ResetId, ModernId, LiveId, MovedId, MovedReadId, SparseId, SparseFactId];
+    private const string OnChangeName = "darling-pg-slru-on-change";
+    private static readonly int OnChangeId = ServerIdHelper.GetDeterministicHashCode(OnChangeName);
+    private const string DenseName = "darling-pg-slru-dense";
+    private static readonly int DenseId = ServerIdHelper.GetDeterministicHashCode(DenseName);
+    private const string RunnerName = "darling-pg-slru-runner";
+    private static readonly int RunnerId = ServerIdHelper.GetDeterministicHashCode(RunnerName);
+    private const string ZeroRowName = "darling-pg-slru-zero-row";
+    private static readonly int ZeroRowId = ServerIdHelper.GetDeterministicHashCode(ZeroRowName);
+
+    private static readonly int[] AllIds = [BusyId, IdleId, ResetId, ModernId, LiveId, MovedId, MovedReadId, SparseId, SparseFactId, OnChangeId, DenseId, RunnerId, ZeroRowId];
 
     [Fact]
     public async Task HighSubtransReadShare_IsAFinding_WithTheSubtransactionCauseAndNoSettingBefore17()
@@ -214,7 +226,7 @@ VALUES ($1, $2, $3, $4, 'Xact', 0, $5, $6, 0, 0, 0, 0, NULL, $7)",
                 List<PgSlruStatsCollector.Row> rows;
                 await using (var command = new NpgsqlCommand(PgSlruStatsCollector.BuildQueryText(), connection))
                 await using (var reader = await command.ExecuteReaderAsync(ct))
-                    rows = await PgSlruStatsCollector.Instance.ReadAsync(reader, null!, ct);
+                    rows = await PgSlruStatsCollector.Instance.ReadAsync(reader, new CollectorContext { ServerId = LiveId, ServerName = LiveName, CollectionTime = start, Deltas = new CollectorDeltaCalculator(), State = new Dictionary<string, string>() }, ct);
                 Assert.Contains(rows, r => string.Equals(r.Name, "Xact", StringComparison.OrdinalIgnoreCase) || string.Equals(r.Name, "transaction", StringComparison.OrdinalIgnoreCase));
                 perSample = rows.Count;
                 Assert.All(rows, r => Assert.NotNull(r.PostmasterStartTime));
@@ -559,12 +571,261 @@ VALUES ($1, $2, $3, $4, $5, $6, '8kB', 'Resource Usage / Memory', 'postmaster', 
         }
     }
 
+    /* #12302: rows stored on change. The samples go through the collector's own read with the state the host would save, the rows it selects are
+       inserted as the writer would, and the same samples inserted densely on another server are the control. */
+
+    private static DbDataReader SlruReader(params (string Name, long Hit, long Read)[] caches)
+    {
+        var table = new DataTable();
+        table.Columns.Add("name", typeof(string));
+        foreach (var counter in new[] { "blks_zeroed", "blks_hit", "blks_read", "blks_written", "blks_exists", "flushes", "truncates" })
+        {
+            table.Columns.Add(counter, typeof(long));
+        }
+
+        table.Columns.Add("stats_reset", typeof(DateTime));
+        table.Columns.Add("postmaster_start_time", typeof(DateTime));
+        foreach (var (name, hit, read) in caches)
+        {
+            table.Rows.Add(name, 0L, hit, read, 0L, 0L, 0L, 0L, DBNull.Value, new DateTime(2020, 2, 1, 0, 0, 0, DateTimeKind.Unspecified));
+        }
+
+        return table.CreateDataReader();
+    }
+
+    /// <summary>One collection of the collector at <paramref name="at"/>: the rows it stores, and the state the host saves once they are written.</summary>
+    private static async Task<(List<PgSlruStatsCollector.Row> Rows, Dictionary<string, string> State)> SelectAsync(
+        Dictionary<string, string> state, int serverId, string serverName, DateTime at, params (string Name, long Hit, long Read)[] caches)
+    {
+        var context = new CollectorContext
+        {
+            ServerId = serverId,
+            ServerName = serverName,
+            CollectionTime = at,
+            Deltas = new CollectorDeltaCalculator(),
+            State = state,
+        };
+        await using var reader = SlruReader(caches);
+        var rows = await PgSlruStatsCollector.Instance.ReadAsync(reader, context, CancellationToken.None);
+        var saved = new Dictionary<string, string>(state);
+        foreach (var (key, value) in context.PendingState)
+        {
+            saved[key] = value;
+        }
+
+        return (rows, saved);
+    }
+
+    [Fact]
+    public async Task RowsStoredOnChange_ForAQuietAndABusyCache_ReadLikeTheSameSamplesStoredDensely()
+    {
+        var cs = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to a Postgres connection string to run the SLRU live test.");
+        var ct = TestContext.Current.CancellationToken;
+        using var connection = new NpgsqlConnection(cs);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+
+        var bodySucceeded = false;
+        try
+        {
+            await DeleteRowsAsync(connection, ct);
+            await PgTargetFactCollectorTests.RegisterServerAsync(connection, OnChangeId, OnChangeName, MonitoredEngineKind.Postgres, 16, ct);
+            await PgTargetFactCollectorTests.RegisterServerAsync(connection, DenseId, DenseName, MonitoredEngineKind.Postgres, 16, ct);
+            await using var postgres = NpgsqlDataSource.Create(cs!);
+
+            /* Three hours of five-minute samples, the last at the window's end. Subtrans moves on every third sample, Xact never does. */
+            var (start, end) = HourWindow();
+            var first = start.AddHours(-2);
+            await PlantRunsAsync(connection, ct, OnChangeId, OnChangeName, first, end);
+
+            var state = new Dictionary<string, string>();
+            var onChangeRows = 0;
+            var denseRows = 0;
+            var subtransRows = 0;
+            for (var sample = 0; sample <= 36; sample++)
+            {
+                var at = first.AddMinutes(5 * sample);
+                (string Name, long Hit, long Read)[] caches = [("Subtrans", 1_000 + (100 * (sample / 3)), 100 + (10 * (sample / 3))), ("Xact", 5_000, 0)];
+
+                var (rows, next) = await SelectAsync(state, OnChangeId, OnChangeName, at, caches);
+                state = next;
+                foreach (var row in rows)
+                {
+                    await InsertCacheAsync(connection, ct, OnChangeId, OnChangeName, row.Name, at, row.BlksHit!.Value, row.BlksRead!.Value);
+                }
+
+                foreach (var cache in caches)
+                {
+                    await InsertCacheAsync(connection, ct, DenseId, DenseName, cache.Name, at, cache.Hit, cache.Read);
+                }
+
+                onChangeRows += rows.Count;
+                denseRows += caches.Length;
+                subtransRows += rows.Count(r => r.Name == "Subtrans");
+            }
+
+            /* The busy cache is stored at each of its 13 moves and the quiet cache far less often than every sample. */
+            Assert.Equal(13, subtransRows);
+            Assert.True(onChangeRows < denseRows, $"on change stored {onChangeRows} rows and dense {denseRows}");
+
+            var onChange = await ReadAsync(postgres, OnChangeId, start, end, ct);
+            var dense = await ReadAsync(postgres, DenseId, start, end, ct);
+            Assert.Equal("Subtrans,Xact", string.Join(",", onChange.Select(r => r.Name)));
+            Assert.True(onChange.Single(r => r.Name == "Subtrans").BlksHit > 0, "the busy cache must move over the window or equal zeroes prove nothing");
+
+            static DarlingPgWriteStatsReader.PgSlruRow Differences(DarlingPgWriteStatsReader.PgSlruRow row) => row with { Samples = 0, HasBase = false };
+            Assert.Equal(dense.Select(Differences), onChange.Select(Differences));
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(cs!, bodySucceeded, async (cleanup, cleanupCt) => await DeleteRowsAsync(cleanup, cleanupCt));
+        }
+    }
+
+    [Fact]
+    public async Task ARunThatStoresNoRow_IsLoggedAsASuccessRunWithZeroRows()
+    {
+        var cs = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to a Postgres connection string to run the SLRU live test.");
+        var ct = TestContext.Current.CancellationToken;
+        using var connection = new NpgsqlConnection(cs);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+
+        var bodySucceeded = false;
+        try
+        {
+            await DeleteRowsAsync(connection, ct);
+            await PgTargetFactCollectorTests.RegisterServerAsync(connection, ZeroRowId, ZeroRowName, MonitoredEngineKind.Postgres, 16, ct);
+            await using var postgres = NpgsqlDataSource.Create(cs!);
+
+            var at = DateTime.UtcNow.AddMinutes(-10);
+            (string Name, long Hit, long Read)[] caches = [("Subtrans", 9_000, 1_000), ("Xact", 5_000, 0)];
+            var firstRun = await SelectAsync(new Dictionary<string, string>(), ZeroRowId, ZeroRowName, at, caches);
+            var secondRun = await SelectAsync(firstRun.State, ZeroRowId, ZeroRowName, at.AddMinutes(5), caches);
+            Assert.Equal(2, firstRun.Rows.Count);
+            Assert.Empty(secondRun.Rows);
+
+            /* What the runner hands back for the run (no row written, not abandoned) and what the worker logs for a returned run. */
+            var result = new PerformanceMonitor.Darling.Service.CollectorRunResult(secondRun.Rows.Count, 0, 0, CollectorContext.NoMeasurements);
+            var status = EnumeratedCollectorDriver.ClassifyReturnedRun(result.Abandoned);
+            var runtime = new PerformanceMonitor.Darling.Service.ServerRuntime
+            {
+                Config = new PerformanceMonitor.Darling.Service.MonitoredServer { Name = ZeroRowName, Host = "localhost", Engine = "postgres" },
+                ConnectionString = string.Empty,
+                Target = new CollectorTargetInfo { Engine = CollectorTargetEngine.PostgreSql, PostgresMajorVersion = 16, PostgresVersionNum = 160000 },
+                StorageName = ZeroRowName,
+                ServerId = ZeroRowId,
+            };
+            await PerformanceMonitor.Darling.Service.DarlingObservability.LogCollectionAsync(
+                postgres, runtime, PgSlruStatsCollector.Instance.Name, status, result.Rows, 0, 0, null, null, null, null, null, null, null, ct);
+
+            await using var read = new NpgsqlCommand(
+                "SELECT status, rows_collected FROM collection_log WHERE server_id = $1 AND collector_name = 'pg_slru_stats'", connection);
+            read.Parameters.AddWithValue(ZeroRowId);
+            await using var reader = await read.ExecuteReaderAsync(ct);
+            Assert.True(await reader.ReadAsync(ct));
+            Assert.Equal("SUCCESS", reader.GetString(0));
+            Assert.Equal(0, reader.GetInt32(1));
+            Assert.False(await reader.ReadAsync(ct));
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(cs!, bodySucceeded, async (cleanup, cleanupCt) => await DeleteRowsAsync(cleanup, cleanupCt));
+        }
+    }
+
+    [Fact]
+    public async Task TheRunner_StoresACacheAgainOnlyWhenItChanged_AndSavesTheStateTheNextRunReads()
+    {
+        var cs = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to a Postgres connection string to run the SLRU live test.");
+        var ct = TestContext.Current.CancellationToken;
+        using var connection = new NpgsqlConnection(cs);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        Assert.SkipWhen(connection.PostgreSqlVersion.Major < PgSlruStatsCollector.FirstMajor, "pg_stat_slru needs PostgreSQL 13.");
+
+        var bodySucceeded = false;
+        try
+        {
+            await DeleteRowsAsync(connection, ct);
+            await PgTargetFactCollectorTests.RegisterServerAsync(connection, RunnerId, RunnerName, MonitoredEngineKind.Postgres, connection.PostgreSqlVersion.Major, ct);
+            await using var postgres = NpgsqlDataSource.Create(cs!);
+
+            /* The target is the store's own instance. Some of its caches move between two runs and some do not. */
+            var targetBuilder = new NpgsqlConnectionStringBuilder(cs) { ApplicationName = "pm12302-target", Pooling = false };
+            var runtime = new PerformanceMonitor.Darling.Service.ServerRuntime
+            {
+                Config = new PerformanceMonitor.Darling.Service.MonitoredServer { Name = RunnerName, Host = targetBuilder.Host ?? "localhost", Engine = "postgres" },
+                ConnectionString = targetBuilder.ConnectionString,
+                Target = new CollectorTargetInfo
+                {
+                    Engine = CollectorTargetEngine.PostgreSql,
+                    PostgresMajorVersion = connection.PostgreSqlVersion.Major,
+                    PostgresVersionNum = connection.PostgreSqlVersion.Major * 10000,
+                },
+                StorageName = RunnerName,
+                ServerId = RunnerId,
+            };
+            var runner = new PerformanceMonitor.Darling.Service.DarlingCollectorRunner(
+                postgres, new CollectorDeltaCalculator(), NullLogger<PerformanceMonitor.Darling.Service.DarlingCollectorRunner>.Instance);
+
+            var firstRun = await runner.RunAsync(PgSlruStatsCollector.Instance, runtime, ct);
+            var secondRun = await runner.RunAsync(PgSlruStatsCollector.Instance, runtime, ct);
+            Assert.True(firstRun.Rows > 0, $"the first run stored nothing, note={firstRun.HostNote}");
+            Assert.True(secondRun.Rows <= firstRun.Rows);
+
+            /* A cache's second stored row is never a copy of its first: it is stored because it moved. */
+            var byCache = new Dictionary<string, List<string>>(StringComparer.Ordinal);
+            await using (var read = new NpgsqlCommand(
+                @"SELECT name, row(blks_zeroed, blks_hit, blks_read, blks_written, blks_exists, flushes, truncates, stats_reset, postmaster_start_time)::text
+FROM pg_slru_stats WHERE server_id = $1 ORDER BY name, collection_time", connection))
+            {
+                read.Parameters.AddWithValue(RunnerId);
+                await using var reader = await read.ExecuteReaderAsync(ct);
+                while (await reader.ReadAsync(ct))
+                {
+                    if (!byCache.TryGetValue(reader.GetString(0), out var rows))
+                    {
+                        byCache[reader.GetString(0)] = rows = [];
+                    }
+
+                    rows.Add(reader.GetString(1));
+                }
+            }
+
+            Assert.Equal(firstRun.Rows, byCache.Count);
+            foreach (var (name, rows) in byCache)
+            {
+                Assert.True(rows.Count <= 2, $"{name} stored {rows.Count} rows from two runs");
+                if (rows.Count == 2)
+                {
+                    Assert.NotEqual(rows[0], rows[1]);
+                }
+            }
+
+            await using var state = new NpgsqlCommand("SELECT count(*) FROM collector_state WHERE server_id = $1 AND collector_name = 'pg_slru_stats'", connection);
+            state.Parameters.AddWithValue(RunnerId);
+            Assert.True(Convert.ToInt32(await state.ExecuteScalarAsync(ct), CultureInfo.InvariantCulture) > 0, "the run saved no collector state");
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(cs!, bodySucceeded, async (cleanup, cleanupCt) => await DeleteRowsAsync(cleanup, cleanupCt));
+        }
+    }
+
     private static async Task DeleteRowsAsync(NpgsqlConnection connection, CancellationToken ct)
     {
         var ids = string.Join(", ", AllIds);
         using var cleanup = new NpgsqlCommand(
             $"DELETE FROM pg_database_stats WHERE server_id IN ({ids}); " +
             $"DELETE FROM pg_slru_stats WHERE server_id IN ({ids}); " +
+            $"DELETE FROM collector_state WHERE server_id IN ({ids}); " +
             $"DELETE FROM collection_log WHERE server_id IN ({ids}); " +
             $"DELETE FROM pg_write_stats WHERE server_id IN ({ids}); " +
             $"DELETE FROM pg_server_config WHERE server_id IN ({ids}); " +
