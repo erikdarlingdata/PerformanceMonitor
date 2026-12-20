@@ -13,11 +13,16 @@ The job runs as 3 shards (#10908): -Shard K -ShardCount N cuts the list by weigh
   - a list shorter than the shard count leaves a shard empty, which prints one line and exits 0
   - tests of equal weight go to the shards by name, whatever the list order
   - a weights file that is missing, or lists no weights, warns and still runs every test once across the shards
-  - a failing test fails its own shard only"""
+  - a failing test fails its own shard only
+
+Each test file has a time limit, -TestTimeoutSeconds (#12290): a test that never ends is ended with the process it started, is named
+in the failed list with the limit, and the test after it still runs. The stand-in that never ends blocks on a pipe it holds itself, and
+it and its helper hold a connection to this check, so the connections closing shows both processes ended, with no wait on the clock."""
 import json
 import os
 import re
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
@@ -43,9 +48,9 @@ def write(path, text):
         f.write(text)
 
 
-def run_list(tests_file, *extra):
+def run_list(tests_file, *extra, timeout=120):
     done = subprocess.run([pwsh, "-NoProfile", "-File", runner, "-ScriptTestsFile", tests_file, *extra],
-                          capture_output=True, text=True, timeout=120)
+                          capture_output=True, text=True, timeout=timeout)
     return done.returncode, done.stdout + done.stderr
 
 
@@ -115,6 +120,71 @@ try:
     write(listed, "\n\n")
     code, out = run_list(listed)
     check("an empty list fails the job", code == 1 and "lists no test" in out, f"exit {code}: {out[-400:]}")
+
+    # The time limit per test file (#12290). A normal list under an explicit limit passes with the same summary line.
+    listed = os.path.join(tmp, "limit-pass.txt")
+    write(listed, "\n".join([first, last]) + "\n")
+    code, out = run_list(listed, "-TestTimeoutSeconds", "60")
+    check("a normal list under an explicit limit exits 0 with the same summary line",
+          code == 0 and "script tests: 2 of 2 passed" in out and "ran first" in out and "ran last" in out, f"exit {code}: {out[-400:]}")
+    code, out = run_list(listed, "-TestTimeoutSeconds", "0")
+    check("a limit of 0 s is refused before any test runs", code == 1 and "ran first" not in out and "ran last" not in out,
+          f"exit {code}: {out[-400:]}")
+
+    # A test that never ends. It connects to this check, starts a helper that connects too, then blocks on a pipe it holds itself
+    # (a safety valve ends both after 10 limits, so a runner that does not stop them cannot leave them behind). The limit is 30 s: a
+    # loaded Windows runner can take several seconds to start a Python process, and the stand-in must be up before its limit ends it.
+    # The run, the accept and each read wait for a multiple of the limit, so they scale with it. Both connections closing says the
+    # process tree is gone. A connection that never closes ends this read at its own timeout.
+    hang_limit = 30
+    valve = hang_limit * 10
+    hang = os.path.join(tmp, "hang-test.py")
+    after = os.path.join(tmp, "after-test.py")
+    helper_code = ("import os, socket, threading; threading.Timer(%d, os._exit, [9]).start(); "
+                   "keep = socket.create_connection(('127.0.0.1', %d)); print('up', flush=True); r, w = os.pipe(); os.read(r, 1)")
+    server = socket.socket()
+    try:
+        server.bind(("127.0.0.1", 0))
+        server.listen(8)
+        port = server.getsockname()[1]
+        write(hang, "import os, socket, subprocess, sys, threading\nthreading.Timer(%d, os._exit, [9]).start()\n"
+                    "keep = socket.create_connection(('127.0.0.1', %d))\n"
+                    "helper = subprocess.Popen([sys.executable, '-I', '-c', %r], stdout=subprocess.PIPE)\n"
+                    "helper.stdout.readline()\nprint('ran hang here', flush=True)\nr, w = os.pipe()\nos.read(r, 1)\n"
+              % (valve, port, helper_code % (valve, port)))
+        write(after, "print('ran after here')\n")
+        listed = os.path.join(tmp, "hang.txt")
+        write(listed, "\n".join([hang, after]) + "\n")
+        code, out = run_list(listed, "-TestTimeoutSeconds", str(hang_limit), timeout=hang_limit * 10)
+        failed_line = next((l for l in out.splitlines() if "Script tests failed::" in l), "")
+        reason = failed_line.split("hang-test.py (", 1)[1].split(")", 1)[0] if "hang-test.py (" in failed_line else ""
+        check("a test that never ends fails the job", code == 1, f"exit {code}: {out[-400:]}")
+        check("the output of a test that never ends reaches the log before it is ended", "ran hang here" in out, out[-400:])
+        check("the test that never ends is named in the failed list with the limit",
+              bool(reason) and re.search(rf"\b{hang_limit}\b", reason) is not None, f"{failed_line!r}")
+        check("the test after the one that never ends still runs and passes",
+              "ran after here" in out and "after-test.py" not in failed_line and "script tests: 1 of 2 passed" in out, out[-400:])
+        connections = []
+        server.settimeout(hang_limit * 2)
+        try:
+            while len(connections) < 2:
+                connections.append(server.accept()[0])
+        except socket.timeout:
+            pass
+        ended = 0
+        for conn in connections:
+            conn.settimeout(hang_limit * 4)
+            try:
+                ended += conn.recv(1) == b""
+            except ConnectionResetError:
+                ended += 1
+            except socket.timeout:
+                pass
+            conn.close()
+        check("the test that never ends and the helper it started are both ended", len(connections) == 2 and ended == 2,
+              f"{len(connections)} connected, {ended} ended")
+    finally:
+        server.close()
 
     # Shards (#10908). Twelve tiny tests: ten weighted like the real list (one heavy, a few middling, a tail) and two the table
     # does not know. Every shard runs from the same list and table and must agree on the cut. The list has the lightest test
