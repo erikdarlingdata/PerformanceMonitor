@@ -315,7 +315,7 @@ public sealed class DarlingPgReadSqlParsesLiveTests
     }
 
     /* The reader files are one repository-relative path literal: the CI test map reads path literals to
-       learn which files a test class depends on, so a change to any of them selects this class. */
+       learn which files a test class depends on, so a change to any of them selects this class (#12255). */
     private const string ReaderFiles = "Darling/PerformanceMonitor.Darling.Storage/DarlingPg*Reader*.cs";
 
     /// <summary>
