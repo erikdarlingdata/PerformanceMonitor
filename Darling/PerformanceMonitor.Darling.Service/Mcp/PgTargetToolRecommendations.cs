@@ -75,6 +75,15 @@ internal static class PgTargetToolRecommendations
             new("get_pg_replication_stats", "The primary's view of the same standby, which keeps reading streaming while a paused replay applies nothing"),
             new("get_pg_server_config", "max_standby_streaming_delay and hot_standby_feedback, which decide how long replay waits for a query and whether it cancels it"),
         ],
+        [PgTargetFactKeys.StandbyConflicts] =
+        [
+            new("get_pg_server_config", "hot_standby_feedback, max_standby_streaming_delay and max_standby_archive_delay on the standby, which decide whether replay cancels a query or waits for it"),
+        ],
+        [PgTargetFactKeys.SyncStandbyMissing] =
+        [
+            new("get_pg_replication_stats", "Each connected standby with its sync_state, to see which named standby is missing"),
+            new("get_pg_server_config", "synchronous_standby_names and synchronous_commit as configured"),
+        ],
         [PgTargetFactKeys.JitShare] =
         [
             new("get_pg_top_queries", "jit_time_ms and jit_pct_of_exec_time for each statement in the window, to see which ones compile"),
@@ -160,6 +169,30 @@ internal static class PgTargetToolRecommendations
         [
             new("get_pg_log_events", "The corruption family (SQLSTATE XX001, XX002): each error's time, database and message, which name the relation file, index or block"),
             new("get_pg_database_stats", "The per-database checksum_failures counter, the independent check for damaged pages"),
+        ],
+        /* #12187: get_pg_host_stats is named in the advice text and not listed here: a recommendation adds it to the /core closure, which is then 91 tools and past the ruled 70 to 90 band. */
+        [PgTargetFactKeys.PgLogDiskFull] =
+        [
+            new("get_pg_log_events", "The error family (SQLSTATE 53100): each error's time, database and message"),
+            new("get_pg_server_config", "temp_file_limit and the other settings the advice names"),
+        ],
+        [PgTargetFactKeys.PgLogOutOfMemory] =
+        [
+            new("get_pg_log_events", "The error family (SQLSTATE 53200): each error's time, database and message"),
+            new("get_pg_server_config", "work_mem, hash_mem_multiplier, maintenance_work_mem and max_connections"),
+        ],
+        [PgTargetFactKeys.PgLogTooManyConnections] =
+        [
+            new("get_pg_log_events", "The error family (SQLSTATE 53300): each refusal's time and message"),
+            new("get_pg_session_states", "Who holds the connection slots, and whether they are idle or idle in transaction"),
+        ],
+        [PgTargetFactKeys.PgLogForkFailed] =
+        [
+            new("get_pg_log_events", "The error family: each could not fork line with the OS error it ends in"),
+        ],
+        [PgTargetFactKeys.PgLogAuthBurst] =
+        [
+            new("get_pg_log_events", "The error family (SQLSTATE 28P01): each failure's time and user, and the connection family for client addresses where log_connections is on"),
         ],
         [PgTargetFactKeys.TempSpill] =
         [

@@ -136,7 +136,8 @@ public sealed class PgTargetFactCollectorTests
                 .Select(m => m.Groups[1].Value)
                 .ToHashSet(StringComparer.Ordinal);
 
-            foreach (Match m in Regex.Matches(scanSql, @"\b(?:FROM|JOIN)\s+(\w+)", RegexOptions.IgnoreCase))
+            // #12188: skip the LATERAL keyword and a function call after it, which is not a table. The \b stops a cut-short name from matching.
+            foreach (Match m in Regex.Matches(scanSql, @"\b(?:FROM|JOIN)\s+(?:LATERAL\s+)?(\w+)\b(?!\s*\()", RegexOptions.IgnoreCase))
             {
                 var target = m.Groups[1].Value;
                 Assert.True(
