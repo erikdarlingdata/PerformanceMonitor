@@ -63,7 +63,7 @@ public sealed class PgStatementWaitsFlatSeriesTests
         };
 
         var json = DarlingMcpPgStatementTools.BuildTopQueriesJson(
-            "pg-target-01", 24, page, 20, statementWaits: new DarlingMcpPgStatementTools.StatementWaitsRead("ok", "service_sampled", byQuery));
+            "pg-target-01", 24, page, 20, statementWaits: new DarlingPgWaitSamplingReader.StatementWaitsRead("ok", "service_sampled", byQuery));
 
         var queries = JsonDocument.Parse(json).RootElement.GetProperty("queries").EnumerateArray().ToArray();
         var flat = queries.Single(q => q.GetProperty("queryid").GetString() == FlatQueryId.ToString());

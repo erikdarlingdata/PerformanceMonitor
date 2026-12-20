@@ -66,6 +66,11 @@ public static class PgTargetWalDirectoryGrowthFinding
         fact.Metadata[PgTargetAdvice.WalArchivingKey] = archiving ? 1 : 0;
         if (archiving && decision.Newest.ArchiveStatusReadable == true && decision.Newest.ArchiveReadyFiles is long ready)
             fact.Metadata[PgTargetAdvice.WalArchiveReadyFilesKey] = ready;
+        /* #12190: the newest base backup file seen (unix seconds, a lower bound), for the advice to state beside the archiver. Absent when none was seen or the role could not list pg_wal:
+           the absence is never stated as "no backup". Information only: it moves no severity. */
+        var backup = PgBaseBackupSeen.Read(decision.Newest.Tablespaces);
+        if (backup.Kind == PgBaseBackupSeen.Kind.Seen && backup.ModifiedUtc is { } seen)
+            fact.Metadata[PgTargetAdvice.WalBaseBackupSeenKey] = new DateTimeOffset(DateTime.SpecifyKind(seen, DateTimeKind.Utc)).ToUnixTimeSeconds();
         return fact;
     }
 }

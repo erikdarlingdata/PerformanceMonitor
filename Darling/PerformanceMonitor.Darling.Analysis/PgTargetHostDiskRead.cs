@@ -158,7 +158,7 @@ LIMIT 1";
         }
     }
 
-    /// <summary>The tablespaces with a location in the newest snapshot of the last day that sized them. A read that fails is reported and names nothing, the grade stands without the names.</summary>
+    /// <summary>The tablespaces with a location in the newest snapshot of the last day that sized them (#12190: a row holding only the base_backup element sized nothing, so it is skipped). A read that fails is reported and names nothing, the grade stands without the names.</summary>
     private async Task<List<(string Name, string Location)>> ReadTablespaceLocationsAsync(AnalysisContext context)
     {
         var found = new List<(string Name, string Location)>();
@@ -166,7 +166,7 @@ LIMIT 1";
         {
             var end = context.TimeRangeEnd;
             var rows = await DarlingPgDiskUsageReader.ReadAsync(_postgres, context.ServerId, end.AddHours(-PgTargetWalDirectoryGrowthFinding.WindowHours), end, context.CancellationToken);
-            var json = rows.LastOrDefault(r => r.Tablespaces is not null)?.Tablespaces;
+            var json = rows.LastOrDefault(r => PgBaseBackupSeen.HasTablespaces(r.Tablespaces))?.Tablespaces;
             if (json is null) return found;
 
             using var doc = JsonDocument.Parse(json);
