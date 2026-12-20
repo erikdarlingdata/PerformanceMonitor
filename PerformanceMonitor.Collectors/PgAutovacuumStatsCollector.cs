@@ -58,7 +58,10 @@ public sealed class PgAutovacuumStatsCollector : PostgresCollectorDefinitionBase
         long VacuumCount,
         long AutovacuumCount,
         long AnalyzeCount,
-        long AutoanalyzeCount);
+        long AutoanalyzeCount,
+        bool IsPartitionedParent = false,
+        long? ParentReltuples = null,
+        long? PartitionLiveTuples = null);
 
     /* Version gating:
          PG13+ : autovacuum_vacuum_insert_threshold / _scale_factor and n_ins_since_vacuum — the
@@ -124,6 +127,45 @@ public sealed class PgAutovacuumStatsCollector : PostgresCollectorDefinitionBase
            prefix of the words) - so every value the catalog can hold casts, and every spelling of "off"
            reads as off. */
         var insertActivityClause = supportsInsertThreshold ? "OR t.n_ins_since_vacuum > 0" : string.Empty;
+        /* #12135: a partitioned parent (relkind 'p') is never analyzed by autovacuum, so its own statistics stay at the
+           last manual ANALYZE while the planner reads them for queries on the parent. pg_stat_user_tables lists a parent
+           only from PG14 (pg_stat_all_tables WHERE relkind IN ('r','t','m','p')) and PG14 is also the first major where a
+           manual ANALYZE of a parent stamps last_analyze (analyze.c reports it for RELKIND_PARTITIONED_TABLE), so below 14
+           no row is stored and the fact stays silent. A parent has no dead tuples, modifications or inserts of its own
+           and those columns are stored neutral (0, thresholds -1) so the sums over live tuples and bytes that other
+           readers take never count a partition twice. The parent-only columns carry what the arm scores:
+           parent_reltuples is the estimate its last ANALYZE left (-1 = never analyzed), partition_live_tuples is the sum
+           of the leaf partitions' n_live_tup now, and analyze_threshold is the line autovacuum would use if it analyzed
+           the parent (GUC threshold + scale factor * the parent's reltuples; partitioned tables take no autovacuum
+           reloptions). Root parents only: a sub-partitioned child is analyzed through its root. */
+        var parentUnion = postgresMajorVersion >= 14
+            ? @"UNION ALL
+SELECT
+    n.nspname::text, c.relname::text,
+    0::bigint, 0::bigint, 0::bigint, 0::bigint, -1::bigint, -1::bigint,
+    (current_setting('autovacuum_analyze_threshold')::bigint
+     + current_setting('autovacuum_analyze_scale_factor')::float8 * GREATEST(c.reltuples, 0))::bigint,
+    false,
+    0::bigint,
+    NULL::timestamp, NULL::timestamp,
+    (pg_stat_get_last_analyze_time(c.oid) AT TIME ZONE 'UTC'),
+    (pg_stat_get_last_autoanalyze_time(c.oid) AT TIME ZONE 'UTC'),
+    0::bigint, 0::bigint,
+    pg_stat_get_analyze_count(c.oid)::bigint,
+    pg_stat_get_autoanalyze_count(c.oid)::bigint,
+    true,
+    c.reltuples::bigint,
+    (SELECT coalesce(sum(pg_stat_get_live_tuples(pt.relid)), 0)::bigint
+     FROM pg_partition_tree(c.oid) AS pt WHERE pt.isleaf)
+FROM pg_class AS c
+JOIN pg_namespace AS n
+  ON n.oid = c.relnamespace
+WHERE c.relkind = 'p'
+  AND NOT c.relispartition
+  AND n.nspname <> 'information_schema'
+  AND n.nspname NOT LIKE 'pg\_%'"
+            : string.Empty;
+
         return $@"
 SELECT
     t.schemaname                                                     AS schema_name,
@@ -162,18 +204,23 @@ SELECT
     t.vacuum_count::bigint                                           AS vacuum_count,
     t.autovacuum_count::bigint                                       AS autovacuum_count,
     t.analyze_count::bigint                                          AS analyze_count,
-    t.autoanalyze_count::bigint                                      AS autoanalyze_count
+    t.autoanalyze_count::bigint                                      AS autoanalyze_count,
+    false                                                            AS is_partitioned_parent,
+    NULL::bigint                                                     AS parent_reltuples,
+    NULL::bigint                                                     AS partition_live_tuples
 FROM pg_stat_user_tables AS t
 JOIN pg_class AS c
   ON c.oid = t.relid
-WHERE (
+WHERE c.relkind <> 'p'
+  AND (
         t.n_dead_tup > 0
      OR t.n_mod_since_analyze > 0
      {insertActivityClause}
      OR coalesce((SELECT NOT option_value::boolean FROM pg_options_to_table(c.reloptions)
                   WHERE option_name = 'autovacuum_enabled'), false)
       )
-ORDER BY t.n_dead_tup DESC";
+{parentUnion}
+ORDER BY dead_tuples DESC";
     }
 
     public override string Name => "pg_autovacuum_stats";
@@ -230,6 +277,10 @@ ORDER BY t.n_dead_tup DESC";
         new CollectorColumn("autovacuum_count", CollectorColumnType.BigInt),
         new CollectorColumn("analyze_count", CollectorColumnType.BigInt),
         new CollectorColumn("autoanalyze_count", CollectorColumnType.BigInt),
+        /* #12135: V381. NULL on a row written before the rung. */
+        new CollectorColumn("is_partitioned_parent", CollectorColumnType.Boolean),
+        new CollectorColumn("parent_reltuples", CollectorColumnType.BigInt),
+        new CollectorColumn("partition_live_tuples", CollectorColumnType.BigInt),
     };
 
     public override async ValueTask<List<Row>> ReadAsync(DbDataReader reader, CollectorContext context, CancellationToken cancellationToken)
@@ -257,7 +308,10 @@ ORDER BY t.n_dead_tup DESC";
                 VacuumCount: reader.IsDBNull(15) ? 0 : reader.GetInt64(15),
                 AutovacuumCount: reader.IsDBNull(16) ? 0 : reader.GetInt64(16),
                 AnalyzeCount: reader.IsDBNull(17) ? 0 : reader.GetInt64(17),
-                AutoanalyzeCount: reader.IsDBNull(18) ? 0 : reader.GetInt64(18)));
+                AutoanalyzeCount: reader.IsDBNull(18) ? 0 : reader.GetInt64(18),
+                IsPartitionedParent: !reader.IsDBNull(19) && reader.GetBoolean(19),
+                ParentReltuples: reader.IsDBNull(20) ? null : reader.GetInt64(20),
+                PartitionLiveTuples: reader.IsDBNull(21) ? null : reader.GetInt64(21)));
         }
 
         return rows;
@@ -289,6 +343,9 @@ ORDER BY t.n_dead_tup DESC";
             .Value(row.VacuumCount)
             .Value(row.AutovacuumCount)
             .Value(row.AnalyzeCount)
-            .Value(row.AutoanalyzeCount);
+            .Value(row.AutoanalyzeCount)
+            .Value(row.IsPartitionedParent)
+            .Value(row.ParentReltuples)
+            .Value(row.PartitionLiveTuples);
     }
 }

@@ -4364,6 +4364,8 @@ END $$;";
         new Migration(PgAutovacuumWorkersTable.Version, "pg-autovacuum-workers", PgAutovacuumWorkersTable.MigrationSql),
         /* V380 (#12137): collect.pg_index_gaps, a new empty plain table with its (server, time) index. Nothing is scanned and no existing table is altered. An older build never reads or writes it, so a rollback reads nothing differently. */
         new Migration(PgIndexGapsTable.Version, "pg-index-gaps", PgIndexGapsTable.MigrationSql),
+        /* V381 (#12135): three nullable columns on collect.pg_autovacuum_stats for partitioned parent rows (is_partitioned_parent, parent_reltuples, partition_live_tuples), no default and no backfill, a catalog change only. An older build never names them and reads a parent row as an ordinary table with no pending work. */
+        new Migration(PgAutovacuumPartitionedParent.Version, "pg-autovacuum-partitioned-parent", PgAutovacuumPartitionedParent.MigrationSql),
         /* V385 (#12180): collect.darling_store_versions(), the applied rung ids for the Viewer's connect gate. The first rung of the order-free ladder: ids above V375 are unique, ascend in this list and may leave gaps (V377 to V384 belong to open rung PRs). Nothing is scanned and no table is altered. */
         new Migration(PgStoreVersionsFunction.Version, "store-versions-function", PgStoreVersionsFunction.MigrationSql),
     };
@@ -8962,7 +8964,10 @@ CREATE TABLE IF NOT EXISTS collect.pg_autovacuum_stats (
     vacuum_count bigint,
     autovacuum_count bigint,
     analyze_count bigint,
-    autoanalyze_count bigint
+    autoanalyze_count bigint,
+    is_partitioned_parent boolean,
+    parent_reltuples bigint,
+    partition_live_tuples bigint
 );
 
 CREATE INDEX IF NOT EXISTS idx_pg_autovacuum_stats_time

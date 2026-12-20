@@ -1267,6 +1267,10 @@ ALTER TABLE collect.pg_statement_text DROP COLUMN IF EXISTS statement_fingerprin
         // V380 (#12137): the index gaps table, the probe's sentinel (its index in the catalog). The rewind drops the table and its index with it, so a re-run of V380 creates both again, empty.
         new(380, "hasPgIndexGaps",
             @"DROP TABLE IF EXISTS collect.pg_index_gaps;"),
+        // V381 (#12135): the partitioned parent columns on the autovacuum stats, the probe's sentinel (partition_live_tuples, in the catalog). The rewind drops the three columns, so a re-run of V381 adds them again, empty.
+        new(381, "hasPgAutovacuumPartitionedParent",
+            @"ALTER TABLE collect.pg_autovacuum_stats
+    DROP COLUMN IF EXISTS is_partitioned_parent, DROP COLUMN IF EXISTS parent_reltuples, DROP COLUMN IF EXISTS partition_live_tuples;"),
         // V385 (#12180): the applied-rung-ids function, the probe's last sentinel (found in the catalog by its signature). The rewind drops it, so a re-run of V385 creates it and its grants again.
         new(385, "hasStoreVersionsFunction",
             @"DROP FUNCTION IF EXISTS collect.darling_store_versions();"),

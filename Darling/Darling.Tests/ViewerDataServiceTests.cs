@@ -743,7 +743,7 @@ public sealed class ViewerSchemaVersionGateTests
 
         /* #12133, #12132: the rungs from V378 to V384 land in any order (#12180) and every arm needs V377's marks, not its neighbours', so a store maps to the newest rung it has.
            A store with the V385 function maps to 385 whatever else it holds, a store without it maps to the newest gap rung it holds, and one with none of them is a V377 store. */
-        var gapRungs = new[] { ("hasPgWraparoundTables", 378), ("hasPgAutovacuumWorkers", 379), ("hasPgIndexGaps", 380) };
+        var gapRungs = new[] { ("hasPgWraparoundTables", 378), ("hasPgAutovacuumWorkers", 379), ("hasPgIndexGaps", 380), ("hasPgAutovacuumPartitionedParent", 381) };
         var gapNames = gapRungs.Select(g => g.Item1).ToArray();
         Assert.Equal(385, (int)map.Invoke(null, AllTrueExcept(map, gapNames))!);
         Assert.Equal(gapRungs.Max(g => g.Item2), (int)map.Invoke(null, AllTrueExcept(map, "hasStoreVersionsFunction"))!);
