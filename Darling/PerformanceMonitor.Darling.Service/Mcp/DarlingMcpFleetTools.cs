@@ -47,8 +47,8 @@ public sealed class DarlingMcpFleetTools
         "fleet rollup (band counts, cross-server totals, worst-first ranking). Blocking/deadlock counts window " +
         "hours_back (default 1) ending now; collector-health fields use a separate scan, not hours_back. " +
         "cpu_source explains a missing total_cpu_percent: NotCollected is a real gap (get_collection_health); " +
-        "NoSourceForEngine (non-Aurora PostgreSQL) is structural, no grant or upgrade fixes it. PostgreSQL " +
-        "memory_mb, buffer_pool_mb and threads are always null (no DMV equivalent), not a gap. <<GUIDE>> " +
+        "HostStats (self-hosted PostgreSQL, system_stats) fills it; NoSourceForEngine is structural. PostgreSQL " +
+        "buffer_pool_mb and threads are always null (no DMV equivalent), not a gap. <<GUIDE>> " +
         "Gets the whole fleet's health at a glance: one pre-banded card per monitored server (CPU, memory, " +
         "blocking, deadlocks, worker threads, and collector health, each with a Healthy/Warning/Critical band), " +
         "plus a rollup, counts by band, cross-server blocking and deadlock totals, and a worst-first 'needs " +
@@ -66,9 +66,10 @@ public sealed class DarlingMcpFleetTools
         "other_process_cpu_percent with the per-process split), PerformanceInsights (an Aurora PostgreSQL " +
         "target's instance CPU from the AWS API, total only, no per-process breakdown exists), NotCollected " +
         "(a source that applies here produced no current reading, check get_collection_health), or " +
-        "NoSourceForEngine (a PostgreSQL target not known to be Aurora, INCLUDING plain RDS for PostgreSQL: " +
-        "PostgreSQL exposes no instance-CPU counter and the Performance Insights ingest is gated to Aurora, " +
-        "so that null is structural and no grant or upgrade changes it). A PostgreSQL target's memory_mb, " +
+        "HostStats (a self-hosted PostgreSQL target's host CPU busy percent from the system_stats extension, memory_mb is its host memory), or " +
+        "NoSourceForEngine (a PostgreSQL target not known to be Aurora with no host reading, INCLUDING plain RDS for PostgreSQL: " +
+        "PostgreSQL exposes no instance-CPU counter, the Performance Insights ingest is gated to Aurora, and RDS cannot install " +
+        "system_stats; on a self-hosted target get_pg_host_stats names the CREATE EXTENSION or GRANT that is missing). A PostgreSQL target's " +
         "buffer_pool_mb and the whole threads block are null for " +
         "the same structural reason and no band is claimed for them: those metrics are SQL Server DMV " +
         "readings with no PostgreSQL equivalent collected; get_pg_buffer_usage, get_pg_kernel_stats and " +

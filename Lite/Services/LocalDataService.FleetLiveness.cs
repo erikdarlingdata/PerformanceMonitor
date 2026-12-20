@@ -21,7 +21,8 @@ public partial class LocalDataService
     {
         using var connection = await OpenConnectionAsync();
         using var command = connection.CreateCommand();
-        command.CommandText = CollectorFleetLiveness.LivenessSql("v_collection_log");
+        command.CommandText = CollectorFleetLiveness.LivenessSql(
+            "v_collection_log", PerformanceMonitor.Common.CollectorHealthClassifier.CanProduceThenStop(collectorName));
         command.Parameters.Add(new DuckDB.NET.Data.DuckDBParameter { Value = collectorName });
         command.Parameters.Add(new DuckDB.NET.Data.DuckDBParameter { Value = windowStartUtc });
         command.Parameters.Add(new DuckDB.NET.Data.DuckDBParameter { Value = windowEndUtc });
@@ -45,7 +46,12 @@ public partial class LocalDataService
                 reader.IsDBNull(10) ? null : reader.GetDateTime(10),
                 reader.IsDBNull(11) ? null : reader.GetDateTime(11),
                 reader.IsDBNull(12) ? null : reader.GetDateTime(12),
-                ToInt64(reader.GetValue(13))));
+                ToInt64(reader.GetValue(13)),
+                CollectorFleetLiveness.ReadEmptySuccessStreak(
+                    reader.IsDBNull(14) ? null : ToInt64(reader.GetValue(14)),
+                    reader.IsDBNull(15) ? null : Convert.ToDouble(reader.GetValue(15), System.Globalization.CultureInfo.InvariantCulture),
+                    reader.IsDBNull(16) ? null : reader.GetString(16)),
+                reader.IsDBNull(17) ? null : reader.GetDateTime(17)));
         }
 
         return rows;

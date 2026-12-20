@@ -119,7 +119,8 @@ public sealed class PgCapacityCeilingWorkerLiveTests
             {
                 Config = new MonitoredServer { Name = ServerName, Host = ServerName },
                 ConnectionString = "Host=unused",
-                Target = new CollectorTargetInfo(),
+                /* An Aurora target: the High CPU pass reads pg_cpu_utilization for it, where a self-hosted one reads pg_host_stats (#12100). */
+                Target = new CollectorTargetInfo { IsAurora = true },
                 StorageName = ServerName,
                 ServerId = ServerId,
             };

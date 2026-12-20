@@ -90,7 +90,14 @@ AND   w.collection_time <= $3";
             if (!await reader.ReadAsync(context.CancellationToken)) return;
 
             var sampleCount = reader.IsDBNull(4) ? 0 : reader.GetInt32(4);
-            if (sampleCount == 0) return;
+            if (sampleCount == 0)
+            {
+                /* #12100: a self-hosted target has no pg_cpu_utilization rows, and its host CPU comes from the system_stats read. The
+                   Aurora source keeps priority: this runs only when it carried nothing. */
+                await reader.DisposeAsync();
+                await ReadHostCpuFactAsync(connection, context, facts);
+                return;
+            }
 
             double? peakCpu = reader.IsDBNull(0) ? null : Convert.ToDouble(reader.GetValue(0));
             double? avgCpu = reader.IsDBNull(1) ? null : Convert.ToDouble(reader.GetValue(1));
@@ -141,4 +148,61 @@ AND   w.collection_time <= $3";
             ReportCollectionFailure(ex, context);
         }
     }
+
+    /// <summary>
+    /// The window's host CPU from <c>pg_host_stats</c> (#12100), the self-hosted source of <c>PG_CPU_PERCENT</c>. <c>$1</c> server_id,
+    /// <c>$2</c>/<c>$3</c> window (naive UTC). Each stored figure is a short two-sample reading, so the peak is the highest of those and not a
+    /// five minute average.
+    /// </summary>
+    public const string PgTargetHostCpuWindowSql = @"
+SELECT
+    MAX(w.cpu_busy_percent)                    AS peak_cpu_percent,
+    AVG(w.cpu_busy_percent)                    AS avg_cpu_percent,
+    CAST(COUNT(w.cpu_busy_percent) AS integer) AS sample_count,
+    MAX(w.collection_time)                     AS latest_at,
+    MAX(w.cpu_count)                           AS cpu_count
+FROM pg_host_stats AS w
+WHERE w.server_id = $1
+AND   w.collection_time >= $2
+AND   w.collection_time <= $3";
+
+    private async Task ReadHostCpuFactAsync(NpgsqlConnection connection, AnalysisContext context, List<Fact> facts)
+    {
+        using var cmd = new NpgsqlCommand(PgTargetHostCpuWindowSql, connection) { CommandTimeout = FactCommandTimeoutSeconds };
+        cmd.Parameters.AddWithValue(context.ServerId);
+        cmd.Parameters.AddWithValue(AsNaive(context.TimeRangeStart));
+        cmd.Parameters.AddWithValue(AsNaive(context.TimeRangeEnd));
+        using var reader = await cmd.ExecuteReaderAsync(context.CancellationToken);
+        if (!await reader.ReadAsync(context.CancellationToken)) return;
+
+        var sampleCount = reader.IsDBNull(2) ? 0 : reader.GetInt32(2);
+        if (sampleCount == 0 || reader.IsDBNull(0)) return;
+
+        var peak = Convert.ToDouble(reader.GetValue(0));
+        var fact = new Fact
+        {
+            Source = PgTargetSources.CpuSource,
+            Key = PgTargetFactKeys.CpuPercent,
+            Value = peak,
+            ServerId = context.ServerId,
+            Metadata =
+            {
+                [PgTargetScorer.HostSourceKey] = 1,
+                /* busy percent of every processor the host has: the host's own ceiling, so it is gradeable. */
+                [PgTargetScorer.CpuCapacityMeasuredKey] = 1,
+                [PgTargetScorer.CpuSampleCountKey] = sampleCount,
+                [PgTargetScorer.CpuObservedMsKey] = context.ObservedDurationMs,
+                [PgTargetScorer.CpuPeakPercentKey] = peak,
+                [PgTargetScorer.CpuPeakCapacityPctKey] = peak,
+            },
+        };
+        if (!reader.IsDBNull(1)) fact.Metadata[PgTargetScorer.CpuAvgCapacityPctKey] = Convert.ToDouble(reader.GetValue(1));
+        if (!reader.IsDBNull(3))
+            fact.Metadata[PgTargetScorer.CpuLatestAgeSecondsKey] = Math.Max(0, (AsNaive(context.TimeRangeEnd) - AsNaive(reader.GetDateTime(3))).TotalSeconds);
+        if (!reader.IsDBNull(4)) fact.Metadata[HostCpuCountKey] = Convert.ToDouble(reader.GetValue(4));
+        facts.Add(fact);
+    }
+
+    /// <summary>The processor count the host reported, on the host-sourced <c>PG_CPU_PERCENT</c> fact.</summary>
+    public const string HostCpuCountKey = "cpu_count";
 }

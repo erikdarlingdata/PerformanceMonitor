@@ -111,13 +111,18 @@ public sealed record FindingRoutingLens(double NotifySeverity, FindingRoute Unco
 ///   (every fact scored, none rooted — never notify-worthy anyway, but never a "lone fact" either) and the
 ///   same-statement pileup, which is a directly observed convoy against its own baseline, not a single
 ///   z-score excursion.</description></item>
+///   <item><description><b>A corruption root</b> (#12203): a story rooted at the PostgreSQL checksum-failure or
+///   corruption-log fact, scored at its band (<see cref="PgTargetScorer.ChecksumFailuresBand"/>,
+///   <see cref="PgTargetScorer.CorruptionLogEventsBand"/>). A bad page from the storage is not a lone fact to wait
+///   on, so it pages with no corroboration, and it is checked right after the two by-construction stories.</description></item>
 /// </list>
 /// <para><b>#7084: two rules narrow the list above.</b> A story carrying the recurrence label (the same weekday and
 /// hour for three weeks, <see cref="RecurrenceLabeler"/>) goes to the digest whatever else holds, severity and label
 /// unchanged. And a one-fact story whose severity is under the notify bar + <see cref="OneFactPageMargin"/> goes to the
 /// digest even with an amplifier match: one matched check alone no longer pages a finding this close to the bar.
 /// Both follow the same knob as the uncorroborated arm. The absolution and pileup stories are checked first and
-/// are exempt.</para>
+/// are exempt, and so is the corruption arm (#12203), which is checked ahead of the recurrence rule: corruption that
+/// recurs every night is still corruption, so a corruption story carrying the recurrence label still pages.</para>
 ///
 /// <para>Everything else is a lone fact with no corroboration and routes to the digest. The extremity escape
 /// (<c>FactScorer.IsExtremeAnomaly</c>, #3526) keeps its SEVERITY power — an extreme single still clears the
@@ -222,6 +227,10 @@ public static class FindingRouting
             return new FindingRouteDecision(FindingRoute.Page,
                 "detector-measured: the same-statement pileup is a directly observed convoy against its own baseline: 1.0 by construction, not a lone fact.");
 
+        if (IsPageBlockingCorruption(rootFactKey, severity))
+            return new FindingRouteDecision(FindingRoute.Page,
+                string.Equals(rootFactKey, PgTargetFactKeys.ChecksumFailures, StringComparison.Ordinal) ? ChecksumFailureReason : CorruptionLogReason);
+
         if (recurringWeeks is { } weeks)
             return HeldBy(uncorroboratedRoute, RecurringReason(weeks));
 
@@ -271,6 +280,7 @@ public static class FindingRouting
     {
         if (string.Equals(rootFactKey, StoryConfidence.AbsolutionRootKey, StringComparison.Ordinal)
             || string.Equals(rootFactKey, StoryConfidence.PileupRootKey, StringComparison.Ordinal)
+            || IsPageBlockingCorruption(rootFactKey, severity)
             || recurringWeeks is not null
             || factCount >= 2)
         {
@@ -302,6 +312,22 @@ public static class FindingRouting
             ? new FindingRouteDecision(FindingRoute.Page, "uncorroborated: a lone fact at the 0.20 floor, no co-fire check matched. Paged because analysis.uncorroborated_route is 'page'.")
             : new FindingRouteDecision(FindingRoute.Digest, "uncorroborated: a lone fact at the 0.20 floor, no co-fire check matched.");
     }
+
+    private const string ChecksumFailureReason =
+        "checksum: a monitored PostgreSQL server reported data page checksum failures, so its storage returned a damaged page. A lone fact here is silent corruption, not noise.";
+
+    private const string CorruptionLogReason =
+        "corruption log: a monitored PostgreSQL server logged damaged page or invalid block errors, the same signal as a checksum failure. A lone fact here is silent corruption, not noise.";
+
+    /// <summary>
+    /// #12203: the PostgreSQL checksum-failure fact and the corruption-log fact page on their own. A failed checksum or a damaged page in the server
+    /// log means the storage returned a bad page, and nothing else would corroborate it, so waiting for the digest leaves corruption unreported.
+    /// Each is gated on the score, so only a fact that scored its band (<see cref="PgTargetScorer.ChecksumFailuresBand"/>,
+    /// <see cref="PgTargetScorer.CorruptionLogEventsBand"/>) pages, which is any failure or logged error the read recorded.
+    /// </summary>
+    private static bool IsPageBlockingCorruption(string? rootFactKey, double severity)
+        => (string.Equals(rootFactKey, PgTargetFactKeys.ChecksumFailures, StringComparison.Ordinal) && severity >= PgTargetScorer.ChecksumFailuresBand)
+           || (string.Equals(rootFactKey, PgTargetFactKeys.CorruptionLogEvents, StringComparison.Ordinal) && severity >= PgTargetScorer.CorruptionLogEventsBand);
 
     private static bool IsOneFactAtTheBar(double severity, double notifySeverity)
         => severity < notifySeverity + OneFactPageMargin;

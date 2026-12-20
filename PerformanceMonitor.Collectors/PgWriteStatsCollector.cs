@@ -95,6 +95,9 @@ public sealed class PgWriteStatsCollector : PostgresCollectorDefinitionBase<PgWr
     /// moved to <c>pg_stat_io</c> rather than to the checkpointer).</param>
     /// <param name="PostmasterStartTime"><c>pg_postmaster_start_time()</c>, naive UTC: which postmaster produced the
     /// row, so a read can tell an interval that spans a restart (#3955).</param>
+    /// <param name="TimelineId"><c>pg_control_checkpoint().timeline_id</c> (#12106), NULL when the login holds no EXECUTE on it
+    /// (<see cref="PgControlCheckpointCapability"/>) or the target is Aurora. A promotion raises it with no restart.</param>
+    /// <param name="InRecovery"><c>pg_is_in_recovery()</c> (#12106): true on a standby, so true to false between two samples is a promotion.</param>
     public readonly record struct Row(
         long? NumTimed,
         long? NumRequested,
@@ -122,7 +125,9 @@ public sealed class PgWriteStatsCollector : PostgresCollectorDefinitionBase<PgWr
         double? WalWriteTimeMs,
         double? WalSyncTimeMs,
         DateTime? WalStatsReset,
-        DateTime? PostmasterStartTime);
+        DateTime? PostmasterStartTime,
+        int? TimelineId,
+        bool? InRecovery);
 
     /* The CHECKPOINTER columns are joinless scalar subqueries; pg_stat_bgwriter and pg_stat_wal are
        CROSS JOINed below as b and w. Each of the three views is a guaranteed single row, so the result
@@ -141,7 +146,7 @@ public sealed class PgWriteStatsCollector : PostgresCollectorDefinitionBase<PgWr
        All three views are kept as separate stats_reset columns. They CAN be reset independently
        (pg_stat_reset_shared takes a target), and a read that differenced across a reset it could not see
        would report a negative interval as a huge positive one. */
-    internal static string BuildQueryText(int postgresMajorVersion, bool isAurora)
+    internal static string BuildQueryText(int postgresMajorVersion, bool isAurora, bool controlCheckpointGranted = false)
     {
         var hasCheckpointer = postgresMajorVersion >= 17;
         var has18 = postgresMajorVersion >= 18;
@@ -227,6 +232,14 @@ public sealed class PgWriteStatsCollector : PostgresCollectorDefinitionBase<PgWr
            'UTC' for the stats_reset stamps' reason, and schema-qualified like every catalog read here. */
         const string postmasterStart = "(pg_catalog.pg_postmaster_start_time() AT TIME ZONE 'UTC')";
 
+        /* #12106: the timeline id a promotion raises, with no restart. pg_control_checkpoint() has no pg_monitor grant, and a CASE
+           inside the statement still fails it with 42501, so the call is named only when PgControlCheckpointCapability says the
+           login can run it. Aurora replaces the WAL layer and answers failovers its own way, so it is never asked. NULL otherwise,
+           which a read treats as unknown. pg_is_in_recovery() is core and needs no grant. */
+        var timelineId = controlCheckpointGranted && !isAurora
+            ? "(SELECT timeline_id FROM pg_catalog.pg_control_checkpoint())"
+            : "NULL::integer";
+
         /* Naming the view in FROM is itself the 0A000, so the join has to go rather than just its
            columns. The two-line literal keeps the repository's CRLF instead of hardcoding a newline. */
         var fromClause = noWalView
@@ -262,7 +275,9 @@ SELECT
     {walWriteTime}                          AS wal_write_time_ms,
     {walSyncTime}                           AS wal_sync_time_ms,
     {walStatsReset}                         AS wal_stats_reset,
-    {postmasterStart} AS postmaster_start_time
+    {postmasterStart} AS postmaster_start_time,
+    {timelineId}                            AS timeline_id,
+    pg_catalog.pg_is_in_recovery()          AS in_recovery
 {fromClause}";
     }
 
@@ -283,7 +298,7 @@ SELECT
     public override bool AppliesTo(CollectorTargetInfo target) => true;
 
     public override CollectorQuery BuildQuery(CollectorContext context)
-        => new(BuildQueryText(context.Target.PostgresMajorVersion, context.Target.IsAurora));
+        => new(BuildQueryText(context.Target.PostgresMajorVersion, context.Target.IsAurora, context.PgControlCheckpointGranted));
 
     public override IReadOnlyList<CollectorColumn> PayloadColumns { get; } = new[]
     {
@@ -330,6 +345,12 @@ SELECT
            to num_requested, so the reads compare this across consecutive rows to tell a restart-spanning interval.
            LAST, so the positional COPY and an upgraded store's V139 ALTER agree on where it sits. */
         new CollectorColumn("postmaster_start_time", CollectorColumnType.Timestamp),
+
+        /* ---- the timeline and the recovery state (#12106) ---- */
+        /* A promotion moves neither the postmaster start nor any counter. The timeline id rises and in_recovery goes true to
+           false, and the restart list reads both across consecutive rows. LAST, for V377's ALTER, same rule as above. */
+        new CollectorColumn("timeline_id", CollectorColumnType.Integer),
+        new CollectorColumn("in_recovery", CollectorColumnType.Boolean),
     };
 
     public override async ValueTask<List<Row>> ReadAsync(DbDataReader reader, CollectorContext context, CancellationToken cancellationToken)
@@ -365,7 +386,9 @@ SELECT
                 WalWriteTimeMs: Double(reader, 23),
                 WalSyncTimeMs: Double(reader, 24),
                 WalStatsReset: Stamp(reader, 25),
-                PostmasterStartTime: Stamp(reader, 26)));
+                PostmasterStartTime: Stamp(reader, 26),
+                TimelineId: reader.IsDBNull(27) ? null : reader.GetInt32(27),
+                InRecovery: reader.IsDBNull(28) ? null : reader.GetBoolean(28)));
         }
 
         return rows;
@@ -411,6 +434,8 @@ SELECT
             .Value(row.WalWriteTimeMs)
             .Value(row.WalSyncTimeMs)
             .Value(row.WalStatsReset)
-            .Value(row.PostmasterStartTime);
+            .Value(row.PostmasterStartTime)
+            .Value(row.TimelineId)
+            .Value(row.InRecovery);
     }
 }

@@ -110,6 +110,154 @@ public static class McpResponseBudget
     }
 
     /// <summary>
+    /// #12204: <see cref="FitPrefix"/> for rows that are not worth the same to the caller. <paramref name="items"/> are in reply order and
+    /// <paramref name="rank"/> says how soon an item is left off (the highest rank goes first, equal ranks keep their reply order). The reply
+    /// for everything is <paramref name="serialize"/> with every item kept and none left off, so a reply that fits is the reply as it is
+    /// without a cut. Past the budget the longest run of the best-ranked items that fits is kept, in reply order, and
+    /// <paramref name="serialize"/> receives the kept items and the items left off, both in reply order, so the reply can name what it dropped
+    /// and count that name against the budget. At least <paramref name="minimum"/> items are always kept.
+    /// </summary>
+    /// <returns>The count kept and the reply for it.</returns>
+    public static (int Count, string Json) FitPrefixByRank<T>(
+        IReadOnlyList<T> items, Func<T, int> rank, Func<IReadOnlyList<T>, IReadOnlyList<T>, string> serialize,
+        int budgetBytes = DefaultBytes, int minimum = 1)
+    {
+        ArgumentNullException.ThrowIfNull(items);
+        ArgumentNullException.ThrowIfNull(rank);
+        ArgumentNullException.ThrowIfNull(serialize);
+
+        /* LINQ's OrderBy is stable, so equal ranks stay in reply order. */
+        var cutOrder = Enumerable.Range(0, items.Count).OrderBy(i => rank(items[i])).ToArray();
+
+        string Reply(int keptCount)
+        {
+            if (keptCount >= items.Count)
+            {
+                return serialize(items, Array.Empty<T>());
+            }
+
+            var keptIndexes = new HashSet<int>(cutOrder.Take(keptCount));
+            var kept = new List<T>(keptCount);
+            var leftOff = new List<T>(items.Count - keptCount);
+            for (var i = 0; i < items.Count; i++)
+            {
+                (keptIndexes.Contains(i) ? kept : leftOff).Add(items[i]);
+            }
+
+            return serialize(kept, leftOff);
+        }
+
+        return FitPrefix(items.Count, Reply, budgetBytes, minimum);
+    }
+
+    /// <summary><see cref="CollectionHealthCutRank"/>: the rows with an error or a denied run, kept the longest.</summary>
+    public const int CutFailing = 0;
+
+    /// <summary><see cref="CollectionHealthCutRank"/>: a row with a band other than HEALTHY and no error or denial (STOPPED, WARNING, or FAILING from session-missing or extension-missing runs), kept after the rows with an error or a denial and before every HEALTHY row (#12214).</summary>
+    public const int CutNotHealthy = 1;
+
+    /// <summary><see cref="CollectionHealthCutRank"/>: every other row that does not compact and is not an explained zero (a HEALTHY row with a did-not-look note, any other HEALTHY row that gets the partial shape).</summary>
+    public const int CutNeedsLook = 2;
+
+    /// <summary><see cref="CollectionHealthCutRank"/>: the HEALTHY zero-row rows whose output_finding explains the zero (#9086).</summary>
+    public const int CutExplainedZero = 3;
+
+    /// <summary><see cref="CollectionHealthCutRank"/>: the healthy rows that compact.</summary>
+    public const int CutHealthy = 4;
+
+    /// <summary><see cref="CollectionHealthCutRank"/>: the rows appended after the logged ones (not_collected), which the cut leaves off first.</summary>
+    public const int CutAppended = 5;
+
+    /// <summary>
+    /// #12204, #12214: how soon a get_collection_health row is left off when the reply is over the budget, as the <c>rank</c> of
+    /// <see cref="FitPrefixByRank"/>: a lower rank is kept longer. A row that compacts is healthy by the tool's own predicate
+    /// (<paramref name="compactEligible"/>) and goes after every row that needs a look. Of the rest, a row with an error or a denied run is
+    /// <see cref="CutFailing"/>, whatever its band. A row whose band (<paramref name="healthStatus"/>, compared ordinally) is not HEALTHY is
+    /// <see cref="CutNotHealthy"/>. A row whose zero the finding explains (<paramref name="explainedZero"/>, the tool's own #9086 predicate) is
+    /// <see cref="CutExplainedZero"/>. Every other row is <see cref="CutNeedsLook"/>. The rows appended after the logged ones rank
+    /// <see cref="CutAppended"/> and are not ranked here.
+    /// </summary>
+    public static int CollectionHealthCutRank(
+        bool compactEligible, bool explainedZero, string? healthStatus, long errorCount, long permissionDeniedCount) =>
+        compactEligible
+            ? CutHealthy
+            : errorCount > 0 || permissionDeniedCount > 0
+                ? CutFailing
+                : !string.Equals(healthStatus, CollectorHealthClassifier.Healthy, StringComparison.Ordinal)
+                    ? CutNotHealthy
+                    : explainedZero
+                        ? CutExplainedZero
+                        : CutNeedsLook;
+
+    /// <summary>
+    /// #12204, #12214: get_collection_health's <c>size_note</c> for a reply that left rows off. A <c>full_detail</c> call is told to call
+    /// again without it, which compacts the healthy rows. A default call is already that call, so it is told how to read a row it was
+    /// not given: get_collection_log with a <c>collector_name</c>, or the fleet form of the read (<c>server_name</c> of <c>*</c> with
+    /// <c>collector_name</c>). The note is the same whichever rows were left off: the rows appended after the logged ones are split off a logged
+    /// row or built from the catalog, and the two reads answer differently for each kind. The rows left off are named in <c>collectors_omitted</c>.
+    /// </summary>
+    public static string CollectionHealthSizeNote(int leftOff, int total, bool fullDetail)
+    {
+        var verb = leftOff == 1 ? "was" : "were";
+        var cut = string.Create(System.Globalization.CultureInfo.InvariantCulture,
+            $"{leftOff} of {CountText.Plural(total, "collector row")} {verb} left off, the ones needing the least attention first, to keep this answer within about 32 KB");
+        if (fullDetail)
+        {
+            return string.Create(System.Globalization.CultureInfo.InvariantCulture,
+                $"{cut}. Call again without full_detail: healthy collectors are then compacted and every collector fits.");
+        }
+
+        return string.Create(System.Globalization.CultureInfo.InvariantCulture,
+            $"{cut} (collectors_omitted names them): read one with get_collection_log and its collector_name, or with this read's fleet form (server_name \"*\" with collector_name).");
+    }
+
+    /// <summary>
+    /// #12204: the <c>collector</c> a row names for itself, for a row built as an object whose type the caller does not hold (the
+    /// not_collected rows appended after the logged ones). Empty when the row names none.
+    /// </summary>
+    public static string CollectorNameOf(object row, System.Text.Json.JsonSerializerOptions options) =>
+        System.Text.Json.JsonSerializer.SerializeToElement(row, options) is { ValueKind: System.Text.Json.JsonValueKind.Object } element
+            && element.TryGetProperty("collector", out var name)
+            && name.ValueKind == System.Text.Json.JsonValueKind.String
+                ? name.GetString() ?? string.Empty
+                : string.Empty;
+
+    /// <summary>
+    /// #12204: <paramref name="payload"/> with <paramref name="key"/>, an array of <paramref name="names"/>, written right after
+    /// <paramref name="afterKey"/> (or last when that key is absent). With no names the payload is returned as it came, so a reply that left
+    /// nothing off carries no such key.
+    /// </summary>
+    public static object WithNamesAfter(
+        object payload, string afterKey, string key, IReadOnlyList<string> names, System.Text.Json.JsonSerializerOptions options)
+    {
+        if (names.Count == 0)
+        {
+            return payload;
+        }
+
+        var node = System.Text.Json.JsonSerializer.SerializeToNode(payload, options)?.AsObject()
+            ?? throw new InvalidOperationException("the payload did not serialize to a JSON object");
+        var list = new System.Text.Json.Nodes.JsonArray(names.Select(n => (System.Text.Json.Nodes.JsonNode?)n).ToArray());
+        var ordered = new System.Text.Json.Nodes.JsonObject();
+        foreach (var (name, value) in node.ToList())
+        {
+            node.Remove(name);
+            ordered[name] = value;
+            if (string.Equals(name, afterKey, StringComparison.Ordinal))
+            {
+                ordered[key] = list;
+            }
+        }
+
+        if (!ordered.ContainsKey(key))
+        {
+            ordered[key] = list;
+        }
+
+        return ordered;
+    }
+
+    /// <summary>
     /// How many leading rows of a page fit <paramref name="budgetBytes"/> (#6131). <paramref name="serializedBytes"/>
     /// returns the byte size of the WHOLE answer carrying its first n rows, built the way the tool really writes it
     /// (envelope, cut note and all), so the count is exact rather than an estimate from one row's size. The answer

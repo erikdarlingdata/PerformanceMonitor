@@ -1262,7 +1262,8 @@ public sealed partial class DarlingCollectorRunner
 
                     /* Flush this database before reading the next — peak memory is one database's rows. */
                     long dbStorageMs = 0;
-                    if (batch.Count > 0)
+                    /* #12116: an empty pg_cron read is a job list with no job in it, which the change gate stores as an empty snapshot. */
+                    if (batch.Count > 0 || StoresEmptyBatch(definition))
                     {
                         var storageSlice = Stopwatch.StartNew();
                         PerDatabaseWriteFaultForTests?.Invoke(databaseName);
@@ -2393,6 +2394,9 @@ public sealed partial class DarlingCollectorRunner
                    how long the connection has been open, rather than folded into the connect-time facts on
                    CollectorTargetInfo that live for the connection's whole life. */
                 await ResolvePgReadBinaryFileGrantAsync(
+                    context, definition.Name, targetConnection, server, cancellationToken);
+                /* #12106: pg_write_stats stores the timeline id only when pg_control_checkpoint() is executable. */
+                await ResolvePgControlCheckpointGrantAsync(
                     context, definition.Name, targetConnection, server, cancellationToken);
                 /* #12075: pg_log_events also reads the target's log_error_verbosity, after the format probe above. */
                 await ResolvePgLogErrorVerbosityAsync(

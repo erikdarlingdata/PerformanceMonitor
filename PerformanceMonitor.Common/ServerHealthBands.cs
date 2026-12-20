@@ -2353,6 +2353,22 @@ namespace PerformanceMonitor.Common
         public const string HasUserDatabasesQualifier = "target has user databases";
 
         /// <summary>
+        /// The words every did-not-look note carries (#12153): a collector that never asked its source this cycle
+        /// (an RDS collector on a host that is not an RDS endpoint) says so, and the note is built from this text so the
+        /// writer and <see cref="IsDidNotLookNote"/> cannot drift.
+        /// </summary>
+        public const string DidNotLookNoteWords = "this cycle did not look";
+
+        /// <summary>
+        /// True when a collector's note carries the did-not-look words (#12153). A resting collector writes a note on
+        /// most runs (counters, "no new events"), so a note alone says nothing: only these words mark a collector whose
+        /// health row must keep its note. The words match anywhere in the note, because a later step can merge a second
+        /// note after them (the first log run after a hash key rotation).
+        /// </summary>
+        public static bool IsDidNotLookNote(string? note) =>
+            note is not null && note.Contains(DidNotLookNoteWords, StringComparison.Ordinal);
+
+        /// <summary>
         /// Whether a collector's newest DENIAL postdates its newest SUCCESS — the answer to the only
         /// question a reader of <c>last_error</c> actually has: is this the collector's current state, or a
         /// fault from a code path it no longer takes (#3010)?
@@ -2644,17 +2660,12 @@ namespace PerformanceMonitor.Common
             /* The two categories for which a zero-row run says nothing about health: an event capture at
                rest, and an on-load read whose "consecutive runs" are tab opens rather than cycles. Both
                are resolved through the existing predicates rather than a third name list, so a collector
-               cannot be an event capture for one sentence and a regression for another. */
-            if (IsEventCollector(collectorName) || IsOnLoadCollector(collectorName))
-            {
-                return false;
-            }
-
-            /* #10167: a collector whose source is empty unless something is running (ZeroIsNormalCollectorNames) can store a
+               cannot be an event capture for one sentence and a regression for another.
+               #10167: a collector whose source is empty unless something is running (ZeroIsNormalCollectorNames) can store a
                stray row by chance, such as running_jobs catching one job mid-run in a five-minute snapshot. Every empty run after
                it is the normal reading, not a stop. A run that failed is no part of this streak and still shows through the
                failure paths. */
-            if (IsZeroNormalCollector(collectorName))
+            if (!CanProduceThenStop(collectorName))
             {
                 return false;
             }
@@ -2692,6 +2703,15 @@ namespace PerformanceMonitor.Common
 
             return true;
         }
+
+        /// <summary>
+        /// Whether a run of empty successes can mean this collector stopped producing (#12147): false for an event
+        /// capture, an on-load read and a collector whose source is empty unless something is running, the three
+        /// kinds <see cref="ProducedThenStopped(string?, long, DateTime?, DateTime, int, double?)"/> never flags.
+        /// A read uses it to skip counting a streak nothing would judge.
+        /// </summary>
+        public static bool CanProduceThenStop(string? collectorName) =>
+            !IsEventCollector(collectorName) && !IsOnLoadCollector(collectorName) && !IsZeroNormalCollector(collectorName);
 
         /// <summary>
         /// Whether the activity-sourced quiet bar (#7242) is the deciding question for this row: an
@@ -3739,6 +3759,10 @@ namespace PerformanceMonitor.Common
         /// itself found. The FOURTH term, and the one that stops the event-collector reading being asserted
         /// over a collector that already said why (#3160).
         /// </param>
+        /// <param name="newestRunDidNotLook">
+        /// <see cref="IsDidNotLookNote"/> of the newest run's own note (#12153). Such a collector never asked its source,
+        /// so the finding says that and does not claim it read and found nothing, which the note arm would otherwise say.
+        /// </param>
         public static string FormatOutputFinding(
             long rowsStored,
             long totalRuns,
@@ -3747,7 +3771,8 @@ namespace PerformanceMonitor.Common
             long faultedRuns,
             bool isEventCollector,
             bool isZeroNormal = false,
-            bool bandedNoPermissions = false)
+            bool bandedNoPermissions = false,
+            bool newestRunDidNotLook = false)
         {
             if (rowsStored > 0 || totalRuns <= 0)
             {
@@ -3818,6 +3843,17 @@ namespace PerformanceMonitor.Common
                             "The other {0:N0} runs completed and stored nothing.",
                             totalRuns - faultedRuns),
                     noted);
+            }
+
+            /* #12153: the newest run never asked its source, so "read rather than being unable to read" below would be
+               false of it. Short enough for the 200-character partial-row preview to hold whole. */
+            if (newestRunDidNotLook)
+            {
+                return string.Format(
+                    CultureInfo.InvariantCulture,
+                    "Stored 0 rows across {0:N0} runs, and the newest run never asked its source (last_note says why), "
+                    + "so the newest run is not one that read and found nothing.",
+                    totalRuns);
             }
 
             /* #3160: the runs accounted for themselves, so this defers instead of categorising. It reports

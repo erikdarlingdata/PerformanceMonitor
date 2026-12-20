@@ -448,7 +448,7 @@ public sealed class SlackRequestThreadGrantLiveTests
     {
         await RungRewindArtifacts.DropSentinelsAboveAsync(owner, RungBelow, ct);
         await ActionProposalStoreLiveTests.ExecAsync(owner, "DELETE FROM darling_schema_version WHERE version > " + RungBelow, ct);
-        Assert.Equal(StorageVersion.SchemaVersion - RungBelow, await PgMigrations.MigrateAsync(owner, ct));
+        Assert.Equal(LadderCounts.Above(RungBelow), await PgMigrations.MigrateAsync(owner, ct));
         Assert.Equal("True", await ActionProposalStoreLiveTests.ScalarAsync(owner, $"SELECT to_regclass('{Table}') IS NOT NULL", ct));
     }
 
@@ -502,7 +502,7 @@ public sealed class SlackRequestThreadGrantLiveTests
             await ActionProposalStoreLiveTests.ExecAsync(owner, script, ct);
             Assert.Equal("4", await ActionProposalStoreLiveTests.ScalarAsync(owner, "SELECT count(*) FROM pg_roles WHERE rolname IN ('admin', 'viewer', 'web', 'mcp')", ct));
 
-            Assert.Equal(StorageVersion.SchemaVersion - RungBelow, await PgMigrations.MigrateAsync(owner, ct));
+            Assert.Equal(LadderCounts.Above(RungBelow), await PgMigrations.MigrateAsync(owner, ct));
             await ActionProposalStoreLiveTests.ExecAsync(owner, script, ct);
             await AssertOwnerOnlyAsync(owner, scratch, logins, ct);
             bodySucceeded = true;

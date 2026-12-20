@@ -598,8 +598,79 @@ public sealed class DarlingMcpPgServerStateTools
     /// <summary>The most restarts and promotions the write stats reply lists together, newest first (#12098): a window with more has a server that is crash looping, and the newest are the ones that matter. <c>restarts_truncated</c> says when the list was cut.</summary>
     private const int MaxRestartsListed = 20;
 
+    /// <summary>
+    /// The promotion entries of the restart reply (#12106): one per stored promotion, then one per log promotion line that no stored promotion took. A log line
+    /// inside a stored promotion's gap is merged into it, and a line already merged into one stored promotion is never merged into a second, so two promotions
+    /// whose gaps share a sample time each keep their own line.
+    /// </summary>
+    internal static List<(DateTime At, object Entry)> MergePromotionEntries(
+        IReadOnlyList<DarlingPgWriteStatsReader.PgStoredPromotionRow> storedPromotions,
+        IReadOnlyList<DarlingPgWriteStatsReader.PgPromotionRow> logPromotions)
+    {
+        var mergedLogPromotions = new HashSet<DateTime>();
+        var promotionEntries = new List<(DateTime At, object Entry)>();
+        foreach (var stored in storedPromotions)
+        {
+            var fromLog = logPromotions.FirstOrDefault(l => l.RequestedUtc >= stored.PreviousSampleUtc && l.RequestedUtc <= stored.TimeUtc
+                && !mergedLogPromotions.Contains(l.RequestedUtc));
+            if (fromLog is not null)
+            {
+                mergedLogPromotions.Add(fromLog.RequestedUtc);
+            }
+
+            promotionEntries.Add((stored.TimeUtc, new
+            {
+                kind = "promotion",
+                detected_at = stored.TimeUtc,
+                last_sample_before = stored.PreviousSampleUtc,
+                previous_timeline_id = stored.PreviousTimelineId,
+                new_timeline_id = stored.TimelineId ?? fromLog?.NewTimelineId,
+                in_recovery_before = stored.InRecoveryBefore,
+                in_recovery_after = stored.InRecoveryAfter,
+                promote_requested_at = fromLog?.RequestedUtc,
+                completed_at = fromLog?.CompletedUtc,
+                source = "stored_samples",
+            }));
+        }
+
+        foreach (var fromLog in logPromotions.Where(l => !mergedLogPromotions.Contains(l.RequestedUtc)))
+        {
+            promotionEntries.Add((fromLog.RequestedUtc, new
+            {
+                kind = "promotion",
+                detected_at = fromLog.RequestedUtc,
+                promote_requested_at = fromLog.RequestedUtc,
+                completed_at = fromLog.CompletedUtc,
+                new_timeline_id = fromLog.NewTimelineId,
+                source = "server_log",
+            }));
+        }
+
+        return promotionEntries;
+    }
+
+    /// <summary>
+    /// The reply with <c>checkpoint_note</c> (<see cref="PgWriteStatsText.AuroraCheckpointNote"/>, shared with the Viewer) placed after <c>checkpoint_sync_time_ms</c>, or last when that key is absent (#12148).
+    /// The key is present only for an Aurora target, so a stock target's reply is the serialized payload untouched.
+    /// </summary>
+    internal static string WithCheckpointNote(string json)
+    {
+        var node = JsonNode.Parse(json)!.AsObject();
+        var at = node.IndexOf("checkpoint_sync_time_ms");
+        if (at < 0)
+        {
+            node.Add("checkpoint_note", PgWriteStatsText.AuroraCheckpointNote);
+        }
+        else
+        {
+            node.Insert(at + 1, "checkpoint_note", PgWriteStatsText.AuroraCheckpointNote);
+        }
+
+        return node.ToJsonString(McpHelpers.JsonOptions);
+    }
+
     [DarlingToolAccess(ToolAccess.Read)]
-    [McpServerTool(Name = "get_pg_write_stats"), Description("Gets PostgreSQL checkpoint and WAL activity for the window ending at as_of, as ONE row, not a series. checkpoints_requested is the signal: a high share means max_wal_size filled early, forcing checkpoints. buffers_backend/buffers_backend_fsync are NULL on PostgreSQL 17+ (moved to pg_stat_io; see get_pg_io_stats), not unmeasured. wal_* columns are NULL on Aurora (no pg_stat_wal); get_pg_top_queries has per-statement WAL. A restart inside the window nulls checkpoints_requested, its percent, both checkpoint times and buffers_written_checkpoint. restarts: restarts and promotions. <<GUIDE>> Gets PostgreSQL checkpoint and WAL write activity across the window: how many checkpoints were timed versus REQUESTED, how long they spent writing and syncing, how many buffers were written by checkpoints, by the background writer and by backends themselves, and the WAL record, full-page-image and byte totals. Requested checkpoints are the signal to look for - a timed checkpoint is the scheduled one, while a requested checkpoint means WAL filled max_wal_size before the interval elapsed, so a high requested share means checkpoints are being forced by write volume. buffers_backend counts writes a query had to do itself because no clean buffer was available, which is backpressure landing on user queries - PostgreSQL 17 removed that column from pg_stat_bgwriter, so it is null on 17 and later and the note says so. wal_fpi counts full-page images, which is why write volume spikes immediately after each checkpoint. restarts lists up to 20 restarts and promotions the window holds, newest first, and restarts_truncated is true when the window held more than were listed (restarts_returned is the count listed): a server that is crash looping can hold more, so read restarts_truncated before counting them. It lists each restart the window holds (found from the postmaster start time every sample carries, so any PostgreSQL target has it) and each standby promotion, told apart by kind (restart or promotion). A restart has detected_at (the first sample after it), postmaster_start_time, previous_postmaster_start_time and cause, which is read from the server log lifecycle lines in that gap (signal 9 is the Linux out-of-memory killer, not properly shut down is crash recovery, a shutdown request is an asked-for stop) and is null when the log is off or not English, never a claim of a clean restart. A promotion does not move the start time, so it is read from the same lifecycle log lines instead: detected_at is the 'received promote request' line, completed_at the 'archive recovery complete' or 'ready to accept connections' line after it (null while none was logged) and new_timeline_id the 'selected new timeline ID' line's number (null when not logged). A promotion is listed, never alerted: Instance Restarted fires on restarts only. Both the promotion list and a restart's cause need the English log text, so on a server whose lc_messages is not English promotions are not listed at all, which is not the same as none happening. A restart inside the window leaves checkpoints_requested, pct_checkpoints_requested, checkpoint_write_time_ms, checkpoint_sync_time_ms and buffers_written_checkpoint null, with postmaster_restarted true: PostgreSQL counts a shutdown checkpoint as requested and keeps the count across the restart, and that checkpoint's own write and sync work lands in the same counters, so across one those figures cannot be told from the workload's (postmaster_start_time says when the server last started, so a window after it can be chosen). Returns one row describing the whole window, not a series.")]
+    [McpServerTool(Name = "get_pg_write_stats"), Description("Gets PostgreSQL checkpoint and WAL activity for the window ending at as_of, as ONE row, not a series. checkpoints_requested is the signal (not on Aurora, see checkpoint_note): a high share means max_wal_size filled early. buffers_backend/buffers_backend_fsync are NULL on PostgreSQL 17+ (now in pg_stat_io; see get_pg_io_stats), not unmeasured. wal_* columns are NULL on Aurora (no pg_stat_wal); get_pg_top_queries has per-statement WAL. A restart inside the window nulls checkpoints_requested, its percent, checkpoint times and buffers_written_checkpoint. restarts: restarts, promotions. <<GUIDE>> Gets PostgreSQL checkpoint and WAL write activity across the window: how many checkpoints were timed versus REQUESTED, how long they spent writing and syncing, how many buffers were written by checkpoints, by the background writer and by backends themselves, and the WAL record, full-page-image and byte totals. Requested checkpoints are the signal to look for - a timed checkpoint is the scheduled one, while a requested checkpoint means WAL filled max_wal_size before the interval elapsed, so a high requested share means checkpoints are being forced by write volume. On Aurora the checkpointer counters tick on a clock and carry no buffers, so the reply adds checkpoint_note after the checkpoint figures and no checkpoint figure is a write signal there. buffers_backend counts writes a query had to do itself because no clean buffer was available, which is backpressure landing on user queries - PostgreSQL 17 removed that column from pg_stat_bgwriter, so it is null on 17 and later and the note says so. wal_fpi counts full-page images, which is why write volume spikes immediately after each checkpoint. restarts lists up to 20 restarts and promotions the window holds, newest first, and restarts_truncated is true when the window held more than were listed (restarts_returned is the count listed): a server that is crash looping can hold more, so read restarts_truncated before counting them. It lists each restart the window holds (found from the postmaster start time every sample carries, so any PostgreSQL target has it) and each standby promotion, told apart by kind (restart or promotion). A restart has detected_at (the first sample after it), postmaster_start_time, previous_postmaster_start_time and cause, which is read from the server log lifecycle lines in that gap (signal 9 is the Linux out-of-memory killer, not properly shut down is crash recovery, a shutdown request is an asked-for stop) and is null when the log is off or not English, never a claim of a clean restart. A promotion does not move the start time, so it is found from two stored values every sample carries: the timeline id (pg_control_checkpoint, stored only when the login can execute it, otherwise null) and pg_is_in_recovery. A promotion is a sample whose recovery state went from true to false on the same postmaster as the sample before it (source stored_samples). A timeline change alone is not one, because a following standby, a re-point or a rewind also moves it. detected_at is the first sample after it, last_sample_before the one before. new_timeline_id is the first different id seen at or after detected_at: null until a checkpoint moves it, or when it is not stored. previous_timeline_id is the id before (null when not stored). in_recovery_before and in_recovery_after the two states. That needs no readable log and works with any lc_messages. The server log only adds the cause: promote_requested_at is the 'received promote request' line and completed_at the 'archive recovery complete' or 'ready to accept connections' line after it, null when none was logged. A promotion the stored samples cannot show (a window edge, or samples stored before the upgrade) is still listed from the log lines alone (source server_log, English text only). A promotion is listed, never alerted: Instance Restarted fires on restarts only. A restart inside the window leaves checkpoints_requested, pct_checkpoints_requested, checkpoint_write_time_ms, checkpoint_sync_time_ms and buffers_written_checkpoint null, with postmaster_restarted true: PostgreSQL counts a shutdown checkpoint as requested and keeps the count across the restart, and that checkpoint's own write and sync work lands in the same counters, so across one those figures cannot be told from the workload's (postmaster_start_time says when the server last started, so a window after it can be chosen). Returns one row describing the whole window, not a series.")]
     public static async Task<string> GetPgWriteStats(
         NpgsqlDataSource postgres,
         [Description("Server name or display name.")] string? server_name = null,
@@ -666,6 +737,13 @@ public sealed class DarlingMcpPgServerStateTools
                 ? await DarlingPgWriteStatsReader.GetPgRestartsAsync(postgres, resolved.ServerId, requestedStart, windowEnd, MaxRestartsListed + 1, cancellationToken)
                 : new List<DarlingPgWriteStatsReader.PgRestartRow>();
             var causeLines = await DarlingPgWriteStatsReader.GetPgRestartCauseLinesAsync(postgres, resolved.ServerId, requestedStart, windowEnd, cancellationToken);
+            /* #12106: the promotions the stored samples hold (the recovery state going true to false between two samples of one postmaster), which need no
+               readable log. The log's promotion lines give the cause: one inside a stored promotion's gap is merged into it, and one with no stored promotion (a
+               sample written before V377, or a window edge) still lists as before. */
+            var storedPromotions = await DarlingPgWriteStatsReader.GetPgStoredPromotionsAsync(postgres, resolved.ServerId, requestedStart, windowEnd, MaxRestartsListed + 1, cancellationToken);
+            var logPromotions = DarlingPgWriteStatsReader.Promotions(causeLines);
+            var promotionEntries = MergePromotionEntries(storedPromotions, logPromotions);
+
             var listed = restartRows.Select(r => (At: r.TimeUtc, Entry: (object)new
             {
                 kind = "restart",
@@ -676,13 +754,7 @@ public sealed class DarlingMcpPgServerStateTools
                 cause = DarlingPgWriteStatsReader.RestartCause(
                     causeLines.Where(l => l.OccurredAtUtc >= r.PreviousSampleUtc && l.OccurredAtUtc <= r.TimeUtc).Select(l => l.Message)),
             }))
-            .Concat(DarlingPgWriteStatsReader.Promotions(causeLines).Select(p => (At: p.RequestedUtc, Entry: (object)new
-            {
-                kind = "promotion",
-                detected_at = p.RequestedUtc,
-                completed_at = p.CompletedUtc,
-                new_timeline_id = p.NewTimelineId,
-            })));
+            .Concat(promotionEntries);
             /* The restart read fetched one past the cap, so this page is cut only when the window held more entries than it lists, and the reply says so:
                a crash loop of 48 restarts in a day must not read as 20. */
             var (restarts, restartsTruncated) = McpHelpers.BoundPage(
@@ -693,7 +765,7 @@ public sealed class DarlingMcpPgServerStateTools
             var backendCountersRemoved = postgresMajor >= BuffersBackendRemovedInMajor;
             var walAbsentOnAurora = MonitoredEngineKind.IsAurora(engineKind);
 
-            return JsonSerializer.Serialize(new
+            var payload = JsonSerializer.Serialize(new
             {
                 server = resolved.DisplayName,
                 hours_back,
@@ -741,8 +813,8 @@ public sealed class DarlingMcpPgServerStateTools
                     ? "not_collected: Aurora does not implement pg_stat_wal, so the CLUSTER-WIDE WAL "
                       + "volume and timing are not available on this server - pg_stat_get_wal() raises "
                       + "0A000 there. Per-statement WAL volume is collected from pg_stat_statements and "
-                      + "read by get_pg_top_queries, and the checkpointer and background-writer counters "
-                      + "beside these are collected normally."
+                      + "read by get_pg_top_queries, and the background-writer counters beside these are "
+                      + "collected, while checkpoint_note says what the checkpoint figures mean."
                     : null,
                 counter_reset = row.ResetDuringWindow,
                 /* #3955: a restart inside the window, found from consecutive rows' postmaster start times; it is
@@ -753,8 +825,11 @@ public sealed class DarlingMcpPgServerStateTools
                 restarts,
                 restarts_returned = restarts.Count,
                 restarts_truncated = restartsTruncated,
-                note = "Requested checkpoints mean max_wal_size filled before the scheduled interval, so a "
-                     + "high requested share means write volume is forcing them. "
+                /* #12148: an Aurora target's checkpoint counters are no write-pressure signal (checkpoint_note says so), so its note does not read them as one. */
+                note = (walAbsentOnAurora
+                         ? string.Empty
+                         : "Requested checkpoints mean max_wal_size filled before the scheduled interval, so a "
+                           + "high requested share means write volume is forcing them. ")
                      + (backendCountersRemoved
                          ? "buffers_backend and buffers_backend_fsync are NULL because PostgreSQL 17 removed "
                            + "them from pg_stat_bgwriter, not because nothing was measured: the question they "
@@ -767,8 +842,8 @@ public sealed class DarlingMcpPgServerStateTools
                            + "because no WAL was written: Aurora replaced the WAL layer with its own "
                            + "distributed storage. The cluster-wide total is unavailable here, but "
                            + "per-statement WAL volume is collected and get_pg_top_queries reads it, so "
-                           + "which statement is generating WAL is still answerable. The checkpointer and "
-                           + "background-writer figures above are unaffected."
+                           + "which statement is generating WAL is still answerable. The "
+                           + "background-writer figures above are collected, and checkpoint_note says what the checkpoint figures mean."
                          : "wal_fpi counts full-page images, which is why WAL volume spikes just after "
                            + "each checkpoint.")
                      + (row.ResetDuringWindow
@@ -781,16 +856,22 @@ public sealed class DarlingMcpPgServerStateTools
                                ? " (its postmaster started at "
                                  + started.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture) + " UTC)"
                                : string.Empty)
-                           + ". A shutdown checkpoint is counted as REQUESTED and the count survives the restart, and "
-                           + "its own write and sync phases and the buffers it flushed land in the same counters, where "
-                           + "nothing can separate them from the workload's checkpoints. So checkpoints_requested, "
-                           + "pct_checkpoints_requested, checkpoint_write_time_ms, checkpoint_sync_time_ms and "
-                           + "buffers_written_checkpoint are null rather than figures that would read "
-                           + "the restart as write pressure. Set hours_back (or as_of) so the window starts after that "
-                           + "restart to see them. The timed count (which a restart does not move) and the WAL figures "
-                           + "are still stated."
+                           + (walAbsentOnAurora
+                               /* #12169: an Aurora target's checkpoint figures are no write signal, so its note neither explains the shutdown checkpoint nor sends the reader to a later window to see them. */
+                               ? ". Across the restart, checkpoints_requested, pct_checkpoints_requested, checkpoint_write_time_ms, "
+                                 + "checkpoint_sync_time_ms and buffers_written_checkpoint are null, because a checkpoint figure is not stated across a restart. "
+                                 + "The timed count (which a restart does not move) is still stated."
+                               : ". A shutdown checkpoint is counted as REQUESTED and the count survives the restart, and "
+                                 + "its own write and sync phases and the buffers it flushed land in the same counters, where "
+                                 + "nothing can separate them from the workload's checkpoints. So checkpoints_requested, "
+                                 + "pct_checkpoints_requested, checkpoint_write_time_ms, checkpoint_sync_time_ms and "
+                                 + "buffers_written_checkpoint are null rather than figures that would read "
+                                 + "the restart as write pressure. Set hours_back (or as_of) so the window starts after that "
+                                 + "restart to see them. The timed count (which a restart does not move) and the WAL figures are still stated.")
                          : string.Empty),
             }, McpHelpers.JsonOptions);
+
+            return walAbsentOnAurora ? WithCheckpointNote(payload) : payload;
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -800,7 +881,7 @@ public sealed class DarlingMcpPgServerStateTools
 
     [ReadsLatestSnapshot(LatestSnapshotShape.Stamped)]
     [DarlingToolAccess(ToolAccess.Read)]
-    [McpServerTool(Name = "get_pg_server_config"), Description("Gets the PostgreSQL server's configuration from pg_settings: value, default, source, restart-or-reload need. LATEST IS A TIME: the newest stored snapshot, not a window or the live server; captured_at is when it was taken. Differing settings list FIRST, then file-pinned defaults; include_defaults adds the rest. pending_restart=true means the file and server disagree, with no other symptom. Bounded by limit (truncated says if more existed); non_default_count is the snapshot's, not the page's. database_overrides (present only if any exist) is what sessions actually run with. <<GUIDE>> Gets the PostgreSQL server's configuration from pg_settings - what each parameter is set to, whether it differs from the compiled-in default, where the value came from (configuration file, command line, ALTER SYSTEM, per-database or per-role), and whether changing it needs a restart or only a reload. Settings whose value differs from the default are listed FIRST, because a server has several hundred parameters and only the ones somebody changed are an answer. Next come settings written into a configuration file at exactly their default value (initdb does this for max_connections, for example): is_default is true for them and source says where they were set, so a setting somebody pinned on purpose stays visible without counting as a difference. default_value is shown in the same base as value, so the octal settings (log_file_mode, unix_socket_permissions, data_directory_mode) compare directly. Reports pending_restart loudly: that means postgresql.conf was edited and reloaded but the running server is still using the old value, so the file and the server disagree with no symptom until the next restart. Where pg_file_settings is read, true can also mean the file holds a value PostgreSQL rejected, which would stop the next start; the server log names the rejected setting. Session-scoped rows are excluded - pg_settings is a per-connection view and its client-source rows describe the monitoring connection, not the server. LATEST IS A TIME: this is the newest stored snapshot, not a window and not the live server - captured_at is the instant it was taken. The collector runs hourly, so a value here is 'as of' that stamp: a setting changed since (ALTER SYSTEM, a reload, a parameter-group edit) is not reflected until the next collection, and on a server whose collector has stalled the stamp is the only thing that says how stale the answer is. Compare captured_at against get_collection_log before trusting a value in an incident. THE PAGE IS BOUNDED BY limit: settings_returned is how many rows you got, truncated says the population you asked for (the non-default settings, or every setting when include_defaults is true) held more, and the rows are the chosen ones first. COUNTS ARE OF THE SNAPSHOT, NOT OF THE PAGE: non_default_count is how many settings in the whole snapshot differ from their default, computed in the same statement as the rows before the cap, so it is the same number at any limit; non_default_returned is how many of those are on this page, and the gap between the two is what the cap left out. PER-DATABASE AND PER-ROLE OVERRIDES ARE A SEPARATE SECTION: the settings list is the SERVER's configuration, and database_overrides - present only when the cluster has any - carries the values one database or one role was given with ALTER DATABASE/ROLE SET, which are what sessions there actually run with rather than the server-wide value beside them. A setting marked pending_restart is kept in the non-default view whatever its source, because it is the row that says the file and the server disagree. offset skips that many settings (a page start). The page is also held to the 32,768-byte response budget, whole settings only: budget_truncated = true says settings were left off the end for the budget (truncated is then true as well), budget_note says how many of how many fit, and next_offset is the offset that reads on.")]
+    [McpServerTool(Name = "get_pg_server_config"), Description("Gets the PostgreSQL server's configuration from pg_settings: value, default, source, restart-or-reload need. LATEST IS A TIME: the newest stored snapshot, not a window or the live server; captured_at is when it was taken. Differing settings list FIRST, then file-pinned defaults; include_defaults adds the rest. pending_restart=true means the file and server disagree, with no other symptom. Bounded by limit (truncated says if more existed); non_default_count is the snapshot's, not the page's. database_overrides (present only if any exist) is what sessions actually run with. <<GUIDE>> Gets the PostgreSQL server's configuration from pg_settings - what each parameter is set to, whether it differs from the compiled-in default, where the value came from (configuration file, command line, ALTER SYSTEM, per-database or per-role), and whether changing it needs a restart or only a reload. Settings whose value differs from the default are listed FIRST, because a server has several hundred parameters and only the ones somebody changed are an answer. Next come settings written into a configuration file at exactly their default value (initdb does this for max_connections, for example): is_default is true for them and source says where they were set, so a setting somebody pinned on purpose stays visible without counting as a difference. default_value is shown in the same base as value, so the octal settings (log_file_mode, unix_socket_permissions, data_directory_mode) compare directly. Reports pending_restart loudly: that means postgresql.conf was edited and reloaded but the running server is still using the old value, so the file and the server disagree with no symptom until the next restart. Where pg_file_settings is read, true can also mean the file holds a value PostgreSQL rejected, which would stop the next start; the server log names the rejected setting. Session-scoped rows are excluded - pg_settings is a per-connection view and its client-source rows describe the monitoring connection, not the server. LATEST IS A TIME: this is the newest stored snapshot, not a window and not the live server - captured_at is the instant it was taken. The collector runs hourly, so a value here is 'as of' that stamp: a setting changed since (ALTER SYSTEM, a reload, a parameter-group edit) is not reflected until the next collection, and on a server whose collector has stalled the stamp is the only thing that says how stale the answer is. Compare captured_at against get_collection_log before trusting a value in an incident. THE PAGE IS BOUNDED BY limit: settings_returned is how many rows you got, truncated says the population you asked for (the non-default settings, or every setting when include_defaults is true) held more, and the rows are the chosen ones first. COUNTS ARE OF THE SNAPSHOT, NOT OF THE PAGE: non_default_count is how many settings in the whole snapshot differ from their default, computed in the same statement as the rows before the cap, so it is the same number at any limit; non_default_returned is how many of those are on this page, and the gap between the two is what the cap left out. PER-DATABASE AND PER-ROLE OVERRIDES ARE A SEPARATE SECTION: the settings list is the SERVER's configuration, and database_overrides - present only when the cluster has any - carries the values one database or one role was given with ALTER DATABASE/ROLE SET, which are what sessions there actually run with rather than the server-wide value beside them. A setting marked pending_restart is kept in the non-default view whatever its source, because it is the row that says the file and the server disagree. offset skips that many settings (a page start). The page is also held to the 32,768-byte response budget, whole settings only: budget_truncated = true says settings were left off the end for the budget (truncated is then true as well), budget_note says how many of how many fit, and next_offset is the offset that reads on. base_backup_seen, present when a pg_disk_usage snapshot is stored, says when a base backup was last seen: the newest .backup history file in pg_wal, a lower bound and information only (no finding, no score). none_seen is not \"no backup\" (WAL cleanup removes the file, standby or snapshot backups and pgBackRest, Barman or WAL-G leave none), precondition means the login cannot list pg_wal and the message names the grant, and not_collected_yet means the stored snapshot predates the read.")]
     public static Task<string> GetPgServerConfig(
         NpgsqlDataSource postgres,
         [Description("Server name or display name.")] string? server_name = null,
@@ -890,6 +971,10 @@ public sealed class DarlingMcpPgServerStateTools
                 && fileSettingsIsWindows
                 && !fileSettingsReadable;
 
+            /* #12190: when a base backup was last seen, from the newest pg_disk_usage snapshot of the last day. Information only, never a finding. NULL (the key is absent)
+               when no snapshot is stored, as on an Aurora target or before the first disk-usage run, so a page without one is unchanged. */
+            var baseBackup = PgBaseBackupSeenSection.Node(await PgBaseBackupSeenSection.ReadNewestRowAsync(postgres, resolved.ServerId, cancellationToken));
+
             /* #8568: the answer for the first `kept` settings of the page. Under a response budget that is as many whole
                settings as fit it, and the page's counts are those of the settings the answer lists. Its `truncated` is
                the page's: true when the snapshot held more settings than the answer lists, whether the limit or the
@@ -967,7 +1052,7 @@ public sealed class DarlingMcpPgServerStateTools
                    to tell which one a session actually gets — and every count above (settings_returned,
                    non_default_count, non_default_returned) is a count of the server-wide population, which is what
                    those names have always promised. The overrides sit beside them, not among them. */
-                if (overrides.Count == 0 && !fileSettingsUnreadable)
+                if (overrides.Count == 0 && !fileSettingsUnreadable && baseBackup is null)
                 {
                     return JsonSerializer.Serialize(configPage, McpHelpers.JsonOptions);
                 }
@@ -989,6 +1074,11 @@ public sealed class DarlingMcpPgServerStateTools
                         setting = o.Setting,
                     }).ToList(), McpHelpers.JsonOptions);
                     node["database_overrides_note"] = DatabaseOverridesNote;
+                }
+
+                if (baseBackup is not null)
+                {
+                    node["base_backup_seen"] = JsonSerializer.SerializeToNode(baseBackup, McpHelpers.JsonOptions);
                 }
 
                 /* #4251: ATTACHED like database_overrides_note just above, and for the same reason — present only

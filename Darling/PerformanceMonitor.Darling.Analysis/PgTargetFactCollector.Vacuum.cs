@@ -10,6 +10,7 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Threading.Tasks;
+using Microsoft.Extensions.Logging;
 using Npgsql;
 using PerformanceMonitor.Analysis;
 using PerformanceMonitor.Darling.Storage;
@@ -78,9 +79,12 @@ LIMIT $5";
     /// The stale-statistics read (#12135): the analyze arm of the same stored hourly <c>pg_autovacuum_stats</c>
     /// samples. A sample is STALE when <c>mods_since_analyze</c> is past the table's own <c>analyze_threshold</c>
     /// (the collector stores the line with reloptions honoured; <c>-1</c> is the "unknown" sentinel and never
-    /// counts), or the table holds rows (<c>live_tuples &gt; 0</c>) and has neither a <c>last_analyze</c> nor a
-    /// <c>last_autoanalyze</c>. The run logic is the backlog's: <c>trailing_samples_past_line</c> counts stale
-    /// samples with no clear sample after them, so one clear hour resets it, and the table must have
+    /// counts), or the table holds rows (<c>live_tuples &gt; 0</c>), has neither a <c>last_analyze</c> nor a
+    /// <c>last_autoanalyze</c>, and its line cannot say whether autoanalyze should have run: the line is unknown
+    /// (<c>-1</c> or NULL) or autovacuum is off for the table (#12212). A never-analyzed table with a known line and
+    /// autovacuum on is stale only through the line, like any other table. The run logic is the backlog's:
+    /// <c>trailing_samples_past_line</c> counts stale samples with no clear sample after them,
+    /// so one clear hour resets it, and the table must have
     /// <c>$4</c> of them. A run also ends at an analyze (#12135): the collector stores only tables with pending
     /// work, so the clear sample after an analyze is often never stored, and a busy table that crosses the line
     /// every hour while autoanalyze keeps up would count as one long run. The newest of <c>last_analyze</c> and
@@ -105,6 +109,9 @@ WITH raw AS (
         GREATEST(last_analyze, last_autoanalyze) AS analyzed_at,
         COALESCE(analyze_threshold >= 0 AND mods_since_analyze > analyze_threshold, FALSE) AS past_line,
         COALESCE(live_tuples > 0 AND last_analyze IS NULL AND last_autoanalyze IS NULL, FALSE) AS unstamped,
+        -- #12212: the line says whether autoanalyze should have run only when it is known and autovacuum is on.
+        -- The collector always stores a line, so on collected samples only autovacuum off makes it silent.
+        COALESCE(analyze_threshold IS NULL OR analyze_threshold < 0 OR autovacuum_disabled, FALSE) AS line_silent,
         MAX(GREATEST(last_analyze, last_autoanalyze)) OVER (
             PARTITION BY database_name, schema_name, table_name
             ORDER BY collection_time
@@ -129,13 +136,21 @@ samples AS (
     -- and no stats_reset of the table's database inside the window (the reset can precede the table's first
     -- stored sample, so the table's own history cannot show it). A database that never recorded a reset has a NULL
     -- stats_reset and does not block the arm.
+    -- #12212: a never-analyzed table makes a sample stale (never_stale) only when its line is silent: an unknown
+    -- line, or autovacuum off. A known line with autovacuum on gives autoanalyze no reason to run until the
+    -- modifications pass it, so under the line nothing is behind and past_line is the only arm.
     SELECT
-        r.*,
-        COALESCE(r.unstamped AND r.earlier_stamp IS NULL
-                 AND (rs.last_reset IS NULL OR rs.last_reset < $2), FALSE) AS never_analyzed
-    FROM raw AS r
-    LEFT JOIN resets AS rs
-        ON rs.database_name IS NOT DISTINCT FROM r.database_name
+        n.*,
+        (n.never_analyzed AND n.line_silent) AS never_stale
+    FROM (
+        SELECT
+            r.*,
+            COALESCE(r.unstamped AND r.earlier_stamp IS NULL
+                     AND (rs.last_reset IS NULL OR rs.last_reset < $2), FALSE) AS never_analyzed
+        FROM raw AS r
+        LEFT JOIN resets AS rs
+            ON rs.database_name IS NOT DISTINCT FROM r.database_name
+    ) AS n
 ),
 captures AS (
     SELECT
@@ -159,7 +174,7 @@ stepped AS (
 marked AS (
     SELECT
         s.*,
-        (s.past_line OR s.never_analyzed) AS stale,
+        (s.past_line OR s.never_stale) AS stale,
         -- #12135: the collector stores only tables with pending work, so the clear sample that would end a run is
         -- often never stored. A run also ends where an analyze happened between two stored samples of the table
         -- (the newest stamp advanced), or where the table was absent from a capture of its database in between
@@ -171,7 +186,7 @@ marked AS (
                  OR (s.analyzed_at IS NOT NULL AND s.analyzed_at > COALESCE(s.prev_analyzed_at, '-infinity'::timestamp))),
             FALSE) AS run_break,
         COUNT(*) OVER per_table AS samples_in_window,
-        MAX(CASE WHEN NOT (s.past_line OR s.never_analyzed) THEN s.collection_time END) OVER per_table AS last_clear_time,
+        MAX(CASE WHEN NOT (s.past_line OR s.never_stale) THEN s.collection_time END) OVER per_table AS last_clear_time,
         MAX(s.collection_time) OVER per_db AS database_newest
     FROM stepped AS s
     WINDOW
@@ -218,14 +233,19 @@ SELECT
     l.samples_in_window,
     l.trailing_samples_past_line,
     l.run_started_at,
-    GREATEST(l.mods_since_analyze - GREATEST(l.analyze_threshold, 0), 0) AS mods_past_threshold,
+    -- #12212: a table whose line is not known (NULL or -1) has no line to be past, so its excess is 0.
+    CASE
+        WHEN l.analyze_threshold >= 0
+            THEN GREATEST(l.mods_since_analyze - l.analyze_threshold, 0)
+        ELSE 0
+    END AS mods_past_threshold,
     GREATEST(
         CASE
             WHEN l.analyze_threshold >= 0
                 THEN l.mods_since_analyze::numeric / GREATEST(l.analyze_threshold, 1)
             ELSE 0
         END,
-        CASE WHEN l.never_analyzed THEN 1 ELSE 0 END
+        CASE WHEN l.never_stale THEN 1 ELSE 0 END
     ) AS stale_ratio,
     COUNT(*) OVER () AS stale_tables
 FROM latest AS l
@@ -620,11 +640,86 @@ LEFT JOIN modal_source AS ms ON true";
     private async partial Task CollectVacuumFactsAsync(AnalysisContext context, List<Fact> facts)
     {
         var freezeMaxAge = await ReadWraparoundTrendAsync(context, facts);
-        await ReadAutovacuumBacklogAsync(context, facts);
-        await ReadAutovacuumDisabledAsync(context, facts);
-        await ReadStaleStatisticsAsync(context, facts);
+        var bases = await ReadAutovacuumBasesAsync(context);
+        await ReadAutovacuumBacklogAsync(context, facts, bases);
+        await ReadAutovacuumDisabledAsync(context, facts, bases);
+        await ReadStaleStatisticsAsync(context, facts, bases);
         await ReadXminHoldAsync(context, facts, freezeMaxAge);
+        await ReadAutovacuumWorkersFactsAsync(context, facts);   /* #12132: PgTargetAutovacuumWorkersRead.cs */
     }
+
+    /// <summary>The three fixed bases of an autovacuum trigger line, by the <c>pg_server_config</c> setting that holds each and
+    /// the fact metadata key that carries it to the advice (#12154).</summary>
+    private static readonly (string Setting, string Key)[] AutovacuumBaseSettings =
+    [
+        ("autovacuum_vacuum_threshold", PgTargetScorer.AutovacuumVacuumBaseKey),
+        ("autovacuum_analyze_threshold", PgTargetScorer.AutovacuumAnalyzeBaseKey),
+        ("autovacuum_vacuum_insert_threshold", PgTargetScorer.AutovacuumInsertBaseKey),
+    ];
+
+    /// <summary>The server-wide autovacuum bases in the newest config snapshot, by metadata key. The stored line is base + scale ×
+    /// rows with the table's reloptions honoured, so the advice needs the server's own base to work the scale factor out of it
+    /// (#12154). A setting the snapshot does not hold, or holds as a negative (<c>-1</c> turns insert vacuums off), is left out
+    /// and the advice falls back to the engine default and says so. Read once per pass, before the three facts' own reads, on its
+    /// own connection. A failed read (a command timeout, a dropped connection) returns no bases and is logged, not recorded as a
+    /// vacuum failure: the base only sharpens the advice, and <c>pg_autovacuum_stats</c> may be fine, so the facts still emit.</summary>
+    private async Task<Dictionary<string, double>> ReadAutovacuumBasesAsync(AnalysisContext context)
+    {
+        var bases = new Dictionary<string, double>(StringComparer.Ordinal);
+        try
+        {
+            await using var connection = await _postgres.OpenConnectionAsync(StoreSessionNames.AnalysisFacts, context.CancellationToken);
+            var (settings, _) = await ReadWalSettingsAsync(context, connection, PgTargetAutovacuumBasesSql);
+            foreach (var (setting, key) in AutovacuumBaseSettings)
+            {
+                if (settings.TryGetValue(setting, out var row) && PgSettingValue.ToNumber(row.Setting) is { } value && value >= 0)
+                    bases[key] = value;
+            }
+        }
+        catch (Exception ex) when (!AnalysisShutdown.IsExpectedAbandon(ex, context.CancellationToken))
+        {
+            _logger?.LogWarning(
+                ex,
+                "[PgTargetFactCollector] ReadAutovacuumBasesAsync could not read the autovacuum thresholds from pg_server_config on server {ServerId} ({ServerName}); the autovacuum advice falls back to the engine defaults this pass and the backlog, disabled and stale statistics facts are still read: {Message}",
+                context.ServerId, context.ServerName, ex.Message);
+            context.RecordCollectionCaveat(
+                "vacuum",
+                "autovacuum_bases",
+                "The autovacuum thresholds could not be read from pg_server_config this pass, so the autovacuum advice uses the engine defaults.");
+            bases.Clear();
+        }
+
+        return bases;
+    }
+
+    private static void StampAutovacuumBases(Fact fact, Dictionary<string, double> bases)
+    {
+        foreach (var (key, value) in bases)
+            fact.Metadata[key] = value;
+    }
+
+    /// <summary>#12154: the three autovacuum trigger-line bases, server-wide rows of the newest config snapshot
+    /// (<c>$1</c> server, <c>$2</c> window end, <c>$3</c> the lower bound <see cref="ConfigSnapshotLowerBounds"/> hands it).
+    /// Same shape as <see cref="PgTargetWalSettingsSql"/>.</summary>
+    public const string PgTargetAutovacuumBasesSql = @"
+SELECT
+    c.name,
+    c.setting,
+    c.unit,
+    c.collection_time
+FROM pg_server_config AS c
+WHERE c.server_id = $1
+AND   c.collection_time >= $3
+AND   c.collection_time = (
+          SELECT MAX(collection_time)
+          FROM pg_server_config
+          WHERE server_id = $1
+          AND   collection_time >= $3
+          AND   collection_time <= $2)
+AND   coalesce(c.source, '') NOT IN ('client', 'session', 'override')
+AND   c.database_name IS NULL
+AND   c.role_name IS NULL
+AND   c.name IN ('autovacuum_vacuum_threshold', 'autovacuum_analyze_threshold', 'autovacuum_vacuum_insert_threshold')";
 
     /// <summary>
     /// Emits <c>CONFIG_PG_AUTOVACUUM_DISABLED</c> for the worst table (by ratio to its own line) whose
@@ -643,7 +738,7 @@ LEFT JOIN modal_source AS ms ON true";
     /// <c>pg_server_config</c> read — one pass, one truth about the setting. Absent config fact (no snapshot in
     /// the window) reads as "not known to be off", 0.</para>
     /// </summary>
-    private async Task ReadAutovacuumDisabledAsync(AnalysisContext context, List<Fact> facts)
+    private async Task ReadAutovacuumDisabledAsync(AnalysisContext context, List<Fact> facts, Dictionary<string, double> bases)
     {
         try
         {
@@ -757,7 +852,10 @@ LEFT JOIN modal_source AS ms ON true";
             }
 
             if (fact is not null)
+            {
+                StampAutovacuumBases(fact, bases);
                 facts.Add(fact);
+            }
         }
         catch (Exception ex) when (!AnalysisShutdown.IsExpectedAbandon(ex, context.CancellationToken))
         {
@@ -774,7 +872,7 @@ LEFT JOIN modal_source AS ms ON true";
     /// count of tables that met the gate is <see cref="PgTargetScorer.StaleStatsTablesKey"/>. No rows, no fact.
     /// Its own degrade, on the same table as the backlog (42P01 on a pre-V68 store is quiet).
     /// </summary>
-    private async Task ReadStaleStatisticsAsync(AnalysisContext context, List<Fact> facts)
+    private async Task ReadStaleStatisticsAsync(AnalysisContext context, List<Fact> facts, Dictionary<string, double> bases)
     {
         try
         {
@@ -857,7 +955,10 @@ LEFT JOIN modal_source AS ms ON true";
             }
 
             if (fact is not null)
+            {
+                StampAutovacuumBases(fact, bases);
                 facts.Add(fact);
+            }
         }
         catch (Exception ex) when (!AnalysisShutdown.IsExpectedAbandon(ex, context.CancellationToken))
         {
@@ -875,7 +976,7 @@ LEFT JOIN modal_source AS ms ON true";
             [PgTargetScorer.BacklogHoursKey] = runHours,
         };
 
-    private async Task ReadAutovacuumBacklogAsync(AnalysisContext context, List<Fact> facts)
+    private async Task ReadAutovacuumBacklogAsync(AnalysisContext context, List<Fact> facts, Dictionary<string, double> bases)
     {
         try
         {
@@ -1024,6 +1125,7 @@ LEFT JOIN modal_source AS ms ON true";
                     reader.IsDBNull(17) ? 0L : ToInt64(reader.GetValue(17)));
             }
 
+            StampAutovacuumBases(fact, bases);
             facts.Add(fact);
         }
         catch (Exception ex) when (!AnalysisShutdown.IsExpectedAbandon(ex, context.CancellationToken))

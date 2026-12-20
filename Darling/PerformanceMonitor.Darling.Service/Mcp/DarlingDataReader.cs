@@ -7333,7 +7333,8 @@ internal sealed class CollectorHealth
     /// to <see cref="LastNote"/> rather than asserting the event-collector reading over it (#3160); zero
     /// output with none of those is the event collector at rest - if it IS an event collector
     /// (<see cref="CollectorHealthClassifier.IsEventCollector"/>), and a snapshot whose source came back
-    /// empty if it is not. Every predicate is READ here and still not banded — <c>HealthStatus</c> does not
+    /// empty if it is not. A newest run whose own note says it never asked its source (<see cref="LatestRunNote"/>, #12153)
+    /// gets its own sentence ahead of the note one. Every predicate is READ here and still not banded — <c>HealthStatus</c> does not
     /// call this, and this returns display text.</para>
     /// </summary>
     public string? OutputFinding =>
@@ -7348,7 +7349,8 @@ internal sealed class CollectorHealth
                     faultedRuns: ErrorCount + SessionMissingCount,
                     isEventCollector: CollectorHealthClassifier.IsEventCollector(CollectorName),
                     isZeroNormal: CollectorHealthClassifier.IsZeroNormalCollector(CollectorName),
-                    bandedNoPermissions: string.Equals(HealthStatus, CollectorHealthClassifier.NoPermissions, StringComparison.Ordinal))
+                    bandedNoPermissions: string.Equals(HealthStatus, CollectorHealthClassifier.NoPermissions, StringComparison.Ordinal),
+                    newestRunDidNotLook: CollectorHealthClassifier.IsDidNotLookNote(LatestRunNote))
                 is { Length: > 0 } finding
                 ? finding
                 : null;

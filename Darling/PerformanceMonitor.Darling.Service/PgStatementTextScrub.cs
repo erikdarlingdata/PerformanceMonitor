@@ -151,9 +151,11 @@ AND   query_text <> " + PgSensitiveStatementFilter.SqlLiteral(PgSensitiveStateme
 ORDER BY queryid
 LIMIT " + StatementTextBatchSize.ToString(CultureInfo.InvariantCulture);
 
+    /* #12181: a withheld statement carries no fingerprint, so the update clears it with the text. */
     private const string StatementTextUpdateSql = @"
 UPDATE collect.pg_statement_text
-SET query_text = $1
+SET query_text = $1,
+    statement_fingerprint = NULL
 WHERE server_id = $2
 AND   queryid = ANY($3::bigint[])";
 

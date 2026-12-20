@@ -379,6 +379,37 @@ LIMIT $1";
     /// </summary>
     public const string FetchMarkerStateKey = "last_fetch";
 
+    /// <summary>
+    /// The <c>collect.collector_state</c> key (under <see cref="CollectorName"/>) that says every stored text row of a server was stamped with its
+    /// statement fingerprint (#12181), written by <see cref="PgStatementTextStamp"/> in <see cref="MarkerFormat"/>. Key existence is the whole fact.
+    /// </summary>
+    public const string StoredTextStampedStateKey = "stored_text_stamped";
+
+    /// <summary>
+    /// The <c>collect.collector_state</c> key (under <see cref="CollectorName"/> and the fleet sentinel server id 0) that says the text table's indexes were rebuilt once
+    /// after the stamp (#12193), written by <see cref="PgStatementTextIndexRebuild"/> in <see cref="MarkerFormat"/>. Key existence is the whole fact.
+    /// </summary>
+    public const string StoredTextIndexesRebuiltStateKey = "stored_text_indexes_rebuilt";
+
+    /// <summary>
+    /// The <c>collect.collector_state</c> key (under <see cref="CollectorName"/>) that says the fingerprint rollup rebuilt a server's hours that were built
+    /// before its stored text was stamped (#12181), written by <see cref="PgStatementFingerprintHourlyBuilder"/>. Key existence is the whole fact.
+    /// </summary>
+    public const string RollupRepairedStateKey = "rollup_repaired";
+
+    /// <summary>
+    /// The <c>collect.collector_state</c> key (under <see cref="CollectorName"/>) that holds the oldest hour a server's repair pass has rebuilt so far
+    /// (#12181), in <see cref="MarkerFormat"/>. The next tick continues below it, and the repair's end removes it.
+    /// </summary>
+    public const string RollupRepairCursorStateKey = "rollup_repair_cursor";
+
+    /// <summary>
+    /// The <c>collect.collector_state</c> key (under <see cref="CollectorName"/>) that holds the first hour of a server's built block as the tick read it where the
+    /// repair started (#12215), in <see cref="MarkerFormat"/>. The repair floors at it, so the hours the older fill builds after the start are not rebuilt. The batch that
+    /// writes the first cursor writes it, and the repair's end removes it.
+    /// </summary>
+    public const string RollupRepairFirstHourStateKey = "rollup_repair_first_hour";
+
     /// <summary>The round-trip format of the fetch marker: ISO 8601 with seven fractional digits and no zone, which the
     /// store's <c>::timestamp</c> cast reads back exactly.</summary>
     public const string MarkerFormat = "O";

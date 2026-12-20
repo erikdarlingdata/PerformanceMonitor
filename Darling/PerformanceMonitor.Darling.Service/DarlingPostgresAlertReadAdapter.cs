@@ -8,6 +8,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
@@ -38,7 +39,17 @@ public sealed class DarlingPostgresAlertReadAdapter : IPostgresAlertReadAdapter
     /// </summary>
     internal static readonly TimeSpan Freshness = TimeSpan.FromHours(2);
 
-    public DarlingPostgresAlertReadAdapter(NpgsqlDataSource postgres) => _postgres = postgres;
+    /// <summary>
+    /// Told when a read that only adds text to a finding fails (#12133: the top table of a wraparound finding): the exception and the milliseconds the read ran. The adapter has no
+    /// logger or failure counter of its own, so the worker passes the pair every other isolated read of the group uses. Null drops the report, and the read goes on either way.
+    /// </summary>
+    private readonly Action<Exception, long>? _onExtraReadFailed;
+
+    public DarlingPostgresAlertReadAdapter(NpgsqlDataSource postgres, Action<Exception, long>? onExtraReadFailed = null)
+    {
+        _postgres = postgres;
+        _onExtraReadFailed = onExtraReadFailed;
+    }
 
     /// <summary>
     /// Latest row per database, carrying the server's own <c>autovacuum_freeze_max_age</c> so the evaluator
@@ -95,6 +106,38 @@ public sealed class DarlingPostgresAlertReadAdapter : IPostgresAlertReadAdapter
         FROM marked
         WINDOW w AS (PARTITION BY database_name)
         ORDER BY database_name, collection_time DESC
+        """;
+
+    /// <summary>
+    /// #12133: for each database in the server's newest <c>pg_wraparound_tables</c> capture, the oldest relation by each counter: one row per database and counter, with
+    /// <c>counter</c> naming it (<c>XID</c> or <c>MultiXact</c>, the words <see cref="PostgresAlertInfo"/>'s <c>WorstCounter</c> uses). The alert is about one counter, graded
+    /// against that counter's own setting, so the relation it names must be the oldest by THAT counter: ranking by the older of the two raw ages named the MultiXact holder
+    /// for an XID alert whenever its raw MultiXact age was larger. One collection time covers every database of a run, so a database with no row in it is not listed. No
+    /// freshness bound: the capture is hourly and the alert detail says when it was taken. <c>$1</c> is the server id.
+    /// </summary>
+    internal const string WraparoundTopTableSql = """
+        WITH latest AS (
+            SELECT max(collection_time) AS collection_time FROM pg_wraparound_tables WHERE server_id = $1
+        )
+        (
+            SELECT DISTINCT ON (t.database_name)
+                'XID'::text AS counter,
+                t.database_name, t.schema_name, t.relation_name, t.xid_age, t.multixid_age, t.is_temp, t.owner_schema, t.owner_table, t.collection_time
+            FROM pg_wraparound_tables AS t
+            JOIN latest AS l ON l.collection_time = t.collection_time
+            WHERE t.server_id = $1
+            ORDER BY t.database_name, t.xid_age DESC NULLS LAST, t.schema_name, t.relation_name
+        )
+        UNION ALL
+        (
+            SELECT DISTINCT ON (t.database_name)
+                'MultiXact'::text AS counter,
+                t.database_name, t.schema_name, t.relation_name, t.xid_age, t.multixid_age, t.is_temp, t.owner_schema, t.owner_table, t.collection_time
+            FROM pg_wraparound_tables AS t
+            JOIN latest AS l ON l.collection_time = t.collection_time
+            WHERE t.server_id = $1
+            ORDER BY t.database_name, t.multixid_age DESC NULLS LAST, t.schema_name, t.relation_name
+        )
         """;
 
     /// <summary>
@@ -348,17 +391,29 @@ public sealed class DarlingPostgresAlertReadAdapter : IPostgresAlertReadAdapter
     /// <summary>
     /// The top three statements by sampled waits on one event over the window (#7082). Same differencing as
     /// <c>DarlingPgWaitSamplingReader.PgWaitSamplingSql</c>: the cumulative sample count at the newest capture
-    /// less the one at the oldest, and the whole count when the profile was reset inside the window. Query id 0
+    /// less the one at the oldest, and the whole count when the profile was reset inside the window. A statement
+    /// first seen after the window's first capture starts from 0 (#12055, the reader's <c>FirstSnapshotCte</c> rule,
+    /// with no upper bound here as the read has none), so a statement with one reading counts in full. Query id 0
     /// is work that belongs to no statement and a NULL id is a target that does not report one: neither names a
     /// statement.
     /// </summary>
-    internal const string PoisonStatementsSampledSql = """
+    internal const string PoisonStatementsSampledSql = $$"""
+        WITH first_snapshot AS (
+            SELECT s.first_at,
+                   (SELECT count(*) FROM pg_wait_sampling AS k WHERE k.server_id = $1 AND k.collection_time = s.first_at) AS key_count
+            FROM (
+                SELECT min(collection_time) AS first_at
+                FROM pg_wait_sampling
+                WHERE server_id = $1
+                AND   collection_time >= $2
+            ) AS s
+        )
         SELECT x.query_id, x.samples, t.query_text
         FROM (
             SELECT n.query_id,
-                   CASE WHEN n.sample_count < o.sample_count
+                   CASE WHEN n.sample_count < b.sample_count
                         THEN n.sample_count
-                        ELSE n.sample_count - coalesce(o.sample_count, 0)
+                        ELSE n.sample_count - b.sample_count
                    END AS samples
             FROM (
                 SELECT DISTINCT ON (query_id) query_id, sample_count
@@ -372,7 +427,7 @@ public sealed class DarlingPostgresAlertReadAdapter : IPostgresAlertReadAdapter
                 ORDER BY query_id, collection_time DESC
             ) AS n
             LEFT JOIN (
-                SELECT DISTINCT ON (query_id) query_id, sample_count
+                SELECT DISTINCT ON (query_id) query_id, sample_count, collection_time
                 FROM pg_wait_sampling
                 WHERE server_id = $1
                 AND   collection_time >= $2
@@ -382,6 +437,13 @@ public sealed class DarlingPostgresAlertReadAdapter : IPostgresAlertReadAdapter
                 AND   query_id <> 0
                 ORDER BY query_id, collection_time ASC
             ) AS o ON o.query_id = n.query_id
+            CROSS JOIN first_snapshot AS f
+            CROSS JOIN LATERAL (
+                SELECT CASE WHEN o.collection_time > f.first_at AND f.key_count < {{DarlingPgWaitSamplingReader.FirstSnapshotKeyCap}}
+                            THEN 0
+                            ELSE coalesce(o.sample_count, 0)
+                       END AS sample_count
+            ) AS b
         ) AS x
         LEFT JOIN pg_statement_text AS t ON t.server_id = $1 AND t.queryid = x.query_id
         WHERE x.samples > 0
@@ -480,6 +542,30 @@ public sealed class DarlingPostgresAlertReadAdapter : IPostgresAlertReadAdapter
             ? null
             : mode == McpDataDetail.MaskLiterals ? McpDataDetailMasker.MaskLiterals(statement) : statement;
 
+    /// <summary>#12133: the oldest relation per database and counter from the newest capture, keyed by database name and <c>WorstCounter</c> word. Empty when the server has no capture.</summary>
+    private async Task<Dictionary<(string Database, string Counter), PostgresWraparoundTopTable>> ReadWraparoundTopTablesAsync(int serverId, CancellationToken cancellationToken)
+    {
+        var tops = new Dictionary<(string Database, string Counter), PostgresWraparoundTopTable>();
+        await using var command = _postgres.CreateCommand(WraparoundTopTableSql);
+        command.CommandTimeout = DarlingAlertReadAdapter.AlertPassCommandTimeoutSeconds;
+        command.Parameters.AddWithValue(serverId);
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            string? S(int i) => reader.IsDBNull(i) ? null : reader.GetString(i);
+            long? L(int i) => reader.IsDBNull(i) ? null : reader.GetInt64(i);
+            if (S(0) is not { } counter || S(1) is not { } database || S(3) is not { } relation)
+            {
+                continue;
+            }
+
+            tops[(database, counter)] = new PostgresWraparoundTopTable(
+                S(2), relation, L(4), L(5), !reader.IsDBNull(6) && reader.GetBoolean(6), S(7), S(8), AsUtc(reader, 9) ?? default);
+        }
+
+        return tops;
+    }
+
     public async Task<List<PostgresWraparoundAlertInfo>> GetWraparoundRiskAsync(
         int serverId, CancellationToken cancellationToken = default)
     {
@@ -516,6 +602,29 @@ public sealed class DarlingPostgresAlertReadAdapter : IPostgresAlertReadAdapter
                    "not in a run", which never counts as sustained. */
                 OverLineSinceUtc(reader, 7),
                 OverLineSinceUtc(reader, 8)));
+        }
+
+        /* #12133: read only when some database is being judged, on its own connection from the data source. It adds text to a finding, never a reason to fire one, so a
+           failed or timed out read leaves TopTable null (the finding says the list is not collected yet) and is reported, and the wraparound read goes on. A cancellation is
+           not a failure of this read: it propagates. */
+        if (rows.Count > 0)
+        {
+            var topClock = Stopwatch.StartNew();
+            try
+            {
+                var topTables = await ReadWraparoundTopTablesAsync(serverId, cancellationToken);
+                for (var i = 0; i < rows.Count; i++)
+                {
+                    if (topTables.TryGetValue((rows[i].DatabaseName, rows[i].WorstCounter), out var top))
+                    {
+                        rows[i] = rows[i] with { TopTable = top };
+                    }
+                }
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException && !cancellationToken.IsCancellationRequested)
+            {
+                _onExtraReadFailed?.Invoke(ex, topClock.ElapsedMilliseconds);
+            }
         }
 
         return rows;
