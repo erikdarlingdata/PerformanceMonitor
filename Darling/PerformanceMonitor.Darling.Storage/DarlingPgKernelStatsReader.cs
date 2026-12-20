@@ -146,7 +146,7 @@ public static class DarlingPgKernelStatsReader
         """;
 
     private static string BuildPgKernelStatsSql(string rankedCte) => $"""
-        WITH {DifferencedCtes}
+        WITH {DifferencedCtes},
         {rankedCte}
         SELECT
             r.database_name, r.query_id, r.user_ms, r.system_ms, r.read_bytes, r.write_bytes,
