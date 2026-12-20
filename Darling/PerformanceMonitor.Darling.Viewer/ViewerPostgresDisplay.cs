@@ -981,7 +981,7 @@ internal static class PgDisplay
     /// </summary>
     internal static string? InsightsNotJoinedNote(DarlingPgWaitSamplingReader.StatementWaitsRead? waits) =>
         waits?.InsightsRows == true
-            ? "Performance Insights has waits for this window, listed with their Query IDs under Sampled Waits. The Top Waits here are the sampler's."
+            ? "Performance Insights has waits for this window. The Top Waits here are the sampler's, and the Performance Insights waits of one statement are in its query detail (double-click the row)."
             : null;
 
     /// <summary>#12050: one row of the "By statement" grid, a statement fingerprint summed over the server's databases (the web twin is <c>group_by=fingerprint</c>).</summary>
