@@ -201,9 +201,9 @@ public sealed class PgWaitInsightsLiveTests
             await Ingestor(postgres, rds, pi, t0).IngestAsync(ServerId, ServerName, InstanceHost, cancellationToken: ct);
             var requestedEnd = Assert.Single(pi.Requests).EndTime!.Value.ToUniversalTime();
 
-            var stored = DateTime.SpecifyKind(
-                (DateTime)(await DarlingMcpTestData.ScalarAsync(connection, ct, "SELECT MAX(window_end) FROM collect.pg_wait_insights WHERE server_id = $1", ServerId))!,
-                DateTimeKind.Utc);
+            await using var query = new NpgsqlCommand("SELECT MAX(window_end) FROM collect.pg_wait_insights WHERE server_id = $1", connection);
+            query.Parameters.AddWithValue(ServerId);
+            var stored = DateTime.SpecifyKind((DateTime)(await query.ExecuteScalarAsync(ct))!, DateTimeKind.Utc);
             Assert.Equal(requestedEnd, stored);
 
             await Ingestor(postgres, rds, pi, t0.AddMinutes(5)).IngestAsync(ServerId, ServerName, InstanceHost, cancellationToken: ct);
