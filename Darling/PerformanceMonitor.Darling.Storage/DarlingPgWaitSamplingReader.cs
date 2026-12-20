@@ -90,12 +90,10 @@ public static class DarlingPgWaitSamplingReader
        (first_at, found over ALL its rows, never over the rows a caller filters to). key_count is the keys K1 holds and sampler_capture is true when
        any of them came from the service sampler (sampled_ms is not NULL).
 
-       A series with no row at K1 and no capture before K1 in the lookback is credited from 0 only when K1 is an extension-arm capture of fewer than
-       500 keys: that arm ships every key it has at every capture, so the series was not in the profile and its first reading is a count made inside
-       the window. A sampler capture holds every series only when it is a full capture, and the oldest stored capture usually is not one, so a series
-       missing from it is differenced from its first row after K1. A capture of 500 keys may have cut a series that returns later with a count that is
-       not its own first, so the rule stands down there too. A profile reset keeps its own rule: a newest reading below the base is the whole newest
-       reading. */
+       An extension-arm K1 holds every key the profile had, up to 500, so a series with no row at K1 was not in the profile then, whatever rows it has
+       before K1: it is differenced from 0 under 500 keys and from its first row after K1 at 500 (the cap may have cut it). A sampler K1 holds a series
+       only when it moved there or the capture is a full one, so its base is the series' newest row in the lookback (StartingReading). A profile reset
+       keeps its own rule: a newest reading below the base is the whole newest reading. */
     public const string FirstSnapshotCte = """
         first_snapshot AS (
             SELECT s.first_at,
@@ -120,35 +118,46 @@ public static class DarlingPgWaitSamplingReader
     public const int KeyCapIsTheTallyCap = 1 / (PgWaitSamplingCollector.SamplerTallyCap == 500 ? 1 : 0);
 
     /// <summary>
-    /// #12233: the previous reading a series' row is differenced against in the per-capture (LAG) reads. A row at or before the window's first capture
-    /// K1 is a base, never a gain: NULL. Else the series' previous row in the scan <c>PgWaitSamplingLookback.ScanFrom</c> opens, else for a series with no
-    /// earlier row: 0 when <c>StartingReading</c> gives it a 0 base (rules 2 and 3), NULL when its first row after K1 is its base. Needs the rows as
-    /// <c>w</c> (event_type, event, query_id, sample_count, collection_time), <c>first_snapshot</c> as <c>f</c> and <c>lookback</c> as <c>l</c>.
+    /// #12233: the previous reading a series' row is differenced against in the per-capture (LAG) reads, by the same rule as <c>StartingReading</c>.
+    /// A row at or before the window's first capture K1 is a base, never a gain: NULL. After K1, a sampler K1 takes the series' previous row in the scan
+    /// <c>PgWaitSamplingLookback.ScanFrom</c> opens, else 0 when the lookback has an earlier capture, is covered and holds under 500 keys, else NULL.
+    /// Any other K1 takes the previous row only when it is at or after K1 (an earlier row is stale), else 0 under 500 keys at K1 and NULL at 500.
+    /// Needs the rows as <c>w</c> (event_type, event, query_id, sample_count, collection_time), <c>first_snapshot</c> as <c>f</c> and <c>lookback</c> as <c>l</c>.
     /// </summary>
     public const string PrevCountSql = $$"""
         CASE WHEN w.collection_time <= f.first_at THEN NULL
+             WHEN NOT f.sampler_capture
+                 THEN CASE WHEN LAG(w.collection_time) OVER (PARTITION BY w.event_type, w.event, w.query_id ORDER BY w.collection_time) >= f.first_at
+                               THEN LAG(w.sample_count) OVER (PARTITION BY w.event_type, w.event, w.query_id ORDER BY w.collection_time)
+                           WHEN f.key_count < {{FirstSnapshotKeyCap}} THEN 0
+                      END
              ELSE coalesce(LAG(w.sample_count) OVER (PARTITION BY w.event_type, w.event, w.query_id ORDER BY w.collection_time),
-                           CASE WHEN NOT l.has_earlier THEN CASE WHEN NOT f.sampler_capture AND f.key_count < {{FirstSnapshotKeyCap}} THEN 0 END
-                                WHEN l.covered AND l.max_keys < {{FirstSnapshotKeyCap}} THEN 0
-                           END)
+                           CASE WHEN l.has_earlier AND l.covered AND l.max_keys < {{FirstSnapshotKeyCap}} THEN 0 END)
         END
         """;
 
     /* What a series is differenced from, the value it held at the window's first capture K1 (first_snapshot.first_at), over the edges CTE's base_*
-       (the series' newest row in the lookback [K1 - 120 minutes, K1]; a dense history holds its row at K1) and first_* (its first row after the start),
-       with first_snapshot as f and the lookback as l (#12233):
+       (the series' newest row in the lookback [K1 - 120 minutes, K1]) and first_* (its first row after the start), with first_snapshot as f and the
+       lookback as l (#12233). A K1 that is not a sampler capture is dense, so only a row at K1 is a base and an older row is stale:
+         1. a row at K1: that row's value;
+         2. no row at K1 and fewer than 500 keys at K1: 0 (the series was not in the profile);
+         3. no row at K1 and 500 keys: the series' first row after K1 (it may have been below the cut).
+       A sampler K1 writes a series only when it moved, so its base can be older:
          1. a base row: that row's value;
-         2. no capture before K1 in the lookback (the data starts at K1): 0 for a series first seen after K1 only when K1 is an extension-arm capture of
-            fewer than 500 keys (that arm holds every series); a sampler capture holds every series only when it is a full one, so otherwise the
-            series' first row after K1;
+         2. no capture before K1 in the lookback (the data starts at K1): the first row after K1, since K1 holds every series only when it is a full capture;
          3. no base row and a covered lookback: 0 when its largest capture holds fewer than 500 keys (a full capture lies in it, so the series is
             new), else the first row after K1 (it may have been below the cut);
          4. no base row and a lookback with a gap (the collector was down for part of it): the first row after K1. */
     public const string StartingReading = $$"""
-        CASE WHEN e.base_collection_time IS NOT NULL
+        CASE WHEN NOT f.sampler_capture
+                 THEN CASE WHEN e.base_collection_time = f.first_at THEN e.base_sample_count
+                           WHEN f.key_count < {{FirstSnapshotKeyCap}} THEN 0
+                           ELSE e.first_sample_count
+                      END
+             WHEN e.base_collection_time IS NOT NULL
                  THEN e.base_sample_count
              WHEN NOT l.has_earlier
-                 THEN CASE WHEN NOT f.sampler_capture AND e.first_collection_time > f.first_at AND f.key_count < {{FirstSnapshotKeyCap}} THEN 0 ELSE e.first_sample_count END
+                 THEN e.first_sample_count
              WHEN l.covered AND l.max_keys < {{FirstSnapshotKeyCap}}
                  THEN 0
              ELSE e.first_sample_count

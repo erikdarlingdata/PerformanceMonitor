@@ -534,7 +534,7 @@ LIMIT " + SamplerTallyCap;
     /// by (event_type, event, query_id), folds the window into the tally carried in from the previous cycle,
     /// and emits CUMULATIVE tally values as rows in the extension arm's shape (#12233): the series this window moved,
     /// the whole tally when <see cref="SamplerFullCaptureMinutes"/> have passed since the last full capture
-    /// (<see cref="SamplerFullAtStateKey"/>), and, when nothing moved, the heaviest key alone as a heartbeat with
+    /// (<see cref="SamplerFullAtStateKey"/>) or the previous capture did not come from this arm, and, when nothing moved, the heaviest key alone as a heartbeat with
     /// backend_count 0. Internal and reader-shaped so a test can drive it with a fixture batch and no server.
     ///
     /// <para><b>Result sets, not rows, are the unit.</b> A <c>pg_sleep</c> or <c>pg_stat_clear_snapshot()</c>
@@ -691,13 +691,16 @@ LIMIT " + SamplerTallyCap;
             .ThenBy(kv => kv.Key.QueryId);
 
     /// <summary>
-    /// True when the capture at <paramref name="captureTime"/> writes the whole tally (#12233): no full capture is recorded,
+    /// True when the capture at <paramref name="captureTime"/> writes the whole tally (#12233): the carried instrument is not the service
+    /// sampler (the previous capture was an extension-arm one, so the sampler's rows before it are not a base), no full capture is recorded,
     /// the recorded time does not parse or is after this capture, or <see cref="SamplerFullCaptureMinutes"/> or more have passed.
     /// The clock is the host's collection time, so a test passes any instant.
     /// </summary>
     internal static bool SamplerFullCaptureDue(IReadOnlyDictionary<string, string> state, DateTime captureTime)
     {
-        if (!state.TryGetValue(SamplerFullAtStateKey, out var text)
+        if (!state.TryGetValue(InstrumentStateKey, out var instrument)
+            || instrument != PgWaitInstrument.ServiceSampled
+            || !state.TryGetValue(SamplerFullAtStateKey, out var text)
             || !DateTime.TryParse(
                 text,
                 System.Globalization.CultureInfo.InvariantCulture,

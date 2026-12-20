@@ -367,6 +367,46 @@ public sealed class PgWaitSamplerArmTests
         Assert.False(c5.Context.PendingState.ContainsKey(PgWaitSamplingCollector.SamplerFullAtStateKey));
     }
 
+    /// <summary>
+    /// #12233: the first sampler capture after an extension-arm capture writes the whole tally even inside the hour. The extension arm writes every
+    /// series at every capture, so a sampler series that does not move would otherwise keep an extension-arm row as its newest row. The capture after it
+    /// is back to moved keys alone.
+    /// </summary>
+    [Fact]
+    public async Task ASamplerCaptureAfterAnExtensionArmCapture_InsideTheHour_WritesEveryTalliedKey()
+    {
+        var afterExtension = new Dictionary<string, string>
+        {
+            [PgWaitSamplingCollector.InstrumentStateKey] = PgWaitInstrument.ExtensionSampled,
+            [PgWaitSamplingCollector.TallyStateKey] = "Lock\trelation\t111\t5\nIO\tDataFileRead\t333\t3\n",
+            [PgWaitSamplingCollector.SamplerFullAtStateKey] = T0.ToString("O", System.Globalization.CultureInfo.InvariantCulture),
+        };
+
+        var first = await SamplerCycle(afterExtension, T0.AddMinutes(5), Snap("Lock", "relation", 111, 10));
+        Assert.Equal(new[] { "IO", "Lock" }, EventTypes(first.Rows));
+        Assert.Equal(PgWaitInstrument.ServiceSampled, first.Context.PendingState[PgWaitSamplingCollector.InstrumentStateKey]);
+        Assert.True(first.Context.PendingState.ContainsKey(PgWaitSamplingCollector.SamplerFullAtStateKey));
+
+        var second = await SamplerCycle(Stored(afterExtension, first.Context), T0.AddMinutes(10), Snap("Lock", "relation", 111, 10));
+        Assert.Equal(new[] { "Lock" }, EventTypes(second.Rows));
+        Assert.False(second.Context.PendingState.ContainsKey(PgWaitSamplingCollector.SamplerFullAtStateKey));
+    }
+
+    /// <summary>#12233: a tally with no recorded instrument cannot say the previous capture was a sampler capture, so the capture writes the whole tally.</summary>
+    [Fact]
+    public async Task ASamplerCaptureWithNoRecordedInstrument_InsideTheHour_WritesEveryTalliedKey()
+    {
+        var unknown = new Dictionary<string, string>
+        {
+            [PgWaitSamplingCollector.TallyStateKey] = "Lock\trelation\t111\t5\nIO\tDataFileRead\t333\t3\n",
+            [PgWaitSamplingCollector.SamplerFullAtStateKey] = T0.ToString("O", System.Globalization.CultureInfo.InvariantCulture),
+        };
+
+        var (rows, _) = await SamplerCycle(unknown, T0.AddMinutes(5), Snap("Lock", "relation", 111, 10));
+
+        Assert.Equal(new[] { "IO", "Lock" }, EventTypes(rows));
+    }
+
     /// <summary>#12233: a tally in state with no recorded full capture (a service upgraded in place) writes the whole tally.</summary>
     [Fact]
     public async Task TheFirstCycleWithNoFullCaptureTime_EmitsEveryTalliedKey()
@@ -392,6 +432,7 @@ public sealed class PgWaitSamplerArmTests
     {
         var stored = new Dictionary<string, string>
         {
+            [PgWaitSamplingCollector.InstrumentStateKey] = PgWaitInstrument.ServiceSampled,
             [PgWaitSamplingCollector.TallyStateKey] = "Lock\trelation\t111\t5\nIO\tDataFileRead\t333\t3\n",
             [PgWaitSamplingCollector.SamplerFullAtStateKey] = recorded,
         };
@@ -413,6 +454,7 @@ public sealed class PgWaitSamplerArmTests
     {
         var stored = new Dictionary<string, string>
         {
+            [PgWaitSamplingCollector.InstrumentStateKey] = PgWaitInstrument.ServiceSampled,
             [PgWaitSamplingCollector.TallyStateKey] = tallyText,
             [PgWaitSamplingCollector.SamplerFullAtStateKey] = T0.ToString("O", System.Globalization.CultureInfo.InvariantCulture),
         };
@@ -445,6 +487,7 @@ public sealed class PgWaitSamplerArmTests
 
         var stored = new Dictionary<string, string>
         {
+            [PgWaitSamplingCollector.InstrumentStateKey] = PgWaitInstrument.ServiceSampled,
             [PgWaitSamplingCollector.TallyStateKey] = PgWaitSamplingCollector.SerializeTally(tally),
             [PgWaitSamplingCollector.SamplerFullAtStateKey] = T0.ToString("O", System.Globalization.CultureInfo.InvariantCulture),
         };

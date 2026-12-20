@@ -48,6 +48,9 @@ public sealed class PgWaitSamplingSparseRowsLiveTests
     private const int OutageId = 122341;
     private const int OldestSamplerId = 122342;
     private const int OldestExtensionId = 122343;
+    private const int StaleCapId = 122344;
+    private const int StaleUnderCapId = 122345;
+    private const int StaleSamplerId = 122346;
 
     private const int Captures = 168;
 
@@ -1163,5 +1166,130 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 1, $10)", connection);
         Assert.Equal("IO:DataFileRead:7=55|Lock:relation:1=20|", await ReadWaitSamplingAsync(store.Postgres, OldestExtensionId, start, end, ct));
         Assert.Equal("IO:DataFileRead:7=55|", await ReadStatementWaitsAsync(store.Postgres, OldestExtensionId, start, end, [7], ct));
         Assert.Contains("io,datafileread,55,550,10,", await ReadFactsAsync(store.Postgres, OldestExtensionId, start, end, ct), StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// A history for the stale-base tests. Series X (Lock:relation, statement 1) reads 1,000 at 10:00, has no row from 10:05 to 11:10 and returns at
+    /// 11:15 with 1,400, then 1,420, 1,440 and 1,450 at 11:30. Captures are five minutes apart from 10:00 to 11:30 and each holds 500 keys: statements 2 to
+    /// 500 sit flat at every capture and statement 501 stands in for X from 10:05 to 11:10. With <paramref name="standInPresent"/> false statement 501 is
+    /// not written, so the captures without X hold 499 keys. The window's first capture is 11:00.
+    /// </summary>
+    private static async Task SeedStaleBaseAsync(
+        Store store, int serverId, string serverName, bool standInPresent, int? sampledMs, int periodMs, CancellationToken ct)
+    {
+        var rows = new List<StoredRow>
+        {
+            new(0, "Lock", "relation", 1, 1_000), new(75, "Lock", "relation", 1, 1_400), new(80, "Lock", "relation", 1, 1_420),
+            new(85, "Lock", "relation", 1, 1_440), new(90, "Lock", "relation", 1, 1_450),
+        };
+        if (standInPresent)
+        {
+            rows.AddRange(Enumerable.Range(1, 14).Select(i => new StoredRow(5 * i, "Lock", "relation", 501, 777)));
+        }
+
+        await SeedRowsAsync(store.Connection, serverId, serverName, rows, sampledMs, periodMs, ct);
+
+        await using var flat = new NpgsqlCommand(@"
+INSERT INTO collect.pg_wait_sampling
+    (collection_id, collection_time, server_id, server_name, event_type, event, query_id, sample_count, profile_period_ms, backend_count, sampled_ms)
+SELECT $1 + row_number() OVER (), $2::timestamp + make_interval(mins => c.minute), $3, $4, 'Lock', 'relation', q.id, 100 + q.id, $5, 1, $6
+FROM generate_series(0, 90, 5) AS c(minute)
+CROSS JOIN generate_series(2, 500) AS q(id)", store.Connection);
+        flat.Parameters.AddWithValue(NextIdBase());
+        flat.Parameters.AddWithValue(TenOClock);
+        flat.Parameters.AddWithValue(serverId);
+        flat.Parameters.AddWithValue(serverName);
+        flat.Parameters.AddWithValue(periodMs);
+        flat.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Integer, Value = (object?)sampledMs ?? DBNull.Value });
+        await flat.ExecuteNonQueryAsync(ct);
+    }
+
+    /// <summary>
+    /// Every read that shares the starting-reading and previous-reading definitions, over the window 11:00 to 11:30 of a <see cref="SeedStaleBaseAsync"/>
+    /// history: the page, statement waits, poison, the trend, the rate, total, tile and contributor reads and the facts. <paramref name="gain"/> is what
+    /// series X gained in the window, <paramref name="biggestCapture"/> its largest gain at one capture, <paramref name="peakRate"/> the largest rate of
+    /// a capture in ms per second.
+    /// </summary>
+    private static async Task AssertStaleBaseReadsAsync(
+        Store store, int serverId, long gain, long biggestCapture, double peakRate, int periodMs, CancellationToken ct)
+    {
+        var start = Morning(60);
+        var end = Morning(90);
+        var expected = $"Lock:relation:1={gain}|";
+
+        Assert.Equal(expected, await ReadWaitSamplingAsync(store.Postgres, serverId, start, end, ct));
+        Assert.Equal(expected, await ReadStatementWaitsAsync(store.Postgres, serverId, start, end, [1], ct));
+        Assert.Equal($"1={gain}|", await ReadPoisonAsync(store.Postgres, serverId, start, ct));
+
+        var points = await ReadTrendAsync(store.Postgres, serverId, "relation", start, end, ct);
+        Assert.Equal(gain, points.Sum(p => p.Samples));
+        Assert.Equal(biggestCapture, points.Max(p => p.Samples));
+
+        var totalMs = gain * periodMs;
+        await using (var rate = WindowCommand(store.Postgres, PgTargetAnomalyDetector.SampledWaitRateWindowSql, serverId, start, end, withClock: false))
+        await using (var reader = await rate.ExecuteReaderAsync(ct))
+        {
+            Assert.True(await reader.ReadAsync(ct));
+            Assert.Equal(peakRate, Convert.ToDouble(reader.GetValue(0)), precision: 3);
+            Assert.Equal((double)totalMs, Convert.ToDouble(reader.GetValue(2)), precision: 3);
+        }
+
+        var tileTotal = 0.0;
+        await using (var tile = WindowCommand(store.Postgres, PgTargetAnomalyDetector.SampledWaitRateTileWindowSql, serverId, start, end, withClock: true))
+        await using (var reader = await tile.ExecuteReaderAsync(ct))
+        {
+            while (await reader.ReadAsync(ct))
+            {
+                tileTotal += reader.IsDBNull(3) ? 0.0 : Convert.ToDouble(reader.GetValue(3));
+            }
+        }
+
+        Assert.Equal((double)totalMs, tileTotal, precision: 3);
+
+        var contributors = new Dictionary<string, double>();
+        await using (var contribution = WindowCommand(store.Postgres, PgTargetAnomalyDetector.SampledWaitContribWindowSql, serverId, start, end, withClock: false))
+        await using (var reader = await contribution.ExecuteReaderAsync(ct))
+        {
+            while (await reader.ReadAsync(ct))
+            {
+                contributors[reader.GetString(0) + ":" + reader.GetString(1)] = Convert.ToDouble(reader.GetValue(2));
+            }
+        }
+
+        Assert.Equal((double)totalMs, contributors["Lock:relation"], precision: 3);
+        Assert.Contains($"lock,relation,{gain},{totalMs},{periodMs},", await ReadFactsAsync(store.Postgres, serverId, start, end, ct), StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// The extension arm writes every key it has at every capture, up to 500, so a series with no row at the window's first capture was not in the profile
+    /// then and a row from before that capture is stale. At 500 keys the capture may have cut the series, so it is differenced from its first row after
+    /// the capture (1,450 less 1,400). Below 500 keys it was new and is counted from 0 (1,450).
+    /// </summary>
+    [Fact]
+    public async Task AnExtensionArmFirstCapture_TakesItsBaseAtThatCaptureOnly_OnEveryRead()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var store = await OpenStoreAsync(ct);
+
+        await SeedStaleBaseAsync(store, StaleCapId, "stale-base-at-the-cap", standInPresent: true, sampledMs: null, periodMs: 10, ct);
+        await SeedStaleBaseAsync(store, StaleUnderCapId, "stale-base-under-the-cap", standInPresent: false, sampledMs: null, periodMs: 10, ct);
+
+        await AssertStaleBaseReadsAsync(store, StaleCapId, gain: 50, biggestCapture: 20, peakRate: 20 * 10 / 300.0, periodMs: 10, ct);
+        await AssertStaleBaseReadsAsync(store, StaleUnderCapId, gain: 1_450, biggestCapture: 1_400, peakRate: 1_400 * 10 / 300.0, periodMs: 10, ct);
+    }
+
+    /// <summary>
+    /// The same history written by the sampler arm: it writes a series only when it moved, so the capture that holds 500 keys says nothing about X and
+    /// X's newest row in the lookback (1,000 at 10:00) is its base.
+    /// </summary>
+    [Fact]
+    public async Task ASamplerFirstCapture_StillTakesItsBaseFromTheLookbackRow_OnEveryRead()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var store = await OpenStoreAsync(ct);
+
+        await SeedStaleBaseAsync(store, StaleSamplerId, "stale-base-sampler", standInPresent: true, sampledMs: 30_000, periodMs: 1000, ct);
+
+        await AssertStaleBaseReadsAsync(store, StaleSamplerId, gain: 450, biggestCapture: 400, peakRate: 400 * 1000 / 30.0, periodMs: 1000, ct);
     }
 }
