@@ -35,6 +35,9 @@ namespace Darling.Tests;
 /// classifies (<see cref="DarlingWorker.PostgresFaultOutcome"/> other than ERROR, or a precondition exception the worker
 /// reports), or WRONG (an unclassified exception). The class fails on any WRONG outcome and prints the outcome table either
 /// way, which is the record the kit's README asks for.</para>
+/// <para>#12288: when <c>DARLING_TEST_PG_MANAGED_AWS_KEYFILE</c> names the kit's AWS key file, the collectors that read through
+/// the AWS APIs (Performance Insights, CloudWatch, the RDS control plane, the RDS log API) run too, through the runner entries the
+/// worker's dispatch table calls, under the SDK's default credential chain. Without it they are recorded as not run, as before.</para>
 /// <para>Skips when <c>DARLING_TEST_PG_MANAGED_TARGET</c> (or <c>_READER</c>) is not set, so no CI leg runs it.</para>
 /// </summary>
 [Collection("live-postgres")]
@@ -46,6 +49,24 @@ public sealed class PgCollectorsOnManagedTargetLiveTests(ITestOutputHelper outpu
     /// self-hosted pg_read_file route, which no managed target has, and report a PERMISSIONS fault the product never shows.
     /// </summary>
     private static readonly HashSet<string> AwsLogRouteCollectors = new(StringComparer.Ordinal) { "pg_deadlocks", "pg_log_events", "pg_plan_capture" };
+
+    /// <summary>
+    /// #12288: every collector the worker's dispatch table (<c>DarlingWorker.s_dispatch</c>) sends to an AWS API on Aurora and
+    /// RDS, with the runner entry that table calls for it. Run only when the kit's AWS identity is present
+    /// (<c>DARLING_TEST_PG_MANAGED_AWS_KEYFILE</c>, from <c>managed-pg-kit.ps1 -Mode Identity</c> or <c>-WithApiIdentity</c>).
+    /// </summary>
+    private static readonly Dictionary<string, Func<DarlingCollectorRunner, ServerRuntime, CancellationToken, Task<CollectorRunResult>>> AwsRouteEntries =
+        new(StringComparer.Ordinal)
+        {
+            ["pg_deadlocks"] = (r, s, ct) => r.IngestRdsDeadlocksAsync(s, ct),
+            ["pg_log_events"] = (r, s, ct) => r.IngestRdsLogEventsAsync(s, ct),
+            ["pg_plan_capture"] = (r, s, ct) => r.IngestRdsPlansAsync(s, ct),
+            ["pg_cpu_utilization"] = (r, s, ct) => r.IngestPgCpuAsync(s, ct),
+            ["pg_wait_insights"] = (r, s, ct) => r.IngestPgWaitInsightsAsync(s, ct),
+            ["pg_instance_events"] = (r, s, ct) => r.IngestPgInstanceEventsAsync(s, ct),
+            ["pg_instance_metrics"] = (r, s, ct) => r.IngestPgInstanceMetricsAsync(s, ct),
+            ["pg_instance_cluster"] = (r, s, ct) => r.IngestPgInstanceClusterAsync(s, ct),
+        };
 
     [Theory]
     [InlineData("DARLING_TEST_PG_MANAGED_TARGET")]
@@ -107,9 +128,34 @@ public sealed class PgCollectorsOnManagedTargetLiveTests(ITestOutputHelper outpu
 
             await LogTargetFactsAsync(MonitoredServerConnection.BuildConnectionString(config, password), ct);
 
-            var runner = new DarlingCollectorRunner(store, new CollectorDeltaCalculator(), NullLogger<DarlingCollectorRunner>.Instance);
+            /* #12288: with the kit's AWS identity the AWS-routed collectors run too, under the SDK's default credential chain, the
+               route the service takes for a server with no AWS role. pg_log_events needs the service's log-hash key, so the
+               runner gets a throwaway one. Without the identity the runner is built as before. */
+            var awsKeyFile = Environment.GetEnvironmentVariable("DARLING_TEST_PG_MANAGED_AWS_KEYFILE");
+            var awsIdentity = !string.IsNullOrEmpty(awsKeyFile) && (runtime.Target.IsAurora || runtime.Target.IsAwsRds);
+            using var awsScope = awsIdentity ? AwsKeyEnvironment.From(awsKeyFile!) : null;
+            output.WriteLine($"{variable}: AWS identity {(awsIdentity ? "present (the kit's key file), AWS-routed collectors run" : "absent, AWS-routed collectors not run")}");
+            var runner = awsIdentity
+                ? new DarlingCollectorRunner(store, new CollectorDeltaCalculator(), NullLogger<DarlingCollectorRunner>.Instance,
+                    logHashKey: new PgLogHashKey(System.Security.Cryptography.RandomNumberGenerator.GetBytes(PgLogHashKey.KeyLength)))
+                : new DarlingCollectorRunner(store, new CollectorDeltaCalculator(), NullLogger<DarlingCollectorRunner>.Instance);
+            if (awsIdentity)
+            {
+                /* The test assembly switches the endpoint ownership check off for its older fixtures
+                   (RdsEndpointVerifier.TestOnlySkipCheck), and the runner's own verifier takes that default. The service's
+                   verifier enforces, and pg_instance_cluster's members come from that check, so the Performance Insights,
+                   control plane and CloudWatch ingestors get one enforcing verifier with the real login probe, as in the service. */
+                var verifier = RdsEndpointVerifier.ForTests(enforce: true);
+                runner.UseRdsCpuIngestorForTests(new RdsCpuIngestor(store, verifier: verifier));
+                runner.UseRdsWaitsIngestorForTests(new RdsWaitInsightsIngestor(store, verifier: verifier));
+                runner.UseRdsEventsIngestorForTests(new RdsInstanceEventsIngestor(store, verifier: verifier));
+                runner.UseRdsMetricsIngestorForTests(new RdsInstanceMetricsIngestor(store, verifier: verifier));
+                runner.UseRdsClusterIngestorForTests(new RdsInstanceClusterIngestor(store, verifier: verifier));
+            }
+
             var definitions = CollectorCatalog.All.Where(d => d.TargetEngine == CollectorTargetEngine.PostgreSql).ToList();
             var outcomes = new SortedDictionary<string, string>(StringComparer.Ordinal);
+            var awsNotes = new Dictionary<string, string?>(StringComparer.Ordinal);
             var wrong = new List<string>();
 
             foreach (var pass in new[] { 1, 2 })
@@ -119,6 +165,34 @@ public sealed class PgCollectorsOnManagedTargetLiveTests(ITestOutputHelper outpu
                     if (!CollectorCatalog.AppliesTo(definition, runtime.Target))
                     {
                         outcomes[definition.Name] = "gated off by the catalog for this target";
+                        continue;
+                    }
+
+                    if (awsIdentity && AwsRouteEntries.TryGetValue(definition.Name, out var awsEntry))
+                    {
+                        try
+                        {
+                            var result = await awsEntry(runner, runtime, ct);
+                            awsNotes[definition.Name] = result.HostNote;
+                            if (pass == 2 && !outcomes.ContainsKey(definition.Name))
+                            {
+                                outcomes[definition.Name] = "ran";
+                            }
+                        }
+                        catch (Exception ex) when (ex is not OperationCanceledException)
+                        {
+                            var verdict = ClassifyAwsRoute(ex) ?? Classify(ex, definition.Name, runtime);
+                            if (verdict is null)
+                            {
+                                wrong.Add($"pass {pass}: {definition.Name}: {ex.GetType().Name}: {ex.Message}");
+                                outcomes[definition.Name] = $"WRONG: {ex.GetType().Name}: {ex.Message}";
+                            }
+                            else
+                            {
+                                outcomes[definition.Name] = verdict;
+                            }
+                        }
+
                         continue;
                     }
 
@@ -159,7 +233,10 @@ public sealed class PgCollectorsOnManagedTargetLiveTests(ITestOutputHelper outpu
                 {
                     await using var command = new NpgsqlCommand($"SELECT count(*) FROM collect.{definition.TargetTable} WHERE server_id = {serverId}", count);
                     var rows = Convert.ToInt64(await command.ExecuteScalarAsync(ct), System.Globalization.CultureInfo.InvariantCulture);
-                    outcomes[definition.Name] = rows > 0 ? $"rows landed ({rows} in {definition.TargetTable})" : $"ran, 0 rows in {definition.TargetTable}";
+                    var note = awsNotes.GetValueOrDefault(definition.Name);
+                    outcomes[definition.Name] = rows > 0
+                        ? $"rows landed ({rows} in {definition.TargetTable})"
+                        : $"ran, 0 rows in {definition.TargetTable}{(string.IsNullOrEmpty(note) ? string.Empty : $" ({note})")}";
                 }
             }
 
@@ -214,6 +291,60 @@ public sealed class PgCollectorsOnManagedTargetLiveTests(ITestOutputHelper outpu
     }
 
     /// <summary>
+    /// #12288: the not-available verdict the worker's own catch arms (<c>DarlingWorker.Targets.cs</c>) give an AWS-routed run, or
+    /// null to fall through to <see cref="Classify"/>. An AWS refusal (<c>IsAuthorizationFailure</c>) is NOT a verdict here: the
+    /// kit's identity holds every action the product names in its PERMISSIONS sentences, so a refusal under it is reported as
+    /// WRONG (a grant the product calls but does not name, or a kit policy short of one).
+    /// </summary>
+    private static string? ClassifyAwsRoute(Exception ex) => ex switch
+    {
+        PerformanceInsightsOffException => $"not available, {CollectorRuntimePrecondition.ExtensionMissingStatus} (Performance Insights is off): {ex.Message}",
+        PgLogTimezoneUnsupportedException or PgLoggingCollectorOffException or PgNoStderrLogFileException => $"not available, PERMISSIONS: {ex.Message}",
+        _ => null,
+    };
+
+    /// <summary>
+    /// #12288: puts the kit's access key in this process's environment for the SDK's default credential chain (the
+    /// environment source comes first in it), and puts back what was there on dispose. The file holds two lines,
+    /// <c>AWS_ACCESS_KEY_ID=...</c> and <c>AWS_SECRET_ACCESS_KEY=...</c>, the shape <c>managed-pg-kit.ps1</c> writes. The key is
+    /// never printed. A session token or profile already in the environment is cleared for the scope, so the chain cannot
+    /// pair the kit's key with someone else's token or pick a profile instead.
+    /// </summary>
+    private sealed class AwsKeyEnvironment : IDisposable
+    {
+        private static readonly string[] Names = { "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN", "AWS_PROFILE" };
+        private readonly Dictionary<string, string?> _previous = new(StringComparer.Ordinal);
+
+        private AwsKeyEnvironment() { }
+
+        public static AwsKeyEnvironment From(string keyFile)
+        {
+            var values = File.ReadAllLines(keyFile)
+                .Select(line => line.Split('=', 2))
+                .Where(parts => parts.Length == 2)
+                .ToDictionary(parts => parts[0].Trim(), parts => parts[1].Trim(), StringComparer.Ordinal);
+            Assert.True(values.ContainsKey("AWS_ACCESS_KEY_ID") && values.ContainsKey("AWS_SECRET_ACCESS_KEY"),
+                "the AWS key file names neither AWS_ACCESS_KEY_ID nor AWS_SECRET_ACCESS_KEY (managed-pg-kit.ps1 -Mode Identity writes both)");
+            var scope = new AwsKeyEnvironment();
+            foreach (var name in Names)
+            {
+                scope._previous[name] = Environment.GetEnvironmentVariable(name);
+                Environment.SetEnvironmentVariable(name, values.GetValueOrDefault(name));
+            }
+
+            return scope;
+        }
+
+        public void Dispose()
+        {
+            foreach (var (name, value) in _previous)
+            {
+                Environment.SetEnvironmentVariable(name, value);
+            }
+        }
+    }
+
+    /// <summary>
     /// The password from the connection string, else from the pgpass file it names (<c>Passfile=</c>), which is how the kit's
     /// Env mode hands it over without printing it. The kit writes one wildcard line, <c>*:*:*:user:password</c>.
     /// </summary>
@@ -250,6 +381,9 @@ public sealed class PgCollectorsOnManagedTargetLiveTests(ITestOutputHelper outpu
                 + "|| ' created=' || EXISTS (SELECT FROM pg_extension WHERE extname = e)::text, '; ') "
                 + "FROM unnest(ARRAY['pg_stat_statements', 'pg_buffercache', 'pg_wait_sampling', 'pg_stat_kcache', 'pg_qualstats', 'pg_cron', 'system_stats', 'log_fdw', 'aurora_stat_utils']) AS e",
             "SELECT current_setting('shared_preload_libraries', true) || ' | track_io_timing=' || current_setting('track_io_timing', true) || ' | in_recovery=' || pg_is_in_recovery()::text",
+            // #12288: the log settings a profile switch must reset (the first bare run kept the full values).
+            "SELECT 'log_destination=' || current_setting('log_destination', true) || ' | log_autovacuum_min_duration=' || current_setting('log_autovacuum_min_duration', true) "
+                + "|| ' | log_min_duration_statement=' || current_setting('log_min_duration_statement', true)",
             "SELECT count(*)::text || ' aurora* functions' FROM pg_proc WHERE proname LIKE 'aurora%'",
             // #12286: Azure flexible server's allow list is azure.extensions, not rds.extensions (null elsewhere).
             "SELECT 'azure.extensions=' || coalesce(current_setting('azure.extensions', true), '(not set)')",

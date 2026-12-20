@@ -395,6 +395,7 @@ public sealed class McpPayloadContractCensusTests
         + @"|\bHotspotPayloads\.(?:ValidateFindHotspotsArgs|ValidateAnalyzeWindowArgs)\("
         + @"|\b(?:Darling|Mcp)EngineCapability\.(?:(?:Fleet)?NotCollectedStatusAsync|PostgresTargetSqlServerReadStatusAsync)\("   // #6178: the fleet form asks the same question of every server; #7159: the PostgreSQL-target gate on the SQL Server-only summary reads
         + @"|\b(?:Darling|Mcp)RuntimePrecondition\.(?:StatusAsync|GatedOffStatusAsync)\("
+        + @"|\bDarlingPgRdsOnlyStatus\.StatusAsync\("   // #12289: the not-collected answer for a stock server on a collector gated to Aurora or RDS
         + @"|\bCollectAsync(?:<[^>]+>)?\(",
         RegexOptions.Compiled);
 
