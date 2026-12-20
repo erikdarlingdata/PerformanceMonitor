@@ -417,6 +417,8 @@ public static class CollectorScheduleDefaults
            and only a fine grain tells them apart. Row count is the number of connected standbys, so single
            digits on any real topology. */
         ["pg_replication_stats"] = new(1, 30),
+        /* #12099: the standby's own side of replication, on the cadence of pg_replication_stats. One row per cycle on a replica. */
+        ["pg_standby_stats"] = new(1, 30),
         /* #2544 buffer pool contents. HOURLY, for two reasons that point the same way. The full
            pg_buffercache view is a scan of every buffer - measured at 6.1 ms for a 512 MB pool, which scales
            linearly to roughly 780 ms at 64 GB of shared_buffers - so it is affordable hourly and not per
@@ -434,8 +436,14 @@ public static class CollectorScheduleDefaults
         ["pg_index_bloat"] = new(1440, 90),
         /* #12052 sequence headroom. DAILY and 90 days: a sequence moves slowly, and the days-to-exhaustion estimate compares two daily values, so a quarter of days is the history it reads. */
         ["pg_sequence_capacity"] = new(1440, 90),
+        /* #12103 pg_cron job outcomes. Every 5 minutes, 30 days: a failed nightly job is read the next morning, and a run row is small. */
+        ["pg_cron_job_runs"] = new(5, 30),
         /* #12101 logical replication subscribers. FIVE MINUTES and 90 days, the cadence of pg_replication_stats: a dead apply worker or a run of apply errors is worth minutes, not a day, and a few rows a run is nothing to store. */
         ["pg_subscription_stats"] = new(5, 90),
+        /* #12133 the relations that hold the wraparound floor. HOURLY and 30 days: the oldest relation changes at the pace autovacuum freezes, not by the minute, and a few rows per database an hour is nothing to store. The server-level pg_wraparound_stats keeps its own finer cadence for the alert. */
+        ["pg_wraparound_tables"] = new(60, 30),
+        /* #12100 host CPU, memory, load and free disk through system_stats. FIVE MINUTES: the CPU figure is a sample of a fraction of a second, so a coarser cadence would miss a spike, and the extension's CPU read sleeps about 150 ms. One row per server per cycle. THIRTY DAYS of retention, the same as the other five-minute plain tables. */
+        ["pg_host_stats"] = new(5, 30),
         /* #2719 instance CPU. FIVE MINUTES, deliberately looser than the 1-minute cadence the SQL Server
            ring-buffer route uses for cpu_utilization. That route reads a local DMV for free; this one is an
            outbound AWS Performance Insights API call per server per cycle, and a fleet of ~50 Aurora

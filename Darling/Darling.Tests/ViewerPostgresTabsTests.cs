@@ -457,7 +457,7 @@ public sealed class ViewerPostgresTabsTests
            PLACED on the Storage tab (the placement census above has no exemption path, deliberately) and the
            tab's note tells the operator it is collected and not yet drawn; PgRegistryPanelPlacementTests carries
            the matching entry. Both come off in the panel's PR. */
-        var placedNotDrawn = new HashSet<string>(StringComparer.Ordinal) { "pg_database_size_stats" };
+        var placedNotDrawn = new HashSet<string>(StringComparer.Ordinal) { "pg_database_size_stats", "pg_standby_stats" /* #12099: served by get_pg_standby_stats, no WPF panel */ };
 
         var unasked = ViewerPostgresTabs.All
             .SelectMany(t => t.Collectors)
@@ -922,6 +922,130 @@ public sealed class ViewerPostgresTabsTests
             Assert.Equal(48L.ToString("N0", System.Globalization.CultureInfo.CurrentCulture), kept.Value);
             Assert.DoesNotContain("restart", kept.Note, StringComparison.OrdinalIgnoreCase);
         }
+    }
+
+    /// <summary>
+    /// #12169: an Aurora server's checkpointer counters tick on a clock and carry no buffers, so the write stats caption carries the same
+    /// note the MCP tool serves (the shared member, not retyped words) instead of the stock max_wal_size sentence, and its blank-value sentence
+    /// is not the stock one. A stock server and a server whose engine kind is missing or unrecognised keep the stock caption.
+    /// </summary>
+    [Fact]
+    public void TheWriteStatsCaption_OnAurora_CarriesTheSharedCheckpointNote_AndAStockOrUnknownKindKeepsTheStockCaption()
+    {
+        var aurora = PgDisplay.WriteStatsCaption(MonitoredEngineKind.AuroraPostgres);
+        var stock = PgDisplay.WriteStatsCaption(MonitoredEngineKind.Postgres);
+
+        Assert.Contains(PerformanceMonitor.Common.PgWriteStatsText.AuroraCheckpointNote, aurora, StringComparison.Ordinal);
+        Assert.DoesNotContain(PerformanceMonitor.Common.PgWriteStatsText.AuroraCheckpointNote, stock, StringComparison.Ordinal);
+        Assert.NotEqual(stock, aurora);
+
+        /* The stock caption ends on the sentence about a blank value, cut from the stock text here. The Aurora caption's blank value has another reason, so it ends differently. */
+        var stockBlankSentenceStart = stock.LastIndexOf(". ", StringComparison.Ordinal);
+        Assert.True(stockBlankSentenceStart > 0, stock);
+        Assert.DoesNotContain(stock[(stockBlankSentenceStart + 2)..], aurora, StringComparison.Ordinal);
+
+        Assert.Equal(stock, PgDisplay.WriteStatsCaption(null));
+        Assert.Equal(stock, PgDisplay.WriteStatsCaption("an-engine-this-build-does-not-know"));
+    }
+
+    /// <summary>
+    /// #12169: on Aurora the Timed, Requested and Sync Time rows make no write, volume or storage claim, and every WAL row
+    /// says that Aurora has no pg_stat_wal, so each says something other than the stock row does. Every other row reads
+    /// the same on both engines. A stock server, an unrecognised engine kind and a call that names no engine all get the stock rows.
+    /// </summary>
+    [Fact]
+    public void TheRowsThatReadTheStockWay_OnAurora_DifferFromTheStockRows_AndNoOtherRowChanges()
+    {
+        var aurora = PgDisplay.WriteStatsRows(WriteStats(restarted: false), MonitoredEngineKind.AuroraPostgres);
+        var stock = PgDisplay.WriteStatsRows(WriteStats(restarted: false), MonitoredEngineKind.Postgres);
+
+        var readsTheStockWay = new[]
+        {
+            "Checkpoints/Timed", "Checkpoints/Requested", "Checkpoints/Sync Time (ms)",
+            "WAL/Records", "WAL/Full Page Images", "WAL/Bytes", "WAL/Buffers Full", "WAL/Writes", "WAL/Syncs", "WAL/Write Time (ms)", "WAL/Sync Time (ms)",
+        };
+
+        Assert.Equal(stock.Count, aurora.Count);
+        for (var i = 0; i < stock.Count; i++)
+        {
+            var name = stock[i].Group + "/" + stock[i].Metric;
+            Assert.Equal(name, aurora[i].Group + "/" + aurora[i].Metric);
+            Assert.Equal(stock[i].Value, aurora[i].Value);
+
+            if (readsTheStockWay.Contains(name))
+            {
+                Assert.NotEqual(stock[i].Note, aurora[i].Note);
+            }
+            else
+            {
+                Assert.Equal(stock[i].Note, aurora[i].Note);
+            }
+        }
+
+        foreach (var kind in new[] { null, "an-engine-this-build-does-not-know" })
+        {
+            var other = PgDisplay.WriteStatsRows(WriteStats(restarted: false), kind);
+            Assert.Equal(stock.Select(r => r.Note), other.Select(r => r.Note));
+        }
+
+        Assert.Equal(stock.Select(r => r.Note), PgDisplay.WriteStatsRows(WriteStats(restarted: false)).Select(r => r.Note));
+    }
+
+    /// <summary>
+    /// #12169: a restart inside the window on an Aurora server. The blank checkpoint rows say it without the shutdown checkpoint and without sending
+    /// the reader to a later window, the Requested and Sync Time rows keep their Aurora wording, and the caption's restart sentence does not explain
+    /// a shutdown checkpoint. The stock text of each (cut from the stock result here) is not said on Aurora, and a stock or unrecognised engine kind gets it.
+    /// </summary>
+    [Fact]
+    public void ARestartInTheWindow_OnAurora_IsWordedWithoutTheShutdownCheckpoint_InTheRowsAndTheCaption()
+    {
+        var auroraAcross = PgDisplay.WriteStatsRows(WriteStats(restarted: true), MonitoredEngineKind.AuroraPostgres);
+        var stockAcross = PgDisplay.WriteStatsRows(WriteStats(restarted: true), MonitoredEngineKind.Postgres);
+        foreach (var metric in new[] { "Requested", "Write Time (ms)", "Sync Time (ms)", "Buffers Written" })
+        {
+            var blankOnAurora = Assert.Single(auroraAcross, r => r.Group == "Checkpoints" && r.Metric == metric);
+            var blankOnStock = Assert.Single(stockAcross, r => r.Group == "Checkpoints" && r.Metric == metric);
+            Assert.Equal(PgDisplay.NotApplicableText, blankOnAurora.Value);
+            Assert.NotEqual(blankOnStock.Note, blankOnAurora.Note);
+
+            /* Both open with the restart. What the stock note says after it (the shutdown checkpoint and the later window) is cut from the stock text, and the Aurora note does not say it. */
+            var restartSentenceEnd = blankOnStock.Note.IndexOf(". ", StringComparison.Ordinal);
+            Assert.True(restartSentenceEnd > 0, blankOnStock.Note);
+            Assert.StartsWith(blankOnStock.Note[..(restartSentenceEnd + 2)], blankOnAurora.Note, StringComparison.Ordinal);
+            Assert.DoesNotContain(blankOnStock.Note[(restartSentenceEnd + 2)..], blankOnAurora.Note, StringComparison.Ordinal);
+        }
+
+        Assert.Contains(PgDisplay.WriteStatsRequestedNote(MonitoredEngineKind.AuroraPostgres),
+            Assert.Single(auroraAcross, r => r.Group == "Checkpoints" && r.Metric == "Requested").Note, StringComparison.Ordinal);
+        Assert.Contains(PgDisplay.WriteStatsSyncTimeNote(MonitoredEngineKind.AuroraPostgres),
+            Assert.Single(auroraAcross, r => r.Group == "Checkpoints" && r.Metric == "Sync Time (ms)").Note, StringComparison.Ordinal);
+
+        /* The caption's restart sentence: its stock reason is cut from the stock text, and the Aurora sentence does not give it. */
+        var auroraRestart = PgDisplay.WriteStatsRestartCaption(MonitoredEngineKind.AuroraPostgres);
+        var stockRestart = PgDisplay.WriteStatsRestartCaption(MonitoredEngineKind.Postgres);
+        var stockReasonStart = stockRestart.IndexOf(": ", StringComparison.Ordinal);
+        Assert.True(stockReasonStart > 0, stockRestart);
+        Assert.NotEqual(stockRestart, auroraRestart);
+        Assert.DoesNotContain(stockRestart[(stockReasonStart + 2)..], auroraRestart, StringComparison.Ordinal);
+        Assert.Equal(stockRestart, PgDisplay.WriteStatsRestartCaption(null));
+        Assert.Equal(stockRestart, PgDisplay.WriteStatsRestartCaption("an-engine-this-build-does-not-know"));
+    }
+
+    /// <summary>
+    /// #12169: a counter reset inside the window replaces the caption with the reset text, and an Aurora server's panel still carries the shared
+    /// checkpoint note after it, so it says what the checkpoint figures mean. A stock or unrecognised engine kind gets the reset text alone.
+    /// </summary>
+    [Fact]
+    public void ACounterResetInTheWindow_OnAurora_KeepsTheSharedCheckpointNoteAfterTheResetText()
+    {
+        var aurora = PgDisplay.WriteStatsResetCaption(MonitoredEngineKind.AuroraPostgres);
+        var stock = PgDisplay.WriteStatsResetCaption(MonitoredEngineKind.Postgres);
+
+        Assert.Contains(PerformanceMonitor.Common.PgWriteStatsText.AuroraCheckpointNote, aurora, StringComparison.Ordinal);
+        Assert.DoesNotContain(PerformanceMonitor.Common.PgWriteStatsText.AuroraCheckpointNote, stock, StringComparison.Ordinal);
+        Assert.StartsWith(stock, aurora, StringComparison.Ordinal);
+        Assert.Equal(stock, PgDisplay.WriteStatsResetCaption(null));
+        Assert.Equal(stock, PgDisplay.WriteStatsResetCaption("an-engine-this-build-does-not-know"));
     }
 
     // ── Nothing the reader returns is dropped on the floor ───────────────────────────────────────

@@ -518,7 +518,7 @@ public sealed class NotificationRoutingTests
             PostgresAlertEvaluator.SlotRetentionMetric, PostgresAlertEvaluator.PoisonWaitMetric,
             PostgresAlertEvaluator.SequenceExhaustionMetric,
             /* #12096: the WAL archiver alert fires through the constant, which the literal scan below cannot see. */
-            PostgresAlertEvaluator.WalArchivingMetric,
+            PostgresAlertEvaluator.WalArchivingMetric, PostgresAlertEvaluator.CronJobFailedMetric,
             ForcePlanTokens.MetricName, DatabaseStateTokens.MetricName,
             AlertEngine.InstanceRestartedMetric, AlertEngine.MemoryDumpsMetric,
             /* #8890: fired through the constant too. */

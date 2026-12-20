@@ -71,9 +71,14 @@ public sealed class CollectionHealthFleetLiveTests
         Assert.Equal("ERROR", servers["fl-a"].GetProperty("last_failure_status").GetString());
         Assert.Equal("denied", servers["fl-a"].GetProperty("last_failure_message").GetString());
         Assert.Equal("succeeding", servers["fl-b"].GetProperty("outcome").GetString());
-        Assert.Equal(JsonValueKind.Null, servers["fl-b"].GetProperty("last_failure_at").ValueKind);
-        Assert.Equal(JsonValueKind.Null, servers["fl-b"].GetProperty("last_failure_status").ValueKind);
-        Assert.Equal(JsonValueKind.Null, servers["fl-b"].GetProperty("last_failure_message").ValueKind);
+        /* #12147: a succeeding row with no failure is compact and keeps its last success, and full_detail returns the other fields. */
+        Assert.NotEqual(JsonValueKind.Null, servers["fl-b"].GetProperty("last_success_at").ValueKind);
+        Assert.False(servers["fl-b"].TryGetProperty("last_failure_at", out _));
+        var full = JsonDocument.Parse(await DarlingMcpDataTools.GetCollectionHealth(dataSource, "*", full_detail: true, collector_name: "query_store", cancellationToken: ct)).RootElement;
+        var fullB = full.GetProperty("servers").EnumerateArray().Single(s => s.GetProperty("server_name").GetString() == "fl-b");
+        Assert.Equal(JsonValueKind.Null, fullB.GetProperty("last_failure_at").ValueKind);
+        Assert.Equal(JsonValueKind.Null, fullB.GetProperty("last_failure_status").ValueKind);
+        Assert.Equal(JsonValueKind.Null, fullB.GetProperty("last_failure_message").ValueKind);
         Assert.Equal("no_run_in_window", servers["fl-c"].GetProperty("outcome").GetString());
 
         var refused = JsonDocument.Parse(await DarlingMcpDataTools.GetCollectionHealth(dataSource, "*", cancellationToken: ct)).RootElement;

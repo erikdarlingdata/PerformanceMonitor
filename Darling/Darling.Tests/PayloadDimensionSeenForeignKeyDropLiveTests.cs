@@ -94,7 +94,7 @@ public sealed class PayloadDimensionSeenForeignKeyDropLiveTests
             var applied = await PgMigrations.MigrateAsync(connection, ct);
 
             /* V326 and every rung above it run. */
-            Assert.Equal(StorageVersion.SchemaVersion - PayloadDimensionSeenForeignKeyDrop.Version + 1, applied);
+            Assert.Equal(LadderCounts.From(PayloadDimensionSeenForeignKeyDrop.Version), applied);
             foreach (var dimTable in PayloadDimensions.DimTables)
             {
                 Assert.False(await KeyPresentAsync(connection, dimTable, ct));
@@ -177,7 +177,7 @@ public sealed class PayloadDimensionSeenForeignKeyDropLiveTests
             /* The retry of the start: the lock is free and the rung applies. */
             var applied = await PgMigrations.MigrateAsync(connection, ct);
 
-            Assert.Equal(StorageVersion.SchemaVersion - PayloadDimensionSeenForeignKeyDrop.Version + 1, applied);
+            Assert.Equal(LadderCounts.From(PayloadDimensionSeenForeignKeyDrop.Version), applied);
             foreach (var dimTable in PayloadDimensions.DimTables)
             {
                 Assert.False(await KeyPresentAsync(connection, dimTable, ct));

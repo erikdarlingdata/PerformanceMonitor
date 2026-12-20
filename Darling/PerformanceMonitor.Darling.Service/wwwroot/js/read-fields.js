@@ -319,6 +319,23 @@ export const READ_FIELDS = {
       ],
     },
   },
+  /* #12133: the relations that hold each database's freeze floor, from the newest capture. */
+  get_pg_wraparound_tables: {
+    table: {
+      rowsKey: "relations",
+      emptyText: "No relation was captured in this window.",
+      columns: [
+        { key: "database", label: "Database" },
+        { key: "schema", label: "Schema" },
+        { key: "relation", label: "Relation" },
+        { key: "kind", label: "Kind" },
+        { key: "owner_table", label: "TOAST Of" },
+        { key: "worst_age", label: "Worst Age", format: "int" },
+        { key: "counter", label: "Counter" },
+        { key: "is_temp", label: "Temporary", format: "bool" },
+      ],
+    },
+  },
   get_pg_autovacuum_health: {
     table: {
       rowsKey: "tables",
@@ -374,6 +391,20 @@ export const READ_FIELDS = {
         { key: "wal_status", label: "WAL Status" },
         { key: "retained_wal_gb", label: "Retained WAL GB", format: "num2" },
         { key: "severity", label: "Severity" },
+      ],
+    },
+  },
+  /* #12103: the pg_cron jobs, failing first. */
+  get_pg_cron_jobs: {
+    table: {
+      rowsKey: "jobs",
+      emptyText: "No pg_cron job or finished run in this window.",
+      columns: [
+        { key: "job_name", label: "Job" },
+        { key: "cron_database", label: "Database" },
+        { key: "schedule", label: "Schedule" },
+        { key: "runs", label: "Runs", format: "int" },
+        { key: "failures", label: "Failures", format: "int" },
       ],
     },
   },

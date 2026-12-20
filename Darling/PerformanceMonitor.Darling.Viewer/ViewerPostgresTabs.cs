@@ -80,7 +80,7 @@ internal static class ViewerPostgresTabs
             ViewerServerTab.PgOverviewInnerTabIndex,
             "overview",
             "Overview",
-            new[] { "pg_extension_availability", "pg_server_config", "pg_cpu_utilization" },
+            new[] { "pg_extension_availability", "pg_server_config", "pg_cpu_utilization", "pg_host_stats" },
             /* No collector of its own: it reports on every one of them, from collection_log joined to the
                catalog.
                That join is the point — a collector gated off for this engine writes NO collection_log row
@@ -116,7 +116,8 @@ internal static class ViewerPostgresTabs
             ViewerServerTab.PgVacuumInnerTabIndex,
             "vacuum",
             "Vacuum",
-            new[] { "pg_session_states", "pg_xmin_horizon", "pg_autovacuum_stats", "pg_autovacuum_workers", "pg_wraparound_stats", "pg_plan_capture_readiness" },
+            /* pg_wraparound_tables (V378, #12133) is the relations that hold each database's freeze floor, beside the per-database headroom it explains. It is PLACED here and drawn by the panel that follows (#12133); get_pg_wraparound_tables serves it over MCP. */
+            new[] { "pg_session_states", "pg_xmin_horizon", "pg_autovacuum_stats", "pg_autovacuum_workers", "pg_wraparound_stats", "pg_wraparound_tables", "pg_plan_capture_readiness" },
             /* One tab, four panels, in causal order. Read separately each of the four looks survivable.
 
                Session states is FIRST rather than on a tab of its own because it is the link UPSTREAM of
@@ -167,8 +168,9 @@ internal static class ViewerPostgresTabs
             ViewerServerTab.PgReplicationInnerTabIndex,
             "replication",
             "Replication",
+            /* pg_standby_stats (V375, #12099) is the standby's own side of replication. It is PLACED here and not drawn in the WPF Viewer: get_pg_standby_stats serves it. Both placement censuses carry the matching placed-not-drawn entry. */
             /* pg_subscription_stats (V372, #12101) is drawn below the standbys as the Logical subscriptions grid (LoadPgSubscriptionsAsync). get_pg_subscriptions and the web Replication tab serve it too. */
-            new[] { "pg_replication_slots", "pg_replication_stats", "pg_subscription_stats" },
+            new[] { "pg_replication_slots", "pg_replication_stats", "pg_standby_stats", "pg_subscription_stats" },
             /* Slots and connections are different facts and the tab carries both because either alone
                misleads: a slot with no standby attached is the classic way to fill a disk, and a standby
                streaming without a slot can be cut off the moment the primary recycles WAL it still needed. */
@@ -188,7 +190,7 @@ internal static class ViewerPostgresTabs
                above the grids). */
             /* pg_disk_usage (V372, #12096, #12097) is the WAL archiver and the disk PostgreSQL itself uses. It is drawn at the bottom of this tab as the Disk Usage grid (LoadPgDiskUsageAsync), and get_pg_disk_usage serves it over MCP. */
             /* pg_sequence_capacity (V368, #12052) is drawn at the bottom of this tab as the Sequence Capacity grid (LoadPgSequenceCapacityAsync). The web Activity tab and get_pg_sequence_capacity serve it too. */
-            new[] { "pg_table_bloat_stats", "pg_index_usage_stats", "pg_index_bloat", "pg_column_stats", "pg_predicate_stats", "pg_database_size_stats", "pg_sequence_capacity", "pg_disk_usage" },
+            new[] { "pg_table_bloat_stats", "pg_index_usage_stats", "pg_index_bloat", "pg_column_stats", "pg_predicate_stats", "pg_database_size_stats", "pg_sequence_capacity", "pg_disk_usage", "pg_cron_job_runs" },
             /* One tab, because both panels answer the same question — where is the space going and is it
                earning its keep — and the two remedies compete for the same maintenance window. Bloat is
                deliberately NOT on the Vacuum tab despite being what vacuum lag costs: that tab is the

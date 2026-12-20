@@ -355,3 +355,67 @@ VALUES ($1,$2,$3,$4,$2,'lifecycle','LOG',$5,$6)",
         await cleanup.ExecuteNonQueryAsync(ct);
     }
 }
+
+/// <summary>
+/// #12146: the empty answer of <c>get_pg_log_events</c> for the lifecycle family. It said the causes of the other families (their settings),
+/// which no lifecycle line depends on, and nothing about restarts.
+/// </summary>
+public sealed class PgLogEventsLifecycleEmptyMessageTests
+{
+    private static string Message(string? family) =>
+        DarlingMcpPgLogEventTools.EmptyMessage(family, 1, "LOG", "pg1", "in the last 24 hours");
+
+    [Fact]
+    public void LifecycleEmpty_SaysNoRestartWasSeen_AndNamesNoOtherFamiliesCause()
+    {
+        var message = Message(PgLogFamilies.Lifecycle);
+
+        Assert.Contains("No postmaster restart was seen", message, StringComparison.Ordinal);
+
+        foreach (var otherFamilysCause in new[]
+        {
+            "log_connections", "log_disconnections", "log_lock_waits", "log_temp_files", "log_autovacuum_min_duration",
+            "log_autoanalyze_min_duration", "log_min_duration_statement", "log_checkpoints", "get_pg_database_stats",
+        })
+        {
+            Assert.DoesNotContain(otherFamilysCause, message, StringComparison.Ordinal);
+        }
+    }
+
+    [Fact]
+    public void LifecycleEmpty_AboveLog_SaysTheFilterExcludesEveryLine_AndClaimsNoHealth()
+    {
+        var message = DarlingMcpPgLogEventTools.EmptyMessage(PgLogFamilies.Lifecycle, 3, "WARNING", "pg1", "in the last 24 hours");
+
+        Assert.Contains("all stored at severity LOG", message, StringComparison.Ordinal);
+        Assert.Contains("excludes every one of them", message, StringComparison.Ordinal);
+        Assert.Contains("without min_severity (or with LOG)", message, StringComparison.Ordinal);
+        Assert.DoesNotContain("healthy", message, StringComparison.Ordinal);
+        Assert.DoesNotContain("No postmaster restart was seen", message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void CorruptionEmpty_AboveWarning_SaysTheFilterCanExcludeTheRows_AndClaimsNoHealth()
+    {
+        var message = DarlingMcpPgLogEventTools.EmptyMessage(PgLogFamilies.Corruption, PgLogEntry.RankOf("FATAL"), "FATAL", "pg1", "in the last 24 hours");
+
+        Assert.Contains("min_severity FATAL", message, StringComparison.Ordinal);
+        Assert.Contains("severity filter can exclude them", message, StringComparison.Ordinal);
+        Assert.Contains("without min_severity", message, StringComparison.Ordinal);
+        Assert.DoesNotContain("healthy", message, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("error")]
+    [InlineData("checkpoint")]
+    [InlineData("slow_statement")]
+    public void OtherFamilies_KeepTheSharedCauseList(string? family)
+    {
+        var message = Message(family);
+
+        Assert.Contains("Four things produce that", message, StringComparison.Ordinal);
+        Assert.Contains("log_checkpoints for checkpoint", message, StringComparison.Ordinal);
+        Assert.DoesNotContain("postmaster restart", message, StringComparison.Ordinal);
+    }
+}

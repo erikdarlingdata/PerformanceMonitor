@@ -279,6 +279,11 @@ public sealed partial class ViewerDataService
         int serverId, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken = default) =>
         DarlingPgWraparoundReader.GetPgWraparoundAsync(_dataSource, serverId, startUtc, endUtc, includeCleared: true, cancellationToken: cancellationToken);
 
+    /// <summary>Vacuum tab, panel 5 (#12133): the relations that hold each database's freeze floor, from the newest capture in the window, the same read <c>get_pg_wraparound_tables</c> serves.</summary>
+    public Task<List<DarlingPgWraparoundTablesReader.PgWraparoundTableRow>> GetPgWraparoundTablesAsync(
+        int serverId, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken = default) =>
+        DarlingPgWraparoundTablesReader.ReadAsync(_dataSource, serverId, startUtc, endUtc, null, cancellationToken);
+
     /// <summary>Waits tab — Aurora's cumulative wait counters, differenced over the window.</summary>
     public Task<List<DarlingPgWaitReader.PgWaitRow>> GetPgWaitStatsAsync(
         int serverId, DateTime startUtc, DateTime endUtc, int limit = 50, CancellationToken cancellationToken = default) =>
@@ -468,6 +473,48 @@ LIMIT 1";
             .ToList();
     }
 
+    /// <summary>Overview tab - the host of a self-hosted PostgreSQL server (#12100): CPU busy, memory, load average and the free space of the mount that
+    /// holds data_directory, one row per snapshot of <c>pg_host_stats</c>, newest first. A figure the host or the extension does not report is null and shows
+    /// as an empty cell, never as zero (load is null on Windows, the data directory is null when the login cannot read data_directory).</summary>
+    public sealed record PgHostStatsViewRow
+    {
+        public required string Time { get; init; }
+        /// <summary>The UTC instant <see cref="Time"/> is formatted from. The column sorts by it, not by that text.</summary>
+        public DateTime CollectionTimeUtc { get; init; }
+        public double? CpuBusyPercent { get; init; }
+        public double? MemoryUsedPercent { get; init; }
+        public long? MemoryUsedBytes { get; init; }
+        public long? MemoryTotalBytes { get; init; }
+        public double? Load1M { get; init; }
+        public double? Load5M { get; init; }
+        public double? Load15M { get; init; }
+        public string? DataDirMount { get; init; }
+        public long? DataDirFreeBytes { get; init; }
+        public double? DataDirFreePercent { get; init; }
+    }
+
+    public async Task<List<PgHostStatsViewRow>> GetPgHostStatsAsync(
+        int serverId, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken = default) =>
+        MapPgHostStats(await DarlingPgHostStatsReader.ReadAsync(_dataSource, serverId, startUtc, endUtc, cancellationToken: cancellationToken));
+
+    /// <summary>Maps stored host rows (already newest first) to the grid's rows. Percentages are over the stored byte figures, null when the whole is null or zero.</summary>
+    internal static List<PgHostStatsViewRow> MapPgHostStats(IEnumerable<DarlingPgHostStatsReader.PgHostStatsRow> rows) =>
+        rows.Select(r => new PgHostStatsViewRow
+        {
+            Time = ViewerTimeHelper.FormatForDisplay(r.CollectionTime, "yyyy-MM-dd HH:mm"),
+            CollectionTimeUtc = r.CollectionTime,
+            CpuBusyPercent = r.CpuBusyPercent,
+            MemoryUsedPercent = r.MemoryUsedBytes is { } used && r.MemoryTotalBytes is > 0 and var total ? Math.Round(used * 100.0 / total, 2) : null,
+            MemoryUsedBytes = r.MemoryUsedBytes,
+            MemoryTotalBytes = r.MemoryTotalBytes,
+            Load1M = r.LoadAvg1M,
+            Load5M = r.LoadAvg5M,
+            Load15M = r.LoadAvg15M,
+            DataDirMount = r.DataDirMount,
+            DataDirFreeBytes = r.DataDirFreeBytes,
+            DataDirFreePercent = r.DataDirFreeBytes is { } free && r.DataDirTotalBytes is > 0 and var dirTotal ? Math.Round(free * 100.0 / dirTotal, 2) : null,
+        }).ToList();
+
     /// <summary>The newest-first row cap of the Activity tab's deadlocks grid (#4966): <see cref="GetPgDeadlocksAsync"/>'s default.</summary>
     public const int PgDeadlocksRowCap = 100;
 
@@ -646,6 +693,10 @@ LIMIT 1";
         int serverId, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken = default) =>
         DarlingPgSequenceCapacityReader.ReadAsync(_dataSource, serverId, startUtc, endUtc, null, cancellationToken);
 
+    /// <summary>The pg_cron jobs with the outcome of the runs that finished in the window (#12103), the same read <c>get_pg_cron_jobs</c> serves.</summary>
+    public Task<List<DarlingPgCronJobReader.PgCronJobRow>> GetPgCronJobsAsync(
+        int serverId, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken = default) =>
+        DarlingPgCronJobReader.ReadJobsAsync(_dataSource, serverId, startUtc, endUtc, cancellationToken);
     /// <summary>The newest stored state of each logical replication subscription in the window, with its apply and sync errors across it (#12101), the same read <c>get_pg_subscriptions</c> serves.</summary>
     public Task<List<DarlingPgSubscriptionReader.PgSubscriptionRow>> GetPgSubscriptionsAsync(
         int serverId, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken = default) =>
