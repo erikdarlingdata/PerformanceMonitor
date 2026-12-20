@@ -43,6 +43,7 @@ public sealed class PgStatementTextScrubLiveTests
     private const string Secret = "ALTER ROLE app PASSWORD 'secret-x'";
     private const string WiderOnly = "SELECT * FROM OPENDATASOURCE('SQLNCLI', 'Data Source=x').db.dbo.t";
     private const string Neighbor = "SELECT * FROM t WHERE password_changed_at > $1";
+    private const string StampedFingerprint = "00000000-0000-0000-0000-00000000000b";
 
     [Fact]
     public async Task TheScrubReplacesMatchingRows_LeavesNeighborsUntouched_SetsTheMarker_AndTheSecondRunChangesNothing()
@@ -255,6 +256,44 @@ public sealed class PgStatementTextScrubLiveTests
             "SELECT state_value FROM collect.collector_state WHERE server_id = $1 AND collector_name = $2 AND state_key = $3",
             DarlingObservability.FleetServerId, PgStatementTextScrub.StateCollectorName, PgStatementTextScrub.ScrubVersionStateKey, ct);
         Assert.Equal("1", markerValue);
+    }
+
+    /// <summary>A withheld statement carries no fingerprint (#12181): a stamped row the scrub replaces with the placeholder has none afterwards, and a
+    /// stamped neighbour keeps its fingerprint.</summary>
+    [Fact]
+    public async Task TheScrubClearsTheFingerprintOfARowItReplaces_AndKeepsTheFingerprintOfANeighbor()
+    {
+        var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString),
+            "Set DARLING_TEST_PG to a Postgres connection string to run the live #12181 statement-text scrub fingerprint reset (it mints its own scratch database).");
+
+        var ct = TestContext.Current.CancellationToken;
+
+        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
+
+        await using (var setupConnection = new NpgsqlConnection(scratch.ConnectionString))
+        {
+            await setupConnection.OpenAsync(ct);
+            await PgMigrations.MigrateAsync(setupConnection, ct);
+
+            await InsertStatementTextAsync(setupConnection, ServerA, 4001, Secret, ct);
+            await InsertStatementTextAsync(setupConnection, ServerA, 4002, Neighbor, ct);
+            await ExecAsync(setupConnection, "UPDATE collect.pg_statement_text SET statement_fingerprint = '" + StampedFingerprint + "' WHERE server_id = " + ServerA.ToString(CultureInfo.InvariantCulture), ct);
+        }
+
+        await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
+
+        var run = await PgStatementTextScrub.RunAsync(postgres, logger: null, ct);
+        Assert.Equal(1, run.StatementTextRowsUpdated);
+
+        await using var verifyConnection = new NpgsqlConnection(scratch.ConnectionString);
+        await verifyConnection.OpenAsync(ct);
+
+        const string fingerprintSql = "SELECT statement_fingerprint::text FROM collect.pg_statement_text WHERE server_id = $1 AND queryid = $2";
+        Assert.Equal(PerformanceMonitor.Collectors.PgSensitiveStatementFilter.PlaceholderText,
+            await ScalarTextAsync(verifyConnection, "SELECT query_text FROM collect.pg_statement_text WHERE server_id = $1 AND queryid = $2", ServerA, 4001, ct));
+        Assert.Null(await ScalarTextAsync(verifyConnection, fingerprintSql, ServerA, 4001, ct));
+        Assert.Equal(StampedFingerprint, await ScalarTextAsync(verifyConnection, fingerprintSql, ServerA, 4002, ct));
     }
 
     private static async Task<bool> MatchesAsync(NpgsqlConnection connection, string text, string pattern, CancellationToken ct)
