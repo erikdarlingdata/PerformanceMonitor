@@ -376,6 +376,11 @@ check("log_lines: no failed test in a fault log", rr.failing_tests_of(lines), []
 check("log_lines: colour codes are stripped", "\x1b" in "".join(rr.log_lines(FAULT_LOG_47211334069)), False)
 check("failing_tests_of: the test name without the timestamp", rr.failing_tests_of(rr.log_lines(FAIL_TEST_LINE)),
       ["Darling.Tests.SomeClass.SomeMethod"])
+# Lines end at "\n" only and one trailing "\r" is dropped, as in ci-record.py (#12250).
+check("log_lines: a form feed or U+2028 inside a line does not split it, and a CRLF log reads as before",
+      (rr.log_lines("one\x0ctwo\u2028three\nfour\r\nfive\r\n"), rr.log_lines("a\r\nb\r\n"), rr.log_lines("")), (["one\x0ctwo\u2028three", "four", "five"], ["a", "b"], []))
+check("failing_tests_of: a test name that holds U+2028 is one name",
+      rr.failing_tests_of(rr.log_lines("2026-12-02T16:20:11.1234567Z     Ns.Class.Method(value: \"a\u2028b\") [FAIL]\r\n")), ['Ns.Class.Method(value: "a\u2028b")'])
 
 
 # ---- main(): the event, the dry run, the summary, the write ----
