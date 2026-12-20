@@ -52,6 +52,8 @@ public sealed class RdsWaitInsightsIngestor
     internal const string SqlGroup = "db.sql_tokenized";
     internal const string SqlIdDimension = "db.sql_tokenized.id";
     internal const string SqlTextDimension = "db.sql_tokenized.statement";
+    /* #12055: the engine's own statement id (or a synthetic pi- id when it has none), kept as text beside Performance Insights' id so a later read can join to pg_stat_statements. */
+    internal const string SqlDbIdDimension = "db.sql_tokenized.db_id";
     internal const string WaitGroup = "db.wait_event";
     internal const string WaitNameDimension = "db.wait_event.name";
     internal const string WaitTypeDimension = "db.wait_event.type";
@@ -234,7 +236,7 @@ public sealed class RdsWaitInsightsIngestor
         return RdsIngestOutcome.Read(written) with { StoreMs = store.ElapsedMs };
     }
 
-    /// <summary>The request: <c>db.load.avg</c> grouped by tokenized statement (id and text, the 25 busiest) and partitioned by wait event (name and type).</summary>
+    /// <summary>The request: <c>db.load.avg</c> grouped by tokenized statement (id, text and the engine's db_id, the 25 busiest) and partitioned by wait event (name and type).</summary>
     internal static DescribeDimensionKeysRequest BuildRequest(string dbiResourceId, DateTime start, DateTime end) => new()
     {
         ServiceType = ServiceType.RDS,
@@ -243,7 +245,7 @@ public sealed class RdsWaitInsightsIngestor
         StartTime = start,
         EndTime = end,
         PeriodInSeconds = PeriodInSeconds,
-        GroupBy = new DimensionGroup { Group = SqlGroup, Dimensions = new List<string> { SqlIdDimension, SqlTextDimension }, Limit = TopStatements },
+        GroupBy = new DimensionGroup { Group = SqlGroup, Dimensions = new List<string> { SqlIdDimension, SqlTextDimension, SqlDbIdDimension }, Limit = TopStatements },
         PartitionBy = new DimensionGroup { Group = WaitGroup, Dimensions = new List<string> { WaitNameDimension, WaitTypeDimension }, Limit = TopWaits },
     };
 
@@ -270,6 +272,12 @@ public sealed class RdsWaitInsightsIngestor
             }
 
             dimensions.TryGetValue(SqlTextDimension, out var sqlText);
+            /* Verbatim, null when absent: a synthetic pi- value is stored as it came and simply never matches a queryid. An empty answer is the same as none. */
+            dimensions.TryGetValue(SqlDbIdDimension, out var sqlDbId);
+            if (string.IsNullOrEmpty(sqlDbId))
+            {
+                sqlDbId = null;
+            }
             var partitions = key.Partitions ?? [];
 
             for (var i = 0; i < partitions.Count && i < partitionKeys.Count; i++)
@@ -283,7 +291,7 @@ public sealed class RdsWaitInsightsIngestor
                 wait.TryGetValue(WaitNameDimension, out var name);
                 wait.TryGetValue(WaitTypeDimension, out var type);
 
-                rows.Add(new PgWaitInsightsCollector.Row(start, end, sqlId, sqlText ?? string.Empty, type ?? string.Empty, name ?? string.Empty, partitions[i]));
+                rows.Add(new PgWaitInsightsCollector.Row(start, end, sqlId, sqlText ?? string.Empty, type ?? string.Empty, name ?? string.Empty, partitions[i], sqlDbId));
             }
         }
 

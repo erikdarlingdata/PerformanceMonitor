@@ -74,6 +74,9 @@ public sealed class PgWaitInsightsLiveTests
 
         public DateTime AlignedEnd { get; set; }
 
+        /// <summary>#12055: the <c>db.sql_tokenized.db_id</c> to answer for a statement id. A statement not listed has none.</summary>
+        public Dictionary<string, string> DbIds { get; } = new();
+
         public override Task<PiModel.DescribeDimensionKeysResponse> DescribeDimensionKeysAsync(
             PiModel.DescribeDimensionKeysRequest request, CancellationToken cancellationToken = default)
         {
@@ -86,7 +89,9 @@ public sealed class PgWaitInsightsLiveTests
 
             PiModel.DimensionKeyDescription Statement(string id, string text, params double[] load) => new()
             {
-                Dimensions = new Dictionary<string, string> { ["db.sql_tokenized.id"] = id, ["db.sql_tokenized.statement"] = text },
+                Dimensions = new Dictionary<string, string>(DbIds.TryGetValue(id, out var dbId)
+                    ? new Dictionary<string, string> { ["db.sql_tokenized.id"] = id, ["db.sql_tokenized.statement"] = text, ["db.sql_tokenized.db_id"] = dbId }
+                    : new Dictionary<string, string> { ["db.sql_tokenized.id"] = id, ["db.sql_tokenized.statement"] = text }),
                 Partitions = load.ToList(),
                 Total = load.Sum(),
             };
@@ -176,6 +181,55 @@ public sealed class PgWaitInsightsLiveTests
             Assert.Equal("performance_insights", viaTool.GetProperty("source").GetString());
             Assert.Equal("S-2", viaTool.GetProperty("waits")[0].GetProperty("statement_id").GetString());
         });
+    }
+
+    /// <summary>
+    /// #12055: <c>db.sql_tokenized.db_id</c> is requested beside the id and the text and stored as text exactly as Performance Insights returns it. A native id
+    /// and a synthetic <c>pi-</c> id are both kept verbatim, and a statement with no such dimension stores NULL.
+    /// </summary>
+    [Fact]
+    public async Task TheEnginesDbId_IsStoredVerbatim_AndNullWhenTheAnswerHasNone()
+    {
+        var cs = ConnectionString;
+        if (string.IsNullOrEmpty(cs))
+        {
+            return;
+        }
+
+        await WithStoreAsync(cs, async (postgres, connection, ct) =>
+        {
+            var t0 = new DateTime(2026, 12, 1, 10, 0, 0, DateTimeKind.Utc);
+            var pi = new StubPi { AlignedEnd = t0 };
+            pi.DbIds["S-1"] = "-4219043572201840561";
+            pi.DbIds["S-2"] = "pi-2372568224";
+
+            await Ingestor(postgres, new StubRds(), pi, t0).IngestAsync(ServerId, ServerName, InstanceHost, cancellationToken: ct);
+
+            Assert.Contains(RdsWaitInsightsIngestor.SqlDbIdDimension, Assert.Single(pi.Requests).GroupBy.Dimensions);
+            Assert.Equal(new[] { ("S-1", "-4219043572201840561"), ("S-2", "pi-2372568224") }, await DbIdsAsync(connection, ct));
+
+            /* A later answer without the dimension stores NULL, never an empty string or the id. */
+            await DarlingMcpTestData.ExecAsync(connection, ct, "DELETE FROM collect.pg_wait_insights WHERE server_id = $1", ServerId);
+            pi.DbIds.Clear();
+            pi.AlignedEnd = t0.AddMinutes(5);
+            await Ingestor(postgres, new StubRds(), pi, t0.AddMinutes(5)).IngestAsync(ServerId, ServerName, InstanceHost, cancellationToken: ct);
+            Assert.Equal(new (string, string?)[] { ("S-1", null), ("S-2", null) }, await DbIdsAsync(connection, ct));
+        });
+    }
+
+    private static async Task<(string SqlId, string? DbId)[]> DbIdsAsync(NpgsqlConnection connection, CancellationToken ct)
+    {
+        await using var command = new NpgsqlCommand(
+            "SELECT DISTINCT sql_id, sql_db_id FROM collect.pg_wait_insights WHERE server_id = $1 ORDER BY sql_id", connection);
+        command.Parameters.AddWithValue(ServerId);
+        var found = new List<(string, string?)>();
+        await using var reader = await command.ExecuteReaderAsync(ct);
+        while (await reader.ReadAsync(ct))
+        {
+            found.Add((reader.GetString(0), reader.IsDBNull(1) ? null : reader.GetString(1)));
+        }
+
+        return found.ToArray();
     }
 
     /// <summary>

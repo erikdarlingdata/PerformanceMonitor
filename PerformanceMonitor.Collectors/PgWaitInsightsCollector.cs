@@ -50,6 +50,8 @@ public sealed class PgWaitInsightsCollector : PostgresCollectorDefinitionBase<Pg
     /// <param name="WaitEventType">PostgreSQL's wait event type (<c>IO</c>, <c>Lock</c>, <c>CPU</c> and so on).</param>
     /// <param name="WaitEvent">PostgreSQL's wait event name.</param>
     /// <param name="ActiveSessions">Average active sessions for the statement and wait over the window.</param>
+    /// <param name="SqlDbId">Performance Insights' <c>db.sql_tokenized.db_id</c>, stored exactly as returned (#12055): the engine's native statement id, or a synthetic <c>pi-</c> id
+    /// when the engine has none. Null when the answer carries no such dimension. Never parsed or reformatted, so a later read joins it as text.</param>
     public readonly record struct Row(
         System.DateTime WindowStart,
         System.DateTime WindowEnd,
@@ -57,7 +59,8 @@ public sealed class PgWaitInsightsCollector : PostgresCollectorDefinitionBase<Pg
         string SqlText,
         string WaitEventType,
         string WaitEvent,
-        double ActiveSessions);
+        double ActiveSessions,
+        string? SqlDbId = null);
 
     public override string Name => "pg_wait_insights";
 
@@ -84,6 +87,8 @@ public sealed class PgWaitInsightsCollector : PostgresCollectorDefinitionBase<Pg
         new CollectorColumn("wait_event_type", CollectorColumnType.Varchar),
         new CollectorColumn("wait_event", CollectorColumnType.Varchar),
         new CollectorColumn("active_sessions", CollectorColumnType.Double),
+        /* V388 (#12055): last, because the rung adds it with ALTER TABLE ... ADD COLUMN, which appends. */
+        new CollectorColumn("sql_db_id", CollectorColumnType.Varchar),
     };
 
     public override CollectorQuery BuildQuery(CollectorContext context) =>
@@ -105,6 +110,7 @@ public sealed class PgWaitInsightsCollector : PostgresCollectorDefinitionBase<Pg
             .Value(row.SqlText)
             .Value(row.WaitEventType)
             .Value(row.WaitEvent)
-            .Value(row.ActiveSessions);
+            .Value(row.ActiveSessions)
+            .Value(row.SqlDbId);
     }
 }

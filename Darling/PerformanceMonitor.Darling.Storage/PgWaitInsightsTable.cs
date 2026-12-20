@@ -16,6 +16,8 @@ namespace PerformanceMonitor.Darling.Storage;
 /// existing table altered. An older build never reads or writes it, so a rollback reads nothing differently. The text of the CREATE is what
 /// <c>PgSchemaGenerator</c> emits from the collector's payload columns, which
 /// <c>PgSchemaGeneratorTests.EveryPostgresRung_IsIdenticalToTheGeneratedSchema</c> asserts.
+/// The text follows the collector's current columns, so it includes <c>sql_db_id</c> (V388, <see cref="PgWaitInsightsDbId"/>) and a store that never ran the older
+/// text gets the column from V388's idempotent ADD COLUMN.
 /// </summary>
 public static class PgWaitInsightsTable
 {
