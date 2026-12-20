@@ -1,0 +1,95 @@
+{
+  "Query Text": "SELECT count(*) FROM big b JOIN small s ON s.id = b.small_id",
+  "Plan": {
+    "Node Type": "Gather",
+    "Parallel Aware": false,
+    "Workers Planned": 2,
+    "Workers Launched": 2,
+    "Startup Cost": 10.0,
+    "Total Cost": 900.0,
+    "Plan Rows": 3000,
+    "Actual Startup Time": 1.0,
+    "Actual Total Time": 100.0,
+    "Actual Rows": 3000,
+    "Actual Loops": 1,
+    "Shared Hit Blocks": 5000,
+    "Shared Read Blocks": 300,
+    "Temp Read Blocks": 0,
+    "Temp Written Blocks": 0,
+    "Plans": [
+      {
+        "Node Type": "Hash Join",
+        "Parent Relationship": "Outer",
+        "Parallel Aware": true,
+        "Join Type": "Inner",
+        "Startup Cost": 5.0,
+        "Total Cost": 800.0,
+        "Plan Rows": 1000,
+        "Actual Startup Time": 0.8,
+        "Actual Total Time": 80.0,
+        "Actual Rows": 1000,
+        "Actual Loops": 3,
+        "Shared Hit Blocks": 4900,
+        "Shared Read Blocks": 290,
+        "Temp Read Blocks": 0,
+        "Temp Written Blocks": 0,
+        "Plans": [
+          {
+            "Node Type": "Seq Scan",
+            "Parent Relationship": "Outer",
+            "Parallel Aware": true,
+            "Relation Name": "big",
+            "Alias": "b",
+            "Startup Cost": 0.0,
+            "Total Cost": 600.0,
+            "Plan Rows": 1000,
+            "Actual Startup Time": 0.02,
+            "Actual Total Time": 50.0,
+            "Actual Rows": 1000,
+            "Actual Loops": 3,
+            "Shared Hit Blocks": 4000,
+            "Shared Read Blocks": 250,
+            "Temp Read Blocks": 0,
+            "Temp Written Blocks": 0
+          },
+          {
+            "Node Type": "Hash",
+            "Parent Relationship": "Inner",
+            "Parallel Aware": false,
+            "Startup Cost": 3.0,
+            "Total Cost": 3.0,
+            "Plan Rows": 100,
+            "Actual Startup Time": 10.0,
+            "Actual Total Time": 10.0,
+            "Actual Rows": 100,
+            "Actual Loops": 3,
+            "Shared Hit Blocks": 600,
+            "Shared Read Blocks": 30,
+            "Temp Read Blocks": 0,
+            "Temp Written Blocks": 0,
+            "Plans": [
+              {
+                "Node Type": "Seq Scan",
+                "Parent Relationship": "Outer",
+                "Parallel Aware": false,
+                "Relation Name": "small",
+                "Alias": "s",
+                "Startup Cost": 0.0,
+                "Total Cost": 3.0,
+                "Plan Rows": 100,
+                "Actual Startup Time": 0.01,
+                "Actual Total Time": 5.0,
+                "Actual Rows": 100,
+                "Actual Loops": 3,
+                "Shared Hit Blocks": 500,
+                "Shared Read Blocks": 20,
+                "Temp Read Blocks": 0,
+                "Temp Written Blocks": 0
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  }
+}

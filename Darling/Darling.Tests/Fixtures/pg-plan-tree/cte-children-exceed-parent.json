@@ -1,0 +1,57 @@
+{
+  "Query Text": "WITH c AS MATERIALIZED (SELECT * FROM t WHERE x > $1) SELECT count(*) FROM c",
+  "Plan": {
+    "Node Type": "Aggregate",
+    "Strategy": "Plain",
+    "Startup Cost": 50.0,
+    "Total Cost": 50.1,
+    "Plan Rows": 1,
+    "Actual Startup Time": 12.0,
+    "Actual Total Time": 12.0,
+    "Actual Rows": 1,
+    "Actual Loops": 1,
+    "Shared Hit Blocks": 300,
+    "Shared Read Blocks": 0,
+    "Temp Read Blocks": 0,
+    "Temp Written Blocks": 0,
+    "Plans": [
+      {
+        "Node Type": "CTE Scan",
+        "Parent Relationship": "Outer",
+        "CTE Name": "c",
+        "Alias": "c",
+        "Startup Cost": 40.0,
+        "Total Cost": 49.0,
+        "Plan Rows": 200,
+        "Actual Startup Time": 10.0,
+        "Actual Total Time": 10.0,
+        "Actual Rows": 5000,
+        "Actual Loops": 1,
+        "Shared Hit Blocks": 0,
+        "Shared Read Blocks": 0,
+        "Temp Read Blocks": 20,
+        "Temp Written Blocks": 20,
+        "Plans": [
+          {
+            "Node Type": "Seq Scan",
+            "Parent Relationship": "InitPlan",
+            "Subplan Name": "CTE c",
+            "Relation Name": "t",
+            "Alias": "t",
+            "Startup Cost": 0.0,
+            "Total Cost": 40.0,
+            "Plan Rows": 200,
+            "Actual Startup Time": 0.02,
+            "Actual Total Time": 40.0,
+            "Actual Rows": 5000,
+            "Actual Loops": 1,
+            "Shared Hit Blocks": 300,
+            "Shared Read Blocks": 0,
+            "Temp Read Blocks": 0,
+            "Temp Written Blocks": 0
+          }
+        ]
+      }
+    ]
+  }
+}

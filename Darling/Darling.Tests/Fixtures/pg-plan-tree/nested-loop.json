@@ -1,0 +1,55 @@
+{
+  "Query Text": "SELECT * FROM orders o JOIN items i ON i.order_id = o.id WHERE o.region = $1",
+  "Plan": {
+    "Node Type": "Nested Loop",
+    "Join Type": "Inner",
+    "Startup Cost": 0.5,
+    "Total Cost": 480.0,
+    "Plan Rows": 10,
+    "Actual Startup Time": 0.1,
+    "Actual Total Time": 100.0,
+    "Actual Rows": 400,
+    "Actual Loops": 1,
+    "Shared Hit Blocks": 1000,
+    "Shared Read Blocks": 20,
+    "Temp Read Blocks": 0,
+    "Temp Written Blocks": 0,
+    "Plans": [
+      {
+        "Node Type": "Seq Scan",
+        "Parent Relationship": "Outer",
+        "Relation Name": "orders",
+        "Alias": "o",
+        "Startup Cost": 0.0,
+        "Total Cost": 120.0,
+        "Plan Rows": 40,
+        "Actual Startup Time": 0.05,
+        "Actual Total Time": 20.0,
+        "Actual Rows": 40,
+        "Actual Loops": 1,
+        "Shared Hit Blocks": 100,
+        "Shared Read Blocks": 5,
+        "Temp Read Blocks": 0,
+        "Temp Written Blocks": 0
+      },
+      {
+        "Node Type": "Index Scan",
+        "Parent Relationship": "Inner",
+        "Index Name": "ix_items_order_id",
+        "Relation Name": "items",
+        "Alias": "i",
+        "Startup Cost": 0.4,
+        "Total Cost": 8.5,
+        "Plan Rows": 1,
+        "Actual Startup Time": 0.5,
+        "Actual Total Time": 1.5,
+        "Actual Rows": 10,
+        "Actual Loops": 40,
+        "Shared Hit Blocks": 800,
+        "Shared Read Blocks": 15,
+        "Temp Read Blocks": 0,
+        "Temp Written Blocks": 0
+      }
+    ]
+  }
+}
