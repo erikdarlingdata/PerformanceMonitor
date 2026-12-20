@@ -50,6 +50,30 @@ namespace PerformanceMonitor.Darling.Service.Mcp;
 [McpServerToolType]
 public sealed class DarlingMcpPgPlanTools
 {
+    /// <summary>Web read registration for <c>compare_pg_plans</c> (#12275, #12340): the route, the handler and the catalog entry, kept here and
+    /// not in the shared lists. The hashes are hex prefixes of the plan_hash <c>get_pg_plans</c> lists, read over the plan capture's own
+    /// retention, so no window comes in. The Storage file <c>ComparePgPlansReadParams</c> declares the same parameter list.</summary>
+    internal sealed class ComparePgPlansRegistration : IReadToolRegistration
+    {
+        public ReadToolRegistration Read { get; } = new(
+            "compare_pg_plans",
+            (c, pg, an) => ComparePgPlans(
+                pg,
+                DarlingWebEndpoints.Str(c, "server") ?? DarlingWebEndpoints.Str(c, "server_name"),
+                DarlingWebEndpoints.Str(c, "query_id"),
+                DarlingWebEndpoints.Str(c, "plan_hash_a"),
+                DarlingWebEndpoints.Str(c, "plan_hash_b"),
+                cancellationToken: c.RequestAborted),
+            new(
+                DarlingWebEndpoints.CatData,
+                "Two captured PostgreSQL plans of one statement side by side, node by node: each node is the same, changed, added or removed, with the rows and time it moved by. plan_hash_a is the plan before and plan_hash_b the plan after, as hex prefixes of the hashes get_pg_plans lists.",
+                new[]
+                {
+                    DarlingWebEndpoints.PServer(), DarlingWebEndpoints.PText("query_id"),
+                    DarlingWebEndpoints.PText("plan_hash_a"), DarlingWebEndpoints.PText("plan_hash_b"),
+                }));
+    }
+
     [DarlingToolAccess(ToolAccess.Read)]
     [McpServerTool(Name = "get_pg_plans"), Description("Gets PostgreSQL execution plans captured by auto_explain, grouped by plan shape and ranked by total time. Returns the plan JSON ITSELF, not a reference. Plan redacted at collection (no statement text or literals). query_text is the statement behind queryid. queryid is a STRING: a 64-bit id a JSON number silently rounds. Window ends at as_of. Empty separates three causes: capture not configured, no statement crossed the duration threshold, or plans aged out of retention - read get_pg_plan_capture_readiness first. PostgreSQL-only; get_plan_xml covers SQL Server. <<GUIDE>> Gets execution plans captured from PostgreSQL by auto_explain, grouped by plan shape and ranked by total time. Returns the plan JSON ITSELF, not a reference to it. The plan is REDACTED at collection and that is not a limitation to work around: auto_explain emits the statement text and its filter literals verbatim, so the query text is dropped entirely and every literal inside the plan tree is replaced with a placeholder before the plan is ever stored, node types, relation names, costs, row estimates and the tree shape all survive intact, which is what a plan is read for. Each row carries query_text, the statement's normalized text from the hourly statement capture (a 400-character preview, query_text_truncated says it was cut, full_text: true returns it whole), null until that capture reaches the queryid and always null for queryid 0; join query_id to get_pg_top_queries for its call count and its timing. queryid is returned as a STRING because it is a signed 64-bit value spread over the whole int8 range: most ids exceed what a JSON number survives and a numeric wire form is silently rounded by any parser decoding numbers as IEEE-754 doubles, after which it matches nothing. When there are no plans this tool distinguishes three genuinely different causes rather than reporting one vague absence: capture is not configured on the server (with the specific missing precondition), capture is configured but this window's statements never crossed the duration threshold, or plans existed and aged out of retention. This is PostgreSQL-only and separate from get_plan_xml, which covers SQL Server. This is what bounds the page - read truncated to know whether the window held more shapes than were returned; it is observed by fetching one row past this cap, never inferred from a full page. The filter is applied in the store over EVERY capture in the window, not over the top-duration page, so a statement ranked far below the busiest shapes is still found - and an empty answer with this set genuinely means no plan for it was captured in the window.")]
     public static async Task<string> GetPgPlans(
