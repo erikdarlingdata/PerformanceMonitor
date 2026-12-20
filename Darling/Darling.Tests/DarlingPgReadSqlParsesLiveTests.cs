@@ -108,6 +108,8 @@ public sealed class DarlingPgReadSqlParsesLiveTests
            QueryFields leaves out anything listed here. Both whole queries ARE in the parse-checked population, so every fragment is
            verified where it is spliced. */
         "DarlingPgIndexUsageReader.WindowCtesSql",
+        /* #12055: the CASE expression that reads a queryid out of a stored Performance Insights sql_db_id, spliced into PgWaitInsightsSql (in the parse-checked population). Not a statement, and verified where it is spliced. */
+        "DarlingPgWaitSamplingReader.QueryIdFromDbIdSql",
         "DarlingPgIndexUsageReader.WindowJoinSql",
         "DarlingPgIndexUsageReader.StatsResetConditionSql",
         "DarlingPgIndexUsageReader.UnscannedConditionSql",
