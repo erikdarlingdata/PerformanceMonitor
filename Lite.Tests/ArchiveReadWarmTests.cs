@@ -138,10 +138,19 @@ public sealed class ArchiveReadWarmTests : IDisposable
         var release = new ManualResetEventSlim(false);
         var thread = new Thread(() =>
         {
-            using (_duckDb.AcquireWriteLock())
+            /* A timed ask: a holder that cannot get the lock ends (the test then fails on its wait for the hold) instead of waiting for ever.
+               The hold itself lasts until the test calls the returned action. */
+            try
             {
-                held.Set();
-                release.Wait(HangBackstop);
+                using (_duckDb.AcquireWriteLock(HangBackstop))
+                {
+                    held.Set();
+                    release.Wait(HangBackstop);
+                }
+            }
+            catch (TimeoutException)
+            {
+                /* The lock was not free within the backstop: the test sees no hold. */
             }
         })
         { IsBackground = true };
