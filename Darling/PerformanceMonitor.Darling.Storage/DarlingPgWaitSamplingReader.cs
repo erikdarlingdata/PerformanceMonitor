@@ -377,12 +377,43 @@ public static class DarlingPgWaitSamplingReader
     public const int TopWaitsPerStatement = 3;
 
     /// <summary>
+    /// #12055: whether <c>collect.pg_wait_insights</c> holds a row for this server in the window (start, end], the window <c>get_pg_wait_sampling</c> answers from Performance
+    /// Insights by. Performance Insights keys its rows by its own statement id, which is not a queryid, so those rows never join to a statement row: this only says they exist.
+    /// $1 server_id, $2 start, $3 end.
+    /// </summary>
+    public const string InsightsInWindowSql = """
+        SELECT EXISTS (
+            SELECT 1
+            FROM pg_wait_insights
+            WHERE server_id = $1
+            AND   collection_time > $2
+            AND   collection_time <= $3
+        )
+        """;
+
+    /// <summary>Runs <see cref="InsightsInWindowSql"/>.</summary>
+    public static async Task<bool> HasInsightsRowsAsync(
+        NpgsqlDataSource postgres, int serverId, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(postgres);
+
+        await using var command = postgres.CreateCommand(InsightsInWindowSql);
+        command.CommandTimeout = StorageCommandDeadlines.McpReadSeconds;
+        command.Parameters.AddWithValue(serverId);
+        command.Parameters.AddWithValue(DateTime.SpecifyKind(startUtc, DateTimeKind.Unspecified));
+        command.Parameters.AddWithValue(DateTime.SpecifyKind(endUtc, DateTimeKind.Unspecified));
+
+        return await command.ExecuteScalarAsync(cancellationToken) is true;
+    }
+
+    /// <summary>
     /// #12055: the sampler's answer for one page of statements. <see cref="Status"/> is the read's own state: <c>ok</c> (the store was read), <c>sampler_off</c> (it was
     /// read and no sampler has ever recorded on this server) or <c>unreadable</c> (the read failed). A statement absent from <see cref="ByQuery"/> was not seen in the window.
+    /// <see cref="InsightsRows"/> is whether Performance Insights holds rows for the window (null when that probe failed, which costs the line about it and never the sampler's rows).
     /// </summary>
     public sealed record StatementWaitsRead(
         string Status, string? Instrument, IReadOnlyDictionary<long, List<StatementWait>> ByQuery,
-        DateTime? CoveredFromUtc = null, bool PartialWindow = false)
+        DateTime? CoveredFromUtc = null, bool PartialWindow = false, bool? InsightsRows = null)
     {
         public static StatementWaitsRead Unreadable { get; } = new("unreadable", null, new Dictionary<long, List<StatementWait>>());
 
@@ -443,7 +474,19 @@ public static class DarlingPgWaitSamplingReader
                its retention begins, partway through it. The default cadence is used, not the server's own override. */
             var partial = firstReading != null
                 && firstReading.Value > startUtc.AddMinutes(CollectorScheduleDefaults.All["pg_wait_sampling"].FrequencyMinutes);
-            return new StatementWaitsRead(off ? "sampler_off" : "ok", instrument?.Instrument, byQuery, firstReading, partial);
+            /* #12055: a failed probe is null and never sinks the sampler's rows, which are already read. A cancelled one still cancels (the catch below). */
+            bool? insightsRows;
+            try
+            {
+                insightsRows = await HasInsightsRowsAsync(postgres, serverId, startUtc, endUtc, cancellationToken);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                logger?.LogWarning(ex, "Whether Performance Insights holds waits for the window could not be read");
+                insightsRows = null;
+            }
+
+            return new StatementWaitsRead(off ? "sampler_off" : "ok", instrument?.Instrument, byQuery, firstReading, partial, insightsRows);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {

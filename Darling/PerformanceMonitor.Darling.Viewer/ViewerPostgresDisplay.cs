@@ -975,6 +975,15 @@ internal static class PgDisplay
         }));
     }
 
+    /// <summary>
+    /// #12055: the one line under the statement grid when Performance Insights holds waits for the window (the web twin is the line under Top Query Shapes). It says the rows exist,
+    /// never that Performance Insights is on, and is null when the probe found none or failed.
+    /// </summary>
+    internal static string? InsightsNotJoinedNote(DarlingPgWaitSamplingReader.StatementWaitsRead? waits) =>
+        waits?.InsightsRows == true
+            ? "Performance Insights has waits for this window, by its own statement id, which does not match a Query ID. The Top Waits here are the sampler's."
+            : null;
+
     /// <summary>#12050: one row of the "By statement" grid, a statement fingerprint summed over the server's databases (the web twin is <c>group_by=fingerprint</c>).</summary>
     internal sealed class StatementFingerprintRow
     {
