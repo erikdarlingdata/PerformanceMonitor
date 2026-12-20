@@ -206,7 +206,7 @@ public sealed class PgWaitInsightsLiveTests
             await Ingestor(postgres, new StubRds(), pi, t0).IngestAsync(ServerId, ServerName, InstanceHost, cancellationToken: ct);
 
             Assert.Contains(RdsWaitInsightsIngestor.SqlDbIdDimension, Assert.Single(pi.Requests).GroupBy.Dimensions);
-            Assert.Equal(new[] { ("S-1", "-4219043572201840561"), ("S-2", "pi-2372568224") }, await DbIdsAsync(connection, ct));
+            Assert.Equal(new (string, string?)[] { ("S-1", "-4219043572201840561"), ("S-2", "pi-2372568224") }, await DbIdsAsync(connection, ct));
 
             /* A later answer without the dimension stores NULL, never an empty string or the id. */
             await DarlingMcpTestData.ExecAsync(connection, ct, "DELETE FROM collect.pg_wait_insights WHERE server_id = $1", ServerId);
