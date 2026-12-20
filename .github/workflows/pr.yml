@@ -1254,6 +1254,47 @@ jobs:
         shell: pwsh
         run: ./.github/scripts/run-script-tests.ps1 -ScriptTestsFile ci-class-lists/script-tests.txt -Shard ${{ matrix.shard }} -ShardCount 3
 
+  # #12290: the record sweep runs on ubuntu, so the POSIX branches and the POSIX-only checks of ci-record-test.py run in no job
+  # of the Windows matrix above. This job runs the tests whose script runs on Linux in a workflow, through the same runner, on
+  # the plan's own list: a plan that does not select one of them runs nothing and the job passes, saying so. The verdict
+  # reads its result like script-tests'.
+  script-tests-linux:
+    name: Script tests (Linux)
+    needs: plan
+    if: ${{ needs.plan.outputs.run == 'true' && needs.plan.outputs.script_tests == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Fetch the script tests list
+        uses: actions/download-artifact@v8
+        with:
+          name: ci-class-lists
+          path: ci-class-lists
+
+      - name: Pick the tests that run on Linux
+        id: pick
+        shell: bash
+        run: |
+          set -uo pipefail
+          linux_tests=(.github/scripts/tests/ci-record-test.py)
+          : > ci-class-lists/linux-script-tests.txt
+          for t in "${linux_tests[@]}"; do
+            grep -Fx -- "${t}" ci-class-lists/script-tests.txt >> ci-class-lists/linux-script-tests.txt || true
+          done
+          if [ -s ci-class-lists/linux-script-tests.txt ]; then
+            echo "run=true" >> "${GITHUB_OUTPUT}"
+          else
+            echo "run=false" >> "${GITHUB_OUTPUT}"
+            echo "The plan selects none of the script tests that run on Linux, so there is nothing to run here."
+          fi
+
+      - name: Run the script tests
+        if: ${{ steps.pick.outputs.run == 'true' }}
+        shell: pwsh
+        run: ./.github/scripts/run-script-tests.ps1 -ScriptTestsFile ci-class-lists/linux-script-tests.txt
+
   # The Darling export tool (Exporter/): restore in locked mode, build, and run its tests. It is a plain net10.0 console app,
   # so it runs on Linux, where Docker is available for the tests that start a real PostgreSQL (they skip themselves without
   # Docker). The verdict job folds the result into `CI result`, so this adds no required check of its own.
@@ -1618,7 +1659,7 @@ jobs:
   # Named "CI verdict", never "CI result": `CI result` is the commit status this job sets.
   verdict:
     name: CI verdict
-    needs: [plan, build-darling, build-lite, analyzers, restore-harness, test, script-tests, pg-old-targets, pinned-hours, exporter, compaction-repro]
+    needs: [plan, build-darling, build-lite, analyzers, restore-harness, test, script-tests, script-tests-linux, pg-old-targets, pinned-hours, exporter, compaction-repro]
     # A run that does not go and is not train-blocked has nothing to say, so skip the runner; a failed plan job still reports.
     # The scheduled re-dispatch and an hourly run that found its commit already covered plan nothing and say nothing (#7819).
     if: ${{ always() && github.event_name != 'schedule' && (needs.plan.result != 'success' || needs.plan.outputs.run == 'true' || needs.plan.outputs.outcome == 'train-blocked') }}
@@ -1656,6 +1697,7 @@ jobs:
           TEST_RESULT: ${{ needs.test.result }}
           PLAN_SCRIPT_TESTS: ${{ needs.plan.outputs.script_tests }}
           SCRIPT_TESTS_RESULT: ${{ needs.script-tests.result }}
+          SCRIPT_TESTS_LINUX_RESULT: ${{ needs.script-tests-linux.result }}
           PLAN_PG_OLD: ${{ needs.plan.outputs.pg_old_targets }}
           PG_OLD_RESULT: ${{ needs.pg-old-targets.result }}
           PLAN_PINNED: ${{ needs.plan.outputs.pinned }}
@@ -1720,6 +1762,8 @@ jobs:
             # a success, and any other run skips it.
             want_script_tests=skipped; [ "${PLAN_RUN}" = "true" ] && [ "${PLAN_SCRIPT_TESTS}" = "true" ] && want_script_tests=success
             [ "${SCRIPT_TESTS_RESULT}" = "${want_script_tests}" ] || { state=failure; failed="${failed} script-tests (${SCRIPT_TESTS_RESULT})"; }
+            # #12290: the Linux run of the script tests has the same `if`, so it must end as the Windows shards do.
+            [ "${SCRIPT_TESTS_LINUX_RESULT}" = "${want_script_tests}" ] || { state=failure; failed="${failed} script-tests-linux (${SCRIPT_TESTS_LINUX_RESULT})"; }
             want_pg=skipped;    [ "${PLAN_PG_OLD}" = "true" ] && [ "${PLAN_BUILD}" = "true" ] && want_pg=success
             [ "${PG_OLD_RESULT}" = "${want_pg}" ]   || { state=failure; failed="${failed} pg-old-targets (${PG_OLD_RESULT})"; }
             want_pinned=skipped; [ "${EVENT_NAME}" = "pull_request" ] && [ "${PLAN_PINNED}" = "true" ] && [ "${PLAN_BUILD}" = "true" ] && want_pinned=success
