@@ -461,7 +461,8 @@ public sealed class PgDiskUsageLiveTests
     /// <summary>
     /// #12186: a scratch server has only pg_default and pg_global, whose location is empty, so the collector's location arm never produced a key. This creates a real
     /// tablespace on a temp directory (the test user is the superuser initdb made, and the server runs as the same OS user) and asserts the item carries its location
-    /// and the built-in ones carry none. A server that cannot create the tablespace skips the test with that reason.
+    /// and the built-in ones carry none. A server that cannot create the tablespace skips the test with that reason. #12284: <c>DARLING_TEST_PG_TABLESPACE_DIR</c> names an empty directory
+    /// inside the server's own file system (the Linux legs make it inside the store container), which runs the test where the server is a container this process cannot write into.
     /// </summary>
     [Fact]
     public async Task TheTablespaceQuery_NamesTheLocationOfARealTablespace_AndNoneForTheBuiltInOnes()
@@ -477,21 +478,34 @@ public sealed class PgDiskUsageLiveTests
         await using var connection = new NpgsqlConnection(scratch.ConnectionString);
         await connection.OpenAsync(ct);
 
-        /* The directory sits beside the data directory: the server is surely on that volume, and a tablespace on another volume (a temp folder) was not sizeable on every host. */
-        var dataDirectory = (string)(await ScalarAsync(connection, "SELECT current_setting('data_directory')", ct))!;
-        var parent = Path.GetDirectoryName(dataDirectory.TrimEnd('/', '\\'));
-        Assert.SkipWhen(string.IsNullOrEmpty(parent), "The server's data directory has no parent this test can name, so it cannot make a tablespace directory for it.");
-        /* #12280: the parent can exist on the test host while the data directory is a path inside the server's container (the host's own /var/lib/postgresql, owned by another user), so the
-           data directory itself must be visible, and the parent writable, before this process makes a directory the server is told to use. */
-        Assert.SkipWhen(!Directory.Exists(dataDirectory), $"The server's data directory '{dataDirectory}' is not on this test process's file system (the server runs in a container or on another host), so it cannot make a tablespace directory for it.");
-        SkipUnlessThisProcessCanWriteTo(parent!, "the directory beside the server's data directory");
+        /* #12284: on the Linux legs the server runs in a container, so the workflow makes an empty directory inside it, owned by the server's OS user, and names its path in this variable. The path
+           is the server's, never this process's: nothing is made or deleted on this file system, and DROP TABLESPACE empties the directory for the next run. Without the variable the directory sits
+           beside the data directory, where this process can make it. */
+        var serverSideDirectory = Environment.GetEnvironmentVariable("DARLING_TEST_PG_TABLESPACE_DIR");
+        var useServerSideDirectory = !string.IsNullOrEmpty(serverSideDirectory);
+        string? parent = null;
+        if (!useServerSideDirectory)
+        {
+            /* The directory sits beside the data directory: the server is surely on that volume, and a tablespace on another volume (a temp folder) was not sizeable on every host. */
+            var dataDirectory = (string)(await ScalarAsync(connection, "SELECT current_setting('data_directory')", ct))!;
+            parent = Path.GetDirectoryName(dataDirectory.TrimEnd('/', '\\'));
+            Assert.SkipWhen(string.IsNullOrEmpty(parent), "The server's data directory has no parent this test can name, so it cannot make a tablespace directory for it.");
+            /* #12280: the parent can exist on the test host while the data directory is a path inside the server's container (the host's own /var/lib/postgresql, owned by another user), so the
+               data directory itself must be visible, and the parent writable, before this process makes a directory the server is told to use. */
+            Assert.SkipWhen(!Directory.Exists(dataDirectory), $"The server's data directory '{dataDirectory}' is not on this test process's file system (the server runs in a container or on another host), so it cannot make a tablespace directory for it.");
+            SkipUnlessThisProcessCanWriteTo(parent!, "the directory beside the server's data directory");
+        }
 
         /* A tablespace is cluster-wide: one a failed run left behind would break every later sizing read, so it goes first. */
         await DropTestTablespacesAsync(scratch.ConnectionString);
 
         var name = "pm12186_ts_" + Guid.NewGuid().ToString("N")[..8];
-        var directory = Path.Combine(parent!, name);
-        Directory.CreateDirectory(directory);
+        var directory = useServerSideDirectory ? serverSideDirectory! : Path.Combine(parent!, name);
+        if (!useServerSideDirectory)
+        {
+            Directory.CreateDirectory(directory);
+        }
+
         try
         {
             try
@@ -535,7 +549,10 @@ public sealed class PgDiskUsageLiveTests
         finally
         {
             await DropTestTablespacesAsync(scratch.ConnectionString);
-            Directory.Delete(directory, recursive: true);
+            if (!useServerSideDirectory)
+            {
+                Directory.Delete(directory, recursive: true);
+            }
         }
     }
 
