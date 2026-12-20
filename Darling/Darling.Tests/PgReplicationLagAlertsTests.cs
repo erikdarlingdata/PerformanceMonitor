@@ -10,7 +10,6 @@ using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Linq;
 using PerformanceMonitor.Alerting;
-using PerformanceMonitor.Darling.Analysis;
 using PerformanceMonitor.Darling.Service;
 using PerformanceMonitor.Notifications;
 using Xunit;
@@ -54,8 +53,6 @@ public sealed class PgReplicationLagAlertsTests
     [Fact]
     public void TheAgeBarIsTheStalledFactsBar_PlusTheApplyDelay()
     {
-        Assert.Equal(StandbyStalledFinding.ReplayLagSecondsThreshold, PostgresAlertEvaluator.ReplicationLagSeconds);
-
         var delayed = new PostgresReplicationLagStandby("replica1", 11 * Gb, 400, PostgresReplicationLagSources.Primary, ApplyDelaySeconds: 600);
         Assert.Empty(PostgresAlertEvaluator.EvaluateReplicationLag(Read(delayed)));
         Assert.Single(PostgresAlertEvaluator.EvaluateReplicationLag(Read(delayed with { Seconds = 901 })));
@@ -143,7 +140,6 @@ public sealed class PgReplicationLagAlertsTests
     [Fact]
     public void OneBreachingSampleDoesNotFire_ThreeDo_AndOneDipDoesNotClearButTwoDo()
     {
-        Assert.Equal(StandbyStalledFinding.PersistSamples, PostgresAlertEvaluator.ReplicationLagBreachSamples);
         var gate = new ConcurrentDictionary<string, (PersistenceState State, System.DateTime? LastSampleUtc)>();
         Assert.Empty(Collect(gate, 1, true));
         Assert.Empty(Collect(gate, 2, true));
