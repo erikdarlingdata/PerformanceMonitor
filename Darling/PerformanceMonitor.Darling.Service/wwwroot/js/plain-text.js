@@ -65,6 +65,7 @@ const PAGE_FOR_TOOLS = [
   ["the Overview tab", ["get_pg_cpu_utilization", "get_pg_extensions", "get_pg_host_stats"]],
   ["the Storage tab", ["get_pg_table_bloat", "get_pg_index_bloat", "get_pg_index_usage"]],
   ["the Configuration tab", ["get_pg_server_config", "get_pg_server_config_changes"]],
+  ["the Timeline tab", ["get_pg_server_trend", "get_pg_checkpoint_trend"]],
 ];
 const PAGE_FOR_TOOL = new Map(PAGE_FOR_TOOLS.flatMap(([page, tools]) => tools.map((t) => [t, page])));
 
