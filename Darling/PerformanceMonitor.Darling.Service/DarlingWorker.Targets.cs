@@ -2037,7 +2037,7 @@ public sealed partial class DarlingWorker
             await PostgresConnectionOpen.OpenAsync(connection, _logger, openClock, cancellationToken);
 
             var results = await Targets.HypotheticalIndexBatch.RunAsync(
-                connection, candidates, runtime.Target.PostgresMajorVersion, cancellationToken);
+                connection, candidates, runtime.Target.PostgresMajorVersion, cancellationToken: cancellationToken);
 
             _logger.LogInformation(
                 "[{Server}] test_hypothetical_indexes: {Checked} checked, {NotUsed} not used, {Other} other of {Count}",

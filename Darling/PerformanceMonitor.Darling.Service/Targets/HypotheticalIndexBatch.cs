@@ -84,8 +84,8 @@ public static class HypotheticalIndexBatch
         NpgsqlConnection connection,
         IReadOnlyList<CandidateInput> candidates,
         int postgresMajorVersion,
-        CancellationToken cancellationToken = default,
-        TimeProvider? clock = null)
+        TimeProvider? clock = null,
+        CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(connection);
         ArgumentNullException.ThrowIfNull(candidates);
