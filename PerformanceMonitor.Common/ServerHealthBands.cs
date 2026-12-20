@@ -3852,7 +3852,7 @@ namespace PerformanceMonitor.Common
                 return string.Format(
                     CultureInfo.InvariantCulture,
                     "Stored 0 rows across {0:N0} runs, and the newest run never asked its source (last_note says why), "
-                    + "so this is not a collector that read and found nothing.",
+                    + "so the newest run is not one that read and found nothing.",
                     totalRuns);
             }
 

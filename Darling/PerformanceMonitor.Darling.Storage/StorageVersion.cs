@@ -9,12 +9,13 @@
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// The latest schema version this build knows — always the highest version in
-/// <see cref="PgMigrations.Scripts"/> (pinned by test). The service applies pending versioned
+/// The highest rung id this build knows — always the highest version in
+/// <see cref="PgMigrations.Scripts"/> (pinned by test). From V376 on a rung id is a unique id and rungs land in any order, so "a store at this id" no longer
+/// says every rung ran: the checks compare the SET of applied ids with the ladder (#12180). The service applies pending versioned
 /// SQL migrations on startup (headless plan: "plain versioned SQL scripts the service applies
 /// on startup"); a store at this version is fully migrated.
 /// </summary>
 public static class StorageVersion
 {
-    public const int SchemaVersion = PgHostStatsTable.Version;
+    public const int SchemaVersion = PgStoreVersionsFunction.Version;
 }

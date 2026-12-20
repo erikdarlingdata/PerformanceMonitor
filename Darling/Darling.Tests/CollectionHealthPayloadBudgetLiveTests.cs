@@ -7,6 +7,7 @@
  */
 
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using System.Text;
 using System.Text.Json;
@@ -33,6 +34,23 @@ public sealed class CollectionHealthPayloadBudgetLiveTests
 {
     private const string ServerName = "darling-collection-health-budget-e2e";
     private static readonly int ServerId = ServerIdHelper.GetDeterministicHashCode(ServerName);
+
+    /// <summary>#12167: how many collectors write a did-not-look note today (the AWS API collectors on a host that is not an RDS endpoint).</summary>
+    private const int DidNotLookCollectors = 7;
+
+    /// <summary>#12167: how many of those also hold an older failed run and an older denied run: pg_log_events throws on a missing log-hash key before it checks the host, and pg_deadlocks and pg_plan_capture run their file-read route on any connect where the Aurora probe fails, so they can also be denied before the grant is made.</summary>
+    private const int DidNotLookCollectorsWithAFailedRun = 3;
+
+    /// <summary>The text of the older failed run on a mixed row.</summary>
+    private const string FailedRunText = "Login failed for user 'darling_monitor'.";
+
+    /// <summary>The text of the older denied run on a mixed row: a PostgreSQL permission sentence, because the three mixed rows stand in for PostgreSQL collectors. The failed run is newer, so this text stays out of the reply.</summary>
+    private const string DeniedRunText = "permission denied for function pg_read_file";
+
+    /// <summary>A did-not-look note about as long as the longest one a collector writes, built from the shared words so the gate that reads it matches.</summary>
+    private static readonly string DidNotLookNote =
+        "this target is not the kind of host this collector reads from, so no request was made to its source and no capture was attempted - "
+        + CollectorHealthClassifier.DidNotLookNoteWords;
 
     private static string? ConnectionString => Environment.GetEnvironmentVariable("DARLING_TEST_PG");
 
@@ -237,9 +255,11 @@ public sealed class CollectionHealthPayloadBudgetLiveTests
 
     /// <summary>
     /// #5748, Darling's twin of Lite's <c>McpReadToolBudgetTests.CollectionHealthWorstCaseAnswersUnder75PercentOfTheBudget</c>:
-    /// every SQL Server collector has mixed SUCCESS and ERROR runs, so no row can compact and every one is a partial_detail
-    /// row. That is the worst case, and each collector added moves it up by one row. A partial row leaves out every key
-    /// whose value is null, false or 0, so the answer stays at or under 75% of the default budget (24,576 B).
+    /// every SQL Server collector needs a look, so no row compacts and every one is a partial_detail row: the worst case for the
+    /// number of non-compact rows, and each collector added moves it up by one row. Three rows also hold an older failed run and an
+    /// older denied run, and they stand in for PostgreSQL collectors. A partial row leaves out every key whose value is null, false
+    /// or 0, so the answer stays at or under 75% of the default budget (24,576 B). The fixture does not widen a row further: a long
+    /// error text, a recovered note, or a denial on the other rows is not seeded here.
     /// </summary>
     [Fact]
     public async Task WorstCase_EveryCollectorNeedsALook_AnswersUnder75PercentOfTheBudget()
@@ -265,12 +285,22 @@ public sealed class CollectionHealthPayloadBudgetLiveTests
                 .Select(d => d.Name)
                 .ToArray();
 
-            foreach (var name in sqlServerCollectors)
+            /* #12167: seven rows are did-not-look collectors, on the longest names. Their newest run is a SUCCESS that stored nothing and
+               carries the note, so each of those rows holds last_note, note_count and a zero-row finding. The first three, the longest
+               names, keep a failed run and a denied run under that newest run. */
+            var byNameLength = sqlServerCollectors.OrderByDescending(n => n.Length).ThenBy(n => n, StringComparer.Ordinal).ToArray();
+            for (var rank = 0; rank < byNameLength.Length; rank++)
             {
+                var name = byNameLength[rank];
+                var didNotLook = rank < DidNotLookCollectors;
+                var canFail = !didNotLook || rank < DidNotLookCollectorsWithAFailedRun;
                 for (var s = 0; s < 10; s++)
                 {
-                    await InsertLogRowAsync(connection, name, now.AddMinutes(-5 * s), s % 6 == 0 ? "ERROR" : "SUCCESS", 100 + s,
-                        s % 6 == 0 ? null : 50 + s, s % 6 == 0 ? "Login failed for user 'darling_monitor'." : null, ct);
+                    var failed = canFail && s % 6 == 0 && !(didNotLook && s == 0);
+                    var denied = didNotLook && canFail && s == 7;
+                    await InsertLogRowAsync(connection, name, now.AddMinutes(-5 * s), failed ? "ERROR" : denied ? "PERMISSIONS" : "SUCCESS", 100 + s,
+                        failed || denied ? null : didNotLook ? 0 : 50 + s,
+                        failed ? FailedRunText : denied ? DeniedRunText : didNotLook ? DidNotLookNote : null, ct);
                 }
             }
 
@@ -279,8 +309,286 @@ public sealed class CollectionHealthPayloadBudgetLiveTests
             var breakdown = CollectionHealthBreakdown(json);
             _output.WriteLine(breakdown);
 
+            /* The fixture only measures the did-not-look rows if the read carried their notes. */
+            using var worstCaseDoc = JsonDocument.Parse(json);
+            var notedRows = worstCaseDoc.RootElement.GetProperty("collectors").EnumerateArray()
+                .Count(r => r.TryGetProperty("last_note", out var lastNote) && lastNote.GetString() == DidNotLookNote);
+            Assert.True(notedRows == DidNotLookCollectors, $"{DidNotLookCollectors} rows should carry the did-not-look note, {notedRows} do.");
+
+            /* The rows with a failed run are mixed: each also reports its errors and its last denied run. */
+            var mixedRows = worstCaseDoc.RootElement.GetProperty("collectors").EnumerateArray()
+                .Where(r => r.TryGetProperty("last_note", out var lastNote) && lastNote.GetString() == DidNotLookNote
+                    && r.TryGetProperty("errors", out var errors) && errors.GetInt64() > 0)
+                .ToArray();
+            Assert.True(mixedRows.Length == DidNotLookCollectorsWithAFailedRun, $"{DidNotLookCollectorsWithAFailedRun} rows should carry the note and errors, {mixedRows.Length} do.");
+            var deniedMixedRows = mixedRows.Count(r => r.TryGetProperty("last_denied_at", out _));
+            Assert.True(deniedMixedRows == DidNotLookCollectorsWithAFailedRun, $"{DidNotLookCollectorsWithAFailedRun} mixed rows should carry last_denied_at, {deniedMixedRows} do.");
+
             Assert.True(bytes <= McpResponseBudget.DefaultBytes * 3 / 4,
                 $"get_collection_health's worst case answered {bytes:N0} B, over 75% of the {McpResponseBudget.DefaultBytes:N0} B budget (#5748). {breakdown}");
+
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(cs!, bodySucceeded, async (cleanup, cleanupCt) => await DeleteRowsAsync(cleanup, cleanupCt));
+        }
+    }
+
+    /// <summary>#12204: a made-up error text longer than the 500-character preview, so a failing row is as wide as a partial row gets.</summary>
+    private static readonly string LongFailedRunText = string.Concat(Enumerable.Repeat("a made up failure sentence with plain words ", 14));
+
+    /// <summary>
+    /// #12204: every SQL Server collector, by need. The collector that sorts first is healthy and compacts. The collector that sorts last and
+    /// every other collector but four hold failing runs with <paramref name="failedText"/> (three of them also a denied run, and all of them a
+    /// did-not-look note on the seven longest names), and those four only carry the did-not-look note. Returns the names of each group.
+    /// </summary>
+    private static async Task<(HashSet<string> Failing, HashSet<string> NeedsLook, HashSet<string> Healthy)> SeedByNeedAsync(
+        NpgsqlConnection connection, string failedText, DateTime now, System.Threading.CancellationToken ct)
+    {
+        var ordered = CollectorCatalog.All
+            .Where(d => d.TargetEngine == CollectorTargetEngine.SqlServer)
+            .Select(d => d.Name)
+            .OrderBy(n => n, StringComparer.Ordinal)
+            .ToArray();
+        var healthy = ordered[0];
+        var failingLast = ordered[^1];
+        var others = ordered.Skip(1).SkipLast(1).OrderByDescending(n => n.Length).ThenBy(n => n, StringComparer.Ordinal).ToArray();
+
+        var failing = new HashSet<string>(StringComparer.Ordinal) { failingLast };
+        var needsLook = new HashSet<string>(StringComparer.Ordinal);
+        for (var rank = 0; rank < others.Length; rank++)
+        {
+            var didNotLook = rank < DidNotLookCollectors;
+            var canFail = !didNotLook || rank < DidNotLookCollectorsWithAFailedRun;
+            (canFail ? failing : needsLook).Add(others[rank]);
+            await SeedRunsAsync(connection, others[rank], didNotLook, canFail, failedText, now, ct);
+        }
+
+        await SeedRunsAsync(connection, failingLast, didNotLook: false, canFail: true, failedText, now, ct);
+        for (var i = 0; i < 6; i++)
+            await InsertLogRowAsync(connection, healthy, now.AddHours(-i * 24 - 1), "SUCCESS", 100 + i * 15, 50 + i * 5, null, ct);
+
+        return (failing, needsLook, new HashSet<string>(StringComparer.Ordinal) { healthy });
+    }
+
+    /// <summary>The worst-case seed of one collector (#5748, #12167): ten runs five minutes apart, an ERROR run on the first and the seventh unless the collector only did not look.</summary>
+    private static async Task SeedRunsAsync(
+        NpgsqlConnection connection, string name, bool didNotLook, bool canFail, string failedText, DateTime now, System.Threading.CancellationToken ct)
+    {
+        for (var s = 0; s < 10; s++)
+        {
+            var failed = canFail && s % 6 == 0 && !(didNotLook && s == 0);
+            var denied = didNotLook && canFail && s == 7;
+            await InsertLogRowAsync(connection, name, now.AddMinutes(-5 * s), failed ? "ERROR" : denied ? "PERMISSIONS" : "SUCCESS", 100 + s,
+                failed || denied ? null : didNotLook ? 0 : 50 + s,
+                failed ? failedText : denied ? DeniedRunText : didNotLook ? DidNotLookNote : null, ct);
+        }
+    }
+
+    /// <summary>
+    /// #12204: a reply over the budget keeps the rows that need a look and names the rows it leaves off. Every collector but one holds failing
+    /// runs with a long error text, so the reply is over 32,768 B and is cut. The collector that sorts first is healthy and the one that sorts
+    /// last is failing. The reply stays inside the budget, says it was cut, counts and names every row once, and leaves a healthy row off before
+    /// any row that needs a look.
+    /// </summary>
+    [Fact]
+    public async Task OverBudget_KeepsTheRowsThatNeedALook_AndNamesTheRowsLeftOff()
+    {
+        var cs = ConnectionString;
+        Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to run the live get_collection_health budget test.");
+        var ct = TestContext.Current.CancellationToken;
+
+        using var connection = new NpgsqlConnection(cs);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        await DeleteRowsAsync(connection, ct);
+
+        await using var postgres = NpgsqlDataSource.Create(cs!);
+        var bodySucceeded = false;
+        try
+        {
+            await RegisterServerAsync(connection, ct);
+            var now = DateTime.SpecifyKind(DateTime.UtcNow, DateTimeKind.Unspecified);
+            var (failing, needsLook, healthy) = await SeedByNeedAsync(connection, LongFailedRunText, now, ct);
+
+            var json = await DarlingMcpDataTools.GetCollectionHealth(postgres, ServerName);
+            var bytes = Encoding.UTF8.GetByteCount(json);
+            _output.WriteLine($"over-budget get_collection_health: {bytes:N0} bytes, budget {McpResponseBudget.DefaultBytes:N0}.");
+            Assert.True(bytes <= McpResponseBudget.DefaultBytes, $"a cut reply is {bytes:N0} bytes, over the {McpResponseBudget.DefaultBytes:N0}-byte budget.");
+
+            using var doc = JsonDocument.Parse(json);
+            var root = doc.RootElement;
+            Assert.True(root.GetProperty("truncated").GetBoolean(), "the seeded store is over the budget, so the reply must say it was cut.");
+
+            var kept = root.GetProperty("collectors").EnumerateArray().Select(r => r.GetProperty("collector").GetString()!).ToArray();
+            var omitted = root.GetProperty("collectors_omitted").EnumerateArray().Select(n => n.GetString()!).ToArray();
+            _output.WriteLine($"kept {kept.Length}, left off {omitted.Length}, total {root.GetProperty("collectors_total").GetInt32()}.");
+
+            Assert.NotEmpty(omitted);
+            Assert.Equal(kept.Length, root.GetProperty("collectors_returned").GetInt32());
+            Assert.Equal(root.GetProperty("collectors_total").GetInt32(), root.GetProperty("collectors_returned").GetInt32() + omitted.Length);
+            Assert.Equal(failing.Count + needsLook.Count + healthy.Count, kept.Length + omitted.Length);
+            Assert.Empty(kept.Intersect(omitted, StringComparer.Ordinal));
+            Assert.Equal(omitted.Length, omitted.Distinct(StringComparer.Ordinal).Count());
+            Assert.Equal(JsonValueKind.String, root.GetProperty("size_note").ValueKind);
+
+            /* The healthy row that sorts first goes before every row that needs a look. A row with a failing run is left off only once every row
+               that does not fail is gone, and a row that needs a look only once every healthy row is gone. */
+            Assert.Contains(healthy.Single(), omitted);
+            Assert.DoesNotContain(kept, n => healthy.Contains(n));
+            Assert.True(!omitted.Any(failing.Contains) || kept.All(failing.Contains),
+                "a row with a failing run is left off while a row that does not fail is kept.");
+            Assert.True(!omitted.Any(needsLook.Contains) || !kept.Any(healthy.Contains),
+                "a row that needs a look is left off while a healthy row is kept.");
+
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(cs!, bodySucceeded, async (cleanup, cleanupCt) => await DeleteRowsAsync(cleanup, cleanupCt));
+        }
+    }
+
+    /// <summary>
+    /// #12204: a full_detail reply is over the budget on any store this width, and its cut uses the same need, read from each row's state: the
+    /// rows that need a look stay and only healthy rows are left off, though they sort first and last and the rows that need a look sort in between.
+    /// </summary>
+    [Fact]
+    public async Task OverBudgetFullDetail_LeavesOffOnlyHealthyRows_AndNamesThem()
+    {
+        var cs = ConnectionString;
+        Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to run the live get_collection_health budget test.");
+        var ct = TestContext.Current.CancellationToken;
+
+        using var connection = new NpgsqlConnection(cs);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        await DeleteRowsAsync(connection, ct);
+
+        await using var postgres = NpgsqlDataSource.Create(cs!);
+        var bodySucceeded = false;
+        try
+        {
+            await RegisterServerAsync(connection, ct);
+            var now = DateTime.SpecifyKind(DateTime.UtcNow, DateTimeKind.Unspecified);
+            var sqlServerCollectors = CollectorCatalog.All
+                .Where(d => d.TargetEngine == CollectorTargetEngine.SqlServer)
+                .Select(d => d.Name)
+                .ToArray();
+
+            /* Four collectors that need a look and that sort in the middle and late: a failing band, a denial a later success did not clear,
+               a missing session and a zero-row snapshot that is not an event collector. Every other collector is healthy and compacts. */
+            var needsLook = new[] { "wait_stats", "query_store_health", "plan_cache_stats", "database_scoped_config" };
+            Assert.All(needsLook, name => Assert.Contains(name, sqlServerCollectors));
+            foreach (var name in sqlServerCollectors)
+            {
+                switch (name)
+                {
+                    case "wait_stats":
+                        for (var i = 0; i < 5; i++)
+                            await InsertLogRowAsync(connection, name, now.AddHours(-i * 6), "ERROR", 120, null, FailedRunText, ct);
+                        break;
+
+                    case "query_store_health":
+                        await InsertLogRowAsync(connection, name, now.AddDays(-6), "PERMISSIONS", 50, null, DeniedRunText, ct);
+                        for (var i = 0; i < 4; i++)
+                            await InsertLogRowAsync(connection, name, now.AddHours(-i * 12), "SUCCESS", 60, 12, null, ct);
+                        break;
+
+                    case "plan_cache_stats":
+                        for (var i = 0; i < 2; i++)
+                            await InsertLogRowAsync(connection, name, now.AddDays(-1).AddHours(-i), "SESSION_MISSING", 40, null, null, ct);
+                        for (var i = 0; i < 6; i++)
+                            await InsertLogRowAsync(connection, name, now.AddHours(-i * 24 - 1), "SUCCESS", 100 + i * 15, 50 + i * 5, null, ct);
+                        break;
+
+                    case "database_scoped_config":
+                        for (var i = 0; i < 8; i++)
+                            await InsertLogRowAsync(connection, name, now.AddHours(-i * 18), "SUCCESS", 30, 0, null, ct);
+                        break;
+
+                    default:
+                        for (var i = 0; i < 6; i++)
+                            await InsertLogRowAsync(connection, name, now.AddHours(-i * 24 - 1), "SUCCESS", 100 + i * 15, 50 + i * 5, null, ct);
+                        break;
+                }
+            }
+
+            var json = await DarlingMcpDataTools.GetCollectionHealth(postgres, ServerName, full_detail: true);
+            var bytes = Encoding.UTF8.GetByteCount(json);
+            _output.WriteLine($"over-budget full_detail get_collection_health: {bytes:N0} bytes, budget {McpResponseBudget.DefaultBytes:N0}.");
+            Assert.True(bytes <= McpResponseBudget.DefaultBytes, $"a cut reply is {bytes:N0} bytes, over the {McpResponseBudget.DefaultBytes:N0}-byte budget.");
+
+            using var doc = JsonDocument.Parse(json);
+            var root = doc.RootElement;
+            Assert.True(root.GetProperty("truncated").GetBoolean(), "full_detail on this store is over the budget, so the reply must say it was cut.");
+            var kept = root.GetProperty("collectors").EnumerateArray().Select(r => r.GetProperty("collector").GetString()!).ToArray();
+            var omitted = root.GetProperty("collectors_omitted").EnumerateArray().Select(n => n.GetString()!).ToArray();
+
+            Assert.NotEmpty(omitted);
+            Assert.Equal(kept.Length, root.GetProperty("collectors_returned").GetInt32());
+            Assert.Equal(sqlServerCollectors.Length, kept.Length + omitted.Length);
+            Assert.Empty(kept.Intersect(omitted, StringComparer.Ordinal));
+            Assert.All(needsLook, name => Assert.Contains(name, kept));
+            Assert.Empty(omitted.Intersect(needsLook, StringComparer.Ordinal));
+
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(cs!, bodySucceeded, async (cleanup, cleanupCt) => await DeleteRowsAsync(cleanup, cleanupCt));
+        }
+    }
+
+    /// <summary>
+    /// #12204: a reply that fits carries no <c>collectors_omitted</c>, says it was not cut, and lists its rows in collector-name order, the
+    /// order the store reads them in, with the healthy row that sorts first in its place at the head.
+    /// </summary>
+    [Fact]
+    public async Task AReplyThatFits_HasNoOmittedNames_AndKeepsNameOrder()
+    {
+        var cs = ConnectionString;
+        Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to run the live get_collection_health budget test.");
+        var ct = TestContext.Current.CancellationToken;
+
+        using var connection = new NpgsqlConnection(cs);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        await DeleteRowsAsync(connection, ct);
+
+        await using var postgres = NpgsqlDataSource.Create(cs!);
+        var bodySucceeded = false;
+        try
+        {
+            await RegisterServerAsync(connection, ct);
+            var now = DateTime.SpecifyKind(DateTime.UtcNow, DateTimeKind.Unspecified);
+            var (failing, needsLook, healthy) = await SeedByNeedAsync(connection, FailedRunText, now, ct);
+            var names = failing.Concat(needsLook).Concat(healthy).ToArray();
+
+            /* The store's own collector-name order, from the same database the read orders in. */
+            var storeOrder = new List<string>();
+            using (var order = new NpgsqlCommand("SELECT n FROM unnest($1::text[]) AS t(n) ORDER BY n", connection))
+            {
+                order.Parameters.AddWithValue(names);
+                using var reader = await order.ExecuteReaderAsync(ct);
+                while (await reader.ReadAsync(ct))
+                    storeOrder.Add(reader.GetString(0));
+            }
+
+            var json = await DarlingMcpDataTools.GetCollectionHealth(postgres, ServerName);
+            Assert.True(Encoding.UTF8.GetByteCount(json) <= McpResponseBudget.DefaultBytes);
+
+            using var doc = JsonDocument.Parse(json);
+            var root = doc.RootElement;
+            Assert.False(root.GetProperty("truncated").GetBoolean());
+            Assert.False(root.TryGetProperty("collectors_omitted", out _), "a reply that fits names no rows left off.");
+            Assert.Equal(root.GetProperty("collectors_total").GetInt32(), root.GetProperty("collectors_returned").GetInt32());
+
+            var rows = root.GetProperty("collectors").EnumerateArray().ToArray();
+            Assert.Equal(storeOrder.ToArray(), rows.Select(r => r.GetProperty("collector").GetString()!).ToArray());
+            Assert.True(rows.Single(r => healthy.Contains(r.GetProperty("collector").GetString()!)).TryGetProperty("compact", out _),
+                "the seeded healthy collector compacts, so it is a row of the healthy group.");
 
             bodySucceeded = true;
         }
