@@ -142,6 +142,24 @@ public sealed class BlockChainWebTests
         Assert.Equal("—", r.GetProperty("cellText").GetString());
     }
 
+    /// <summary>#12309: two Blocking Chains rows of one capture each keep their own panel and button state.</summary>
+    [Fact]
+    public void TwoPostgresRowsOfOneCapture_OpenAndCloseOnTheirOwn()
+    {
+        var r = Run("pgtwo");
+        int[] Shapes(string k) => r.GetProperty(k).EnumerateArray().Skip(2).Select(n => n.GetInt32()).ToArray();
+        string[] Labels(string k) => r.GetProperty(k).EnumerateArray().Take(2).Select(n => n.GetString()).ToArray();
+
+        Assert.Equal(new[] { "Hide blocking tree", "Blocking tree" }, Labels("afterOpenA"));
+        Assert.True(Shapes("afterOpenA")[0] > 0);
+        Assert.Equal(0, Shapes("afterOpenA")[1]);
+        Assert.Equal(new[] { "Hide blocking tree", "Hide blocking tree" }, Labels("afterOpenB"));
+        Assert.All(Shapes("afterOpenB"), n => Assert.True(n > 0));
+        Assert.Equal(new[] { "Hide blocking tree", "Blocking tree" }, Labels("afterCloseB"));
+        Assert.True(Shapes("afterCloseB")[0] > 0);
+        Assert.Equal(0, Shapes("afterCloseB")[1]);
+    }
+
     /// <summary>#12276: the PostgreSQL blocking tree. One keyed <c>get_pg_blocking_tree</c> read on the click, one list per root, a lock cycle drawn as
     /// a node that lists its members with the session queued behind it under it, and the collected statement drawn as text.</summary>
     [Fact]

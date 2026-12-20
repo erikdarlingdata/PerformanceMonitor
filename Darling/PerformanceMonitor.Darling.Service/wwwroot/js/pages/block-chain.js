@@ -248,12 +248,13 @@ export function blockChainCell(server, row) {
   }, { show: "Block chain", hide: "Hide block chain", title: "Show the lead blocker and the sessions it blocks, for this report" });
 }
 
-/** #12276: the Blocking tree cell of one PostgreSQL Blocking Chains row, keyed on the capture the row came from. `tool` is the read
+/** #12276: the Blocking tree cell of one PostgreSQL Blocking Chains row, keyed on the capture and root the row came from. `tool` is the read
  *  that rebuilds the trees (get_pg_blocking_tree), named by the tab that offers the action so the tab's registry lists it. A row with no
  *  capture time has nothing to key the read on, so it is a dash. */
 export function pgBlockingTreeCell(server, row, tool) {
   if (!row || row.captured_at == null || row.captured_at === "") return document.createTextNode("—");
-  const entry = entryFor(["pg", server, row.captured_at].join("|"));
+  /* One chain row per root per capture: the root pid keeps rows of one capture from sharing a panel and an open flag (#12309). */
+  const entry = entryFor(["pg", server, row.captured_at, row.root_pid == null ? "" : row.root_pid].join("|"));
   return actionCell(entry, {
     loading: "Reading the blocking tree…",
     tool,

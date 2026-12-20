@@ -53,6 +53,21 @@ public sealed class PgBlockingTreeBuilderTests
     }
 
     [Fact]
+    public void TwoChainedCycles_DrawTheUpstreamOneFirst_AndTheDownstreamOneHangsUnderIt()
+    {
+        /* 5 and 6 block each other and 5 also blocks 1, which is in a second cycle with 2. The second cycle holds the lowest pid, so a plain
+           pid order would draw it as a root of its own and hide that it is queued behind the first. */
+        var tree = Build(new[] { Pair(5, 6), Pair(6, 5), Pair(1, 2), Pair(2, 1), Pair(1, 5) });
+
+        var upstream = Assert.Single(tree.Roots);
+        Assert.Equal(CycleKind, upstream.Kind);
+        Assert.Equal(new[] { 5, 6 }, Pids(upstream.Members));
+        var downstream = Assert.Single(upstream.Children);
+        Assert.Equal(CycleKind, downstream.Kind);
+        Assert.Equal(new[] { 1, 2 }, Pids(downstream.Members));
+    }
+
+    [Fact]
     public void AChainPastTheDepthLimit_IsCut_AndSaysSo()
     {
         var pairs = Enumerable.Range(1, DepthLimit + 3).Select(i => Pair(i + 1, i)).ToArray();
