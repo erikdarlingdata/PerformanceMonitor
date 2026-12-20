@@ -1116,6 +1116,32 @@ FROM generate_series(1, {SeededHours}) AS g"), ct));
     }
 
     /// <summary>
+    /// #12215: a stamped server whose only raw rows are in the open hour has no closed hour its repair could rebuild either, so its repair ends the same way and no hour changes.
+    /// </summary>
+    [Fact]
+    public async Task AStampedServerWithRawRowsOnlyInTheOpenHour_EndsItsRepair_AndNoHourChanges()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(BaseConnectionString), SkipText);
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct, emptyStore: true);
+        await using var store = await OpenStoreAsync(scratch, ct);
+        await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
+        await SeedHoursBuiltUnderNullAsync(store, postgres, ct);
+        await StampStoredTextAsync(postgres, ct);
+        await ExecAsync(store, FormattableString.Invariant($"DELETE FROM collect.pg_statement_stats WHERE server_id = 1 AND collection_time < '{Ceiling:yyyy-MM-dd HH:mm:ss}'"), ct);
+        Assert.Equal(1, await CountAsync(store, "SELECT count(*) FROM collect.pg_statement_stats WHERE server_id = 1", ct));
+        var before = await RollupRowsAsync(store, ct);
+
+        var tick = await PgStatementFingerprintHourlyBuilder.RunTickAsync(postgres, Now, NullLogger.Instance, Cut(), ct);
+
+        Assert.Equal(1, await StateKeyCountAsync(store, PgStatementText.RollupRepairedStateKey, ct));
+        Assert.Equal(0, await StateKeyCountAsync(store, PgStatementText.RollupRepairCursorStateKey, ct));
+        Assert.Equal(0, tick.Repaired);
+        Assert.Equal(0, tick.RepairLeft);
+        Assert.Equal(before, await RollupRowsAsync(store, ct));
+    }
+
+    /// <summary>
     /// #12215: a repair that ended under the server's lock leaves no cursor. The end waits while another builder holds the lock, and a batch of another builder that starts after the end
     /// (it read its server list before) commits its rows and writes no cursor beside the repaired key.
     /// </summary>
