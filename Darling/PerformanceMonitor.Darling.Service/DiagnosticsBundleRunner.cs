@@ -45,6 +45,15 @@ FROM config_monitored_servers
 WHERE aws_role_arn IS NOT NULL OR aws_external_id IS NOT NULL";
 
     /// <summary>
+    /// The registry's Azure resource ids (#12299, store version 390), for the name set: an id set through the web or MCP lives only in the
+    /// store. A store older than 390 has no such column; that read adds nothing instead of refusing the bundle.
+    /// </summary>
+    internal const string RegistryAzureSql = @"
+SELECT azure_resource_id
+FROM config_monitored_servers
+WHERE azure_resource_id IS NOT NULL";
+
+    /// <summary>
     /// The registry's list of databases that get Extended Events sessions (#7639, store version 247), for the name set: a list set
     /// through the Viewer or MCP lives only in the store, like <c>excluded_databases</c>. A store older than 247 has no such column;
     /// that read adds nothing instead of refusing the bundle.
@@ -394,6 +403,7 @@ SELECT to_regclass('collect.store_statement_history') IS NOT NULL AND to_regclas
     internal sealed record NameSourceSql(
         string Registry = RegistryNamesSql,
         string RegistryAws = RegistryAwsSql,
+        string RegistryAzure = RegistryAzureSql,
         string RegistryReplica = RegistryReplicaSql,
         string RegistryXeSessionDatabases = RegistryXeSessionDatabasesSql,
         string Servers = CollectServersSql,
@@ -442,6 +452,14 @@ SELECT to_regclass('collect.store_statement_history') IS NOT NULL AND to_regclas
         }, ct, missingColumnIsEmpty: true))
         {
             failedNameSource ??= "config_monitored_servers (aws role)";
+        }
+
+        if (!await TryReadAsync(postgres, sql.RegistryAzure, reader =>
+        {
+            DiagnosticsBundle.SeedAzureResourceId(aliaser, reader.IsDBNull(0) ? null : reader.GetString(0));
+        }, ct, missingColumnIsEmpty: true))
+        {
+            failedNameSource ??= "config_monitored_servers (azure resource id)";
         }
 
         if (!await TryReadAsync(postgres, sql.RegistryReplica, reader =>

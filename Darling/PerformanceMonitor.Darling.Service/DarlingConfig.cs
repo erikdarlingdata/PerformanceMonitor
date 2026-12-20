@@ -83,6 +83,21 @@ public sealed class DarlingConfig
     public List<string> AllowedAwsRoles { get; set; } = new();
 
     /// <summary>
+    /// Azure Monitor (#12299): the credential the service reads Azure Monitor metrics with, and the Azure subscriptions a server's
+    /// <c>azureResourceId</c> may name. File-only, read at start. See <see cref="AzureMonitorConfig"/>. Omit it for the default chain and no subscription listed.
+    /// </summary>
+    [JsonPropertyName("azureMonitor")]
+    public AzureMonitorConfig AzureMonitor
+    {
+        get => _azureMonitor;
+
+        /* "azureMonitor": null means the defaults, the same as an absent block (the #5460 heartbeat rule). */
+        set => _azureMonitor = value ?? new();
+    }
+
+    private AzureMonitorConfig _azureMonitor = new();
+
+    /// <summary>
     /// Capture execution-plan text. Default TRUE for Darling. Since #1767 a query_stats plan is
     /// stored ONCE per distinct plan in <c>query_plan_dim</c> and the fact row carries only its
     /// content digest (<c>query_plan_digest</c>), so re-collecting the same cached plan every cycle
@@ -781,6 +796,9 @@ public sealed class DarlingConfig
             }
         }
 
+        /* #12299: the Azure Monitor credential and subscription list, checked with no servers too, for the same reason. */
+        problems.AddRange(AzureMonitorConfig.Validate(AzureMonitor));
+
         problems.AddRange(PeersConfig.Validate(Peers));
         problems.AddRange(FrontDoorConfig.Validate(FrontDoor));
         /* #5450: the heartbeat block, for the same reason (a broken one is reported even with no servers yet). */
@@ -871,6 +889,12 @@ public sealed class DarlingConfig
             else if (awsRole is not null && !server.IsPostgres)
             {
                 problems.Add($"{label}: {AwsRoleSettings.RoleNeedsPostgresMessage}");
+            }
+
+            /* The Azure resource id (#12299): its shape, PostgreSQL only, a flexible server host, and the name matching the host. */
+            if (AzureResourceSettings.Validate(AzureResourceSettings.Normalize(server.AzureResourceId), server.IsPostgres, server.Host) is { } azureProblem)
+            {
+                problems.Add($"{label}: {azureProblem}");
             }
         }
 
@@ -3688,6 +3712,14 @@ public sealed class MonitoredServer
     /// </summary>
     [JsonPropertyName("awsExternalId")]
     public string? AwsExternalId { get; set; }
+
+    /// <summary>
+    /// The Azure resource id of a PostgreSQL flexible server (#12299), which Azure Monitor metrics are read for:
+    /// <c>/subscriptions/{guid}/resourceGroups/{group}/providers/Microsoft.DBforPostgreSQL/flexibleServers/{name}</c>. The name must be the
+    /// first label of <see cref="Host"/>, which must end <c>.postgres.database.azure.com</c>. Seeds a new row only, like the role.
+    /// </summary>
+    [JsonPropertyName("azureResourceId")]
+    public string? AzureResourceId { get; set; }
 
     /// <summary>
     /// The role and external ID as one value, trimmed, or null when no role is set (an external ID with no role is

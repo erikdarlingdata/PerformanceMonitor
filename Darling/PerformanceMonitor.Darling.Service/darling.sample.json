@@ -184,6 +184,19 @@
   // Example: [ "arn:aws:iam::123456789012:role/darling-monitor", "123456789012" ]
   "allowedAwsRoles": [],
 
+  // Azure Monitor (#12299): how the service signs in to read CPU and memory for an Azure Database for PostgreSQL flexible server,
+  // and which Azure subscriptions a server's "azureResourceId" may name. A server's resource id (/subscriptions/{guid}/resourceGroups/{group}/
+  // providers/Microsoft.DBforPostgreSQL/flexibleServers/{name}) is set per server from the web, MCP or "azureResourceId" in "servers"; its server
+  // name must be the first label of the host, which must end .postgres.database.azure.com. An id saved from the web, MCP or the desktop viewer
+  // is refused unless its subscription is listed in "allowedAzureSubscriptions" (a server in the "servers" list above is listed by its own id).
+  // "credential": "chain" (default: environment, workload identity, then managed identity), "managedIdentity" (optional "clientId" for a
+  // user-assigned identity) or "servicePrincipal" (needs "tenantId", "clientId" and "secret"). "secret" is an env:NAME or file:/path
+  // reference only: a secret written here is refused at load. The identity needs the Monitoring Reader role on the server. Read at start.
+  "azureMonitor": {
+    "credential": "chain",
+    "allowedAzureSubscriptions": []
+  },
+
   // Capture execution plans (default true). A query_stats plan is stored ONCE per distinct plan in
   // query_plan_dim, and the fact row carries only its content digest (query_plan_digest), so
   // re-collecting the same cached plan every cycle costs a hash rather than another copy of the XML

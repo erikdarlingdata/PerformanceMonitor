@@ -76,7 +76,7 @@ internal static class DiagnosticsBundle
     /// </summary>
     internal static readonly string[] ConfigShapeProjected =
     {
-        "DarlingConfig.Postgres", "DarlingConfig.Servers", "DarlingConfig.Analyzer", "DarlingConfig.CapturePlans",
+        "DarlingConfig.Postgres", "DarlingConfig.Servers", "DarlingConfig.AzureMonitor", "AzureMonitorConfig.Credential", "AzureMonitorConfig.AllowedAzureSubscriptions", "MonitoredServer.AzureResourceId", "DarlingConfig.Analyzer", "DarlingConfig.CapturePlans",
         "DarlingConfig.Mcp", "DarlingConfig.Web", "DarlingConfig.Reads", "ReadsConfig.MaxHeavyReads", "DarlingConfig.QueryStatsDeferredPlanFetch", "DarlingConfig.QueryTextTrigramIndexEnabled", "DarlingConfig.QueryStoreTextTrigramIndexEnabled", "DarlingConfig.ProcedureStatsDeferredPlanFetch", "PostgresConfig.Managed", "PostgresConfig.ConnectionString",
         "PostgresConfig.Network", "McpConfig.Enabled", "McpConfig.Network", "McpConfig.AllowWrites", "McpConfig.AllowServerAdmin", "McpConfig.AllowInvestigations", "McpConfig.AllowAgentMuteRules", "McpConfig.AllowEvents", "McpConfig.AllowWindowsAuthOverUnverifiedTls", "McpConfig.DataDetail", "McpConfig.AllowTokenlessLoopback", "McpConfig.RequestTimingLog", "McpConfig.PersonalTokens", "WebConfig.Enabled", "WebConfig.Network", "WebConfig.AllowTokenlessLoopback", "WebConfig.AllowAdminWrites", "WebConfig.AllowWindowsAuthOverUnverifiedTls",
         /* #8184: the health port is projected as its on/off flag, like mcp_enabled; its port and address stay out, like McpConfig.Port. */
@@ -163,6 +163,10 @@ internal static class DiagnosticsBundle
         "DarlingConfig.AllowedAwsRoles",
         "MonitoredServer.AwsRoleArn",
         "MonitoredServer.AwsExternalId",
+        /* #12299: the service principal's tenant and client ids, and its secret reference, are never projected: the shape says only whether a secret is set. */
+        "AzureMonitorConfig.TenantId",
+        "AzureMonitorConfig.ClientId",
+        "AzureMonitorConfig.Secret",
     };
 
     /* A loopback-only install keeps its token in the network block too, so the block being present does not mean the
@@ -200,6 +204,12 @@ internal static class DiagnosticsBundle
             ["postgres_network_exposed"] = config.Postgres?.Network is not null,
             ["server_count"] = config.Servers.Count,
             ["servers_by_engine"] = byEngine,
+            /* #12299: how Azure Monitor is set up, never an id or a secret: the credential word, whether a service principal secret reference is set
+               (its value is not shown), how many subscriptions are listed and how many file servers carry a resource id. */
+            ["azure_monitor_credential"] = AzureMonitorCredentialWord(config.AzureMonitor),
+            ["azure_monitor_secret_set"] = !string.IsNullOrWhiteSpace(config.AzureMonitor?.Secret),
+            ["azure_allowed_subscription_count"] = config.AzureMonitor?.AllowedAzureSubscriptions?.Count ?? 0,
+            ["azure_resource_id_server_count"] = config.Servers.Count(s => !string.IsNullOrWhiteSpace(s.AzureResourceId)),
             ["mcp_enabled"] = config.Mcp?.Enabled ?? false,
             ["mcp_network_exposed"] = McpNetworkExposed(config),
             ["mcp_allow_writes"] = config.Mcp?.AllowWrites ?? false,
@@ -506,7 +516,16 @@ internal static class DiagnosticsBundle
             }
 
             SeedAwsRole(aliaser, server.AwsRoleArn, server.AwsExternalId);
+            SeedAzureResourceId(aliaser, server.AzureResourceId);
         }
+
+        foreach (var subscription in config.AzureMonitor?.AllowedAzureSubscriptions ?? new List<string>())
+        {
+            aliaser.AddName(AliasKind.Role, subscription?.Trim());
+        }
+
+        aliaser.AddName(AliasKind.Role, config.AzureMonitor?.TenantId?.Trim());
+        aliaser.AddName(AliasKind.Role, config.AzureMonitor?.ClientId?.Trim());
 
         foreach (var allowed in config.AllowedAwsRoles ?? new List<string>())
         {
@@ -777,6 +796,37 @@ internal static class DiagnosticsBundle
         {
             /* An unparseable string adds nothing; the text guard still redacts its password shape wherever it appears. */
         }
+    }
+
+    /// <summary>The credential word of the <c>azureMonitor</c> block as a bundle prints it: one of the three known words, or <c>unknown</c> for a value the config check refuses.</summary>
+    internal static string AzureMonitorCredentialWord(AzureMonitorConfig? azure)
+    {
+        var kind = azure?.CredentialKind ?? AzureMonitorConfig.CredentialChain;
+        foreach (var known in new[] { AzureMonitorConfig.CredentialChain, AzureMonitorConfig.CredentialManagedIdentity, AzureMonitorConfig.CredentialServicePrincipal })
+        {
+            if (string.Equals(kind, known, StringComparison.OrdinalIgnoreCase))
+            {
+                return known;
+            }
+        }
+
+        return "unknown";
+    }
+
+    /// <summary>
+    /// Registers an Azure resource id for the name set (#12299): the id, its subscription and its server name, so each is replaced wherever it
+    /// turns up. The id is an identifier, not a secret, but it names an account's subscription.
+    /// </summary>
+    internal static void SeedAzureResourceId(BundleAliaser aliaser, string? resourceId)
+    {
+        var id = AzureResourceSettings.Normalize(resourceId);
+        if (id is null)
+        {
+            return;
+        }
+
+        aliaser.AddName(AliasKind.Role, id);
+        aliaser.AddName(AliasKind.Role, AzureResourceSettings.SubscriptionOf(id));
     }
 
     private static readonly System.Text.RegularExpressions.Regex s_awsRoleAccount = new(
