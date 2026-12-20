@@ -28,8 +28,8 @@ public static class CollectorDetailNote
     public static string Build(int compactCount, int shownCount, int partialCount, int notCollectedCount, int explainedZeroCount = 0)
     {
         var note =
-            $"{compactCount} of {CountText.Plural(shownCount, "collector")} below {(compactCount == 1 ? "is" : "are")} HEALTHY with nothing to report (no errors, denials, session/extension-missing runs or abandoned cycles this window) and {(compactCount == 1 ? "is" : "are")} compacted to collector/status/compact/total_runs/rows_stored/avg_duration_ms/last_success. "
-            + $"{partialCount} {(partialCount == 1 ? "needs" : "need")} a look (failing, stale, stopped, erroring, denied, regressed, or an unexplained zero) and {(partialCount == 1 ? "carries" : "carry")} a leaner partial_detail shape instead of full detail: in a partial row a missing key means null, false or 0, and only collector, status, partial_detail, total_runs and errors are always present.";
+            $"{compactCount} of {CountText.Plural(shownCount, "collector")} below {(compactCount == 1 ? "is" : "are")} HEALTHY with nothing to report (no errors, denials, session/extension-missing runs or abandoned cycles this window, and no newest run that did not look) and {(compactCount == 1 ? "is" : "are")} compacted to collector/status/compact/total_runs/rows_stored/avg_duration_ms/last_success. "
+            + $"{partialCount} {(partialCount == 1 ? "needs" : "need")} a look (failing, stale, stopped, erroring, denied, regressed, an unexplained zero, or a newest run that did not look) and {(partialCount == 1 ? "carries" : "carry")} a leaner partial_detail shape instead of full detail: in a partial row a missing key means null, false or 0, and only collector, status, partial_detail, total_runs and errors are always present.";
         /* #9086: a HEALTHY collector that stored nothing and says why is counted apart, so the "need a look" count agrees with the rows. It carries
            the partial shape because its output_finding is the reason. Nothing is added when there is none, so the note reads as before. */
         if (explainedZeroCount > 0)

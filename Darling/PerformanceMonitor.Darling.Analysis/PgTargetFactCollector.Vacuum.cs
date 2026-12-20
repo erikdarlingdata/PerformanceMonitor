@@ -729,6 +729,7 @@ LEFT JOIN modal_source AS ms ON true";
         await ReadStaleStatisticsAsync(context, facts, bases);
         await ReadStalePartitionedStatisticsAsync(context, facts);
         await ReadXminHoldAsync(context, facts, freezeMaxAge);
+        await ReadAutovacuumWorkersFactsAsync(context, facts);   /* #12132: PgTargetAutovacuumWorkersRead.cs */
     }
 
     /// <summary>The three fixed bases of an autovacuum trigger line, by the <c>pg_server_config</c> setting that holds each and

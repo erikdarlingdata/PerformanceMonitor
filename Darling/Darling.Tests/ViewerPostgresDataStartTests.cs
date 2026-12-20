@@ -150,7 +150,8 @@ public sealed class ViewerPostgresDataStartTests
         /* Seven reads (the By statement read runs only while ticked) and three probes in the Activity load; a read and a probe in each of the five loaders that runs both (two more `Of(2)` scopes were there before). */
         Assert.Contains("ViewerReadFanOut.Of(10)", tab);
         Assert.Equal(12, tab.Split("ViewerReadFanOut.Of(2)").Length - 1);
-        Assert.Contains("ViewerReadFanOut.Of(8)", tab);
+        /* #12133: the Vacuum load is six reads (the freeze floor tables joined the five) and three probes. */
+        Assert.Contains("ViewerReadFanOut.Of(9)", tab);
         Assert.Contains("ViewerReadFanOut.Of(4)", tab);
     }
 

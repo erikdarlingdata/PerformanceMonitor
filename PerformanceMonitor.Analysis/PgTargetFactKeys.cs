@@ -198,6 +198,14 @@ public static class PgTargetFactKeys
     /// <c>pg_standby_stats</c> sample shows one of the three, and Value = how many of them hold (1 to 3). Not a <c>CONFIG_PG_</c> key (it is not a setting), and it
     /// scores <see cref="PgTargetScorer.StandbyStalledSeverity"/>, past the 0.5 line, so it roots a card.</summary>
     public const string StandbyStalled = "PG_STANDBY_STALLED";
+    /// <summary>#12188: recovery conflicts cancelled queries on a standby inside the window. Value = the cancels summed over the kinds, read from the cumulative
+    /// <c>pg_standby_stats</c> counters through <c>DarlingPgStandbyStatsReader</c>, which drops a step across a reset. Presence-based, not a <c>CONFIG_PG_</c> key, and
+    /// it scores <see cref="PgTargetScorer.StandbyConflictsSeverity"/>, past the 0.5 line, so it roots a card.</summary>
+    public const string StandbyConflicts = "PG_STANDBY_CONFLICTS";
+    /// <summary>#12188: <c>synchronous_standby_names</c> requires more synchronous or quorum standbys than the newest <c>pg_stat_replication</c> sample shows connected, so
+    /// commits on the primary wait. Value = how many are missing. Not a <c>CONFIG_PG_</c> key (it is a measured shortfall, not a setting check), and it scores
+    /// <see cref="PgTargetScorer.SyncStandbyMissingSeverity"/>.</summary>
+    public const string SyncStandbyMissing = "PG_SYNC_STANDBY_MISSING";
     /// <summary>#12094: settings the newest <c>pg_server_config</c> snapshot marks <c>pending_restart</c>, the configuration file and the
     /// running server disagreeing until the next restart. Presence-based: it exists only when at least one is pending, with Value = how many.
     /// <c>ObjectName</c> lists the settings with the value each is running now (the pending file value is not collected). A
@@ -205,6 +213,13 @@ public static class PgTargetFactKeys
     /// (<see cref="ConfigAdvisoryRoots"/> admits only <c>CONFIG_PG_</c> and posture keys), a restart nobody scheduled being a finding with no
     /// workload to co-fire it. <c>audit_config</c> therefore lists one row for it, named by <see cref="ConfigPgSettingName"/>.</summary>
     public const string PendingRestart = "CONFIG_PG_PENDING_RESTART";
+    /// <summary>#12191: PostgreSQL 17 or later reports <c>huge_pages_status</c> = <c>off</c> while <c>shared_buffers</c> is at least
+    /// <see cref="PgTargetScorer.HugePagesMinSharedBuffersMb"/>. Presence-based: it exists only when both hold, so a server below 17 (no such setting),
+    /// an Aurora target (the parameter group owns it) and a server with huge pages in use or a small <c>shared_buffers</c> emit nothing. Value =
+    /// <c>shared_buffers</c> in megabytes, <c>Metadata["bytes"]</c> its exact size, <c>Metadata["huge_pages_needed"]</c> =
+    /// <c>shared_memory_size_in_huge_pages</c> (PostgreSQL 15 and later, absent when the snapshot has no such row). A convention-style advisory
+    /// like <see cref="ConfigSharedBuffers"/>, so it is in <see cref="ConfigAdvisoryRoots"/>.</summary>
+    public const string ConfigHugePages = "CONFIG_PG_HUGE_PAGES";
     /// <summary>#12054: at least one statement spent <see cref="JitShareFinding.MinShare"/> or more of its execution plus JIT time in the window, and
     /// <see cref="JitShareFinding.MinJitMs"/> or more, compiling with JIT. A measured finding and not a setting check, so the key has no CONFIG_PG_ prefix
     /// (that prefix makes <c>audit_config</c> list the key as a setting row) and it scores <see cref="PgTargetScorer.JitShareSeverity"/>, past the 0.5 line,
@@ -224,6 +239,18 @@ public static class PgTargetFactKeys
     /// <c>DatabaseName</c> its database, <c>Ranked</c> the largest three, <c>Metadata</c> how many are not ready and how many are ready but invalid, and their bytes. Never
     /// emitted when no index is invalid in two samples.</summary>
     public const string InvalidIndex = "PG_INVALID_INDEX";
+    /// <summary>#12137: an index the stored <c>pg_index_gaps</c> capture marks <c>droppable</c> because another index on the table does its job (a duplicate, or a btree whose key
+    /// columns lead a wider one). An index that backs a constraint or is the replica identity is never counted. A measured finding on the config source like
+    /// <see cref="InvalidIndex"/> (no CONFIG_PG_ prefix, so <c>audit_config</c> lists no setting row), scored by <see cref="PgTargetScorer.DuplicateIndexSeverity"/> on the redundant
+    /// index's size and its table's stored write rate, lower when the index has scans. Value = how many indexes are droppable, <c>ObjectName</c> = the highest scoring as
+    /// <c>schema.index ON table COVERED BY covering_index</c>, <c>DatabaseName</c> its database, <c>Ranked</c> the top three, <c>Metadata</c> the subject's sizes, scan counts and write rate.
+    /// Never emitted when the newest capture lists no droppable index.</summary>
+    public const string DuplicateIndex = "PG_DUPLICATE_INDEX";
+    /// <summary>#12137: a foreign key whose columns no valid btree or hash index leads on the referencing table, so each delete or key update on the parent scans the child. Scored by
+    /// <see cref="PgTargetScorer.FkWithoutIndexSeverity"/> on the referencing table's size, raised by the parent's stored updates and deletes and by lock waits on the referencing table.
+    /// A measured finding on the config source like <see cref="InvalidIndex"/>. Value = how many foreign keys have no index, <c>ObjectName</c> = the highest scoring as
+    /// <c>schema.table (columns) -&gt; schema.parent</c>, <c>DatabaseName</c> its database, <c>Ranked</c> the top three. Never emitted when the newest capture lists none.</summary>
+    public const string FkWithoutIndex = "PG_FK_WITHOUT_INDEX";
 
     /// <summary>#12097: the WAL directory (<c>pg_wal</c>) is at least <see cref="PgTargetAdvice.WalGrowthMinBytes"/> bigger at the newest
     /// <c>pg_disk_usage</c> snapshot of the last day than at the oldest one, and at least half again its starting size. A measured trend and not a
@@ -276,12 +303,34 @@ public static class PgTargetFactKeys
     /// when it names one. Needs a log that carries the SQLSTATE (csvlog, jsonlog, <c>%e</c>, verbose), otherwise nothing is classified and the fact never fires.
     /// Scores <see cref="PgTargetScorer.CorruptionLogEventsBand"/>, the CRITICAL band.</summary>
     public const string CorruptionLogEvents = "PG_CORRUPTION_LOG_EVENTS";
+    /// <summary>#12187: the exhaustion errors the server logged, one fact per class from the <c>error</c> family of <c>pg_log_events</c>, counted once each over the
+    /// window. Value = the events, <c>Metadata["first_seen_age_s"]</c> and <c>["last_seen_age_s"]</c> how long before the window's end the first and newest
+    /// were written. Matched on the stored SQLSTATE (<c>text_matched</c> = 0 for every event), or, on an event with no SQLSTATE stored, on its English
+    /// message (<c>text_matched</c> counts those). <see cref="PgLogDiskFull"/> SQLSTATE 53100, <see cref="PgLogOutOfMemory"/> 53200,
+    /// <see cref="PgLogTooManyConnections"/> 53300, <see cref="PgLogForkFailed"/> the LOG line <c>could not fork</c> (English text only),
+    /// <see cref="PgLogAuthBurst"/> 28P01 and fires only when <c>Metadata["max_per_minute"]</c> reaches <see cref="PgTargetScorer.LogAuthBurstPerMinute"/>.
+    /// A fact with <c>unavailable</c> = 1 is a class the log could not measure (English-only match, <c>lc_messages</c> not English). Score <see cref="PgTargetScorer.LogExhaustionBand"/>.</summary>
+    public const string PgLogDiskFull = "PG_LOG_DISK_FULL";
+    /// <summary>#12187: see <see cref="PgLogDiskFull"/>. SQLSTATE 53200 out_of_memory.</summary>
+    public const string PgLogOutOfMemory = "PG_LOG_OUT_OF_MEMORY";
+    /// <summary>#12187: see <see cref="PgLogDiskFull"/>. SQLSTATE 53300 too_many_connections.</summary>
+    public const string PgLogTooManyConnections = "PG_LOG_TOO_MANY_CONNECTIONS";
+    /// <summary>#12187: see <see cref="PgLogDiskFull"/>. The postmaster's <c>could not fork</c> LOG line.</summary>
+    public const string PgLogForkFailed = "PG_LOG_FORK_FAILED";
+    /// <summary>#12187: see <see cref="PgLogDiskFull"/>. SQLSTATE 28P01 invalid_password, a burst only.</summary>
+    public const string PgLogAuthBurst = "PG_LOG_AUTH_BURST";
     /// <summary>
     /// The newest CloudWatch <c>FreeLocalStorage</c> reading of an Aurora instance, in bytes (#12056). Source <c>pg_temp</c>,
     /// because Aurora keeps temp files and sort spill on local storage and the advice is about them. It reads the stored
     /// signal, not <c>pg_database_stats</c>, so it is a spot value and carries no rate.
     /// </summary>
     public const string LocalStorageLow = "PG_LOCAL_STORAGE_LOW";
+
+    /// <summary>
+    /// Free space on the mount that holds the data directory of a self-hosted target, in bytes, read from the newest <c>pg_host_stats</c> row
+    /// in the window (#12100). Source <c>pg_kernel</c> (shown as "PostgreSQL host"). Aurora has no such row and gets no fact.
+    /// </summary>
+    public const string HostDiskLow = "PG_HOST_DISK_LOW";
 
     /* ── Lane 3 — connection saturation. ── */
 
@@ -326,6 +375,18 @@ public static class PgTargetFactKeys
     /// vacuum family names it in the advice dispatcher the way it names <see cref="ConfigAutovacuumOff"/>.
     /// </summary>
     public const string ConfigAutovacuumDisabled = "CONFIG_PG_AUTOVACUUM_DISABLED";
+
+    /// <summary>
+    /// #12132: every autovacuum worker slot busy across consecutive per-minute samples of <c>pg_autovacuum_workers</c>
+    /// (source <c>pg_vacuum</c>). Value = the longest such run in minutes. Samples from a login that could not see other
+    /// backends are unmeasured, never counted as "no workers".
+    /// </summary>
+    public const string AutovacuumWorkersSaturated = "PG_AUTOVACUUM_WORKERS_SATURATED";
+    /// <summary>
+    /// #12132: one autovacuum worker still running on one relation past the bar (source <c>pg_vacuum</c>), from the worker's
+    /// own <c>xact_start</c> and its phase. Value = hours running. An anti-wraparound run rides the same fact with its flag set.
+    /// </summary>
+    public const string AutovacuumLongRun = "PG_AUTOVACUUM_LONG_RUN";
 
     /* ── Lane 5 — wait profile. Dynamic keys under one prefix; see WaitKey. ── */
 
@@ -574,11 +635,14 @@ public static class PgTargetFactKeys
     /// a database the role may not size) — the trend fact still speaks for the databases it can see. Lane 38.</summary>
     public const string AnomalyDatabaseGrowth = "ANOMALY_PG_DATABASE_GROWTH";
 
-    /* Wave 2 — declared so the name is settled; no stub, no lane in this wave. */
+    /* #12132 — the autovacuum worker profile against its own baseline. */
 
-    /// <summary>The autovacuum worker profile changing shape against its baseline
-    /// (<c>pg_autovacuum_workers</c>). Declared for wave 2; nothing emits, scores or composes it yet.</summary>
-    public const string MaintenanceShapeShift = "PG_MAINTENANCE_SHAPE_SHIFT";
+    /// <summary>The share of <c>autovacuum_max_workers</c> slots busy per readable <c>pg_autovacuum_workers</c> sample, against the
+    /// same hour-of-week baseline (<c>pg_autovacuum_workers</c> metric) — the z-score shape on the pair gate (the window's peak per-sample
+    /// share and its mean must both clear the cutoff). Folds onto <see cref="AutovacuumWorkersSaturated"/>. Samples with <c>readable</c>
+    /// false are left out of the window and the baseline alike, never read as zero. The value carries the <c>ANOMALY_PG_</c> prefix the
+    /// scorer, the advice and the reconciler route anomalies on (the name declared for it earlier lacked it and nothing emitted it).</summary>
+    public const string MaintenanceShapeShift = "ANOMALY_PG_MAINTENANCE_SHAPE_SHIFT";
 
     /* ── Prefixes and predicates the shared switches route on. ── */
 
@@ -637,6 +701,7 @@ public static class PgTargetFactKeys
         ConfigStatStatementsMissing => "shared_preload_libraries (pg_stat_statements)",
         ConfigStatStatementsEviction => "pg_stat_statements.max",
         PendingRestart => "settings waiting for a restart (pending_restart)",
+        ConfigHugePages => "huge_pages_status",
         ConfigMemoryOvercommit => "shared_buffers + work_mem × max_connections (composite)",
         ConfigAutovacuumDisabled => "autovacuum_enabled (table reloption)",
         _ => null,
@@ -694,6 +759,7 @@ public static class PgTargetFactKeys
         ConfigStatStatementsMissing,
         ConfigStatStatementsEviction,
         PendingRestart,
+        ConfigHugePages,
         ConfigAutovacuumOff,
         PostureFsync,
         PostureFullPageWrites,
@@ -757,6 +823,8 @@ public static class PgTargetFactKeys
             [AnomalyBadActorShare] = [BadActorFamily],
             /* lane 38 (#3691): the growth-rate deviation is the statistical reading of the trend the regular fact names. */
             [AnomalyDatabaseGrowth] = [DatabaseGrowth],
+            /* #12132: the worker busy share against its own hour-of-week normal is the statistical reading of the saturation the regular fact names. */
+            [MaintenanceShapeShift] = [AutovacuumWorkersSaturated],
         };
 
     /// <summary>The metadata prefix the wait-profile detector stamps its top contributors under —

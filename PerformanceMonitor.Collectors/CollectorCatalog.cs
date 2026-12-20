@@ -111,7 +111,10 @@ public static class CollectorCatalog
         PgBufferUsageCollector.Instance,
         PgIndexBloatCollector.Instance,
         PgSequenceCapacityCollector.Instance,
+        PgIndexGapsCollector.Instance,
         PgSubscriptionStatsCollector.Instance,
+        /* #12133: the relations that hold each database's wraparound floor, a plain hourly per-database read of pg_class. */
+        PgWraparoundTablesCollector.Instance,
         PgCpuUtilizationCollector.Instance,
         /* #3691 (V136): the per-database size series — a plain hourly read of the shared catalog. Its table
            is generated from PayloadColumns like every other, and V136 is pinned to be identical to that
@@ -128,6 +131,10 @@ public static class CollectorCatalog
         PgDiskUsageCollector.Instance,
         /* #12103: the pg_cron jobs and the outcome of their finished runs, read from the cron schema of the cron database. A plain table. */
         PgCronJobRunsCollector.Instance,
+        /* #12100: the host's CPU, memory, load and free disk of a self-hosted PostgreSQL target, through the optional system_stats extension. A plain table. */
+        PgHostStatsCollector.Instance,
+        /* #12132: the autovacuum workers running now and their vacuum progress, every minute. A plain table. */
+        PgAutovacuumWorkersCollector.Instance,
     };
 
     /// <summary>Name → definition, for the by-name target-gate lookup. Built once from <see cref="All"/>.</summary>

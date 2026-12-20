@@ -104,6 +104,24 @@ public sealed class WebDetails7702BehaviourTests
     }
 
     [Fact]
+    public void TheCheckpointsAndWalTab_ShowsAnAuroraRepliesCheckpointNote_AndNothingForAReplyWithout()
+    {
+        var notes = Strings(Run().GetProperty("writeStatsNotes"));
+        Assert.Equal("Aurora checkpoint note.", notes[0]);
+        Assert.Null(notes[1]);
+        /* A restart's own blank-tile reason keeps its place beside the note. */
+        Assert.StartsWith("Aurora checkpoint note.", notes[2], StringComparison.Ordinal);
+        Assert.True(notes[2].Length > notes[0].Length);
+
+        /* #12169: after the note, an Aurora reply's restart sentence is not the stock one. The stock sentence's reason (the shutdown checkpoint) is cut from the stock text. */
+        var stockReasonStart = notes[3].IndexOf(": ", StringComparison.Ordinal);
+        Assert.True(stockReasonStart > 0, notes[3]);
+        var auroraRestartSentence = notes[2][notes[0].Length..].TrimStart();
+        Assert.NotEqual(notes[3], auroraRestartSentence);
+        Assert.DoesNotContain(notes[3][(stockReasonStart + 2)..], auroraRestartSentence, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void Admin_PrintsTheEngineInWords_OnTheServersAndServerActionsTabs()
     {
         var run = Run();
