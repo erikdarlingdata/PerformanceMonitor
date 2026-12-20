@@ -381,6 +381,15 @@ check("log_lines: a form feed or U+2028 inside a line does not split it, and a C
       (rr.log_lines("one\x0ctwo\u2028three\nfour\r\nfive\r\n"), rr.log_lines("a\r\nb\r\n"), rr.log_lines("")), (["one\x0ctwo\u2028three", "four", "five"], ["a", "b"], []))
 check("failing_tests_of: a test name that holds U+2028 is one name",
       rr.failing_tests_of(rr.log_lines("2026-12-02T16:20:11.1234567Z     Ns.Class.Method(value: \"a\u2028b\") [FAIL]\r\n")), ['Ns.Class.Method(value: "a\u2028b")'])
+# A carriage return inside a result line is read as ci-record.py reads it (#12290): inside a name it is part of the name, and in the time
+# stamp or the indent it makes the line no result line.
+CR_TS = "2026-12-02T16:20:11.1234567Z"
+check("failing_tests_of: a carriage return inside a name is part of the name, and one before the marker or twice at the end is not",
+      rr.failing_tests_of(rr.log_lines(f"{CR_TS}     Ns.Cls.Me\rth [FAIL]\n{CR_TS}     Ns.Cls.Meth \r[FAIL]\n{CR_TS}     Ns.Cls.Other [FAIL]\r\r\n")),
+      ["Ns.Cls.Me\rth", "Ns.Cls.Meth", "Ns.Cls.Other"])
+check("failing_tests_of: a carriage return after the time stamp, in the indent, in the time stamp, first in the line, or at the start of the name makes the line no result line",
+      rr.failing_tests_of(rr.log_lines(f"{CR_TS}\r    Ns.Cls.A [FAIL]\n{CR_TS}  \r  Ns.Cls.B [FAIL]\n2026-12-02T16:20:1\r1.1234567Z     Ns.Cls.C [FAIL]\n"
+                                       f"\r    Ns.Cls.D [FAIL]\n{CR_TS}     \rNs.Cls.E [FAIL]\n{CR_TS}       printed\r    Ns.Cls.F [FAIL]\n")), [])
 
 
 # ---- main(): the event, the dry run, the summary, the write ----
