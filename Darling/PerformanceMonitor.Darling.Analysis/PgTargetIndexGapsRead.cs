@@ -210,7 +210,7 @@ public sealed partial class PgTargetFactCollector
     /// consecutive samples, summed, so a counter that went down after a statistics reset adds nothing), over only the samples that carry the counters (the rows stored before V367 hold
     /// none), with the seconds from the first to the last of them so the caller can give a daily rate. $1 server_id, $2/$3 window (naive UTC), $4/$5/$6 database, schema and table names, position by position.
     /// </summary>
-    private const string IndexGapsTableRatesSql = @"
+    internal const string IndexGapsTableRatesSql = @"
 WITH wanted AS (
     SELECT database_name, schema_name, table_name
     FROM unnest($4::text[], $5::text[], $6::text[]) AS w(database_name, schema_name, table_name)

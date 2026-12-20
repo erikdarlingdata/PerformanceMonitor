@@ -257,6 +257,9 @@ public sealed class DarlingMcpPgStatementTools
                 /* #7731: the name beside the number, so one Query ID in two databases reads as two databases and not as a duplicate. A row
                    stored before the name was collected has none, and says which id it is rather than leaving the field empty. */
                 database_name = r.DatabaseName ?? string.Create(CultureInfo.InvariantCulture, $"database {r.DatabaseId}"),
+                /* #12273: false when database_name is the "database <id>" label above and not a stored name. The per-query page filters on
+                   the name, so its link leaves the database out for a label, and a real database named "database 5" still passes. */
+                database_name_known = r.DatabaseName is not null,
                 calls = r.Calls,
                 total_exec_time_ms = r.TotalExecTimeMs,
                 avg_exec_time_ms = r.Calls > 0 ? Math.Round((double)r.TotalExecTimeMs / r.Calls, 3) : 0,
