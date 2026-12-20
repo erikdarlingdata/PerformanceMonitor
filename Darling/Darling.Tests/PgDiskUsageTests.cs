@@ -172,7 +172,7 @@ public sealed class PgDiskUsageTests
     [Fact]
     public void TheServerConfigSection_SaysLowerBoundWhenSeen_NamesTheRoleWhenDenied_AndNeverStatesNoBackup()
     {
-        string Node(string? tablespaces) => JsonSerializer.Serialize(DarlingMcpPgServerStateTools.BaseBackupSeenNode(Row(s_now) with { Tablespaces = tablespaces }));
+        string Node(string? tablespaces) => JsonSerializer.Serialize(PgBaseBackupSeenSection.Node(Row(s_now) with { Tablespaces = tablespaces }));
 
         var seen = Node("[{\"base_backup\":{\"readable\":true,\"name\":\"000000010000000000000003.00000028.backup\",\"modified\":\"2026-11-30T08:15:00Z\"}}]");
         Assert.Contains("\"status\":\"seen\"", seen, StringComparison.Ordinal);
@@ -193,7 +193,7 @@ public sealed class PgDiskUsageTests
         /* A stored row from before the read has no element. */
         Assert.Contains("\"status\":\"not_collected_yet\"", Node("[{\"name\":\"pg_default\",\"bytes\":1000}]"), StringComparison.Ordinal);
         Assert.Contains("\"status\":\"not_collected_yet\"", Node(null), StringComparison.Ordinal);
-        Assert.Null(DarlingMcpPgServerStateTools.BaseBackupSeenNode(null));
+        Assert.Null(PgBaseBackupSeenSection.Node(null));
     }
 
     [Fact]
