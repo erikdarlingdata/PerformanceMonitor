@@ -81,6 +81,9 @@ public static partial class PgTargetAdvice
         if (fact.Metadata.GetValueOrDefault(PgTargetScorer.HostSourceKey) >= 1.0)
             return ComposeHostCpu(fact, samplesClause);
 
+        if (fact.Metadata.GetValueOrDefault(PgTargetScorer.PlainRdsKey) >= 1.0)
+            return ComposePlainRdsCpu(fact, samplesClause);
+
         var peak = fact.Metadata.GetValueOrDefault(PgTargetScorer.CpuPeakCapacityPctKey, fact.Value);
         var avg = fact.Metadata.GetValueOrDefault(PgTargetScorer.CpuAvgCapacityPctKey);
         var acuClause = fact.Metadata.TryGetValue(PgTargetScorer.CpuPeakCapacityAcuKey, out var acu) && fact.Metadata.TryGetValue(PgTargetScorer.CpuMaxConfiguredAcuKey, out var max)
@@ -101,6 +104,34 @@ public static partial class PgTargetAdvice
                     ? " At or past the 80% warning bar the instance has little headroom for a burst; the 80% / 95% bands are the fleet ladder repeated and are fleet-measured, about the 99.8th and 99.9th percentile of the measured fleet's five-minute samples (threshold_lineage = 1)."
                     : " Under the 80% warning bar this fact is context: it is stated so a sibling finding can read it, and it roots nothing."),
         };
+    }
+
+    /// <summary>
+    /// The block for a plain Amazon RDS for PostgreSQL <c>PG_CPU_PERCENT</c> (#12274): the instance CPU from AWS Performance Insights
+    /// (<c>os.cpuUtilization.total</c>), a share of the instance's fixed capacity. It names Performance Insights as the source and says
+    /// nothing of ACU, because a plain RDS instance has none. The 80% and 95% bars are the Aurora fleet's, the fleet card's ladder,
+    /// applied here without a measurement of their own.
+    /// </summary>
+    private static AdviceBlock ComposePlainRdsCpu(Fact fact, string samplesClause)
+    {
+        var peak = fact.Metadata.GetValueOrDefault(PgTargetScorer.CpuPeakCapacityPctKey, fact.Value);
+        var avg = fact.Metadata.GetValueOrDefault(PgTargetScorer.CpuAvgCapacityPctKey);
+        var fired = fact.BaseSeverity > 0;
+        return new AdviceBlock(
+            Headline: fired
+                ? $"Instance CPU peaked at {Pct(peak)} of the instance's capacity"
+                : $"Instance CPU peaked at {Pct(peak)} of the instance's capacity, under the warning bar",
+            Investigation:
+                $"Instance CPU peaked at {Pct(peak)} and averaged {Pct(avg)}{samplesClause} (cpu_percent from pg_cpu_utilization, " +
+                "read from AWS Performance Insights: os.cpuUtilization.total, the window's peak of the collector's five-minute averages). " +
+                "On this instance that is a share of its fixed vCPU count, which is the figure the fleet card and the High CPU alert band on. " +
+                "The 80% and 95% bars are the fleet ladder measured on Aurora and applied here without a measurement of their own." +
+                (fired ? string.Empty : " Under the warning bar this fact is context and roots nothing."),
+            Remediation:
+                "Find what is consuming the processors before buying more: get_pg_top_queries over this window ranks statements by total " +
+                "execution time, and the top few are where the CPU went. Moving to a larger instance class is the fast lever, costs money " +
+                "every hour and needs a short outage or a failover to take effect, and leaves the query that needs the CPU in place; " +
+                "fixing that query is durable and takes finding it.");
     }
 
     /// <summary>

@@ -249,8 +249,9 @@ SELECT DISTINCT ON (server_id)
     server_id,
     cpu_percent,
     acu_utilization_percent,
-    max_configured_acu
-FROM pg_cpu_utilization
+    max_configured_acu,
+    " + DarlingPgCpuUtilizationReader.HasCapacityHistoryColumnSql + @"
+FROM pg_cpu_utilization c
 WHERE collection_time >= $1
 AND   sample_time >= $1
 AND   cpu_percent IS NOT NULL
@@ -1338,7 +1339,7 @@ AND   c.column_name IS NOT NULL";
         var cpuSource = FleetCpuProvenance.ClassifyCpuSource(cpuPercent, instanceCpuPercent, isPostgres, isAurora, isPostgres ? pgCpu.HostCpuPercent : null);
         var cpuForAlert = totalCpu ?? cpuPercent;
         /* #12274: a plain RDS target has a Performance Insights reading and no ACU figure, and bands on the reading itself. */
-        var bandCapacityPercent = FleetCpuProvenance.CapacityInputPercent(pgCpu.AcuUtilizationPercent, cpuForAlert, cpuSource, isAurora);
+        var bandCapacityPercent = FleetCpuProvenance.CapacityInputPercent(pgCpu.AcuUtilizationPercent, cpuForAlert, cpuSource, isAurora || pgCpu.HasCapacityHistory);
 
         /* Never below 0: current workers include idle pooled workers and the workers of system tasks, which the
            ceiling leaves out, so the count can pass it on a server where nothing waits (#8778). */
@@ -1455,6 +1456,7 @@ AND   c.column_name IS NOT NULL";
             EngineKind = server.EngineKind,
             IsPostgres = isPostgres,
             IsAurora = isAurora,
+            HasCapacityHistory = pgCpu.HasCapacityHistory,
             IsAzureSqlDb = isAzureSqlDb,
             IsAzureManagedInstance = isAzureManagedInstance,
             IsSilenced = server.IsSilenced,
@@ -2235,7 +2237,8 @@ FROM (
                 map[reader.GetInt32(0)] = new PgCpuRow(
                     reader.IsDBNull(1) ? null : Convert.ToDouble(reader.GetValue(1)),
                     reader.IsDBNull(2) ? null : Convert.ToDouble(reader.GetValue(2)),
-                    reader.IsDBNull(3) ? null : Convert.ToDouble(reader.GetValue(3)));
+                    reader.IsDBNull(3) ? null : Convert.ToDouble(reader.GetValue(3)),
+                    HasCapacityHistory: reader.GetBoolean(4));
             }
         }
 
@@ -2938,7 +2941,7 @@ FROM (
     /// <param name="HostMemoryMb">That row's total host memory in MB, or null.</param>
     internal readonly record struct PgCpuRow(
         double? InstanceCpuPercent, double? AcuUtilizationPercent, double? MaxConfiguredAcu,
-        double? HostCpuPercent = null, double? HostMemoryMb = null);
+        double? HostCpuPercent = null, double? HostMemoryMb = null, bool HasCapacityHistory = false);
     internal readonly record struct MemoryRow(double? MemoryMb, double? BufferPoolMb);
     internal readonly record struct MemoryPressureRow(long WaiterCount, long TimeoutCount, long ForcedCount, double? GrantedMemoryMb);
     internal readonly record struct ThreadsRow(int? TotalThreads, int? CurrentWorkers, int RunnableTasks, long WorkQueue);
@@ -3272,6 +3275,11 @@ public sealed class FleetServerCard
     /// (the <c>aurora_stat_*</c> functions) exists only there, so a panel fed by an Aurora-only collector has
     /// to be able to tell the two apart.</summary>
     [JsonPropertyName("is_aurora")] public bool IsAurora { get; init; }
+
+    /// <summary>True when this target's stored Performance Insights rows of the last 7 days carry an ACU figure (#12274). A target with no
+    /// ACU figure on its newest row is banded on instance CPU as plain RDS only when this is false and <see cref="IsAurora"/> is false.
+    /// Not published: it only lets the roll-up re-derive the same band input.</summary>
+    [JsonIgnore] internal bool HasCapacityHistory { get; init; }
 
     /// <summary>True when this server is Azure SQL Database (engine edition 5) — reliable, derived from
     /// <see cref="EngineEdition"/>.</summary>
@@ -3630,7 +3638,7 @@ public sealed class FleetServerCard
            Insights arm and the source is what decides which. Omitting them here would leave the CPU DOT
            banded on the ceiling while the overall band and the fleet score fell back to
            percent-of-allocated — a card contradicting itself, and a routine scale-up ranked as maxed out. */
-        CapacityUtilizationPercent = FleetCpuProvenance.CapacityInputPercent(AcuUtilizationPercent, TotalCpuPercent ?? CpuPercent, CpuSource, IsAurora),
+        CapacityUtilizationPercent = FleetCpuProvenance.CapacityInputPercent(AcuUtilizationPercent, TotalCpuPercent ?? CpuPercent, CpuSource, IsAurora || HasCapacityHistory),
         CpuSource = CpuSource,
         /* Re-derived from IsPostgres rather than read back off the published fields. On PostgreSQL the four
            memory fields are published as null (#7560) and HasMemoryPressure is already null on the card, so this

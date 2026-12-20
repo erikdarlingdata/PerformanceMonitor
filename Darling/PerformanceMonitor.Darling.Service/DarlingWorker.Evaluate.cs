@@ -714,6 +714,13 @@ public sealed partial class DarlingWorker
     /// Performance Insights (#12274, #12100). True only for a target that is neither Aurora nor plain RDS: Aurora and plain RDS both
     /// land <c>pg_cpu_utilization</c> rows, and RDS offers no <c>system_stats</c> extension. <c>IsAwsRds</c> comes from the endpoint host.
     /// </summary>
+    /// <summary>
+    /// True when the connection string's host is an Aurora cluster endpoint (<c>cluster-</c>, <c>cluster-ro-</c> or <c>cluster-custom-</c>) (#12274).
+    /// Only Aurora has those, so the target is Aurora whatever the Aurora probe said (it answers "not Aurora" on any error).
+    /// </summary>
+    internal static bool PgHostIsRdsClusterEndpoint(string connectionString) =>
+        RdsEndpoint.TryParse(new NpgsqlConnectionStringBuilder(connectionString).Host) is { Kind: not RdsEndpointKind.Instance };
+
     internal static bool PgCpuUsesHostStats(CollectorTargetInfo target) => !target.IsAurora && !target.IsAwsRds;
 
     /// <summary>
@@ -873,9 +880,10 @@ public sealed partial class DarlingWorker
                the capacity column and the gate thresholds it as it does an ACU percent. Aurora keeps pg_cpu_utilization. */
             var hostCpu = PgCpuUsesHostStats(runtime.Target);
             /* #12274: a plain RDS instance reads Performance Insights like Aurora but publishes no ACU figure and has no serverless
-               allocation, so it is provisioned by definition. It rides the provisioned arm of the gate below at once, without waiting for an
-               hour of capacity-less rows to say so. */
-            var plainRds = !hostCpu && !runtime.Target.IsAurora;
+               allocation, so it skips the 60-minute history floor below. It is NOT provisioned by definition: IsAwsRds also parses Aurora
+               endpoints and the Aurora probe answers "not Aurora" on any error, so a Serverless v2 target can look plain. The stored samples
+               stay the authority (a row with an ACU figure in the week says serverless), and a cluster endpoint is Aurora by its name. */
+            var plainRds = !hostCpu && !runtime.Target.IsAurora && !PgHostIsRdsClusterEndpoint(runtime.ConnectionString);
             var samplesRead = hostCpu
                 ? DarlingPgHostStatsReader.GetCpuSamplesSinceAsync(
                     _postgres, runtime.ServerId, priorRecord.LastObservedSampleUtc, now, cancellationToken)
@@ -911,11 +919,10 @@ public sealed partial class DarlingWorker
                capacity figure makes it matter. It is read HERE, before the loop, so a failed read fails the pass (counted
                below, the batch retried next sweep) before any sample has moved the gate, and never turns a minute into a
                breach. The standing-condition arm further down reads it lazily when only the latest reading lacks a figure. */
-            bool? knownProvisionedMemo = plainRds
-                ? true
-                : await PgCpuBatchKnownProvisionedAsync(
-                    samples,
-                    () => DarlingPgCpuUtilizationReader.IsKnownProvisionedAsync(_postgres, runtime.ServerId, now, cancellationToken));
+            var knownProvisionedMemo = await PgCpuBatchKnownProvisionedAsync(
+                samples,
+                () => DarlingPgCpuUtilizationReader.IsKnownProvisionedAsync(
+                    _postgres, runtime.ServerId, now, cancellationToken, waiveHistoryFloor: plainRds));
             readClock.Restart();
             async Task<bool> KnownProvisionedAsync()
             {
@@ -925,7 +932,7 @@ public sealed partial class DarlingWorker
                 }
 
                 var provisioned = await DarlingPgCpuUtilizationReader.IsKnownProvisionedAsync(
-                    _postgres, runtime.ServerId, now, cancellationToken);
+                    _postgres, runtime.ServerId, now, cancellationToken, waiveHistoryFloor: plainRds);
                 readClock.Restart();
                 knownProvisionedMemo = provisioned;
                 return provisioned;
@@ -1098,10 +1105,13 @@ public sealed partial class DarlingWorker
                    outcome's tier into the persisted context (#2090, DarlingAlertDeliverer.SendAndRecordAsync)
                    before the row is written — the path every Tier-0 and Poison Wait fire in this file already
                    rides — so the history grids and get_alert_history read the tier this fire wore. */
-                /* #12274: a plain RDS fire is graded on its own reading, the figure the card bands it on. */
+                /* #12274: a plain RDS fire is graded on its own reading, the figure the card bands it on. "Plain" here is the same
+                   decision the gate made: not Aurora by probe or endpoint, and the stored samples show no ACU figure. */
                 var grade = GradePgCpuFire(
                     reading.CpuPercent,
-                    FleetCpuProvenance.CapacityInputPercent(reading.AcuUtilizationPercent, reading.CpuPercent, FleetCpuSource.PerformanceInsights, runtime.Target.IsAurora));
+                    FleetCpuProvenance.CapacityInputPercent(
+                        reading.AcuUtilizationPercent, reading.CpuPercent, FleetCpuSource.PerformanceInsights,
+                        isAurora: !plainRds || knownProvisionedMemo != true));
 
                 var delivery = await _alertDeliverer.DeliverAndReportAsync(
                     new AlertOutcome(

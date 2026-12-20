@@ -66,6 +66,11 @@ public static partial class PgTargetScorer
     /// <see cref="CpuCapacityMeasuredKey"/> = 1 and graded on the same two bars.</summary>
     public const string HostSourceKey = "host_source";
 
+    /// <summary>1 when the fact is a plain Amazon RDS for PostgreSQL instance's Performance Insights reading (#12274): not Aurora, and no capacity
+    /// figure in the target's last 7 days. It publishes no ACU figure and has no serverless allocation, so its raw instance CPU is a share of
+    /// fixed capacity, is stamped <see cref="CpuCapacityMeasuredKey"/> = 1 and is graded on the same two bars as the fleet card.</summary>
+    public const string PlainRdsKey = "plain_rds";
+
     /// <summary>
     /// Percent of the configured capacity ceiling at which the instance is CONCERNING (0.5) and CRITICAL (1.0), and
     /// — the warning bar — the line the load-family anomaly confirmer reads (<c>PgTargetScorer.Anomaly.cs</c>).

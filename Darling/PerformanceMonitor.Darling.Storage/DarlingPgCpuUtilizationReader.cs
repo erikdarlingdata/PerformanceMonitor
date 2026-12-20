@@ -93,8 +93,12 @@ public static class DarlingPgCpuUtilizationReader
     /// an hour ago has not yet had a chance to publish its first ACU point, so too little history is unknown, not
     /// provisioned.
     /// </summary>
+    /// <param name="waiveHistoryFloor">True for a target the caller already believes is plain RDS (#12274): the 60-minute history floor is
+    /// skipped, because there is no serverless allocation to wait on, but no row in the lookback may carry a capacity figure. That
+    /// keeps the stored samples the authority when the Aurora probe answered "not Aurora" wrongly (it treats any error as no).</param>
     public static async Task<bool> IsKnownProvisionedAsync(
-        NpgsqlDataSource postgres, int serverId, DateTime nowUtc, CancellationToken cancellationToken = default)
+        NpgsqlDataSource postgres, int serverId, DateTime nowUtc, CancellationToken cancellationToken = default,
+        bool waiveHistoryFloor = false)
     {
         ArgumentNullException.ThrowIfNull(postgres);
 
@@ -111,8 +115,25 @@ public static class DarlingPgCpuUtilizationReader
 
         /* The column is the naive-UTC `timestamp` the writers stamp, so the comparison is in the same clock as nowUtc. */
         var oldest = DateTime.SpecifyKind(reader.GetDateTime(0), DateTimeKind.Utc);
-        return nowUtc - oldest >= MinimumHistoryForProvisioned && !reader.GetBoolean(1);
+        return (waiveHistoryFloor || nowUtc - oldest >= MinimumHistoryForProvisioned) && !reader.GetBoolean(1);
     }
+
+    /// <summary>
+    /// A SELECT-list column for a card read over <c>pg_cpu_utilization c</c> (#12274): whether any row of this server in the
+    /// <see cref="CapacityHistoryLookback"/> before the card's own row carries a capacity figure, the same test
+    /// <see cref="CapacityHistorySql"/> makes for the High CPU alert. A card with no ACU figure on its newest row bands on
+    /// instance CPU only when this is false, so a Serverless v2 target the Aurora probe missed is not banded as plain RDS.
+    /// The outer table must be aliased <c>c</c>.
+    /// </summary>
+    public const string HasCapacityHistoryColumnSql = """
+        EXISTS (SELECT 1
+                FROM pg_cpu_utilization h
+                WHERE h.server_id = c.server_id
+                AND   h.collection_time >= c.collection_time - interval '7 days'
+                AND   (h.acu_utilization_percent IS NOT NULL
+                       OR h.serverless_capacity_acu IS NOT NULL
+                       OR h.max_configured_acu IS NOT NULL)) AS has_capacity_history
+        """;
 
     /// <param name="CpuPercent"><c>os.cpuUtilization.total.avg</c> — percent of the capacity CURRENTLY
     /// ALLOCATED. Real, and not the saturation figure on a serverless instance class (#3281).</param>

@@ -8,6 +8,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Reflection;
 using System.Threading;
 using System.Threading.Tasks;
@@ -18,6 +19,7 @@ using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Common;
 using PerformanceMonitor.Darling.Service;
 using PerformanceMonitor.Darling.Service.Mcp;
+using PerformanceMonitor.Analysis;
 using PerformanceMonitor.Darling.Analysis;
 using PerformanceMonitor.Darling.Storage;
 using PerformanceMonitor.Darling.Viewer;
@@ -112,6 +114,113 @@ public sealed class PgPlainRdsCpuAlertLiveTests
             var rows = await h.RowsAsync();
             Assert.Contains(rows, r => r.Metric == AlertEngine.CpuPersistenceMetric);
             Assert.NotEmpty(h.Endpoint.Bodies);
+
+            /* The tier the fire wore: Critical at 97 percent, the figure the card bands, not the Warning an ungraded reading maps to (#12321 review). */
+            var context = await h.ContextJsonAsync();
+            Assert.Contains("\"Severity\":\"Critical\"", context, StringComparison.Ordinal);
+        });
+    }
+
+    [Fact]
+    public async Task AnAuroraServerlessTargetTheProbeCalledPlain_WithAcuHistory_PagesNothingOnAcuLessMinutes()
+    {
+        await RunAsync(async h =>
+        {
+            /* A day of ACU-bearing rows, then six minutes at 97 percent with no ACU point: the probe said "not Aurora" and the endpoint is an
+               instance name, so only the stored history can say this is serverless. */
+            await h.SeedAcuHistoryAsync();
+            await h.SeedAsync(97, 6);
+            var life = h.StartLife(isAwsRds: true);
+
+            await life.CpuPass();
+
+            Assert.Empty(await h.RowsAsync());
+            Assert.Empty(h.Endpoint.Bodies);
+        });
+    }
+
+    [Fact]
+    public async Task AClusterEndpointIsAuroraWhateverTheProbeSaid_SoTheSixtyMinuteFloorStillHolds()
+    {
+        await RunAsync(async h =>
+        {
+            /* No ACU row anywhere and only six minutes of history: a plain instance pages (above), a cluster endpoint waits for the hour. */
+            await h.SeedAsync(97, 6);
+            var life = h.StartLife(isAwsRds: true, host: "pg-1.cluster-abc123xyz.us-east-1.rds.amazonaws.com");
+
+            await life.CpuPass();
+
+            Assert.Empty(await h.RowsAsync());
+            Assert.Empty(h.Endpoint.Bodies);
+        });
+    }
+
+    [Theory]
+    [InlineData("pg-1.cluster-abc123xyz.us-east-1.rds.amazonaws.com", true)]
+    [InlineData("pg-1.cluster-ro-abc123xyz.us-east-1.rds.amazonaws.com", true)]
+    [InlineData("pg-1.cluster-custom-abc123xyz.us-east-1.rds.amazonaws.com", true)]
+    [InlineData("pg-1.abc123xyz.us-east-1.rds.amazonaws.com", false)]
+    [InlineData("db.example.com", false)]
+    public void OnlyAnAuroraClusterEndpointIsRecognisedByItsName(string host, bool expected)
+    {
+        Assert.Equal(expected, DarlingWorker.PgHostIsRdsClusterEndpoint("Host=" + host));
+    }
+
+    [Fact]
+    public async Task TheFleetCardBandsAPlainRdsOnItsInstanceCpu_ButNotATargetWithAcuHistory()
+    {
+        await RunAsync(async h =>
+        {
+            await h.SeedAsync(97, 6);
+            var now = DateTime.UtcNow;
+            var plain = await DarlingFleetReader.GetFleetOverviewAsync(h.Source, now.AddHours(-1), now, now, cancellationToken: h.Ct);
+            Assert.Equal(HealthSeverity.Critical, plain.Cards.Single(c => c.ServerId == ServerId).CpuSeverity);
+
+            /* The same newest row with an ACU-bearing day behind it is serverless: no capacity figure now is not measured, never a verdict. */
+            await h.SeedAcuHistoryAsync();
+            var serverless = await DarlingFleetReader.GetFleetOverviewAsync(h.Source, now.AddHours(-1), now, now, cancellationToken: h.Ct);
+            Assert.NotEqual(HealthSeverity.Critical, serverless.Cards.Single(c => c.ServerId == ServerId).CpuSeverity);
+        });
+    }
+
+    [Fact]
+    public void ACardWithAcuHistoryButNoAcuOnItsNewestRow_IsNotBandedOnInstanceCpu()
+    {
+        var now = new DateTime(2026, 9, 10, 12, 0, 0, DateTimeKind.Utc);
+        var card = DarlingFleetReader.BuildCard(
+            new DarlingFleetReader.FleetServerRow(1, "pg-1", "pg-1", null, MonitoredEngineKind.Postgres, false),
+            default,
+            new DarlingFleetReader.PgCpuRow(97.0, null, null, HasCapacityHistory: true),
+            default, default, default, default, default, default,
+            now.AddSeconds(-30), default, null, now,
+            TimeSpan.FromHours(1),
+            DeadlockRateThresholds.Default);
+
+        Assert.Equal(HealthSeverity.Unknown, card.CpuSeverity);
+    }
+
+    [Fact]
+    public async Task AnalyzeServer_GradesAPlainRdsCpuFact_AndNamesPerformanceInsightsNotAcu()
+    {
+        await RunAsync(async h =>
+        {
+            await h.SeedAsync(97, 6);
+            var facts = await h.CollectFactsAsync();
+
+            var cpu = Assert.Single(facts, f => f.Key == PgTargetFactKeys.CpuPercent);
+            Assert.Equal(97.0, cpu.Value);
+            Assert.Equal(1, cpu.Metadata[PgTargetScorer.CpuCapacityMeasuredKey]);
+            Assert.True(PgTargetScorer.ScoreBase(cpu) >= 1.0, "97 percent is past the critical bar");
+            cpu.BaseSeverity = PgTargetScorer.ScoreBase(cpu);
+
+            var block = PgTargetAdvice.Compose(PgTargetFactKeys.CpuPercent, new Dictionary<string, Fact> { [cpu.Key] = cpu })!;
+            Assert.Contains("Performance Insights", block.Investigation, StringComparison.Ordinal);
+            Assert.DoesNotContain("ACU", block.Headline + block.Investigation + block.Remediation, StringComparison.Ordinal);
+
+            /* A target with ACU history stays on its capacity rule: the raw reading is reported, not graded. */
+            await h.SeedAcuHistoryAsync();
+            var serverless = Assert.Single(await h.CollectFactsAsync(), f => f.Key == PgTargetFactKeys.CpuPercent);
+            Assert.Equal(0.0, PgTargetScorer.ScoreBase(serverless));
         });
     }
 
@@ -141,7 +250,7 @@ public sealed class PgPlainRdsCpuAlertLiveTests
         public required CapturingWebhookEndpoint Endpoint { get; init; }
         public required CancellationToken Ct { get; init; }
 
-        public Life StartLife(bool isAwsRds)
+        public Life StartLife(bool isAwsRds, string host = "unused")
         {
             var config = new DarlingConfig();
             config.Webhooks.GenericUrl = Endpoint.Url;
@@ -170,7 +279,7 @@ public sealed class PgPlainRdsCpuAlertLiveTests
             var runtime = new ServerRuntime
             {
                 Config = new MonitoredServer { Name = ServerName, Host = ServerName },
-                ConnectionString = "Host=unused",
+                ConnectionString = "Host=" + host,
                 Target = new CollectorTargetInfo { IsAurora = false, IsAwsRds = isAwsRds },
                 StorageName = ServerName,
                 ServerId = ServerId,
@@ -199,6 +308,44 @@ public sealed class PgPlainRdsCpuAlertLiveTests
                 command.Parameters.AddWithValue(cpu);
                 await command.ExecuteNonQueryAsync(Ct);
             }
+        }
+
+        /// <summary>A day of ACU-bearing rows ending two hours ago: the stored signal of a Serverless v2 instance.</summary>
+        public async Task SeedAcuHistoryAsync()
+        {
+            var now = DateTime.UtcNow;
+            for (var i = 0; i < 24; i++)
+            {
+                var at = DateTime.SpecifyKind(now.AddHours(-2 - i), DateTimeKind.Unspecified);
+                await using var command = Source.CreateCommand(
+                    "INSERT INTO pg_cpu_utilization (collection_id, collection_time, server_id, server_name, sample_time, cpu_percent, acu_utilization_percent, serverless_capacity_acu, max_configured_acu) "
+                    + "VALUES ($1, $2, $3, $4, $2, 40, 30, 4, 12)");
+                command.Parameters.AddWithValue(CollectionIdGenerator.Next());
+                command.Parameters.AddWithValue(at);
+                command.Parameters.AddWithValue(ServerId);
+                command.Parameters.AddWithValue(ServerName);
+                await command.ExecuteNonQueryAsync(Ct);
+            }
+        }
+
+        public async Task<string> ContextJsonAsync()
+        {
+            await using var command = Source.CreateCommand(
+                "SELECT context_json FROM config_alert_log WHERE server_id = $1 AND metric_name = $2 ORDER BY alert_time DESC LIMIT 1");
+            command.Parameters.AddWithValue(ServerId);
+            command.Parameters.AddWithValue(AlertEngine.CpuPersistenceMetric);
+            return Convert.ToString(await command.ExecuteScalarAsync(Ct), System.Globalization.CultureInfo.InvariantCulture) ?? string.Empty;
+        }
+
+        public async Task<List<Fact>> CollectFactsAsync()
+        {
+            var now = DateTime.UtcNow;
+            var context = new AnalysisContext
+            {
+                ServerId = ServerId, ServerName = ServerName, TimeRangeStart = now.AddHours(-1), TimeRangeEnd = now, ServerUtcOffset = TimeSpan.Zero,
+                Coverage = new WindowCoverage { NominalMs = 3_600_000, ObservedMs = 3_600_000, SampleCount = 6 },
+            };
+            return (await new PgTargetFactCollector(Source).CollectFactsAsync(context)).ToList();
         }
 
         public async Task<List<(string Metric, bool Muted, string? Detail)>> RowsAsync()
