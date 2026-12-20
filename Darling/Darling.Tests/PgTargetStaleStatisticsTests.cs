@@ -64,8 +64,12 @@ public sealed class PgTargetStaleStatisticsTests
                 await PlantAsync(connection, at, "big_stale", live: 10_000, mods: 5_000 + 1_000 * h, threshold: 1_050, analyzed: true, ct);
                 /* Past a small 100 line in all five: a bigger RATIO than big_stale, fewer modifications past it. */
                 await PlantAsync(connection, at, "small_stale", live: 500, mods: 2_000, threshold: 100, analyzed: true, ct);
-                /* Rows, no analyze stamp of either kind, below its line: named only because it was never analyzed. */
-                await PlantAsync(connection, at, "never_analyzed", live: 500, mods: 20, threshold: 50, analyzed: false, ct);
+                /* Rows, no analyze stamp of either kind, and an unknown line: named because it was never analyzed and
+                   the line cannot say whether autoanalyze should have run (#12212). */
+                await PlantAsync(connection, at, "never_analyzed", live: 500, mods: 20, threshold: -1, analyzed: false, ct);
+                /* Rows, no stamp, a known line it is under, autovacuum on: autoanalyze has no reason to run, so it is
+                   neither named nor counted (#12212). */
+                await PlantAsync(connection, at, "under_line_unstamped", live: 500, mods: 20, threshold: 50, analyzed: false, ct);
                 /* Past the line for h0 to h2, one clear hour at h3, past again at h4: the run is one sample. */
                 await PlantAsync(connection, at, "cleared_once", live: 10_000, mods: h == 3 ? 10 : 5_000, threshold: 1_050, analyzed: true, ct);
                 /* No rows at all and no stamp: nothing to estimate, never named. */
@@ -244,6 +248,166 @@ public sealed class PgTargetStaleStatisticsTests
     }
 
     /// <summary>
+    /// #12212: a never-analyzed table whose modifications are under its own known analyze line, with autovacuum on,
+    /// gives autoanalyze no reason to run, so nothing is behind. It makes no fact alone, and beside a table past its
+    /// line it is neither ranked nor counted. A never-analyzed table that is past its line is still named, with the
+    /// ratio to the line and the never-analyzed key it carried before.
+    /// </summary>
+    [Fact]
+    public async Task ANeverAnalyzedTableUnderItsKnownLine_WithAutovacuumOn_IsNeitherNamedNorCounted()
+    {
+        var (cs, ct) = (Environment.GetEnvironmentVariable("DARLING_TEST_PG"), TestContext.Current.CancellationToken);
+        Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to a Postgres connection string to run the stale statistics read.");
+
+        using var connection = new NpgsqlConnection(cs);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        await DeleteRowsAsync(connection, ct);
+        await using var postgres = NpgsqlDataSource.Create(cs!);
+
+        var bodySucceeded = false;
+        try
+        {
+            await PgTargetFactCollectorTests.RegisterServerAsync(connection, ServerId, ServerName, MonitoredEngineKind.Postgres, 18, ct);
+            var windowEnd = DateTime.SpecifyKind(new DateTime(DateTime.UtcNow.Ticks - (DateTime.UtcNow.Ticks % TimeSpan.TicksPerMinute)), DateTimeKind.Unspecified).AddMinutes(-1);
+            var windowStart = windowEnd.AddHours(-4);
+            var context = ContextFor(windowStart, windowEnd);
+
+            for (var h = 0; h < 5; h++)
+                await PlantAsync(connection, windowStart.AddHours(h), "under_line_unstamped", live: 500, mods: 20, threshold: 50, analyzed: false, ct);
+
+            var alone = await new PgTargetFactCollector(postgres).CollectFactsAsync(context);
+            Assert.DoesNotContain(alone, f => f.Key == PgTargetFactKeys.StaleStatistics);
+
+            for (var h = 0; h < 5; h++)
+                await PlantAsync(connection, windowStart.AddHours(h), "past_line_unstamped", live: 10_000, mods: 5_000, threshold: 1_050, analyzed: false, ct);
+
+            var beside = await new PgTargetFactCollector(postgres).CollectFactsAsync(context);
+            var fact = Assert.Single(beside, f => f.Key == PgTargetFactKeys.StaleStatistics);
+            Assert.Equal("public.past_line_unstamped", fact.ObjectName);
+            Assert.Equal(["public.past_line_unstamped"], fact.Ranked.Select(r => r.ObjectName).ToArray());
+            Assert.Equal(1, fact.Metadata[PgTargetScorer.StaleStatsTablesKey]);
+            Assert.Equal(5_000.0 / 1_050, fact.Metadata[PgTargetScorer.StaleStatsRatioKey], precision: 6);
+            Assert.Equal(3_950, fact.Metadata[PgTargetScorer.StaleStatsExcessKey]);
+            Assert.Equal(1, fact.Metadata[PgTargetScorer.StaleStatsNeverAnalyzedKey]);
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(cs!, bodySucceeded, async (cleanup, cleanupCt) =>
+                await DeleteRowsAsync(cleanup, cleanupCt));
+        }
+    }
+
+    /// <summary>
+    /// #12212: the never-analyzed arm stays for the two cases where the line cannot say whether autoanalyze should have
+    /// run: an unknown line (the -1 sentinel), and autovacuum off for the table. Either way the table still makes the
+    /// fact at the ratio 1, the never-analyzed key set, even with its modifications under any line.
+    /// </summary>
+    [Theory]
+    [InlineData(-1L, false)]
+    [InlineData(50L, true)]
+    public async Task ANeverAnalyzedTableWhoseLineCannotSayWhetherAutoanalyzeShouldHaveRun_StillMakesTheFact(long threshold, bool autovacuumDisabled)
+    {
+        var (cs, ct) = (Environment.GetEnvironmentVariable("DARLING_TEST_PG"), TestContext.Current.CancellationToken);
+        Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to a Postgres connection string to run the stale statistics read.");
+
+        using var connection = new NpgsqlConnection(cs);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        await DeleteRowsAsync(connection, ct);
+        await using var postgres = NpgsqlDataSource.Create(cs!);
+
+        var bodySucceeded = false;
+        try
+        {
+            await PgTargetFactCollectorTests.RegisterServerAsync(connection, ServerId, ServerName, MonitoredEngineKind.Postgres, 18, ct);
+            var windowEnd = DateTime.SpecifyKind(new DateTime(DateTime.UtcNow.Ticks - (DateTime.UtcNow.Ticks % TimeSpan.TicksPerMinute)), DateTimeKind.Unspecified).AddMinutes(-1);
+            var windowStart = windowEnd.AddHours(-4);
+
+            for (var h = 0; h < 5; h++)
+                await PlantAsync(connection, windowStart.AddHours(h), "never_analyzed_silent_line", live: 500, mods: 20, threshold: threshold, analyzed: false, ct,
+                    autovacuumDisabled: autovacuumDisabled);
+
+            var facts = await new PgTargetFactCollector(postgres).CollectFactsAsync(ContextFor(windowStart, windowEnd));
+
+            var fact = Assert.Single(facts, f => f.Key == PgTargetFactKeys.StaleStatistics);
+            Assert.Equal("public.never_analyzed_silent_line", fact.ObjectName);
+            Assert.Equal(["public.never_analyzed_silent_line"], fact.Ranked.Select(r => r.ObjectName).ToArray());
+            Assert.Equal(1, fact.Metadata[PgTargetScorer.StaleStatsTablesKey]);
+            Assert.Equal(1, fact.Metadata[PgTargetScorer.StaleStatsNeverAnalyzedKey]);
+            Assert.Equal(1.0, fact.Metadata[PgTargetScorer.StaleStatsRatioKey], precision: 9);
+            Assert.Equal(threshold, fact.Metadata[PgTargetScorer.StaleStatsThresholdKey]);
+            Assert.Equal(autovacuumDisabled ? 1 : 0, fact.Metadata[PgTargetScorer.BacklogTableAutovacuumDisabledKey]);
+            Assert.Equal(FactScorer.ApplyThresholdFormula(1.0, 1.0, PgTargetScorer.BacklogCriticalRatio), PgTargetScorer.ScoreBase(fact), precision: 9);
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(cs!, bodySucceeded, async (cleanup, cleanupCt) =>
+                await DeleteRowsAsync(cleanup, cleanupCt));
+        }
+    }
+
+    /// <summary>
+    /// #12212: the advice of a table the never-analyzed arm kept reads the case from the fact (an unknown line, or
+    /// autovacuum off) and does not say how long autoanalyze has gone without reaching a table it had no reason to
+    /// reach. The two cases and a fact carrying neither give three different investigations, each with its remediation.
+    /// </summary>
+    [Fact]
+    public void TheNeverAnalyzedAdvice_DiffersByTheCaseThatKeptTheTable()
+    {
+        var unknownLine = Compose(NeverAnalyzedFact(threshold: -1, autovacuumDisabled: false));
+        var autovacuumOff = Compose(NeverAnalyzedFact(threshold: 50, autovacuumDisabled: true));
+        var neither = Compose(NeverAnalyzedFact(threshold: 50, autovacuumDisabled: false));
+
+        foreach (var advice in new[] { unknownLine, autovacuumOff, neither })
+        {
+            Assert.False(string.IsNullOrWhiteSpace(advice.Investigation));
+            Assert.False(string.IsNullOrWhiteSpace(advice.Remediation));
+        }
+
+        Assert.NotEqual(unknownLine.Investigation, autovacuumOff.Investigation);
+        Assert.NotEqual(unknownLine.Investigation, neither.Investigation);
+        Assert.NotEqual(autovacuumOff.Investigation, neither.Investigation);
+    }
+
+    private static AnalysisContext ContextFor(DateTime windowStart, DateTime windowEnd) => new()
+    {
+        ServerId = ServerId,
+        ServerName = ServerName,
+        TimeRangeStart = windowStart,
+        TimeRangeEnd = windowEnd,
+        ServerUtcOffset = TimeSpan.Zero,
+    };
+
+    private static Fact NeverAnalyzedFact(long threshold, bool autovacuumDisabled) => new()
+    {
+        Source = PgTargetSources.VacuumSource,
+        Key = PgTargetFactKeys.StaleStatistics,
+        Value = 1.0,
+        ServerId = 1,
+        DatabaseName = "appdb",
+        ObjectName = "public.t",
+        Metadata =
+        {
+            [PgTargetScorer.StaleStatsRatioKey] = 1.0,
+            [PgTargetScorer.StaleStatsModsKey] = 20,
+            [PgTargetScorer.StaleStatsThresholdKey] = threshold,
+            [PgTargetScorer.StaleStatsNeverAnalyzedKey] = 1,
+            [PgTargetScorer.StaleStatsTablesKey] = 1,
+            [PgTargetScorer.BacklogTrailingSamplesKey] = 3,
+            [PgTargetScorer.BacklogLiveTuplesKey] = 500,
+            [PgTargetScorer.BacklogHoursKey] = 2,
+            [PgTargetScorer.BacklogTableAutovacuumDisabledKey] = autovacuumDisabled ? 1 : 0,
+        },
+    };
+
+    private static AdviceBlock Compose(Fact fact) =>
+        FactAdvice.Compose(PgTargetFactKeys.StaleStatistics,
+            new Dictionary<string, Fact>(StringComparer.Ordinal) { [fact.Key] = fact })!;
+
+    /// <summary>
     /// #12135, the stored shape: the collector keeps only tables with pending work, so a table that is analyzed and
     /// then quiet has no clear row, and a busy table that crosses its line every hour while autoanalyze keeps up is
     /// past the line at every stored hourly sample. The run must end at each analyze (the newest stamp advancing),
@@ -416,9 +580,10 @@ public sealed class PgTargetStaleStatisticsTests
                 ServerUtcOffset = TimeSpan.Zero,
             };
 
-            /* Stamps for the first two samples, NULL after a reset, rows still arriving, never past the line. */
+            /* Stamps for the first two samples, NULL after a reset, rows still arriving, an unknown line (the one a
+               never-analyzed table is named under, #12212). */
             for (var h = 0; h < 5; h++)
-                await PlantAsync(connection, windowStart.AddHours(h), "reset_table", live: 500 + 100 * h, mods: 20, threshold: 1_050, analyzed: h < 2, ct);
+                await PlantAsync(connection, windowStart.AddHours(h), "reset_table", live: 500 + 100 * h, mods: 20, threshold: -1, analyzed: h < 2, ct);
 
             var afterStampLoss = await new PgTargetFactCollector(postgres).CollectFactsAsync(context);
             Assert.DoesNotContain(afterStampLoss, f => f.Key == PgTargetFactKeys.StaleStatistics);
@@ -428,7 +593,7 @@ public sealed class PgTargetStaleStatisticsTests
             await PgTargetFactCollectorTests.RegisterServerAsync(connection, ServerId, ServerName, MonitoredEngineKind.Postgres, 18, ct);
             for (var h = 0; h < 5; h++)
             {
-                await PlantAsync(connection, windowStart.AddHours(h), "unstamped", live: 500, mods: 20, threshold: 1_050, analyzed: false, ct);
+                await PlantAsync(connection, windowStart.AddHours(h), "unstamped", live: 500, mods: 20, threshold: -1, analyzed: false, ct);
                 await PlantDatabaseStatsAsync(connection, windowStart.AddHours(h), statsReset: windowStart.AddDays(-3), ct);
             }
 
@@ -528,7 +693,7 @@ public sealed class PgTargetStaleStatisticsTests
             {
                 [PgTargetScorer.StaleStatsRatioKey] = 1.0,
                 [PgTargetScorer.StaleStatsModsKey] = 20,
-                [PgTargetScorer.StaleStatsThresholdKey] = 1_050,
+                [PgTargetScorer.StaleStatsThresholdKey] = -1,
                 [PgTargetScorer.StaleStatsNeverAnalyzedKey] = 1,
                 [PgTargetScorer.StaleStatsTablesKey] = 1,
                 [PgTargetScorer.BacklogTrailingSamplesKey] = 3,
@@ -560,7 +725,8 @@ VALUES ($1, $2, $3, $4, 'appdb', $5)", connection);
     }
 
     private static async Task PlantAsync(
-        NpgsqlConnection connection, DateTime at, string table, long live, long mods, long threshold, bool analyzed, CancellationToken ct, DateTime? analyzedAt = null)
+        NpgsqlConnection connection, DateTime at, string table, long live, long mods, long threshold, bool analyzed, CancellationToken ct, DateTime? analyzedAt = null,
+        bool autovacuumDisabled = false)
     {
         using var command = new NpgsqlCommand(@"
 INSERT INTO pg_autovacuum_stats
@@ -568,7 +734,7 @@ INSERT INTO pg_autovacuum_stats
      live_tuples, dead_tuples, mods_since_analyze, inserts_since_vacuum, vacuum_threshold, insert_vacuum_threshold,
      analyze_threshold, autovacuum_disabled, total_bytes, last_vacuum, last_autovacuum, last_analyze, last_autoanalyze,
      vacuum_count, autovacuum_count, analyze_count, autoanalyze_count)
-VALUES ($1, $2, $3, $4, 'appdb', 'public', $5, $6, 0, $7, 0, 1000000, -1, $8, FALSE, 1073741824,
+VALUES ($1, $2, $3, $4, 'appdb', 'public', $5, $6, 0, $7, 0, 1000000, -1, $8, $10, 1073741824,
         NULL, NULL, $9, $9, 0, 0, 0, 0)", connection);
         command.Parameters.AddWithValue(CollectionIdGenerator.Next());
         command.Parameters.AddWithValue(at);
@@ -579,6 +745,7 @@ VALUES ($1, $2, $3, $4, 'appdb', 'public', $5, $6, 0, $7, 0, 1000000, -1, $8, FA
         command.Parameters.AddWithValue(mods);
         command.Parameters.AddWithValue(threshold);
         command.Parameters.Add(new NpgsqlParameter { Value = analyzed ? analyzedAt ?? StampedAnalyze : DBNull.Value, NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Timestamp });
+        command.Parameters.AddWithValue(autovacuumDisabled);
         await command.ExecuteNonQueryAsync(ct);
     }
 

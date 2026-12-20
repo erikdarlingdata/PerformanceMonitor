@@ -79,8 +79,10 @@ LIMIT $5";
     /// The stale-statistics read (#12135): the analyze arm of the same stored hourly <c>pg_autovacuum_stats</c>
     /// samples. A sample is STALE when <c>mods_since_analyze</c> is past the table's own <c>analyze_threshold</c>
     /// (the collector stores the line with reloptions honoured; <c>-1</c> is the "unknown" sentinel and never
-    /// counts), or the table holds rows (<c>live_tuples &gt; 0</c>) and has neither a <c>last_analyze</c> nor a
-    /// <c>last_autoanalyze</c>. The run logic is the backlog's: <c>trailing_samples_past_line</c> counts stale
+    /// counts), or the table holds rows (<c>live_tuples &gt; 0</c>), has neither a <c>last_analyze</c> nor a
+    /// <c>last_autoanalyze</c>, and its line cannot say whether autoanalyze should have run: the line is unknown
+    /// (<c>-1</c> or NULL) or autovacuum is off for the table (#12212). A never-analyzed table with a known line and
+    /// autovacuum on is stale only through the line, like any other table. The run logic is the backlog's: <c>trailing_samples_past_line</c> counts stale
     /// samples with no clear sample after them, so one clear hour resets it, and the table must have
     /// <c>$4</c> of them. A run also ends at an analyze (#12135): the collector stores only tables with pending
     /// work, so the clear sample after an analyze is often never stored, and a busy table that crosses the line
@@ -106,6 +108,8 @@ WITH raw AS (
         GREATEST(last_analyze, last_autoanalyze) AS analyzed_at,
         COALESCE(analyze_threshold >= 0 AND mods_since_analyze > analyze_threshold, FALSE) AS past_line,
         COALESCE(live_tuples > 0 AND last_analyze IS NULL AND last_autoanalyze IS NULL, FALSE) AS unstamped,
+        -- #12212: the line says whether autoanalyze should have run only when it is known and autovacuum is on.
+        COALESCE(analyze_threshold IS NULL OR analyze_threshold < 0 OR autovacuum_disabled, FALSE) AS line_silent,
         MAX(GREATEST(last_analyze, last_autoanalyze)) OVER (
             PARTITION BY database_name, schema_name, table_name
             ORDER BY collection_time
@@ -130,13 +134,21 @@ samples AS (
     -- and no stats_reset of the table's database inside the window (the reset can precede the table's first
     -- stored sample, so the table's own history cannot show it). A database that never recorded a reset has a NULL
     -- stats_reset and does not block the arm.
+    -- #12212: a never-analyzed table makes a sample stale (never_stale) only when its line is silent: an unknown
+    -- line, or autovacuum off. A known line with autovacuum on gives autoanalyze no reason to run until the
+    -- modifications pass it, so under the line nothing is behind and past_line is the only arm.
     SELECT
-        r.*,
-        COALESCE(r.unstamped AND r.earlier_stamp IS NULL
-                 AND (rs.last_reset IS NULL OR rs.last_reset < $2), FALSE) AS never_analyzed
-    FROM raw AS r
-    LEFT JOIN resets AS rs
-        ON rs.database_name IS NOT DISTINCT FROM r.database_name
+        n.*,
+        (n.never_analyzed AND n.line_silent) AS never_stale
+    FROM (
+        SELECT
+            r.*,
+            COALESCE(r.unstamped AND r.earlier_stamp IS NULL
+                     AND (rs.last_reset IS NULL OR rs.last_reset < $2), FALSE) AS never_analyzed
+        FROM raw AS r
+        LEFT JOIN resets AS rs
+            ON rs.database_name IS NOT DISTINCT FROM r.database_name
+    ) AS n
 ),
 captures AS (
     SELECT
@@ -160,7 +172,7 @@ stepped AS (
 marked AS (
     SELECT
         s.*,
-        (s.past_line OR s.never_analyzed) AS stale,
+        (s.past_line OR s.never_stale) AS stale,
         -- #12135: the collector stores only tables with pending work, so the clear sample that would end a run is
         -- often never stored. A run also ends where an analyze happened between two stored samples of the table
         -- (the newest stamp advanced), or where the table was absent from a capture of its database in between
@@ -172,7 +184,7 @@ marked AS (
                  OR (s.analyzed_at IS NOT NULL AND s.analyzed_at > COALESCE(s.prev_analyzed_at, '-infinity'::timestamp))),
             FALSE) AS run_break,
         COUNT(*) OVER per_table AS samples_in_window,
-        MAX(CASE WHEN NOT (s.past_line OR s.never_analyzed) THEN s.collection_time END) OVER per_table AS last_clear_time,
+        MAX(CASE WHEN NOT (s.past_line OR s.never_stale) THEN s.collection_time END) OVER per_table AS last_clear_time,
         MAX(s.collection_time) OVER per_db AS database_newest
     FROM stepped AS s
     WINDOW
@@ -226,7 +238,7 @@ SELECT
                 THEN l.mods_since_analyze::numeric / GREATEST(l.analyze_threshold, 1)
             ELSE 0
         END,
-        CASE WHEN l.never_analyzed THEN 1 ELSE 0 END
+        CASE WHEN l.never_stale THEN 1 ELSE 0 END
     ) AS stale_ratio,
     COUNT(*) OVER () AS stale_tables
 FROM latest AS l

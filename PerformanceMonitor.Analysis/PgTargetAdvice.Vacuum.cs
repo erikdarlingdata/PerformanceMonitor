@@ -755,14 +755,22 @@ public static partial class PgTargetAdvice
         if (pastLine)
             inv.Append($"{table} has taken {Fmt(mods)} modifications since it was last analyzed against its own trigger line of {Fmt(threshold)} (autovacuum_analyze_threshold + autovacuum_analyze_scale_factor × the table's reltuples, reloptions honoured), for {trailing:0} consecutive samples spanning {FmtHours(hours)}{rest}. ");
         else
-            inv.Append($"{table} holds {Fmt(live)} live rows and has no last_analyze and no last_autoanalyze, for {trailing:0} consecutive samples spanning {FmtHours(hours)}{rest}, in the cumulative statistics (pg_stat_user_tables). That view starts empty after pg_stat_reset(), a crash or a standby promotion, and no reset showed in this window's stored samples, so this says how long autoanalyze has gone without reaching the table, not that the planner has no statistics for it (pg_statistic can still hold them). ");
+        {
+            /* #12212: a never-analyzed table is named only when its line cannot say whether autoanalyze should have
+               run, so the text gives that case instead of a duration autoanalyze had no reason to cut short. */
+            inv.Append($"{table} holds {Fmt(live)} live rows and has no last_analyze and no last_autoanalyze, for {trailing:0} consecutive samples spanning {FmtHours(hours)}{rest}, in the cumulative statistics (pg_stat_user_tables). That view starts empty after pg_stat_reset(), a crash or a standby promotion, and no reset showed in this window's stored samples. The stamps do not show whether the planner has statistics for the table, because pg_statistic can still hold them. ");
+            if (threshold < 0)
+                inv.Append("Its analyze line is not known, so the samples cannot say whether autoanalyze should have reached it. ");
+            if (disabled)
+                inv.Append("autovacuum_enabled is off on this table, so autoanalyze does not run on it and there is no line for it to have reached. ");
+        }
         if (never && pastLine)
             inv.Append("It also has no analyze recorded since the statistics counters began (no last_analyze and no last_autoanalyze). ");
         else if (hasLast)
             inv.Append($"The table was last analyzed {FmtHours(sinceLast)} before the window end. ");
         if (totalBytes > 0)
             inv.Append($"The table is {FmtBytes(totalBytes)} on disk. ");
-        if (disabled)
+        if (disabled && pastLine)
             inv.Append("autovacuum_enabled is off on this table, so autoanalyze will not run on it either. ");
         if (others > 0)
             inv.Append($"{others:0} more table{(others == 1 ? " has" : "s have")} met the same gate: get_pg_autovacuum_health lists the modifications since analyze per table. ");

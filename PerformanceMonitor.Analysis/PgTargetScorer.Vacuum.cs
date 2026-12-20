@@ -123,8 +123,9 @@ public static partial class PgTargetScorer
 
     /// <summary>Metadata key: <c>n_mod_since_analyze</c> over the table's own analyze threshold in the newest
     /// sample. A table with rows and no analyze recorded since the statistics counters began (no reset
-    /// in the window explains it, #12135) reads at least 1.0: autoanalyze has gone as long as the counters have
-    /// without reaching it, which is as bad as sitting on its trigger line.</summary>
+    /// in the window explains it, #12135) whose line cannot say whether autoanalyze should have run (the line is
+    /// unknown or autovacuum is off for the table, #12212) reads at least 1.0, which is as bad as sitting on its
+    /// trigger line. With a known line and autovacuum on, only the ratio to the line counts.</summary>
     public const string StaleStatsRatioKey = "stale_stats_ratio";
     /// <summary>Metadata key: modifications since the last ANALYZE in the newest sample.</summary>
     public const string StaleStatsModsKey = "mods_since_analyze";
