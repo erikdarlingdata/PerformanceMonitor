@@ -35,14 +35,14 @@ FROM generate_series(1, 700) g, generate_series(1, 85) s, unnest(ARRAY[-120553, 
         await DarlingMcpTestData.ExecAsync(connection, ct, "ANALYZE collect.pg_wait_insights; ANALYZE collect.pg_statement_stats");
 
         var lines = new System.Collections.Generic.List<string>();
-        foreach (var prefix in new[] { "EXPLAIN (ANALYZE, BUFFERS, COSTS OFF, TIMING OFF) ", "EXPLAIN (ANALYZE, BUFFERS, COSTS OFF, TIMING OFF) " })
+        foreach (var hours in new[] { 24, 2 })
         {
-            await using var command = new NpgsqlCommand(prefix + DarlingPgWaitSamplingReader.PgWaitInsightsSql, connection);
+            await using var command = new NpgsqlCommand("EXPLAIN (ANALYZE, BUFFERS, COSTS OFF, TIMING OFF) " + DarlingPgWaitSamplingReader.PgWaitInsightsSql, connection);
             command.Parameters.AddWithValue(-120553);
-            command.Parameters.AddWithValue(DateTime.SpecifyKind(DateTime.UtcNow.AddHours(-24), DateTimeKind.Unspecified));
+            command.Parameters.AddWithValue(DateTime.SpecifyKind(DateTime.UtcNow.AddHours(-hours), DateTimeKind.Unspecified));
             command.Parameters.AddWithValue(DateTime.SpecifyKind(DateTime.UtcNow.AddMinutes(1), DateTimeKind.Unspecified));
             command.Parameters.AddWithValue(21);
-            lines.Add("-- run");
+            lines.Add("-- run " + hours);
             await using var reader = await command.ExecuteReaderAsync(ct);
             while (await reader.ReadAsync(ct))
             {
