@@ -1063,6 +1063,8 @@ public partial class RemoteCollectorService
                 "agent_status" => await CollectAgentStatusAsync(server, cancellationToken),
                 "ag_replica_states" => await CollectAgReplicaStatesAsync(server, cancellationToken),
                 "ag_database_replica_states" => await CollectAgDatabaseReplicaStatesAsync(server, cancellationToken),
+                "dag_link_states" => await CollectDagLinkStatesAsync(server, cancellationToken),
+                "dag_link_database_states" => await CollectDagLinkDatabaseStatesAsync(server, cancellationToken),
                 "plan_correction" => await CollectPlanCorrectionAsync(server, cancellationToken),
                 "pvs_stats" => await CollectPvsStatsAsync(server, cancellationToken),
                 _ => throw new ArgumentException($"Unknown collector: {collectorName}")

@@ -24,6 +24,8 @@ column_stats_state,internal,no,column statistics progress
 cpu_scheduler_stats,collected,yes,
 cpu_utilization_hourly,derived,derived,hourly SQL Server CPU rollup kept 396 days (30 day chunks hold data up to 426 days)
 cpu_utilization_stats,collected,yes,
+dag_link_database_states,collected,yes,
+dag_link_states,collected,yes,
 darling_schema_version,internal,no,store migration versions
 database_config,collected,yes,
 database_protection,collected,yes,

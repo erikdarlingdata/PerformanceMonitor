@@ -310,6 +310,7 @@ public static class ParquetCompaction
         foreach (var table in new[]
         {
             "ag_database_replica_states", "ag_replica_states", "agent_status", "attention_events",
+            "dag_link_database_states", "dag_link_states",
             "blocked_process_reports", "collection_log", "cpu_scheduler_stats", "cpu_utilization_stats",
             "database_size_stats", "database_states", "deadlocks", "default_trace_events",
             "dmv_blocking_snapshots", "file_io_stats", "index_object_stats", "job_history", "latch_stats",

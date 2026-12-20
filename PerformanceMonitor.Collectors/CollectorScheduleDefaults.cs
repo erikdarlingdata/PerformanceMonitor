@@ -113,6 +113,9 @@ public static class CollectorScheduleDefaults
            in-memory AG metadata. On an AG-less server every cycle is a zero-row read. */
         ["ag_replica_states"] = new(1, 30),
         ["ag_database_replica_states"] = new(1, 30),
+        /* #12342 distributed availability group link health, on the cadence of the ordinary AG collectors: the same DMVs, and a zero-row read on a server with no DAG. */
+        ["dag_link_states"] = new(1, 30),
+        ["dag_link_database_states"] = new(1, 30),
         /* #1952 automatic plan correction. Deliberately NOT the FrequencyMinutes 0 (on-load) tier the
            other per-database config snapshots use, even though half of what it reads is enablement
            state: sys.dm_db_tuning_recommendations is documented as living only until the instance

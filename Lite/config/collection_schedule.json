@@ -283,6 +283,20 @@
       "description": "Availability Group per-database replica health (synchronization state, send/redo queue sizes and rates, secondary lag) from sys.dm_hadr_database_replica_states; zero rows on a server with no AGs (not collected on Azure SQL DB)"
     },
     {
+      "name": "dag_link_states",
+      "enabled": true,
+      "frequency_minutes": 1,
+      "retention_days": 30,
+      "description": "Distributed availability group link state (connected state, synchronization health, last connection error between the two member groups) from sys.dm_hadr_availability_replica_states; zero rows on a server with no distributed AG (not collected on Azure SQL DB)"
+    },
+    {
+      "name": "dag_link_database_states",
+      "enabled": true,
+      "frequency_minutes": 1,
+      "retention_days": 30,
+      "description": "Distributed availability group link per-database health (synchronization state, send/redo queue sizes and rates, secondary lag) from sys.dm_hadr_database_replica_states; zero rows on a server with no distributed AG (not collected on Azure SQL DB)"
+    },
+    {
       "name": "plan_correction",
       "enabled": true,
       "frequency_minutes": 5,
