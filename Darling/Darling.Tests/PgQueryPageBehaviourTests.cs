@@ -122,6 +122,8 @@ public sealed class PgQueryPageBehaviourTests
         Assert.True(r.GetProperty("linkedColumn").GetBoolean());
         Assert.True(r.GetProperty("otherColumn").GetBoolean());
         Assert.Equal("#/pg-query?server=prod%20%26%20co&queryid=" + BigId + "&database=d%201", Str(r, "rowHref"));
+        Assert.Equal("#/pg-query?server=prod%20%26%20co&queryid=" + BigId, Str(r, "labelHref"));
+        Assert.Equal("#/pg-query?server=prod%20%26%20co&queryid=" + BigId + "&database=database%205", Str(r, "lookalikeHref"));
         Assert.Equal(BigId, Str(r, "badActor"));
         Assert.Equal(JsonValueKind.Null, r.GetProperty("badActorOther").ValueKind);
     }

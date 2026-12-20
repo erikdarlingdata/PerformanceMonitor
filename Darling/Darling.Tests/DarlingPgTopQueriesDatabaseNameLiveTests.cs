@@ -81,6 +81,10 @@ public sealed class DarlingPgTopQueriesDatabaseNameLiveTests
             Assert.Equal("database 16385", RowOf(16385).GetProperty("database_name").GetString());
             Assert.Equal("reportsdb", RowOf(16386).GetProperty("database_name").GetString());
             Assert.Equal(1820, RowOf(16384).GetProperty("calls").GetInt64());
+            /* #12273: the per-query page's link leaves the database out of a label, and reads this flag to tell a label from a name. */
+            Assert.True(RowOf(16384).GetProperty("database_name_known").GetBoolean());
+            Assert.False(RowOf(16385).GetProperty("database_name_known").GetBoolean());
+            Assert.True(RowOf(16386).GetProperty("database_name_known").GetBoolean());
 
             bodySucceeded = true;
         }

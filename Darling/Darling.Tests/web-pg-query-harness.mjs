@@ -107,6 +107,10 @@ const scenarios = {
     out.linkedColumn = typeof cols[0].render === "function";
     out.otherColumn = cols[1].render === undefined;
     out.rowHref = cols[0].render({ queryid: BIG_ID, database_name: "d 1" }).attrs.href;
+    /* #12273: a row whose database_name is the "database <id>" label (database_name_known false) links without a database filter, and
+       a stored name keeps it, even one that reads like the label. */
+    out.labelHref = cols[0].render({ queryid: BIG_ID, database_name: "database 16384", database_name_known: false }).attrs.href;
+    out.lookalikeHref = cols[0].render({ queryid: BIG_ID, database_name: "database 5", database_name_known: true }).attrs.href;
     out.badActor = link.badActorQueryId("PG_BAD_ACTOR_" + BIG_ID);
     out.badActorOther = link.badActorQueryId("PG_WAIT_PROFILE");
   },
