@@ -184,6 +184,33 @@ public sealed partial class PlanRegressionReducedSourceTests
         Assert.NotEqual(built, Assert.Single(HotFiles()));
     }
 
+    /// <summary>
+    /// #9994: a start builds the hot day files a store lacks, so no read after it builds one inside itself (1-2 s a read for the first hour). A store
+    /// whose derived and day files are all current but whose closed days with hot rows have no hot file runs the pass at start and gets the files. A
+    /// second start finds every hot file current, runs nothing and leaves the files as they were.
+    /// </summary>
+    [Fact]
+    public async Task TheStartBuildsTheMissingHotDayFiles_AndAStartWithCurrentFilesBuildsNone()
+    {
+        var store = await StoreForDayCasesAsync();
+        var token = TestContext.Current.CancellationToken;
+        Assert.Empty(HotFileDays(store));
+        Assert.NotEmpty(HotFingerprints(store));
+        var archive = new ArchiveService(store, store.ArchivePath!);
+
+        Assert.True(await archive.ReconcileQueryStoreDerivedFilesAtStartupAsync(token), "the start ran no pass for a closed day with hot rows and no hot file");
+        var built = HotFileDays(store);
+        Assert.NotEmpty(built);
+        Assert.Contains(DateOnly.FromDateTime(Now.AddDays(-6)), built);
+
+        /* A read after the start builds nothing: its day is listed under its current name already. */
+        var folder = QueryStoreDayFiles.FolderFor(store.ArchivePath!);
+        var writtenAt = Directory.GetFiles(folder).ToDictionary(f => f, File.GetLastWriteTimeUtc);
+        Assert.False(await archive.ReconcileQueryStoreDerivedFilesAtStartupAsync(token), "a store whose hot files are current ran a pass at start");
+        Assert.Equal(built, HotFileDays(store));
+        Assert.Equal(writtenAt, Directory.GetFiles(folder).ToDictionary(f => f, File.GetLastWriteTimeUtc));
+    }
+
     private sealed class HotDayLineLogger(List<string> sink) : Microsoft.Extensions.Logging.ILogger
     {
         public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;

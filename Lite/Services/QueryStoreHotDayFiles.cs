@@ -111,6 +111,45 @@ GROUP BY 1";
         return built;
     }
 
+    /// <summary>
+    /// True when a closed day the hot table holds rows of (<see cref="QueryStoreDayFiles.IsHotFileDay"/>) has no file under its current name (#9994),
+    /// so a start builds them instead of leaving the first reads of the hour to build one day each. It is the check <see cref="BuildNextDay"/> makes
+    /// before it builds, and costs the one hold of the read lock a build takes: the fingerprints (one grouped read of the hot table's days) and a
+    /// file-exists test for each day, with no file read. False while the newest table is not ready or the derived files cannot be told (a source with
+    /// no derived file or no kept day map): the pass that builds those follows, and then the hot build.
+    /// </summary>
+    internal static bool AnyClosedDayLacksFile(DuckDbInitializer duckDb, string archivePath, DateOnly? today, CancellationToken cancellationToken)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(archivePath);
+        var limit = today ?? DateOnly.FromDateTime(DateTime.UtcNow);
+        using var readLock = duckDb.AcquireReadLock(cancellationToken);
+        using var connection = duckDb.CreateConnection();
+        connection.Open();
+        Run(connection, "BEGIN TRANSACTION");
+        try
+        {
+            using (var ready = connection.CreateCommand())
+            {
+                ready.CommandText = $"SELECT coalesce(bool_or(ready), false) FROM {QueryStoreIntervalNewestSql.StateTable}";
+                if (ready.ExecuteScalar() is not true) return false;
+            }
+
+            var folder = QueryStoreDayFiles.FolderFor(archivePath);
+            foreach (var (day, fingerprint) in ReadFingerprints(connection).Where(f => QueryStoreDayFiles.IsHotFileDay(f.Key, limit)))
+            {
+                if (QueryStoreDayFiles.PlanHotDay(archivePath, day, fingerprint) is not { } plan) return false;
+                if (!File.Exists(Path.Combine(folder, plan.FileName))) return true;
+            }
+
+            return false;
+        }
+        finally
+        {
+            try { Run(connection, "COMMIT"); }
+            catch (DuckDBException) { /* a read transaction with nothing to lose */ }
+        }
+    }
+
     /// <summary>One hold of the read lock: the newest closed hot day that has no file under its current name, built, or null when there is none.</summary>
     private static DateOnly? BuildNextDay(DuckDbInitializer duckDb, string archivePath, ILogger? logger, DateOnly today, HashSet<DateOnly> tried, CancellationToken token)
     {
