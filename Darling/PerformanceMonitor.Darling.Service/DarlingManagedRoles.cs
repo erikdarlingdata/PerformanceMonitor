@@ -4827,20 +4827,28 @@ WHERE t.tgrelid = 'config.investigation_journal'::regclass
     /// MCP edit tool call it in the transaction that holds the row after <c>edit_monitored_server</c>, so the optimistic token is already
     /// checked and the row stamped. <c>SECURITY DEFINER</c> with a pinned <c>search_path</c>, one fixed UPDATE with no dynamic SQL, revoked from
     /// PUBLIC; the caller adds the <c>GRANT EXECUTE</c>. A blank value clears the id. The table's CHECK refuses a value that is not an ARM id of a
-    /// flexible server; the exact rules and messages are <c>AzureResourceSettings</c>'s, applied before the call.
+    /// flexible server; the exact rules and messages are <c>AzureResourceSettings</c>'s, applied before the call. It answers <c>saved</c> or
+    /// <c>invalid_value</c> and never lets the table's error out: a failed CHECK carries the whole row in its DETAIL, which a definer
+    /// function would hand to a login that holds no SELECT on some of those columns (#12315).
     /// </summary>
     internal static string BuildSetAzureResourceIdFunctionSql(string config) => $@"
 CREATE OR REPLACE FUNCTION {config}.set_monitored_server_azure_resource_id(
    p_server_id integer,
    p_azure_resource_id text)
-RETURNS void
-LANGUAGE sql
+RETURNS text
+LANGUAGE plpgsql
 SECURITY DEFINER
 SET search_path = pg_catalog, pg_temp
 AS $fn$
+BEGIN
    UPDATE {config}.config_monitored_servers AS s
       SET azure_resource_id = NULLIF(btrim(p_azure_resource_id), '')
     WHERE s.server_id = p_server_id;
+   RETURN 'saved';
+EXCEPTION WHEN integrity_constraint_violation THEN
+   -- The table's own error text is not passed on: its DETAIL names the whole row, built with the owner's rights (#12315).
+   RETURN 'invalid_value';
+END;
 $fn$;
 REVOKE ALL ON FUNCTION {config}.set_monitored_server_azure_resource_id({SetAzureResourceIdSignature}) FROM PUBLIC;";
 

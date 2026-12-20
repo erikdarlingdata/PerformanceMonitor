@@ -638,12 +638,10 @@ public sealed partial class ServerEditLiveTests : IDisposable
             var azureUpdate = await Assert.ThrowsAsync<PostgresException>(() =>
                 ExecAsync(rig.Mcp, "UPDATE config_monitored_servers SET azure_resource_id = NULL WHERE server_id = 5192", ct));
             Assert.Equal("42501", azureUpdate.SqlState);
-            await ExecAsync(rig.Mcp, "SELECT config.set_monitored_server_azure_resource_id(5192, ' /subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/rg-data/providers/Microsoft.DBforPostgreSQL/flexibleServers/orders-db ')", ct);
+            Assert.Equal("saved", await ScalarAsync<string>(rig.Mcp, "SELECT config.set_monitored_server_azure_resource_id(5192, ' /subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/rg-data/providers/Microsoft.DBforPostgreSQL/flexibleServers/orders-db ')", ct));
             Assert.Equal("/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/rg-data/providers/Microsoft.DBforPostgreSQL/flexibleServers/orders-db",
                 await ScalarAsync<string>(rig.Owner, "SELECT azure_resource_id FROM config_monitored_servers WHERE server_id = 5192", ct));
-            var badShape = await Assert.ThrowsAsync<PostgresException>(() =>
-                ExecAsync(rig.Mcp, "SELECT config.set_monitored_server_azure_resource_id(5192, '/subscriptions/x/resourceGroups/rg/providers/Microsoft.Sql/servers/a')", ct));
-            Assert.Equal("23514", badShape.SqlState);
+            Assert.Equal("invalid_value", await ScalarAsync<string>(rig.Mcp, "SELECT config.set_monitored_server_azure_resource_id(5192, '/subscriptions/x/resourceGroups/rg/providers/Microsoft.Sql/servers/a')", ct));
             await ExecAsync(rig.Mcp, "SELECT config.set_monitored_server_azure_resource_id(5192, '  ')", ct);
             Assert.Null(await ScalarAsync<string?>(rig.Owner, "SELECT azure_resource_id FROM config_monitored_servers WHERE server_id = 5192", ct));
             Assert.Equal("arn:aws:iam::123456789012:role/a|tenant-1234",
@@ -669,6 +667,44 @@ public sealed partial class ServerEditLiveTests : IDisposable
             Assert.Equal("saved", outcome);
             Assert.Equal("arn:aws:iam::123456789012:role/b|",
                 await ScalarAsync<string>(rig.Owner, "SELECT concat_ws('|', aws_role_arn, aws_external_id, '') FROM config_monitored_servers WHERE server_id = 5192", ct));
+            ok = true;
+        }
+        finally
+        {
+            await DropRoleAsync(rig, ok);
+        }
+    }
+
+    [Fact]
+    public async Task AsTheMcpRole_ARefusedAzureResourceId_AnswersInvalidValue_AndTheErrorCarriesNoOtherColumnOfTheRow()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var rig = await OpenAsync(ct);
+        var ok = false;
+        try
+        {
+            /* #12315: a definer function that lets the CHECK's error out hands this login the row in the error's DETAIL, including columns
+               its grants deny. The external id is a marker no id or message here can contain by chance. */
+            const string marker = "tenant-marker-7731";
+            await SeedServerAsync(rig.Owner, 5196, "alpha-96", "alpha-96.example.test", "integrated", null, null, ct);
+            await ExecAsync(rig.Owner,
+                $"UPDATE config_monitored_servers SET engine = 'postgres', port = 5432, aws_role_arn = 'arn:aws:iam::123456789012:role/a', aws_external_id = '{marker}' WHERE server_id = 5196", ct);
+
+            string? outcome = null;
+            var leaked = "";
+            try
+            {
+                outcome = await ScalarAsync<string>(rig.Mcp,
+                    "SELECT config.set_monitored_server_azure_resource_id(5196, '/subscriptions/x/resourceGroups/rg/providers/Microsoft.Sql/servers/a')", ct);
+            }
+            catch (PostgresException ex)
+            {
+                leaked = string.Join(" ", ex.MessageText, ex.Detail, ex.Where, ex.Hint);
+            }
+
+            Assert.DoesNotContain(marker, leaked, StringComparison.Ordinal);
+            Assert.Equal("invalid_value", outcome);
+            Assert.Null(await ScalarAsync<string?>(rig.Owner, "SELECT azure_resource_id FROM config_monitored_servers WHERE server_id = 5196", ct));
             ok = true;
         }
         finally

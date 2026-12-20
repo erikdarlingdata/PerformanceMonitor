@@ -1787,14 +1787,20 @@ GRANT EXECUTE ON FUNCTION config.edit_monitored_server(integer, timestamp, text[
 CREATE OR REPLACE FUNCTION config.set_monitored_server_azure_resource_id(
    p_server_id integer,
    p_azure_resource_id text)
-RETURNS void
-LANGUAGE sql
+RETURNS text
+LANGUAGE plpgsql
 SECURITY DEFINER
 SET search_path = pg_catalog, pg_temp
 AS $fn$
+BEGIN
    UPDATE config.config_monitored_servers AS s
       SET azure_resource_id = NULLIF(btrim(p_azure_resource_id), '')
     WHERE s.server_id = p_server_id;
+   RETURN 'saved';
+EXCEPTION WHEN integrity_constraint_violation THEN
+   -- The table's own error text is not passed on: its DETAIL names the whole row, built with the owner's rights (#12315).
+   RETURN 'invalid_value';
+END;
 $fn$;
 REVOKE ALL ON FUNCTION config.set_monitored_server_azure_resource_id(integer, text) FROM PUBLIC;
 REVOKE EXECUTE ON FUNCTION config.set_monitored_server_azure_resource_id(integer, text) FROM viewer;

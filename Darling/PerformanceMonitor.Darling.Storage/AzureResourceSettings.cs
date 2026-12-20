@@ -7,6 +7,7 @@
  */
 
 using System;
+using System.Linq;
 using System.Text.RegularExpressions;
 
 namespace PerformanceMonitor.Darling.Storage;
@@ -77,20 +78,28 @@ public static class AzureResourceSettings
             return null;
         }
 
-        return resourceId.Length <= ResourceIdMaxLength && ResourceIdPattern.IsMatch(resourceId) ? null : InvalidResourceIdMessage;
+        return resourceId.Length <= ResourceIdMaxLength && MatchOf(resourceId) is { Success: true } ? null : InvalidResourceIdMessage;
     }
+
+    /// <summary>
+    /// The pattern's match, or null for a value with a character outside ASCII. <c>RegexOptions.IgnoreCase</c> folds some letters
+    /// onto ASCII ones (U+212A, the Kelvin sign, matches <c>k</c>), but the store's CHECK has no such fold and refuses the value with an
+    /// error whose DETAIL names the row (#12315), so the id is refused here before it gets that far.
+    /// </summary>
+    private static Match? MatchOf(string? resourceId) =>
+        resourceId is null || !resourceId.All(char.IsAscii) ? null : ResourceIdPattern.Match(resourceId);
 
     /// <summary>The subscription guid in a valid id, lower case, or null when the id is not valid.</summary>
     public static string? SubscriptionOf(string? resourceId)
     {
-        var match = resourceId is null ? null : ResourceIdPattern.Match(resourceId);
+        var match = MatchOf(resourceId);
         return match is { Success: true } ? match.Groups["sub"].Value.ToLowerInvariant() : null;
     }
 
     /// <summary>The server name in a valid id, lower case, or null when the id is not valid.</summary>
     public static string? ServerNameOf(string? resourceId)
     {
-        var match = resourceId is null ? null : ResourceIdPattern.Match(resourceId);
+        var match = MatchOf(resourceId);
         return match is { Success: true } ? match.Groups["name"].Value.ToLowerInvariant() : null;
     }
 

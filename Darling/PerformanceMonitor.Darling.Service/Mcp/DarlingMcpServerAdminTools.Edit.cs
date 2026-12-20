@@ -640,6 +640,9 @@ LIMIT 1";
                 return Outcome(EditStatus.Invalid, AwsRoleSettings.ExternalIdNeedsRoleMessage);
             case ServerEditWriteKind.InvalidValue:
                 return Outcome(EditStatus.Invalid, EditInvalidValueText);
+            case ServerEditWriteKind.AzureResourceRefused:
+                /* The store's own check of an Azure resource id the app-side rules let through (#12315): the app's refusal text. */
+                return Outcome(EditStatus.Invalid, AzureResourceSettings.InvalidResourceIdMessage);
             case ServerEditWriteKind.Conflict:
                 /* Same shape as the pre-probe conflict: the current non-secret values, so the caller can retry. */
                 if (await store.ReadRowAsync(serverId, cancellationToken) is { } currentRow)
@@ -1655,7 +1658,7 @@ LIMIT 1";
     /// <summary><c>Occupied</c>: another definition holds the address the edit moves to. <c>ActualOccupied</c>: another
     /// definition holds the storage key the probe's connected database gives (#5240), the refusal
     /// <see cref="ActualIdentityCollision"/> gives before the write. Neither commits.</summary>
-    internal enum ServerEditWriteKind { Written, NotFound, Conflict, Occupied, PasswordNeeded, ActualOccupied, ReferenceRefused, RemediationKept, ExternalIdNeeded, ExternalIdNeedsRole, InvalidValue, TargetHeld }
+    internal enum ServerEditWriteKind { Written, NotFound, Conflict, Occupied, PasswordNeeded, ActualOccupied, ReferenceRefused, RemediationKept, ExternalIdNeeded, ExternalIdNeedsRole, InvalidValue, TargetHeld, AzureResourceRefused }
 
     internal sealed record ServerEditWrite(ServerEditWriteKind Kind, DateTime ModifiedAt, string? Detail = null);
 
@@ -1760,7 +1763,7 @@ FROM config_monitored_servers WHERE server_id = $1";
     /// <summary>
     /// The write of the Azure resource id (#12299): the owner-owned <c>config.set_monitored_server_azure_resource_id</c>, run in the edit's transaction
     /// after <c>edit_monitored_server</c> has locked the row, checked <c>modified_at</c> and stamped it. <c>$1</c> is the id, <c>$2</c> the new value
-    /// (null clears it). The web route's role and the mcp role hold no UPDATE on the column.
+    /// (null clears it). The web route's role and the mcp role hold no UPDATE on the column. The answer is <c>saved</c> or <c>invalid_value</c> (#12315).
     /// </summary>
     internal const string SetAzureResourceIdSql = "SELECT config.set_monitored_server_azure_resource_id($1, $2)";
 
@@ -1907,7 +1910,11 @@ FROM config_monitored_servers WHERE server_id = $1";
                     azureCall.CommandTimeout = McpCommandDeadlines.ReadSeconds;
                     azureCall.Parameters.Add(new NpgsqlParameter<int> { TypedValue = serverId }); // $1
                     azureCall.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = azureSet.Value ?? DBNull.Value }); // $2
-                    await azureCall.ExecuteNonQueryAsync(cancellationToken);
+                    if (!string.Equals(await azureCall.ExecuteScalarAsync(cancellationToken) as string, "saved", StringComparison.Ordinal))
+                    {
+                        /* Returns without a commit, so the edit function's write is undone with it (#12315). */
+                        return new ServerEditWrite(ServerEditWriteKind.AzureResourceRefused, expectedModifiedAt);
+                    }
                 }
                 catch (PostgresException ex) when (ex.SqlState is PostgresErrorCodes.UndefinedFunction or PostgresErrorCodes.InsufficientPrivilege)
                 {

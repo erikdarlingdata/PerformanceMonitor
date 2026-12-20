@@ -995,6 +995,17 @@ public sealed class ServerEditCoreTests : IDisposable
     }
 
     [Fact]
+    public async Task AStoreThatRefusesAnAzureResourceId_GivesTheAppsOwnRefusalText()
+    {
+        var store = new FakeStore { Row = SqlRow(), WriteResult = Edit.ServerEditWriteKind.AzureResourceRefused };
+
+        var answer = JsonNode.Parse(await Run(store, "{\"monthly_cost_usd\":5}"))!;
+
+        Assert.Equal("invalid", answer["status"]!.GetValue<string>());
+        Assert.Equal(AzureResourceSettings.InvalidResourceIdMessage, answer["message"]!.GetValue<string>());
+    }
+
+    [Fact]
     public async Task AStoreThatKeepsARemediationLoginOnAMove_GivesTheOneSentenceForIt()
     {
         var store = new FakeStore { Row = SqlRow(), WriteResult = Edit.ServerEditWriteKind.RemediationKept };

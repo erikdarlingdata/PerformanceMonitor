@@ -57,6 +57,19 @@ public sealed class AzureResourceIdTests
         Assert.Equal(expected, AzureResourceSettings.Validate(id, postgres, host));
     }
 
+    [Theory]
+    [InlineData("/subscriptions/" + Sub + "/resourceGroups/rg-data/providers/Microsoft.DBforPostgreSQL/flexibleServers/or\u212Aers-db")]
+    [InlineData("/subscriptions/" + Sub + "/resourceGroups/rg-\u212Aata/providers/Microsoft.DBforPostgreSQL/flexibleServers/orders-db")]
+    [InlineData("/subscription\u017F/" + Sub + "/resourceGroups/rg-data/providers/Microsoft.DBforPostgreSQL/flexibleServers/orders-db")]
+    public void AnIdWithACharacterOutsideAscii_IsRefused_EvenWhenTheCaseFoldWouldMatchIt(string id)
+    {
+        /* #12315: the case-insensitive pattern folds U+212A (Kelvin sign) onto k and U+017F onto s, but the store's CHECK does not, and the
+           store's refusal carries the row in its DETAIL. The app refuses the id first. */
+        Assert.Equal(AzureResourceSettings.InvalidResourceIdMessage, AzureResourceSettings.ValidateResourceId(id));
+        Assert.Null(AzureResourceSettings.ServerNameOf(id));
+        Assert.Null(AzureResourceSettings.SubscriptionOf(id));
+    }
+
     [Fact]
     public void ABlankId_IsNotSet_AndNeedsNothingElse()
     {
