@@ -116,11 +116,10 @@ public sealed class PgTlsCertificateExpiryTests
         }
 
         Assert.Equal(387, PgServerCertificateTable.Version);
-        Assert.Equal(PgServerCertificateTable.Version, StorageVersion.SchemaVersion);
-        /* The viewer reads the applied rung ids through collect.darling_store_versions() (#12180), so a migrated store is V387 with no probe sentinel: the sentinel map is frozen at V385. */
+        /* The viewer reads the applied rung ids through collect.darling_store_versions() (#12180), so a migrated store is at the ladder's top (a rung above V387 may land) with no probe sentinel: the sentinel map is frozen at V385. */
         await using (var viewer = new ViewerDataService(scratch.ConnectionString))
         {
-            Assert.Equal(PgServerCertificateTable.Version, await viewer.GetStoreSchemaVersionAsync(ct));
+            Assert.Equal(StorageVersion.SchemaVersion, await viewer.GetStoreSchemaVersionAsync(ct));
         }
 
         await using (var exists = new NpgsqlCommand("SELECT to_regclass('config.pg_server_certificate') IS NOT NULL", connection))

@@ -4378,6 +4378,8 @@ END $$;";
         new Migration(PgParallelWorkerCounters.Version, "pg-parallel-worker-counters", PgParallelWorkerCounters.MigrationSql),
         /* V387 (#12189): config.pg_server_certificate, a new empty table with one row per server. Nothing is scanned and no existing table is altered. An older build never reads or writes it, so a rollback reads nothing differently. */
         new Migration(PgServerCertificateTable.Version, "pg-server-certificate", PgServerCertificateTable.MigrationSql),
+        /* V388 (#12055): collect.pg_wait_insights.sql_db_id, one nullable text column with no default and no backfill, a catalog change only. An older build never names the column, so a rollback reads nothing differently. */
+        new Migration(PgWaitInsightsDbId.Version, "pg-wait-insights-db-id", PgWaitInsightsDbId.MigrationSql),
     };
 
     /// <summary>
