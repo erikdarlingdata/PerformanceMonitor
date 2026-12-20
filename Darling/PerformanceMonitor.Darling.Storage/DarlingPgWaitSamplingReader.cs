@@ -675,7 +675,7 @@ public static class DarlingPgWaitSamplingReader
         ),
         page AS (
             SELECT sql_id, sql_text, wait_event_type, wait_event, session_seconds,
-                   NULL::bigint AS queryid,
+                   {{QueryIdFromDbIdSql}} AS queryid,
                    SUM(session_seconds) OVER ()::double precision AS total_seconds
             FROM agg
             ORDER BY session_seconds DESC, sql_id, wait_event_type, wait_event
@@ -715,7 +715,7 @@ public static class DarlingPgWaitSamplingReader
                SUM(active_sessions * GREATEST(EXTRACT(EPOCH FROM (window_end - window_start)), 0))::double precision AS session_seconds
         FROM pg_wait_insights
         WHERE server_id = $1
-        AND   sql_db_id = $2::bigint::text AND FALSE
+        AND   sql_db_id = $2::bigint::text
         AND   collection_time > $3
         AND   collection_time <= $4
         AND   NOT {{PgOwnStatement.IsOwnTrimmedSql("sql_text")}}
