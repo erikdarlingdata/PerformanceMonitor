@@ -73,6 +73,10 @@ public static partial class PgTargetScorer
        refuses the shared segment). At or below it means nobody sized the cache for this host. */
     public const double SharedBuffersInitdbDefaultMb = 128;
 
+    /// <summary>#12191: the smallest <c>shared_buffers</c>, in megabytes (8 GB), at which huge pages off is a finding. Below it the page-table and TLB cost the
+    /// advice names is small enough that reserving huge pages is not worth a restart.</summary>
+    public const double HugePagesMinSharedBuffersMb = 8192;
+
     /* engine-defined: max_wal_size = 1GB is the shipped default (postgresql.conf.sample; boot_val 1024 MB since
        9.5, when checkpoint_segments was replaced). At or below it means the checkpoint ceiling was never sized
        against this server's WAL rate. */
@@ -176,6 +180,11 @@ public static partial class PgTargetScorer
             /* #12094: Value is how many settings wait for a restart. Any is the advisory base, a convention-style finding on a quiet server. */
             case PgTargetFactKeys.PendingRestart:
                 return fact.Value > 0 ? ConfigAdvisoryBase : 0.0;
+
+            /* #12191, presence-based: the fact exists only when huge_pages_status is off and shared_buffers is at least HugePagesMinSharedBuffersMb. */
+            case PgTargetFactKeys.ConfigHugePages:
+                return fact.Value >= HugePagesMinSharedBuffersMb ? ConfigAdvisoryBase : 0.0;
+
             /* #12054, presence-based: the fact exists only when a statement met both JitShareFinding bars. Measured evidence, so it scores past 0.5 and roots a card. */
             case PgTargetFactKeys.JitShare:
                 return fact.Value > 0 ? JitShareSeverity : 0.0;
