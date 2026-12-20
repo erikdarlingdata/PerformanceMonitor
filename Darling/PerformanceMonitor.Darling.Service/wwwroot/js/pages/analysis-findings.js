@@ -31,6 +31,7 @@
  */
 
 import { getSession, peekSession } from "../views-api.js";
+import { pgQueryIdLink, badActorQueryId } from "./pg-query-link.js";
 import { el, apiGet, apiWrite, listOnlyNote, readToolWithinKeptHistory, keptWindowStrip, noticeStrip, readErrorStrip, emptyStrip, loadingStrip, localTime, bandClass, dbScopeChip, storeHash } from "../util.js";
 
 /** The desktop's severity cutoffs: >= 1.5 Critical, >= 0.75 Warning, else Info. */
@@ -517,6 +518,9 @@ function card(server, f, showTitle) {
   if (tab) {
     actions.push(el("a", { class: "btn small", href: storeHash("#/server/") + encodeURIComponent(server) + "/" + tab.id, text: "Open " + tab.label + " tab" }));
   }
+  /* #12273: a bad-actor finding names its statement in the root fact key, PG_BAD_ACTOR_<queryid>; the id opens that statement's page. */
+  const badActor = badActorQueryId(rootKeyOf(f) || String(f.story_path || "").split("→")[0]);
+  if (badActor) actions.push(el("span", { class: "muted" }, ["Statement ", pgQueryIdLink(server, badActor, null)]));
   if (actions.length) kids.push(el("div", { class: "reco-actions" }, actions));
   return el("div", { class: "card reco-card" }, kids);
 }

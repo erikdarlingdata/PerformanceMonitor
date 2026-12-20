@@ -47,25 +47,22 @@ public enum FleetCpuSource
     /// this whole fleet runs moves continuously (#3281). That is why this arm bands on
     /// <c>acu_utilization_percent</c> instead — see <see cref="FleetCpuProvenance.CpuBandInputPercent"/>.
     ///
-    /// <para>This arm means a Performance Insights reading is PRESENT, and in this build only an Aurora
-    /// PostgreSQL target produces one: <c>PgCpuUtilizationCollector.AppliesTo</c> gates the ingest on
-    /// <c>IsAurora</c>, so a plain RDS-for-PostgreSQL target lands on <see cref="NoSourceForEngine"/>
-    /// instead — see that arm for why the gate, not the API's reach, is what decides.</para></summary>
+    /// <para>This arm means a Performance Insights reading is PRESENT. An Aurora PostgreSQL target and a plain
+    /// RDS-for-PostgreSQL target both produce one (#12274: <c>PgCpuUtilizationCollector.AppliesTo</c> gates the ingest on
+    /// <c>IsAurora || IsAwsRds</c>). A plain RDS target has no ACU figure and bands on the reading itself, see
+    /// <see cref="FleetCpuProvenance.CapacityInputPercent"/>.</para></summary>
     PerformanceInsights,
 
-    /// <summary>This build collects no instance CPU for this target at all: a PostgreSQL target the store
-    /// does not know to be Aurora. Core PostgreSQL exposes no instance-CPU-percent counter in any version
-    /// — <c>pg_stat_kcache</c> measures per-QUERY kernel time, not whether the instance is saturated — so
-    /// the only source is the AWS API, and <c>PgCpuUtilizationCollector.AppliesTo</c> gates that to Aurora
-    /// (#2719's documented limitation). Structurally absent, not late: no grant, collector run or upgrade
-    /// of the monitored server produces this number, and <c>get_pg_kernel_stats</c> is the read that
-    /// answers the nearest adjacent question.
+    /// <summary>This build has no instance CPU reading for this target: a PostgreSQL target the store
+    /// does not know to be Aurora and that has no Performance Insights row. Core PostgreSQL exposes no
+    /// instance-CPU-percent counter in any version — <c>pg_stat_kcache</c> measures per-QUERY kernel time, not
+    /// whether the instance is saturated — so the sources are the AWS API (Aurora, and since #12274 plain RDS)
+    /// and the <c>system_stats</c> extension.
     ///
-    /// <para><b>This names what THIS BUILD collects, not what AWS offers.</b> The registry token for RDS
+    /// <para><b>This names what THIS BUILD has read, not what AWS offers.</b> The registry token for RDS
     /// for PostgreSQL is <c>postgres</c>, the same as a self-hosted instance, so the store cannot tell them
-    /// apart — and Performance Insights does reach the RDS one. Widening the collector's gate is what would
-    /// move such a target to <see cref="PerformanceInsights"/>; until then "we collect none" is the true
-    /// statement and "none exists" would be the overclaim.</para></summary>
+    /// apart: a plain RDS target whose Performance Insights rows have not arrived reads here, and one that has
+    /// them reads <see cref="PerformanceInsights"/>.</para></summary>
     NoSourceForEngine,
 
     /// <summary>A self-hosted PostgreSQL target's host CPU from the optional <c>system_stats</c> extension, stored in
@@ -194,6 +191,27 @@ public static class FleetCpuProvenance
         source == FleetCpuSource.PerformanceInsights
             ? capacityUtilizationPercent
             : totalNonIdleCpuPercent;
+
+    /// <summary>
+    /// The capacity percentage a Performance Insights reading is banded on, for a target whose store row says whether it
+    /// is Aurora (#12274). Aurora keeps its ACU figure, so nothing changes there. A plain RDS for PostgreSQL instance
+    /// publishes no ACU figure at all and has no serverless allocation, so its <c>os.cpuUtilization.total</c> is a
+    /// fraction of fixed capacity and is itself the saturation figure, the same reading the ring buffer's total is. The store
+    /// cannot tell plain RDS from self-hosted by its engine kind (both <c>postgres</c>), but a self-hosted target never has a
+    /// Performance Insights reading, so a Performance Insights source on a non-Aurora PostgreSQL target is plain RDS.
+    /// </summary>
+    /// <param name="acuUtilizationPercent">The stored ACU percent, or null.</param>
+    /// <param name="instanceCpuPercent">The reading's instance CPU percent (the card's total non-idle CPU).</param>
+    /// <param name="source">The card's CPU source.</param>
+    /// <param name="isAurora">Whether the store says the target is Aurora PostgreSQL.</param>
+    public static double? CapacityInputPercent(
+        double? acuUtilizationPercent,
+        double? instanceCpuPercent,
+        FleetCpuSource source,
+        bool isAurora) =>
+        source == FleetCpuSource.PerformanceInsights && !isAurora && !acuUtilizationPercent.HasValue
+            ? instanceCpuPercent
+            : acuUtilizationPercent;
 
     /// <summary>
     /// The clause a "why is this server in its band" line uses when the band was computed from capacity
