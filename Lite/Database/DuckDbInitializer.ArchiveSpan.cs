@@ -32,8 +32,9 @@ internal readonly record struct ArchiveWindow(string Table, string TimeColumn, D
 
 /// <summary>
 /// #12240: the (table, time column) pairs the analysis fact passes plan an archive read for. A fact pass names its pair here
-/// (<c>PlanArchiveReadAsync(FactArchiveSpans.WaitStats, ...)</c>) and the archive read warm reads <see cref="All"/>, so a pair a pass plans is a
-/// pair the warm reads. A span is cached per table and column, so a column that differs from a pass's would warm nothing.
+/// (<c>PlanArchiveReadAsync(FactArchiveSpans.WaitStats, ...)</c>) and the archive read warm reads <see cref="All"/>, so a pair named here and
+/// listed in <see cref="All"/> is a pair the warm reads. A span is cached per table and column, so a column that differs from a pass's would
+/// warm nothing.
 /// </summary>
 internal static class FactArchiveSpans
 {
@@ -57,7 +58,7 @@ internal static class FactArchiveSpans
     internal static readonly (string Table, string Column) PlanCacheStats = ("plan_cache_stats", "collection_time");
     internal static readonly (string Table, string Column) MemoryPressureEvents = ("memory_pressure_events", "collection_time");
 
-    /// <summary>Every pair above, in the order the passes ask.</summary>
+    /// <summary>Every pair above, in the order the passes ask. A pair left out of this list is planned by its pass and not warmed.</summary>
     internal static readonly IReadOnlyList<(string Table, string Column)> All =
     [
         WaitStats, BlockingSnapshots, RunningJobs, SessionStats, FileIoStats, TempdbStats, DatabaseSizeStats, QueryStats, QueryStoreStats,
