@@ -61,7 +61,7 @@ public sealed class ViewerPgTopQueriesWaitsLiveTests
                 await SeedStatementAsync(connection, ct, SampledServerId, SampledServerName, t2, id, deltaCalls: 10, deltaMs: 1_000);
             }
 
-            /* 80 Lock samples, 20 IO and 20 CPU inside the window (the counters are cumulative: the head start of 100 is not the window's). */
+            /* 80 Lock samples, 20 IO and 20 CPU inside (a tie reads in name order, CPU before IO) the window (the counters are cumulative: the head start of 100 is not the window's). */
             await SeedWaitAsync(connection, ct, SampledServerId, SampledServerName, t0, "Lock", "relation", LockedQueryId, 100);
             await SeedWaitAsync(connection, ct, SampledServerId, SampledServerName, t2, "Lock", "relation", LockedQueryId, 180);
             await SeedWaitAsync(connection, ct, SampledServerId, SampledServerName, t0, "IO", "DataFileRead", LockedQueryId, 0);
@@ -79,11 +79,11 @@ public sealed class ViewerPgTopQueriesWaitsLiveTests
             Assert.NotNull(locked.TopWaits);
             Assert.Equal("ok", locked.TopWaits!.Status);
             Assert.Equal(120, locked.TopWaits.Samples);
-            Assert.Equal(new[] { "Lock:relation", "IO:DataFileRead", "CPU:Running" }, locked.TopWaits.Top.Select(w => w.EventType + ":" + w.Event).ToArray());
+            Assert.Equal(new[] { "Lock:relation", "CPU:Running", "IO:DataFileRead" }, locked.TopWaits.Top.Select(w => w.EventType + ":" + w.Event).ToArray());
             Assert.Equal(new[] { 80L, 20L, 20L }, locked.TopWaits.Top.Select(w => w.SampleCount).ToArray());
 
             string Share(double pct) => pct.ToString("N1", CultureInfo.CurrentCulture) + "%";
-            Assert.Equal($"Lock:relation {Share(66.7)}, IO:DataFileRead {Share(16.7)}, CPU {Share(16.7)}", PgDisplay.Statement(locked).TopWaits);
+            Assert.Equal($"Lock:relation {Share(66.7)}, CPU {Share(16.7)}, IO:DataFileRead {Share(16.7)}", PgDisplay.Statement(locked).TopWaits);
 
             var unsampled = rows.Single(r => r.QueryId == UnsampledQueryId);
             Assert.Equal("no_samples", unsampled.TopWaits!.Status);
