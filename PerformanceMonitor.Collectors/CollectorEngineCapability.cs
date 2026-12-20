@@ -403,10 +403,8 @@ public static class CollectorEngineCapability
                             {
                                 /* #12056: IsAwsRds is derived from the endpoint host for a PostgreSQL target, and pg_instance_events gates on it
                                    (with IsAurora), so it varies here: the kind "postgres" covers self-hosted and RDS, and a stock server does
-                                   not become RDS by a version or a setting but by where it runs, which the kind does not say.
-                                   An Azure kind is the exception (#12297): Azure Database for PostgreSQL is never an RDS endpoint, so it pins
-                                   IsAwsRds false, and the collectors gated on IsAurora || IsAwsRds answer as not collected there. */
-                                foreach (var isAwsRds in isAzurePostgres ? new[] { false } : new[] { false, true })
+                                   not become RDS by a version or a setting but by where it runs, which the kind does not say. */
+                                foreach (var isAwsRds in new[] { false, true })
                                 {
                                     yield return new CollectorTargetInfo
                                     {
@@ -988,10 +986,8 @@ public static class CollectorEngineCapability
                SERVERPROPERTY('EngineEdition') is 2 for both Web and Standard, so the registry's edition cannot say it and the stored fact does. */
             if (awsRdsKind == AwsRdsKind.None || IsCollectedOnAwsRds(definition, engineKind, awsRdsKind))
             {
-                /* #8913: the last axis, and the only one that needs a stored fact rather than the engine facts alone. #12312: an Azure target needs no
-                   stored fact, because the kind says it and Azure never offers these extensions, so a stored extension fault on it is a gap and not a setup step. */
-                return AzureExtensionNotOfferedMessage(serverName, engineKind, definition)
-                    ?? AuroraExtensionNotOfferedMessage(serverName, engineKind, definition, extensionsNotOffered);
+                /* #8913: the last axis, and the only one that needs a stored fact rather than the engine facts alone. */
+                return AuroraExtensionNotOfferedMessage(serverName, engineKind, definition, extensionsNotOffered);
             }
 
             if (awsRdsKind == AwsRdsKind.RdsWebOrExpress && IsCollectedOnAwsRds(definition, engineKind, AwsRdsKind.Rds))
@@ -1073,32 +1069,6 @@ public static class CollectorEngineCapability
         }
 
         return definition.RequiredPgExtensions[0].ExtensionName;
-    }
-
-    /// <summary>
-    /// #12312: the collectors whose whole job is one extension Azure Database for PostgreSQL does not offer (<c>system_stats</c>, <c>pg_stat_kcache</c>,
-    /// <c>pg_qualstats</c>: not in <c>azure.extensions</c>, and CREATE EXTENSION answers that they are not available). The worker records a stored
-    /// fault for them on an Azure target, which a read would answer as a precondition (fix a setup step) when none exists.
-    /// </summary>
-    public static readonly IReadOnlySet<string> AzureUnofferedExtensionCollectors = new HashSet<string>(StringComparer.Ordinal)
-    {
-        "pg_host_stats",
-        "pg_kernel_stats",
-        "pg_predicate_stats",
-    };
-
-    private static string? AzureExtensionNotOfferedMessage(string serverName, string? engineKind, ICollectorSchemaInfo definition)
-    {
-        if (!MonitoredEngineKind.IsAzurePostgres(engineKind)
-            || !AzureUnofferedExtensionCollectors.Contains(definition.Name)
-            || definition.RequiredPgExtensions.Count == 0)
-        {
-            return null;
-        }
-
-        return $"{serverName} runs {MonitoredEngineKind.DescribeEngineKind(engineKind)}. It does not offer the {definition.RequiredPgExtensions[0].ExtensionName} extension " +
-               $"(it is not in azure.extensions and CREATE EXTENSION answers that it is not available), so this server does not collect {CapturePathOf(definition.Name)}, and never will. " +
-               $"There is no setup step that adds it. {PermanentGapEpilogue}" + CoveredInsteadSuffix(definition.Name);
     }
 
     private static string? AuroraExtensionNotOfferedMessage(
