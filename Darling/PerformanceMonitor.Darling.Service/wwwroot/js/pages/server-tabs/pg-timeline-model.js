@@ -72,10 +72,8 @@ function markerRow(key, title, color, res, label, marks, limit) {
     key, title, color, markers: marks,
     note: marks.length ? null : (status || "None in this window."),
     status: marks.length ? null : status,
-    /* The read was capped: the newest rows came back, so older marks may be missing from the left of the axis. The note comes from the read's own
-       `truncated` flag (#12339), never from the mark count: a page of exactly `limit` rows that held everything is not capped, and the alerts row
-       filters to (start, end] after the cut, so a count of what is left would hide a cap the filter thinned. `limit` only words the note. */
-    capNote: limit && res && res.kind === "data" && res.data && res.data.truncated === true ? "newest " + limit + " shown" : null,
+    /* The read was capped: the newest rows came back, so older marks may be missing from the left of the axis. */
+    capNote: limit && marks.length >= limit ? "newest " + limit + " shown" : null,
   };
 }
 
