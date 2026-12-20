@@ -74,7 +74,7 @@ public sealed class ViewerPgTopQueriesWaitsLiveTests
                 SampledServerId, PgWaitInstrument.ServiceSampled, DarlingMcpTestData.Naive(t2));
 
             await using var viewer = new ViewerDataService(cs!);
-            var rows = await viewer.GetPgTopQueriesAsync(SampledServerId, t0.AddMinutes(-5), t2.AddMinutes(5), ct);
+            var rows = await viewer.GetPgTopQueriesAsync(SampledServerId, t0.AddMinutes(-5), t2.AddMinutes(5), cancellationToken: ct);
 
             var locked = rows.Single(r => r.QueryId == LockedQueryId);
             Assert.NotNull(locked.TopWaits);
@@ -119,7 +119,7 @@ public sealed class ViewerPgTopQueriesWaitsLiveTests
             await SeedStatementAsync(connection, ct, OffServerId, OffServerName, t0.AddMinutes(10), LockedQueryId, deltaCalls: 10, deltaMs: 1_000);
 
             await using var viewer = new ViewerDataService(cs!);
-            var row = Assert.Single(await viewer.GetPgTopQueriesAsync(OffServerId, t0.AddMinutes(-5), t0.AddMinutes(15), ct));
+            var row = Assert.Single(await viewer.GetPgTopQueriesAsync(OffServerId, t0.AddMinutes(-5), t0.AddMinutes(15), cancellationToken: ct));
 
             Assert.NotNull(row.TopWaits);
             Assert.Equal("sampler_off", row.TopWaits!.Status);
@@ -174,7 +174,7 @@ public sealed class ViewerPgTopQueriesWaitsLiveTests
                 await DarlingMcpTestData.ExecAsync(holder, ct, "LOCK TABLE pg_wait_sampling IN ACCESS EXCLUSIVE MODE");
 
                 await using var viewer = new ViewerDataService(viewerConnection);
-                rows = await viewer.GetPgTopQueriesAsync(SampledServerId, t0.AddMinutes(-5), t2.AddMinutes(5), ct);
+                rows = await viewer.GetPgTopQueriesAsync(SampledServerId, t0.AddMinutes(-5), t2.AddMinutes(5), cancellationToken: ct);
                 await transaction.RollbackAsync(ct);
             }
 
@@ -217,7 +217,7 @@ public sealed class ViewerPgTopQueriesWaitsLiveTests
             await SeedWaitAsync(connection, ct, SampledServerId, SampledServerName, t2, "Lock", "relation", LockedQueryId, 80);
 
             await using var viewer = new ViewerDataService(cs!);
-            var row = Assert.Single(await viewer.GetPgTopQueriesAsync(SampledServerId, t0.AddMinutes(-5), t2.AddMinutes(5), ct, withWaits: false));
+            var row = Assert.Single(await viewer.GetPgTopQueriesAsync(SampledServerId, t0.AddMinutes(-5), t2.AddMinutes(5), withWaits: false, cancellationToken: ct));
 
             Assert.Null(row.TopWaits);
             Assert.Equal(PgDisplay.NotApplicableText, PgDisplay.Statement(row).TopWaits);

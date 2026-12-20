@@ -316,7 +316,7 @@ public sealed partial class ViewerDataService
 
     /// <summary>Activity tab, panel 4 — top statement shapes by total execution time.</summary>
     public async Task<List<DarlingPgStatementReader.PgStatementRow>> GetPgTopQueriesAsync(
-        int serverId, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken = default, bool withWaits = true)
+        int serverId, DateTime startUtc, DateTime endUtc, bool withWaits = true, CancellationToken cancellationToken = default)
     {
         var rows = await DarlingPgStatementReader.GetPgTopQueriesAsync(_dataSource, serverId, startUtc, endUtc, cancellationToken);
         /* A caller whose grid is hidden (the "By statement" view shows the grouped grid instead) skips the waits read: its rows keep no waits, which the cell words as the dash. */
