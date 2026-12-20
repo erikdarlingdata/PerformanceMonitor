@@ -233,7 +233,7 @@ WITH clean AS (
         /* v2 (#3691): one arm per new metric, each to a partial in its own file (PgTargetBaselineProvider.{Io,
            Replication,Wal}.cs) so lanes 11 / 12 / 15 never edit this switch. A stub answers null — the same
            "no arm for this metric" the default below gives — so the shared reader reports no baseline for the
-           metric rather than a bucket built from nothing. pg_autovacuum_workers is wave 2: no arm, no stub. */
+           metric rather than a bucket built from nothing. */
         MetricNames.PgIoReadLatency => IoReadLatencyBaselineQuery(),
         MetricNames.PgReplayLagBytes => ReplayLagBaselineQuery(),
         MetricNames.PgWalBytesPerSec => WalBytesPerSecBaselineQuery(),
@@ -249,6 +249,8 @@ WITH clean AS (
         /* lane 38 (#3691): the instance total's growth in bytes per day per collection over pg_database_size_stats
            (PgTargetBaselineProvider.Growth.cs). */
         MetricNames.PgDatabaseGrowthBytesPerDay => DatabaseGrowthBytesPerDayBaselineQuery(),
+        /* #12132: the busy share of the autovacuum worker slots per readable sample (PgTargetBaselineProvider.Maintenance.cs). */
+        MetricNames.PgAutovacuumWorkers => AutovacuumWorkersShareBaselineQuery(),
 
         _ => null,
     };
@@ -261,6 +263,7 @@ WITH clean AS (
     private static partial string? StatementMeanMsBaselineQuery();
     private static partial string? CpuBurnCoresBaselineQuery();
     private static partial string? DatabaseGrowthBytesPerDayBaselineQuery();
+    private static partial string? AutovacuumWorkersShareBaselineQuery();
 
     /// <summary>
     /// The KEYED metric → SQL map (#3691 lane 33): the arms <see cref="PgBaselineProvider.GetBaselinesAsync"/> (and the

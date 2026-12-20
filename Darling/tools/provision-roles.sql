@@ -688,6 +688,10 @@ GRANT SELECT ON ALL TABLES IN SCHEMA config  TO admin, viewer, web;
 GRANT USAGE ON SCHEMA collect, config TO mcp;
 GRANT SELECT ON ALL TABLES IN SCHEMA collect TO mcp;
 GRANT SELECT ON ALL TABLES IN SCHEMA config  TO mcp;
+-- 2a. (#12180) The Viewer's connect gate reads the applied rung ids through collect.darling_store_versions(), a SECURITY DEFINER function the owner
+--     owns (V385) that returns ids and nothing else. The rung grants it to the roles that exist when it runs, and this covers roles created later.
+--     Guarded: a store from before V385 has no function yet, and the Viewer then reads the older sentinel probe.
+DO $$ BEGIN IF pg_catalog.to_regprocedure('collect.darling_store_versions()') IS NOT NULL THEN GRANT EXECUTE ON FUNCTION collect.darling_store_versions() TO admin, viewer, web, mcp; END IF; END $$;
 
 -- 2b. Credential-column fail-closed ACLs (#1262). The read-only viewer must NOT read the secret columns of
 --     the three credential-bearing config tables: config_monitored_servers.encrypted_password (a DPAPI

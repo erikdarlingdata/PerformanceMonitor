@@ -554,7 +554,7 @@ INSERT INTO config.config_notification_routes (metric_match, smtp_recipients, ag
 VALUES ('Level inherit', 'a@example.invalid', NULL), ('Level 0', 'a@example.invalid', 0), ('Level 1', 'a@example.invalid', 1),
        ('Level 2', 'a@example.invalid', 2), ('Level 3', 'a@example.invalid', 3)", ct);
 
-        Assert.Equal(StorageVersion.SchemaVersion - 237, await PgMigrations.MigrateAsync(connection, ct)); /* V238 and every rung above it */
+        Assert.Equal(LadderCounts.Above(237), await PgMigrations.MigrateAsync(connection, ct)); /* V238 and every rung above it */
 
         Assert.Equal(
             "Level inherit=required/false, Level 0=required/false, Level 1=required/false, Level 2=required/false, Level 3=off/false",

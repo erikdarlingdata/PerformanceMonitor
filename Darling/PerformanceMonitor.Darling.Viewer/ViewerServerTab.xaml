@@ -5378,6 +5378,9 @@
                     <RowDefinition Height="Auto"/>
                     <RowDefinition Height="Auto"/>
                     <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="Auto"/>
                 </Grid.RowDefinitions>
                 <TextBlock Grid.Row="0" x:Name="PgVacuumNote" FontSize="12" Margin="0,0,0,8" TextWrapping="Wrap"
                            Foreground="{DynamicResource ForegroundMutedBrush}"/>
@@ -5565,10 +5568,30 @@
                     </DataGrid.Columns>
                 </DataGrid>
             
-                <TextBlock Grid.Row="13" Text="5. Can this server capture execution plans at all, and if not, which step is missing" FontWeight="SemiBold" Margin="0,10,0,2"/>
-                <TextBlock Grid.Row="14" x:Name="PgPlanCaptureNote" FontSize="12" Margin="0,0,0,6" TextWrapping="Wrap"
+                <TextBlock Grid.Row="13" Text="5. Which tables hold the freeze floor: the relations with the oldest unfrozen id in each database" FontWeight="SemiBold" Margin="0,10,0,2"/>
+                <TextBlock Grid.Row="14" x:Name="PgWraparoundTablesNote" FontSize="12" Margin="0,0,0,6" TextWrapping="Wrap"
                            Foreground="{DynamicResource ForegroundMutedBrush}"/>
-                <DataGrid Grid.Row="15" x:Name="PgPlanCaptureGrid" Style="{StaticResource DarkGrid}"
+                <DataGrid Grid.Row="15" x:Name="PgWraparoundTablesGrid" Style="{StaticResource DarkGrid}"
+                          MinHeight="110" MaxHeight="260"
+                          HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto" CanUserSortColumns="True">
+                    <DataGrid.Columns>
+                        <DataGridTextColumn ElementStyle="{StaticResource TrimmedCell}" Header="Database" Binding="{Binding DatabaseName}" Width="160"/>
+                        <DataGridTextColumn ElementStyle="{StaticResource TrimmedCell}" Header="Relation" Binding="{Binding Relation}" Width="260"/>
+                        <DataGridTextColumn Header="Kind" Binding="{Binding Kind}" Width="80"/>
+                        <DataGridTextColumn ElementStyle="{StaticResource TrimmedCell}" Header="TOAST Of" Binding="{Binding Owner}" Width="220"/>
+                        <DataGridTextColumn Header="XID Age" Binding="{Binding XidAge}" SortMemberPath="XidAgeSort" ElementStyle="{StaticResource NumericCell}" Width="130"/>
+                        <DataGridTextColumn Header="MultiXID Age" Binding="{Binding MultiXidAge}" SortMemberPath="MultiXidAgeSort" ElementStyle="{StaticResource NumericCell}" Width="130"/>
+                        <DataGridTextColumn Header="Pages" Binding="{Binding Pages}" SortMemberPath="PagesSort" ElementStyle="{StaticResource NumericCell}" Width="100"/>
+                        <DataGridTextColumn Header="Temporary" Binding="{Binding Temporary}" Width="90"/>
+                        <DataGridTextColumn Header="Collected" Binding="{Binding CaptureTime}" Width="*" SortMemberPath="CaptureTimeUtc"/>
+                    </DataGrid.Columns>
+                </DataGrid>
+
+
+                <TextBlock Grid.Row="16" Text="6. Can this server capture execution plans at all, and if not, which step is missing" FontWeight="SemiBold" Margin="0,10,0,2"/>
+                <TextBlock Grid.Row="17" x:Name="PgPlanCaptureNote" FontSize="12" Margin="0,0,0,6" TextWrapping="Wrap"
+                           Foreground="{DynamicResource ForegroundMutedBrush}"/>
+                <DataGrid Grid.Row="18" x:Name="PgPlanCaptureGrid" Style="{StaticResource DarkGrid}"
                           MinHeight="110" MaxHeight="260"
                           HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto" CanUserSortColumns="True"
                           AutoGenerateColumns="False" IsReadOnly="True">
@@ -5586,6 +5609,25 @@
                         <DataGridTextColumn Header="What it means / what to do" Binding="{Binding Detail}" Width="*"/>
                         <!-- Newest row per facet, so the rows can come from different snapshots. -->
                         <DataGridTextColumn ElementStyle="{StaticResource TrimmedCell}" Header="Collected" Binding="{Binding CaptureTime}" Width="150" SortMemberPath="CaptureTimeUtc"/>
+                    </DataGrid.Columns>
+                </DataGrid>
+
+                <TextBlock Grid.Row="16" Text="6. Autovacuum workers right now: which table each worker is on, how far it has got, and how long it has run" FontWeight="SemiBold" Margin="0,10,0,2"/>
+                <TextBlock Grid.Row="17" x:Name="PgAutovacuumWorkersNote" FontSize="12" Margin="0,0,0,6" TextWrapping="Wrap"
+                           Foreground="{DynamicResource ForegroundMutedBrush}"/>
+                <DataGrid Grid.Row="18" x:Name="PgAutovacuumWorkersGrid" Style="{StaticResource DarkGrid}"
+                          MinHeight="90" MaxHeight="220"
+                          HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto" CanUserSortColumns="True"
+                          AutoGenerateColumns="False" IsReadOnly="True">
+                    <DataGrid.Columns>
+                        <DataGridTextColumn ElementStyle="{StaticResource TrimmedCell}" Header="Database" Binding="{Binding Database}" Width="140"/>
+                        <DataGridTextColumn ElementStyle="{StaticResource TrimmedCell}" Header="Table" Binding="{Binding Table}" Width="220"/>
+                        <DataGridTextColumn ElementStyle="{StaticResource TrimmedCell}" Header="Kind" Binding="{Binding Kind}" Width="170"/>
+                        <DataGridTextColumn ElementStyle="{StaticResource TrimmedCell}" Header="Phase" Binding="{Binding Phase}" Width="160"/>
+                        <DataGridTextColumn ElementStyle="{StaticResource NumericCell}" Header="Heap Scanned" Binding="{Binding Scanned}" Width="110"/>
+                        <DataGridTextColumn ElementStyle="{StaticResource NumericCell}" Header="Index Passes" Binding="{Binding IndexPasses}" Width="110"/>
+                        <DataGridTextColumn ElementStyle="{StaticResource TrimmedCell}" Header="Running For" Binding="{Binding Running}" SortMemberPath="RunningSort" Width="110"/>
+                        <DataGridTextColumn ElementStyle="{StaticResource TrimmedCell}" Header="Collected" Binding="{Binding CaptureTime}" Width="*" SortMemberPath="CaptureTimeUtc"/>
                     </DataGrid.Columns>
                 </DataGrid>
 
@@ -5938,6 +5980,9 @@
                     <RowDefinition Height="Auto"/>
                     <RowDefinition Height="Auto"/>
                     <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="Auto"/>
                 </Grid.RowDefinitions>
                 <TextBlock Grid.Row="0" x:Name="PgStorageNote" FontSize="12" Margin="0,0,0,8" TextWrapping="Wrap"
                            Foreground="{DynamicResource ForegroundMutedBrush}"/>
@@ -6238,6 +6283,35 @@
                                 </DataTemplate>
                             </DataGridTemplateColumn.CellTemplate>
                         </DataGridTemplateColumn>
+                    </DataGrid.Columns>
+                </DataGrid>
+
+                <!-- #12137 index gaps. Duplicate and overlapping indexes and foreign keys with no supporting index, from the newest daily capture. -->
+                <TextBlock Grid.Row="21" Text="Index gaps - duplicate and overlapping indexes, and foreign keys with no supporting index" FontWeight="SemiBold" Margin="0,10,0,2"/>
+                <TextBlock Grid.Row="22" x:Name="PgIndexGapsNote" FontSize="12" Margin="0,0,0,6" TextWrapping="Wrap"
+                           Foreground="{DynamicResource ForegroundMutedBrush}"/>
+                <DataGrid Grid.Row="23" x:Name="PgIndexGapsGrid" Style="{StaticResource DarkGrid}" MinHeight="160" MaxHeight="420"
+                          HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto" CanUserSortColumns="True">
+                    <DataGrid.Columns>
+                        <DataGridTextColumn Header="Database" Binding="{Binding DatabaseName}" Width="130"/>
+                        <DataGridTextColumn Header="Kind" Binding="{Binding Kind}" Width="100"/>
+                        <DataGridTextColumn Header="Table" Binding="{Binding Table}" Width="200"/>
+                        <DataGridTextColumn Header="Index / Constraint" Binding="{Binding Subject}" Width="200"/>
+                        <DataGridTextColumn Header="Columns" Binding="{Binding Columns}" Width="160"/>
+                        <DataGridTextColumn Header="Covered By / References" Binding="{Binding CoveredBy}" Width="200"/>
+                        <DataGridTextColumn Header="Size" Binding="{Binding Size}" SortMemberPath="SizeBytes" ElementStyle="{StaticResource NumericCell}" Width="90"/>
+                        <DataGridTextColumn Header="Table Size" Binding="{Binding TableBytes, StringFormat=N0}" ElementStyle="{StaticResource NumericCell}" Width="130"/>
+                        <DataGridTextColumn Header="Scans" Binding="{Binding Scans, StringFormat=N0}" ElementStyle="{StaticResource NumericCell}" Width="100"/>
+                        <DataGridTextColumn Header="Covering Scans" Binding="{Binding CoveringScans, StringFormat=N0}" ElementStyle="{StaticResource NumericCell}" Width="120"/>
+                        <DataGridTextColumn Header="Can It Go?" Binding="{Binding CanItGo}" Width="140"/>
+                        <DataGridTemplateColumn Header="Suggested Statement" Width="*" MinWidth="260">
+                            <DataGridTemplateColumn.CellTemplate>
+                                <DataTemplate>
+                                    <TextBlock Text="{Binding Fix}" TextTrimming="CharacterEllipsis" ToolTip="{Binding Fix}"/>
+                                </DataTemplate>
+                            </DataGridTemplateColumn.CellTemplate>
+                        </DataGridTemplateColumn>
+                        <DataGridTextColumn Header="Collected" Binding="{Binding CaptureTime}" Width="150" SortMemberPath="CaptureTimeUtc"/>
                     </DataGrid.Columns>
                 </DataGrid>
             </Grid>

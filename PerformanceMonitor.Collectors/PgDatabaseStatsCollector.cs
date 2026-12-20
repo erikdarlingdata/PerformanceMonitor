@@ -99,8 +99,12 @@ public sealed class PgDatabaseStatsCollector : PostgresCollectorDefinitionBase<P
         long? SessionsAbandoned,
         long? SessionsFatal,
         long? SessionsKilled,
-        long? ParallelWorkersToLaunch,
-        long? ParallelWorkersLaunched);
+        int? LockTableEntries = null,
+        int? BackgroundWorkerCount = null,
+        int? PreparedXactCount = null,
+        long? OldestPreparedXactSeconds = null,
+        long? ParallelWorkersToLaunch = null,
+        long? ParallelWorkersLaunched = null);
 
     /* VERSION FLOORS, checked column by column rather than assumed, because getting one wrong takes the
        whole collection down every cycle with "column does not exist":
@@ -176,7 +180,36 @@ public sealed class PgDatabaseStatsCollector : PostgresCollectorDefinitionBase<P
             : @"NULL::bigint                           AS parallel_workers_to_launch,
     NULL::bigint                           AS parallel_workers_launched";
 
-        return $@"
+                /* V382 (#12134): the instance-wide capacity gauges, taken once per capture and kept on the shared-objects row
+           (datname IS NULL) only, so the other rows of the capture carry NULL and the table does not grow by four columns
+           per database. pg_stat_database emits that row on every version this collector runs on. Each is NULL, never zero,
+           when it could not be counted.
+
+           lock_table_entries: pg_locks rows that are not fast-path. A fast-path lock (weak relation locks, up to 16 per
+           backend) is held in the backend's own slot and takes no entry in the shared lock table, so counting it would read
+           a busy server as full. background_worker_count: the pg_stat_activity rows that hold a max_worker_processes slot,
+           which is every backend_type except the client, auxiliary and autovacuum processes listed (parallel workers,
+           logical replication launcher and workers, and extension workers such as a scheduler launcher count). The
+           autovacuum launcher and workers are limited by autovacuum_max_workers, not by this setting. backend_type is a
+           privileged column that reads NULL for a backend the login may not see, and a count over rows with a NULL type
+           would read low, so one NULL type makes the whole count NULL. prepared_xact_count and the age of the oldest one
+           (seconds, from pg_prepared_xacts.prepared) need no privilege. */
+        const string instance = @"
+WITH inst AS
+(
+    SELECT
+        (SELECT count(*) FROM pg_catalog.pg_locks AS l WHERE NOT l.fastpath)::int       AS lock_table_entries,
+        (SELECT CASE WHEN count(*) FILTER (WHERE a.backend_type IS NULL) > 0 THEN NULL
+                     ELSE count(*) FILTER (WHERE a.backend_type NOT IN
+                         ('client backend', 'autovacuum launcher', 'autovacuum worker', 'background writer', 'checkpointer',
+                          'archiver', 'startup', 'walreceiver', 'walsender', 'walwriter', 'standalone backend',
+                          'slotsync worker', 'io worker', 'walsummarizer')) END
+         FROM pg_catalog.pg_stat_activity AS a)::int                                  AS background_worker_count,
+        (SELECT count(*) FROM pg_catalog.pg_prepared_xacts)::int                      AS prepared_xact_count,
+        (SELECT floor(extract(epoch FROM (clock_timestamp() - min(p.prepared))))::bigint
+         FROM pg_catalog.pg_prepared_xacts AS p)                                      AS oldest_prepared_xact_seconds
+)";
+        return instance + $@"
 SELECT
     d.datname                              AS database_name,
     d.xact_commit                          AS xact_commit,
@@ -196,8 +229,13 @@ SELECT
     d.tup_updated                          AS tup_updated,
     d.tup_deleted                          AS tup_deleted,
     {sessionColumns},
+    CASE WHEN d.datname IS NULL THEN inst.lock_table_entries END              AS lock_table_entries,
+    CASE WHEN d.datname IS NULL THEN inst.background_worker_count END         AS background_worker_count,
+    CASE WHEN d.datname IS NULL THEN inst.prepared_xact_count END             AS prepared_xact_count,
+    CASE WHEN d.datname IS NULL THEN inst.oldest_prepared_xact_seconds END    AS oldest_prepared_xact_seconds,
     {parallelColumns}
 FROM pg_catalog.pg_stat_database AS d
+CROSS JOIN inst
 ORDER BY d.datname";
     }
 
@@ -305,6 +343,13 @@ ORDER BY d.datname";
         new CollectorColumn("sessions_abandoned", CollectorColumnType.BigInt),
         new CollectorColumn("sessions_fatal", CollectorColumnType.BigInt),
         new CollectorColumn("sessions_killed", CollectorColumnType.BigInt),
+        /* V382 (#12134): instance-wide capacity gauges, on the datname IS NULL row of each capture only (NULL on the
+           others, on every row written before the rung, and for a count the login could not make). Levels, never
+           differenced, and every capture rather than one in FillInterval: they are four numbers a capture. */
+        new CollectorColumn("lock_table_entries", CollectorColumnType.Integer),
+        new CollectorColumn("background_worker_count", CollectorColumnType.Integer),
+        new CollectorColumn("prepared_xact_count", CollectorColumnType.Integer),
+        new CollectorColumn("oldest_prepared_xact_seconds", CollectorColumnType.BigInt),
         /* V386 (#12134): the parallel worker counters of PostgreSQL 18 and later, cumulative since stats_reset, appended
            last for the positional writer. to_launch is the workers queries were planned to start, launched the workers
            that started, so the gap is what max_parallel_workers or max_worker_processes refused. NULL below 18 and on a
@@ -368,8 +413,12 @@ ORDER BY d.datname";
                 SessionsAbandoned: Long(reader, 21),
                 SessionsFatal: Long(reader, 22),
                 SessionsKilled: Long(reader, 23),
-                ParallelWorkersToLaunch: Long(reader, 24),
-                ParallelWorkersLaunched: Long(reader, 25)));
+                LockTableEntries: reader.IsDBNull(24) ? null : reader.GetInt32(24),
+                BackgroundWorkerCount: reader.IsDBNull(25) ? null : reader.GetInt32(25),
+                PreparedXactCount: reader.IsDBNull(26) ? null : reader.GetInt32(26),
+                OldestPreparedXactSeconds: Long(reader, 27),
+                ParallelWorkersToLaunch: Long(reader, 28),
+                ParallelWorkersLaunched: Long(reader, 29)));
         }
 
         if (!ClaimCounterFill(context.ServerId, context.CollectionTime))
@@ -424,6 +473,10 @@ ORDER BY d.datname";
             .Value(row.SessionsAbandoned)
             .Value(row.SessionsFatal)
             .Value(row.SessionsKilled)
+            .Value(row.LockTableEntries)
+            .Value(row.BackgroundWorkerCount)
+            .Value(row.PreparedXactCount)
+            .Value(row.OldestPreparedXactSeconds)
             .Value(row.ParallelWorkersToLaunch)
             .Value(row.ParallelWorkersLaunched);
     }

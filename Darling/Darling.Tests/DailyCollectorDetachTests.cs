@@ -846,7 +846,7 @@ public sealed class DailyCollectorDetachTests
             new[]
             {
                 "database_config", "database_scoped_config", "index_object_stats", "object_dependencies", "object_inventory", "pg_column_stats", "pg_extension_availability",
-                "pg_index_bloat", "pg_index_usage_stats", "pg_sequence_capacity", "server_properties", "trace_flags",
+                "pg_index_bloat", "pg_index_gaps", "pg_index_usage_stats", "pg_sequence_capacity", "server_properties", "trace_flags",
             },
             daily);
     }

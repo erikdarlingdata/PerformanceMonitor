@@ -283,9 +283,9 @@ public sealed class PgTargetParallelWorkerStarvationTests
         {
             if (reader.IsDBNull(0)) continue;
             sawRow = true;
-            Assert.False(reader.IsDBNull(24), "parallel_workers_to_launch is NULL on PostgreSQL 18");
-            Assert.False(reader.IsDBNull(25), "parallel_workers_launched is NULL on PostgreSQL 18");
-            Assert.True(reader.GetInt64(24) >= reader.GetInt64(25), "launched never exceeds planned");
+            Assert.False(reader.IsDBNull(28), "parallel_workers_to_launch is NULL on PostgreSQL 18");
+            Assert.False(reader.IsDBNull(29), "parallel_workers_launched is NULL on PostgreSQL 18");
+            Assert.True(reader.GetInt64(28) >= reader.GetInt64(29), "launched never exceeds planned");
         }
 
         Assert.True(sawRow, "pg_stat_database returned no named database");

@@ -113,7 +113,7 @@ public sealed class PgNumbackendsAndSampledMsRungTests
         /* 72 since V136 (#3691) added pg_database_size_stats; this rung itself added none. Restated as the current
            census figure rather than as "unchanged from before", which is the claim the line makes. */
         Assert.Equal(72, TimescaleSupport.HypertableCount);
-        Assert.Equal(26, PgDatabaseStatsCollector.Instance.PayloadColumns.Count);
+        Assert.Equal(30, PgDatabaseStatsCollector.Instance.PayloadColumns.Count);
         Assert.Equal(7, PgWaitSamplingCollector.Instance.PayloadColumns.Count);
     }
 

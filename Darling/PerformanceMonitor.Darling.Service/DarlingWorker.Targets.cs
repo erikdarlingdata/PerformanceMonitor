@@ -4421,12 +4421,16 @@ LIMIT 1";
         ["pg_column_stats"] = (r, s, ct) => r.RunAsync(PgColumnStatsCollector.Instance, s, ct),
         ["pg_replication_stats"] = (r, s, ct) => r.RunAsync(PgReplicationStatsCollector.Instance, s, ct),
         ["pg_standby_stats"] = (r, s, ct) => r.RunAsync(PgStandbyStatsCollector.Instance, s, ct),
+        ["pg_slru_stats"] = (r, s, ct) => r.RunAsync(PgSlruStatsCollector.Instance, s, ct),
         ["pg_buffer_usage"] = (r, s, ct) => r.RunAsync(PgBufferUsageCollector.Instance, s, ct),
         ["pg_index_bloat"] = (r, s, ct) => r.RunAsync(PgIndexBloatCollector.Instance, s, ct),
         ["pg_sequence_capacity"] = (r, s, ct) => r.RunAsync(PgSequenceCapacityCollector.Instance, s, ct),
         ["pg_cron_job_runs"] = (r, s, ct) => r.RunAsync(PgCronJobRunsCollector.Instance, s, ct),
+        ["pg_index_gaps"] = (r, s, ct) => r.RunAsync(PgIndexGapsCollector.Instance, s, ct),
         ["pg_subscription_stats"] = (r, s, ct) => r.RunAsync(PgSubscriptionStatsCollector.Instance, s, ct),
         ["pg_disk_usage"] = (r, s, ct) => r.RunAsync(PgDiskUsageCollector.Instance, s, ct),
+        ["pg_autovacuum_workers"] = (r, s, ct) => r.RunAsync(PgAutovacuumWorkersCollector.Instance, s, ct),
+        ["pg_wraparound_tables"] = (r, s, ct) => r.RunAsync(PgWraparoundTablesCollector.Instance, s, ct),
         ["pg_host_stats"] = (r, s, ct) => r.RunAsync(PgHostStatsCollector.Instance, s, ct),
         /* ONE TRANSPORT, unconditionally — unlike pg_deadlocks/pg_plan_capture above, there is no
            pg_read_file-shaped fallback for a self-hosted target, because PostgreSQL exposes no

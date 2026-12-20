@@ -458,6 +458,8 @@ LIMIT 6";
         /* lane 38 (#3691): the instance total's growth rate against its own baseline (PgTargetAnomalyDetector.Growth.cs);
            silent wherever total_bytes is NULL (a database the role may not size). */
         DetectDatabaseGrowthAnomalies,
+        /* #12132: the autovacuum worker busy share against its own hour-of-week normal (PgTargetAnomalyDetector.Maintenance.cs). */
+        DetectMaintenanceShapeAnomalies,
     ];
 
     /* v2 (#3691) detector partials — declared here in emission order, stubbed in their own files. A filled

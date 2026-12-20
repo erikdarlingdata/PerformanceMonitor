@@ -115,6 +115,7 @@ public static class DarlingRetentionHorizons
             "pg_statement_stats",
             "pg_kernel_stats",
             "pg_database_size_stats",
+            "pg_autovacuum_workers",
         };
 
     /// <summary>
