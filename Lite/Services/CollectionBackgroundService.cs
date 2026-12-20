@@ -904,8 +904,9 @@ public class CollectionBackgroundService : BackgroundService
 
     /// <summary>
     /// #12229: once per start, on the maintenance loop's first tick and ahead of archival, reads the archive footer ranges and spans the first
-    /// analysis comparison would read cold (<see cref="ArchiveService.WarmArchiveReadsAsync"/>). It takes no store lock across files and one
-    /// slot of the shared archive limiter at a time. The stop token ends it quietly and leaves the step to run again.
+    /// analysis comparison would read cold (<see cref="ArchiveService.WarmArchiveReadsAsync"/>). It takes one slot of the shared archive
+    /// limiter at a time and holds the store's read lock for one file's footer at a time, never across files. The stop token ends it quietly
+    /// and leaves the step to run again.
     /// </summary>
     private async Task RunArchiveReadWarmOnceAsync(CancellationToken stoppingToken)
     {

@@ -222,30 +222,50 @@ public sealed class ArchiveReadWarmTests : IDisposable
         Assert.Equal(limiter.Width, limiter.Available);
     }
 
-    /// <summary>The footer warm reads on a private connection and takes no store lock, so a write lock held across it neither waits for it nor is waited on by it.</summary>
+    /// <summary>
+    /// The footer warm reads each footer under the store's read lock, so it waits for a writer that holds the write lock, as a writer that
+    /// replaces or deletes archive files relies on. The test stops waiting on a read that has reached the lock wait, not on a clock: with
+    /// the write lock held the warm is parked on the lock holding its limiter slot, a cancel ends it having read nothing and returned the
+    /// slot, and once the lock is free a warm reads every footer.
+    /// </summary>
     [Fact]
-    public async Task TheFooterWarm_TakesNoStoreLock_SoItCompletesWhileTheWriteLockIsHeld_AndLeavesTheLockFree()
+    public async Task TheFooterWarm_WaitsForTheWriteLock_ReadsNoFooterWhileItIsHeld_AndReadsThemOnceItIsFree()
     {
         await WriteFilesAsync(2);
+        var limiter = new ArchiveReadLimiter(1);
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
         var held = new ManualResetEventSlim(false);
         var release = HoldWriteLockOnThread(held);
         try
         {
             Assert.True(held.Wait(HangBackstop), "the holder never took the write lock");
 
-            /* On a pool thread, because the holder owns the lock on its own thread: a read lock asked for here waits until the write lock goes. */
-            var read = await Task.Run(
-                () => ArchiveIdBounds.WarmAsync(_duckDb, Table, Floor, TestContext.Current.CancellationToken), TestContext.Current.CancellationToken)
-                .WaitAsync(HangBackstop, TestContext.Current.CancellationToken);
+            var warm = Task.Run(
+                () => ArchiveIdBounds.WarmAsync(_duckDb, Table, Floor, cts.Token, limiter), TestContext.Current.CancellationToken);
+            /* A warm that took no store lock finishes with both footers read, and the wait ends on that instead. */
+            Assert.True(
+                SpinWait.SpinUntil(() => _duckDb.WaitingReaderCountForTests > 0 || warm.IsCompleted, HangBackstop),
+                "the warm neither reached the store lock nor finished");
+            Assert.False(warm.IsCompleted, "the warm finished while the write lock was held, so it took no store read lock");
+            Assert.Equal(1, _duckDb.WaitingReaderCountForTests);
+            Assert.Equal(0, limiter.Available);
 
-            Assert.Equal(2, read);
+            await cts.CancelAsync();
+            Assert.Equal(0, await warm.WaitAsync(HangBackstop, TestContext.Current.CancellationToken));
+            Assert.Equal(limiter.Width, limiter.Available);
+            Assert.Equal(0, _duckDb.WaitingReaderCountForTests);
         }
         finally
         {
             release();
         }
 
-        /* The warm holds nothing: the write lock is free for a writer once the holder lets go. */
+        /* Nothing was kept while the lock was held, so the first warm after it goes reads both footers. */
+        Assert.Equal(2, await ArchiveIdBounds.WarmAsync(_duckDb, Table, Floor, TestContext.Current.CancellationToken, limiter));
+        Assert.Equal(0, await ArchiveIdBounds.WarmAsync(_duckDb, Table, Floor, TestContext.Current.CancellationToken, limiter));
+        Assert.Equal(limiter.Width, limiter.Available);
+
+        /* The warm holds nothing once it ends: the write lock is free for a writer. */
         using (_duckDb.AcquireWriteLock(HangBackstop))
         {
             Assert.True(DuckDbInitializer.IsWriteLockHeldForTests);

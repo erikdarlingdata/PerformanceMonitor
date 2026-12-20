@@ -29,7 +29,7 @@ internal readonly record struct IdRange(long Min, long Max);
 /// The ranges are read once per file stamp (path, length and last write) and kept for the process, so a file rewritten under the same path
 /// is read again. They are read on a connection and under a read lock of their own, before any long hold of a read opens, as the archive
 /// file listing is taken before the holds. <see cref="WarmAsync"/> reads them ahead of the first compare (#12229), on a private connection
-/// and under no store lock.
+/// and under the store's read lock for one file at a time.
 /// </para>
 /// </summary>
 internal static class ArchiveIdBounds
@@ -100,9 +100,11 @@ internal static class ArchiveIdBounds
     /// #12229: reads the footer ranges of the files <paramref name="table"/>'s archive keeps for a read that starts at
     /// <paramref name="floorUtc"/> (the pick a cost read cuts its text files with, <see cref="DuckDbInitializer.ArchiveFilesPickedAt"/>) and
     /// keeps them, so the first compare after a start finds none missing. One file at a time on a private in-memory connection, each under
-    /// one slot of <paramref name="limiter"/> (the shared archive limiter by default), yielding between files, and under no store lock.
-    /// A footer that cannot be read is logged and skipped, as <see cref="ReadMissingAsync"/> does. A cancellation ends the call quietly.
-    /// Returns how many footers it read.
+    /// one slot of <paramref name="limiter"/> (the shared archive limiter by default) and then the store's read lock for that file alone, so
+    /// a writer that replaces or deletes archive files waits for the one footer in flight and gets in before the next (the read lock is
+    /// released before the yield between files). A footer that cannot be read is logged and skipped, as <see cref="ReadMissingAsync"/>
+    /// does. A cancellation, including one that arrives while the read lock is awaited, ends the call quietly with the slot returned.
+    /// Call it holding no store lock. Returns how many footers it read.
     /// </summary>
     internal static async Task<int> WarmAsync(
         DuckDbInitializer duckDb, string table, DateTime floorUtc, CancellationToken cancellationToken, ArchiveReadLimiter? limiter = null)
@@ -120,11 +122,18 @@ internal static class ArchiveIdBounds
                 try
                 {
                     using var slot = await (limiter ?? ArchiveReadLimiter.Shared).EnterAsync(cancellationToken);
-                    if (!IsKept(file))
-                    {
-                        Keep(file, await Task.Run(() => ReadFooterAsync(connection, file.Path, cancellationToken), cancellationToken));
-                        read++;
-                    }
+                    /* The slot first, then the store's read lock, as every archive read takes them. The lock is entered and released inside
+                       the one pool-thread delegate (it is thread-affine), and it ends before the yield below so a waiting writer gets in. */
+                    var readIt = await Task.Run(
+                        async () =>
+                        {
+                            using var readLock = duckDb.AcquireReadLock(cancellationToken);
+                            if (IsKept(file)) return false;
+                            Keep(file, await ReadFooterAsync(connection, file.Path, cancellationToken));
+                            return true;
+                        },
+                        cancellationToken);
+                    if (readIt) read++;
                 }
                 catch (Exception ex) when (ex is not OperationCanceledException)
                 {

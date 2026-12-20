@@ -2715,7 +2715,8 @@ COPY (
     /// files a compare's cost read cuts (<see cref="ArchiveIdBounds.WarmAsync"/>) and the archive span of each table the fact passes plan
     /// (<see cref="DuckDbInitializer.WarmArchiveSpansAsync"/>). It runs once at start and again after an archive pass or a retention delete
     /// changed the archive, which makes the spans cold and rewrites the files. Every read goes through one slot of the shared archive limiter
-    /// at a time and takes no store read lock across files. A stop ends it quietly, and a fault is logged and ends it: the read that needs
+    /// at a time and holds the store's read lock for one file or one span at a time, never across files, so a writer that replaces or deletes
+    /// archive files waits for one read at most. A stop ends it quietly, and a fault is logged and ends it: the read that needs
     /// the value reads it itself. Returns the footers and the spans it read (a footer or span already kept is not counted), and (0, 0) when it ended early.
     /// </summary>
     internal async Task<(int Footers, int Spans)> WarmArchiveReadsAsync(CancellationToken cancellationToken)
