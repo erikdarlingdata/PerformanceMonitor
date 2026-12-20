@@ -212,7 +212,7 @@ public static class HypotheticalIndexBatch
         {
             return new CandidateResult(
                 candidate.CreateStatement, Unplannable, "None of the statements this candidate serves could be planned, so the index was not tried.",
-                null, null, null, null, lines);
+                null, null, null, null, Ordered(candidate, lines));
         }
 
         /* hypopg_create_index under a savepoint: a candidate on a table the login cannot read, or no hypopg at all, is this candidate's
@@ -230,14 +230,14 @@ public static class HypotheticalIndexBatch
             await HypotheticalIndexExperiment.ExecuteAsync(connection, transaction, "ROLLBACK TO SAVEPOINT pm_candidate", cancellationToken);
             return new CandidateResult(
                 candidate.CreateStatement, Refused, $"The hypothetical index could not be created: {Describe(ex)}",
-                null, null, null, null, lines);
+                null, null, null, null, Ordered(candidate, lines));
         }
 
         if (indexName is null)
         {
             return new CandidateResult(
                 candidate.CreateStatement, Refused, "hypopg did not return the index it created, so the plans cannot be matched to it.",
-                null, null, null, null, lines);
+                null, null, null, null, Ordered(candidate, lines));
         }
 
         double costBefore = 0;
@@ -275,17 +275,21 @@ public static class HypotheticalIndexBatch
         {
             return new CandidateResult(
                 candidate.CreateStatement, Unplannable, "None of the statements could be planned with the index, so no cost was compared.",
-                null, null, null, indexName, lines);
+                null, null, null, indexName, Ordered(candidate, lines));
         }
 
         var saving = costBefore > 0 ? Math.Round((costBefore - costAfter) / costBefore * 100, 1) : 0;
         return anyUsed
-            ? new CandidateResult(candidate.CreateStatement, Checked, null, costBefore, costAfter, saving, indexName, lines)
+            ? new CandidateResult(candidate.CreateStatement, Checked, null, costBefore, costAfter, saving, indexName, Ordered(candidate, lines))
             : new CandidateResult(
                 candidate.CreateStatement, NotUsed,
                 "The planner did not use this index in any statement, so it would cost write throughput and disk and change none of these plans.",
-                costBefore, costAfter, 0, indexName, lines);
+                costBefore, costAfter, 0, indexName, Ordered(candidate, lines));
     }
+
+    /// <summary>The lines in the order the request named the statements: a statement refused before planning, or one that fails to plan, would otherwise come first.</summary>
+    private static IReadOnlyList<StatementLine> Ordered(CandidateInput candidate, List<StatementLine> lines)
+        => lines.OrderBy(l => candidate.Statements.ToList().FindIndex(x => x.QueryId == l.QueryId)).ToList();
 
     /// <summary>Why a statement is not planned, or null: no stored text, not one statement, or not a SELECT. The single check's guards, in the same order.</summary>
     private static string? StatementRefusal(string? text)
