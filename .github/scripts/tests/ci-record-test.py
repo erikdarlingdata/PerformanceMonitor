@@ -334,6 +334,60 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
     check("day files: a key in a month file is not written again, and a key twice in one call is written once",
           (written, sorted(keys)), (1, [("classes", 1, 1), ("run", 1, 1), ("run", 1, 2)]))
 
+# -- the files the script reads and writes ---------------------------------------------------------------------------------------------
+# A record's day must be a date, and the day file it goes to must be a regular file. runs/ holds day files and month files by name, and
+# any other entry is left alone.
+BAD_DATES = [None, "", "soon", "2026-12", "2026/12/09", "2026-12-0x", "../../x/yyy", "2026-12-09".translate({c: c + 0xFF10 - 48 for c in range(48, 58)})]
+with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+    got = []
+    for bad in BAD_DATES:
+        try:
+            # The good record comes first: nothing of the call is written when a later record raises.
+            cr.append_lines(tmp, [mk(1, created="2026-12-09T00:00:00Z"), mk(4242, created=bad)])
+            got.append("no error")
+        except ValueError as e:
+            got.append("4242" in str(e))
+    check("created_at: a record whose created_at is not a date raises, names its run, and nothing is written", (got, os.listdir(tmp)), ([True] * len(BAD_DATES), []))
+
+with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+    os.makedirs(os.path.join(tmp, "runs"))
+    with open(os.path.join(tmp, "runs", "2026-12-09.jsonl"), "w", encoding="utf-8", newline="\n") as f:
+        f.write("not a json line\n")
+    try:
+        cr.recorded_keys(tmp)
+        got = "no error"
+    except ValueError:
+        got = "raised"
+    check("run files: a day file with a bad line still raises", got, "raised")
+
+with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+    runs_dir = os.path.join(tmp, "runs")
+    os.makedirs(runs_dir)
+    elsewhere, missing = os.path.join(tmp, "elsewhere.jsonl"), os.path.join(tmp, "missing.jsonl")
+    write_lines(elsewhere, [mk(7)])
+    with open(elsewhere, "rb") as f:
+        elsewhere_before = f.read()
+    os.mkdir(os.path.join(runs_dir, "2026-12-11.jsonl"))
+    try:
+        os.symlink(elsewhere, os.path.join(runs_dir, "2026-12-09.jsonl"))
+        os.symlink(missing, os.path.join(runs_dir, "2026-12-10.jsonl"))
+        linked = True
+    except (OSError, NotImplementedError):
+        linked = False
+        print("ci-record-test.py: the link checks are skipped, this system does not make links for this user")
+    days = ["2026-12-11"] + (["2026-12-09", "2026-12-10"] if linked else [])
+    got = {}
+    for day in days:
+        try:
+            cr.append_lines(tmp, [mk(8, created=day + "T00:00:00Z")])
+            got[day] = "no error"
+        except RuntimeError:
+            got[day] = "raised"
+    check("day file: a link or a folder in place of a day file raises", got, {d: "raised" for d in days})
+    with open(elsewhere, "rb") as f:
+        check("day file: the target of a link is not written", (f.read(), os.path.exists(missing), os.listdir(os.path.join(runs_dir, "2026-12-11.jsonl"))),
+              (elsewhere_before, False, []))
+
 with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
     remote = os.path.join(tmp, "remote.git")
     sh("git", "init", "-q", "--bare", remote)
@@ -394,13 +448,13 @@ def seed_month_file(work, month, run_ids):
     write_lines(os.path.join(work, "runs", month + ".jsonl"), [mk(i, created=month + "-05T00:00:00Z") for i in run_ids])
 
 
-def month_print(reader, month):
+def month_print(reader, month, remote="origin"):
     """cmd_read's exit code, the run ids it prints and what it says on stderr, run inside the clone `reader` (its `origin` is the remote)."""
     out, err, prev = io.StringIO(), io.StringIO(), os.getcwd()
     os.chdir(reader)
     try:
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-            code = cr.cmd_read(argparse.Namespace(month=month, remote="origin"))
+            code = cr.cmd_read(argparse.Namespace(month=month, remote=remote))
     finally:
         os.chdir(prev)
     return code, [json.loads(x)["run_id"] for x in out.getvalue().splitlines()], err.getvalue()
@@ -430,6 +484,58 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
     check("month print: a month with day files and no month file", month_print(reader, "2027-01")[:2], (0, [14]))
     code, ids, err = month_print(reader, "2026-10")
     check("month print: a month the branch holds nothing of prints nothing, says so and fails", (code, ids, "2026-10" in err), (1, [], True))
+    # Only YYYY-MM is a month: a year, a day or other text fails and prints no line, though day files of it are on the branch.
+    got = []
+    for m in ("2026", "2026-12-20", "2026-1", "x"):
+        code, ids, err = month_print(reader, m)
+        got.append((code != 0, ids))
+    check("month print: a month that is not YYYY-MM fails and prints nothing", got, [(True, [])] * 4)
+    try:
+        code, ids, err = month_print(reader, "2026-12", remote="--upload-pack=x")
+        got = (code != 0, ids)
+    except subprocess.CalledProcessError:
+        got = "ran git"
+    check("month print: a remote that starts with a dash fails and prints nothing", got, (True, []))
+
+    # A tree listing that fails says why on stderr and fails, as its own case apart from a month the branch lacks.
+    orig_run = subprocess.run
+
+    def ls_tree_fails(args, **kw):
+        if list(args[:2]) == ["git", "ls-tree"]:
+            return subprocess.CompletedProcess(args, 128, "", "fatal: tree-read-failed")
+        return orig_run(args, **kw)
+
+    cr.subprocess.run = ls_tree_fails
+    try:
+        code, ids, err = month_print(reader, "2026-12")
+    finally:
+        cr.subprocess.run = orig_run
+    check("month print: a tree listing that fails prints nothing and says why", (code, ids, "tree-read-failed" in err), (1, [], True))
+
+# A file that is not a day or month file, and a folder under runs/ (also one named like a day file), are neither read nor written.
+STRAY = {"runs/notes.txt": "not a json line\n", "runs/archive/part": "not a json line\n", "runs/2026-12-31.jsonl/part": "not a json line\n"}
+with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+    remote = os.path.join(tmp, "remote.git")
+    sh("git", "init", "-q", "--bare", remote)
+    work = os.path.join(tmp, "w")
+    cr.sync(work, remote)
+    seed_month_file(work, "2026-12", [1])
+    for name, text in STRAY.items():
+        os.makedirs(os.path.dirname(os.path.join(work, name)), exist_ok=True)
+        with open(os.path.join(work, name), "w", encoding="utf-8", newline="\n") as f:
+            f.write(text)
+    cr.git(work, "add", "runs")
+    cr.git(work, "commit", "-q", "-m", "A month file and other entries")
+    cr.git(work, "push", "-q", "origin", "HEAD:refs/heads/ci-data")
+    try:
+        n = cr.publish(work, remote, [mk(10, created="2026-12-20T05:00:00Z"), mk(1, created="2026-12-05T00:00:00Z")])
+    except Exception as e:
+        n = "raised " + type(e).__name__
+    names = sh("git", "-C", remote, "ls-tree", "-r", "--name-only", "ci-data", "runs/").splitlines()
+    check("stray entries: a sweep still records the run it lacks", (n, remote_lines(remote, "2026-12-20")), (1, [10]))
+    check("stray entries: the other entries are as they were and nothing else is written",
+          (sorted(names), [sh("git", "-C", remote, "show", "ci-data:" + k) for k in STRAY]),
+          (sorted(list(STRAY) + ["runs/2026-12.jsonl", "runs/2026-12-20.jsonl"]), list(STRAY.values())))
 
 # -- the rate-limit reserve for the other workflows (#11106) ---------------------------------------------------------------------------
 # GITHUB_TOKEN's hourly quota is shared by every workflow in the repository. A sweep reads `gh api rate_limit` (free) before its first

@@ -218,10 +218,19 @@ def run_key(rec):
     return (rec.get("kind", "run"), int(rec["run_id"]), int(rec["attempt"]))
 
 
+# A day file runs/<YYYY-MM-DD>.jsonl, or a month file runs/<YYYY-MM>.jsonl written before there were day files (#12232).
+_RUN_FILE = re.compile(r"[0-9]{4}-[0-9]{2}(-[0-9]{2})?\.jsonl")
+_DAY = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
+_MONTH = re.compile(r"[0-9]{4}-[0-9]{2}")
+
+
 def run_files(data_dir):
-    """Every file under runs/: day files, and the month files written before there were day files (#12232)."""
+    """The day files and month files under runs/, by name. Any other entry, and a link or a folder named like one, is left alone."""
     d = os.path.join(data_dir, "runs")
-    return sorted(os.path.join(d, f) for f in os.listdir(d)) if os.path.isdir(d) else []
+    if not os.path.isdir(d):
+        return []
+    paths = [os.path.join(d, f) for f in os.listdir(d) if _RUN_FILE.fullmatch(f)]
+    return sorted(p for p in paths if os.path.isfile(p) and not os.path.islink(p))
 
 
 def recorded_keys(data_dir):
@@ -237,19 +246,26 @@ def recorded_keys(data_dir):
 def append_lines(data_dir, recs):
     """Append the records the branch lacks to the file of the day they were created, runs/<YYYY-MM-DD>.jsonl. A day stays far under
     GitHub's 100 MB file limit, which a month file reached (#12232). A month file already on the branch is read and never written.
-    Returns how many were written."""
+    A record whose created_at does not start with a date, or whose day file is a link or not a regular file, raises before anything is
+    written. Returns how many were written."""
     have = recorded_keys(data_dir)
-    n = 0
+    todo = []
     for rec in recs:
         if run_key(rec) in have:
             continue
         have.add(run_key(rec))
-        fp = os.path.join(data_dir, "runs", rec["created_at"][:10] + ".jsonl")
+        day = str(rec.get("created_at"))[:10]
+        if not _DAY.fullmatch(day):
+            raise ValueError("run %s has no creation date: %r" % (rec.get("run_id"), rec.get("created_at")))
+        fp = os.path.join(data_dir, "runs", day + ".jsonl")
+        if os.path.lexists(fp) and (os.path.islink(fp) or not os.path.isfile(fp)):
+            raise RuntimeError("%s is not a regular file" % fp)
+        todo.append((fp, rec))
+    for fp, rec in todo:
         os.makedirs(os.path.dirname(fp), exist_ok=True)
         with open(fp, "a", encoding="utf-8", newline="\n") as f:
             f.write(json.dumps(rec, separators=(",", ":")) + "\n")
-        n += 1
-    return n
+    return len(todo)
 
 
 def git(data_dir, *args, check=True, env=None):
@@ -503,18 +519,27 @@ def cmd_record(args):
 def month_paths(names, month):
     """The paths of `names` (as `git ls-tree --name-only` prints them) that hold `month`: runs/<month>.jsonl first when the branch has
     it, then every runs/<month>-<DD>.jsonl in name order (#12232)."""
-    pat = re.compile(r"runs/%s(-\d\d)?\.jsonl" % re.escape(month))
+    pat = re.compile(r"runs/%s(-[0-9]{2})?\.jsonl" % re.escape(month))
     hits = [n for n in names if pat.fullmatch(n)]
     return sorted(hits, key=lambda n: (n != "runs/%s.jsonl" % month, n))
 
 
 def cmd_read(args):
     month = args.month or datetime.now(timezone.utc).strftime("%Y-%m")
+    if not _MONTH.fullmatch(month):
+        print("--month is YYYY-MM", file=sys.stderr)
+        return 2
+    if args.remote.startswith("-"):
+        print("--remote is a remote's name or URL", file=sys.stderr)
+        return 2
     env = auth_env(args.remote)
-    ref = "%s/%s" % (args.remote, BRANCH)
-    subprocess.run(["git", "fetch", "-q", args.remote, BRANCH + ":refs/remotes/" + ref], check=True, env={**os.environ, **env})
+    ref = "refs/remotes/%s/%s" % (args.remote, BRANCH)
+    subprocess.run(["git", "fetch", "-q", args.remote, BRANCH + ":" + ref], check=True, env={**os.environ, **env})
     ls = subprocess.run(["git", "ls-tree", "--name-only", ref, "runs/"], capture_output=True, text=True, encoding="utf-8")
-    paths = month_paths(ls.stdout.splitlines(), month) if ls.returncode == 0 else []
+    if ls.returncode != 0:
+        print("git ls-tree %s failed: %s" % (ref, ls.stderr.strip()[:200]), file=sys.stderr)
+        return 1
+    paths = month_paths(ls.stdout.splitlines(), month)
     if not paths:
         print("no runs/%s.jsonl and no day file of that month on %s" % (month, ref), file=sys.stderr)
         return 1
