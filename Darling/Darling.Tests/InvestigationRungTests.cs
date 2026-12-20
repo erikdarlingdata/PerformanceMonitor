@@ -111,7 +111,7 @@ INSERT INTO config.investigation_journal (event, actor, once_key) VALUES ('limit
 
     private static async Task AssertMigratedAsync(NpgsqlConnection connection, CancellationToken ct)
     {
-        Assert.Equal(StorageVersion.SchemaVersion, await ProbedVersionAsync(connection, ct));
+        Assert.Equal(PgStoreVersionsFunction.Version, await ProbedVersionAsync(connection, ct));
         Assert.Equal("1|1|20|100|15|240", await ScalarAsync(connection, @"
 SELECT count(*) || '|' || count(*) FILTER (WHERE agent_level IS NULL) || '|' || max(agent_max_per_hour) || '|' || max(agent_max_per_day)
        || '|' || max(agent_lease_minutes) || '|' || max(agent_expiry_minutes)

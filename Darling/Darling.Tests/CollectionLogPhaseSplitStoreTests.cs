@@ -246,7 +246,7 @@ public class CollectionLogPhaseSplitStoreTests
            is also the "and no more than that" guard: a later rung appending a sentinel without its own arm
            would leave this returning 108 for a store that is actually further along. */
         var all = Enumerable.Repeat((object)true, arity).ToArray();
-        Assert.Equal(StorageVersion.SchemaVersion, (int)method.Invoke(null, all)!);
+        Assert.Equal(PgStoreVersionsFunction.Version, (int)method.Invoke(null, all)!);
     }
 
     /// <summary>Reads a repo source file by walking up from the test binary to the repo root.</summary>

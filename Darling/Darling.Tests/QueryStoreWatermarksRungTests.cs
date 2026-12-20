@@ -99,7 +99,7 @@ public sealed class QueryStoreWatermarksRungTests
         try
         {
             Assert.Equal(StorageVersion.SchemaVersion, Convert.ToInt32(await ScalarAsync(connection, "SELECT MAX(version) FROM darling_schema_version", ct)));
-            Assert.Equal(StorageVersion.SchemaVersion, await ProbedVersionAsync(connection, ct));
+            Assert.Equal(PgStoreVersionsFunction.Version, await ProbedVersionAsync(connection, ct));
 
             /* Every sentinel above this rung's is removed; this rung's table is the newest sentinel left. */
             await RungRewindArtifacts.DropSentinelsAboveAsync(connection, QueryStoreWatermarks.RungVersion, ct);

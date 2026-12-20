@@ -1265,7 +1265,7 @@ public sealed class ViewerSchemaVersionGateTests
             "hasPlanCacheDailyHashOrder",
             "hasSlowReadConnectionOpens");
         Assert.Equal(320, (int)map.Invoke(null, withoutV321)!);
-        Assert.Equal(ViewerDataService.RequiredStoreSchemaVersion, (int)map.Invoke(null, Enumerable.Repeat((object)true, map.GetParameters().Length).ToArray())!);
+        Assert.Equal(PgStoreVersionsFunction.Version, (int)map.Invoke(null, Enumerable.Repeat((object)true, map.GetParameters().Length).ToArray())!);
 
         /* #9923: the V321 sentinel (the connection open columns on the slow read record) is the one before the last, so a store that has every sentinel but that one and V322's is a V320 store
            and maps to 320, not 321. */

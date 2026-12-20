@@ -338,7 +338,7 @@ public sealed class PlanRegressionDailyRungTests
 
         /* Every sentinel true is a fully-migrated store, which maps to exactly this build's version. */
         var all = Enumerable.Repeat((object)true, parameters.Length).ToArray();
-        Assert.Equal(StorageVersion.SchemaVersion, (int)method.Invoke(null, all)!);
+        Assert.Equal(PgStoreVersionsFunction.Version, (int)method.Invoke(null, all)!);
 
         /* A store that stopped at this rung answers this rung; the same store without its sentinel answers the one before. */
         var atThisRung = Enumerable.Range(0, parameters.Length).Select(i => (object)(i <= ProbeOrdinal)).ToArray();

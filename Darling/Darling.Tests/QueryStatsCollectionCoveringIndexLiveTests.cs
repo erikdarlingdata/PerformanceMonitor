@@ -194,14 +194,14 @@ public sealed class QueryStatsCollectionCoveringIndexLiveTests
         try
         {
             await PgMigrations.MigrateAsync(c, ct);
-            Assert.Equal(StorageVersion.SchemaVersion, await ProbedVersionAsync(c, ct));
+            Assert.Equal(PgStoreVersionsFunction.Version, await ProbedVersionAsync(c, ct));
             Assert.True(RungVersion <= StorageVersion.SchemaVersion, "the rung is on the ladder");
 
             await RewindAsync(c, ct);
             Assert.Equal(RungVersion - 1, await ProbedVersionAsync(c, ct));
 
             Assert.Equal(RungsToRerun, await PgMigrations.MigrateAsync(c, ct));
-            Assert.Equal(StorageVersion.SchemaVersion, await ProbedVersionAsync(c, ct));
+            Assert.Equal(PgStoreVersionsFunction.Version, await ProbedVersionAsync(c, ct));
             bodySucceeded = true;
         }
         finally
