@@ -242,8 +242,9 @@ public static class DarlingPgWaitSamplingReader
                  ELSE n.sample_count - coalesce(o.sample_count, 0)
             END AS sample_count,
             e.profile_period_ms,
-            /* #12245: a sampler row holds the backends of its own capture, so the figure is the peak over the captures after K1,
-               the ones the samples are counted from. The extension's running figure is the newest row's. */
+            /* #12245: a sampler row holds the backends of its own capture, so the figure is the peak over the captures after K1.
+               A series differenced from its first row after K1 keeps that row's backends in the peak (#12269).
+               The extension's running figure is the newest row's. */
             CASE WHEN e.newest_is_sampler THEN e.peak_backend_count ELSE e.newest_backend_count END AS backend_count,
             /* Against the series' OWN base reading (its newest row at or before K1, else its first row after it), not the starting base: a series first seen mid-window starts from 0, which nothing falls below. */
             (n.sample_count < CASE WHEN e.base_collection_time IS NOT NULL THEN e.base_sample_count ELSE e.first_sample_count END) AS counter_reset,
