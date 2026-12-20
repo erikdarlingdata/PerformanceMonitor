@@ -710,6 +710,13 @@ public sealed partial class DarlingWorker
     }
 
     /// <summary>
+    /// Whether this target's High CPU reading comes from <c>pg_host_stats</c> (the <c>system_stats</c> extension) rather than from
+    /// Performance Insights (#12274, #12100). True only for a target that is neither Aurora nor plain RDS: Aurora and plain RDS both
+    /// land <c>pg_cpu_utilization</c> rows, and RDS offers no <c>system_stats</c> extension. <c>IsAwsRds</c> comes from the endpoint host.
+    /// </summary>
+    internal static bool PgCpuUsesHostStats(CollectorTargetInfo target) => !target.IsAurora && !target.IsAwsRds;
+
+    /// <summary>
     /// The tier a PostgreSQL "High CPU" fire wears (#3653, A8e — the PostgreSQL host's half of what #3660
     /// did for <c>AlertEngine.GradeCpuFire</c>): Critical when the CPU health band bands the reading Critical,
     /// Warning otherwise. Pure, so the boundary can be pinned without a store or a deliverer fake, the same
@@ -864,7 +871,11 @@ public sealed partial class DarlingWorker
             /* #12100: a self-hosted target has no Performance Insights rows. Its host CPU comes from pg_host_stats (the system_stats
                extension), read into the same sample shape: the host's busy percent is a share of every processor it has, so it stands in
                the capacity column and the gate thresholds it as it does an ACU percent. Aurora keeps pg_cpu_utilization. */
-            var hostCpu = !runtime.Target.IsAurora;
+            var hostCpu = PgCpuUsesHostStats(runtime.Target);
+            /* #12274: a plain RDS instance reads Performance Insights like Aurora but publishes no ACU figure and has no serverless
+               allocation, so it is provisioned by definition. It rides the provisioned arm of the gate below at once, without waiting for an
+               hour of capacity-less rows to say so. */
+            var plainRds = !hostCpu && !runtime.Target.IsAurora;
             var samplesRead = hostCpu
                 ? DarlingPgHostStatsReader.GetCpuSamplesSinceAsync(
                     _postgres, runtime.ServerId, priorRecord.LastObservedSampleUtc, now, cancellationToken)
@@ -900,9 +911,11 @@ public sealed partial class DarlingWorker
                capacity figure makes it matter. It is read HERE, before the loop, so a failed read fails the pass (counted
                below, the batch retried next sweep) before any sample has moved the gate, and never turns a minute into a
                breach. The standing-condition arm further down reads it lazily when only the latest reading lacks a figure. */
-            var knownProvisionedMemo = await PgCpuBatchKnownProvisionedAsync(
-                samples,
-                () => DarlingPgCpuUtilizationReader.IsKnownProvisionedAsync(_postgres, runtime.ServerId, now, cancellationToken));
+            bool? knownProvisionedMemo = plainRds
+                ? true
+                : await PgCpuBatchKnownProvisionedAsync(
+                    samples,
+                    () => DarlingPgCpuUtilizationReader.IsKnownProvisionedAsync(_postgres, runtime.ServerId, now, cancellationToken));
             readClock.Restart();
             async Task<bool> KnownProvisionedAsync()
             {
@@ -1085,7 +1098,10 @@ public sealed partial class DarlingWorker
                    outcome's tier into the persisted context (#2090, DarlingAlertDeliverer.SendAndRecordAsync)
                    before the row is written — the path every Tier-0 and Poison Wait fire in this file already
                    rides — so the history grids and get_alert_history read the tier this fire wore. */
-                var grade = GradePgCpuFire(reading.CpuPercent, reading.AcuUtilizationPercent);
+                /* #12274: a plain RDS fire is graded on its own reading, the figure the card bands it on. */
+                var grade = GradePgCpuFire(
+                    reading.CpuPercent,
+                    FleetCpuProvenance.CapacityInputPercent(reading.AcuUtilizationPercent, reading.CpuPercent, FleetCpuSource.PerformanceInsights, runtime.Target.IsAurora));
 
                 var delivery = await _alertDeliverer.DeliverAndReportAsync(
                     new AlertOutcome(

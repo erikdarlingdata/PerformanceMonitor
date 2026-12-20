@@ -1543,7 +1543,8 @@ public sealed class ServerSummaryItem
     /// Through the SAME shared classifier the service's fleet card calls, so the two cannot disagree about
     /// which figure a server was banded on.</summary>
     public HealthSeverity CpuSeverity =>
-        ServerHealthClassifier.CpuSeverity(CpuPercentForAlert, AcuUtilizationPercent, CpuSource);
+        ServerHealthClassifier.CpuSeverity(
+            CpuPercentForAlert, FleetCpuProvenance.CapacityInputPercent(AcuUtilizationPercent, CpuPercentForAlert, CpuSource, IsAurora), CpuSource);
 
     /// <summary>True when the resource semaphore shows grant waiters, timeouts, or forced grants. The raw
     /// reading, unqualified by whether there was anything to read — see
@@ -1697,7 +1698,7 @@ public sealed class ServerSummaryItem
         /* #3281: the three travel together. Without them <see cref="OverallMetricSeverity"/> and the
            worst-first score fall back to percent-of-allocated while <see cref="CpuSeverity"/> bands the
            ceiling, so the CPU dot goes green and this card's own border still turns red. */
-        CapacityUtilizationPercent = AcuUtilizationPercent,
+        CapacityUtilizationPercent = FleetCpuProvenance.CapacityInputPercent(AcuUtilizationPercent, CpuPercentForAlert, CpuSource, IsAurora),
         CpuSource = CpuSource,
         HasMemoryPressure = MemoryPressureForBand,
         BlockingCount = BlockingCountForBand,

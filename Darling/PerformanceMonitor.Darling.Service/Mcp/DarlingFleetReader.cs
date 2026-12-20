@@ -1337,6 +1337,8 @@ AND   c.column_name IS NOT NULL";
         var totalCpu = FleetCpuProvenance.TotalNonIdleCpuPercent(cpuPercent, otherCpu, instanceCpuPercent ?? (isPostgres ? pgCpu.HostCpuPercent : null));
         var cpuSource = FleetCpuProvenance.ClassifyCpuSource(cpuPercent, instanceCpuPercent, isPostgres, isAurora, isPostgres ? pgCpu.HostCpuPercent : null);
         var cpuForAlert = totalCpu ?? cpuPercent;
+        /* #12274: a plain RDS target has a Performance Insights reading and no ACU figure, and bands on the reading itself. */
+        var bandCapacityPercent = FleetCpuProvenance.CapacityInputPercent(pgCpu.AcuUtilizationPercent, cpuForAlert, cpuSource, isAurora);
 
         /* Never below 0: current workers include idle pooled workers and the workers of system tasks, which the
            ceiling leaves out, so the count can pass it on a server where nothing waits (#8778). */
@@ -1384,7 +1386,7 @@ AND   c.column_name IS NOT NULL";
             /* #3281: the band reads percent of the CONFIGURED ceiling on the Performance Insights arm,
                because cpuForAlert there is percent of an allocation that moves. The source is what decides
                which, so it travels with the two numbers rather than being re-derived. */
-            CapacityUtilizationPercent = pgCpu.AcuUtilizationPercent,
+            CapacityUtilizationPercent = bandCapacityPercent,
             CpuSource = cpuSource,
             HasMemoryPressure = memoryPressureForBand,
             BlockingCount = blockingForBand,
@@ -1470,7 +1472,7 @@ AND   c.column_name IS NOT NULL";
             OtherProcessCpuPercent = otherCpu,
             TotalCpuPercent = totalCpu,
             CpuSeverity = ServerHealthClassifier.CpuSeverity(
-                cpuForAlert, pgCpu.AcuUtilizationPercent, cpuSource),
+                cpuForAlert, bandCapacityPercent, cpuSource),
             InstanceCpuPercent = instanceCpuPercent,
             AcuUtilizationPercent = pgCpu.AcuUtilizationPercent,
             MaxConfiguredAcu = pgCpu.MaxConfiguredAcu,
@@ -3628,7 +3630,7 @@ public sealed class FleetServerCard
            Insights arm and the source is what decides which. Omitting them here would leave the CPU DOT
            banded on the ceiling while the overall band and the fleet score fell back to
            percent-of-allocated — a card contradicting itself, and a routine scale-up ranked as maxed out. */
-        CapacityUtilizationPercent = AcuUtilizationPercent,
+        CapacityUtilizationPercent = FleetCpuProvenance.CapacityInputPercent(AcuUtilizationPercent, TotalCpuPercent ?? CpuPercent, CpuSource, IsAurora),
         CpuSource = CpuSource,
         /* Re-derived from IsPostgres rather than read back off the published fields. On PostgreSQL the four
            memory fields are published as null (#7560) and HasMemoryPressure is already null on the card, so this
