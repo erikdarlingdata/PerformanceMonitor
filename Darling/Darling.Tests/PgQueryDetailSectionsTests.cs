@@ -100,6 +100,29 @@ public sealed class PgQueryDetailSectionsTests
         Assert.False(string.IsNullOrWhiteSpace(waits.Message));
     }
 
+    /// <summary>#12055: the Performance Insights waits are their own section beside the sampler's, a grid when events came back and the part's words when none did.</summary>
+    [Fact]
+    public void ThePerformanceInsightsWaitsPart_IsItsOwnSection_AGridWithEvents_AndTheStatusWordsWithout()
+    {
+        var withEvents = AllParts(PgQueryDetailStatus.Ok, null) with
+        {
+            InsightsWaits = Part<PgQueryDetailInsightsWaits?>(PgQueryDetailStatus.Ok, null,
+                new PgQueryDetailInsightsWaits(400, [new DarlingPgWaitSamplingReader.PgWaitInsightsEvent("CPU", "CPU", 300), new DarlingPgWaitSamplingReader.PgWaitInsightsEvent("IO", "DataFileRead", 100)])),
+        };
+        var grid = PgQueryDetailSections.Build(withEvents).Single(s => s.Key == "insights_waits");
+        Assert.True(grid.ShowsGrid);
+        Assert.Equal(["Event type", "Event", "Session-seconds", "% of statement"], grid.Table!.Headers);
+        Assert.Equal(2, grid.Table.Rows.Count);
+
+        var gap = AllParts(PgQueryDetailStatus.Ok, null) with
+        {
+            InsightsWaits = Part<PgQueryDetailInsightsWaits?>(PgQueryDetailStatus.NotCollected, "No Performance Insights collector on this target.", null),
+        };
+        var words = PgQueryDetailSections.Build(gap).Single(s => s.Key == "insights_waits");
+        Assert.False(words.ShowsGrid);
+        Assert.Equal("No Performance Insights collector on this target.", words.Message);
+    }
+
     [Fact]
     public void ANegative19DigitQueryId_StaysTextFromTheGridToTheHeader()
     {
