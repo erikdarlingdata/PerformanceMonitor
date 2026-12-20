@@ -6,6 +6,8 @@
  * Licensed under the MIT License. See LICENSE file in the project root for full license information.
  */
 
+using PerformanceMonitor.Darling.Storage;
+
 namespace PerformanceMonitor.Darling.Analysis;
 
 public sealed partial class PgTargetBaselineProvider
@@ -34,7 +36,9 @@ public sealed partial class PgTargetBaselineProvider
     ///
     /// <para><b>The differencing is the reader's.</b> Per series, per consecutive collection, <c>LAG(sample_count)</c>;
     /// a count that went backwards is taken WHOLE (everything since the reset — <c>DarlingPgWaitSamplingReader</c>'s
-    /// rule, never <c>GREATEST</c>'s silent zero); a series' first in-window sighting contributes nothing. The
+    /// rule, never <c>GREATEST</c>'s silent zero); a series' first in-window sighting is its whole count when it comes after the
+    /// window's first collection and that collection held fewer than <c>PgWaitSamplingCollector.SamplerTallyCap</c> keys, and
+    /// contributes nothing otherwise (#12055, <c>DarlingPgWaitSamplingReader.FirstSightingBaseSql</c>, the rule the facts and the tool use). The
     /// window functions run after the <c>GROUP BY collection_time</c>, so the collection's own gap is the
     /// <c>LAG</c> over the grouped collection times exactly as the Aurora arm derives it; the first collection has
     /// no predecessor and drops out of <c>clean</c>. <c>::DOUBLE PRECISION</c> on the value (the io-arm rule).</para>
@@ -46,10 +50,12 @@ public sealed partial class PgTargetBaselineProvider
     /// was the only thing covering the window, and it is user-editable.</para>
     /// </summary>
     private static partial string? SampledWaitBaselineQuery() => @"
-WITH series AS (
-    SELECT collection_time, event_type, sample_count, profile_period_ms, sampled_ms,
-           LAG(sample_count) OVER (PARTITION BY event_type, event, query_id ORDER BY collection_time) AS prev_count
-    FROM pg_wait_sampling
+WITH " + DarlingPgWaitSamplingReader.FirstSnapshotCte + @",
+series AS (
+    SELECT w.collection_time, w.event_type, w.sample_count, w.profile_period_ms, w.sampled_ms,
+           coalesce(LAG(w.sample_count) OVER (PARTITION BY w.event_type, w.event, w.query_id ORDER BY w.collection_time), " + DarlingPgWaitSamplingReader.FirstSightingBaseSql + @") AS prev_count
+    FROM pg_wait_sampling AS w
+    CROSS JOIN first_snapshot AS f
     WHERE server_id = $1 AND collection_time >= $2 AND collection_time < $3
 ),
 per_collection AS (
