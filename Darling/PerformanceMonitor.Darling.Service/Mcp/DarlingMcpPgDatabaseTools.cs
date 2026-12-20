@@ -30,12 +30,6 @@ namespace PerformanceMonitor.Darling.Service.Mcp;
 [McpServerToolType]
 public sealed class DarlingMcpPgDatabaseTools
 {
-    /// <summary>The name PostgreSQL's own NULL-<c>datname</c> row means: activity against SHARED relations
-    /// (<c>pg_database</c>, <c>pg_authid</c> and the rest of the cluster-wide catalog), which belongs to no
-    /// single database. Labelled rather than filtered, because its block counters are real and dropping it
-    /// would overstate every other database's hit ratio.</summary>
-    internal const string SharedRelationsLabel = "(shared relations)";
-
     /// <summary>
     /// What a temp-file figure means and what to do about it — the reason this tool exists.
     /// <para>The split that matters is FILE COUNT against BYTES, because they point at different fixes: many
@@ -248,7 +242,7 @@ public sealed class DarlingMcpPgDatabaseTools
                 /* PostgreSQL's NULL name is a real value, not missing data, so it is LABELLED rather
                    than passed through as null - a null here reads as "the read could not tell", which
                    is the one thing it does not mean. */
-                database = r.DatabaseName ?? SharedRelationsLabel,
+                database = r.DatabaseName ?? DarlingPgDatabaseReader.SharedRelationsLabel,
                 is_shared_relations = r.DatabaseName is null,
                 temp_files = r.TempFiles,
                 temp_bytes = r.TempBytes,

@@ -1102,7 +1102,8 @@ internal static class PgDisplay
 
         return new DatabaseRow
         {
-            DatabaseName = row.DatabaseName ?? "",
+            /* PostgreSQL's NULL-name row is the shared relations row, labelled as the MCP reads label it (#12246). */
+            DatabaseName = row.DatabaseName ?? DarlingPgDatabaseReader.SharedRelationsLabel,
             TempFiles = Count(row.TempFiles),
             TempBytes = Bytes(row.TempBytes),
             Deadlocks = Count(row.Deadlocks),

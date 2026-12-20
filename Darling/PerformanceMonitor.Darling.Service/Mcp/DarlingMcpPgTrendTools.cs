@@ -693,7 +693,7 @@ public sealed class DarlingMcpPgTrendTools
                    as input. Without this the shared-relations series would be visible in one read and
                    unaskable in the other, which is the kind of gap that makes a reader assume the data is
                    missing rather than the parameter is. */
-                chosen = string.Equals(trimmed, DarlingMcpPgDatabaseTools.SharedRelationsLabel, StringComparison.OrdinalIgnoreCase)
+                chosen = string.Equals(trimmed, DarlingPgDatabaseReader.SharedRelationsLabel, StringComparison.OrdinalIgnoreCase)
                     ? null
                     : trimmed;
             }
@@ -716,7 +716,7 @@ public sealed class DarlingMcpPgTrendTools
             var points = await DarlingPgTrendReader.GetDatabaseTrendAsync(
                 postgres, resolved.ServerId, chosen, start, windowEnd, bucketMinutes, cancellationToken);
 
-            var label = chosen ?? DarlingMcpPgDatabaseTools.SharedRelationsLabel;
+            var label = chosen ?? DarlingPgDatabaseReader.SharedRelationsLabel;
 
             if (points.Count == 0)
             {
