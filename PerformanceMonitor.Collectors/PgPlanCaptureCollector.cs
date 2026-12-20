@@ -321,7 +321,7 @@ WHERE " + PgServerLogTail.NoStderrLogFileMarkerSql;
     public override string TargetTable => "pg_plan_capture";
 
     /// <summary>
-    /// Every PostgreSQL target — including Aurora and RDS, which reach the same table by a different road.
+    /// Every PostgreSQL target except Azure — including Aurora and RDS, which reach the same table by a different road.
     ///
     /// <para><b>This deliberately does NOT gate on the engine, and the reason is worth stating.</b> Gating
     /// here would make the capability model report plan capture as a PERMANENT GAP on Aurora, which is a
@@ -332,11 +332,10 @@ WHERE " + PgServerLogTail.NoStderrLogFileMarkerSql;
     /// <para>An absent grant, an unloaded module or an unlistable log directory all raise errors the host
     /// classifies as non-fatal skips, and <c>pg_plan_capture_readiness</c> already reports which
     /// precondition is missing.</para>
-    /// </summary>
-    /// <summary>
-    /// #12297: not Azure Database for PostgreSQL. Azure keeps <c>logging_collector</c> off and owns <c>pg_read_file</c>, so neither road reaches the
-    /// server log from SQL (it ships only through diagnostic settings or the server logs download), and no grant changes that. A false here is
-    /// the engine-capability gap the read surfaces report as not_collected, naming Azure.
+    ///
+    /// <para><b>Azure Database for PostgreSQL is the exception (#12297).</b> Azure keeps <c>logging_collector</c> off and owns <c>pg_read_file</c>, so neither road
+    /// reaches the server log from SQL (it ships only through diagnostic settings or the server logs download), and no grant changes that. A false
+    /// here is the engine-capability gap the read surfaces report as not_collected, naming Azure.</para>
     /// </summary>
     public override bool AppliesTo(CollectorTargetInfo target) => !target.IsAzurePostgres;
 

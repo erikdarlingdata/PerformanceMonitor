@@ -308,18 +308,17 @@ WHERE " + PgServerLogTail.NoStderrLogFileMarkerSql;
 
     public override string TargetTable => "pg_deadlocks";
 
-    /// <summary>
-    /// Every PostgreSQL target, for the reason <see cref="PgPlanCaptureCollector"/> gives: gating on the
-    /// engine would report deadlock capture as a PERMANENT gap on Aurora, which is false — those targets
-    /// reach the same table through the RDS log API. The route is chosen at dispatch, so this definition
-    /// never executes against a managed target.
-    /// </summary>
     public override IReadOnlyList<string> StateKeys => PgServerLogTail.ResumeStateKeys;
 
     /// <summary>
-    /// #12297: not Azure Database for PostgreSQL. Azure keeps <c>logging_collector</c> off and owns <c>pg_read_file</c>, so neither road reaches the
-    /// server log from SQL (it ships only through diagnostic settings or the server logs download), and no grant changes that. A false here is
-    /// the engine-capability gap the read surfaces report as not_collected, naming Azure.
+    /// Every PostgreSQL target except Azure, for the reason <see cref="PgPlanCaptureCollector"/> gives: gating on the
+    /// engine would report deadlock capture as a PERMANENT gap on Aurora and RDS, which is false — those targets
+    /// reach the same table through the RDS log API. The route is chosen at dispatch, so this definition
+    /// never executes against a managed target.
+    ///
+    /// <para><b>Azure Database for PostgreSQL is the exception (#12297).</b> Azure keeps <c>logging_collector</c> off and owns <c>pg_read_file</c>, so neither road
+    /// reaches the server log from SQL (it ships only through diagnostic settings or the server logs download), and no grant changes that. A false
+    /// here is the engine-capability gap the read surfaces report as not_collected, naming Azure.</para>
     /// </summary>
     public override bool AppliesTo(CollectorTargetInfo target) => !target.IsAzurePostgres;
 

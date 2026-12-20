@@ -7,11 +7,14 @@
  */
 
 using System;
+using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using Npgsql;
 using PerformanceMonitor.Collectors;
+using PerformanceMonitor.Common;
 using PerformanceMonitor.Darling.Service;
+using PerformanceMonitor.Darling.Service.Mcp;
 using Xunit;
 
 namespace Darling.Tests;
@@ -152,5 +155,75 @@ public sealed class AzurePostgresTargetTests
         Assert.Equal(CollectorRuntimePrecondition.ExtensionMissingStatus, status);
         Assert.Contains("CREATE EXTENSION pg_qualstats", text);
         Assert.DoesNotContain("azure.extensions", text);
+    }
+
+    // ---- review of #12312: Azure answers for the RDS-only and extension reads ----
+
+    /// <summary>The five collectors gated on Aurora or an RDS endpoint answer not_collected on an Azure kind (Azure is never an RDS endpoint), and stay unclaimed on a stock server, which can be RDS.</summary>
+    [Theory]
+    [InlineData("pg_cpu_utilization")]
+    [InlineData("pg_instance_events")]
+    [InlineData("pg_instance_metrics")]
+    [InlineData("pg_wait_insights")]
+    [InlineData("pg_instance_cluster")]
+    public void RdsOnlyCollectors_AnswerNotCollectedNamingAzure_OnTheAzureKind(string collector)
+    {
+        var message = CollectorEngineCapability.NotCollectedMessage("az", 0, MonitoredEngineKind.AzurePostgres, collector, AwsRdsKind.None);
+
+        Assert.NotNull(message);
+        Assert.Contains("Azure Database for PostgreSQL", message);
+        Assert.Null(CollectorEngineCapability.NotCollectedMessage("pg", 0, MonitoredEngineKind.Postgres, collector, AwsRdsKind.None));
+    }
+
+    /// <summary>A stored extension fault on an Azure kind is a gap and not a setup step: the read answers not_collected naming Azure before it looks at the fault, and self-hosted keeps the precondition.</summary>
+    [Theory]
+    [InlineData("pg_host_stats", "system_stats")]
+    [InlineData("pg_kernel_stats", "pg_stat_kcache")]
+    [InlineData("pg_predicate_stats", "pg_qualstats")]
+    public async Task ExtensionReads_AnswerNotCollected_OnAnAzureKindWithAStoredFault(string collector, string extension)
+    {
+        var admin = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(admin), "Set DARLING_TEST_PG to a Postgres connection string to run the live store test.");
+
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(admin!, ct);
+        var bodySucceeded = false;
+        try
+        {
+            await using var source = NpgsqlDataSource.Create(scratch.ConnectionString);
+            foreach (var (id, kind) in new[] { (1, "azure-postgres"), (2, "postgres") })
+            {
+                await ExecAsync(source,
+                    $"INSERT INTO servers (server_id, server_name, display_name, is_enabled, engine_kind, created_date, modified_date) VALUES ({id}, 'srv{id}', 'srv{id}', TRUE, '{kind}', now(), now())", ct);
+                await ExecAsync(source,
+                    $"INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, error_message) " +
+                    $"VALUES ({CollectionIdGenerator.Next()}, {id}, 'srv{id}', '{collector}', now() - interval '1 minute', 5, 'EXTENSION_MISSING', 'the extension is not installed')", ct);
+            }
+
+            /* The order every one of the three reads uses: the engine answer first, the stored fault second. */
+            async Task<string?> ReadAsync(int id) =>
+                await DarlingEngineCapability.NotCollectedStatusAsync(source, id, "srv" + id, collector, ct)
+                ?? await DarlingRuntimePrecondition.StatusAsync(source, id, "srv" + id, collector, ct);
+
+            using var azure = JsonDocument.Parse((await ReadAsync(1))!);
+            Assert.Equal("not_collected", azure.RootElement.GetProperty("status").GetString());
+            var text = azure.RootElement.GetProperty("message").GetString()!;
+            Assert.Contains("Azure Database for PostgreSQL", text);
+            Assert.Contains(extension, text);
+
+            using var selfHosted = JsonDocument.Parse((await ReadAsync(2))!);
+            Assert.Equal("precondition", selfHosted.RootElement.GetProperty("status").GetString());
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, static (_, _) => Task.CompletedTask);
+        }
+    }
+
+    private static async Task ExecAsync(NpgsqlDataSource source, string sql, CancellationToken ct)
+    {
+        await using var command = source.CreateCommand(sql);
+        await command.ExecuteNonQueryAsync(ct);
     }
 }
