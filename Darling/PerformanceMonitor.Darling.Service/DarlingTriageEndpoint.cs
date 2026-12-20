@@ -436,10 +436,9 @@ internal static class DarlingTriageEndpoint
                 S("WAL archiving and disk", "get_pg_disk_usage", ("hours", "24")),
                 S("Replication slots", "get_pg_replication_slots", ("hours", "24")),
             },
-            /* #12274: the backend count by database, and the sessions that hold the connections. */
+            /* #12274: the sessions that hold the connections. */
             ["PostgreSQL Connection Saturation"] = new[]
             {
-                S("Database stats", "get_pg_database_stats", ("hours_back", "1"), ("limit", "20")),
                 S("Session states", "get_pg_session_states", ("hours", "1"), ("limit", "25")),
             },
             ["PostgreSQL Idle In Transaction"] = new[]
