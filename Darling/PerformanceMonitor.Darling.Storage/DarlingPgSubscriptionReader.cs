@@ -38,7 +38,7 @@ public static class DarlingPgSubscriptionReader
     public sealed record PgSubscriptionRow(
         string? DatabaseName, string? SubscriptionName, bool? Enabled, long? ApplyPid, int? SyncWorkerCount,
         string? ReceivedLsn, string? LatestEndLsn, DateTime? LastMsgReceiptTime, DateTime? LatestEndTime, double? LagSeconds,
-        long? ApplyErrorsInWindow, long? SyncErrorsInWindow, DateTime? StatsReset, DateTime CapturedAt, long Samples, long? SyncSeqErrorsInWindow)
+        long? ApplyErrorsInWindow, long? SyncErrorsInWindow, DateTime? StatsReset, DateTime CapturedAt, long Samples, long? SyncSeqErrorsInWindow = null)
     {
         public string State => StateOf(Enabled, ApplyPid);
     }
