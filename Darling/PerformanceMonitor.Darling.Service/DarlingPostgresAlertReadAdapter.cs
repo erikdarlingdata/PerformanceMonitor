@@ -925,6 +925,139 @@ public sealed class DarlingPostgresAlertReadAdapter : IPostgresAlertReadAdapter
             : new PostgresIdleInTransactionRead(PostgresReadStatus.Ok, capture, holders);
     }
 
+    /// <summary>#12274: how far back a standby counts as known for the missing-standby rule. A standby removed on purpose ages out of the alert after this and its notice clears.</summary>
+    internal static readonly TimeSpan ReplicationKnownLookback = TimeSpan.FromHours(24);
+
+    /// <summary>
+    /// #12274: each standby the primary stored in the lookback ($2, naive UTC), against the collector's clock: the newest <c>pg_database_stats</c> instant inside the freshness floor ($3).
+    /// <c>min_bytes</c> and <c>min_lag_ms</c> are the smallest value across the standby's newest $5 samples, and NULL unless all $5 exist and all carry the figure, so a condition counts only when it
+    /// held on every one of them (the <c>PG_STANDBY_STALLED</c> rule). <c>missing</c> is the fact's <c>standby_gone</c> rule: the standby's last row is older than twice the collector cadence
+    /// ($4 minutes, at least 2 minutes) before that clock. The clock is another table's, because when the only standby is the one that left, <c>pg_replication_stats</c> has no newer row to measure from.
+    /// <c>$1</c> is the server id. One row with only the clock when no standby was stored.
+    /// </summary>
+    internal const string ReplicationLagSql = """
+        WITH clock AS (
+            SELECT max(collection_time) AS newest
+            FROM pg_database_stats
+            WHERE server_id = $1
+            AND   collection_time >= $3
+        ),
+        ranked AS (
+            SELECT application_name, client_addr, collection_time, replay_bytes_behind, replay_lag_ms,
+                   row_number() OVER (PARTITION BY application_name, client_addr ORDER BY collection_time DESC) AS rn
+            FROM pg_replication_stats
+            WHERE server_id = $1
+            AND   collection_time >= $2
+        ),
+        agg AS (
+            SELECT application_name, client_addr,
+                   max(collection_time) AS last_seen,
+                   CASE WHEN count(replay_bytes_behind) FILTER (WHERE rn <= $5) = $5
+                        THEN min(replay_bytes_behind) FILTER (WHERE rn <= $5) END AS min_bytes,
+                   CASE WHEN count(replay_lag_ms) FILTER (WHERE rn <= $5) = $5
+                        THEN min(replay_lag_ms) FILTER (WHERE rn <= $5) END AS min_lag_ms
+            FROM ranked
+            GROUP BY application_name, client_addr
+        )
+        SELECT
+            c.newest,
+            a.application_name,
+            a.client_addr,
+            a.min_bytes,
+            a.min_lag_ms,
+            coalesce(a.last_seen < c.newest - greatest(make_interval(mins => $4::int * 2), INTERVAL '2 minutes'), FALSE) AS missing
+        FROM clock AS c
+        LEFT JOIN agg AS a
+          ON  TRUE
+        ORDER BY a.application_name, a.client_addr
+        """;
+
+    /// <summary>#12274: the CloudWatch lag signals, as seconds, in the one place the unit is decided. <c>ReplicaLag</c> is published in seconds and <c>AuroraReplicaLag</c> in milliseconds
+    /// (<c>RdsCloudWatchReader</c>); any other signal is not a replica lag and is null.</summary>
+    internal static double? CloudWatchLagSeconds(string metricName, double value) => metricName switch
+    {
+        "ReplicaLag" => value,
+        "AuroraReplicaLag" => value / 1000.0,
+        _ => null,
+    };
+
+    /// <summary>
+    /// #12274: the standbys of a server from every source it has. The primary's own view, then the CloudWatch replica lag, then the server's own standby state. The CloudWatch figure is an age with no
+    /// byte count, and an age alone is what an idle primary produces, so a replica's age is paired with the worst byte figure the primary holds for its standbys and with nothing else: a
+    /// server whose primary view shows no bytes behind never fires from CloudWatch. It is left out once the primary's view already carries a standby over both bars, so one lag is one alert.
+    /// </summary>
+    public async Task<PostgresReplicationLagRead> GetReplicationLagAsync(
+        int serverId, int collectorMinutes, CancellationToken cancellationToken = default)
+    {
+        var now = DateTime.UtcNow;
+        var standbys = new List<PostgresReplicationLagStandby>();
+        DateTime? newest;
+        await using (var command = _postgres.CreateCommand(ReplicationLagSql))
+        {
+            command.CommandTimeout = DarlingAlertReadAdapter.AlertPassCommandTimeoutSeconds;
+            command.Parameters.AddWithValue(serverId);
+            command.Parameters.AddWithValue(DateTime.SpecifyKind(now - ReplicationKnownLookback, DateTimeKind.Unspecified));
+            command.Parameters.AddWithValue(DateTime.SpecifyKind(now - DarlingPgInstanceReader.ConnectionsFreshness, DateTimeKind.Unspecified));
+            command.Parameters.AddWithValue(collectorMinutes);
+            command.Parameters.AddWithValue(DarlingPgStandbyStatsReader.RecentSamples);
+            await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+            newest = null;
+            while (await reader.ReadAsync(cancellationToken))
+            {
+                newest ??= reader.IsDBNull(0) ? null : DateTime.SpecifyKind(reader.GetDateTime(0), DateTimeKind.Utc);
+                if (reader.IsDBNull(1) && reader.IsDBNull(2))
+                {
+                    continue;
+                }
+
+                var name = reader.IsDBNull(1) ? "(no application name)" : reader.GetString(1);
+                var address = reader.IsDBNull(2) ? null : reader.GetString(2);
+                standbys.Add(new PostgresReplicationLagStandby(
+                    address is null ? name : $"{name} ({address})",
+                    reader.IsDBNull(3) ? null : Convert.ToInt64(reader.GetValue(3), CultureInfo.InvariantCulture),
+                    reader.IsDBNull(4) ? null : Convert.ToDouble(reader.GetValue(4), CultureInfo.InvariantCulture) / 1000.0,
+                    PostgresReplicationLagSources.Primary,
+                    Missing: reader.GetBoolean(5)));
+            }
+        }
+
+        if (newest is null)
+        {
+            return new PostgresReplicationLagRead(PostgresReadStatus.NoSample, null, standbys);
+        }
+
+        /* CloudWatch, when the target publishes it. */
+        var primaryCarriesLag = standbys.Any(s => !s.Missing && s.Bytes >= PostgresAlertEvaluator.ReplicationLagBytes && s.Seconds > PostgresAlertEvaluator.ReplicationLagSeconds);
+        var primaryBytes = standbys.Where(s => !s.Missing && s.Bytes is not null).Select(s => s.Bytes).DefaultIfEmpty(null).Max();
+        if (!primaryCarriesLag)
+        {
+            var signals = await DarlingPgInstanceEventsReader.GetSignalsAsync(
+                _postgres, serverId, now - DarlingPgInstanceReader.ConnectionsFreshness, now, cancellationToken);
+            foreach (var signal in signals)
+            {
+                if (CloudWatchLagSeconds(signal.MetricName, signal.Value) is { } seconds)
+                {
+                    standbys.Add(new PostgresReplicationLagStandby(signal.SourceId, primaryBytes, seconds, PostgresReplicationLagSources.CloudWatch));
+                }
+            }
+        }
+
+        /* The monitored server's own state when it is a standby: the stalled fact's lag rule, applied to its newest samples. */
+        var standbyRow = await DarlingPgStandbyStatsReader.GetPgStandbyStatsAsync(
+            _postgres, serverId, now - TimeSpan.FromMinutes(StandbyStalledFinding.FreshMinutes), now, cancellationToken);
+        if (standbyRow is not null && StandbyStalledFinding.Decide(standbyRow.Recent) is { ReplayLagging: true })
+        {
+            standbys.Add(new PostgresReplicationLagStandby(
+                "this standby",
+                standbyRow.Recent.Min(r => r.ReplayLagBytes),
+                standbyRow.Recent.Min(r => r.ReplayLagSeconds),
+                PostgresReplicationLagSources.Standby,
+                ApplyDelaySeconds: standbyRow.ApplyDelaySeconds ?? 0));
+        }
+
+        return new PostgresReplicationLagRead(PostgresReadStatus.Ok, newest, standbys);
+    }
+
     /// <summary>
     /// #12052: the newest stored capture per sequence, from each database's newest capture, over the last <see cref="PgSequenceHeadroomFinding.WindowHours"/> hours,
     /// graded by <see cref="GradeSequences"/>. The window is a week, not <see cref="Freshness"/>, because the collector is daily.

@@ -409,3 +409,35 @@ public sealed record PostgresIdleInTransactionRead(
     PostgresReadStatus Status,
     DateTime? NewestSampleUtc,
     IReadOnlyList<PostgresIdleInTransactionHolder> Holders);
+
+/// <summary>
+/// #12274: one standby's lag as the alert judges it. <see cref="Bytes"/> and <see cref="Seconds"/> are what held on every one of the newest samples (the minimum across them,
+/// the consecutive-sample rule of the <c>PG_STANDBY_STALLED</c> fact), so the alert never fires off one sample that caught a few bytes of in-flight WAL.
+/// </summary>
+/// <param name="Standby">The standby: its <c>application_name</c> (with the client address when set) on a primary, the replica's instance id from CloudWatch, or the monitored standby's own name.</param>
+/// <param name="Bytes">WAL bytes behind, or null when the source has no byte figure. A row with no bytes never fires: age alone is what an idle primary produces.</param>
+/// <param name="Seconds">Replay age in seconds, converted once in the adapter (CloudWatch reports seconds or milliseconds), or null when none was stored.</param>
+/// <param name="Source"><see cref="PostgresReplicationLagSources"/>: <c>primary</c>, <c>standby</c> or <c>cloudwatch</c>.</param>
+/// <param name="Missing">The standby was seen in the lookback and is absent from the newest samples (stalled or disconnected), so no byte or age figure describes it now.</param>
+/// <param name="ApplyDelaySeconds">The standby's <c>recovery_min_apply_delay</c>, added to the age bar as <c>PG_STANDBY_STALLED</c> does.</param>
+public sealed record PostgresReplicationLagStandby(
+    string Standby,
+    long? Bytes,
+    double? Seconds,
+    string Source,
+    bool Missing = false,
+    double ApplyDelaySeconds = 0);
+
+/// <summary>#12274: the source names of <see cref="PostgresReplicationLagStandby.Source"/>.</summary>
+public static class PostgresReplicationLagSources
+{
+    public const string Primary = "primary";
+    public const string Standby = "standby";
+    public const string CloudWatch = "cloudwatch";
+}
+
+/// <summary>#12274: the replication lag read. An empty <see cref="Standbys"/> on an <see cref="PostgresReadStatus.Ok"/> read is the healthy case.</summary>
+public sealed record PostgresReplicationLagRead(
+    PostgresReadStatus Status,
+    DateTime? NewestSampleUtc,
+    IReadOnlyList<PostgresReplicationLagStandby> Standbys);
