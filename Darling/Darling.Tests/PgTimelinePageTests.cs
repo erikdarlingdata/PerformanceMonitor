@@ -102,6 +102,24 @@ public sealed class PgTimelinePageTests
     }
 
     [Fact]
+    public void AnAlertsPageOfExactlyTheLimit_ThatHeldEverything_GetsNoCapNote()
+    {
+        /* #12339: 100 alerts in the window with truncated false is the whole answer: the old mark count read it as a cut. */
+        var exact = Run().GetProperty("alertsCap").GetProperty("exact");
+        Assert.Equal(100, exact.GetProperty("n").GetInt32());
+        Assert.Equal(JsonValueKind.Null, exact.GetProperty("capNote").ValueKind);
+    }
+
+    [Fact]
+    public void AnAlertsPageTheReadSaidWasCut_GetsTheCapNote_EvenWhenTheWindowFilterLeftFewerRowsThanTheLimit()
+    {
+        /* #12339: truncated true with two of three rows outside (start, end] leaves one mark, and the note still shows. */
+        var cut = Run().GetProperty("alertsCap").GetProperty("cut");
+        Assert.Equal(1, cut.GetProperty("n").GetInt32());
+        Assert.Equal("newest 100 shown", cut.GetProperty("capNote").GetString());
+    }
+
+    [Fact]
     public void AnAlertsReadThatAnswersANonOkStatus_ShowsItsSentence_InPlaceOfMarks()
     {
         Assert.Equal("The collector for alerts did not run in this window.", Run().GetProperty("alertsUnavailable").GetString());

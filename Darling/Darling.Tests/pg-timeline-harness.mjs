@@ -46,6 +46,15 @@ const window = { windowStart: Date.parse(T(0)), windowEnd: Date.parse(T(60)) };
 const model = mod.buildTimeline(answers, window);
 const sentenceModel = mod.buildTimeline({ ...answers, alerts: envelope("unavailable", "") }, window);
 const emptyModel = mod.buildTimeline({ ...answers, alerts: data({ alerts: [{ alert_time: T(0), metric_name: "On The Start", severity: "warning" }] }) }, window);
+/* #12339: the cap note comes from the answer's own `truncated` flag. A full page of exactly the limit that held everything has none, and a cut page
+   whose rows the (start, end] filter thinned to fewer than the limit still has one. */
+const alertRows = (n) => Array.from({ length: n }, (_, i) => ({ alert_time: T(1 + (i % 50)), metric_name: "A" + i, severity: "warning" }));
+const exactModel = mod.buildTimeline({ ...answers, alerts: data({ alerts: alertRows(100), truncated: false }) }, window);
+const cutModel = mod.buildTimeline({ ...answers, alerts: data({ alerts: [
+  { alert_time: T(70), metric_name: "Too Late", severity: "critical" },
+  { alert_time: T(10), metric_name: "High CPU", severity: "critical" },
+  { alert_time: T(-5), metric_name: "Too Early", severity: "critical" },
+], truncated: true }) }, window);
 const strip = (k) => model.strips.find((s) => s.key === k);
 const row = (k) => model.rows.find((r) => r.key === k);
 
@@ -74,6 +83,10 @@ console.log(JSON.stringify({
   autovacuum: row("autovacuum").markers.map((m) => m.text),
   events: { n: row("events").markers.length, note: row("events").note },
   alerts: row("alerts").markers.map((m) => m.text),
+  alertsCap: {
+    exact: { n: exactModel.rows.find((r) => r.key === "alerts").markers.length, capNote: exactModel.rows.find((r) => r.key === "alerts").capNote },
+    cut: { n: cutModel.rows.find((r) => r.key === "alerts").markers.length, capNote: cutModel.rows.find((r) => r.key === "alerts").capNote },
+  },
   alertsUnavailable: sentenceModel.rows.find((r) => r.key === "alerts").note,
   alertsOnlyOnStart: { n: emptyModel.rows.find((r) => r.key === "alerts").markers.length, note: emptyModel.rows.find((r) => r.key === "alerts").note },
   sentences,
