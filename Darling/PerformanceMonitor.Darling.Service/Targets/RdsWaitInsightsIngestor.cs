@@ -36,8 +36,9 @@ namespace PerformanceMonitor.Darling.Service.Targets;
 /// check, Performance Insights off as a setup state (<see cref="PerformanceInsightsOffException"/>) and the authorization classification are that
 /// ingestor's, called and not copied where they were static.</para>
 ///
-/// <para><b>Resumes from the newest stored window.</b> A window starts at the stored <c>window_end</c> (at most fifteen minutes back) and ends now.
-/// The aligned times Performance Insights returns are stored, so the next window starts where the last one ended.</para>
+/// <para><b>Resumes from the newest stored window.</b> A window starts at the stored <c>window_end</c> (at most fifteen minutes back) and ends
+/// <see cref="SettleMargin"/> behind now. The stored start and end are the REQUESTED ones, never the aligned times Performance Insights returns, so the next
+/// window starts exactly where the last one ended and no second between two windows is skipped (#12179 review).</para>
 /// </summary>
 public sealed class RdsWaitInsightsIngestor
 {
@@ -56,6 +57,20 @@ public sealed class RdsWaitInsightsIngestor
     internal const string WaitTypeDimension = "db.wait_event.type";
 
     private static readonly TimeSpan LookbackWindow = TimeSpan.FromMinutes(15);
+
+    /// <summary>
+    /// #12179 review: each window ends this far behind now, because the load of the last minutes is not ingested by Performance Insights yet when the
+    /// request is made, and the next window resumes at the stored end, so what the service had not ingested by then would never be read. Five minutes is
+    /// the settle margin ruled on that review.
+    /// </summary>
+    internal static readonly TimeSpan SettleMargin = TimeSpan.FromMinutes(5);
+
+    /// <summary>
+    /// The granularity the request names (#12179 review). The read multiplies each average by the seconds between <c>window_start</c> and <c>window_end</c>,
+    /// and Performance Insights aligns a request to this period, so the one-minute period the CPU reader asks for and <see cref="MinimumWindow"/> assume is
+    /// named rather than left for the service to choose (an unset period lets it pick one to return 100 to 200 data points, and so a coarser alignment).
+    /// </summary>
+    internal const int PeriodInSeconds = 60;
 
     /// <summary>A window shorter than this is not asked for: one cycle after another cannot ask for an empty range.</summary>
     private static readonly TimeSpan MinimumWindow = TimeSpan.FromSeconds(60);
@@ -148,17 +163,17 @@ public sealed class RdsWaitInsightsIngestor
                         () => RdsCpuIngestor.ResolveDbiResourceIdAsync(rds, instanceId, described, cancellationToken), cancellationToken);
 
                 var watermark = await store.TimeAsync(() => GetWatermarkAsync(serverId, cancellationToken));
-                var now = (UtcNow ?? (() => DateTime.UtcNow))();
-                var start = watermark.HasValue && watermark.Value > now - LookbackWindow ? watermark.Value : now - LookbackWindow;
+                var end = (UtcNow ?? (() => DateTime.UtcNow))() - SettleMargin;
+                var start = watermark.HasValue && watermark.Value > end - LookbackWindow ? watermark.Value : end - LookbackWindow;
 
-                if (now - start < MinimumWindow)
+                if (end - start < MinimumWindow)
                 {
                     return RdsIngestOutcome.Read(0) with { StoreMs = store.ElapsedMs };
                 }
 
                 using var pi = _piClientFactory(parsed.Region, role);
-                var response = await pi.DescribeDimensionKeysAsync(BuildRequest(dbiResourceId, start, now), cancellationToken);
-                rows = BuildRows(response, start, now);
+                var response = await pi.DescribeDimensionKeysAsync(BuildRequest(dbiResourceId, start, end), cancellationToken);
+                rows = BuildRows(response, start, end);
             }
             catch (Exception ex) when (_lookups is not null && ex is not (OperationCanceledException or NpgsqlException))
             {
@@ -227,20 +242,22 @@ public sealed class RdsWaitInsightsIngestor
         Metric = Metric,
         StartTime = start,
         EndTime = end,
+        PeriodInSeconds = PeriodInSeconds,
         GroupBy = new DimensionGroup { Group = SqlGroup, Dimensions = new List<string> { SqlIdDimension, SqlTextDimension }, Limit = TopStatements },
         PartitionBy = new DimensionGroup { Group = WaitGroup, Dimensions = new List<string> { WaitNameDimension, WaitTypeDimension }, Limit = TopWaits },
     };
 
     /// <summary>
     /// One row per statement and wait event with load. Each key's <c>Partitions</c> line up by position with the response's <c>PartitionKeys</c>, so a
-    /// partition with no load (zero) or no key stores nothing. The window is the one Performance Insights aligned the request to, or the requested one
-    /// when the answer carries none, so the next window starts where this one ended.
+    /// partition with no load (zero) or no key stores nothing. The window stored is the REQUESTED one, whatever the answer's aligned times are: the aligned end
+    /// is at or after the requested end (AWS's documented contract), so storing it would start the next window past seconds this one never asked for
+    /// (#12179 review). The average is Performance Insights' over its aligned window and is read here as the load over the requested one.
     /// </summary>
     internal static List<PgWaitInsightsCollector.Row> BuildRows(DescribeDimensionKeysResponse response, DateTime requestedStart, DateTime requestedEnd)
     {
         var rows = new List<PgWaitInsightsCollector.Row>();
-        var start = response.AlignedStartTime ?? requestedStart;
-        var end = response.AlignedEndTime ?? requestedEnd;
+        var start = requestedStart;
+        var end = requestedEnd;
         var partitionKeys = response.PartitionKeys ?? [];
 
         foreach (var key in response.Keys ?? [])

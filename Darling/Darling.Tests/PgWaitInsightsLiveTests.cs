@@ -142,13 +142,16 @@ public sealed class PgWaitInsightsLiveTests
             Assert.Equal("db.load.avg", request.Metric);
             Assert.Equal("db.sql_tokenized", request.GroupBy.Group);
             Assert.Equal(25, request.GroupBy.Limit);
+            /* #12179 review: the period is named, not left for the service to choose. */
+            Assert.Equal(RdsWaitInsightsIngestor.PeriodInSeconds, request.PeriodInSeconds);
+            Assert.Equal(t0 - RdsWaitInsightsIngestor.SettleMargin, request.EndTime!.Value.ToUniversalTime());
             Assert.Equal("db.wait_event", request.PartitionBy.Group);
 
-            /* The next window starts where the stored one ended, five minutes (300 s) later. */
+            /* The next window starts where the stored one ended: each window ends the settle margin behind now (#12179 review), so the first ended at t0 - 5 min. */
             pi.AlignedEnd = t0.AddMinutes(5);
             var second = await Ingestor(postgres, rds, pi, t0.AddMinutes(5)).IngestAsync(ServerId, ServerName, InstanceHost, cancellationToken: ct);
             Assert.Equal(3, second.Rows);
-            Assert.Equal(t0, pi.Requests[1].StartTime!.Value.ToUniversalTime());
+            Assert.Equal(t0 - RdsWaitInsightsIngestor.SettleMargin, pi.Requests[1].StartTime!.Value.ToUniversalTime());
 
             /* Collection time is the insert time, so read a window that holds it. */
             var page = await DarlingPgWaitSamplingReader.GetPgWaitInsightsPageAsync(
@@ -172,6 +175,101 @@ public sealed class PgWaitInsightsLiveTests
             var viaTool = JsonDocument.Parse(await DarlingMcpPgWaitSamplingTools.GetPgWaitSampling(postgres, ServerName, hours_back: 24, limit: 2, cancellationToken: ct)).RootElement;
             Assert.Equal("performance_insights", viaTool.GetProperty("source").GetString());
             Assert.Equal("S-2", viaTool.GetProperty("waits")[0].GetProperty("statement_id").GetString());
+        });
+    }
+
+    /// <summary>
+    /// #12179 review: Performance Insights answers with an <c>AlignedEndTime</c> at or after the requested end. The window stored is the requested one, so a
+    /// later aligned end cannot push the next window's start past seconds that were never asked for.
+    /// </summary>
+    [Fact]
+    public async Task AnAlignedEndAfterTheRequestedEnd_DoesNotMoveTheNextWindowPastWhatWasRead()
+    {
+        var cs = ConnectionString;
+        if (string.IsNullOrEmpty(cs))
+        {
+            return;
+        }
+
+        await WithStoreAsync(cs, async (postgres, connection, ct) =>
+        {
+            var t0 = new DateTime(2026, 12, 1, 10, 0, 0, DateTimeKind.Utc);
+            var rds = new StubRds();
+            /* Ten minutes after t0: past the first window's requested end (t0 minus the settle margin) and past the second's (t0 + 5 min minus it). */
+            var pi = new StubPi { AlignedEnd = t0.AddMinutes(10) };
+
+            await Ingestor(postgres, rds, pi, t0).IngestAsync(ServerId, ServerName, InstanceHost, cancellationToken: ct);
+            var requestedEnd = Assert.Single(pi.Requests).EndTime!.Value.ToUniversalTime();
+
+            var stored = DateTime.SpecifyKind(
+                (DateTime)(await DarlingMcpTestData.ScalarAsync(connection, ct, "SELECT MAX(window_end) FROM collect.pg_wait_insights WHERE server_id = $1", ServerId))!,
+                DateTimeKind.Utc);
+            Assert.Equal(requestedEnd, stored);
+
+            await Ingestor(postgres, rds, pi, t0.AddMinutes(5)).IngestAsync(ServerId, ServerName, InstanceHost, cancellationToken: ct);
+
+            Assert.Equal(2, pi.Requests.Count);
+            Assert.True(pi.Requests[1].StartTime!.Value.ToUniversalTime() <= stored, "the next window must start no later than the stored end");
+        });
+    }
+
+    /// <summary>
+    /// #12179 review, #4966: Performance Insights answers on any row, so a window that starts before its first row says where its coverage starts, the way the
+    /// sampler's answer does, and the sampler's rows are not merged in.
+    /// </summary>
+    [Fact]
+    public async Task APerformanceInsightsAnswer_SaysWhereItsCoverageOfTheWindowStarts()
+    {
+        var cs = ConnectionString;
+        if (string.IsNullOrEmpty(cs))
+        {
+            return;
+        }
+
+        await WithStoreAsync(cs, async (postgres, connection, ct) =>
+        {
+            var now = DateTime.UtcNow;
+            await Ingestor(postgres, new StubRds(), new StubPi { AlignedEnd = now }, now).IngestAsync(ServerId, ServerName, InstanceHost, cancellationToken: ct);
+
+            /* The rows were collected just now, so a 24-hour window starts hours before the first of them. */
+            var json = JsonDocument.Parse(await DarlingMcpPgWaitSamplingTools.GetPgWaitSampling(postgres, ServerName, hours_back: 24, limit: 5, cancellationToken: ct)).RootElement;
+            Assert.Equal("performance_insights", json.GetProperty("source").GetString());
+            Assert.True(json.GetProperty("window_truncated").GetBoolean());
+            Assert.False(string.IsNullOrEmpty(json.GetProperty("effective_start").GetString()));
+            Assert.Contains("pg_wait_insights", json.GetProperty("truncation_note").GetString());
+        });
+    }
+
+    /// <summary>#12179 review, #11776: a Performance Insights read the store deadline stops answers <c>timed_out</c>, as the sampler's read does, not an error.</summary>
+    [Fact]
+    public async Task APerformanceInsightsReadTheDeadlineStops_AnswersTimedOut_NotAnError()
+    {
+        var cs = ConnectionString;
+        if (string.IsNullOrEmpty(cs))
+        {
+            return;
+        }
+
+        await WithStoreAsync(cs, async (postgres, connection, ct) =>
+        {
+            /* The same cancel the store's deadline raises, made short: a server statement timeout, with the table held so the read waits. */
+            var builder = new NpgsqlConnectionStringBuilder(cs) { Options = "-c statement_timeout=1000" };
+            await using var shortDeadline = NpgsqlDataSource.Create(builder.ConnectionString);
+
+            await using var holder = new NpgsqlConnection(cs);
+            await holder.OpenAsync(ct);
+            await using var transaction = await holder.BeginTransactionAsync(ct);
+            await DarlingMcpTestData.ExecAsync(holder, ct, "LOCK TABLE collect.pg_wait_insights IN ACCESS EXCLUSIVE MODE");
+
+            try
+            {
+                var json = JsonDocument.Parse(await DarlingMcpPgWaitSamplingTools.GetPgWaitSampling(shortDeadline, ServerName, hours_back: 24, cancellationToken: ct)).RootElement;
+                Assert.Equal("timed_out", json.GetProperty("status").GetString());
+            }
+            finally
+            {
+                await transaction.RollbackAsync(ct);
+            }
         });
     }
 
