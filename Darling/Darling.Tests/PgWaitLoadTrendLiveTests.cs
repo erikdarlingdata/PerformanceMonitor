@@ -75,6 +75,8 @@ public sealed class PgWaitLoadTrendLiveTests
             Assert.Equal(15.0, quiet["IO"].GetProperty("peak_wait_ms_per_second").GetDouble(), 3);
             Assert.Equal(30 * 15, quiet["IO"].GetProperty("event_count").GetInt64());
             Assert.Equal(2.0, quiet["LWLock"].GetProperty("wait_ms_per_second").GetDouble(), 3);
+            /* The classes share the bucket's denominator, so the total is their rates added up. */
+            Assert.Equal(17.0, points[2].GetProperty("total_wait_ms_per_second").GetDouble(), 3);
 
             /* The spiked bucket: 29 quiet collections at 15 ms/s and one at 105 ms/s, over 30 x 60 s. */
             var spiked = Classes(points[1]);
