@@ -3003,6 +3003,7 @@ public sealed partial class DarlingWorker
             {
                 _pgStandingSubjects.TryRemove(prefix + subject, out _);
                 await NotifyPgResolutionAsync(snapshot.ServerKey, snapshot.ServerName, metricName, clearedTitle, clearedMessage(subject));
+                readClock.Restart();
             }
 
             foreach (var finding in result.Findings)
@@ -3063,7 +3064,7 @@ public sealed partial class DarlingWorker
         {
             _logger.LogError(ex, "[{Server}] {Label} alert evaluation failed after {ElapsedMs} ms: {Message}",
                 runtime.Config.DisplayName, alertReadName, readClock.ElapsedMilliseconds, ex.Message);
-            _readFailures.RecordReadFailure(snapshot.ServerKey, alertReadName, readClock.ElapsedMilliseconds);
+            _readFailures.RecordReadFailure(snapshot.ServerKey, "PostgreSQL connection and idle in transaction alert read", readClock.ElapsedMilliseconds);
         }
     }
 

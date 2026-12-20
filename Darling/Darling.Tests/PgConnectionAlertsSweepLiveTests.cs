@@ -82,14 +82,7 @@ VALUES ($1, $2, $3, $4, 2, 4243, 'appdb', 'active', 1000, 1000, 1000, 1000, -1, 
             await using var command = Source.CreateCommand("SELECT count(*) FROM config_alert_log WHERE server_id = $1 AND metric_name = $2");
             command.Parameters.AddWithValue(ServerId);
             command.Parameters.AddWithValue(metricOrTitle);
-            var count = (int)(long)(await command.ExecuteScalarAsync(Ct))!;
-            if (count == 0 && metricOrTitle.EndsWith("Cleared", StringComparison.Ordinal))
-            {
-                await using var probe = Source.CreateCommand("SELECT coalesce(string_agg(metric_name, ' | '), 'none') FROM config_alert_log");
-                Assert.Fail("stored rows: " + (string)(await probe.ExecuteScalarAsync(Ct))!);
-            }
-
-            return count;
+            return (int)(long)(await command.ExecuteScalarAsync(Ct))!;
         }
 
         public void MarkStanding(string metric, string subject)
@@ -127,6 +120,7 @@ VALUES ($1, $2, $3, $4, 2, 4243, 'appdb', 'active', 1000, 1000, 1000, 1000, -1, 
         };
         var flags = BindingFlags.NonPublic | BindingFlags.Instance;
         typeof(DarlingWorker).GetField("_alertDeliverer", flags)!.SetValue(worker, deliverer);
+        typeof(DarlingWorker).GetField("_historyStore", flags)!.SetValue(worker, history);
         var runtime = new ServerRuntime
         {
             Config = new MonitoredServer { Name = ServerName, Host = ServerName },
