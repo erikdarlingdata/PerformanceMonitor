@@ -191,6 +191,7 @@ internal static class WebReadReach
         ["get_pg_predicate_stats"] = List("pg_predicate_stats"),
         ["get_pg_lock_stats"] = List("pg_lock_stats"),
         ["get_pg_write_stats"] = List("pg_write_stats"),
+        ["get_pg_host_stats"] = List("pg_host_stats"),
         ["get_pg_server_config_changes"] = List("pg_server_config"),
         ["get_pg_deadlocks"] = List("pg_deadlocks"),
         ["get_pg_log_events"] = List("pg_log_events"),
@@ -218,9 +219,12 @@ internal static class WebReadReach
         ["get_pg_sequence_capacity"] = Snapshot("pg_sequence_capacity"),
         ["get_pg_subscriptions"] = Snapshot("pg_subscription_stats"),
         ["get_pg_disk_usage"] = Snapshot("pg_disk_usage"),
+        ["get_pg_autovacuum_workers"] = Snapshot("pg_autovacuum_workers"),
+        ["get_pg_wraparound_tables"] = Snapshot("pg_wraparound_tables"),
         ["get_pg_buffer_usage"] = Snapshot("pg_buffer_usage"),
         ["get_pg_extensions"] = Snapshot("pg_extension_availability"),
         ["get_pg_index_usage"] = Snapshot("pg_index_usage_stats"),
+        ["get_pg_index_gaps"] = Snapshot("pg_index_gaps"),
         ["get_pg_table_bloat"] = Snapshot("pg_table_bloat_stats"),
 
         /* No collector feeds these: analysis, alerts, fleet, and the monitoring tool's own self-monitoring. */

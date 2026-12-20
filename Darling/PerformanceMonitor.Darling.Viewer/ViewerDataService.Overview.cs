@@ -362,6 +362,8 @@ LIMIT 1";
         double? cpuPercent = null;
         double? otherProcessCpuPercent = null;
         double? instanceCpuPercent = null;
+        double? hostCpuPercent = null;
+        double? hostMemoryMb = null;
         double? acuUtilizationPercent = null;
         double? maxConfiguredAcu = null;
         double? memoryMb = null;
@@ -424,6 +426,15 @@ LIMIT 1";
                 acuUtilizationPercent = reader.IsDBNull(1) ? null : Convert.ToDouble(reader.GetValue(1));
                 maxConfiguredAcu = reader.IsDBNull(2) ? null : Convert.ToDouble(reader.GetValue(2));
             }
+        }
+
+        /* #12100: a self-hosted PostgreSQL target has no Performance Insights row, so its host CPU and memory come from
+           pg_host_stats through the Storage reader the service's fleet card agrees with. A SQL Server target has no row, which is why
+           it needs no engine test here either (see ServerSummaryPgCpuSql). */
+        if (await DarlingPgHostStatsReader.GetLatestHostAsync(_dataSource, serverId, nowUtc, ViewerReadScope.Effective(cancellationToken)) is { } host)
+        {
+            hostCpuPercent = host.CpuBusyPercent;
+            hostMemoryMb = host.MemoryTotalMb;
         }
 
         /* Latest total server memory + buffer pool. */
@@ -640,9 +651,10 @@ LIMIT 1";
             CpuPercent = cpuPercent,
             OtherProcessCpuPercent = otherProcessCpuPercent,
             InstanceCpuPercent = instanceCpuPercent,
+            HostCpuPercent = hostCpuPercent,
             AcuUtilizationPercent = acuUtilizationPercent,
             MaxConfiguredAcu = maxConfiguredAcu,
-            MemoryMb = memoryMb,
+            MemoryMb = memoryMb ?? hostMemoryMb,
             BufferPoolMb = bufferPoolMb,
             GrantedMemoryMb = grantedMemoryMb,
             MemoryWaiterCount = memoryWaiterCount,
@@ -907,6 +919,11 @@ public sealed class ServerSummaryItem
     /// </summary>
     public double? InstanceCpuPercent { get; set; }
 
+    /// <summary>A self-hosted PostgreSQL target's host CPU busy percent from <c>pg_host_stats</c> (#12100), the share of every processor the
+    /// host has. NULL on every other target. Read for every card and used only where <see cref="IsPostgres"/> is set, as the service's fleet
+    /// card does, and only when no Performance Insights reading exists.</summary>
+    public double? HostCpuPercent { get; set; }
+
     /// <summary>
     /// Percent of the CONFIGURED capacity ceiling in use — Aurora Serverless v2's
     /// <c>os.general.acuUtilization.avg</c> (#3281), and what <see cref="CpuSeverity"/> bands on this arm.
@@ -928,7 +945,7 @@ public sealed class ServerSummaryItem
     /// <para>On the Performance Insights arm it is percent of the capacity CURRENTLY ALLOCATED and so is
     /// NOT what the band reads (#3281) — see <see cref="CpuSeverity"/>.</para></summary>
     public double? TotalCpuPercent =>
-        FleetCpuProvenance.TotalNonIdleCpuPercent(CpuPercent, OtherProcessCpuPercent, InstanceCpuPercent);
+        FleetCpuProvenance.TotalNonIdleCpuPercent(CpuPercent, OtherProcessCpuPercent, InstanceCpuPercent ?? (IsPostgres ? HostCpuPercent : null));
 
     /// <summary>
     /// The CPU value the headline display / colour band uses. The viewer has no per-app CpuAlertMode, so
@@ -1022,7 +1039,7 @@ public sealed class ServerSummaryItem
     /// than sitting at an enum default that would mean a measurement.</para>
     /// </summary>
     public FleetCpuSource CpuSource =>
-        FleetCpuProvenance.ClassifyCpuSource(CpuPercent, InstanceCpuPercent, IsPostgres, IsAurora);
+        FleetCpuProvenance.ClassifyCpuSource(CpuPercent, InstanceCpuPercent, IsPostgres, IsAurora, IsPostgres ? HostCpuPercent : null);
 
     /// <summary>
     /// The <c>deadlocks</c> collector's own 7-day band for this server, or null when that collector left no

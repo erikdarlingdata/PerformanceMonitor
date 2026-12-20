@@ -71,7 +71,7 @@ public static class MetricNames
     public const string PgReplayLagBytes = "pg_replay_lag_bytes";
     /// <summary>WAL bytes per second — the reset-aware <c>pg_write_stats</c> WAL counter difference over the interval. Lane 15.</summary>
     public const string PgWalBytesPerSec = "pg_wal_bytes_per_sec";
-    /// <summary>Autovacuum workers busy per capture — declared for wave 2; no provider arm yet.</summary>
+    /// <summary>The share of <c>autovacuum_max_workers</c> slots busy per readable <c>pg_autovacuum_workers</c> sample (#12132).</summary>
     public const string PgAutovacuumWorkers = "pg_autovacuum_workers";
 
     /* #3691 wave-3 plumbing (the between-waves batch): the blocking family's baseline. Name only, the v2 shape — the

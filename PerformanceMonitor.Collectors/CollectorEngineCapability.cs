@@ -128,9 +128,13 @@ public static class CollectorEngineCapability
         {
             ["system_health_events"] = "the system_health extended-events ring buffer",
             ["pg_sequence_capacity"] = "the PostgreSQL sequence catalog (pg_sequence)",
+            ["pg_wraparound_tables"] = "the per-relation transaction-ID and MultiXact age in pg_class (the relations that hold each database's freeze floor)",
             ["pg_cron_job_runs"] = "the pg_cron job tables (cron.job and cron.job_run_details)",
+            ["pg_index_gaps"] = "the PostgreSQL index and constraint catalogs (pg_index, pg_constraint)",
             ["pg_subscription_stats"] = "the pg_stat_subscription logical replication subscriber states",
+            ["pg_autovacuum_workers"] = "the pg_stat_activity autovacuum workers and their pg_stat_progress_vacuum progress",
             ["pg_disk_usage"] = "the WAL archiver and the local pg_wal, temp and log directories of a self-hosted or RDS PostgreSQL server (an Aurora cluster has no local WAL volume or archiver to read)",
+            ["pg_host_stats"] = "the host CPU, memory, load and disk of a self-hosted PostgreSQL server, read through the system_stats extension (an Aurora cluster does not allow the extension)",
             ["server_config"] = "the sys.configurations instance settings",
             ["trace_flags"] = "the DBCC TRACESTATUS trace-flag list",
             ["default_trace_events"] = "the built-in default trace",

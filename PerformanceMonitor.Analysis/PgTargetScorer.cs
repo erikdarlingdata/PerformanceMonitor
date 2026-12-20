@@ -107,7 +107,8 @@ public static partial class PgTargetScorer
                 or PgTargetFactKeys.WalBuffersFull or PgTargetFactKeys.BackendFsync => WriteAmplifiers(key),
             PgTargetFactKeys.ConnectionSaturation or PgTargetFactKeys.IdleInTransaction => SessionsAmplifiers(key),
             PgTargetFactKeys.AutovacuumBacklog or PgTargetFactKeys.WraparoundTrend or PgTargetFactKeys.XminHold
-                or PgTargetFactKeys.ConfigAutovacuumOff or PgTargetFactKeys.ConfigMaintWorkMem => VacuumAmplifiers(key),
+                or PgTargetFactKeys.ConfigAutovacuumOff or PgTargetFactKeys.ConfigMaintWorkMem
+                or PgTargetFactKeys.AutovacuumWorkersSaturated or PgTargetFactKeys.AutovacuumLongRun => VacuumAmplifiers(key),
             PgTargetFactKeys.TempSpill or PgTargetFactKeys.ConfigWorkMem or PgTargetFactKeys.LocalStorageLow => TempAmplifiers(key),
             /* v2 (#3691): one arm per new family, each to its own partial's stub. */
             PgTargetFactKeys.IoReadLatencyMs or PgTargetFactKeys.IoWriteLatencyMs => IoAmplifiers(key),

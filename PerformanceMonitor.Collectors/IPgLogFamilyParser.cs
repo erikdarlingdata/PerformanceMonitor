@@ -67,7 +67,7 @@ public interface IPgLogFamilyParser
 /// </summary>
 public static class PgLogFamilies
 {
-    /// <summary>WARNING or worse, whatever the message — the "check the error log" family.</summary>
+    /// <summary>WARNING or worse, whatever the message, plus the postmaster's LOG-level <c>could not fork</c> line (#12187) — the "check the error log" family.</summary>
     public const string Error = "error";
 
     /// <summary><c>log_connections</c> / <c>log_disconnections</c>: received, authorized, disconnection with session time.</summary>

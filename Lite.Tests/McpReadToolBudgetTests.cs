@@ -84,6 +84,23 @@ public sealed class McpReadToolBudgetTests : IClassFixture<SharedDuckDbFixture>,
     private const int LongQueryRows = 20;
     private const int TableRows = 120;
 
+    /// <summary>#12167: how many collectors write a did-not-look note today (the AWS API collectors on a host that is not an RDS endpoint).</summary>
+    private const int DidNotLookCollectors = 7;
+
+    /// <summary>#12167: how many of those also hold an older failed run and an older denied run, the shape of Darling's pg_log_events (throws on a missing log-hash key before it checks the host), pg_deadlocks and pg_plan_capture (run their file-read route on any connect where the Aurora probe fails, so they can also be denied before the grant is made). Lite has no such collector: its three rows are SQL Server collectors that stand in for that shape.</summary>
+    private const int DidNotLookCollectorsWithAFailedRun = 3;
+
+    /// <summary>The text of the older failed run on a mixed row.</summary>
+    private const string FailedRunText = "Login failed for user 'darling_monitor'.";
+
+    /// <summary>The text of the older denied run on a mixed row: a SQL Server permission sentence, because the three mixed rows are SQL Server collectors here. The failed run is newer, so this text stays out of the reply.</summary>
+    private const string DeniedRunText = "VIEW SERVER STATE permission was denied";
+
+    /// <summary>A did-not-look note about as long as the longest one a collector writes, built from the shared words so the gate that reads it matches.</summary>
+    private static readonly string DidNotLookNote =
+        "this target is not the kind of host this collector reads from, so no request was made to its source and no capture was attempted - "
+        + CollectorHealthClassifier.DidNotLookNoteWords;
+
     private readonly DuckDbInitializer _duckDb;
     private readonly string _configDir;
     private readonly ServerManager _serverManager;
@@ -205,13 +222,6 @@ public sealed class McpReadToolBudgetTests : IClassFixture<SharedDuckDbFixture>,
         Assert.All(WriteToolRoster, w => Assert.Contains(w, allNames));
     }
 
-    /// <summary>
-    /// #5748: the worst case for get_collection_health, every collector with mixed SUCCESS/ERROR runs so no row can
-    /// compact, must keep its headroom as collectors are added. The 75% line (24,576 B) is the ruling's target:
-    /// at 43 collectors the partial_detail rows used to answer 33,084 B, over the budget, because each row spelled out
-    /// ~20 keys including the null, false and 0 ones. A partial row now omits those, so a collector costs far fewer
-    /// bytes. Lite's twin of Darling's CollectionHealthPayloadBudgetLiveTests.WorstCase_EveryCollectorNeedsALook_AnswersUnder75PercentOfTheBudget.
-    /// </summary>
     /// <summary>The event and snapshot reads whose page a caller can ask to be longer than the budget holds: the read, the array
     /// its rows are in, and the key that counts them.</summary>
     private static readonly (string Tool, string Rows, string Count)[] WidePageReads =
@@ -326,6 +336,14 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)",
         batch.Commit();
     }
 
+    /// <summary>
+    /// #5748: the worst case for get_collection_health must keep its headroom as collectors are added. Every collector needs a
+    /// look, so no row compacts: the worst case for the number of non-compact rows. Three rows also hold an older failed run and
+    /// an older denied run; they are SQL Server collectors here, so the denial is a SQL Server sentence. A partial row omits every
+    /// key whose value is null, false or 0, so a collector costs few bytes and the 75% line (24,576 B), the ruling's target, holds.
+    /// The fixture does not widen a row further: a long error text, a recovered note, or a denial on the other rows is not seeded
+    /// here. Lite's twin of Darling's CollectionHealthPayloadBudgetLiveTests.WorstCase_EveryCollectorNeedsALook_AnswersUnder75PercentOfTheBudget.
+    /// </summary>
     [Fact]
     public async Task CollectionHealthWorstCaseAnswersUnder75PercentOfTheBudget()
     {
@@ -335,6 +353,21 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)",
         var bytes = Encoding.UTF8.GetByteCount(json);
         var breakdown = CollectionHealthBreakdown(json);
         TestContext.Current.TestOutputHelper?.WriteLine(breakdown);
+
+        /* The fixture only measures the did-not-look rows if the read carried their notes. */
+        using var worstCaseDoc = JsonDocument.Parse(json);
+        var notedRows = worstCaseDoc.RootElement.GetProperty("collectors").EnumerateArray()
+            .Count(r => r.TryGetProperty("last_note", out var lastNote) && lastNote.GetString() == DidNotLookNote);
+        Assert.True(notedRows == DidNotLookCollectors, $"{DidNotLookCollectors} rows should carry the did-not-look note, {notedRows} do.");
+
+        /* The rows with a failed run are mixed: each also reports its errors and its last denied run. */
+        var mixedRows = worstCaseDoc.RootElement.GetProperty("collectors").EnumerateArray()
+            .Where(r => r.TryGetProperty("last_note", out var lastNote) && lastNote.GetString() == DidNotLookNote
+                && r.TryGetProperty("errors", out var errors) && errors.GetInt64() > 0)
+            .ToArray();
+        Assert.True(mixedRows.Length == DidNotLookCollectorsWithAFailedRun, $"{DidNotLookCollectorsWithAFailedRun} rows should carry the note and errors, {mixedRows.Length} do.");
+        var deniedMixedRows = mixedRows.Count(r => r.TryGetProperty("last_denied_at", out _));
+        Assert.True(deniedMixedRows == DidNotLookCollectorsWithAFailedRun, $"{DidNotLookCollectorsWithAFailedRun} mixed rows should carry last_denied_at, {deniedMixedRows} do.");
 
         Assert.True(bytes <= McpResponseBudget.DefaultBytes * 3 / 4,
             $"get_collection_health's worst case answered {bytes:N0} B, over 75% of the {McpResponseBudget.DefaultBytes:N0} B budget (#5748). " + breakdown);
@@ -542,19 +575,33 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)",
 
         /* collection_log: every SQL Server collector, mixed SUCCESS/ERROR so nothing compacts away -- matching
            Darling's #4268 note that get_collection_health only compacts collectors with nothing to report. */
-        var collectors = CollectorCatalog.All.Where(d => d.TargetEngine == CollectorTargetEngine.SqlServer).Select(d => d.Name).ToArray();
-        foreach (var collector in collectors)
+        var collectors = CollectorCatalog.All
+            .Where(d => d.TargetEngine == CollectorTargetEngine.SqlServer)
+            .Select(d => d.Name)
+            .OrderByDescending(n => n.Length)
+            .ThenBy(n => n, StringComparer.Ordinal)
+            .ToArray();
+        for (var rank = 0; rank < collectors.Length; rank++)
         {
+            /* #12167: seven rows are did-not-look collectors, on the longest names. Their newest run is a SUCCESS that stored nothing and
+               carries the note, so each of those rows holds last_note, note_count and a zero-row finding. The first three, the longest
+               names, keep a failed run and a denied run under that newest run. */
+            var collector = collectors[rank];
+            var didNotLook = rank < DidNotLookCollectors;
+            var canFail = !didNotLook || rank < DidNotLookCollectorsWithAFailedRun;
             for (var s = 0; s < CollectionLogSamplesPerCollector; s++)
             {
                 var t = now.AddMinutes(-5 * s);
+                var failed = canFail && s % 6 == 0 && !(didNotLook && s == 0);
+                var denied = didNotLook && canFail && s == 7;
                 await ExecAsync(
                     @"INSERT INTO collection_log
     (log_id, server_id, server_name, collector_name, collection_time,
      duration_ms, status, error_message, rows_collected, sql_duration_ms, duckdb_duration_ms)
 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)",
-                    _nextId--, _serverId, ServerName, collector, Naive(t), 100.0 + s, s % 6 == 0 ? "ERROR" : "SUCCESS",
-                    s % 6 == 0 ? "Login failed for user 'darling_monitor'." : null, s % 6 == 0 ? (int?)null : 50 + s, 80.0, 20.0);
+                    _nextId--, _serverId, ServerName, collector, Naive(t), 100.0 + s, failed ? "ERROR" : denied ? "PERMISSIONS" : "SUCCESS",
+                    failed ? FailedRunText : denied ? DeniedRunText : didNotLook ? DidNotLookNote : null,
+                    failed || denied ? (int?)null : didNotLook ? 0 : 50 + s, 80.0, 20.0);
             }
         }
 

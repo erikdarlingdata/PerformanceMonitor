@@ -59,6 +59,7 @@ public sealed class PgCollectorsOnOldTargetsLiveTests(ITestOutputHelper output)
         ["pg_plan_capture"] = "measured on run 41160666108, every major: PgLoggingCollectorOffException, logging_collector is off on the target. Covered live on 5542/5544.",
         ["pg_kernel_stats"] = "reads pg_stat_kcache, which the EDB zip does not carry: the runner raises the #6888 precondition (42P01, extension not created) on every major. Measured on run 41158907025.",
         ["pg_cron_job_runs"] = "reads pg_cron, which the EDB zip does not carry and which needs shared_preload_libraries: the runner raises the #6888 precondition (42P01, extension not created) on every major, which the host records as EXTENSION_MISSING. The read and the recorded outcome are covered in PgCronJobTests.",
+        ["pg_host_stats"] = "reads the system_stats extension, which the EDB zip does not carry: the runner raises the #6888 precondition (42883, extension not created) on every major. The statement itself is run against stand-in functions in PgHostStatsCollectorLiveTests.",
         ["pg_predicate_stats"] = "reads pg_qualstats, which the EDB zip does not carry: the runner raises the #6888 precondition (42P01, extension not created) on every major. Measured on run 41158907025.",
     };
 

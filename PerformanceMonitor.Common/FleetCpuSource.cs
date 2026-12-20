@@ -67,6 +67,14 @@ public enum FleetCpuSource
     /// move such a target to <see cref="PerformanceInsights"/>; until then "we collect none" is the true
     /// statement and "none exists" would be the overclaim.</para></summary>
     NoSourceForEngine,
+
+    /// <summary>A self-hosted PostgreSQL target's host CPU from the optional <c>system_stats</c> extension, stored in
+    /// <c>pg_host_stats</c> (#12100): busy percent of every processor the host has, a share of a FIXED capacity, so the
+    /// ladder reads it straight, as it does the ring buffer's total. Each reading is a short two-sample read at the
+    /// collection, not an average. It is what a target lands on instead of <see cref="NoSourceForEngine"/> once the extension
+    /// is installed and granted, so that arm now names a target with no such reading, and a target that can still be given
+    /// one (the extension) is told so by <c>get_pg_host_stats</c>.</summary>
+    HostStats,
 }
 
 /// <summary>
@@ -99,11 +107,13 @@ public static class FleetCpuProvenance
     /// <param name="instanceCpuPercent">The Performance Insights instance total, or null.</param>
     /// <param name="isPostgres">Whether the store says this target is PostgreSQL.</param>
     /// <param name="isAurora">Whether the store says it is Aurora PostgreSQL specifically.</param>
+    /// <param name="hostCpuPercent">A self-hosted target's host CPU from <c>pg_host_stats</c> (#12100), or null.</param>
     public static FleetCpuSource ClassifyCpuSource(
         double? ringBufferCpuPercent,
         double? instanceCpuPercent,
         bool isPostgres,
-        bool isAurora)
+        bool isAurora,
+        double? hostCpuPercent = null)
     {
         if (ringBufferCpuPercent.HasValue)
         {
@@ -113,6 +123,12 @@ public static class FleetCpuProvenance
         if (instanceCpuPercent.HasValue)
         {
             return FleetCpuSource.PerformanceInsights;
+        }
+
+        /* #12100: the self-hosted source, after the two that existed, so no target that had one of them changes arm. */
+        if (hostCpuPercent.HasValue && isPostgres)
+        {
+            return FleetCpuSource.HostStats;
         }
 
         return isPostgres && !isAurora

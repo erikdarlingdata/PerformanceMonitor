@@ -148,6 +148,7 @@ try {
     pgIo.pgWriteStatsBlankNote({ checkpoint_note: "Aurora checkpoint note.", postmaster_restarted: false }),
     pgIo.pgWriteStatsBlankNote({ postmaster_restarted: false }),
     pgIo.pgWriteStatsBlankNote({ checkpoint_note: "Aurora checkpoint note.", postmaster_restarted: true }),
+    pgIo.pgWriteStatsBlankNote({ postmaster_restarted: true }),
   ]);
 
   // 8. Admin Engine words, on the Servers tab and the Server Actions tab.

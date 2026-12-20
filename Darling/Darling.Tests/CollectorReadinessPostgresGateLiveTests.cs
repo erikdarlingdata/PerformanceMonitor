@@ -32,7 +32,7 @@ namespace Darling.Tests;
 /// </summary>
 public sealed class CollectorReadinessPostgresGateLiveTests
 {
-    private static readonly string[] WriterOnly = { "pg_autovacuum_stats", "pg_index_bloat", "pg_index_usage_stats", "pg_table_bloat_stats", "pg_subscription_stats" };
+    private static readonly string[] WriterOnly = { "pg_autovacuum_stats", "pg_autovacuum_workers", "pg_index_bloat", "pg_index_usage_stats", "pg_table_bloat_stats", "pg_subscription_stats" };
 
     /* #12099: the opposite gate. A standby collects pg_standby_stats and a writer does not, so the writer's gated set holds it and the standby's does not. */
     private const string StandbyOnly = "pg_standby_stats";

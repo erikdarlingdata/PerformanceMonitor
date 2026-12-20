@@ -6,6 +6,7 @@
  * Licensed under the MIT License. See LICENSE file in the project root for full license information.
  */
 
+using System;
 using System.Collections.Generic;
 using System.Globalization;
 
@@ -77,6 +78,9 @@ public static partial class PgTargetAdvice
             };
         }
 
+        if (fact.Metadata.GetValueOrDefault(PgTargetScorer.HostSourceKey) >= 1.0)
+            return ComposeHostCpu(fact, samplesClause);
+
         var peak = fact.Metadata.GetValueOrDefault(PgTargetScorer.CpuPeakCapacityPctKey, fact.Value);
         var avg = fact.Metadata.GetValueOrDefault(PgTargetScorer.CpuAvgCapacityPctKey);
         var acuClause = fact.Metadata.TryGetValue(PgTargetScorer.CpuPeakCapacityAcuKey, out var acu) && fact.Metadata.TryGetValue(PgTargetScorer.CpuMaxConfiguredAcuKey, out var max)
@@ -97,6 +101,34 @@ public static partial class PgTargetAdvice
                     ? " At or past the 80% warning bar the instance has little headroom for a burst; the 80% / 95% bands are the fleet ladder repeated and are fleet-measured, about the 99.8th and 99.9th percentile of the measured fleet's five-minute samples (threshold_lineage = 1)."
                     : " Under the 80% warning bar this fact is context: it is stated so a sibling finding can read it, and it roots nothing."),
         };
+    }
+
+    /// <summary>
+    /// The block for a host-sourced <c>PG_CPU_PERCENT</c> (#12100): busy percent of every processor on a self-hosted target's host, read
+    /// through the system_stats extension. Each stored reading is a short two-sample read, so the peak is the highest of those, not a five
+    /// minute average. The 80% and 95% bars are the Aurora fleet's, applied here without a measurement of their own.
+    /// </summary>
+    private static AdviceBlock ComposeHostCpu(Fact fact, string samplesClause)
+    {
+        var peak = fact.Metadata.GetValueOrDefault(PgTargetScorer.CpuPeakCapacityPctKey, fact.Value);
+        var avg = fact.Metadata.GetValueOrDefault(PgTargetScorer.CpuAvgCapacityPctKey);
+        var fired = fact.BaseSeverity > 0;
+        var samples = samplesClause.Replace("five-minute samples", "host readings", StringComparison.Ordinal);
+        return new AdviceBlock(
+            Headline: fired
+                ? $"Host CPU peaked at {Pct(peak)} of all processors"
+                : $"Host CPU peaked at {Pct(peak)} of all processors, under the warning bar",
+            Investigation:
+                $"Busy percent of every processor on the host peaked at {Pct(peak)} and averaged {Pct(avg)}{samples} " +
+                "(cpu_busy_percent from pg_host_stats, read through the system_stats extension). Each reading is a short two-sample " +
+                "read taken at the collection, so the peak is the highest of those and not a five minute average. The host runs everything " +
+                "on it, not only PostgreSQL: get_pg_host_stats shows iowait and load per capture, and a high iowait share points at storage " +
+                "and not at the statements. The 80% and 95% bars are the fleet ladder measured on Aurora and applied to a host without " +
+                "a measurement of their own." + (fired ? string.Empty : " Under the warning bar this fact is context and roots nothing."),
+            Remediation:
+                "Find what is consuming the processors before buying more: get_pg_top_queries over this window ranks statements by total " +
+                "execution time. If iowait is the large share, the storage is the limit and more processors will not help. Adding processors " +
+                "is the fast lever and costs money every hour while leaving the query that needs them in place.");
     }
 
     private static string Pct(double value) => value.ToString("0.#", CultureInfo.InvariantCulture) + "%";

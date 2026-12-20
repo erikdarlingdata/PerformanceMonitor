@@ -105,18 +105,21 @@ export function pgIoTrendSpecs(ctx) {
   ];
 }
 
-/* #7428: why the Checkpoints and WAL tiles are blank, in words, from the reply's own fields. The reasons, and a tile can have several of them:
-   a restart inside the window blanks the checkpoint tiles (#3955), and PostgreSQL 17 removed buffers_backend from pg_stat_bgwriter, which the reply
-   says in buffers_backend_availability. A reset of the background writer's counters blanks buffers_backend on an older server too. Null when
-   nothing is blank for a reason this knows. #12148: an Aurora target's reply carries checkpoint_note, which the tab shows by the checkpoint tiles. */
+/* #7428, #12148: the Checkpoints and WAL tab's note, from the reply's own fields. An Aurora target's checkpoint_note comes first, then why a tile is
+   blank, and a tile can have several reasons: a restart inside the window blanks the checkpoint tiles (#3955), PostgreSQL 17 removed buffers_backend
+   from pg_stat_bgwriter (buffers_backend_availability says so), and a reset of the background writer's counters blanks buffers_backend on an older
+   server too. Null when there is neither a checkpoint note nor a blank tile this knows. */
 export function pgWriteStatsBlankNote(data) {
   if (!data || typeof data !== "object") return null;
   const parts = [];
-  if (typeof data.checkpoint_note === "string" && data.checkpoint_note !== "") {
+  const aurora = typeof data.checkpoint_note === "string" && data.checkpoint_note !== "";
+  if (aurora) {
     parts.push(data.checkpoint_note);
   }
   if (data.postmaster_restarted === true) {
-    parts.push("PostgreSQL restarted in this window, so Requested, % Requested, Checkpoint write and Buffers (checkpoint) are blank: the shutdown checkpoint is counted as requested and its write work lands in the same counters.");
+    /* #12169: on Aurora the checkpoint figures are no write signal, so the restart sentence gives only why they are blank. */
+    parts.push("PostgreSQL restarted in this window, so Requested, % Requested, Checkpoint write and Buffers (checkpoint) are blank: "
+      + (aurora ? "a checkpoint figure is not stated across a restart." : "the shutdown checkpoint is counted as requested and its write work lands in the same counters."));
   }
   if (typeof data.buffers_backend_availability === "string" && data.buffers_backend_availability.startsWith("not_collected")) {
     parts.push((data.postmaster_restarted === true ? "Buffers (backend) is blank for a different reason: " : "Buffers (backend) is blank because ") + "PostgreSQL 17 removed that counter from pg_stat_bgwriter. Whether backends write their own buffers is in pg_stat_io, on the By Backend, Object and Context panel.");
