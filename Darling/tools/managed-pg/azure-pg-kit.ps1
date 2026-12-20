@@ -190,16 +190,21 @@ function Set-Profile([hashtable] $State, [string] $ProfileName) {
     $State.OfferedExtensions = "$($extParam.allowedValues)"
     $State.OfferedPreload = "$($preloadParam.allowedValues)"
 
+    $sqlFile = Join-Path (Get-RunFolder $State.RunId) 'extensions.sql'
+    if (-not $extensions.Count) {
+        # bare drops what full created, so a bare run sees the extensions missing, not left over from the last profile. It
+        # runs BEFORE azure.extensions is reset: Azure refuses DROP EXTENSION for a name the allow list no longer holds.
+        Set-Content -LiteralPath $sqlFile -Value (($ProfileExtensions.full | ForEach-Object { "DROP EXTENSION IF EXISTS $_ CASCADE;" }) -join "`n") -Encoding utf8NoBOM
+        if (-not (Invoke-ExtensionSql $State $sqlFile)) {
+            Write-Warning "run $sqlFile BEFORE this profile switch next time: once azure.extensions is reset, Azure refuses the DROP and the extensions stay created"
+        }
+    }
+
     # The extensions first: a library the preload list names must be loadable, and CREATE EXTENSION needs the allow list.
     Set-Parameter $State 'azure.extensions' $(if ($extensions.Count) { $extensions -join ',' } else { $null })
-    try {
-        Set-Parameter $State 'shared_preload_libraries' $(if ($preload.Count) { $preload -join ',' } else { '' })
-    }
-    catch {
-        if ($preload.Count) { throw }
-        Write-Warning "Azure refused an empty shared_preload_libraries; resetting it to the default instead: $($_.Exception.Message)"
-        Set-Parameter $State 'shared_preload_libraries' $null
-    }
+    # bare resets the preload list to Azure's default (the az CLI passes no empty value), which holds pg_cron and
+    # pg_stat_statements beside Azure's own libraries.
+    Set-Parameter $State 'shared_preload_libraries' $(if ($preload.Count) { $preload -join ',' } else { $null })
     Set-Parameter $State 'require_secure_transport' 'on'
     foreach ($name in $ProfileSettings[$ProfileName].Keys) {
         try { Set-Parameter $State $name $ProfileSettings[$ProfileName][$name] }
@@ -213,26 +218,26 @@ function Set-Profile([hashtable] $State, [string] $ProfileName) {
         Wait-Ready $State
     }
 
-    # bare drops what full created, so a bare run sees the extensions missing, not left over from the last profile.
-    $sql = if ($extensions.Count) { ($extensions | ForEach-Object { "CREATE EXTENSION IF NOT EXISTS $_;" }) -join "`n" }
-           else { ($ProfileExtensions.full | ForEach-Object { "DROP EXTENSION IF EXISTS $_ CASCADE;" }) -join "`n" }
-    $sqlFile = Join-Path (Get-RunFolder $State.RunId) 'extensions.sql'
-    Set-Content -LiteralPath $sqlFile -Value $sql -Encoding utf8NoBOM
     $State.Profile = $ProfileName
     Save-State $State
-    Invoke-ExtensionSql $State $sqlFile
+    if ($extensions.Count) {
+        Set-Content -LiteralPath $sqlFile -Value (($extensions | ForEach-Object { "CREATE EXTENSION IF NOT EXISTS $_;" }) -join "`n") -Encoding utf8NoBOM
+        $null = Invoke-ExtensionSql $State $sqlFile
+    }
 }
 
 function Invoke-ExtensionSql([hashtable] $State, [string] $SqlFile) {
+    <# $true when psql ran the file, $false when there is no psql here (the caller says what to run by hand). #>
     $psql = if ($PsqlPath) { $PsqlPath } else { (Get-Command psql -ErrorAction SilentlyContinue)?.Source }
     if (-not $psql) {
         Write-Warning "no psql here: run $SqlFile in database postgres yourself (PGPASSFILE=$(Join-Path (Get-RunFolder $State.RunId) 'pgpass'), sslmode=require)"
-        return
+        return $false
     }
     $env:PGPASSFILE = Join-Path (Get-RunFolder $State.RunId) 'pgpass'
-    & $psql "host=$($State.HostName) port=5432 dbname=postgres user=$AdminUser sslmode=require" -v ON_ERROR_STOP=1 -q -f $SqlFile
+    & $psql "host=$($State.HostName) port=5432 dbname=postgres user=$AdminUser sslmode=require" -v ON_ERROR_STOP=1 -q -f $SqlFile | Out-Host
     if ($LASTEXITCODE -ne 0) { throw "psql failed running $SqlFile" }
     Write-Host "  ran $SqlFile"
+    return $true
 }
 
 function Wait-Ready([hashtable] $State) {
