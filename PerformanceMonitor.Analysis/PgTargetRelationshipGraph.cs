@@ -67,6 +67,8 @@ public sealed partial class PgTargetRelationshipGraph : RelationshipGraph
         /* lane 38 (#3691): the object-growth chain (PgTargetRelationshipGraph.Growth.cs) — growth → the bloat trend on the
            same database, and the growth-rate anomaly → the trend fact. */
         BuildGrowthEdges();
+        /* #12203: checksum failures → corruption log events, so one damaged page is one incident and one page. */
+        BuildCorruptionEdges();
     }
 
     private partial void BuildSaturationEdges();
@@ -82,6 +84,7 @@ public sealed partial class PgTargetRelationshipGraph : RelationshipGraph
     private partial void BuildKernelEdges();
     private partial void BuildHostMemoryEdges();
     private partial void BuildGrowthEdges();
+    private partial void BuildCorruptionEdges();
 
     /// <summary>
     /// The shared active-edge read, with the bad-actor alias resolved — see the class summary. Every edge

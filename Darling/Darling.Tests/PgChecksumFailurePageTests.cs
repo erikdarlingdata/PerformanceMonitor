@@ -7,6 +7,8 @@
  */
 
 using System;
+using System.Collections.Generic;
+using System.Linq;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Logging.Abstractions;
 using PerformanceMonitor.Alerting;
@@ -107,6 +109,56 @@ public class PgChecksumFailurePageTests
         var expectedRoute = expectedPages == 1 ? FindingRoute.Page : FindingRoute.Digest;
         Assert.Equal(expectedRoute, FindingRouting.Classify(Finding(), FindingRoute.Digest, 1.5).Route);
         Assert.Equal(expectedRoute, FindingRouting.ClassifyPersisted(PgTargetFactKeys.CorruptionLogEvents, 0.2, 1, FindingRoute.Digest, severity, 1.5, null).Route);
+    }
+
+    /// <summary>
+    /// #12203: one damaged page fires both the checksum fact and the corruption-log fact (a checksum failure also writes an XX001 error to the
+    /// server log). The two facts run through the real story build, the incident clustering and the notifier at the shipped settings, and the
+    /// operator gets ONE page, whichever fact is processed first. Before the graph edge they were two incidents and two pages.
+    /// </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ABothFactsOnOneServer_AreOneIncident_AndPageOnce(bool checksumFirst)
+    {
+        Fact Scored(string key)
+        {
+            var fact = new Fact { Source = PgTargetSources.DatabaseSource, Key = key, Value = 3.0, ServerId = 1 };
+            fact.BaseSeverity = fact.Severity = PgTargetScorer.ScoreBase(fact);
+            return fact;
+        }
+
+        var checksum = Scored(PgTargetFactKeys.ChecksumFailures);
+        var log = Scored(PgTargetFactKeys.CorruptionLogEvents);
+        var facts = checksumFirst ? new List<Fact> { checksum, log } : new List<Fact> { log, checksum };
+
+        var engine = new InferenceEngine(new PgTargetRelationshipGraph());
+        var stories = engine.BuildStories(facts);
+        var incidents = engine.ClusterIntoIncidents(stories, facts);
+        IncidentId.StampClusters("PG01", incidents);
+        Assert.Single(incidents);
+
+        var findings = stories.Select(s => new AnalysisFinding
+        {
+            ServerId = 1, ServerName = "PG01", Category = "pg_database", StoryPath = s.StoryPath, StoryPathHash = s.StoryPathHash,
+            IncidentId = s.IncidentId, Severity = s.Severity, Confidence = s.Confidence, FactCount = s.FactCount,
+            RootFactKey = s.RootFactKey, RootFactValue = s.RootFactValue,
+            TimeRangeStart = new DateTime(2026, 12, 19, 1, 0, 0, DateTimeKind.Utc), TimeRangeEnd = new DateTime(2026, 12, 19, 2, 0, 0, DateTimeKind.Utc),
+        }).ToList();
+
+        using var endpoint = new CapturingWebhookEndpoint();
+        var config = new DarlingConfig();
+        config.Webhooks.GenericUrl = endpoint.Url;
+        var settings = new DarlingAlertSettings(config);
+        var sender = new DarlingFindingAlertSender(
+            settings, new DiscardingHistoryStore(),
+            new WebhookAlertService(settings, DarlingAlertDeliverer.Branding, NullLogger<WebhookAlertService>.Instance, new DiscardingHistoryStore()),
+            NullLogger.Instance);
+        var notifier = new AnalysisNotificationService(sender, settings, f => f.ServerId.ToString(), NullLogger<AnalysisNotificationService>.Instance);
+        await notifier.NotifyAsync(findings);
+        await notifier.FlushPendingAsync();
+
+        Assert.Equal(1, endpoint.Bodies.Count);
     }
 
     /// <summary>
