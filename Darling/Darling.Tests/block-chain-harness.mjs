@@ -181,6 +181,8 @@ try {
       const b = pgBlockingTreeCell("srv", { captured_at: at, pids: [400, 401] }, "get_pg_blocking_tree");
       button(a).fire("click"); await tick();
       out.afterOpenA = [button(a).textContent, button(b).textContent, shape(a).length, shape(b).length];
+      button(b).fire("click"); await tick();
+      out.afterOpenB = [button(a).textContent, button(b).textContent, shape(a).length, shape(b).length];
     },
     pgunavailable: async () => {
       reply = () => ({ status: 200, body: { status: "unavailable", message: "The blocking collector has no run within five minutes before that time.", captured_at: null, truncated: false, roots: [] } });

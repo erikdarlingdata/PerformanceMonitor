@@ -170,6 +170,11 @@ public sealed class BlockChainWebTests
         Assert.Equal("Blocking tree", a[1].GetString());
         Assert.True(a[2].GetInt32() > 0);
         Assert.Equal(0, a[3].GetInt32());
+        var b = r.GetProperty("afterOpenB").EnumerateArray().ToArray();
+        Assert.Equal("Hide blocking tree", b[0].GetString());
+        Assert.Equal("Hide blocking tree", b[1].GetString());
+        Assert.True(b[2].GetInt32() > 0);
+        Assert.True(b[3].GetInt32() > 0);
     }
 
     /// <summary>#12276: the PostgreSQL blocking tree. One keyed <c>get_pg_blocking_tree</c> read on the click, one list per root, a lock cycle drawn as
