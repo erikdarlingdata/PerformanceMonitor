@@ -1496,7 +1496,7 @@ export const POSTGRES_TABS = [
           subtitle: ctx.label + ", mutual waits with no root",
           viz: "table",
           rowsKey: "cycles",
-          columns: pgBlockingCycleColumns(server, "get_pg_blocking_tree"),
+          columns: pgBlockingCycleColumns(server),
           emptyText:
             "No lock cycle was sampled in this window.",
         },
