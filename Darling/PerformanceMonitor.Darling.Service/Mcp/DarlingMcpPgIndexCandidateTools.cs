@@ -101,7 +101,11 @@ public sealed class DarlingMcpPgIndexCandidateTools
                 qualstats = await DarlingPgIndexCandidateReader.ReadQualstatsAsync(postgres, resolved.ServerId, start, windowEnd, database_name, cancellationToken);
                 sources.Add(qualstats.Count > 0
                     ? new SourceResult(PgIndexCandidates.SourceQualstats, SourceOk, null, qualstats.Count)
-                    : await MissAsync(postgres, resolved, PgIndexCandidates.SourceQualstats, QualstatsCollector, start, windowEnd, cancellationToken));
+                    : await MissAsync(
+                        postgres, resolved, PgIndexCandidates.SourceQualstats, QualstatsCollector,
+                        await DarlingEngineCapability.NotCollectedStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "pg_predicate_stats", cancellationToken)
+                            ?? await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "pg_predicate_stats", cancellationToken),
+                        start, windowEnd, cancellationToken));
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
@@ -119,7 +123,11 @@ public sealed class DarlingMcpPgIndexCandidateTools
                     ? new SourceResult(PgIndexCandidates.SourceForeignKey, SourceOk, null, foreignKeys.Count)
                     : gaps.Count > 0
                         ? new SourceResult(PgIndexCandidates.SourceForeignKey, "empty", $"The pg_index_gaps capture of {Format(gaps.Max(g => g.CapturedAt))} lists no foreign key without an index.", 0)
-                        : await MissAsync(postgres, resolved, PgIndexCandidates.SourceForeignKey, CollectorTable, start, windowEnd, cancellationToken));
+                        : await MissAsync(
+                            postgres, resolved, PgIndexCandidates.SourceForeignKey, CollectorTable,
+                            await DarlingEngineCapability.NotCollectedStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "pg_index_gaps", cancellationToken)
+                                ?? await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "pg_index_gaps", cancellationToken),
+                            start, windowEnd, cancellationToken));
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
@@ -232,14 +240,12 @@ public sealed class DarlingMcpPgIndexCandidateTools
     }
 
     /// <summary>
-    /// The state of a source that returned no rows: the engine gate (<c>not_collected</c>) or the collector's named skip (<c>precondition</c>) when one applies, else <c>empty</c> when its
+    /// The state of a source that returned no rows, given the engine gate or collector skip envelope the caller read (the calls name their collector as a literal, which the wiring pins scan for): the engine gate (<c>not_collected</c>) or the collector's named skip (<c>precondition</c>) when one applies, else <c>empty</c> when its
     /// collector logged a clean run in the window, else <c>unavailable</c>. No clean run is not an all-clear: a new server has not been looked at yet.
     /// </summary>
     private static async Task<SourceResult> MissAsync(
-        NpgsqlDataSource postgres, (int ServerId, string ServerName, string DisplayName) resolved, string source, string collector, DateTime start, DateTime end, CancellationToken cancellationToken)
+        NpgsqlDataSource postgres, (int ServerId, string ServerName, string DisplayName) resolved, string source, string collector, string? envelope, DateTime start, DateTime end, CancellationToken cancellationToken)
     {
-        var envelope = await DarlingEngineCapability.NotCollectedStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, collector, cancellationToken)
-            ?? await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, collector, cancellationToken);
         if (envelope is not null)
         {
             var (word, message) = ReadEnvelope(envelope);
