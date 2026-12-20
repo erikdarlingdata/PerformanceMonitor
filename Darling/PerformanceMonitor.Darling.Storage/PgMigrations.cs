@@ -4374,6 +4374,8 @@ END $$;";
         new Migration(PgStoreVersionsFunction.Version, "store-versions-function", PgStoreVersionsFunction.MigrationSql),
         /* V386 (#12134): collect.pg_database_stats.parallel_workers_to_launch and parallel_workers_launched, two nullable bigint columns with no default and no backfill, a catalog change only. V386 is a reserved number (Erik 12-19 reservation rule). An older build never names the columns, so a rollback reads nothing differently. */
         new Migration(PgParallelWorkerCounters.Version, "pg-parallel-worker-counters", PgParallelWorkerCounters.MigrationSql),
+        /* V387 (#12189): config.pg_server_certificate, a new empty table with one row per server. Nothing is scanned and no existing table is altered. An older build never reads or writes it, so a rollback reads nothing differently. */
+        new Migration(PgServerCertificateTable.Version, "pg-server-certificate", PgServerCertificateTable.MigrationSql),
     };
 
     /// <summary>
