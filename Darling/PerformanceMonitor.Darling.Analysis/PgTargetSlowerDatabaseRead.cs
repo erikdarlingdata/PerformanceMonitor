@@ -20,9 +20,11 @@ public sealed partial class PgTargetFactCollector
     /// <summary>
     /// #12050: <c>PG_SLOWER_DATABASE</c>. Reads, through <see cref="DarlingPgFingerprintFleetReader.ReadSlowerDatabasesAsync"/>, the databases of
     /// this server that <c>get_query_fleet_summary</c>'s PostgreSQL arm flags (<c>slower_than_median_x</c>): the same entries and the same
-    /// <see cref="PgFingerprintSignal"/>, so the tool and the analysis agree. When one or more are flagged the fact carries the worst one's multiple of the
-    /// median as its value, its fingerprint as its object and its database as its database name. A server with no flagged database emits nothing. Transaction
-    /// control and session housekeeping (COMMIT, SET, SELECT $1) are not candidates, and the read is one statement per server.
+    /// <see cref="PgFingerprintSignal"/>, so the tool and the analysis agree on what is flagged. #12213: only a flagged database whose extra statement time,
+    /// <c>(mean - median mean) x calls</c>, reaches <see cref="PgTargetScorer.SlowerDatabaseFloorSecondsPerHour"/> per hour of the window is kept. The fact is made from the kept
+    /// database with the most extra time (ties: the higher multiple, then fingerprint, then database name): its multiple of the median is the value, its fingerprint the
+    /// object and its database the database name. The statement and database counts cover the kept databases only, and the databases the floor left out are counted beside them.
+    /// A server with no kept database emits nothing. Transaction control and session housekeeping (COMMIT, SET, SELECT $1) are not candidates, and the read is one statement per server.
     /// </summary>
     private async Task ReadSlowerDatabaseFactAsync(AnalysisContext context, List<Fact> facts)
     {
@@ -32,7 +34,19 @@ public sealed partial class PgTargetFactCollector
                 _postgres, context.ServerId, context.TimeRangeStart, context.TimeRangeEnd, context.CancellationToken);
             if (slower.Count == 0) return;
 
-            var worst = slower[0];
+            var windowHours = Math.Max(1.0, (context.TimeRangeEnd - context.TimeRangeStart).TotalHours);
+            var kept = slower
+                .Select(d => (Database: d, ExtraMs: (d.MeanExecTimeMs - d.MedianMeanExecTimeMs) * d.Calls))
+                .Where(d => d.ExtraMs / 1_000 / windowHours >= PgTargetScorer.SlowerDatabaseFloorSecondsPerHour)
+                .ToList();
+            if (kept.Count == 0) return;
+
+            var (worst, extraMs) = kept
+                .OrderByDescending(d => d.ExtraMs)
+                .ThenByDescending(d => d.Database.SlowerThanMedianX)
+                .ThenBy(d => d.Database.Fingerprint, StringComparer.Ordinal)
+                .ThenBy(d => d.Database.DatabaseName, StringComparer.Ordinal)
+                .First();
             facts.Add(new Fact
             {
                 /* A measured symptom of statement timing, so the source the bad actors use: on the config source the engine would treat it as a
@@ -45,8 +59,12 @@ public sealed partial class PgTargetFactCollector
                 ServerId = context.ServerId,
                 Metadata =
                 {
-                    [SlowerDatabaseFinding.StatementsKey] = slower.Select(d => d.Fingerprint).Distinct(StringComparer.Ordinal).Count(),
-                    [SlowerDatabaseFinding.DatabasesKey] = slower.Count,
+                    [SlowerDatabaseFinding.StatementsKey] = kept.Select(d => d.Database.Fingerprint).Distinct(StringComparer.Ordinal).Count(),
+                    [SlowerDatabaseFinding.DatabasesKey] = kept.Count,
+                    [SlowerDatabaseFinding.LeftOutByFloorKey] = slower.Count - kept.Count,
+                    [SlowerDatabaseFinding.ExtraMsKey] = extraMs,
+                    [SlowerDatabaseFinding.ExtraSecondsPerHourKey] = extraMs / 1_000 / windowHours,
+                    [SlowerDatabaseFinding.WindowHoursKey] = windowHours,
                     [SlowerDatabaseFinding.MeanExecMsKey] = worst.MeanExecTimeMs,
                     [SlowerDatabaseFinding.MedianMeanExecMsKey] = worst.MedianMeanExecTimeMs,
                     [SlowerDatabaseFinding.CallsKey] = worst.Calls,

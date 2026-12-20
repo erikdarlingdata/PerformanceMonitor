@@ -152,23 +152,49 @@ public static partial class PgTargetScorer
     /// </summary>
     public const double BadActorOwnNormalBoost = 2.5;
 
-    /// <summary>#12050: severity of a database that runs one statement much slower than the fleet's other databases. Past the 0.5 ordinary line,
-    /// because the fact is measured evidence of statement timing and not a convention check.</summary>
-    public const double SlowerDatabaseSeverity = 0.6;
+    /// <summary>
+    /// #12213: the extra statement time, in seconds per hour of the window, a flagged database must reach before <c>PG_SLOWER_DATABASE</c> exists or
+    /// scores: 36, one percent of the window's wall time. Extra time is <c>(mean - median mean) x calls</c>. measured: a read of a real fleet's stored
+    /// statement rollup, 2026-12-20: about 1 in 16 flagged servers had a database at or over it on a 4 hour window, and the median flagged server's
+    /// worst was under 1 second per hour, so the floor keeps a cost a person can notice and drops a cheap statement's noise. A fact under it scores 0
+    /// and carries threshold_lineage = 1.
+    /// </summary>
+    public const double SlowerDatabaseFloorSecondsPerHour = 36;
+
+    /// <summary>
+    /// #12213: the extra statement time, in seconds per hour, at which <c>PG_SLOWER_DATABASE</c> reaches severity 1.0: 3,600, one whole session's time
+    /// for every hour of the window. unmeasured: chosen, not measured, no fleet distribution places the top of the ramp. The ramp from the floor
+    /// (0.5) to here is <c>FactScorer.ApplyThresholdFormula</c>'s own.
+    /// </summary>
+    public const double SlowerDatabaseCeilingSecondsPerHour = 3_600;
 
     /// <summary>
     /// Layer-1 base severity for a <c>PG_BAD_ACTOR_*</c> fact since the 2026-09-20 ruling: the busy floor still
     /// gates admission (measured), and an admitted fact lands in the CONTEXT band — half to all of
     /// <see cref="BadActorContextBand"/>, linear in its share — with the share bars stamped as <c>share_band</c> context. Zero for anything under the
-    /// <c>pg_queries</c> source that is neither a bad-actor key nor <see cref="PgTargetFactKeys.SlowerDatabase"/> (which is graded flat, at <see cref="SlowerDatabaseSeverity"/>), for a fact with no share, and for an idle window.
+    /// <c>pg_queries</c> source that is neither a bad-actor key nor <see cref="PgTargetFactKeys.SlowerDatabase"/> (which is graded on its extra statement time per hour,
+    /// from <see cref="SlowerDatabaseFloorSecondsPerHour"/> to <see cref="SlowerDatabaseCeilingSecondsPerHour"/>, and is 0 under the floor or without the figure), for a fact with no share, and for an idle window.
     /// Stamps <c>threshold_lineage = 1</c> on a fact the measured floor zeroes and <c>0</c> on a fact the chosen
     /// band grades (see the class summary). The deviation grade lives on <c>ANOMALY_PG_BAD_ACTOR_SHARE</c>.
     /// </summary>
     private static partial double ScoreQueriesFact(Fact fact)
     {
-        /* #12050, presence-based: the fact exists only when the fleet read flags a database, so the severity is flat. */
+        /* #12213: the grade is the database's extra statement time per hour. Under the floor, or without the figure, the fact is 0. */
         if (fact.Key == PgTargetFactKeys.SlowerDatabase)
-            return fact.Value > 0 ? SlowerDatabaseSeverity : 0.0;
+        {
+            if (!fact.Metadata.TryGetValue(SlowerDatabaseFinding.ExtraSecondsPerHourKey, out var extra))
+                return 0.0;
+
+            /* measured: the floor decided (SlowerDatabaseFloorSecondsPerHour); an admitted fact is graded on a chosen ceiling and flagged by chosen bars, so 0. */
+            if (extra < SlowerDatabaseFloorSecondsPerHour)
+            {
+                fact.Metadata["threshold_lineage"] = 1;
+                return 0.0;
+            }
+
+            fact.Metadata["threshold_lineage"] = 0;
+            return FactScorer.ApplyThresholdFormula(extra, SlowerDatabaseFloorSecondsPerHour, SlowerDatabaseCeilingSecondsPerHour);
+        }
         if (!fact.Key.StartsWith(PgTargetFactKeys.BadActorKeyPrefix, StringComparison.Ordinal))
             return 0.0;
         if (!fact.Metadata.TryGetValue("share_of_window_time", out var share) || share <= 0)
