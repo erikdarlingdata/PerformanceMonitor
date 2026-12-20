@@ -149,7 +149,7 @@ class StubApi:
     def json(self, path):
         return self._get(path)
 
-    def raw(self, path):
+    def raw(self, path, limit=None):
         return self._get(path)
 
 
@@ -759,8 +759,10 @@ jobs_all = ["Job %05d" % i for i in range(MAX_LIST + 3)]
 r_jobs = tried(lambda: failing_run(list(reversed(jobs_all)), ""))
 check("caps: failed jobs over the list cap keep the first entries in sorted order and mark the record",
       tried(lambda: (r_jobs["failed_jobs"] == jobs_all[:MAX_LIST], r_jobs["truncated"])), (True, True))
+# A run with that many failed jobs reads only some of their logs and says so (#12257), so the cap itself is checked on the record's lists.
 check("caps: failed jobs at the cap are all kept and the record is not marked",
-      tried(lambda: (len(failing_run(jobs_all[:MAX_LIST], "")["failed_jobs"]), "truncated" in failing_run(jobs_all[:MAX_LIST], ""))), (MAX_LIST, False))
+      tried(lambda: (lambda r: (len(r["failed_jobs"]), "truncated" in r))(cr.bound_record({"failed_jobs": jobs_all[:MAX_LIST], "classes_ran": None}))),
+      (MAX_LIST, False))
 classes_all = ["C%05d.X" % i for i in range(MAX_LIST + 5)]
 c_over = tried(lambda: classes_line(reversed(classes_all)))
 check("caps: classes that ran over the list cap keep the first entries in sorted order and mark the line",
@@ -984,7 +986,8 @@ raw_w, w, said_w = written_or_error(r_wide)
 check("backstop: a record of capped names that is over the size limit in bytes is written under it, marked, with each list's first entries",
       tried(lambda: (len(r_wide["failed"]), len(r_wide["failed_jobs"]), "truncated" in r_wide, len(raw_w) <= MAX_LINE, w["truncated"],
                      prefix_kept(w["failed"], r_wide["failed"]), prefix_kept(w["failed_jobs"], r_wide["failed_jobs"]))),
-      (MAX_LIST, MAX_LIST, False, True, True, True, True))
+      # The record is marked before the size limit applies: of its MAX_LIST failed jobs only the first logs are read (#12257).
+      (MAX_LIST, MAX_LIST, True, True, True, True, True))
 c_wide = tried(lambda: classes_line(wide_names))
 raw_c, c_w, said_c = written_or_error(c_wide)
 check("backstop: a classes line of capped names over the size limit in bytes is written under it, marked, with the first classes",
@@ -1024,6 +1027,174 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
         written = f.read()
     check("backstop: a line of exactly the limit is written as it is",
           (n, len(written), written == (json.dumps(exact, separators=(",", ":")) + "\n").encode("utf-8"), out.getvalue()), (1, MAX_LINE, True, ""))
+
+# -- what a sweep reads and writes in total (#12257) ----------------------------------------------------------------------------------
+# A day file has a ceiling, the logs of only some of a run's failed jobs are read, and one log is read only to a byte limit. The limits are
+# read from the script with the documented values as the fallback, and a check that needs a small one sets it on the loaded module.
+MAX_LOGS = getattr(cr, "MAX_FAILED_LOGS_PER_RUN", 20)
+
+
+@contextlib.contextmanager
+def lowered(name, value):
+    """The script's constant `name` set to `value` inside the block and put back after it."""
+    had, old = hasattr(cr, name), getattr(cr, name, None)
+    setattr(cr, name, value)
+    try:
+        yield
+    finally:
+        if had:
+            setattr(cr, name, old)
+        else:
+            delattr(cr, name)
+
+
+def with_lists(i, names):
+    """A record of run `i` on the 9th whose three lists hold `names`."""
+    return dict(mk(i), failed=[{"class": n, "method": "m"} for n in names], failed_jobs=list(names), classes_ran=list(names))
+
+
+def line_size(rec):
+    return len(cr.record_line(rec).encode("utf-8"))
+
+
+def append_said(tmp, recs):
+    """(the lines append_lines wrote, what it printed)."""
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out):
+        n = cr.append_lines(tmp, recs)
+    return n, out.getvalue()
+
+
+def day_records(tmp):
+    with open(os.path.join(tmp, "runs", "2026-12-09.jsonl"), encoding="utf-8") as f:
+        return [json.loads(x) for x in f]
+
+
+# The ceiling is set so that the first record fits, the second (long lists) does not, and the third fits alone but not after the first two
+# are in the file or queued for it. The second keeps its null list null.
+rec_a, rec_e = with_lists(4801, ["A"]), with_lists(4805, ["E", "F"])
+rec_b = dict(with_lists(4802, ["B%03d" % i for i in range(40)]), classes_ran=None)
+empty_of = lambda r: dict(r, failed=[], failed_jobs=[], classes_ran=r["classes_ran"] and [], truncated=True)
+ceiling = line_size(rec_a) + line_size(empty_of(rec_b)) + line_size(rec_e) - 1
+with lowered("MAX_DAY_FILE_BYTES", ceiling):
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+        first = tried(lambda: append_said(tmp, [rec_a, rec_b]))
+        got_lines = tried(lambda: day_records(tmp))
+        check("day ceiling: a record that fits is written whole, one that would pass the ceiling has its lists emptied, a null list kept and truncated set, and its key lands",
+              tried(lambda: (first[0], got_lines == [rec_a, empty_of(rec_b)], ("run", 4802, 1) in cr.recorded_keys(tmp))), (2, True, True))
+        check("day ceiling: one line is printed and it names the run that was cut",
+              tried(lambda: (len(first[1].splitlines()), "4802" in first[1], "4801" in first[1])), (1, True, False))
+        # The file's size on disk counts: a record that fits an empty file is cut after the two above.
+        later = tried(lambda: append_said(tmp, [rec_e]))
+        check("day ceiling: the size of the file on disk counts", tried(lambda: (later[0], day_records(tmp)[-1] == empty_of(rec_e))), (1, True))
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+        queued = tried(lambda: append_said(tmp, [rec_a, rec_b, rec_e]))
+        check("day ceiling: the lines queued in the same call count", tried(lambda: (queued[0], day_records(tmp) == [rec_a, empty_of(rec_b), empty_of(rec_e)])), (3, True))
+with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+    whole = tried(lambda: append_said(tmp, [rec_a, rec_b, rec_e]))
+    check("day ceiling: with the ceiling at its value the same records are written whole and nothing is printed",
+          tried(lambda: (whole, day_records(tmp) == [rec_a, rec_b, rec_e])), ((3, ""), True))
+
+
+def logs_run(jobs):
+    """(the record, the log paths asked for) of a failed run whose failed jobs are the (id, name) pairs `jobs`, each with a log of its own."""
+    routes = {"repos/o/r/actions/runs/11/attempts/1/jobs": {"total_count": len(jobs), "jobs": [{"id": i, "name": n, "conclusion": "failure"} for i, n in jobs]}}
+    routes.update({"repos/o/r/actions/jobs/%d/logs" % i: log_of(["Ns.C%03d.M" % i]).encode() for i, _n in jobs})
+    stub = StubApi(routes)
+    rec = cr.attempt_record(stub, REPO, dict(RUN, pull_requests=[{"number": 1}]), 1, 1, {})
+    return rec, sorted(c for c in stub.calls if c.endswith("/logs"))
+
+
+def log_paths(ids):
+    return sorted("repos/o/r/actions/jobs/%d/logs" % i for i in ids)
+
+
+# Failed jobs are read in order of name, then id, and only the first MAX_LOGS of them. The ids run opposite to the names here.
+over_jobs = [(100 - i, "Job %02d" % i) for i in range(MAX_LOGS + 3)]
+read_ids = [100 - i for i in range(MAX_LOGS)]
+over = tried(lambda: logs_run(over_jobs))
+check("logs per run: a run with more failed jobs than the limit reads the logs of the first ones by name and lists every failed job",
+      tried(lambda: (over[1] == log_paths(read_ids), over[0]["failed_jobs"] == sorted(n for _i, n in over_jobs),
+                     sorted(f["class"] for f in over[0]["failed"]) == sorted("Ns.C%03d" % i for i in read_ids))), (True, True, True))
+check("logs per run: such a run says partial and is marked", tried(lambda: (over[0]["logs"], over[0]["truncated"])), ("partial", True))
+exact = tried(lambda: logs_run(over_jobs[:MAX_LOGS]))
+check("logs per run: a run with exactly the limit reads every log, says ok and is not marked",
+      tried(lambda: (len(exact[1]), exact[0]["logs"], "truncated" in exact[0])), (MAX_LOGS, "ok", False))
+tied = tried(lambda: logs_run([(i, "Same") for i in range(MAX_LOGS + 5, 0, -1)]))
+check("logs per run: jobs of one name are read in order of their ids",
+      tried(lambda: (tied[1] == log_paths(range(1, MAX_LOGS + 1)), tied[0]["failed_jobs"], tied[0]["logs"])), (True, ["Same"], "partial"))
+
+
+class LimitApi(StubApi):
+    """A stub whose raw honours `limit` as Api.raw does (at most limit + 1 bytes of a response) and keeps the limits it was asked for."""
+
+    def __init__(self, routes):
+        super().__init__(routes)
+        self.limits = []
+
+    def raw(self, path, limit=None):
+        self.limits.append(limit)
+        data = super().raw(path)
+        return data if limit is None or data is None else data[:limit + 1]
+
+
+def limited_run(text):
+    """(the record, the limits asked for) of a failed run whose one failed job has the log `text`."""
+    stub = LimitApi({"repos/o/r/actions/runs/11/attempts/1/jobs": {"total_count": 1, "jobs": [{"id": 1, "name": "Job", "conclusion": "failure"}]},
+                     "repos/o/r/actions/jobs/1/logs": text.encode()})
+    return cr.attempt_record(stub, REPO, dict(RUN, pull_requests=[{"number": 1}]), 1, 1, {}), stub.limits
+
+
+# A log over the byte limit is kept to its last whole line inside the limit: the result line before the limit is recorded, the one that
+# crosses it and the one after it are not.
+LIMIT = 3000
+before_line = STAMP + "    A.B.Before [FAIL]\n"
+over_log = (before_line + "p\n" * ((LIMIT - 10 - len(before_line)) // 2) + STAMP + "    Straddle.Tests.Case [FAIL]\n" + STAMP + "    C.D.After [FAIL]\n")
+need = LIMIT - len(before_line)
+exact_log = before_line + "p\n" * (need // 2) + "p" * (need % 2)
+with lowered("MAX_LOG_BYTES", LIMIT):
+    cut_run = tried(lambda: limited_run(over_log))
+    check("log limit: a log over the limit is read to its last whole line, the record is partial and marked, and the limit is asked for",
+          tried(lambda: (names_of(cut_run[0]), cut_run[0]["logs"], cut_run[0]["truncated"], cut_run[1])), ([("A.B", "Before")], "partial", True, [LIMIT]))
+    exact_run = tried(lambda: limited_run(exact_log))
+    check("log limit: a log of exactly the limit is read whole",
+          tried(lambda: (len(exact_log), names_of(exact_run[0]), exact_run[0]["logs"], "truncated" in exact_run[0], exact_run[1])),
+          (LIMIT, [("A.B", "Before")], "ok", False, [LIMIT]))
+    one_run = tried(lambda: limited_run(exact_log + "q"))
+    check("log limit: a log one byte over the limit is cut",
+          tried(lambda: (names_of(one_run[0]), one_run[0]["logs"], one_run[0]["truncated"])), ([("A.B", "Before")], "partial", True))
+
+# The classes of one run are bounded between its artifacts: the set handed on holds at most MAX_LIST + 1 names, and the record is what the
+# whole sorted list gives. The artifacts interleave the names, and two names over the length cap are one name once cut.
+classes_total = 2 * MAX_LIST + 600
+long_names = ["A" * (MAX_NAME + 50), "A" * (MAX_NAME + 80)]
+parts = [["C%05d.X" % i for i in range(k, classes_total, 3)] + ([long_names[k - 1]] if k else []) for k in range(3)]
+
+
+def classes_over(names_by_artifact):
+    arts = [{"id": 80 + i, "name": "ci-test-results-%d" % i, "size_in_bytes": 10, "expired": False} for i in range(len(names_by_artifact))]
+    routes = {"repos/o/r/actions/runs/11/artifacts": {"artifacts": arts}}
+    for i, names in enumerate(names_by_artifact):
+        xml = "<assemblies><assembly><collection>" + "".join('<test result="Pass" type="%s" />' % n for n in names) + "</collection></assembly></assemblies>"
+        routes["repos/o/r/actions/artifacts/%d/zip" % (80 + i)] = make_zip({"a-timing.xml": xml})
+    return cr.classes_record(StubApi(routes), REPO, dict(RUN, run_attempt=1))
+
+
+handed, real_b = [], cr.bound_record
+cr.bound_record = lambda rec, *a, **k: (handed.append(len(rec["classes_ran"])), real_b(rec, *a, **k))[1]
+try:
+    c_run = tried(lambda: classes_over(parts))
+finally:
+    cr.bound_record = real_b
+c_want = real_b({"kind": "classes", "run_id": 11, "attempt": 1, "created_at": RUN["created_at"], "classes_ran": sorted(n for p in parts for n in p), "skipped_artifacts": 0})
+check("class names: a run whose artifacts hold more names than the limit has the record the whole sorted list gives, marked, and no more than the limit + 1 reach bound_record",
+      tried(lambda: (c_run == c_want, len(c_run["classes_ran"]), c_run["classes_ran"] == sorted(c_run["classes_ran"]), c_run["truncated"], handed[0] <= MAX_LIST + 1)),
+      (True, MAX_LIST, True, True, True))
+
+# A run with no head repository is recorded as a fork.
+no_repo = {k: v for k, v in ok_run.items() if k != "head_repository"}
+check("record: a run with no head repository is recorded as a fork",
+      tried(lambda: tuple(cr.attempt_record(StubApi({}), REPO, r, 1, 1, {})["fork"] for r in (no_repo, dict(ok_run, head_repository=None)))), (True, True))
 
 # publish stages the files the sweep wrote and README.md, not the whole runs/ folder: an untracked file there stays out of the commit.
 with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
@@ -1124,12 +1295,13 @@ def runs_page(runs, path, cap=cr.MAX_QUERY_RESULTS):
     return body
 
 
-def sweep(tmp, name, rate_answers, runs=None, days=2, budget=500, fail_path=None, rc=None, seed=None, read_back=True):
+def sweep(tmp, name, rate_answers, runs=None, days=2, budget=500, fail_path=None, rc=None, seed=None, read_back=True, on_call=None):
     """One `record` sweep, with a stubbed `gh`, over `runs` (default: 30 failed runs on the 8th, one jobs call each). rate_answers: the
     rate_limit reads' replies in order (a (remaining, limit) pair, or None for a read that fails), the last one repeating. A call whose
     path contains `fail_path` fails every time with an HTTP 500. `rc`, a list, gets the sweep's exit code. Returns (run ids on the
     branch, the non-rate_limit calls, the rate_limit reads). `seed(remote, work_dir)` puts files on the remote's branch before the sweep, and
-    `read_back=False` leaves the branch unread afterwards (None for the ids), for a branch that holds lines the checks do not parse."""
+    `read_back=False` leaves the branch unread afterwards (None for the ids), for a branch that holds lines the checks do not parse.
+    `on_call(path)` is called before each call other than a rate_limit read is answered."""
     remote = os.path.join(tmp, name + ".git")
     sh("git", "init", "-q", "--bare", remote)
     if seed:
@@ -1151,6 +1323,8 @@ def sweep(tmp, name, rate_answers, runs=None, days=2, budget=500, fail_path=None
             body = {"resources": {"core": {"remaining": ans[0], "limit": ans[1]}}}
             return subprocess.CompletedProcess(args, 0, json.dumps(body).encode(), b"")
         api_calls.append(path)
+        if on_call:
+            on_call(path)
         if fail_path and fail_path in path:
             return subprocess.CompletedProcess(args, 1, b"", b"HTTP 500: Server Error")
         if "workflows/pr.yml/runs" in path:
@@ -1218,6 +1392,37 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
     rc = []
     ids, calls, reads = sweep(tmp, "broken", [(900, 1000)], fail_path="runs/20/attempts", rc=rc)
     check("error: a failing call still publishes the runs recorded before it, and the sweep exits 1", (ids, rc), (list(range(1, 20)), [1]))
+
+    # The attempt records are on the branch before the classes pass makes its first call, and the totals count both publishes (#12257).
+    at_classes = []
+
+    def when_classes_start(path):
+        if "/artifacts" in path and not at_classes:
+            at_classes.append(tried(lambda: sorted(x["run_id"] for x in remote_all_lines(os.path.join(tmp, "order.git")))))
+
+    out, rc = io.StringIO(), []
+    with contextlib.redirect_stdout(out):
+        got = tried(lambda: sweep(tmp, "order", [(900, 1000)], rc=rc, on_call=when_classes_start))
+    check("publish order: the attempt records are on the branch before the classes pass starts, and the totals count both publishes",
+          tried(lambda: (at_classes, "wrote 60 lines" in out.getvalue(), got[0], rc)), ([list(range(1, 31))], True, list(range(1, 31)), [0]))
+
+    # A first publish that fails is handled like any failing call: the job fails, the classes pass is skipped, and the last publish sends the records.
+    real_publish, fails = cr.publish, []
+
+    def publish_fails_once(*a, **k):
+        if not fails:
+            fails.append(1)
+            raise RuntimeError("push to ci-data failed 5 times: stub")
+        return real_publish(*a, **k)
+
+    cr.publish, out, rc = publish_fails_once, io.StringIO(), []
+    try:
+        with contextlib.redirect_stdout(out):
+            got = tried(lambda: sweep(tmp, "firstfails", [(900, 1000)], rc=rc))
+    finally:
+        cr.publish = real_publish
+    check("publish order: a first publish that fails still ends with every attempt record on the branch, no classes pass, and the sweep exits 1",
+          tried(lambda: (got[0], [c for c in got[1] if "/artifacts" in c], rc, "wrote 30 lines" in out.getvalue())), (list(range(1, 31)), [], [1], True))
 
 # -- a sweep reads and downloads only what its window can touch (#12235) -------------------------------------------------------------------
 # The window of a sweep with `days` 2 on 2026-12-09 is the 7th to the 9th (and the day before it for the keys). A run is recorded in the
@@ -1342,7 +1547,8 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
           ([0], {"2026-12-08.jsonl": [5], "2026-12-09.jsonl": [6]}))
     check("old files: the working tree holds README.md and the window's files only", tree_files(work),
           ["README.md", "runs/2026-12-08.jsonl", "runs/2026-12-09.jsonl", "runs/2026-12.jsonl"])
-    after, before = tree_blobs(remote, "ci-data"), tree_blobs(remote, "ci-data~1")
+    # The sweep publishes twice (its attempt records, then its classes lines): the files are compared with the seed commit's.
+    after, before = tree_blobs(remote, "ci-data"), tree_blobs(remote, "ci-data^{/Seed}")
     check("old files: the pushed commit's tree lists every old file with its blob unchanged",
           ({p: after.get(p) for p in before if "2026-12" not in p}, len([p for p in before if "2026-12" not in p])),
           ({p: b for p, b in before.items() if "2026-12" not in p}, len(old)))
@@ -1433,7 +1639,7 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
         remote = os.path.join(tmp, "linkreadme.git")
         entry = sh("git", "-C", remote, "ls-tree", "ci-data", "README.md")
         check("README: a README.md that is a link is left a link and the sweep still records",
-              (rc, run_ids(remote, ["2026-12-08.jsonl"]), entry == sh("git", "-C", remote, "ls-tree", "ci-data~1", "README.md"), entry.startswith("120000"),
+              (rc, run_ids(remote, ["2026-12-08.jsonl"]), entry == sh("git", "-C", remote, "ls-tree", "ci-data^{/Seed}", "README.md"), entry.startswith("120000"),
                os.path.islink(os.path.join(tmp, "linkreadme-w", "README.md"))),
               ([0], {"2026-12-08.jsonl": [6]}, True, True, True))
 
@@ -1480,6 +1686,41 @@ for knows_flag, label in ((True, "a gh that refuses escape sequences"), (False, 
     flagged = ["--allow-escape-sequences" in a for a in seen]
     check("escapes: %s reads both logs" % label, (first, second), (b"\x1b[36mlog\x1b[0m", b"\x1b[36mlog\x1b[0m"))
     check("escapes: %s, the calls made" % label, flagged, [True, True] if knows_flag else [True, False, False])
+
+# With a limit, Api.raw holds at most limit + 1 bytes of the response and stops the process once that many came back (#12257). `gh` is a
+# Python child that writes what each case needs, and the arguments the script gives gh are the child's argv.
+def child_raw(body, limit):
+    """What Api.raw(path, limit) gives, or raises, against a child process that runs `body`."""
+    prog = "import sys\n" + body + "\n"
+    real_popen, real_sleep = subprocess.Popen, cr.time.sleep
+    subprocess.Popen = lambda args, **kw: real_popen([sys.executable, "-I", "-c", prog] + list(args)[1:], **kw)
+    cr.time.sleep = lambda s: None
+    try:
+        child_api = cr.Api(10)
+        child_api.check_reserve = lambda: None
+        try:
+            return child_api.raw("repos/o/r/actions/jobs/1/logs", limit=limit)
+        except Exception as e:
+            return e
+    finally:
+        subprocess.Popen = real_popen
+        cr.time.sleep = real_sleep
+
+
+over_out = child_raw("sys.stdout.buffer.write(b'x' * 300000)\nsys.stdout.buffer.flush()", 1000)
+at_limit_out = child_raw("sys.stdout.buffer.write(b'y' * 1000)", 1000)
+short_out = child_raw("sys.stdout.buffer.write(b'z' * 10)", 1000)
+check("api limit: a response over the limit comes back as limit + 1 bytes, one at the limit or under it comes back whole",
+      (over_out == b"x" * 1001, at_limit_out == b"y" * 1000, short_out == b"z" * 10), (True, True, True))
+not_found = child_raw("sys.stderr.write('HTTP 404: Not Found')\nsys.exit(1)", 1000)
+rate_limited = child_raw("sys.stderr.write('HTTP 403: API rate limit exceeded')\nsys.exit(1)", 1000)
+keeps_failing = child_raw("sys.stderr.write('first line\\n\\n  second   line\\nthird line')\nsys.exit(1)", 1000)
+check("api limit: a 404 answers None, a rate limit answers OutOfBudget and a call that keeps failing raises with its error text on one line",
+      (not_found is None, isinstance(rate_limited, cr.OutOfBudget), isinstance(keeps_failing, RuntimeError) and "\n" not in str(keeps_failing)
+       and "first line second line third line" in str(keeps_failing)), (True, True, True))
+unknown_flag = child_raw("if '--allow-escape-sequences' in sys.argv:\n    sys.stderr.write('unknown flag: --allow-escape-sequences')\n    sys.exit(1)\n"
+                         "sys.stdout.buffer.write(b'log')", 1000)
+check("api limit: a gh without the escape sequence flag is called again without it", unknown_flag, b"log")
 
 if failures:
     print(f"{len(failures)} check(s) failed:")

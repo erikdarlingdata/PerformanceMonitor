@@ -20,8 +20,8 @@ a call that keeps failing, and publishes what it has, and the next sweep starts 
 
 A line holds: run_id, attempt, workflow, event, branch, head_sha, pr (the pull request number, or null), fork, conclusion, created_at,
 finished_at, failed_jobs (the names of the jobs that ended in failure), failed (each failed test's class and method, from the `[FAIL]`
-lines of those jobs' logs) and logs ("ok", "expired" when no failed job's log could be read, "partial" when some could and some had
-expired, or "none" when no job failed).
+lines of those jobs' logs) and logs ("ok" when every failed job's log was read whole, "expired" when every failed job's log had expired,
+"partial" otherwise: some failed job's log expired, was not read, or was read only to its first bytes, or "none" when no job failed).
 
 Reading a run's xunit XML costs one list call and up to about 20 downloads, so it is a second pass that runs only on the calls left after
 every run is recorded, newest runs first (the artifacts expire after 7 days). Its result is a separate line for the same run and attempt,
@@ -45,19 +45,23 @@ Limits a reader should know:
 
 What it reads is data and never code: the run's metadata, its jobs, the failed jobs' log text (read line by line) and the xunit XML
 inside the run's result artifacts (matched with a regex, size-capped, never handed to an XML parser, and never extracted to disk).
-What one run can add to a sweep is bounded: see MAX_LOG_LINE_CHARS, MAX_TAG_CHARS, MAX_LIST_ENTRIES, MAX_NAME_CHARS and MAX_LINE_BYTES.
-A record where a cap applied, an over-long tag or a log line that ends in `[FAIL]` was not read, or the size limit cut a list has
-`"truncated": true`, and its lists are then the first entries of the full list (a name is capped in characters and the limit is in
-bytes, so a list can be shorter than its cap).
+What one run can add to a sweep is bounded: see MAX_LOG_LINE_CHARS, MAX_TAG_CHARS, MAX_LIST_ENTRIES, MAX_NAME_CHARS and MAX_LINE_BYTES,
+and what a sweep reads and writes in total: MAX_FAILED_LOGS_PER_RUN, MAX_LOG_BYTES and MAX_DAY_FILE_BYTES (#12257).
+A record where a cap applied, an over-long tag or a log line that ends in `[FAIL]` was not read, a failed job's log was left unread or
+cut, or the size limit cut a list has `"truncated": true`, and its lists are then the first entries of the full list (a name is capped in
+characters and the limit is in bytes, so a list can be shorter than its cap). A record written when its day file is full has its lists
+empty.
 It writes only to `ci-data`. The caller checks out no pull request code."""
 import argparse
 import base64
+import heapq
 import io
 import json
 import os
 import re
 import subprocess
 import sys
+import tempfile
 import time
 import warnings
 import zipfile
@@ -93,6 +97,11 @@ MAX_TAG_CHARS = 4000
 MAX_LIST_ENTRIES = 2000
 MAX_NAME_CHARS = 200
 MAX_LINE_BYTES = 1000000
+# What a sweep reads and writes in total (#12257): the failed jobs of one run whose logs are read, the bytes read of one log, and the
+# bytes of a day file (a record that would take its file past it is written with its lists emptied).
+MAX_FAILED_LOGS_PER_RUN = 20
+MAX_LOG_BYTES = 8 * 1024 * 1024
+MAX_DAY_FILE_BYTES = 50 * 1024 * 1024
 
 _ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 # A job log line is `<UTC time stamp> <text>`, and the shard scripts add a `[darling 6-main] ` tag in front of the runner's own line. That
@@ -146,17 +155,18 @@ def failed_tests_of_log(text, dropped=None):
 def classes_of_xunit(text, dropped=None):
     """The classes with a test that passed or failed in one xunit XML file's text (a skipped or not-run test did not run). The number
     of `<test` tags that are not read (over MAX_TAG_CHARS) is added to the list `dropped` when one is given."""
-    out = set()
-    tags = _TEST_TAG.findall(text)
-    if dropped is not None:
-        unread = sum(1 for _ in _TEST_START.finditer(text)) - len(tags)
-        if unread > 0:
-            dropped.append(unread)
-    for tag in tags:
+    out, read = set(), 0
+    for m in _TEST_TAG.finditer(text):
+        read += 1
+        tag = m.group(0)
         r = _ATTR_RESULT.search(tag)
         t = _ATTR_TYPE.search(tag)
         if r and t and r.group(1) in ("Pass", "Fail") and t.group(1):
             out.add(t.group(1))
+    if dropped is not None:
+        unread = sum(1 for _ in _TEST_START.finditer(text)) - read
+        if unread > 0:
+            dropped.append(unread)
     return out
 
 
@@ -225,17 +235,35 @@ class Api:
         if remaining < reserve:
             raise OutOfBudget("%d REST calls are left of %d, and %d are kept for the other workflows" % (remaining, limit, reserve))
 
-    def raw(self, path):
+    def _gh(self, path, limit):
+        """(exit code, stdout, stderr) of one `gh api` call. With a `limit` no more than limit + 1 bytes of the response are held: when
+        that many come back the process is stopped, which is not an error, and the caller sees the extra byte (#12257)."""
+        cmd = ["gh", "api", path] + self.flags
+        if limit is None:
+            p = subprocess.run(cmd, capture_output=True)
+            return p.returncode, p.stdout, p.stderr
+        with tempfile.TemporaryFile() as err, subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=err) as p:
+            data = p.stdout.read(limit + 1)
+            if len(data) > limit:
+                p.kill()
+                p.wait()
+                return 0, data, b""
+            code = p.wait()
+            err.seek(0)
+            return code, data, err.read(1 << 20)
+
+    def raw(self, path, limit=None):
+        """The response bytes of `gh api path`, or None for a 404 or 410. With a `limit` the response is read to limit + 1 bytes."""
         if self.calls >= self.budget:
             raise OutOfBudget("the call budget is spent")
         if self.calls % RATE_CHECK_EVERY == 0:
             self.check_reserve()
         self.calls += 1
         for attempt in range(3):
-            p = subprocess.run(["gh", "api", path] + self.flags, capture_output=True)
-            if p.returncode == 0:
-                return p.stdout
-            err = p.stderr.decode("utf-8", "replace")
+            code, out, err = self._gh(path, limit)
+            if code == 0:
+                return out
+            err = err.decode("utf-8", "replace")
             if self.flags and "unknown flag: --allow-escape-sequences" in err:
                 self.flags = []
                 continue
@@ -341,8 +369,11 @@ def append_lines(data_dir, recs, allowed=None, wrote=None):
     The records already on the branch are looked up in the files of the days the records span (#12235). A record whose created_at
     does not start with a date, whose day file is a link or not a regular file, or whose line is over MAX_LINE_BYTES with its lists
     empty (see record_line, which cuts the lists first) raises before anything is written. When `allowed` (file names) is given, a
-    record whose day file is not among them is left out with a printed line, for a later sweep. Returns how many were written, and adds
-    the paths of the files written (relative to data_dir) to the list `wrote` when one is given."""
+    record whose day file is not among them is left out with a printed line, for a later sweep. A record whose line would take its day
+    file (its size on disk plus the lines queued for it) over MAX_DAY_FILE_BYTES is written with `failed`, `failed_jobs` and
+    `classes_ran` emptied (a null list stays null) and "truncated": true, so its key still lands, and a printed line names the run
+    (#12257): a record with its lists empty is small because its names are capped. Returns how many were written, and adds the paths
+    of the files written (relative to data_dir) to the list `wrote` when one is given."""
     days = [record_day(rec) for rec in recs]
     names = [day.strftime("%Y-%m-%d") + ".jsonl" for day in days]
     inside = []
@@ -354,7 +385,7 @@ def append_lines(data_dir, recs, allowed=None, wrote=None):
     if not inside:
         return 0
     have = recorded_keys(data_dir, min(day for _, day, _ in inside), max(day for _, day, _ in inside))
-    todo = []
+    todo, sizes = [], {}
     for rec, _day, name in inside:
         if run_key(rec) in have:
             continue
@@ -362,7 +393,19 @@ def append_lines(data_dir, recs, allowed=None, wrote=None):
         fp = os.path.join(data_dir, "runs", name)
         if os.path.lexists(fp) and (os.path.islink(fp) or not os.path.isfile(fp)):
             raise RuntimeError("%s is not a regular file" % fp)
-        todo.append((fp, name, record_line(rec)))
+        line = record_line(rec)
+        size = sizes.get(fp)
+        if size is None:
+            size = os.path.getsize(fp) if os.path.lexists(fp) else 0
+        if size + len(line.encode("utf-8")) > MAX_DAY_FILE_BYTES:
+            small = dict(rec, truncated=True)
+            for key in ("failed", "failed_jobs", "classes_ran"):
+                if small.get(key):
+                    small[key] = []
+            line = record_line(small)
+            print("run %s is written with its lists emptied, its day file would pass %d bytes" % (rec.get("run_id"), MAX_DAY_FILE_BYTES))
+        sizes[fp] = size + len(line.encode("utf-8"))
+        todo.append((fp, name, line))
     for fp, _name, line in todo:
         os.makedirs(os.path.dirname(fp), exist_ok=True)
         with open(fp, "a", encoding="utf-8", newline="\n") as f:
@@ -401,8 +444,10 @@ file would pass GitHub's 100 MB file limit, #12232): those files are only read n
 day files. Read it with `git fetch origin ci-data` and `git show origin/ci-data:runs/<file>`, or
 `python .github/scripts/ci-record.py read --month <YYYY-MM>`, which prints every file of the month. Fields are described in
 `.github/scripts/ci-record.py`. A line with `"truncated": true` had a name cut to its first characters, an over-long tag or an over-long
-log line that ends in `[FAIL]` left unread, or a list cut: its lists hold the first entries of the full list, and a list can be shorter
-than the cap of 2000 entries when the size limit cut it. This branch holds data only and is written by CI alone.
+log line that ends in `[FAIL]` left unread, a failed job's log left unread or read only to its first bytes, or a list cut: its lists hold
+the first entries of the full list (empty when the day file was full), and a list can be shorter than the cap of 2000 entries when the
+size limit cut it. A line with `"logs": "partial"` has some failed job's log that expired, was not read, or was read only to its first
+bytes. This branch holds data only and is written by CI alone.
 """
 
 
@@ -533,11 +578,11 @@ def bound_record(rec, unread=False):
 def attempt_record(api, repo, run, attempt, latest, pr_cache):
     """One run attempt's line. `run` is the run's metadata for that attempt."""
     rid = run["id"]
-    dropped = []
+    dropped, short = [], False
     rec = {
         "run_id": rid, "attempt": attempt, "workflow": run.get("name"), "event": run.get("event"),
         "branch": run.get("head_branch"), "head_sha": run.get("head_sha"), "pr": None,
-        "fork": bool(run.get("head_repository")) and run["head_repository"].get("full_name") != repo,
+        "fork": not run.get("head_repository") or run["head_repository"].get("full_name") != repo,
         "conclusion": run.get("conclusion"), "created_at": run["created_at"], "finished_at": run.get("updated_at"),
         "failed_jobs": [], "failed": [], "logs": "none",
     }
@@ -561,20 +606,27 @@ def attempt_record(api, repo, run, attempt, latest, pr_cache):
             if len(jobs) >= got.get("total_count", 0):
                 break
             page += 1
-        bad = [j for j in jobs if j.get("conclusion") == "failure"]
+        bad = sorted((j for j in jobs if j.get("conclusion") == "failure"), key=lambda j: (j["name"], j["id"]))
         rec["failed_jobs"] = sorted({j["name"] for j in bad})
+        short = len(bad) > MAX_FAILED_LOGS_PER_RUN
         if bad:
-            tests, expired = set(), 0
-            for j in bad:
-                text = api.raw("repos/%s/actions/jobs/%d/logs" % (repo, j["id"]))
+            tests, expired, whole = set(), 0, 0
+            # The logs of the first MAX_FAILED_LOGS_PER_RUN failed jobs are read, each to its first MAX_LOG_BYTES bytes (#12257).
+            for j in bad[:MAX_FAILED_LOGS_PER_RUN]:
+                text = api.raw("repos/%s/actions/jobs/%d/logs" % (repo, j["id"]), limit=MAX_LOG_BYTES)
                 if text is None:
                     expired += 1
+                    continue
+                if len(text) > MAX_LOG_BYTES:
+                    text = text[:text.rfind(b"\n", 0, MAX_LOG_BYTES) + 1]
+                    short = True
                 else:
-                    tests |= set(failed_tests_of_log(text.decode("utf-8", "replace"), dropped))
+                    whole += 1
+                tests |= set(failed_tests_of_log(text.decode("utf-8", "replace"), dropped))
             rec["failed"] = [{"class": c, "method": m} for c, m in sorted(tests)]
-            # `partial`: some failed job's log expired, so `failed` may lack tests that failed in it.
-            rec["logs"] = "ok" if not expired else "expired" if expired == len(bad) else "partial"
-    return bound_record(rec, bool(dropped))
+            # `partial`: some failed job's log expired, was not read or was cut, so `failed` may lack tests that failed in it.
+            rec["logs"] = "expired" if expired == len(bad) else "ok" if whole == len(bad) else "partial"
+    return bound_record(rec, bool(dropped) or short)
 
 
 def classes_record(api, repo, run):
@@ -589,7 +641,7 @@ def classes_record(api, repo, run):
     skipped = len(named) - len(want)
     if len(want) > api.left():
         return None
-    classes, read, dropped = set(), False, []
+    classes, read, dropped, cut = set(), False, [], False
     for a in want:
         data = api.raw("repos/%s/actions/artifacts/%d/zip" % (repo, a["id"]))
         try:
@@ -606,9 +658,15 @@ def classes_record(api, repo, run):
         if got is not None:
             classes |= got
             read = True
+            # The set stays bounded between artifacts: names are cut and only the smallest MAX_LIST_ENTRIES + 1 are kept (#12257).
+            if any(len(n) > MAX_NAME_CHARS for n in classes):
+                classes = {n[:MAX_NAME_CHARS] for n in classes}
+                cut = True
+            if len(classes) > MAX_LIST_ENTRIES + 1:
+                classes = set(heapq.nsmallest(MAX_LIST_ENTRIES + 1, classes))
     # [] is XML read with no passed or failed test in it (all skipped), null is no XML read at all.
     return bound_record({"kind": "classes", "run_id": run["id"], "attempt": attempt, "created_at": run["created_at"],
-                         "classes_ran": sorted(classes) if read else None, "skipped_artifacts": skipped}, bool(dropped))
+                         "classes_ran": sorted(classes) if read else None, "skipped_artifacts": skipped}, bool(dropped) or cut)
 
 
 def _stamp(t):
@@ -673,7 +731,7 @@ def cmd_record(args):
     have = recorded_keys(args.data_dir, *window)
     since = first_day.strftime("%Y-%m-%d")
     recs, pr_cache = [], {}
-    failed = None
+    failed, sent, wrote = None, 0, 0
     try:
         runs = list_runs(api, args.repo, first_day, today)
         todo = candidates(runs, have)
@@ -685,6 +743,11 @@ def cmd_record(args):
                 if run is None or run.get("status") != "completed":
                     continue
             recs.append(attempt_record(api, args.repo, run, attempt, latest, pr_cache))
+        if recs and not args.dry_run:
+            # The attempt records land before the slower classes pass (#12257). A publish that fails leaves `sent` alone, so the last
+            # publish sends them with the rest.
+            wrote += publish(args.data_dir, remote, recs, window=window)
+            sent = len(recs)
         # The classes pass: what is left of the budget, newest runs first. A run is not skipped for its age: most artifacts expire after
         # 7 days, but `darling-pg-failure-N` sets no retention-days, so an older run can still hold one. classes_record skips each
         # artifact by its own `expired` flag, and a run whose artifacts have all expired costs one list call.
@@ -708,8 +771,10 @@ def cmd_record(args):
         for r in recs[:12]:
             print(json.dumps(r, separators=(",", ":"))[:300])
         return 1 if failed else 0
+    if recs[sent:]:
+        wrote += publish(args.data_dir, remote, recs[sent:], window=window)
     if recs:
-        print("wrote %d lines" % publish(args.data_dir, remote, recs, window=window))
+        print("wrote %d lines" % wrote)
     return 1 if failed else 0
 
 
