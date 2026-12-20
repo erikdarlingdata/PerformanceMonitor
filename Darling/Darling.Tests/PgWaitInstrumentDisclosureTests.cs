@@ -51,7 +51,7 @@ public sealed class PgWaitInstrumentDisclosureTests
         Assert.Equal("service_sampled", root.GetProperty("instrument").GetString());
         Assert.Equal(PgWaitInstrument.ServiceSampledCaveat, root.GetProperty("instrument_note").GetString());
         Assert.Contains("FLOOR", root.GetProperty("instrument_note").GetString(), StringComparison.Ordinal);
-        Assert.Contains("distinct backends seen in the LAST window", root.GetProperty("note").GetString(), StringComparison.Ordinal);
+        Assert.Contains("peak in one capture of the window", root.GetProperty("note").GetString(), StringComparison.Ordinal);
         Assert.Equal(T0, root.GetProperty("instrument_recorded_at").GetDateTime().ToUniversalTime());
 
         /* #3645 review: the tally is persisted collector state, reloaded every cycle, so a SERVICE restart does
@@ -71,7 +71,7 @@ public sealed class PgWaitInstrumentDisclosureTests
         Assert.Equal("extension_sampled", root.GetProperty("instrument").GetString());
         Assert.Contains("10 ms", root.GetProperty("instrument_note").GetString(), StringComparison.Ordinal);
         Assert.DoesNotContain("FLOOR", root.GetProperty("instrument_note").GetString(), StringComparison.Ordinal);
-        Assert.DoesNotContain("LAST window", root.GetProperty("note").GetString(), StringComparison.Ordinal);
+        Assert.DoesNotContain("peak in one capture of the window", root.GetProperty("note").GetString(), StringComparison.Ordinal);
     }
 
     /// <summary>A store written before the arm existed, or a token a future arm introduces, reads as unknown

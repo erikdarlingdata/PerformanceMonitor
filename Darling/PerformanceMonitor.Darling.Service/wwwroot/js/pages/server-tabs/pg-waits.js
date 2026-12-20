@@ -67,7 +67,7 @@ export function pgWaitSamplingBackendsNote(data) {
     return "Backends Seen is the number of distinct backends pg_wait_sampling has recorded for that wait since its profile last started, a running total that only rises until a restart or a reset. It is not how many were waiting in this window or at once.";
   }
   if (data.instrument === "service_sampled") {
-    return "Backends Seen is the number of distinct backends this service saw in that wait during its last sampling window, not a total since the service started.";
+    return "Backends Seen is the peak in one capture of the window: the most distinct backends any one capture of this service saw in that wait, not a total since the service started.";
   }
   return null;
 }
@@ -79,7 +79,7 @@ export const PG_WAIT_SAMPLING_COLUMNS = [
   { key: "samples", label: "Samples", format: "int" },
   { key: "estimated_wait_ms", label: "Est. Wait", format: "ms" },
   /* #7428: not a count of backends waiting. On the extension it is the distinct backends the profile has recorded for the wait since it
-     started, so it only rises until a reset, and on the service sampler it is the backends seen in the last window. Hence "Seen", and the
+     started, so it only rises until a reset, and on the service sampler it is the peak in one capture of the window (#12245). Hence "Seen", and the
      note above the grid (pgWaitSamplingBackendsNote) says which. */
   { key: "backends", label: "Backends Seen", format: "int" },
   { key: "pct_of_samples", label: "% of Samples", format: "num1" },
