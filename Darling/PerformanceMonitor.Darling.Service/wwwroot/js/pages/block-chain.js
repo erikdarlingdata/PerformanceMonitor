@@ -89,7 +89,7 @@ function pgNodeFields(n) {
   const lock = n.lock || {};
   if (lock.status === "not_captured") fields.push(["Lock", "not captured"]);
   else if (lock.status) {
-    const held = [lock.type, lock.mode, lock.relation].filter((v) => v).join(" ");
+    const held = [lock.type, lock.mode, lock.relation || (lock.relation_oid != null ? "oid " + lock.relation_oid : null)].filter((v) => v).join(" ");
     fields.push(["Lock", held ? lock.status + ": " + held : lock.status]);
   }
   if (n.backend_id) fields.push(["Backend id", n.backend_id]);

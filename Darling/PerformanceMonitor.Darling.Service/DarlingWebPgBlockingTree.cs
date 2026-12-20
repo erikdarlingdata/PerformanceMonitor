@@ -28,8 +28,13 @@ internal static class DarlingWebPgBlockingTree
     /// <summary>The longest statement a node carries; a longer one is cut and flagged, as the other blocking reads do.</summary>
     public const int SqlTextLength = DarlingMcpBlockingTools.WebSqlTextPreviewLength;
 
-    /// <summary><c>lock.status</c> of every node until the collector stores the waiter's lock (#12276 part 2).</summary>
+    /// <summary><c>lock.status</c> of a node with no stored lock: a row from before V391, or a waiter that had no ungranted lock row when the
+    /// collector read. A node that is only a blocker has none either, because only the blocked side of a pair carries one.</summary>
     public const string LockNotCaptured = "not_captured";
+
+    /// <summary><c>lock.status</c> of a node whose waited-for lock the collector stored. There is no <c>released</c> status: a stored row
+    /// holds the lock as it was at the capture and nothing later, so a lock that is gone cannot be told from one that is still there.</summary>
+    public const string LockCaptured = "captured";
 
     public static async Task<string> GetPgBlockingTree(
         NpgsqlDataSource postgres, string? serverName, string capturedAt, CancellationToken cancellationToken)
@@ -99,13 +104,7 @@ internal static class DarlingWebPgBlockingTree
             ["xact_age_ms"] = n.XactAgeMs,
             ["wait_event"] = Text(n.WaitEvent),
             ["wait_age_ms"] = n.WaitAgeMs,
-            ["lock"] = new JsonObject
-            {
-                ["status"] = LockNotCaptured,
-                ["type"] = null,
-                ["mode"] = null,
-                ["relation"] = null,
-            },
+            ["lock"] = Lock(n.Lock),
             ["children"] = children,
         };
 
@@ -119,6 +118,27 @@ internal static class DarlingWebPgBlockingTree
 
         return node;
     }
+
+    /// <summary><c>relation</c> is the name, null when the lock had none or lay in another database than the collector's, and
+    /// <c>relation_oid</c> is the oid whenever one was stored.</summary>
+    internal static JsonObject Lock(PgBlockingTreeBuilder.PgBlockingLock? stored) =>
+        stored is { IsCaptured: true } l
+            ? new JsonObject
+            {
+                ["status"] = LockCaptured,
+                ["type"] = Text(l.Type),
+                ["mode"] = Text(l.Mode),
+                ["relation"] = Text(l.RelationName),
+                ["relation_oid"] = l.RelationOid,
+            }
+            : new JsonObject
+            {
+                ["status"] = LockNotCaptured,
+                ["type"] = null,
+                ["mode"] = null,
+                ["relation"] = null,
+                ["relation_oid"] = null,
+            };
 
     private static string? Text(string? value) => string.IsNullOrEmpty(value) ? null : value;
 }

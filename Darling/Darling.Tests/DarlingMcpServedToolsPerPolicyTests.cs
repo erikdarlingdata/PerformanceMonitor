@@ -116,6 +116,7 @@ public sealed class DarlingMcpServedToolsPerPolicyTests
         "add_alert_source 00100 StoreRequired",
         "add_servers 00100 StoreRequired",
         "analyze_now 01100 StoreRequired server_name",
+        "analyze_pg_plan 11111 FanOut server_name",
         "analyze_plan_xml 11111 AnyOneStore",
         "analyze_procedure_plan 11111 FanOut server_name",
         "analyze_query_plan 11111 FanOut server_name",

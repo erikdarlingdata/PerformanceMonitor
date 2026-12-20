@@ -4384,6 +4384,8 @@ END $$;";
         new Migration(PgSubscriptionSeqErrorCount.Version, "pg-subscription-seq-error-count", PgSubscriptionSeqErrorCount.MigrationSql),
         /* V390 (#12299): config.config_monitored_servers.azure_resource_id and collect.pg_cpu_utilization.memory_percent, two nullable columns with no default and no backfill, a catalog change only, plus a guarded shape CHECK on the id. An older build never names either column, so a rollback reads nothing differently. */
         new Migration(PgAzureResourceId.Version, "pg-azure-resource-id", PgAzureResourceId.MigrationSql),
+        /* V391 (#12276): collect.pg_blocking_edges gains the lock the blocked backend waits for, four nullable columns with no default and no backfill, a catalog change only. V391 is a reserved number. An older build never names the columns, so a rollback reads nothing differently, and the rows it stores leave them NULL, which the blocking tree read shows as not captured. */
+        new Migration(PgBlockingEdgeLocks.Version, "pg-blocking-edge-locks", PgBlockingEdgeLocks.MigrationSql),
     };
 
     /// <summary>
@@ -9104,7 +9106,11 @@ CREATE TABLE IF NOT EXISTS collect.pg_blocking_edges (
     blocking_query_duration_ms bigint,
     blocked_pid_count integer,
     blocking_is_idle_in_transaction boolean,
-    query_text_may_be_truncated boolean
+    query_text_may_be_truncated boolean,
+    blocked_lock_type text,
+    blocked_lock_mode text,
+    blocked_lock_relation_oid bigint,
+    blocked_lock_relation_name text
 );
 
 CREATE INDEX IF NOT EXISTS idx_pg_blocking_edges_time
