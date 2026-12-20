@@ -32,20 +32,21 @@ namespace Darling.Tests;
 [Collection("live-postgres")]
 public sealed class HypotheticalIndexDatabaseLiveTests
 {
-    private const int ServerId = 12307;
+    private static readonly MonitoredServer Config = new()
+    {
+        Name = "pg-12307",
+        Host = "unroutable.invalid",
+        Engine = "postgresql",
+        HypotheticalIndexUsername = "hypo_login",
+        HypotheticalIndexEncryptedPassword = "env:DARLING_TEST_NEVER_SET_12307",
+    };
+
+    private static int ServerId => Config.ServerId;
     private const long QueryId = 12307L;
 
     private static async Task<CommandOutcome> RunAsync(DarlingWorker worker, string? databaseName)
     {
-        var config = new MonitoredServer
-        {
-            Name = "pg-12307",
-            Host = "unroutable.invalid",
-            Engine = "postgresql",
-            ServerId = ServerId,
-            HypotheticalIndexUsername = "hypo_login",
-            HypotheticalIndexEncryptedPassword = "env:DARLING_TEST_NEVER_SET_12307",
-        };
+        var config = Config;
         var state = new DarlingWorker.ServerLoopState
         {
             Config = config,
