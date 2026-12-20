@@ -95,7 +95,8 @@ FROM (VALUES (1, 'autovacuum: VACUUM public.orders'),
              (2, 'autovacuum: VACUUM ANALYZE sales.big_t (to prevent wraparound)'),
              (3, 'autovacuum: ANALYZE public.orders'),
              (4, 'SELECT 1'),
-             (5, NULL)) AS t(n, q)
+             (5, NULL),
+             (6, 'autovacuum: BRIN summarize public.orders_ts_brin 4096')) AS t(n, q)
 ORDER BY t.n";
         await using var command = new NpgsqlCommand(sql, connection);
         await using var reader = await command.ExecuteReaderAsync(ct);
@@ -110,6 +111,8 @@ ORDER BY t.n";
         Assert.Equal(("public.orders", false), seen[2]);
         Assert.Equal((null, false), seen[3]);
         Assert.Equal((null, (bool?)null), seen[4]);
+        /* A BRIN summarize work item is the index, not the whole activity text (#12219). */
+        Assert.Equal(("public.orders_ts_brin", false), seen[5]);
     }
 
     private static async Task InsertAsync(
@@ -189,7 +192,8 @@ VALUES ($1, $2, $3, 'avw-srv', $4, 'appdb', 16400, $5, false, $6, 1000, $7, 0, $
         await PgMigrations.MigrateAsync(connection, ct);
         await DarlingMcpTestData.RegisterServerAsync(connection, 912_137, "avw-trend", ct);
 
-        var hourC = new DateTime(DateTime.UtcNow.Year, DateTime.UtcNow.Month, DateTime.UtcNow.Day, DateTime.UtcNow.Hour, 0, 0, DateTimeKind.Utc).AddHours(-1);
+        var utcNow = DateTime.UtcNow;
+        var hourC = new DateTime(utcNow.Year, utcNow.Month, utcNow.Day, utcNow.Hour, 0, 0, DateTimeKind.Utc).AddHours(-1);
         var hourB = hourC.AddHours(-1);
         var hourA = hourB.AddHours(-1);
         /* Hour A is the busy hour: 1 of 4 slots, 3 of 4, none (an idle sample is one NULL-pid row), and one with no positive max_workers that has no share to take.

@@ -88,9 +88,11 @@ public sealed class PgAutovacuumWorkersCollector : PostgresCollectorDefinitionBa
     /// <summary>The statement for a current server (PostgreSQL 17 and later), for the live test that runs it against a real one.</summary>
     internal static readonly string QueryText = BuildQueryText(DeadTupleBytesMajorVersion);
 
-    /// <summary>The SQL that cuts <c>schema.table</c> from an autovacuum worker's activity text held in <paramref name="queryColumn"/>, NULL for text that is not the autovacuum shape.</summary>
+    /// <summary>The SQL that cuts <c>schema.table</c> from an autovacuum worker's activity text held in <paramref name="queryColumn"/>, NULL for text that is not the autovacuum shape. A BRIN summarize work item (<c>autovacuum: BRIN summarize schema.index blkno</c>) yields <c>schema.index</c> (#12219).</summary>
     internal static string RelationSql(string queryColumn) =>
-        $@"CASE WHEN {queryColumn} LIKE 'autovacuum: %'
+        $@"CASE WHEN {queryColumn} LIKE 'autovacuum: BRIN summarize %'
+         THEN substring({queryColumn} from '^autovacuum: BRIN summarize (\S+)')
+         WHEN {queryColumn} LIKE 'autovacuum: %'
          THEN regexp_replace(regexp_replace({queryColumn}, '^autovacuum: (VACUUM( ANALYZE)?|ANALYZE) ', ''), ' \(to prevent wraparound\)$', '')
     END";
 
