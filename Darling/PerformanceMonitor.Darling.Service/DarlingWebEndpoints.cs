@@ -153,6 +153,8 @@ public static partial class DarlingWebEndpoints
         "analyze_plan_xml",
         // #12275: a stored plan read through the rules, an MCP-only analysis like the analyze_*_plan family above, no page read behind it.
         "analyze_pg_plan",
+        /* #12275 part 3: the two-plan compare is served over MCP first. Its web pane (and /api/read mirror) arrives with the web and Viewer panes, which remove this line. */
+        "compare_pg_plans",
         "describe_custom_view_catalog",
         "list_custom_views",
         "get_custom_view",

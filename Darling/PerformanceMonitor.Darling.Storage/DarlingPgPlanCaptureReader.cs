@@ -187,6 +187,55 @@ public static class DarlingPgPlanCaptureReader
             CollectionTime: DateTime.SpecifyKind(reader.GetDateTime(5), DateTimeKind.Utc));
     }
 
+    /// <summary>#12275 part 3: how many plan hashes <see cref="GetPlanHashesByPrefixAsync"/> returns. One more than a caller lists, so a cut shows.</summary>
+    public const int PlanHashPrefixCandidateLimit = 11;
+
+    /* #12275 part 3: the distinct plan hashes of one statement that start with a prefix and hold at least one readable plan, newest first.
+       compare_pg_plans resolves each side's prefix with it: one row uses the hash, several are ambiguous, none is plan_expired. A capture
+       without plan_json cannot be compared, so it does not count. The same starts_with over lower() and the same window bound as LatestCaptureSql. */
+    public const string PlanHashesByPrefixSql = """
+        SELECT
+            plan_hash,
+            max(collection_time) AS last_captured
+        FROM pg_plan_capture
+        WHERE server_id = $1
+        AND   collection_time > $2
+        AND   collection_time <= $3
+        AND   query_id = $4
+        AND   plan_hash IS NOT NULL
+        AND   plan_json IS NOT NULL
+        AND   starts_with(lower(plan_hash), lower($5))
+        GROUP BY plan_hash
+        ORDER BY max(collection_time) DESC, plan_hash
+        LIMIT $6
+        """;
+
+    /// <summary>One plan hash a prefix matched and when it was last captured.</summary>
+    public sealed record PgPlanHashMatch(string PlanHash, DateTime LastCaptured);
+
+    public static async Task<List<PgPlanHashMatch>> GetPlanHashesByPrefixAsync(
+        NpgsqlDataSource postgres, int serverId, DateTime startUtc, DateTime endUtc, long queryId, string planHashPrefix,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(postgres);
+        ArgumentNullException.ThrowIfNull(planHashPrefix);
+
+        await using var command = postgres.CreateCommand(PlanHashesByPrefixSql);
+        command.CommandTimeout = StorageCommandDeadlines.McpReadSeconds;
+        command.Parameters.AddWithValue(serverId);
+        command.Parameters.AddWithValue(DateTime.SpecifyKind(startUtc, DateTimeKind.Unspecified));
+        command.Parameters.AddWithValue(DateTime.SpecifyKind(endUtc, DateTimeKind.Unspecified));
+        command.Parameters.AddWithValue(queryId);
+        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = planHashPrefix });
+        command.Parameters.AddWithValue(PlanHashPrefixCandidateLimit);
+
+        var matches = new List<PgPlanHashMatch>();
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
+            matches.Add(new PgPlanHashMatch(reader.GetString(0), DateTime.SpecifyKind(reader.GetDateTime(1), DateTimeKind.Utc)));
+        return matches;
+    }
+
     public static Task<List<PgPlanCaptureRow>> GetPgPlanCaptureAsync(
         NpgsqlDataSource postgres, int serverId, DateTime startUtc, DateTime endUtc, int limit,
         CancellationToken cancellationToken = default) =>

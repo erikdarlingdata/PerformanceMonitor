@@ -304,6 +304,197 @@ public sealed class DarlingMcpPgPlanTools
         }, McpHelpers.JsonOptions);
     }
 
+    [DarlingToolAccess(ToolAccess.Read)]
+    [McpServerTool(Name = "compare_pg_plans"), Description("Compares two captured PostgreSQL plans of ONE statement, node by node. Nodes align by type, relation and index. Each node is same, changed, added (only in B) or removed (only in A), with estimated rows, rows per loop, own time and buffers on both sides and their difference, plus each side's findings from the plan rules. <<GUIDE>> status is ok (the shapes differ or a figure moved), same_shape (every node pairs, no figure differs), plan_expired (a hash matches no readable capture in the 14 day retention), ambiguous_prefix (a prefix matches several hashes, hints lists them), not_collected (SQL Server target) or precondition (a capture is not JSON). query_id is a STRING. plan_hash_a and plan_hash_b are hex prefixes of a plan_hash from get_pg_plans, and each compares that shape's newest capture. A figure a plan lacks (log_analyze or log_buffers off) is null and so is its difference, never 0, and it does not make a node changed. The roots pair only when their type, relation and index match, so a changed top node shows every node removed or added. Differences are B minus A. Time is milliseconds of the node alone (children excluded), over all loops.")]
+    public static async Task<string> ComparePgPlans(
+        NpgsqlDataSource postgres,
+        [Description("Server name or display name.")] string? server_name = null,
+        [Description("The queryid of the statement, as a string. Required.")] string? query_id = null,
+        [Description("Hex prefix of the first plan_hash (side A, the plan before). Required.")] string? plan_hash_a = null,
+        [Description("Hex prefix of the second plan_hash (side B, the plan after). Required.")] string? plan_hash_b = null,
+        ILogger? logger = null,
+        CancellationToken cancellationToken = default)
+    {
+        var (resolved, error) = await DarlingServerResolver.ResolveOrErrorForAnswerAsync(postgres, server_name, cancellationToken);
+        if (error != null) return error;
+
+        if (string.IsNullOrWhiteSpace(query_id))
+            return McpHelpers.Refusal("query_id", "Give query_id: the queryid of the statement whose two plans are compared, as the exact decimal text get_pg_plans returns.");
+        if (!long.TryParse(query_id, NumberStyles.Integer, CultureInfo.InvariantCulture, out var wantedQueryId))
+        {
+            return McpHelpers.Refusal(
+                "query_id",
+                $"query_id '{query_id}' is not a 64-bit integer. PostgreSQL queryids are signed int8 values and must be passed as their exact decimal text.");
+        }
+
+        var prefixes = new List<(string Side, string Parameter, string Prefix)>();
+        foreach (var (side, parameter, value) in new[] { ("a", "plan_hash_a", plan_hash_a), ("b", "plan_hash_b", plan_hash_b) })
+        {
+            if (string.IsNullOrWhiteSpace(value))
+                return McpHelpers.Refusal(parameter, $"Give {parameter}: a hex prefix of a plan_hash from get_pg_plans.");
+
+            var trimmed = value.Trim();
+            if (trimmed.Length > MaxPlanHashPrefixChars || !trimmed.All(Uri.IsHexDigit))
+                return McpHelpers.Refusal(parameter, $"{parameter} '{value}' is not a hex prefix of at most {MaxPlanHashPrefixChars} digits. Pass the plan_hash exactly as get_pg_plans returns it, or its first digits.");
+            prefixes.Add((side, parameter, trimmed));
+        }
+
+        try
+        {
+            var validation = DarlingReadWindow.Validate(1, null, out var windowEnd);
+            if (validation != null) return validation;
+            var start = windowEnd.AddHours(-PlanCaptureRetentionHours);
+
+            var sides = new List<(string Side, string Prefix, List<DarlingPgPlanCaptureReader.PgPlanHashMatch> Matches)>();
+            foreach (var (side, _, prefix) in prefixes)
+            {
+                sides.Add((side, prefix, await DarlingPgPlanCaptureReader.GetPlanHashesByPrefixAsync(
+                    postgres, resolved.ServerId, start, windowEnd, wantedQueryId, prefix, cancellationToken)));
+            }
+
+            var ambiguous = sides.Where(s => s.Matches.Count > 1).ToList();
+            if (ambiguous.Count > 0)
+            {
+                return McpHelpers.Status(
+                    "ambiguous_prefix",
+                    "A plan_hash prefix matches more than one plan shape of this statement. Pass more digits of one of the candidates.",
+                    new
+                    {
+                        sides = ambiguous.Select(s => new
+                        {
+                            side = s.Side,
+                            prefix = s.Prefix,
+                            truncated = s.Matches.Count >= DarlingPgPlanCaptureReader.PlanHashPrefixCandidateLimit,
+                            candidates = s.Matches.Take(DarlingPgPlanCaptureReader.PlanHashPrefixCandidateLimit - 1)
+                                .Select(m => new { plan_hash = m.PlanHash, last_captured_at = McpHelpers.FormatUtcInstant(m.LastCaptured) }).ToList(),
+                        }).ToList(),
+                    });
+            }
+
+            var expired = sides.Where(s => s.Matches.Count == 0).ToList();
+            if (expired.Count > 0)
+                return PlanExpiredStatus(wantedQueryId, expired.Select(s => (s.Side, s.Prefix)).ToList());
+
+            var captures = new List<DarlingPgPlanCaptureReader.PgPlanLatestCapture>();
+            foreach (var side in sides)
+            {
+                var capture = await DarlingPgPlanCaptureReader.GetLatestCaptureAsync(
+                    postgres, resolved.ServerId, start, windowEnd, wantedQueryId, side.Matches[0].PlanHash, cancellationToken);
+                if (capture?.PlanJson == null)
+                    return PlanExpiredStatus(wantedQueryId, [(side.Side, side.Prefix)]);
+                captures.Add(capture);
+            }
+
+            var comparison = PgPlanCompare.Compare(captures[0].PlanJson, captures[1].PlanJson, captures[0].DurationMs, captures[1].DurationMs);
+            if (comparison == null)
+            {
+                return McpHelpers.Status(
+                    "precondition",
+                    "Plans were captured for this query but one of the two is not readable JSON, so they cannot be compared. "
+                    + "Check get_pg_plan_capture_readiness: auto_explain.log_format must be json.",
+                    new { reason = "plan_not_json" });
+            }
+
+            return BuildCompareJson(resolved.DisplayName, wantedQueryId, captures[0], captures[1], comparison);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            var gated = await DarlingEngineCapability.NotCollectedStatusAsync(
+                postgres, resolved.ServerId, resolved.DisplayName, "pg_plan_capture", cancellationToken);
+            if (gated != null)
+            {
+                return gated;
+            }
+
+            return McpHelpers.FormatError("compare_pg_plans", ex);
+        }
+    }
+
+    /// <summary>#12275 part 3: a side whose hash prefix matches no readable capture inside the retention. It was purged, or never stored.</summary>
+    internal static string PlanExpiredStatus(long queryId, IReadOnlyList<(string Side, string Prefix)> sides) =>
+        McpHelpers.Status(
+            "plan_expired",
+            "No readable capture of this statement matches the plan_hash prefix on "
+            + string.Join(" and ", sides.Select(s => "side " + s.Side.ToUpperInvariant()))
+            + $" in the last {PlanCaptureRetentionHours / 24} days of plan captures: it is outside the retention or was never stored. get_pg_plans lists the plan hashes still held.",
+            new
+            {
+                query_id = queryId.ToString(CultureInfo.InvariantCulture),
+                sides = sides.Select(s => new { side = s.Side, prefix = s.Prefix }).ToList(),
+            });
+
+    /// <summary>The wire shape of one compare, split out so it is asserted without a store (the <c>BuildAnalysisJson</c> pattern).</summary>
+    internal static string BuildCompareJson(
+        string serverName, long queryId,
+        DarlingPgPlanCaptureReader.PgPlanLatestCapture captureA, DarlingPgPlanCaptureReader.PgPlanLatestCapture captureB,
+        PgPlanComparison comparison)
+    {
+        static double? R(double? v) => McpHelpers.RoundTo(v, 6);
+        static object Figure(PgPlanCompareFigure f) => new { a = R(f.A), b = R(f.B), difference = R(f.Difference) };
+
+        static object Side(PgPlanAnalysis analysis)
+        {
+            var ordered = analysis.Findings
+                .Select((f, i) => (Finding: f, Index: i))
+                .OrderByDescending(x => x.Finding.Severity)
+                .ThenBy(x => x.Index)
+                .Select(x => x.Finding)
+                .ToList();
+            var returned = ordered.Take(MaxAnalyzeFindings).Select(f => new
+            {
+                rule_id = f.RuleId,
+                severity = f.Severity.ToString().ToLowerInvariant(),
+                node_id = f.NodeId,
+                node_type = f.NodeType,
+                relation = f.Relation,
+                message = f.Message,
+                fix = f.Fix,
+            }).ToList();
+            return new
+            {
+                finding_count = ordered.Count,
+                findings_returned = returned.Count,
+                truncated = ordered.Count > returned.Count,
+                findings = returned,
+                rules_skipped = analysis.Skipped.Select(s => new { rule_id = s.RuleId, needs = s.Needs }).ToList(),
+            };
+        }
+
+        return JsonSerializer.Serialize(new
+        {
+            status = comparison.SameShape ? "same_shape" : "ok",
+            server = serverName,
+            /* A STRING, as get_pg_plans returns it: an int8 past 2^53 does not survive a JSON number. */
+            query_id = queryId.ToString(CultureInfo.InvariantCulture),
+            plan_hash_a = captureA.PlanHash,
+            plan_hash_b = captureB.PlanHash,
+            captured_at_a = McpHelpers.FormatUtcInstant(captureA.CollectionTime),
+            captured_at_b = McpHelpers.FormatUtcInstant(captureB.CollectionTime),
+            counts = new { same = comparison.Same, changed = comparison.Changed, added = comparison.Added, removed = comparison.Removed },
+            planning_ms = Figure(comparison.PlanningMs),
+            execution_ms = Figure(comparison.ExecutionMs),
+            nodes = comparison.Rows.Select(r => new
+            {
+                status = r.Status,
+                depth = r.Depth,
+                node_type = r.NodeType,
+                relation = r.Relation,
+                index = r.Index,
+                label = r.Label,
+                node_id_a = r.NodeIdA,
+                node_id_b = r.NodeIdB,
+                estimated_rows = Figure(r.EstimatedRows),
+                actual_rows = Figure(r.ActualRows),
+                exclusive_ms = Figure(r.ExclusiveMs),
+                shared_hit_blocks = Figure(r.SharedHitBlocks),
+                shared_read_blocks = Figure(r.SharedReadBlocks),
+                temp_blocks = Figure(r.TempBlocks),
+            }).ToList(),
+            side_a = Side(comparison.FindingsA),
+            side_b = Side(comparison.FindingsB),
+        }, McpHelpers.JsonOptions);
+    }
+
     [ReadsLatestSnapshot(LatestSnapshotShape.SearchBound)]
     [DarlingToolAccess(ToolAccess.Read)]
     [McpServerTool(Name = "get_pg_plan_capture_readiness"), Description("Gets whether a PostgreSQL target can capture execution plans at all, facet by facet: is_satisfied, the observed value, and the operator remedy (detail), in CAUSAL order - fix them in that order. Runs HOURLY; a window under an hour can legitimately find nothing. An EMPTY answer here is NOT the healthy case: the collector writes one row per facet on every run, so empty means nothing was collected, not that every facet passed. Read this before trusting an empty get_pg_plans or any target log read. Never claims a plan was captured; get_pg_plans is that read. PostgreSQL-only. <<GUIDE>> LATEST IS A TIME: captured_at is the newest facet reading in the search span and age_seconds is how old it is at the window end; hours_back is only the span searched, not a window of readings. Gets whether a PostgreSQL target can capture execution plans at all, facet by facet, with the specific remedy for every step that is not in place. Read this FIRST when get_pg_plans is empty, and read it before concluding anything from an empty target-side log read: the facets are the preconditions, not a summary of them, and each one carries the operator-facing consequence and fix for its own state rather than a shared 'plans unavailable'. Every facet is reported whether or not it is satisfied, because the state somebody needs is the whole picture and a list of only the failures cannot show that capture is configured and working. The facets are returned in CAUSAL order - could this server run auto_explain, is it loaded, is it capturing, in what format, and can what it captures be attributed to a statement - so they read as the sequence they have to be fixed in rather than alphabetically. Two states are the ones people misread and each is its own facet with its own remedy: auto_explain loaded with log_min_duration = -1 is loaded and capturing NOTHING, which is indistinguishable from not loaded from the outside; and a log_line_prefix without %Q directly after [%p] stores no plan on a stderr target, because auto_explain puts no query id in the plan itself (on csvlog before PostgreSQL 14 plans are stored without a query id, and on jsonlog only no plan is stored). On Aurora and RDS the remedy text says which changes need a custom cluster parameter group and a writer reboot rather than a SET, which is the misconception worth heading off. Two facets reach beyond plan capture: message_locale reports whether the target writes its log messages in English, which every target-side log read matches, and log_line_prefix_readable reports whether the log line prefix can be parsed, which the stderr deadlock and log-event reads need. A target whose log_destination lists csvlog is not judged by log_line_prefix, with or without stderr, because the plan and deadlock readers take the csv route whenever csvlog is listed and read the fields from the log's own columns: log_line_prefix_readable reads as met there, and plan_attribution reads as met on PostgreSQL 14 or later (the id comes from the csv query_id column) and unmet on PostgreSQL 13, whose csv record has no query_id column, where the detail says to take csvlog out of log_destination (so the server logs to stderr, with %Q directly after [%p] in log_line_prefix) or move to PostgreSQL 14 or later (on Aurora, only the upgrade). The plan and deadlock readers read stderr or csvlog and never jsonlog, so with jsonlog and no csvlog or stderr plan_attribution stays unmet and the detail says to add csvlog or stderr. A target with stderr and no csvlog keeps the log_line_prefix rule, except on Aurora, which refuses %Q in log_line_prefix: on PostgreSQL 14 or later plan_attribution is unmet and its detail says to set log_destination to csvlog (a dynamic parameter, no restart, about twice the log space because Aurora still writes stderr), and before 14 it is an engine limit (engine_limit true, listed in engine_limited_facets, not in unsatisfied_facets). Both matter to get_pg_deadlocks, where zero rows is the healthy state, so an unmet facet of either kind is the difference between a quiet server and a read that cannot see anything. This is PostgreSQL-only. It reports readiness and never claims a plan was captured; get_pg_plans is the read for the plans themselves. This is what bounds the page - read truncated to know whether a facet sat past it, in which case unsatisfied_facets is withheld; it is observed by fetching one row past this cap, so asking for exactly the number of facets the collector emits reads as complete.")]
