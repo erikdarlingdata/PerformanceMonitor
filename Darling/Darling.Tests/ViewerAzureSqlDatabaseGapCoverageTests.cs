@@ -100,6 +100,8 @@ public sealed class ViewerAzureSqlDatabaseGapCoverageTests
         ["agent_alerts"] = Needs(AgentAlertsReason),
         ["ag_replica_states"] = Needs(AvailabilityGroupsReason),
         ["ag_database_replica_states"] = Needs(AvailabilityGroupsReason),
+        ["dag_link_states"] = Needs(AvailabilityGroupsReason),
+        ["dag_link_database_states"] = Needs(AvailabilityGroupsReason),
         ["resource_governor_stats"] = Needs(ResourceGovernorReason),
         ["ssrs_execution_log"] = Needs(ReportServerReason),
     };
