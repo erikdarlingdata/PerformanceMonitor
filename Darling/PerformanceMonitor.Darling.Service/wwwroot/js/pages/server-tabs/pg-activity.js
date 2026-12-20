@@ -11,6 +11,7 @@ import { detailColumn, firstSentence, spillWord, cacheWord, rollbackWord, evicti
 import { plainText } from "../../plain-text.js";
 import { setPanelSignal, getPanelSignal } from "../../panels.js";
 import { codeDisclosure, listCell, pgQueryIdText, fanout, pickerControl } from "./shared.js";
+import { pgBlockingTreeColumn } from "../block-chain.js";
 
 /**
  * A duration cell that honours the PostgreSQL collectors' −1 "not applicable" sentinel.
@@ -606,6 +607,11 @@ export const PG_BLOCKING_CHAIN_COLUMNS = [
   { key: "root_query", label: "Root Query", wrap: true, valueList: false, render: (row) => codeDisclosure(row.root_query) },
   { key: "recommended_action", label: "Action", wrap: true },
 ];
+
+/** #12276: the Blocking Chains grid with its row action, which opens every blocking tree of the capture the row came from. */
+export function pgBlockingChainColumns(server, treeRead) {
+  return [...PG_BLOCKING_CHAIN_COLUMNS, pgBlockingTreeColumn(server, treeRead)];
+}
 
 export const PG_BLOCKING_CYCLE_COLUMNS = [
   { key: "captured_at", label: "When", format: "time" },

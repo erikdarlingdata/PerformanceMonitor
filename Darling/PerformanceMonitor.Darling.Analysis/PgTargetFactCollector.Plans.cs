@@ -378,6 +378,15 @@ ORDER BY CASE
 LIMIT $4";
 
     /// <summary>
+    /// #12273: <see cref="PgTargetPlanFlipSql"/> pinned to one statement with a <c>$8</c> query id, for the composite query-detail read. Derived from the
+    /// unpinned text by adding one predicate to the captures CTE, so the two cannot drift apart, and the unpinned statement the PG_PLAN_REGRESSION fact
+    /// reads is untouched. The pin sits ahead of the aggregation, so the cap and the flipped-statement count describe this one statement.
+    /// </summary>
+    internal static readonly string PgTargetPlanFlipPinnedSql =
+        PgTargetPlanFlipSql.Replace("AND   query_id <> 0", "AND   query_id <> 0\n    AND   query_id = $8", StringComparison.Ordinal);
+
+
+    /// <summary>
     /// Every statement captured under at least <c>$6</c> distinct plan shapes (<c>plan_hash</c> values, a hash of the
     /// plan's shape, #5114) in the window, with the most
     /// skewed of the predicate columns <c>pg_qualstats</c> recorded for it — the read behind
@@ -1054,24 +1063,48 @@ LIMIT $5";
         using var reader = await cmd.ExecuteReaderAsync(context.CancellationToken);
         while (await reader.ReadAsync(context.CancellationToken))
         {
-            rows.Add(new PlanFlipRow(
-                QueryId: ToInt64(reader.GetValue(0)),
-                HashCount: ToInt64(reader.GetValue(1)),
-                HashBefore: reader.IsDBNull(2) ? null : ToInt64(reader.GetValue(2)),
-                HashAfter: reader.IsDBNull(3) ? null : ToInt64(reader.GetValue(3)),
-                FlipTime: reader.GetDateTime(4),
-                FirstFlipTime: reader.GetDateTime(5),
-                TopNodeChanged: !reader.IsDBNull(6) && reader.GetBoolean(6),
-                NodesBefore: reader.IsDBNull(7) ? null : ToInt64(reader.GetValue(7)),
-                NodesAfter: reader.IsDBNull(8) ? null : ToInt64(reader.GetValue(8)),
-                CallsBefore: ToInt64(reader.GetValue(9)),
-                MsBefore: ToInt64(reader.GetValue(10)),
-                CallsAfter: ToInt64(reader.GetValue(11)),
-                MsAfter: ToInt64(reader.GetValue(12)),
-                FlippedStatements: ToInt64(reader.GetValue(13))));
+            rows.Add(MapPlanFlip(reader));
         }
 
         return rows;
+    }
+
+    private static PlanFlipRow MapPlanFlip(NpgsqlDataReader reader) => new(
+        QueryId: ToInt64(reader.GetValue(0)),
+        HashCount: ToInt64(reader.GetValue(1)),
+        HashBefore: reader.IsDBNull(2) ? null : ToInt64(reader.GetValue(2)),
+        HashAfter: reader.IsDBNull(3) ? null : ToInt64(reader.GetValue(3)),
+        FlipTime: reader.GetDateTime(4),
+        FirstFlipTime: reader.GetDateTime(5),
+        TopNodeChanged: !reader.IsDBNull(6) && reader.GetBoolean(6),
+        NodesBefore: reader.IsDBNull(7) ? null : ToInt64(reader.GetValue(7)),
+        NodesAfter: reader.IsDBNull(8) ? null : ToInt64(reader.GetValue(8)),
+        CallsBefore: ToInt64(reader.GetValue(9)),
+        MsBefore: ToInt64(reader.GetValue(10)),
+        CallsAfter: ToInt64(reader.GetValue(11)),
+        MsAfter: ToInt64(reader.GetValue(12)),
+        FlippedStatements: ToInt64(reader.GetValue(13)));
+
+    /// <summary>
+    /// #12273: the plan flip of ONE statement over the window, or null when it was captured under fewer than two plan shapes. The same split and
+    /// the same means <see cref="ReadPlanFlipsAsync"/> reads for the PG_PLAN_REGRESSION fact, pinned through <see cref="PgTargetPlanFlipPinnedSql"/>.
+    /// </summary>
+    internal static async Task<PlanFlipRow?> ReadPlanFlipForQueryAsync(
+        NpgsqlDataSource postgres, int serverId, DateTime startUtc, DateTime endUtc, long queryId, System.Threading.CancellationToken cancellationToken)
+    {
+        await using var command = postgres.CreateCommand(PgTargetPlanFlipPinnedSql);
+        command.CommandTimeout = FactCommandTimeoutSeconds;
+        command.Parameters.AddWithValue(serverId);
+        command.Parameters.AddWithValue(AsNaive(startUtc));
+        command.Parameters.AddWithValue(AsNaive(endUtc));
+        command.Parameters.AddWithValue(PlanFlipCandidateCount);
+        command.Parameters.AddWithValue(PgTargetScorer.PlanRegressionMinCallsPerSide);
+        command.Parameters.AddWithValue(PgTargetScorer.PlanRegressionMinDeltaMs);
+        command.Parameters.AddWithValue(PgTargetScorer.PlanRegressionRatioConcerning);
+        command.Parameters.AddWithValue(queryId);
+
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        return await reader.ReadAsync(cancellationToken) ? MapPlanFlip(reader) : null;
     }
 
     private async Task<List<PlanSensitivityRow>> ReadPlanSensitivityAsync(AnalysisContext context, NpgsqlConnection connection)

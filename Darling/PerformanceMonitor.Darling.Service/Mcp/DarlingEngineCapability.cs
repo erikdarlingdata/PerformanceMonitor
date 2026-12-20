@@ -75,6 +75,34 @@ WHERE server_id = $1";
         string collectorName,
         CancellationToken cancellationToken = default)
     {
+        var (read, message) = await EngineMessageAsync(postgres, serverId, serverName, collectorName, cancellationToken);
+        if (!read)
+        {
+            return null;
+        }
+
+        if (message is not null || !IsReadableSecondaryGated(collectorName))
+        {
+            return message is null ? null : McpHelpers.Status("not_collected", message);
+        }
+
+        /* #6554: the collectors skip every readable-secondary database, so on a secondary these reads are empty by design. */
+        return await DarlingRuntimePrecondition.QueryStoreReadableSecondaryStatusAsync(postgres, serverId, serverName, cancellationToken);
+    }
+
+    /// <summary>
+    /// #12273: the engine half of <see cref="NotCollectedStatusAsync"/> as a message, for a composite answer that carries its own status word
+    /// per part. The message when <paramref name="collectorName"/> cannot run on this server's engine, otherwise null (including a failed
+    /// registry read, which makes no claim).
+    /// </summary>
+    public static async Task<string?> NotCollectedMessageAsync(
+        NpgsqlDataSource postgres, int serverId, string serverName, string collectorName, CancellationToken cancellationToken = default) =>
+        (await EngineMessageAsync(postgres, serverId, serverName, collectorName, cancellationToken)).Message;
+
+    /// <summary>The registry read and the engine message. <c>Read</c> is false when the registry read failed.</summary>
+    private static async Task<(bool Read, string? Message)> EngineMessageAsync(
+        NpgsqlDataSource postgres, int serverId, string serverName, string collectorName, CancellationToken cancellationToken)
+    {
         int engineEdition;
         string? engineKind;
         AwsRdsKind awsRdsKind;
@@ -89,20 +117,13 @@ WHERE server_id = $1";
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            return null;
+            return (false, null);
         }
 
         /* #8913: an Aurora server's stored extension census says whether it offers the optional extension this collector reads. Asked only
            for the two collectors that can use the answer, on an Aurora target, so no other read pays for it. */
         var notOffered = await NotOfferedExtensionsAsync(postgres, serverId, engineKind, collectorName, cancellationToken);
-        var engineEnvelope = Envelope(serverName, engineEdition, engineKind, collectorName, awsRdsKind, notOffered, sqlMajorVersion, postgresMajorVersion, postgresIsInRecovery);
-        if (engineEnvelope is not null || !IsReadableSecondaryGated(collectorName))
-        {
-            return engineEnvelope;
-        }
-
-        /* #6554: the collectors skip every readable-secondary database, so on a secondary these reads are empty by design. */
-        return await DarlingRuntimePrecondition.QueryStoreReadableSecondaryStatusAsync(postgres, serverId, serverName, cancellationToken);
+        return (true, NotCollectedMessage(serverName, engineEdition, engineKind, collectorName, awsRdsKind, notOffered, sqlMajorVersion, postgresMajorVersion, postgresIsInRecovery));
     }
 
     /// <summary>
