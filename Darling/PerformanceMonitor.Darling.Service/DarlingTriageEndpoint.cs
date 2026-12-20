@@ -445,7 +445,6 @@ internal static class DarlingTriageEndpoint
             },
             ["PostgreSQL Low Storage"] = new[]
             {
-                S("Host disks", "get_pg_host_stats", ("hours_back", "24")),
                 S("Database sizes and WAL", "get_pg_disk_usage", ("hours", "24")),
             },
             ["PostgreSQL Replication Lag"] = new[]
