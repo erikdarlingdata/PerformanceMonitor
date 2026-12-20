@@ -1290,9 +1290,9 @@ ALTER TABLE collect.pg_statement_text DROP COLUMN IF EXISTS statement_fingerprin
         // V387 (#12189): the monitored server's TLS certificate table, no probe sentinel (a rung after V385 adds none). The rewind drops it, so a re-run of V387 creates it again, empty.
         new(387, null,
             @"DROP TABLE IF EXISTS config.pg_server_certificate;"),
-        // V388 (#12055): Performance Insights' db_id on the waits table, no probe sentinel (a rung after V385 adds none). The rewind drops the column, so a re-run of V388 adds it again, empty. Safe on a store that never had it.
+        // V388 (#12055): Performance Insights' db_id on the waits table, no probe sentinel (a rung after V385 adds none). The rewind drops the column, so a re-run of V388 adds it again, empty. IF EXISTS because DropSentinelsAboveAsync can run twice and the V384 rewind has already dropped the table by then (42P01 otherwise).
         new(388, null,
-            @"ALTER TABLE collect.pg_wait_insights DROP COLUMN IF EXISTS sql_db_id;"),
+            @"ALTER TABLE IF EXISTS collect.pg_wait_insights DROP COLUMN IF EXISTS sql_db_id;"),
     ];
 
     /// <summary>
