@@ -5713,7 +5713,28 @@
                                Foreground="{DynamicResource ForegroundBrush}"
                                Background="#22FFAA00"/>
                 </StackPanel>
-                <ui:ViewportBox Grid.Row="3" Fraction="0.35" MinHeight="180"><DataGrid x:Name="PgWaitSamplingGrid" Style="{StaticResource DarkGrid}"
+                <!-- #12333: the web's Performance Insights columns, drawn instead of the sampler's grid below when Performance Insights holds rows for the window. -->
+                <ui:ViewportBox x:Name="PgWaitInsightsGridHost" Grid.Row="3" Fraction="0.35" MinHeight="180" Visibility="Collapsed"><DataGrid x:Name="PgWaitInsightsGrid" Style="{StaticResource DarkGrid}"
+                          HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto" CanUserSortColumns="True">
+                    <DataGrid.Columns>
+                        <DataGridTemplateColumn Header="Statement" Width="*" MinWidth="200" SortMemberPath="Statement">
+                            <DataGridTemplateColumn.CellTemplate>
+                                <DataTemplate>
+                                    <TextBlock Text="{Binding Statement, Converter={StaticResource OneLine}}" TextTrimming="CharacterEllipsis" MaxHeight="90" ToolTip="{Binding Statement}"/>
+                                </DataTemplate>
+                            </DataGridTemplateColumn.CellTemplate>
+                        </DataGridTemplateColumn>
+                        <DataGridTextColumn Header="Query ID" Binding="{Binding QueryIdText}" SortMemberPath="QueryId" Width="180"/>
+                        <DataGridTextColumn Header="Type" Binding="{Binding EventType}" Width="110"/>
+                        <DataGridTextColumn Header="Event" Binding="{Binding Event}" Width="200"/>
+                        <DataGridTextColumn Header="Session-Seconds" Binding="{Binding SessionSeconds, StringFormat=N2}" ElementStyle="{StaticResource NumericCell}" Width="130"/>
+                        <DataGridTextColumn Header="% of Load" Binding="{Binding PctOfLoad, StringFormat=N1}" ElementStyle="{StaticResource NumericCell}" Width="100"/>
+                        <!-- A statement the statement stats did not hold in the window has no figure: the nullable binding draws a blank cell, never 0. -->
+                        <DataGridTextColumn Header="Calls" Binding="{Binding Calls, StringFormat=N0}" ElementStyle="{StaticResource NumericCell}" Width="100"/>
+                        <DataGridTextColumn Header="Total Exec (ms)" Binding="{Binding TotalExecMs, StringFormat=N0}" ElementStyle="{StaticResource NumericCell}" Width="130"/>
+                    </DataGrid.Columns>
+                </DataGrid></ui:ViewportBox>
+                <ui:ViewportBox x:Name="PgWaitSamplingGridHost" Grid.Row="3" Fraction="0.35" MinHeight="180"><DataGrid x:Name="PgWaitSamplingGrid" Style="{StaticResource DarkGrid}"
                           HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto" CanUserSortColumns="True">
                     <DataGrid.Columns>
                         <!-- CPU/Running is not a wait: it is the backend on processor, which the

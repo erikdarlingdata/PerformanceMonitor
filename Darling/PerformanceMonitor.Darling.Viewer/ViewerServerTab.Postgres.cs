@@ -1068,6 +1068,8 @@ public partial class ViewerServerTab
         if (PgCollectorIsGatedOff("pg_wait_sampling"))
         {
             PgWaitSamplingGrid.ItemsSource = null;
+            PgWaitInsightsGrid.ItemsSource = null;
+            ShowWaitSamplingSource(fromInsights: false);
             ShowNote(PgWaitSamplingNote, PanelNoteParts("pg_wait_sampling", 0, string.Empty, string.Empty));
             PgWaitSamplingDataStartBanner.Visibility = Visibility.Collapsed;
             return;
@@ -1075,10 +1077,24 @@ public partial class ViewerServerTab
 
         using var readFanOut = ViewerReadFanOut.Of(2);
         var dataStartTask = Timed(timer, "PostgreSQL wait sampling data start read", StartPgDataStartProbe("pg_wait_sampling", startUtc, endUtc));
-        var rowsTask = Timed(timer, "PostgreSQL wait sampling read", _dataService.GetPgWaitSamplingAsync(_server.ServerId, startUtc, endUtc, PgGridRowLimit));
+        /* #12333: Performance Insights rows when the window has them, else the sampler's, never both. */
+        var rowsTask = Timed(timer, "PostgreSQL wait sampling read", _dataService.GetPgWaitSamplingGridAsync(_server.ServerId, startUtc, endUtc, PgGridRowLimit));
         await AwaitReadWatchingProbeAsync(rowsTask, dataStartTask, "PostgreSQL Wait Sampling");
-        var rows = rowsTask.Result;
+        var view = rowsTask.Result;
+        var rows = view.SamplerRows;
         readFanOut.Release();
+        if (view.FromInsights)
+        {
+            ClientStep(timer, "PostgreSQL wait sampling grid build", () => PgWaitInsightsGrid.ItemsSource = view.InsightsRows);
+            PgWaitSamplingGrid.ItemsSource = null;
+            ShowWaitSamplingSource(fromInsights: true);
+            UpdateTruncationBanner(PgWaitSamplingDataStartBanner, await DataStartOrNullAsync(dataStartTask, "PostgreSQL Wait Sampling"), startUtc);
+            ShowNote(PgWaitSamplingNote, new PanelNoteText(PgDisplay.WaitInsightsSummary(view.InsightsRows.Count, view.InsightsTotalSessionSeconds), null));
+            return;
+        }
+
+        PgWaitInsightsGrid.ItemsSource = null;
+        ShowWaitSamplingSource(fromInsights: false);
         /* #3604: the arm that fed the grid, off the collector's own state — the same disclosure the MCP read
            makes, because the same table now holds two grains and the note is where this panel says which. */
         var instrument = await Timed(timer, "PostgreSQL wait instrument read", _dataService.GetPgWaitInstrumentAsync(_server.ServerId));
@@ -1110,6 +1126,13 @@ public partial class ViewerServerTab
             ShowNote(PgWaitSamplingNote, new PanelNoteText(PgDisplay.WaitSamplingSummary(rows, serviceTier, instrument is not null,
                 CollectorCadenceText.Every(waitMinutes), reset), null));
         }
+    }
+
+    /// <summary>#12333: the Sampled Waits panel draws one of two grids, the Performance Insights one or the sampler's, never both.</summary>
+    private void ShowWaitSamplingSource(bool fromInsights)
+    {
+        PgWaitInsightsGridHost.Visibility = fromInsights ? Visibility.Visible : Visibility.Collapsed;
+        PgWaitSamplingGridHost.Visibility = fromInsights ? Visibility.Collapsed : Visibility.Visible;
     }
 
     /// <summary>

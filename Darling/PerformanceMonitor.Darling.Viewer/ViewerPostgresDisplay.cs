@@ -2025,6 +2025,81 @@ internal static class PgDisplay
                 : string.Empty);
     }
 
+    /// <summary>
+    /// #12333: one statement and wait of the Sampled Waits grid when Performance Insights answers, the web's <c>PG_WAIT_INSIGHTS_COLUMNS</c>. Calls and
+    /// total exec are null (a blank cell) for a statement the statement stats did not hold in the window, and for a synthetic Performance Insights id, never 0.
+    /// </summary>
+    internal sealed class WaitInsightsRow
+    {
+        public string Statement { get; init; } = "";
+        /// <summary>Null is a synthetic Performance Insights id with no engine query id: the Query ID cell shows the not-applicable dash.</summary>
+        public long? QueryId { get; init; }
+        public string QueryIdText { get; init; } = "";
+        public string? EventType { get; init; }
+        public string? Event { get; init; }
+        public double SessionSeconds { get; init; }
+        public double PctOfLoad { get; init; }
+        public long? Calls { get; init; }
+        public long? TotalExecMs { get; init; }
+    }
+
+    /// <summary>
+    /// #12333: the Sampled Waits grid's answer. Exactly one of the two row lists is filled, because Performance Insights samples every second all the time and
+    /// the sampler one second in thirty, so the two sources are never added.
+    /// </summary>
+    internal sealed record WaitSamplingGridView(
+        bool FromInsights, List<WaitInsightsRow> InsightsRows, double InsightsTotalSessionSeconds, List<DarlingPgWaitSamplingReader.PgWaitSamplingRow> SamplerRows);
+
+    /// <summary>
+    /// #12333: whether Performance Insights answers the window, decided the way the web's <c>get_pg_wait_sampling</c> does: its page holds a row that is not
+    /// the service's own (#12293). Any other window answers from the sampler.
+    /// </summary>
+    internal static bool WaitInsightsAnswers(DarlingPgWaitSamplingReader.PgWaitInsightsPage insights)
+    {
+        ArgumentNullException.ThrowIfNull(insights);
+
+        return insights.Rows.Count > 0;
+    }
+
+    /// <summary>
+    /// #12333: the rows the Sampled Waits grid draws. When Performance Insights answers, its rows only (the sampler's are dropped, never added), else the sampler's.
+    /// % of Load is the row's share of the window's whole load (the page's total, which the row limit cannot shrink), 0 when the window has none.
+    /// </summary>
+    internal static WaitSamplingGridView WaitSamplingGridFor(
+        DarlingPgWaitSamplingReader.PgWaitInsightsPage insights, IReadOnlyList<DarlingPgWaitSamplingReader.PgWaitSamplingRow> samplerRows)
+    {
+        ArgumentNullException.ThrowIfNull(insights);
+        ArgumentNullException.ThrowIfNull(samplerRows);
+
+        if (!WaitInsightsAnswers(insights))
+        {
+            return new WaitSamplingGridView(false, [], 0, samplerRows.ToList());
+        }
+
+        var total = insights.WindowTotalSessionSeconds;
+        var rows = insights.Rows.Select(r => new WaitInsightsRow
+        {
+            Statement = r.SqlText ?? "",
+            QueryId = r.QueryId,
+            QueryIdText = QueryIdText(r.QueryId),
+            EventType = r.EventType,
+            Event = r.Event,
+            SessionSeconds = r.SessionSeconds,
+            PctOfLoad = total > 0 ? Math.Round(r.SessionSeconds / total * 100, 1) : 0,
+            Calls = r.Calls,
+            TotalExecMs = r.TotalExecMs,
+        }).ToList();
+        return new WaitSamplingGridView(true, rows, total, []);
+    }
+
+    /// <summary>#12333: the note over the Sampled Waits grid when it shows Performance Insights rows. It names the source and what its columns are, as the web's note does.</summary>
+    internal static string WaitInsightsSummary(int rows, double windowTotalSessionSeconds) =>
+        string.Create(CultureInfo.InvariantCulture, $"{CountText.Plural(rows, "statement wait")} from AWS Performance Insights, {windowTotalSessionSeconds:N1} session-seconds of load in the window. ")
+        + "Performance Insights samples the instance's active sessions every second, so these rows replace the wait sampler's for this window and are never added to them. "
+        + "Session-Seconds is average active sessions times the seconds covered, summed over the window, and % of Load is of the window's whole load. "
+        + "The statement is Performance Insights' tokenized text (literals removed). Query ID is the engine's statement id and joins the other grids, "
+        + "with Calls and Total Exec from the statement stats of the same window. A synthetic Performance Insights id has none, and a statement the statement stats did not hold in the window shows none either.";
+
     /// <summary>One standby of the Replication grid: the reader's columns, with Connected Since as text.</summary>
     internal sealed class ReplicationStatRow
     {
