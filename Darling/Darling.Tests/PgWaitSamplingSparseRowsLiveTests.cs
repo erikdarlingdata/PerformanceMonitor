@@ -513,6 +513,29 @@ WHERE k.keep OR k.collection_id IN (SELECT collection_id FROM beat)", connection
     }
 
     [Fact]
+    public async Task AWindowWithNoCapture_ReadsNothingOnEveryRead()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var store = await OpenStoreAsync(ct);
+        await SeedMainPairAsync(store, ct);
+
+        /* The history runs from capture 0 to capture 167. A window after it and a window before it hold no capture, so the window has no first capture and every read answers nothing. */
+        foreach (var (start, end) in new[] { (At(Captures + 10), At(Captures + 70)), (At(-70), At(-10)) })
+        {
+            Assert.Equal("|", await AssertWaitSamplingAsync(store, DenseId, SparseId, start, end, ct));
+            Assert.Equal("|", await AssertStatementWaitsAsync(store, DenseId, SparseId, start, end, MainQueryIds, ct));
+
+            var page = await DarlingPgWaitSamplingReader.GetPgWaitSamplingPageAsync(store.Postgres, SparseId, start, end, 10_000, ct);
+            Assert.Empty(page.Rows);
+            Assert.Equal(0L, page.WindowTotalSamples);
+        }
+
+        var afterHistory = At(Captures + 10);
+        Assert.Equal("|", await ReadPoisonAsync(store.Postgres, DenseId, afterHistory, ct));
+        Assert.Equal("|", await ReadPoisonAsync(store.Postgres, SparseId, afterHistory, ct));
+    }
+
+    [Fact]
     public async Task AWindowStartingBetweenTwoCaptures_ReadsWhatTheFirstCaptureOnward_Gained_OnBoth()
     {
         var ct = TestContext.Current.CancellationToken;
