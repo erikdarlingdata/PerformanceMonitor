@@ -198,6 +198,14 @@ public static class PgTargetFactKeys
     /// <c>pg_standby_stats</c> sample shows one of the three, and Value = how many of them hold (1 to 3). Not a <c>CONFIG_PG_</c> key (it is not a setting), and it
     /// scores <see cref="PgTargetScorer.StandbyStalledSeverity"/>, past the 0.5 line, so it roots a card.</summary>
     public const string StandbyStalled = "PG_STANDBY_STALLED";
+    /// <summary>#12188: recovery conflicts cancelled queries on a standby inside the window. Value = the cancels summed over the kinds, read from the cumulative
+    /// <c>pg_standby_stats</c> counters through <c>DarlingPgStandbyStatsReader</c>, which drops a step across a reset. Presence-based, not a <c>CONFIG_PG_</c> key, and
+    /// it scores <see cref="PgTargetScorer.StandbyConflictsSeverity"/>, past the 0.5 line, so it roots a card.</summary>
+    public const string StandbyConflicts = "PG_STANDBY_CONFLICTS";
+    /// <summary>#12188: <c>synchronous_standby_names</c> requires more synchronous or quorum standbys than the newest <c>pg_stat_replication</c> sample shows connected, so
+    /// commits on the primary wait. Value = how many are missing. Not a <c>CONFIG_PG_</c> key (it is a measured shortfall, not a setting check), and it scores
+    /// <see cref="PgTargetScorer.SyncStandbyMissingSeverity"/>.</summary>
+    public const string SyncStandbyMissing = "PG_SYNC_STANDBY_MISSING";
     /// <summary>#12094: settings the newest <c>pg_server_config</c> snapshot marks <c>pending_restart</c>, the configuration file and the
     /// running server disagreeing until the next restart. Presence-based: it exists only when at least one is pending, with Value = how many.
     /// <c>ObjectName</c> lists the settings with the value each is running now (the pending file value is not collected). A
