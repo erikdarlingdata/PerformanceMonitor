@@ -11,7 +11,8 @@ attempt to `runs/<YYYY-MM-DD>.jsonl` (the day the run was created) on an orphan 
   python -I .github/scripts/ci-record.py read [--month YYYY-MM] [--remote origin]     # prints the month's lines (git fetch + git show)
 
 `record` is a sweep, not an event handler: it lists the completed runs of the last --days days, skips every run and attempt already on
-the branch, reads the rest oldest first, and publishes one commit. A run is recorded in the file of its creation day (or the month file
+the branch, reads the rest oldest first, the repository's own runs before the runs of forks, and publishes the lines in one or two
+commits. A run is recorded in the file of its creation day (or the month file
 of its month), so the sweep fetches the branch without file contents, checks out README.md and the files of the days it covers, and reads
 only those (#12235). Nothing from the triggering event is read, so it does not matter which event started it, and two sweeps that
 overlap record each run once (the key is run id plus attempt, checked again after every push race). A sweep stops reading at --budget
@@ -24,15 +25,20 @@ finished_at, failed_jobs (the names of the jobs that ended in failure), failed (
 lines of those jobs' logs) and logs ("ok" when every failed job's log was read whole, "expired" when every failed job's log had expired,
 "partial" otherwise: some failed job's log expired, was not read, or was read only to its first bytes, or "none" when no job failed).
 
-Reading a run's xunit XML costs one list call and up to about 20 downloads, so it is a second pass that runs only on the calls left after
-every run is recorded, newest runs first (the artifacts expire after 7 days). Its result is a separate line for the same run and attempt,
+Reading a run's xunit XML costs one list call and up to about 20 downloads, so it is a separate pass that runs on the calls left after
+the attempts of its group of runs are recorded, newest runs first (the artifacts expire after 7 days). A sweep goes in this order: the
+attempts of the repository's own runs, the first publish, the classes lines of the own runs, the attempts of fork runs, the classes lines
+of fork runs, the last publish (#12250). Its result is a separate line for the same run and attempt,
 `{"kind":"classes","run_id":..,"attempt":..,"created_at":..,"classes_ran":[..],"skipped_artifacts":N}`: the distinct classes whose tests
 passed or failed in the run's xunit XML, `[]` when XML was read and no test in it passed or failed, or null when the run uploaded none
 that can still be read. `skipped_artifacts` counts the result artifacts left unread for size (over MAX_ARTIFACT_BYTES, or a zip whose
-XML is over MAX_ZIP_XML_BYTES), those with a file over MAX_MEMBER_BYTES, those past MAX_RESULT_ARTIFACTS_PER_RUN and those that cannot be read, so a reader can tell a classes_ran
-that lacks those artifacts' classes (a failed Darling shard that uploaded a crash dump is the likely one) from a complete one. It is 0
-when none were skipped. A classes line of a fork run also carries `"fork":true` (a same-repo line has no such key). A reader joins
-the line to the run's line on run_id and attempt. A run line has no "kind". A run whose classes line is missing was not reached yet, or its artifacts expired first.
+XML is over MAX_ZIP_XML_BYTES), those with a file over MAX_MEMBER_BYTES, those past MAX_RESULT_ARTIFACTS_PER_RUN, those that cannot be
+read and, in a line written when the sweep's time ran out inside the run's reads, those not yet read (the line then has
+`"truncated":true`, see classes_record), so a reader can tell a classes_ran that lacks those artifacts' classes (a failed Darling shard
+that uploaded a crash dump is the likely one) from a complete one. It is 0 when none were skipped. A classes line of a fork run also
+carries `"fork":true` (a same-repo line has no such key). A reader joins the line to the run's line on run_id and attempt. A run line has
+no "kind". A run whose classes line is missing was not reached yet, its artifacts expired first, or its record was left out at a day
+file's hard size (it has no line until a later sweep writes it).
 
 Limits a reader should know:
   * The classes line holds only what the run's artifacts hold. A green Nightly run usually uploads no Darling XML (nightly.yml uploads the
@@ -52,14 +58,16 @@ and what a sweep reads and writes in total: MAX_FAILED_LOGS_PER_RUN and MAX_RESU
 MAX_DAY_FILE_BYTES and MAX_FORK_DAY_BYTES (per day file, with the higher MAX_DAY_FILE_HARD_BYTES and MAX_FORK_DAY_HARD_BYTES for a key-only
 line), and the time limits MAX_SWEEP_SECONDS, MAX_CALL_SECONDS and MAX_GIT_SECONDS (#12257, #12250).
 A record where a cap applied, an over-long tag or a log line that ends in `[FAIL]` was not read, a failed job's log was left unread or
-cut, or the size limit cut a list has `"truncated": true`, and its lists are then the first entries of the full list (a name is capped in
+cut, the size limit cut a list, or a classes line was written with some of its run's artifacts not read (the sweep's time ran out) has
+`"truncated": true`, and its lists are then the first entries of the full list (a name is capped in
 characters and the limit is in bytes, so a list can be shorter than its cap; `failed` is the first entries of the full list only when
 every failed job's log was read whole, and otherwise holds what the logs that were read hold). A record written when its day file is
 full, or its fork runs' share of it, is a key-only line: `kind` (a classes line), `run_id`, `attempt`, `created_at`, `"truncated": true`
 and, for a fork run, `"fork": true`, and a reader takes every other key as empty. A record whose key-only line would pass
 MAX_DAY_FILE_HARD_BYTES (or MAX_FORK_DAY_HARD_BYTES for a fork run) is left out with a printed line, once per run in a sweep, and is
 read again by the later sweeps while its day is in their window (#12250).
-The sweep reads the repository's own runs before the runs of forks in both passes (see candidates and classes_order).
+A sweep records the attempts of the repository's own runs, then their classes lines, then the attempts of fork runs and their classes
+lines (see candidates, classes_order and cmd_record), so the runs of forks are read only after the repository's own runs.
 It writes only to `ci-data`. The caller checks out no pull request code."""
 import argparse
 import base64
@@ -137,7 +145,13 @@ _ATTEMPT_SUFFIX = re.compile(r"-a(\d+)\.xml$")
 
 class OutOfBudget(Exception):
     """The sweep has to stop reading: its API call budget is spent, its deadline (MAX_SWEEP_SECONDS) has passed, one `gh` call ran past
-    the per-call limit (MAX_CALL_SECONDS, or the time left to the deadline when that is less), or the API's rate limit answered."""
+    the per-call limit (MAX_CALL_SECONDS, or the time left to the deadline when that is less), the token's hourly quota reserve is
+    reached, or the API's rate limit answered. `time_stop` is True for the deadline and the per-call limit, the stops that are the
+    sweep's own time, and False for the others (#12250)."""
+
+    def __init__(self, *args, time_stop=False):
+        super().__init__(*args)
+        self.time_stop = time_stop
 
 
 class GitTimeout(RuntimeError):
@@ -237,8 +251,8 @@ def classes_of_artifact_zip(data, attempt=None, dropped=None, oversize=None):
 
 class Api:
     """`gh api` with a call budget and a time limit. A 404 or 410 (an expired log or artifact) answers None. A call that starts at or
-    after `deadline` (a reading of `clock`, default time.monotonic) and one `gh` call that runs past MAX_CALL_SECONDS raise OutOfBudget
-    (#12257)."""
+    after `deadline` (a reading of `clock`, default time.monotonic) and one `gh` call that runs past call_seconds() raise OutOfBudget
+    with `time_stop` set (#12257, #12250)."""
 
     def __init__(self, budget, deadline=None, clock=time.monotonic):
         self.budget = budget
@@ -254,8 +268,8 @@ class Api:
         return self.budget - self.calls
 
     def call_seconds(self):
-        """The seconds one `gh` call may run: MAX_CALL_SECONDS, or the time left to the deadline when that is less, and at least 1 while
-        the deadline has not passed (#12250)."""
+        """The seconds one `gh` call may run: MAX_CALL_SECONDS, or the time left to the deadline when that is less, and at least 1 (also
+        after the deadline, where `raw` stops first) (#12250)."""
         if self.deadline is None:
             return MAX_CALL_SECONDS
         return min(MAX_CALL_SECONDS, max(1, self.deadline - self.clock()))
@@ -283,7 +297,7 @@ class Api:
 
     def _out_of_time(self):
         if self.deadline is not None and self.clock() >= self.deadline:
-            raise OutOfBudget("the sweep's time is spent")
+            raise OutOfBudget("the sweep's time is spent", time_stop=True)
 
     def _gh(self, path, limit):
         """(exit code, stdout, stderr) of one `gh api` call. With a `limit` no more than limit + 1 bytes of the response are held: when
@@ -291,7 +305,7 @@ class Api:
         call_seconds() is stopped and raises OutOfBudget (#12257, #12250)."""
         cmd = ["gh", "api", path] + self.flags
         seconds = self.call_seconds()
-        too_long = OutOfBudget("a gh call ran longer than %s seconds" % seconds)
+        too_long = OutOfBudget("a gh call ran longer than %s seconds" % seconds, time_stop=True)
         if limit is None:
             try:
                 p = subprocess.run(cmd, capture_output=True, timeout=seconds)
@@ -530,15 +544,24 @@ def append_lines(data_dir, recs, allowed=None, wrote=None, said=None):
 
 
 def git(data_dir, *args, check=True, env=None):
-    """One `git` call in `data_dir`. A call that runs past MAX_GIT_SECONDS is stopped and raises GitTimeout (#12250)."""
+    """One `git` call in `data_dir`. A call that runs past MAX_GIT_SECONDS is asked to stop (terminate, so git can remove its lock files),
+    killed when it has not stopped 5 seconds later, and raises GitTimeout (#12250)."""
     e = dict(os.environ)
     e.update(env or {})
-    try:
-        p = subprocess.run(["git", "-C", data_dir, "-c", "user.name=github-actions[bot]",
-                            "-c", "user.email=41898282+github-actions[bot]@users.noreply.github.com", *args],
-                           capture_output=True, text=True, encoding="utf-8", errors="replace", env=e, timeout=MAX_GIT_SECONDS)
-    except subprocess.TimeoutExpired:
-        raise GitTimeout("git " + " ".join(args[:2]) + " ran longer than %d seconds" % MAX_GIT_SECONDS) from None
+    cmd = ["git", "-C", data_dir, "-c", "user.name=github-actions[bot]",
+           "-c", "user.email=41898282+github-actions[bot]@users.noreply.github.com", *args]
+    with subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace", env=e) as proc:
+        try:
+            out, err = proc.communicate(timeout=MAX_GIT_SECONDS)
+        except subprocess.TimeoutExpired:
+            proc.terminate()
+            try:
+                proc.communicate(timeout=5)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.communicate()
+            raise GitTimeout("git " + " ".join(args[:2]) + " ran longer than %d seconds" % MAX_GIT_SECONDS) from None
+    p = subprocess.CompletedProcess(cmd, proc.returncode, out, err)
     if check and p.returncode != 0:
         raise RuntimeError("git " + " ".join(args[:2]) + " failed: " + " ".join((p.stderr or p.stdout).split())[:300])
     return p
@@ -565,7 +588,9 @@ day files. Read it with `git fetch origin ci-data` and `git show origin/ci-data:
 log line that ends in `[FAIL]` left unread, a failed job's log left unread or read only to its first bytes, or a list cut: its lists hold
 the first entries of the full list (`failed` only when every failed job's log was read whole), and a list can be shorter than the cap of 2000 entries when the size limit
 cut it. A line written when the day file or its share for fork runs was full holds only `kind`, `run_id`, `attempt`, `created_at`,
-`truncated` and, for a fork run, `fork`. A line with
+`truncated` and, for a fork run, `fork`. A record left out at a day file's hard size has no line until a later sweep writes it. A classes
+line written when the sweep's time ran out inside its run's reads has `truncated` and counts the artifacts not read in
+`skipped_artifacts`. A line with
 `"logs": "partial"` has some failed job's log that expired, was not read, or was read only to its first bytes. This branch holds data
 only and is written by CI alone.
 """
@@ -632,8 +657,18 @@ def sync(data_dir, remote, window=None):
 
 
 def restart(data_dir, remote, window):
-    """Make data_dir a clean checkout of the branch tip: sync, then drop every uncommitted change and every untracked file under runs/
-    (the day files of a try that stopped after writing its lines and before committing them), so the lines are written again (#12250)."""
+    """Make data_dir a clean checkout of the branch tip: remove the lock files a stopped git call left, drop every uncommitted change and
+    every untracked file under runs/ (the day files of a try that stopped after writing its lines and before committing them) before
+    and after the sync, so the checkout of a moved tip is not held up by them and the lines are written again (#12250). The sweep is the
+    only git user of data_dir."""
+    for lock in ("index.lock", "shallow.lock"):
+        try:
+            os.remove(os.path.join(data_dir, ".git", lock))
+        except FileNotFoundError:
+            pass
+    if os.path.isdir(os.path.join(data_dir, ".git")) and git(data_dir, "rev-parse", "-q", "--verify", "HEAD", check=False).returncode == 0:
+        git(data_dir, "reset", "-q", "--hard")
+        git(data_dir, "clean", "-q", "-f", "-d", "--", "runs/")
     target = "HEAD"
     if not sync(data_dir, remote, window):
         # The remote has no branch: it never had one, or it was removed during the sweep. The checkout goes back to the first commit of
@@ -804,10 +839,12 @@ def classes_record(api, repo, run, ended=None):
     and a re-run overwrites them, so only the latest attempt can be read. The first MAX_RESULT_ARTIFACTS_PER_RUN of them, in order of
     name and id, are downloaded (#12257). `skipped_artifacts` counts the unexpired result artifacts left unread for size (over
     MAX_ARTIFACT_BYTES, or XML over MAX_ZIP_XML_BYTES) or for that limit, those with a file over MAX_MEMBER_BYTES (the other files of
-    such an artifact are read), those that cannot be read, and, when the sweep ends after at
-    least one download of the run and the caller gave a list `ended` (OutOfBudget is appended to it), those not yet read: their classes
-    are missing from `classes_ran`. Without `ended`, and when the sweep ends before the run's first download, OutOfBudget is raised and
-    nothing is written for the run (#12250). The line of a fork run carries "fork": true."""
+    such an artifact are read), those that cannot be read, and the artifacts not yet read when the sweep's time ends inside the run.
+    That partial line is written only when the sweep's time ended it (an OutOfBudget with `time_stop`: not the quota reserve and not a
+    rate-limit answer), after at least one download of the run, and the caller gave a list `ended` (the error is appended to it), which
+    the caller does for the first run of a group, the run that had the whole pass's time. Its `classes_ran` lacks the classes of the
+    unread artifacts, so the line has "truncated": true. In every other case OutOfBudget is raised and nothing is written for the run,
+    so a later sweep reads it again (#12250). The line of a fork run carries "fork": true."""
     attempt = int(run["run_attempt"])
     arts = api.json("repos/%s/actions/runs/%d/artifacts?per_page=100" % (repo, run["id"])) or {}
     named = [a for a in arts.get("artifacts", []) if XUNIT_ARTIFACT.match(a["name"]) and not a.get("expired")]
@@ -816,18 +853,18 @@ def classes_record(api, repo, run, ended=None):
     skipped = len(named) - len(want)
     if len(want) > api.left():
         return None
-    classes, read, dropped, cut = set(), False, [], False
+    classes, read, dropped, cut, partial = set(), False, [], False, False
     for i, a in enumerate(want):
         try:
             data = api.raw("repos/%s/actions/artifacts/%d/zip" % (repo, a["id"]))
         except OutOfBudget as e:
-            if i == 0 or ended is None:
+            if i == 0 or ended is None or not e.time_stop:
                 raise
-            # The sweep ends inside this run's read: what was read is the line, and the artifacts not read are counted as skipped, so
-            # later sweeps do not start the run again (#12250). The caller gets the reason in `ended`.
+            # The sweep's time ends inside the first run of its group: what was read is the line, marked truncated, and the artifacts not
+            # read are counted as skipped (#12250). The caller gets the reason in `ended`.
             skipped += len(want) - i
-            if ended is not None:
-                ended.append(e)
+            partial = True
+            ended.append(e)
             break
         member_over = []
         try:
@@ -858,7 +895,7 @@ def classes_record(api, repo, run, ended=None):
            "classes_ran": sorted(classes) if read else None, "skipped_artifacts": skipped}
     if is_fork(run, repo):
         rec["fork"] = True
-    return bound_record(rec, bool(dropped) or cut)
+    return bound_record(rec, bool(dropped) or cut or partial)
 
 
 def _stamp(t):
@@ -933,11 +970,9 @@ def cmd_record(args):
     since = first_day.strftime("%Y-%m-%d")
     recs, pr_cache = [], {}
     failed, sent, wrote, resync, said = None, 0, 0, False, set()
-    try:
-        runs = list_runs(api, args.repo, first_day, today)
-        todo = candidates(runs, have, args.repo)
-        print("branch %s, %d runs and attempts to record since %s" % ("exists" if exists else "is new", len(todo), since))
-        for run, attempt, latest in todo:
+
+    def record_attempts(group):
+        for run, attempt, latest in group:
             if attempt != latest:
                 # An earlier attempt's own metadata (the list holds only the latest). Its record is filed under the creation day the
                 # listing gave for the run, so a later sweep that lists the run finds the record in the file it reads (#12250).
@@ -947,6 +982,33 @@ def cmd_record(args):
                     continue
                 run["created_at"] = listed_at
             recs.append(attempt_record(api, args.repo, run, attempt, latest, pr_cache))
+
+    def record_classes(group):
+        # A run is not skipped for its age: most artifacts expire after 7 days, but `darling-pg-failure-N` sets no retention-days, so an
+        # older run can still hold one. classes_record skips each artifact by its own `expired` flag, and a run whose artifacts have all
+        # expired costs one list call. Only the first run read gets a list for a stop inside its reads (#12250).
+        first = True
+        for run in group:
+            if run.get("conclusion") not in ("success", "failure"):
+                continue
+            if ("classes", run["id"], int(run["run_attempt"])) in have:
+                continue
+            ended = [] if first else None
+            first = False
+            rec = classes_record(api, args.repo, run, ended)
+            if rec is not None:
+                recs.append(rec)
+            if ended:
+                raise ended[0]
+
+    try:
+        runs = list_runs(api, args.repo, first_day, today)
+        todo = candidates(runs, have, args.repo)
+        print("branch %s, %d runs and attempts to record since %s" % ("exists" if exists else "is new", len(todo), since))
+        # The repository's own runs go through both passes before the runs of forks: their attempt records, the first publish, their
+        # classes lines, then the fork runs' attempt records and classes lines, then the last publish (#12250).
+        classes = classes_order(runs, args.repo)
+        record_attempts([t for t in todo if not is_fork(t[0], args.repo)])
         if recs and not args.dry_run:
             # The attempt records land before the slower classes pass (#12257). A publish that fails leaves `sent` alone and its lines in a
             # local commit, so the last publish starts from the remote's tip and sends them with the rest.
@@ -954,21 +1016,9 @@ def cmd_record(args):
             wrote += publish(args.data_dir, remote, recs, window=window, said=said)
             resync = False
             sent = len(recs)
-        # The classes pass: what is left of the budget, the repository's own runs first, each group newest first. A run is not skipped
-        # for its age: most artifacts expire after 7 days, but `darling-pg-failure-N` sets no retention-days, so an older run can still
-        # hold one. classes_record skips each artifact by its own `expired` flag, and a run whose artifacts have all expired costs one
-        # list call.
-        for run in classes_order(runs, args.repo):
-            if run.get("conclusion") not in ("success", "failure"):
-                continue
-            if ("classes", run["id"], int(run["run_attempt"])) in have:
-                continue
-            ended = []
-            rec = classes_record(api, args.repo, run, ended)
-            if rec is not None:
-                recs.append(rec)
-            if ended:
-                raise ended[0]
+        record_classes([r for r in classes if not is_fork(r, args.repo)])
+        record_attempts([t for t in todo if is_fork(t[0], args.repo)])
+        record_classes([r for r in classes if is_fork(r, args.repo)])
     except OutOfBudget as e:
         print("stopping early: %s" % e)
     except RuntimeError as e:
