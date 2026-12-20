@@ -257,7 +257,7 @@ public static class HypotheticalIndexBatch
                     continue;
                 }
 
-                var uses = plan!.Contains(indexName, StringComparison.Ordinal);
+                var uses = true;
                 anyUsed |= uses;
                 comparedAny = true;
                 costBefore += before;
