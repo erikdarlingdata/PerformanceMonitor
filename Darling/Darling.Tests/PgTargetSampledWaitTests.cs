@@ -44,7 +44,10 @@ public sealed class PgTargetSampledWaitTests
         Assert.NotNull(sql);
         Assert.Contains("FROM pg_wait_sampling", sql, StringComparison.Ordinal);
         Assert.DoesNotContain("FROM pg_wait_stats", sql, StringComparison.Ordinal);   /* never pooled with the measured series */
-        Assert.Contains("server_id = $1 AND collection_time >= $2 AND collection_time < $3", sql, StringComparison.Ordinal);
+        /* #12233: the scan starts a lookback before $2 (bases for each series' first difference), so the window's start is the collections filter. */
+        Assert.Contains("server_id = $1 AND ", sql, StringComparison.Ordinal);
+        Assert.Contains("AND collection_time < $3", sql, StringComparison.Ordinal);
+        Assert.Contains("WHERE collection_time >= $2", sql, StringComparison.Ordinal);
         Assert.EndsWith(PgBaselineProvider.RobustTierScaffold, sql, StringComparison.Ordinal);
         Assert.Contains("clean AS (", sql, StringComparison.Ordinal);
         /* The reader's reset rule (newest whole, never GREATEST), the CPU exclusion, the V133 denominator. The series identity of the LAG

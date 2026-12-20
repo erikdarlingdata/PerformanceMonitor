@@ -117,7 +117,10 @@ public sealed class PgTargetAnomalyTests
             Assert.NotNull(sql);
             Assert.EndsWith(PgBaselineProvider.RobustTierScaffold, sql, StringComparison.Ordinal);
             Assert.Contains("clean AS (", sql, StringComparison.Ordinal);
-            Assert.Contains("server_id = $1 AND collection_time >= $2 AND collection_time < $3", sql, StringComparison.Ordinal);
+            /* The window bounds. The sampled-wait baseline scans from its lookback and keeps the window's captures in a later filter (#12233). */
+            Assert.Contains("server_id = $1", sql, StringComparison.Ordinal);
+            Assert.Contains("collection_time >= $2", sql, StringComparison.Ordinal);
+            Assert.Contains("collection_time < $3", sql, StringComparison.Ordinal);
             Assert.DoesNotContain("now(", sql, StringComparison.OrdinalIgnoreCase);
             Assert.DoesNotContain("CURRENT_TIMESTAMP", sql, StringComparison.OrdinalIgnoreCase);
             Assert.DoesNotMatch(new Regex(@"\bFROM\s+v_"), sql);

@@ -8,11 +8,14 @@
 
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Npgsql;
 using NpgsqlTypes;
+using PerformanceMonitor.Analysis.Baselines;
+using PerformanceMonitor.Darling.Analysis;
 using PerformanceMonitor.Darling.Service;
 using PerformanceMonitor.Darling.Service.ChangeWatch;
 using PerformanceMonitor.Darling.Storage;
@@ -631,5 +634,403 @@ WHERE k.keep OR k.collection_id IN (SELECT collection_id FROM beat)", connection
         Assert.Equal(
             await ReadStatementWaitsAsync(store.Postgres, CapDenseId, start, end, [2001, 2002, 1001, 1002, 1003], ct),
             await ReadStatementWaitsAsync(store.Postgres, CapSparseId, start, end, [2001, 2002, 1001, 1002, 1003], ct));
+    }
+
+    private sealed record WaitRow(DateTime At, string? EventType, string? Event, long? QueryId, long Count);
+
+    /// <summary>One wait trend point: the capture, the samples gained, the rate, and whether a counter went backwards.</summary>
+    private sealed record TrendPoint(DateTime At, long Samples, double? Rate, bool Reset);
+
+    private static async Task<List<WaitRow>> LoadRowsAsync(NpgsqlConnection connection, int serverId, CancellationToken ct)
+    {
+        await using var command = new NpgsqlCommand(
+            "SELECT collection_time, event_type, event, query_id, sample_count FROM collect.pg_wait_sampling WHERE server_id = $1", connection);
+        command.Parameters.AddWithValue(serverId);
+        var rows = new List<WaitRow>();
+        await using var reader = await command.ExecuteReaderAsync(ct);
+        while (await reader.ReadAsync(ct))
+        {
+            rows.Add(new WaitRow(
+                reader.GetDateTime(0),
+                reader.IsDBNull(1) ? null : reader.GetString(1),
+                reader.IsDBNull(2) ? null : reader.GetString(2),
+                reader.IsDBNull(3) ? null : reader.GetInt64(3),
+                reader.GetInt64(4)));
+        }
+
+        return rows;
+    }
+
+    /// <summary>
+    /// The trend of one event over a dense history, computed from the rows alone: each series gains its value less its previous row's (its whole
+    /// value at its first row, and when it went backwards), a capture's gain is the sum over the event's series, the event's left edge is the
+    /// window's first capture when the event has a row at or before it (else its first row), and the points are the window's captures after the
+    /// edge, at 1,000 ms a sample over the 30 s the sampler watched.
+    /// </summary>
+    private static List<TrendPoint> ExpectedTrend(List<WaitRow> rows, string waitEvent, DateTime start, DateTime end)
+    {
+        var firstCapture = rows.Where(r => r.At >= start && r.At <= end).Min(r => r.At);
+        var ofEvent = rows.Where(r => r.Event == waitEvent && r.At <= end).ToList();
+        if (ofEvent.Count == 0)
+        {
+            return [];
+        }
+
+        var edge = ofEvent.Any(r => r.At <= firstCapture) ? firstCapture : ofEvent.Min(r => r.At);
+        var gains = new Dictionary<DateTime, (long Samples, bool Reset)>();
+        foreach (var series in ofEvent.GroupBy(r => (r.EventType, r.QueryId)))
+        {
+            long? previous = null;
+            foreach (var row in series.OrderBy(r => r.At))
+            {
+                var reset = previous is { } before && row.Count < before;
+                var gain = previous is { } p && row.Count >= p ? row.Count - p : row.Count;
+                previous = row.Count;
+                gains.TryGetValue(row.At, out var current);
+                gains[row.At] = (current.Samples + gain, current.Reset || reset);
+            }
+        }
+
+        return rows.Select(r => r.At).Where(at => at > edge && at <= end).Distinct().OrderBy(at => at)
+            .Select(at =>
+            {
+                gains.TryGetValue(at, out var g);
+                return new TrendPoint(at, g.Samples, g.Samples * 1000.0 / 30.0, g.Reset);
+            })
+            .ToList();
+    }
+
+    private static string? ExpectedDominant(List<WaitRow> rows, DateTime start, DateTime end) =>
+        rows.Select(r => r.Event).Where(e => e is not null).Distinct()
+            .Select(e => (Event: e!, Total: ExpectedTrend(rows, e!, start, end).Sum(p => p.Samples)))
+            .Where(x => x.Total > 0)
+            .OrderByDescending(x => x.Total).ThenBy(x => x.Event, StringComparer.Ordinal)
+            .Select(x => x.Event)
+            .FirstOrDefault();
+
+    private static string FormatTrend(IEnumerable<TrendPoint> points) =>
+        string.Join("|", points.Select(p => FormattableString.Invariant(
+            $"{p.At:yyyyMMddHHmm}={p.Samples}/{p.Rate?.ToString("F3", CultureInfo.InvariantCulture) ?? "-"}{(p.Reset ? "!" : string.Empty)}"))) + "|";
+
+    private static async Task<List<TrendPoint>> ReadTrendAsync(
+        NpgsqlDataSource postgres, int serverId, string waitEvent, DateTime start, DateTime end, CancellationToken ct) =>
+        (await DarlingPgTrendReader.GetWaitTrendAsync(postgres, serverId, waitEvent, start, end, ct))
+            .Select(p => new TrendPoint(p.CollectionTimeUtc, p.SampleCount, p.EstimatedWaitMsPerSecond, p.CounterReset))
+            .ToList();
+
+    /// <summary>The event's trend over the window on both histories, each against the answer computed from the dense rows. Returns that answer.</summary>
+    private static async Task<List<TrendPoint>> AssertTrendAsync(
+        Store store, int denseId, int sparseId, string waitEvent, DateTime start, DateTime end, CancellationToken ct)
+    {
+        var expected = ExpectedTrend(await LoadRowsAsync(store.Connection, denseId, ct), waitEvent, start, end);
+        Assert.NotEmpty(expected);
+        var text = FormatTrend(expected);
+        Assert.Equal(text, FormatTrend(await ReadTrendAsync(store.Postgres, denseId, waitEvent, start, end, ct)));
+        Assert.Equal(text, FormatTrend(await ReadTrendAsync(store.Postgres, sparseId, waitEvent, start, end, ct)));
+        return expected;
+    }
+
+    private static string FormatBuckets(IEnumerable<DarlingPgTrendReader.PgWaitTrendPoint> points) =>
+        string.Join("|", points.Select(p => FormattableString.Invariant(
+            $"{p.CollectionTimeUtc:yyyyMMddHHmm}={p.SampleCount}/{p.EstimatedWaitMsPerSecond?.ToString("F3", CultureInfo.InvariantCulture) ?? "-"}/{p.PeakEstimatedWaitMsPerSecond?.ToString("F3", CultureInfo.InvariantCulture) ?? "-"}/{p.Intervals}/{p.CounterResets}"))) + "|";
+
+    private static string FormatCell(object value) => value switch
+    {
+        DBNull => "-",
+        double d => d.ToString("F4", CultureInfo.InvariantCulture),
+        decimal m => m.ToString("F4", CultureInfo.InvariantCulture),
+        float f => f.ToString("F4", CultureInfo.InvariantCulture),
+        DateTime t => t.ToString("yyyyMMddHHmmss", CultureInfo.InvariantCulture),
+        _ => Convert.ToString(value, CultureInfo.InvariantCulture) ?? "-",
+    };
+
+    /// <summary>Every row of the statement's answer as text, the cells comma-joined; the rows sorted when the statement's own order may tie.</summary>
+    private static async Task<string> ReadRowsAsync(NpgsqlCommand command, bool sort, CancellationToken ct)
+    {
+        var rows = new List<string>();
+        await using (var reader = await command.ExecuteReaderAsync(ct))
+        {
+            while (await reader.ReadAsync(ct))
+            {
+                rows.Add(string.Join(",", Enumerable.Range(0, reader.FieldCount).Select(i => FormatCell(reader.GetValue(i)))));
+            }
+        }
+
+        if (sort)
+        {
+            rows.Sort(StringComparer.Ordinal);
+        }
+
+        return string.Join("|", rows) + "|";
+    }
+
+    private static NpgsqlCommand WindowCommand(NpgsqlDataSource postgres, string sql, int serverId, DateTime start, DateTime end, bool withClock)
+    {
+        var command = postgres.CreateCommand(sql);
+        command.Parameters.AddWithValue(serverId);
+        command.Parameters.AddWithValue(DateTime.SpecifyKind(start, DateTimeKind.Unspecified));
+        command.Parameters.AddWithValue(DateTime.SpecifyKind(end, DateTimeKind.Unspecified));
+        if (withClock)
+        {
+            /* $4 the offset transition (none inside the window), $5 and $6 the offsets before and after it: the target's clock is UTC. */
+            command.Parameters.AddWithValue(DateTime.SpecifyKind(new DateTime(2000, 1, 1), DateTimeKind.Unspecified));
+            command.Parameters.AddWithValue(0);
+            command.Parameters.AddWithValue(0);
+        }
+
+        return command;
+    }
+
+    /// <summary>The analysis facts' sampled read: the window's per-event gains (events that gained), and the header columns the rows share.</summary>
+    private static async Task<string> ReadFactsAsync(NpgsqlDataSource postgres, int serverId, DateTime start, DateTime end, CancellationToken ct)
+    {
+        await using var command = WindowCommand(postgres, PgTargetFactCollector.PgWaitSamplingSql, serverId, start, end, withClock: false);
+        var header = "-";
+        var events = new List<string>();
+        await using var reader = await command.ExecuteReaderAsync(ct);
+        while (await reader.ReadAsync(ct))
+        {
+            header = string.Join(",", Enumerable.Range(7, 5).Select(i => FormatCell(reader.GetValue(i))));
+            if (!reader.IsDBNull(0) && Convert.ToInt64(reader.GetValue(2), CultureInfo.InvariantCulture) > 0)
+            {
+                events.Add(string.Join(",", Enumerable.Range(0, 7).Select(i => FormatCell(reader.GetValue(i)))));
+            }
+        }
+
+        events.Sort(StringComparer.Ordinal);
+        return header + "#" + string.Join("|", events);
+    }
+
+    [Fact]
+    public async Task WaitTrend_SparseEqualsDense()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var store = await OpenStoreAsync(ct);
+        await SeedMainPairAsync(store, ct);
+
+        /* Series 1, 7, 8 and 9 make up Lock:relation, and series 1 moves at every capture, so the event has a point at every capture on both histories. */
+        foreach (var start in MainStarts)
+        {
+            foreach (var minutes in new[] { 60, 360 })
+            {
+                var expected = await AssertTrendAsync(store, DenseId, SparseId, "relation", start, start.AddMinutes(minutes), ct);
+                Assert.All(expected, p => Assert.True(p.Samples >= 7));
+            }
+        }
+
+        /* Series 4 moves every third capture and series 2 at three captures in the day: the points between are captures where the event gained nothing,
+           present on the sparse history although it holds no row of the event there. */
+        foreach (var waitEvent in new[] { "ClientRead", "DataFileRead" })
+        {
+            var expected = await AssertTrendAsync(store, DenseId, SparseId, waitEvent, At(StartCapture), At(StartCapture + 60), ct);
+            Assert.Contains(expected, p => p.Samples == 0);
+            Assert.Contains(expected, p => p.Samples > 0);
+        }
+    }
+
+    [Fact]
+    public async Task WaitTrend_ASeriesBornAndAnotherRestarting_SparseEqualsDense()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var store = await OpenStoreAsync(ct);
+        await SeedMainPairAsync(store, ct);
+
+        /* WALWrite is series 3 (born at capture 100 with 20) and series 5, which falls from 840 to 4 at capture 110. The window holds both: the birth
+           is credited from zero, the fall is one series' reset and costs its new value, and the capture's gain is the two series' gains added. */
+        var expected = await AssertTrendAsync(store, DenseId, SparseId, "WALWrite", At(85), At(135), ct);
+        Assert.Equal(7, expected.Single(p => p.At == At(110)).Samples);
+        Assert.Equal(30, expected.Single(p => p.At == At(100)).Samples);
+        Assert.Equal(new[] { At(110) }, expected.Where(p => p.Reset).Select(p => p.At).ToArray());
+    }
+
+    [Fact]
+    public async Task ACaptureWhereAHeavySeriesSatOut_IsNotReadAsAReset()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var store = await OpenStoreAsync(ct);
+        await SeedMainPairAsync(store, ct);
+
+        /* Series 5 holds about 850 and moves at the even captures; series 3 holds about 30 and moves at every one. The sparse history has no row of
+           series 5 at an odd capture, so the capture's rows total about 30 against about 880 at the capture before it. That is no reset: the event
+           gained 3 at an odd capture and 13 at an even one. */
+        var start = At(101);
+        var end = At(109);
+        var sparse = await ReadTrendAsync(store.Postgres, SparseId, "WALWrite", start, end, ct);
+        Assert.Equal(8, sparse.Count);
+        Assert.DoesNotContain(sparse, p => p.Reset);
+        Assert.Equal(
+            Enumerable.Range(102, 8).Select(capture => capture % 2 == 0 ? 13L : 3L).ToArray(),
+            sparse.Select(p => p.Samples).ToArray());
+        Assert.Equal(FormatTrend(sparse), FormatTrend(await ReadTrendAsync(store.Postgres, DenseId, "WALWrite", start, end, ct)));
+    }
+
+    [Fact]
+    public async Task WaitTrendBucketed_SparseEqualsDense()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var store = await OpenStoreAsync(ct);
+        await SeedMainPairAsync(store, ct);
+        var rows = await LoadRowsAsync(store.Connection, DenseId, ct);
+
+        foreach (var start in MainStarts)
+        {
+            var end = start.AddMinutes(360);
+            foreach (var waitEvent in new[] { "relation", "ClientRead", "DataFileRead", "WALWrite" })
+            {
+                var points = ExpectedTrend(rows, waitEvent, start, end);
+                foreach (var width in new[] { 15, 60 })
+                {
+                    var dense = await DarlingPgTrendReader.GetWaitTrendBucketsAsync(
+                        store.Postgres, DenseId, waitEvent, start, end, width, DarlingPgTrendReader.PgWaitTrendArm.Sampled, ct);
+                    var sparse = await DarlingPgTrendReader.GetWaitTrendBucketsAsync(
+                        store.Postgres, SparseId, waitEvent, start, end, width, DarlingPgTrendReader.PgWaitTrendArm.Sampled, ct);
+                    Assert.Equal(FormatBuckets(dense), FormatBuckets(sparse));
+
+                    /* Every capture after the edge is an interval of a bucket, whether or not the event moved in it, and no sample is lost or added. */
+                    Assert.Equal(points.Count, sparse.Sum(b => b.Intervals));
+                    Assert.Equal(points.Sum(p => p.Samples), sparse.Sum(b => b.SampleCount));
+                    Assert.Equal(points.Count(p => p.Reset), sparse.Sum(b => b.CounterResets));
+                }
+            }
+        }
+    }
+
+    [Fact]
+    public async Task DominantWaitEvent_SparseEqualsDense()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var store = await OpenStoreAsync(ct);
+        await SeedMainPairAsync(store, ct);
+        var rows = await LoadRowsAsync(store.Connection, DenseId, ct);
+
+        var windows = MainStarts
+            .SelectMany(start => new[] { 15, 60, 360 }.Select(minutes => (Start: start, End: start.AddMinutes(minutes))))
+            .Append((At(102), At(105)))
+            .ToList();
+        foreach (var (start, end) in windows)
+        {
+            var expected = ExpectedDominant(rows, start, end);
+            Assert.Equal(expected, await DarlingPgTrendReader.GetDominantWaitEventAsync(store.Postgres, DenseId, start, end, ct));
+            Assert.Equal(expected, await DarlingPgTrendReader.GetDominantWaitEventAsync(store.Postgres, SparseId, start, end, ct));
+        }
+
+        /* Over captures 103 to 105 Lock:relation gains 24 and WALWrite 19; series 5 sitting out the odd capture is not a gain of its tally. */
+        Assert.Equal("relation", ExpectedDominant(rows, At(102), At(105)));
+    }
+
+    [Fact]
+    public async Task SampledFacts_SparseEqualsDense()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var store = await OpenStoreAsync(ct);
+        await SeedMainPairAsync(store, ct);
+
+        foreach (var start in MainStarts)
+        {
+            foreach (var minutes in new[] { 15, 60, 360 })
+            {
+                var end = start.AddMinutes(minutes);
+                var dense = await ReadFactsAsync(store.Postgres, DenseId, start, end, ct);
+                Assert.Equal(dense, await ReadFactsAsync(store.Postgres, SparseId, start, end, ct));
+                Assert.Contains("lock,relation,", dense, StringComparison.Ordinal);
+            }
+        }
+
+        /* Captures 66 to 68 at 7 a capture on series 1, in the other series nothing moves: 21 samples at 1,000 ms. */
+        var facts = await ReadFactsAsync(store.Postgres, SparseId, At(StartCapture), At(StartCapture).AddMinutes(15), ct);
+        Assert.Contains("lock,relation,21,21000,1000,1,0", facts, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task SampledAnomalyReads_SparseEqualsDense()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var store = await OpenStoreAsync(ct);
+        await SeedMainPairAsync(store, ct);
+
+        foreach (var start in MainStarts)
+        {
+            foreach (var minutes in new[] { 15, 60, 360 })
+            {
+                var end = start.AddMinutes(minutes);
+                foreach (var (sql, withClock, sort) in new[]
+                {
+                    (PgTargetAnomalyDetector.SampledWaitRateWindowSql, false, false),
+                    (PgTargetAnomalyDetector.SampledWaitRateTileWindowSql, true, false),
+                    (PgTargetAnomalyDetector.SampledWaitContribWindowSql, false, true),
+                })
+                {
+                    await using var denseCommand = WindowCommand(store.Postgres, sql, DenseId, start, end, withClock);
+                    await using var sparseCommand = WindowCommand(store.Postgres, sql, SparseId, start, end, withClock);
+                    var dense = await ReadRowsAsync(denseCommand, sort, ct);
+                    Assert.NotEqual("|", dense);
+                    Assert.Equal(dense, await ReadRowsAsync(sparseCommand, sort, ct));
+                }
+            }
+        }
+    }
+
+    [Fact]
+    public async Task SampledBaselineRead_SparseEqualsDense()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var store = await OpenStoreAsync(ct);
+        await SeedMainPairAsync(store, ct);
+
+        var sql = PgTargetBaselineProvider.GetPgTargetBaselineQuery(MetricNames.PgSampledWaitMsPerSec);
+        Assert.NotNull(sql);
+        foreach (var start in MainStarts)
+        {
+            var end = start.AddMinutes(600);
+            await using var denseCommand = WindowCommand(store.Postgres, sql!, DenseId, start, end, withClock: true);
+            await using var sparseCommand = WindowCommand(store.Postgres, sql!, SparseId, start, end, withClock: true);
+            Assert.Equal(await ReadRowsAsync(denseCommand, sort: true, ct), await ReadRowsAsync(sparseCommand, sort: true, ct));
+        }
+    }
+
+    [Fact]
+    public async Task AWindowStartingAfterAMissedCapture_TrendAndFacts_SparseEqualsDense()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var store = await OpenStoreAsync(ct);
+        await SeedDenseAsync(store.Connection, MissedDenseId, "sparse-missed-dense", MainSeries, ct, skipFrom: 72, skipTo: 72);
+        await SeedSparseFromAsync(store.Connection, MissedDenseId, MissedSparseId, "sparse-missed-sparse", ct);
+
+        var start = At(72).AddMinutes(1);
+        foreach (var minutes in new[] { 60, 360 })
+        {
+            var end = start.AddMinutes(minutes);
+            await AssertTrendAsync(store, MissedDenseId, MissedSparseId, "relation", start, end, ct);
+            await AssertTrendAsync(store, MissedDenseId, MissedSparseId, "ClientRead", start, end, ct);
+            Assert.Equal(
+                await ReadFactsAsync(store.Postgres, MissedDenseId, start, end, ct),
+                await ReadFactsAsync(store.Postgres, MissedSparseId, start, end, ct));
+        }
+    }
+
+    [Fact]
+    public async Task EverySeriesRestartingAtOneCapture_TrendAndFacts_SparseEqualsDense()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var store = await OpenStoreAsync(ct);
+        await SeedDenseAsync(store.Connection, RestartDenseId, "sparse-restart-dense", RestartSeries, ct, restartAt: 100);
+        await SeedSparseFromAsync(store.Connection, RestartDenseId, RestartSparseId, "sparse-restart-sparse", ct);
+
+        foreach (var start in MainStarts)
+        {
+            var end = start.AddMinutes(360);
+
+            /* Series 11 (Lock:relation) moves at every capture and series 13 (WALWrite) every third: each falls from 5000 or more to 2 at capture 100. */
+            var relation = await AssertTrendAsync(store, RestartDenseId, RestartSparseId, "relation", start, end, ct);
+            Assert.Equal(new[] { At(100) }, relation.Where(p => p.Reset).Select(p => p.At).ToArray());
+            var walWrite = await AssertTrendAsync(store, RestartDenseId, RestartSparseId, "WALWrite", start, end, ct);
+            Assert.Equal(new[] { At(100) }, walWrite.Where(p => p.Reset).Select(p => p.At).ToArray());
+            Assert.Equal(
+                await ReadFactsAsync(store.Postgres, RestartDenseId, start, end, ct),
+                await ReadFactsAsync(store.Postgres, RestartSparseId, start, end, ct));
+            Assert.Equal(
+                await DarlingPgTrendReader.GetDominantWaitEventAsync(store.Postgres, RestartDenseId, start, end, ct),
+                await DarlingPgTrendReader.GetDominantWaitEventAsync(store.Postgres, RestartSparseId, start, end, ct));
+        }
     }
 }

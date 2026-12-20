@@ -6,6 +6,10 @@
  * Licensed under the MIT License. See LICENSE file in the project root for full license information.
  */
 
+using System;
+using System.Globalization;
+using System.Text.RegularExpressions;
+
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
@@ -29,6 +33,37 @@ public static class PgWaitSamplingLookback
     public const string BaseRows = $$"""
         collection_time >= f.first_at - interval '{{Minutes}} minutes' AND collection_time <= f.first_at
         """;
+
+    /* The scan of a per-capture read (a trend, the analysis statements): its rows start at the lookback's start, so a series' row at or before K1 is
+       the base of its first row after K1. Needs $2 (the window's start) and the first-capture CTE as first_snapshot; the statement bounds the end. */
+    public const string ScanFrom = $$"""
+        collection_time >= $2::timestamp - interval '{{Minutes}} minutes'
+        AND   collection_time >= (SELECT first_at FROM first_snapshot) - interval '{{Minutes}} minutes'
+        """;
+
+    /// <summary>
+    /// A shared fragment (<see cref="Cte"/>, <see cref="ScanFrom"/>, the reader's first-capture CTE) renumbered to a statement's own parameters: its
+    /// <c>$1</c> (server), <c>$2</c> (the window's start) and <c>$3</c> (its end) become <paramref name="server"/>, <paramref name="start"/> and
+    /// <paramref name="end"/> in one pass. With no end parameter the window has no upper bound and the first-capture CTE drops it.
+    /// </summary>
+    public static string Bind(string fragment, int server, int start, int? end)
+    {
+        var text = end is null
+            ? Regex.Replace(fragment, @"\r?\n[ \t]*AND\s+collection_time <= \$3\b", string.Empty)
+            : fragment;
+        return Regex.Replace(text, @"\$([123])\b", match => match.Groups[1].Value switch
+        {
+            "1" => "$" + server.ToString(CultureInfo.InvariantCulture),
+            "2" => "$" + start.ToString(CultureInfo.InvariantCulture),
+            _ => "$" + (end ?? throw new InvalidOperationException("The fragment names the window's end and the statement binds none."))
+                .ToString(CultureInfo.InvariantCulture),
+        });
+    }
+
+    /// <summary>The first-capture and lookback CTEs of a statement whose window parameters are <paramref name="server"/>, <paramref name="start"/> and
+    /// <paramref name="end"/>, as one comma-separated pair to follow <c>WITH</c>.</summary>
+    public static string Ctes(int server, int start, int? end) =>
+        Bind(DarlingPgWaitSamplingReader.FirstSnapshotCte + ",\n" + Cte, server, start, end);
 
     /* One row about the lookback [K1 - Minutes, K1]: has_earlier (a capture strictly before K1; K1 alone is the data's beginning, not a lookback),
        max_keys (rows of its largest capture) and covered (it holds no gap between consecutive captures, counting the stretch from its start to its

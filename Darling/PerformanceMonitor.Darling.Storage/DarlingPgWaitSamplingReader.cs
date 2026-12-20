@@ -117,15 +117,21 @@ public static class DarlingPgWaitSamplingReader
     public const int KeyCapIsTheTallyCap = 1 / (PgWaitSamplingCollector.SamplerTallyCap == 500 ? 1 : 0);
 
     /// <summary>
-    /// #12055: the previous reading to difference a series' row against in the per-collection (LAG) copies of this read, as the
-    /// second argument of <c>coalesce(LAG(sample_count) OVER (...), </c>this<c>)</c>. 0 for the series' first in-window sighting when it
-    /// comes after the window's first collection and that collection held fewer than <c>PgWaitSamplingCollector.SamplerTallyCap</c> keys (the
-    /// series was not in the profile at the window's start, so the sighting is a count made inside the window), NULL otherwise
-    /// (the sighting contributes nothing, as before). Needs <c>FirstSnapshotCte</c> joined as <c>f</c> and the row's table as <c>w</c>.
+    /// #12233: the previous reading a series' row is differenced against in the per-collection (LAG) copies of this read: the series' previous row in the
+    /// scan <c>PgWaitSamplingLookback.ScanFrom</c> opens (its base, or an earlier gain's row), else what <c>StartingReading</c> gives a series with no base
+    /// row, as a previous reading: 0 for a series whose tally was made inside the window (no capture before the window's first one and that capture
+    /// held fewer than <c>PgWaitSamplingCollector.SamplerTallyCap</c> keys, or a covered lookback whose largest capture held fewer), NULL otherwise (its
+    /// first row after the first capture contributes nothing). A row at or before the window's first capture is a base and never a gain: NULL. Needs the
+    /// rows as <c>w</c> (event_type, event, query_id, sample_count, collection_time), <c>first_snapshot</c> as <c>f</c> and <c>lookback</c> as <c>l</c>.
     /// Every reader of sampled waits uses this rule or the edge copies' <c>StartingReading</c>, so none disagrees about a series.
     /// </summary>
-    public const string FirstSightingBaseSql = $$"""
-        CASE WHEN w.collection_time > f.first_at AND f.key_count < {{FirstSnapshotKeyCap}} THEN 0 END
+    public const string PrevCountSql = $$"""
+        CASE WHEN w.collection_time <= f.first_at THEN NULL
+             ELSE coalesce(LAG(w.sample_count) OVER (PARTITION BY w.event_type, w.event, w.query_id ORDER BY w.collection_time),
+                           CASE WHEN NOT l.has_earlier THEN CASE WHEN f.key_count < {{FirstSnapshotKeyCap}} THEN 0 END
+                                WHEN l.covered AND l.max_keys < {{FirstSnapshotKeyCap}} THEN 0
+                           END)
+        END
         """;
 
     /* What a series is differenced from, the value it held at the window's first capture K1 (first_snapshot.first_at), over the edges CTE's base_*

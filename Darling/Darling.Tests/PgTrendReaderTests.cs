@@ -16,39 +16,9 @@ namespace Darling.Tests;
 /// </summary>
 public sealed class PgTrendReaderTests
 {
-    /// <summary>
-    /// A trend differences CONSECUTIVE snapshots. That is the whole difference from the window reads next
-    /// door, which want one number and take newest-minus-oldest — taking the window's ends here would
-    /// produce a single point and call it a shape.
-    /// </summary>
-    [Fact]
-    public void TheWaitTrendDifferencesConsecutiveSnapshots()
-    {
-        var sql = DarlingPgTrendReader.WaitTrendSql;
-
-        Assert.Contains("LAG(samples) OVER (ORDER BY collection_time)", sql, StringComparison.Ordinal);
-        Assert.Contains("WHERE prev_samples IS NOT NULL", sql, StringComparison.Ordinal);
-    }
-
-    /// <summary>
-    /// A counter going backwards is a RESET, not negative work.
-    /// <c>pg_wait_sampling_reset_profile()</c> and a server restart both zero the profile, and the second
-    /// happens without anyone deciding to. <c>GREATEST(delta, 0)</c> would report a QUIET interval across a
-    /// restart — the one reading that is definitely wrong, because the server was not idle. The interval
-    /// takes the new value whole, which is everything since the reset.
-    /// </summary>
-    [Fact]
-    public void AWaitCounterGoingBackwardsIsAResetRatherThanClampedToZero()
-    {
-        var sql = DarlingPgTrendReader.WaitTrendSql;
-
-        Assert.Contains("CASE WHEN samples < prev_samples THEN samples ELSE samples - prev_samples END", sql, StringComparison.Ordinal);
-        Assert.Contains("(samples < prev_samples)            AS counter_reset", sql, StringComparison.Ordinal);
-
-        /* The clamp this read must NOT use on the sample counter. It is right for a per-interval difference
-           that cannot legitimately go negative and wrong here, where the negative IS the signal. */
-        Assert.DoesNotContain("GREATEST(samples", sql, StringComparison.Ordinal);
-    }
+    /* #12233: the wait trend differences each series against its own previous row, so the two text pins on the old
+       sum-per-capture LAG are gone; PgWaitSamplingSparseRowsLiveTests runs the trend over dense and sparse histories
+       (consecutive captures, a series that sat a capture out, a counter that went backwards and is taken whole). */
 
     /// <summary>
     /// Per SECOND, because collection intervals are not uniform: a restart or a slow cycle stretches one,

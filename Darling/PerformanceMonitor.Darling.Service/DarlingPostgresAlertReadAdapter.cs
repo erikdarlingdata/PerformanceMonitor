@@ -393,24 +393,14 @@ public sealed class DarlingPostgresAlertReadAdapter : IPostgresAlertReadAdapter
     /// <c>DarlingPgWaitSamplingReader.PgWaitSamplingSql</c>: the cumulative sample count at the newest capture
     /// less the one at the window's first capture, and the whole count when the profile was reset inside the window. A statement
     /// first seen after the window's first capture starts from 0 (#12055, the reader's <c>FirstSnapshotCte</c> rule,
-    /// with no upper bound here as the read has none), so a statement with one reading counts in full. The base row
-    /// is the statement's newest row at or before the window's first capture, within the reader's lookback (#12233, the
-    /// reader's <c>StartingReading</c>), because the collector writes a series only when its tally moved. Query id 0
-    /// is work that belongs to no statement and a NULL id is a target that does not report one: neither names a
-    /// statement.
+    /// built through <c>PgWaitSamplingLookback.Ctes</c> with no upper bound as the read has none), so a statement with
+    /// one reading counts in full. The base row is the statement's newest row at or before the window's first capture,
+    /// within the reader's lookback (#12233, the reader's <c>StartingReading</c>), because the collector writes a series
+    /// only when its tally moved. Query id 0 is work that belongs to no statement and a NULL id is a target that does
+    /// not report one: neither names a statement.
     /// </summary>
-    internal const string PoisonStatementsSampledSql = $$"""
-        WITH first_snapshot AS (
-            SELECT s.first_at,
-                   (SELECT count(*) FROM pg_wait_sampling AS k WHERE k.server_id = $1 AND k.collection_time = s.first_at) AS key_count
-            FROM (
-                SELECT min(collection_time) AS first_at
-                FROM pg_wait_sampling
-                WHERE server_id = $1
-                AND   collection_time >= $2
-            ) AS s
-        ),
-        {{PgWaitSamplingLookback.Cte}}
+    internal static readonly string PoisonStatementsSampledSql = $$"""
+        WITH {{PgWaitSamplingLookback.Ctes(server: 1, start: 2, end: null)}}
         SELECT x.query_id, x.samples, t.query_text
         FROM (
             SELECT e.query_id,
