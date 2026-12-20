@@ -195,7 +195,9 @@ internal static class PgPlanRules
             var severity = exclusive is { } e && e >= SpillCriticalExclusiveMs ? PlanWarningSeverity.Critical : PlanWarningSeverity.Warning;
             if (sortSpill)
             {
-                var used = node.SortSpaceUsedKb is { } kb ? $" and wrote {N(kb)} kB to temp files" : "";
+                var used = node.SortSpaceUsedKb is { } kb
+                    ? (node.NodeType == "Incremental Sort" ? $" and wrote up to {N(kb)} kB to temp files in one group" : $" and wrote {N(kb)} kB to temp files")
+                    : "";
                 findings.Add(Finding(
                     RuleSpill, severity, node,
                     $"{Label(node)} did not fit in work_mem{used} (sort method {node.SortMethod ?? "unknown"}).{Ms(exclusive)}",

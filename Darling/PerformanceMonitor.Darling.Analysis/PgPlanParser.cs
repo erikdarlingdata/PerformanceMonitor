@@ -101,6 +101,7 @@ internal static class PgPlanParser
             return null;
         }
 
+        var incremental = type.GetString() == "Incremental Sort" ? IncrementalSort(element) : null;
         var node = new PgPlanNode
         {
             Id = nextId++,
@@ -121,9 +122,9 @@ internal static class PgPlanParser
             RowsRemovedByIndexRecheck = Number(element, "Rows Removed by Index Recheck"),
             ExactHeapBlocks = Number(element, "Exact Heap Blocks"),
             LossyHeapBlocks = Number(element, "Lossy Heap Blocks"),
-            SortMethod = Text(element, "Sort Method"),
-            SortSpaceType = Text(element, "Sort Space Type"),
-            SortSpaceUsedKb = Number(element, "Sort Space Used"),
+            SortMethod = Text(element, "Sort Method") ?? incremental?.Method,
+            SortSpaceType = Text(element, "Sort Space Type") ?? incremental?.SpaceType,
+            SortSpaceUsedKb = Number(element, "Sort Space Used") ?? incremental?.PeakKb,
             HashBatches = Number(element, "Hash Batches"),
             OriginalHashBatches = Number(element, "Original Hash Batches"),
             PeakMemoryUsageKb = Number(element, "Peak Memory Usage"),
@@ -148,6 +149,45 @@ internal static class PgPlanParser
 
         return node;
     }
+
+    /* #12275: an Incremental Sort has no node-level Sort Method, Sort Space Type or Sort Space Used. EXPLAIN writes
+       "Full-sort Groups" and "Pre-sorted Groups" objects, each with "Sort Methods Used" and a "Sort Space Memory" and/or
+       "Sort Space Disk" object holding the peak. The node is measured when either group block is present, and it
+       spilled when either group block has a Sort Space Disk peak above 0. The peak reported is the disk peak then. */
+    private static (string? Method, string SpaceType, double? PeakKb)? IncrementalSort(JsonElement element)
+    {
+        var methods = new List<string>();
+        double? memoryPeak = null;
+        double? diskPeak = null;
+        var measured = false;
+        foreach (var group in new[] { "Full-sort Groups", "Pre-sorted Groups" })
+        {
+            if (!element.TryGetProperty(group, out var block) || block.ValueKind != JsonValueKind.Object)
+                continue;
+            measured = true;
+            if (block.TryGetProperty("Sort Methods Used", out var used) && used.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var m in used.EnumerateArray())
+                {
+                    if (m.ValueKind == JsonValueKind.String && m.GetString() is { } name && !methods.Contains(name))
+                        methods.Add(name);
+                }
+            }
+
+            memoryPeak = Max(memoryPeak, GroupPeak(block, "Sort Space Memory"));
+            diskPeak = Max(diskPeak, GroupPeak(block, "Sort Space Disk"));
+        }
+
+        if (!measured)
+            return null;
+        var spilled = diskPeak is > 0;
+        return (methods.Count == 0 ? null : string.Join(", ", methods), spilled ? "Disk" : "Memory", spilled ? diskPeak : memoryPeak);
+    }
+
+    private static double? GroupPeak(JsonElement block, string space) =>
+        block.TryGetProperty(space, out var s) && s.ValueKind == JsonValueKind.Object ? Number(s, "Peak Sort Space Used") : null;
+
+    private static double? Max(double? a, double? b) => a is null ? b : b is null ? a : Math.Max(a.Value, b.Value);
 
     private static string? Text(JsonElement element, string name) =>
         element.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String ? value.GetString() : null;
