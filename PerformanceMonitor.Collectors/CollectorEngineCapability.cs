@@ -408,17 +408,23 @@ public static class CollectorEngineCapability
                                    IsAwsRds false, and the collectors gated on IsAurora || IsAwsRds answer as not collected there. */
                                 foreach (var isAwsRds in isAzurePostgres ? new[] { false } : new[] { false, true })
                                 {
-                                    yield return new CollectorTargetInfo
+                                    /* #12299: an Azure server reads Azure Monitor by its resource id, which an operator sets, so the id varies on the
+                                       Azure kind and stays unset on every other kind. */
+                                    foreach (var azureResourceId in isAzurePostgres ? new string?[] { null, "set" } : new string?[] { null })
                                     {
-                                        Engine = CollectorTargetEngine.PostgreSql,
-                                        IsAurora = isAurora,
-                                        IsAzurePostgres = isAzurePostgres,
-                                        IsAwsRds = isAwsRds,
-                                        PostgresMajorVersion = major,
-                                        PostgresVersionNum = versionNum,
-                                        IsInRecovery = isInRecovery,
-                                        HasPgWaitSamplingExtension = hasWaitSampling,
-                                    };
+                                        yield return new CollectorTargetInfo
+                                        {
+                                            Engine = CollectorTargetEngine.PostgreSql,
+                                            IsAurora = isAurora,
+                                            IsAzurePostgres = isAzurePostgres,
+                                            IsAwsRds = isAwsRds,
+                                            AzureResourceId = azureResourceId,
+                                            PostgresMajorVersion = major,
+                                            PostgresVersionNum = versionNum,
+                                            IsInRecovery = isInRecovery,
+                                            HasPgWaitSamplingExtension = hasWaitSampling,
+                                        };
+                                    }
                                 }
                             }
                         }

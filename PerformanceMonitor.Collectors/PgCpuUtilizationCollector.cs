@@ -120,6 +120,7 @@ public sealed class PgCpuUtilizationCollector : PostgresCollectorDefinitionBase<
     /// <param name="MemoryBuffersBytes"><c>os.memory.buffers.avg</c> × 1024 — I/O buffering ahead of the
     /// storage device (V136).</param>
     /// <param name="MemoryActiveBytes"><c>os.memory.active.avg</c> × 1024 — assigned memory (V136).</param>
+    /// <param name="MemoryPercent">Azure flexible servers only (V390, #12299): <c>memory_percent</c> from Azure Monitor, 0-100. NULL on every Aurora row.</param>
     /// <param name="ConfiguredMemoryBytes">Aurora Serverless v2 only: <paramref name="ServerlessCapacityAcu"/> ×
     /// <see cref="BytesPerAcu"/>, the memory the instance is entitled to at this minute. NULL on a provisioned
     /// instance class and wherever the capacity metric had no sample (V136).</param>
@@ -134,7 +135,8 @@ public sealed class PgCpuUtilizationCollector : PostgresCollectorDefinitionBase<
         long? MemoryCachedBytes = null,
         long? MemoryBuffersBytes = null,
         long? MemoryActiveBytes = null,
-        long? ConfiguredMemoryBytes = null);
+        long? ConfiguredMemoryBytes = null,
+        double? MemoryPercent = null);
 
     public override string Name => "pg_cpu_utilization";
 
@@ -145,7 +147,8 @@ public sealed class PgCpuUtilizationCollector : PostgresCollectorDefinitionBase<
     /// <summary>Aurora and plain Amazon RDS for PostgreSQL (#12289). Performance Insights serves <c>os.cpuUtilization</c> on both. <c>IsAurora</c> is
     /// probed from the engine and <c>IsAwsRds</c> is derived from the endpoint host for a PostgreSQL target (<c>DarlingServerConnector</c>), so a
     /// self-hosted server is neither and the collector does not apply there.</summary>
-    public override bool AppliesTo(CollectorTargetInfo target) => target.IsAurora || target.IsAwsRds;
+    public override bool AppliesTo(CollectorTargetInfo target) =>
+        target.IsAurora || target.IsAwsRds || (target.IsAzurePostgres && !string.IsNullOrEmpty(target.AzureResourceId));
 
     public override bool RunsPerDatabase(CollectorTargetInfo target) => false;
 
@@ -165,6 +168,8 @@ public sealed class PgCpuUtilizationCollector : PostgresCollectorDefinitionBase<
         new CollectorColumn("memory_buffers_bytes", CollectorColumnType.BigInt),
         new CollectorColumn("memory_active_bytes", CollectorColumnType.BigInt),
         new CollectorColumn("configured_memory_bytes", CollectorColumnType.BigInt),
+        /* V390 (#12299): Azure Monitor's memory_percent, appended LAST like the six above. */
+        new CollectorColumn("memory_percent", CollectorColumnType.Double),
     };
 
     public override CollectorQuery BuildQuery(CollectorContext context) =>
@@ -197,6 +202,7 @@ public sealed class PgCpuUtilizationCollector : PostgresCollectorDefinitionBase<
             .Value(row.MemoryCachedBytes)
             .Value(row.MemoryBuffersBytes)
             .Value(row.MemoryActiveBytes)
-            .Value(row.ConfiguredMemoryBytes);
+            .Value(row.ConfiguredMemoryBytes)
+            .Value(row.MemoryPercent);
     }
 }

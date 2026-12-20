@@ -827,6 +827,8 @@ public sealed partial class DarlingWorker
         Targets.AwsRoleAllowlist.Current = Targets.AwsRoleAllowlist.FromConfig(config);
         /* #12299: the same for the Azure subscriptions a resource id may name, read once here like the role list. */
         Targets.AzureSubscriptionAllowlist.Current = Targets.AzureSubscriptionAllowlist.FromConfig(config);
+        /* #12299 part B: the credential Azure Monitor is read with, built on the first read from the same block. */
+        Targets.AzureMonitorCredentials.Current = new Targets.AzureMonitorCredentials(config.AzureMonitor);
         var runner = new DarlingCollectorRunner(postgres, deltas, _logger, () => config.CapturePlans, () => config.CollectSchemaChangeEvents,
             () => StoreConfigProvider.ClampTextBudgetMb(config.QueryStoreTextBudgetMb),
             /* #2171: live provider like its siblings — a store reload flipping plan_xml_compression

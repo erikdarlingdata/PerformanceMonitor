@@ -161,6 +161,13 @@ public sealed class CollectorTargetInfo
     public bool IsAzurePostgres { get; init; }
 
     /// <summary>
+    /// The Azure resource id stored for a PostgreSQL flexible server (V390, #12299), or null when none is set. <c>pg_cpu_utilization</c> applies to an
+    /// Azure server only when this is set, because Azure Monitor is read by that id. A gate that reads it is varied by
+    /// <see cref="CollectorEngineCapability.TargetsWithEngineKind"/> on the Azure kind.
+    /// </summary>
+    public string? AzureResourceId { get; init; }
+
+    /// <summary>
     /// True when the target is in recovery, i.e. a read replica (<c>pg_is_in_recovery()</c>).
     /// <para>Not a routing hint: on Aurora every reader is a separate instance with its own
     /// statistics — its own <c>pg_stat_statements</c> contents and its own wait profile — so a reader
