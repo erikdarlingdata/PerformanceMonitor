@@ -653,12 +653,19 @@ public sealed class McpHealthTools
                collectors are cut from the end to fit it, whole rows only, and the reply says how many it kept and how to
                get the compact form that carries them all. */
             var collectorRows = result.ToList();
+            /* #12204: past the budget the rows left off are the ones that need the least. The logged rows come first in collectorRows and
+               rank by their own state, the rows appended after them rank last, and the reply names every row it leaves off. */
+            var cutEntries = collectorRows
+                .Select((row, index) => index < shownRows.Count
+                    ? (Row: row, Name: shownRows[index].CollectorName, Rank: CollectionHealthCutRank(shownRows[index]))
+                    : (Row: row, Name: McpResponseBudget.CollectorNameOf(row, McpHelpers.JsonOptions), Rank: McpResponseBudget.CutAppended))
+                .ToList();
             /* #6254: the Query Store collector's newest read source, when it has one (the row carries it from the health read). Empty with the
                replica setting off, and then the reply is the one it was before. */
             var readSources = rows
                 .Where(r => !string.IsNullOrWhiteSpace(r.ReadSource))
                 .ToDictionary(r => r.CollectorName, r => r.ReadSource!, StringComparer.Ordinal);
-            return McpResponseBudget.FitPrefix(collectorRows.Count, collectorCount => McpHelpers.WithCollectorReadSource(JsonSerializer.Serialize(CollectionCaveatLedger.Shared.Attach(new
+            return McpResponseBudget.FitPrefixByRank(cutEntries, e => e.Rank, (keptEntries, leftOffEntries) => McpHelpers.WithCollectorReadSource(JsonSerializer.Serialize(CollectionCaveatLedger.Shared.Attach(McpResponseBudget.WithNamesAfter(new
             {
                 server = resolved.DisplayName,
                 /* #7590: set only while the in-process check says the server is unreachable; the collector rows are the last runs from before. */
@@ -812,15 +819,16 @@ public sealed class McpHealthTools
                 collector_detail_note = full_detail
                     ? CollectorDetailNote.FullDetail
                     : CollectorDetailNote.Build(compactCount, shownRows.Count, partialCount, collectorRows.Count - shownRows.Count, explainedZeroCount),
-                /* #6180: the response-size cut, observed. Null note and false flag when every collector fit. */
-                truncated = collectorCount < collectorRows.Count,
-                collectors_returned = collectorCount,
+                /* #6180: the response-size cut, observed. Null note and false flag when every collector fit.
+                   #12204: a cut reply also carries collectors_omitted, the names of the rows left off, written after collectors_total. */
+                truncated = leftOffEntries.Count > 0,
+                collectors_returned = keptEntries.Count,
                 collectors_total = collectorRows.Count,
-                size_note = collectorCount < collectorRows.Count
-                    ? $"{collectorRows.Count - collectorCount} of {CountText.Plural(collectorRows.Count, "collector row")} {(collectorRows.Count - collectorCount == 1 ? "was" : "were")} left off the end to keep this answer within about 32 KB. Call again without full_detail: healthy collectors are then compacted and every collector fits."
+                size_note = leftOffEntries.Count > 0
+                    ? McpResponseBudget.CollectionHealthSizeNote(leftOffEntries.Count, collectorRows.Count, full_detail)
                     : null,
-                collectors = collectorRows.Take(collectorCount)
-            }, resolved.ServerId, McpHelpers.JsonOptions), McpHelpers.JsonOptions), readSources)).Json;
+                collectors = keptEntries.Select(e => e.Row).ToList()
+            }, "collectors_total", "collectors_omitted", leftOffEntries.Select(e => e.Name).ToList(), McpHelpers.JsonOptions), resolved.ServerId, McpHelpers.JsonOptions), McpHelpers.JsonOptions), readSources)).Json;
         }
         catch (Exception ex)
         {
@@ -963,6 +971,11 @@ public sealed class McpHealthTools
         CollectorHealthClassifier.IsExplainedZero(
             r.HealthStatus, r.CollectorName, r.RowsStored, r.TotalRuns, r.ErrorCount, r.SessionMissingCount,
             r.ExtensionMissingCount, r.PermissionDeniedCount, r.AbandonedCount, r.NoteCount);
+
+    /// <summary>#12204: how soon the row is left off when the reply is over the budget, from its own state and the one compact predicate
+    /// (<see cref="McpResponseBudget.CollectionHealthCutRank"/>). Field-for-field Darling's twin.</summary>
+    internal static int CollectionHealthCutRank(CollectorHealthRow r) =>
+        McpResponseBudget.CollectionHealthCutRank(IsCollectionHealthCompactEligible(r), r.HealthStatus, r.ErrorCount, r.PermissionDeniedCount);
 
     /// <summary>The compact shape <see cref="IsCollectionHealthCompactEligible"/> rows get by default: enough
     /// to confirm the collector is fine and cheap (it ran, stored what it should, and did not cost much)
