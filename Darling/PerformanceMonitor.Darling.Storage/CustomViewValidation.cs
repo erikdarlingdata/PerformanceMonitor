@@ -142,6 +142,7 @@ public static partial class CustomViewValidation
         "get_pg_replication_stats",
         "get_pg_standby_stats",
         "get_pg_blocking",
+        "get_pg_blocking_tree",
         "get_pg_database_stats",
         "get_pg_index_usage",
         "get_pg_index_gaps",

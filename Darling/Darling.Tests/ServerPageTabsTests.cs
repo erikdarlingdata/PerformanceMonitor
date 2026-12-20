@@ -131,6 +131,7 @@ public sealed class ServerPageTabsTests
                as get_pg_server_config / get_pg_server_config_changes above. */
             ["get_pg_logging_audit"] = "pg_server_config",
             ["get_pg_blocking"] = "pg_blocking",
+            ["get_pg_blocking_tree"] = "pg_blocking",
             ["get_pg_io_stats"] = "pg_io_stats",
             ["get_pg_autovacuum_health"] = "pg_autovacuum_stats",
             ["get_pg_replication_slots"] = "pg_replication_slots",
