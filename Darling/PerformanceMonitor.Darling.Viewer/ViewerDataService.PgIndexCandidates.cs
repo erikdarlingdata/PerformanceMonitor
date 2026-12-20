@@ -48,7 +48,7 @@ public sealed partial class ViewerDataService
     /// <summary>
     /// The state of a source that returned no rows, as the service words it: the engine gate (<c>not_collected</c>), then the collector's named skip or failed run (<c>precondition</c>), then
     /// <c>empty</c> when the collector logged a clean run in the window, else <c>unavailable</c>. The engine and run facts are the stored ones the service reads (the same SQL, the same
-    /// <see cref="CollectorEngineCapability.NotCollectedMessage"/> and <see cref="CollectorRuntimePrecondition.CollectionOutcomeMessage"/>). A read that fails makes no claim, so the source falls
+    /// <see cref="CollectorEngineCapability.NotCollectedMessage"/> and <see cref="CollectorRuntimePrecondition.CollectionOutcomeMessage"/>), and an Aurora target's extension census comes from the one shared read (<see cref="ExtensionsNotOffered.ForCollectorAsync"/>, #12336). A read that fails makes no claim, so the source falls
     /// to <c>unavailable</c>, which is never an all-clear.
     /// </summary>
     internal static async Task<PgIndexCandidateComposition.SourceResult> PgIndexSourceMissAsync(
@@ -56,6 +56,13 @@ public sealed partial class ViewerDataService
     {
         try
         {
+            var engineRead = false;
+            var engineEdition = CollectorEngineCapability.UnknownEngineEdition;
+            string? engineKind = null;
+            var awsRdsKind = AwsRdsKind.None;
+            var sqlMajorVersion = 0;
+            var postgresMajorVersion = 0;
+            bool? postgresIsInRecovery = null;
             await using (var command = postgres.CreateCommand(CollectorOutcomeStatements.ServerEngineGateSql))
             {
                 command.CommandTimeout = ViewerCommandDeadlines.CurrentInteractiveReadSeconds;
@@ -63,19 +70,26 @@ public sealed partial class ViewerDataService
                 await using var reader = await command.ExecuteReaderAsync(ViewerReadScope.Effective(cancellationToken));
                 if (await reader.ReadAsync(ViewerReadScope.Effective(cancellationToken)))
                 {
-                    var message = CollectorEngineCapability.NotCollectedMessage(
-                        serverName,
-                        reader.IsDBNull(0) ? CollectorEngineCapability.UnknownEngineEdition : reader.GetInt32(0),
-                        reader.IsDBNull(1) ? null : reader.GetString(1),
-                        collector,
-                        CollectorEngineCapability.AwsRdsKindOf(!reader.IsDBNull(2) && reader.GetBoolean(2), !reader.IsDBNull(3) && reader.GetBoolean(3)),
-                        null,
-                        reader.IsDBNull(4) ? 0 : reader.GetInt32(4),
-                        reader.IsDBNull(5) ? 0 : reader.GetInt32(5),
-                        reader.IsDBNull(6) ? null : reader.GetBoolean(6));
-                    if (message is not null)
-                        return new PgIndexCandidateComposition.SourceResult(source, "not_collected", message, 0);
+                    engineEdition = reader.IsDBNull(0) ? CollectorEngineCapability.UnknownEngineEdition : reader.GetInt32(0);
+                    engineKind = reader.IsDBNull(1) ? null : reader.GetString(1);
+                    awsRdsKind = CollectorEngineCapability.AwsRdsKindOf(!reader.IsDBNull(2) && reader.GetBoolean(2), !reader.IsDBNull(3) && reader.GetBoolean(3));
+                    sqlMajorVersion = reader.IsDBNull(4) ? 0 : reader.GetInt32(4);
+                    postgresMajorVersion = reader.IsDBNull(5) ? 0 : reader.GetInt32(5);
+                    postgresIsInRecovery = reader.IsDBNull(6) ? null : reader.GetBoolean(6);
+                    engineRead = true;
                 }
+            }
+
+            if (engineRead)
+            {
+                /* #12336: an Aurora target's stored extension census says whether it offers pg_qualstats, as the service's gate asks it (the same shared read), so an Aurora
+                   server without the extension is not_collected here and never an "empty" read. */
+                var notOffered = await ExtensionsNotOffered.ForCollectorAsync(
+                    postgres, serverId, engineKind, collector, ViewerCommandDeadlines.CurrentInteractiveReadSeconds, ViewerReadScope.Effective(cancellationToken));
+                var message = CollectorEngineCapability.NotCollectedMessage(
+                    serverName, engineEdition, engineKind, collector, awsRdsKind, notOffered, sqlMajorVersion, postgresMajorVersion, postgresIsInRecovery);
+                if (message is not null)
+                    return new PgIndexCandidateComposition.SourceResult(source, "not_collected", message, 0);
             }
 
             await using (var command = postgres.CreateCommand(CollectorOutcomeStatements.LatestCollectorOutcomeSql))

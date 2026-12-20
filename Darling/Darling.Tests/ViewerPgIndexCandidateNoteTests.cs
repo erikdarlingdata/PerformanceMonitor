@@ -155,4 +155,39 @@ public sealed class ViewerPgIndexSourceMissLiveTests
 
         Assert.Equal("not_collected", miss.State);
     }
+
+    /// <summary>#12336: an Aurora target whose census shows pg_qualstats absent is an engine limit in the Viewer, in the service's words, however clean the collector's log reads.</summary>
+    [Fact]
+    public async Task AnAuroraTargetWithoutPgQualstats_IsNotCollected_InTheServicesWords_NotEmpty()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var (scratch, connection, source) = await OpenAsync(ct);
+        await using var _s = scratch;
+        await using var _c = connection;
+        await using var _d = source;
+        var now = DarlingMcpTestData.TruncateToSeconds(DateTime.UtcNow);
+        await DarlingMcpTestData.ExecAsync(connection, ct, "UPDATE servers SET engine_kind = 'aurora-postgres' WHERE server_id = $1", ServerId);
+        await DarlingMcpTestData.ExecAsync(connection, ct,
+            @"INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected)
+              VALUES ($1, $2, $3, 'pg_predicate_stats', $4, 12, 'SUCCESS', 0)",
+            CollectionIdGenerator.Next(), ServerId, ServerName, DarlingMcpTestData.Naive(now.AddHours(-2)));
+        Task<PgIndexCandidateComposition.SourceResult> Miss() => ViewerDataService.PgIndexSourceMissAsync(
+            source, ServerId, ServerName, PgIndexCandidates.SourceQualstats, PgIndexCandidateComposition.QualstatsCollector, now.AddHours(-48), now, ct);
+
+        /* The census has not run: no claim, so the clean run reads empty. */
+        Assert.Equal("empty", (await Miss()).State);
+
+        await DarlingMcpTestData.ExecAsync(connection, ct,
+            @"INSERT INTO pg_extension_availability (collection_id, collection_time, server_id, server_name, database_name, extension_name, state, is_monitoring_relevant)
+              VALUES ($1, $2, $3, $4, 'postgres', 'pg_qualstats', 'absent', TRUE)",
+            CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(now.AddHours(-1)), ServerId, ServerName);
+
+        var viewer = await Miss();
+        var envelope = await DarlingEngineCapability.NotCollectedStatusAsync(source, ServerId, ServerName, PgIndexCandidateComposition.QualstatsCollector, ct);
+        Assert.NotNull(envelope);
+        using var document = System.Text.Json.JsonDocument.Parse(envelope!);
+        Assert.Equal("not_collected", document.RootElement.GetProperty("status").GetString());
+        Assert.Equal("not_collected", viewer.State);
+        Assert.Equal(document.RootElement.GetProperty("message").GetString(), viewer.Reason);
+    }
 }

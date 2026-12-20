@@ -131,17 +131,9 @@ WHERE server_id = $1";
     /// <see cref="CollectorEngineCapability.AuroraOptionalExtensionCollectors"/>. Null when no read applies or the read fails, which makes
     /// no claim.
     /// </summary>
-    internal static async Task<System.Collections.Generic.IReadOnlyCollection<string>?> NotOfferedExtensionsAsync(
+    internal static Task<System.Collections.Generic.IReadOnlyCollection<string>?> NotOfferedExtensionsAsync(
         NpgsqlDataSource postgres, int serverId, string? engineKind, string collectorName, CancellationToken cancellationToken)
-    {
-        if (!MonitoredEngineKind.IsAurora(engineKind) || !CollectorEngineCapability.AuroraOptionalExtensionCollectors.Contains(collectorName))
-        {
-            return null;
-        }
-
-        var byServer = await ExtensionsNotOffered.ReadAsync(postgres, serverId, McpCommandDeadlines.ReadSeconds, cancellationToken);
-        return byServer.TryGetValue(serverId, out var names) ? names : null;
-    }
+        => ExtensionsNotOffered.ForCollectorAsync(postgres, serverId, engineKind, collectorName, McpCommandDeadlines.ReadSeconds, cancellationToken);
 
     /// <summary>
     /// #7374: the engine facts of several servers in ONE registry read, the columns <see cref="ServerEngineGateSql"/> reads for one (#12033: with
