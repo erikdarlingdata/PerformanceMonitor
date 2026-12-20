@@ -25,8 +25,8 @@ namespace PerformanceMonitorLite.Tests;
 /// of the Query Store archive files a compare cuts and the span of each table the fact passes plan, so the first compare finds them kept.
 /// The kept footer ranges are process-wide and the cache empties itself at a size bound, so a check that a file is kept stands directly
 /// after the call that kept it, and a count is asserted from what a call returns where it can be. The class is in the collection that runs
-/// alone, after the parallel classes (#12240), so no other test fills those caches or holds a slot of the shared limiter while these run, and
-/// a direct footer warm passes a limiter of its own.
+/// alone, so no other test fills those caches or holds a slot of the shared limiter while these run, and a test that calls the footer warm
+/// directly passes a limiter of its own.
 /// </summary>
 [Collection("CollectionResetGate")]
 public sealed class ArchiveReadWarmTests : IDisposable
@@ -335,7 +335,8 @@ public sealed class ArchiveReadWarmTests : IDisposable
 
     /// <summary>
     /// The warm after an archive pass follows retention in the tick: retention's rebuild of the views makes the spans cold again, and a warm
-    /// that ran before it would be undone. A tick in which neither archival nor retention changed anything reads nothing.
+    /// that ran before it would be undone. A tick that changed nothing reads nothing, before the first warm and after it: once the step has
+    /// warmed, a file that appears without a view rebuild or a re-cut leaves its footer unread, and a view rebuild makes the step read it.
     /// </summary>
     [Fact]
     public async Task TheWarmAfterAPass_RunsAfterRetentionHasRebuiltTheViews_AndNotInATickThatChangedNothing()
@@ -366,6 +367,18 @@ public sealed class ArchiveReadWarmTests : IDisposable
 
         await afterPass.Run(TestContext.Current.CancellationToken);
         Assert.True(SpanIsRead(), "the step after retention read the spans at the generation retention left");
+
+        /* The archive is now as the last warm left it. A file added next moves neither the view generation nor the count of files compaction
+           rewrote, so a step that is not due reads no footer: the new file's stays unread. A view rebuild then makes the step due. */
+        await WriteArchiveFileAsync(DayName(3), rows: 3);
+        var added = _duckDb.ArchiveFilesPickedAt(Table, Floor)!.Single(f => f.Name == DayName(3));
+        Assert.False(ArchiveIdBounds.IsKept(added));
+        await afterPass.Run(TestContext.Current.CancellationToken);
+        Assert.False(ArchiveIdBounds.IsKept(added), "nothing changed since the last warm, so the step does not warm again");
+
+        await _duckDb.CreateArchiveViewsAsync();
+        await afterPass.Run(TestContext.Current.CancellationToken);
+        Assert.True(ArchiveIdBounds.IsKept(added), "a view rebuild makes the step due, and it reads the footer");
     }
 
     /// <summary>An archive pass that moved rows is not followed by a warm of its own: the step after retention does it.</summary>

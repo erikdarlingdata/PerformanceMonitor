@@ -2664,7 +2664,8 @@ HAVING bool_or(two_plans)";
         AnalysisContext first, AnalysisContext second, PlanRegressionCostWindow firstScan, PlanRegressionCostWindow secondScan, CompareOverlap overlap)
     {
         var scanStart = firstScan.ScanStart < secondScan.ScanStart ? firstScan.ScanStart : secondScan.ScanStart;
-        var plan = await _duckDb.PlanArchiveReadAsync(first.CancellationToken, new ArchiveWindow("query_store_stats", "last_execution_time", scanStart, PruneFiles: true));
+        var plan = await _duckDb.PlanArchiveReadAsync(
+            first.CancellationToken, new ArchiveWindow(FactArchiveSpans.QueryStoreStats.Table, FactArchiveSpans.QueryStoreStats.Column, scanStart, PruneFiles: true));
 
         var gate = s_pairReadGates.GetValue(_duckDb, static _ => new SemaphoreSlim(1, 1));
         if (!gate.Wait(0))
@@ -2814,7 +2815,8 @@ HAVING bool_or(two_plans)";
             ComparePairReadStepReachedForTests?.Invoke(ComparePairReadStep.ArchiveReadStarted);
             /* #12229: each step before the holds is timed, so the line names what the read paid before its first hold. */
             var stepStarted = Stopwatch.GetTimestamp();
-            var plan = await _duckDb.PlanArchiveReadAsync(first.CancellationToken, new ArchiveWindow("query_store_stats", "last_execution_time", both.ScanStart, PruneFiles: true));
+            var plan = await _duckDb.PlanArchiveReadAsync(
+                first.CancellationToken, new ArchiveWindow(FactArchiveSpans.QueryStoreStats.Table, FactArchiveSpans.QueryStoreStats.Column, both.ScanStart, PruneFiles: true));
             var archivePlanTime = Stopwatch.GetElapsedTime(stepStarted);
             /* #11672: the footer ranges of the files the plan kept, read once for each file stamp before any hold opens, so the holds
                choose the files their text read opens from ranges already kept. */

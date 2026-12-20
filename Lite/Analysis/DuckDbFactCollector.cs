@@ -164,7 +164,7 @@ public partial class DuckDbFactCollector : IFactCollector
            and a compare's windows read it when they plan, as they did. */
         using var warmCancel = System.Threading.CancellationTokenSource.CreateLinkedTokenSource(context.CancellationToken);
         var warmToken = warmCancel.Token;
-        var warm = Task.Run(() => _duckDb.GetArchiveSpanAsync("query_store_stats", "last_execution_time", warmToken));
+        var warm = Task.Run(() => _duckDb.GetArchiveSpanAsync(FactArchiveSpans.QueryStoreStats.Table, FactArchiveSpans.QueryStoreStats.Column, warmToken));
         try
         {
             return await RunFactPassCoreAsync(context, overlap);

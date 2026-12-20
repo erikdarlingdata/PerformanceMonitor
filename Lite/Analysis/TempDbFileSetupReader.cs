@@ -52,7 +52,7 @@ FROM newest";
     internal static async Task<List<TempDbSetupFile>> ReadFilesAsync(DuckDbInitializer duckDb, AnalysisContext context)
     {
         var start = context.LatestValueStartFor(DatabaseSizeStatsCollector.Instance.Name);
-        var plan = await duckDb.PlanArchiveReadAsync("database_size_stats", "collection_time", start, context.CancellationToken);
+        var plan = await duckDb.PlanArchiveReadAsync(FactArchiveSpans.DatabaseSizeStats, start, context.CancellationToken);
         using var readLock = duckDb.AcquireReadLock(context.CancellationToken);
         using var connection = duckDb.CreateConnection();
         await connection.OpenAsync(context.CancellationToken);
@@ -87,7 +87,7 @@ FROM newest";
     {
         /* Its own collector's lookback, not the file read's: a slowed database size collector must not widen this read. */
         var start = context.LatestValueStartFor(CpuSchedulerStatsCollector.Instance.Name);
-        var plan = await duckDb.PlanArchiveReadAsync("cpu_scheduler_stats", "collection_time", start, context.CancellationToken);
+        var plan = await duckDb.PlanArchiveReadAsync(FactArchiveSpans.CpuSchedulerStats, start, context.CancellationToken);
         using var readLock = duckDb.AcquireReadLock(context.CancellationToken);
         using var connection = duckDb.CreateConnection();
         await connection.OpenAsync(context.CancellationToken);
