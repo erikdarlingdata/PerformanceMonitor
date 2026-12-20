@@ -1235,7 +1235,7 @@ public partial class ViewerServerTab
                 + "panel stays empty by design.")
             : new PanelNoteText($"{CountText.Plural(rows.Count, "plan shape")}, ranked by TOTAL time - a plan that takes 40ms constantly "
               + "costs more than one that took 900ms once. Captures counts how often the collector SAW "
-              + "the plan, not how often it ran. Double-click a row to open its statement, right-click and choose Open plan tree to open its plan. Plan JSON is redacted at collection: query text is "
+              + "the plan, not how often it ran. Double-click a row to open its statement, right-click and choose Open plan tree to open its plan, or Compare with to set it beside another plan of the same statement. Plan JSON is redacted at collection: query text is "
               + "dropped and literals are replaced, so nothing here carries customer values."
               + (orphans > 0
                   ? $" {CountText.Plural(orphans, "plan")} {(orphans == 1 ? "has" : "have")} no query id, so {(orphans == 1 ? "it" : "they")} cannot be joined to a statement. A zero id means "
@@ -1253,6 +1253,41 @@ public partial class ViewerServerTab
         }
 
         PgPlanTreeWindow.Open(Window.GetWindow(this), row.PlanJson);
+    }
+
+    /// <summary>
+    /// #12275 part 3: fills the menu's "Compare with..." item from the grid when the menu opens. The row is the one the menu was opened on, and
+    /// the choices are the other plan shapes of its query id in the grid (<see cref="PgPlanCompareChoices.Others"/>). The item stays disabled
+    /// when the row has none, or has query id 0, which names no statement.
+    /// </summary>
+    private void PgCapturedPlanMenu_Opened(object sender, RoutedEventArgs e)
+    {
+        if (sender is not ContextMenu menu)
+            return;
+        var compare = menu.Items.OfType<MenuItem>().FirstOrDefault(i => i.Tag as string == "compare");
+        if (compare == null)
+            return;
+
+        compare.Items.Clear();
+        compare.IsEnabled = false;
+        var row = (menu.PlacementTarget as DataGridRow)?.Item as PgDisplay.CapturedPlanRow ?? PgCapturedPlansGrid.CurrentItem as PgDisplay.CapturedPlanRow;
+        if (row == null || PgCapturedPlansGrid.ItemsSource is not IEnumerable<PgDisplay.CapturedPlanRow> rows)
+            return;
+
+        foreach (var other in PgPlanCompareChoices.Others(rows, row))
+        {
+            var item = new MenuItem { Header = PgPlanCompareChoices.Label(other).Replace("_", "__", StringComparison.Ordinal), Tag = (row, other) };
+            item.Click += PgComparePlan_Click;
+            compare.Items.Add(item);
+        }
+
+        compare.IsEnabled = compare.Items.Count > 0;
+    }
+
+    private void PgComparePlan_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is MenuItem { Tag: ValueTuple<PgDisplay.CapturedPlanRow, PgDisplay.CapturedPlanRow> pair })
+            PgPlanCompareWindow.Open(Window.GetWindow(this), pair.Item1, pair.Item2);
     }
 
     /// <summary>
