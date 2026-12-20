@@ -134,7 +134,7 @@ internal static class PgPlanTree
         var index = rows.Count;
         rows.Add((node, depth, null, null));
 
-        var childDivisor = node.NodeType is "Gather" or "Gather Merge" ? (node.WorkersLaunched ?? 0) + 1 : workerDivisor;
+        var childDivisor = workerDivisor;
         var inclusive = node.ActualTotalTimeMs is { } perLoop && node.ActualLoops is { } loops ? perLoop * (loops / workerDivisor) : (double?)null;
 
         var childrenInclusive = 0.0;
