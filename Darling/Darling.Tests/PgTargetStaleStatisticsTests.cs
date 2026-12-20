@@ -34,7 +34,7 @@ public sealed class PgTargetStaleStatisticsTests
     private static readonly DateTime StampedAnalyze = new(2026, 1, 1, 0, 0, 0, DateTimeKind.Unspecified);
 
     [Fact]
-    public async Task PlantedSamples_NameOnlyTablesPastTheirAnalyzeLineOrNeverAnalyzed_RankedByModificationsPastIt()
+    public async Task PlantedSamples_NameANeverAnalyzedTableOnlyWhenItsLineIsSilent_RankedByModificationsPastTheLine()
     {
         var cs = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
         Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to a Postgres connection string to run the stale statistics read.");
@@ -121,10 +121,14 @@ public sealed class PgTargetStaleStatisticsTests
             Assert.False(m.ContainsKey(PgTargetScorer.AutovacuumVacuumBaseKey));
 
             /* Ranked by modifications past the line: the two past-line tables first, the never-analyzed table
-               (no excess) after them. Three tables, and only these three. */
+               (its line is not known, so its excess is 0 whatever its modifications) after them. Three tables,
+               and only these three. */
             Assert.Equal(
                 ["public.big_stale", "public.small_stale", "public.never_analyzed"],
                 fact.Ranked.Select(r => r.ObjectName).ToArray());
+            Assert.Equal(
+                [7_950.0, 1_900.0, 0.0],
+                fact.Ranked.Select(r => r.Figures![PgTargetScorer.StaleStatsExcessKey]).ToArray());
 
             /* Scored on the shared ramp: 8.57 times the line, 0.5 at 1.0 rising to 1.0 at 10. */
             var severity = PgTargetScorer.ScoreBase(fact);
@@ -138,6 +142,11 @@ public sealed class PgTargetStaleStatisticsTests
             Assert.Contains("SHARE UPDATE EXCLUSIVE", advice.Remediation, StringComparison.Ordinal);
             Assert.Contains("autovacuum_analyze_scale_factor = 0.04", advice.Remediation, StringComparison.Ordinal);
             Assert.Contains("this server's autovacuum_analyze_threshold of 100 rows", advice.Remediation, StringComparison.Ordinal);
+
+            /* The ranked tail names the table with no known line and gives it no figure past a line. */
+            Assert.Contains("public.small_stale (", advice.Investigation, StringComparison.Ordinal);
+            Assert.Contains("public.never_analyzed", advice.Investigation, StringComparison.Ordinal);
+            Assert.DoesNotContain("public.never_analyzed (", advice.Investigation, StringComparison.Ordinal);
 
             bodySucceeded = true;
         }
@@ -352,7 +361,8 @@ public sealed class PgTargetStaleStatisticsTests
     /// <summary>
     /// #12212: the advice of a table the never-analyzed arm kept reads the case from the fact (an unknown line, or
     /// autovacuum off) and does not say how long autoanalyze has gone without reaching a table it had no reason to
-    /// reach. The two cases and a fact carrying neither give three different investigations, each with its remediation.
+    /// reach. The two cases and a fact carrying neither give three different investigations, each with its remediation,
+    /// and only the autovacuum-off case's remediation carries the <c>autovacuum_enabled</c> reset.
     /// </summary>
     [Fact]
     public void TheNeverAnalyzedAdvice_DiffersByTheCaseThatKeptTheTable()
@@ -370,6 +380,10 @@ public sealed class PgTargetStaleStatisticsTests
         Assert.NotEqual(unknownLine.Investigation, autovacuumOff.Investigation);
         Assert.NotEqual(unknownLine.Investigation, neither.Investigation);
         Assert.NotEqual(autovacuumOff.Investigation, neither.Investigation);
+
+        Assert.Contains("autovacuum_enabled = true", autovacuumOff.Remediation, StringComparison.Ordinal);
+        Assert.DoesNotContain("autovacuum_enabled", unknownLine.Remediation, StringComparison.Ordinal);
+        Assert.DoesNotContain("autovacuum_enabled", neither.Remediation, StringComparison.Ordinal);
     }
 
     private static AnalysisContext ContextFor(DateTime windowStart, DateTime windowEnd) => new()

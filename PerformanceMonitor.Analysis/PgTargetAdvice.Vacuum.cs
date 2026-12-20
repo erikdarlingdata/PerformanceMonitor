@@ -714,7 +714,7 @@ public static partial class PgTargetAdvice
             "n_mod_since_analyze exceeds autovacuum_analyze_threshold + autovacuum_analyze_scale_factor × reltuples " +
             "(per-table reloptions honoured). The collector stores each table's own line hourly, so this finding is a " +
             "table past it in at least three consecutive samples, or a table that holds rows and has no analyze " +
-            "recorded since the statistics counters began, ranked by the modifications past the line. After a bulk load or a restore every vacuum signal can " +
+            "recorded since the statistics counters began and is named only when its analyze line is not known or autovacuum is off for it, ranked by the modifications past the line. After a bulk load or a restore every vacuum signal can " +
             "read green while the plans go bad on wrong row estimates.",
         Remediation:
             "Run ANALYZE on the table. It samples a bounded number of rows (about 300 × default_statistics_target), so " +
@@ -748,8 +748,13 @@ public static partial class PgTargetAdvice
             ? $"{table}{db} holds {Fmt(live)} rows and has no analyze recorded since its statistics counters began"
             : $"{table}{db} has {Fmt(mods)} modifications since its last ANALYZE, {Fmt(excess)} past its own analyze line of {Fmt(threshold)}";
 
+        /* #12212: only a table past a known line has an excess to state, so a never-analyzed table with no excess is
+           named without a figure. */
         var rest = FactAdvice.NameTheRest(f, o =>
-            $"{Fmt(o.Figures?.GetValueOrDefault(PgTargetScorer.StaleStatsExcessKey) ?? 0)} past the line");
+        {
+            var oExcess = o.Figures?.GetValueOrDefault(PgTargetScorer.StaleStatsExcessKey) ?? 0;
+            return oExcess > 0 ? $"{Fmt(oExcess)} past the line" : string.Empty;
+        });
 
         var inv = new StringBuilder();
         if (pastLine)

@@ -82,8 +82,9 @@ LIMIT $5";
     /// counts), or the table holds rows (<c>live_tuples &gt; 0</c>), has neither a <c>last_analyze</c> nor a
     /// <c>last_autoanalyze</c>, and its line cannot say whether autoanalyze should have run: the line is unknown
     /// (<c>-1</c> or NULL) or autovacuum is off for the table (#12212). A never-analyzed table with a known line and
-    /// autovacuum on is stale only through the line, like any other table. The run logic is the backlog's: <c>trailing_samples_past_line</c> counts stale
-    /// samples with no clear sample after them, so one clear hour resets it, and the table must have
+    /// autovacuum on is stale only through the line, like any other table. The run logic is the backlog's:
+    /// <c>trailing_samples_past_line</c> counts stale samples with no clear sample after them,
+    /// so one clear hour resets it, and the table must have
     /// <c>$4</c> of them. A run also ends at an analyze (#12135): the collector stores only tables with pending
     /// work, so the clear sample after an analyze is often never stored, and a busy table that crosses the line
     /// every hour while autoanalyze keeps up would count as one long run. The newest of <c>last_analyze</c> and
@@ -231,7 +232,12 @@ SELECT
     l.samples_in_window,
     l.trailing_samples_past_line,
     l.run_started_at,
-    GREATEST(l.mods_since_analyze - GREATEST(l.analyze_threshold, 0), 0) AS mods_past_threshold,
+    -- #12212: a table whose line is not known (NULL or -1) has no line to be past, so its excess is 0.
+    CASE
+        WHEN l.analyze_threshold >= 0
+            THEN GREATEST(l.mods_since_analyze - l.analyze_threshold, 0)
+        ELSE 0
+    END AS mods_past_threshold,
     GREATEST(
         CASE
             WHEN l.analyze_threshold >= 0
