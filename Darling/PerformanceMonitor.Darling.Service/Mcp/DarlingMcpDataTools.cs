@@ -2728,9 +2728,10 @@ ORDER BY server_name";
                A different layer from the collector rows above: 43 healthy collectors above a family the pass timed out reading. */
             var collectionCaveats = await DarlingCollectionCaveatReader.ReadAsync(postgres, resolved.ServerId, logger, cancellationToken);
             /* #6180, #12204, #12214: full_detail serves ~30 fields for every collector (52 KB measured), past the shared response target.
-               Past the budget whole rows are left off by need: the appended rows first, then the healthy rows, the explained zeros, the rows
-               that need a look, and last the rows with an error or a denial. The logged rows come first in collectorRows and rank by their
-               own state, the rows appended after them rank last, and the reply says how many rows it kept and names every row it leaves off.
+               Past the budget whole rows are left off by need: the appended rows first, then the healthy rows, the explained zeros, the
+               HEALTHY rows that need a look, the rows with a band other than HEALTHY, and last the rows with an error or a denial. The
+               logged rows come first in collectorRows and rank by their own state, the rows appended after them rank last, and the reply
+               says how many rows it kept and names every row it leaves off.
                The reply is built per count so the caveats attached below count against the budget too. */
             var collectorRows = result.ToList();
             var cutEntries = collectorRows
@@ -2915,8 +2916,7 @@ ORDER BY server_name";
                 collectors_returned = keptEntries.Count,
                 collectors_total = collectorRows.Count,
                 size_note = leftOffEntries.Count > 0
-                    ? McpResponseBudget.CollectionHealthSizeNote(
-                        leftOffEntries.Count, collectorRows.Count, full_detail, leftOffEntries.All(e => e.Rank == McpResponseBudget.CutAppended))
+                    ? McpResponseBudget.CollectionHealthSizeNote(leftOffEntries.Count, collectorRows.Count, full_detail)
                     : null,
                 collectors = keptEntries.Select(e => e.Row).ToList(),
                 /* #3856: how old the collector half of this payload is, in whole seconds — the same field, the
@@ -3101,11 +3101,11 @@ ORDER BY server_name";
             r.HealthStatus, r.CollectorName, r.RowsStored, r.TotalRuns, r.ErrorCount, r.SessionMissingCount,
             r.ExtensionMissingCount, r.PermissionDeniedCount, r.AbandonedCount, r.NoteCount);
 
-    /// <summary>#12204, #12214: how soon the row is left off when the reply is over the budget, from its own state, the one compact predicate
-    /// and the #9086 explained-zero predicate (<see cref="McpResponseBudget.CollectionHealthCutRank"/>). Field-for-field the twin product's.</summary>
+    /// <summary>#12204, #12214: how soon the row is left off when the reply is over the budget, from its own state, the one compact predicate,
+    /// the #9086 explained-zero predicate and its band (<see cref="McpResponseBudget.CollectionHealthCutRank"/>). Field-for-field the twin product's.</summary>
     internal static int CollectionHealthCutRank(CollectorHealth r) =>
         McpResponseBudget.CollectionHealthCutRank(
-            IsCollectionHealthCompactEligible(r), IsCollectionHealthExplainedZero(r), r.ErrorCount, r.PermissionDeniedCount);
+            IsCollectionHealthCompactEligible(r), IsCollectionHealthExplainedZero(r), r.HealthStatus, r.ErrorCount, r.PermissionDeniedCount);
 
     /// <summary>The compact shape <see cref="IsCollectionHealthCompactEligible"/> rows get by default: enough
     /// to confirm the collector is fine and cheap (it ran, stored what it should, and did not cost much)

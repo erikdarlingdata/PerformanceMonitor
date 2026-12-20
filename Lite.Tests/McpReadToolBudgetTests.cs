@@ -654,7 +654,18 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)",
         }
     }
 
-    /// <summary>#12214: seeds <paramref name="roles"/> (collector, role), then reads the reply, which must be over the budget and cut. Returns the names of the rows kept and the rows left off.</summary>
+    /// <summary>#12214: the rank a row seeded as <paramref name="role"/> has, which is the group the fixture stands for.</summary>
+    private static int ExpectedCutRank(CutRole role) => role switch
+    {
+        CutRole.Healthy => McpResponseBudget.CutHealthy,
+        CutRole.Failing => McpResponseBudget.CutFailing,
+        CutRole.DidNotLook => McpResponseBudget.CutNeedsLook,
+        CutRole.ExplainedZero => McpResponseBudget.CutExplainedZero,
+        CutRole.Stopped => McpResponseBudget.CutNotHealthy,
+        _ => throw new ArgumentOutOfRangeException(nameof(role), role, null),
+    };
+
+    /// <summary>#12214: seeds <paramref name="roles"/> (collector, role), checks that every seeded row ranks as its role says, then reads the reply, which must be over the budget and cut. Returns the names of the rows kept and the rows left off.</summary>
     private async Task<(string[] Kept, string[] Omitted)> SeedAndReadCutReplyAsync(IEnumerable<(string Collector, CutRole Role)> roles)
     {
         var now = TruncateToSeconds(DateTime.UtcNow.AddMinutes(-1));
@@ -664,6 +675,14 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)",
             foreach (var (collector, role) in roles)
                 await SeedRoleAsync(collector, role, now);
             batch.Commit();
+        }
+
+        /* The cut order is only the one under test when each row is in the state its role names, so the tool's own rank of each seeded row is checked first. */
+        var seeded = await _dataService.GetCollectionHealthAsync(_serverId);
+        foreach (var (collector, role) in roles)
+        {
+            var actual = McpHealthTools.CollectionHealthCutRank(seeded.Single(r => string.Equals(r.CollectorName, collector, StringComparison.Ordinal)));
+            Assert.True(actual == ExpectedCutRank(role), $"{collector} is seeded as {role} and ranks {actual}, not {ExpectedCutRank(role)}.");
         }
 
         var json = await McpHealthTools.GetCollectionHealth(_dataService, _serverManager);
@@ -715,11 +734,11 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)",
 
     /// <summary>
     /// #12214: over the budget, a row with an error is kept while a row in a band other than HEALTHY with no error and no denial (a collector that
-    /// stopped running) is left off. The stopped row sorts before every row with an error, so a cut by name alone would keep it and leave a row with an
-    /// error off.
+    /// stopped running) is left off. The stopped row ranks <see cref="McpResponseBudget.CutNotHealthy"/> and sorts before every row with an error, so
+    /// a cut by name alone would keep it and leave a row with an error off.
     /// </summary>
     [Fact]
-    public async Task CollectionHealthOverTheBudget_KeepsRowsWithErrors_AndLeavesAStoppedRowOffFirst()
+    public async Task CollectionHealthOverTheBudget_KeepsRowsWithErrors_BeforeAStoppedRow()
     {
         var ordered = SqlServerCollectorNames();
         var healthy = ordered[0];
@@ -733,24 +752,6 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)",
         Assert.Contains(stopped, omitted);
         Assert.All(kept, name => Assert.Contains(name, failing));
         Assert.Contains(omitted, n => failing.Contains(n));
-    }
-
-    /// <summary>
-    /// #12214: when every row left off is an appended row, which carries no run, the note does not send the caller to the reads that have nothing
-    /// more on it. A reply that left a mix of rows off, or a full_detail reply, keeps its own note. A unit test of the shared helper: a reply whose
-    /// cut reaches only the appended rows needs a store sized to the budget to the row.
-    /// </summary>
-    [Fact]
-    public void CollectionHealthSizeNote_ChangesOnlyWhenEveryRowLeftOffIsAnAppendedRow()
-    {
-        var mixed = McpResponseBudget.CollectionHealthSizeNote(3, 50, fullDetail: false, onlyAppendedLeftOff: false);
-        var appendedOnly = McpResponseBudget.CollectionHealthSizeNote(3, 50, fullDetail: false, onlyAppendedLeftOff: true);
-
-        Assert.NotEqual(mixed, appendedOnly);
-        Assert.DoesNotContain("get_collection_log", appendedOnly, StringComparison.Ordinal);
-        Assert.Equal(
-            McpResponseBudget.CollectionHealthSizeNote(3, 50, fullDetail: true, onlyAppendedLeftOff: false),
-            McpResponseBudget.CollectionHealthSizeNote(3, 50, fullDetail: true, onlyAppendedLeftOff: true));
     }
 
     /// <summary>The byte breakdown #5748 asked for: partial rows, split into key names, null/false/0 values and the

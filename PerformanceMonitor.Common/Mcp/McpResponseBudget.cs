@@ -153,43 +153,50 @@ public static class McpResponseBudget
     /// <summary><see cref="CollectionHealthCutRank"/>: the rows with an error or a denied run, kept the longest.</summary>
     public const int CutFailing = 0;
 
-    /// <summary><see cref="CollectionHealthCutRank"/>: every other row that does not compact and is not an explained zero (a band other than HEALTHY with no error or denial, a did-not-look note, any other row that gets the partial shape).</summary>
-    public const int CutNeedsLook = 1;
+    /// <summary><see cref="CollectionHealthCutRank"/>: a row with a band other than HEALTHY and no error or denial (STOPPED, WARNING, or FAILING from session-missing or extension-missing runs), kept after the rows with an error or a denial and before every HEALTHY row (#12214).</summary>
+    public const int CutNotHealthy = 1;
+
+    /// <summary><see cref="CollectionHealthCutRank"/>: every other row that does not compact and is not an explained zero (a HEALTHY row with a did-not-look note, any other HEALTHY row that gets the partial shape).</summary>
+    public const int CutNeedsLook = 2;
 
     /// <summary><see cref="CollectionHealthCutRank"/>: the HEALTHY zero-row rows whose output_finding explains the zero (#9086).</summary>
-    public const int CutExplainedZero = 2;
+    public const int CutExplainedZero = 3;
 
     /// <summary><see cref="CollectionHealthCutRank"/>: the healthy rows that compact.</summary>
-    public const int CutHealthy = 3;
+    public const int CutHealthy = 4;
 
-    /// <summary><see cref="CollectionHealthCutRank"/>: the rows appended after the logged ones (not_collected), which carry no run.</summary>
-    public const int CutAppended = 4;
+    /// <summary><see cref="CollectionHealthCutRank"/>: the rows appended after the logged ones (not_collected), which the cut leaves off first.</summary>
+    public const int CutAppended = 5;
 
     /// <summary>
     /// #12204, #12214: how soon a get_collection_health row is left off when the reply is over the budget, as the <c>rank</c> of
     /// <see cref="FitPrefixByRank"/>: a lower rank is kept longer. A row that compacts is healthy by the tool's own predicate
     /// (<paramref name="compactEligible"/>) and goes after every row that needs a look. Of the rest, a row with an error or a denied run is
-    /// <see cref="CutFailing"/> and a row whose zero the finding explains (<paramref name="explainedZero"/>, the tool's own #9086 predicate) is
+    /// <see cref="CutFailing"/>, whatever its band. A row whose band (<paramref name="healthStatus"/>, compared ordinally) is not HEALTHY is
+    /// <see cref="CutNotHealthy"/>. A row whose zero the finding explains (<paramref name="explainedZero"/>, the tool's own #9086 predicate) is
     /// <see cref="CutExplainedZero"/>. Every other row is <see cref="CutNeedsLook"/>. The rows appended after the logged ones rank
     /// <see cref="CutAppended"/> and are not ranked here.
     /// </summary>
-    public static int CollectionHealthCutRank(bool compactEligible, bool explainedZero, long errorCount, long permissionDeniedCount) =>
+    public static int CollectionHealthCutRank(
+        bool compactEligible, bool explainedZero, string? healthStatus, long errorCount, long permissionDeniedCount) =>
         compactEligible
             ? CutHealthy
             : errorCount > 0 || permissionDeniedCount > 0
                 ? CutFailing
-                : explainedZero
-                    ? CutExplainedZero
-                    : CutNeedsLook;
+                : !string.Equals(healthStatus, CollectorHealthClassifier.Healthy, StringComparison.Ordinal)
+                    ? CutNotHealthy
+                    : explainedZero
+                        ? CutExplainedZero
+                        : CutNeedsLook;
 
     /// <summary>
     /// #12204, #12214: get_collection_health's <c>size_note</c> for a reply that left rows off. A <c>full_detail</c> call is told to call
     /// again without it, which compacts the healthy rows. A default call is already that call, so it is told how to read a row it was
     /// not given: get_collection_log with a <c>collector_name</c>, or the fleet form of the read (<c>server_name</c> of <c>*</c> with
-    /// <c>collector_name</c>). When every row left off is an appended row (<paramref name="onlyAppendedLeftOff"/>), those two reads have
-    /// nothing more on it, so the note says the rows are listed by name only. The rows left off are named in <c>collectors_omitted</c>.
+    /// <c>collector_name</c>). The note is the same whichever rows were left off: the rows appended after the logged ones are split off a logged
+    /// row or built from the catalog, and the two reads answer differently for each kind. The rows left off are named in <c>collectors_omitted</c>.
     /// </summary>
-    public static string CollectionHealthSizeNote(int leftOff, int total, bool fullDetail, bool onlyAppendedLeftOff)
+    public static string CollectionHealthSizeNote(int leftOff, int total, bool fullDetail)
     {
         var verb = leftOff == 1 ? "was" : "were";
         var cut = string.Create(System.Globalization.CultureInfo.InvariantCulture,
@@ -200,11 +207,8 @@ public static class McpResponseBudget
                 $"{cut}. Call again without full_detail: healthy collectors are then compacted and every collector fits.");
         }
 
-        return onlyAppendedLeftOff
-            ? string.Create(System.Globalization.CultureInfo.InvariantCulture,
-                $"{cut}. They are not_collected rows with no run to read, so collectors_omitted lists them by name only.")
-            : string.Create(System.Globalization.CultureInfo.InvariantCulture,
-                $"{cut} (collectors_omitted names them): read one with get_collection_log and its collector_name, or with this read's fleet form (server_name \"*\" with collector_name).");
+        return string.Create(System.Globalization.CultureInfo.InvariantCulture,
+            $"{cut} (collectors_omitted names them): read one with get_collection_log and its collector_name, or with this read's fleet form (server_name \"*\" with collector_name).");
     }
 
     /// <summary>
