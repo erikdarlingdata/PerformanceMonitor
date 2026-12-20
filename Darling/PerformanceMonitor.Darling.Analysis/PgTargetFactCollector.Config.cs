@@ -86,7 +86,8 @@ AND   c.name IN (
           'track_io_timing', 'checkpoint_timeout', 'checkpoint_completion_target', 'wal_compression',
           'bgwriter_delay', 'bgwriter_lru_maxpages',
           'max_connections', 'superuser_reserved_connections', 'reserved_connections',
-          'work_mem', 'maintenance_work_mem', 'autovacuum')";
+          'work_mem', 'maintenance_work_mem', 'autovacuum',
+          'huge_pages_status', 'shared_memory_size_in_huge_pages')";
 
     /// <summary>
     /// #3928: the lower bounds every <c>pg_server_config</c> snapshot read runs with, in order — this family's
@@ -211,6 +212,27 @@ AND   c.name IN (
                     fact.Metadata["not_applicable"] = 1;
                     fact.Metadata["not_applicable_on_aurora"] = 1;
                 }
+                facts.Add(fact);
+            }
+
+            /* ── #12191: huge pages off beside a large shared_buffers. huge_pages_status is a PostgreSQL 17 setting, so a
+               snapshot from an older server has no row and the fact is not emitted. An Aurora target is skipped by the
+               registry flag (the parameter group owns the setting there, the same flag the knobs above read), and
+               'unknown' is the server's own word for "not reported yet", which is no claim either way. #12205: no stored value names the
+               target's operating system (shared_memory_size_in_huge_pages reads -1 on every non-Linux host, Windows included), so a macOS or
+               BSD target still emits the fact and the advice says huge pages need Linux or Windows. ── */
+            if (settings.TryGetValue("huge_pages_status", out var hugePagesStatus)
+                && string.Equals(hugePagesStatus.Setting?.Trim(), "off", StringComparison.OrdinalIgnoreCase)
+                && TryBytes(settings, "shared_buffers", out var hugePagesBuffers, out _)
+                && ToMb(hugePagesBuffers) >= PgTargetScorer.HugePagesMinSharedBuffersMb
+                && !(facts.Find(f => f.Key == PgTargetFactKeys.ServerMajorVersion) is { } hugePagesRegistry
+                     && hugePagesRegistry.Metadata.GetValueOrDefault("is_aurora") > 0))
+            {
+                var fact = ConfigFact(context, PgTargetFactKeys.ConfigHugePages, ToMb(hugePagesBuffers), hugePagesStatus, snapshotAgeSeconds);
+                fact.Metadata["bytes"] = hugePagesBuffers;
+                /* PostgreSQL 15 and later: the huge pages the server's shared memory needs, the figure vm.nr_hugepages is sized from. */
+                if (TryNumber(settings, "shared_memory_size_in_huge_pages", out var hugePagesNeeded) && hugePagesNeeded > 0)
+                    fact.Metadata["huge_pages_needed"] = hugePagesNeeded;
                 facts.Add(fact);
             }
 

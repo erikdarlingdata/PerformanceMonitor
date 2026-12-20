@@ -85,7 +85,7 @@ VALUES ('2026-10-01 05:10', 'mcp', 'get_wait_stats', 'timeout', 60000, '{}', fal
         Assert.Equal(182, await ProbedVersionAsync(connection, ct));
 
         /* V183 and the rungs above it (V184, #5632; V185, #5812) all apply. */
-        Assert.Equal(StorageVersion.SchemaVersion - 182, await PgMigrations.MigrateAsync(connection, ct));
+        Assert.Equal(LadderCounts.Above(182), await PgMigrations.MigrateAsync(connection, ct));
         await AssertMigratedAsync(connection, ct);
 
         await ExecAsync(connection, Rung.Sql, ct);
@@ -94,7 +94,7 @@ VALUES ('2026-10-01 05:10', 'mcp', 'get_wait_stats', 'timeout', 60000, '{}', fal
 
     private static async Task AssertMigratedAsync(NpgsqlConnection connection, CancellationToken ct)
     {
-        Assert.Equal(StorageVersion.SchemaVersion, await ProbedVersionAsync(connection, ct));
+        Assert.Equal(PgStoreVersionsFunction.Version, await ProbedVersionAsync(connection, ct));
         Assert.Equal("2|2|9", await ScalarAsync(connection, @"
 SELECT count(*) || '|' || count(*) FILTER (WHERE distinct_callers = 0) || '|' || sum(run_count) FROM collect.read_latency", ct));
         Assert.Equal("1|1", await ScalarAsync(connection, @"

@@ -77,7 +77,10 @@ public static class DarlingPgStatementReader
         long? JitMeasuredExecTimeMs = null,
         /* #12050: the first 16 bytes of the sha256 of the statement text, as a UUID string (PgStatementFingerprint), the key that matches across databases and servers where
            queryid does not. NULL when the text is not stored yet or the sensitive filter withheld it (a shared placeholder must not group). */
-        string? StatementFingerprint = null);
+        string? StatementFingerprint = null,
+        /* #12201: the statement's top sampled waits, filled by the Viewer's data service from the same read the tool's drill-down uses (#12055). Null from the
+           reader itself: the read here does not touch the sampler, and null says "not read", never "no waits". */
+        DarlingPgWaitSamplingReader.StatementTopWaits? TopWaits = null);
 
     /// <summary>
     /// One page of the top-queries read, plus the denominator its shares are taken over.

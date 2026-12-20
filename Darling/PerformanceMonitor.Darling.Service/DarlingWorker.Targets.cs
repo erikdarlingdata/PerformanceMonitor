@@ -1341,6 +1341,8 @@ public sealed partial class DarlingWorker
             /* #5735: the slots this server lost since its last row, written as one row by the body that noticed (at most one in
                DarlingCycleSkip.RowMinInterval), then this body's own length is kept for the next one's cause. */
             await FlushCycleSkipAsync(server, runtime, priorCauses, cancellationToken);
+            /* #12189: the TLS certificate this PostgreSQL target presented at the handshakes made so far, for its expiry warning. */
+            await RecordServerCertificateAsync(runtime, cancellationToken);
             server.LastBodyMs = (long)Stopwatch.GetElapsedTime(bodyStarted).TotalMilliseconds;
             server.LastBodySlowestName = bodySlowestName;
             server.LastBodySlowestMs = bodySlowestMs;
@@ -2670,6 +2672,12 @@ LIMIT 1";
                 + "bigint, bigint) to the same role: a byte that is not valid UTF-8 makes "
                 + "pg_read_file() fail the whole tail read, pg_read_binary_file() does not, and the "
                 + "collector switches to it on its own once it is granted."),
+
+            /* #12100: system_stats grants its functions to its own role, monitor_system_stats, and pg_monitor does not carry it, so the generic sentence below would send an operator in a circle. */
+            CollectorTargetFault.Permissions when string.Equals(collectorName, "pg_host_stats", StringComparison.Ordinal) => ("PERMISSIONS",
+                $"{ex.MessageText} (SQLSTATE {ex.SqlState}): the system_stats extension is installed, but the monitoring login may not run its functions. "
+                + "pg_monitor does NOT cover them: the extension grants them to its own role. Run, as a superuser, GRANT monitor_system_stats TO <the monitoring login>; "
+                + "the next run uses it."),
 
             CollectorTargetFault.Permissions => ("PERMISSIONS",
                 $"{ex.MessageText} (SQLSTATE {ex.SqlState}): the monitoring login lacks a grant this "
@@ -4420,12 +4428,17 @@ LIMIT 1";
         ["pg_column_stats"] = (r, s, ct) => r.RunAsync(PgColumnStatsCollector.Instance, s, ct),
         ["pg_replication_stats"] = (r, s, ct) => r.RunAsync(PgReplicationStatsCollector.Instance, s, ct),
         ["pg_standby_stats"] = (r, s, ct) => r.RunAsync(PgStandbyStatsCollector.Instance, s, ct),
+        ["pg_slru_stats"] = (r, s, ct) => r.RunAsync(PgSlruStatsCollector.Instance, s, ct),
         ["pg_buffer_usage"] = (r, s, ct) => r.RunAsync(PgBufferUsageCollector.Instance, s, ct),
         ["pg_index_bloat"] = (r, s, ct) => r.RunAsync(PgIndexBloatCollector.Instance, s, ct),
         ["pg_sequence_capacity"] = (r, s, ct) => r.RunAsync(PgSequenceCapacityCollector.Instance, s, ct),
         ["pg_cron_job_runs"] = (r, s, ct) => r.RunAsync(PgCronJobRunsCollector.Instance, s, ct),
+        ["pg_index_gaps"] = (r, s, ct) => r.RunAsync(PgIndexGapsCollector.Instance, s, ct),
         ["pg_subscription_stats"] = (r, s, ct) => r.RunAsync(PgSubscriptionStatsCollector.Instance, s, ct),
         ["pg_disk_usage"] = (r, s, ct) => r.RunAsync(PgDiskUsageCollector.Instance, s, ct),
+        ["pg_autovacuum_workers"] = (r, s, ct) => r.RunAsync(PgAutovacuumWorkersCollector.Instance, s, ct),
+        ["pg_wraparound_tables"] = (r, s, ct) => r.RunAsync(PgWraparoundTablesCollector.Instance, s, ct),
+        ["pg_host_stats"] = (r, s, ct) => r.RunAsync(PgHostStatsCollector.Instance, s, ct),
         /* ONE TRANSPORT, unconditionally — unlike pg_deadlocks/pg_plan_capture above, there is no
            pg_read_file-shaped fallback for a self-hosted target, because PostgreSQL exposes no
            instance-level CPU signal at all (#2719, see PgCpuUtilizationCollector's doc comment). A

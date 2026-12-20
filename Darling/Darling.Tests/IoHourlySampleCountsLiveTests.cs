@@ -65,7 +65,7 @@ public sealed class IoHourlySampleCountsLiveTests
             var applied = await PgMigrations.MigrateAsync(connection, ct);
 
             /* V331 and every rung above it run again. */
-            Assert.Equal(StorageVersion.SchemaVersion - IoHourlySampleCounts.Version + 1, applied);
+            Assert.Equal(LadderCounts.From(IoHourlySampleCounts.Version), applied);
             foreach (var (parent, child, _) in IoHourlySampleCounts.Pairs)
             {
                 Assert.True(await RelationExistsAsync(connection, child, ct), child);
@@ -76,7 +76,7 @@ public sealed class IoHourlySampleCountsLiveTests
                     parent == TimescaleSupport.QueryStatsIoHourlyView ? IoHourlySampleCounts.CreateQueryStatsSql : IoHourlySampleCounts.CreateProcedureStatsSql));
             }
 
-            Assert.Equal(StorageVersion.SchemaVersion, await ProbedVersionAsync(connection, ct));
+            Assert.Equal(PgStoreVersionsFunction.Version, await ProbedVersionAsync(connection, ct));
 
             /* The ensure sweep gives each child its refresh policy, first started on its own minute. */
             await TimescaleSupport.EnsureContinuousAggregatesAsync(connection, null, ct);
@@ -280,7 +280,7 @@ SELECT count(*) FROM (
             Assert.False(await RelationExistsAsync(connection, TimescaleSupport.ProcedureStatsIoHourlyView, ct));
             Assert.False(await RelationExistsAsync(connection, IoHourlySampleCounts.QueryStatsView, ct));
             Assert.False(await RelationExistsAsync(connection, IoHourlySampleCounts.ProcedureStatsView, ct));
-            Assert.Equal(StorageVersion.SchemaVersion, await ProbedVersionAsync(connection, ct));
+            Assert.Equal(PgStoreVersionsFunction.Version, await ProbedVersionAsync(connection, ct));
 
             /* The runner's probe finds no child for either relation, so it compiles the plain form. */
             foreach (var source in new[] { "query_stats", "procedure_stats" })

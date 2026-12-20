@@ -55,12 +55,13 @@ import { queryHeatmapCard } from "./query-heatmap.js";
 import { systemEventsChartSpecs, COUNTERS_INTRO, counterChartsDrawn } from "./system-events-charts.js";
 import { SQL_TAB_REACH, POSTGRES_TAB_REACH, withTabReach } from "./server-tab-reach.js";
 import { pgTopQueryPanels, PG_BLOCKING_STATS, PG_DATABASE_STATS, pgQueryDurationTrendSpecs, pgDatabaseTrendSpecs, PG_DEADLOCK_GRAPH_COLUMNS, PG_DEADLOCK_COLUMNS, PG_LOG_EVENT_COLUMNS, PG_INSTANCE_EVENT_COLUMNS, PG_INSTANCE_SIGNAL_COLUMNS, PG_INSTANCE_MEMBER_COLUMNS, PG_INSTANCE_MAINTENANCE_COLUMNS, pgInstanceSignalsNoteShort, PG_COLUMN_STATS_COLUMNS, PG_SEQUENCE_CAPACITY_COLUMNS, PG_DISK_USAGE_COLUMNS, PG_CRON_JOB_COLUMNS, PG_PREDICATE_COLUMNS, PG_LOCK_STATS_COLUMNS, PG_PLAN_COLUMNS, PG_PLAN_CAPTURE_READINESS_COLUMNS, PG_LOGGING_AUDIT_COLUMNS, PG_BLOCKING_CHAIN_COLUMNS, PG_BLOCKING_CYCLE_COLUMNS, PG_DATABASE_COLUMNS } from "./server-tabs/pg-activity.js";
+import { PG_AUTOVACUUM_WORKER_COLUMNS } from "./server-tabs/pg-activity.js";
 import { PG_SERVER_CONFIG_COLUMNS, PG_CONFIG_CHANGE_COLUMNS, PG_AUDIT_COLUMNS } from "./server-tabs/pg-config.js";
 import { PG_IO_SUMMARY_STATS, pgIoTrendSpecs, PG_WRITE_STATS, pgWriteStatsBlankNote, PG_BUFFER_USAGE_COLUMNS, PG_IO_COLUMNS } from "./server-tabs/pg-io.js";
-import { momentStat, PG_CPU_SERIES, PG_EXTENSION_CENSUS_COLUMNS, PG_EXTENSION_COLUMNS } from "./server-tabs/pg-overview.js";
+import { momentStat, PG_CPU_SERIES, PG_EXTENSION_CENSUS_COLUMNS, PG_EXTENSION_COLUMNS, PG_HOST_SERIES, PG_HOST_STATS } from "./server-tabs/pg-overview.js";
 import { PG_REPLICATION_STATS_COLUMNS, PG_SLOT_COLUMNS, PG_SUBSCRIPTION_COLUMNS } from "./server-tabs/pg-replication.js";
-import { PG_BLOAT_STATS, PG_INDEX_USAGE_STATS, PG_INDEX_BLOAT_COLUMNS, PG_BLOAT_COLUMNS, PG_BLOAT_ROWS, PG_INDEX_USAGE_COLUMNS, PG_INDEX_USAGE_ROWS } from "./server-tabs/pg-storage.js";
-import { PG_WRAPAROUND_THRESHOLD_STATS, PG_SESSION_STATE_STATS, PG_AUTOVACUUM_COLUMNS, PG_WRAPAROUND_COLUMNS, PG_XMIN_COLUMNS, PG_SESSION_STATE_COLUMNS } from "./server-tabs/pg-vacuum.js";
+import { PG_BLOAT_STATS, PG_INDEX_USAGE_STATS, PG_INDEX_BLOAT_COLUMNS, PG_BLOAT_COLUMNS, PG_BLOAT_ROWS, PG_INDEX_USAGE_COLUMNS, PG_INDEX_USAGE_ROWS, PG_INDEX_GAPS_COLUMNS } from "./server-tabs/pg-storage.js";
+import { PG_WRAPAROUND_THRESHOLD_STATS, PG_SESSION_STATE_STATS, PG_AUTOVACUUM_COLUMNS, PG_WRAPAROUND_COLUMNS, PG_WRAPAROUND_TABLE_COLUMNS, PG_XMIN_COLUMNS, PG_SESSION_STATE_COLUMNS } from "./server-tabs/pg-vacuum.js";
 import { pgWaitTrendSpecs, pgWaitSamplingBackendsNote, PG_WAIT_SAMPLING_COLUMNS, PG_KERNEL_COLUMNS, PG_WAIT_COLUMNS } from "./server-tabs/pg-waits.js";
 import { fanout, pickerControl, topRankingLabel, rankedParams, withTagPick, rankedCard, tablePanel, tablePanelPlain, stat, linePanel, SNAPSHOT, PROPERTY_STATS, ALERT_READ_PANEL, COLLECTION_CAVEATS_PANEL, SWEEP_STATS, SKIPPED_CYCLES_PANEL, SERVER_CONNECTION_PANEL, withWaitLink, TOP_QUERY_COLUMNS, TOP_QUERY_GROUPS, TOP_PROC_COLUMNS, TOP_PROC_GROUPS, serverTrendPanel, seriesTrendPanel, findingsPanel, COLLECTION_LOG_COLUMNS, selectionInside, COLLECTOR_COLUMNS, HEAVIEST_COLUMNS, PG_WRAPAROUND_STATS, PG_XMIN_STATS, PG_SLOT_STATS, PG_STANDBY_STATS, PG_AUTOVACUUM_STATS } from "./server-tabs/shared.js";
 import { perfmonPanel, SESSION_STATS, sessionStatsTrendPanel, APPLICATION_COLUMNS, JOB_COLUMNS, JOB_HISTORY_COLUMNS, INDEX_COLUMNS } from "./server-tabs/sql-activity.js";
@@ -1307,6 +1308,35 @@ export const POSTGRES_TABS = [
           atTime: false,
         }
       ),
+      /* #12100: the host's own CPU, memory, load and data-directory free space for a self-hosted server, through the optional system_stats
+         extension. Where the extension is not installed the read answers precondition and its message names CREATE EXTENSION system_stats, which the
+         panel shows. An Aurora target answers not collected (the platform does not allow the extension) and the two panels are not drawn. */
+      ...fanout("get_pg_host_stats", { server, hours: ctx.hours }, [
+        {
+          title: "Host",
+          subtitle: ctx.label + ", self-hosted PostgreSQL through the system_stats extension",
+          viz: "stat",
+          stats: PG_HOST_STATS,
+          span: 2,
+          emptyText:
+            "No host snapshot in this window. The pg_host_stats collector reads the system_stats extension: run CREATE EXTENSION system_stats in the database the collector connects to, then GRANT monitor_system_stats TO the monitoring login. An Aurora cluster does not allow the extension.",
+          hideWhenNotCollected: true,
+        },
+        {
+          title: "Host CPU and Memory",
+          subtitle: ctx.label + ", CPU is a short sample at each collection, not an average",
+          viz: "line",
+          rowsKey: "series",
+          xKey: "at",
+          series: PG_HOST_SERIES,
+          format: "pct",
+          unit: "%",
+          span: 2,
+          emptyText: "No host snapshot in this window. This needs the system_stats extension: run CREATE EXTENSION system_stats.",
+          hideWhenNotCollected: true,
+          atTime: false,
+        },
+      ]),
       momentStat(
         "xmin Horizon",
         "get_pg_xmin_horizon",
@@ -1337,6 +1367,15 @@ export const POSTGRES_TABS = [
         ctx.label,
         1,
         "This server has no replication slots. A slot is the thing that retains WAL indefinitely, so none is one fewer way to fill a disk."
+      ),
+      tablePanel(
+        "Autovacuum Workers",
+        "get_pg_autovacuum_workers",
+        { server, hours: ctx.hours },
+        "active",
+        PG_AUTOVACUUM_WORKER_COLUMNS,
+        ctx.label + ", the workers running in the newest one-minute sample and how far each has got. A second index pass means autovacuum_work_mem is too small for the table.",
+        "No autovacuum worker is running in the newest sample. The collector runs every minute on a primary server, and the MCP read says whether the window held any run."
       ),
       findingsPanel(
         server,
@@ -1826,6 +1865,16 @@ export const POSTGRES_TABS = [
             "No per-database freeze headroom in this window.",
         },
       ]),
+      /* #12133: which relation holds each database's floor. The headroom above says how close a database is, this says what to vacuum. */
+      tablePanel(
+        "Freeze Floor Tables",
+        "get_pg_wraparound_tables",
+        { server, hours: ctx.hours, limit: 20 },
+        "relations",
+        PG_WRAPAROUND_TABLE_COLUMNS,
+        ctx.label + ", the oldest unfrozen id first, from the newest hourly capture",
+        "No table list in this window. The collector runs once an hour, so a window shorter than that can be empty, and a temporary or TOAST relation is named in the MCP read."
+      ),
     ],
   },
 
@@ -1943,7 +1992,7 @@ export const POSTGRES_TABS = [
         "get_pg_write_stats",
         { server, hours: ctx.hours },
         PG_WRITE_STATS,
-        ctx.label + ", timed versus requested checkpoints and WAL volume",
+        ctx.label + ", checkpoints, buffer writes and WAL",
         2,
         "No checkpoint or WAL activity differenced yet. These are differenced across snapshots, so a single collection has nothing to difference against and the window fills on the second.",
         /* #7428: says why a tile is blank, from the reply's own fields. */
@@ -2134,6 +2183,16 @@ export const POSTGRES_TABS = [
         2,
         "note", null, null, null, null, null, false, null,
         false, { ...INDEX_BLOAT_PLAIN, emptyShare: { holder: bloatEmpty, leads: false } }
+      ),
+      /* #12137: duplicate and overlapping indexes, and foreign keys with no supporting index. They change only with DDL, so the read is the newest daily capture. */
+      tablePanel(
+        "Index Gaps",
+        "get_pg_index_gaps",
+        { server, hours: ctx.hours, limit: 50 },
+        "findings",
+        PG_INDEX_GAPS_COLUMNS,
+        ctx.label + ", duplicate indexes first, then overlapping indexes, then foreign keys with no supporting index (daily capture)",
+        "No duplicate index, overlapping index or foreign key without an index in the newest capture. The collector runs daily, so a new server answers the same way until its first run."
       ),
       ];
     },

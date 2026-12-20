@@ -4,7 +4,8 @@
 Anyone who wants the history of which tests failed, and which classes ran, used to read it through the API: list the runs, list each
 failed run's jobs, read each failed job's log. Measuring which tests catch real defects (#11104) took about 7,500 calls that way and ran
 the account's 5,000 an hour allowance out twice. This script reads each run once, inside CI, and appends one JSON line per run and
-attempt to `runs/<YYYY-MM>.jsonl` on an orphan branch, so a reader gets the whole history with `git fetch` and makes no API call.
+attempt to `runs/<YYYY-MM-DD>.jsonl` (the day the run was created) on an orphan branch, so a reader gets the whole history with
+`git fetch` and makes no API call. A month file `runs/<YYYY-MM>.jsonl` from before day files is read and never written (#12232).
 
   python -I .github/scripts/ci-record.py record --repo OWNER/NAME [--days 2] [--budget 500] [--dry-run]
   python -I .github/scripts/ci-record.py read [--month YYYY-MM] [--remote origin]     # prints the month's lines (git fetch + git show)
@@ -217,14 +218,24 @@ def run_key(rec):
     return (rec.get("kind", "run"), int(rec["run_id"]), int(rec["attempt"]))
 
 
-def month_files(data_dir):
+# A day file runs/<YYYY-MM-DD>.jsonl, or a month file runs/<YYYY-MM>.jsonl written before there were day files (#12232).
+_RUN_FILE = re.compile(r"[0-9]{4}-[0-9]{2}(-[0-9]{2})?\.jsonl")
+_DAY = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
+_MONTH = re.compile(r"[0-9]{4}-[0-9]{2}")
+
+
+def run_files(data_dir):
+    """The day files and month files under runs/, by name. Any other entry, and a link or a folder named like one, is left alone."""
     d = os.path.join(data_dir, "runs")
-    return sorted(os.path.join(d, f) for f in os.listdir(d)) if os.path.isdir(d) else []
+    if not os.path.isdir(d):
+        return []
+    paths = [os.path.join(d, f) for f in os.listdir(d) if _RUN_FILE.fullmatch(f)]
+    return sorted(p for p in paths if os.path.isfile(p) and not os.path.islink(p))
 
 
 def recorded_keys(data_dir):
     keys = set()
-    for fp in month_files(data_dir):
+    for fp in run_files(data_dir):
         with open(fp, encoding="utf-8") as f:
             for line in f:
                 if line.strip():
@@ -233,19 +244,28 @@ def recorded_keys(data_dir):
 
 
 def append_lines(data_dir, recs):
-    """Append the records the branch lacks to their months' files. Returns how many were written."""
+    """Append the records the branch lacks to the file of the day they were created, runs/<YYYY-MM-DD>.jsonl. A day stays far under
+    GitHub's 100 MB file limit, which a month file reached (#12232). A month file already on the branch is read and never written.
+    A record whose created_at does not start with a date, or whose day file is a link or not a regular file, raises before anything is
+    written. Returns how many were written."""
     have = recorded_keys(data_dir)
-    n = 0
+    todo = []
     for rec in recs:
         if run_key(rec) in have:
             continue
         have.add(run_key(rec))
-        fp = os.path.join(data_dir, "runs", rec["created_at"][:7] + ".jsonl")
+        day = str(rec.get("created_at"))[:10]
+        if not _DAY.fullmatch(day):
+            raise ValueError("run %s has no creation date: %r" % (rec.get("run_id"), rec.get("created_at")))
+        fp = os.path.join(data_dir, "runs", day + ".jsonl")
+        if os.path.lexists(fp) and (os.path.islink(fp) or not os.path.isfile(fp)):
+            raise RuntimeError("%s is not a regular file" % fp)
+        todo.append((fp, rec))
+    for fp, rec in todo:
         os.makedirs(os.path.dirname(fp), exist_ok=True)
         with open(fp, "a", encoding="utf-8", newline="\n") as f:
             f.write(json.dumps(rec, separators=(",", ":")) + "\n")
-        n += 1
-    return n
+    return len(todo)
 
 
 def git(data_dir, *args, check=True, env=None):
@@ -271,10 +291,12 @@ def auth_env(remote):
 
 README = """# CI data
 
-One JSON line per finished PR CI or Nightly Build run and attempt, in `runs/<YYYY-MM>.jsonl` (by the run's creation month), written by
-`.github/workflows/ci-record.yml` (#11106). Read it with `git fetch origin ci-data` and `git show origin/ci-data:runs/<YYYY-MM>.jsonl`, or
-`python .github/scripts/ci-record.py read --month <YYYY-MM>`. Fields are described in `.github/scripts/ci-record.py`. This branch holds
-data only and is written by CI alone.
+One JSON line per finished PR CI or Nightly Build run and attempt, in `runs/<YYYY-MM-DD>.jsonl` (by the day of the run's creation), written
+by `.github/workflows/ci-record.yml` (#11106). Runs from before day files are in `runs/<YYYY-MM>.jsonl`, one file for the month (a month
+file would pass GitHub's 100 MB file limit, #12232): those files are only read now. A month holds its month file, if it has one, and its
+day files. Read it with `git fetch origin ci-data` and `git show origin/ci-data:runs/<file>`, or
+`python .github/scripts/ci-record.py read --month <YYYY-MM>`, which prints every file of the month. Fields are described in
+`.github/scripts/ci-record.py`. This branch holds data only and is written by CI alone.
 """
 
 
@@ -494,15 +516,42 @@ def cmd_record(args):
     return 1 if failed else 0
 
 
+def month_paths(names, month):
+    """The paths of `names` that hold `month`: runs/<month>.jsonl first when the branch has it, then every runs/<month>-<DD>.jsonl in
+    name order (#12232)."""
+    pat = re.compile(r"runs/%s(-[0-9]{2})?\.jsonl" % re.escape(month))
+    hits = [n for n in names if pat.fullmatch(n)]
+    return sorted(hits, key=lambda n: (n != "runs/%s.jsonl" % month, n))
+
+
 def cmd_read(args):
     month = args.month or datetime.now(timezone.utc).strftime("%Y-%m")
+    if not _MONTH.fullmatch(month):
+        print("--month is YYYY-MM", file=sys.stderr)
+        return 2
+    if args.remote.startswith("-"):
+        print("--remote is the name of a remote", file=sys.stderr)
+        return 2
     env = auth_env(args.remote)
-    subprocess.run(["git", "fetch", "-q", args.remote, BRANCH + ":refs/remotes/%s/%s" % (args.remote, BRANCH)], check=True, env={**os.environ, **env})
-    p = subprocess.run(["git", "show", "%s/%s:runs/%s.jsonl" % (args.remote, BRANCH, month)], capture_output=True, text=True, encoding="utf-8")
-    if p.returncode != 0:
-        print("no runs/%s.jsonl on %s/%s" % (month, args.remote, BRANCH), file=sys.stderr)
+    ref = "refs/remotes/%s/%s" % (args.remote, BRANCH)
+    subprocess.run(["git", "fetch", "-q", args.remote, BRANCH + ":" + ref], check=True, env={**os.environ, **env})
+    ls = subprocess.run(["git", "ls-tree", "--full-tree", ref, "runs/"], capture_output=True, text=True, encoding="utf-8")
+    if ls.returncode != 0:
+        print("git ls-tree %s failed: %s" % (ref, ls.stderr.strip()[:200]), file=sys.stderr)
         return 1
-    sys.stdout.write(p.stdout)
+    # Each line is `<mode> <type> <object>\t<path>`: a regular file is type blob with mode 100644, or 100755 with the executable bit.
+    entries = [line.partition("\t") for line in ls.stdout.splitlines()]
+    files = [path for info, _, path in entries if info.split()[:2] in (["100644", "blob"], ["100755", "blob"])]
+    paths = month_paths(files, month)
+    if not paths:
+        print("no runs/%s.jsonl and no day file of that month on %s" % (month, ref), file=sys.stderr)
+        return 1
+    for path in paths:
+        p = subprocess.run(["git", "show", "%s:%s" % (ref, path)], capture_output=True, text=True, encoding="utf-8")
+        if p.returncode != 0:
+            print("git show %s:%s failed: %s" % (ref, path, p.stderr.strip()[:200]), file=sys.stderr)
+            return 1
+        sys.stdout.write(p.stdout)
     return 0
 
 
@@ -519,7 +568,7 @@ def main(argv):
     r.set_defaults(fn=cmd_record)
     d = sub.add_parser("read")
     d.add_argument("--month", default="")
-    d.add_argument("--remote", default="origin")
+    d.add_argument("--remote", default="origin", help="the name of a remote of this clone")
     d.set_defaults(fn=cmd_read)
     args = ap.parse_args(argv)
     if args.cmd == "record" and not re.fullmatch(r"[\w.-]+/[\w.-]+", args.repo):

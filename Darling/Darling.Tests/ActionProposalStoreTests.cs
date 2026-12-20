@@ -270,7 +270,7 @@ public sealed class ActionProposalStoreLiveTests
             await ExecAsync(connection,
                 "INSERT INTO config.config_notification_routes (metric_match, agent_level) VALUES ('L0', 0), ('L1', 1), ('L2', 2), ('L3', 3), ('none', NULL)", ct);
 
-            Assert.Equal(StorageVersion.SchemaVersion - 237, await PgMigrations.MigrateAsync(connection, ct));
+            Assert.Equal(LadderCounts.Above(237), await PgMigrations.MigrateAsync(connection, ct));
             Assert.Equal("L0=required/false,L1=required/false,L2=required/false,L3=off/false,none=required/false", await ScalarAsync(connection,
                 "SELECT string_agg(metric_match || '=' || action_approval || '/' || approval_single_person, ',' ORDER BY metric_match) FROM config.config_notification_routes", ct));
             Assert.Equal("True", await ScalarAsync(connection, "SELECT to_regclass('config.agent_action_proposals') IS NOT NULL", ct));
@@ -282,7 +282,7 @@ public sealed class ActionProposalStoreLiveTests
             /* A person sets approval on the Level 3 route; a re-run of the rung does not turn it off again. */
             await ExecAsync(connection, "UPDATE config.config_notification_routes SET action_approval = 'required' WHERE metric_match = 'L3'", ct);
             await ExecAsync(connection, "DELETE FROM darling_schema_version WHERE version >= 238", ct);
-            Assert.Equal(StorageVersion.SchemaVersion - 237, await PgMigrations.MigrateAsync(connection, ct));
+            Assert.Equal(LadderCounts.Above(237), await PgMigrations.MigrateAsync(connection, ct));
             Assert.Equal("required", await ScalarAsync(connection, "SELECT action_approval FROM config.config_notification_routes WHERE metric_match = 'L3'", ct));
 
             var bad = await Assert.ThrowsAsync<PostgresException>(() =>

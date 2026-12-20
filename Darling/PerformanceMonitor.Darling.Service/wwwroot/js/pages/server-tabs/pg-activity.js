@@ -282,6 +282,18 @@ export const PG_DISK_USAGE_COLUMNS = [
   { key: "log_dir_bytes", label: "Log Dir Bytes" },
 ];
 
+/* #12132: the workers of get_pg_autovacuum_workers' newest sample. */
+export const PG_AUTOVACUUM_WORKER_COLUMNS = [
+  { key: "database", label: "Database" },
+  { key: "relation", label: "Relation" },
+  { key: "operation", label: "Operation" },
+  { key: "phase", label: "Phase" },
+  { key: "percent_scanned", label: "% Scanned", format: "num1" },
+  { key: "index_vacuum_count", label: "Index Passes" },
+  { key: "running_seconds", label: "Running Seconds" },
+  { key: "to_prevent_wraparound", label: "Anti-Wraparound" },
+];
+
 export const PG_SEQUENCE_CAPACITY_COLUMNS = [
   { key: "database", label: "Database" },
   { key: "sequence", label: "Sequence" },
@@ -428,6 +440,26 @@ export const PG_LOGGING_AUDIT_COLUMNS = [
    #7731: the Database is first, because one Query ID in two databases is two rows with different figures and the row has to say which.
    The reply always carries a name (`database <id>` when none was collected), so the cell is plain text. The three counters only some engines fill (temp blocks, WAL, peak memory) leave the grid when every row of the
    reply holds 0 or nothing, which the reply says, so no engine name is tested. */
+/* #12055: what an empty Top Waits cell says, by the row's waits_status. */
+const PG_WAITS_STATUS_WORDS = {
+  no_samples: "No samples",
+  sampler_off: "Sampler off",
+  unreadable: "Unreadable",
+};
+
+/** One sampled wait as "Type:Event". CPU / Running is a sample where the backend was not waiting, so it reads "CPU". */
+function pgWaitLabel(w) {
+  if (w.event_type === "CPU") return "CPU";
+  return [w.event_type, w.event].filter((part) => part != null && part !== "").join(":") || "Unknown";
+}
+
+/** The Top Waits cell as one line, for Copy and the CSV (the cell itself is several lines). */
+function pgStatementWaitsText(row) {
+  const waits = Array.isArray(row.waits) ? row.waits : [];
+  if (!waits.length) return PG_WAITS_STATUS_WORDS[row.waits_status] || "";
+  return waits.map((w) => pgWaitLabel(w) + " " + Number(w.pct_of_statement_samples).toFixed(1) + "%").join(", ");
+}
+
 export const PG_TOP_QUERY_COLUMNS = [
   { key: "database_name", label: "Database" },
   { key: "queryid", label: "Query ID", mono: true },
@@ -441,6 +473,24 @@ export const PG_TOP_QUERY_COLUMNS = [
      says so here, because a "Max" beside two window-scoped columns would otherwise be read as one of them. */
   { key: "max_exec_time_ms", label: "Max (all time)", format: "ms" },
   { key: "pct_of_total_time", label: "% of Time", format: "num1" },
+  /* #12055: the three events the statement was sampled in most, from the session wait sampler. A share is of the statement's own samples, and the sampler is a
+     floor, so the header says so. A statement with no sample reads in words (the row's waits_status), never as a blank that looks like "no waits". */
+  {
+    key: "waits",
+    label: "Top Waits",
+    hint: "Sampled wait events of this statement, each with its share of the statement's samples. Sampled, so a ranking and not a duration.",
+    sortable: false,
+    wrap: true,
+    valueList: false,
+    cellClass: () => "flow-cell",
+    copyValue: (row) => pgStatementWaitsText(row),
+    render: (row) => {
+      const waits = Array.isArray(row.waits) ? row.waits : [];
+      if (!waits.length) return el("span", { class: "muted" }, [PG_WAITS_STATUS_WORDS[row.waits_status] || "—"]);
+      return el("div", { class: "cell-detail-text", title: (row.waits_samples ?? 0).toLocaleString("en-US") + " samples of this statement in this window" },
+        waits.map((w) => el("div", {}, [pgWaitLabel(w) + " " + Number(w.pct_of_statement_samples).toFixed(1) + "%"])));
+    },
+  },
   { key: "rows_returned", label: "Rows", format: "int" },
   { key: "temp_blks_written", label: "Temp Blocks Written", format: "int", hideWhenZero: true },
   { key: "wal_bytes", label: "WAL", format: "bytes", hideWhenZero: true },

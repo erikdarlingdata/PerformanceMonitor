@@ -410,6 +410,46 @@ internal static class PgDisplay
         WindowPeakMinMultiXidAgeSort = Raw(row.WindowPeakMinMultiXidAge),
     };
 
+    /// <summary>One line of the Freeze floor tables grid (#12133): a relation that holds a database's oldest unfrozen id.</summary>
+    internal sealed class WraparoundTableRow
+    {
+        public string DatabaseName { get; init; } = "";
+        public string Relation { get; init; } = "";
+        /// <summary>table, toast or matview, the words the read returns.</summary>
+        public string Kind { get; init; } = "";
+        /// <summary>The table a TOAST relation belongs to, as schema.table. Blank for any other relation.</summary>
+        public string Owner { get; init; } = "";
+        public string XidAge { get; init; } = "";
+        public long XidAgeSort { get; init; }
+        public string MultiXidAge { get; init; } = "";
+        public long MultiXidAgeSort { get; init; }
+        public string Pages { get; init; } = "";
+        public long PagesSort { get; init; }
+        /// <summary>"yes" for a temporary relation, which autovacuum cannot clean: a crashed session's leftover is the usual cause.</summary>
+        public string Temporary { get; init; } = "";
+        public string CaptureTime { get; init; } = "";
+        public DateTime CaptureTimeUtc { get; init; }
+    }
+
+    /// <summary>The Freeze floor tables grid's rows in the order the read returns them, oldest unfrozen id first.</summary>
+    internal static List<WraparoundTableRow> WraparoundTables(IEnumerable<DarlingPgWraparoundTablesReader.PgWraparoundTableRow> rows) =>
+        rows.Select(r => new WraparoundTableRow
+        {
+            DatabaseName = r.DatabaseName ?? "",
+            Relation = string.IsNullOrEmpty(r.SchemaName) ? r.RelationName ?? "" : r.SchemaName + "." + r.RelationName,
+            Kind = r.RelKind switch { "r" => "table", "t" => "toast", "m" => "matview", _ => r.RelKind ?? "" },
+            Owner = string.IsNullOrEmpty(r.OwnerTable) ? "" : string.IsNullOrEmpty(r.OwnerSchema) ? r.OwnerTable : r.OwnerSchema + "." + r.OwnerTable,
+            XidAge = r.XidAge is long x ? x.ToString("N0", CultureInfo.CurrentCulture) : "",
+            XidAgeSort = r.XidAge ?? -1,
+            MultiXidAge = r.MultixidAge is long m ? m.ToString("N0", CultureInfo.CurrentCulture) : "",
+            MultiXidAgeSort = r.MultixidAge ?? -1,
+            Pages = r.RelPages is long p ? p.ToString("N0", CultureInfo.CurrentCulture) : "",
+            PagesSort = r.RelPages ?? -1,
+            Temporary = r.IsTemp == true ? "yes" : "",
+            CaptureTime = SnapshotTime(r.CapturedAt),
+            CaptureTimeUtc = r.CapturedAt,
+        }).ToList();
+
     // ── Waits, I/O, replication ──────────────────────────────────────────────────────────────────
 
     internal sealed class WaitRow
@@ -784,6 +824,8 @@ internal static class PgDisplay
 
         /// <summary>#12050: the first 16 bytes of the sha256 of the normalized text, the same in every database and on every server. Blank where the text is withheld or not stored yet.</summary>
         public string StatementFingerprint { get; init; } = "";
+        /// <summary>#12201: the statement's top sampled waits as the web grid's Top Waits column words them (or the words for why there are none). Not sortable: it is a ranking in text.</summary>
+        public string TopWaits { get; init; } = "";
 
         public string Calls { get; init; } = "";
         public string TotalExecTimeMs { get; init; } = "";
@@ -842,6 +884,7 @@ internal static class PgDisplay
         /* #7731: the name, else "database <id>" with no thousands separator on the id (an oid is an identifier, not a count). */
         DatabaseId = row.DatabaseName ?? string.Create(CultureInfo.InvariantCulture, $"database {row.DatabaseId}"),
         StatementFingerprint = row.StatementFingerprint ?? string.Empty,
+        TopWaits = TopWaitsText(row.TopWaits),
         Calls = Count(row.Calls),
         TotalExecTimeMs = Count(row.TotalExecTimeMs),
         AvgExecTimeMs = row.Calls <= 0
@@ -892,6 +935,45 @@ internal static class PgDisplay
         JitFunctionsSort = row.JitFunctions is { } jitFunctionsSort ? Raw(jitFunctionsSort) : null,
         StddevExecTimeMsSort = row.StddevExecTimeMs,
     };
+
+    /// <summary>
+    /// #12201: the Top Waits cell, worded as the web grid words it (<c>pg-activity.js</c>, #12055): "Type:Event share%" for each of the statement's top events, comma separated, "CPU" for the
+    /// running-not-waiting sample, and for a statement with no events the words for why (No samples, Sampler off, Unreadable), never a blank that reads as "no waits". Null (the read was not made) is the dash.
+    /// </summary>
+    internal static string TopWaitsText(DarlingPgWaitSamplingReader.StatementTopWaits? waits)
+    {
+        if (waits is null)
+        {
+            return NotApplicableText;
+        }
+
+        if (waits.Top.Count == 0 || waits.Samples is not > 0)
+        {
+            return waits.Status switch
+            {
+                /* "ok" with no events or a total of 0 cannot come out of StatementWaitsRead.For (it drops zero-sample events, #12055), and if it ever did it is
+                   still a statement with nothing sampled, never the dash that means the read was not made. */
+                "no_samples" or "ok" => "No samples",
+                "sampler_off" => "Sampler off",
+                "unreadable" => "Unreadable",
+                _ => NotApplicableText,
+            };
+        }
+
+        var total = waits.Samples.Value;
+        return string.Join(", ", waits.Top.Select(w =>
+        {
+            var label = w.EventType == "CPU"
+                ? "CPU"
+                : string.Join(":", new[] { w.EventType, w.Event }.Where(part => !string.IsNullOrEmpty(part)));
+            if (label.Length == 0)
+            {
+                label = "Unknown";
+            }
+
+            return string.Create(CultureInfo.CurrentCulture, $"{label} {Math.Round((double)w.SampleCount / total * 100, 1):N1}%");
+        }));
+    }
 
     /// <summary>#12050: one row of the "By statement" grid, a statement fingerprint summed over the server's databases (the web twin is <c>group_by=fingerprint</c>).</summary>
     internal sealed class StatementFingerprintRow
@@ -1516,6 +1598,67 @@ internal static class PgDisplay
     }
 
     /// <summary>
+    /// The write stats panel's caption when nothing was reset (#12169). A stock PostgreSQL server reads requested against timed checkpoints
+    /// as the max_wal_size signal. An Aurora server's checkpointer counters tick on a clock and carry no buffers, so its caption says that
+    /// (<see cref="PgWriteStatsText.AuroraCheckpointNote"/>, the sentence the MCP tool also serves) and drops the two checkpoint-tuning sentences.
+    /// An unknown engine kind reads as stock.
+    /// </summary>
+    internal static string WriteStatsCaption(string? engineKind) =>
+        "Change across the window, not the counters' cumulative levels. "
+        + (MonitoredEngineKind.IsAurora(engineKind)
+            ? PgWriteStatsText.AuroraCheckpointNote
+              + " A blank value is a metric this server does not expose, which is not zero: Aurora does not implement pg_stat_wal, so every WAL figure is blank."
+            : "Requested checkpoints climbing against timed ones is the max_wal_size-too-small signal; full-page images "
+              + "spiking right after each checkpoint points at checkpoint_timeout instead."
+              + " A blank value is a metric this PostgreSQL version does not expose, which is not zero.");
+
+    /// <summary>
+    /// The caption when a statistics family was reset inside the window (#12169). An Aurora server's caption keeps the checkpoint note after the
+    /// reset text, so the panel still says what the checkpoint figures mean.
+    /// </summary>
+    internal static string WriteStatsResetCaption(string? engineKind) =>
+        "At least one statistics family was RESET inside this window, so its counters went "
+        + "backwards. Those metrics are left blank rather than differenced across the reset: a "
+        + "difference taken across one reports an enormous number that looks like a catastrophe "
+        + "and means nothing. The families reset independently, so the untouched ones below are "
+        + "still accurate."
+        + (MonitoredEngineKind.IsAurora(engineKind) ? " " + PgWriteStatsText.AuroraCheckpointNote : string.Empty);
+
+    /// <summary>
+    /// The caption's sentence for a restart inside the window (#3955, #12169). On stock PostgreSQL the shutdown checkpoint lands in the
+    /// checkpoint counters. An Aurora server's checkpoint figures are no write signal, so its sentence gives only the restart and the blank figures.
+    /// </summary>
+    internal static string WriteStatsRestartCaption(string? engineKind) =>
+        MonitoredEngineKind.IsAurora(engineKind)
+            ? "PostgreSQL RESTARTED inside this window: a checkpoint figure is not stated across a restart, so the checkpoint Requested, Write "
+              + "Time, Sync Time and buffer figures are left blank."
+            : "PostgreSQL RESTARTED inside this window: the shutdown checkpoint is counted as requested and its "
+              + "own write, sync and buffer work lands in the same counters, so the checkpoint Requested, Write "
+              + "Time, Sync Time and buffer figures are left blank rather than read as the workload's.";
+
+    /// <summary>What a blank WAL row means on Aurora (#12169): the engine has no pg_stat_wal, whatever the PostgreSQL major.</summary>
+    private const string AuroraWalBlankNote = "Blank on Aurora, which does not implement pg_stat_wal.";
+
+    /// <summary>The Sync Time row's note (#12169): the storage reading on stock PostgreSQL, no write or storage claim on Aurora.</summary>
+    internal static string WriteStatsSyncTimeNote(string? engineKind) =>
+        "Time spent in fsync during checkpoints. "
+        + (MonitoredEngineKind.IsAurora(engineKind)
+            ? "On Aurora this time is not a write or storage signal."
+            : "High here with low write time points at the storage rather than at the volume.");
+
+    /// <summary>The Timed checkpoints row's note (#12169): the healthy kind on stock PostgreSQL, no write claim on Aurora.</summary>
+    internal static string WriteStatsTimedNote(string? engineKind) =>
+        MonitoredEngineKind.IsAurora(engineKind)
+            ? "On Aurora this count ticks on a clock whatever the load, so it is not a write signal."
+            : "Checkpoints that began because checkpoint_timeout elapsed. This is the healthy kind.";
+
+    /// <summary>The Requested checkpoints row's note (#12169): the max_wal_size signal on stock PostgreSQL, no write claim on Aurora.</summary>
+    internal static string WriteStatsRequestedNote(string? engineKind) =>
+        MonitoredEngineKind.IsAurora(engineKind)
+            ? "On Aurora this count ticks on a clock too, so its share against Timed is not a write signal."
+            : "Began because WAL volume demanded one. Climbing against Timed is the classic max_wal_size-too-small signal.";
+
+    /// <summary>
     /// Projects the single write-side row into one display row per metric (#2544), in causal reading order:
     /// checkpoints, then what the background writer did between them, then the WAL they were driven by.
     ///
@@ -1524,32 +1667,33 @@ internal static class PgDisplay
     /// a mixed-version fleet the answer differs per target: PostgreSQL 17 moved that counter to
     /// <c>pg_stat_io</c>, and 18 removed the WAL timing columns outright.</para>
     /// </summary>
-    internal static List<WriteStatRow> WriteStatsRows(DarlingPgWriteStatsReader.PgWriteStatsRow row)
+    internal static List<WriteStatRow> WriteStatsRows(DarlingPgWriteStatsReader.PgWriteStatsRow row, string? engineKind = null)
     {
         ArgumentNullException.ThrowIfNull(row);
 
+        var isAurora = MonitoredEngineKind.IsAurora(engineKind);
+
         /* #3955: the five checkpoint figures a shutdown checkpoint lands in are blank across a restart, for a reason
-           neither the version notes nor the reset note cover, so each of those rows says it in its own note. */
+           neither the version notes nor the reset note cover, so each of those rows says it in its own note.
+           #12169: an Aurora server's figures are no write signal, so its note gives the restart first and then the row's own note. */
         string Checkpoint(string note) => row.PostmasterRestartedDuringWindow
-            ? "Blank: PostgreSQL restarted inside this window. The shutdown checkpoint is counted as requested and "
-              + "its own write, sync and buffer work lands in the same counters, so across a restart this figure "
-              + "cannot be told from the workload's. Choose a window that starts after the restart to see it."
+            ? (isAurora
+                ? "Blank: PostgreSQL restarted inside this window. This figure is not stated across a restart. " + note
+                : "Blank: PostgreSQL restarted inside this window. The shutdown checkpoint is counted as requested and "
+                  + "its own write, sync and buffer work lands in the same counters, so across a restart this figure "
+                  + "cannot be told from the workload's. Choose a window that starts after the restart to see it.")
             : note;
 
         return new List<WriteStatRow>
         {
-            Metric("Checkpoints", "Timed", row.CheckpointsTimed,
-                "Checkpoints that began because checkpoint_timeout elapsed. This is the healthy kind."),
-            Metric("Checkpoints", "Requested", row.CheckpointsRequested,
-                Checkpoint("Began because WAL volume demanded one. Climbing against Timed is the classic "
-                    + "max_wal_size-too-small signal.")),
+            Metric("Checkpoints", "Timed", row.CheckpointsTimed, WriteStatsTimedNote(engineKind)),
+            Metric("Checkpoints", "Requested", row.CheckpointsRequested, Checkpoint(WriteStatsRequestedNote(engineKind))),
             Metric("Checkpoints", "Completed", row.CheckpointsDone,
                 "PostgreSQL 18+. Blank on earlier majors, which do not expose it."),
             MetricMs("Checkpoints", "Write Time (ms)", row.CheckpointWriteTimeMs,
                 Checkpoint("Time spent writing buffers during checkpoints.")),
             MetricMs("Checkpoints", "Sync Time (ms)", row.CheckpointSyncTimeMs,
-                Checkpoint("Time spent in fsync during checkpoints. High here with low write time points at the "
-                    + "storage rather than at the volume.")),
+                Checkpoint(WriteStatsSyncTimeNote(engineKind))),
             Metric("Checkpoints", "Buffers Written", row.BuffersWrittenCheckpoint,
                 Checkpoint("Buffers written by the checkpointer.")),
             /* Two reasons can blank this one, so the restart note names both rather than replacing the version note. */
@@ -1577,18 +1721,22 @@ internal static class PgDisplay
                 + "which moved this to pg_stat_io; see the grid above, not a zero here."),
             Metric("Background Writer", "Backend fsyncs", row.BuffersBackendFsync,
                 "Blank on PostgreSQL 17+ for the same reason."),
-            Metric("WAL", "Records", row.WalRecords, "WAL records generated."),
+            /* #12169: Aurora has no pg_stat_wal, so every WAL row is blank there and says why. The full-page images row also drops its checkpoint_timeout reading. */
+            Metric("WAL", "Records", row.WalRecords, "WAL records generated." + (isAurora ? " " + AuroraWalBlankNote : string.Empty)),
             Metric("WAL", "Full Page Images", row.WalFpi,
-                "Full-page writes. Spiking right after each checkpoint is the checkpoint_timeout-too-low "
-                + "shape, and it is only legible next to the checkpoint counts above."),
-            MetricBytes("WAL", "Bytes", row.WalBytes, "WAL volume generated across the window."),
+                isAurora
+                    ? "Full-page writes. " + AuroraWalBlankNote
+                    : "Full-page writes. Spiking right after each checkpoint is the checkpoint_timeout-too-low "
+                      + "shape, and it is only legible next to the checkpoint counts above."),
+            MetricBytes("WAL", "Bytes", row.WalBytes,
+                "WAL volume generated across the window." + (isAurora ? " " + AuroraWalBlankNote : string.Empty)),
             Metric("WAL", "Buffers Full", row.WalBuffersFull,
-                "Times a backend had to flush WAL because wal_buffers was full."),
+                "Times a backend had to flush WAL because wal_buffers was full." + (isAurora ? " " + AuroraWalBlankNote : string.Empty)),
             Metric("WAL", "Writes", row.WalWrite,
-                "Blank on PostgreSQL 18+, which removed the WAL write/sync counters."),
-            Metric("WAL", "Syncs", row.WalSync, "Blank on PostgreSQL 18+."),
-            MetricMs("WAL", "Write Time (ms)", row.WalWriteTimeMs, "Blank on PostgreSQL 18+."),
-            MetricMs("WAL", "Sync Time (ms)", row.WalSyncTimeMs, "Blank on PostgreSQL 18+."),
+                isAurora ? AuroraWalBlankNote : "Blank on PostgreSQL 18+, which removed the WAL write/sync counters."),
+            Metric("WAL", "Syncs", row.WalSync, isAurora ? AuroraWalBlankNote : "Blank on PostgreSQL 18+."),
+            MetricMs("WAL", "Write Time (ms)", row.WalWriteTimeMs, isAurora ? AuroraWalBlankNote : "Blank on PostgreSQL 18+."),
+            MetricMs("WAL", "Sync Time (ms)", row.WalSyncTimeMs, isAurora ? AuroraWalBlankNote : "Blank on PostgreSQL 18+."),
         };
 
         /* Three overloads rather than one taking a formatted string, so a caller cannot accidentally pass
@@ -2384,6 +2532,65 @@ internal static class PgDisplay
                     ?? (!r.InJobList ? "Unscheduled: no longer in cron.job, its stored runs remain." : r.LastRunStatus is null ? "No finished run in this window." : ""),
             })
             .ToList();
+
+    /// <summary>One finding of the Index Gaps grid (#12137): a duplicate or overlapping index, or a foreign key with no supporting index, from the newest stored capture.</summary>
+    internal sealed class IndexGapRow
+    {
+        public string? DatabaseName { get; init; }
+        /// <summary>Duplicate, Overlapping or Foreign key.</summary>
+        public string Kind { get; init; } = "";
+        public string Table { get; init; } = "";
+        /// <summary>The redundant index, or the constraint of a foreign key.</summary>
+        public string Subject { get; init; } = "";
+        public string? Columns { get; init; }
+        /// <summary>The index that makes the redundant one unnecessary, or the referenced table of a foreign key.</summary>
+        public string CoveredBy { get; init; } = "";
+        public long? SizeBytes { get; init; }
+        public string Size { get; init; } = "";
+        /// <summary>The referencing table's size for a foreign key, whose scan is as long as the table.</summary>
+        public long? TableBytes { get; init; }
+        public long? Scans { get; init; }
+        public long? CoveringScans { get; init; }
+        /// <summary>Yes when the redundant index backs no constraint and is not the replica identity. Empty for a foreign key.</summary>
+        public string CanItGo { get; init; } = "";
+        public string Fix { get; init; } = "";
+        public string CaptureTime { get; init; } = "";
+        public DateTime CaptureTimeUtc { get; init; }
+        internal int Rank { get; init; }
+    }
+
+    /// <summary>The rows of the Index Gaps grid: duplicates first, then overlaps, then foreign keys, a droppable index before one that is not, the largest first. Scan counts come from the usage collector and are blank for an index it has no row for.</summary>
+    internal static List<IndexGapRow> IndexGaps(IEnumerable<DarlingPgIndexGapsReader.PgIndexGapRow> rows) =>
+        rows.Select(r =>
+            {
+                var foreignKey = r.Kind == PgIndexGapsCollector.KindForeignKey;
+                return new IndexGapRow
+                {
+                    DatabaseName = r.DatabaseName,
+                    Kind = r.Kind == PgIndexGapsCollector.KindDuplicate ? "Duplicate" : foreignKey ? "Foreign key" : "Overlapping",
+                    Table = $"{r.SchemaName}.{r.TableName}",
+                    Subject = (foreignKey ? r.ConstraintName : r.IndexName) ?? "",
+                    Columns = r.IndexColumns,
+                    CoveredBy = foreignKey ? $"{r.ReferencedSchema}.{r.ReferencedTable}" : r.CoveringIndexName ?? "",
+                    SizeBytes = foreignKey ? null : r.IndexBytes,
+                    Size = foreignKey || r.IndexBytes is null ? "" : Bytes(r.IndexBytes.Value),
+                    TableBytes = foreignKey ? r.TableBytes : null,
+                    Scans = foreignKey ? null : r.Scans,
+                    CoveringScans = foreignKey ? null : r.CoveringScans,
+                    CanItGo = foreignKey ? "" : r.Droppable == true ? "Yes" : "No: backs a constraint or the replica identity",
+                    Fix = DarlingPgIndexGapsReader.FixStatement(r) ?? "",
+                    CaptureTime = SnapshotTime(r.CapturedAt),
+                    CaptureTimeUtc = r.CapturedAt,
+                    Rank = r.Kind == PgIndexGapsCollector.KindDuplicate ? 0 : foreignKey ? 2 : 1,
+                };
+            })
+            .OrderBy(r => r.Rank)
+            .ThenByDescending(r => r.CanItGo == "Yes")
+            .ThenByDescending(r => r.SizeBytes ?? r.TableBytes ?? 0)
+            .ThenBy(r => r.DatabaseName, StringComparer.Ordinal)
+            .ThenBy(r => r.Table, StringComparer.Ordinal)
+            .ThenBy(r => r.Subject, StringComparer.Ordinal)
+            .ToList();
     /// <summary>One line of the Logical Subscriptions grid (#12101): a subscription's state, lag and the errors that accrued in the window.</summary>
     internal sealed class SubscriptionRow
     {
@@ -2428,6 +2635,55 @@ internal static class PgDisplay
         .ThenBy(r => r.DatabaseName, StringComparer.Ordinal)
         .ThenBy(r => r.SubscriptionName, StringComparer.Ordinal)
         .ToList();
+
+    /// <summary>One running autovacuum worker of the newest sample (#12132). A run is one pid in one transaction, so <see cref="Running"/> counts from the worker's own transaction start.</summary>
+    internal sealed class AutovacuumWorkerRow
+    {
+        public string Database { get; init; } = "";
+        public string Table { get; init; } = "";
+        /// <summary>Vacuum, anti-wraparound vacuum or analyze.</summary>
+        public string Kind { get; init; } = "";
+        public string Phase { get; init; } = "";
+        /// <summary>Heap blocks scanned of the table's total, blank for an analyze or a run with no progress row.</summary>
+        public string Scanned { get; init; } = "";
+        public string IndexPasses { get; init; } = "";
+        public string Running { get; init; } = "";
+        public double RunningSort { get; init; }
+        public string CaptureTime { get; init; } = "";
+        public DateTime CaptureTimeUtc { get; init; }
+    }
+
+    /// <summary>The workers of the newest autovacuum sample, longest running first. A NULL-pid row is an idle sample and has no worker to show.</summary>
+    internal static List<AutovacuumWorkerRow> AutovacuumWorkers(IEnumerable<DarlingPgAutovacuumWorkersReader.PgAutovacuumWorkerRow> rows) =>
+        rows.Where(r => r.Pid is not null)
+            .Select(r =>
+            {
+                var running = r.XactStart is { } started ? (r.CapturedAt - started).TotalSeconds : (double?)null;
+                return new AutovacuumWorkerRow
+                {
+                    Database = r.Datname ?? "",
+                    Table = r.Relation ?? "",
+                    Kind = r.IsAnalyze == true ? "Analyze" : r.ToPreventWraparound == true ? "Anti-wraparound vacuum" : "Vacuum",
+                    Phase = r.Phase ?? "",
+                    Scanned = r.HeapBlksTotal is > 0 && r.HeapBlksScanned is { } scanned ? $"{(double)scanned / r.HeapBlksTotal.Value:P0}" : "",
+                    IndexPasses = r.IndexVacuumCount is { } passes ? passes.ToString("N0", CultureInfo.InvariantCulture) : "",
+                    Running = running is { } seconds ? DurationText(seconds) : "",
+                    RunningSort = running ?? -1,
+                    CaptureTime = SnapshotTime(r.CapturedAt),
+                    CaptureTimeUtc = r.CapturedAt,
+                };
+            })
+            .OrderByDescending(r => r.RunningSort)
+            .ThenBy(r => r.Table, StringComparer.Ordinal)
+            .ToList();
+
+    private static string DurationText(double seconds) => seconds switch
+    {
+        < 90 => $"{seconds:0} s",
+        < 5400 => $"{seconds / 60:0} min",
+        < 172800 => $"{seconds / 3600:0.#} h",
+        _ => $"{seconds / 86400:0.#} d",
+    };
 
     /// <summary>One line of the Disk Usage grid (#12096, #12097): the WAL archiver, its backlog, or a directory or tablespace PostgreSQL itself uses.</summary>
     internal sealed class DiskUsageRow
@@ -2507,11 +2763,18 @@ internal static class PgDisplay
                 newest.LogReadable == true && newest.LogDirBytes is not null ? "The server log directory." : Unreadable));
         }
 
-        if (newest.TablespacesReadable == true && newest.Tablespaces is not null)
+        /* #12190: an array with only the base-backup element is a failed or denied sizing, shown as before the element existed. */
+        if (newest.TablespacesReadable == true && PgBaseBackupSeen.HasTablespaces(newest.Tablespaces))
         {
-            using var json = System.Text.Json.JsonDocument.Parse(newest.Tablespaces);
+            using var json = System.Text.Json.JsonDocument.Parse(newest.Tablespaces!);
             foreach (var item in json.RootElement.EnumerateArray())
             {
+                /* #12190: the base-backup element shares this array and has no name, so it is not a tablespace. */
+                if (!item.TryGetProperty("name", out _))
+                {
+                    continue;
+                }
+
                 list.Add(Line("Tablespace " + item.GetProperty("name").GetString(), item.GetProperty("bytes").GetInt64(), null,
                     newest.TablespaceMeasuredAt is { } measured
                         ? "Size of the tablespace, measured hourly (last " + measured.ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture) + " UTC)."

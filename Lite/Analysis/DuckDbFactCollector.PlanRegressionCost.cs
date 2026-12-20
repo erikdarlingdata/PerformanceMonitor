@@ -84,7 +84,14 @@ public partial class DuckDbFactCollector
     private const string TextsIdFilter = "s.collection_id IN (SELECT text_collection_id FROM candidates)";
 
     /// <summary>The archive table <c>texts</c> reads.</summary>
-    private const string TextsTable = "query_store_stats";
+    internal const string TextsTable = "query_store_stats";
+
+    /// <summary>
+    /// #12229: how far before now the earliest text-file cut of a compare's cost read can start: the baseline window starts at most
+    /// <see cref="PerformanceMonitor.Common.McpHelpers.MaxHoursBack"/> hours back and a scan starts 14 days before its window
+    /// (<see cref="PlanRegressionCostWindow.Exact"/>). The warm of the footer ranges cuts the files at this lookback.
+    /// </summary>
+    internal static readonly TimeSpan CompareCostScanLookback = TimeSpan.FromHours(PerformanceMonitor.Common.McpHelpers.MaxHoursBack) + TimeSpan.FromDays(14);
 
     /// <summary>
     /// The cost statement's text. <paramref name="pair"/> false is the one-window statement. True adds what the two-window statement
@@ -2523,6 +2530,8 @@ HAVING bool_or(two_plans)";
 
         var time = default(PlanRegressionStatementTime);
         var beforeRead = TimeSpan.Zero;
+        var beforeFooters = 0;
+        var beforeFootersTime = TimeSpan.Zero;
         var fromKeep = ranked is not null;
         if (ranked is null)
         {
@@ -2536,7 +2545,9 @@ HAVING bool_or(two_plans)";
             var beforeReadFrom = Stopwatch.GetTimestamp();
             if (plan.CutFilesFor(TextsTable, scan.ScanStart) is { Count: > 0 } textFiles)
             {
-                await ArchiveIdBounds.ReadMissingAsync(_duckDb, textFiles, context.CancellationToken);
+                /* #12229: the footers this read had to read, with their time, for the slow line. */
+                beforeFooters = await ArchiveIdBounds.ReadMissingAsync(_duckDb, textFiles, context.CancellationToken);
+                beforeFootersTime = Stopwatch.GetElapsedTime(beforeReadFrom);
             }
 
             await WarmDerivedBoundsBeforeHoldsAsync(plan, context.CancellationToken);
@@ -2567,6 +2578,8 @@ HAVING bool_or(two_plans)";
         var ordered = InRankOrder(ranked, r => r.Key).ToList();
         time.LeftOut = Math.Max(0, ordered.Count - cap);
         time.BeforeRead = beforeRead;
+        time.BeforeFooters = beforeFooters;
+        time.BeforeFootersTime = beforeFootersTime;
         return (ordered.Take(cap).Select(r => r.Candidate).ToList(), time);
     }
 
@@ -2799,32 +2812,43 @@ HAVING bool_or(two_plans)";
                 firstScan.ScanStart < secondScan.ScanStart ? firstScan.ScanStart : secondScan.ScanStart,
                 firstScan.ScanEnd > secondScan.ScanEnd ? firstScan.ScanEnd : secondScan.ScanEnd);
             ComparePairReadStepReachedForTests?.Invoke(ComparePairReadStep.ArchiveReadStarted);
+            /* #12229: each step before the holds is timed, so the line names what the read paid before its first hold. */
+            var stepStarted = Stopwatch.GetTimestamp();
             var plan = await _duckDb.PlanArchiveReadAsync(first.CancellationToken, new ArchiveWindow("query_store_stats", "last_execution_time", both.ScanStart, PruneFiles: true));
+            var archivePlanTime = Stopwatch.GetElapsedTime(stepStarted);
             /* #11672: the footer ranges of the files the plan kept, read once for each file stamp before any hold opens, so the holds
                choose the files their text read opens from ranges already kept. */
             var textLookup = new PlanRegressionTextLookup { AfterCandidatesForTests = PlanRegressionTextsAfterCandidatesForTests };
             LastPlanRegressionTextLookupForTests = textLookup;
+            var footerFiles = 0;
+            stepStarted = Stopwatch.GetTimestamp();
             if (plan.CutFilesFor(TextsTable, both.ScanStart) is { Count: > 0 } textFiles)
             {
-                await ArchiveIdBounds.ReadMissingAsync(_duckDb, textFiles, first.CancellationToken);
+                footerFiles = await ArchiveIdBounds.ReadMissingAsync(_duckDb, textFiles, first.CancellationToken);
             }
+
+            var footerTime = Stopwatch.GetElapsedTime(stepStarted);
 
             /* #11484: the derived files' bounds, which every hold's source build reads once for each file stamp, are read here too, on a
                connection of their own and under no store lock, so no hold pays a cold bounds read. A file the archive pass removes or
                replaces meanwhile is read by the hold that needs it. */
+            stepStarted = Stopwatch.GetTimestamp();
             await WarmDerivedBoundsBeforeHoldsAsync(plan, first.CancellationToken);
+            var derivedBoundsTime = Stopwatch.GetElapsedTime(stepStarted);
 
             ComparePairReadStepReachedForTests?.Invoke(ComparePairReadStep.ArchiveReadEnded);
 
             /* One compare's read at a time on the store, with no store lock held while it waits; the call's token ends the wait. */
             gate = s_pairReadGates.GetValue(_duckDb, static _ => new SemaphoreSlim(1, 1));
             ComparePairReadStepReachedForTests?.Invoke(ComparePairReadStep.GateAsked);
+            stepStarted = Stopwatch.GetTimestamp();
             if (!gate.Wait(0))
             {
                 ComparePairReadWaitsForGateForTests?.Invoke();
                 await gate.WaitAsync(first.CancellationToken);
             }
 
+            var gateWaitTime = Stopwatch.GetElapsedTime(stepStarted);
             gateTaken = true;
             ComparePairReadStepReachedForTests?.Invoke(ComparePairReadStep.GateTaken);
 
@@ -2895,7 +2919,9 @@ HAVING bool_or(two_plans)";
                         $"Plan regression cost read for two windows took {Ms(total)} ms for {first.ServerName} (server {first.ServerId}): one scan" +
                         $"{(archiveFiles.Length == 0 ? "" : $" (archive files kept: {archiveFiles})")}, " +
                         $"{(overlap is null ? "" : "failures read for both windows " + Ms(failuresTime) + " ms, ")}statement {Ms(time.Statement)} ms for {firstRows.Count} and {secondRows.Count} rows (read lock wait {Ms(time.Wait)} ms), " +
-                        $"longest single read lock hold {Ms(time.Held)} ms{DescribeFirstBatch(time.FirstBatch)}{textLookup.Describe()}"));
+                        $"longest single read lock hold {Ms(time.Held)} ms{DescribeFirstBatch(time.FirstBatch)}{textLookup.Describe()}, " +
+                        $"before its holds: archive read plan {Ms(archivePlanTime)} ms, footer ranges {footerFiles} files read in {Ms(footerTime)} ms, " +
+                        $"derived bounds {Ms(derivedBoundsTime)} ms, gate wait {Ms(gateWaitTime)} ms"));
             }
 
             return true;

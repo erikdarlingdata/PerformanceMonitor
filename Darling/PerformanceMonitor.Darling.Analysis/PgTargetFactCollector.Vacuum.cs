@@ -79,9 +79,12 @@ LIMIT $5";
     /// The stale-statistics read (#12135): the analyze arm of the same stored hourly <c>pg_autovacuum_stats</c>
     /// samples. A sample is STALE when <c>mods_since_analyze</c> is past the table's own <c>analyze_threshold</c>
     /// (the collector stores the line with reloptions honoured; <c>-1</c> is the "unknown" sentinel and never
-    /// counts), or the table holds rows (<c>live_tuples &gt; 0</c>) and has neither a <c>last_analyze</c> nor a
-    /// <c>last_autoanalyze</c>. The run logic is the backlog's: <c>trailing_samples_past_line</c> counts stale
-    /// samples with no clear sample after them, so one clear hour resets it, and the table must have
+    /// counts), or the table holds rows (<c>live_tuples &gt; 0</c>), has neither a <c>last_analyze</c> nor a
+    /// <c>last_autoanalyze</c>, and its line cannot say whether autoanalyze should have run: the line is unknown
+    /// (<c>-1</c> or NULL) or autovacuum is off for the table (#12212). A never-analyzed table with a known line and
+    /// autovacuum on is stale only through the line, like any other table. The run logic is the backlog's:
+    /// <c>trailing_samples_past_line</c> counts stale samples with no clear sample after them,
+    /// so one clear hour resets it, and the table must have
     /// <c>$4</c> of them. A run also ends at an analyze (#12135): the collector stores only tables with pending
     /// work, so the clear sample after an analyze is often never stored, and a busy table that crosses the line
     /// every hour while autoanalyze keeps up would count as one long run. The newest of <c>last_analyze</c> and
@@ -106,12 +109,16 @@ WITH raw AS (
         GREATEST(last_analyze, last_autoanalyze) AS analyzed_at,
         COALESCE(analyze_threshold >= 0 AND mods_since_analyze > analyze_threshold, FALSE) AS past_line,
         COALESCE(live_tuples > 0 AND last_analyze IS NULL AND last_autoanalyze IS NULL, FALSE) AS unstamped,
+        -- #12212: the line says whether autoanalyze should have run only when it is known and autovacuum is on.
+        -- The collector always stores a line, so on collected samples only autovacuum off makes it silent.
+        COALESCE(analyze_threshold IS NULL OR analyze_threshold < 0 OR autovacuum_disabled, FALSE) AS line_silent,
         MAX(GREATEST(last_analyze, last_autoanalyze)) OVER (
             PARTITION BY database_name, schema_name, table_name
             ORDER BY collection_time
             ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING) AS earlier_stamp
     FROM pg_autovacuum_stats
     WHERE server_id = $1
+    AND   is_partitioned_parent IS NOT TRUE
     AND   collection_time >= $2
     AND   collection_time <= $3
 ),
@@ -130,13 +137,21 @@ samples AS (
     -- and no stats_reset of the table's database inside the window (the reset can precede the table's first
     -- stored sample, so the table's own history cannot show it). A database that never recorded a reset has a NULL
     -- stats_reset and does not block the arm.
+    -- #12212: a never-analyzed table makes a sample stale (never_stale) only when its line is silent: an unknown
+    -- line, or autovacuum off. A known line with autovacuum on gives autoanalyze no reason to run until the
+    -- modifications pass it, so under the line nothing is behind and past_line is the only arm.
     SELECT
-        r.*,
-        COALESCE(r.unstamped AND r.earlier_stamp IS NULL
-                 AND (rs.last_reset IS NULL OR rs.last_reset < $2), FALSE) AS never_analyzed
-    FROM raw AS r
-    LEFT JOIN resets AS rs
-        ON rs.database_name IS NOT DISTINCT FROM r.database_name
+        n.*,
+        (n.never_analyzed AND n.line_silent) AS never_stale
+    FROM (
+        SELECT
+            r.*,
+            COALESCE(r.unstamped AND r.earlier_stamp IS NULL
+                     AND (rs.last_reset IS NULL OR rs.last_reset < $2), FALSE) AS never_analyzed
+        FROM raw AS r
+        LEFT JOIN resets AS rs
+            ON rs.database_name IS NOT DISTINCT FROM r.database_name
+    ) AS n
 ),
 captures AS (
     SELECT
@@ -160,7 +175,7 @@ stepped AS (
 marked AS (
     SELECT
         s.*,
-        (s.past_line OR s.never_analyzed) AS stale,
+        (s.past_line OR s.never_stale) AS stale,
         -- #12135: the collector stores only tables with pending work, so the clear sample that would end a run is
         -- often never stored. A run also ends where an analyze happened between two stored samples of the table
         -- (the newest stamp advanced), or where the table was absent from a capture of its database in between
@@ -172,7 +187,7 @@ marked AS (
                  OR (s.analyzed_at IS NOT NULL AND s.analyzed_at > COALESCE(s.prev_analyzed_at, '-infinity'::timestamp))),
             FALSE) AS run_break,
         COUNT(*) OVER per_table AS samples_in_window,
-        MAX(CASE WHEN NOT (s.past_line OR s.never_analyzed) THEN s.collection_time END) OVER per_table AS last_clear_time,
+        MAX(CASE WHEN NOT (s.past_line OR s.never_stale) THEN s.collection_time END) OVER per_table AS last_clear_time,
         MAX(s.collection_time) OVER per_db AS database_newest
     FROM stepped AS s
     WINDOW
@@ -219,14 +234,19 @@ SELECT
     l.samples_in_window,
     l.trailing_samples_past_line,
     l.run_started_at,
-    GREATEST(l.mods_since_analyze - GREATEST(l.analyze_threshold, 0), 0) AS mods_past_threshold,
+    -- #12212: a table whose line is not known (NULL or -1) has no line to be past, so its excess is 0.
+    CASE
+        WHEN l.analyze_threshold >= 0
+            THEN GREATEST(l.mods_since_analyze - l.analyze_threshold, 0)
+        ELSE 0
+    END AS mods_past_threshold,
     GREATEST(
         CASE
             WHEN l.analyze_threshold >= 0
                 THEN l.mods_since_analyze::numeric / GREATEST(l.analyze_threshold, 1)
             ELSE 0
         END,
-        CASE WHEN l.never_analyzed THEN 1 ELSE 0 END
+        CASE WHEN l.never_stale THEN 1 ELSE 0 END
     ) AS stale_ratio,
     COUNT(*) OVER () AS stale_tables
 FROM latest AS l
@@ -237,6 +257,118 @@ ORDER BY
     mods_past_threshold DESC,
     l.never_analyzed DESC,
     l.mods_since_analyze DESC
+LIMIT $5";
+
+    /// <summary>
+    /// The partitioned-parent statistics read (#12135). The collector stores one <c>is_partitioned_parent</c> row per root
+    /// parent each pass (PostgreSQL 14 and later), with the sum of its leaf partitions' live tuples, its <c>reltuples</c>
+    /// (-1 = never analyzed) and the analyze line autovacuum would use. A sample is STALE when the parent was never analyzed
+    /// while its partitions hold rows (no stamp on this or any earlier sample, and no <c>pg_database_stats.stats_reset</c>
+    /// inside the window, because a reset empties the stamps while <c>pg_statistic</c> stays), or the partitions' live rows
+    /// differ from the parent's <c>reltuples</c> by more than the analyze line (not read after a reset in the window, which
+    /// zeroes <c>n_live_tup</c>). The parent must be stale in each of its newest <c>$4</c> samples, so an ANALYZE (which
+    /// clears the stamp test or moves <c>reltuples</c>) ends the run, and its newest sample must be its database's newest
+    /// pass over every stored row of the database (#12220), so a dropped parent stops reading even when it was the database's only one. A parent never stored (a PostgreSQL older than 14, or no sample yet) returns
+    /// no row. Ranked by the ratio to the line. <c>$1</c> server_id, <c>$2</c>/<c>$3</c> window (naive UTC), <c>$4</c>
+    /// persistence samples, <c>$5</c> row limit.
+    /// </summary>
+    public const string PgTargetStalePartitionedParentSql = @"
+WITH raw AS (
+    SELECT
+        database_name, schema_name, table_name, collection_time,
+        COALESCE(partition_live_tuples, 0) AS partition_live_tuples,
+        parent_reltuples, analyze_threshold, last_analyze, last_autoanalyze,
+        GREATEST(last_analyze, last_autoanalyze) AS analyzed_at,
+        MAX(GREATEST(last_analyze, last_autoanalyze)) OVER (
+            PARTITION BY database_name, schema_name, table_name
+            ORDER BY collection_time
+            ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING) AS earlier_stamp
+    FROM pg_autovacuum_stats
+    WHERE server_id = $1
+    AND   is_partitioned_parent IS TRUE
+    AND   collection_time >= $2
+    AND   collection_time <= $3
+),
+resets AS (
+    SELECT database_name, MAX(stats_reset) AS last_reset
+    FROM pg_database_stats
+    WHERE server_id = $1
+    AND   collection_time >= $2
+    AND   collection_time <= $3
+    GROUP BY database_name
+),
+samples AS (
+    SELECT
+        r.*,
+        COALESCE(rs.last_reset >= $2, FALSE) AS reset_in_window,
+        COALESCE(r.partition_live_tuples > 0 AND r.analyzed_at IS NULL AND r.earlier_stamp IS NULL
+                 AND r.parent_reltuples < 0
+                 AND NOT COALESCE(rs.last_reset >= $2, FALSE), FALSE) AS never_analyzed,
+        COALESCE(r.partition_live_tuples > 0 AND r.parent_reltuples >= 0 AND r.analyze_threshold >= 0
+                 AND NOT COALESCE(rs.last_reset >= $2, FALSE)
+                 AND ABS(r.partition_live_tuples - r.parent_reltuples) > r.analyze_threshold, FALSE) AS drifted
+    FROM raw AS r
+    LEFT JOIN resets AS rs
+        ON rs.database_name IS NOT DISTINCT FROM r.database_name
+),
+db_newest AS (
+    -- #12220: the database's newest pass comes from every stored row, not the parent rows alone. A dropped parent that
+    -- was its database's only one would otherwise stay the newest sample and keep firing until it left the window.
+    SELECT database_name, MAX(collection_time) AS newest
+    FROM pg_autovacuum_stats
+    WHERE server_id = $1
+    AND   collection_time >= $2
+    AND   collection_time <= $3
+    GROUP BY database_name
+),
+ranked AS (
+    SELECT
+        s.*,
+        (s.never_analyzed OR s.drifted) AS stale,
+        ROW_NUMBER() OVER per_parent_newest AS rn,
+        COUNT(*) OVER per_parent AS samples_in_window,
+        dn.newest AS database_newest
+    FROM samples AS s
+    LEFT JOIN db_newest AS dn
+        ON dn.database_name IS NOT DISTINCT FROM s.database_name
+    WINDOW
+        per_parent AS (PARTITION BY s.database_name, s.schema_name, s.table_name),
+        per_parent_newest AS (PARTITION BY s.database_name, s.schema_name, s.table_name ORDER BY s.collection_time DESC)
+),
+runs AS (
+    SELECT
+        r.*,
+        COUNT(*) FILTER (WHERE r.rn <= $4) OVER per_parent AS recent_samples,
+        COUNT(*) FILTER (WHERE r.rn <= $4 AND r.stale) OVER per_parent AS recent_stale
+    FROM ranked AS r
+    WINDOW per_parent AS (PARTITION BY r.database_name, r.schema_name, r.table_name)
+)
+SELECT
+    l.database_name,
+    l.schema_name,
+    l.table_name,
+    l.collection_time,
+    l.partition_live_tuples,
+    l.parent_reltuples,
+    l.analyze_threshold,
+    l.never_analyzed,
+    l.last_analyze,
+    l.last_autoanalyze,
+    l.samples_in_window,
+    l.recent_stale,
+    ABS(l.partition_live_tuples - GREATEST(l.parent_reltuples, 0)) AS rows_moved,
+    GREATEST(
+        ABS(l.partition_live_tuples - GREATEST(l.parent_reltuples, 0))::numeric / GREATEST(l.analyze_threshold, 1),
+        CASE WHEN l.never_analyzed THEN 1 ELSE 0 END
+    ) AS stale_ratio,
+    COUNT(*) OVER () AS stale_tables
+FROM runs AS l
+WHERE l.rn = 1
+AND   l.stale
+AND   l.collection_time = l.database_newest
+AND   l.recent_samples >= $4
+AND   l.recent_stale >= $4
+ORDER BY stale_ratio DESC, l.partition_live_tuples DESC
 LIMIT $5";
 
     /// <summary>The CTE chain both autovacuum reads share: samples → marked → runs → latest → run_start
@@ -253,6 +385,7 @@ WITH samples AS (
             OR (insert_vacuum_threshold > 0 AND inserts_since_vacuum > insert_vacuum_threshold) AS past_line
     FROM pg_autovacuum_stats
     WHERE server_id = $1
+    AND   is_partitioned_parent IS NOT TRUE
     AND   collection_time >= $2
     AND   collection_time <= $3
 ),
@@ -625,7 +758,9 @@ LEFT JOIN modal_source AS ms ON true";
         await ReadAutovacuumBacklogAsync(context, facts, bases);
         await ReadAutovacuumDisabledAsync(context, facts, bases);
         await ReadStaleStatisticsAsync(context, facts, bases);
+        await ReadStalePartitionedStatisticsAsync(context, facts);
         await ReadXminHoldAsync(context, facts, freezeMaxAge);
+        await ReadAutovacuumWorkersFactsAsync(context, facts);   /* #12132: PgTargetAutovacuumWorkersRead.cs */
     }
 
     /// <summary>The three fixed bases of an autovacuum trigger line, by the <c>pg_server_config</c> setting that holds each and
@@ -943,6 +1078,93 @@ AND   c.name IN ('autovacuum_vacuum_threshold', 'autovacuum_analyze_threshold', 
         catch (Exception ex) when (!AnalysisShutdown.IsExpectedAbandon(ex, context.CancellationToken))
         {
             /* Same table and classification as the backlog read; an abandonment is NOT swallowed (#2443). */
+            ReportCollectionFailure(ex, context);
+        }
+    }
+
+    /// <summary>
+    /// The partitioned-parent statistics fact (#12135), from <see cref="PgTargetStalePartitionedParentSql"/>. One fact, the
+    /// stale-statistics shape: the worst parent is the subject, the top three ride in <see cref="Fact.Ranked"/> and the count
+    /// that met the gate is <see cref="PgTargetScorer.StaleStatsTablesKey"/>. No rows, no fact.
+    /// </summary>
+    private async Task ReadStalePartitionedStatisticsAsync(AnalysisContext context, List<Fact> facts)
+    {
+        try
+        {
+            await using var connection = await _postgres.OpenConnectionAsync(StoreSessionNames.AnalysisFacts, context.CancellationToken);
+
+            using var cmd = new NpgsqlCommand(PgTargetStalePartitionedParentSql, connection) { CommandTimeout = FactCommandTimeoutSeconds };
+            cmd.Parameters.AddWithValue(context.ServerId);
+            cmd.Parameters.AddWithValue(AsNaive(context.TimeRangeStart));
+            cmd.Parameters.AddWithValue(AsNaive(context.TimeRangeEnd));
+            cmd.Parameters.AddWithValue(PgTargetScorer.BacklogPersistenceSamples);
+            cmd.Parameters.AddWithValue(BacklogRowLimit);
+
+            Fact? fact = null;
+            using var reader = await cmd.ExecuteReaderAsync(context.CancellationToken);
+            while (await reader.ReadAsync(context.CancellationToken))
+            {
+                var ratio = reader.IsDBNull(13) ? 0.0 : Convert.ToDouble(reader.GetValue(13));
+                var moved = reader.IsDBNull(12) ? 0L : ToInt64(reader.GetValue(12));
+                var databaseName = reader.IsDBNull(0) ? null : reader.GetString(0);
+                var schema = reader.IsDBNull(1) ? null : reader.GetString(1);
+                var table = reader.IsDBNull(2) ? null : reader.GetString(2);
+                var rowName = string.IsNullOrEmpty(table) ? null : string.IsNullOrEmpty(schema) ? table : $"{schema}.{table}";
+                var figures = new Dictionary<string, double>(StringComparer.Ordinal)
+                {
+                    [PgTargetScorer.StaleStatsRatioKey] = ratio,
+                    [PgTargetScorer.StaleStatsExcessKey] = moved,
+                };
+
+                if (fact is not null)
+                {
+                    if (rowName is not null)
+                        fact.Ranked.Add(new RankedObject(rowName, databaseName, ratio, figures));
+                    continue;
+                }
+
+                var neverAnalyzed = !reader.IsDBNull(7) && reader.GetBoolean(7);
+                DateTime? lastAnalyze = reader.IsDBNull(8) ? null : reader.GetDateTime(8);
+                DateTime? lastAutoanalyze = reader.IsDBNull(9) ? null : reader.GetDateTime(9);
+
+                fact = new Fact
+                {
+                    Source = PgTargetSources.VacuumSource,
+                    Key = PgTargetFactKeys.StalePartitionedStatistics,
+                    Value = ratio,
+                    ServerId = context.ServerId,
+                    DatabaseName = databaseName,
+                    ObjectName = rowName,
+                    Metadata =
+                    {
+                        [PgTargetScorer.StaleStatsRatioKey] = ratio,
+                        [PgTargetScorer.StaleStatsExcessKey] = moved,
+                        [PgTargetScorer.StaleStatsThresholdKey] = reader.IsDBNull(6) ? -1L : ToInt64(reader.GetValue(6)),
+                        [PgTargetScorer.StaleStatsNeverAnalyzedKey] = neverAnalyzed ? 1 : 0,
+                        [PgTargetScorer.StaleStatsTablesKey] = ToInt64(reader.GetValue(14)),
+                        [PgTargetScorer.StalePartitionLiveRowsKey] = reader.IsDBNull(4) ? 0L : ToInt64(reader.GetValue(4)),
+                        [PgTargetScorer.StaleParentReltuplesKey] = reader.IsDBNull(5) ? -1L : ToInt64(reader.GetValue(5)),
+                        [PgTargetScorer.BacklogTrailingSamplesKey] = ToInt64(reader.GetValue(11)),
+                        [PgTargetScorer.BacklogSamplesInWindowKey] = ToInt64(reader.GetValue(10)),
+                    },
+                };
+
+                if (rowName is not null)
+                    fact.Ranked.Add(new RankedObject(rowName, databaseName, ratio, figures));
+
+                var lastAny = lastAnalyze.HasValue && lastAutoanalyze.HasValue
+                    ? (lastAnalyze.Value > lastAutoanalyze.Value ? lastAnalyze : lastAutoanalyze)
+                    : lastAnalyze ?? lastAutoanalyze;
+                if (lastAny.HasValue)
+                    fact.Metadata[PgTargetScorer.StaleStatsHoursSinceAnalyzeKey] = (AsNaive(context.TimeRangeEnd) - lastAny.Value).TotalHours;
+            }
+
+            if (fact is not null)
+                facts.Add(fact);
+        }
+        catch (Exception ex) when (!AnalysisShutdown.IsExpectedAbandon(ex, context.CancellationToken))
+        {
+            /* Same table and classification as the stale-statistics read; an abandonment is NOT swallowed (#2443). */
             ReportCollectionFailure(ex, context);
         }
     }

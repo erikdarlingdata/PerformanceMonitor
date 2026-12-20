@@ -1613,6 +1613,8 @@ public sealed partial class DarlingCollectorRunner
                otherwise), so the server-wide path has the same fake-reader seam the per-database path has. */
             using var targetConnection = CreateTargetConnection(server, targetProvider);
             await targetConnection.OpenAsync(cancellationToken);
+            /* #12189: a pooled session never handshakes again, so a tick says its session is still encrypted when the recorded certificate has gone unconfirmed for an hour. */
+            await PostgresTargetProvider.ConfirmTlsStillInUseAsync(targetConnection, cancellationToken);
 
             /* #5132: the target's own session id, resolved right after the open and BEFORE any reader
                exists on this connection. SQL Server's property is 0 under MARS at every point, so the id
@@ -2394,6 +2396,9 @@ public sealed partial class DarlingCollectorRunner
                    how long the connection has been open, rather than folded into the connect-time facts on
                    CollectorTargetInfo that live for the connection's whole life. */
                 await ResolvePgReadBinaryFileGrantAsync(
+                    context, definition.Name, targetConnection, server, cancellationToken);
+                /* #12106: pg_write_stats stores the timeline id only when pg_control_checkpoint() is executable. */
+                await ResolvePgControlCheckpointGrantAsync(
                     context, definition.Name, targetConnection, server, cancellationToken);
                 /* #12075: pg_log_events also reads the target's log_error_verbosity, after the format probe above. */
                 await ResolvePgLogErrorVerbosityAsync(

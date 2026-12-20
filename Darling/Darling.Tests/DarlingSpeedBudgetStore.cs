@@ -847,8 +847,10 @@ internal static partial class DarlingSpeedBudgetStore
         var queryIdSalt = Math.Abs(StableHash(PgQueryIdSaltKey)) % 100000;
         foreach (var server in servers.Where(s => s.Kind == DarlingSeededServerKind.PostgreSql))
         {
+            /* #12172: the text carries its fingerprint, as a store has it after a text fetch, so the fingerprint rollup's fill builds every hour of the seed. */
             parents.Add(new Statement("pg_statement_text",
-                "INSERT INTO collect.pg_statement_text (server_id, queryid, query_text, first_seen, last_seen) SELECT " + server.ServerId + ", q, min(t), " + startTs + ", " + endTs +
+                "INSERT INTO collect.pg_statement_text (server_id, queryid, query_text, first_seen, last_seen, statement_fingerprint) SELECT " + server.ServerId + ", q, min(t), " + startTs + ", " + endTs +
+                ", " + PgStatementFingerprint.Expression("min(t)") +
                 " FROM (SELECT " + Hash("k * 131 + " + queryIdSalt) + " % 1000000 AS q, 'SELECT o.col_' || (k % 20) || ', c.name FROM public.orders_' || (k % 400) || ' AS o JOIN public.customers AS c ON c.id = o.customer_id WHERE o.k = $1' AS t" +
                 " FROM generate_series(0, " + (queryIdPool - 1) + ") AS k) AS ids GROUP BY q ON CONFLICT DO NOTHING"));
         }

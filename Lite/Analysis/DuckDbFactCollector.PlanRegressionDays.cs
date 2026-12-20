@@ -97,11 +97,51 @@ public partial class DuckDbFactCollector
     /// <summary>A test seam (#11246): true reads each day file by itself (its bounds and its rows), as the read did before one read took them all.</summary>
     internal bool PlanRegressionDayFilesOneReadOffForTests { get; set; }
 
+    /// <summary>A test seam (#9994): the logger the read's hot day file build writes its line to, in place of the app log.</summary>
+    internal Microsoft.Extensions.Logging.ILogger? PlanRegressionHotDayLoggerForTests { get; set; }
+
+    /// <summary>A test seam (#9994): true leaves a closed day the hot table holds rows of without a built file, so the read lists only the files already built for it.</summary>
+    internal bool PlanRegressionHotDayFilesOffForTests { get; set; }
+
     /// <summary>A test seam: runs after the read listed the day files and before it reads one, so a test can delete a file between the two.</summary>
     internal Action<IReadOnlyList<(DateOnly Day, string Path)>>? AfterDayFilesListedForTests { get; set; }
 
     private const string DayPartialTableSql = @"CREATE OR REPLACE TEMP TABLE e2p (win INTEGER, database_name VARCHAR, query_id BIGINT, replica_role VARCHAR, query_hash VARCHAR, plan_id BIGINT,
     query_plan_hash VARCHAR, execs BIGINT, cpu_num DOUBLE, dur_num DOUBLE, last_exec TIMESTAMP, forced BOOLEAN, fail BIGINT, text_id BIGINT, rc_count BIGINT, n BIGINT, rc_num DOUBLE)";
+
+    /// <summary>
+    /// The by-day read's log text for its interval days (#9994): the days, and for each closed day the hot table holds rows of that was read as
+    /// intervals, the reason no day file served it: none on disk, a file under another derived hash or fingerprint, a file unreadable, or a file that
+    /// did not pass a window (the window numbers), and "built inside this read" when this read built the day's file. Text only: it changes no row.
+    /// </summary>
+    private static string IntervalDaysNote(
+        List<DateOnly> intervalDays, Dictionary<DateOnly, string> hotFingerprints, IReadOnlyList<(DateOnly Day, string Path)> listed,
+        HashSet<DateOnly> listedBeforeBuild, Dictionary<DateOnly, bool[]> servedOfDay, string archivePath)
+    {
+        if (intervalDays.Count == 0) return "";
+        var today = DateOnly.FromDateTime(DateTime.UtcNow);
+        var reasons = new List<string>();
+        foreach (var day in intervalDays.Where(d => hotFingerprints.ContainsKey(d) && QueryStoreDayFiles.IsHotFileDay(d, today)))
+        {
+            var reason = new List<string>();
+            var isListed = listed.Any(l => l.Day == day);
+            if (isListed && !listedBeforeBuild.Contains(day)) reason.Add("built inside this read");
+            if (!isListed)
+            {
+                var folder = QueryStoreDayFiles.FolderFor(archivePath);
+                var other = Directory.Exists(folder)
+                    && Directory.EnumerateFiles(folder, string.Create(CultureInfo.InvariantCulture, $"{day:yyyyMMdd}.*")).Any(f => Path.GetFileName(f).Split('.').Length == 5);
+                reason.Add(other ? "hash or fingerprint mismatch" : "none on disk");
+            }
+            else if (!servedOfDay.TryGetValue(day, out var served)) reason.Add("file could not be read");
+            else if (served.All(x => x)) reason.Add("file rows could not be read");
+            else reason.Add("not closed for window " + string.Join(" and ", Enumerable.Range(0, served.Length).Where(w => !served[w]).Select(w => w + 1)));
+            reasons.Add(string.Create(CultureInfo.InvariantCulture, $"{day:yyyy-MM-dd} ({string.Join(", ", reason)})"));
+        }
+
+        var days = string.Join(", ", intervalDays.Select(d => d.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)));
+        return $" [{days}]" + (reasons.Count > 0 ? $", closed days with hot rows read as intervals: {string.Join("; ", reasons)}" : "");
+    }
 
     /// <summary>
     /// Reads the cost statement's rows for a compare's two windows by day (#11484): the rows the
@@ -125,6 +165,8 @@ public partial class DuckDbFactCollector
         var daysFromFiles = 0;
         var daysAsIntervals = 0;
         var windowCount = firstScan == secondScan ? 1 : 2;
+        /* #9994: the days read as intervals, and why a closed day with hot rows was one of them (empty until the read has them). */
+        var intervalNote = "";
 
         /* The hold the read is in (#11484): its kind from the moment it asks for the store's lock, and the instant it got the lock (0 while it waits). The
            line a cancelled read writes names them, so a hold that kept the lock past the caller's timeout is in the log. */
@@ -132,7 +174,7 @@ public partial class DuckDbFactCollector
         long inHeldFrom = 0;
         var outcomeKnown = false;
         string Line(string path) => string.Create(CultureInfo.InvariantCulture,
-            $"Plan regression by-day read for server {context.ServerId}: {path}, {windowCount} window(s), {daysFromFiles} days from files, {daysAsIntervals} days as intervals, {holds} holds, {rowsRead} rows, longest hold {(long)longest.TotalMilliseconds} ms ({longestKind}) over {longestRows} priced rows, {(long)Stopwatch.GetElapsedTime(started).TotalMilliseconds} ms in all");
+            $"Plan regression by-day read for server {context.ServerId}: {path}, {windowCount} window(s), {daysFromFiles} days from files, {daysAsIntervals} days as intervals{intervalNote}, {holds} holds, {rowsRead} rows, longest hold {(long)longest.TotalMilliseconds} ms ({longestKind}) over {longestRows} priced rows, {(long)Stopwatch.GetElapsedTime(started).TotalMilliseconds} ms in all");
 
         try
         {
@@ -224,9 +266,64 @@ public partial class DuckDbFactCollector
                 return held;
             }
 
+            /* The hot table's rows by hour, the one hold that lists them (the files' hours are known from the map): a day only the hot table holds has no
+               other count. The days with any Regular hot row of the server that pass a window are listed: a row a window excludes (collected after
+               its end) can still belong to the other window, and a row it passes changes the day's newest rows, so such a day is never left out as old.
+               The same hold fingerprints every day's hot rows over every server (#9994), the name a day file with hot rows is listed under. */
+            var hotPassingDays = new HashSet<DateOnly>();
+            var hotFingerprints = new Dictionary<DateOnly, string>();
+            /* #11246: the time to here is the day map, none of it under a lock. */
+            time.DayFilesPrepare = Stopwatch.GetElapsedTime(started);
+            await HoldAsync("hot count", 0, async connection =>
+            {
+                using var cmd = connection.CreateCommand();
+                cmd.CommandText = @"SELECT date_trunc('hour', first_execution_time), count(*)::BIGINT,
+       count(*) FILTER (WHERE last_execution_time >= $2 AND collection_time <= $3)::BIGINT
+FROM query_store_stats
+WHERE server_id = $1 AND execution_type_desc = 'Regular'
+GROUP BY 1";
+                cmd.Parameters.Add(new DuckDBParameter { Value = context.ServerId });
+                cmd.Parameters.Add(new DuckDBParameter { Value = both.ScanStart });
+                cmd.Parameters.Add(new DuckDBParameter { Value = both.ScanEnd });
+                using var reader = await cmd.ExecuteReaderAsync(token);
+                long read = 0;
+                while (await reader.ReadAsync(token))
+                {
+                    var count = Convert.ToInt64(reader.GetValue(2), CultureInfo.InvariantCulture);
+                    read += count;
+                    if (reader.IsDBNull(0))
+                    {
+                        noHourRows += count;
+                        continue;
+                    }
+
+                    var hour = Convert.ToDateTime(reader.GetValue(0), CultureInfo.InvariantCulture);
+                    if (count > 0)
+                    {
+                        hourRows[hour] = hourRows.GetValueOrDefault(hour) + count;
+                        hotPassingDays.Add(DateOnly.FromDateTime(hour));
+                    }
+                }
+
+                foreach (var (day, fingerprint) in QueryStoreHotDayFiles.ReadFingerprints(connection)) hotFingerprints[day] = fingerprint;
+                return read;
+            });
+
             /* No lock: the days that have a current day file, with this server's bounds of each (the file is read here and once more below for the days
-               taken). A file that is gone or fails to read leaves its day to the interval read. */
-            var listed = QueryStoreDayFiles.CurrentDays(duckDb.ArchivePath);
+               taken). A day with hot rows is listed under the name of the fingerprint the hold above read, so a file built before one of its hot rows
+               came or left is not listed, and nor is the file of a pass that moved the day's rows into a source with no derived file yet (#9994). The
+               newest closed day with none is built here, one day, when no pass holds the folder (a pass builds the rest). A file that is gone or fails to
+               read leaves its day to the interval read. */
+            var listStarted = Stopwatch.GetTimestamp();
+            var listed = QueryStoreDayFiles.CurrentDays(duckDb.ArchivePath, hotFingerprints);
+            var listedBeforeBuild = listed.Select(l => l.Day).ToHashSet();
+            if (!PlanRegressionHotDayFilesOffForTests
+                && hotFingerprints.Keys.Any(d => QueryStoreDayFiles.IsHotFileDay(d, DateOnly.FromDateTime(DateTime.UtcNow)) && listed.All(l => l.Day != d))
+                && await QueryStoreHotDayFiles.BuildAsync(duckDb, duckDb.ArchivePath, PlanRegressionHotDayLoggerForTests ?? new AppLoggerAdapter<DuckDbFactCollector>(), maxDays: 1, waitForGate: false, today: null, token) > 0)
+            {
+                listed = QueryStoreDayFiles.CurrentDays(duckDb.ArchivePath, hotFingerprints);
+            }
+
             AfterDayFilesListedForTests?.Invoke(listed);
             var fileBounds = new List<(DateOnly Day, string Path, QueryStoreDayFiles.DayBounds Bounds)>();
             if (listed.Count > 0)
@@ -241,58 +338,10 @@ public partial class DuckDbFactCollector
                 }
             }
 
-            /* The hot table's rows by hour, the one hold that lists them (the files' hours are known from the map): a day only the hot table holds has no
-               other count. The days with any Regular hot row of the server are listed whatever the windows: a row a window excludes (collected after
-               its end) can still belong to the other window, and a row it passes changes the day's newest rows, so such a day is never taken from its file. */
-            var hotDays = new HashSet<DateOnly>();
-            var hotPassingDays = new HashSet<DateOnly>();
-            /* #11246: the time to here is the day map, the files' listing and their bounds, none of it under a lock. */
-            time.DayFilesPrepare = Stopwatch.GetElapsedTime(started);
-            await HoldAsync("hot count", 0, async connection =>
-            {
-                /* The listing above ran with no lock, and this hold's lock wait is the time an archive pass uses. The pass moves a day's last hot rows
-                   into a new archive file and deletes them under the write lock, so the hot check below finds no row of that day, and the day's old
-                   file, listed before the pass, lacks the moved rows. The files are listed again here, under the read lock the pass cannot be inside,
-                   and a day whose file is no longer listed (a new source has no derived file, or a day's name changed) is read as intervals (#11484). */
-                var relisted = new HashSet<string>(QueryStoreDayFiles.CurrentDays(duckDb.ArchivePath!).Select(d => d.Path), StringComparer.OrdinalIgnoreCase);
-                fileBounds.RemoveAll(f => !relisted.Contains(f.Path));
+            time.DayFilesPrepare += Stopwatch.GetElapsedTime(listStarted);
 
-                using var cmd = connection.CreateCommand();
-                cmd.CommandText = @"SELECT date_trunc('hour', first_execution_time), count(*)::BIGINT,
-       count(*) FILTER (WHERE last_execution_time >= $2 AND collection_time <= $3)::BIGINT
-FROM query_store_stats
-WHERE server_id = $1 AND execution_type_desc = 'Regular'
-GROUP BY 1";
-                cmd.Parameters.Add(new DuckDBParameter { Value = context.ServerId });
-                cmd.Parameters.Add(new DuckDBParameter { Value = both.ScanStart });
-                cmd.Parameters.Add(new DuckDBParameter { Value = both.ScanEnd });
-                using var reader = await cmd.ExecuteReaderAsync(token);
-                long read = 0;
-                while (await reader.ReadAsync(token))
-                {
-                    var total = Convert.ToInt64(reader.GetValue(1), CultureInfo.InvariantCulture);
-                    var count = Convert.ToInt64(reader.GetValue(2), CultureInfo.InvariantCulture);
-                    read += count;
-                    if (reader.IsDBNull(0))
-                    {
-                        noHourRows += count;
-                        continue;
-                    }
-
-                    var hour = Convert.ToDateTime(reader.GetValue(0), CultureInfo.InvariantCulture);
-                    if (total > 0) hotDays.Add(DateOnly.FromDateTime(hour));
-                    if (count > 0)
-                    {
-                        hourRows[hour] = hourRows.GetValueOrDefault(hour) + count;
-                        hotPassingDays.Add(DateOnly.FromDateTime(hour));
-                    }
-                }
-
-                return read;
-            });
-
-            /* A day is taken from its file for a window only when every row of it passes the window (<c>DayBounds.ClosedFor</c>) and the hot
-               table holds no Regular row of it. A day with no row that passes a window is not read for it. A file day serves one window and not the
+            /* A day is taken from its file for a window only when every row of it passes the window (<c>DayBounds.ClosedFor</c>) and its file holds
+               its hot rows (a day with hot rows has a listed file only under its fingerprint, #9994). A day with no row that passes a window is not read for it. A file day serves one window and not the
                other: each window's days left out of the interval read are in leftOut. */
             var sums = new[]
             {
@@ -301,6 +350,7 @@ GROUP BY 1";
             };
             var leftOut = new[] { new List<DateOnly>(), new List<DateOnly>() };
             var leftOutOfBoth = new HashSet<DateOnly>();
+            var servedOfDay = new Dictionary<DateOnly, bool[]>();
             if (fileBounds.Count > 0)
             {
                 using var rowsConnection = new DuckDBConnection("DataSource=:memory:");
@@ -310,7 +360,6 @@ GROUP BY 1";
                 var dayPlans = new List<(DateOnly Day, string Path, QueryStoreDayFiles.DayBounds Bounds, bool[] Served, bool[] Skipped)>();
                 foreach (var (day, path, bounds) in fileBounds.OrderBy(f => f.Day))
                 {
-                    if (hotDays.Contains(day)) continue;
                     var served = new bool[2];
                     var skipped = new bool[2];
                     for (var win = 0; win < 2; win++)
@@ -319,6 +368,7 @@ GROUP BY 1";
                         skipped[win] = !served[win] && bounds.OutsideOf(scans[win].ScanStart);
                     }
 
+                    servedOfDay[day] = served;
                     if (!served.Any(x => x) && !skipped.All(x => x)) continue;
                     dayPlans.Add((day, path, bounds, served, skipped));
                 }
@@ -393,7 +443,9 @@ GROUP BY 1";
             foreach (var hour in hourRows.Keys.Where(h => oldDays.Contains(DateOnly.FromDateTime(h))).ToList()) hourRows.Remove(hour);
             PlanRegressionOldDaysLeftOutForTests = oldDays.Count;
 
-            daysAsIntervals = hourRows.Keys.Select(h => DateOnly.FromDateTime(h)).Distinct().Count();
+            var intervalDays = hourRows.Keys.Select(h => DateOnly.FromDateTime(h)).Distinct().OrderBy(d => d).ToList();
+            daysAsIntervals = intervalDays.Count;
+            intervalNote = IntervalDaysNote(intervalDays, hotFingerprints, listed, listedBeforeBuild, servedOfDay, duckDb.ArchivePath);
             PlanRegressionDaysForTests = (daysFromFiles, daysAsIntervals);
 
             /* The holds are planned one at a time: each is sized from the larger of the fixed row price and the row price the hold before it measured

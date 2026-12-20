@@ -128,11 +128,13 @@ public static class DarlingPgFingerprintFleetReader
 
     /// <summary>
     /// One database of one server that runs a statement much slower than the other databases of the fleet do (#12050): the entry
-    /// <see cref="PgFingerprintSignal"/> flags on <c>get_query_fleet_summary</c>'s PostgreSQL arm.
+    /// <see cref="PgFingerprintSignal"/> flags on <c>get_query_fleet_summary</c>'s PostgreSQL arm. <c>ServerFirstHour</c> (#12213) is the earliest hour the read
+    /// holds a row of the server's compared statements in, the same value on every database returned: the read leaves out the server's unbuilt rollup hours
+    /// and a server that began collecting mid-window has no rows before then, so the calls and means cover that hour to the window's end, not the whole window.
     /// </summary>
     public sealed record PgSlowerDatabase(
         string Fingerprint, long? DatabaseId, string? DatabaseName, long Calls, double MeanExecTimeMs, double MedianMeanExecTimeMs,
-        double SlowerThanMedianX, int ComparedEntries);
+        double SlowerThanMedianX, int ComparedEntries, DateTime ServerFirstHour);
 
     /// <summary>The most fingerprints <see cref="ReadSlowerDatabasesAsync"/> compares for one server. unmeasured: chosen, the heaviest by execution time.</summary>
     public const int MaxSlowerDatabaseFingerprints = 100;
@@ -154,6 +156,7 @@ public static class DarlingPgFingerprintFleetReader
         var to = DateTime.SpecifyKind(end, DateTimeKind.Unspecified);
 
         var entries = new Dictionary<string, List<(bool IsTarget, PgFingerprintFleetRow Row)>>(StringComparer.Ordinal);
+        DateTime? serverFirstHour = null;
         await using var connection = await postgres.OpenConnectionAsync(cancellationToken);
         await using (var command = new NpgsqlCommand(SlowerDatabaseFleetRowsSql, connection) { CommandTimeout = StorageCommandDeadlines.McpReadSeconds })
         {
@@ -171,7 +174,8 @@ public static class DarlingPgFingerprintFleetReader
                     entries[fingerprint] = list = [];
                 }
 
-                list.Add((reader.GetBoolean(1), new PgFingerprintFleetRow(
+                var isTarget = reader.GetBoolean(1);
+                var entry = new PgFingerprintFleetRow(
                     reader.GetString(2),
                     reader.IsDBNull(3) ? null : reader.GetString(3),
                     reader.IsDBNull(4) ? null : reader.GetInt64(4),
@@ -179,7 +183,14 @@ public static class DarlingPgFingerprintFleetReader
                     reader.GetInt64(6),
                     reader.GetInt64(7),
                     reader.GetDateTime(8),
-                    reader.GetDateTime(9))));
+                    reader.GetDateTime(9));
+                list.Add((isTarget, entry));
+
+                /* #12213: the earliest hour any of the server's compared statements has a row in, flagged or not. */
+                if (isTarget && (serverFirstHour is null || entry.FirstHour < serverFirstHour))
+                {
+                    serverFirstHour = entry.FirstHour;
+                }
             }
         }
 
@@ -196,7 +207,8 @@ public static class DarlingPgFingerprintFleetReader
                 }
 
                 slower.Add(new PgSlowerDatabase(
-                    fingerprint, row.DatabaseId, row.DatabaseName, row.Calls, (double)row.TotalExecTimeMs / row.Calls, median, ratio, signal.ComparedEntries));
+                    fingerprint, row.DatabaseId, row.DatabaseName, row.Calls, (double)row.TotalExecTimeMs / row.Calls, median, ratio, signal.ComparedEntries,
+                    serverFirstHour ?? from));
             }
         }
 

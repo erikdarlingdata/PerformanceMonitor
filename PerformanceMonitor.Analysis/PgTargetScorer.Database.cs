@@ -86,11 +86,59 @@ public static partial class PgTargetScorer
     /// </summary>
     public const double ChecksumFailuresBand = 1.5;
 
+    /* unmeasured: chosen, not measured (#12134). A fifth of the workers queries asked for not starting is a pool that is regularly out of
+       workers rather than one that missed on a single busy moment, and 50 unlaunched workers keeps a quiet server that planned a
+       handful of workers (one missed worker in three planned is a 33 percent share of nothing) from reading as starved. Neither bar
+       was read from a fleet: calibrate them against pg_database_stats before the next release. */
+    public const double ParallelWorkerStarvationShare = 0.2;
+    public const double ParallelWorkerStarvationMinimumUnlaunched = 50;
+
+    /// <summary>
+    /// <c>PG_PARALLEL_WORKER_STARVATION</c> (#12134): graded 1.0 when the window's unlaunched share is at least
+    /// <see cref="ParallelWorkerStarvationShare"/> and at least <see cref="ParallelWorkerStarvationMinimumUnlaunched"/> workers went
+    /// unlaunched, 0 below either bar. <c>threshold_lineage = 0</c>: both bars are chosen, not measured.
+    /// </summary>
+    private static double ScoreParallelWorkerStarvation(Fact fact)
+    {
+        fact.Metadata["threshold_lineage"] = 0;
+        var unlaunched = fact.Metadata.GetValueOrDefault("workers_unlaunched");
+        return fact.Value >= ParallelWorkerStarvationShare && unlaunched >= ParallelWorkerStarvationMinimumUnlaunched ? 1.0 : 0.0;
+    }
+
     /// <summary>
     /// CRITICAL band for <c>PG_CORRUPTION_LOG_EVENTS</c> (#12130), the checksum counter's band: the server wrote a data_corrupted or
     /// index_corrupted error, and one is enough.
     /// </summary>
     public const double CorruptionLogEventsBand = 1.5;
+
+    /// <summary>
+    /// CRITICAL band for the four exhaustion classes of #12187 (<c>PG_LOG_DISK_FULL</c>, <c>PG_LOG_OUT_OF_MEMORY</c>,
+    /// <c>PG_LOG_TOO_MANY_CONNECTIONS</c>, <c>PG_LOG_FORK_FAILED</c>): the server refused work because a resource ran out, and the
+    /// engine's own error is the evidence, so one event in the window is the finding. Engine-defined, no measured bar.
+    /// </summary>
+    public const double LogExhaustionBand = 1.5;
+
+    /// <summary>WARNING band for <c>PG_LOG_AUTH_BURST</c> (#12187): a burst is a client or an attacker, not a lost resource.</summary>
+    public const double LogAuthBurstBand = 1.0;
+
+    /// <summary>
+    /// The 28P01 burst bar of #12187: at least this many failures inside any one minute. UNMEASURED: it is the issue's own number,
+    /// not read off a fleet, so the fact stamps <c>threshold_lineage = 0</c> and the advice says so.
+    /// </summary>
+    public const long LogAuthBurstPerMinute = 20;
+
+    /// <summary>Metadata key: the most 28P01 events inside any one minute of the window.</summary>
+    public const string LogAuthMaxPerMinuteKey = "max_per_minute";
+
+    /// <summary>Metadata keys of the #12187 exhaustion facts that carry a setting's current value from the config snapshot (kB for memory and the temp file limit, -1 = unlimited for the limit).</summary>
+    public const string LogSettingTempFileLimitKbKey = "set_temp_file_limit_kb";
+    public const string LogSettingWorkMemKbKey = "set_work_mem_kb";
+    public const string LogSettingHashMemMultiplierKey = "set_hash_mem_multiplier";
+    public const string LogSettingMaintenanceWorkMemKbKey = "set_maintenance_work_mem_kb";
+    public const string LogSettingMaxConnectionsKey = "set_max_connections";
+    public const string LogSettingReservedConnectionsKey = "set_superuser_reserved_connections";
+    /// <summary><c>reserved_connections</c>, PostgreSQL 16 and later: slots held back for <c>pg_use_reserved_connections</c> members, taken off the application's share too. Absent below 16.</summary>
+    public const string LogSettingReservedConnectionsPg16Key = "set_reserved_connections";
 
     /// <summary>
     /// <c>PG_DEADLOCK_RATE</c> through the shared formula on the alert band's two tiers; <c>PG_TPS</c> and any
@@ -108,6 +156,23 @@ public static partial class PgTargetScorer
                documented counter only moves on such a failure. Any increase is the finding, so there is no ramp. */
             fact.Metadata["threshold_lineage"] = 1;
             return fact.Value > 0 ? ChecksumFailuresBand : 0.0;
+        }
+
+        if (fact.Key == PgTargetFactKeys.ParallelWorkerStarvation) return ScoreParallelWorkerStarvation(fact);
+        if (fact.Key is PgTargetFactKeys.PgLogDiskFull or PgTargetFactKeys.PgLogOutOfMemory
+            or PgTargetFactKeys.PgLogTooManyConnections or PgTargetFactKeys.PgLogForkFailed)
+        {
+            /* #12187, engine-defined: the SQLSTATE (or the postmaster's own LOG line) is the finding, so there is no ramp. An
+               unmeasured class (unavailable = 1) carries no events and scores 0. */
+            fact.Metadata["threshold_lineage"] = 1;
+            return fact.Value > 0 ? LogExhaustionBand : 0.0;
+        }
+
+        if (fact.Key == PgTargetFactKeys.PgLogAuthBurst)
+        {
+            /* #12187: the bar of 20 in one minute is the issue's number and unmeasured, so the lineage stamp is 0. */
+            fact.Metadata["threshold_lineage"] = 0;
+            return fact.Metadata.GetValueOrDefault(LogAuthMaxPerMinuteKey) >= LogAuthBurstPerMinute ? LogAuthBurstBand : 0.0;
         }
 
         if (fact.Key == PgTargetFactKeys.CorruptionLogEvents)

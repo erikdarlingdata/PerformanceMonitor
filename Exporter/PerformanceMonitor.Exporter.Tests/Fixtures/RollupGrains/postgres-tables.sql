@@ -72,7 +72,9 @@ CREATE TABLE collect.pg_database_stats (
     sessions bigint,
     sessions_abandoned bigint,
     sessions_fatal bigint,
-    sessions_killed bigint
+    sessions_killed bigint,
+    parallel_workers_to_launch bigint,
+    parallel_workers_launched bigint
 );
 
 CREATE TABLE collect.pg_wait_stats (

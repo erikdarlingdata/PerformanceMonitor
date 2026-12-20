@@ -13,6 +13,7 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Npgsql;
+using PerformanceMonitor.Collectors;
 
 namespace PerformanceMonitor.Darling.Storage;
 
@@ -235,6 +236,92 @@ public static class DarlingPgWriteStatsReader
         ORDER BY s.collection_time DESC
         LIMIT $4
         """;
+
+    /// <summary>
+    /// #12106: one promotion found from the stored samples, with no log needed. <c>TimeUtc</c> is the first sample taken after it and
+    /// <c>PreviousSampleUtc</c> the one before, so it happened between the two. <c>PreviousTimelineId</c> is the timeline of the sample before.
+    /// <c>TimelineId</c> is the new timeline: <c>pg_control_checkpoint()</c> keeps the old id until the checkpoint after the promotion finishes, so it is
+    /// the first sample at or after <c>TimeUtc</c> (same postmaster) whose id differs, and null while none has been seen or when a login could not read
+    /// the function. <c>InRecoveryBefore</c> and <c>InRecoveryAfter</c> are <c>pg_is_in_recovery()</c> of the two samples.
+    /// </summary>
+    public sealed record PgStoredPromotionRow(
+        DateTime TimeUtc, DateTime PreviousSampleUtc, int? PreviousTimelineId, int? TimelineId, bool? InRecoveryBefore, bool? InRecoveryAfter);
+
+    /// <summary>
+    /// The promotions in <c>pg_write_stats</c> between <c>$2</c> and <c>$3</c>, newest first (#12106): a sample whose recovery state went from true to false
+    /// on the same postmaster as the sample before it. A timeline change alone is no promotion: a standby that follows the promoted primary onto its new
+    /// timeline is still in recovery, a server re-pointed to another instance has another postmaster start time, and a rewind can move the id backwards.
+    /// A NULL on either side is no evidence, so a sample written before V377 or by a login without EXECUTE on <c>pg_control_checkpoint()</c> never lists one.
+    /// The new timeline id comes from the first sample at or after the promotion, on the same postmaster, whose id differs from the one before it (the
+    /// server keeps the old id in <c>pg_control_checkpoint()</c> until the next checkpoint finishes), so one promotion is one entry. This is a read of its
+    /// own and is not a restart: the Instance Restarted alert reads <see cref="PgRestartsSql"/>, so a promotion, which moves no postmaster start time, never
+    /// fires it. The first row of the window has no predecessor in it, the same edge the restart list has. <c>$1</c> server_id, <c>$4</c> row cap.
+    /// </summary>
+    public const string PgStoredPromotionsSql = """
+        SELECT s.collection_time, s.previous_sample, s.previous_timeline,
+               (SELECT n.timeline_id
+                FROM pg_write_stats AS n
+                WHERE n.server_id = $1
+                AND   n.collection_time >= s.collection_time
+                AND   n.collection_time <= $3
+                AND   n.postmaster_start_time = s.postmaster_start_time
+                AND   n.timeline_id IS NOT NULL
+                AND   n.timeline_id <> s.previous_timeline
+                ORDER BY n.collection_time
+                LIMIT 1) AS timeline_id,
+               s.previous_in_recovery, s.in_recovery
+        FROM (
+            SELECT
+                collection_time,
+                postmaster_start_time,
+                in_recovery,
+                LAG(timeline_id)            OVER series AS previous_timeline,
+                LAG(in_recovery)            OVER series AS previous_in_recovery,
+                LAG(collection_time)        OVER series AS previous_sample,
+                LAG(postmaster_start_time)  OVER series AS previous_start
+            FROM pg_write_stats
+            WHERE server_id = $1
+            AND   collection_time >= $2
+            AND   collection_time <= $3
+            WINDOW series AS (ORDER BY collection_time)
+        ) AS s
+        WHERE s.previous_sample IS NOT NULL
+        AND   s.previous_in_recovery IS TRUE
+        AND   s.in_recovery IS FALSE
+        AND   s.postmaster_start_time = s.previous_start
+        ORDER BY s.collection_time DESC
+        LIMIT $4
+        """;
+
+    /// <summary>The promotions the stored samples of the window hold, newest first, at most <paramref name="limit"/> (#12106).</summary>
+    public static async Task<List<PgStoredPromotionRow>> GetPgStoredPromotionsAsync(
+        NpgsqlDataSource postgres, int serverId, DateTime startUtc, DateTime endUtc, int limit,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(postgres);
+
+        await using var command = postgres.CreateCommand(PgStoredPromotionsSql);
+        command.CommandTimeout = StorageCommandDeadlines.McpReadSeconds;
+        command.Parameters.AddWithValue(serverId);
+        command.Parameters.AddWithValue(DateTime.SpecifyKind(startUtc, DateTimeKind.Unspecified));
+        command.Parameters.AddWithValue(DateTime.SpecifyKind(endUtc, DateTimeKind.Unspecified));
+        command.Parameters.AddWithValue(limit);
+
+        var rows = new List<PgStoredPromotionRow>();
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            rows.Add(new PgStoredPromotionRow(
+                DateTime.SpecifyKind(reader.GetDateTime(0), DateTimeKind.Utc),
+                DateTime.SpecifyKind(reader.GetDateTime(1), DateTimeKind.Utc),
+                reader.IsDBNull(2) ? null : reader.GetInt32(2),
+                reader.IsDBNull(3) ? null : reader.GetInt32(3),
+                reader.IsDBNull(4) ? null : reader.GetBoolean(4),
+                reader.IsDBNull(5) ? null : reader.GetBoolean(5)));
+        }
+
+        return rows;
+    }
 
     /// <summary>The lifecycle log lines (#12098) between <c>$2</c> and <c>$3</c>, oldest first, which name why a restart happened. <c>$1</c> server_id.</summary>
     public const string PgRestartCauseLinesSql = """
@@ -474,5 +561,81 @@ public static class DarlingPgWriteStatsReader
 
         static long? Long(Npgsql.NpgsqlDataReader r, int ordinal) => r.IsDBNull(ordinal) ? null : r.GetInt64(ordinal);
         static double? Double(Npgsql.NpgsqlDataReader r, int ordinal) => r.IsDBNull(ordinal) ? null : r.GetDouble(ordinal);
+    }
+
+    /// <summary>One SLRU cache's counters over a window (#12136): the figures differenced per cache with a reset guard on its own <c>stats_reset</c>. Hit and read
+    /// are NULL-safe sums over the intervals that held no reset, so <c>ReadPct</c> is null when the cache saw no block at all.</summary>
+    public sealed record PgSlruRow(
+        string Name, long BlksHit, long BlksRead, long BlksZeroed, long BlksWritten, long Flushes, long Truncates, int Samples, bool ResetDuringWindow)
+    {
+        /// <summary>Read share of hit plus read blocks, percent. Null when the window held no block access for this cache.</summary>
+        public double? ReadPct => BlksHit + BlksRead > 0 ? BlksRead * 100.0 / (BlksHit + BlksRead) : null;
+    }
+
+    /// <summary>
+    /// The SLRU caches over the window (#12136, <c>pg_slru_stats</c>): per cache, the counters differenced between consecutive samples. An interval where the cache's
+    /// <c>stats_reset</c> or the instance's <c>postmaster_start_time</c> moved or a counter went down contributes nothing, so a reset never reads as a negative delta, and the row says so. Parameters: <c>$1</c> server,
+    /// <c>$2</c>/<c>$3</c> window, <c>$4</c> the gap policy in seconds.
+    /// </summary>
+    public const string PgSlruSql = $"""
+WITH differenced AS (
+    SELECT
+        name,
+        blks_hit     - LAG(blks_hit)     OVER series AS raw_hit,
+        blks_read    - LAG(blks_read)    OVER series AS raw_read,
+        blks_zeroed  - LAG(blks_zeroed)  OVER series AS raw_zeroed,
+        blks_written - LAG(blks_written) OVER series AS raw_written,
+        flushes      - LAG(flushes)      OVER series AS raw_flushes,
+        truncates    - LAG(truncates)    OVER series AS raw_truncates,
+        extract(epoch FROM (collection_time - LAG(collection_time) OVER series)) AS interval_sec,
+        {PgSlruStatsTable.ResetGuardSql} AS reset_here
+    FROM pg_slru_stats
+    WHERE server_id = $1
+    AND   collection_time >= $2
+    AND   collection_time <= $3
+    WINDOW series AS (PARTITION BY name ORDER BY collection_time)
+)
+SELECT
+    name,
+    CAST(coalesce(SUM(raw_hit)      FILTER (WHERE interval_sec <= $4 AND NOT reset_here), 0) AS bigint),
+    CAST(coalesce(SUM(raw_read)     FILTER (WHERE interval_sec <= $4 AND NOT reset_here), 0) AS bigint),
+    CAST(coalesce(SUM(raw_zeroed)   FILTER (WHERE interval_sec <= $4 AND NOT reset_here), 0) AS bigint),
+    CAST(coalesce(SUM(raw_written)  FILTER (WHERE interval_sec <= $4 AND NOT reset_here), 0) AS bigint),
+    CAST(coalesce(SUM(raw_flushes)  FILTER (WHERE interval_sec <= $4 AND NOT reset_here), 0) AS bigint),
+    CAST(coalesce(SUM(raw_truncates) FILTER (WHERE interval_sec <= $4 AND NOT reset_here), 0) AS bigint),
+    CAST(count(*) AS integer),
+    coalesce(bool_or(reset_here), false)
+FROM differenced
+GROUP BY name
+ORDER BY name
+""";
+
+    /// <summary>True when some cache has two samples in the window, the least that yields one interval (#12136, review). One stored sample is a row with zero deltas, which is
+    /// no answer yet, not an "ok" read.</summary>
+    public static bool HasDifferencedSample(IReadOnlyList<PgSlruRow> rows) => rows.Any(r => r.Samples >= 2);
+
+    public static async Task<List<PgSlruRow>> GetPgSlruAsync(
+        NpgsqlDataSource postgres, int serverId, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(postgres);
+
+        await using var command = postgres.CreateCommand(PgSlruSql);
+        command.CommandTimeout = StorageCommandDeadlines.McpReadSeconds;
+        command.Parameters.AddWithValue(serverId);
+        command.Parameters.AddWithValue(DateTime.SpecifyKind(startUtc, DateTimeKind.Unspecified));
+        command.Parameters.AddWithValue(DateTime.SpecifyKind(endUtc, DateTimeKind.Unspecified));
+        command.Parameters.AddWithValue(CollectorDeltaCalculator.DefaultMaxGapSeconds);
+
+        var rows = new List<PgSlruRow>();
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            if (reader.IsDBNull(0)) continue;
+            rows.Add(new PgSlruRow(
+                reader.GetString(0), reader.GetInt64(1), reader.GetInt64(2), reader.GetInt64(3), reader.GetInt64(4), reader.GetInt64(5), reader.GetInt64(6),
+                reader.GetInt32(7), reader.GetBoolean(8)));
+        }
+
+        return rows;
     }
 }

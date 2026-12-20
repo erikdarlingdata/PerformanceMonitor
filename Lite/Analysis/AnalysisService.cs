@@ -1030,7 +1030,8 @@ public class AnalysisService
         AppLogger.Info("AnalysisService",
             $"Analysis comparison read took {Ms(total)} ms for {serverName} (server {serverId}): " +
             $"plan fetches {planFetches?.Fetches ?? 0} in {Ms(planFetches?.FetchTime ?? TimeSpan.Zero)} ms (inside the fact passes), " +
-            $"{lockWaits.DescribeLockWait()} (inside those)");
+            $"{lockWaits.DescribeLockWait()} (inside those), " +
+            $"archive spans {Ms(lockWaits.ArchiveSpan)} ms over {lockWaits.ArchiveFiles} files");
     }
 
     /// <summary>

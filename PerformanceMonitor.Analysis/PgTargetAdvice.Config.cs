@@ -9,6 +9,7 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.Linq;
 
 namespace PerformanceMonitor.Analysis;
 
@@ -46,13 +47,22 @@ public static partial class PgTargetAdvice
             PgTargetFactKeys.ConfigStatStatementsEviction => ComposeStatementsEviction(factsByKey),
             PgTargetFactKeys.SequenceHeadroom => ComposeSequenceHeadroom(factsByKey),
             PgTargetFactKeys.PendingRestart => ComposePendingRestart(factsByKey),
+            PgTargetFactKeys.ConfigHugePages => ComposeHugePages(factsByKey),
             PgTargetFactKeys.JitShare => ComposeJitShare(factsByKey),
             PgTargetFactKeys.StandbyStalled => ComposeStandbyStalled(factsByKey),
+            PgTargetFactKeys.StandbyConflicts => ComposeStandbyConflicts(factsByKey),
+            PgTargetFactKeys.SyncStandbyMissing => ComposeSyncStandbyMissing(factsByKey),
             PgTargetFactKeys.SubscriptionStalled => ComposeSubscriptionStalled(factsByKey),
             PgTargetFactKeys.InvalidIndex => ComposeInvalidIndex(factsByKey),
+            PgTargetFactKeys.DuplicateIndex => ComposeDuplicateIndex(factsByKey),
+            PgTargetFactKeys.FkWithoutIndex => ComposeFkWithoutIndex(factsByKey),
             PgTargetFactKeys.WalDirectoryGrowth => ComposeWalDirectoryGrowth(factsByKey),
             PgTargetFactKeys.WalSenderHeadroom => ComposeCapacityHeadroom(PgTargetFactKeys.WalSenderHeadroom, factsByKey),
             PgTargetFactKeys.ReplicationSlotHeadroom => ComposeCapacityHeadroom(PgTargetFactKeys.ReplicationSlotHeadroom, factsByKey),
+            PgTargetFactKeys.LockTableHeadroom => ComposeCapacityHeadroom(PgTargetFactKeys.LockTableHeadroom, factsByKey),
+            PgTargetFactKeys.BackgroundWorkerHeadroom => ComposeCapacityHeadroom(PgTargetFactKeys.BackgroundWorkerHeadroom, factsByKey),
+            PgTargetFactKeys.PreparedTransactionHeadroom => ComposeCapacityHeadroom(PgTargetFactKeys.PreparedTransactionHeadroom, factsByKey),
+            PgTargetFactKeys.PreparedTransactionAge => ComposePreparedTransactionAge(factsByKey),
             _ => null,
         };
     }
@@ -89,6 +99,186 @@ public static partial class PgTargetAdvice
                 (notStreaming ? "Check the standby's log for why the receiver stopped, the network path to the primary, and that the primary still has the WAL it needs (a replication slot, or wal_keep_size). " : string.Empty) +
                 (lagging ? "If queries on the standby keep cancelling or delaying replay, see the conflict counts in get_pg_standby_stats and the settings max_standby_streaming_delay and hot_standby_feedback. " : string.Empty) +
                 "Counter-objective: hot_standby_feedback stops cancels but holds back vacuum on the primary.");
+    }
+
+    /// <summary>The fact metadata keys <see cref="ComposeStandbyConflicts"/> reads (#12188): the cancels in the window per kind, the window in hours, and the standby's own settings
+    /// (<c>hot_standby_feedback</c> as 1 or 0, the two delays in milliseconds, -1 for "wait forever"). A setting the snapshot does not hold is left off the fact.</summary>
+    public const string ConflictTablespaceKey = "confl_tablespace";
+    public const string ConflictLockKey = "confl_lock";
+    public const string ConflictSnapshotKey = "confl_snapshot";
+    public const string ConflictBufferpinKey = "confl_bufferpin";
+    public const string ConflictDeadlockKey = "confl_deadlock";
+    public const string ConflictLogicalSlotKey = "confl_logicalslot";
+    public const string ConflictWindowHoursKey = "window_hours";
+    public const string HotStandbyFeedbackKey = "hot_standby_feedback";
+    public const string MaxStandbyStreamingDelayMsKey = "max_standby_streaming_delay_ms";
+    public const string MaxStandbyArchiveDelayMsKey = "max_standby_archive_delay_ms";
+
+    /// <summary>
+    /// #12188: recovery conflicts on a standby. One paragraph per kind that was counted, because each kind has a different cause and a different lever: snapshot and lock
+    /// conflicts answer to <c>hot_standby_feedback</c> and the two replay delays, a buffer pin conflict answers to the length of the standby's queries alone, and the deadlock
+    /// and logical slot kinds have their own cause. A setting is suggested as a line only when the standby's own snapshot shows it is not already that value.
+    /// </summary>
+    private static AdviceBlock ComposeStandbyConflicts(IReadOnlyDictionary<string, Fact> facts)
+    {
+        facts.TryGetValue(PgTargetFactKeys.StandbyConflicts, out var fact);
+        double? Meta(string name) => fact is not null && fact.Metadata.TryGetValue(name, out var v) ? v : null;
+        long Count(string name) => Meta(name) is { } v ? (long)v : 0;
+        static string N(long v) => v.ToString("#,0", CultureInfo.InvariantCulture);
+
+        var tablespace = Count(ConflictTablespaceKey);
+        var lockCancels = Count(ConflictLockKey);
+        var snapshot = Count(ConflictSnapshotKey);
+        var bufferpin = Count(ConflictBufferpinKey);
+        var deadlock = Count(ConflictDeadlockKey);
+        var logical = Count(ConflictLogicalSlotKey);
+        var total = tablespace + lockCancels + snapshot + bufferpin + deadlock + logical;
+        var hours = Meta(ConflictWindowHoursKey);
+        var feedback = Meta(HotStandbyFeedbackKey);
+        var streamingMs = Meta(MaxStandbyStreamingDelayMsKey);
+        var archiveMs = Meta(MaxStandbyArchiveDelayMsKey);
+
+        var counted = new List<string>();
+        if (snapshot > 0) counted.Add($"{N(snapshot)} snapshot");
+        if (lockCancels > 0) counted.Add($"{N(lockCancels)} lock");
+        if (bufferpin > 0) counted.Add($"{N(bufferpin)} buffer pin");
+        if (deadlock > 0) counted.Add($"{N(deadlock)} deadlock");
+        if (logical > 0) counted.Add($"{N(logical)} active logical slot");
+        if (tablespace > 0) counted.Add($"{N(tablespace)} tablespace");
+        var window = hours is { } h ? $"in the last {Math.Round(h).ToString("0", CultureInfo.InvariantCulture)} hours" : "in the window";
+
+        /* #12150: with no fact there is no count to state. */
+        var headline = fact is null
+            ? "Recovery conflicts cancelled queries on a standby"
+            : $"Recovery conflicts cancelled {N(total)} {(total == 1 ? "query" : "queries")} on a standby {window}";
+
+        var investigation =
+            (fact is null ? "Replay on a standby cancels a query when it needs something the query is using. " : $"By kind: {string.Join(", ", counted)}. ") +
+            "Each cancelled query got ERROR: canceling statement due to conflict with recovery, and the application saw a failure that is not its own. " +
+            "The counts are summed over every database: the store keeps one total per kind. `get_pg_standby_stats` gives the same cancels with the replay lag. " +
+            "On the standby, `SELECT datname, confl_snapshot, confl_lock, confl_bufferpin, confl_deadlock FROM pg_stat_database_conflicts;` splits them by database, " +
+            "and the standby's log names the cancelled statement.";
+
+        var remediation = new List<string>();
+        if (fact is null || snapshot > 0 || lockCancels > 0)
+        {
+            var parts = new List<string>();
+            if (fact is null || snapshot > 0) parts.Add("A snapshot cancel means primary vacuum removed row versions a standby query still needed");
+            if (fact is null || lockCancels > 0) parts.Add((parts.Count == 0 ? "A lock cancel" : "a lock cancel") + " means replay took an ACCESS EXCLUSIVE lock (DDL, or a vacuum truncating a table) that a standby query was holding off");
+            var text = string.Join(", ", parts) + ". ";
+            /* Feedback keeps row versions, which is what a snapshot cancel needs. A lock cancel is replay's ACCESS EXCLUSIVE lock, which feedback does not prevent, so lock cancels alone get no such line. */
+            if (fact is null || snapshot > 0)
+            {
+                if (feedback is { } fb && fb > 0)
+                    text += "hot_standby_feedback is already on, so a snapshot cancel points at feedback that was interrupted (a receiver reconnect, or no physical slot named in primary_slot_name) rather than at the setting. ";
+                else
+                    text += "Turn on hot_standby_feedback on the standby so the primary keeps the row versions its queries need: " +
+                            "`ALTER SYSTEM SET hot_standby_feedback = on; SELECT pg_reload_conf();` (a reload, no restart). " +
+                            "Counter-objective: the primary then holds back vacuum for the standby's longest query, so its tables can bloat. ";
+            }
+
+            var delaysAt = Math.Max(streamingMs ?? 0, archiveMs ?? 0);
+            if (streamingMs is -1 && archiveMs is -1)
+                text += "max_standby_streaming_delay and max_standby_archive_delay are both already -1 (replay waits forever), so these cancels come from something other than the delay. ";
+            else if (streamingMs is -1 || archiveMs is -1)
+            {
+                /* Name the one that is -1: the other still ends a wait, and may be the one to raise. */
+                var forever = streamingMs is -1 ? "max_standby_streaming_delay" : "max_standby_archive_delay";
+                var other = streamingMs is -1 ? "max_standby_archive_delay" : "max_standby_streaming_delay";
+                var otherMs = streamingMs is -1 ? archiveMs : streamingMs;
+                text += $"{forever} is already -1 (replay waits forever on WAL from that source), so a cancel while replaying it comes from something other than the delay. " +
+                        $"{other} is {(otherMs is { } o ? Math.Round(o / 1000).ToString("0", CultureInfo.InvariantCulture) + " s" : "not read")} and still cancels, so raising it is the delay change left. ";
+            }
+            else if (delaysAt >= 300_000)
+                text += $"max_standby_streaming_delay is {(streamingMs is { } s ? Math.Round(s / 1000).ToString("0", CultureInfo.InvariantCulture) + " s" : "unread")} and max_standby_archive_delay is {(archiveMs is { } a ? Math.Round(a / 1000).ToString("0", CultureInfo.InvariantCulture) + " s" : "unread")}, already long, so a longer delay buys little and costs more replay lag. ";
+            else
+                text += "Or give replay more time before it cancels: raise max_standby_streaming_delay (WAL arriving by streaming) or max_standby_archive_delay (WAL read from an archive), " +
+                        $"now {(streamingMs is { } s2 ? Math.Round(s2 / 1000).ToString("0", CultureInfo.InvariantCulture) + " s" : "not read")} and {(archiveMs is { } a2 ? Math.Round(a2 / 1000).ToString("0", CultureInfo.InvariantCulture) + " s" : "not read")}, " +
+                        "for example `ALTER SYSTEM SET max_standby_streaming_delay = '5min'; SELECT pg_reload_conf();`. " +
+                        "Counter-objective: replay waits for the query, so the standby falls behind by up to that delay. ";
+            remediation.Add(text);
+        }
+
+        if (fact is null || bufferpin > 0)
+            remediation.Add(
+                "A buffer pin cancel means a standby query held a pinned page that replay needed to clean. hot_standby_feedback does not prevent it. " +
+                "Shorten the long queries on the standby (look for idle in transaction and open cursors in pg_stat_activity there) or give replay more time with the delays above.");
+
+        if (fact is null || deadlock > 0)
+            remediation.Add(
+                "A deadlock cancel means replay waited on a lock a standby query held while that query waited on replay, and the deadlock check ended the query. " +
+                "It is rare and the standby's log names the lock: find the standby sessions that take locks (SELECT ... FOR SHARE, explicit LOCK TABLE) and keep them short.");
+
+        if (fact is null || logical > 0)
+            remediation.Add(
+                "An active logical slot cancel (PostgreSQL 16 and later) means a logical decoding slot on the standby needed catalog rows the primary removed, and the slot was invalidated. " +
+                "Turn on hot_standby_feedback, name a physical slot in primary_slot_name, and check pg_replication_slots on the standby for the invalidation reason.");
+
+        if (tablespace > 0)
+            remediation.Add("A tablespace cancel means a tablespace a standby query used for temporary files was dropped on the primary. Recreate the tablespace path or stop using it for temp_tablespaces.");
+
+        return new AdviceBlock(Headline: headline, Investigation: investigation, Remediation: string.Join(" ", remediation));
+    }
+
+    /// <summary>The fact metadata keys <see cref="ComposeSyncStandbyMissing"/> reads (#12188): the standbys the setting requires, how many are connected as sync or quorum.
+    /// The setting text is the fact's <c>ObjectName</c>.</summary>
+    public const string SyncRequiredKey = "required";
+    public const string SyncConnectedKey = "connected";
+
+    /// <summary>1 when the server's <c>synchronous_commit</c> makes a commit wait for a standby (<c>on</c>, <c>remote_write</c>, <c>remote_apply</c>), 0 when it does not (<c>off</c>, <c>local</c>). Absent when the snapshot does not hold it.</summary>
+    public const string SyncCommitsWaitKey = "commits_wait";
+
+    /// <summary>
+    /// #12188: <c>synchronous_standby_names</c> asks for more synchronous standbys than are connected. With <c>synchronous_commit</c> at its default every commit on the primary waits, and the advice
+    /// states the trade the DBA is making: reconnect the standby, or make it async and accept that a failover can lose commits the standby never received. With <c>synchronous_commit</c> off or local
+    /// server-wide no commit waits, and the advice says the durability the setting implies is not in force.
+    /// </summary>
+    private static AdviceBlock ComposeSyncStandbyMissing(IReadOnlyDictionary<string, Fact> facts)
+    {
+        facts.TryGetValue(PgTargetFactKeys.SyncStandbyMissing, out var fact);
+        double? Meta(string name) => fact is not null && fact.Metadata.TryGetValue(name, out var v) ? v : null;
+        var required = Meta(SyncRequiredKey);
+        var connected = Meta(SyncConnectedKey);
+        var setting = fact?.ObjectName is { Length: > 0 } named ? named : null;
+        var commitsDoNotWait = Meta(SyncCommitsWaitKey) is 0;
+
+        var check = "On the primary, `SELECT application_name, state, sync_state FROM pg_stat_replication;` lists who is connected: a name in the setting must match the standby's application_name " +
+                    "(set in its primary_conninfo, or cluster_name), and only a streaming standby counts. `get_pg_replication_stats` shows the same rows over time.";
+        var settingText = setting is null ? string.Empty : $"The setting is `{setting}`. ";
+
+        if (commitsDoNotWait)
+        {
+            var offHeadline = required is { } or1 && connected is { } oc
+                ? $"{Math.Round(oc).ToString("0", CultureInfo.InvariantCulture)} of {Math.Round(or1).ToString("0", CultureInfo.InvariantCulture)} required synchronous standbys are connected, and synchronous_commit is off or local, so commits do not wait for them"
+                : "A synchronous standby is named but not connected, and synchronous_commit is off or local, so commits do not wait for it";
+            return new AdviceBlock(
+                Headline: offHeadline,
+                Investigation:
+                    "synchronous_standby_names is set, but synchronous_commit is off or local on the server, so a commit returns before any standby confirms it and nothing waits now. " +
+                    settingText + check,
+                Remediation:
+                    "Bring the named standby back: check its log, the network path and its primary_conninfo. " +
+                    "Counter-objective: with synchronous_commit off or local, a failover can lose commits that the application was told were committed, whether or not the standby is connected, " +
+                    "so the durability that naming a synchronous standby implies is not in force. " +
+                    "If the standby is meant to confirm commits, set synchronous_commit back to on (or remote_write, remote_apply) once it is connected, because with it on and too few standbys every commit would then wait. " +
+                    "If it is not, empty synchronous_standby_names: `ALTER SYSTEM SET synchronous_standby_names = ''; SELECT pg_reload_conf();` (a reload, no restart).");
+        }
+
+        /* #12150: with no fact there is no setting or count to state. */
+        var headline = required is { } r && connected is { } c
+            ? $"{Math.Round(c).ToString("0", CultureInfo.InvariantCulture)} of {Math.Round(r).ToString("0", CultureInfo.InvariantCulture)} required synchronous standbys are connected, so commits wait"
+            : "A synchronous standby is named but not connected, so commits wait";
+
+        return new AdviceBlock(
+            Headline: headline,
+            Investigation:
+                "With synchronous_standby_names set, a commit does not return until the required standbys confirm it, so with too few connected every writing transaction hangs (wait event SyncRep). " +
+                settingText + check,
+            Remediation:
+                "Bring the named standby back: check its log, the network path and its primary_conninfo. " +
+                "To release the waiting commits now, make the standby asynchronous: `ALTER SYSTEM SET synchronous_standby_names = ''; SELECT pg_reload_conf();` (a reload, no restart, and the waiting commits return). " +
+                "Counter-objective: until the standby is named again, a commit is no longer confirmed on it, so a failover can lose transactions that the application was told were committed. " +
+                "To spare only some sessions, `SET synchronous_commit = local` for them instead, which keeps the guarantee for the rest.");
     }
 
     private static AdviceBlock ComposeJitShare(IReadOnlyDictionary<string, Fact> facts)
@@ -267,6 +457,8 @@ public static partial class PgTargetAdvice
     public const string WalSpanHoursKey = "span_hours";
     public const string WalArchiveReadyFilesKey = "archive_ready_files";
     public const string WalArchivingKey = "archiving";
+    /// <summary>#12190: unix seconds of the newest <c>.backup</c> history file seen in pg_wal, a lower bound. Absent when none was seen or pg_wal could not be listed.</summary>
+    public const string WalBaseBackupSeenKey = "base_backup_seen_unix";
 
     private static AdviceBlock ComposeWalDirectoryGrowth(IReadOnlyDictionary<string, Fact> facts)
     {
@@ -280,6 +472,11 @@ public static partial class PgTargetAdvice
         var backlog = fact is not null && fact.Metadata.TryGetValue(WalArchiveReadyFilesKey, out var ready) ? ready : (double?)null;
 
         var span = hours > 0 ? $" over {hours.ToString("0.#", CultureInfo.InvariantCulture)} hours" : string.Empty;
+        /* #12190: information beside the archiver line, never a finding: the file is a lower bound, and a server without it is not stated as having no backup. */
+        var backupLine = fact is not null && fact.Metadata.TryGetValue(WalBaseBackupSeenKey, out var seenUnix)
+            ? $" A base backup was seen at {DateTimeOffset.FromUnixTimeSeconds((long)seenUnix).UtcDateTime.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture)} UTC (lower bound): the newest .backup history file in pg_wal. " +
+              "A missing file proves nothing, because WAL cleanup removes it and standby or snapshot backups and pgBackRest, Barman or WAL-G leave none."
+            : string.Empty;
         /* #12150: with no fact there are no sizes and no archiver state to state, so the headline names no figure and the archiver line says where to read it. */
         var archiveLine = fact is null
             ? "Whether the archiver is the cause is not stored with this finding: get_pg_disk_usage shows its backlog and last failure."
@@ -301,11 +498,216 @@ public static partial class PgTargetAdvice
             Investigation:
                 "PostgreSQL keeps WAL segments until a checkpoint has passed them and nothing still needs them. A directory that keeps growing means " +
                 "something holds segments back: a failing or slow archive_command, a replication slot whose consumer is behind or gone, a large wal_keep_size, " +
-                "checkpoints that cannot finish, or a burst of writes under a big max_wal_size. " + archiveLine + figuresNote,
+                "checkpoints that cannot finish, or a burst of writes under a big max_wal_size. " + archiveLine + backupLine + figuresNote,
             Remediation:
                 "Check get_pg_disk_usage for the archiver's failures and backlog, get_pg_replication_slots for a slot that retains WAL, and get_pg_server_config " +
                 "for max_wal_size and wal_keep_size. Fix the archive_command or drop an abandoned slot rather than deleting files from pg_wal, which corrupts " +
                 "recovery. Counter-objective: lowering max_wal_size or wal_keep_size to cap the directory makes checkpoints more frequent and leaves a standby less room to catch up.");
+    }
+
+    /// <summary>The metadata and ranked figure keys of the index gap facts (#12137). A figure the store did not have is absent, never zero.</summary>
+    public const string IndexGapIndexBytesKey = "index_bytes";
+    public const string IndexGapCoveringBytesKey = "covering_bytes";
+    public const string IndexGapScansKey = "scans";
+    public const string IndexGapCoveringScansKey = "covering_scans";
+    public const string IndexGapWritesPerDayKey = "writes_per_day";
+    public const string IndexGapStatsResetDaysKey = "stats_reset_age_days";
+    public const string IndexGapOverlappingKey = "overlapping";
+    /// <summary>1 when the index is a partitioned index or the foreign key's table is partitioned: PostgreSQL refuses CONCURRENTLY there, so the advice prints the plain statement (#12137).</summary>
+    public const string IndexGapPartitionedKey = "partitioned";
+    public const string IndexGapReclaimableBytesKey = "reclaimable_bytes";
+    public const string IndexGapTableBytesKey = "table_bytes";
+    public const string IndexGapParentChurnKey = "parent_churn_per_day";
+    public const string IndexGapLockWaitCapturesKey = "lock_wait_captures";
+    public const string IndexGapLockMaxWaitMsKey = "lock_max_wait_ms";
+    /// <summary>What a ranked redundant index's name puts between the index and its table, and between the table and the index that covers it (#12137): <c>schema.index ON table COVERED BY covering</c>.</summary>
+    public const string IndexGapTableSeparator = " ON ";
+    public const string IndexGapCoverSeparator = " COVERED BY ";
+    /// <summary>What a ranked foreign key's name puts between its table, its columns and the referenced table (#12137): <c>schema.table (a, b) -&gt; schema.parent</c>.</summary>
+    public const string IndexGapColumnsOpen = " (";
+    public const string IndexGapReferenceSeparator = ") -> ";
+
+    /// <summary>A name as a PostgreSQL identifier, quoted when it is not plain lowercase, so a suggested statement runs as written.</summary>
+    private static string QuoteIdentifier(string name)
+    {
+        var plain = name.Length > 0 && (name[0] is (>= 'a' and <= 'z') or '_') && name.All(c => c is (>= 'a' and <= 'z') or (>= '0' and <= '9') or '_');
+        return plain ? name : "\"" + name.Replace("\"", "\"\"", StringComparison.Ordinal) + "\"";
+    }
+
+    /// <summary><c>schema.name</c> as two quoted identifiers.</summary>
+    private static string QuoteQualified(string qualified)
+    {
+        var dot = qualified.IndexOf('.', StringComparison.Ordinal);
+        return dot < 0 ? QuoteIdentifier(qualified) : QuoteIdentifier(qualified[..dot]) + "." + QuoteIdentifier(qualified[(dot + 1)..]);
+    }
+
+    private static double? Figure(RankedObject o, string key) =>
+        o.Figures is not null && o.Figures.TryGetValue(key, out var v) ? v : null;
+
+    private static AdviceBlock ComposeDuplicateIndex(IReadOnlyDictionary<string, Fact> facts)
+    {
+        facts.TryGetValue(PgTargetFactKeys.DuplicateIndex, out var fact);
+        var total = Math.Max(1, (int)(fact?.Value ?? 1));
+        var reclaimable = fact is not null && fact.Metadata.TryGetValue(IndexGapReclaimableBytesKey, out var rb) ? rb : (double?)null;
+        var first = string.IsNullOrEmpty(fact?.ObjectName) ? "an index" : Humanize(fact!.ObjectName!);
+        var where = string.IsNullOrEmpty(fact?.DatabaseName) ? string.Empty : $" in database {fact!.DatabaseName}";
+        var headline = fact is null
+            ? "An index on a table is redundant: another index there does its job"
+            : total == 1
+            ? $"Index {first}{where} is redundant: another index on the table does its job"
+            : $"{total.ToString("0", CultureInfo.InvariantCulture)} indexes are redundant{(reclaimable is { } r ? $" ({FmtBytes(r)} in all)" : string.Empty)}, the highest scoring being {first}{where}";
+
+        var described = new List<string>();
+        var actions = new List<string>();
+        var anyPartitioned = false;
+        if (fact is not null)
+        {
+            foreach (var o in fact.Ranked)
+            {
+                var (index, table, covering) = SplitDuplicate(o.ObjectName);
+                var db = string.IsNullOrEmpty(o.DatabaseName) ? "(unknown database)" : o.DatabaseName;
+                var bytes = Figure(o, IndexGapIndexBytesKey);
+                var coverBytes = Figure(o, IndexGapCoveringBytesKey);
+                var scans = Figure(o, IndexGapScansKey);
+                var coverScans = Figure(o, IndexGapCoveringScansKey);
+                var writes = Figure(o, IndexGapWritesPerDayKey);
+                var age = Figure(o, IndexGapStatsResetDaysKey);
+                var resetText = age is { } a ? $" since the statistics were reset {FmtDaysAgo(a)}" : " since the statistics were reset";
+                var kind = Figure(o, IndexGapOverlappingKey) is >= 1 ? "its key columns are the leading columns of" : "it has the same definition as";
+                string Scans(double? n) => n is { } v ? $"{Fmt(v)} scans{resetText}" : "no scan count stored";
+                var write = writes is { } w ? $"; its table takes about {Fmt(w)} index-maintaining row changes a day" : string.Empty;
+                described.Add(
+                    $"{db}: {index} ON {table} ({(bytes is { } b ? FmtBytes(b) : "size unknown")}, {Scans(scans)}{write}) - {kind} {covering} " +
+                    $"({(coverBytes is { } cb ? FmtBytes(cb) : "size unknown")}, {Scans(coverScans)})");
+
+                var target = QuoteQualified(index);
+                if (scans is 0)
+                {
+                    var young = age is { } ya && ya < 7 ? $" The statistics were reset only {FmtDaysAgo(ya)}, so confirm a full business cycle has run since before you rely on the zero." : string.Empty;
+                    var partitioned = Figure(o, IndexGapPartitionedKey) is >= 1;
+                    anyPartitioned |= partitioned;
+                    actions.Add($"{(string.IsNullOrEmpty(o.DatabaseName) ? string.Empty : $"In {o.DatabaseName}: ")}DROP INDEX {(partitioned ? string.Empty : "CONCURRENTLY ")}{target};{young}");
+                }
+                else if (scans is > 0)
+                {
+                    actions.Add(
+                        $"{index} has {Fmt(scans.Value)} scans, so queries read it: check which queries use it first (pg_stat_statements with EXPLAIN, or auto_explain) before any drop, " +
+                        $"because they move to {covering} when it goes. No DROP is suggested while it is read.");
+                }
+                else
+                {
+                    actions.Add(
+                        $"{index} has no scan count stored: check idx_scan of {index} and {covering} in pg_stat_user_indexes{(string.IsNullOrEmpty(o.DatabaseName) ? string.Empty : $" in database {o.DatabaseName}")}, " +
+                        "and which queries use it, before any drop. No DROP is suggested until its scans are known.");
+                }
+            }
+        }
+
+        var more = fact is not null && total > fact.Ranked.Count && fact.Ranked.Count > 0
+            ? $" {(total - fact.Ranked.Count).ToString("0", CultureInfo.InvariantCulture)} more are redundant too: get_pg_index_gaps lists every one."
+            : string.Empty;
+        return new AdviceBlock(
+            Headline: headline,
+            Investigation:
+                "Two indexes on one table that serve the same lookups both cost a write on every INSERT, DELETE and non-HOT UPDATE, both hold their own disk and cache, and VACUUM works through both. " +
+                "The stored capture marks the redundant one droppable only when it backs no primary key, unique, exclusion or foreign key target constraint and is not the replica identity: an index that does is never named here. " +
+                "Scans are counted since the last statistics reset, so a count read soon after one says little." +
+                (described.Count > 0 ? " Named: " + string.Join("; ", described) + "." : string.Empty) + more,
+            Remediation:
+                (actions.Count > 0 ? string.Join(" ", actions) + " " : string.Empty) +
+                "DROP INDEX CONCURRENTLY takes no lock that blocks reads or writes but waits for transactions that hold the table open, cannot run inside a transaction block, and cannot be undone except by rebuilding the index, " +
+                "which scans the whole table." +
+                (anyPartitioned ? " A partitioned index cannot be dropped CONCURRENTLY, so its DROP INDEX is the plain form: it takes an ACCESS EXCLUSIVE lock on the parent table and every partition until it finishes, and drops the index on every partition with it." : string.Empty) +
+                " Counter-objective: a query that used the dropped index runs on the one that covers it, and a plan that depended on the narrower index's size can change.");
+    }
+
+    /// <summary><c>schema.index ON table COVERED BY covering</c> into its three parts; a name that does not carry the separators comes back whole.</summary>
+    private static (string Index, string Table, string Covering) SplitDuplicate(string name)
+    {
+        var on = name.IndexOf(IndexGapTableSeparator, StringComparison.Ordinal);
+        var by = name.IndexOf(IndexGapCoverSeparator, StringComparison.Ordinal);
+        return on > 0 && by > on
+            ? (name[..on], name[(on + IndexGapTableSeparator.Length)..by], name[(by + IndexGapCoverSeparator.Length)..])
+            : (name, string.Empty, string.Empty);
+    }
+
+    /// <summary>A ranked name as a sentence subject: <c>schema.index ON table COVERED BY covering</c> reads as <c>schema.index on table</c>.</summary>
+    private static string Humanize(string name)
+    {
+        var (index, table, _) = SplitDuplicate(name);
+        return table.Length == 0 ? name : $"{index} on {table}";
+    }
+
+    private static string FmtDaysAgo(double days) => days < 1 ? "less than a day ago" : $"{days.ToString("0", CultureInfo.InvariantCulture)} days ago";
+
+    private static AdviceBlock ComposeFkWithoutIndex(IReadOnlyDictionary<string, Fact> facts)
+    {
+        facts.TryGetValue(PgTargetFactKeys.FkWithoutIndex, out var fact);
+        var total = Math.Max(1, (int)(fact?.Value ?? 1));
+        var first = string.IsNullOrEmpty(fact?.ObjectName) ? "a foreign key" : fact!.ObjectName!;
+        var where = string.IsNullOrEmpty(fact?.DatabaseName) ? string.Empty : $" in database {fact!.DatabaseName}";
+        var headline = fact is null
+            ? "A foreign key has no index on its referencing columns"
+            : total == 1
+            ? $"Foreign key {first}{where} has no index on its referencing columns"
+            : $"{total.ToString("0", CultureInfo.InvariantCulture)} foreign keys have no index on their referencing columns, the highest scoring being {first}{where}";
+
+        var described = new List<string>();
+        var creates = new List<string>();
+        var anyPartitioned = false;
+        if (fact is not null)
+        {
+            foreach (var o in fact.Ranked)
+            {
+                var db = string.IsNullOrEmpty(o.DatabaseName) ? "(unknown database)" : o.DatabaseName;
+                var bytes = Figure(o, IndexGapTableBytesKey);
+                var churn = Figure(o, IndexGapParentChurnKey);
+                var waits = Figure(o, IndexGapLockWaitCapturesKey);
+                var maxWait = Figure(o, IndexGapLockMaxWaitMsKey);
+                var parts = new List<string> { bytes is { } b ? $"referencing table {FmtBytes(b)}" : "referencing table size unknown" };
+                parts.Add(churn is { } c ? $"parent takes about {Fmt(c)} updates and deletes a day" : "no parent write rate stored");
+                if (waits is > 0)
+                    parts.Add($"lock waits on the referencing table in {Fmt(waits.Value)} captures" + (maxWait is { } m ? $", the longest {Fmt(m)} ms" : string.Empty));
+                described.Add($"{db}: {o.ObjectName} ({string.Join(", ", parts)})");
+
+                var (table, columns) = SplitForeignKey(o.ObjectName);
+                if (columns.Length > 0)
+                {
+                    var partitioned = Figure(o, IndexGapPartitionedKey) is >= 1;
+                    anyPartitioned |= partitioned;
+                    creates.Add($"{(string.IsNullOrEmpty(o.DatabaseName) ? string.Empty : $"In {o.DatabaseName}: ")}CREATE INDEX {(partitioned ? string.Empty : "CONCURRENTLY ")}ON {QuoteQualified(table)} ({columns});");
+                }
+            }
+        }
+
+        var more = fact is not null && total > fact.Ranked.Count && fact.Ranked.Count > 0
+            ? $" {(total - fact.Ranked.Count).ToString("0", CultureInfo.InvariantCulture)} more have no index too: get_pg_index_gaps lists every one."
+            : string.Empty;
+        return new AdviceBlock(
+            Headline: headline,
+            Investigation:
+                "PostgreSQL does not index the referencing side of a foreign key. Each DELETE of a parent row, and each UPDATE of its key, checks the referencing table for rows that point at it, " +
+                "and with no index leading on the referencing columns that check scans the whole referencing table, once per parent row changed, holding locks while it does. A cascading delete multiplies it. " +
+                "Only a valid btree or hash index that leads with the foreign key columns counts: a GiST or GIN index on those columns is not counted, because it cannot serve the equality lookup the check runs. " +
+                "A bigger referencing table, a busier parent and lock waits on the referencing table all make it worse." +
+                (described.Count > 0 ? " Named: " + string.Join("; ", described) + "." : string.Empty) + more,
+            Remediation:
+                (creates.Count > 0 ? string.Join(" ", creates) + " " : string.Empty) +
+                "The columns are in the foreign key's own order, which the lookup reads left to right. CREATE INDEX CONCURRENTLY does not block writes but scans the table twice, cannot run inside a transaction block, " +
+                "and leaves an invalid index that has to be dropped if it fails." +
+                (anyPartitioned ? " PostgreSQL refuses CONCURRENTLY on a partitioned table, so that CREATE INDEX is the plain form: it blocks writes to the parent table and every partition while it builds. To avoid that, CREATE INDEX ON ONLY the parent, then CREATE INDEX CONCURRENTLY on each partition and ATTACH it." : string.Empty) +
+                " Counter-objective: the new index costs a write on every INSERT and UPDATE of those columns on the referencing table and holds disk, so skip it " +
+                "for a foreign key whose parent rows are never deleted or re-keyed and whose referencing table is small.");
+    }
+
+    /// <summary><c>schema.table (a, b) -&gt; schema.parent</c> into the table and its column list.</summary>
+    private static (string Table, string Columns) SplitForeignKey(string name)
+    {
+        var open = name.IndexOf(IndexGapColumnsOpen, StringComparison.Ordinal);
+        var close = name.LastIndexOf(IndexGapReferenceSeparator, StringComparison.Ordinal);
+        return open > 0 && close > open
+            ? (name[..open], name[(open + IndexGapColumnsOpen.Length)..close])
+            : (name, string.Empty);
     }
 
     /// <summary>The fact metadata keys <see cref="ComposeSequenceHeadroom"/> reads (#12052).</summary>
@@ -350,44 +752,73 @@ public static partial class PgTargetAdvice
                 "Counter-objective: a bigint key is 4 bytes wider in every row and index that holds it.");
     }
 
-    /// <summary>The fact metadata keys <see cref="ComposeCapacityHeadroom"/> reads (#12134): rows in use at the newest sample, the limit, 1 when the limit is waiting for a restart, 1 on Aurora, the sample's age in seconds.</summary>
+    /// <summary>The fact metadata keys <see cref="ComposeCapacityHeadroom"/> reads (#12134): rows in use at the newest sample, the limit, 1 when the limit is waiting for a restart, 1 on Aurora, the sample's age in seconds, and the value of the setting the advice raises (for the lock table that is <c>max_locks_per_transaction</c>, whose product with the connection limits is the limit).</summary>
     public const string CapacityUsedKey = "used";
     public const string CapacityLimitKey = "limit";
     public const string CapacityPendingRestartKey = "limit_pending_restart";
     public const string CapacityIsAuroraKey = "is_aurora";
     public const string CapacitySampleAgeKey = "sample_age_s";
+    public const string CapacitySettingValueKey = "setting_value";
+    /// <summary>1 when the stated limit is a lower bound, because a setting the true limit adds was not in the snapshot (#12134).</summary>
+    public const string CapacityLimitLowerBoundKey = "limit_is_lower_bound";
+    /// <summary>The fact metadata key of <see cref="PgTargetFactKeys.PreparedTransactionAge"/> that carries how many prepared transactions the capture held.</summary>
+    public const string PreparedCountKey = "prepared_count";
 
     /// <summary>
-    /// #12134: <c>max_wal_senders</c> and <c>max_replication_slots</c> are fixed at server start, so the advice says that, what the server answers at the limit, the value
-    /// now and the line that raises it. On Aurora the setting is a parameter group's and <c>ALTER SYSTEM</c> is not available, so the line is replaced by the parameter group.
+    /// #12134: the fixed-capacity limits (<c>max_wal_senders</c>, <c>max_replication_slots</c>, the shared lock table, <c>max_worker_processes</c>, <c>max_prepared_transactions</c>)
+    /// are fixed at server start, so the advice says that, what the server answers at the limit, the value now and the line that raises it. On Aurora the setting is a parameter
+    /// group's and <c>ALTER SYSTEM</c> is not available, so the line is replaced by the parameter group.
     /// </summary>
     private static AdviceBlock ComposeCapacityHeadroom(string key, IReadOnlyDictionary<string, Fact> facts)
     {
-        var walSenders = key == PgTargetFactKeys.WalSenderHeadroom;
         facts.TryGetValue(key, out var fact);
         double Meta(string name) => fact is not null && fact.Metadata.TryGetValue(name, out var v) ? v : 0;
         var used = Meta(CapacityUsedKey);
         var limit = Meta(CapacityLimitKey);
         var aurora = Meta(CapacityIsAuroraKey) > 0;
         var pending = Meta(CapacityPendingRestartKey) > 0;
-        var setting = walSenders ? "max_wal_senders" : "max_replication_slots";
-        var noun = walSenders ? "WAL sender" : "replication slot";
-        var plural = walSenders ? "WAL senders (one per standby, pg_basebackup run or logical subscriber)" : "replication slots (physical and logical, active or not)";
-        var error = walSenders
-            ? "number of requested standby connections exceeds max_wal_senders"
-            : "all replication slots are in use";
+        string F0(double v) => v.ToString("0", CultureInfo.InvariantCulture);
+
+        // setting: the one the DBA raises. what: the noun for the headline and the investigation. error: what the server answers at the limit. extra: the cause-specific lines.
+        var (setting, what, plural, error, extra, reads) = key switch
+        {
+            PgTargetFactKeys.WalSenderHeadroom => ("max_wal_senders", "WAL sender", "WAL senders (one per standby, pg_basebackup run or logical subscriber)",
+                "number of requested standby connections exceeds max_wal_senders", string.Empty, "get_pg_replication_stats and get_pg_server_config"),
+            PgTargetFactKeys.ReplicationSlotHeadroom => ("max_replication_slots", "replication slot", "replication slots (physical and logical, active or not)",
+                "all replication slots are in use",
+                " An inactive slot still counts, and still holds WAL back, so drop one nobody consumes (get_pg_replication_slots lists them) before raising the limit.",
+                "get_pg_replication_slots and get_pg_server_config"),
+            PgTargetFactKeys.LockTableHeadroom => ("max_locks_per_transaction", "shared lock table entry", "entries in the shared lock table (pg_locks rows that are not fast-path)",
+                "out of shared memory (HINT: You might need to increase max_locks_per_transaction)",
+                /* The table is sized as max_locks_per_transaction x (MaxBackends + max_prepared_transactions), MaxBackends being max_connections + the autovacuum workers + the special
+                   worker processes + max_worker_processes + max_wal_senders, so the documentation's shorter product understates it (#12134). */
+                (Meta(CapacityLimitLowerBoundKey) > 0
+                    ? $" The table holds at least max_locks_per_transaction ({F0(Meta(CapacitySettingValueKey))}) x (max_connections + max_prepared_transactions) = {F0(limit)} entries. It is larger than that, because PostgreSQL also counts the autovacuum workers, max_worker_processes and max_wal_senders, and one of those settings was not in the stored snapshot, so the share above is an upper bound. "
+                    : $" The table holds max_locks_per_transaction ({F0(Meta(CapacitySettingValueKey))}) x (max_connections + autovacuum workers + max_worker_processes + max_wal_senders + max_prepared_transactions, with the special worker processes) = {F0(limit)} entries, the size PostgreSQL allocates. ") +
+                "Before raising it, find what holds so many: a transaction that touches a very large number of tables or partitions takes one entry for each, and a long transaction keeps them (get_pg_lock_stats lists the locks by type and mode).",
+                "get_pg_lock_stats and get_pg_server_config"),
+            PgTargetFactKeys.BackgroundWorkerHeadroom => ("max_worker_processes", "background worker slot", "background worker slots in use (parallel workers, logical replication workers and extension workers)",
+                "could not register background process (HINT: You may need to increase max_worker_processes)",
+                " Each parallel worker, logical replication apply or table sync worker and extension worker (a scheduler launcher, for example) holds one slot, and the autovacuum launcher and workers do not. " +
+                "A standby needs a max_worker_processes at least as high as the primary's, so raise it on the primary and then on every standby.",
+                "get_pg_session_states and get_pg_server_config"),
+            _ => ("max_prepared_transactions", "prepared transaction", "prepared transactions (pg_prepared_xacts)",
+                "maximum number of prepared transactions reached (HINT: Increase max_prepared_transactions)",
+                " A prepared transaction waits for a COMMIT PREPARED or ROLLBACK PREPARED and survives a restart, so a coordinator that crashed leaves it there. " +
+                "List them with SELECT gid, prepared, owner, database FROM pg_prepared_xacts ORDER BY prepared; and finish any that belong to nobody before raising the limit.",
+                "get_pg_xmin_horizon and get_pg_server_config"),
+        };
 
         /* #12150: with no fact there is no used count, limit or restart state to state, so the block names the setting and the reads for the current numbers and
            carries no ALTER SYSTEM line, whose value would be invented. */
         if (fact is null)
         {
-            var reads = walSenders ? "get_pg_replication_stats and get_pg_server_config" : "get_pg_replication_slots and get_pg_server_config";
             return new AdviceBlock(
                 Headline: $"{setting} is close to its limit",
                 Investigation:
-                    $"The server holds nearly as many {plural} as {setting} allows. When the limit is reached the next {noun} is refused with: \"{error}\". " +
+                    $"The server holds nearly as many {plural} as the limit allows. When the limit is reached the next {what} is refused with: \"{error}\". " +
                     $"{setting} can only change at a restart, so the headroom does not grow on its own. The numbers were not stored with this finding: " +
-                    $"{reads} show the rows in use and the limit now." + (walSenders ? string.Empty : " An inactive slot still counts, and still holds WAL back."),
+                    $"{reads} show the rows in use and the limit now." + (key == PgTargetFactKeys.ReplicationSlotHeadroom ? " An inactive slot still counts, and still holds WAL back." : string.Empty),
                 Remediation:
                     $"Read the current {setting} and the rows in use, then raise {setting} with room for the next standby or consumer rather than by one. " +
                     $"It is read at server start, so a restart applies it and a reload does not. On a self-managed server that is `ALTER SYSTEM SET {setting}` and a restart. " +
@@ -395,26 +826,94 @@ public static partial class PgTargetAdvice
                     "Counter-objective: a restart drops every connection and empties shared_buffers, so plan it for a window.");
         }
 
+
+        var raisedFrom = key == PgTargetFactKeys.LockTableHeadroom ? Meta(CapacitySettingValueKey) : limit;
         var share = limit > 0 ? Math.Round(100.0 * used / limit, 1).ToString("0.#", CultureInfo.InvariantCulture) : "?";
-        var raised = limit > 0 ? Math.Max(limit * 2, used + 2) : 20;
+        var raised = raisedFrom > 0 ? Math.Max(raisedFrom * 2, 2) : 20;
         var change = aurora
             ? $"On Aurora this is a DB cluster parameter group setting: raise {setting} in the parameter group the cluster uses (it is a static parameter, so it applies at the next reboot of the instance)."
-            : $"Raise it with ALTER SYSTEM SET {setting} = {raised.ToString("0", CultureInfo.InvariantCulture)}; and restart PostgreSQL, because {setting} is read at server start and a reload does not apply it. " +
+            : $"Raise it with ALTER SYSTEM SET {setting} = {F0(raised)}; and restart PostgreSQL, because {setting} is read at server start and a reload does not apply it. " +
               "On a managed service such as RDS, change it in the parameter group instead, where ALTER SYSTEM is not available.";
         var pendingLine = pending ? $" A change to {setting} is already waiting for a restart (pending_restart), so check that value before changing it again." : string.Empty;
-        var slotsLine = walSenders
-            ? string.Empty
-            : " An inactive slot still counts, and still holds WAL back, so drop one nobody consumes (get_pg_replication_slots lists them) before raising the limit.";
+        var lockTable = key == PgTargetFactKeys.LockTableHeadroom;
 
         return new AdviceBlock(
-            Headline: $"{used.ToString("0", CultureInfo.InvariantCulture)} of {limit.ToString("0", CultureInfo.InvariantCulture)} {setting} are in use ({share} percent)",
+            Headline: lockTable
+                ? $"{F0(used)} of {F0(limit)} shared lock table entries are in use ({share} percent)"
+                : $"{F0(used)} of {F0(limit)} {setting} are in use ({share} percent)",
             Investigation:
-                $"At the newest sample the server holds {used.ToString("0", CultureInfo.InvariantCulture)} {plural} against {setting} = {limit.ToString("0", CultureInfo.InvariantCulture)}. " +
-                $"When the limit is reached the next {noun} is refused with: \"{error}\". " +
-                $"{setting} can only change at a restart, so the headroom does not grow on its own." + pendingLine + slotsLine,
+                $"At the newest sample the server holds {F0(used)} {plural} against {(lockTable ? "a limit of" : setting + " =")} {F0(limit)}. " +
+                $"When the limit is reached the next {what} is refused with: \"{error}\". " +
+                $"{setting} can only change at a restart, so the headroom does not grow on its own." + pendingLine + extra,
             Remediation:
                 change + " " +
-                "Counter-objective: a restart drops every connection and empties shared_buffers, so plan it for a window, and raise the limit with room for the next standby or consumer rather than by one.");
+                "Counter-objective: a restart drops every connection and empties shared_buffers, so plan it for a window, and raise the limit with room for the next standby or consumer rather than by one." +
+                (lockTable ? " The lock table is shared memory sized from max_locks_per_transaction, so a larger value also takes more of it at start." : string.Empty));
+    }
+
+    /// <summary>
+    /// #12134: a prepared transaction older than <see cref="PgTargetScorer.PreparedTransactionAgeWarningSeconds"/>. It keeps its locks and pins the xmin horizon (so vacuum cannot remove
+    /// the rows it could still see) until a COMMIT PREPARED or ROLLBACK PREPARED, and it survives a restart. The advice gives the query that names it and the two ways to end it.
+    /// </summary>
+    private static AdviceBlock ComposePreparedTransactionAge(IReadOnlyDictionary<string, Fact> facts)
+    {
+        facts.TryGetValue(PgTargetFactKeys.PreparedTransactionAge, out var fact);
+        if (fact is null)
+        {
+            return new AdviceBlock(
+                Headline: "A prepared transaction has been waiting a long time",
+                Investigation:
+                    "A prepared transaction keeps every lock it took and holds the xmin horizon back, so vacuum cannot remove rows it could still see, and it survives a restart: only a COMMIT PREPARED or ROLLBACK PREPARED from its coordinator ends it. " +
+                    "The age and the count were not stored with this finding: get_pg_xmin_horizon shows the oldest one now.",
+                Remediation:
+                    "Name them with SELECT gid, prepared, owner, database FROM pg_prepared_xacts ORDER BY prepared; then ask whatever coordinates two-phase commits for each outcome, and end it with COMMIT PREPARED 'gid'; or ROLLBACK PREPARED 'gid';. " +
+                    "Counter-objective: a rollback discards the transaction's work and cannot be undone, and a commit applies it, so confirm the outcome with the other participants first.");
+        }
+
+        var seconds = fact.Value;
+        var count = fact is not null && fact.Metadata.TryGetValue(PreparedCountKey, out var c) ? c : 0;
+        var hours = Math.Round(seconds / 3600.0, 1).ToString("0.#", CultureInfo.InvariantCulture);
+
+        return new AdviceBlock(
+            Headline: $"A prepared transaction has been waiting {hours} hours",
+            Investigation:
+                $"At the newest sample the server holds {count.ToString("0", CultureInfo.InvariantCulture)} prepared transaction(s), the oldest prepared {hours} hours ago. " +
+                "A prepared transaction keeps every lock it took and holds the xmin horizon back, so vacuum cannot remove rows it could still see, and it survives a restart: only a COMMIT PREPARED or ROLLBACK PREPARED from its coordinator ends it.",
+            Remediation:
+                "Name it with SELECT gid, prepared, owner, database FROM pg_prepared_xacts ORDER BY prepared; then ask whatever coordinates two-phase commits (a transaction manager, an XA client) for its outcome. " +
+                "COMMIT PREPARED 'gid'; applies it and ROLLBACK PREPARED 'gid'; discards its work, and either releases the locks and the horizon at once. A coordinator that is gone for good leaves only that choice, and a rollback cannot be undone. " +
+                "Counter-objective: guessing wrong loses the transaction's work or applies half of a distributed change, so confirm the outcome with the other participants first.");
+    }
+
+    /// <summary>#12191: huge pages are off beside a large shared_buffers. The block reads the shared_buffers size and, when the snapshot has it, the
+    /// <c>shared_memory_size_in_huge_pages</c> figure the OS reservation is sized from.</summary>
+    private static AdviceBlock ComposeHugePages(IReadOnlyDictionary<string, Fact> facts)
+    {
+        facts.TryGetValue(PgTargetFactKeys.ConfigHugePages, out var fact);
+        var size = fact is null ? "a large shared_buffers" : $"shared_buffers of {KnobMb(fact.Value)}";
+        var needed = fact?.Metadata.GetValueOrDefault("huge_pages_needed") ?? 0;
+        var sizing = needed > 0
+            ? $"The server reports it needs {needed.ToString("#,0", CultureInfo.InvariantCulture)} huge pages (shared_memory_size_in_huge_pages). On Linux, set vm.nr_hugepages to at least that, with a little headroom, as root with sysctl and in sysctl.conf so it survives a reboot, and confirm with `grep Huge /proc/meminfo`. "
+            : "Read shared_memory_size_in_huge_pages (PostgreSQL 15 and later) or work out the shared memory size divided by the huge page size. On Linux, set vm.nr_hugepages to at least that, with a little headroom, as root with sysctl and in sysctl.conf so it survives a reboot, and confirm with `grep Huge /proc/meminfo`. ";
+
+        return new AdviceBlock(
+            Headline: fact is null ? "Huge pages are off with a large shared_buffers" : $"Huge pages are off with {size}",
+            Investigation:
+                $"`huge_pages_status` reports off, so the server runs with {size} on ordinary 4 kB memory pages. Every backend then carries its own page table " +
+                "entries for the shared memory and the CPU walks them with more TLB misses. The cost grows with shared_buffers and with the number of backends, " +
+                "and it is memory taken from the host that the buffer cache cannot use. This is a convention finding: it is not amplified by any workload evidence " +
+                "and roots only an advisory card.",
+            Remediation:
+                /* #12205: nothing stored names the target's operating system, so the finding also reaches macOS and BSD hosts. Say who can act on it. */
+                "Huge pages work only on Linux or Windows. On macOS and the BSDs they cannot be turned on, so there is nothing to change on those hosts. " +
+                sizing +
+                "Then set `huge_pages = try` (the server falls back to ordinary pages when none are reserved) or `huge_pages = on` in postgresql.conf. " +
+                "The setting only takes effect at server start, so it needs a restart. " +
+                "On Windows, grant the PostgreSQL service account the \"Lock pages in memory\" user right (secpol.msc, Local Policies, User Rights Assignment), then restart. " +
+                "On a managed service (RDS, Azure, Cloud SQL), set huge_pages in the service's parameter group if the service exposes it, because there is no host access. " +
+                "Counter-objective: with `huge_pages = on` the server refuses to start when the reserved pages are not enough, so reserve first, or use `try` until the reservation is proven. " +
+                "Reserved huge pages are taken from the host whether or not the server uses them, " +
+                "and a restart drops every connection and empties shared_buffers.");
     }
 
     private static AdviceBlock ComposePendingRestart(IReadOnlyDictionary<string, Fact> facts)
