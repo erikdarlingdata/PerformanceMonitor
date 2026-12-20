@@ -772,7 +772,10 @@ public sealed class DarlingMcpPgServerStateTools
             var slruRows = slruNotCollected
                 ? new List<DarlingPgWriteStatsReader.PgSlruRow>()
                 : await DarlingPgWriteStatsReader.GetPgSlruAsync(postgres, resolved.ServerId, requestedStart, windowEnd, cancellationToken);
-            var slruStatus = slruNotCollected ? "not_collected" : !DarlingPgWriteStatsReader.HasDifferencedSample(slruRows) ? "no_sample_yet" : "ok";
+            /* #12302: a cache stored only when a counter moves has no row in a quiet window, so the run log says whether the collector looked: a window it looked at whole (a run near its end, no interval left out, no reset) where nothing moved is no_change, not no_sample_yet. */
+            var slruRan = !slruNotCollected
+                && await DarlingPgWriteStatsReader.GetPgSlruCollectorRanAsync(postgres, resolved.ServerId, requestedStart, windowEnd, cancellationToken);
+            var slruStatus = slruNotCollected ? "not_collected" : DarlingPgWriteStatsReader.SlruStatus(slruRows, slruRan);
             var slruList = slruRows.Select(s => new
             {
                 name = s.Name,
@@ -786,7 +789,11 @@ public sealed class DarlingMcpPgServerStateTools
                 old_segment_removals = s.Truncates,
                 samples = s.Samples,
                 counter_reset = s.ResetDuringWindow,
+                /* #12302: an interval with no logged run is left out of the figures, and a series that starts at a stored row from before the window has samples of 1 with no row in it. */
+                interval_left_out = s.LeftOut,
+                has_base = s.HasBase,
             }).ToList();
+            var slruLeftOut = slruRows.Any(s => s.LeftOut);
 
 
             var payload = JsonSerializer.Serialize(new
@@ -844,9 +851,16 @@ public sealed class DarlingMcpPgServerStateTools
                 slru_status = slruStatus,
                 slru_note = slruNotCollected
                     ? $"not_collected: pg_stat_slru exists from PostgreSQL 13 (this server runs {postgresMajor}), so no SLRU cache counters are collected here."
-                    : !DarlingPgWriteStatsReader.HasDifferencedSample(slruRows)
-                        ? "no_sample_yet: fewer than two pg_stat_slru samples are stored for this window. The collector runs every 5 minutes and the shares are differenced, so the list fills on the second sample."
-                        : "Per SLRU cache over the window: read_pct is blocks_read over hit plus read. A cache with meets_block_floor false saw too few block accesses to judge, which is not the same as healthy. High Subtrans means subtransaction overflow (SAVEPOINT, EXCEPTION blocks), high MultiXact means many sessions locking the same rows.",
+                    : slruStatus == "no_change"
+                        ? "no_change: the collector looked at pg_stat_slru in this window, every interval of it was observed and no counter moved, so every cache reads 0 and the figures are not missing. A cache with no stored row is unchanged, not unmeasured."
+                        : slruStatus == "no_sample_yet"
+                            ? "no_sample_yet: the window holds no two pg_stat_slru samples to difference and no successful collector run near its end to say a stored one is still current. The collector runs every 5 minutes, so the list fills once it has looked twice."
+                            : "Per SLRU cache over the window: read_pct is blocks_read over hit plus read. A cache with meets_block_floor false saw too few block accesses to judge, which is not the same as healthy. High Subtrans (named subtransaction from PostgreSQL 17) means subtransaction overflow (SAVEPOINT, EXCEPTION blocks), high MultiXactOffset or MultiXactMember (multixact_offset and multixact_member from 17) means many sessions locking the same rows."
+                              + (slruLeftOut ? " An interval with no logged run is left out of the figures, so a movement in it is not shown." : ""),
+                /* #12302: Aurora keeps almost nothing in pg_stat_slru, so its own field says what a quiet cache means there without turning slru_status into a claim the rows do not make. Null on a stock server. */
+                slru_engine_note = walAbsentOnAurora
+                    ? "Aurora keeps almost nothing in pg_stat_slru, so a cache under meets_block_floor here is the engine and not a quiet hour. Subtransaction (Subtrans, subtransaction) and MultiXact (MultiXactOffset, MultiXactMember, multixact_offset, multixact_member) pressure on Aurora shows in the wait reads, get_pg_wait_stats and get_pg_wait_sampling, as SubtransSLRU and MultiXact waits."
+                    : null,
                 slru = slruList,
                 /* #3955: a restart inside the window, found from consecutive rows' postmaster start times; it is
                    why checkpoints_requested, the checkpoint write and sync time and the checkpoint buffer counts are
