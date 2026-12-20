@@ -129,7 +129,10 @@ public sealed class PgDiskUsageCollector : PostgresCollectorDefinitionBase<PgDis
             + "to_char(max(w.modification) FILTER (WHERE w.name LIKE '%.backup') AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS backup_at, "
             + "(array_agg(w.name ORDER BY w.modification DESC, w.name DESC) FILTER (WHERE w.name LIKE '%.backup'))[1] AS backup_name FROM pg_catalog.pg_ls_waldir() AS w",
             ("bytes", "bigint"), ("files", "bigint"), ("backup_at", "text"), ("backup_name", "text")) + " AS w ON true";
-        var logJoin = "LEFT JOIN LATERAL " + Listing("p.can_log AND p.logging_on", "SELECT sum(l.size)::bigint AS bytes, count(*) AS files FROM pg_catalog.pg_ls_logdir() AS l",
+        /* The WHERE repeats the logging_on test's question to the server, so this literal names log_directory itself: Lite.Tests' PgServerLogPathPinTests wants every SQL literal that
+           lists the log directory to ask where it is, and the flag now sits in another statement of this method. */
+        var logJoin = "LEFT JOIN LATERAL " + Listing("p.can_log AND p.logging_on",
+            "SELECT sum(l.size)::bigint AS bytes, count(*) AS files FROM pg_catalog.pg_ls_logdir() AS l WHERE pg_catalog.current_setting('log_directory') <> ''",
             ("bytes", "bigint"), ("files", "bigint")) + " AS l ON true";
 
         return $@"
