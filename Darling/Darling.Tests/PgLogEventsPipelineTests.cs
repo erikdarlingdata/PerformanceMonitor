@@ -839,7 +839,7 @@ public sealed class PgLogEventsPipelineTests
         /* The recognised-only list is exactly the one, the parsed list exactly the six, and together with
            the reserved word they are the vocabulary. */
         Assert.Equal(new[] { "checkpoint" }, PgLogFamilies.RecognisedOnly);
-        Assert.Equal(new[] { "error", "connection", "lock_wait", "temp_file", "autovacuum", "slow_statement", "lifecycle" }, PgLogFamilies.Parsed);
+        Assert.Equal(new[] { "error", "connection", "lock_wait", "temp_file", "autovacuum", "slow_statement", "lifecycle", "corruption" }, PgLogFamilies.Parsed);
         Assert.Equal(PgLogFamilies.Parsed.Concat(PgLogFamilies.RecognisedOnly).Append(PgLogFamilies.Other), PgLogFamilies.All);
         /* The reserved word is in the vocabulary and NOT askable: no parser emits it, so a filter on it would
            be the silent zero a typo is refused for (review note on the first head). */
@@ -853,17 +853,17 @@ public sealed class PgLogEventsPipelineTests
         Assert.Equal(
             new[]
             {
-                typeof(PgErrorEventParser), typeof(PgConnectionEventParser), typeof(PgLockWaitEventParser),
+                typeof(PgCorruptionEventParser), typeof(PgErrorEventParser), typeof(PgConnectionEventParser), typeof(PgLockWaitEventParser),
                 typeof(PgTempFileEventParser), typeof(PgAutovacuumEventParser), typeof(PgSlowStatementEventParser), typeof(PgLifecycleEventParser), typeof(PgRecognisedFamilyParser),
             },
             PgLogEventClassifier.DefaultParsers.Select(p => p.GetType()));
         Assert.Equal(typeof(PgRecognisedFamilyParser), PgLogEventClassifier.DefaultParsers[^1].GetType());
         /* Each shipped parser names the family it emits, and the recognised arm names the reserved word. */
-        Assert.Equal(PgLogFamilies.TempFile, PgLogEventClassifier.DefaultParsers[3].Family);
-        Assert.Equal(PgLogFamilies.Autovacuum, PgLogEventClassifier.DefaultParsers[4].Family);
-        Assert.Equal(PgLogFamilies.SlowStatement, PgLogEventClassifier.DefaultParsers[5].Family);
-        Assert.Equal(PgLogFamilies.Lifecycle, PgLogEventClassifier.DefaultParsers[6].Family);
-        Assert.Equal(PgLogFamilies.Other, PgLogEventClassifier.DefaultParsers[7].Family);
+        Assert.Equal(PgLogFamilies.TempFile, PgLogEventClassifier.DefaultParsers[4].Family);
+        Assert.Equal(PgLogFamilies.Autovacuum, PgLogEventClassifier.DefaultParsers[5].Family);
+        Assert.Equal(PgLogFamilies.SlowStatement, PgLogEventClassifier.DefaultParsers[6].Family);
+        Assert.Equal(PgLogFamilies.Lifecycle, PgLogEventClassifier.DefaultParsers[7].Family);
+        Assert.Equal(PgLogFamilies.Other, PgLogEventClassifier.DefaultParsers[8].Family);
     }
 
     /// <summary>

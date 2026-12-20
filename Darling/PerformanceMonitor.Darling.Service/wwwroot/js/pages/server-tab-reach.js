@@ -109,20 +109,20 @@ export const SQL_TAB_REACH = {
 export const POSTGRES_TAB_REACH = {
   overview: {
     reachReads: [
-      "get_analysis_findings", "get_collection_log", "get_pg_autovacuum_health", "get_pg_cpu_utilization",
-      "get_pg_extensions", "get_pg_replication_slots", "get_pg_wraparound_risk", "get_pg_xmin_horizon"
+      "get_analysis_findings", "get_collection_log", "get_pg_autovacuum_health", "get_pg_autovacuum_workers", "get_pg_cpu_utilization",
+      "get_pg_extensions", "get_pg_host_stats", "get_pg_replication_slots", "get_pg_wraparound_risk", "get_pg_xmin_horizon"
     ]
   },
   activity: {
     reachReads: [
       "get_pg_blocking", "get_pg_column_stats", "get_pg_database_stats", "get_pg_database_trend",
-      "get_pg_deadlocks", "get_pg_disk_usage", "get_pg_instance_events", "get_pg_lock_stats", "get_pg_log_events", "get_pg_plan_capture_readiness",
+      "get_pg_cron_jobs", "get_pg_deadlocks", "get_pg_disk_usage", "get_pg_instance_events", "get_pg_lock_stats", "get_pg_log_events", "get_pg_plan_capture_readiness",
       "get_pg_plans", "get_pg_predicate_stats", "get_pg_query_duration_trend", "get_pg_sequence_capacity", "get_pg_top_queries"
     ]
   },
   vacuum: {
     reachReads: [
-      "get_pg_autovacuum_health", "get_pg_session_states", "get_pg_wraparound_risk", "get_pg_xmin_horizon"
+      "get_pg_autovacuum_health", "get_pg_session_states", "get_pg_wraparound_risk", "get_pg_wraparound_tables", "get_pg_xmin_horizon"
     ]
   },
   waits: {
@@ -139,7 +139,7 @@ export const POSTGRES_TAB_REACH = {
   },
   replication: {
     reachReads: [
-      "get_pg_replication_slots", "get_pg_replication_stats", "get_pg_subscriptions"
+      "get_pg_replication_slots", "get_pg_replication_stats", "get_pg_standby_stats", "get_pg_subscriptions"
     ]
   },
   storage: {

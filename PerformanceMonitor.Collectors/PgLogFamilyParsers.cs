@@ -13,9 +13,42 @@ using System.Text.RegularExpressions;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// The <c>error</c> family (#3601): any entry at WARNING or worse, whatever it says.
+/// The <c>corruption</c> family (#12130): an entry whose SQLSTATE is <c>XX001</c> (data_corrupted, "invalid page in block N of
+/// relation ...", a short read) or <c>XX002</c> (index_corrupted, "index ... contains unexpected zero page"). Each is the server's
+/// own report that a page or an index on disk is damaged, and any one is worth a page.
 ///
-/// <para><b>Severity is the whole recogniser, on purpose.</b> A SQL Server DBA's "check the error log"
+/// <para><b>The SQLSTATE is the whole recogniser</b>, the same judgment the <c>error</c> family takes from the severity label and for
+/// the same reason: <c>lc_messages</c> translates the text, never the code. Where the log carries no SQLSTATE (stderr without
+/// <c>%e</c> in <c>log_line_prefix</c> and not <c>log_error_verbosity = verbose</c>) nothing is classified here, and the message is
+/// deliberately NOT matched by its English wording: those entries stay in the <c>error</c> family. csvlog and jsonlog always carry it.</para>
+///
+/// <para><b>First in the registration order, ahead of <see cref="PgErrorEventParser"/>.</b> A corruption error is an ERROR (or a
+/// WARNING under <c>zero_damaged_pages</c>), which the error family would claim on severity. An event is stored once, so a
+/// corruption entry is a <c>corruption</c> row and not an <c>error</c> row, and a reader asks for that family by name.</para>
+/// </summary>
+public sealed class PgCorruptionEventParser : IPgLogFamilyParser
+{
+    public string Family => PgLogFamilies.Corruption;
+
+    public bool TryParse(in PgLogEntry entry, out PgLogEvent logEvent)
+    {
+        if (!string.Equals(entry.SqlState, "XX001", StringComparison.Ordinal)
+            && !string.Equals(entry.SqlState, "XX002", StringComparison.Ordinal))
+        {
+            logEvent = default;
+            return false;
+        }
+
+        logEvent = PgLogEvent.From(entry, Family);
+        return true;
+    }
+}
+
+/// <summary>
+/// The <c>error</c> family (#3601): any entry at WARNING or worse, whatever it says, plus the postmaster's LOG-level
+/// <c>could not fork</c> line (#12187), the one entry kept below WARNING.
+///
+/// <para><b>Severity is the recogniser, on purpose, bar the one #12187 line.</b> A SQL Server DBA's "check the error log"
 /// means "show me everything the engine thought was wrong", and PostgreSQL's severity label is exactly
 /// that judgment, made by the server. Classifying on message text instead would enumerate error shapes
 /// and miss the one that mattered. The cost is that a deadlock's <c>ERROR:  deadlock detected</c> lands
@@ -41,7 +74,12 @@ public sealed class PgErrorEventParser : IPgLogFamilyParser
 
     public bool TryParse(in PgLogEntry entry, out PgLogEvent logEvent)
     {
-        if (PgLogEntry.RankOf(entry.Severity) < PgLogEntry.RankOf("WARNING"))
+        /* #12187: the postmaster writes a failed fork() at LOG, under WARNING, so severity alone would drop it. It is the one LOG
+           shape this family keeps: a server that cannot start a backend is refusing every new connection, and the OS process limit
+           is the only thing that names why. Matched on the English text (the line carries no SQLSTATE: LOG is 00000). */
+        if (PgLogEntry.RankOf(entry.Severity) < PgLogEntry.RankOf("WARNING")
+            && !(string.Equals(entry.Severity, "LOG", StringComparison.Ordinal)
+                 && entry.Message.StartsWith("could not fork", StringComparison.Ordinal)))
         {
             logEvent = default;
             return false;

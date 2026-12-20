@@ -110,11 +110,13 @@ This page lists every Darling MCP tool and the store objects that its SQL uses. 
 | `get_pg_buffer_usage` | `collect.pg_buffer_usage` |
 | `get_pg_column_stats` | `collect.pg_column_stats`<br>`collect.pg_table_bloat_stats`<br>`collect.collection_log` |
 | `get_pg_cpu_utilization` | `collect.pg_cpu_utilization` |
+| `get_pg_cron_jobs` | `collect.pg_cron_job_runs`<br>`collect.pg_extension_availability`<br>`collect.collection_log` |
 | `get_pg_database_stats` | `collect.pg_database_stats` |
 | `get_pg_database_trend` | `collect.pg_database_stats` |
 | `get_pg_deadlock_detail` | `collect.pg_deadlocks` |
 | `get_pg_deadlocks` | `collect.pg_deadlocks` |
 | `get_pg_disk_usage` | `collect.pg_disk_usage`<br>`collect.collection_log` |
+| `get_pg_autovacuum_workers` | `collect.pg_autovacuum_workers`<br>`collect.collection_log` |
 | `get_pg_extensions` | `collect.pg_extension_availability` |
 | `get_pg_index_bloat` | `collect.pg_index_bloat`<br>`collect.collection_log` |
 | `get_pg_index_usage` | `collect.pg_index_usage_stats` |
@@ -134,15 +136,18 @@ This page lists every Darling MCP tool and the store objects that its SQL uses. 
 | `get_pg_subscriptions` | `collect.pg_subscription_stats`<br>`collect.collection_log` |
 | `get_pg_index_gaps` | `collect.pg_index_gaps`<br>`collect.pg_index_usage_stats`<br>`collect.collection_log` |
 | `get_pg_sequence_capacity` | `collect.pg_sequence_capacity`<br>`collect.collection_log` |
+| `get_pg_host_stats` | `collect.pg_host_stats`<br>`collect.collection_log` |
 | `get_pg_server_config` | `collect.pg_server_config` |
 | `get_pg_server_config_changes` | `collect.pg_server_config`<br>`collect.darling_schema_version` |
 | `get_pg_session_states` | `collect.pg_session_states`<br>`collect.collection_log` |
+| `get_pg_standby_stats` | `collect.pg_standby_stats`<br>`collect.collection_log` |
 | `get_pg_table_bloat` | `collect.pg_table_bloat_stats` |
 | `get_pg_top_queries` | `collect.pg_statement_stats`<br>`collect.pg_statement_text`<br>`collect.pg_server_config`<br>`collect.collection_log`<br>`collect.v_collection_log` |
 | `get_pg_wait_sampling` | `collect.pg_wait_sampling`<br>`collect.collector_state` |
 | `get_pg_wait_stats` | `collect.pg_wait_stats` |
 | `get_pg_wait_trend` | `collect.pg_wait_sampling`<br>`collect.pg_wait_stats`<br>`collect.collector_state` |
 | `get_pg_wraparound_risk` | `collect.pg_wraparound_stats` |
+| `get_pg_wraparound_tables` | `collect.pg_wraparound_tables`<br>`collect.collection_log` |
 | `get_pg_write_stats` | `collect.pg_write_stats` |
 | `get_pg_xmin_horizon` | `collect.pg_xmin_horizon`<br>`collect.collection_log` |
 | `get_plan_cache_bloat` | `collect.plan_cache_stats` (through the view `collect.v_plan_cache_stats`) |

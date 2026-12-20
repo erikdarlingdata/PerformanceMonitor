@@ -777,6 +777,16 @@ public sealed partial class DarlingCollectorRunner
                 databases = AzureSweepScope.WithoutSeparatelyMonitored(databases, SeparatelyMonitoredDatabasesFor(server));
             }
 
+            /* #12103: a collector whose extension lives in one database (pg_cron) sweeps that database and no other. The others were
+               each connected to every run only to answer "not created here", which counted as a failed database and wrote a partial-failure
+               note on every healthy run. The listed count stays as the server gave it, so a cron database the scope or an exclusion left out
+               reads as an empty sweep with no note rather than as "every database is excluded". */
+            if (definition.SingleDatabaseSetting is { } singleDatabaseSetting && server.Target.Engine == CollectorTargetEngine.PostgreSql)
+            {
+                databases = NarrowToSettingDatabase(
+                    databases, await ReadPostgresSettingAsync(server, singleDatabaseSetting, cancellationToken));
+            }
+
             /* #4961: a list with nothing left to read used to record SUCCESS, 0 rows and no note, which reads as
                "nothing ran". The note names why nothing was read (every user database monitored as its own server,
                or every database excluded). The status stays SUCCESS: nothing failed. It is held here and merged
@@ -1252,7 +1262,8 @@ public sealed partial class DarlingCollectorRunner
 
                     /* Flush this database before reading the next — peak memory is one database's rows. */
                     long dbStorageMs = 0;
-                    if (batch.Count > 0)
+                    /* #12116: an empty pg_cron read is a job list with no job in it, which the change gate stores as an empty snapshot. */
+                    if (batch.Count > 0 || StoresEmptyBatch(definition))
                     {
                         var storageSlice = Stopwatch.StartNew();
                         PerDatabaseWriteFaultForTests?.Invoke(databaseName);
@@ -1493,6 +1504,8 @@ public sealed partial class DarlingCollectorRunner
                     /* #6312: a connection failure outranks the others, so an outage (a firewall rule, a paused database)
                        is not reported as the missing XE session some other database answered first. */
                     firstFailure = AzureSweepScope.PreferConnectionFailure(firstFailure, ex, DarlingXeSessions.ErrorNumbersOf);
+                    /* #12103: and a statement that was sent outranks the "extension not created in this database" answer of a database that was never queried. */
+                    firstFailure = PreferSentStatementFailure(firstFailure, ex);
 
                     /* #2111: the yield-to-live stamp + adaptive-shrink count for the Azure SQL DB
                        arm — query_store reaches THIS per-database loop there, not the enumeration
@@ -2381,6 +2394,9 @@ public sealed partial class DarlingCollectorRunner
                    how long the connection has been open, rather than folded into the connect-time facts on
                    CollectorTargetInfo that live for the connection's whole life. */
                 await ResolvePgReadBinaryFileGrantAsync(
+                    context, definition.Name, targetConnection, server, cancellationToken);
+                /* #12106: pg_write_stats stores the timeline id only when pg_control_checkpoint() is executable. */
+                await ResolvePgControlCheckpointGrantAsync(
                     context, definition.Name, targetConnection, server, cancellationToken);
                 /* #12075: pg_log_events also reads the target's log_error_verbosity, after the format probe above. */
                 await ResolvePgLogErrorVerbosityAsync(

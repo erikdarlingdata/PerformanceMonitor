@@ -8,6 +8,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Logging;
@@ -4349,8 +4350,22 @@ END $$;";
         new Migration(PgSubscriptionStatsTable.Version, "pg-subscription-stats", PgSubscriptionStatsTable.MigrationSql),
         /* V373 (#12096, #12097): collect.pg_disk_usage, a new empty plain table with its (server, time) index. Nothing is scanned and no existing table is altered. An older build never reads or writes it, so a rollback reads nothing differently. */
         new Migration(PgDiskUsageTable.Version, "pg-disk-usage", PgDiskUsageTable.MigrationSql),
+        /* V374 (#12103): collect.pg_cron_job_runs, a new empty plain table with its (server, time) index. Nothing is scanned and no existing table is altered. An older build never reads or writes it, so a rollback reads nothing differently. */
+        new Migration(PgCronJobRunsTable.Version, "pg-cron-job-runs", PgCronJobRunsTable.MigrationSql),
+        /* V375 (#12099): collect.pg_standby_stats, a new empty table with its (server, time) index. Nothing is scanned and no existing table is altered. An older build never reads or writes it, so a rollback reads nothing differently. */
+        new Migration(PgStandbyStatsTable.Version, "pg-standby-stats", PgStandbyStatsTable.MigrationSql),
+        /* V376 (#12100): collect.pg_host_stats, a new empty plain table with its (server, time) index. Nothing is scanned and no existing table is altered. An older build never reads or writes it, so a rollback reads nothing differently. */
+        new Migration(PgHostStatsTable.Version, "pg-host-stats", PgHostStatsTable.MigrationSql),
+        /* V377 (#12106): collect.pg_write_stats.timeline_id and in_recovery, two nullable columns with no default and no backfill, a catalog change only. An older build writes its own column list and leaves them NULL, so a rollback reads nothing differently. */
+        new Migration(PgWriteStatsTimeline.Version, "pg-write-stats-timeline", PgWriteStatsTimeline.MigrationSql),
+        /* V378 (#12133): collect.pg_wraparound_tables, a new empty plain table with its (server, time) index. Nothing is scanned and no existing table is altered. An older build never reads or writes it, so a rollback reads nothing differently. */
+        new Migration(PgWraparoundTablesTable.Version, "pg-wraparound-tables", PgWraparoundTablesTable.MigrationSql),
+        /* V379 (#12132): collect.pg_autovacuum_workers, a new empty plain table with its (server, time) index. Nothing is scanned and no existing table is altered. An older build never reads or writes it, so a rollback reads nothing differently. */
+        new Migration(PgAutovacuumWorkersTable.Version, "pg-autovacuum-workers", PgAutovacuumWorkersTable.MigrationSql),
         /* V380 (#12137): collect.pg_index_gaps, a new empty plain table with its (server, time) index. Nothing is scanned and no existing table is altered. An older build never reads or writes it, so a rollback reads nothing differently. */
         new Migration(PgIndexGapsTable.Version, "pg-index-gaps", PgIndexGapsTable.MigrationSql),
+        /* V385 (#12180): collect.darling_store_versions(), the applied rung ids for the Viewer's connect gate. The first rung of the order-free ladder: ids above V375 are unique, ascend in this list and may leave gaps (V377 to V384 belong to open rung PRs). Nothing is scanned and no table is altered. */
+        new Migration(PgStoreVersionsFunction.Version, "store-versions-function", PgStoreVersionsFunction.MigrationSql),
     };
 
     /// <summary>
@@ -9505,7 +9520,9 @@ CREATE TABLE IF NOT EXISTS collect.pg_write_stats (
     wal_write_time_ms double precision,
     wal_sync_time_ms double precision,
     wal_stats_reset timestamp,
-    postmaster_start_time timestamp
+    postmaster_start_time timestamp,
+    timeline_id integer,
+    in_recovery boolean
 );
 
 CREATE INDEX IF NOT EXISTS idx_pg_write_stats_time
@@ -12218,10 +12235,13 @@ CREATE TABLE IF NOT EXISTS darling_schema_version (
         /* Budget spent. Whether that is fatal depends entirely on whether this call had anything to do,
            which the stamp table answers — see MigrationLockWaitTimeoutSeconds for why a stamp of N proves
            every rung up to N committed, and so why reading it here is not a guess. */
-        var storeVersion = await ReadStampedSchemaVersionAsync(connection, cancellationToken);
+        var stampedVersions = await ReadStampedVersionsAsync(connection, cancellationToken);
+        var storeVersion = stampedVersions.Count == 0 ? 0 : stampedVersions.Max();
         var totalWaited = (long)waited.Elapsed.TotalSeconds;
 
-        if (storeVersion >= StorageVersion.SchemaVersion)
+        /* #12180: "nothing to apply" is the set check the applier itself makes, so the two cannot disagree. A store at this build's top id that lacks a
+           lower rung a later merge added is behind, whatever its maximum says. */
+        if (PendingRungs(Scripts, stampedVersions).Count == 0)
         {
             logger?.LogWarning(
                 "Gave up on the migration advisory lock after {Elapsed}s ({Attempts} attempts), but this " +
@@ -12232,7 +12252,7 @@ CREATE TABLE IF NOT EXISTS darling_schema_version (
                 "JOIN pg_stat_activity a USING (pid) WHERE l.locktype = 'advisory';",
                 totalWaited, attempts, storeVersion, StorageVersion.SchemaVersion);
             /* #5773: this path skips MigrateLockedAsync, so it makes the newer-store check itself. */
-            WarnIfStoreNewerThanBuild(logger, storeVersion, Scripts[^1].Version);
+            WarnIfStoreNewerThanBuild(logger, stampedVersions, Scripts);
             return false;
         }
 
@@ -12268,7 +12288,7 @@ CREATE TABLE IF NOT EXISTS darling_schema_version (
     internal static long MigrationLockKeyForTests => MigrationLockKey;
 
     /// <summary>
-    /// The store's highest applied schema version, or 0 when the stamp table does not exist yet. Read on
+    /// The rung ids the store has stamped, empty when the stamp table does not exist yet. Read on
     /// the lock-wait expiry path only, so the extra round trips cost nothing that matters.
     ///
     /// <para>All three statements are static text. The <c>SET search_path</c> is the same one
@@ -12276,9 +12296,9 @@ CREATE TABLE IF NOT EXISTS darling_schema_version (
     /// exist yet, and it is what lets the bare name resolve either spelling, since the stamp table lives in
     /// <c>public</c> before V8 and in <c>collect</c> after it. <c>to_regclass</c> then answers "does it
     /// exist" with NULL instead of an error, so a fresh store whose holder has not committed V1 yet is an
-    /// ordinary 0 rather than a failed statement used as control flow.</para>
+    /// ordinary empty set rather than a failed statement used as control flow.</para>
     /// </summary>
-    private static async Task<int> ReadStampedSchemaVersionAsync(
+    private static async Task<HashSet<int>> ReadStampedVersionsAsync(
         NpgsqlConnection connection, CancellationToken cancellationToken)
     {
         using (var setPath = new NpgsqlCommand("SET search_path = " + PgSchemaGenerator.SearchPath, connection) { CommandTimeout = MigrationCommandTimeoutSeconds })
@@ -12286,16 +12306,76 @@ CREATE TABLE IF NOT EXISTS darling_schema_version (
             await setPath.ExecuteNonQueryAsync(cancellationToken);
         }
 
+        var stamped = new HashSet<int>();
         using (var probe = new NpgsqlCommand("SELECT to_regclass('darling_schema_version') IS NOT NULL", connection) { CommandTimeout = MigrationCommandTimeoutSeconds })
         {
             if (await probe.ExecuteScalarAsync(cancellationToken) is not true)
             {
-                return 0;
+                return stamped;
             }
         }
 
-        using var read = new NpgsqlCommand("SELECT COALESCE(MAX(version), 0) FROM darling_schema_version", connection) { CommandTimeout = MigrationCommandTimeoutSeconds };
-        return Convert.ToInt32(await read.ExecuteScalarAsync(cancellationToken), System.Globalization.CultureInfo.InvariantCulture);
+        using var read = new NpgsqlCommand("SELECT version FROM darling_schema_version", connection) { CommandTimeout = MigrationCommandTimeoutSeconds };
+        using var reader = await read.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            stamped.Add(reader.GetInt32(0));
+        }
+
+        return stamped;
+    }
+
+    /// <summary>
+    /// #12180: the highest rung id whose rungs keep the dense, in-order rule. V1 to this id apply, and are checked, by <c>MAX(version)</c> exactly as before,
+    /// because they are dense and every store that holds a higher id ran all of them first. A rung above it is a unique id that can land in any order,
+    /// so the applier, the newer-store and behind-build checks, the role checks, the diagnostics bundle and the Viewer gate all work from the SET of stamped ids.
+    /// A check against a fixed version at or below this id (<c>MAX(version) >= 138</c> and the like) stays as it is: every store that holds a newer id has run
+    /// all of V1 to this id. A check against a version above it must test that the id is stamped, because a maximum at or above it no longer says it ran.
+    /// </summary>
+    public const int DenseLadderTop = 375;
+
+    /// <summary>
+    /// #12180: whether the applier runs the rung. At or below <see cref="DenseLadderTop"/> a rung runs when it is above the store's highest stamp, as it always did,
+    /// so a legacy store with a hole below its highest stamp never re-runs an old rung. Above it a rung runs when the store has no stamp for its id.
+    /// </summary>
+    internal static bool IsPending(int version, int highestStamped, IReadOnlySet<int> stamped)
+        => version <= DenseLadderTop ? version > highestStamped : !stamped.Contains(version);
+
+    /// <summary>
+    /// #12180: the highest version the store has reached with every rung below it applied, for the checks that compare a store with a fixed version (the Viewer's connect gate
+    /// and its <c>version &gt;= N</c> reads). With nothing pending it is the highest stamped id. With a rung of this build's ladder missing it is the id just below the lowest
+    /// missing one, which is under this build's top, so a store behind this build never passes a gate that wants the build's top.
+    /// </summary>
+    public static int EffectiveStoreVersion(IReadOnlyCollection<int> stamped) => EffectiveStoreVersion(Scripts, stamped);
+
+    internal static int EffectiveStoreVersion(IReadOnlyList<Migration> ladder, IReadOnlyCollection<int> stamped)
+    {
+        var set = stamped as IReadOnlySet<int> ?? new HashSet<int>(stamped);
+        var pending = PendingRungs(ladder, set);
+        if (pending.Count > 0)
+        {
+            return pending.Min(migration => migration.Version) - 1;
+        }
+
+        return set.Count == 0 ? 0 : set.Max();
+    }
+
+    /// <summary>#12180: the ids of this build's rungs the store lacks, in ladder order. The "store behind this build" set, for the diagnostics bundle and the Viewer.</summary>
+    public static IReadOnlyList<int> MissingRungIds(IReadOnlyCollection<int> stamped)
+        => PendingRungs(Scripts, stamped as IReadOnlySet<int> ?? new HashSet<int>(stamped)).Select(migration => migration.Version).ToList();
+
+    /// <summary>#12180: the stamped ids this build's ladder lacks, ascending. The "store newer than this build" set.</summary>
+    public static IReadOnlyList<int> UnknownRungIds(IReadOnlyCollection<int> stamped, IReadOnlyList<Migration>? buildLadder = null)
+    {
+        var known = new HashSet<int>((buildLadder ?? Scripts).Select(migration => migration.Version));
+        return stamped.Where(version => !known.Contains(version)).Distinct().OrderBy(version => version).ToList();
+    }
+
+    /// <summary>#12180: the rungs of <paramref name="ladder"/> the store lacks, in ladder order. What the applier runs, and what "behind this build" means.</summary>
+    internal static IReadOnlyList<Migration> PendingRungs(IReadOnlyList<Migration> ladder, IReadOnlySet<int> stamped)
+    {
+        var highest = stamped.Count == 0 ? 0 : stamped.Max();
+        return ladder.Where(migration => IsPending(migration.Version, highest, stamped)).ToList();
     }
 
     /// <summary>
@@ -12305,32 +12385,43 @@ CREATE TABLE IF NOT EXISTS darling_schema_version (
     internal const string RollbackReadmeSection = "\"Rolling back to an older build\" in docs/darling/admin.md";
 
     /// <summary>
-    /// #5773: logs ONE warning when the store's stamped version is above the highest rung this build knows, and
-    /// returns whether it did. A newer build migrated this store and this one was started against it, which is the
-    /// documented rollback (upgrade-darling.ps1 restores the install files, not the store). Rungs are additive, so
-    /// this build keeps starting; refusing would break that rollback. But an older build can read some newer data
+    /// #5773, #12180: logs ONE warning when the store has stamped a rung id this build's ladder lacks, and returns whether it did. A newer build migrated
+    /// this store and this one was started against it, which is the documented rollback (upgrade-darling.ps1 restores the install files, not the store).
+    /// Rungs are additive, so this build keeps starting, because refusing would break that rollback. But an older build can read some newer data
     /// differently, and without this line nothing tells the operator. The README section lists each case.
-    /// The seam the startup check goes through: <see cref="MigrateAsync(NpgsqlConnection, ILogger, CancellationToken)"/>
-    /// passes the version it read and <c>Scripts[^1].Version</c>, and tests plant any pair without a store.
+    /// The check is by id and not by maximum, because from V376 on rungs land in any order: a store can hold an id above this build's top and lack one below it.
+    /// The seam the startup check goes through: <see cref="MigrateLockedAsync"/> passes the ids it read and <see cref="Scripts"/>, and tests plant any pair without a store.
     /// </summary>
-    internal static bool WarnIfStoreNewerThanBuild(ILogger? logger, int storeVersion, int buildVersion)
+    internal static bool WarnIfStoreNewerThanBuild(ILogger? logger, IReadOnlyCollection<int> storeVersions, IReadOnlyList<Migration> buildLadder)
     {
-        if (storeVersion <= buildVersion)
+        var unknown = UnknownRungIds(storeVersions, buildLadder);
+        if (unknown.Count == 0)
         {
             return false;
         }
 
-        var unknownRungs = storeVersion == buildVersion + 1
-            ? "V" + storeVersion.ToString(System.Globalization.CultureInfo.InvariantCulture) + " is"
-            : "V" + (buildVersion + 1).ToString(System.Globalization.CultureInfo.InvariantCulture)
-                + "-V" + storeVersion.ToString(System.Globalization.CultureInfo.InvariantCulture) + " are";
+        var parts = new List<string>();
+        for (var i = 0; i < unknown.Count;)
+        {
+            var j = i;
+            while (j + 1 < unknown.Count && unknown[j + 1] == unknown[j] + 1)
+            {
+                j++;
+            }
+
+            var first = "V" + unknown[i].ToString(System.Globalization.CultureInfo.InvariantCulture);
+            parts.Add(j == i ? first : first + "-V" + unknown[j].ToString(System.Globalization.CultureInfo.InvariantCulture));
+            i = j + 1;
+        }
+
+        var unknownRungs = string.Join(", ", parts) + (unknown.Count == 1 ? " is" : " are");
 
         logger?.LogWarning(
             "The store is at V{StoreVersion}; this build knows up to V{BuildVersion}, so {UnknownRungs} unknown to it. " +
             "A newer build migrated this store. This build keeps running against it, because migrations only add, " +
             "but it can read some of the data those rungs added differently. See {ReadmeSection} for what each rung " +
             "changes for an older build, and what to do before rolling back.",
-            storeVersion, buildVersion, unknownRungs, RollbackReadmeSection);
+            storeVersions.Max(), buildLadder.Max(migration => migration.Version), unknownRungs, RollbackReadmeSection);
         return true;
     }
 
@@ -12347,7 +12438,7 @@ CREATE TABLE IF NOT EXISTS darling_schema_version (
         => MigrateLockedAsync(connection, logger, ladder, defaultCommandTimeoutSeconds, observer, cancellationToken);
 
     /// <summary>
-    /// Applies every rung of <paramref name="ladder"/> above the store's stamped version, each in its own transaction
+    /// Applies every rung of <paramref name="ladder"/> the store lacks (<see cref="IsPending"/>), in ladder order, each in its own transaction
     /// with its stamp. A rung's SQL runs as one command under <see cref="RungCommandTimeoutSeconds"/>: its declared
     /// bound when it has one, <paramref name="defaultCommandTimeoutSeconds"/> otherwise. <see cref="MigrateAsync(NpgsqlConnection, ILogger, CancellationToken)"/>
     /// passes <see cref="Scripts"/> and <see cref="MigrationCommandTimeoutSeconds"/>.
@@ -12373,15 +12464,23 @@ CREATE TABLE IF NOT EXISTS darling_schema_version (
             await createVersionTable.ExecuteNonQueryAsync(cancellationToken);
         }
 
-        int currentVersion;
-        using (var readVersion = new NpgsqlCommand("SELECT COALESCE(MAX(version), 0) FROM darling_schema_version", connection) { CommandTimeout = MigrationCommandTimeoutSeconds })
+        /* #12180: the set of stamped rung ids, not only its maximum. From V376 on a rung id is a unique id and rungs land in any order, so the
+           maximum no longer says which rungs ran. */
+        var stamped = new HashSet<int>();
+        using (var readVersions = new NpgsqlCommand("SELECT version FROM darling_schema_version", connection) { CommandTimeout = MigrationCommandTimeoutSeconds })
+        using (var versionReader = await readVersions.ExecuteReaderAsync(cancellationToken))
         {
-            currentVersion = Convert.ToInt32(await readVersion.ExecuteScalarAsync(cancellationToken), System.Globalization.CultureInfo.InvariantCulture);
+            while (await versionReader.ReadAsync(cancellationToken))
+            {
+                stamped.Add(versionReader.GetInt32(0));
+            }
         }
 
-        /* #5773: a store above this build's top rung was migrated by a newer build. Warn and carry on: the loop below
-           applies nothing, since every rung this build has is at or below the stamp. */
-        WarnIfStoreNewerThanBuild(logger, currentVersion, Scripts[^1].Version);
+        var currentVersion = stamped.Count == 0 ? 0 : stamped.Max();
+
+        /* #5773, #12180: a store holding a rung id this build's ladder lacks was migrated by a newer build. Warn and carry on: the loop below
+           applies only the rungs the store lacks. */
+        WarnIfStoreNewerThanBuild(logger, stamped, Scripts);
 
         observer?.LadderStarted(currentVersion);
 
@@ -12391,7 +12490,7 @@ CREATE TABLE IF NOT EXISTS darling_schema_version (
         var applied = 0;
         foreach (var migration in ladder)
         {
-            if (migration.Version <= currentVersion)
+            if (!IsPending(migration.Version, currentVersion, stamped))
             {
                 continue;
             }

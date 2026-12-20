@@ -51,6 +51,7 @@ public sealed class PgLogEventClassifier
     /// </summary>
     public static IReadOnlyList<IPgLogFamilyParser> DefaultParsers { get; } = new IPgLogFamilyParser[]
     {
+        new PgCorruptionEventParser(),
         new PgErrorEventParser(),
         new PgConnectionEventParser(),
         new PgLockWaitEventParser(),

@@ -74,7 +74,9 @@ public static partial class PgTargetScorer
             or PgTargetFactKeys.AnomalyBadActorShare
             /* #3691 lane 38: the database-growth anomaly is a peak-vs-own-baseline z-score on one series (the instance
                total's growth in bytes per day per collection) — registered by shape with the family that fills it. */
-            or PgTargetFactKeys.AnomalyDatabaseGrowth;
+            or PgTargetFactKeys.AnomalyDatabaseGrowth
+            /* #12132: the autovacuum worker busy share is a peak-and-mean z-score on one series (share of worker slots busy per readable sample). */
+            or PgTargetFactKeys.MaintenanceShapeShift;
 
     /// <summary>The PostgreSQL ratio-vs-own-baseline families — <see cref="ScoreRatioAnomaly"/> grades these.</summary>
     public static bool IsPgRatioAnomalyKey(string? key) =>

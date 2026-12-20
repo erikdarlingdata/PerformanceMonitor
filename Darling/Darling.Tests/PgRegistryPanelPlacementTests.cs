@@ -218,7 +218,7 @@ public sealed class PgRegistryPanelPlacementTests
            is named here rather than silently skipped, and it leaves this list in the same PR as its
            LoadPg…Async loader. Do not let a second collector join it: a series landing ahead of its screen is
            a sequencing choice a PR states, not a category. */
-        var placedNotDrawn = new HashSet<string>(StringComparer.Ordinal) { "pg_database_size_stats" };
+        var placedNotDrawn = new HashSet<string>(StringComparer.Ordinal) { "pg_database_size_stats", "pg_standby_stats" /* #12099: served by get_pg_standby_stats, no WPF panel */ };
         Assert.All(placedNotDrawn, c => Assert.Contains(c, chain.Collectors));
 
         var unresolved = chain.Collectors

@@ -267,7 +267,7 @@ public sealed class GrantHourlyRollupLiveTests
         await using var reader = await command.ExecuteReaderAsync(ct);
         Assert.True(await reader.ReadAsync(ct));
         /* The probe's sentinels run in rung order, so this rung's is found by its distance from the newest: each rung added above it moves it one column in. */
-        return reader.GetBoolean(reader.FieldCount - 1 - (StorageVersion.SchemaVersion - RungVersion));
+        return reader.GetBoolean(reader.FieldCount - 1 - (LadderCounts.Above(RungVersion)));
     }
 
     /// <summary>A TimescaleDB store the ensure sweep has built every aggregate on, with the background workers stopped so only the test refreshes.</summary>

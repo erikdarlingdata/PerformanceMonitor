@@ -116,6 +116,38 @@ public static partial class PgTargetScorer
     /// </summary>
     public const int BacklogManyTables = 5;
 
+    /* ── PG_STALE_STATISTICS (#12135) ──
+       The analyze arm of the same pg_autovacuum_stats read. The persistence gate is BacklogPersistenceSamples
+       and the shared vocabulary (live_tuples, total_bytes, backlog_hours, trailing and in-window sample counts,
+       the autovacuum_disabled reloption) rides under the backlog key names, so one reader knows both facts. */
+
+    /// <summary>Metadata key: <c>n_mod_since_analyze</c> over the table's own analyze threshold in the newest
+    /// sample. A table with rows and no analyze recorded since the statistics counters began (no reset
+    /// in the window explains it, #12135) reads at least 1.0: autoanalyze has gone as long as the counters have
+    /// without reaching it, which is as bad as sitting on its trigger line.</summary>
+    public const string StaleStatsRatioKey = "stale_stats_ratio";
+    /// <summary>Metadata key: modifications since the last ANALYZE in the newest sample.</summary>
+    public const string StaleStatsModsKey = "mods_since_analyze";
+    /// <summary>Metadata key: the table's own analyze trigger line
+    /// (<c>autovacuum_analyze_threshold + autovacuum_analyze_scale_factor × reltuples</c>, reloptions honoured).</summary>
+    public const string StaleStatsThresholdKey = "analyze_threshold";
+    /// <summary>Metadata keys (#12154): the server's own <c>autovacuum_vacuum_threshold</c>, <c>autovacuum_analyze_threshold</c> and
+    /// <c>autovacuum_vacuum_insert_threshold</c> from the newest <c>pg_server_config</c> snapshot, the fixed base each trigger line
+    /// starts from. Absent when the snapshot holds no value: the advice then uses the engine default and names it as the default.</summary>
+    public const string AutovacuumVacuumBaseKey = "autovacuum_vacuum_threshold_setting";
+    public const string AutovacuumAnalyzeBaseKey = "autovacuum_analyze_threshold_setting";
+    public const string AutovacuumInsertBaseKey = "autovacuum_vacuum_insert_threshold_setting";
+    /// <summary>Metadata key: modifications past the trigger line, floored at 0. The rank the read orders by.</summary>
+    public const string StaleStatsExcessKey = "mods_past_threshold";
+    /// <summary>Metadata key: 1 when the table holds rows and has no <c>last_analyze</c> and no <c>last_autoanalyze</c>.</summary>
+    public const string StaleStatsNeverAnalyzedKey = "never_analyzed";
+    /// <summary>Metadata key: how many tables met the gate (the fact names the worst and the top three in
+    /// <see cref="Fact.Ranked"/>).</summary>
+    public const string StaleStatsTablesKey = "stale_tables";
+    /// <summary>Metadata key: hours from the table's latest ANALYZE (manual or auto) to the window end. Absent
+    /// when it was never analyzed.</summary>
+    public const string StaleStatsHoursSinceAnalyzeKey = "hours_since_last_analyze";
+
     /* ── CONFIG_PG_AUTOVACUUM_DISABLED (#3691 step 22, design §3.1) ── */
 
     /// <summary>
@@ -278,8 +310,32 @@ public static partial class PgTargetScorer
            this arm (not lane 2's ScoreConfigFact) grades it; the per-table reloption is read from
            pg_autovacuum_stats, not pg_settings. */
         PgTargetFactKeys.ConfigAutovacuumDisabled => ScoreAutovacuumDisabled(fact),
+        PgTargetFactKeys.StaleStatistics => ScoreStaleStatistics(fact),
+        PgTargetFactKeys.AutovacuumWorkersSaturated => ScoreWorkersSaturated(fact),
+        PgTargetFactKeys.AutovacuumLongRun => ScoreAutovacuumLongRun(fact),
         _ => 0.0,
     };
+
+    /// <summary>
+    /// <c>PG_STALE_STATISTICS</c> (#12135): the same ramp as the dead-tuple backlog, on the ratio of
+    /// modifications since the last ANALYZE to the table's own analyze line. 1.0 is the engine's trigger
+    /// (past it and not cleared for <see cref="BacklogPersistenceSamples"/> samples means autoanalyze has not
+    /// reached the table), 0.5 at the line. The ten-times critical multiple is borrowed from the backlog's
+    /// measurement and NOT measured for statistics, so the fact does not carry <c>threshold_lineage</c>.
+    /// </summary>
+    private static double ScoreStaleStatistics(Fact fact)
+    {
+        if (fact.Metadata.GetValueOrDefault(BacklogTrailingSamplesKey) < BacklogPersistenceSamples)
+            return 0.0;
+
+        var ratio = fact.Metadata.GetValueOrDefault(StaleStatsRatioKey, fact.Value);
+        if (ratio < 1.0)
+            return 0.0;
+
+        /* unmeasured: the critical multiple is the backlog's (BacklogCriticalRatio); calibrate against
+           pg_autovacuum_stats mods_since_analyze before the next release. */
+        return FactScorer.ApplyThresholdFormula(ratio, 1.0, BacklogCriticalRatio);
+    }
 
     /// <summary>
     /// <c>CONFIG_PG_AUTOVACUUM_DISABLED</c>: flat at <see cref="AutovacuumDisabledBaseSeverity"/> once the
@@ -461,6 +517,96 @@ public static partial class PgTargetScorer
         return FactScorer.ApplyThresholdFormula(floorAge, PostgresOutagePredictorThresholds.XminAgeWarningThreshold, freezeMaxAge);
     }
 
+    /* ── PG_AUTOVACUUM_WORKERS_SATURATED, PG_AUTOVACUUM_LONG_RUN (#12132) ── */
+
+    /// <summary>Consecutive readable per-minute samples with every worker slot busy before the saturation is a finding and not one
+    /// busy minute. unmeasured: chosen, not measured. Ten samples is ten minutes at the default cadence, ten naptimes of the launcher.
+    /// The collector binds it into the read and the scorer re-checks it, so a hand-built fact under the gate scores 0.</summary>
+    public const int SaturationMinSamples = 10;
+
+    /// <summary>Boost when the worker busy-share anomaly fired in the window (#12132): the saturation is also unusual for this hour of the
+    /// week. unmeasured: chosen, not measured (threshold_lineage 0); calibrate against co-fire rates before the next release.</summary>
+    public const double WorkersShapeShiftCoFireBoost = 0.2;
+
+    /// <summary>Saturation grades 0.5 at this many minutes of one unbroken run. unmeasured: chosen, not measured (threshold_lineage = 0).</summary>
+    public const double SaturationConcerningMinutes = 30.0;
+
+    /// <summary>Saturation grades 1.0 at this many minutes of one unbroken run. unmeasured: chosen, not measured (threshold_lineage = 0).</summary>
+    public const double SaturationCriticalMinutes = 240.0;
+
+    /// <summary>A worker still running on one relation grades 0.5 after this many hours. unmeasured: chosen, not measured (threshold_lineage = 0).
+    /// The collector binds it as the read's floor, so no worker under it is a fact.</summary>
+    public const double LongRunConcerningHours = 1.0;
+
+    /// <summary>A worker still running on one relation grades 1.0 after this many hours. unmeasured: chosen, not measured (threshold_lineage = 0).</summary>
+    public const double LongRunCriticalHours = 12.0;
+
+    public const string WorkersRunSamplesKey = "run_samples";
+    public const string WorkersRunMinutesKey = "run_minutes";
+    public const string WorkersRunOngoingKey = "run_ongoing";
+    public const string WorkersMinutesSinceRunKey = "minutes_since_run";
+    public const string WorkersSaturatedShareKey = "saturated_share";
+    public const string WorkersSaturatedSamplesKey = "saturated_samples";
+    public const string WorkersMeasuredSamplesKey = "measured_samples";
+    public const string WorkersUnreadableSamplesKey = "unreadable_samples";
+    public const string WorkersMaxWorkersKey = "max_workers";
+    public const string WorkersPeakWorkersKey = "peak_workers";
+    /// <summary>Metadata key, present only when the newest config snapshot had it: <c>autovacuum_max_workers</c> as the server runs it.</summary>
+    public const string WorkersConfigMaxWorkersKey = "config_max_workers";
+    /// <summary>Metadata key, present only when the snapshot had it: the cost limit autovacuum runs with (<c>autovacuum_vacuum_cost_limit</c>, or <c>vacuum_cost_limit</c> when that is -1).</summary>
+    public const string WorkersConfigCostLimitKey = "config_cost_limit";
+    /// <summary>Metadata key, present only when the snapshot had it: <c>autovacuum_vacuum_cost_delay</c> in milliseconds (-1 means it follows <c>vacuum_cost_delay</c>).</summary>
+    public const string WorkersConfigCostDelayMsKey = "config_cost_delay_ms";
+
+    public const string LongRunHoursKey = "run_hours";
+    public const string LongRunWraparoundKey = "to_prevent_wraparound";
+    public const string LongRunRunsOnRelationKey = "runs_on_relation";
+    public const string LongRunPhaseKey = "phase_code";
+    public const string LongRunProgressKey = "scanned_share";
+    public const string LongRunIndexPassesKey = "index_vacuum_count";
+    public const string LongRunPidKey = "pid";
+    public const string LongRunAnalyzeKey = "is_analyze";
+
+    /// <summary>The phases <c>pg_stat_progress_vacuum.phase</c> reports, in the order a vacuum walks them; the index + 1 is the code a fact carries (0 is none or unknown).</summary>
+    private static readonly string[] s_vacuumPhases =
+    [
+        "initializing", "scanning heap", "vacuuming indexes", "vacuuming heap", "cleaning up indexes", "truncating heap", "performing final cleanup",
+    ];
+
+    public static double PhaseCode(string? phase)
+    {
+        var at = phase is null ? -1 : Array.IndexOf(s_vacuumPhases, phase);
+        return at < 0 ? 0.0 : at + 1;
+    }
+
+    public static string PhaseName(double code) =>
+        code >= 1 && code <= s_vacuumPhases.Length ? s_vacuumPhases[(int)code - 1] : "an unknown phase";
+
+    /// <summary>
+    /// The longest unbroken run of every slot busy, graded on its span in minutes. Fewer than <see cref="SaturationMinSamples"/>
+    /// samples in the run scores 0: one busy minute is the pool working. The collector counts only readable samples, so an
+    /// unreadable stretch neither adds to a run nor reads as idle.
+    /// </summary>
+    private static double ScoreWorkersSaturated(Fact fact)
+    {
+        if (fact.Metadata.GetValueOrDefault(WorkersRunSamplesKey) < SaturationMinSamples)
+            return 0.0;
+
+        fact.Metadata["threshold_lineage"] = 0;
+        return FactScorer.ApplyThresholdFormula(fact.Metadata.GetValueOrDefault(WorkersRunMinutesKey, fact.Value), SaturationConcerningMinutes, SaturationCriticalMinutes);
+    }
+
+    /// <summary>One worker still running on one relation, graded on hours since its own transaction started.</summary>
+    private static double ScoreAutovacuumLongRun(Fact fact)
+    {
+        var hours = fact.Metadata.GetValueOrDefault(LongRunHoursKey, fact.Value);
+        if (hours < LongRunConcerningHours)
+            return 0.0;
+
+        fact.Metadata["threshold_lineage"] = 0;
+        return FactScorer.ApplyThresholdFormula(hours, LongRunConcerningHours, LongRunCriticalHours);
+    }
+
     /// <summary>
     /// Layer-2 amplifiers for the vacuum family. Every boost is a co-fire read from the fact set — the
     /// chain §3.3 describes, made numeric: a held horizon makes a backlog unremovable, a backlog queues the
@@ -479,6 +625,16 @@ public static partial class PgTargetScorer
         PgTargetFactKeys.WraparoundTrend => WraparoundTrendAmplifiers(),
         PgTargetFactKeys.XminHold => XminHoldAmplifiers(),
         PgTargetFactKeys.ConfigAutovacuumOff or PgTargetFactKeys.ConfigMaintWorkMem => VacuumConfigCoFireAmplifiers(),
+        PgTargetFactKeys.AutovacuumWorkersSaturated =>
+        [
+            new()
+            {
+                Description = "ANOMALY_PG_MAINTENANCE_SHAPE_SHIFT co-fired: the share of busy autovacuum workers this window is unusual against this hour of the week's own routine, so the saturation is a change and not the server's normal",
+                /* unmeasured: WorkersShapeShiftCoFireBoost (see the constant). */
+                Boost = WorkersShapeShiftCoFireBoost,
+                Predicate = facts => facts.TryGetValue(PgTargetFactKeys.MaintenanceShapeShift, out var anomaly) && anomaly.BaseSeverity > 0,
+            },
+        ],
         _ => [],
     };
 

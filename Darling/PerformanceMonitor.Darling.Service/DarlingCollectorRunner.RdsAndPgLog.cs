@@ -884,21 +884,24 @@ LIMIT 1";
 
     /// <summary>AWS was never asked: this host is not an RDS or Aurora endpoint.</summary>
     internal const string RdsClusterNotReachedNote =
-        "this target's host is not an RDS or Aurora endpoint, so the RDS cluster shape was not queried - this cycle did not look";
+        "this target's host is not an RDS or Aurora endpoint, so the RDS cluster shape was not queried - "
+        + CollectorHealthClassifier.DidNotLookNoteWords;
 
     /// <summary>CloudWatch answered and held no datapoint newer than the stored one.</summary>
     internal const string RdsMetricsEmptyNote = "no new CloudWatch signal datapoint this cycle";
 
     /// <summary>CloudWatch was never asked: this host is not an RDS or Aurora endpoint.</summary>
     internal const string RdsMetricsNotReachedNote =
-        "this target's host is not an RDS or Aurora endpoint, so CloudWatch was not queried - this cycle did not look";
+        "this target's host is not an RDS or Aurora endpoint, so CloudWatch was not queried - "
+        + CollectorHealthClassifier.DidNotLookNoteWords;
 
     /// <summary>DescribeEvents answered and held no event newer than the stored one.</summary>
     internal const string RdsEventsEmptyNote = "no new RDS events this cycle";
 
     /// <summary>DescribeEvents was never asked: this host is not an RDS or Aurora endpoint.</summary>
     internal const string RdsEventsNotReachedNote =
-        "this target's host is not an RDS or Aurora endpoint, so the RDS event API was not queried - this cycle did not look";
+        "this target's host is not an RDS or Aurora endpoint, so the RDS event API was not queried - "
+        + CollectorHealthClassifier.DidNotLookNoteWords;
 
     /* ── #3017: the notes an AWS-API ingest cycle leaves in collection_log ──────────────────────────────
        Six constants, in pairs, because the two members of each pair are the whole point: one says the
@@ -920,7 +923,7 @@ LIMIT 1";
     /// <summary>The plan log was never opened: this host is not an RDS or Aurora endpoint.</summary>
     internal const string RdsPlanLogNotReachedNote =
         "this target's host is not an RDS or Aurora endpoint, so no RDS log was requested and no plan "
-        + "capture was attempted - this cycle did not look";
+        + "capture was attempted - " + CollectorHealthClassifier.DidNotLookNoteWords;
 
     /// <summary>The deadlock log was read and held no new deadlock.</summary>
     internal const string RdsDeadlockLogEmptyNote = "no new deadlocks in the RDS log window";
@@ -928,7 +931,7 @@ LIMIT 1";
     /// <summary>The deadlock log was never opened: this host is not an RDS or Aurora endpoint.</summary>
     internal const string RdsDeadlockLogNotReachedNote =
         "this target's host is not an RDS or Aurora endpoint, so no RDS log was requested and no deadlock "
-        + "capture was attempted - this cycle did not look";
+        + "capture was attempted - " + CollectorHealthClassifier.DidNotLookNoteWords;
 
     /// <summary>The log was read and no line in it classified to a family (#3601).</summary>
     internal const string RdsLogEventsEmptyNote = "no new classifiable log events in the RDS log window";
@@ -936,7 +939,7 @@ LIMIT 1";
     /// <summary>The log was never opened: this host is not an RDS or Aurora endpoint.</summary>
     internal const string RdsLogEventsNotReachedNote =
         "this target's host is not an RDS or Aurora endpoint, so no RDS log was requested and no log-event "
-        + "capture was attempted - this cycle did not look";
+        + "capture was attempted - " + CollectorHealthClassifier.DidNotLookNoteWords;
 
     /// <summary>Performance Insights answered and had no new CPU sample.</summary>
     internal const string PiCpuEmptyNote = "no new Performance Insights CPU samples this cycle";
@@ -944,7 +947,7 @@ LIMIT 1";
     /// <summary>Performance Insights was never queried: this host is not an RDS or Aurora endpoint.</summary>
     internal const string PiCpuNotReachedNote =
         "this target's host is not an RDS or Aurora endpoint, so Performance Insights was not queried and "
-        + "no instance CPU was attempted - this cycle did not look";
+        + "no instance CPU was attempted - " + CollectorHealthClassifier.DidNotLookNoteWords;
 
     /// <summary>
     /// The <c>collection_log</c> note for one AWS-API ingest cycle (#3017) — the three-way rendering the
@@ -1042,6 +1045,25 @@ LIMIT 1";
     /// </summary>
     private static bool ReadsPgServerLogTail(string collectorName) =>
         collectorName is "pg_log_events" or "pg_deadlocks" or "pg_plan_capture";
+
+    /// <summary>
+    /// #12106: sets <see cref="CollectorContext.PgControlCheckpointGranted"/> for <c>pg_write_stats</c> on a PostgreSQL target from
+    /// <see cref="PgControlCheckpointCapability"/> (its own hourly cache), and leaves every other collector with no round trip. Aurora
+    /// is never asked, since the collector sends no timeline column there.
+    /// </summary>
+    internal static async ValueTask ResolvePgControlCheckpointGrantAsync(
+        CollectorContext context,
+        string collectorName,
+        DbConnection targetConnection,
+        ServerRuntime server,
+        CancellationToken cancellationToken)
+    {
+        if (server.Target.Engine == CollectorTargetEngine.PostgreSql && collectorName == "pg_write_stats" && !server.Target.IsAurora)
+        {
+            context.PgControlCheckpointGranted = await PgControlCheckpointCapability.IsGrantedAsync(
+                targetConnection, ReadBinaryFileCacheKey(server), cancellationToken);
+        }
+    }
 
     /// <summary>
     /// #4046 part 1c: sets <see cref="CollectorContext.PgReadBinaryFileGranted"/> for a PostgreSQL log-tail
@@ -1304,13 +1326,33 @@ AND p.proname::text OPERATOR(pg_catalog.=) '" + PgBufferUsageCollector.SummaryFu
             if (!schemas.ContainsKey(dependency.ExtensionName) && definition.ReadsPgExtension(dependency, context))
             {
                 throw new PostgresException(
-                    $"extension \"{dependency.ExtensionName}\" is not created in this database",
+                    $"extension \"{dependency.ExtensionName}\"{ExtensionNotCreatedTail}",
                     "ERROR", "ERROR", PostgresErrorCodes.UndefinedTable);
             }
         }
 
         return true;
     }
+
+    private const string ExtensionNotCreatedTail = " is not created in this database";
+
+    /// <summary>
+    /// #12103: whether <paramref name="ex"/> is the answer <see cref="ResolvePgExtensionSchemasAsync"/> raises for a database that does not have a declared extension
+    /// created, as opposed to a failure of a statement that was sent. A per-database collector for an extension created in one database (pg_cron) raises it for every
+    /// other database.
+    /// </summary>
+    internal static bool IsExtensionNotCreatedHere(Exception? ex) =>
+        ex is PostgresException { SqlState: PostgresErrorCodes.UndefinedTable } pg
+        && pg.MessageText.StartsWith("extension \"", StringComparison.Ordinal)
+        && pg.MessageText.EndsWith(ExtensionNotCreatedTail, StringComparison.Ordinal);
+
+    /// <summary>
+    /// #12103: the failure a per-database sweep keeps to classify when every database failed. The "extension is not created here" answer of the databases that do not
+    /// have pg_cron must not outrank the failure of the one that has it: with the keep-the-first rule, a refused read in the cron database (42501, which records PERMISSIONS
+    /// and names the grants) was recorded as EXTENSION_MISSING whenever any other database was enumerated before it.
+    /// </summary>
+    internal static Exception PreferSentStatementFailure(Exception kept, Exception candidate) =>
+        IsExtensionNotCreatedHere(kept) && !IsExtensionNotCreatedHere(candidate) ? candidate : kept;
 
     /// <summary>
     /// #4251: sets <see cref="CollectorContext.PgFileSettingsReadable"/> for <c>pg_server_config</c> from
@@ -1399,6 +1441,15 @@ AND p.proname::text OPERATOR(pg_catalog.=) '" + PgBufferUsageCollector.SummaryFu
     /// </summary>
     internal static void ForgetStaleReadBinaryFileVerdict(string collectorName, Exception ex, ServerRuntime server)
     {
+        /* #12106: a 42501 on pg_write_stats that names pg_control_checkpoint while it was cached as granted means the grant was
+           revoked since the check, so the next cycle re-probes instead of failing until the hour runs out. */
+        if (ex is PostgresException { SqlState: "42501" } controlFault
+            && collectorName == "pg_write_stats"
+            && controlFault.MessageText.Contains("pg_control_checkpoint", StringComparison.Ordinal))
+        {
+            PgControlCheckpointCapability.InvalidateIfGranted(ReadBinaryFileCacheKey(server));
+        }
+
         if (ex is not PostgresException pg
             || !ReadsPgServerLogTail(collectorName)
             || CollectorFaultCopyPhase.IsProvenStoreWrite(ex))

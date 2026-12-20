@@ -69,6 +69,21 @@ internal static class PgTargetToolRecommendations
         [
             new("get_pg_sequence_capacity", "Every sequence and key column by percent used, with the days left at the recent rate and the grant for one the monitoring role cannot read"),
         ],
+        /* #12099: get_pg_standby_stats is named in the advice text and not listed on this row: a recommendation adds it to the /core closure, which would then pass the ruled 70 to 90 band. */
+        [PgTargetFactKeys.StandbyStalled] =
+        [
+            new("get_pg_replication_stats", "The primary's view of the same standby, which keeps reading streaming while a paused replay applies nothing"),
+            new("get_pg_server_config", "max_standby_streaming_delay and hot_standby_feedback, which decide how long replay waits for a query and whether it cancels it"),
+        ],
+        [PgTargetFactKeys.StandbyConflicts] =
+        [
+            new("get_pg_server_config", "hot_standby_feedback, max_standby_streaming_delay and max_standby_archive_delay on the standby, which decide whether replay cancels a query or waits for it"),
+        ],
+        [PgTargetFactKeys.SyncStandbyMissing] =
+        [
+            new("get_pg_replication_stats", "Each connected standby with its sync_state, to see which named standby is missing"),
+            new("get_pg_server_config", "synchronous_standby_names and synchronous_commit as configured"),
+        ],
         [PgTargetFactKeys.JitShare] =
         [
             new("get_pg_top_queries", "jit_time_ms and jit_pct_of_exec_time for each statement in the window, to see which ones compile"),
@@ -98,6 +113,10 @@ internal static class PgTargetToolRecommendations
         [PgTargetFactKeys.PendingRestart] =
         [
             new("get_pg_server_config", "Each setting marked pending_restart with the value the server is running now, and its source file and line"),
+        ],
+        [PgTargetFactKeys.ConfigHugePages] =
+        [
+            new("get_pg_server_config", "huge_pages, huge_pages_status, shared_buffers and shared_memory_size_in_huge_pages as configured, and whether a restart is pending"),
         ],
         [PgTargetFactKeys.InvalidIndex] =
         [
@@ -156,6 +175,35 @@ internal static class PgTargetToolRecommendations
         [
             new("get_pg_database_stats", "The per-database checksum_failures counter and the window it rose in"),
         ],
+        [PgTargetFactKeys.CorruptionLogEvents] =
+        [
+            new("get_pg_log_events", "The corruption family (SQLSTATE XX001, XX002): each error's time, database and message, which name the relation file, index or block"),
+            new("get_pg_database_stats", "The per-database checksum_failures counter, the independent check for damaged pages"),
+        ],
+        /* #12187: get_pg_host_stats is named in the advice text and not listed here: a recommendation adds it to the /core closure, which is then 91 tools and past the ruled 70 to 90 band. */
+        [PgTargetFactKeys.PgLogDiskFull] =
+        [
+            new("get_pg_log_events", "The error family (SQLSTATE 53100): each error's time, database and message"),
+            new("get_pg_server_config", "temp_file_limit and the other settings the advice names"),
+        ],
+        [PgTargetFactKeys.PgLogOutOfMemory] =
+        [
+            new("get_pg_log_events", "The error family (SQLSTATE 53200): each error's time, database and message"),
+            new("get_pg_server_config", "work_mem, hash_mem_multiplier, maintenance_work_mem and max_connections"),
+        ],
+        [PgTargetFactKeys.PgLogTooManyConnections] =
+        [
+            new("get_pg_log_events", "The error family (SQLSTATE 53300): each refusal's time and message"),
+            new("get_pg_session_states", "Who holds the connection slots, and whether they are idle or idle in transaction"),
+        ],
+        [PgTargetFactKeys.PgLogForkFailed] =
+        [
+            new("get_pg_log_events", "The error family: each could not fork line with the OS error it ends in"),
+        ],
+        [PgTargetFactKeys.PgLogAuthBurst] =
+        [
+            new("get_pg_log_events", "The error family (SQLSTATE 28P01): each failure's time and user, and the connection family for client addresses where log_connections is on"),
+        ],
         [PgTargetFactKeys.TempSpill] =
         [
             new("get_pg_database_stats", "Per-database temp files and temp bytes over the window"),
@@ -168,6 +216,12 @@ internal static class PgTargetToolRecommendations
             new("get_pg_log_events", "Temp file log events (family temp_file): the statements that wrote them and the file sizes"),
             new("get_pg_instance_events", "The newest FreeLocalStorage reading with the time it was published"),
             new("get_pg_server_config", "work_mem as configured"),
+        ],
+        /* #12100: free space on the data directory mount of a self-hosted target. */
+        [PgTargetFactKeys.HostDiskLow] =
+        [
+            new("get_pg_replication_slots", "Retained WAL per slot, when an inactive slot is holding it"),
+            new("get_pg_table_bloat", "The relations whose rebuild would give space back"),
         ],
         [PgTargetFactKeys.ConnectionSaturation] =
         [
@@ -197,6 +251,21 @@ internal static class PgTargetToolRecommendations
         [
             new("get_pg_autovacuum_health", "Every disabled table past its own line, with dead tuples, threshold and when autovacuum last ran"),
             new("get_pg_table_bloat", "How much space the unvacuumed table has already cost"),
+        ],
+        /* #12132: the per-minute worker sample is its own read, not the hourly table one. */
+        [PgTargetFactKeys.AutovacuumWorkersSaturated] =
+        [
+            new("get_pg_autovacuum_workers", "Each running autovacuum worker with its table, phase and progress, and how often every slot was busy"),
+            new("get_pg_autovacuum_health", "Which tables are past their own trigger line while the workers are busy"),
+        ],
+        [PgTargetFactKeys.AutovacuumLongRun] =
+        [
+            new("get_pg_autovacuum_workers", "The worker's table, phase, heap blocks scanned and index vacuum passes, and the longest runs in the window"),
+            new("get_pg_xmin_horizon", "Whether a held horizon is keeping the run from removing what it finds"),
+        ],
+        [PgTargetFactKeys.StaleStatistics] =
+        [
+            new("get_pg_autovacuum_health", "Modifications since the last analyze per table, against each table's own analyze line, and when it last ran"),
         ],
         [PgTargetFactKeys.WraparoundTrend] =
         [
@@ -277,10 +346,11 @@ internal static class PgTargetToolRecommendations
         [
             new("get_pg_write_stats", "WAL bytes per interval over the window against the usual level for this hour"),
         ],
-        /* Wave 2: declared, nothing emits it yet; the read is the autovacuum health one it will hang on. */
+        /* #12132: the busy-share deviation reads the per-minute worker sample first, then the tables that need the workers. */
         [PgTargetFactKeys.MaintenanceShapeShift] =
         [
-            new("get_pg_autovacuum_health", "Autovacuum worker activity by table over the window"),
+            new("get_pg_autovacuum_workers", "Each worker's table and phase, the share of samples with every slot busy and the longest runs in the window"),
+            new("get_pg_autovacuum_health", "Which tables are past their own trigger line, and what changed: a bulk load or delete, more tables needing a vacuum"),
         ],
         /* Wave 3 (#3691, between waves): the blocking family's rows, declared with its stubs — PgTargetMcpSurfaceTests
            requires a row the day a key is declared, and which get_pg_* read a family's table is a fact about the

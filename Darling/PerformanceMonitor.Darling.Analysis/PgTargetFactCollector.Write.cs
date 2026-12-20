@@ -493,14 +493,15 @@ AND   c.name IN ('wal_buffers', 'track_wal_io_timing', 'checkpoint_completion_ta
     }
 
     /// <summary>The WAL and flush-spreading settings of the newest config snapshot and its age in minutes against the window end, the
-    /// day first and every retained snapshot only when that found nothing (#3928). Empty and no age when the config collector never ran.</summary>
-    private async Task<(Dictionary<string, (string? Setting, string? Unit)> Settings, double? AgeMinutes)> ReadWalSettingsAsync(AnalysisContext context, NpgsqlConnection connection)
+    /// day first and every retained snapshot only when that found nothing (#3928). Empty and no age when the config collector never ran.
+    /// <paramref name="sql"/> is any read with the same four columns and parameters (the autovacuum bases use it, #12154).</summary>
+    private async Task<(Dictionary<string, (string? Setting, string? Unit)> Settings, double? AgeMinutes)> ReadWalSettingsAsync(AnalysisContext context, NpgsqlConnection connection, string sql = PgTargetWalSettingsSql)
     {
         var settings = new Dictionary<string, (string? Setting, string? Unit)>(StringComparer.Ordinal);
         DateTime? snapshotTime = null;
         foreach (var lowerBound in ConfigSnapshotLowerBounds(context.TimeRangeEnd))
         {
-            using var cmd = new NpgsqlCommand(PgTargetWalSettingsSql, connection) { CommandTimeout = FactCommandTimeoutSeconds };
+            using var cmd = new NpgsqlCommand(sql, connection) { CommandTimeout = FactCommandTimeoutSeconds };
             cmd.Parameters.AddWithValue(context.ServerId);
             cmd.Parameters.AddWithValue(AsNaive(context.TimeRangeEnd));
             cmd.Parameters.AddWithValue(lowerBound);

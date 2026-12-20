@@ -62,7 +62,7 @@ const PAGE_FOR_TOOLS = [
     "get_pg_column_stats", "get_pg_predicate_stats", "get_pg_query_duration_trend",
     /* The Logging Settings Audit and Deadlock Graphs panels are on the Activity tab too; a Vacuum tab message names the audit read. */
     "get_pg_logging_audit", "get_pg_deadlock_detail"]],
-  ["the Overview tab", ["get_pg_cpu_utilization", "get_pg_extensions"]],
+  ["the Overview tab", ["get_pg_cpu_utilization", "get_pg_extensions", "get_pg_host_stats"]],
   ["the Storage tab", ["get_pg_table_bloat", "get_pg_index_bloat", "get_pg_index_usage"]],
   ["the Configuration tab", ["get_pg_server_config", "get_pg_server_config_changes"]],
 ];

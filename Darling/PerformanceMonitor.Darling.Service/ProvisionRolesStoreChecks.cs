@@ -15,6 +15,7 @@ using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using Npgsql;
+using PerformanceMonitor.Darling.Storage;
 
 namespace PerformanceMonitor.Darling.Service;
 
@@ -42,9 +43,16 @@ internal static class ProvisionRolesStoreChecks
             }
         }
 
-        await using var read = new NpgsqlCommand("SELECT max(version) FROM darling_schema_version", c);
-        var value = await read.ExecuteScalarAsync(ct);
-        return value is null or DBNull ? null : Convert.ToInt32(value, CultureInfo.InvariantCulture);
+        /* #12180: the set of stamped ids, not their maximum. A store that holds a rung above the build's top and lacks a lower one has not reached this build's schema. */
+        var stamped = new List<int>();
+        await using var read = new NpgsqlCommand("SELECT version FROM darling_schema_version", c);
+        await using var reader = await read.ExecuteReaderAsync(ct);
+        while (await reader.ReadAsync(ct))
+        {
+            stamped.Add(reader.GetInt32(0));
+        }
+
+        return stamped.Count == 0 ? null : PgMigrations.EffectiveStoreVersion(stamped);
     }
 
     internal static bool SchemaReached(int? stored, int required) => stored >= required;
