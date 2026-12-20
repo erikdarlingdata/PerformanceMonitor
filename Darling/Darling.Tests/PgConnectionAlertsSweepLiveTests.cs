@@ -77,6 +77,13 @@ INSERT INTO pg_session_states (collection_id, collection_time, server_id, server
 VALUES ($1, $2, $3, $4, 2, 4243, 'appdb', 'active', 1000, 1000, 1000, 1000, -1, FALSE, FALSE, FALSE, 10, 2, 0, 1)",
                 CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(at), ServerId, ServerName);
 
+        /// <summary>#12287: one logged SUCCESS run of the session collector that stored no row: the collector looked and found no horizon holder.</summary>
+        public async Task QuietRunAsync(DateTime at) =>
+            await DarlingMcpTestData.ExecAsync(Connection, Ct,
+                @"INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected)
+                  VALUES ($1, $2, $3, 'pg_session_states', $4, 12, 'SUCCESS', 0)",
+                CollectionIdGenerator.Next(), ServerId, ServerName, DarlingMcpTestData.Naive(at));
+
         public async Task<int> RowsAsync(string metricOrTitle)
         {
             await using var command = Source.CreateCommand("SELECT count(*) FROM config_alert_log WHERE server_id = $1 AND metric_name = $2");
@@ -139,33 +146,101 @@ VALUES ($1, $2, $3, $4, 2, 4243, 'appdb', 'active', 1000, 1000, 1000, 1000, -1, 
     }
 
     [Fact]
-    public async Task Connections_PageOnTheUsableCeiling_EscalateToCritical_AndClearBelowTheWarningLine()
+    public async Task Connections_PageAtThreeConsecutiveCollections_EscalateToCritical_AndClearAfterTwoCollectionsUnderTheLine()
     {
         await RunAsync(async h =>
         {
             var now = DarlingMcpTestData.TruncateToSeconds(DateTime.UtcNow);
+            var metric = PostgresAlertEvaluator.ConnectionSaturationMetric;
             /* 100 max, 10 reserved: 90 usable. 74 backends is 74 percent of max_connections and 82 percent of what a client can use. */
             await h.SetSettingAsync(now.AddMinutes(-30), "max_connections", "100");
             await h.SetSettingAsync(now.AddMinutes(-30), "superuser_reserved_connections", "10");
-            await h.BackendsAsync(now.AddMinutes(-2), 74);
 
+            /* #12287: one breaching collection pages nothing, and a sweep that reads the same collection again counts nothing. */
+            await h.BackendsAsync(now.AddMinutes(-9), 74);
             await h.Sweep();
-            Assert.Equal(1, await h.RowsAsync(PostgresAlertEvaluator.ConnectionSaturationMetric));
+            await h.Sweep();
+            Assert.Equal(0, await h.RowsAsync(metric));
+
+            await h.BackendsAsync(now.AddMinutes(-8), 74);
+            await h.Sweep();
+            Assert.Equal(0, await h.RowsAsync(metric));
+
+            /* The third consecutive collection opens it. */
+            await h.BackendsAsync(now.AddMinutes(-7), 74);
+            await h.Sweep();
+            Assert.Equal(1, await h.RowsAsync(metric));
 
             /* Inside the cooldown the same level pages no second time. */
             await h.Sweep();
-            Assert.Equal(1, await h.RowsAsync(PostgresAlertEvaluator.ConnectionSaturationMetric));
+            Assert.Equal(1, await h.RowsAsync(metric));
 
-            /* A climb past 90 percent of the usable ceiling pages at once as Critical, whatever the cooldown. */
-            await h.BackendsAsync(now.AddMinutes(-1), 84);
+            /* A climb past 90 percent of the usable ceiling pages at once as Critical, whatever the cooldown, now the gate is open. */
+            await h.BackendsAsync(now.AddMinutes(-6), 84);
             await h.Sweep();
-            Assert.Equal(2, await h.RowsAsync(PostgresAlertEvaluator.ConnectionSaturationMetric));
+            Assert.Equal(2, await h.RowsAsync(metric));
 
-            /* Back under 80 percent: a cleared notice, once. */
-            await h.BackendsAsync(now, 40);
+            /* One collection under 80 percent clears nothing, and the next breaching one re-opens nothing: no cleared notice, no page. */
+            await h.BackendsAsync(now.AddMinutes(-5), 40);
+            await h.Sweep();
+            await h.Sweep();
+            await h.BackendsAsync(now.AddMinutes(-4), 74);
+            await h.Sweep();
+            Assert.Equal(0, await h.RowsAsync(PostgresAlertEvaluator.ConnectionSaturationClearedTitle));
+            Assert.Equal(2, await h.RowsAsync(metric));
+
+            /* Two collections in a row under the line: a cleared notice, once. */
+            await h.BackendsAsync(now.AddMinutes(-3), 40);
+            await h.Sweep();
+            Assert.Equal(0, await h.RowsAsync(PostgresAlertEvaluator.ConnectionSaturationClearedTitle));
+            await h.BackendsAsync(now.AddMinutes(-2), 40);
             await h.Sweep();
             await h.Sweep();
             Assert.Equal(1, await h.RowsAsync(PostgresAlertEvaluator.ConnectionSaturationClearedTitle));
+        });
+    }
+
+    [Fact]
+    public async Task Connections_BreachesBrokenByADip_NeverOpen_AndSendNothing()
+    {
+        await RunAsync(async h =>
+        {
+            var now = DarlingMcpTestData.TruncateToSeconds(DateTime.UtcNow);
+            await h.SetSettingAsync(now.AddMinutes(-30), "max_connections", "100");
+            await h.SetSettingAsync(now.AddMinutes(-30), "superuser_reserved_connections", "10");
+
+            /* Breach, breach, dip, breach, breach: never three in a row, so no page and nothing to clear. */
+            long[] backends = [74, 74, 40, 74, 74];
+            for (var i = 0; i < backends.Length; i++)
+            {
+                await h.BackendsAsync(now.AddMinutes(-9 + i), backends[i]);
+                await h.Sweep();
+            }
+
+            Assert.Equal(0, await h.RowsAsync(PostgresAlertEvaluator.ConnectionSaturationMetric));
+            Assert.Equal(0, await h.RowsAsync(PostgresAlertEvaluator.ConnectionSaturationClearedTitle));
+        });
+    }
+
+    [Fact]
+    public async Task Connections_ASampleTooOldToJudge_PagesNothing_AndFreezesAStandingAlert()
+    {
+        await RunAsync(async h =>
+        {
+            var now = DarlingMcpTestData.TruncateToSeconds(DateTime.UtcNow);
+            await h.SetSettingAsync(now.AddMinutes(-60), "max_connections", "100");
+            await h.SetSettingAsync(now.AddMinutes(-60), "superuser_reserved_connections", "10");
+            /* Three breaching collections that ended 20 minutes ago: inside the read's 30 minute floor, past the larger of two collector cycles and 10 minutes (#12287). */
+            await h.BackendsAsync(now.AddMinutes(-22), 80);
+            await h.BackendsAsync(now.AddMinutes(-21), 80);
+            await h.BackendsAsync(now.AddMinutes(-20), 80);
+            h.MarkStanding(PostgresAlertEvaluator.ConnectionSaturationMetric, "connections");
+
+            await h.Sweep();
+            await h.Sweep();
+
+            Assert.Equal(0, await h.RowsAsync(PostgresAlertEvaluator.ConnectionSaturationMetric));
+            Assert.Equal(0, await h.RowsAsync(PostgresAlertEvaluator.ConnectionSaturationClearedTitle));
         });
     }
 
@@ -215,6 +290,63 @@ VALUES ($1, $2, $3, $4, 2, 4243, 'appdb', 'active', 1000, 1000, 1000, 1000, -1, 
             await h.Sweep();
             await h.Sweep();
             Assert.Equal(1, await h.RowsAsync(PostgresAlertEvaluator.IdleInTransactionClearedTitle));
+        });
+    }
+
+    [Fact]
+    public async Task IdleInTransaction_ACollectorRunThatStoredNothing_ClearsAStandingAlert_AndSendsTheClearedNotice()
+    {
+        await RunAsync(async h =>
+        {
+            var now = DarlingMcpTestData.TruncateToSeconds(DateTime.UtcNow);
+
+            await h.SessionAsync(now.AddMinutes(-4), idleMinutes: 20, horizonAge: 5);
+            await h.Sweep();
+            Assert.Equal(1, await h.RowsAsync(PostgresAlertEvaluator.IdleInTransactionMetric));
+
+            /* The session commits and the server goes quiet: the collector's next run stores no row at all (the table is an exception table), and logs a SUCCESS with zero rows. */
+            await h.QuietRunAsync(now.AddMinutes(-1));
+            await h.Sweep();
+            await h.Sweep();
+            Assert.Equal(1, await h.RowsAsync(PostgresAlertEvaluator.IdleInTransactionClearedTitle));
+        });
+    }
+
+    [Fact]
+    public async Task IdleInTransaction_AWindowWithNoCollectorRun_KeepsAStandingAlertStanding()
+    {
+        await RunAsync(async h =>
+        {
+            var now = DarlingMcpTestData.TruncateToSeconds(DateTime.UtcNow);
+            h.MarkStanding(PostgresAlertEvaluator.IdleInTransactionMetric, "appdb");
+
+            /* No capture and no logged run: the collector did not run, and silence is not health. */
+            await h.Sweep();
+            Assert.Equal(0, await h.RowsAsync(PostgresAlertEvaluator.IdleInTransactionClearedTitle));
+
+            /* A quiet run 20 minutes old is inside the 30 minute floor and past the staleness bar: still no answer. */
+            await h.QuietRunAsync(now.AddMinutes(-20));
+            await h.Sweep();
+            Assert.Equal(0, await h.RowsAsync(PostgresAlertEvaluator.IdleInTransactionClearedTitle));
+        });
+    }
+
+    [Fact]
+    public async Task IdleInTransaction_ARunThatStoredTheHolder_IsNotAQuietRun()
+    {
+        await RunAsync(async h =>
+        {
+            var now = DarlingMcpTestData.TruncateToSeconds(DateTime.UtcNow);
+            /* The run that stored the holder is logged after its rows, with rows_collected above zero: the capture stands and the alert pages. */
+            await h.SessionAsync(now.AddMinutes(-2), idleMinutes: 20, horizonAge: 5);
+            await DarlingMcpTestData.ExecAsync(h.Connection, h.Ct,
+                @"INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected)
+                  VALUES ($1, $2, $3, 'pg_session_states', $4, 12, 'SUCCESS', 1)",
+                CollectionIdGenerator.Next(), ServerId, ServerName, DarlingMcpTestData.Naive(now.AddMinutes(-2).AddSeconds(1)));
+
+            await h.Sweep();
+
+            Assert.Equal(1, await h.RowsAsync(PostgresAlertEvaluator.IdleInTransactionMetric));
         });
     }
 

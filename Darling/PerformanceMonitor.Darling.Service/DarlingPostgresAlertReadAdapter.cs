@@ -842,6 +842,9 @@ public sealed class DarlingPostgresAlertReadAdapter : IPostgresAlertReadAdapter
     /// #12274: the newest <c>pg_session_states</c> capture inside the floor ($2, naive UTC): per database, the longest-idle session among those idle in a transaction for at least
     /// $3 milliseconds that hold the vacuum horizon back (<c>horizon_age</c> above 0, where -1 is the collector's "holds nothing" sentinel), with the database's count of
     /// such sessions. One row per database with the capture time, and a row with only the capture time when none qualify. <c>$1</c> is the server id.
+    /// <c>quiet_run_time</c> (#12287) is the collector's own latest SUCCESS in <c>collection_log</c> inside the floor when it stored zero rows and is logged after the newest
+    /// capture (or there is no capture): the table is an exception table, so a run that stores nothing is the collector looking and finding no holder, which the capture rows
+    /// cannot say. A run that stored rows is logged after them and changes nothing, the rule <c>DarlingPgSubscriptionReader</c> applies to its own quiet runs.
     /// </summary>
     internal const string IdleInTransactionSql = """
         WITH recent AS (
@@ -849,6 +852,16 @@ public sealed class DarlingPostgresAlertReadAdapter : IPostgresAlertReadAdapter
             FROM pg_session_states
             WHERE server_id = $1
             AND   collection_time >= $2
+        ),
+        last_run AS (
+            SELECT l.collection_time, l.rows_collected
+            FROM collection_log AS l
+            WHERE l.server_id = $1
+            AND   l.collector_name = 'pg_session_states'
+            AND   l.status = 'SUCCESS'
+            AND   l.collection_time >= $2
+            ORDER BY l.collection_time DESC
+            LIMIT 1
         ),
         held AS (
             SELECT
@@ -878,7 +891,11 @@ public sealed class DarlingPostgresAlertReadAdapter : IPostgresAlertReadAdapter
             h.application_name,
             h.state_duration_ms,
             h.horizon_age,
-            h.holders
+            h.holders,
+            (SELECT q.collection_time
+             FROM last_run AS q
+             WHERE q.rows_collected = 0
+             AND   (r.capture_time IS NULL OR q.collection_time > r.capture_time)) AS quiet_run_time
         FROM recent AS r
         LEFT JOIN held AS h
           ON  h.rn = 1
@@ -887,8 +904,8 @@ public sealed class DarlingPostgresAlertReadAdapter : IPostgresAlertReadAdapter
 
     /// <summary>
     /// #12274: the idle-in-transaction holders of the newest <c>pg_session_states</c> capture inside <see cref="DarlingPgInstanceReader.ConnectionsFreshness"/>. The table is an exception
-    /// table, so a capture exists only when some session tripped a collector rule: with no capture inside the floor the read is <see cref="PostgresReadStatus.NoSample"/> and a standing
-    /// alert stays standing until a newer capture shows no holder.
+    /// table, so a capture exists only when some session tripped a collector rule: with no capture and no quiet collector run inside the floor the read is <see cref="PostgresReadStatus.NoSample"/> and a standing
+    /// alert stays standing. A collector run that stored zero rows after the newest capture answers <see cref="PostgresReadStatus.Ok"/> with no holders (#12287).
     /// </summary>
     public async Task<PostgresIdleInTransactionRead> GetIdleInTransactionAsync(
         int serverId, CancellationToken cancellationToken = default)
@@ -901,10 +918,12 @@ public sealed class DarlingPostgresAlertReadAdapter : IPostgresAlertReadAdapter
         command.Parameters.AddWithValue(PostgresAlertEvaluator.IdleInTransactionMinutes * 60_000L);
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         DateTime? capture = null;
+        DateTime? quietRun = null;
         var holders = new List<PostgresIdleInTransactionHolder>();
         while (await reader.ReadAsync(cancellationToken))
         {
             capture ??= reader.IsDBNull(0) ? null : DateTime.SpecifyKind(reader.GetDateTime(0), DateTimeKind.Utc);
+            quietRun ??= reader.IsDBNull(8) ? null : DateTime.SpecifyKind(reader.GetDateTime(8), DateTimeKind.Utc);
             if (reader.IsDBNull(1))
             {
                 continue;
@@ -918,6 +937,22 @@ public sealed class DarlingPostgresAlertReadAdapter : IPostgresAlertReadAdapter
                 Convert.ToInt64(reader.GetValue(5), CultureInfo.InvariantCulture) / 60_000L,
                 Convert.ToInt64(reader.GetValue(6), CultureInfo.InvariantCulture),
                 (int)Convert.ToInt64(reader.GetValue(7), CultureInfo.InvariantCulture)));
+        }
+
+        return GradeIdleInTransaction(capture, quietRun, holders);
+    }
+
+    /// <summary>
+    /// #12287: a collector run that stored nothing, logged after the newest capture, is the collector looking and finding no holder: <see cref="PostgresReadStatus.Ok"/> with no
+    /// holders, judged at the run's time, so a standing alert clears on a quiet server. With no capture and no such run the read is <see cref="PostgresReadStatus.NoSample"/>
+    /// and a standing alert stays standing (the collector did not run, and silence is not health).
+    /// </summary>
+    internal static PostgresIdleInTransactionRead GradeIdleInTransaction(
+        DateTime? capture, DateTime? quietRun, List<PostgresIdleInTransactionHolder> holders)
+    {
+        if (quietRun is not null)
+        {
+            return new PostgresIdleInTransactionRead(PostgresReadStatus.Ok, quietRun, new List<PostgresIdleInTransactionHolder>());
         }
 
         return capture is null
