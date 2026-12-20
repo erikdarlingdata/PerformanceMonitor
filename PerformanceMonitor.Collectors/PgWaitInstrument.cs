@@ -84,10 +84,10 @@ public static class PgWaitInstrument
         + "for that wait since it last started (a server restart or pg_wait_sampling_reset_profile()), a running total that "
         + "only rises until a reset. It is not how many backends waited in the window, nor how many waited at once.";
 
-    /// <summary>What the backends figure means on the service tier (#7428): the distinct backends seen in the last sampling window.</summary>
+    /// <summary>What the backends figure means on the service tier (#7428, #12245): the peak in one capture of the window.</summary>
     public const string ServiceBackendsMeaning =
-        "On the service sampler the backends figure is the number of distinct backends seen in the last sampling window, "
-        + "not a total since the profile started.";
+        "On the service sampler the backends figure is the peak in one capture of the window: the most distinct backends "
+        + "any one capture saw in that wait, not a total since the profile started.";
 
     /// <summary>True for exactly the three tokens above; the reads use it to keep an unrecognised state
     /// value from being echoed as an instrument.</summary>

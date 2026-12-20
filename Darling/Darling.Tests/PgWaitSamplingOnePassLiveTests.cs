@@ -42,12 +42,12 @@ public sealed class PgWaitSamplingOnePassLiveTests
 
     private async Task AddSampleAsync(
         NpgsqlConnection connection, CancellationToken ct, string? eventType, string? eventName, long? queryId,
-        DateTime time, long count, int periodMs, int backends)
+        DateTime time, long count, int periodMs, int backends, int? sampledMs = null)
     {
         await using var command = new NpgsqlCommand(@"
 INSERT INTO collect.pg_wait_sampling
-    (collection_id, collection_time, server_id, server_name, event_type, event, query_id, sample_count, profile_period_ms, backend_count)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)", connection);
+    (collection_id, collection_time, server_id, server_name, event_type, event, query_id, sample_count, profile_period_ms, backend_count, sampled_ms)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)", connection);
         command.Parameters.AddWithValue(_nextCollectionId++);
         command.Parameters.AddWithValue(time);
         command.Parameters.AddWithValue(ServerId);
@@ -58,8 +58,15 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)", connection);
         command.Parameters.AddWithValue(count);
         command.Parameters.AddWithValue(periodMs);
         command.Parameters.AddWithValue(backends);
+        command.Parameters.AddWithValue((object?)sampledMs ?? DBNull.Value);
         await command.ExecuteNonQueryAsync(ct);
     }
+
+    private const int SamplerWindowMs = 30_000;
+
+    private Task AddSamplerRowAsync(
+        NpgsqlConnection connection, CancellationToken ct, string eventType, string eventName, long queryId, DateTime time, long count, int backends) =>
+        AddSampleAsync(connection, ct, eventType, eventName, queryId, time, count, 1_000, backends, SamplerWindowMs);
 
     /// <summary>One series per case the read must keep, each sample at its own instant so no tie between two samples of one series can
     /// decide which is newest or oldest. The window is (Start, End] for the newest sample and [Start, End] for the oldest.</summary>
@@ -163,6 +170,106 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)", connection);
         Assert.Equal(1_200, row.EstimatedWaitMs);
         Assert.Equal(Start.AddMinutes(20), row.CaptureTime);
         Assert.Equal(60, page.WindowTotalSamples);
+    }
+
+    private async Task<DarlingPgWaitSamplingReader.PgWaitSamplingPage> ReadSeededWindowAsync(Func<NpgsqlConnection, CancellationToken, Task> seed)
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(BaseConnectionString), "Set DARLING_TEST_PG to a Postgres connection string to run the live #12245 tests.");
+        var ct = TestContext.Current.CancellationToken;
+
+        await using var scratch = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct);
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        await DarlingMcpTestData.RegisterServerAsync(connection, ServerId, ServerName, ct);
+        await seed(connection, ct);
+        await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
+
+        return await DarlingPgWaitSamplingReader.GetPgWaitSamplingPageAsync(postgres, ServerId, Start, End, 10, ct);
+    }
+
+    /// <summary>
+    /// #12245: a sampler row holds the backends of its own capture, and a series has a row only where it moved or in a full capture, so the
+    /// newest row can carry 0 for a series seen by 3 backends earlier in the window. The row reads the peak, and its samples, reset flag and capture
+    /// time are the newest row's as before.
+    /// </summary>
+    [Fact]
+    public async Task ASamplerSeriesSeenEarlierAndAbsentFromItsNewestRow_ReadsThePeak()
+    {
+        var page = await ReadSeededWindowAsync(async (connection, ct) =>
+        {
+            await AddSamplerRowAsync(connection, ct, "IO", "DataFileRead", 1, Start, 10, backends: 0);
+            await AddSamplerRowAsync(connection, ct, "IO", "DataFileRead", 1, Start.AddMinutes(10), 20, backends: 3);
+            await AddSamplerRowAsync(connection, ct, "IO", "DataFileRead", 1, Start.AddMinutes(20), 20, backends: 0);
+        });
+
+        var row = Assert.Single(page.Rows);
+        AssertRow(row, "IO", "DataFileRead", 1, samples: 10, estimatedMs: 10_000, backends: 3, reset: false, Start.AddMinutes(20));
+        Assert.Equal(10, page.WindowTotalSamples);
+    }
+
+    [Fact]
+    public async Task ASamplerSeriesWithRowsOfTwoFiveAndOne_ReadsFive()
+    {
+        var page = await ReadSeededWindowAsync(async (connection, ct) =>
+        {
+            await AddSamplerRowAsync(connection, ct, "IO", "DataFileRead", 1, Start, 100, backends: 0);
+            await AddSamplerRowAsync(connection, ct, "IO", "DataFileRead", 1, Start.AddMinutes(10), 110, backends: 2);
+            await AddSamplerRowAsync(connection, ct, "IO", "DataFileRead", 1, Start.AddMinutes(20), 130, backends: 5);
+            await AddSamplerRowAsync(connection, ct, "IO", "DataFileRead", 1, Start.AddMinutes(30), 140, backends: 1);
+        });
+
+        var row = Assert.Single(page.Rows);
+        AssertRow(row, "IO", "DataFileRead", 1, samples: 40, estimatedMs: 40_000, backends: 5, reset: false, Start.AddMinutes(30));
+    }
+
+    /// <summary>The samples are counted from the window's first capture, so the backends of that capture are not part of the peak.</summary>
+    [Fact]
+    public async Task ASamplerSeriesWithMoreBackendsInTheFirstCapture_ReadsThePeakOfTheCapturesAfterIt()
+    {
+        var page = await ReadSeededWindowAsync(async (connection, ct) =>
+        {
+            await AddSamplerRowAsync(connection, ct, "IO", "DataFileRead", 1, Start.AddMinutes(5), 100, backends: 6);
+            await AddSamplerRowAsync(connection, ct, "IO", "DataFileRead", 1, Start.AddMinutes(10), 101, backends: 1);
+        });
+
+        var row = Assert.Single(page.Rows);
+        AssertRow(row, "IO", "DataFileRead", 1, samples: 1, estimatedMs: 1_000, backends: 1, reset: false, Start.AddMinutes(10));
+    }
+
+    /// <summary>The extension's figure is a running total of the profile, so the newest row is the reading and an older, higher row is not a peak.</summary>
+    [Fact]
+    public async Task AnExtensionSeries_ReadsItsNewestRowsFigureNotTheHighest()
+    {
+        var page = await ReadSeededWindowAsync(async (connection, ct) =>
+        {
+            await AddSampleAsync(connection, ct, "IO", "DataFileRead", 1, Start, 100, 10, 1);
+            await AddSampleAsync(connection, ct, "IO", "DataFileRead", 1, Start.AddMinutes(10), 130, 10, 9);
+            await AddSampleAsync(connection, ct, "IO", "DataFileRead", 1, Start.AddMinutes(20), 160, 10, 3);
+        });
+
+        var row = Assert.Single(page.Rows);
+        AssertRow(row, "IO", "DataFileRead", 1, samples: 60, estimatedMs: 600, backends: 3, reset: false, Start.AddMinutes(20));
+    }
+
+    /// <summary>A series with rows of both arms reads by its newest row: a sampler row gives the peak of the sampler rows, an extension row gives its own figure.</summary>
+    [Fact]
+    public async Task ASeriesWithRowsOfBothArms_ReadsByTheArmOfItsNewestRow()
+    {
+        var page = await ReadSeededWindowAsync(async (connection, ct) =>
+        {
+            await AddSampleAsync(connection, ct, "IO", "DataFileRead", 1, Start, 100, 10, 1);
+            await AddSampleAsync(connection, ct, "IO", "DataFileRead", 1, Start.AddMinutes(10), 130, 10, 9);
+            await AddSamplerRowAsync(connection, ct, "IO", "DataFileRead", 1, Start.AddMinutes(20), 150, backends: 2);
+            await AddSamplerRowAsync(connection, ct, "IO", "DataFileRead", 1, Start.AddMinutes(30), 160, backends: 0);
+
+            await AddSampleAsync(connection, ct, "Lock", "relation", 2, Start, 100, 10, 1);
+            await AddSamplerRowAsync(connection, ct, "Lock", "relation", 2, Start.AddMinutes(10), 120, backends: 7);
+            await AddSampleAsync(connection, ct, "Lock", "relation", 2, Start.AddMinutes(20), 150, 10, 4);
+        });
+
+        Assert.Equal(2, page.Rows.Count);
+        AssertRow(page.Rows[0], "IO", "DataFileRead", 1, samples: 60, estimatedMs: 60_000, backends: 2, reset: false, Start.AddMinutes(30));
+        AssertRow(page.Rows[1], "Lock", "relation", 2, samples: 50, estimatedMs: 500, backends: 4, reset: false, Start.AddMinutes(20));
     }
 
     private static void AssertRow(
