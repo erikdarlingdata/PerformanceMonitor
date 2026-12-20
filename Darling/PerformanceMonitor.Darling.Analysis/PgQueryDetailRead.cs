@@ -285,7 +285,7 @@ public static class PgQueryDetailRead
                     kRows.Sum(r => r.ExecUserTimeMs), kRows.Sum(r => r.ExecSystemTimeMs), kRows.Sum(r => r.ExecReadBytes), kRows.Sum(r => r.ExecWriteBytes), kRows.Count))
                 : await Miss<PgQueryDetailKcache?>("pg_kernel_stats", null, $"No kernel CPU or device bytes of queryid {queryId} in this window.");
         }
-        catch (Exception ex) when (ex is not OperationCanceledException)
+        catch (Exception ex) when (false && ex is not OperationCanceledException)
         {
             kcache = Failed<PgQueryDetailKcache?>("kcache", null, ex);
         }
