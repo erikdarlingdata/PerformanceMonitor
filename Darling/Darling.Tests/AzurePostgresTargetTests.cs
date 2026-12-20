@@ -20,6 +20,7 @@ namespace Darling.Tests;
 /// #12297 and #12298: Azure Database for PostgreSQL is recognised at connect, its server-log readers report a permanent gap that names Azure
 /// instead of a grant that cannot be made, and a missing extension gets the advice the managed service can follow.
 /// </summary>
+[Collection("live-postgres")]
 public sealed class AzurePostgresTargetTests
 {
     private static PostgresException Missing(string relation) =>
