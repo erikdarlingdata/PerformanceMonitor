@@ -111,6 +111,10 @@ public class ArchivableTableBareReadSweepTests
         [("QueryStoreIntervalNewest.cs", "query_store_stats")] = 1,
         [("Schema.cs", "query_store_stats")] = 2,
 
+        /* #9994: a hot day file is built from the hot table's rows of a closed day, and its name carries a fingerprint of those rows (count, newest id,
+           newest time, executions). The fingerprint is read from the hot table on purpose: the archive holds none of those rows. */
+        [("QueryStoreHotDayFiles.cs", "query_store_stats")] = 1,
+
         /* #9994 part 2: the reduced cost source reads the hot table in its hot parts (the raw rows of a store whose newest table is not
            ready, and the raw rows of the intervals a window cuts through) and takes an empty read of it for the column types of the raw
            archive files. The archive's rows come from its own derived and raw file reads, in the same source. #11245: the regressions source reads
