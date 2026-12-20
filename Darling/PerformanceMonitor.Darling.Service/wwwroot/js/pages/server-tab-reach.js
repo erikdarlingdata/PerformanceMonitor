@@ -144,7 +144,7 @@ export const POSTGRES_TAB_REACH = {
   },
   storage: {
     reachReads: [
-      "get_pg_index_bloat", "get_pg_index_gaps", "get_pg_index_usage", "get_pg_table_bloat"
+      "get_pg_index_bloat", "get_pg_index_candidates", "get_pg_index_gaps", "get_pg_index_usage", "get_pg_table_bloat"
     ]
   },
   config: {

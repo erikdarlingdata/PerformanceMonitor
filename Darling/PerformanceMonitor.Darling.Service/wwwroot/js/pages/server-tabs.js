@@ -40,7 +40,8 @@
  */
 
 import { el, makeActivatable, captionStrip, daysText } from "../util.js";
-import { worstFirst, emptyShare } from "../panels.js";
+import { worstFirst, emptyShare, VIZ } from "../panels.js";
+import { PG_INDEX_CANDIDATE_COLUMNS, candidateRows, sourceNotesText, indexCandidatesRender } from "./pg-index-candidates.js";
 import { lazyPanel, lazyPanels } from "../lazy-panels.js";
 import { memoryGrantChartPanels } from "./memory-grant-charts.js";
 import { statsHistoryColumn } from "./stats-history.js";
@@ -2194,6 +2195,19 @@ export const POSTGRES_TABS = [
         PG_INDEX_GAPS_COLUMNS,
         ctx.label + ", duplicate indexes first, then overlapping indexes, then foreign keys with no supporting index (daily capture)",
         "No duplicate index, overlapping index or foreign key without an index in the newest capture. The collector runs daily, so a new server answers the same way until its first run."
+      ),
+      /* #12277: ranked index suggestions from stored data (sampled predicates and foreign keys with no index). Read-only: the planner check runs SQL on the monitored server, so it stays in the Viewer, and the note under the grid says so. */
+      tablePanel(
+        "Index Candidates",
+        "get_pg_index_candidates",
+        { server, hours: ctx.hours, limit: 50 },
+        "candidates",
+        PG_INDEX_CANDIDATE_COLUMNS,
+        ctx.label + ", best candidate first (sampled predicates and foreign keys with no index, none checked against the planner)",
+        "No index candidate in this window. The sources are the pg_qualstats predicate samples and the daily foreign key capture.",
+        2,
+        null, null, null, null, null, null, false, null,
+        false, { orderRows: candidateRows, noteFrom: sourceNotesText, render: indexCandidatesRender(VIZ.table), loadingViz: "table" }
       ),
       ];
     },
