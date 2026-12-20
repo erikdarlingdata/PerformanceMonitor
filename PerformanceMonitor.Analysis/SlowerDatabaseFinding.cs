@@ -20,7 +20,7 @@ namespace PerformanceMonitor.Analysis;
 /// fired rate of the fact before relying on them.</para>
 ///
 /// <para>The time bar is measured (#12213): a flagged database counts only when its extra statement time, <c>(mean - median mean) x calls</c>, reaches
-/// <see cref="PgTargetScorer.SlowerDatabaseFloorSecondsPerHour"/> per hour of the window, and the severity rises with that extra time.</para>
+/// <see cref="PgTargetScorer.SlowerDatabaseFloorSecondsPerHour"/> per hour read (<c>window_hours</c>), and the severity rises with that extra time.</para>
 /// </summary>
 public static class SlowerDatabaseFinding
 {
@@ -54,7 +54,7 @@ public static class SlowerDatabaseFinding
     /// <summary>The metadata key carrying the named database's extra statement time in the window, in milliseconds.</summary>
     public const string ExtraMsKey = "extra_ms";
 
-    /// <summary>The metadata key carrying the hours the read covers, from the hour the window starts in to its end, at least 1.</summary>
+    /// <summary>The metadata key carrying the hours the read holds for the server, not the hours asked for: from the later of the hour the window starts in and the server's first hour with a row to the window's end, at least 1.</summary>
     public const string WindowHoursKey = "window_hours";
 
     /// <summary>The metadata key carrying how many flagged databases the time floor left out.</summary>

@@ -233,6 +233,42 @@ public sealed class PgSlowerDatabaseFindingTests
         Assert.Contains("`get_pg_plans`", block.Remediation, StringComparison.Ordinal);
     }
 
+    /// <summary>
+    /// #12213: a fact stored without the time figures was picked by the ratio alone, so its advice claims neither the time bar nor that the named database has the
+    /// most extra time. The floor and the counts of the entries over every bar are the figures of those claims: the same fact states them once it carries the time.
+    /// </summary>
+    [Fact]
+    public void TheAdviceForAFactWithoutTheTimeFigures_StatesNeitherTheTimeBarNorTheCountsOverIt_AndStillGuides()
+    {
+        /* Counts no other figure of the text can equal, and above 1 so the clause that ranks the entries applies. */
+        const int statements = 8_765, databases = 4_321;
+        var older = FactWith(null);
+        var stated = FactWith(PgTargetScorer.SlowerDatabaseFloorSecondsPerHour * 4);
+        foreach (var fact in new[] { older, stated })
+        {
+            fact.Metadata[SlowerDatabaseFinding.StatementsKey] = statements;
+            fact.Metadata[SlowerDatabaseFinding.DatabasesKey] = databases;
+        }
+
+        var floor = PgTargetScorer.SlowerDatabaseFloorSecondsPerHour.ToString("#,##0.#", CultureInfo.InvariantCulture) + " s";
+        var statementCount = statements.ToString("#,0", CultureInfo.InvariantCulture);
+        var databaseCount = databases.ToString("#,0", CultureInfo.InvariantCulture);
+        var withTime = AdviceOf(stated);
+        var withoutTime = AdviceOf(older);
+
+        Assert.Contains(floor, withTime.Investigation, StringComparison.Ordinal);
+        Assert.Contains(statementCount, withTime.Investigation, StringComparison.Ordinal);
+        Assert.Contains(databaseCount, withTime.Investigation, StringComparison.Ordinal);
+
+        Assert.NotEqual(withTime.Investigation, withoutTime.Investigation);
+        Assert.DoesNotContain(floor, withoutTime.Investigation, StringComparison.Ordinal);
+        Assert.DoesNotContain(statementCount, withoutTime.Investigation, StringComparison.Ordinal);
+        Assert.DoesNotContain(databaseCount, withoutTime.Investigation, StringComparison.Ordinal);
+        Assert.Contains(older.ObjectName!, withoutTime.Investigation, StringComparison.Ordinal);
+        Assert.False(string.IsNullOrWhiteSpace(withoutTime.Remediation));
+        Assert.Contains("`get_pg_plans`", withoutTime.Remediation, StringComparison.Ordinal);
+    }
+
     [Fact]
     public async Task Collector_FiresAtTwiceTheMedianWith50Calls_AndTheToolFlagsTheSameEntry()
     {
@@ -411,6 +447,30 @@ public sealed class PgSlowerDatabaseFindingTests
     }
 
     /// <summary>
+    /// #12213: the rate divides by the hours the read holds for the server, not the hours asked for. The server's rows all sit in the last 1.5 hours of a window
+    /// that starts three hours earlier and has none before them: its extra time is over the floor per hour read and under it per hour asked for.
+    /// </summary>
+    [Fact]
+    public async Task Collector_DividesTheExtraTimeByTheHoursTheServerHasRowsFor_WhenItsRowsStartAfterTheWindowDoes()
+    {
+        const int hoursBeforeTheRows = 3;
+        const double askedForHours = hoursBeforeTheRows + WindowHours;
+        var extraMs = ExtraMsAt(1.5);
+        Assert.True(extraMs / 1_000 / askedForHours < PgTargetScorer.SlowerDatabaseFloorSecondsPerHour);
+
+        var (facts, _, _) = await RunAsync(
+            [AtTheMedian("tenant_a"), AtTheMedian("tenant_b"), OverTheMedian("tenant_c", 100, 1.5)], timeScale: 1, windowStartMinutes: -hoursBeforeTheRows * 60);
+
+        var fact = Assert.Single(facts[1]);
+        Assert.Equal("tenant_c", fact.DatabaseName);
+        Assert.Equal(WindowHours, fact.Metadata[SlowerDatabaseFinding.WindowHoursKey]);
+        Assert.Equal(extraMs, fact.Metadata[SlowerDatabaseFinding.ExtraMsKey], 1.0);
+        Assert.Equal(extraMs / 1_000 / WindowHours, fact.Metadata[SlowerDatabaseFinding.ExtraSecondsPerHourKey], 1e-6);
+        Assert.True(fact.Metadata[SlowerDatabaseFinding.ExtraSecondsPerHourKey] >= PgTargetScorer.SlowerDatabaseFloorSecondsPerHour);
+        Assert.Empty(facts[2]);
+    }
+
+    /// <summary>
     /// #12050: transaction control and session housekeeping group across the fleet like any statement, but a server that is slower at COMMIT has slow
     /// WAL flushes and not a statistics or index problem, so none of them is a slower-database candidate. The fleet listing keeps them.
     /// </summary>
@@ -483,7 +543,7 @@ VALUES ({Interlocked.Increment(ref _collectionId)}, '{H.AddMinutes(10 + next):yy
             await PgStatementFingerprintHourlyBuilder.BuildHoursAsync(store, serverId, [H], H, H.AddHours(1), ct);
         }
 
-        /* The window ends WindowHours after the seeded hour starts and begins windowStartMinutes into it: the reader takes that first hour whole. */
+        /* The window ends WindowHours after the seeded hour starts and begins windowStartMinutes into it (before it when negative): the reader takes the hour the window starts in whole. */
         var hourStart = DateTime.SpecifyKind(H, DateTimeKind.Utc);
         var windowStart = hourStart.AddMinutes(windowStartMinutes);
         var windowEnd = hourStart.AddHours(WindowHours);

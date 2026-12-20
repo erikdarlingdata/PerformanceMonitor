@@ -362,12 +362,14 @@ public static partial class PgTargetAdvice
         var databases = (int)Figure(SlowerDatabaseFinding.DatabasesKey);
         var minCalls = (int)Figure(SlowerDatabaseFinding.MinCallsKey);
         var minRatio = Figure(SlowerDatabaseFinding.MinRatioKey).ToString("0.#", CultureInfo.InvariantCulture);
-        var others = statements > 1 || databases > 1
+        /* #12213: the extra statement time is the grade, so it is stated beside the two means, and the time bar and the most-extra-time claim rest on it.
+           A fact stored without the figure was picked by ratio alone and has none of them. */
+        var hasTimeFigures = fact is not null && fact.Metadata.ContainsKey(SlowerDatabaseFinding.ExtraMsKey);
+        var others = hasTimeFigures && (statements > 1 || databases > 1)
             ? $" Of {databases.ToString("#,0", CultureInfo.InvariantCulture)} database " + (databases == 1 ? "entry" : "entries") +
               $" over all three bars, on {statements.ToString("#,0", CultureInfo.InvariantCulture)} " + (statements == 1 ? "statement" : "statements") + ", it has the most extra time."
             : string.Empty;
-        /* #12213: the extra statement time is the grade, so it is stated beside the two means. A fact stored without the figure has no such clause. */
-        var extra = fact is not null && fact.Metadata.ContainsKey(SlowerDatabaseFinding.ExtraMsKey)
+        var extra = hasTimeFigures
             ? $": {FormatMs(Figure(SlowerDatabaseFinding.ExtraMsKey))} of extra statement time in the " +
               $"{Figure(SlowerDatabaseFinding.WindowHoursKey).ToString("#,0.##", CultureInfo.InvariantCulture)} hour window, " +
               $"{FormatMs(Figure(SlowerDatabaseFinding.ExtraSecondsPerHourKey) * 1_000)} an hour"
@@ -391,7 +393,8 @@ public static partial class PgTargetAdvice
                 $"{Figure(SlowerDatabaseFinding.MedianMeanExecMsKey).ToString("#,0.###", CultureInfo.InvariantCulture)} ms across " +
                 $"{Figure(SlowerDatabaseFinding.ComparedEntriesKey).ToString("#,0", CultureInfo.InvariantCulture)} server and database entries that ran it{extra}.{others}{leftOutNote} " +
                 "The statement text is the same everywhere, so the difference is in what that database holds or how it plans the statement: " +
-                "stale statistics, a missing index or bloat. The time bar is " + FormatMs(PgTargetScorer.SlowerDatabaseFloorSecondsPerHour * 1_000) + " of extra statement time an hour, measured. " +
+                "stale statistics, a missing index or bloat. " +
+                (hasTimeFigures ? "The time bar is " + FormatMs(PgTargetScorer.SlowerDatabaseFloorSecondsPerHour * 1_000) + " of extra statement time an hour, measured. " : string.Empty) +
                 "The ratio bar is " + minRatio + " times the median mean and the call bar is " + minCalls.ToString("#,0", CultureInfo.InvariantCulture) +
                 " calls on each side, both chosen, not measured. The fleet read `get_query_fleet_summary` with this fingerprint shows every entry beside it.",
             Remediation:
