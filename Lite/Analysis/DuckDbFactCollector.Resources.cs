@@ -26,7 +26,7 @@ public partial class DuckDbFactCollector
     {
         try
         {
-            var plan = await _duckDb.PlanArchiveReadAsync("memory_stats", "collection_time", context.LatestValueStartFor(MemoryStatsCollector.Instance.Name), context.CancellationToken);
+            var plan = await _duckDb.PlanArchiveReadAsync(FactArchiveSpans.MemoryStats, context.LatestValueStartFor(MemoryStatsCollector.Instance.Name), context.CancellationToken);
             using var readLock = _duckDb.AcquireReadLock(context.CancellationToken);
             using var connection = _duckDb.CreateConnection();
             await connection.OpenAsync(context.CancellationToken);
@@ -103,7 +103,7 @@ FROM newest";
     {
         try
         {
-            var plan = await _duckDb.PlanArchiveReadAsync("cpu_scheduler_stats", "collection_time", context.TimeRangeStart, context.CancellationToken);
+            var plan = await _duckDb.PlanArchiveReadAsync(FactArchiveSpans.CpuSchedulerStats, context.TimeRangeStart, context.CancellationToken);
             using var readLock = _duckDb.AcquireReadLock(context.CancellationToken);
             using var connection = _duckDb.CreateConnection();
             await connection.OpenAsync(context.CancellationToken);
@@ -152,7 +152,7 @@ FROM newest";
     {
         try
         {
-            var plan = await _duckDb.PlanArchiveReadAsync("memory_grant_stats", "collection_time", context.TimeRangeStart, context.CancellationToken);
+            var plan = await _duckDb.PlanArchiveReadAsync(FactArchiveSpans.MemoryGrantStats, context.TimeRangeStart, context.CancellationToken);
             using var readLock = _duckDb.AcquireReadLock(context.CancellationToken);
             using var connection = _duckDb.CreateConnection();
             await connection.OpenAsync(context.CancellationToken);
@@ -222,7 +222,7 @@ AND   collection_time <= $3";
     {
         try
         {
-            var plan = await _duckDb.PlanArchiveReadAsync("memory_clerks", "collection_time", context.LatestValueStartFor(MemoryClerksCollector.Instance.Name), context.CancellationToken);
+            var plan = await _duckDb.PlanArchiveReadAsync(FactArchiveSpans.MemoryClerks, context.LatestValueStartFor(MemoryClerksCollector.Instance.Name), context.CancellationToken);
             using var readLock = _duckDb.AcquireReadLock(context.CancellationToken);
             using var connection = _duckDb.CreateConnection();
             await connection.OpenAsync(context.CancellationToken);
@@ -294,7 +294,7 @@ LIMIT 10";
     {
         try
         {
-            var plan = await _duckDb.PlanArchiveReadAsync("cpu_utilization_stats", "collection_time", context.TimeRangeStart, context.CancellationToken);
+            var plan = await _duckDb.PlanArchiveReadAsync(FactArchiveSpans.CpuUtilizationStats, context.TimeRangeStart, context.CancellationToken);
             using var readLock = _duckDb.AcquireReadLock(context.CancellationToken);
             using var connection = _duckDb.CreateConnection();
             await connection.OpenAsync(context.CancellationToken);
@@ -381,7 +381,7 @@ AND   collection_time <= $3";
     {
         try
         {
-            var plan = await _duckDb.PlanArchiveReadAsync("perfmon_stats", "collection_time", context.TimeRangeStart, context.CancellationToken);
+            var plan = await _duckDb.PlanArchiveReadAsync(FactArchiveSpans.PerfmonStats, context.TimeRangeStart, context.CancellationToken);
             using var readLock = _duckDb.AcquireReadLock(context.CancellationToken);
             using var connection = _duckDb.CreateConnection();
             await connection.OpenAsync(context.CancellationToken);
@@ -478,7 +478,7 @@ FROM latest WHERE rn = 1";
     {
         try
         {
-            var plan = await _duckDb.PlanArchiveReadAsync("plan_cache_stats", "collection_time", context.LatestValueStartFor(PlanCacheStatsCollector.Instance.Name), context.CancellationToken);
+            var plan = await _duckDb.PlanArchiveReadAsync(FactArchiveSpans.PlanCacheStats, context.LatestValueStartFor(PlanCacheStatsCollector.Instance.Name), context.CancellationToken);
             using var readLock = _duckDb.AcquireReadLock(context.CancellationToken);
             using var connection = _duckDb.CreateConnection();
             await connection.OpenAsync(context.CancellationToken);
@@ -565,7 +565,7 @@ WHERE rnk = 1";
     {
         try
         {
-            var plan = await _duckDb.PlanArchiveReadAsync("memory_pressure_events", "collection_time", context.TimeRangeStart, context.CancellationToken);
+            var plan = await _duckDb.PlanArchiveReadAsync(FactArchiveSpans.MemoryPressureEvents, context.TimeRangeStart, context.CancellationToken);
             using var readLock = _duckDb.AcquireReadLock(context.CancellationToken);
             using var connection = _duckDb.CreateConnection();
             await connection.OpenAsync(context.CancellationToken);

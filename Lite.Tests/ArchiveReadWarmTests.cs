@@ -13,6 +13,7 @@ using System.Linq;
 using System.Reflection;
 using System.Threading;
 using System.Threading.Tasks;
+using Microsoft.Extensions.Logging;
 using PerformanceMonitorLite.Database;
 using PerformanceMonitorLite.Services;
 using Xunit;
@@ -23,7 +24,9 @@ namespace PerformanceMonitorLite.Tests;
 /// #12229: the first analysis comparison after a start read the archive footers and spans cold. The start-up step reads the footer ranges
 /// of the Query Store archive files a compare cuts and the span of each table the fact passes plan, so the first compare finds them kept.
 /// The kept footer ranges are process-wide and the cache empties itself at a size bound, so a check that a file is kept stands directly
-/// after the call that kept it, and a count is asserted from what a call returns where it can be.
+/// after the call that kept it, and a count is asserted from what a call returns where it can be. The class is in the collection that runs
+/// alone, after the parallel classes (#12240), so no other test fills those caches or holds a slot of the shared limiter while these run, and
+/// a direct footer warm passes a limiter of its own.
 /// </summary>
 [Collection("CollectionResetGate")]
 public sealed class ArchiveReadWarmTests : IDisposable
@@ -194,12 +197,14 @@ public sealed class ArchiveReadWarmTests : IDisposable
         File.WriteAllText(Path.Combine(_archiveDir, DayName(9)), "not a parquet file");
         var unreadable = _duckDb.ArchiveFilesPickedAt(Table, Floor)!.Single(f => f.Name == DayName(9));
 
-        var read = await ArchiveIdBounds.WarmAsync(_duckDb, Table, Floor, TestContext.Current.CancellationToken);
+        var limiter = new ArchiveReadLimiter(1);
+
+        var read = await ArchiveIdBounds.WarmAsync(_duckDb, Table, Floor, TestContext.Current.CancellationToken, limiter);
 
         Assert.Equal(2, read);
         Assert.False(ArchiveIdBounds.IsKept(unreadable));
         /* The two readable files are kept, so only the unreadable one is tried again, and it fails again. */
-        Assert.Equal(0, await ArchiveIdBounds.WarmAsync(_duckDb, Table, Floor, TestContext.Current.CancellationToken));
+        Assert.Equal(0, await ArchiveIdBounds.WarmAsync(_duckDb, Table, Floor, TestContext.Current.CancellationToken, limiter));
     }
 
     [Fact]
@@ -346,8 +351,9 @@ public sealed class ArchiveReadWarmTests : IDisposable
         bool RunsBefore(string first, string second) =>
             names.Contains(first) && names.Contains(second) && names.IndexOf(first) < names.IndexOf(second);
 
-        Assert.True(RunsBefore(StepName, "archival"), "the start-up warm runs ahead of archival");
         Assert.True(RunsBefore("archival", "retention"));
+        Assert.True(RunsBefore("retention", StepName), "the start-up warm runs after the tick's archival and retention");
+        Assert.True(RunsBefore(StepName, AfterPassStepName));
         Assert.True(RunsBefore("retention", AfterPassStepName), "the warm after a pass runs after retention");
 
         var afterPass = StepOf(service, AfterPassStepName);
@@ -360,12 +366,6 @@ public sealed class ArchiveReadWarmTests : IDisposable
 
         await afterPass.Run(TestContext.Current.CancellationToken);
         Assert.True(SpanIsRead(), "the step after retention read the spans at the generation retention left");
-
-        /* The spans are cold again, and retention is not due: a tick that changed nothing warms nothing. */
-        _duckDb.BumpArchiveViewGeneration();
-        await StepOf(service, "retention").Run(TestContext.Current.CancellationToken);
-        await afterPass.Run(TestContext.Current.CancellationToken);
-        Assert.False(SpanIsRead());
     }
 
     /// <summary>An archive pass that moved rows is not followed by a warm of its own: the step after retention does it.</summary>
@@ -388,5 +388,131 @@ public sealed class ArchiveReadWarmTests : IDisposable
         Assert.False(SpanIsRead(), "the archival step reads no span itself");
         await StepOf(service, AfterPassStepName).Run(TestContext.Current.CancellationToken);
         Assert.True(SpanIsRead());
+    }
+
+    /// <summary>
+    /// #12240: on the first tick retention deletes a file and rebuilds the views, which makes the spans cold. The start-up warm runs after
+    /// that, so the tick reads the span of a table once, at the files the archive holds when the tick ends, and the step after it reads
+    /// nothing more. The files a span read opens are counted: a warm ahead of retention would open the deleted file too, and a second warm
+    /// would open the files again.
+    /// </summary>
+    [Fact]
+    public async Task TheFirstTick_WarmsOnce_AfterRetentionHasDeletedAFile()
+    {
+        var files = await WriteFilesAsync(2);
+        var expired = $"20200101_0001_{Table}.parquet";
+        await WriteArchiveFileAsync(expired, rows: 1);
+        await _duckDb.CreateArchiveViewsAsync();
+        var service = new CollectionBackgroundService(
+            null!, _duckDb, archiveService: new ArchiveService(_duckDb, _archiveDir), retentionService: new RetentionService(_archiveDir));
+        var tickSteps = new[] { "archival", "retention", StepName, AfterPassStepName };
+        var tick = service.BuildHousekeepingLoops().Single(l => l.Name == "maintenance").Steps.Where(s => tickSteps.Contains(s.Name)).ToList();
+        Assert.Equal(tickSteps.Length, tick.Count);
+
+        using var tally = ReadLockWaitTally.Begin();
+        foreach (var step in tick)
+        {
+            await step.Run(TestContext.Current.CancellationToken);
+        }
+
+        Assert.False(File.Exists(Path.Combine(_archiveDir, expired)), "retention deleted the expired file");
+        Assert.Equal((long)files.Count, tally.ArchiveFiles);
+        Assert.True(SpanIsRead());
+        Assert.Equal(0, await ArchiveIdBounds.ReadMissingAsync(_duckDb, files, TestContext.Current.CancellationToken));
+    }
+
+    /// <summary>
+    /// #12240: a re-cut swaps a file in place and rebuilds no view, so the view generation stays and the file has no kept footer ranges. The
+    /// step after retention warms when compaction rewrote files since the last warm.
+    /// </summary>
+    [Fact]
+    public async Task TheWarmAfterAPass_ReadsTheFootersOfAFileARecutRewrote_ThoughNoViewWasRebuilt()
+    {
+        var dayFile = $"{NowUtc.AddDays(-3):yyyyMMdd}_{Table}.parquet";
+        await WriteSmallGroupFileAsync(dayFile, rows: 30_000);
+        var archive = new ArchiveService(_duckDb, _archiveDir) { SortedRowGroupSizeOverride = 4096 };
+        var service = new CollectionBackgroundService(null!, _duckDb, archiveService: archive);
+        await StepOf(service, StepName).Run(TestContext.Current.CancellationToken);
+        var before = Assert.Single(_duckDb.ArchiveFilesPickedAt(Table, Floor)!);
+        Assert.True(ArchiveIdBounds.IsKept(before), "the start-up warm kept the footer ranges of the file");
+        var generation = _duckDb.ArchiveViewGeneration;
+
+        archive.CompactParquetFiles();
+
+        var after = Assert.Single(_duckDb.ArchiveFilesPickedAt(Table, Floor)!);
+        Assert.NotEqual(before, after);
+        Assert.Equal(generation, _duckDb.ArchiveViewGeneration);
+        Assert.False(ArchiveIdBounds.IsKept(after), "the rewritten file has no kept ranges yet");
+
+        await StepOf(service, AfterPassStepName).Run(TestContext.Current.CancellationToken);
+
+        Assert.True(ArchiveIdBounds.IsKept(after), "the step after retention read the footer ranges of the rewritten file");
+    }
+
+    /// <summary>#12240: a view rebuild nothing in the maintenance loop asked for (an import, a repair) makes every span cold, and the next tick reads them again.</summary>
+    [Fact]
+    public async Task TheWarmAfterAPass_FollowsAViewRebuildOutsideTheMaintenanceLoop()
+    {
+        await WriteFilesAsync(2);
+        await _duckDb.CreateArchiveViewsAsync();
+        var service = new CollectionBackgroundService(null!, _duckDb, archiveService: new ArchiveService(_duckDb, _archiveDir));
+        await StepOf(service, StepName).Run(TestContext.Current.CancellationToken);
+        Assert.True(SpanIsRead());
+
+        await _duckDb.CreateArchiveViewsAsync();
+        Assert.False(SpanIsRead(), "the rebuild made the spans cold");
+
+        await StepOf(service, AfterPassStepName).Run(TestContext.Current.CancellationToken);
+
+        Assert.True(SpanIsRead(), "the step read the spans again at the generation the rebuild made");
+    }
+
+    /// <summary>
+    /// #12240: a warm that read only spans (a start with no archived statement stats) is logged, so the start still shows the warm ran. The
+    /// test counts the entries the warm writes at the Information level and pins no wording.
+    /// </summary>
+    [Fact]
+    public async Task TheWarm_IsLogged_WhenItReadSpansAndNoFooters()
+    {
+        await _duckDb.CreateArchiveViewsAsync();
+        var logger = new CountingLogger();
+        var archive = new ArchiveService(_duckDb, _archiveDir, logger);
+
+        var warmed = await archive.WarmArchiveReadsAsync(TestContext.Current.CancellationToken);
+
+        Assert.Equal(0, warmed.Footers);
+        Assert.True(warmed.Spans > 0, "the spans of the tables the fact passes plan are read");
+        Assert.Equal(1, logger.Information);
+    }
+
+    /// <summary>Writes a file of <paramref name="rows"/> rows in the small row groups a re-cut rewrites, with ids no other file holds.</summary>
+    private async Task WriteSmallGroupFileAsync(string name, int rows)
+    {
+        var path = Path.Combine(_archiveDir, name).Replace("\\", "/");
+        await ExecAsync(
+            $"COPY (SELECT ({_nextId}::BIGINT + i) AS collection_id, TIMESTAMP '2026-09-28 00:00:00' + to_seconds(((i * 7919) % {rows})::BIGINT) AS collection_time, " +
+            $"(1 + i % 6)::INTEGER AS server_id, md5(i::VARCHAR) || md5((i + 1)::VARCHAR) AS payload FROM range({rows}) t(i)) " +
+            $"TO '{DuckDbInitializer.EscapeSqlPath(path)}' ({ParquetCompaction.BuildArchiveCopyOptions(ParquetCompaction.ArchiveRowGroupSize)})");
+        _nextId += rows;
+    }
+
+    /// <summary>A logger that counts the entries written at the Information level.</summary>
+    private sealed class CountingLogger : ILogger<ArchiveService>
+    {
+        private int _information;
+
+        public int Information => Volatile.Read(ref _information);
+
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+
+        public bool IsEnabled(LogLevel logLevel) => true;
+
+        public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter)
+        {
+            if (logLevel == LogLevel.Information)
+            {
+                Interlocked.Increment(ref _information);
+            }
+        }
     }
 }

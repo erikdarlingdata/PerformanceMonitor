@@ -230,7 +230,7 @@ AND   {PerformanceMonitor.Common.MonitorApplicationNames.StoreNotMonitorProgramN
         try
         {
             /* #7256: Reads the hot table alone when the running_jobs archive holds nothing at or after the window start. The plan is taken before the read lock. */
-            var plan = await _duckDb.PlanArchiveReadAsync("running_jobs", "collection_time", context.TimeRangeStart, context.CancellationToken);
+            var plan = await _duckDb.PlanArchiveReadAsync(FactArchiveSpans.RunningJobs, context.TimeRangeStart, context.CancellationToken);
             using var readLock = _duckDb.AcquireReadLock(context.CancellationToken);
             using var connection = _duckDb.CreateConnection();
             await connection.OpenAsync(context.CancellationToken);
@@ -323,7 +323,7 @@ AND   collection_time <= $3";
         try
         {
             /* #7256: Reads the hot table alone when the session_stats archive holds nothing at or after the window start. The plan is taken before the read lock. */
-            var plan = await _duckDb.PlanArchiveReadAsync("session_stats", "collection_time", context.TimeRangeStart, context.CancellationToken);
+            var plan = await _duckDb.PlanArchiveReadAsync(FactArchiveSpans.SessionStats, context.TimeRangeStart, context.CancellationToken);
             using var readLock = _duckDb.AcquireReadLock(context.CancellationToken);
             using var connection = _duckDb.CreateConnection();
             await connection.OpenAsync(context.CancellationToken);

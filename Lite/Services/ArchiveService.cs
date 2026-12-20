@@ -1369,7 +1369,20 @@ COPY (
             RecordCompactionPass(stats, clock, workingSet, "failed", ex.Message);
             throw;
         }
+        finally
+        {
+            Interlocked.Add(ref _archiveFilesRewritten, stats.FilesOut + stats.FilesRecut);
+        }
     }
+
+    private long _archiveFilesRewritten;
+
+    /// <summary>
+    /// #12240: how many archive files compaction has written or re-cut since this service was made. A merge or a re-cut changes the footer
+    /// ranges of the files it rewrote, and a re-cut rebuilds no view, so the maintenance loop compares this count with the one its last warm saw
+    /// and warms again when it moved.
+    /// </summary>
+    internal long ArchiveFilesRewritten => Interlocked.Read(ref _archiveFilesRewritten);
 
     private void RecordCompactionPass(CompactionPassStats stats, Stopwatch clock, PeakWorkingSetSampler workingSet, string? state, string? error)
     {
@@ -2740,8 +2753,9 @@ COPY (
     /// <summary>
     /// #12229: reads what the first analysis comparison of a process would otherwise read cold: the footer ranges of the Query Store archive
     /// files a compare's cost read cuts (<see cref="ArchiveIdBounds.WarmAsync"/>) and the archive span of each table the fact passes plan
-    /// (<see cref="DuckDbInitializer.WarmArchiveSpansAsync"/>). It runs once at start and again after an archive pass or a retention delete
-    /// changed the archive, which makes the spans cold and rewrites the files. Every read goes through one slot of the shared archive limiter
+    /// (<see cref="DuckDbInitializer.WarmArchiveSpansAsync"/>). The maintenance loop runs it once at start, after the first tick's archival and
+    /// retention, and again when the archive changed since the last warm: an archive pass, a retention delete, a compaction or re-cut, or a view
+    /// rebuild, which make the spans cold or rewrite the files. Every read goes through one slot of the shared archive limiter
     /// at a time and holds the store's read lock for one file or one span at a time, never across files, so a writer that replaces or deletes
     /// archive files waits for one read at most. A stop ends it quietly, and a fault is logged and ends it: the read that needs
     /// the value reads it itself. Returns the footers and the spans it read (a footer or span already kept is not counted), and (0, 0) when it ended early.
@@ -2756,7 +2770,8 @@ COPY (
                 _duckDb, PerformanceMonitorLite.Analysis.DuckDbFactCollector.TextsTable, floor, cancellationToken).ConfigureAwait(false);
             var spans = await _duckDb.WarmArchiveSpansAsync(DuckDbInitializer.FactPassArchiveSpans, cancellationToken).ConfigureAwait(false);
             var elapsed = System.Diagnostics.Stopwatch.GetElapsedTime(started);
-            if (footers > 0 || elapsed > ReadLockWaitTally.SlowReadThreshold)
+            /* #12240: a warm that read only spans (a start with no archived statement stats) is logged too. One that read nothing is not, unless it was slow. */
+            if (footers > 0 || spans > 0 || elapsed > ReadLockWaitTally.SlowReadThreshold)
             {
                 _logger?.LogInformation(
                     "Archive reads warmed: {Footers} footer range file(s) and {Spans} archive span(s) in {Ms} ms",

@@ -49,7 +49,7 @@ public partial class DuckDbFactCollector
             return;
         }
 
-        var plan = await _duckDb.PlanArchiveReadAsync("wait_stats", "collection_time", context.TimeRangeStart.AddSeconds(-CollectorDeltaCalculator.DefaultMaxGapSeconds), context.CancellationToken);
+        var plan = await _duckDb.PlanArchiveReadAsync(FactArchiveSpans.WaitStats, context.TimeRangeStart.AddSeconds(-CollectorDeltaCalculator.DefaultMaxGapSeconds), context.CancellationToken);
         using var readLock = _duckDb.AcquireReadLock(context.CancellationToken);
         using var connection = _duckDb.CreateConnection();
         await connection.OpenAsync(context.CancellationToken);
@@ -168,7 +168,7 @@ WHERE collection_time >= $2";
     {
         if (context.ObservedDurationMs <= 0) return;
 
-        var plan = await _duckDb.PlanArchiveReadAsync("wait_stats", "collection_time", context.TimeRangeStart, context.CancellationToken);
+        var plan = await _duckDb.PlanArchiveReadAsync(FactArchiveSpans.WaitStats, context.TimeRangeStart, context.CancellationToken);
         using var readLock = _duckDb.AcquireReadLock(context.CancellationToken);
         using var connection = _duckDb.CreateConnection();
         await connection.OpenAsync(context.CancellationToken);
@@ -429,7 +429,7 @@ WHERE server_id = $1 AND deadlock_time >= $2 AND deadlock_time <= $3";
         try
         {
             /* #7256: the snapshot fallback read below reads the hot table alone for a window newer than the archive. */
-            var plan = await _duckDb.PlanArchiveReadAsync("dmv_blocking_snapshots", "collection_time", context.TimeRangeStart, context.CancellationToken);
+            var plan = await _duckDb.PlanArchiveReadAsync(FactArchiveSpans.BlockingSnapshots, context.TimeRangeStart, context.CancellationToken);
             using var readLock = _duckDb.AcquireReadLock(context.CancellationToken);
             using var connection = _duckDb.CreateConnection();
             await connection.OpenAsync(context.CancellationToken);
