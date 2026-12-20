@@ -510,6 +510,8 @@ public class CollectionBackgroundService : BackgroundService
         [
             /* #9994 part 2: first, so the newest-row table is fresh before archival moves rows out of the hot table. */
             new HousekeepingStep("query_store_interval_newest", token => RunQueryStoreIntervalNewestIfDueAsync(token)),
+            /* #12229: once per start, ahead of archival, so the first analysis read finds the archive footers and spans read. */
+            new HousekeepingStep("archive_read_warm", token => RunArchiveReadWarmOnceAsync(token)),
             new HousekeepingStep("archival", token => RunArchivalIfDueAsync(token)),
             new HousekeepingStep("retention", _ => RunRetentionIfDueAsync()),
             new HousekeepingStep("findings_cleanup", _ => RunFindingsCleanupIfDueAsync()),
@@ -870,6 +872,9 @@ public class CollectionBackgroundService : BackgroundService
                 complete = await _archiveService.ArchiveOldDataAsync(hotDataDays: ArchiveService.HotDataDays, cancellationToken: cancellationToken);
             }
             _lastArchiveTime = ArchiveStampAfterRun(complete, DateTime.UtcNow);
+
+            /* #12229: a pass makes every archive span cold and rewrites files, so the footers and spans are read again before the next analysis read. */
+            await _archiveService.WarmArchiveReadsAsync(cancellationToken);
         }
         catch (Exception ex)
         {
@@ -884,6 +889,27 @@ public class CollectionBackgroundService : BackgroundService
     private DateTime _lastQueryStoreIntervalNewestTime = DateTime.MinValue;
 
     private bool _queryStoreDerivedStartupDone;
+
+    private bool _archiveReadWarmDone;
+
+    /// <summary>
+    /// #12229: once per start, on the maintenance loop's first tick and ahead of archival, reads the archive footer ranges and spans the first
+    /// analysis comparison would read cold (<see cref="ArchiveService.WarmArchiveReadsAsync"/>). It takes no store lock across files and one
+    /// slot of the shared archive limiter at a time. The stop token ends it quietly and leaves the step to run again.
+    /// </summary>
+    private async Task RunArchiveReadWarmOnceAsync(CancellationToken stoppingToken)
+    {
+        if (_archiveService == null || _archiveReadWarmDone)
+        {
+            return;
+        }
+
+        await _archiveService.WarmArchiveReadsAsync(stoppingToken);
+        if (!stoppingToken.IsCancellationRequested)
+        {
+            _archiveReadWarmDone = true;
+        }
+    }
 
     /// <summary>
     /// #11388: once per start, on the maintenance loop's first tick, builds the Query Store derived files a format change left out. The

@@ -127,6 +127,63 @@ public partial class DuckDbInitializer
     }
 
     /// <summary>
+    /// #12229: the (table, time column) pairs the analysis fact passes plan an archive read for, in the order the passes ask. They are the
+    /// first two arguments of each <c>PlanArchiveReadAsync</c> in <c>Analysis/DuckDbFactCollector*.cs</c> (Waits, Activity, Storage, QueryPerf,
+    /// Config and Resources), each written there as its own literal, so a pair added to a collector is added here too. A span is cached per
+    /// table and column, so a column that differs from a collector's is a different cache entry and warms nothing.
+    /// </summary>
+    internal static readonly IReadOnlyList<(string Table, string Column)> FactPassArchiveSpans =
+    [
+        ("wait_stats", "collection_time"),
+        ("dmv_blocking_snapshots", "collection_time"),
+        ("running_jobs", "collection_time"),
+        ("session_stats", "collection_time"),
+        ("file_io_stats", "collection_time"),
+        ("tempdb_stats", "collection_time"),
+        ("database_size_stats", "collection_time"),
+        ("query_stats", "collection_time"),
+        ("query_store_stats", "last_execution_time"),
+        ("procedure_stats", "collection_time"),
+        ("trace_flags", "capture_time"),
+        ("memory_stats", "collection_time"),
+        ("cpu_scheduler_stats", "collection_time"),
+        ("memory_grant_stats", "collection_time"),
+        ("memory_clerks", "collection_time"),
+        ("cpu_utilization_stats", "collection_time"),
+        ("perfmon_stats", "collection_time"),
+        ("plan_cache_stats", "collection_time"),
+        ("memory_pressure_events", "collection_time"),
+    ];
+
+    /// <summary>
+    /// #12229: reads the archive span of each pair of <paramref name="pairs"/> in turn, so the first analysis read after a start (or after an
+    /// archive pass, which makes every span cold) finds them cached. Each is one <see cref="GetArchiveSpanAsync"/>: one slot of the shared
+    /// archive limiter and one read lock for that table alone, none for a table with no archive file. Yields between pairs. A read that
+    /// fails is logged by <see cref="GetArchiveSpanAsync"/> and the next pair is read. A cancellation ends the call quietly. Call it with no
+    /// store lock held. Returns how many pairs it read.
+    /// </summary>
+    internal async Task<int> WarmArchiveSpansAsync(IEnumerable<(string Table, string Column)> pairs, CancellationToken cancellationToken)
+    {
+        var read = 0;
+        try
+        {
+            foreach (var (table, column) in pairs)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                await GetArchiveSpanAsync(table, column, cancellationToken);
+                read++;
+                await Task.Yield();
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            /* A stop or a fired token: the read that needs a span reads it. */
+        }
+
+        return read;
+    }
+
+    /// <summary>
     /// The oldest value of <paramref name="timeColumn"/> across <paramref name="table"/>'s archive files, or null when the archive
     /// holds no files or no rows (#9862). One <c>MIN</c> over the files, which DuckDB answers from the row-group statistics, not a scan.
     /// Unlike <see cref="GetArchiveSpanAsync"/> it is not cached, it reads a table whose view removes copies too (a copy is a row
