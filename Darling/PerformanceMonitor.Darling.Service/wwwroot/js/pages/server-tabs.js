@@ -1487,7 +1487,7 @@ export const POSTGRES_TABS = [
           subtitle: ctx.label + ", root blocker attributed",
           viz: "table",
           rowsKey: "chains",
-          columns: pgBlockingChainColumns(server),
+          columns: pgBlockingChainColumns(server, "get_pg_blocking_tree"),
           emptyText:
             "No blocking chain was sampled in this window. Read that against the capture count above: with captures and no chains, nobody was blocked at any moment the collector looked.",
         },

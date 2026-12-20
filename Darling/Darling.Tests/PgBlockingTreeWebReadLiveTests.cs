@@ -114,7 +114,8 @@ public sealed class PgBlockingTreeWebReadLiveTests
     {
         await RunAsync(async (server, cookie, capturedAt) =>
         {
-            var quiet = await ReadAsync(server, cookie, QuietServer, capturedAt);
+            /* The run is logged five seconds after the capture time, so a read of that minute finds it. */
+            var quiet = await ReadAsync(server, cookie, QuietServer, capturedAt.AddMinutes(1));
             Assert.Equal("empty", quiet.GetProperty("status").GetString());
             Assert.Equal(0, quiet.GetProperty("roots").GetArrayLength());
 

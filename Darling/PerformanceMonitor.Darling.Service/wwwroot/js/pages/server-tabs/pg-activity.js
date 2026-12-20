@@ -609,8 +609,8 @@ export const PG_BLOCKING_CHAIN_COLUMNS = [
 ];
 
 /** #12276: the Blocking Chains grid with its row action, which opens every blocking tree of the capture the row came from. */
-export function pgBlockingChainColumns(server) {
-  return [...PG_BLOCKING_CHAIN_COLUMNS, pgBlockingTreeColumn(server)];
+export function pgBlockingChainColumns(server, treeRead) {
+  return [...PG_BLOCKING_CHAIN_COLUMNS, pgBlockingTreeColumn(server, treeRead)];
 }
 
 export const PG_BLOCKING_CYCLE_COLUMNS = [

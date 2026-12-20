@@ -248,14 +248,15 @@ export function blockChainCell(server, row) {
   }, { show: "Block chain", hide: "Hide block chain", title: "Show the lead blocker and the sessions it blocks, for this report" });
 }
 
-/** #12276: the Blocking tree cell of one PostgreSQL Blocking Chains row, keyed on the capture the row came from. A row with no
+/** #12276: the Blocking tree cell of one PostgreSQL Blocking Chains row, keyed on the capture the row came from. `tool` is the read
+ *  that rebuilds the trees (get_pg_blocking_tree), named by the tab that offers the action so the tab's registry lists it. A row with no
  *  capture time has nothing to key the read on, so it is a dash. */
-export function pgBlockingTreeCell(server, row) {
+export function pgBlockingTreeCell(server, row, tool) {
   if (!row || row.captured_at == null || row.captured_at === "") return document.createTextNode("—");
   const entry = entryFor(["pg", server, row.captured_at].join("|"));
   return actionCell(entry, {
     loading: "Reading the blocking tree…",
-    tool: "get_pg_blocking_tree",
+    tool,
     params: { server, captured_at: row.captured_at },
     draws: (data) => data.status === "tree" && Array.isArray(data.roots),
     drawn: drawPgBlockingTree,
@@ -278,11 +279,11 @@ export function blockChainColumn(server) {
 }
 
 /** #12276: the column that carries the PostgreSQL cell, in the same shape. */
-export function pgBlockingTreeColumn(server) {
+export function pgBlockingTreeColumn(server, tool) {
   return {
     key: "pg_blocking_tree_action",
     label: "Blocking tree",
-    render: (row) => pgBlockingTreeCell(server, row),
+    render: (row) => pgBlockingTreeCell(server, row, tool),
     sortable: false,
     filter: false,
     csv: false,

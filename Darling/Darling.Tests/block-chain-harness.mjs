@@ -149,7 +149,7 @@ try {
     pgtree: async () => {
       reply = () => ({ status: 200, body: pgAnswer() });
       const row = { captured_at: "2026-01-01T12:00:00.0000000Z", root_pid: 100 };
-      const cell = pgBlockingTreeCell("srv", row);
+      const cell = pgBlockingTreeCell("srv", row, "get_pg_blocking_tree");
       out.before = button(cell).textContent;
       button(cell).fire("click"); await tick();
       out.reads = urls.filter((u) => u.includes("/get_pg_blocking_tree")).map((u) => Object.fromEntries(new URL(u, "http://x").searchParams));
@@ -158,11 +158,11 @@ try {
       const all = walk(cell);
       out.injectedElements = all.filter((n) => n.tag === "img" || n.tag === "script").length;
       out.lockText = all.filter((n) => n.tag === "dd" && n.textContent === "not captured").length;
-      out.noCaptureCellText = pgBlockingTreeCell("srv", { root_pid: 100 }).textContent;
+      out.noCaptureCellText = pgBlockingTreeCell("srv", { root_pid: 100 }, "get_pg_blocking_tree").textContent;
     },
     pgunavailable: async () => {
       reply = () => ({ status: 200, body: { status: "unavailable", message: "The blocking collector has no run within five minutes before that time.", captured_at: null, truncated: false, roots: [] } });
-      const cell = pgBlockingTreeCell("srv", { captured_at: "2026-01-01T12:00:00.0000000Z" });
+      const cell = pgBlockingTreeCell("srv", { captured_at: "2026-01-01T12:00:00.0000000Z" }, "get_pg_blocking_tree");
       button(cell).fire("click"); await tick();
       out.text = cell.textContent;
       out.nodes = shape(cell).length;
