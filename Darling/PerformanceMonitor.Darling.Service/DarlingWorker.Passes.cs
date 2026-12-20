@@ -2556,5 +2556,8 @@ public sealed partial class DarlingWorker
 
         public Task<CommandOutcome> TestHypotheticalIndexAsync(int serverId, HypotheticalIndexRequest request, CancellationToken cancellationToken)
             => _worker.RunTestHypotheticalIndexAsync(_servers, serverId, request, cancellationToken);
+
+        public Task<CommandOutcome> TestHypotheticalIndexesAsync(int serverId, HypotheticalIndexBatchRequest request, CancellationToken cancellationToken)
+            => _worker.RunTestHypotheticalIndexesAsync(_servers, serverId, request, cancellationToken);
     }
 }

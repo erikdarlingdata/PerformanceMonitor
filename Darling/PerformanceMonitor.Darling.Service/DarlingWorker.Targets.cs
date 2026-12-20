@@ -1673,18 +1673,12 @@ public sealed partial class DarlingWorker
     public const int ActiveQueriesFetchTimeoutSeconds = 30;
 
     /// <summary>
-    /// <c>test_hypothetical_index</c> (#2612): plan one stored statement with and without a candidate index.
-    ///
-    /// <para>The statement text is resolved HERE, from this product's own <c>pg_statement_text</c> store,
-    /// keyed by the queryid the caller named. It is never taken from the caller — the request carries an
-    /// identifier and a candidate, and nothing else reaches SQL.</para>
-    ///
-    /// <para>PostgreSQL only, and it says so rather than failing obscurely on a SQL Server target: hypopg
-    /// and <c>EXPLAIN (GENERIC_PLAN)</c> have no SQL Server equivalent, and the candidate this answers about
-    /// comes from a PostgreSQL-only collector.</para>
+    /// The monitored server a hypothetical-index command runs against, or the refusal to answer with: not monitored, not connected, edited since
+    /// it connected, or not PostgreSQL. Shared by <c>test_hypothetical_index</c> and <c>test_hypothetical_indexes</c> (#12277), so the two refuse
+    /// the same way.
     /// </summary>
-    private async Task<CommandOutcome> RunTestHypotheticalIndexAsync(
-        List<ServerLoopState> servers, int serverId, HypotheticalIndexRequest request, CancellationToken cancellationToken)
+    private (MonitoredServer? Config, ServerRuntime? Runtime, string DisplayName, CommandOutcome? Refusal) ResolveHypotheticalIndexTarget(
+        List<ServerLoopState> servers, int serverId)
     {
         ServerLoopState? server;
         ServerRuntime? runtime;
@@ -1702,25 +1696,48 @@ public sealed partial class DarlingWorker
 
         if (server is null || config is null)
         {
-            return new CommandOutcome(false, "server not monitored", JsonError($"no monitored server with server_id {serverId}"));
+            return (null, null, displayName, new CommandOutcome(false, "server not monitored", JsonError($"no monitored server with server_id {serverId}")));
         }
 
         if (runtime is null)
         {
-            return new CommandOutcome(false, "server not connected",
-                JsonError($"server '{displayName}' is not currently connected. A hypothetical index has to be tested against the server's own statistics, so there is nothing to answer from while it is unreachable"));
+            return (null, null, displayName, new CommandOutcome(false, "server not connected",
+                JsonError($"server '{displayName}' is not currently connected. A hypothetical index has to be tested against the server's own statistics, so there is nothing to answer from while it is unreachable")));
         }
 
         if (!ServerDefinitionEquals(config, runtime.Config))
         {
-            return new CommandOutcome(false, "server definition changed",
-                JsonError($"server '{displayName}' was edited and is reconnecting; try again once it has reconnected"));
+            return (null, null, displayName, new CommandOutcome(false, "server definition changed",
+                JsonError($"server '{displayName}' was edited and is reconnecting; try again once it has reconnected")));
         }
 
         if (runtime.Target.Engine != CollectorTargetEngine.PostgreSql)
         {
-            return new CommandOutcome(false, "not a PostgreSQL target",
-                JsonError($"server '{displayName}' is not PostgreSQL. Hypothetical indexes come from the hypopg extension and the plan comparison needs EXPLAIN (GENERIC_PLAN); neither has a SQL Server equivalent, and the index candidate this answers about comes from a PostgreSQL-only collector."));
+            return (null, null, displayName, new CommandOutcome(false, "not a PostgreSQL target",
+                JsonError($"server '{displayName}' is not PostgreSQL. Hypothetical indexes come from the hypopg extension and the plan comparison needs EXPLAIN (GENERIC_PLAN); neither has a SQL Server equivalent, and the index candidate this answers about comes from a PostgreSQL-only collector.")));
+        }
+
+        return (config, runtime, displayName, null);
+    }
+
+    /// <summary>
+    /// <c>test_hypothetical_index</c> (#2612): plan one stored statement with and without a candidate index.
+    ///
+    /// <para>The statement text is resolved HERE, from this product's own <c>pg_statement_text</c> store,
+    /// keyed by the queryid the caller named. It is never taken from the caller — the request carries an
+    /// identifier and a candidate, and nothing else reaches SQL.</para>
+    ///
+    /// <para>PostgreSQL only, and it says so rather than failing obscurely on a SQL Server target: hypopg
+    /// and <c>EXPLAIN (GENERIC_PLAN)</c> have no SQL Server equivalent, and the candidate this answers about
+    /// comes from a PostgreSQL-only collector.</para>
+    /// </summary>
+    private async Task<CommandOutcome> RunTestHypotheticalIndexAsync(
+        List<ServerLoopState> servers, int serverId, HypotheticalIndexRequest request, CancellationToken cancellationToken)
+    {
+        var (config, runtime, displayName, targetRefusal) = ResolveHypotheticalIndexTarget(servers, serverId);
+        if (targetRefusal is not null || config is null || runtime is null)
+        {
+            return targetRefusal!;
         }
 
         if (!request.TryGetQueryId(out var queryId))
@@ -1843,6 +1860,245 @@ public sealed partial class DarlingWorker
 
     /// <summary>The longest server or driver text the hypothetical-index result carries to the Viewer (#6170).</summary>
     private const int HypotheticalIndexErrorMaxLength = 300;
+
+    /// <summary>
+    /// <c>test_hypothetical_indexes</c> (#12277 part B): the batch form of <c>test_hypothetical_index</c>. One request names a database and up to
+    /// <see cref="HypotheticalIndexBatchRequest.MaxCandidates"/> candidates with the queryids each serves. Statement text is resolved here from
+    /// <c>collect.pg_statement_text</c>, never taken from the caller, and the candidates are checked on one sign-in by
+    /// <see cref="Targets.HypotheticalIndexBatch"/>. It is the same command plane, the same read-write seat and the same hypothetical-index
+    /// login as the single check: with no login set up it is refused the same way, and there is no MCP tool for it (the plan for #12277 keeps the
+    /// check in the Viewer).
+    /// </summary>
+    internal async Task<CommandOutcome> RunTestHypotheticalIndexesAsync(
+        List<ServerLoopState> servers, int serverId, HypotheticalIndexBatchRequest request, CancellationToken cancellationToken)
+    {
+        var (config, runtime, displayName, targetRefusal) = ResolveHypotheticalIndexTarget(servers, serverId);
+        if (targetRefusal is not null || config is null || runtime is null)
+        {
+            return targetRefusal!;
+        }
+
+        if (request.Refusal is { } requestRefusal)
+        {
+            return new CommandOutcome(false, "invalid candidates", JsonError(requestRefusal));
+        }
+
+        var requestedDatabase = request.DatabaseName?.Trim();
+        if (!string.IsNullOrEmpty(requestedDatabase)
+            && (requestedDatabase.Any(char.IsControl) || System.Text.Encoding.UTF8.GetByteCount(requestedDatabase) > 63))
+        {
+            return new CommandOutcome(false, "invalid database name",
+                JsonError("databaseName must be the name of a database: no control characters and at most 63 bytes. Leave it out to use the monitoring connection's database."));
+        }
+
+        var queryIds = new List<long>();
+        foreach (var queryId in request.Candidates!.SelectMany(c => c.QueryIds!))
+        {
+            if (long.TryParse(queryId, NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsed))
+            {
+                queryIds.Add(parsed);
+            }
+        }
+
+        var texts = new Dictionary<string, string>(StringComparer.Ordinal);
+        await using (var lookup = _postgres!.CreateCommand(
+            "SELECT queryid, query_text FROM collect.pg_statement_text WHERE server_id = $1 AND queryid = ANY($2)"))
+        {
+            lookup.CommandTimeout = ServiceCommandDeadlines.CommandPlaneSeconds;
+            lookup.Parameters.AddWithValue(serverId);
+            lookup.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Bigint, queryIds.Distinct().ToArray());
+            await using var reader = await lookup.ExecuteReaderAsync(cancellationToken);
+            while (await reader.ReadAsync(cancellationToken))
+            {
+                if (!reader.IsDBNull(1))
+                {
+                    texts[reader.GetInt64(0).ToString(CultureInfo.InvariantCulture)] = reader.GetString(1);
+                }
+            }
+        }
+
+        var inputs = new List<Targets.HypotheticalIndexBatch.CandidateInput>();
+        var tables = new List<(string Schema, string Table)?>();
+        foreach (var candidate in request.Candidates!)
+        {
+            var composed = HypotheticalIndexBatchRequest.TryComposeStatement(
+                candidate.CreateStatement, out var statement, out var schema, out var table, out var problem);
+            inputs.Add(new Targets.HypotheticalIndexBatch.CandidateInput(
+                candidate.CreateStatement ?? string.Empty,
+                composed ? statement : null,
+                composed ? null : problem,
+                candidate.QueryIds!.Select(q =>
+                    new Targets.HypotheticalIndexBatch.StatementInput(
+                        q, long.TryParse(q, NumberStyles.Integer, CultureInfo.InvariantCulture, out var id)
+                            ? texts.GetValueOrDefault(id.ToString(CultureInfo.InvariantCulture)) : null)).ToList()));
+            tables.Add(composed ? (schema!, table!) : null);
+        }
+
+        var writeCosts = await ReadWriteCostNotesAsync(
+            serverId, string.IsNullOrEmpty(requestedDatabase) ? new NpgsqlConnectionStringBuilder(runtime.ConnectionString).Database ?? string.Empty : requestedDatabase,
+            tables, cancellationToken);
+        return await RunHypotheticalIndexBatchCheckAsync(
+            config, runtime, displayName, requestedDatabase, inputs, writeCosts, null, cancellationToken);
+    }
+
+    /// <summary>The window the write cost note counts the table's changes over.</summary>
+    private const int WriteCostWindowDays = 7;
+
+    /// <summary>
+    /// The write cost note of each candidate's table (#12277 part B): inserts, updates and deletes over the last <see cref="WriteCostWindowDays"/>
+    /// days, summed from the stored table counters (<c>pg_table_bloat_stats</c>, the read the table pages use). Null with a reason where the
+    /// store has no counters for the table: the counters are filled on one capture in fifteen, a table the collector skipped has none, and a
+    /// database the request did not name has no stored rows to match. Reads only the store, and collects nothing.
+    /// </summary>
+    internal async Task<List<object?>> ReadWriteCostNotesAsync(
+        int serverId, string databaseName, IReadOnlyList<(string Schema, string Table)?> tables, CancellationToken cancellationToken)
+    {
+        var notes = new List<object?>();
+        var end = DateTime.UtcNow;
+        var start = end.AddDays(-WriteCostWindowDays);
+        foreach (var table in tables)
+        {
+            if (table is null)
+            {
+                notes.Add(null);
+                continue;
+            }
+
+            long?[] sums = new long?[4];
+            await using var command = _postgres!.CreateCommand(PerformanceMonitor.Darling.Storage.DarlingPgTableBloatReader.PgTableCountersSql);
+            command.CommandTimeout = ServiceCommandDeadlines.CommandPlaneSeconds;
+            command.Parameters.AddWithValue(serverId);
+            command.Parameters.AddWithValue(DateTime.SpecifyKind(start, DateTimeKind.Unspecified));
+            command.Parameters.AddWithValue(DateTime.SpecifyKind(end, DateTimeKind.Unspecified));
+            command.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Text, new[] { databaseName });
+            command.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Text, new[] { table.Value.Schema });
+            command.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Text, new[] { table.Value.Table });
+            await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+            if (await reader.ReadAsync(cancellationToken))
+            {
+                /* By the SQL's own aliases, not by position (#12330): PgTableCountersSql is shared with the table pages, and a column added to it
+                   would shift every ordinal here without a failure. NULL when no sample in the window carried the counter. */
+                var counters = new[] { "n_tup_ins", "n_tup_upd", "n_tup_del", "n_tup_hot_upd" };
+                for (var i = 0; i < counters.Length; i++)
+                {
+                    var ordinal = reader.GetOrdinal(counters[i]);
+                    sums[i] = reader.IsDBNull(ordinal) ? null : reader.GetInt64(ordinal);
+                }
+            }
+
+            if (sums[0] is null || sums[1] is null || sums[2] is null)
+            {
+                notes.Add(new
+                {
+                    window_days = WriteCostWindowDays,
+                    inserts = (long?)null,
+                    updates = (long?)null,
+                    deletes = (long?)null,
+                    hot_updates = (long?)null,
+                    note = (string?)null,
+                    reason = "The store holds no table write counters for this table in the window (the table is not in the stored table samples, or no sample in the window carried the counters).",
+                });
+                continue;
+            }
+
+            var changes = sums[0]!.Value + sums[1]!.Value + sums[2]!.Value;
+            notes.Add(new
+            {
+                window_days = WriteCostWindowDays,
+                inserts = sums[0],
+                updates = sums[1],
+                deletes = sums[2],
+                hot_updates = sums[3],
+                note = (string?)($"The table took {sums[0]:N0} inserts, {sums[1]:N0} updates and {sums[2]:N0} deletes over the last {WriteCostWindowDays} days of stored samples ({changes:N0} changes). "
+                    + "A new index is maintained by every insert and delete, and by every update that changes an indexed column or is not a HOT update."),
+                reason = (string?)null,
+            });
+        }
+
+        return notes;
+    }
+
+    /// <summary>
+    /// The sign-in and the batch of <c>test_hypothetical_indexes</c>, after the statement text is known: the check's own login, one connection
+    /// opened once (and once more when the first open loses its connection, #10242), and the checks. Separate from the store lookups so a test can
+    /// drive the sign-in without a store. <paramref name="writeCosts"/> is one entry per candidate (null where none), shown beside its result.
+    /// </summary>
+    internal async Task<CommandOutcome> RunHypotheticalIndexBatchCheckAsync(
+        MonitoredServer config, ServerRuntime runtime, string displayName, string? databaseName,
+        IReadOnlyList<Targets.HypotheticalIndexBatch.CandidateInput> candidates, IReadOnlyList<object?> writeCosts,
+        TimeProvider? openClock, CancellationToken cancellationToken)
+    {
+        var (connectionString, loginRefusal) = Targets.HypotheticalIndexLogin.Resolve(config, runtime.ConnectionString, databaseName);
+        if (connectionString is null)
+        {
+            return new CommandOutcome(false, "hypothetical-index login not set up", JsonError(loginRefusal ?? "no login"));
+        }
+
+        try
+        {
+            await using var connection = PostgresTargetProvider.CreatePinnedConnection(connectionString);
+            await PostgresConnectionOpen.OpenAsync(connection, _logger, openClock, cancellationToken);
+
+            var results = await Targets.HypotheticalIndexBatch.RunAsync(
+                connection, candidates, runtime.Target.PostgresMajorVersion, cancellationToken: cancellationToken);
+
+            _logger.LogInformation(
+                "[{Server}] test_hypothetical_indexes: {Checked} checked, {NotUsed} not used, {Other} other of {Count}",
+                displayName,
+                results.Count(r => r.Status == Targets.HypotheticalIndexBatch.Checked),
+                results.Count(r => r.Status == Targets.HypotheticalIndexBatch.NotUsed),
+                results.Count(r => r.Status is not (Targets.HypotheticalIndexBatch.Checked or Targets.HypotheticalIndexBatch.NotUsed)),
+                results.Count);
+
+            return new CommandOutcome(true, "hypothetical indexes tested", JsonSerializer.Serialize(new
+            {
+                server = displayName,
+                database = databaseName,
+                candidates = results.Select((r, i) => new
+                {
+                    create_statement = r.CreateStatement,
+                    status = r.Status,
+                    reason = r.Reason,
+                    cost_before = r.CostBefore,
+                    cost_after = r.CostAfter,
+                    saving_pct = r.SavingPct,
+                    hypothetical_index_name = r.HypotheticalIndexName,
+                    write_cost = i < writeCosts.Count ? writeCosts[i] : null,
+                    statements = r.Statements.Select(l => new
+                    {
+                        queryid = l.QueryId,
+                        status = l.Status,
+                        cost_before = l.CostBefore,
+                        cost_after = l.CostAfter,
+                        uses_index = l.UsesIndex,
+                        reason = l.Reason,
+                    }),
+                }),
+            }));
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch (NpgsqlException ex) when (PostgresConnectionOpen.IsSignInRuleRefusal(ex))
+        {
+            return new CommandOutcome(false, "hypothetical-index sign-in refused",
+                JsonError($"the hypothetical-index connection to '{displayName}' did not sign in: "
+                    + $"{CustomAlertEvaluator.SanitizeDisplayText(ex.Message, HypotheticalIndexErrorMaxLength).TrimEnd('.')}. "
+                    + Targets.HypotheticalIndexLogin.SignInRule));
+        }
+        catch (PostgresException ex)
+        {
+            return new CommandOutcome(false, "experiment failed",
+                JsonError($"planning on '{displayName}' failed: {CustomAlertEvaluator.SanitizeDisplayText(ex.MessageText, HypotheticalIndexErrorMaxLength)} (SQLSTATE {ex.SqlState})"));
+        }
+        catch (Exception ex)
+        {
+            return new CommandOutcome(false, "experiment failed",
+                JsonError($"planning on '{displayName}' failed: {CustomAlertEvaluator.SanitizeDisplayText(ex.Message, HypotheticalIndexErrorMaxLength)}"));
+        }
+    }
+
 
     /// <summary>
     /// The <c>fetch_active_queries</c> command handler (headless-plan live-snapshot wave): reads the LIVE
