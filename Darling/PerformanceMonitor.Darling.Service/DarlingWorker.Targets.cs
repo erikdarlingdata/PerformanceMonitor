@@ -2315,7 +2315,7 @@ LIMIT 1";
     };
 
     /// <summary>The names in <see cref="ManagedPostgresUnofferedExtensions"/> that <paramref name="collectorName"/> declares it reads, or an empty list.</summary>
-    private static IReadOnlyList<string> ExtensionsNotOfferedOf(string collectorName) =>
+    private static List<string> ExtensionsNotOfferedOf(string collectorName) =>
         RequiredExtensionsOf(collectorName)
             .Where(r => ManagedPostgresUnofferedExtensions.Contains(r.ExtensionName))
             .Select(r => r.ExtensionName)
