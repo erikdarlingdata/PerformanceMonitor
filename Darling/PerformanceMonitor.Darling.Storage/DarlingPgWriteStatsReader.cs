@@ -564,55 +564,82 @@ public static class DarlingPgWriteStatsReader
     }
 
     /// <summary>One SLRU cache's counters over a window (#12136): the figures differenced per cache with a reset guard on its own <c>stats_reset</c>. Hit and read
-    /// are NULL-safe sums over the intervals that held no reset, so <c>ReadPct</c> is null when the cache saw no block at all.</summary>
+    /// are NULL-safe sums over the intervals that held no reset, so <c>ReadPct</c> is null when the cache saw no block at all. <c>Samples</c> counts the series rows,
+    /// the base row (#12302) included, and <c>HasBase</c> says the series starts at a stored row before the window.</summary>
     public sealed record PgSlruRow(
-        string Name, long BlksHit, long BlksRead, long BlksZeroed, long BlksWritten, long Flushes, long Truncates, int Samples, bool ResetDuringWindow)
+        string Name, long BlksHit, long BlksRead, long BlksZeroed, long BlksWritten, long Flushes, long Truncates, int Samples, bool ResetDuringWindow, bool HasBase = false)
     {
         /// <summary>Read share of hit plus read blocks, percent. Null when the window held no block access for this cache.</summary>
         public double? ReadPct => BlksHit + BlksRead > 0 ? BlksRead * 100.0 / (BlksHit + BlksRead) : null;
+
+        /// <summary>True when any counter moved over the window.</summary>
+        public bool Moved => BlksHit + BlksRead + BlksZeroed + BlksWritten + Flushes + Truncates > 0;
     }
 
     /// <summary>
-    /// The SLRU caches over the window (#12136, <c>pg_slru_stats</c>): per cache, the counters differenced between consecutive samples. An interval where the cache's
+    /// The SLRU caches over the window (#12136, <c>pg_slru_stats</c>): per cache, the counters differenced between consecutive samples, the first against the newest
+    /// stored row at or before the window's start (#12302, <see cref="PgSlruStatsTable.DifferencedCtes"/>). An interval where the cache's
     /// <c>stats_reset</c> or the instance's <c>postmaster_start_time</c> moved or a counter went down contributes nothing, so a reset never reads as a negative delta, and the row says so. Parameters: <c>$1</c> server,
     /// <c>$2</c>/<c>$3</c> window, <c>$4</c> the gap policy in seconds.
     /// </summary>
     public const string PgSlruSql = $"""
-WITH differenced AS (
-    SELECT
-        name,
-        blks_hit     - LAG(blks_hit)     OVER series AS raw_hit,
-        blks_read    - LAG(blks_read)    OVER series AS raw_read,
-        blks_zeroed  - LAG(blks_zeroed)  OVER series AS raw_zeroed,
-        blks_written - LAG(blks_written) OVER series AS raw_written,
-        flushes      - LAG(flushes)      OVER series AS raw_flushes,
-        truncates    - LAG(truncates)    OVER series AS raw_truncates,
-        extract(epoch FROM (collection_time - LAG(collection_time) OVER series)) AS interval_sec,
-        {PgSlruStatsTable.ResetGuardSql} AS reset_here
-    FROM pg_slru_stats
-    WHERE server_id = $1
-    AND   collection_time >= $2
-    AND   collection_time <= $3
-    WINDOW series AS (PARTITION BY name ORDER BY collection_time)
-)
+WITH {PgSlruStatsTable.DifferencedCtes}
 SELECT
     name,
-    CAST(coalesce(SUM(raw_hit)      FILTER (WHERE interval_sec <= $4 AND NOT reset_here), 0) AS bigint),
-    CAST(coalesce(SUM(raw_read)     FILTER (WHERE interval_sec <= $4 AND NOT reset_here), 0) AS bigint),
-    CAST(coalesce(SUM(raw_zeroed)   FILTER (WHERE interval_sec <= $4 AND NOT reset_here), 0) AS bigint),
-    CAST(coalesce(SUM(raw_written)  FILTER (WHERE interval_sec <= $4 AND NOT reset_here), 0) AS bigint),
-    CAST(coalesce(SUM(raw_flushes)  FILTER (WHERE interval_sec <= $4 AND NOT reset_here), 0) AS bigint),
-    CAST(coalesce(SUM(raw_truncates) FILTER (WHERE interval_sec <= $4 AND NOT reset_here), 0) AS bigint),
+    CAST(coalesce(SUM(raw_hit)      FILTER (WHERE observed AND NOT reset_here), 0) AS bigint),
+    CAST(coalesce(SUM(raw_read)     FILTER (WHERE observed AND NOT reset_here), 0) AS bigint),
+    CAST(coalesce(SUM(raw_zeroed)   FILTER (WHERE observed AND NOT reset_here), 0) AS bigint),
+    CAST(coalesce(SUM(raw_written)  FILTER (WHERE observed AND NOT reset_here), 0) AS bigint),
+    CAST(coalesce(SUM(raw_flushes)  FILTER (WHERE observed AND NOT reset_here), 0) AS bigint),
+    CAST(coalesce(SUM(raw_truncates) FILTER (WHERE observed AND NOT reset_here), 0) AS bigint),
     CAST(count(*) AS integer),
-    coalesce(bool_or(reset_here), false)
-FROM differenced
+    coalesce(bool_or(reset_here), false),
+    coalesce(bool_or(is_base), false)
+FROM counted
 GROUP BY name
 ORDER BY name
 """;
 
-    /// <summary>True when some cache has two samples in the window, the least that yields one interval (#12136, review). One stored sample is a row with zero deltas, which is
+    /// <summary>True when some cache has two samples in its series, the least that yields one interval (#12136, review). One stored sample is a row with zero deltas, which is
     /// no answer yet, not an "ok" read.</summary>
     public static bool HasDifferencedSample(IReadOnlyList<PgSlruRow> rows) => rows.Any(r => r.Samples >= 2);
+
+    /// <summary>Whether a successful <c>pg_slru_stats</c> run lies in the window (#12302). A cache stored only when a counter moves has no row in a quiet window, so the run
+    /// log is what says the collector looked. Parameters: <c>$1</c> server, <c>$2</c>/<c>$3</c> window.</summary>
+    public const string PgSlruCollectorRanSql = """
+SELECT EXISTS (
+    SELECT 1
+    FROM collection_log
+    WHERE server_id = $1
+    AND   collector_name = 'pg_slru_stats'
+    AND   status = 'SUCCESS'
+    AND   collection_time > $2
+    AND   collection_time <= $3)
+""";
+
+    /// <summary>The <c>slru_status</c> word (#12302). <c>ok</c> when a counter moved. <c>no_change</c> when the collector ran in the window and the caches have a base or two
+    /// samples but none moved, which is a look that found nothing, not a missing sample. <c>no_sample_yet</c> otherwise, and <c>ok</c> for two samples with no run logged.</summary>
+    public static string SlruStatus(IReadOnlyList<PgSlruRow> rows, bool collectorRan)
+    {
+        ArgumentNullException.ThrowIfNull(rows);
+        if (rows.Any(r => r.Moved)) return "ok";
+        var looked = HasDifferencedSample(rows) || rows.Any(r => r.HasBase);
+        if (collectorRan && looked) return "no_change";
+        return HasDifferencedSample(rows) ? "ok" : "no_sample_yet";
+    }
+
+    public static async Task<bool> GetPgSlruCollectorRanAsync(
+        NpgsqlDataSource postgres, int serverId, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(postgres);
+
+        await using var command = postgres.CreateCommand(PgSlruCollectorRanSql);
+        command.CommandTimeout = StorageCommandDeadlines.McpReadSeconds;
+        command.Parameters.AddWithValue(serverId);
+        command.Parameters.AddWithValue(DateTime.SpecifyKind(startUtc, DateTimeKind.Unspecified));
+        command.Parameters.AddWithValue(DateTime.SpecifyKind(endUtc, DateTimeKind.Unspecified));
+        return await command.ExecuteScalarAsync(cancellationToken) is true;
+    }
 
     public static async Task<List<PgSlruRow>> GetPgSlruAsync(
         NpgsqlDataSource postgres, int serverId, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken = default)
@@ -633,7 +660,7 @@ ORDER BY name
             if (reader.IsDBNull(0)) continue;
             rows.Add(new PgSlruRow(
                 reader.GetString(0), reader.GetInt64(1), reader.GetInt64(2), reader.GetInt64(3), reader.GetInt64(4), reader.GetInt64(5), reader.GetInt64(6),
-                reader.GetInt32(7), reader.GetBoolean(8)));
+                reader.GetInt32(7), reader.GetBoolean(8), reader.GetBoolean(9)));
         }
 
         return rows;

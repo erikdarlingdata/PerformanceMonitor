@@ -8,7 +8,9 @@
 
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Linq;
+using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using Npgsql;
@@ -16,6 +18,7 @@ using PerformanceMonitor.Analysis;
 using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Common;
 using PerformanceMonitor.Darling.Analysis;
+using PerformanceMonitor.Darling.Service.Mcp;
 using PerformanceMonitor.Darling.Storage;
 using Xunit;
 
@@ -44,7 +47,12 @@ public sealed class PgTargetSlruMissTests
     private const string MovedReadName = "darling-pg-slru-moved-read";
     private static readonly int MovedReadId = ServerIdHelper.GetDeterministicHashCode(MovedReadName);
 
-    private static readonly int[] AllIds = [BusyId, IdleId, ResetId, ModernId, LiveId, MovedId, MovedReadId];
+    private const string SparseName = "darling-pg-slru-sparse";
+    private static readonly int SparseId = ServerIdHelper.GetDeterministicHashCode(SparseName);
+    private const string SparseFactName = "darling-pg-slru-sparse-fact";
+    private static readonly int SparseFactId = ServerIdHelper.GetDeterministicHashCode(SparseFactName);
+
+    private static readonly int[] AllIds = [BusyId, IdleId, ResetId, ModernId, LiveId, MovedId, MovedReadId, SparseId, SparseFactId];
 
     [Fact]
     public async Task HighSubtransReadShare_IsAFinding_WithTheSubtransactionCauseAndNoSettingBefore17()
@@ -233,11 +241,243 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)",
         }
     }
 
+    /* #12302: rows stored only when a counter moves. A cache's base is its newest row at or before the window's start inside the 24 hour lookback, and a
+       successful pg_slru_stats run in collection_log says the collector looked. Rows are placed relative to the current minute, so no test depends on the hour of day. */
+
+    private static (DateTime Start, DateTime End) HourWindow()
+    {
+        var now = DateTime.UtcNow;
+        var end = new DateTime(now.Ticks - (now.Ticks % TimeSpan.TicksPerMinute), DateTimeKind.Unspecified);
+        return (end.AddHours(-1), end);
+    }
+
+    private static string AsOf(DateTime end) => end.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", CultureInfo.InvariantCulture);
+
+    private static Task InsertCacheAsync(
+        NpgsqlConnection connection, CancellationToken ct, int serverId, string serverName, string name, DateTime at, long hit, long read, DateTime? statsReset = null) =>
+        DarlingMcpTestData.ExecAsync(connection, ct, @"
+INSERT INTO pg_slru_stats (collection_id, collection_time, server_id, server_name, name, blks_zeroed, blks_hit, blks_read, blks_written, blks_exists, flushes, truncates, stats_reset, postmaster_start_time)
+VALUES ($1, $2, $3, $4, $5, 0, $6, $7, 0, 0, 0, 0, $8, timestamp '2020-02-01')",
+            CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(at), serverId, serverName, name, hit, read, statsReset);
+
+    /// <summary>Successful pg_slru_stats runs every five minutes from <paramref name="from"/> to <paramref name="to"/>, rows the collector stored or not.</summary>
+    private static Task PlantRunsAsync(NpgsqlConnection connection, CancellationToken ct, int serverId, string serverName, DateTime from, DateTime to) =>
+        DarlingMcpTestData.ExecAsync(connection, ct, @"
+INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, error_message, rows_collected, sql_duration_ms, duckdb_duration_ms)
+SELECT $1 + n, $2, $3, 'pg_slru_stats', $4::timestamp + (n * interval '5 minutes'), 120, 'SUCCESS', NULL, 0, 90, 30
+FROM generate_series(0, CAST(floor(extract(epoch FROM ($5::timestamp - $4::timestamp)) / 300) AS integer)) AS n",
+            CollectionIdGenerator.Next() + 7_000_000L, serverId, serverName, DarlingMcpTestData.Naive(from), DarlingMcpTestData.Naive(to));
+
+    /// <summary>Two checkpoint samples inside the window, the least get_pg_write_stats needs to answer.</summary>
+    private static async Task PlantWriteStatsAsync(NpgsqlConnection connection, CancellationToken ct, int serverId, string serverName, DateTime first, DateTime second)
+    {
+        var at = first;
+        foreach (var n in new[] { 100, 101 })
+        {
+            await DarlingMcpTestData.ExecAsync(connection, ct,
+                @"INSERT INTO pg_write_stats (collection_id, collection_time, server_id, server_name, num_timed, num_requested, num_done, postmaster_start_time)
+VALUES ($1, $2, $3, $4, $5, 0, $5, timestamp '2020-02-01')",
+                CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(at), serverId, serverName, n);
+            at = second;
+        }
+    }
+
+    private static async Task<JsonDocument> WriteStatsToolAsync(NpgsqlDataSource postgres, string serverName, DateTime end) =>
+        JsonDocument.Parse(await DarlingMcpPgServerStateTools.GetPgWriteStats(postgres, serverName, 1, as_of: AsOf(end)));
+
+    private static async Task<List<DarlingPgWriteStatsReader.PgSlruRow>> ReadAsync(NpgsqlDataSource postgres, int serverId, DateTime start, DateTime end, CancellationToken ct) =>
+        await DarlingPgWriteStatsReader.GetPgSlruAsync(postgres, serverId, start, end, ct);
+
+    private static async Task RunSparseAsync(string engineKind, Func<NpgsqlConnection, NpgsqlDataSource, CancellationToken, Task> body)
+    {
+        var cs = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to a Postgres connection string to run the SLRU live test.");
+        var ct = TestContext.Current.CancellationToken;
+        using var connection = new NpgsqlConnection(cs);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+
+        var bodySucceeded = false;
+        try
+        {
+            await DeleteRowsAsync(connection, ct);
+            await PgTargetFactCollectorTests.RegisterServerAsync(connection, SparseId, SparseName, engineKind, 16, ct);
+            await using var postgres = NpgsqlDataSource.Create(cs!);
+            await body(connection, postgres, ct);
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(cs!, bodySucceeded, async (cleanup, cleanupCt) => await DeleteRowsAsync(cleanup, cleanupCt));
+        }
+    }
+
+    [Fact]
+    public Task ACacheWithABaseBeforeTheWindowAndNoRowInIt_ReadsNoMovement_AndTheToolSaysNoChangeOnlyWhenTheCollectorLooked() =>
+        RunSparseAsync(MonitoredEngineKind.Postgres, async (connection, postgres, ct) =>
+        {
+            var (start, end) = HourWindow();
+            await InsertCacheAsync(connection, ct, SparseId, SparseName, "Subtrans", start.AddMinutes(-30), hit: 9_000, read: 1_000);
+            await InsertCacheAsync(connection, ct, SparseId, SparseName, "Xact", start.AddMinutes(-30), hit: 5_000, read: 0);
+            await PlantWriteStatsAsync(connection, ct, SparseId, SparseName, start.AddMinutes(10), start.AddMinutes(40));
+
+            /* No run is logged in the window: the bases alone are no answer. */
+            var unlooked = await ReadAsync(postgres, SparseId, start, end, ct);
+            Assert.Equal("Subtrans,Xact", string.Join(",", unlooked.Select(r => r.Name)));
+            Assert.All(unlooked, r => { Assert.Equal(1, r.Samples); Assert.Equal(0, r.BlksHit + r.BlksRead); });
+            using (var before = await WriteStatsToolAsync(postgres, SparseName, end))
+                Assert.Equal("no_sample_yet", before.RootElement.GetProperty("slru_status").GetString());
+
+            await PlantRunsAsync(connection, ct, SparseId, SparseName, start.AddMinutes(5), end);
+            using var doc = await WriteStatsToolAsync(postgres, SparseName, end);
+            Assert.Equal("no_change", doc.RootElement.GetProperty("slru_status").GetString());
+            var list = doc.RootElement.GetProperty("slru").EnumerateArray().ToList();
+            Assert.Equal(2, list.Count);
+            Assert.All(list, c => { Assert.Equal(0, c.GetProperty("blocks_hit").GetInt64()); Assert.Equal(0, c.GetProperty("blocks_read").GetInt64()); });
+            Assert.Contains("no_change", doc.RootElement.GetProperty("slru_note").GetString(), StringComparison.Ordinal);
+        });
+
+    [Fact]
+    public Task ACacheWithABaseAndOneChangedRowInTheWindow_IsDifferencedFromTheBase_AndTheToolListsItWithBothNames() =>
+        RunSparseAsync(MonitoredEngineKind.Postgres, async (connection, postgres, ct) =>
+        {
+            var (start, end) = HourWindow();
+            /* The base is two hours before the window and the row 20 minutes into it: far apart, with the collector logging a look every five minutes between. */
+            await InsertCacheAsync(connection, ct, SparseId, SparseName, "Subtrans", start.AddHours(-2), hit: 1_000, read: 100);
+            await InsertCacheAsync(connection, ct, SparseId, SparseName, "Subtrans", start.AddMinutes(20), hit: 1_900, read: 300);
+            await PlantRunsAsync(connection, ct, SparseId, SparseName, start.AddHours(-2), end);
+            await PlantWriteStatsAsync(connection, ct, SparseId, SparseName, start.AddMinutes(10), start.AddMinutes(40));
+
+            var row = Assert.Single(await ReadAsync(postgres, SparseId, start, end, ct));
+            Assert.Equal(2, row.Samples);
+            Assert.False(row.ResetDuringWindow);
+            Assert.Equal(900, row.BlksHit);
+            Assert.Equal(200, row.BlksRead);
+
+            using var doc = await WriteStatsToolAsync(postgres, SparseName, end);
+            Assert.Equal("ok", doc.RootElement.GetProperty("slru_status").GetString());
+            var note = doc.RootElement.GetProperty("slru_note").GetString()!;
+            Assert.Contains("subtransaction", note, StringComparison.Ordinal);
+            Assert.Contains("multixact_offset", note, StringComparison.Ordinal);
+            Assert.Contains("MultiXactMember", note, StringComparison.Ordinal);
+        });
+
+    [Fact]
+    public Task AStatsResetBetweenTheBaseAndTheWindowsFirstRow_NeverReadsNegative_AndTheFirstRowIsTheBase() =>
+        RunSparseAsync(MonitoredEngineKind.Postgres, async (connection, postgres, ct) =>
+        {
+            var (start, end) = HourWindow();
+            /* The base carries 5,000,000 hits from before the reset. The first window row is after it, with counters lower and a later stats_reset. */
+            await InsertCacheAsync(connection, ct, SparseId, SparseName, "Xact", start.AddMinutes(-30), hit: 5_000_000, read: 4_000_000, statsReset: new DateTime(2020, 1, 1, 0, 0, 0, DateTimeKind.Unspecified));
+            await InsertCacheAsync(connection, ct, SparseId, SparseName, "Xact", start.AddMinutes(10), hit: 100, read: 50, statsReset: new DateTime(2020, 1, 2, 0, 0, 0, DateTimeKind.Unspecified));
+            await InsertCacheAsync(connection, ct, SparseId, SparseName, "Xact", start.AddMinutes(20), hit: 300, read: 80, statsReset: new DateTime(2020, 1, 2, 0, 0, 0, DateTimeKind.Unspecified));
+
+            var row = Assert.Single(await ReadAsync(postgres, SparseId, start, end, ct));
+            Assert.True(row.ResetDuringWindow);
+            Assert.Equal(3, row.Samples);
+            Assert.Equal(200, row.BlksHit);
+            Assert.Equal(30, row.BlksRead);
+        });
+
+    [Fact]
+    public Task ABaseOlderThanTheLookback_IsNotUsed_AndOneInsideItIs() =>
+        RunSparseAsync(MonitoredEngineKind.Postgres, async (connection, postgres, ct) =>
+        {
+            var (start, end) = HourWindow();
+            /* Subtrans' newest row before the window is 25 hours back, past the 24 hour lookback. Xact's is 23 hours back, inside it. */
+            await InsertCacheAsync(connection, ct, SparseId, SparseName, "Subtrans", start.AddHours(-25), hit: 1_000, read: 100);
+            await InsertCacheAsync(connection, ct, SparseId, SparseName, "Subtrans", start.AddMinutes(20), hit: 1_900, read: 300);
+            await InsertCacheAsync(connection, ct, SparseId, SparseName, "Xact", start.AddHours(-23), hit: 1_000, read: 100);
+            await InsertCacheAsync(connection, ct, SparseId, SparseName, "Xact", start.AddMinutes(20), hit: 1_900, read: 300);
+            await PlantRunsAsync(connection, ct, SparseId, SparseName, start.AddHours(-25), end);
+
+            var rows = await ReadAsync(postgres, SparseId, start, end, ct);
+            var subtrans = Assert.Single(rows, r => r.Name == "Subtrans");
+            Assert.Equal(1, subtrans.Samples);
+            Assert.Equal(0, subtrans.BlksHit);
+            var xact = Assert.Single(rows, r => r.Name == "Xact");
+            Assert.Equal(2, xact.Samples);
+            Assert.Equal(900, xact.BlksHit);
+        });
+
+    [Fact]
+    public Task AnIntervalOverTheGapPolicy_WithNoRunLoggedInIt_IsLeftOut_AndTheBaseStillCounts() =>
+        RunSparseAsync(MonitoredEngineKind.Postgres, async (connection, postgres, ct) =>
+        {
+            var (start, end) = HourWindow();
+            /* Dense rows three hours apart with no run logged between: the collector was not looking, so the interval is left out and the series still has its base. */
+            await InsertCacheAsync(connection, ct, SparseId, SparseName, "Xact", start.AddHours(-3), hit: 1_000, read: 100);
+            await InsertCacheAsync(connection, ct, SparseId, SparseName, "Xact", start.AddMinutes(10), hit: 9_000, read: 900);
+
+            var row = Assert.Single(await ReadAsync(postgres, SparseId, start, end, ct));
+            Assert.Equal(2, row.Samples);
+            Assert.Equal(0, row.BlksHit);
+            Assert.Equal(0, row.BlksRead);
+        });
+
+    [Fact]
+    public async Task SparseRows_WithMovementOverTheFloor_EmitTheFactDenseRowsDo_AndUnchangedSparseRowsEmitNone()
+    {
+        /* Subtrans moved 96,000 hits and 24,000 reads over the window (20 percent, 120,000 blocks, the dense test's figures), stored as a base before the window and one row in it. */
+        var facts = await CollectAsync(SparseFactId, SparseFactName, major: 16, [], plantRows: async (connection, windowStart, windowEnd, ct) =>
+        {
+            await InsertCacheAsync(connection, ct, SparseFactId, SparseFactName, "Subtrans", windowStart.AddMinutes(-10), hit: 5_000, read: 1_000);
+            await InsertCacheAsync(connection, ct, SparseFactId, SparseFactName, "Subtrans", windowStart.AddHours(3), hit: 101_000, read: 25_000);
+            await PlantRunsAsync(connection, ct, SparseFactId, SparseFactName, windowStart.AddMinutes(-10), windowEnd);
+        });
+
+        var fact = Assert.Single(facts, f => f.Key == PgTargetFactKeys.SlruMiss);
+        Assert.Equal(20.0, fact.Value, precision: 6);
+        Assert.Equal(48 * 2500, fact.Metadata["subtrans_blocks"]);
+
+        /* The same base and no row in the window: the collector looked and nothing moved, so nothing is measured. */
+        var quiet = await CollectAsync(SparseFactId, SparseFactName, major: 16, [], plantRows: async (connection, windowStart, windowEnd, ct) =>
+        {
+            await InsertCacheAsync(connection, ct, SparseFactId, SparseFactName, "Subtrans", windowStart.AddMinutes(-10), hit: 5_000_000, read: 1_000_000);
+            await PlantRunsAsync(connection, ct, SparseFactId, SparseFactName, windowStart.AddMinutes(-10), windowEnd);
+        });
+
+        Assert.DoesNotContain(quiet, f => f.Key == PgTargetFactKeys.SlruMiss);
+    }
+
+    [Fact]
+    public async Task OnAnAuroraTarget_TheToolSaysWhatTheEngineDoesNotKeep_AndOnAStockOneItDoesNot()
+    {
+        foreach (var (kind, aurora) in new[] { (MonitoredEngineKind.AuroraPostgres, true), (MonitoredEngineKind.Postgres, false) })
+        {
+            await RunSparseAsync(kind, async (connection, postgres, ct) =>
+            {
+                var (start, end) = HourWindow();
+                await InsertCacheAsync(connection, ct, SparseId, SparseName, "Subtrans", start.AddMinutes(-30), hit: 0, read: 0);
+                await PlantRunsAsync(connection, ct, SparseId, SparseName, start.AddMinutes(5), end);
+                await PlantWriteStatsAsync(connection, ct, SparseId, SparseName, start.AddMinutes(10), start.AddMinutes(40));
+
+                using var doc = await WriteStatsToolAsync(postgres, SparseName, end);
+                /* Rows are collected on Aurora, so the status is not not_collected whatever the engine keeps. */
+                Assert.Equal("no_change", doc.RootElement.GetProperty("slru_status").GetString());
+                var note = doc.RootElement.TryGetProperty("slru_engine_note", out var engine) ? engine : default;
+                if (aurora)
+                {
+                    var text = note.GetString()!;
+                    Assert.Contains("Aurora", text, StringComparison.Ordinal);
+                    Assert.Contains("subtransaction", text, StringComparison.Ordinal);
+                    Assert.Contains("multixact_member", text, StringComparison.Ordinal);
+                    Assert.Contains("get_pg_wait_stats", text, StringComparison.Ordinal);
+                }
+                else
+                {
+                    Assert.True(note.ValueKind is JsonValueKind.Null or JsonValueKind.Undefined);
+                }
+            });
+        }
+    }
+
     /// <summary>Plants five-minute cumulative rows for each cache over a four-hour window and returns the facts the collector builds. A cache tuple is
     /// (name, hits a step, reads a step, step at which the reset happens, hits and reads that accrued since the reset by the first post-reset row).</summary>
     private static async Task<List<Fact>> CollectAsync(
         int serverId, string serverName, int major, (string Name, long Hit, long Read, int ResetAt, long ResetHit, long ResetRead)[] caches,
-        (string Name, string Setting)[]? config = null, bool moveInstance = false)
+        (string Name, string Setting)[]? config = null, bool moveInstance = false,
+        Func<NpgsqlConnection, DateTime, DateTime, CancellationToken, Task>? plantRows = null)
     {
         var cs = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
         Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to a Postgres connection string to run the SLRU e2e.");
@@ -256,6 +496,8 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)",
             var windowEnd = DateTime.UtcNow;
             windowEnd = new DateTime(windowEnd.Year, windowEnd.Month, windowEnd.Day, windowEnd.Hour, windowEnd.Minute, 0, DateTimeKind.Unspecified).AddMinutes(-1);
             var windowStart = windowEnd.AddHours(-4);
+
+            if (plantRows is not null) await plantRows(connection, windowStart, windowEnd, ct);
 
             foreach (var (name, hit, read, resetAt, resetHit, resetRead) in caches)
             {
@@ -323,6 +565,8 @@ VALUES ($1, $2, $3, $4, $5, $6, '8kB', 'Resource Usage / Memory', 'postmaster', 
         using var cleanup = new NpgsqlCommand(
             $"DELETE FROM pg_database_stats WHERE server_id IN ({ids}); " +
             $"DELETE FROM pg_slru_stats WHERE server_id IN ({ids}); " +
+            $"DELETE FROM collection_log WHERE server_id IN ({ids}); " +
+            $"DELETE FROM pg_write_stats WHERE server_id IN ({ids}); " +
             $"DELETE FROM pg_server_config WHERE server_id IN ({ids}); " +
             $"DELETE FROM servers WHERE server_id IN ({ids});", connection);
         await cleanup.ExecuteNonQueryAsync(ct);
