@@ -146,6 +146,7 @@ GROUP BY 1";
                 if (File.Exists(finalPath)) continue;
 
                 var watch = Stopwatch.StartNew();
+                var reason = QueryStoreDayFiles.HotBuildReason(archivePath, day, plan.FileName);
                 Directory.CreateDirectory(folder);
                 var tempPath = finalPath + QueryStoreDayFiles.TempSuffix;
                 try
@@ -166,7 +167,7 @@ GROUP BY 1";
                 }
 
                 QueryStoreDayFiles.DeleteOtherHotFiles(archivePath, day, plan.FileName, logger);
-                logger?.LogInformation("Query Store day file of {Day} built from the hot rows and {Derived} derived file(s) in {Elapsed} ms", day, plan.DerivedPaths.Count, watch.ElapsedMilliseconds);
+                logger?.LogInformation("Query Store day file of {Day} built from the hot rows and {Derived} derived file(s) in {Elapsed} ms: {Reason}", day, plan.DerivedPaths.Count, watch.ElapsedMilliseconds, reason);
                 return day;
             }
 

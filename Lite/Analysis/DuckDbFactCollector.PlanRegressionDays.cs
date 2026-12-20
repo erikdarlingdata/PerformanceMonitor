@@ -97,6 +97,9 @@ public partial class DuckDbFactCollector
     /// <summary>A test seam (#11246): true reads each day file by itself (its bounds and its rows), as the read did before one read took them all.</summary>
     internal bool PlanRegressionDayFilesOneReadOffForTests { get; set; }
 
+    /// <summary>A test seam (#9994): the logger the read's hot day file build writes its line to, in place of the app log.</summary>
+    internal Microsoft.Extensions.Logging.ILogger? PlanRegressionHotDayLoggerForTests { get; set; }
+
     /// <summary>A test seam (#9994): true leaves a closed day the hot table holds rows of without a built file, so the read lists only the files already built for it.</summary>
     internal bool PlanRegressionHotDayFilesOffForTests { get; set; }
 
@@ -279,7 +282,7 @@ GROUP BY 1";
             var listed = QueryStoreDayFiles.CurrentDays(duckDb.ArchivePath, hotFingerprints);
             if (!PlanRegressionHotDayFilesOffForTests
                 && hotFingerprints.Keys.Any(d => QueryStoreDayFiles.IsHotFileDay(d, DateOnly.FromDateTime(DateTime.UtcNow)) && listed.All(l => l.Day != d))
-                && await QueryStoreHotDayFiles.BuildAsync(duckDb, duckDb.ArchivePath, null, maxDays: 1, waitForGate: false, today: null, token) > 0)
+                && await QueryStoreHotDayFiles.BuildAsync(duckDb, duckDb.ArchivePath, PlanRegressionHotDayLoggerForTests ?? new AppLoggerAdapter<DuckDbFactCollector>(), maxDays: 1, waitForGate: false, today: null, token) > 0)
             {
                 listed = QueryStoreDayFiles.CurrentDays(duckDb.ArchivePath, hotFingerprints);
             }

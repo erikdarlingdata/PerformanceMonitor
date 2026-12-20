@@ -483,6 +483,24 @@ GROUP BY filename";
         return (plan.FileName, plan.DerivedPaths);
     }
 
+    /// <summary>
+    /// Why a file named <paramref name="newName"/> is built for a hot day (#9994): none exists for the day, or the file it has carries another name,
+    /// and the name says which part moved (the derived files that hold the day, or the fingerprint of its hot rows). Read before the old file is deleted.
+    /// </summary>
+    internal static string HotBuildReason(string archivePath, DateOnly day, string newName)
+    {
+        var folder = FolderFor(archivePath);
+        if (!Directory.Exists(folder) || ParseName(newName) is not { } wanted) return "no file for the day";
+        var old = Directory.EnumerateFiles(folder)
+            .Select(f => ParseName(Path.GetFileName(f)))
+            .FirstOrDefault(p => p is { HotFingerprint: not null } parsed && parsed.Day == day);
+        if (old is not { } had) return "no file for the day";
+        var changed = new List<string>();
+        if (had.DerivedHash != wanted.DerivedHash) changed.Add("the derived files that hold the day changed");
+        if (had.HotFingerprint != wanted.HotFingerprint) changed.Add("the day's hot rows changed");
+        return "stale, " + string.Join(" and ", changed);
+    }
+
     /// <summary>Deletes the files of <paramref name="day"/> built from hot rows under a name other than <paramref name="keepName"/>: a fingerprint that no longer matches, or derived files that changed.</summary>
     internal static void DeleteOtherHotFiles(string archivePath, DateOnly day, string keepName, ILogger? logger) =>
         DeleteFiles(FolderFor(archivePath), logger, name =>

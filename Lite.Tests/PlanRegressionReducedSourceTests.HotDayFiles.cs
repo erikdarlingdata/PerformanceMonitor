@@ -133,6 +133,67 @@ public sealed partial class PlanRegressionReducedSourceTests
         Assert.Equal(fromKeyed, second);
     }
 
+    /// <summary>
+    /// A hot day file the read built is not built again by the next read, nor by a fresh collector over the same folder (a restart), while the day's
+    /// rows and derived files are the ones it was built from. Each build the read makes writes the day file line with its reason (#9994): no file for
+    /// the day, or which part of the name moved. The file is rebuilt, and the line says why, once a hot row of the day arrives.
+    /// </summary>
+    [Fact]
+    public async Task TheReadsHotDayFileBuild_IsLoggedWithItsReason_AndARepeatOrAFreshCollectorBuildsNone()
+    {
+        var store = await StoreForDayCasesAsync();
+        var token = TestContext.Current.CancellationToken;
+        var folder = QueryStoreDayFiles.FolderFor(store.ArchivePath!);
+        var context = Context(Now);
+        var plan = await store.PlanArchiveReadAsync(Table, "last_execution_time", context.TimeRangeStart.AddDays(-15), token);
+        var sink = new List<string>();
+        var logger = new HotDayLineLogger(sink);
+        List<string> BuildLines()
+        {
+            var lines = sink.Where(l => l.Contains("Query Store day file of", StringComparison.Ordinal)).ToList();
+            sink.Clear();
+            return lines;
+        }
+
+        DuckDbFactCollector Collector() => new(store) { CostKeep = new PlanRegressionCostKeep(), PlanRegressionHotDayLoggerForTests = logger };
+        string[] HotFiles() => Directory.GetFiles(folder).Where(f => Path.GetFileName(f).Split('.').Length == 5).ToArray();
+
+        await Collector().ReadPlanRegressionCostAsync(context, plan);
+        var built = Assert.Single(HotFiles());
+        var builtAt = File.GetLastWriteTimeUtc(built);
+        var first = Assert.Single(BuildLines());
+        Assert.Contains("no file for the day", first);
+
+        /* The same collector's next read and a fresh collector's read build nothing and write nothing. */
+        var again = Collector();
+        await again.ReadPlanRegressionCostAsync(context, plan);
+        await again.ReadPlanRegressionCostAsync(context, plan);
+        await Collector().ReadPlanRegressionCostAsync(context, plan);
+        Assert.Empty(BuildLines());
+        Assert.Equal(built, Assert.Single(HotFiles()));
+        Assert.Equal(builtAt, File.GetLastWriteTimeUtc(built));
+
+        /* A hot row of the day arrives: the next read builds the file again, and the line names the hot rows as the change. */
+        Publish(store, [new Row(_nextId++, Recent, 50, 61, 612, "0xNEW61", 100_000, 61, Recent, First: Now.AddDays(-6))]);
+        await RefreshAsync(store);
+        await store.CreateArchiveViewsAsync();
+        await Collector().ReadPlanRegressionCostAsync(context, plan);
+        var stale = Assert.Single(BuildLines());
+        Assert.Contains("stale, the day's hot rows changed", stale);
+        Assert.DoesNotContain("derived files", stale);
+        Assert.NotEqual(built, Assert.Single(HotFiles()));
+    }
+
+    private sealed class HotDayLineLogger(List<string> sink) : Microsoft.Extensions.Logging.ILogger
+    {
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+
+        public bool IsEnabled(Microsoft.Extensions.Logging.LogLevel logLevel) => true;
+
+        public void Log<TState>(Microsoft.Extensions.Logging.LogLevel logLevel, Microsoft.Extensions.Logging.EventId eventId, TState state, Exception? exception,
+            Func<TState, Exception?, string> formatter) => sink.Add(formatter(state, exception));
+    }
+
     /// <summary>One pass as the archive runs it: the derived and day files made current and swept, then the day files of the hot rows built.</summary>
     private static async Task<int> ArchivePassAsync(DuckDbInitializer store)
     {
