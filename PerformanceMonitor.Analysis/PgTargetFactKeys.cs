@@ -205,6 +205,13 @@ public static class PgTargetFactKeys
     /// (<see cref="ConfigAdvisoryRoots"/> admits only <c>CONFIG_PG_</c> and posture keys), a restart nobody scheduled being a finding with no
     /// workload to co-fire it. <c>audit_config</c> therefore lists one row for it, named by <see cref="ConfigPgSettingName"/>.</summary>
     public const string PendingRestart = "CONFIG_PG_PENDING_RESTART";
+    /// <summary>#12191: PostgreSQL 17 or later reports <c>huge_pages_status</c> = <c>off</c> while <c>shared_buffers</c> is at least
+    /// <see cref="PgTargetScorer.HugePagesMinSharedBuffersMb"/>. Presence-based: it exists only when both hold, so a server below 17 (no such setting),
+    /// an Aurora target (the parameter group owns it) and a server with huge pages in use or a small <c>shared_buffers</c> emit nothing. Value =
+    /// <c>shared_buffers</c> in megabytes, <c>Metadata["bytes"]</c> its exact size, <c>Metadata["huge_pages_needed"]</c> =
+    /// <c>shared_memory_size_in_huge_pages</c> (PostgreSQL 15 and later, absent when the snapshot has no such row). A convention-style advisory
+    /// like <see cref="ConfigSharedBuffers"/>, so it is in <see cref="ConfigAdvisoryRoots"/>.</summary>
+    public const string ConfigHugePages = "CONFIG_PG_HUGE_PAGES";
     /// <summary>#12054: at least one statement spent <see cref="JitShareFinding.MinShare"/> or more of its execution plus JIT time in the window, and
     /// <see cref="JitShareFinding.MinJitMs"/> or more, compiling with JIT. A measured finding and not a setting check, so the key has no CONFIG_PG_ prefix
     /// (that prefix makes <c>audit_config</c> list the key as a setting row) and it scores <see cref="PgTargetScorer.JitShareSeverity"/>, past the 0.5 line,
@@ -643,6 +650,7 @@ public static class PgTargetFactKeys
         ConfigStatStatementsMissing => "shared_preload_libraries (pg_stat_statements)",
         ConfigStatStatementsEviction => "pg_stat_statements.max",
         PendingRestart => "settings waiting for a restart (pending_restart)",
+        ConfigHugePages => "huge_pages_status",
         ConfigMemoryOvercommit => "shared_buffers + work_mem × max_connections (composite)",
         ConfigAutovacuumDisabled => "autovacuum_enabled (table reloption)",
         _ => null,
@@ -700,6 +708,7 @@ public static class PgTargetFactKeys
         ConfigStatStatementsMissing,
         ConfigStatStatementsEviction,
         PendingRestart,
+        ConfigHugePages,
         ConfigAutovacuumOff,
         PostureFsync,
         PostureFullPageWrites,
