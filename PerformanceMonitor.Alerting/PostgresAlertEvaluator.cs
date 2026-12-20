@@ -386,8 +386,8 @@ public static class PostgresAlertEvaluator
         var threshold = critical ? ConnectionCriticalPercent : ConnectionWarningPercent;
         var percentText = read.Percent.ToString("0.#", CultureInfo.InvariantCulture);
         var body = string.Create(CultureInfo.InvariantCulture,
-            $"{read.Backends:N0} backends of {read.UsableCeiling:N0} usable connections ({percentText}%), where usable is {read.CeilingSource}. "
-            + "At the ceiling the server refuses new connections from every role that is not reserved. Find what holds the connections (idle sessions, a pool sized past the limit) or raise max_connections, which takes a restart.");
+            $"{read.Backends:N0} backends of {read.UsableCeiling:N0} usable connections ({percentText}%), where usable is {read.CeilingSource}. ")
+            + "At the ceiling the server refuses new connections from every role that is not reserved. Find what holds the connections (idle sessions, a pool sized past the limit) or raise max_connections, which takes a restart.";
         return new Finding(
             ConnectionSaturationMetric,
             critical ? AlertSeverityLevel.Critical : AlertSeverityLevel.Warning,
@@ -422,8 +422,8 @@ public static class PostgresAlertEvaluator
                 $"pid {holder.Pid} ({(string.IsNullOrEmpty(holder.User) ? "unknown login" : holder.User)}, {(string.IsNullOrEmpty(holder.App) ? "no application name" : holder.App)})");
             var more = holder.HolderCount > 1 ? string.Create(CultureInfo.InvariantCulture, $" {holder.HolderCount - 1:N0} more session(s) in this database hold it back too.") : "";
             var body = string.Create(CultureInfo.InvariantCulture,
-                $"{who} has been idle in a transaction for {holder.IdleMinutes:N0} minutes in {holder.Database} and holds back the vacuum horizon ({holder.HorizonAge:N0} transactions behind).{more} "
-                + "Vacuum cannot remove rows newer than its snapshot, so tables bloat until the transaction ends. Have the application commit or roll back, or end the session with pg_terminate_backend, and set idle_in_transaction_session_timeout.");
+                $"{who} has been idle in a transaction for {holder.IdleMinutes:N0} minutes in {holder.Database} and holds back the vacuum horizon ({holder.HorizonAge:N0} transactions behind).{more} ")
+                + "Vacuum cannot remove rows newer than its snapshot, so tables bloat until the transaction ends. Have the application commit or roll back, or end the session with pg_terminate_backend, and set idle_in_transaction_session_timeout.";
             findings.Add(new Finding(
                 IdleInTransactionMetric,
                 AlertSeverityLevel.Warning,
