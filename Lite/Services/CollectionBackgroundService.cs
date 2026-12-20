@@ -510,10 +510,13 @@ public class CollectionBackgroundService : BackgroundService
         [
             /* #9994 part 2: first, so the newest-row table is fresh before archival moves rows out of the hot table. */
             new HousekeepingStep("query_store_interval_newest", token => RunQueryStoreIntervalNewestIfDueAsync(token)),
-            /* #12229: once per start, ahead of archival, so the first analysis read finds the archive footers and spans read. */
+            /* #12229: once per start, ahead of archival. The analysis loop waits on the same first-round gate, so its first pass starts with this
+               one; the warm serves the first comparison a person or a tool asks for, which finds the archive footers and spans read. */
             new HousekeepingStep("archive_read_warm", token => RunArchiveReadWarmOnceAsync(token)),
             new HousekeepingStep("archival", token => RunArchivalIfDueAsync(token)),
             new HousekeepingStep("retention", _ => RunRetentionIfDueAsync()),
+            /* #12229: after retention, whose view rebuild makes the archive spans cold again; reads them only when archival or retention changed the archive. */
+            new HousekeepingStep("archive_read_warm_after_pass", token => RunArchiveReadWarmAfterPassAsync(token)),
             new HousekeepingStep("findings_cleanup", _ => RunFindingsCleanupIfDueAsync()),
             new HousekeepingStep("dismissed_alerts_cleanup", _ => RunDismissedAlertsCleanupIfDueAsync()),
             /* #11388: last, so the cheap steps above are not held behind it. */
@@ -843,6 +846,7 @@ public class CollectionBackgroundService : BackgroundService
             return;
         }
 
+        var generationBefore = _duckDb?.ArchiveViewGeneration ?? 0;
         try
         {
             var complete = true;
@@ -872,9 +876,6 @@ public class CollectionBackgroundService : BackgroundService
                 complete = await _archiveService.ArchiveOldDataAsync(hotDataDays: ArchiveService.HotDataDays, cancellationToken: cancellationToken);
             }
             _lastArchiveTime = ArchiveStampAfterRun(complete, DateTime.UtcNow);
-
-            /* #12229: a pass makes every archive span cold and rewrites files, so the footers and spans are read again before the next analysis read. */
-            await _archiveService.WarmArchiveReadsAsync(cancellationToken);
         }
         catch (Exception ex)
         {
@@ -883,6 +884,15 @@ public class CollectionBackgroundService : BackgroundService
             _archiveService.History?.Record(new StoreHousekeepingEvent(
                 DateTime.UtcNow, sizeDue ? StoreHousekeepingHistory.KindSizeReset : StoreHousekeepingHistory.KindArchive,
                 StoreHousekeepingHistory.OutcomeFailed, Message: ex.Message));
+        }
+        finally
+        {
+            /* #12229: the view generation goes up when a pass moved rows or files, which makes every archive span cold. The warm that follows
+               retention in this tick reads them again. */
+            if ((_duckDb?.ArchiveViewGeneration ?? 0) != generationBefore)
+            {
+                _archiveReadWarmPending = true;
+            }
         }
     }
 
@@ -908,6 +918,28 @@ public class CollectionBackgroundService : BackgroundService
         if (!stoppingToken.IsCancellationRequested)
         {
             _archiveReadWarmDone = true;
+        }
+    }
+
+    /// <summary>Set when archival or retention changed the archive, so the step after retention reads the footers and spans again (#12229).</summary>
+    private bool _archiveReadWarmPending;
+
+    /// <summary>
+    /// #12229: after archival and retention in the same tick, reads the archive footers and spans again when either changed the archive
+    /// (<c>_archiveReadWarmPending</c>). It follows retention because retention's rebuild of the views is the last change in a tick that
+    /// makes the spans cold. A tick that changed nothing reads nothing. The stop token ends it quietly and leaves the warm pending.
+    /// </summary>
+    private async Task RunArchiveReadWarmAfterPassAsync(CancellationToken stoppingToken)
+    {
+        if (_archiveService == null || !_archiveReadWarmPending)
+        {
+            return;
+        }
+
+        await _archiveService.WarmArchiveReadsAsync(stoppingToken);
+        if (!stoppingToken.IsCancellationRequested)
+        {
+            _archiveReadWarmPending = false;
         }
     }
 
@@ -977,8 +1009,13 @@ public class CollectionBackgroundService : BackgroundService
             {
                 /* #5731: null means the write lock stayed busy for the whole budget and nothing ran. Leave the stamp
                    alone so the next housekeeping tick retries instead of waiting out the interval. */
-                if (await _retentionService.CleanupOldArchivesAndRefreshViewsAsync(_duckDb, RetentionService.ArchiveRetentionMonths) == null)
+                var deleted = await _retentionService.CleanupOldArchivesAndRefreshViewsAsync(_duckDb, RetentionService.ArchiveRetentionMonths);
+                if (deleted == null)
                     return;
+
+                /* #12229: a delete rebuilt the views, which made every archive span cold; the warm step after this one reads them again. */
+                if (deleted > 0)
+                    _archiveReadWarmPending = true;
 
                 /* #5820: the investigation tables' retention, as Darling's daily purge (a finished request and its
                    journal a year, a brief 90 days). They are not archived, so nothing else ages them out. Its own

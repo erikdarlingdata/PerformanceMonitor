@@ -10,6 +10,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Reflection;
 using System.Threading;
 using System.Threading.Tasks;
 using PerformanceMonitorLite.Database;
@@ -21,12 +22,19 @@ namespace PerformanceMonitorLite.Tests;
 /// <summary>
 /// #12229: the first analysis comparison after a start read the archive footers and spans cold. The start-up step reads the footer ranges
 /// of the Query Store archive files a compare cuts and the span of each table the fact passes plan, so the first compare finds them kept.
+/// The kept footer ranges are process-wide and the cache empties itself at a size bound, so a check that a file is kept stands directly
+/// after the call that kept it, and a count is asserted from what a call returns where it can be.
 /// </summary>
 [Collection("CollectionResetGate")]
 public sealed class ArchiveReadWarmTests : IDisposable
 {
     private const string Table = "query_store_stats";
+    private const string SpanColumn = "last_execution_time";
     private const string StepName = "archive_read_warm";
+    private const string AfterPassStepName = "archive_read_warm_after_pass";
+
+    /// <summary>A guard against a hang, not a limit under test: a wait that reaches it fails the test.</summary>
+    private static readonly TimeSpan HangBackstop = TimeSpan.FromSeconds(60);
 
     private static readonly DateTime NowUtc = DateTime.UtcNow;
 
@@ -104,7 +112,45 @@ public sealed class ArchiveReadWarmTests : IDisposable
     {
         var archive = new ArchiveService(_duckDb, _archiveDir);
         var service = new CollectionBackgroundService(null!, _duckDb, archiveService: archive);
-        return service.BuildHousekeepingLoops().Single(l => l.Name == "maintenance").Steps.Single(s => s.Name == StepName);
+        return StepOf(service, StepName);
+    }
+
+    private static CollectionBackgroundService.HousekeepingStep StepOf(CollectionBackgroundService service, string name) =>
+        service.BuildHousekeepingLoops().Single(l => l.Name == "maintenance").Steps.Single(s => s.Name == name);
+
+    /// <summary>Whether the span of <see cref="Table"/>'s <see cref="SpanColumn"/> is cached for the current archive view generation, which only a read of it makes so.</summary>
+    private bool SpanIsRead() =>
+        _duckDb.ArchiveSpans.IsCurrent(DuckDbInitializer.SpanKey(Table, SpanColumn), _duckDb.ArchiveViewGeneration);
+
+    private async Task ExecAsync(string sql)
+    {
+        using var readLock = _duckDb.AcquireReadLock();
+        using var connection = _duckDb.CreateConnection();
+        await connection.OpenAsync(TestContext.Current.CancellationToken);
+        using var cmd = connection.CreateCommand();
+        cmd.CommandText = sql;
+        await cmd.ExecuteNonQueryAsync(TestContext.Current.CancellationToken);
+    }
+
+    /// <summary>Takes the store's write lock on a thread of its own (the lock belongs to the thread that took it) until the returned action is called.</summary>
+    private Action HoldWriteLockOnThread(ManualResetEventSlim held)
+    {
+        var release = new ManualResetEventSlim(false);
+        var thread = new Thread(() =>
+        {
+            using (_duckDb.AcquireWriteLock())
+            {
+                held.Set();
+                release.Wait(HangBackstop);
+            }
+        })
+        { IsBackground = true };
+        thread.Start();
+        return () =>
+        {
+            release.Set();
+            thread.Join(HangBackstop);
+        };
     }
 
     [Fact]
@@ -113,7 +159,6 @@ public sealed class ArchiveReadWarmTests : IDisposable
         var files = await WriteFilesAsync(3);
 
         Assert.Equal(3, await ArchiveIdBounds.ReadMissingAsync(_duckDb, files, TestContext.Current.CancellationToken));
-        Assert.All(files, f => Assert.True(ArchiveIdBounds.IsKept(f)));
         Assert.Equal(0, await ArchiveIdBounds.ReadMissingAsync(_duckDb, files, TestContext.Current.CancellationToken));
     }
 
@@ -124,34 +169,37 @@ public sealed class ArchiveReadWarmTests : IDisposable
         /* A file named for a day before the longest cut is not one a compare reads, so the warm leaves it. */
         await WriteArchiveFileAsync($"20200101_0001_{Table}.parquet", rows: 1);
         Assert.All(files, f => Assert.False(ArchiveIdBounds.IsKept(f)));
+        await _duckDb.CreateArchiveViewsAsync();
 
         await NewStep().Run(TestContext.Current.CancellationToken);
 
-        Assert.All(files, f => Assert.True(ArchiveIdBounds.IsKept(f)));
         Assert.Equal(0, await ArchiveIdBounds.ReadMissingAsync(_duckDb, files, TestContext.Current.CancellationToken));
+        Assert.True(SpanIsRead(), "the step reads the spans of the tables the fact passes plan");
         var tooOld = _duckDb.ArchiveParquetFiles(Table).Single(f => f.Name.StartsWith("2020", StringComparison.Ordinal));
         Assert.False(ArchiveIdBounds.IsKept(tooOld));
 
         /* A file written again has a new length and write time, so its kept ranges no longer hold for it. */
         File.Delete(Path.Combine(_archiveDir, files[0].Name));
         await WriteArchiveFileAsync(files[0].Name, rows: 7);
-        var after = _duckDb.ArchiveFilesPickedAt(Table, Floor)!;
-        Assert.Equal(1, after.Count(f => !ArchiveIdBounds.IsKept(f)));
-        Assert.Equal(1, await ArchiveIdBounds.ReadMissingAsync(_duckDb, after, TestContext.Current.CancellationToken));
+        var rewritten = _duckDb.ArchiveFilesPickedAt(Table, Floor)!.Single(f => f.Name == files[0].Name);
+        Assert.NotEqual(files[0], rewritten);
+        Assert.False(ArchiveIdBounds.IsKept(rewritten));
+        Assert.Equal(1, await ArchiveIdBounds.ReadMissingAsync(_duckDb, [rewritten], TestContext.Current.CancellationToken));
     }
 
     [Fact]
     public async Task AFooterThatCannotBeRead_IsSkipped_AndTheOtherFilesAreKept()
     {
-        var files = await WriteFilesAsync(2);
+        await WriteFilesAsync(2);
         File.WriteAllText(Path.Combine(_archiveDir, DayName(9)), "not a parquet file");
         var unreadable = _duckDb.ArchiveFilesPickedAt(Table, Floor)!.Single(f => f.Name == DayName(9));
 
         var read = await ArchiveIdBounds.WarmAsync(_duckDb, Table, Floor, TestContext.Current.CancellationToken);
 
         Assert.Equal(2, read);
-        Assert.All(files, f => Assert.True(ArchiveIdBounds.IsKept(f)));
         Assert.False(ArchiveIdBounds.IsKept(unreadable));
+        /* The two readable files are kept, so only the unreadable one is tried again, and it fails again. */
+        Assert.Equal(0, await ArchiveIdBounds.WarmAsync(_duckDb, Table, Floor, TestContext.Current.CancellationToken));
     }
 
     [Fact]
@@ -170,8 +218,38 @@ public sealed class ArchiveReadWarmTests : IDisposable
 
         held.Dispose();
         Assert.Equal(2, await ArchiveIdBounds.WarmAsync(_duckDb, Table, Floor, TestContext.Current.CancellationToken, limiter));
-        Assert.All(files, f => Assert.True(ArchiveIdBounds.IsKept(f)));
+        Assert.Equal(0, await ArchiveIdBounds.WarmAsync(_duckDb, Table, Floor, TestContext.Current.CancellationToken, limiter));
         Assert.Equal(limiter.Width, limiter.Available);
+    }
+
+    /// <summary>The footer warm reads on a private connection and takes no store lock, so a write lock held across it neither waits for it nor is waited on by it.</summary>
+    [Fact]
+    public async Task TheFooterWarm_TakesNoStoreLock_SoItCompletesWhileTheWriteLockIsHeld_AndLeavesTheLockFree()
+    {
+        await WriteFilesAsync(2);
+        var held = new ManualResetEventSlim(false);
+        var release = HoldWriteLockOnThread(held);
+        try
+        {
+            Assert.True(held.Wait(HangBackstop), "the holder never took the write lock");
+
+            /* On a pool thread, because the holder owns the lock on its own thread: a read lock asked for here waits until the write lock goes. */
+            var read = await Task.Run(
+                () => ArchiveIdBounds.WarmAsync(_duckDb, Table, Floor, TestContext.Current.CancellationToken), TestContext.Current.CancellationToken)
+                .WaitAsync(HangBackstop, TestContext.Current.CancellationToken);
+
+            Assert.Equal(2, read);
+        }
+        finally
+        {
+            release();
+        }
+
+        /* The warm holds nothing: the write lock is free for a writer once the holder lets go. */
+        using (_duckDb.AcquireWriteLock(HangBackstop))
+        {
+            Assert.True(DuckDbInitializer.IsWriteLockHeldForTests);
+        }
     }
 
     [Fact]
@@ -179,11 +257,10 @@ public sealed class ArchiveReadWarmTests : IDisposable
     {
         await WriteFilesAsync(2);
         await _duckDb.CreateArchiveViewsAsync();
-        const string column = "last_execution_time";
 
         using (var cold = ReadLockWaitTally.Begin())
         {
-            await _duckDb.GetArchiveSpanAsync(Table, column, TestContext.Current.CancellationToken);
+            await _duckDb.GetArchiveSpanAsync(Table, SpanColumn, TestContext.Current.CancellationToken);
             Assert.True(cold.Connections > 0);
             Assert.Equal(2L, cold.ArchiveFiles);
         }
@@ -191,11 +268,105 @@ public sealed class ArchiveReadWarmTests : IDisposable
         /* A new archive view generation makes every span cold again, as an archive pass does. */
         await _duckDb.CreateArchiveViewsAsync();
         var warmed = await _duckDb.WarmArchiveSpansAsync(DuckDbInitializer.FactPassArchiveSpans, TestContext.Current.CancellationToken);
-        Assert.Equal(DuckDbInitializer.FactPassArchiveSpans.Count, warmed);
+        Assert.Equal(DuckDbInitializer.FactPassArchiveSpans.Count(p => !DuckDbInitializer.ArchiveViewDedups(p.Table)), warmed);
 
         using var after = ReadLockWaitTally.Begin();
-        await _duckDb.GetArchiveSpanAsync(Table, column, TestContext.Current.CancellationToken);
+        await _duckDb.GetArchiveSpanAsync(Table, SpanColumn, TestContext.Current.CancellationToken);
         Assert.Equal(0, after.Connections);
         Assert.Equal(0L, after.ArchiveFiles);
+    }
+
+    [Fact]
+    public async Task TheSpanWarm_CountsTheSpansItRead_NotTheOnesTheCacheAlreadyHeld()
+    {
+        await WriteFilesAsync(2);
+        await _duckDb.CreateArchiveViewsAsync();
+        var pairs = new (string Table, string Column)[] { ("query_store_stats", "last_execution_time"), ("wait_stats", "collection_time") };
+        Assert.All(pairs, p => Assert.False(DuckDbInitializer.ArchiveViewDedups(p.Table)));
+
+        /* One of the two is read already, so the warm reads the other and counts one. */
+        await _duckDb.GetArchiveSpanAsync(pairs[0].Table, pairs[0].Column, TestContext.Current.CancellationToken);
+        Assert.Equal(1, await _duckDb.WarmArchiveSpansAsync(pairs, TestContext.Current.CancellationToken));
+        Assert.Equal(0, await _duckDb.WarmArchiveSpansAsync(pairs, TestContext.Current.CancellationToken));
+
+        /* A new view generation makes both cold again. */
+        await _duckDb.CreateArchiveViewsAsync();
+        Assert.Equal(2, await _duckDb.WarmArchiveSpansAsync(pairs, TestContext.Current.CancellationToken));
+    }
+
+    [Fact]
+    public async Task TheWarm_ReportsTheFootersAndSpansItRead_AndNoneTheSecondTime()
+    {
+        await WriteFilesAsync(3);
+        await _duckDb.CreateArchiveViewsAsync();
+        var archive = new ArchiveService(_duckDb, _archiveDir);
+
+        var first = await archive.WarmArchiveReadsAsync(TestContext.Current.CancellationToken);
+
+        Assert.Equal(3, first.Footers);
+        Assert.Equal(DuckDbInitializer.FactPassArchiveSpans.Count(p => !DuckDbInitializer.ArchiveViewDedups(p.Table)), first.Spans);
+        Assert.Equal((0, 0), await archive.WarmArchiveReadsAsync(TestContext.Current.CancellationToken));
+    }
+
+    /// <summary>
+    /// The warm after an archive pass follows retention in the tick: retention's rebuild of the views makes the spans cold again, and a warm
+    /// that ran before it would be undone. A tick in which neither archival nor retention changed anything reads nothing.
+    /// </summary>
+    [Fact]
+    public async Task TheWarmAfterAPass_RunsAfterRetentionHasRebuiltTheViews_AndNotInATickThatChangedNothing()
+    {
+        await WriteFilesAsync(2);
+        /* A file named for a year long past: retention deletes it and rebuilds the views. */
+        var expired = $"20200101_0001_{Table}.parquet";
+        await WriteArchiveFileAsync(expired, rows: 1);
+        await _duckDb.CreateArchiveViewsAsync();
+        var service = new CollectionBackgroundService(
+            null!, _duckDb, archiveService: new ArchiveService(_duckDb, _archiveDir), retentionService: new RetentionService(_archiveDir));
+        var names = service.BuildHousekeepingLoops().Single(l => l.Name == "maintenance").Steps.Select(s => s.Name).ToList();
+        bool RunsBefore(string first, string second) =>
+            names.Contains(first) && names.Contains(second) && names.IndexOf(first) < names.IndexOf(second);
+
+        Assert.True(RunsBefore(StepName, "archival"), "the start-up warm runs ahead of archival");
+        Assert.True(RunsBefore("archival", "retention"));
+        Assert.True(RunsBefore("retention", AfterPassStepName), "the warm after a pass runs after retention");
+
+        var afterPass = StepOf(service, AfterPassStepName);
+        await afterPass.Run(TestContext.Current.CancellationToken);
+        Assert.False(SpanIsRead(), "nothing changed the archive yet, so the step reads nothing");
+
+        await StepOf(service, "retention").Run(TestContext.Current.CancellationToken);
+        Assert.False(File.Exists(Path.Combine(_archiveDir, expired)), "retention deleted the expired file");
+        Assert.False(SpanIsRead(), "retention's rebuild of the views made the spans cold");
+
+        await afterPass.Run(TestContext.Current.CancellationToken);
+        Assert.True(SpanIsRead(), "the step after retention read the spans at the generation retention left");
+
+        /* The spans are cold again, and retention is not due: a tick that changed nothing warms nothing. */
+        _duckDb.BumpArchiveViewGeneration();
+        await StepOf(service, "retention").Run(TestContext.Current.CancellationToken);
+        await afterPass.Run(TestContext.Current.CancellationToken);
+        Assert.False(SpanIsRead());
+    }
+
+    /// <summary>An archive pass that moved rows is not followed by a warm of its own: the step after retention does it.</summary>
+    [Fact]
+    public async Task TheWarmAfterAPass_FollowsAnArchivePassThatMovedRows_NotTheArchivalStepItself()
+    {
+        await _duckDb.CreateArchiveViewsAsync();
+        await ExecAsync(
+            "INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, status) " +
+            "SELECT i, 1, 'S1', 'wait_stats', TIMESTAMP '2026-09-01 00:00:00' + INTERVAL (i) MINUTE, 'SUCCESS' FROM range(1, 6) t(i)");
+        var archive = new ArchiveService(_duckDb, _archiveDir) { WriteLockBudget = TimeSpan.FromSeconds(30) };
+        var service = new CollectionBackgroundService(null!, _duckDb, archiveService: archive);
+        typeof(CollectionBackgroundService).GetField("_lastArchiveTime", BindingFlags.NonPublic | BindingFlags.Instance)!
+            .SetValue(service, DateTime.UtcNow.AddDays(-2));
+        var generationBefore = _duckDb.ArchiveViewGeneration;
+
+        await StepOf(service, "archival").Run(TestContext.Current.CancellationToken);
+
+        Assert.True(_duckDb.ArchiveViewGeneration > generationBefore, "the pass moved rows, which made the spans cold");
+        Assert.False(SpanIsRead(), "the archival step reads no span itself");
+        await StepOf(service, AfterPassStepName).Run(TestContext.Current.CancellationToken);
+        Assert.True(SpanIsRead());
     }
 }

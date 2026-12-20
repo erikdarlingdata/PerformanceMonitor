@@ -71,6 +71,9 @@ public partial class DuckDbInitializer
         }
     }
 
+    /// <summary>The cache key of the span of <paramref name="table"/>'s <paramref name="timeColumn"/> (#12229: the warm asks the cache for it by the same key).</summary>
+    internal static string SpanKey(string table, string timeColumn) => $"span:{table}.{timeColumn}";
+
     private async Task<ArchiveSpan?> ReadArchiveSpanAsync(
         string table, string timeColumn,
         ArchiveReadLimiter? limiter, Func<ReadPhaseTimer?, CancellationToken, Task<LockedConnection>>? open, CancellationToken cancellationToken)
@@ -83,7 +86,7 @@ public partial class DuckDbInitializer
         try
         {
             var generation = ArchiveViewGeneration;
-            var span = await ArchiveSpans.GetOrReadAsync($"span:{table}.{timeColumn}", generation, async () =>
+            var span = await ArchiveSpans.GetOrReadAsync(SpanKey(table, timeColumn), generation, async () =>
             {
                 var globs = ArchiveParquetGlobs(table);
                 if (globs.Count == 0)
@@ -160,7 +163,7 @@ public partial class DuckDbInitializer
     /// archive pass, which makes every span cold) finds them cached. Each is one <see cref="GetArchiveSpanAsync"/>: one slot of the shared
     /// archive limiter and one read lock for that table alone, none for a table with no archive file. Yields between pairs. A read that
     /// fails is logged by <see cref="GetArchiveSpanAsync"/> and the next pair is read. A cancellation ends the call quietly. Call it with no
-    /// store lock held. Returns how many pairs it read.
+    /// store lock held. Returns how many spans it read: a pair whose span the cache held for the current generation is not counted.
     /// </summary>
     internal async Task<int> WarmArchiveSpansAsync(IEnumerable<(string Table, string Column)> pairs, CancellationToken cancellationToken)
     {
@@ -170,8 +173,13 @@ public partial class DuckDbInitializer
             foreach (var (table, column) in pairs)
             {
                 cancellationToken.ThrowIfCancellationRequested();
+                var cold = !ArchiveViewDedups(table) && !ArchiveSpans.IsCurrent(SpanKey(table, column), ArchiveViewGeneration);
                 await GetArchiveSpanAsync(table, column, cancellationToken);
-                read++;
+                if (cold)
+                {
+                    read++;
+                }
+
                 await Task.Yield();
             }
         }

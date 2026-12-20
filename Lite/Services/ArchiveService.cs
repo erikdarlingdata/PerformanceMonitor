@@ -2713,11 +2713,12 @@ COPY (
     /// <summary>
     /// #12229: reads what the first analysis comparison of a process would otherwise read cold: the footer ranges of the Query Store archive
     /// files a compare's cost read cuts (<see cref="ArchiveIdBounds.WarmAsync"/>) and the archive span of each table the fact passes plan
-    /// (<see cref="DuckDbInitializer.WarmArchiveSpansAsync"/>). It runs once at start and again after each archive pass, which makes the spans
-    /// cold and rewrites the files. Every read goes through one slot of the shared archive limiter at a time and takes no store read lock
-    /// across files. A stop ends it quietly, and a fault is logged and ends it: the read that needs the value reads it itself.
+    /// (<see cref="DuckDbInitializer.WarmArchiveSpansAsync"/>). It runs once at start and again after an archive pass or a retention delete
+    /// changed the archive, which makes the spans cold and rewrites the files. Every read goes through one slot of the shared archive limiter
+    /// at a time and takes no store read lock across files. A stop ends it quietly, and a fault is logged and ends it: the read that needs
+    /// the value reads it itself. Returns the footers and the spans it read (a footer or span already kept is not counted), and (0, 0) when it ended early.
     /// </summary>
-    internal async Task WarmArchiveReadsAsync(CancellationToken cancellationToken)
+    internal async Task<(int Footers, int Spans)> WarmArchiveReadsAsync(CancellationToken cancellationToken)
     {
         try
         {
@@ -2733,6 +2734,8 @@ COPY (
                     "Archive reads warmed: {Footers} footer range file(s) and {Spans} archive span(s) in {Ms} ms",
                     footers, spans, (long)elapsed.TotalMilliseconds);
             }
+
+            return (footers, spans);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -2742,6 +2745,8 @@ COPY (
         {
             _logger?.LogWarning(ex, "The archive reads could not be warmed; the first read that needs them reads them");
         }
+
+        return (0, 0);
     }
 
     private string ResetMarkerPath => Path.Combine(_archivePath, ResetMarkerFileName);
