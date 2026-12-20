@@ -107,14 +107,23 @@ used.
 The password is generated per run, written only to the state folder (outside the repository), and reaches the AWS CLI
 through a `--cli-input-json` file deleted after the call. `Down` deletes the password and pgpass files.
 
+## What the first run recorded (Aurora PostgreSQL 17.9, RDS PostgreSQL 18.3)
+
+- `log_checkpoints` is not modifiable in an Aurora cluster parameter group, so the kit warns and goes on.
+- `pg_wait_sampling`, `pg_stat_kcache`, `pg_qualstats` and `system_stats` are not on the RDS allow list
+  (`rds.extensions`) of either engine, so `pg_kernel_stats`, `pg_predicate_stats` and `pg_host_stats` can only report
+  `EXTENSION_MISSING` there, which they do. `pg_buffercache` and `pg_cron` are allowed but not created by default.
+- Aurora creates `pg_stat_statements` in `postgres` by default. RDS preloads it but does not create it, and
+  `pg_statement_stats` reports `EXTENSION_MISSING` until someone runs `CREATE EXTENSION pg_stat_statements`.
+- The reader instance gets the catalog's recovery gates (`pg_autovacuum_stats`, `pg_index_bloat` and others are off).
+
 ## What a managed target cannot test
 
 - Superuser-only paths: the master user holds `rds_superuser`, not superuser. Anything that needs `pg_read_file` on the
   server's log directory or `ALTER SYSTEM` behaves as it does for a customer's RDS login.
-- Server log files through `pg_read_file`: Aurora and RDS keep logs behind the RDS API, which the service reads through
-  its own AWS path, not through this class.
-- Extensions outside the RDS allow list. The run records `rds.extensions` so the README of a future run can say which
-  probed extensions (`pg_wait_sampling`, `pg_stat_kcache`, `pg_qualstats`, `system_stats`) the engine offers.
-- Performance Insights reads: the service's ingestors need an AWS identity and the instance id in the server's
-  registration. The kit turns Performance Insights on, but this class does not call the Performance Insights API.
+- The AWS routes: on Aurora and RDS the worker sends `pg_deadlocks`, `pg_log_events` and `pg_plan_capture` to the RDS log
+  API, and `pg_cpu_utilization`, `pg_wait_insights` and the `pg_instance_*` readers to Performance Insights, CloudWatch
+  and the RDS control plane. Those need an AWS identity and the instance id in the server's registration, so the class
+  reports them as `not run here` instead of running them.
+- Extensions outside the RDS allow list (see above). Each run prints the allow list answer as a `FACT` line.
 - Operating system metrics and failover timing: the host is not reachable and a failover is not part of a run.
