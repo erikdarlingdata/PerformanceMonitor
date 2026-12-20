@@ -781,6 +781,9 @@ public sealed class DarlingPgTopQueriesLiveTests
     [Fact]
     public async Task ARangeCountsOnlyTheSamplesInsideItsEnds()
     {
+        // #12339: one clock read for both ends, so the answer's window_start equals the one sent even across a second boundary.
+        var windowStart = Iso(MinutesAgo(40));
+        var windowEnd = Iso(MinutesAgo(5));
         var (range, trailing) = await ReadOverAsync(
             async (connection, ct) =>
             {
@@ -791,7 +794,7 @@ public sealed class DarlingPgTopQueriesLiveTests
             async (dataSource, ct) =>
             {
                 var rangeAnswer = JsonDocument.Parse(await DarlingMcpPgStatementTools.GetPgTopQueries(
-                    dataSource, ServerName, window_start: Iso(MinutesAgo(40)), window_end: Iso(MinutesAgo(5)))).RootElement;
+                    dataSource, ServerName, window_start: windowStart, window_end: windowEnd)).RootElement;
                 var trailingAnswer = JsonDocument.Parse(await DarlingMcpPgStatementTools.GetPgTopQueries(dataSource, ServerName, 4)).RootElement;
                 return (rangeAnswer, trailingAnswer);
             });
@@ -799,7 +802,7 @@ public sealed class DarlingPgTopQueriesLiveTests
         var rangeRow = Assert.Single(range.GetProperty("queries").EnumerateArray());
         Assert.Equal(60, rangeRow.GetProperty("calls").GetInt64());
         Assert.Equal(6_000, rangeRow.GetProperty("total_exec_time_ms").GetInt64());
-        Assert.Equal(Iso(MinutesAgo(40)), range.GetProperty("window_start").GetString());
+        Assert.Equal(windowStart, range.GetProperty("window_start").GetString());
         var trailingRow = Assert.Single(trailing.GetProperty("queries").EnumerateArray());
         Assert.Equal(70, trailingRow.GetProperty("calls").GetInt64());
         Assert.False(trailing.TryGetProperty("window_start", out _));
