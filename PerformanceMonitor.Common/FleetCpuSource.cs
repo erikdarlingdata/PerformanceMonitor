@@ -209,7 +209,7 @@ public static class FleetCpuProvenance
         double? instanceCpuPercent,
         FleetCpuSource source,
         bool isAurora) =>
-        false && source == FleetCpuSource.PerformanceInsights && !isAurora && !acuUtilizationPercent.HasValue
+        source == FleetCpuSource.PerformanceInsights && !isAurora && !acuUtilizationPercent.HasValue
             ? instanceCpuPercent
             : acuUtilizationPercent;
 

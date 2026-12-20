@@ -714,7 +714,7 @@ public sealed partial class DarlingWorker
     /// Performance Insights (#12274, #12100). True only for a target that is neither Aurora nor plain RDS: Aurora and plain RDS both
     /// land <c>pg_cpu_utilization</c> rows, and RDS offers no <c>system_stats</c> extension. <c>IsAwsRds</c> comes from the endpoint host.
     /// </summary>
-    internal static bool PgCpuUsesHostStats(CollectorTargetInfo target) => !target.IsAurora;
+    internal static bool PgCpuUsesHostStats(CollectorTargetInfo target) => !target.IsAurora && !target.IsAwsRds;
 
     /// <summary>
     /// The tier a PostgreSQL "High CPU" fire wears (#3653, A8e — the PostgreSQL host's half of what #3660
