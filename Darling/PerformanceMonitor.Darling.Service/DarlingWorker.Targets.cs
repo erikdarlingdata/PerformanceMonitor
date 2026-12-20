@@ -2321,7 +2321,7 @@ LIMIT 1";
             .Select(r => r.ExtensionName)
             .ToList();
 
-    private static string ManagedExtensionNotOfferedExplanation(PostgresException ex, IReadOnlyList<string> names, string engine) =>
+    private static string ManagedExtensionNotOfferedExplanation(PostgresException ex, List<string> names, string engine) =>
         $"{ex.MessageText} (SQLSTATE {ex.SqlState}): this target runs {engine}, which does not offer the {string.Join(", ", names)} "
         + $"extension{(names.Count == 1 ? string.Empty : "s")} this collector reads. There is no setup step: CREATE EXTENSION answers that the extension is not available, "
         + "and no GRANT changes it. This is a permanent engine capability gap, not a collection outage: enabling the collector cannot change it.";
