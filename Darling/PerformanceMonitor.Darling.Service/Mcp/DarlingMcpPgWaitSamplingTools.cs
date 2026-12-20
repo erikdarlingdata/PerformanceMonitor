@@ -89,27 +89,11 @@ public sealed class DarlingMcpPgWaitSamplingTools
             /* #12055: on an Aurora target Performance Insights samples every second, all the time, so when it has rows in the window it answers and the sampler
                (one second in thirty) is not read. The two are never added. A window it has no rows for (Performance Insights off, a grant refused, or a target that is
                not Aurora) leaves the sampler's answer below, which then says what became of Performance Insights. */
-            DarlingPgWaitSamplingReader.PgWaitInsightsPage insightsPage;
-            try
-            {
-                insightsPage = await DarlingPgWaitSamplingReader.GetPgWaitInsightsPageAsync(
-                    postgres, resolved.ServerId, windowEnd.AddHours(-hours_back), windowEnd, limit + 1, cancellationToken);
-            }
-            catch (Exception ex) when (ReadOutcomeClassifier.Classify(ex, cancellationToken) == ReadOutcome.Timeout)
-            {
-                /* #12179 review, #11776: this read has the same deadline as the sampler's below, so it answers the same timed_out status, not the error. */
-                return TimedOutAnswer(resolved.DisplayName, hours_back, windowEnd);
-            }
-
+            var insightsPage = await DarlingPgWaitSamplingReader.GetPgWaitInsightsPageAsync(
+                postgres, resolved.ServerId, windowEnd.AddHours(-hours_back), windowEnd, limit + 1, cancellationToken);
             if (insightsPage.Rows.Count > 0)
             {
-                /* #12179 review, #4966: Performance Insights answers on any row, so where ITS rows start in the window is said here: the collector may have started
-                   inside the window, and its retention (14 days) is shorter than the sampler's (30). The sampler's rows are not merged in to fill the gap. A failed probe
-                   costs the notice, never the rows. */
-                var insightsStart = windowEnd.AddHours(-hours_back);
-                var insightsNotice = await DarlingMcpWindowNotice.ReadForCollectorTableAsync(
-                    postgres, "pg_wait_insights", resolved.ServerName, insightsStart, windowEnd, emptyAnswer: false, logger, cancellationToken);
-                return BuildInsightsJson(resolved.DisplayName, hours_back, insightsPage, limit, full_text, insightsNotice);
+                return BuildInsightsJson(resolved.DisplayName, hours_back, insightsPage, limit, full_text);
             }
 
             var insightsNote = InsightsNote(await DarlingRuntimePrecondition.LatestStatusAsync(postgres, resolved.ServerId, "pg_wait_insights", cancellationToken));
@@ -231,19 +215,16 @@ public sealed class DarlingMcpPgWaitSamplingTools
     /// <c>queryid</c> of the sampler's rows and is not joined to it.
     /// </summary>
     internal static string BuildInsightsJson(
-        string serverName, int hoursBack, DarlingPgWaitSamplingReader.PgWaitInsightsPage page, int limit, bool fullText, McpWindowNotice? notice = null)
+        string serverName, int hoursBack, DarlingPgWaitSamplingReader.PgWaitInsightsPage page, int limit, bool fullText)
     {
         var truncated = page.Rows.Count > limit;
         var rows = truncated ? page.Rows.Take(limit).ToList() : page.Rows;
         var total = page.WindowTotalSessionSeconds;
 
-        var json = JsonSerializer.Serialize(new
+        return JsonSerializer.Serialize(new
         {
             server = serverName,
             hours_back = hoursBack,
-            effective_start = notice?.EffectiveStart,
-            window_truncated = notice?.WindowTruncated,
-            truncation_note = notice?.TruncationNote,
             source = "performance_insights",
             waits_returned = rows.Count,
             truncated,
@@ -262,10 +243,8 @@ public sealed class DarlingMcpPgWaitSamplingTools
                  + "session_seconds is average active sessions times the seconds of each collection window, summed over this read's window. "
                  + "Only the 25 busiest statements of each collection window are kept. The statement is Performance Insights' tokenized text (literals removed) and "
                  + "statement_id is its db.sql_tokenized.id. It is NOT the queryid that get_pg_top_queries and the sampler use, and the two are not joined. "
-                 + "This read does not add the sampler's rows to these. "
-                 + "When effective_start is later than the window asked for, Performance Insights rows cover only the time since then (the collector started inside the window, or its 14-day retention is shorter than the window), and the sampler's rows for the earlier time are not added.",
-        }, McpHelpers.JsonOptions);
-        return notice is null || notice.Value.IsUnavailable ? DarlingMcpWindowNotice.WithoutKeys(json) : json;
+                 + "This read does not add the sampler's rows to these.",
+        });
     }
 
     /// <summary>The instrument token a response echoes (#3604, #7876): the recorded arm when this build knows it,
