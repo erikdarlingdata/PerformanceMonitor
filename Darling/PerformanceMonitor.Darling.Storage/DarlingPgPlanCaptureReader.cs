@@ -45,6 +45,9 @@ public static class DarlingPgPlanCaptureReader
     /// names no statement. This is not the plan's own text: the plan is redacted at collection and carries none.</param>
     /// <param name="FirstSeen">#12273: the earliest collection time of this plan hash's captures in the window, beside
     /// <paramref name="LastSeen"/> (the latest). Equal to it for a plan captured once.</param>
+    /// <param name="LatestDurationMs">#12352: the <c>duration_ms</c> of the capture <paramref name="PlanJson"/> comes from, null when that
+    /// capture stored none. auto_explain JSON carries no Execution Time, so a rule that divides by the statement's time (the JIT share) needs this
+    /// beside the plan, the way <see cref="PgPlanLatestCapture.DurationMs"/> serves the MCP compare.</param>
     public sealed record PgPlanCaptureRow(
         long QueryId,
         string? PlanHash,
@@ -57,7 +60,8 @@ public static class DarlingPgPlanCaptureReader
         string? PlanJson,
         DateTime LastSeen,
         string? QueryText = null,
-        DateTime FirstSeen = default);
+        DateTime FirstSeen = default,
+        double? LatestDurationMs = null);
 
     /* The hash is of the plan's SHAPE (#5114), so the JSON of one group is NOT identical across its captures: they
        differ in costs, row estimates and runtime counters. The group is ranked and cut first, without the JSON, and
@@ -85,7 +89,8 @@ public static class DarlingPgPlanCaptureReader
             latest.plan_json,
             g.last_seen,
             t.query_text,
-            g.first_seen
+            g.first_seen,
+            latest.duration_ms
         FROM (
             SELECT
                 query_id,
@@ -112,7 +117,8 @@ public static class DarlingPgPlanCaptureReader
             LIMIT $5
         ) AS g
         LEFT JOIN LATERAL (
-            SELECT max(c.plan_json) AS plan_json
+            SELECT max(c.plan_json) AS plan_json,
+                   max(c.duration_ms) FILTER (WHERE c.plan_json IS NOT NULL) AS duration_ms
             FROM pg_plan_capture AS c
             WHERE c.server_id = $1
             AND   c.collection_time = g.last_seen
@@ -284,7 +290,8 @@ public static class DarlingPgPlanCaptureReader
                 QueryText: reader.IsDBNull(10) ? null : reader.GetString(10),
                 FirstSeen: reader.IsDBNull(11)
                     ? default
-                    : DateTime.SpecifyKind(reader.GetDateTime(11), DateTimeKind.Utc)));
+                    : DateTime.SpecifyKind(reader.GetDateTime(11), DateTimeKind.Utc),
+                LatestDurationMs: reader.IsDBNull(12) ? null : Convert.ToDouble(reader.GetValue(12))));
         }
 
         return rows;
