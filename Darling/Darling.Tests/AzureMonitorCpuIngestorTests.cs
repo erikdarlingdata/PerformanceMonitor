@@ -161,6 +161,95 @@ public sealed class AzureMonitorCpuIngestorTests : IDisposable
         Assert.Equal(4, (await StoredAsync(store, ct)).Count);
     }
 
+    private sealed class NeverReturnsCredential : TokenCredential
+    {
+        public override AccessToken GetToken(TokenRequestContext requestContext, CancellationToken cancellationToken) => throw new NotSupportedException();
+
+        /* Ignores its cancellation token on purpose: the run's own limit has to end the wait. */
+        public override ValueTask<AccessToken> GetTokenAsync(TokenRequestContext requestContext, CancellationToken cancellationToken)
+            => new(new TaskCompletionSource<AccessToken>().Task);
+    }
+
+    [Fact]
+    public async Task AWatermarkOlderThanADay_StartsTheReadADayBack_NotAtTheWatermark()
+    {
+        var baseCs = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(baseCs), "Set DARLING_TEST_PG to run the Azure Monitor live test.");
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(baseCs!, ct);
+        await using var store = await StoreAsync(scratch, ct);
+        await using (var insert = store.CreateCommand(
+            "INSERT INTO collect.pg_cpu_utilization (collection_id, collection_time, server_id, server_name, sample_time, cpu_percent) "
+            + "VALUES (1, timestamp '2026-11-20 10:00:00', 912391, 'orders-db', timestamp '2026-11-20 10:00:00', 5)"))
+        {
+            await insert.ExecuteNonQueryAsync(ct);
+        }
+
+        var handler = new FakeHandler(_ => Json(Metrics(1)));
+        var ingestor = Ingestor(store, handler, new FakeCredential());
+
+        var outcome = await ingestor.IngestAsync(912391, "orders-db", Host, ResourceId, ct);
+
+        Assert.Equal(1, outcome.Rows);
+        Assert.Contains("timespan=2026-12-19T10:05:30Z/2026-12-20T10:05:30Z", Assert.Single(handler.Seen).RequestUri!.ToString(), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task ACredentialThatNeverReturns_EndsTheRunAsAnErrorWithinTheLimit_AndSendsNoRequest()
+    {
+        var baseCs = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(baseCs), "Set DARLING_TEST_PG to run the Azure Monitor live test.");
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(baseCs!, ct);
+        await using var store = await StoreAsync(scratch, ct);
+        var handler = new FakeHandler(_ => Json(Metrics(1)));
+        var ingestor = new AzureMonitorCpuIngestor(store, new HttpClient(handler), () => new NeverReturnsCredential())
+        {
+            UtcNow = () => Now,
+            Timeout = TimeSpan.FromMilliseconds(300),
+        };
+
+        var watch = System.Diagnostics.Stopwatch.StartNew();
+        var fault = await Assert.ThrowsAsync<InvalidOperationException>(() => ingestor.IngestAsync(912391, "orders-db", Host, ResourceId, ct));
+        watch.Stop();
+
+        Assert.StartsWith("the credential did not return a token within", fault.Message, StringComparison.Ordinal);
+        Assert.Null(fault.InnerException);
+        Assert.True(watch.Elapsed < TimeSpan.FromSeconds(10), "The run ended in " + watch.Elapsed);
+        Assert.Empty(handler.Seen);
+    }
+
+    [Fact]
+    public async Task AFutureMinute_ANonFiniteValue_AndAValueOutsideZeroToOneHundred_AreNotStored()
+    {
+        var baseCs = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(baseCs), "Set DARLING_TEST_PG to run the Azure Monitor live test.");
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(baseCs!, ct);
+        await using var store = await StoreAsync(scratch, ct);
+        static string Point(string time, string average) => "{\"timeStamp\":\"2026-12-20T" + time + ":00Z\",\"average\":" + average + "}";
+        string Series(string name, params string[] points)
+            => "{\"name\":{\"value\":\"" + name + "\"},\"timeseries\":[{\"data\":[" + string.Join(",", points) + "]}]}";
+
+        /* 10:01 is the only good minute. 10:02 is below zero, 10:03 does not fit a double, 10:04 memory is over 100, 10:30 is after now. */
+        var body = "{\"value\":["
+            + Series("cpu_percent", Point("10:01", "12.5"), Point("10:02", "-5"), Point("10:03", "1e999"), Point("10:04", "40"), Point("10:30", "50")) + ","
+            + Series("memory_percent", Point("10:01", "22.5"), Point("10:04", "100.5"), Point("10:30", "60")) + "]}";
+        var ingestor = Ingestor(store, new FakeHandler(_ => Json(body)), new FakeCredential());
+
+        var outcome = await ingestor.IngestAsync(912391, "orders-db", Host, ResourceId, ct);
+
+        Assert.Equal(2, outcome.Rows);
+        var stored = await StoredAsync(store, ct);
+        Assert.Equal(2, stored.Count);
+        Assert.Equal(new DateTime(2026, 12, 20, 10, 1, 0), stored[0].Minute);
+        Assert.Equal(12.5, stored[0].Cpu);
+        Assert.Equal(22.5, stored[0].Memory);
+        Assert.Equal(new DateTime(2026, 12, 20, 10, 4, 0), stored[1].Minute);
+        Assert.Equal(40.0, stored[1].Cpu);
+        Assert.Null(stored[1].Memory);
+    }
+
     [Theory]
     [InlineData("subscriptionLeftTheList")]
     [InlineData("hostNoLongerMatches")]
