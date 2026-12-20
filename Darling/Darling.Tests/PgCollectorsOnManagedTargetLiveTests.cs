@@ -376,6 +376,9 @@ public sealed class PgCollectorsOnManagedTargetLiveTests(ITestOutputHelper outpu
                 + "|| ' created=' || EXISTS (SELECT FROM pg_extension WHERE extname = e)::text, '; ') "
                 + "FROM unnest(ARRAY['pg_stat_statements', 'pg_buffercache', 'pg_wait_sampling', 'pg_stat_kcache', 'pg_qualstats', 'pg_cron', 'system_stats', 'log_fdw', 'aurora_stat_utils']) AS e",
             "SELECT current_setting('shared_preload_libraries', true) || ' | track_io_timing=' || current_setting('track_io_timing', true) || ' | in_recovery=' || pg_is_in_recovery()::text",
+            // #12288: the log settings a profile switch must reset (the first bare run kept the full values).
+            "SELECT 'log_destination=' || current_setting('log_destination', true) || ' | log_autovacuum_min_duration=' || current_setting('log_autovacuum_min_duration', true) "
+                + "|| ' | log_min_duration_statement=' || current_setting('log_min_duration_statement', true)",
             "SELECT count(*)::text || ' aurora* functions' FROM pg_proc WHERE proname LIKE 'aurora%'",
         })
         {
