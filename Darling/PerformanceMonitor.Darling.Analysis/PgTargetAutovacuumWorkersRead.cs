@@ -78,7 +78,7 @@ SELECT
     (SELECT coalesce(max(running), 0) FROM measured)::int AS peak_workers,
     (SELECT maxw FROM measured ORDER BY t DESC LIMIT 1) AS max_workers,
     b.samples::int AS run_samples,
-    extract(epoch FROM b.last_t - b.first_t) / 60.0 AS run_minutes,
+    extract(epoch FROM (b.last_t - b.first_t)) / 60.0 AS run_minutes,
     b.last_t AS run_last_t,
     (SELECT max(t) FROM measured) AS newest_t
 FROM (SELECT 1) AS one
