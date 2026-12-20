@@ -386,6 +386,12 @@ LIMIT $1";
     public const string StoredTextStampedStateKey = "stored_text_stamped";
 
     /// <summary>
+    /// The <c>collect.collector_state</c> key (under <see cref="CollectorName"/> and the fleet sentinel server id 0) that says the text table's indexes were rebuilt once
+    /// after the stamp (#12193), written by <see cref="PgStatementTextIndexRebuild"/> in <see cref="MarkerFormat"/>. Key existence is the whole fact.
+    /// </summary>
+    public const string StoredTextIndexesRebuiltStateKey = "stored_text_indexes_rebuilt";
+
+    /// <summary>
     /// The <c>collect.collector_state</c> key (under <see cref="CollectorName"/>) that says the fingerprint rollup rebuilt a server's hours that were built
     /// before its stored text was stamped (#12181), written by <see cref="PgStatementFingerprintHourlyBuilder"/>. Key existence is the whole fact.
     /// </summary>
