@@ -131,7 +131,7 @@ public sealed class PlanRegressionRowcountRungTests
         /* Every sentinel present maps to exactly this build's version. With the later sentinels absent this rung is the
            answer; with this one absent too, one rung back. */
         var all = Enumerable.Repeat((object)true, parameters.Length).ToArray();
-        Assert.Equal(StorageVersion.SchemaVersion, (int)method.Invoke(null, all)!);
+        Assert.Equal(PgStoreVersionsFunction.Version, (int)method.Invoke(null, all)!);
         /* V176 (#5638) sits above this rung: with only this sentinel and those below it the store maps to this rung. */
         var withoutLater = (object[])all.Clone();
         withoutLater[ProbeOrdinal + 1] = false;
@@ -182,7 +182,7 @@ public sealed class PlanRegressionRowcountRungTests
                 "numeric:YES",
                 await ScalarAsync(connection,
                     "SELECT data_type || ':' || is_nullable FROM information_schema.columns WHERE table_schema = 'collect' AND table_name = 'plan_regression_daily' AND column_name = 'rowcount_sum'", ct));
-            Assert.Equal(StorageVersion.SchemaVersion, await ProbedVersionAsync(connection, ct));
+            Assert.Equal(PgStoreVersionsFunction.Version, await ProbedVersionAsync(connection, ct));
 
             /* The interval table has the raw table's rows-per-call column too (V143 created it without one). */
             const string IntervalColumnSql =
@@ -199,7 +199,7 @@ public sealed class PlanRegressionRowcountRungTests
 
             await PgMigrations.MigrateAsync(connection, ct);
 
-            Assert.Equal(StorageVersion.SchemaVersion, await ProbedVersionAsync(connection, ct));
+            Assert.Equal(PgStoreVersionsFunction.Version, await ProbedVersionAsync(connection, ct));
             Assert.Equal(
                 "numeric:YES",
                 await ScalarAsync(connection,

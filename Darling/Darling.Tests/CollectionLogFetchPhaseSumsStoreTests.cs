@@ -414,7 +414,7 @@ public class CollectionLogFetchPhaseSumsStoreTests
            it); keeping a copy here that names 109 would assert this rung is still newest, which is how the
            NEXT rung's build goes red. */
         var all = Enumerable.Repeat((object)true, arity).ToArray();
-        Assert.Equal(StorageVersion.SchemaVersion, (int)method.Invoke(null, all)!);
+        Assert.Equal(PgStoreVersionsFunction.Version, (int)method.Invoke(null, all)!);
     }
 
     /* internal so the live sibling asserts against the SAME list rather than a second copy that

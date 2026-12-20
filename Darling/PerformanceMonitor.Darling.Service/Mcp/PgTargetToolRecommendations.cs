@@ -200,6 +200,11 @@ internal static class PgTargetToolRecommendations
         [
             new("get_pg_database_stats", "The per-database checksum_failures counter and the window it rose in"),
         ],
+        [PgTargetFactKeys.ParallelWorkerStarvation] =
+        [
+            new("get_pg_database_stats", "The per-database parallel_workers_to_launch and parallel_workers_launched counters the share is derived from (PostgreSQL 18 and later)"),
+            new("get_pg_server_config", "max_parallel_workers, max_worker_processes and max_parallel_workers_per_gather, with any role or database override"),
+        ],
         [PgTargetFactKeys.CorruptionLogEvents] =
         [
             new("get_pg_log_events", "The corruption family (SQLSTATE XX001, XX002): each error's time, database and message, which name the relation file, index or block"),

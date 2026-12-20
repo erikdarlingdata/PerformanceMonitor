@@ -115,7 +115,7 @@ public sealed class ServiceVersionRungTests
                 "SELECT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = 'config.service_version'::regclass AND contype = 'p' AND conname = 'pk_service_version')", ct));
 
             /* The probe sees the table, so a fully migrated store maps to the newest rung. */
-            Assert.Equal(StorageVersion.SchemaVersion, await ProbedVersionAsync(connection, ct));
+            Assert.Equal(PgStoreVersionsFunction.Version, await ProbedVersionAsync(connection, ct));
 
             /* A row, then the rung applied again: the row stays exactly as it was. */
             await ExecAsync(connection,
@@ -133,7 +133,7 @@ public sealed class ServiceVersionRungTests
             /* V175's sentinel (#5631) is still on disk, so the probe maps the store past this rung; the rung is checked by its own table below. */
             await PgMigrations.MigrateAsync(connection, ct);
             Assert.Equal(0L, await ScalarAsync(connection, "SELECT count(*) FROM config.service_version", ct));
-            Assert.Equal(StorageVersion.SchemaVersion, await ProbedVersionAsync(connection, ct));
+            Assert.Equal(PgStoreVersionsFunction.Version, await ProbedVersionAsync(connection, ct));
 
             bodySucceeded = true;
         }
