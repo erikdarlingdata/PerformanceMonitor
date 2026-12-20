@@ -249,6 +249,32 @@
             </Style.Triggers>
         </Style>
 
+        <!-- #12275 part 2: the Captured Plans grid's menu. A double-click on its rows already opens the statement (#12273), so the plan tree
+             opens from here instead. -->
+        <ContextMenu x:Key="PgCapturedPlanContextMenu">
+            <MenuItem Header="Copy _Cell" Click="CopyCell_Click">
+                <MenuItem.Icon><TextBlock Text="&#x1F4CB;"/></MenuItem.Icon>
+            </MenuItem>
+            <MenuItem Header="Copy _Row" Click="CopyRow_Click">
+                <MenuItem.Icon><TextBlock Text="&#x1F4C4;"/></MenuItem.Icon>
+            </MenuItem>
+            <MenuItem Header="Copy _All Rows" Click="CopyAllRows_Click">
+                <MenuItem.Icon><TextBlock Text="&#x1F4D1;"/></MenuItem.Icon>
+            </MenuItem>
+            <Separator/>
+            <MenuItem Header="_Export to CSV..." Click="ExportToCsv_Click">
+                <MenuItem.Icon><TextBlock Text="&#x1F4CA;"/></MenuItem.Icon>
+            </MenuItem>
+            <Separator/>
+            <MenuItem Header="Open plan _tree" Click="OpenPgPlanTree_Click">
+                <MenuItem.Icon><TextBlock Text="&#x1F333;"/></MenuItem.Icon>
+            </MenuItem>
+        </ContextMenu>
+
+        <Style x:Key="PgCapturedPlanRowStyle" TargetType="DataGridRow" BasedOn="{StaticResource DarkGridRow}">
+            <Setter Property="ContextMenu" Value="{StaticResource PgCapturedPlanContextMenu}"/>
+        </Style>
+
         <!-- Row style for the deadlock grid: Lite's DeadlockContextMenu on the DarkGridRow hover chrome. -->
         <Style x:Key="DeadlockRowStyle" TargetType="DataGridRow" BasedOn="{StaticResource DarkGridRow}">
             <Setter Property="ContextMenu" Value="{StaticResource DeadlockContextMenu}"/>
@@ -5303,6 +5329,7 @@
                                            Background="#22FFAA00"/>
                             </StackPanel>
                             <DataGrid Grid.Row="10" x:Name="PgCapturedPlansGrid" Style="{StaticResource DarkGrid}"
+                                      RowStyle="{StaticResource PgCapturedPlanRowStyle}"
                                       MinHeight="200" MaxHeight="360"
                                       HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto" CanUserSortColumns="True">
                                 <DataGrid.Columns>
