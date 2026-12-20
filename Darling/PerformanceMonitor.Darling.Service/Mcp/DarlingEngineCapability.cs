@@ -561,10 +561,7 @@ ORDER BY server_name";
     }
 
     /// <summary>The columns <see cref="ServerEngineSql"/> reads plus the stored PostgreSQL role (V366, #12027), for the per-server collection-health gate. $1 server_id.</summary>
-    public const string ServerEngineGateSql = @"
-SELECT sql_engine_edition, engine_kind, is_aws_rds, is_aws_rds_web_or_express, sql_major_version, postgres_major_version, is_in_recovery
-FROM servers
-WHERE server_id = $1";
+    public const string ServerEngineGateSql = CollectorOutcomeStatements.ServerEngineGateSql;
 
     /// <summary>
     /// #12027: every fact the per-server collection-health gate asks <see cref="FleetEngineGatedCollectors.For"/> with, in ONE read: what

@@ -21,78 +21,104 @@ namespace PerformanceMonitor.Darling.Viewer;
 /// <summary>The Viewer's read of the ranked index candidates (#12277 part C), and the one registry fact its "Check selected" button needs.</summary>
 public sealed partial class ViewerDataService
 {
-    /// <summary>The ranked candidates of one server for a window, and a sentence for each part of the read that failed.</summary>
-    public sealed record PgIndexCandidateRead(List<PgIndexCandidates.Candidate> Candidates, List<string> Notes);
+    /// <summary>
+    /// The ranked candidates of one server for a window, the state each source read in, and a sentence for each part of the read that failed. <paramref name="Candidates"/> is every
+    /// candidate built, not only the ones the panel lists.
+    /// </summary>
+    public sealed record PgIndexCandidateRead(
+        List<PgIndexCandidates.Candidate> Candidates,
+        List<PgIndexCandidateComposition.SourceResult> Sources,
+        List<string> Notes);
 
     /// <summary>
-    /// The candidates <c>get_pg_index_candidates</c> ranks, read the same way: the newest qualstats predicate rows and the newest foreign key capture of the window, the stored
-    /// indexes and the write rate of the tables they name, ranked by <see cref="PgIndexCandidates.Build"/>. The MCP tool wraps these reads in its status envelope, which lives in the
-    /// service (the Viewer does not reference it), so the reads are composed here from the Storage and Analysis pieces both use. A part that fails costs its rows or its figure and
-    /// is named in <see cref="PgIndexCandidateRead.Notes"/>.
+    /// The candidates <c>get_pg_index_candidates</c> ranks, from the same composition (<see cref="PgIndexCandidateComposition.ComposeAsync"/>): the newest qualstats predicate rows and the
+    /// newest foreign key capture of the window, the stored indexes and the write rate of the tables they name, and the state each source read in (#12277). Only the answer for a source that
+    /// returned no rows is this surface's own (<see cref="PgIndexSourceMissAsync"/>), because the service's envelope helpers are not referenced here.
     /// </summary>
     public async Task<PgIndexCandidateRead> GetPgIndexCandidatesAsync(
-        int serverId, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken = default)
+        int serverId, string serverName, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken = default)
     {
-        var notes = new List<string>();
+        var composed = await PgIndexCandidateComposition.ComposeAsync(
+            _dataSource, serverId, startUtc, endUtc, null, DarlingPgIndexCandidateReader.MaxPredicates,
+            (source, collector, s, e, ct) => PgIndexSourceMissAsync(_dataSource, serverId, serverName, source, collector, s, e, ct),
+            cancellationToken);
+        return new PgIndexCandidateRead(composed.Ranked, composed.Sources, composed.Warnings);
+    }
 
-        List<DarlingPgIndexCandidateReader.QualstatsRow> qualstats = [];
+    /// <summary>
+    /// The state of a source that returned no rows, as the service words it: the engine gate (<c>not_collected</c>), then the collector's named skip or failed run (<c>precondition</c>), then
+    /// <c>empty</c> when the collector logged a clean run in the window, else <c>unavailable</c>. The engine and run facts are the stored ones the service reads (the same SQL, the same
+    /// <see cref="CollectorEngineCapability.NotCollectedMessage"/> and <see cref="CollectorRuntimePrecondition.CollectionOutcomeMessage"/>). A read that fails makes no claim, so the source falls
+    /// to <c>unavailable</c>, which is never an all-clear.
+    /// </summary>
+    internal static async Task<PgIndexCandidateComposition.SourceResult> PgIndexSourceMissAsync(
+        NpgsqlDataSource postgres, int serverId, string serverName, string source, string collector, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken)
+    {
         try
         {
-            var read = await DarlingPgIndexCandidateReader.ReadQualstatsAsync(_dataSource, serverId, startUtc, endUtc, null, cancellationToken);
-            qualstats = read.Rows;
-            if (read.Truncated)
+            await using (var command = postgres.CreateCommand(CollectorOutcomeStatements.ServerEngineGateSql))
             {
-                notes.Add($"More than {DarlingPgIndexCandidateReader.MaxPredicates} predicate rows matched, so the ranking covers the busiest {DarlingPgIndexCandidateReader.MaxPredicates}.");
+                command.CommandTimeout = ViewerCommandDeadlines.CurrentInteractiveReadSeconds;
+                command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = serverId });
+                await using var reader = await command.ExecuteReaderAsync(ViewerReadScope.Effective(cancellationToken));
+                if (await reader.ReadAsync(ViewerReadScope.Effective(cancellationToken)))
+                {
+                    var message = CollectorEngineCapability.NotCollectedMessage(
+                        serverName,
+                        reader.IsDBNull(0) ? CollectorEngineCapability.UnknownEngineEdition : reader.GetInt32(0),
+                        reader.IsDBNull(1) ? null : reader.GetString(1),
+                        collector,
+                        CollectorEngineCapability.AwsRdsKindOf(!reader.IsDBNull(2) && reader.GetBoolean(2), !reader.IsDBNull(3) && reader.GetBoolean(3)),
+                        null,
+                        reader.IsDBNull(4) ? 0 : reader.GetInt32(4),
+                        reader.IsDBNull(5) ? 0 : reader.GetInt32(5),
+                        reader.IsDBNull(6) ? null : reader.GetBoolean(6));
+                    if (message is not null)
+                        return new PgIndexCandidateComposition.SourceResult(source, "not_collected", message, 0);
+                }
+            }
+
+            await using (var command = postgres.CreateCommand(CollectorOutcomeStatements.LatestCollectorOutcomeSql))
+            {
+                command.CommandTimeout = ViewerCommandDeadlines.CurrentInteractiveReadSeconds;
+                command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = serverId });
+                command.Parameters.Add(new NpgsqlParameter<string> { TypedValue = collector });
+                await using var reader = await command.ExecuteReaderAsync(ViewerReadScope.Effective(cancellationToken));
+                if (await reader.ReadAsync(ViewerReadScope.Effective(cancellationToken)))
+                {
+                    var message = CollectorRuntimePrecondition.CollectionOutcomeMessage(
+                        serverName, collector,
+                        reader.IsDBNull(0) ? null : reader.GetString(0),
+                        reader.IsDBNull(1) ? null : reader.GetString(1),
+                        reader.IsDBNull(2) ? null : DateTime.SpecifyKind(reader.GetDateTime(2), DateTimeKind.Utc));
+                    if (message is not null)
+                        return new PgIndexCandidateComposition.SourceResult(source, CollectorRuntimePrecondition.StatusWord, message, 0);
+                }
+            }
+
+            await using (var command = postgres.CreateCommand(CollectorOutcomeStatements.CleanRunInWindowSql))
+            {
+                command.CommandTimeout = ViewerCommandDeadlines.CurrentInteractiveReadSeconds;
+                command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = serverId });
+                command.Parameters.Add(new NpgsqlParameter<string> { TypedValue = collector });
+                command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = DateTime.SpecifyKind(startUtc, DateTimeKind.Unspecified) });
+                command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = DateTime.SpecifyKind(endUtc, DateTimeKind.Unspecified) });
+                if (await command.ExecuteScalarAsync(ViewerReadScope.Effective(cancellationToken)) is DateTime ranAt)
+                {
+                    return new PgIndexCandidateComposition.SourceResult(
+                        source, "empty",
+                        $"The {collector} collector completed a clean run at {PgIndexCandidateComposition.Format(DateTime.SpecifyKind(ranAt, DateTimeKind.Utc))} and stored nothing for the window.", 0);
+                }
             }
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            notes.Add($"The predicate read failed: {ex.Message}");
+            /* A diagnostic that throws makes no claim: the source reads unavailable below, as the service's does. */
         }
 
-        var foreignKeys = new List<DarlingPgIndexGapsReader.PgIndexGapRow>();
-        try
-        {
-            var gaps = await DarlingPgIndexGapsReader.ReadAsync(_dataSource, serverId, startUtc, endUtc, null, null, cancellationToken);
-            foreignKeys = gaps.Where(g => g.Kind == PgIndexGapsCollector.KindForeignKey).ToList();
-        }
-        catch (Exception ex) when (ex is not OperationCanceledException)
-        {
-            notes.Add($"The foreign key read failed: {ex.Message}");
-        }
-
-        var tables = qualstats.Select(q => PgIndexCandidates.TableKey(q.DatabaseName, q.SchemaName, q.TableName))
-            .Concat(foreignKeys.Select(f => PgIndexCandidates.TableKey(f.DatabaseName, f.SchemaName, f.TableName)))
-            .Where(t => t.Item1.Length > 0 && t.Item2.Length > 0 && t.Item3.Length > 0)
-            .Distinct()
-            .ToList();
-
-        List<DarlingPgIndexCandidateReader.ExistingIndexRow> existing = [];
-        var rates = new Dictionary<(string, string, string), PgIndexGapsFinding.TableRate>();
-        if (tables.Count > 0)
-        {
-            try
-            {
-                existing = await DarlingPgIndexCandidateReader.ReadExistingIndexesAsync(
-                    _dataSource, serverId, startUtc, endUtc,
-                    tables.Select(t => ((string?)t.Item1, (string?)t.Item2, (string?)t.Item3)).ToList(), cancellationToken);
-            }
-            catch (Exception ex) when (ex is not OperationCanceledException)
-            {
-                notes.Add($"The existing indexes could not be read ({ex.Message}), so overlap is unknown.");
-            }
-
-            try
-            {
-                rates = await PgIndexCandidateRates.ReadAsync(_dataSource, serverId, endUtc, tables, cancellationToken);
-            }
-            catch (Exception ex) when (ex is not OperationCanceledException)
-            {
-                notes.Add($"The table write counters could not be read ({ex.Message}), so the write cost is blank.");
-            }
-        }
-
-        return new PgIndexCandidateRead(PgIndexCandidates.Build(qualstats, foreignKeys, existing, rates), notes);
+        return new PgIndexCandidateComposition.SourceResult(
+            source, "unavailable",
+            $"No {collector} row in the window and no clean run of the {collector} collector is logged in it, so this is NOT an all-clear. The Collection Log shows its runs.", 0);
     }
 
     /// <summary>

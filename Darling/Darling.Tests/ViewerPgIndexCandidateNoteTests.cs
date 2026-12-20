@@ -1,0 +1,157 @@
+/*
+ * Copyright (c) 2026 Erik Darling, Darling Data LLC
+ *
+ * This file is part of the SQL Server Performance Monitor.
+ *
+ * Licensed under the MIT License. See LICENSE file in the project root for full license information.
+ */
+
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
+using Npgsql;
+using PerformanceMonitor.Darling.Analysis;
+using PerformanceMonitor.Darling.Service;
+using PerformanceMonitor.Darling.Storage;
+using PerformanceMonitor.Darling.Viewer;
+using Xunit;
+
+namespace Darling.Tests;
+
+/// <summary>#12277 part C review: the Viewer's note over the candidate list says what each source state means, never the all-clear for a source that did not read clean.</summary>
+public sealed class ViewerPgIndexCandidateNoteTests
+{
+    private static PgIndexCandidateComposition.SourceResult S(string name, string state, string? reason = null) => new(name, state, reason, 0);
+
+    [Theory]
+    [InlineData("not_collected", "is not collected on this server")]
+    [InlineData("precondition", "is waiting on a setup step on the monitored server")]
+    [InlineData("unavailable", "could not be read, so this is not an all-clear")]
+    public void AnEmptyList_WhenASourceDidNotReadClean_GivesThatStatesWords_NotTheAllClear(string state, string words)
+    {
+        var note = PgIndexCandidateNote.Compose(
+            [S(PgIndexCandidates.SourceQualstats, state, "the reason"), S(PgIndexCandidates.SourceForeignKey, "empty")], 0, 0, []);
+
+        Assert.Contains(words, note, StringComparison.Ordinal);
+        Assert.Contains("the reason", note, StringComparison.Ordinal);
+        Assert.Contains("NOT an all-clear", note, StringComparison.Ordinal);
+        Assert.DoesNotContain("no sampled predicate and no foreign key without an index", note, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void AnEmptyList_WhenEverySourceReadClean_IsTheTrueNegative()
+    {
+        var note = PgIndexCandidateNote.Compose(
+            [S(PgIndexCandidates.SourceQualstats, "empty"), S(PgIndexCandidates.SourceForeignKey, "empty")], 0, 0, []);
+
+        Assert.StartsWith("No index candidate in this window: every source that can run was read clean and found nothing.", note, StringComparison.Ordinal);
+        Assert.DoesNotContain("NOT an all-clear", note, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void ASourceThatCannotRun_BesideAnEmptyOne_StillGivesTheTrueNegative_AsTheToolDoes()
+    {
+        var sources = new List<PgIndexCandidateComposition.SourceResult>
+        {
+            S(PgIndexCandidates.SourceQualstats, "not_collected"), S(PgIndexCandidates.SourceForeignKey, "empty"),
+        };
+
+        Assert.Equal("empty", PgIndexCandidateComposition.TopStatus(sources, 0));
+        Assert.StartsWith("No index candidate in this window: every source that can run", PgIndexCandidateNote.Compose(sources, 0, 0, []), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void SixtyCandidates_ListedFifty_SayTheTopFiftyOfSixty()
+    {
+        var note = PgIndexCandidateNote.Compose([S(PgIndexCandidates.SourceQualstats, "used")], 60, 50, []);
+
+        Assert.StartsWith("The top 50 of 60 ranked candidates", note, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void FortyCandidates_ListedAll_SayTheCount_AndAnUnreadSourceIsNamedBesideThem()
+    {
+        var note = PgIndexCandidateNote.Compose(
+            [S(PgIndexCandidates.SourceQualstats, "used"), S(PgIndexCandidates.SourceForeignKey, "precondition", "a setup step")], 40, 40, ["A note."]);
+
+        Assert.StartsWith("40 ranked candidates", note, StringComparison.Ordinal);
+        Assert.Contains("Foreign keys without an index is waiting on a setup step", note, StringComparison.Ordinal);
+        Assert.EndsWith("A note.", note, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void TheViewerWait_OutlastsTheBatchWorstCase_AndEndsBeforeTheCommandLease()
+    {
+        /* 15 s sign-in + the 120 s budget + 20 s candidate reset + 120 s final reset = 275 s from the claim (HypotheticalIndexBatch.TimeBudgetSeconds). */
+        Assert.True(PgIndexCandidateSelection.CommandTimeout > TimeSpan.FromSeconds(15 + 120 + 20 + 120));
+        Assert.True(PgIndexCandidateSelection.CommandTimeout < DarlingCommandExecutor.StaleCommandTimeout);
+    }
+}
+
+/// <summary>#12277 part C review: the Viewer's answer for a source with no rows reads the same stored facts the service does, on a live store.</summary>
+/* #1776 own-store: each test mints its own scratch database through ScratchPostgres. */
+public sealed class ViewerPgIndexSourceMissLiveTests
+{
+    private const int ServerId = 912336;
+    private const string ServerName = "idxcand-viewer-srv";
+
+    private static async Task<(ScratchPostgres Scratch, NpgsqlConnection Connection, NpgsqlDataSource Source)> OpenAsync(CancellationToken ct)
+    {
+        var connectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(connectionString), "Set DARLING_TEST_PG to run the Viewer index candidate live tests.");
+        var scratch = await ScratchPostgres.CreateAsync(connectionString!, ct);
+        var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        await DarlingMcpTestData.RegisterServerAsync(connection, ServerId, ServerName, ct);
+        await DarlingMcpTestData.ExecAsync(connection, ct, "UPDATE servers SET engine_kind = 'postgres' WHERE server_id = $1", ServerId);
+        return (scratch, connection, NpgsqlDataSource.Create(scratch.ConnectionString));
+    }
+
+    private static Task<PgIndexCandidateComposition.SourceResult> MissAsync(NpgsqlDataSource source, DateTime now, CancellationToken ct) =>
+        ViewerDataService.PgIndexSourceMissAsync(
+            source, ServerId, ServerName, PgIndexCandidates.SourceForeignKey, PgIndexCandidateComposition.ForeignKeyCollector, now.AddHours(-48), now, ct);
+
+    [Fact]
+    public async Task ASourceWithNoRows_IsUnavailable_WithoutACleanRun_AndEmpty_WithOne_AndNeverUsed()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var (scratch, connection, source) = await OpenAsync(ct);
+        await using var _s = scratch;
+        await using var _c = connection;
+        await using var _d = source;
+        var now = DarlingMcpTestData.TruncateToSeconds(DateTime.UtcNow);
+
+        var neverRan = await MissAsync(source, now, ct);
+        Assert.Equal("unavailable", neverRan.State);
+        Assert.Contains("NOT an all-clear", neverRan.Reason, StringComparison.Ordinal);
+
+        await DarlingMcpTestData.ExecAsync(connection, ct,
+            @"INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected)
+              VALUES ($1, $2, $3, 'pg_index_gaps', $4, 12, 'SUCCESS', 0)",
+            CollectionIdGenerator.Next(), ServerId, ServerName, DarlingMcpTestData.Naive(now.AddHours(-2)));
+
+        var ran = await MissAsync(source, now, ct);
+        Assert.Equal("empty", ran.State);
+        Assert.Contains("completed a clean run", ran.Reason, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task ASourceOnAServerThatDoesNotCollectIt_IsNotCollected_NotEmpty()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var (scratch, connection, source) = await OpenAsync(ct);
+        await using var _s = scratch;
+        await using var _c = connection;
+        await using var _d = source;
+        var now = DarlingMcpTestData.TruncateToSeconds(DateTime.UtcNow);
+        /* A SQL Server target holds no pg_index_gaps, however clean its log reads. */
+        await DarlingMcpTestData.ExecAsync(connection, ct, "UPDATE servers SET engine_kind = 'sqlserver' WHERE server_id = $1", ServerId);
+
+        var miss = await MissAsync(source, now, ct);
+
+        Assert.Equal("not_collected", miss.State);
+    }
+}

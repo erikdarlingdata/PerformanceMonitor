@@ -42,17 +42,14 @@ public partial class ViewerServerTab
                 null => "Whether this server has a hypothetical-index login could not be read from the store.",
             };
 
-            var read = await _dataService.GetPgIndexCandidatesAsync(_server.ServerId, startUtc, endUtc);
+            var read = await _dataService.GetPgIndexCandidatesAsync(_server.ServerId, _server.DisplayName, startUtc, endUtc);
             var rows = read.Candidates.Take(PgIndexCandidateListLimit).ToList();
 
             _pgCandidateSelection = new PgIndexCandidateSelection(rows, _pgCandidateLoginReason);
             _pgCandidateSelection.Changed += UpdatePgCandidateButton;
             PgIndexCandidatesGrid.ItemsSource = _pgCandidateSelection.Rows;
 
-            PgIndexCandidatesNote.Text = rows.Count == 0
-                ? "No index candidate in this window: no sampled predicate and no foreign key without an index. " + string.Join(" ", read.Notes)
-                : $"{rows.Count} ranked candidates for this window (best first), none checked against the planner yet. Tick up to {PgIndexCandidateSelection.MaxChecked} of one database "
-                  + "and press Check selected. Nothing is executed and no index is built. " + string.Join(" ", read.Notes);
+            PgIndexCandidatesNote.Text = PgIndexCandidateNote.Compose(read.Sources, read.Candidates.Count, rows.Count, read.Notes);
 
             UpdatePgCandidateButton();
         }

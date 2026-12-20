@@ -336,17 +336,7 @@ ORDER BY lower(database_name), database_name";
     /// sides, so an <c>as_of</c> replay is not answered by a run after it. The collector half of <see cref="CollectorLastRunSql"/>'s index
     /// <c>idx_collection_log_watermark (server_id, collector_name, collection_time DESC)</c> serves it. $1 server_id, $2 collector, $3 window start, $4 window end.
     /// </summary>
-    public const string CleanRunInWindowSql = @"
-SELECT collection_time
-FROM collection_log
-WHERE server_id = $1
-AND   collector_name = $2
-AND   status = 'SUCCESS'
-AND   (error_message IS NULL OR error_message = '')
-AND   collection_time > $3
-AND   collection_time <= $4
-ORDER BY collection_time DESC
-LIMIT 1";
+    public const string CleanRunInWindowSql = CollectorOutcomeStatements.CleanRunInWindowSql;
 
     /// <summary>
     /// When <paramref name="collectorName"/> last completed a clean run for this server in (<paramref name="windowStartUtc"/>, <paramref name="windowEndUtc"/>], or null when it
