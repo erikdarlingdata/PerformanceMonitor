@@ -30,9 +30,7 @@ namespace PerformanceMonitor.Darling.Service.Targets;
 /// checked again here, before any token or HTTP call: the stored id must still pass <see cref="AzureResourceSettings.Validate"/> against the
 /// target's host and its subscription must still be on <see cref="AzureSubscriptionAllowlist.Current"/>, so an id saved before the list
 /// changed reads nothing. A re-read never writes a minute twice: the read starts at the newest stored <c>sample_time</c> and keeps only
-/// minutes after it. The read never starts more than <see cref="MaxReadWindow"/> before now: a target idle longer than that starts its series
-/// again at now minus 24 hours, so a stale watermark cannot ask Azure Monitor for an unbounded span (#12337 security review). Only minutes after the
-/// read's start and not after now, with a finite average from 0 to 100, are stored.
+/// minutes after it.
 /// </summary>
 internal sealed class AzureMonitorCpuIngestor
 {
@@ -44,14 +42,8 @@ internal sealed class AzureMonitorCpuIngestor
     /// <summary>How far back the first read of a server looks. Later reads start at the newest stored minute.</summary>
     internal static readonly TimeSpan FirstReadWindow = TimeSpan.FromMinutes(15);
 
-    /// <summary>The longest span one read asks for. An older stored watermark is ignored and the read starts at now minus this.</summary>
-    internal static readonly TimeSpan MaxReadWindow = TimeSpan.FromHours(24);
-
     /// <summary>Per-request time limit.</summary>
     internal static readonly TimeSpan RequestTimeout = TimeSpan.FromSeconds(20);
-
-    /// <summary>The largest metrics answer read. 24 hours of two one-minute series is a few hundred kilobytes.</summary>
-    internal const int MaxResponseBytes = 4 * 1024 * 1024;
 
     private const string MonitoringReaderNote =
         "Azure Monitor refused the read. The credential needs the Monitoring Reader role on the server or its resource group.";
@@ -63,8 +55,6 @@ internal sealed class AzureMonitorCpuIngestor
 
     /// <summary>The clock, replaced by a test. Nothing in the service sets it.</summary>
     internal Func<DateTime> UtcNow { get; init; } = () => DateTime.UtcNow;
-
-    /// <summary>The time limit of the token request and of the metrics request, replaced by a test with a short one.</summary>
     internal TimeSpan Timeout { get; init; } = RequestTimeout;
 
     public AzureMonitorCpuIngestor(NpgsqlDataSource postgres, HttpClient http, Func<TokenCredential> credential, ILogger? logger = null)
@@ -105,10 +95,6 @@ internal sealed class AzureMonitorCpuIngestor
         var store = new RdsStorePhase(null);
         var watermark = await store.TimeAsync(() => GetWatermarkAsync(serverId, cancellationToken));
         var from = watermark ?? now - FirstReadWindow;
-        if (from < now - MaxReadWindow)
-        {
-            from = now - MaxReadWindow;
-        }
 
         var token = await GetTokenAsync(cancellationToken);
         var url = ManagementHost + id + "/providers/Microsoft.Insights/metrics?api-version=2023-10-01&metricnames=cpu_percent,memory_percent"
@@ -119,7 +105,7 @@ internal sealed class AzureMonitorCpuIngestor
         {
             request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
             using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-            limit.CancelAfter(Timeout);
+            limit.CancelAfter(RequestTimeout);
             try
             {
                 using var response = await _http.SendAsync(request, limit.Token);
@@ -145,7 +131,7 @@ internal sealed class AzureMonitorCpuIngestor
             }
             catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
             {
-                throw new TimeoutException($"Azure Monitor did not answer within {Timeout.TotalSeconds:0} seconds. The next run retries.");
+                throw new TimeoutException($"Azure Monitor did not answer within {RequestTimeout.TotalSeconds:0} seconds. The next run retries.");
             }
             catch (HttpRequestException ex)
             {
@@ -154,7 +140,7 @@ internal sealed class AzureMonitorCpuIngestor
             }
         }
 
-        var rows = Parse(body, from, now);
+        var rows = Parse(body, watermark);
         if (rows.Count == 0)
         {
             return RdsIngestOutcome.Read(0) with { StoreMs = store.ElapsedMs };
@@ -168,21 +154,14 @@ internal sealed class AzureMonitorCpuIngestor
 
     private async Task<string> GetTokenAsync(CancellationToken cancellationToken)
     {
-        /* WaitAsync bounds the wait even for a credential that ignores its cancellation token. */
-        using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        limit.CancelAfter(Timeout);
         try
         {
-            var token = await _credential().GetTokenAsync(new TokenRequestContext(new[] { Scope }), limit.Token).AsTask().WaitAsync(limit.Token);
+            var token = await _credential().GetTokenAsync(new TokenRequestContext(new[] { Scope }), cancellationToken);
             return token.Token;
         }
         catch (AzureMonitorPreconditionException)
         {
             throw;
-        }
-        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
-        {
-            throw new InvalidOperationException($"the credential did not return a token within {Timeout.TotalSeconds:0} s");
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -192,11 +171,8 @@ internal sealed class AzureMonitorCpuIngestor
         }
     }
 
-    /// <summary>
-    /// One row per minute that has an average of either metric, in (<paramref name="after"/>, <paramref name="until"/>]. A point whose value is not
-    /// finite or is outside 0 to 100 is skipped, so a malformed answer cannot store a percentage that is not one.
-    /// </summary>
-    internal static List<PgCpuUtilizationCollector.Row> Parse(string json, DateTime after, DateTime until)
+    /// <summary>One row per minute that has an average of either metric, after <paramref name="after"/>.</summary>
+    internal static List<PgCpuUtilizationCollector.Row> Parse(string json, DateTime? after)
     {
         var byMinute = new SortedDictionary<DateTime, (double? Cpu, double? Memory)>();
         using var document = JsonDocument.Parse(json);
@@ -226,19 +202,13 @@ internal sealed class AzureMonitorCpuIngestor
                         }
 
                         var minute = DateTime.Parse(ts.GetString()!, CultureInfo.InvariantCulture, DateTimeStyles.AdjustToUniversal | DateTimeStyles.AssumeUniversal);
-                        if (minute <= after || minute > until)
-                        {
-                            continue;
-                        }
-
-                        /* TryGetDouble: a number token such as 1e999 does not fit a double, and IsFinite also drops an infinity. */
-                        if (!avg.TryGetDouble(out var value) || !double.IsFinite(value) || value < 0 || value > 100)
+                        if (after is { } floor && minute <= floor)
                         {
                             continue;
                         }
 
                         byMinute.TryGetValue(minute, out var current);
-                        byMinute[minute] = name == "cpu_percent" ? (value, current.Memory) : (current.Cpu, value);
+                        byMinute[minute] = name == "cpu_percent" ? (avg.GetDouble(), current.Memory) : (current.Cpu, avg.GetDouble());
                     }
                 }
             }
