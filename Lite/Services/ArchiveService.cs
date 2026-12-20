@@ -1369,20 +1369,7 @@ COPY (
             RecordCompactionPass(stats, clock, workingSet, "failed", ex.Message);
             throw;
         }
-        finally
-        {
-            Interlocked.Add(ref _archiveFilesRewritten, stats.FilesOut + stats.FilesRecut);
-        }
     }
-
-    private long _archiveFilesRewritten;
-
-    /// <summary>
-    /// #12240: how many archive files compaction has written or re-cut since this service was made. A merge or a re-cut changes the footer
-    /// ranges of the files it rewrote, and a re-cut rebuilds no view, so the maintenance loop compares this count with the one its last warm saw
-    /// and warms again when it moved.
-    /// </summary>
-    internal long ArchiveFilesRewritten => Interlocked.Read(ref _archiveFilesRewritten);
 
     private void RecordCompactionPass(CompactionPassStats stats, Stopwatch clock, PeakWorkingSetSampler workingSet, string? state, string? error)
     {

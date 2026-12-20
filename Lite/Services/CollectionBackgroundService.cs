@@ -517,8 +517,8 @@ public class CollectionBackgroundService : BackgroundService
                still warms here. The analysis loop waits on the same first-round gate; the warm serves the first comparison a person or a tool
                asks for, which finds the archive footers and spans read. */
             new HousekeepingStep("archive_read_warm", token => RunArchiveReadWarmOnceAsync(token)),
-            /* #12229: after retention, whose view rebuild makes the archive spans cold again. It warms only when the archive changed since the
-               last warm: archival or retention moved it, or (#12240) a compaction or re-cut rewrote files, or a view rebuild ran outside this loop. */
+            /* #12229: after retention, whose view rebuild makes the archive spans cold again. It warms only when the archive view generation
+               differs from the last warm's (#12240): every change to the archive's files and every view rebuild outside this loop moves it. */
             new HousekeepingStep("archive_read_warm_after_pass", token => RunArchiveReadWarmAfterPassAsync(token)),
             new HousekeepingStep("findings_cleanup", _ => RunFindingsCleanupIfDueAsync()),
             new HousekeepingStep("dismissed_alerts_cleanup", _ => RunDismissedAlertsCleanupIfDueAsync()),
@@ -905,11 +905,8 @@ public class CollectionBackgroundService : BackgroundService
 
     private bool _archiveReadWarmDone;
 
-    /// <summary>The archive view generation and the count of files compaction rewrote as they were when the last warm began (#12240). Null until a warm ends.</summary>
-    private (long Generation, long Rewritten)? _archiveReadWarmedAt;
-
-    private (long Generation, long Rewritten) ArchiveReadState() =>
-        (_duckDb?.ArchiveViewGeneration ?? 0, _archiveService?.ArchiveFilesRewritten ?? 0);
+    /// <summary>The archive view generation as it was when the last warm began (#12240). Null until a warm ends.</summary>
+    private long? _archiveReadWarmedGeneration;
 
     /// <summary>
     /// #12229: once per start, on the maintenance loop's first tick and after that tick's archival and retention (#12240), reads the archive
@@ -925,12 +922,12 @@ public class CollectionBackgroundService : BackgroundService
             return;
         }
 
-        var at = ArchiveReadState();
+        var generation = _duckDb?.ArchiveViewGeneration ?? 0;
         await _archiveService.WarmArchiveReadsAsync(stoppingToken);
         if (!stoppingToken.IsCancellationRequested)
         {
             _archiveReadWarmDone = true;
-            _archiveReadWarmedAt = at;
+            _archiveReadWarmedGeneration = generation;
             _archiveReadWarmPending = false;
         }
     }
@@ -939,11 +936,10 @@ public class CollectionBackgroundService : BackgroundService
     private bool _archiveReadWarmPending;
 
     /// <summary>
-    /// #12229: after archival and retention in the same tick, reads the archive footers and spans again when the archive changed since the last
-    /// warm: archival or retention moved it (<c>_archiveReadWarmPending</c>), or (#12240) the view generation or the count of files compaction
-    /// rewrote differs from the last warm's, which catches a re-cut that rebuilt no view and a view rebuild outside this loop. It follows
-    /// retention because retention's rebuild of the views is the last change in a tick that makes the spans cold. A tick that changed nothing
-    /// reads nothing. The stop token ends it quietly and leaves the warm due.
+    /// #12229: after archival and retention in the same tick, reads the archive footers and spans again when archival moved the view generation
+    /// (<c>_archiveReadWarmPending</c>) or the generation differs from the last warm's (#12240), which also catches a view rebuild outside this
+    /// loop. It follows retention because retention's rebuild of the views is the last change in a tick that makes the spans cold. A tick that
+    /// changed nothing reads nothing. The stop token ends it quietly and leaves the warm due.
     /// </summary>
     private async Task RunArchiveReadWarmAfterPassAsync(CancellationToken stoppingToken)
     {
@@ -952,17 +948,17 @@ public class CollectionBackgroundService : BackgroundService
             return;
         }
 
-        var at = ArchiveReadState();
+        var generation = _duckDb?.ArchiveViewGeneration ?? 0;
         await _archiveService.WarmArchiveReadsAsync(stoppingToken);
         if (!stoppingToken.IsCancellationRequested)
         {
-            _archiveReadWarmedAt = at;
+            _archiveReadWarmedGeneration = generation;
             _archiveReadWarmPending = false;
         }
     }
 
     private bool ArchiveReadWarmDue() =>
-        _archiveReadWarmPending || (_archiveReadWarmedAt is { } warmed && warmed != ArchiveReadState());
+        _archiveReadWarmPending || (_archiveReadWarmedGeneration is { } warmed && warmed != (_duckDb?.ArchiveViewGeneration ?? 0));
 
     /// <summary>
     /// #11388: once per start, on the maintenance loop's first tick, builds the Query Store derived files a format change left out. The

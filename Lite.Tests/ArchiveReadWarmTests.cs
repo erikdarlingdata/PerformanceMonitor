@@ -336,7 +336,7 @@ public sealed class ArchiveReadWarmTests : IDisposable
     /// <summary>
     /// The warm after an archive pass follows retention in the tick: retention's rebuild of the views makes the spans cold again, and a warm
     /// that ran before it would be undone. A tick that changed nothing reads nothing, before the first warm and after it: once the step has
-    /// warmed, a file that appears without a view rebuild or a re-cut leaves its footer unread, and a view rebuild makes the step read it.
+    /// warmed, a file that appears without a view rebuild leaves its footer unread, and a view rebuild makes the step read it.
     /// </summary>
     [Fact]
     public async Task TheWarmAfterAPass_RunsAfterRetentionHasRebuiltTheViews_AndNotInATickThatChangedNothing()
@@ -368,8 +368,8 @@ public sealed class ArchiveReadWarmTests : IDisposable
         await afterPass.Run(TestContext.Current.CancellationToken);
         Assert.True(SpanIsRead(), "the step after retention read the spans at the generation retention left");
 
-        /* The archive is now as the last warm left it. A file added next moves neither the view generation nor the count of files compaction
-           rewrote, so a step that is not due reads no footer: the new file's stays unread. A view rebuild then makes the step due. */
+        /* The archive is now as the last warm left it. A file added next moves no view generation, so a step that is not due reads no
+           footer: the new file's stays unread. A view rebuild then makes the step due. */
         await WriteArchiveFileAsync(DayName(3), rows: 3);
         var added = _duckDb.ArchiveFilesPickedAt(Table, Floor)!.Single(f => f.Name == DayName(3));
         Assert.False(ArchiveIdBounds.IsKept(added));
@@ -435,31 +435,33 @@ public sealed class ArchiveReadWarmTests : IDisposable
     }
 
     /// <summary>
-    /// #12240: a re-cut swaps a file in place and rebuilds no view, so the view generation stays and the file has no kept footer ranges. The
-    /// step after retention warms when compaction rewrote files since the last warm.
+    /// #12240: the archival step re-cuts a file in place and then rebuilds the views, which moves the view generation and leaves the file with
+    /// no kept footer ranges. The step after retention reads them.
     /// </summary>
     [Fact]
-    public async Task TheWarmAfterAPass_ReadsTheFootersOfAFileARecutRewrote_ThoughNoViewWasRebuilt()
+    public async Task TheWarmAfterAPass_ReadsTheFootersOfAFileTheArchivalStepRecut()
     {
         var dayFile = $"{NowUtc.AddDays(-3):yyyyMMdd}_{Table}.parquet";
         await WriteSmallGroupFileAsync(dayFile, rows: 30_000);
-        var archive = new ArchiveService(_duckDb, _archiveDir) { SortedRowGroupSizeOverride = 4096 };
+        var archive = new ArchiveService(_duckDb, _archiveDir) { SortedRowGroupSizeOverride = 4096, WriteLockBudget = TimeSpan.FromSeconds(10) };
         var service = new CollectionBackgroundService(null!, _duckDb, archiveService: archive);
         await StepOf(service, StepName).Run(TestContext.Current.CancellationToken);
         var before = Assert.Single(_duckDb.ArchiveFilesPickedAt(Table, Floor)!);
         Assert.True(ArchiveIdBounds.IsKept(before), "the start-up warm kept the footer ranges of the file");
         var generation = _duckDb.ArchiveViewGeneration;
+        typeof(CollectionBackgroundService).GetField("_lastArchiveTime", BindingFlags.NonPublic | BindingFlags.Instance)!
+            .SetValue(service, DateTime.UtcNow.AddDays(-2));
 
-        archive.CompactParquetFiles();
+        await StepOf(service, "archival").Run(TestContext.Current.CancellationToken);
 
         var after = Assert.Single(_duckDb.ArchiveFilesPickedAt(Table, Floor)!);
         Assert.NotEqual(before, after);
-        Assert.Equal(generation, _duckDb.ArchiveViewGeneration);
-        Assert.False(ArchiveIdBounds.IsKept(after), "the rewritten file has no kept ranges yet");
+        Assert.True(_duckDb.ArchiveViewGeneration > generation, "the archival step rebuilt the views after it re-cut the file");
+        Assert.False(ArchiveIdBounds.IsKept(after), "the re-cut file has no kept ranges yet");
 
         await StepOf(service, AfterPassStepName).Run(TestContext.Current.CancellationToken);
 
-        Assert.True(ArchiveIdBounds.IsKept(after), "the step after retention read the footer ranges of the rewritten file");
+        Assert.True(ArchiveIdBounds.IsKept(after), "the step after retention read the footer ranges of the re-cut file");
     }
 
     /// <summary>#12240: a view rebuild nothing in the maintenance loop asked for (an import, a repair) makes every span cold, and the next tick reads them again.</summary>
