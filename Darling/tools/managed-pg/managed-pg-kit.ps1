@@ -234,12 +234,20 @@ function Set-ProfileParameters([hashtable] $State, [string] $ProfileName) {
             }
         }
     }
-    if ($reset.Count -gt 0) {
-        $body = if ($kind -eq 'cluster') { @{ DBClusterParameterGroupName = $State.ClusterParameterGroup; Parameters = $reset } }
-                else { @{ DBParameterGroupName = $State.DbParameterGroup; Parameters = $reset } }
-        $operation = if ($kind -eq 'cluster') { 'reset-db-cluster-parameter-group' } else { 'reset-db-parameter-group' }
-        $null = Invoke-AwsWithJson rds $operation $body $folder
-        Write-Host "  reset to default: $(($reset | ForEach-Object ParameterName) -join ', ')"
+    # #12288: one reset per parameter. A single call with every name failed whole on the first one the group does not
+    # define (log_checkpoints in an Aurora cluster group), which left track_io_timing and the log settings at the full values.
+    $operation = if ($kind -eq 'cluster') { 'reset-db-cluster-parameter-group' } else { 'reset-db-parameter-group' }
+    foreach ($param in $reset) {
+        $body = if ($kind -eq 'cluster') { @{ DBClusterParameterGroupName = $State.ClusterParameterGroup; Parameters = @($param) } }
+                else { @{ DBParameterGroupName = $State.DbParameterGroup; Parameters = @($param) } }
+        try {
+            $null = Invoke-AwsWithJson rds $operation $body $folder
+            Write-Host "  reset $($param.ParameterName) to default ($($param.ApplyMethod))"
+        }
+        catch {
+            if ($_.Exception.Message -notmatch 'not defined for the specified group') { throw }
+            Write-Warning "the parameter group does not define $($param.ParameterName), so there is nothing to reset"
+        }
     }
     return $staticChanged
 }
@@ -286,6 +294,18 @@ function Wait-ParameterApply([hashtable] $State) {
         Start-Sleep -Seconds 10
     }
     Write-Warning 'parameter group status did not settle in 5 minutes; rebooting anyway'
+}
+
+function Test-PendingReboot([hashtable] $State) {
+    <# #12288: true when an instance still reports pending-reboot for its parameter group. A Profile run that failed after
+       setting a static parameter leaves it pending, and the next run sees the value already set, so it would not reboot. #>
+    if ($State.Engine -eq 'aurora') {
+        $statuses = @((Invoke-Aws rds describe-db-clusters --db-cluster-identifier $State.Cluster).DBClusters[0].DBClusterMembers | ForEach-Object DBClusterParameterGroupStatus)
+    }
+    else {
+        $statuses = @((Invoke-Aws rds describe-db-instances --db-instance-identifier $State.WriterInstance).DBInstances[0].DBParameterGroups | ForEach-Object ParameterApplyStatus)
+    }
+    return @($statuses | Where-Object { $_ -eq 'pending-reboot' }).Count -gt 0
 }
 
 function Invoke-Reboot([hashtable] $State) {
@@ -429,6 +449,7 @@ function Invoke-Profile {
     Set-PerformanceInsights $state ([bool]$Profiles[$Profile].PerformanceInsights)
     Start-Sleep -Seconds 15
     Wait-Instances (Get-InstanceIds $state)
+    if (-not $staticChanged -and (Test-PendingReboot $state)) { $staticChanged = $true }
     if ($staticChanged) { Invoke-Reboot $state }
     $state.Profile = $Profile
     Save-State $state
