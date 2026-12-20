@@ -268,7 +268,9 @@ LIMIT $5";
     /// differ from the parent's <c>reltuples</c> by more than the analyze line (not read after a reset in the window, which
     /// zeroes <c>n_live_tup</c>). The parent must be stale in each of its newest <c>$4</c> samples, so an ANALYZE (which
     /// clears the stamp test or moves <c>reltuples</c>) ends the run, and its newest sample must be its database's newest
-    /// pass over every stored row of the database (#12220), so a dropped parent stops reading even when it was the database's only one. A parent never stored (a PostgreSQL older than 14, or no sample yet) returns
+    /// pass over every stored row of the database (#12220), so a dropped parent stops reading once any later pass stores a row for its database. A quiet
+    /// database with no pending plain table keeps the parent's last sample as its newest pass until it leaves the window
+    /// (<c>PgAutovacuumStatsCollector</c> stores a plain table only when it has pending work). A parent never stored (a PostgreSQL older than 14, or no sample yet) returns
     /// no row. Ranked by the ratio to the line. <c>$1</c> server_id, <c>$2</c>/<c>$3</c> window (naive UTC), <c>$4</c>
     /// persistence samples, <c>$5</c> row limit.
     /// </summary>
@@ -312,8 +314,10 @@ samples AS (
         ON rs.database_name IS NOT DISTINCT FROM r.database_name
 ),
 db_newest AS (
-    -- #12220: the database's newest pass comes from every stored row, not the parent rows alone. A dropped parent that
-    -- was its database's only one would otherwise stay the newest sample and keep firing until it left the window.
+    -- #12220: the database's newest pass comes from every stored row, not the parent rows alone. A dropped parent stops
+    -- reading once any later pass stores a row for its database. A quiet database with no pending plain table keeps the
+    -- parent's last sample as its newest pass until it leaves the window (PgAutovacuumStatsCollector stores a plain
+    -- table only when it has pending work).
     SELECT database_name, MAX(collection_time) AS newest
     FROM pg_autovacuum_stats
     WHERE server_id = $1
