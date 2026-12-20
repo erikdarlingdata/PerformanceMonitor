@@ -91,14 +91,17 @@ public sealed class DagLinkRoundTripTests : IClassFixture<SharedDuckDbFixture>
         Assert.Equal(0L, await CountAsync(connection, "ag_database_replica_states"));
     }
 
-    private static void Append<TRow>(DuckDBConnection connection, ICollectorDefinition<TRow> definition, int serverId, TRow row)
+    /* collection_id is the table's primary key, so each appended row takes the next id. */
+    private long _nextCollectionId = 1;
+
+    private void Append<TRow>(DuckDBConnection connection, ICollectorDefinition<TRow> definition, int serverId, TRow row)
     {
         var context = CollectorTestContext.Make(new RecordingCollectorDeltaCalculator());
         using var appender = connection.CreateAppender(definition.TargetTable);
         var appenderRow = appender.CreateRow();
         if (definition.IncludesCollectionId)
         {
-            appenderRow.AppendValue(1L);
+            appenderRow.AppendValue(_nextCollectionId++);
         }
 
         appenderRow.AppendValue(context.CollectionTime).AppendValue(serverId).AppendValue("s");
