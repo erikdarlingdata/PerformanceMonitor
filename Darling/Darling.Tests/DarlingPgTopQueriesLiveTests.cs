@@ -407,35 +407,40 @@ public sealed class DarlingPgTopQueriesLiveTests
     }
 
     /// <summary>
-    /// #12244: the server-wide signal covers every statement of the window, not the returned page. With a limit of one, the writer is not on the
-    /// page and the statement that is still reads a zero. Only a record count above zero is enough to report, too.
+    /// #12244: the server-wide signal covers every statement of the window, not the returned page. The tool fetches <c>limit + 1</c> rows, so
+    /// with a limit of one the writer ranks third, past that fetch as well as past the page, and the statement that is shown still reads a zero.
+    /// Only a record count above zero is enough to report, too.
     /// </summary>
     [Fact]
     public async Task AWriterOffThePage_StillMakesTheStatementOnThePageReadZero_AndARecordCountAloneCounts()
     {
         const long Reader = OutOfRangeQueryId;
+        const long Middle = OutOfRangeQueryId + 2;
         const long Writer = OutOfRangeQueryId + 1;
         var (page, answer) = await PageAndAnswerAsync(limit: 1, async (connection, ct) =>
         {
             var t0 = MinutesAgo(30);
             await SeedStatsAsync(connection, ct, t0, Reader, deltaCalls: 10, deltaTimeMs: 900, deltaRows: 1_000, walBytes: 0, calls: 100, walRecords: 0);
             await SeedStatsAsync(connection, ct, t0.AddSeconds(60), Reader, deltaCalls: 10, deltaTimeMs: 900, deltaRows: 1_000, walBytes: 0, calls: 110, walRecords: 0);
+            /* Ranks second by execution time, so it takes the tool's extra fetched row and leaves the writer past it. */
+            await SeedStatsAsync(connection, ct, t0, Middle, deltaCalls: 10, deltaTimeMs: 400, deltaRows: 1_000, walBytes: 0, calls: 100, walRecords: 0);
+            await SeedStatsAsync(connection, ct, t0.AddSeconds(60), Middle, deltaCalls: 10, deltaTimeMs: 400, deltaRows: 1_000, walBytes: 0, calls: 110, walRecords: 0);
             /* The writer's only figure is a record count: no byte figure, no WAL on any other column. */
             await SeedStatsAsync(connection, ct, t0, Writer, deltaCalls: 10, deltaTimeMs: 10, deltaRows: 1_000, walBytes: 0, calls: 100, walRecords: 50);
             await SeedStatsAsync(connection, ct, t0.AddSeconds(60), Writer, deltaCalls: 10, deltaTimeMs: 10, deltaRows: 1_000, walBytes: 0, calls: 110, walRecords: 80);
         });
 
-        Assert.Equal(Reader, Assert.Single(page.Rows).QueryId);
-        Assert.Equal(0L, page.Rows[0].WalBytes);
-
         var row = Assert.Single(answer.GetProperty("queries").EnumerateArray());
         Assert.Equal(0L, row.GetProperty("wal_bytes").GetInt64());
         Assert.True(answer.TryGetProperty("wal_note", out var note) && note.ValueKind == JsonValueKind.Null);
+
+        Assert.Equal(Reader, Assert.Single(page.Rows).QueryId);
+        Assert.Equal(0L, page.Rows[0].WalBytes);
     }
 
     /// <summary>
-    /// #12244: the PG_BAD_ACTOR drill-down applies the same rule over the whole server's window: null for a statement on a server that records no
-    /// WAL, and a zero once another statement of the server has a figure.
+    /// #12244: the PG_BAD_ACTOR drill-down takes its WAL flag over every statement row of the server in the window: null for a statement on a
+    /// server that records no WAL, and a zero once another statement of the server has a figure.
     /// </summary>
     [Fact]
     public async Task TheBadActorDrillDown_ReadsNullWalOnAServerThatRecordsNone_AndZeroOnceAnotherStatementHasAFigure()

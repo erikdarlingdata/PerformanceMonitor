@@ -5179,9 +5179,9 @@
                                     <DataGridTextColumn Header="Temp Read" Binding="{Binding TempRead}" SortMemberPath="TempReadSort" Width="120"/>
                                     <DataGridTextColumn Header="Temp Written" Binding="{Binding TempWritten}" SortMemberPath="TempWrittenSort" Width="120"/>
                                     <DataGridTextColumn Header="Peak Memory" Binding="{Binding PeakMemory}" SortMemberPath="PeakMemorySort" Width="120"/>
-                                    <!-- #12244: the header says why a cell is blank on a server that accounts no WAL per statement. -->
+                                    <!-- #12244: the header says why a cell shows a dash on a server where no statement in the window has a WAL figure. -->
                                     <DataGridTextColumn Binding="{Binding WalWritten}" SortMemberPath="WalWrittenSort" Width="110">
-                                        <DataGridTextColumn.Header><TextBlock Text="WAL" ToolTip="Blank when no statement in the window has recorded WAL: the server does not account WAL per statement (Aurora does not), so the figure is unknown, not zero." FontWeight="Bold" VerticalAlignment="Center"/></DataGridTextColumn.Header>
+                                        <DataGridTextColumn.Header><TextBlock Text="WAL" ToolTip="The cell shows a dash when no statement in the window has a WAL figure above zero. That is how a server that does not account WAL per statement (Aurora) reads, so the figure is unknown, not zero." FontWeight="Bold" VerticalAlignment="Center"/></DataGridTextColumn.Header>
                                     </DataGridTextColumn>
                                     <DataGridTextColumn Header="JIT (ms)" Binding="{Binding JitTimeMs}" SortMemberPath="JitTimeMsSort" ElementStyle="{StaticResource NumericCell}" Width="100"/>
                                     <DataGridTextColumn Header="JIT Functions" Binding="{Binding JitFunctions}" SortMemberPath="JitFunctionsSort" ElementStyle="{StaticResource NumericCell}" Width="110"/>

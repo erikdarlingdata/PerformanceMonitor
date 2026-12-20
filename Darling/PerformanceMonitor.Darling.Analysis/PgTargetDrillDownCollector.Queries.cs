@@ -120,8 +120,9 @@ LIMIT $4";
     /// <c>database_id</c> OIDs (the collector's key; #3540 A11c — an OID is reused across DROP / CREATE and this
     /// read reproduces the key as written) are listed rather than summed away.</para>
     ///
-    /// <para><c>wal_bytes</c> is NULL on a server where no statement in the window carries a WAL figure above zero (#12244), the same
-    /// rule <c>get_pg_top_queries</c> applies: the <c>wal_signal</c> CTE asks the whole server's window, not this statement alone.</para>
+    /// <para><c>wal_bytes</c> is NULL on a server where no statement in the window carries a WAL figure above zero (#12244). The
+    /// <c>wal_signal</c> CTE asks every statement row of the server in the window, not this statement alone; <c>get_pg_top_queries</c>
+    /// asks the statements its rank pass keeps (sampler sleep out, execution time in the window, service statements only when asked for).</para>
     ///
     /// <para><b>The text is what <c>pg_statement_text</c> holds — normalised, captured hourly, keyed on
     /// <c>(server_id, queryid)</c>, never live SQL</b> (V73 / the V86 privacy design). NULL when none has been
@@ -212,9 +213,8 @@ differenced AS (
         ORDER BY collection_time
     )
 ),
-/* #12244: whether any statement of the server, in this window, carries a cumulative WAL figure above zero (the flag WalBytesWindowSql reads).
-   False on a server that accounts no WAL per statement, where this statement's wal_bytes is NULL and not a zero. EXISTS stops at the first row;
-   the in_window scan above reads the same (server_id, collection_time) range, filtering on queryid only after it. */
+/* #12244: the flag WalBytesWindowSql reads. The probe is server-wide, not limited to this queryid: it ends at the first row with a WAL figure above zero,
+   and on a server with none (NULL wal_bytes, not a zero) it reads the server's statement rows of the window. */
 wal_signal AS (
     SELECT EXISTS (SELECT 1
                    FROM pg_statement_stats

@@ -118,17 +118,19 @@ public static class DarlingPgStatementReader
     /// <see cref="PgTopQueriesSql"/> and the bad-actor detail read (<c>PgTargetDrillDownCollector</c>) both splice this
     /// text, so the rule lives once (#6836).
     /// <para>#12244: also NULL when <c>window_reports_wal</c> is false. That one-row column is supplied by each statement's
-    /// <c>wal_signal</c> CTE and says whether any statement of the server, in the read's window, carries a cumulative WAL figure above
-    /// zero (<see cref="WalReportedRowSql"/>). A server that accounts no WAL per statement (Aurora keeps the columns at zero) reports
-    /// NULL on every statement, not a zero that reads as a measurement. A server where any statement has a figure keeps true zeros.</para>
+    /// <c>wal_signal</c> CTE and says whether any statement carries a cumulative WAL figure above zero (<see cref="WalReportedRowSql"/>).
+    /// The scope differs: the top-queries flag covers the statements its rank pass keeps (rows after the window start, sampler sleep out,
+    /// statements with execution time in the window, service statements only when asked for), the drill-down flag every statement row of
+    /// the server in the window. A server that accounts no WAL per statement (Aurora keeps the columns at zero) reads NULL, not a zero.</para>
     /// </summary>
     public const string WalBytesWindowSql =
         "CASE WHEN COUNT(raw_wal_bytes) = 0 OR NOT bool_or(window_reports_wal) THEN NULL ELSE CAST(coalesce(SUM(d_wal_bytes), 0) AS bigint) END";
 
     /// <summary>
     /// #12244: one stored row that carries a cumulative WAL figure above zero, as a boolean expression over the stored columns. Both
-    /// statements that splice <see cref="WalBytesWindowSql"/> take their server-wide <c>window_reports_wal</c> from it, the top-queries
-    /// read as <c>bool_or</c> over the statements it already groups and the drill-down as an <c>EXISTS</c> over the same window.
+    /// statements that splice <see cref="WalBytesWindowSql"/> take <c>window_reports_wal</c> from it over different scopes: the
+    /// top-queries read as <c>bool_or</c> over the statements its rank pass keeps, the drill-down as an <c>EXISTS</c> over every statement
+    /// row of the server in the window.
     /// </summary>
     public const string WalReportedRowSql = "(coalesce(wal_bytes, 0) > 0 OR coalesce(wal_records, 0) > 0)";
 
@@ -198,7 +200,7 @@ public static class DarlingPgStatementReader
     /// <c>own_entries</c>, the small column the service-statement test reads: in <c>grp</c> for the <c>$5</c> filter,
     /// which runs there before the cap since #10418, and in the final aggregate for <c>is_service_statement</c>. The
     /// text itself is never carried per sample.</para>
-    /// <para>#10418: rank first. <c>grp</c> groups the window's rows on the stored <c>delta_total_exec_time_ms</c> alone (four narrow
+    /// <para>#10418: rank first. <c>grp</c> groups the window's rows on the stored <c>delta_total_exec_time_ms</c> alone (six narrow
     /// columns, no <c>LAG</c>), applies HAVING and the <c>$5</c> service filter, and <c>top</c> keeps the first <c>$4</c> keys. The window
     /// total covers every key that passes HAVING and <c>$5</c> and is taken before that cap. <c>in_window</c> and <c>seed</c> then
     /// read only those keys, through a semi-join on
@@ -211,7 +213,7 @@ public static class DarlingPgStatementReader
     /// </summary>
     public static readonly string PgTopQueriesSql = $"""
         /* #10418: rank first. The rank reads only the stored delta_total_exec_time_ms, which needs no LAG, so the group pass and the cap run
-           over four narrow columns of the window's rows, and the keys that survive the cap (top, one row per kept key, with the window total
+           over six narrow columns of the window's rows, and the keys that survive the cap (top, one row per kept key, with the window total
            over every kept key before the cap) are all the seed, the seven LAG differences and the database-name aggregate below ever read.
            Before this, every stored sample of the server in the window was differenced and sorted to rank 25 keys. HAVING and the $5 service
            filter sit here, before the cap, as they did on the final aggregate. */
@@ -220,7 +222,7 @@ public static class DarlingPgStatementReader
                 differenced.queryid AS queryid,
                 differenced.database_id AS database_id,
                 SUM(differenced.delta_total_exec_time_ms) AS total_ms,
-                /* #12244: whether any row of this key carries a cumulative WAL figure above zero. top reduces it to one flag for the server. */
+                /* #12244: whether any row of this key carries a cumulative WAL figure above zero. top reduces it to one flag over the keys grp kept. */
                 bool_or({WalReportedRowSql}) AS reports_wal
             FROM (SELECT queryid, database_id, user_id, delta_total_exec_time_ms, wal_bytes, wal_records
                   FROM pg_statement_stats
@@ -240,7 +242,7 @@ public static class DarlingPgStatementReader
         ),
         top AS (
             SELECT queryid, database_id, CAST(SUM(total_ms) OVER () AS bigint) AS window_total_exec_time_ms,
-                   /* #12244: like the window total, a window aggregate over every key grp kept, taken before the cap, so a writer that is not on the page still counts. */
+                   /* #12244: like the window total, a window aggregate over every key grp kept (rows after the window start, sampler sleep out, execution time above zero, service statements only when $5), taken before the cap, so a writer that is not on the page still counts. */
                    bool_or(reports_wal) OVER () AS window_reports_wal
             FROM grp
             ORDER BY total_ms DESC

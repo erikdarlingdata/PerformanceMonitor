@@ -44,13 +44,14 @@ public sealed class PgTopQueriesRankFirstDifferentialLiveTests
         "CASE WHEN COUNT(raw_wal_bytes) = 0 THEN NULL ELSE CAST(coalesce(SUM(d_wal_bytes), 0) AS bigint) END";
     private const string SeedLookbackSql = DarlingPgStatementReader.SeedLookbackSql;
 
-    // The product's statement without its last column, the page-level WAL flag (#12244) the replaced statement has no counterpart for.
+    // The product's statement without its last column, the page-level WAL flag (#12244) the replaced statement has no counterpart for,
+    // ordered by the product's own final ORDER BY so the comparison does not lean on the order a subquery happens to return.
     private static readonly string NewPgTopQueriesSql =
         "SELECT queryid, database_id, calls, total_exec_time_ms, rows_returned, max_exec_time_ms, shared_blks_hit, shared_blks_read, "
         + "storage_blks_read, orcache_blks_hit, temp_blks_read, temp_blks_written, wal_bytes, max_exec_peakmem_bytes, query_text, "
         + "window_total_exec_time_ms, is_service_statement, database_name, jit_time_ms, jit_functions, stddev_exec_time_ms, "
         + "mean_exec_time_ms, jit_measured_exec_time_ms, statement_fingerprint FROM ("
-        + DarlingPgStatementReader.PgTopQueriesSql + ") AS product";
+        + DarlingPgStatementReader.PgTopQueriesSql + ") AS product ORDER BY total_exec_time_ms DESC";
 
     // Copied from the product's private constant, which the old statement spliced in.
     private const string IsServiceStatementSql =
