@@ -268,7 +268,7 @@ LIMIT $5";
     /// differ from the parent's <c>reltuples</c> by more than the analyze line (not read after a reset in the window, which
     /// zeroes <c>n_live_tup</c>). The parent must be stale in each of its newest <c>$4</c> samples, so an ANALYZE (which
     /// clears the stamp test or moves <c>reltuples</c>) ends the run, and its newest sample must be its database's newest
-    /// pass over every stored row of the database (#12220), so a dropped parent stops reading even when it was the database's only one. A parent never stored (a PostgreSQL older than 14, or no sample yet) returns
+    /// pass, so a dropped parent stops reading. A parent never stored (a PostgreSQL older than 14, or no sample yet) returns
     /// no row. Ranked by the ratio to the line. <c>$1</c> server_id, <c>$2</c>/<c>$3</c> window (naive UTC), <c>$4</c>
     /// persistence samples, <c>$5</c> row limit.
     /// </summary>
@@ -311,26 +311,14 @@ samples AS (
     LEFT JOIN resets AS rs
         ON rs.database_name IS NOT DISTINCT FROM r.database_name
 ),
-db_newest AS (
-    -- #12220: the database's newest pass comes from every stored row, not the parent rows alone. A dropped parent that
-    -- was its database's only one would otherwise stay the newest sample and keep firing until it left the window.
-    SELECT database_name, MAX(collection_time) AS newest
-    FROM pg_autovacuum_stats
-    WHERE server_id = $1
-    AND   collection_time >= $2
-    AND   collection_time <= $3
-    GROUP BY database_name
-),
 ranked AS (
     SELECT
         s.*,
         (s.never_analyzed OR s.drifted) AS stale,
         ROW_NUMBER() OVER per_parent_newest AS rn,
         COUNT(*) OVER per_parent AS samples_in_window,
-        dn.newest AS database_newest
+        MAX(s.collection_time) OVER (PARTITION BY s.database_name) AS database_newest
     FROM samples AS s
-    LEFT JOIN db_newest AS dn
-        ON dn.database_name IS NOT DISTINCT FROM s.database_name
     WINDOW
         per_parent AS (PARTITION BY s.database_name, s.schema_name, s.table_name),
         per_parent_newest AS (PARTITION BY s.database_name, s.schema_name, s.table_name ORDER BY s.collection_time DESC)
