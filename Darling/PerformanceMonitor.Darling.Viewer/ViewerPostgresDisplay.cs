@@ -1047,8 +1047,6 @@ internal static class PgDisplay
     internal sealed class DatabaseRow
     {
         public string DatabaseName { get; init; } = "";
-        /// <summary>True for PostgreSQL's NULL-name shared relations row, whose <see cref="DatabaseName"/> is the shared label. A real database may carry that same name, so this is the test that tells them apart.</summary>
-        public bool IsSharedRelations { get; init; }
         public string TempFiles { get; init; } = "";
         public string TempBytes { get; init; } = "";
         public string Deadlocks { get; init; } = "";
@@ -1104,10 +1102,8 @@ internal static class PgDisplay
 
         return new DatabaseRow
         {
-            /* PostgreSQL's NULL-name row is the shared relations row, labelled as the MCP reads label it (#12246).
-               IsSharedRelations keeps it apart from a real database that carries the same name. */
+            /* PostgreSQL's NULL-name row is the shared relations row, labelled as the MCP reads label it (#12246). */
             DatabaseName = row.DatabaseName ?? DarlingPgDatabaseReader.SharedRelationsLabel,
-            IsSharedRelations = row.DatabaseName is null,
             TempFiles = Count(row.TempFiles),
             TempBytes = Bytes(row.TempBytes),
             Deadlocks = Count(row.Deadlocks),

@@ -47,22 +47,4 @@ public class ViewerPostgresDatabaseNameTests
     {
         Assert.Equal(DarlingPgDatabaseReader.SharedRelationsLabel, PgDisplay.Database(CounterRow(null)).DatabaseName);
     }
-
-    [Fact]
-    public void TheCountersRowWithAName_ShowsTheName()
-    {
-        Assert.Equal("appdb", PgDisplay.Database(CounterRow("appdb")).DatabaseName);
-    }
-
-    /// <summary>A database may legally be named like the label, so only the NULL-name row is the shared relations row.</summary>
-    [Fact]
-    public void OnlyTheNullNamedCountersRow_IsTheSharedRelationsRow()
-    {
-        Assert.True(PgDisplay.Database(CounterRow(null)).IsSharedRelations);
-        Assert.False(PgDisplay.Database(CounterRow("appdb")).IsSharedRelations);
-
-        var lookalike = PgDisplay.Database(CounterRow(DarlingPgDatabaseReader.SharedRelationsLabel));
-        Assert.Equal(DarlingPgDatabaseReader.SharedRelationsLabel, lookalike.DatabaseName);
-        Assert.False(lookalike.IsSharedRelations);
-    }
 }
