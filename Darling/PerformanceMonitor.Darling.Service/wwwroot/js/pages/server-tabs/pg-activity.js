@@ -625,6 +625,14 @@ export const PG_BLOCKING_CYCLE_COLUMNS = [
   { key: "finding", label: "Finding", clamp: true },
 ];
 
+/* The tree read's name lives here, not in the tab registry, so the registry names each read once per tab (NoTab_FetchesTheSameReadTwice). */
+const PG_BLOCKING_TREE_READ = "get_pg_blocking_tree";
+
+/** #12276: the Lock Cycles grid with the same row action as the Blocking Chains grid. A cycle row carries the captured_at of the capture it came from. */
+export function pgBlockingCycleColumns(server) {
+  return [...PG_BLOCKING_CYCLE_COLUMNS, pgBlockingTreeColumn(server, PG_BLOCKING_TREE_READ)];
+}
+
 /* The read's own `*_finding` prose travels beside each number, because none of these three is actionable
    from the figure alone — a 99% cache hit ratio is meaningless without knowing the working set, and a
    rollback ratio is a fault only against what the application is supposed to do. */
