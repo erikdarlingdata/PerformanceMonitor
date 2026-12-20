@@ -483,6 +483,35 @@ SELECT pg_catalog.current_setting('performance_monitor.is_aurora', true)";
     }
 
     /// <summary>
+    /// #12297: asked of every PostgreSQL target, whether the server defines the <c>azure.extensions</c> setting, which only Azure Database for
+    /// PostgreSQL does. <c>current_setting(name, true)</c> answers NULL for a name the server does not know, instead of raising, so a self-hosted,
+    /// RDS or Aurora target reads as not Azure without an error in the server's log. The host name is deliberately not consulted: a custom domain or
+    /// a private link name carries no Azure marker, and the setting is what the server says about itself.
+    /// </summary>
+    internal const string PostgresAzureProbeQueryText = "SELECT pg_catalog.current_setting('azure.extensions', true) IS NOT NULL";
+
+    /// <summary>
+    /// Runs <see cref="PostgresAzureProbeQueryText"/>'s query. Fails CLOSED to false on any error other than cancellation, for the reason
+    /// <see cref="ProbeAuroraAsync"/> does: this probe only narrows which optional collectors apply, so a target that trips over it keeps
+    /// today's behaviour and must still connect.
+    /// </summary>
+    internal static async Task<bool> ProbeAzurePostgresAsync(
+        NpgsqlConnection connection, CancellationToken cancellationToken, ILogger? logger = null)
+    {
+        try
+        {
+            using var command = new NpgsqlCommand(PerformanceMonitor.Collectors.PgOwnStatement.Mark(PostgresAzureProbeQueryText), connection) { CommandTimeout = 15 };
+            var answer = await command.ExecuteScalarAsync(cancellationToken);
+            return answer is bool b && b;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            logger?.LogDebug(ex, "azure.extensions probe did not succeed; treating the target as not Azure (#12297)");
+            return false;
+        }
+    }
+
+    /// <summary>
     /// #6143: the quoted schema to call an Aurora built-in by, from <see cref="DarlingCollectorRunner.PgExtensionSchemasSql"/>
     /// and <see cref="CollectorContext.ChoosePgFunctionSchemas"/>: pg_catalog, or, only for the function the
     /// pg_stat_statements extension ships and only as a member of it, the schema the extension was created in; never
@@ -699,6 +728,7 @@ SELECT pg_catalog.current_setting('performance_monitor.is_aurora', true)";
         EnsureSearchPathPinned(observedSearchPath, config.DisplayName);
 
         var isAurora = await ProbeAuroraAsync(connection, cancellationToken, logger);
+        var isAzurePostgres = await ProbeAzurePostgresAsync(connection, cancellationToken, logger);
 
         /* #6339: which cluster this is, for the add and edit tools' same-machine check. After the facts the collectors depend on,
            and on its own statement, so a role that may not read it costs nothing but the identity. */
@@ -710,8 +740,8 @@ SELECT pg_catalog.current_setting('performance_monitor.is_aurora', true)";
         var hasWaitSampling = await ProbeWaitSamplingExtensionAsync(connection, cancellationToken, logger);
 
         logger?.LogInformation(
-            "Connected to PostgreSQL target '{Server}': major {Major} (server_version_num {Num}), {Role}, Aurora: {Aurora}, pg_wait_sampling: {WaitSampling}, pg_stat_statements: {StatementsExtension} — {VersionText}",
-            config.DisplayName, majorVersion, versionNum, isInRecovery ? "reader (in recovery)" : "writer", isAurora,
+            "Connected to PostgreSQL target '{Server}': major {Major} (server_version_num {Num}), {Role}, Aurora: {Aurora}, Azure: {Azure}, pg_wait_sampling: {WaitSampling}, pg_stat_statements: {StatementsExtension} — {VersionText}",
+            config.DisplayName, majorVersion, versionNum, isInRecovery ? "reader (in recovery)" : "writer", isAurora, isAzurePostgres,
             hasWaitSampling ? "present (extension_sampled tier)" : isAurora ? "n/a (engine_cumulative tier, service_sampled by statement)" : "absent (service_sampled tier)",
             statementsExtension.ExtensionVersion is { } extversion
                 ? "extension " + extversion
@@ -732,6 +762,7 @@ SELECT pg_catalog.current_setting('performance_monitor.is_aurora', true)";
                 PostgresMajorVersion = majorVersion,
                 PostgresVersionNum = versionNum,
                 IsAurora = isAurora,
+                IsAzurePostgres = isAzurePostgres,
                 /* #2633: derived from the ENDPOINT, because nothing else here can see it. IsAwsRds is
                    probed with a T-SQL detection query on the SQL Server path, so before this it was
                    silently false for every PostgreSQL target — which made the second half of
@@ -881,6 +912,7 @@ FROM pg_catalog.pg_control_system() AS s";
                 PostgresMajorVersion: runtime.Target.PostgresMajorVersion,
                 PostgresVersionNum: runtime.Target.PostgresVersionNum,
                 IsAurora: runtime.Target.IsAurora,
+                IsAzurePostgres: runtime.Target.IsAzurePostgres,
                 IsInRecovery: runtime.Target.IsInRecovery,
                 HasPgWaitSamplingExtension: runtime.Target.HasPgWaitSamplingExtension,
                 QueryStoreReplica: replicaHost,
@@ -1325,7 +1357,9 @@ public sealed record ConnectionProbeResult(
        the PostgreSQL SqlState or the exception's type, for the primary and for the Query Store replica. Null for a success and for a
        result built without one. Trailing and defaulted, like the fields above. */
     string? ErrorKind = null,
-    string? QueryStoreReplicaErrorKind = null)
+    string? QueryStoreReplicaErrorKind = null,
+    /* #12297: Azure Database for PostgreSQL, probed at connect, so test_connect and the registry stamp the same engine kind. Trailing and defaulted, like the fields above. */
+    bool IsAzurePostgres = false)
 {
     /// <summary>
     /// Rebuilds the gate's-eye view of this target, so a caller can ask which collectors would actually
@@ -1343,6 +1377,7 @@ public sealed record ConnectionProbeResult(
         PostgresMajorVersion = PostgresMajorVersion,
         PostgresVersionNum = PostgresVersionNum,
         IsAurora = IsAurora,
+        IsAzurePostgres = IsAzurePostgres,
         IsInRecovery = IsInRecovery,
         HasPgWaitSamplingExtension = HasPgWaitSamplingExtension,
     };

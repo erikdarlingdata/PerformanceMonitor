@@ -44,8 +44,22 @@ public sealed class PgReplicationLagAlertsSweepLiveTests
         public required DarlingWorker Worker { get; set; }
         public required Func<Task> Sweep { get; set; }
 
-        /// <summary>The collector's clock: one pg_database_stats instant.</summary>
-        public async Task ClockAsync(DateTime at) =>
+        /// <summary>One collection of a server whose two collectors both ran: the pg_database_stats instant and the pg_replication_stats run.</summary>
+        public async Task ClockAsync(DateTime at)
+        {
+            await DatabaseClockAsync(at);
+            await ReplicationRunAsync(at);
+        }
+
+        /// <summary>The pg_replication_stats collector's own successful run, which stored no row (#12303: the clock the read judges on).</summary>
+        public async Task ReplicationRunAsync(DateTime at) =>
+            await DarlingMcpTestData.ExecAsync(Connection, Ct, @"
+INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected)
+VALUES ($1, $2, $3, 'pg_replication_stats', $4, 12, 'SUCCESS', 0)",
+                CollectionIdGenerator.Next(), ServerId, ServerName, DarlingMcpTestData.Naive(at));
+
+        /// <summary>One pg_database_stats instant: another collector's clock, which says nothing about whether pg_replication_stats ran.</summary>
+        public async Task DatabaseClockAsync(DateTime at) =>
             await DarlingMcpTestData.ExecAsync(Connection, Ct, @"
 INSERT INTO pg_database_stats (collection_id, collection_time, server_id, server_name, database_name, numbackends, xact_commit, xact_rollback, blks_read, blks_hit, temp_files, temp_bytes, deadlocks, stats_reset)
 VALUES ($1, $2, $3, $4, 'appdb', 1, 1, 0, 1, 1, 0, 0, 0, NULL)",
@@ -68,14 +82,31 @@ VALUES ($1, $2, $3, $4, 'replica1', '10.0.0.2', 'streaming', 'async', 0, $5, $5,
         }
 
         /// <summary>One collection of an Aurora target with no standby row on the primary: the collector's clock, one stored CloudWatch lag point (milliseconds), then one sweep (#12303).</summary>
-        public async Task ObserveCloudWatchAsync(DateTime at, string sourceId, string metricName, double milliseconds)
+        public async Task ObserveCloudWatchAsync(DateTime at, string sourceId, string metricName, double milliseconds, TimeSpan? datapointAge = null)
         {
             await ClockAsync(at);
             await DarlingMcpTestData.ExecAsync(Connection, Ct, @"
 INSERT INTO collect.pg_instance_metrics (collection_id, collection_time, server_id, server_name, metric_time, source_id, metric_name, metric_value, unit)
-VALUES ($1, $2, $3, $4, $2, $5, $6, $7, 'milliseconds')",
-                CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(at), ServerId, ServerName, sourceId, metricName, milliseconds);
+VALUES ($1, $2, $3, $4, $8, $5, $6, $7, 'milliseconds')",
+                CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(at), ServerId, ServerName, sourceId, metricName, milliseconds,
+                DarlingMcpTestData.Naive(at - (datapointAge ?? TimeSpan.Zero)));
             await Sweep();
+        }
+
+        /// <summary>Time passing with no collector running: every stored sample and run moves back by this many minutes, and every standing alert's cooldown has run out.</summary>
+        public async Task LetPassAsync(int minutes)
+        {
+            foreach (var table in new[] { "pg_database_stats", "pg_replication_stats", "collection_log" })
+            {
+                await DarlingMcpTestData.ExecAsync(Connection, Ct, $"UPDATE {table} SET collection_time = collection_time - make_interval(mins => $1::int)", minutes);
+            }
+
+            var stamps = (ConcurrentDictionary<string, DateTime>)typeof(DarlingWorker)
+                .GetField("_lastPgStandingAlert", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(Worker)!;
+            foreach (var key in stamps.Keys)
+            {
+                stamps[key] = DateTime.UtcNow.AddHours(-1);
+            }
         }
 
         public async Task<int> RowsAsync(string metricOrTitle)
@@ -275,10 +306,83 @@ VALUES ($1, $2, $3, $4, $2, $5, $6, $7, 'milliseconds')",
             Assert.Equal(0, await h.RowsAsync(PostgresAlertEvaluator.ReplicationLagClearedTitle));
             Assert.Equal(0, await h.RowsAsync(PostgresAlertEvaluator.ReplicationLagMetric));
 
-            /* A fresh collector run that stored no standby row at all (a table that stores nothing when nothing is wrong) is an answer: the standing alert clears. */
-            await h.ClockAsync(now.AddMinutes(-1));
+            /* #12303: another collector's fresh clock is no answer. pg_database_stats keeps collecting while pg_replication_stats has no run: still frozen. */
+            await h.DatabaseClockAsync(now.AddMinutes(-1));
+            await h.Sweep();
+            Assert.Equal(0, await h.RowsAsync(PostgresAlertEvaluator.ReplicationLagClearedTitle));
+
+            /* A fresh run of the collector that stored no standby row at all (a table that stores nothing when nothing is wrong) is an answer: the standing alert clears. */
+            await h.ReplicationRunAsync(now.AddMinutes(-1));
             await h.Sweep();
             Assert.Equal(1, await h.RowsAsync(PostgresAlertEvaluator.ReplicationLagClearedTitle));
+        });
+    }
+
+    [Fact]
+    public async Task Lag_PgDatabaseStatsKeepsCollecting_WhilePgReplicationStatsHasNoRuns_PagesNothing()
+    {
+        await RunAsync(async h =>
+        {
+            var now = DarlingMcpTestData.TruncateToSeconds(DateTime.UtcNow);
+            /* The standby streamed until twelve minutes ago. The other collector ticks every minute and the replication collector has stopped: the standby is not missing, nothing was read. */
+            await h.StandbyAsync(now.AddMinutes(-14), 0, 1_000);
+            await h.StandbyAsync(now.AddMinutes(-13), 0, 1_000);
+            await h.StandbyAsync(now.AddMinutes(-12), 0, 1_000);
+            for (var minute = -9; minute <= -1; minute++)
+            {
+                await h.DatabaseClockAsync(now.AddMinutes(minute));
+                await h.Sweep();
+            }
+
+            Assert.Equal(0, await h.RowsAsync(PostgresAlertEvaluator.ReplicationLagMetric));
+        });
+    }
+
+    [Fact]
+    public async Task Lag_AnOpenAlertWithSamplesFrozenForTwentyMinutes_PagesOnce_NotAtEachCooldown()
+    {
+        await RunAsync(async h =>
+        {
+            var now = DarlingMcpTestData.TruncateToSeconds(DateTime.UtcNow);
+            await h.ObserveAsync(now.AddMinutes(-3), 12 * Gb, 400_000);
+            await h.ObserveAsync(now.AddMinutes(-2), 12 * Gb, 400_000);
+            await h.ObserveAsync(now.AddMinutes(-1), 12 * Gb, 400_000);
+            Assert.Equal(1, await h.RowsAsync(PostgresAlertEvaluator.ReplicationLagMetric));
+
+            /* Both collectors stop. Twenty minutes later (inside the 30 minute floor, over the staleness bar) the same breaching rows are the newest, and each cooldown has run out. */
+            await h.LetPassAsync(20);
+            await h.Sweep();
+            await h.Sweep();
+            Assert.Equal(1, await h.RowsAsync(PostgresAlertEvaluator.ReplicationLagMetric));
+            Assert.Equal(0, await h.RowsAsync(PostgresAlertEvaluator.ReplicationLagClearedTitle));
+        });
+    }
+
+    [Fact]
+    public async Task Lag_AnAuroraSignalWhoseNewestDatapointIsStale_PagesNothing()
+    {
+        await RunAsync(async h =>
+        {
+            var now = DarlingMcpTestData.TruncateToSeconds(DateTime.UtcNow);
+            /* The collectors run every collection, but the cluster stopped publishing fifteen minutes ago: its last datapoint is not a fresh breach at each new collection. */
+            var stale = TimeSpan.FromMinutes(15);
+            await h.ObserveCloudWatchAsync(now.AddMinutes(-6), "aurora-prod", "AuroraReplicaLagMaximum", 45_000, stale);
+            await h.ObserveCloudWatchAsync(now.AddMinutes(-5), "aurora-prod", "AuroraReplicaLagMaximum", 45_000, stale);
+            await h.ObserveCloudWatchAsync(now.AddMinutes(-4), "aurora-prod", "AuroraReplicaLagMaximum", 45_000, stale);
+            await h.ObserveCloudWatchAsync(now.AddMinutes(-3), "aurora-prod", "AuroraReplicaLagMaximum", 45_000, stale);
+            Assert.Equal(0, await h.RowsAsync(PostgresAlertEvaluator.ReplicationLagMetric));
+        });
+    }
+
+    [Fact]
+    public async Task Lag_AFailedReplicationRead_IsRecordedUnderTheReplicationLagName()
+    {
+        await RunAsync(async h =>
+        {
+            await DarlingMcpTestData.ExecAsync(h.Connection, h.Ct, "ALTER TABLE pg_replication_stats RENAME TO pg_replication_stats_gone");
+            var serverKey = ServerId.ToString(CultureInfo.InvariantCulture);
+            await h.Sweep();
+            Assert.Equal("PostgreSQL replication lag alert read", AlertReadFailureCounter.Shared.ReadFor(serverKey).LastFailureRead);
         });
     }
 }

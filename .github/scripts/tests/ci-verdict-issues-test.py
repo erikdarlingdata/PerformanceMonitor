@@ -110,13 +110,34 @@ check("log: the [FAIL] lines name the tests, once each, without the timestamp", 
 check("log: the leg's own FAILED line is not a test", vi.failing_tests("2026-01-01T00:00:00.0Z leg 6 of 16 FAILED: Lite.Tests slice 6 of 16 (exit 1)\n"), [])
 check("log: an empty log names nothing", vi.failing_tests(""), [])
 check("log: a line with no timestamp still parses", vi.failing_tests(f"    {TEST_B} [FAIL]\n"), [TEST_B])
-check("log: order is the log's", vi.failing_tests(f"{TS} {TEST_B} [FAIL]\n{TS} {TEST_A} [FAIL]\n"), [TEST_B, TEST_A])
+check("log: order is the log's", vi.failing_tests(f"{TS}     {TEST_B} [FAIL]\n{TS}     {TEST_A} [FAIL]\n"), [TEST_B, TEST_A])
 check("log: a theory's display name keeps its arguments", vi.failing_tests(f'{TS}     Ns.Class.Method(value: "a b", n: 2) [FAIL]\n'),
       ['Ns.Class.Method(value: "a b", n: 2)'])
 # Lines end at "\n" only and one trailing "\r" is dropped, as in ci-record.py (#12250).
 check("log: a form feed or U+2028 inside a name does not split the line, and a CRLF log names the same tests",
-      (vi.failing_tests(f'{TS}     Ns.Class.Method(value: "a\u2028b") [FAIL]\n'), vi.failing_tests(f"{TS} {TEST_B} [FAIL]\r\n{TS} {TEST_A} [FAIL]\r\n")),
+      (vi.failing_tests(f'{TS}     Ns.Class.Method(value: "a\u2028b") [FAIL]\n'), vi.failing_tests(f"{TS}     {TEST_B} [FAIL]\r\n{TS}     {TEST_A} [FAIL]\r\n")),
       (['Ns.Class.Method(value: "a\u2028b")'], [TEST_B, TEST_A]))
+
+# A carriage return inside a result line is read as ci-record.py reads it (#12290): inside a name it is part of the name, and in the
+# time stamp or the indent it makes the line no result line.
+CR_TS = "2026-11-07T12:41:53.3163230Z"
+check("log: a carriage return inside a name is part of the name, and one before the marker or twice at the end is not",
+      vi.failing_tests(f"{CR_TS}     Ns.Cls.Me\rth [FAIL]\n{CR_TS}     Ns.Cls.Meth \r[FAIL]\n{CR_TS}     Ns.Cls.Other [FAIL]\r\r\n"),
+      ["Ns.Cls.Me\rth", "Ns.Cls.Meth", "Ns.Cls.Other"])
+check("log: a carriage return after the time stamp, in the indent, in the time stamp, first in the line, or at the start of the name makes the line no result line",
+      vi.failing_tests(f"{CR_TS}\r    Ns.Cls.A [FAIL]\n{CR_TS}  \r  Ns.Cls.B [FAIL]\n2026-11-07T12:41:5\r3.3163230Z     Ns.Cls.C [FAIL]\n"
+                       f"\r    Ns.Cls.D [FAIL]\n{CR_TS}     \rNs.Cls.E [FAIL]\n{CR_TS}       printed\r    Ns.Cls.F [FAIL]\n"), [])
+
+# Colour codes and a leading byte order mark are taken off a line before it is read, as ci-record.py and ci-select.py read it (#12290): a
+# coloured result line and one that starts with a mark name the same test as the plain line.
+PLAIN = f"{TS}     Ns.Cls.Plain [FAIL]\n"
+check("log: a result line with colour codes around the marker and the name, and one with a leading byte order mark, name the same test as the plain line",
+      (vi.failing_tests(f"{TS}     \x1b[31;1mNs.Cls.Plain\x1b[0m \x1b[31m[FAIL]\x1b[0m\n"), vi.failing_tests("\ufeff" + PLAIN),
+       vi.failing_tests(f"\x1b[0m\ufeff{TS}\x1b[2m     Ns.Cls.Plain [FAIL]\n")),
+      (["Ns.Cls.Plain"], ["Ns.Cls.Plain"], ["Ns.Cls.Plain"]))
+# A mark in front of a line with no time stamp is not taken by the stamp pattern, so only the strip in failing_tests lets the line read (#12319).
+check("log: a result line with no time stamp and a leading byte order mark names the same test as the plain line",
+      vi.failing_tests("\ufeff    Ns.Cls.Plain [FAIL]\n"), ["Ns.Cls.Plain"])
 
 # --- which jobs count ------------------------------------------------------------------------------------------------
 
@@ -164,7 +185,7 @@ def rerun(attempt, pages, texts, state="success", event="pull_request"):
 
 
 log_a = {f"repos/{REPO}/actions/jobs/3/logs": LEG_LOG}
-log_b = {f"repos/{REPO}/actions/jobs/9/logs": f"{TS} {TEST_B} [FAIL]\n"}
+log_b = {f"repos/{REPO}/actions/jobs/9/logs": f"{TS}     {TEST_B} [FAIL]\n"}
 
 # The shape of #8145: attempt 1 failed leg 6 on one test, attempt 2 failed leg 6 on another, attempt 3 passed.
 pages = {**attempt_jobs(1, [job(1, "CI plan", "success", 1), job(3, "Test leg 6/16", "failure", 1), job(4, "Test leg 7/16", "success", 1)]),

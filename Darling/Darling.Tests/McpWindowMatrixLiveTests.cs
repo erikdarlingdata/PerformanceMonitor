@@ -72,12 +72,14 @@ public sealed class McpWindowMatrixStore : IAsyncLifetime
         ["get_pg_log_events"] = "pg_log_events",
         ["get_pg_plans"] = "pg_plan_capture",
         ["get_pg_predicate_stats"] = "pg_predicate_stats",
+        ["get_pg_query_detail"] = "pg_statement_stats",
         ["get_pg_query_duration_trend"] = "pg_statement_stats",
         ["get_pg_replication_slots"] = "pg_replication_slot_stats",
         ["get_pg_replication_stats"] = "pg_replication_stats",
         ["get_pg_standby_stats"] = "pg_standby_stats",
         ["get_pg_sequence_capacity"] = "pg_sequence_capacity",
         ["get_pg_index_gaps"] = "pg_index_gaps",
+        ["get_pg_index_candidates"] = "pg_index_gaps",
         ["get_pg_disk_usage"] = "pg_disk_usage",
         ["get_pg_autovacuum_workers"] = "pg_autovacuum_workers",
         ["get_pg_wraparound_tables"] = "pg_wraparound_tables",
@@ -473,6 +475,8 @@ public sealed class McpWindowMatrixLiveTests : IClassFixture<McpWindowMatrixStor
                 yield return new("query_id", 1000L);
                 yield return new("plan_id", 9L);
                 break;
+            /* #12273: the seeded pg_statement_stats row's queryid is 0 (SeedPgRowAsync fills a required bigint with 0). */
+            case "get_pg_query_detail": yield return new("queryid", "0"); break;
             case "get_query_fleet_summary": yield return new("query_hash", "0x0102030405060708"); break;
             /* #7643: the schema history is kept per database; the seed holds dbo.Orders of TenantDb00. */
             case "get_object_definition":

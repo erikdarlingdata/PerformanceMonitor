@@ -86,9 +86,9 @@ public sealed class DarlingMcpPgWaitSamplingTools
 
         try
         {
-            /* #12055: on an Aurora target Performance Insights samples every second, all the time, so when it has rows in the window it answers and the sampler
-               (one second in thirty) is not read. The two are never added. A window it has no rows for (Performance Insights off, a grant refused, or a target that is
-               not Aurora) leaves the sampler's answer below, which then says what became of Performance Insights. */
+            /* #12055: on an Aurora target Performance Insights samples every second, all the time, so when it holds a stored row in the window that is not the service's
+               own (#12293) it answers and the sampler (one second in thirty) is not read. The two are never added. Every other window (Performance Insights off, a grant
+               refused, a target that is not Aurora, or only the service's own statements stored) leaves the sampler's answer below, which then says what became of Performance Insights. */
             DarlingPgWaitSamplingReader.PgWaitInsightsPage insightsPage;
             try
             {
@@ -260,7 +260,8 @@ public sealed class DarlingMcpPgWaitSamplingTools
             }).ToList(),
             note = "AWS Performance Insights samples the instance's active sessions every second, all the time, so this sees statements the service's 30-second sampler misses. "
                  + "session_seconds is average active sessions times the seconds of each collection window, summed over this read's window. "
-                 + "Only the 25 busiest statements of each collection window are kept. The statement is Performance Insights' tokenized text (literals removed) and "
+                 + "The 25 busiest statements of each collection window are asked for, and the service's own among them (the wait sampler's sleep) is not kept: it is on neither the rows nor total_session_seconds. "
+                 + "The statement is Performance Insights' tokenized text (literals removed) and "
                  + "statement_id is its db.sql_tokenized.id. It is NOT the queryid that get_pg_top_queries and the sampler use, and the two are not joined. "
                  + "This read does not add the sampler's rows to these. "
                  + "When effective_start is later than the window asked for, Performance Insights rows cover only the time since then (the collector started inside the window, or its 14-day retention is shorter than the window), and the sampler's rows for the earlier time are not added.",

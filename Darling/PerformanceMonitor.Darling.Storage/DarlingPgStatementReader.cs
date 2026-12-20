@@ -211,7 +211,14 @@ public static class DarlingPgStatementReader
     /// <para>$1 server_id, $2/$3 window (naive UTC), $4 row cap — a PARAMETER, bound to the caller's limit by
     /// the page read and to <see cref="PgTopQueriesGridRowCap"/> by the unpaged one.</para>
     /// </summary>
-    public static readonly string PgTopQueriesSql = $"""
+    private static string BuildPgTopQueriesSql(string topCte) =>
+        BuildPgTopQueriesSql(topCte, "ranked", """
+            ORDER BY SUM(delta_total_exec_time_ms) DESC
+            LIMIT $4
+            )
+            """, "", "ranked");
+
+    private static string BuildPgTopQueriesSql(string topCte, string rankedName, string rankedTail, string finalExtra, string fromRanked) => $"""
         /* #10418: rank first. The rank reads only the stored delta_total_exec_time_ms, which needs no LAG, so the group pass and the cap run
            over six narrow columns of the window's rows, and the keys that survive the cap (top, one row per kept key, with the window total
            over every kept key before the cap) are all the seed, the seven LAG differences and the database-name aggregate below ever read.
@@ -240,14 +247,7 @@ public static class DarlingPgStatementReader
             HAVING SUM(differenced.delta_total_exec_time_ms) > 0
             AND   ($5 OR NOT {IsServiceStatementSql})
         ),
-        top AS (
-            SELECT queryid, database_id, CAST(SUM(total_ms) OVER () AS bigint) AS window_total_exec_time_ms,
-                   /* #12244: like the window total, a window aggregate over every key grp kept (rows after the window start, sampler sleep out, execution time above zero, service statements only when $5), taken before the cap, so a writer that is not on the page still counts. */
-                   bool_or(reports_wal) OVER () AS window_reports_wal
-            FROM grp
-            ORDER BY total_ms DESC
-            LIMIT $4
-        ),
+        {topCte}
         /* #12244: the one-row flag WalBytesWindowSql reads. False when no statement of the window carries a WAL figure above zero, which is how a server that accounts none (Aurora) reads. */
         wal_signal AS (
             SELECT coalesce(bool_or(window_reports_wal), false) AS window_reports_wal
@@ -391,7 +391,7 @@ public static class DarlingPgStatementReader
         ),
         /* #8054: the ranked page, every figure a caller reads except the text. The text is joined onto these rows
            below, after the ORDER BY and the LIMIT, so the store is read once per returned row and never per sample. */
-        ranked AS (
+        {rankedName} AS (
         SELECT
             /* #2554: QUALIFIED, and both of these references need it. The LEFT JOIN below puts
                t.queryid in scope alongside differenced.queryid, which made a bare `queryid`
@@ -463,9 +463,7 @@ public static class DarlingPgStatementReader
         WHERE differenced.collection_time > $2
         GROUP BY differenced.queryid, database_id
         HAVING SUM(delta_total_exec_time_ms) > 0
-        ORDER BY SUM(delta_total_exec_time_ms) DESC
-        LIMIT $4
-        )
+        {rankedTail}
         SELECT
             ranked.queryid,
             ranked.database_id,
@@ -496,14 +494,175 @@ public static class DarlingPgStatementReader
             /* #12050: NULL until the text fetch stores the statement, and for a statement the sensitive filter withholds. */
             txt.statement_fingerprint::text AS statement_fingerprint,
             /* #12244: the server-wide WAL flag, one value on every row, for the caller that says why wal_bytes is null. */
-            (SELECT window_reports_wal FROM wal_signal) AS window_reports_wal
-        FROM ranked
+            (SELECT window_reports_wal FROM wal_signal) AS window_reports_wal{finalExtra}
+        FROM {fromRanked}
         LEFT JOIN collect.pg_statement_text AS txt
                ON  txt.server_id = $1
                AND txt.queryid = ranked.queryid
         ORDER BY ranked.total_exec_time_ms DESC
         LIMIT $4
         """;
+
+    /// <summary>
+    /// The top-queries read as it has always run: the window's first <c>$4</c> keys by execution time. $1 server_id, $2/$3 window,
+    /// $4 row cap, $5 whether the service's own statements stay in.
+    /// </summary>
+    public static readonly string PgTopQueriesSql = BuildPgTopQueriesSql("""
+        top AS (
+            SELECT queryid, database_id, CAST(SUM(total_ms) OVER () AS bigint) AS window_total_exec_time_ms,
+                   /* #12244: like the window total, a window aggregate over every key grp kept (rows after the window start, sampler sleep out, execution time above zero, service statements only when $5), taken before the cap, so a writer that is not on the page still counts. */
+                   bool_or(reports_wal) OVER () AS window_reports_wal
+            FROM grp
+            ORDER BY total_ms DESC
+            LIMIT $4
+        ),
+        """);
+
+    /// <summary>
+    /// #12273: the same read pinned to one queryid in <c>$6</c> (every database that ran it), for the single-query page. The pin sits
+    /// AFTER the window aggregates and BEFORE the cap, so the id is returned even when it ranks below <c>$4</c>, and
+    /// <c>window_total_exec_time_ms</c> and the WAL flag stay the whole window's, the same denominator the unpinned page uses.
+    /// Its own statement so the unpinned read keeps its plan. The service-statement filter in <c>$5</c> still applies, so a caller
+    /// that wants a service statement's own id passes true.
+    /// </summary>
+    public static readonly string PgTopQueriesPinnedSql = BuildPgTopQueriesSql("""
+        top AS (
+            SELECT queryid, database_id, window_total_exec_time_ms, window_reports_wal
+            FROM (SELECT queryid, database_id, total_ms,
+                         CAST(SUM(total_ms) OVER () AS bigint) AS window_total_exec_time_ms,
+                         bool_or(reports_wal) OVER () AS window_reports_wal
+                  FROM grp) AS windowed
+            WHERE queryid = $6
+            ORDER BY total_ms DESC
+            LIMIT $4
+        ),
+        """);
+
+    /// <summary>
+    /// #12291: the pinned read the single-query page uses, shaped so no more than <c>$4</c> statement rows (and their text) leave the store however many
+    /// databases ran the id. $1 server_id, $2/$3 window, $4 row cap, $5 whether service statements stay in, $6 the queryid, $7 the <c>database</c> filter
+    /// (NULL keeps every database). <c>top</c> keeps every database of the id with no cap, so the filter and the totals see all of them. <c>ranked_all</c>
+    /// is the per-database aggregate with no cap and no text. <c>summary</c> reads it once for the counts and sums over every row (all rows, and the rows
+    /// passing the filter), and <c>ranked</c> is the filtered rows cut to <c>$4</c>, so the text is looked up for those rows only. The final select
+    /// starts from <c>summary</c> and left-joins the page, so a filter that matches nothing still returns the one summary row, with a NULL queryid.
+    /// </summary>
+    public static readonly string PgQueryDetailStatementsSql = BuildPgTopQueriesSql("""
+        top AS (
+            SELECT queryid, database_id, window_total_exec_time_ms, window_reports_wal
+            FROM (SELECT queryid, database_id,
+                         CAST(SUM(total_ms) OVER () AS bigint) AS window_total_exec_time_ms,
+                         bool_or(reports_wal) OVER () AS window_reports_wal
+                  FROM grp) AS windowed
+            WHERE queryid = $6
+        ),
+        """, "ranked_all", """
+            )
+            , summary AS (
+                SELECT
+                    COUNT(*) AS all_count,
+                    coalesce(bool_and(is_service_statement), false) AS all_service,
+                    COUNT(*) FILTER (WHERE ($7::text IS NULL OR database_name = $7)) AS matched_count,
+                    CAST(SUM(calls) FILTER (WHERE ($7::text IS NULL OR database_name = $7)) AS bigint) AS sum_calls,
+                    CAST(SUM(total_exec_time_ms) FILTER (WHERE ($7::text IS NULL OR database_name = $7)) AS bigint) AS sum_total_exec_time_ms,
+                    CAST(SUM(rows_returned) FILTER (WHERE ($7::text IS NULL OR database_name = $7)) AS bigint) AS sum_rows_returned,
+                    CAST(SUM(shared_blks_hit) FILTER (WHERE ($7::text IS NULL OR database_name = $7)) AS bigint) AS sum_shared_blks_hit,
+                    CAST(SUM(shared_blks_read) FILTER (WHERE ($7::text IS NULL OR database_name = $7)) AS bigint) AS sum_shared_blks_read,
+                    CAST(SUM(temp_blks_read) FILTER (WHERE ($7::text IS NULL OR database_name = $7)) AS bigint) AS sum_temp_blks_read,
+                    CAST(SUM(temp_blks_written) FILTER (WHERE ($7::text IS NULL OR database_name = $7)) AS bigint) AS sum_temp_blks_written,
+                    CAST(SUM(wal_bytes) FILTER (WHERE ($7::text IS NULL OR database_name = $7)) AS bigint) AS sum_wal_bytes,
+                    coalesce((SELECT MAX(window_total_exec_time_ms) FROM top), 0) AS detail_window_total
+                FROM ranked_all
+            ),
+            ranked AS (
+                SELECT *
+                FROM ranked_all
+                WHERE ($7::text IS NULL OR database_name = $7)
+                ORDER BY total_exec_time_ms DESC
+                LIMIT $4
+            )
+            """, """
+            ,
+            summary.all_count, summary.all_service, summary.matched_count, summary.sum_calls, summary.sum_total_exec_time_ms,
+            summary.sum_rows_returned, summary.sum_shared_blks_hit, summary.sum_shared_blks_read, summary.sum_temp_blks_read,
+            summary.sum_temp_blks_written, summary.sum_wal_bytes, summary.detail_window_total
+            """, "summary LEFT JOIN ranked ON true");
+
+    /// <summary>The sums over the rows of one queryid that pass the database filter, taken in SQL over every one of them (#12291).</summary>
+    public sealed record PgStatementDetailTotals(
+        long Calls, long TotalExecTimeMs, long RowsReturned, long SharedBlocksHit, long SharedBlocksRead, long TempBlocksRead, long TempBlocksWritten, long? WalBytes);
+
+    /// <summary>
+    /// #12291: the pinned statement read of the single-query page. <c>Rows</c> holds at most the cap, already filtered by database. <c>AllRowCount</c> and
+    /// <c>AllService</c> are over every database that ran the id, <c>MatchedCount</c> and <c>Totals</c> over the ones passing the filter.
+    /// </summary>
+    public sealed record PgQueryDetailStatementsPage(
+        List<PgStatementRow> Rows, long WindowTotalExecTimeMs, int AllRowCount, bool AllService, int MatchedCount, PgStatementDetailTotals Totals);
+
+    /// <summary>
+    /// #12291: reads <see cref="PgQueryDetailStatementsSql"/>: at most <paramref name="limit"/> rows of <paramref name="queryId"/> (the database filter
+    /// applied before the cap) and the counts and sums over all of them, so a statement run in thousands of databases moves one page of rows and text.
+    /// </summary>
+    public static async Task<PgQueryDetailStatementsPage> GetPgQueryDetailStatementsAsync(
+        NpgsqlDataSource postgres, int serverId, DateTime startUtc, DateTime endUtc, int limit, long queryId, string? database,
+        CancellationToken cancellationToken)
+    {
+        var rows = new List<PgStatementRow>();
+        long windowTotal = 0;
+        var allCount = 0;
+        var allService = false;
+        var matchedCount = 0;
+        var totals = new PgStatementDetailTotals(0, 0, 0, 0, 0, 0, 0, null);
+        await using var command = postgres.CreateCommand(PgQueryDetailStatementsSql);
+        command.CommandTimeout = StorageCommandDeadlines.McpReadSeconds;
+        command.Parameters.AddWithValue(serverId);
+        command.Parameters.AddWithValue(DateTime.SpecifyKind(startUtc, DateTimeKind.Unspecified));
+        command.Parameters.AddWithValue(DateTime.SpecifyKind(endUtc, DateTimeKind.Unspecified));
+        command.Parameters.AddWithValue(limit);
+        command.Parameters.AddWithValue(true);
+        command.Parameters.AddWithValue(queryId);
+        command.Parameters.Add(new NpgsqlParameter { Value = string.IsNullOrEmpty(database) ? DBNull.Value : database, NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Text });
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            allCount = (int)reader.GetInt64(25);
+            allService = reader.GetBoolean(26);
+            matchedCount = (int)reader.GetInt64(27);
+            long Sum(int i) => reader.IsDBNull(i) ? 0 : reader.GetInt64(i);
+            totals = new PgStatementDetailTotals(Sum(28), Sum(29), Sum(30), Sum(31), Sum(32), Sum(33), Sum(34), reader.IsDBNull(35) ? null : reader.GetInt64(35));
+            windowTotal = reader.GetInt64(36);
+            if (!reader.IsDBNull(0))
+            {
+                rows.Add(ReadRow(reader));
+            }
+        }
+
+        return new PgQueryDetailStatementsPage(rows, windowTotal, allCount, allService, matchedCount, totals);
+    }
+
+    private static PgStatementRow ReadRow(NpgsqlDataReader reader) => new(
+        reader.GetInt64(0),
+        reader.IsDBNull(1) ? 0 : reader.GetInt64(1),
+        reader.IsDBNull(2) ? 0 : reader.GetInt64(2),
+        reader.IsDBNull(3) ? 0 : reader.GetInt64(3),
+        reader.IsDBNull(4) ? 0 : reader.GetInt64(4),
+        reader.IsDBNull(5) ? 0 : reader.GetDouble(5),
+        reader.IsDBNull(6) ? 0 : reader.GetInt64(6),
+        reader.IsDBNull(7) ? 0 : reader.GetInt64(7),
+        reader.IsDBNull(8) ? null : reader.GetInt64(8),
+        reader.IsDBNull(9) ? null : reader.GetInt64(9),
+        reader.IsDBNull(10) ? 0 : reader.GetInt64(10),
+        reader.IsDBNull(11) ? 0 : reader.GetInt64(11),
+        reader.IsDBNull(12) ? null : reader.GetInt64(12),
+        reader.IsDBNull(13) ? null : reader.GetInt64(13),
+        reader.IsDBNull(14) ? null : reader.GetString(14),
+        !reader.IsDBNull(16) && reader.GetBoolean(16),
+        reader.IsDBNull(17) ? null : reader.GetString(17),
+        reader.IsDBNull(18) ? null : reader.GetDouble(18),
+        reader.IsDBNull(19) ? null : reader.GetInt64(19),
+        reader.IsDBNull(20) ? null : reader.GetDouble(20),
+        reader.IsDBNull(21) ? null : reader.GetDouble(21),
+        reader.IsDBNull(22) ? null : reader.GetInt64(22),
+        reader.IsDBNull(23) ? null : reader.GetString(23));
 
     /// <summary>
     /// The unpaged read the WPF Viewer's grid calls: the same statement at the cap it always carried. Kept
@@ -528,14 +687,24 @@ public static class DarlingPgStatementReader
     /// The paged read with the service's own statements (#7567) optionally left out BEFORE the cap, so they cannot take a
     /// slot of the <paramref name="limit"/>. Change Watch passes <c>false</c>.
     /// </summary>
+    public static Task<PgTopQueriesPage> GetPgTopQueriesPageAsync(
+        NpgsqlDataSource postgres, int serverId, DateTime startUtc, DateTime endUtc, int limit,
+        bool includeServiceStatements, CancellationToken cancellationToken = default) =>
+        GetPgTopQueriesPageAsync(postgres, serverId, startUtc, endUtc, limit, includeServiceStatements, queryId: null, cancellationToken);
+
+    /// <summary>
+    /// #12273: the paged read pinned to <paramref name="queryId"/> (null reads exactly what the overload above reads). A pinned read
+    /// returns that id, one row per database that ran it, even when it ranks below <paramref name="limit"/>, and the page total stays
+    /// the whole window's.
+    /// </summary>
     public static async Task<PgTopQueriesPage> GetPgTopQueriesPageAsync(
         NpgsqlDataSource postgres, int serverId, DateTime startUtc, DateTime endUtc, int limit,
-        bool includeServiceStatements, CancellationToken cancellationToken = default)
+        bool includeServiceStatements, long? queryId, CancellationToken cancellationToken)
     {
         var rows = new List<PgStatementRow>();
         long windowTotalExecTimeMs = 0;
         var windowReportsWal = true;
-        await using var command = postgres.CreateCommand(PgTopQueriesSql);
+        await using var command = postgres.CreateCommand(queryId is null ? PgTopQueriesSql : PgTopQueriesPinnedSql);
         command.CommandTimeout = StorageCommandDeadlines.McpReadSeconds;
         command.Parameters.AddWithValue(serverId);
         /* Kind-Unspecified at the BIND, per the store's naive-UTC discipline: a Kind=Utc DateTime makes
@@ -547,6 +716,8 @@ public static class DarlingPgStatementReader
         command.Parameters.AddWithValue(DateTime.SpecifyKind(endUtc, DateTimeKind.Unspecified));
         command.Parameters.AddWithValue(limit);
         command.Parameters.AddWithValue(includeServiceStatements);
+        if (queryId is not null)
+            command.Parameters.AddWithValue(queryId.Value);
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         while (await reader.ReadAsync(cancellationToken))
         {
@@ -554,34 +725,7 @@ public static class DarlingPgStatementReader
                cheaper than a branch and the last write wins with the same number. */
             windowTotalExecTimeMs = reader.IsDBNull(15) ? 0 : reader.GetInt64(15);
             windowReportsWal = reader.IsDBNull(24) || reader.GetBoolean(24);
-            rows.Add(new PgStatementRow(
-                reader.GetInt64(0),
-                reader.IsDBNull(1) ? 0 : reader.GetInt64(1),
-                reader.IsDBNull(2) ? 0 : reader.GetInt64(2),
-                reader.IsDBNull(3) ? 0 : reader.GetInt64(3),
-                reader.IsDBNull(4) ? 0 : reader.GetInt64(4),
-                reader.IsDBNull(5) ? 0 : reader.GetDouble(5),
-                reader.IsDBNull(6) ? 0 : reader.GetInt64(6),
-                reader.IsDBNull(7) ? 0 : reader.GetInt64(7),
-                /* null, not 0 — see PgStatementRow. */
-                reader.IsDBNull(8) ? null : reader.GetInt64(8),
-                reader.IsDBNull(9) ? null : reader.GetInt64(9),
-                reader.IsDBNull(10) ? 0 : reader.GetInt64(10),
-                reader.IsDBNull(11) ? 0 : reader.GetInt64(11),
-                reader.IsDBNull(12) ? null : reader.GetInt64(12),
-                reader.IsDBNull(13) ? null : reader.GetInt64(13),
-                /* #2219: null stays null — see PgStatementRow.QueryText for why an empty string would be a lie. */
-                reader.IsDBNull(14) ? null : reader.GetString(14),
-                !reader.IsDBNull(16) && reader.GetBoolean(16),
-                reader.IsDBNull(17) ? null : reader.GetString(17),
-                /* #12054: null, not 0 - see PgStatementRow. */
-                reader.IsDBNull(18) ? null : reader.GetDouble(18),
-                reader.IsDBNull(19) ? null : reader.GetInt64(19),
-                reader.IsDBNull(20) ? null : reader.GetDouble(20),
-                reader.IsDBNull(21) ? null : reader.GetDouble(21),
-                reader.IsDBNull(22) ? null : reader.GetInt64(22),
-                /* #12050: NULL until the text fetch stores the statement, and for a statement the sensitive filter withholds. */
-                reader.IsDBNull(23) ? null : reader.GetString(23)));
+            rows.Add(ReadRow(reader));
         }
 
         return new PgTopQueriesPage(rows, windowTotalExecTimeMs, windowReportsWal);

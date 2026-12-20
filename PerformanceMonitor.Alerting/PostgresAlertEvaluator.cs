@@ -226,9 +226,9 @@ public static class PostgresAlertEvaluator
     /// <summary>#12274: a standby is behind on WAL bytes AND replay age, or has dropped out of the newest samples. One finding per standby.</summary>
     public const string ReplicationLagMetric = "PostgreSQL Replication Lag";
 
-    /// <summary>#12274: consecutive collections a standby must stand over the bars (or stay missing) before the alert pages: the <c>PG_STANDBY_STALLED</c> fact's three samples, so one sample
+    /// <summary>#12274: consecutive collections a standby must stand over the bars (or stay missing) before the alert pages: the <c>PG_STANDBY_STALLED</c> fact's samples (an alias of <see cref="PostgresOutagePredictorThresholds.StandbyPersistSamples"/>), so one sample
     /// that catches a few bytes of in-flight WAL pages nothing.</summary>
-    public const int ReplicationLagBreachSamples = 3;
+    public const int ReplicationLagBreachSamples = PostgresOutagePredictorThresholds.StandbyPersistSamples;
 
     /// <summary>#12274: consecutive collections without the condition before a standing replication lag alert closes: one catch-up between two bad samples closes nothing.</summary>
     public const int ReplicationLagClearSamples = 2;
@@ -239,9 +239,9 @@ public static class PostgresAlertEvaluator
     /// <summary>#12274: the bytes bar of the <c>PG_REPLICATION_LAG</c> fact (the slot alert's retained WAL bar, by reference): unreplayed WAL on a standby is WAL its primary keeps.</summary>
     public const long ReplicationLagBytes = PostgresOutagePredictorThresholds.SlotRetainedWalWarningBytes;
 
-    /// <summary>#12274: the replay age bar, in seconds, of <c>StandbyStalledFinding.ReplayLagSecondsThreshold</c> (the same 300, kept in step by <c>PgReplicationLagAlertsTests</c>).
+    /// <summary>#12274: the replay age bar, in seconds, of <c>StandbyStalledFinding.ReplayLagSecondsThreshold</c> (an alias of <see cref="PostgresOutagePredictorThresholds.StandbyReplayLagSeconds"/>, which the fact aliases too).
     /// A standby's <c>recovery_min_apply_delay</c> is added to it, as the stalled fact does.</summary>
-    public const double ReplicationLagSeconds = 300;
+    public const double ReplicationLagSeconds = PostgresOutagePredictorThresholds.StandbyReplayLagSeconds;
 
     /// <summary>#12303: the lag, in seconds, at or over which an Aurora reader (or the most-lagged reader of a cluster) warns, on its age alone. Aurora replica lag is normally under 100 ms and is
     /// measured on storage apply, so an idle writer does not grow it and it needs no byte figure; 30 s of stale reads is a real problem.</summary>

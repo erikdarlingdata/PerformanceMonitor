@@ -964,18 +964,22 @@ public sealed class DarlingPostgresAlertReadAdapter : IPostgresAlertReadAdapter
     internal static readonly TimeSpan ReplicationKnownLookback = TimeSpan.FromHours(24);
 
     /// <summary>
-    /// #12274: each standby the primary stored in the lookback ($2, naive UTC), against the collector's clock: the newest <c>pg_database_stats</c> instant inside the freshness floor ($3).
-    /// <c>bytes</c> and <c>lag_ms</c> are the standby's newest sample. The consecutive-sample rule of <c>PG_STANDBY_STALLED</c> is the host's, through <c>AlertPersistenceGate</c>,
-    /// one observation per new capture. <c>missing</c> is the fact's <c>standby_gone</c> rule: the standby's last row is older than twice the collector cadence
-    /// ($4 minutes, at least 2 minutes) before that clock. The clock is another table's, because when the only standby is the one that left, <c>pg_replication_stats</c> has no newer row to measure from.
+    /// #12274: each standby the primary stored in the lookback ($2, naive UTC), against the collector's clock: the <c>pg_replication_stats</c> collector's own latest SUCCESS in <c>collection_log</c>
+    /// inside the freshness floor ($3), the rule the exception tables use (#12287). <c>bytes</c> and <c>lag_ms</c> are the standby's newest sample. The consecutive-sample rule of <c>PG_STANDBY_STALLED</c>
+    /// is the host's, through <c>AlertPersistenceGate</c>, one observation per new run. <c>missing</c> is the fact's <c>standby_gone</c> rule: the standby's last row is older than twice the collector cadence
+    /// ($4 minutes, at least 2 minutes) before that run. The clock is the collector's log and not its table, because when the only standby is the one that left the table has no newer row to measure from,
+    /// and not another collector's table (#12303), because a <c>pg_database_stats</c> row is no evidence that this collector ran: with its own runs stopped every standby would read missing.
     /// <c>$1</c> is the server id. One row with only the clock when no standby was stored: the collector ran and found no standby, an answered read that clears a standing alert.
+    /// A NULL clock (no successful run inside the floor) is a read with no sample.
     /// </summary>
     internal const string ReplicationLagSql = """
         WITH clock AS (
-            SELECT max(collection_time) AS newest
-            FROM pg_database_stats
-            WHERE server_id = $1
-            AND   collection_time >= $3
+            SELECT max(l.collection_time) AS newest
+            FROM collection_log AS l
+            WHERE l.server_id = $1
+            AND   l.collector_name = 'pg_replication_stats'
+            AND   l.status = 'SUCCESS'
+            AND   l.collection_time >= $3
         ),
         ranked AS (
             SELECT application_name, client_addr, collection_time, replay_bytes_behind, replay_lag_ms,
@@ -1076,6 +1080,13 @@ public sealed class DarlingPostgresAlertReadAdapter : IPostgresAlertReadAdapter
         foreach (var signal in signals)
         {
             if (CloudWatchLagSeconds(signal.MetricName, signal.Value) is not { } seconds)
+            {
+                continue;
+            }
+
+            /* #12303: a signal keeps its last datapoint for the whole window, so one that stopped publishing is no sample for its standby, judged by the collector's bar
+               (the larger of two cycles and ten minutes), and never counts as a fresh breach at each new collection. */
+            if (DarlingWorker.IsPgLongRunningSampleStale(signal.MetricTimeUtc, now, collectorMinutes))
             {
                 continue;
             }

@@ -3037,6 +3037,13 @@ public sealed partial class DarlingWorker
                 var collectorMinutes = CollectorScheduleDefaults.EffectiveRecurringIntervalMinutes(
                     StoreConfigProvider.ResolveSchedule("pg_replication_stats", runtime.ServerId, _scheduleOverrides).FrequencyMinutes);
                 var read = await adapter.GetReplicationLagAsync(runtime.ServerId, collectorMinutes, cancellationToken);
+                /* #12303: the run is judged the way the other two families judge theirs: older than the larger of two cycles of the collector's own cadence and ten minutes is no sample, so a stopped
+                   collector neither re-pages on its last breaching sample at each cooldown nor clears a standing alert. */
+                if (read.Status == PostgresReadStatus.Ok && IsPgLongRunningSampleStale(read.NewestSampleUtc, DateTime.UtcNow, collectorMinutes))
+                {
+                    read = read with { Status = PostgresReadStatus.NoSample };
+                }
+
                 return new PgStandingRead(read.Status, read.NewestSampleUtc, PostgresAlertEvaluator.EvaluateReplicationLag(read));
             },
             cancellationToken,
@@ -3173,7 +3180,7 @@ public sealed partial class DarlingWorker
         {
             _logger.LogError(ex, "[{Server}] {Label} alert evaluation failed after {ElapsedMs} ms: {Message}",
                 runtime.Config.DisplayName, alertReadName, readClock.ElapsedMilliseconds, ex.Message);
-            _readFailures.RecordReadFailure(snapshot.ServerKey, "PostgreSQL connection and idle in transaction alert read", readClock.ElapsedMilliseconds);
+            _readFailures.RecordReadFailure(snapshot.ServerKey, alertReadName, readClock.ElapsedMilliseconds);
         }
     }
 
