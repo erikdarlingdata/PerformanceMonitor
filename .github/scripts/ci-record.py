@@ -326,9 +326,7 @@ def append_lines(data_dir, recs, allowed=None, wrote=None):
     inside = []
     for rec, day, name in zip(recs, days, names):
         if allowed is not None and name not in allowed:
-            rid = rec.get("run_id")
-            print(("run %d" if isinstance(rid, int) else "run %s") % rid
-                  + " was created outside the days this sweep covers, left for a later sweep")
+            print("run %s was created outside the days this sweep covers, left for a later sweep" % rec.get("run_id"))
         else:
             inside.append((rec, day, name))
     if not inside:
