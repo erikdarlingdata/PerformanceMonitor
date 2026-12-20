@@ -795,10 +795,10 @@ ORDER BY local_bucket, story_path_hash";
     /// most severe first. Unlike the Dashboard twin this read also returns
     /// remediation_action_json — both reads share one column list and one reader.
     ///
-    /// <para>#2443 exempt: off the analysis pass. This surface serves the viewer, the MCP and the
-    /// retention sweep — lifetimes with no per-pass budget and no wedged analysis to abandon — so
-    /// its store calls take no pass token. Threading one here would mean inventing a caller that
-    /// does not exist.</para>
+    /// <para>Off the analysis pass. This surface serves the viewer, the MCP and the retention sweep —
+    /// lifetimes with no per-pass budget and no wedged analysis to abandon — so it passes no pass token
+    /// and swallows a failure into an empty list (#12291: <see cref="ReadLatestFindingsAsync"/> is the
+    /// read that throws, and it takes a token).</para>
     /// </summary>
     public async Task<List<AnalysisFinding>> GetLatestFindingsAsync(int serverId)
     {
