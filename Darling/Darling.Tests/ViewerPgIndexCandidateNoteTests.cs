@@ -33,7 +33,7 @@ public sealed class ViewerPgIndexCandidateNoteTests
     public void AnEmptyList_WhenASourceDidNotReadClean_GivesThatStatesWords_NotTheAllClear(string state, string words)
     {
         var note = PgIndexCandidateNote.Compose(
-            [S(PgIndexCandidates.SourceQualstats, state, "the reason"), S(PgIndexCandidates.SourceForeignKey, "empty")], 0, 0, []);
+            [S(PgIndexCandidates.SourceQualstats, state, "the reason"), S(PgIndexCandidates.SourceForeignKey, state)], 0, 0, []);
 
         Assert.Contains(words, note, StringComparison.Ordinal);
         Assert.Contains("the reason", note, StringComparison.Ordinal);
