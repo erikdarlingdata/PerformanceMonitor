@@ -497,9 +497,10 @@ public sealed class PgDiskUsageLiveTests
                 await RunOnServerAsync(connection, $"mkdir -m 700 {ShellQuote(directory)}", ct);
                 made = true;
             }
-            catch (PostgresException ex) when (ex.SqlState is "42501" or "0A000")
+            catch (PostgresException ex) when (ex.SqlState is "42501" or "0A000" or "38000")
             {
-                Assert.Skip($"The test login cannot run a program on the server ({ex.SqlState}: {ex.MessageText}), so it cannot make the tablespace directory.");
+                /* 38000: the program ran and failed, for example a parent the server's OS user cannot write to, so the arm has no directory to read. */
+                Assert.Skip($"The server cannot make the tablespace directory beside its data directory ({ex.SqlState}: {ex.MessageText}).");
             }
 
             try
