@@ -31,6 +31,8 @@ namespace Darling.Tests;
 /// reads <c>pg_cpu_utilization</c> and pages on the instance CPU after the persistence gate, its fleet card bands that reading and
 /// says <c>cpu_source</c> is Performance Insights, and a self-hosted target still reads host stats.
 /// </summary>
+/* #1776 own-store: every fact mints its own scratch database through ScratchPostgres and never touches another test's rows,
+   so the class is deliberately NOT [Collection("live-postgres")]. */
 public sealed class PgPlainRdsCpuAlertLiveTests
 {
     private const string ServerName = "plain-rds-cpu-live";
