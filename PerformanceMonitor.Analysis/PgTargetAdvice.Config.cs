@@ -49,6 +49,8 @@ public static partial class PgTargetAdvice
             PgTargetFactKeys.ConfigHugePages => ComposeHugePages(factsByKey),
             PgTargetFactKeys.JitShare => ComposeJitShare(factsByKey),
             PgTargetFactKeys.StandbyStalled => ComposeStandbyStalled(factsByKey),
+            PgTargetFactKeys.StandbyConflicts => ComposeStandbyConflicts(factsByKey),
+            PgTargetFactKeys.SyncStandbyMissing => ComposeSyncStandbyMissing(factsByKey),
             PgTargetFactKeys.SubscriptionStalled => ComposeSubscriptionStalled(factsByKey),
             PgTargetFactKeys.InvalidIndex => ComposeInvalidIndex(factsByKey),
             PgTargetFactKeys.WalDirectoryGrowth => ComposeWalDirectoryGrowth(factsByKey),
@@ -90,6 +92,186 @@ public static partial class PgTargetAdvice
                 (notStreaming ? "Check the standby's log for why the receiver stopped, the network path to the primary, and that the primary still has the WAL it needs (a replication slot, or wal_keep_size). " : string.Empty) +
                 (lagging ? "If queries on the standby keep cancelling or delaying replay, see the conflict counts in get_pg_standby_stats and the settings max_standby_streaming_delay and hot_standby_feedback. " : string.Empty) +
                 "Counter-objective: hot_standby_feedback stops cancels but holds back vacuum on the primary.");
+    }
+
+    /// <summary>The fact metadata keys <see cref="ComposeStandbyConflicts"/> reads (#12188): the cancels in the window per kind, the window in hours, and the standby's own settings
+    /// (<c>hot_standby_feedback</c> as 1 or 0, the two delays in milliseconds, -1 for "wait forever"). A setting the snapshot does not hold is left off the fact.</summary>
+    public const string ConflictTablespaceKey = "confl_tablespace";
+    public const string ConflictLockKey = "confl_lock";
+    public const string ConflictSnapshotKey = "confl_snapshot";
+    public const string ConflictBufferpinKey = "confl_bufferpin";
+    public const string ConflictDeadlockKey = "confl_deadlock";
+    public const string ConflictLogicalSlotKey = "confl_logicalslot";
+    public const string ConflictWindowHoursKey = "window_hours";
+    public const string HotStandbyFeedbackKey = "hot_standby_feedback";
+    public const string MaxStandbyStreamingDelayMsKey = "max_standby_streaming_delay_ms";
+    public const string MaxStandbyArchiveDelayMsKey = "max_standby_archive_delay_ms";
+
+    /// <summary>
+    /// #12188: recovery conflicts on a standby. One paragraph per kind that was counted, because each kind has a different cause and a different lever: snapshot and lock
+    /// conflicts answer to <c>hot_standby_feedback</c> and the two replay delays, a buffer pin conflict answers to the length of the standby's queries alone, and the deadlock
+    /// and logical slot kinds have their own cause. A setting is suggested as a line only when the standby's own snapshot shows it is not already that value.
+    /// </summary>
+    private static AdviceBlock ComposeStandbyConflicts(IReadOnlyDictionary<string, Fact> facts)
+    {
+        facts.TryGetValue(PgTargetFactKeys.StandbyConflicts, out var fact);
+        double? Meta(string name) => fact is not null && fact.Metadata.TryGetValue(name, out var v) ? v : null;
+        long Count(string name) => Meta(name) is { } v ? (long)v : 0;
+        static string N(long v) => v.ToString("#,0", CultureInfo.InvariantCulture);
+
+        var tablespace = Count(ConflictTablespaceKey);
+        var lockCancels = Count(ConflictLockKey);
+        var snapshot = Count(ConflictSnapshotKey);
+        var bufferpin = Count(ConflictBufferpinKey);
+        var deadlock = Count(ConflictDeadlockKey);
+        var logical = Count(ConflictLogicalSlotKey);
+        var total = tablespace + lockCancels + snapshot + bufferpin + deadlock + logical;
+        var hours = Meta(ConflictWindowHoursKey);
+        var feedback = Meta(HotStandbyFeedbackKey);
+        var streamingMs = Meta(MaxStandbyStreamingDelayMsKey);
+        var archiveMs = Meta(MaxStandbyArchiveDelayMsKey);
+
+        var counted = new List<string>();
+        if (snapshot > 0) counted.Add($"{N(snapshot)} snapshot");
+        if (lockCancels > 0) counted.Add($"{N(lockCancels)} lock");
+        if (bufferpin > 0) counted.Add($"{N(bufferpin)} buffer pin");
+        if (deadlock > 0) counted.Add($"{N(deadlock)} deadlock");
+        if (logical > 0) counted.Add($"{N(logical)} active logical slot");
+        if (tablespace > 0) counted.Add($"{N(tablespace)} tablespace");
+        var window = hours is { } h ? $"in the last {Math.Round(h).ToString("0", CultureInfo.InvariantCulture)} hours" : "in the window";
+
+        /* #12150: with no fact there is no count to state. */
+        var headline = fact is null
+            ? "Recovery conflicts cancelled queries on a standby"
+            : $"Recovery conflicts cancelled {N(total)} {(total == 1 ? "query" : "queries")} on a standby {window}";
+
+        var investigation =
+            (fact is null ? "Replay on a standby cancels a query when it needs something the query is using. " : $"By kind: {string.Join(", ", counted)}. ") +
+            "Each cancelled query got ERROR: canceling statement due to conflict with recovery, and the application saw a failure that is not its own. " +
+            "The counts are summed over every database: the store keeps one total per kind. `get_pg_standby_stats` gives the same cancels with the replay lag. " +
+            "On the standby, `SELECT datname, confl_snapshot, confl_lock, confl_bufferpin, confl_deadlock FROM pg_stat_database_conflicts;` splits them by database, " +
+            "and the standby's log names the cancelled statement.";
+
+        var remediation = new List<string>();
+        if (fact is null || snapshot > 0 || lockCancels > 0)
+        {
+            var parts = new List<string>();
+            if (fact is null || snapshot > 0) parts.Add("A snapshot cancel means primary vacuum removed row versions a standby query still needed");
+            if (fact is null || lockCancels > 0) parts.Add((parts.Count == 0 ? "A lock cancel" : "a lock cancel") + " means replay took an ACCESS EXCLUSIVE lock (DDL, or a vacuum truncating a table) that a standby query was holding off");
+            var text = string.Join(", ", parts) + ". ";
+            /* Feedback keeps row versions, which is what a snapshot cancel needs. A lock cancel is replay's ACCESS EXCLUSIVE lock, which feedback does not prevent, so lock cancels alone get no such line. */
+            if (fact is null || snapshot > 0)
+            {
+                if (feedback is { } fb && fb > 0)
+                    text += "hot_standby_feedback is already on, so a snapshot cancel points at feedback that was interrupted (a receiver reconnect, or no physical slot named in primary_slot_name) rather than at the setting. ";
+                else
+                    text += "Turn on hot_standby_feedback on the standby so the primary keeps the row versions its queries need: " +
+                            "`ALTER SYSTEM SET hot_standby_feedback = on; SELECT pg_reload_conf();` (a reload, no restart). " +
+                            "Counter-objective: the primary then holds back vacuum for the standby's longest query, so its tables can bloat. ";
+            }
+
+            var delaysAt = Math.Max(streamingMs ?? 0, archiveMs ?? 0);
+            if (streamingMs is -1 && archiveMs is -1)
+                text += "max_standby_streaming_delay and max_standby_archive_delay are both already -1 (replay waits forever), so these cancels come from something other than the delay. ";
+            else if (streamingMs is -1 || archiveMs is -1)
+            {
+                /* Name the one that is -1: the other still ends a wait, and may be the one to raise. */
+                var forever = streamingMs is -1 ? "max_standby_streaming_delay" : "max_standby_archive_delay";
+                var other = streamingMs is -1 ? "max_standby_archive_delay" : "max_standby_streaming_delay";
+                var otherMs = streamingMs is -1 ? archiveMs : streamingMs;
+                text += $"{forever} is already -1 (replay waits forever on WAL from that source), so a cancel while replaying it comes from something other than the delay. " +
+                        $"{other} is {(otherMs is { } o ? Math.Round(o / 1000).ToString("0", CultureInfo.InvariantCulture) + " s" : "not read")} and still cancels, so raising it is the delay change left. ";
+            }
+            else if (delaysAt >= 300_000)
+                text += $"max_standby_streaming_delay is {(streamingMs is { } s ? Math.Round(s / 1000).ToString("0", CultureInfo.InvariantCulture) + " s" : "unread")} and max_standby_archive_delay is {(archiveMs is { } a ? Math.Round(a / 1000).ToString("0", CultureInfo.InvariantCulture) + " s" : "unread")}, already long, so a longer delay buys little and costs more replay lag. ";
+            else
+                text += "Or give replay more time before it cancels: raise max_standby_streaming_delay (WAL arriving by streaming) or max_standby_archive_delay (WAL read from an archive), " +
+                        $"now {(streamingMs is { } s2 ? Math.Round(s2 / 1000).ToString("0", CultureInfo.InvariantCulture) + " s" : "not read")} and {(archiveMs is { } a2 ? Math.Round(a2 / 1000).ToString("0", CultureInfo.InvariantCulture) + " s" : "not read")}, " +
+                        "for example `ALTER SYSTEM SET max_standby_streaming_delay = '5min'; SELECT pg_reload_conf();`. " +
+                        "Counter-objective: replay waits for the query, so the standby falls behind by up to that delay. ";
+            remediation.Add(text);
+        }
+
+        if (fact is null || bufferpin > 0)
+            remediation.Add(
+                "A buffer pin cancel means a standby query held a pinned page that replay needed to clean. hot_standby_feedback does not prevent it. " +
+                "Shorten the long queries on the standby (look for idle in transaction and open cursors in pg_stat_activity there) or give replay more time with the delays above.");
+
+        if (fact is null || deadlock > 0)
+            remediation.Add(
+                "A deadlock cancel means replay waited on a lock a standby query held while that query waited on replay, and the deadlock check ended the query. " +
+                "It is rare and the standby's log names the lock: find the standby sessions that take locks (SELECT ... FOR SHARE, explicit LOCK TABLE) and keep them short.");
+
+        if (fact is null || logical > 0)
+            remediation.Add(
+                "An active logical slot cancel (PostgreSQL 16 and later) means a logical decoding slot on the standby needed catalog rows the primary removed, and the slot was invalidated. " +
+                "Turn on hot_standby_feedback, name a physical slot in primary_slot_name, and check pg_replication_slots on the standby for the invalidation reason.");
+
+        if (tablespace > 0)
+            remediation.Add("A tablespace cancel means a tablespace a standby query used for temporary files was dropped on the primary. Recreate the tablespace path or stop using it for temp_tablespaces.");
+
+        return new AdviceBlock(Headline: headline, Investigation: investigation, Remediation: string.Join(" ", remediation));
+    }
+
+    /// <summary>The fact metadata keys <see cref="ComposeSyncStandbyMissing"/> reads (#12188): the standbys the setting requires, how many are connected as sync or quorum.
+    /// The setting text is the fact's <c>ObjectName</c>.</summary>
+    public const string SyncRequiredKey = "required";
+    public const string SyncConnectedKey = "connected";
+
+    /// <summary>1 when the server's <c>synchronous_commit</c> makes a commit wait for a standby (<c>on</c>, <c>remote_write</c>, <c>remote_apply</c>), 0 when it does not (<c>off</c>, <c>local</c>). Absent when the snapshot does not hold it.</summary>
+    public const string SyncCommitsWaitKey = "commits_wait";
+
+    /// <summary>
+    /// #12188: <c>synchronous_standby_names</c> asks for more synchronous standbys than are connected. With <c>synchronous_commit</c> at its default every commit on the primary waits, and the advice
+    /// states the trade the DBA is making: reconnect the standby, or make it async and accept that a failover can lose commits the standby never received. With <c>synchronous_commit</c> off or local
+    /// server-wide no commit waits, and the advice says the durability the setting implies is not in force.
+    /// </summary>
+    private static AdviceBlock ComposeSyncStandbyMissing(IReadOnlyDictionary<string, Fact> facts)
+    {
+        facts.TryGetValue(PgTargetFactKeys.SyncStandbyMissing, out var fact);
+        double? Meta(string name) => fact is not null && fact.Metadata.TryGetValue(name, out var v) ? v : null;
+        var required = Meta(SyncRequiredKey);
+        var connected = Meta(SyncConnectedKey);
+        var setting = fact?.ObjectName is { Length: > 0 } named ? named : null;
+        var commitsDoNotWait = Meta(SyncCommitsWaitKey) is 0;
+
+        var check = "On the primary, `SELECT application_name, state, sync_state FROM pg_stat_replication;` lists who is connected: a name in the setting must match the standby's application_name " +
+                    "(set in its primary_conninfo, or cluster_name), and only a streaming standby counts. `get_pg_replication_stats` shows the same rows over time.";
+        var settingText = setting is null ? string.Empty : $"The setting is `{setting}`. ";
+
+        if (commitsDoNotWait)
+        {
+            var offHeadline = required is { } or1 && connected is { } oc
+                ? $"{Math.Round(oc).ToString("0", CultureInfo.InvariantCulture)} of {Math.Round(or1).ToString("0", CultureInfo.InvariantCulture)} required synchronous standbys are connected, and synchronous_commit is off or local, so commits do not wait for them"
+                : "A synchronous standby is named but not connected, and synchronous_commit is off or local, so commits do not wait for it";
+            return new AdviceBlock(
+                Headline: offHeadline,
+                Investigation:
+                    "synchronous_standby_names is set, but synchronous_commit is off or local on the server, so a commit returns before any standby confirms it and nothing waits now. " +
+                    settingText + check,
+                Remediation:
+                    "Bring the named standby back: check its log, the network path and its primary_conninfo. " +
+                    "Counter-objective: with synchronous_commit off or local, a failover can lose commits that the application was told were committed, whether or not the standby is connected, " +
+                    "so the durability that naming a synchronous standby implies is not in force. " +
+                    "If the standby is meant to confirm commits, set synchronous_commit back to on (or remote_write, remote_apply) once it is connected, because with it on and too few standbys every commit would then wait. " +
+                    "If it is not, empty synchronous_standby_names: `ALTER SYSTEM SET synchronous_standby_names = ''; SELECT pg_reload_conf();` (a reload, no restart).");
+        }
+
+        /* #12150: with no fact there is no setting or count to state. */
+        var headline = required is { } r && connected is { } c
+            ? $"{Math.Round(c).ToString("0", CultureInfo.InvariantCulture)} of {Math.Round(r).ToString("0", CultureInfo.InvariantCulture)} required synchronous standbys are connected, so commits wait"
+            : "A synchronous standby is named but not connected, so commits wait";
+
+        return new AdviceBlock(
+            Headline: headline,
+            Investigation:
+                "With synchronous_standby_names set, a commit does not return until the required standbys confirm it, so with too few connected every writing transaction hangs (wait event SyncRep). " +
+                settingText + check,
+            Remediation:
+                "Bring the named standby back: check its log, the network path and its primary_conninfo. " +
+                "To release the waiting commits now, make the standby asynchronous: `ALTER SYSTEM SET synchronous_standby_names = ''; SELECT pg_reload_conf();` (a reload, no restart, and the waiting commits return). " +
+                "Counter-objective: until the standby is named again, a commit is no longer confirmed on it, so a failover can lose transactions that the application was told were committed. " +
+                "To spare only some sessions, `SET synchronous_commit = local` for them instead, which keeps the guarantee for the rest.");
     }
 
     private static AdviceBlock ComposeJitShare(IReadOnlyDictionary<string, Fact> facts)

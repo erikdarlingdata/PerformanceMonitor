@@ -72,6 +72,8 @@ public static partial class PgTargetAdvice
                 => ComposeTemp(rootFactKey, factsByKey),
             PgTargetFactKeys.DeadlockRate or PgTargetFactKeys.Tps or PgTargetFactKeys.HitRatio or PgTargetFactKeys.ChecksumFailures
                 or PgTargetFactKeys.CorruptionLogEvents
+                or PgTargetFactKeys.PgLogDiskFull or PgTargetFactKeys.PgLogOutOfMemory or PgTargetFactKeys.PgLogTooManyConnections
+                or PgTargetFactKeys.PgLogForkFailed or PgTargetFactKeys.PgLogAuthBurst
                 => ComposeDatabase(rootFactKey, factsByKey),
             PgTargetFactKeys.CpuPercent
                 => ComposeCpu(rootFactKey, factsByKey),
@@ -108,6 +110,7 @@ public static partial class PgTargetAdvice
             /* #12052, #12054, #12101, #12097, #12134, #12131, #12099: sequence headroom, the JIT share, a stalled subscription, the WAL directory growth, the WAL sender and replication slot headroom, an invalid index and a stalled standby are PG_ keys on the config source (no CONFIG_PG_ prefix, so audit_config lists no setting row for them), composed beside the eviction card. The pending-restart key is CONFIG_PG_ and reaches ComposeConfig through the prefix arm below (#12094). */
             PgTargetFactKeys.SequenceHeadroom or PgTargetFactKeys.JitShare or PgTargetFactKeys.SubscriptionStalled or PgTargetFactKeys.WalDirectoryGrowth
                 or PgTargetFactKeys.WalSenderHeadroom or PgTargetFactKeys.ReplicationSlotHeadroom or PgTargetFactKeys.InvalidIndex or PgTargetFactKeys.StandbyStalled
+                or PgTargetFactKeys.StandbyConflicts or PgTargetFactKeys.SyncStandbyMissing
                 => ComposeConfig(rootFactKey, factsByKey),
             _ when rootFactKey.StartsWith(PgTargetFactKeys.ConfigPrefix, StringComparison.Ordinal)
                 => ComposeConfig(rootFactKey, factsByKey),

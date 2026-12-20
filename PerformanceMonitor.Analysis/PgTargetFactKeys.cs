@@ -198,6 +198,14 @@ public static class PgTargetFactKeys
     /// <c>pg_standby_stats</c> sample shows one of the three, and Value = how many of them hold (1 to 3). Not a <c>CONFIG_PG_</c> key (it is not a setting), and it
     /// scores <see cref="PgTargetScorer.StandbyStalledSeverity"/>, past the 0.5 line, so it roots a card.</summary>
     public const string StandbyStalled = "PG_STANDBY_STALLED";
+    /// <summary>#12188: recovery conflicts cancelled queries on a standby inside the window. Value = the cancels summed over the kinds, read from the cumulative
+    /// <c>pg_standby_stats</c> counters through <c>DarlingPgStandbyStatsReader</c>, which drops a step across a reset. Presence-based, not a <c>CONFIG_PG_</c> key, and
+    /// it scores <see cref="PgTargetScorer.StandbyConflictsSeverity"/>, past the 0.5 line, so it roots a card.</summary>
+    public const string StandbyConflicts = "PG_STANDBY_CONFLICTS";
+    /// <summary>#12188: <c>synchronous_standby_names</c> requires more synchronous or quorum standbys than the newest <c>pg_stat_replication</c> sample shows connected, so
+    /// commits on the primary wait. Value = how many are missing. Not a <c>CONFIG_PG_</c> key (it is a measured shortfall, not a setting check), and it scores
+    /// <see cref="PgTargetScorer.SyncStandbyMissingSeverity"/>.</summary>
+    public const string SyncStandbyMissing = "PG_SYNC_STANDBY_MISSING";
     /// <summary>#12094: settings the newest <c>pg_server_config</c> snapshot marks <c>pending_restart</c>, the configuration file and the
     /// running server disagreeing until the next restart. Presence-based: it exists only when at least one is pending, with Value = how many.
     /// <c>ObjectName</c> lists the settings with the value each is running now (the pending file value is not collected). A
@@ -283,6 +291,22 @@ public static class PgTargetFactKeys
     /// when it names one. Needs a log that carries the SQLSTATE (csvlog, jsonlog, <c>%e</c>, verbose), otherwise nothing is classified and the fact never fires.
     /// Scores <see cref="PgTargetScorer.CorruptionLogEventsBand"/>, the CRITICAL band.</summary>
     public const string CorruptionLogEvents = "PG_CORRUPTION_LOG_EVENTS";
+    /// <summary>#12187: the exhaustion errors the server logged, one fact per class from the <c>error</c> family of <c>pg_log_events</c>, counted once each over the
+    /// window. Value = the events, <c>Metadata["first_seen_age_s"]</c> and <c>["last_seen_age_s"]</c> how long before the window's end the first and newest
+    /// were written. Matched on the stored SQLSTATE (<c>text_matched</c> = 0 for every event), or, on an event with no SQLSTATE stored, on its English
+    /// message (<c>text_matched</c> counts those). <see cref="PgLogDiskFull"/> SQLSTATE 53100, <see cref="PgLogOutOfMemory"/> 53200,
+    /// <see cref="PgLogTooManyConnections"/> 53300, <see cref="PgLogForkFailed"/> the LOG line <c>could not fork</c> (English text only),
+    /// <see cref="PgLogAuthBurst"/> 28P01 and fires only when <c>Metadata["max_per_minute"]</c> reaches <see cref="PgTargetScorer.LogAuthBurstPerMinute"/>.
+    /// A fact with <c>unavailable</c> = 1 is a class the log could not measure (English-only match, <c>lc_messages</c> not English). Score <see cref="PgTargetScorer.LogExhaustionBand"/>.</summary>
+    public const string PgLogDiskFull = "PG_LOG_DISK_FULL";
+    /// <summary>#12187: see <see cref="PgLogDiskFull"/>. SQLSTATE 53200 out_of_memory.</summary>
+    public const string PgLogOutOfMemory = "PG_LOG_OUT_OF_MEMORY";
+    /// <summary>#12187: see <see cref="PgLogDiskFull"/>. SQLSTATE 53300 too_many_connections.</summary>
+    public const string PgLogTooManyConnections = "PG_LOG_TOO_MANY_CONNECTIONS";
+    /// <summary>#12187: see <see cref="PgLogDiskFull"/>. The postmaster's <c>could not fork</c> LOG line.</summary>
+    public const string PgLogForkFailed = "PG_LOG_FORK_FAILED";
+    /// <summary>#12187: see <see cref="PgLogDiskFull"/>. SQLSTATE 28P01 invalid_password, a burst only.</summary>
+    public const string PgLogAuthBurst = "PG_LOG_AUTH_BURST";
     /// <summary>
     /// The newest CloudWatch <c>FreeLocalStorage</c> reading of an Aurora instance, in bytes (#12056). Source <c>pg_temp</c>,
     /// because Aurora keeps temp files and sort spill on local storage and the advice is about them. It reads the stored

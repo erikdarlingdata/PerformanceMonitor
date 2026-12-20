@@ -35,7 +35,7 @@ public sealed class QueryStatsCollectionCoveringIndexLiveTests
     private const int RungVersion = 355;
 
     /// <summary>The rewind deletes the journal rows from this rung up, so the next migrate re-runs this rung and every rung above it. Naming the top here would break each time a rung is added.</summary>
-    private static int RungsToRerun => StorageVersion.SchemaVersion - RungVersion + 1;
+    private static int RungsToRerun => LadderCounts.From(RungVersion);
     private const int FirstServer = -1127501;
     private const int Servers = 6;
     private const string StandinHourly = "collect.query_stats_hourly_standin";

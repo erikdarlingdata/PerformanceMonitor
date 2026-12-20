@@ -17,7 +17,7 @@
 ## Store migrations
 - They are the `Scripts` list in `PerformanceMonitor.Darling.Storage/PgMigrations.cs`.
 - Never edit an existing migration. Append a new one.
-- A new migration takes the next free number. `MigrationLadderPins` in `Darling.Tests` checks the ladder and names the top rung.
+- A new migration takes the id reserved for it at dispatch. V1 to V375 are dense. From V376 on an id is unique and rungs merge in any order (#12180). A rung that changes an object (a view, a function or a table definition) that an already-merged higher id also changes takes a new id above the current top, because a fresh store and an upgraded store would otherwise run the two in different orders and end with different definitions. `MigrationLadderPins` in `Darling.Tests` checks the ladder and names the top rung.
 - A version bump has follow-on edits. `.claude/skills/lane-orders/migrations.md` lists them.
 
 ## Tests

@@ -132,8 +132,10 @@ public sealed class DarlingManagedRolesTests
             Assert.Contains(grant, byo, StringComparison.Ordinal);
         }
 
-        Assert.DoesNotMatch(writePrivilege + @"[^;]*? TO [^;]*\bviewer\b", batch);
-        Assert.DoesNotMatch(writePrivilege + @"[^;]*? TO [^;]*\bviewer\b", byo);
+        /* #12180: collect.darling_store_versions() only returns the applied rung ids, so the viewer's EXECUTE on it is a read and not a write. */
+        var readOnlyIdsGrant = new Regex(@"DO \$\$ BEGIN IF [^;]*darling_store_versions\(\)'\) IS NOT NULL THEN GRANT EXECUTE ON FUNCTION [^;]*; END IF; END \$\$;");
+        Assert.DoesNotMatch(writePrivilege + @"[^;]*? TO [^;]*\bviewer\b", readOnlyIdsGrant.Replace(batch, ""));
+        Assert.DoesNotMatch(writePrivilege + @"[^;]*? TO [^;]*\bviewer\b", readOnlyIdsGrant.Replace(byo, ""));
 
         var revokedTables = Regex.Matches(batch, @"REVOKE (?:INSERT, UPDATE, DELETE|UPDATE) ON ((?:config\.\w+(?:, )?)+) FROM viewer;")
             .SelectMany(match => match.Groups[1].Value.Split(", "))

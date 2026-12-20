@@ -47,6 +47,13 @@ public static partial class PgTargetScorer
     /// <summary>#12099: severity of a standby that has stopped replaying. Measured evidence, so past the 0.5 ordinary line, and it is not an advisory root.
     /// 0.7 is a chosen weight, between the sequence warning and critical bands, not a measured one.</summary>
     public const double StandbyStalledSeverity = 0.7;
+
+    /// <summary>#12188: severity of recovery conflicts that cancelled queries on a standby. CHOSEN, not measured: past the 0.5 line because each cancel is a query a
+    /// user lost, below a stalled standby because replay itself is still moving.</summary>
+    public const double StandbyConflictsSeverity = 0.6;
+
+    /// <summary>#12188: severity of a named synchronous standby that is not connected. CHOSEN, not measured: commits on the primary wait now, the sequence critical band.</summary>
+    public const double SyncStandbyMissingSeverity = 0.8;
     /// <summary>#12054: severity of a statement that spends a large share of its time compiling with JIT. Past the 0.5 ordinary line, because the fact is
     /// measured evidence and not a convention check, so it is not an advisory root.</summary>
     public const double JitShareSeverity = 0.6;
@@ -191,6 +198,11 @@ public static partial class PgTargetScorer
             /* #12099, presence-based: the fact exists only when the standby's newest sample shows a stop in replay. */
             case PgTargetFactKeys.StandbyStalled:
                 return fact.Value > 0 ? StandbyStalledSeverity : 0.0;
+            /* #12188, presence-based: the fact exists only when cancels were counted in the window, or when fewer synchronous standbys are connected than required. */
+            case PgTargetFactKeys.StandbyConflicts:
+                return fact.Value > 0 ? StandbyConflictsSeverity : 0.0;
+            case PgTargetFactKeys.SyncStandbyMissing:
+                return fact.Value > 0 ? SyncStandbyMissingSeverity : 0.0;
             /* #12101, presence-based: the fact exists only when a subscription met a trigger, so a positive value is the evidence. */
             case PgTargetFactKeys.SubscriptionStalled:
                 return fact.Value > 0 ? SubscriptionStalledSeverity : 0.0;
