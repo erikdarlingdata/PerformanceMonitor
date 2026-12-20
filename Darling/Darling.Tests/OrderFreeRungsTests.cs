@@ -157,7 +157,7 @@ public sealed class OrderFreeRungsTests
         }
     }
 
-    /// <summary>On a store from before V385 the function is absent, the read says so with null, and the sentinel probe answers with the version it maps, V377 here.</summary>
+    /// <summary>On a store from before V385 the function is absent, the read says so with null, and the sentinel probe answers with the newest rung below V385 it maps.</summary>
     [Fact]
     public async Task AStoreWithoutTheFunction_FallsBackToTheSentinelProbe()
     {
@@ -172,7 +172,11 @@ public sealed class OrderFreeRungsTests
 
         await using var viewer = new ViewerDataService(scratch.ConnectionString);
         Assert.Null(await viewer.TryReadStoreRungsAsync(ct));
-        Assert.Equal(PgWriteStatsTimeline.Version, await viewer.GetStoreSchemaVersionAsync(ct));
+
+        // The probe map is frozen at V385: each rung below it adds a sentinel and none after it does, so the probe answers the newest rung below V385 the ladder
+        // holds. Read it from the ladder so the test holds on every branch that adds a rung below V385, with no per-rung edit.
+        var newestProbedRung = PgMigrations.Scripts.Where(m => m.Version < PgStoreVersionsFunction.Version).Max(m => m.Version);
+        Assert.Equal(newestProbedRung, await viewer.GetStoreSchemaVersionAsync(ct));
     }
 
     /// <summary>

@@ -57,8 +57,8 @@ public sealed class DarlingMcpPgWraparoundTablesTools
     [DarlingToolAccess(ToolAccess.Read)]
     [McpServerTool(Name = "get_pg_wraparound_tables"), Description(
         "Which PostgreSQL tables hold each database's wraparound floor: the 20 relations with the oldest frozen transaction id or MultiXact id. <<GUIDE>> " +
-        "get_pg_wraparound_risk says how old a database's oldest unfrozen id is and not which table holds it. The pg_wraparound_tables collector (hourly, per database, every PostgreSQL target) stores the top 20 relations by the older of age(relfrozenxid) and mxid_age(relminmxid), tables, TOAST relations (with the table that owns them) and materialized views. " +
-        "relations[] lists the newest capture, oldest first: worst_age and counter (xid or multixact), xid_age, multixid_age, pct_toward_wraparound (of 2^31), relpages, relkind and is_temp. " +
+        "get_pg_wraparound_risk says how old a database's oldest unfrozen id is and not which table holds it. The pg_wraparound_tables collector (hourly, per database, every PostgreSQL target) stores the top 20 relations by age(relfrozenxid) and the top 20 by mxid_age(relminmxid), so each counter's holder is always stored. It reads tables, TOAST relations (with the table that owns them) and materialized views. " +
+        "relations[] lists the newest capture, oldest first: worst_age and counter (xid or multixact), xid_age, multixid_age, pct_toward_wraparound (of 2^31), holds_floor_of (the counters this relation is the database's oldest by), relpages, relkind and is_temp. " +
         "is_temp true means a temporary table, usually one a crashed session left behind: autovacuum cannot vacuum another session's temporary table, so the fix is to DROP it (find the owner in pg_stat_activity first), not to vacuum it. " +
         "A TOAST relation names its owner_table. Vacuum the owner, and a freeze of the owner freezes its TOAST relation too. " +
         "Filter with database_name. Reads the pg_wraparound_tables collector, never a monitored server. Status words: empty (the capture holds no relation of that database), unavailable (no capture in the window), precondition (the collector's latest run was refused or denied), not_collected (the engine has no such data).")]
@@ -128,6 +128,12 @@ public sealed class DarlingMcpPgWraparoundTablesTools
                     cancellationToken, start);
             }
 
+            /* Each database's holder of each counter, over every stored row (not the listed ones): the alert about one counter names the relation oldest by THAT counter,
+               which is not always the first listed row, since the list is ordered by the older of the two raw ages. A tie goes to the first by schema and relation name. */
+            var xidHolders = stored.Where(r => r.XidAge is not null).GroupBy(r => r.DatabaseName)
+                .ToDictionary(g => g.Key ?? "", g => g.OrderByDescending(r => r.XidAge).ThenBy(r => r.SchemaName, StringComparer.Ordinal).ThenBy(r => r.RelationName, StringComparer.Ordinal).First());
+            var multixidHolders = stored.Where(r => r.MultixidAge is not null).GroupBy(r => r.DatabaseName)
+                .ToDictionary(g => g.Key ?? "", g => g.OrderByDescending(r => r.MultixidAge).ThenBy(r => r.SchemaName, StringComparer.Ordinal).ThenBy(r => r.RelationName, StringComparer.Ordinal).First());
             var ranked = stored
                 .Select(r =>
                 {
@@ -139,6 +145,11 @@ public sealed class DarlingMcpPgWraparoundTablesTools
                         Row = r,
                         Worst = worst,
                         Counter = multi > xid ? "multixact" : "xid",
+                        Holds = new[]
+                            {
+                                xidHolders.TryGetValue(r.DatabaseName ?? "", out var xh) && ReferenceEquals(xh, r) ? "xid" : null,
+                                multixidHolders.TryGetValue(r.DatabaseName ?? "", out var mh) && ReferenceEquals(mh, r) ? "multixact" : null,
+                            }.OfType<string>().ToArray(),
                         Pct = Math.Round((double)worst / PgWraparoundStatsCollector.WraparoundCeiling * 100.0, 2),
                     };
                 })
@@ -167,13 +178,15 @@ public sealed class DarlingMcpPgWraparoundTablesTools
                     worst_age = g.Worst,
                     counter = g.Counter,
                     pct_toward_wraparound = g.Pct,
+                    holds_floor_of = g.Holds,
                     xid_age = g.Row.XidAge,
                     multixid_age = g.Row.MultixidAge,
                     relpages = g.Row.RelPages,
                     is_temp = g.Row.IsTemp,
                 }),
                 note = "Times are UTC. worst_age is the older of xid_age and multixid_age, and counter names which one it is: a multixact counter points at row locks and foreign keys, not at plain writes. " +
-                       "The list holds each database's 20 oldest relations at the capture, so the first row of a database is the one that holds its floor. " +
+                       "The two counters stop writes separately and each is graded against its own setting, so the first row of a database holds its nearest wall and not necessarily the floor the wraparound alert is about: holds_floor_of names the database's oldest relation by each counter (xid, multixact), and the alert for a counter names that one. " +
+                       "The capture keeps each database's 20 oldest relations by xid_age and its 20 oldest by multixid_age. " +
                        "A relation in a pg_temp or pg_toast_temp schema (is_temp) belongs to one session: autovacuum skips it, so a leftover one holds the floor until it is dropped.",
             }, McpHelpers.JsonOptions), notice);
         }
