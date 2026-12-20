@@ -266,6 +266,12 @@ public sealed class DarlingMcpPgDiskUsageTools
         using var json = JsonDocument.Parse(newest.Tablespaces);
         foreach (var item in json.RootElement.EnumerateArray())
         {
+            /* #12190: the base-backup element shares this array and has no name, so it is not a tablespace. */
+            if (!item.TryGetProperty("name", out _))
+            {
+                continue;
+            }
+
             list.Add(new { name = item.GetProperty("name").GetString(), bytes = item.GetProperty("bytes").GetInt64() });
         }
 

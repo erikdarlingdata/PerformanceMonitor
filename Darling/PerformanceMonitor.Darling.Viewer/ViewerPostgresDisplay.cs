@@ -2578,6 +2578,12 @@ internal static class PgDisplay
             using var json = System.Text.Json.JsonDocument.Parse(newest.Tablespaces);
             foreach (var item in json.RootElement.EnumerateArray())
             {
+                /* #12190: the base-backup element shares this array and has no name, so it is not a tablespace. */
+                if (!item.TryGetProperty("name", out _))
+                {
+                    continue;
+                }
+
                 list.Add(Line("Tablespace " + item.GetProperty("name").GetString(), item.GetProperty("bytes").GetInt64(), null,
                     newest.TablespaceMeasuredAt is { } measured
                         ? "Size of the tablespace, measured hourly (last " + measured.ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture) + " UTC)."

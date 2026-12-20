@@ -10,6 +10,7 @@ using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Data.Common;
+using System.Text.Json.Nodes;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -49,6 +50,8 @@ public sealed class PgDiskUsageCollector : PostgresCollectorDefinitionBase<PgDis
     /// <param name="Tablespaces">A JSON array of <c>{"name":..., "bytes":...}</c>, one entry per tablespace, NULL when the login may not size them. Measured at most once an
     /// hour per target (#12107) and carried onto the rows in between, so every stored row has them.</param>
     /// <param name="TablespaceMeasuredAt">The collection time of the run that measured <paramref name="Tablespaces"/>, NULL when they are not stored on this row.</param>
+    /// <param name="BaseBackup">#12190: the newest <c>.backup</c> history file of <c>pg_wal</c> as the one JSON element <see cref="WithBaseBackup"/> adds to the stored <c>tablespaces</c> array
+    /// (no store column of its own). Not a payload column: <see cref="WritePayload"/> merges it into <c>tablespaces</c>. NULL when the main statement did not return it.</param>
     public readonly record struct Row(
         string? ArchiveMode,
         long? ArchivedCount,
@@ -71,7 +74,8 @@ public sealed class PgDiskUsageCollector : PostgresCollectorDefinitionBase<PgDis
         bool? LoggingCollector,
         string? Tablespaces,
         bool? TablespacesReadable,
-        DateTime? TablespaceMeasuredAt);
+        DateTime? TablespaceMeasuredAt,
+        string? BaseBackup = null);
 
     /// <summary>The first major with <c>pg_ls_tmpdir()</c> and <c>pg_ls_archive_statusdir()</c>. <c>pg_ls_waldir()</c> and <c>pg_ls_logdir()</c> are older (PostgreSQL 10).</summary>
     internal const int DirectoryListingsMajorVersion = 12;
@@ -145,10 +149,17 @@ SELECT
     CASE WHEN p.can_log AND p.logging_on THEN l.files END::bigint                                               AS log_dir_files,
     p.can_log                                                                                               AS log_readable,
     p.logging_on                                                                                            AS logging_collector,
-    p.can_tablespaces                                                                                       AS tablespaces_readable
+    p.can_tablespaces                                                                                       AS tablespaces_readable,
+    jsonb_build_object('base_backup', CASE WHEN p.can_wal
+        THEN jsonb_build_object('readable', true, 'name', w.backup_name,
+                                'modified', to_char(w.backup_at AT TIME ZONE 'UTC', 'YYYY-MM-DD""T""HH24:MI:SS""Z""'))
+        ELSE jsonb_build_object('readable', false) END)::text                                                 AS base_backup
 FROM pg_catalog.pg_stat_archiver AS a
 CROSS JOIN priv AS p
-LEFT JOIN LATERAL (SELECT sum(w.size) AS bytes, count(*) AS files FROM pg_catalog.pg_ls_waldir() AS w WHERE p.can_wal) AS w ON true
+LEFT JOIN LATERAL (SELECT sum(w.size) AS bytes, count(*) AS files,
+                          max(w.modification) FILTER (WHERE w.name LIKE '%.backup') AS backup_at,
+                          (array_agg(w.name ORDER BY w.modification DESC, w.name DESC) FILTER (WHERE w.name LIKE '%.backup'))[1] AS backup_name
+                   FROM pg_catalog.pg_ls_waldir() AS w WHERE p.can_wal) AS w ON true
 {tmpJoin}
 LEFT JOIN LATERAL (SELECT sum(l.size) AS bytes, count(*) AS files FROM pg_catalog.pg_ls_logdir() AS l WHERE p.can_log AND p.logging_on) AS l ON true";
     }
@@ -232,6 +243,23 @@ SELECT CASE WHEN pg_catalog.pg_has_role(current_user, 'pg_read_all_stats', 'USAG
         new CollectorColumn("tablespace_measured_at", CollectorColumnType.Timestamp),
     };
 
+    /// <summary>
+    /// #12190: the base-backup element goes into the <c>tablespaces</c> JSON the collector already writes, so the store needs no new column. It is one array element with the
+    /// key <c>base_backup</c> and no <c>name</c>, which the readers that list tablespaces skip (every tablespace has a name). A login that may not size tablespaces has no array,
+    /// so the element is the whole array. <paramref name="baseBackup"/> is the element's JSON object, NULL leaves <paramref name="tablespaces"/> as it is.
+    /// </summary>
+    internal static string? WithBaseBackup(string? tablespaces, string? baseBackup)
+    {
+        if (baseBackup is null)
+        {
+            return tablespaces;
+        }
+
+        var array = tablespaces is null ? new JsonArray() : (JsonNode.Parse(tablespaces) as JsonArray ?? new JsonArray());
+        array.Add(JsonNode.Parse(baseBackup));
+        return array.ToJsonString();
+    }
+
     public override async ValueTask<List<Row>> ReadAsync(DbDataReader reader, CollectorContext context, CancellationToken cancellationToken)
     {
         var rows = new List<Row>();
@@ -245,7 +273,7 @@ SELECT CASE WHEN pg_catalog.pg_has_role(current_user, 'pg_read_all_stats', 'USAG
 
             rows.Add(new Row(
                 S(0), L(1), L(2), T(3), S(4), T(5), T(6), L(7), B(8), L(9), L(10), B(11),
-                L(12), L(13), B(14), L(15), L(16), B(17), B(18), null, B(19), null));
+                L(12), L(13), B(14), L(15), L(16), B(17), B(18), null, B(19), null, S(20)));
         }
 
         /* #12107: the last measurement goes on every row, so a row written between two measurements has the sizes too. The statement that measures again runs after this
@@ -281,7 +309,7 @@ SELECT CASE WHEN pg_catalog.pg_has_role(current_user, 'pg_read_all_stats', 'USAG
             .Value(row.LogDirFiles)
             .Value(row.LogReadable)
             .Value(row.LoggingCollector)
-            .Value(row.Tablespaces)
+            .Value(WithBaseBackup(row.Tablespaces, row.BaseBackup))
             .Value(row.TablespacesReadable)
             .Value(row.TablespaceMeasuredAt);
     }
