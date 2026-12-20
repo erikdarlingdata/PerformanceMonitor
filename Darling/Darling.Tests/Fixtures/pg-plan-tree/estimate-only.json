@@ -1,30 +1,6 @@
-{
-  "Query Text": "SELECT * FROM events ORDER BY created_at LIMIT 10",
-  "Plan": {
-    "Node Type": "Limit",
-    "Startup Cost": 80.0,
-    "Total Cost": 100.0,
-    "Plan Rows": 10,
-    "Plans": [
-      {
-        "Node Type": "Sort",
-        "Parent Relationship": "Outer",
-        "Startup Cost": 80.0,
-        "Total Cost": 90.0,
-        "Plan Rows": 1000,
-        "Sort Key": ["created_at"],
-        "Plans": [
-          {
-            "Node Type": "Seq Scan",
-            "Parent Relationship": "Outer",
-            "Relation Name": "events",
-            "Alias": "e",
-            "Startup Cost": 0.0,
-            "Total Cost": 70.0,
-            "Plan Rows": 1000
-          }
-        ]
-      }
-    ]
-  }
-}
+{"Plan":{"Node Type":"Hash Join","Join Type":"Inner","Total Cost":500.0,"Plan Rows":100,"Plans":[
+  {"Node Type":"Seq Scan","Parent Relationship":"Outer","Relation Name":"orders","Alias":"o","Total Cost":100.0,"Plan Rows":1000},
+  {"Node Type":"Hash","Parent Relationship":"Inner","Total Cost":50.0,"Plan Rows":200,"Plans":[
+    {"Node Type":"Seq Scan","Parent Relationship":"Outer","Relation Name":"customers","Alias":"c","Total Cost":40.0,"Plan Rows":200}
+  ]}
+]}}
