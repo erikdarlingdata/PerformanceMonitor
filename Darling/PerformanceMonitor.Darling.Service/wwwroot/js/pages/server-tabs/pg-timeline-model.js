@@ -42,7 +42,7 @@ const STATUS_FALLBACKS = {
 export function timelineStatusSentence(res, label) {
   if (!res || res.kind === "aborted") return label + " was not read.";
   if (res.kind === "error" || res.kind === "auth") return label + " could not be read: " + res.message;
-  if (res.kind === "never") {
+  if (res.kind === "empty") {
     const text = typeof res.message === "string" ? res.message.trim() : "";
     if (text) return text;
     const fallback = STATUS_FALLBACKS[res.status];
@@ -180,7 +180,7 @@ export function brushWindow(fromMs, toMs, domain) {
   const lo = Math.max(domain.from, Math.min(fromMs, toMs));
   const hi = Math.min(domain.to, Math.max(fromMs, toMs));
   const start = Math.round(lo / 1000) * 1000;
-  const end = Math.ceil(hi / 1000) * 1000;
+  const end = Math.round(hi / 1000) * 1000;
   if (!(end > start)) return null;
   const iso = (ms) => new Date(ms).toISOString().replace(/\.\d{3}Z$/, "Z");
   return { window_start: iso(start), window_end: iso(end) };
