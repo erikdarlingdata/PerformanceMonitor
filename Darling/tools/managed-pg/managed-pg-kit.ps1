@@ -449,7 +449,11 @@ function Invoke-Profile {
     Set-PerformanceInsights $state ([bool]$Profiles[$Profile].PerformanceInsights)
     Start-Sleep -Seconds 15
     Wait-Instances (Get-InstanceIds $state)
-    if (-not $staticChanged -and (Test-PendingReboot $state)) { $staticChanged = $true }
+    if (-not $staticChanged) {
+        # The status reads 'applying' for a while after the change, so wait for it to settle before asking.
+        Wait-ParameterApply $state
+        if (Test-PendingReboot $state) { $staticChanged = $true }
+    }
     if ($staticChanged) { Invoke-Reboot $state }
     $state.Profile = $Profile
     Save-State $state
