@@ -77,6 +77,7 @@ public partial class AddServerDialog : Window
     {
         InitializeComponent();
         AwsRoleNote.Text = AwsRoleSaveNote;
+        AzureResourceIdNote.Text = AzureResourceIdSaveNote;
         _dataService = dataService;
         _serverStore = serverStore;
         _profileStore = profileStore;
@@ -122,6 +123,9 @@ public partial class AddServerDialog : Window
                whether one is set. */
             AwsRoleBox.Text = existing.AwsRoleArn ?? "";
             AwsExternalIdState.Text = existing.AwsExternalIdSet ? AwsExternalIdSetNote : AwsExternalIdNoneNote;
+
+            /* #12299: the stored Azure resource id. A blank box on save clears it. */
+            AzureResourceIdBox.Text = existing.AzureResourceId ?? "";
         }
         SqlServerEngineRadio.IsEnabled = false;
         PostgresEngineRadio.IsEnabled = false;
@@ -627,6 +631,24 @@ public partial class AddServerDialog : Window
         "The service uses this AWS role only if it is listed in allowedAwsRoles in darling.json, or a server in "
         + "darling.json uses it. A role saved here does not take effect until then.";
 
+    /// <summary>What the dialog says about the Azure resource id, beside its box (#12299). The service reads Azure only for an
+    /// allowed subscription, so a save here is not the last step.</summary>
+    internal const string AzureResourceIdSaveNote =
+        "The service reads Azure metrics for this server only if the id's subscription is listed in azureMonitor.allowedAzureSubscriptions "
+        + "in darling.json, or a server in darling.json names the id. An id saved here does not take effect until then.";
+
+    /// <summary>
+    /// Turns the Azure resource id box into the value to store, or a sentence for the status line (#12299): blank is "not set", and
+    /// an id goes through the one shared check (<see cref="AzureResourceSettings.Validate"/>), the same one the web, MCP and
+    /// service apply. The subscription list lives in darling.json, which this seat cannot read, so the service holds that check.
+    /// </summary>
+    internal static (string? ResourceId, string? Error) ResolveAzureResourceId(string? text, bool isPostgres, string? host)
+    {
+        var resourceId = AzureResourceSettings.Normalize(text);
+        var error = AzureResourceSettings.Validate(resourceId, isPostgres, host);
+        return error is null ? (resourceId, null) : (null, error);
+    }
+
     /// <summary>
     /// Turns the two AWS boxes into the values to store, or a sentence for the status line (#5452). Blank is "not set". The
     /// pair goes through the one shared check (<see cref="AwsRoleSettings.ValidatePair"/>). On an edit, a new role while an
@@ -751,6 +773,20 @@ public partial class AddServerDialog : Window
             awsExternalIdSent = externalIdSent;
         }
 
+        /* #12299: the Azure resource id belongs to a PostgreSQL target; a SQL Server row keeps whatever it already holds. */
+        var azureResourceId = _existing?.AzureResourceId;
+        if (isPostgres)
+        {
+            var (resourceId, azureError) = ResolveAzureResourceId(AzureResourceIdBox.Text, isPostgres, host);
+            if (azureError is not null)
+            {
+                error = azureError;
+                return null;
+            }
+
+            azureResourceId = resourceId;
+        }
+
         var displayName = DisplayNameBox.Text.Trim();
         if (string.IsNullOrEmpty(displayName))
         {
@@ -794,6 +830,7 @@ public partial class AddServerDialog : Window
             AwsRoleArn = awsRole,
             AwsExternalId = awsExternalId,
             AwsExternalIdSent = awsExternalIdSent,
+            AzureResourceId = azureResourceId,
             Auth = auth,
             Username = username,
             EncryptedPassword = encryptedPassword,

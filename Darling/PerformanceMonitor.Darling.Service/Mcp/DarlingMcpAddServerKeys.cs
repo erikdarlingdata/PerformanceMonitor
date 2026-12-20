@@ -26,7 +26,7 @@ internal static class DarlingMcpAddServerKeys
     [
         "host", "display_name", "database", "engine", "auth", "username", "password", "port",
         "encrypt_mode", "trust_server_certificate", "read_only_intent", "multi_subnet_failover",
-        "aws_role_arn", "aws_external_id", "query_store_replica", "capture_plans", "alert_delivery_mode_override",
+        "aws_role_arn", "aws_external_id", "azure_resource_id", "query_store_replica", "capture_plans", "alert_delivery_mode_override",
     ];
 
     private static readonly AddServerEntryKeys s_keys = new(Read, StringComparer.Ordinal);

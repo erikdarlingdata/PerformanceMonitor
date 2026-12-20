@@ -215,6 +215,9 @@ public static class DarlingManagedRoles
                    viewer has to be able to SHOW which role a target uses. The flag lets it show that an
                    external ID is set without ever being able to read the ID. */
                 "aws_role_arn", "aws_external_id_set",
+                /* V390 (#12299): the Azure resource id of a flexible server. Non-secret: an ARM id is an identifier, as sensitive as the host
+                   it must match, and the viewer has to be able to SHOW which resource a target reads. */
+                "azure_resource_id",
             },
             /* remediation_encrypted_password is the same kind of thing as encrypted_password beside it: a
                DPAPI blob whose whole purpose is to authenticate a WRITE to a monitored server, so if
@@ -1945,6 +1948,11 @@ GRANT EXECUTE ON FUNCTION {config}.edit_monitored_server({EditMonitoredServerSev
 --     p_columns, so a caller of the old signature can neither change nor clear a role. Same grants, same owner.
 {BuildEditMonitoredServerLegacyWrapperSql(config)}
 GRANT EXECUTE ON FUNCTION {config}.edit_monitored_server({EditMonitoredServerLegacySignature}) TO {web}, {mcp};
+-- #12299: the Azure resource id of a server is written through its own function, called in the edit's transaction after
+--     edit_monitored_server has locked the row, checked modified_at and stamped it. Neither viewer nor mcp holds an UPDATE
+--     on the column, for the reason the AWS role does not: it decides which cloud resource the service reads with its own credential.
+{BuildSetAzureResourceIdFunctionSql(config)}
+GRANT EXECUTE ON FUNCTION {config}.set_monitored_server_azure_resource_id({SetAzureResourceIdSignature}) TO {web}, {mcp};
 -- #5941: the run-collectors-now request. The web route (viewer) and the MCP run_collectors_now tool (mcp) queue a
 --     snapshot_now command through {config}.request_snapshot_now, the only way those two roles write a command row.
 --     The command type is fixed in the body; the caller supplies a server id and an optional list of collector names
@@ -2346,6 +2354,7 @@ REVOKE EXECUTE ON FUNCTION {config}.delete_known_pattern(bigint) FROM {viewer};
 REVOKE EXECUTE ON FUNCTION {config}.edit_monitored_server({EditMonitoredServerSignature}) FROM {viewer};
 REVOKE EXECUTE ON FUNCTION {config}.edit_monitored_server({EditMonitoredServerSeventeenSignature}) FROM {viewer};
 REVOKE EXECUTE ON FUNCTION {config}.edit_monitored_server({EditMonitoredServerLegacySignature}) FROM {viewer};
+REVOKE EXECUTE ON FUNCTION {config}.set_monitored_server_azure_resource_id({SetAzureResourceIdSignature}) FROM {viewer};
 REVOKE EXECUTE ON FUNCTION {config}.request_snapshot_now(integer, text, text) FROM {viewer};
 REVOKE EXECUTE ON FUNCTION {config}.request_active_queries_live(integer, text) FROM {viewer};
 REVOKE EXECUTE ON FUNCTION {config}.request_analyze_now(integer, text) FROM {viewer};
@@ -4810,13 +4819,47 @@ WHERE t.tgrelid = 'config.investigation_journal'::regclass
         }
     }
 
+    /// <summary>The argument list of <c>config.set_monitored_server_azure_resource_id</c> (#12299).</summary>
+    internal const string SetAzureResourceIdSignature = "integer, text";
+
+    /// <summary>
+    /// <c>config.set_monitored_server_azure_resource_id</c> (#12299): sets or clears the Azure resource id of one server. The edit route and the
+    /// MCP edit tool call it in the transaction that holds the row after <c>edit_monitored_server</c>, so the optimistic token is already
+    /// checked and the row stamped. <c>SECURITY DEFINER</c> with a pinned <c>search_path</c>, one fixed UPDATE with no dynamic SQL, revoked from
+    /// PUBLIC; the caller adds the <c>GRANT EXECUTE</c>. A blank value clears the id. The table's CHECK refuses a value that is not an ARM id of a
+    /// flexible server; the exact rules and messages are <c>AzureResourceSettings</c>'s, applied before the call. It answers <c>saved</c> or
+    /// <c>invalid_value</c> and never lets the table's error out: a failed CHECK carries the whole row in its DETAIL, which a definer
+    /// function would hand to a login that holds no SELECT on some of those columns (#12315).
+    /// </summary>
+    internal static string BuildSetAzureResourceIdFunctionSql(string config) => $@"
+CREATE OR REPLACE FUNCTION {config}.set_monitored_server_azure_resource_id(
+   p_server_id integer,
+   p_azure_resource_id text)
+RETURNS text
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp
+AS $fn$
+BEGIN
+   UPDATE {config}.config_monitored_servers AS s
+      SET azure_resource_id = NULLIF(btrim(p_azure_resource_id), '')
+    WHERE s.server_id = p_server_id;
+   RETURN 'saved';
+EXCEPTION WHEN integrity_constraint_violation THEN
+   -- The table's own error text is not passed on: its DETAIL names the whole row, built with the owner's rights (#12315).
+   RETURN 'invalid_value';
+END;
+$fn$;
+REVOKE ALL ON FUNCTION {config}.set_monitored_server_azure_resource_id({SetAzureResourceIdSignature}) FROM PUBLIC;";
+
     /// <summary>
     /// All three <c>config.edit_monitored_server</c> overloads (#5240, #5452, #6254), the 18-argument function first and then the wrappers
     /// over it: what a self-managed store replaces on every start (<see cref="EnsureServerPasswordRulesAsync"/>), because
     /// <c>CREATE OR REPLACE</c> keeps the grants the script made. The same text is in <c>tools/provision-roles.sql</c>.
     /// </summary>
     internal static string BuildEditMonitoredServerFunctionsSql(string config) =>
-        BuildEditMonitoredServerFunctionSql(config) + BuildEditMonitoredServerSeventeenWrapperSql(config) + BuildEditMonitoredServerLegacyWrapperSql(config);
+        BuildEditMonitoredServerFunctionSql(config) + BuildEditMonitoredServerSeventeenWrapperSql(config) + BuildEditMonitoredServerLegacyWrapperSql(config)
+        + BuildSetAzureResourceIdFunctionSql(config);
 
     /// <summary>
     /// Whether the <c>config.edit_monitored_server</c> overloads of a store are the ones this build writes (#6170): body text
@@ -4831,11 +4874,12 @@ WHERE t.tgrelid = 'config.investigation_journal'::regclass
         {
             await TakeReadSavepointAsync(transaction, cancellationToken);
             var present = 0;
-            foreach (var (signature, builder) in new (string, Func<string, string>)[]
+            foreach (var (function, signature, builder) in new (string, string, Func<string, string>)[]
             {
-                (EditMonitoredServerSignature, BuildEditMonitoredServerFunctionSql),
-                (EditMonitoredServerSeventeenSignature, BuildEditMonitoredServerSeventeenWrapperSql),
-                (EditMonitoredServerLegacySignature, BuildEditMonitoredServerLegacyWrapperSql),
+                ("edit_monitored_server", EditMonitoredServerSignature, BuildEditMonitoredServerFunctionSql),
+                ("edit_monitored_server", EditMonitoredServerSeventeenSignature, BuildEditMonitoredServerSeventeenWrapperSql),
+                ("edit_monitored_server", EditMonitoredServerLegacySignature, BuildEditMonitoredServerLegacyWrapperSql),
+                ("set_monitored_server_azure_resource_id", SetAzureResourceIdSignature, BuildSetAzureResourceIdFunctionSql),
             })
             {
                 await using var read = new NpgsqlCommand(
@@ -4843,7 +4887,7 @@ WHERE t.tgrelid = 'config.investigation_journal'::regclass
                 {
                     CommandTimeout = ServiceCommandDeadlines.BootstrapSeconds,
                 };
-                read.Parameters.AddWithValue("signature", "config.edit_monitored_server(" + signature + ")");
+                read.Parameters.AddWithValue("signature", "config." + function + "(" + signature + ")");
                 await using var reader = await read.ExecuteReaderAsync(cancellationToken);
                 if (!await reader.ReadAsync(cancellationToken))
                 {
@@ -4872,7 +4916,7 @@ WHERE t.tgrelid = 'config.investigation_journal'::regclass
                 }
             }
 
-            return present is 0 or 3;
+            return present is 0 or 4;
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {

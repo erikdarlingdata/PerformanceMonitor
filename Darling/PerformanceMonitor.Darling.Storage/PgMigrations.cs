@@ -4382,6 +4382,8 @@ END $$;";
         new Migration(PgWaitInsightsDbId.Version, "pg-wait-insights-db-id", PgWaitInsightsDbId.MigrationSql),
         /* V389 (#12284): collect.pg_subscription_stats.sync_seq_error_count, one nullable bigint column with no default and no backfill, a catalog change only. An older build never names the column, so a rollback reads nothing differently. */
         new Migration(PgSubscriptionSeqErrorCount.Version, "pg-subscription-seq-error-count", PgSubscriptionSeqErrorCount.MigrationSql),
+        /* V390 (#12299): config.config_monitored_servers.azure_resource_id and collect.pg_cpu_utilization.memory_percent, two nullable columns with no default and no backfill, a catalog change only, plus a guarded shape CHECK on the id. An older build never names either column, so a rollback reads nothing differently. */
+        new Migration(PgAzureResourceId.Version, "pg-azure-resource-id", PgAzureResourceId.MigrationSql),
         /* V391 (#12276): collect.pg_blocking_edges gains the lock the blocked backend waits for, four nullable columns with no default and no backfill, a catalog change only. V391 is a reserved number. An older build never names the columns, so a rollback reads nothing differently, and the rows it stores leave them NULL, which the blocking tree read shows as not captured. */
         new Migration(PgBlockingEdgeLocks.Version, "pg-blocking-edge-locks", PgBlockingEdgeLocks.MigrationSql),
     };

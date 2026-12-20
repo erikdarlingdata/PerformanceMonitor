@@ -825,6 +825,8 @@ public sealed partial class DarlingWorker
            ring is. darling.json's allowedAwsRoles plus every role a darling.json server names; config.Servers is the
            file's list (the store view never replaces it), and the file is read at start, so an edit applies on restart. */
         Targets.AwsRoleAllowlist.Current = Targets.AwsRoleAllowlist.FromConfig(config);
+        /* #12299: the same for the Azure subscriptions a resource id may name, read once here like the role list. */
+        Targets.AzureSubscriptionAllowlist.Current = Targets.AzureSubscriptionAllowlist.FromConfig(config);
         var runner = new DarlingCollectorRunner(postgres, deltas, _logger, () => config.CapturePlans, () => config.CollectSchemaChangeEvents,
             () => StoreConfigProvider.ClampTextBudgetMb(config.QueryStoreTextBudgetMb),
             /* #2171: live provider like its siblings — a store reload flipping plan_xml_compression
