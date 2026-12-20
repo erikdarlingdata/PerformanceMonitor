@@ -83,7 +83,8 @@ CREATE INDEX ix_tbl_mid ON public.tbl_mid (id);");
 
         var rows = await ReadAsync(connection, ct);
 
-        Assert.Equal(PgWraparoundTablesCollector.PerDatabaseLimit, rows.Count);
+        /* The union of the top 20 by each counter: at least one full list, at most two. */
+        Assert.InRange(rows.Count, PgWraparoundTablesCollector.PerDatabaseLimit, 2 * PgWraparoundTablesCollector.PerDatabaseLimit);
         Assert.All(rows, r => Assert.Equal(scratch.DatabaseName, r.DatabaseName));
         var top = rows.Take(6).ToList();
         Assert.Equal(
@@ -113,6 +114,43 @@ CREATE INDEX ix_tbl_mid ON public.tbl_mid (id);");
 
         /* A partitioned table, an index and a young plain table carry nothing to rank: the parent and the index are not read at all. */
         Assert.DoesNotContain(rows, r => r.RelationName is "tbl_parent" or "ix_tbl_mid");
+    }
+
+    /// <summary>
+    /// #12133 review: the two counters stop writes separately, so the kept rows must hold each counter's oldest relation. Twenty-five relations whose MultiXact age is far above every
+    /// XID age push the XID holder out of a top 20 ranked by the older of the two raw ages, and an XID alert then has no table to name.
+    /// </summary>
+    [Fact]
+    public async Task TheCollectorQuery_KeepsEachCountersHolder_WhenMultixactAgesFillTheTopTwenty()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(RequireLivePostgres(), ct, plainPostgres: true);
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+
+        var multiCount = PgWraparoundTablesCollector.PerDatabaseLimit + 5;
+        for (var i = 0; i < multiCount; i++)
+        {
+            await DarlingMcpTestData.ExecAsync(connection, ct, $"CREATE TABLE public.tbl_multi_{i:00} (id integer)");
+            await SetMultixactAgeAsync(connection, ct, $"public.tbl_multi_{i:00}", 5_000_000 + i * 10_000L);
+        }
+
+        await DarlingMcpTestData.ExecAsync(connection, ct, "CREATE TABLE public.tbl_xid_holder (id integer)");
+        await SetXidAgeAsync(connection, ct, "public.tbl_xid_holder", 3_000_000);
+
+        var rows = await ReadAsync(connection, ct);
+
+        /* The XID holder has the oldest XID age and the smallest MultiXact age of the lot, which a ranking by the older raw age drops. */
+        Assert.Equal("tbl_xid_holder", rows.OrderByDescending(r => r.XidAge).First().RelationName);
+        /* The MultiXact holder is the oldest by that counter, and the 20 oldest by it are all kept. */
+        Assert.Equal($"tbl_multi_{multiCount - 1:00}", rows.OrderByDescending(r => r.MultixidAge).First().RelationName);
+        var keptMulti = rows.Where(r => r.RelationName!.StartsWith("tbl_multi_", StringComparison.Ordinal)).Select(r => r.RelationName).ToHashSet();
+        for (var i = multiCount - PgWraparoundTablesCollector.PerDatabaseLimit; i < multiCount; i++)
+        {
+            Assert.Contains($"tbl_multi_{i:00}", keptMulti);
+        }
+
+        Assert.InRange(rows.Count, PgWraparoundTablesCollector.PerDatabaseLimit, 2 * PgWraparoundTablesCollector.PerDatabaseLimit);
     }
 
     private static async Task<string> TempRelationAsync(NpgsqlConnection connection, CancellationToken ct) =>
@@ -154,6 +192,12 @@ VALUES ($1, $2, $3, $4, $5, 'public', $6, $7, 'public', $8, $9, $10, 10, $11)",
 
         Assert.Equal(new[] { "locks", "events", "pg_toast_1", "orphan_tmp" }, listed.Select(r => r.GetProperty("relation").GetString()).ToArray());
         Assert.Equal("multixact", listed[0].GetProperty("counter").GetString());
+        /* Each database's oldest relation per counter is marked, because the first listed row is the nearest wall and not always the relation a one-counter alert names. */
+        string[] Holds(int i) => listed[i].GetProperty("holds_floor_of").EnumerateArray().Select(e => e.GetString()!).ToArray();
+        Assert.Equal(new[] { "multixact" }, Holds(0));
+        Assert.Equal(new[] { "xid" }, Holds(1));
+        Assert.Empty(Holds(2));
+        Assert.Equal(new[] { "xid", "multixact" }, Holds(3));
         Assert.Equal(300_000_000L, listed[0].GetProperty("worst_age").GetInt64());
         Assert.Equal("xid", listed[1].GetProperty("counter").GetString());
         Assert.Equal("public.events", listed[2].GetProperty("owner_table").GetString());

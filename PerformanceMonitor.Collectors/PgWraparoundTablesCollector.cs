@@ -17,7 +17,7 @@ namespace PerformanceMonitor.Collectors;
 /// <summary>
 /// The relations that hold each database's wraparound floor (#12133). <c>pg_wraparound_stats</c> says how old a database's oldest unfrozen id is and not which table
 /// holds it, so the DBA starts a wraparound incident blind. This collector reads <c>pg_class</c> in each database and keeps the 20 relations with the oldest
-/// <c>greatest(age(relfrozenxid), mxid_age(relminmxid))</c>: tables (<c>r</c>), TOAST relations (<c>t</c>, with the table that owns them) and materialized views (<c>m</c>).
+/// <c>age(relfrozenxid)</c> and the 20 with the oldest <c>mxid_age(relminmxid)</c> (a relation in both is kept once, so each counter's holder is always stored): tables (<c>r</c>), TOAST relations (<c>t</c>, with the table that owns them) and materialized views (<c>m</c>).
 ///
 /// <para><b>Temporary tables are flagged.</b> The orphaned temp table of a crashed session is a classic cause, and autovacuum cannot vacuum another backend's temporary
 /// table, so <c>is_temp</c> (<c>relpersistence = 't'</c>, which covers the TOAST relation of a temp table too) tells the reader the fix is to drop it, not to vacuum it.</para>
@@ -29,7 +29,7 @@ public sealed class PgWraparoundTablesCollector : PostgresCollectorDefinitionBas
 {
     public static PgWraparoundTablesCollector Instance { get; } = new();
 
-    /// <summary>The most relations kept per database.</summary>
+    /// <summary>The most relations kept per database for EACH counter: a database keeps up to twice this many, the union of the two top lists.</summary>
     public const int PerDatabaseLimit = 20;
 
     private PgWraparoundTablesCollector()
@@ -55,33 +55,49 @@ public sealed class PgWraparoundTablesCollector : PostgresCollectorDefinitionBas
         long? RelPages,
         bool? IsTemp);
 
-    /* A TOAST relation is found from its owner by pg_class.reltoastrelid. The sort is on the older of the two counters, because either one stops writes. The tie-break names
-       the relation so the top 20 is stable between runs. Partitioned tables, views, indexes and foreign tables carry no frozen id and are not read. */
+    /* A TOAST relation is found from its owner by pg_class.reltoastrelid. The two counters each stop writes and each has its own governing setting
+       (autovacuum_freeze_max_age, autovacuum_multixact_freeze_max_age), so a ranking by the older of the two raw ages cannot say which relation holds which
+       counter: when MultiXact ages dominate, the XID holder drops out of the kept rows, and an XID alert then names the wrong table. The query keeps the union of the
+       top 20 by xid_age and the top 20 by multixid_age (a relation in both is kept once), so each counter's holder is always stored. The final order is the older of the two
+       ages, which only sorts the rows kept. The tie-break names the relation so the kept rows are stable between runs. Partitioned tables, views, indexes and foreign
+       tables carry no frozen id and are not read. */
     internal static readonly string QueryText = @"
-SELECT
-    current_database()::text                                                AS database_name,
-    n.nspname::text                                                         AS schema_name,
-    c.relname::text                                                         AS relation_name,
-    c.relkind::text                                                         AS relkind,
-    tn.nspname::text                                                        AS owner_schema,
-    o.relname::text                                                         AS owner_table,
-    pg_catalog.age(c.relfrozenxid)::bigint                                  AS xid_age,
-    pg_catalog.mxid_age(c.relminmxid)::bigint                               AS multixid_age,
-    c.relpages::bigint                                                      AS relpages,
-    (c.relpersistence = 't')                                                AS is_temp
-FROM pg_catalog.pg_class AS c
-JOIN pg_catalog.pg_namespace AS n
-  ON n.oid = c.relnamespace
-LEFT JOIN pg_catalog.pg_class AS o
-  ON  c.relkind = 't'
-  AND o.reltoastrelid = c.oid
-LEFT JOIN pg_catalog.pg_namespace AS tn
-  ON tn.oid = o.relnamespace
-WHERE c.relkind IN ('r', 't', 'm')
-ORDER BY greatest(pg_catalog.age(c.relfrozenxid), pg_catalog.mxid_age(c.relminmxid)) DESC,
-         n.nspname,
-         c.relname
-LIMIT 20";
+WITH rel AS (
+    SELECT
+        current_database()::text                                                AS database_name,
+        n.nspname::text                                                         AS schema_name,
+        c.relname::text                                                         AS relation_name,
+        c.relkind::text                                                         AS relkind,
+        tn.nspname::text                                                        AS owner_schema,
+        o.relname::text                                                         AS owner_table,
+        pg_catalog.age(c.relfrozenxid)::bigint                                  AS xid_age,
+        pg_catalog.mxid_age(c.relminmxid)::bigint                               AS multixid_age,
+        c.relpages::bigint                                                      AS relpages,
+        (c.relpersistence = 't')                                                AS is_temp
+    FROM pg_catalog.pg_class AS c
+    JOIN pg_catalog.pg_namespace AS n
+      ON n.oid = c.relnamespace
+    LEFT JOIN pg_catalog.pg_class AS o
+      ON  c.relkind = 't'
+      AND o.reltoastrelid = c.oid
+    LEFT JOIN pg_catalog.pg_namespace AS tn
+      ON tn.oid = o.relnamespace
+    WHERE c.relkind IN ('r', 't', 'm')
+),
+ranked AS (
+    SELECT rel.*,
+           row_number() OVER (ORDER BY xid_age DESC NULLS LAST, schema_name, relation_name)      AS xid_rank,
+           row_number() OVER (ORDER BY multixid_age DESC NULLS LAST, schema_name, relation_name) AS multixid_rank
+    FROM rel
+)
+SELECT database_name, schema_name, relation_name, relkind, owner_schema, owner_table,
+       xid_age, multixid_age, relpages, is_temp
+FROM ranked
+WHERE xid_rank <= 20
+OR    multixid_rank <= 20
+ORDER BY greatest(xid_age, multixid_age) DESC,
+         schema_name,
+         relation_name";
 
     public override string Name => "pg_wraparound_tables";
 
