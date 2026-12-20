@@ -254,7 +254,7 @@ public static class PostgresAlertEvaluator
     public const int StorageBreachSamples = 3;
 
     /// <summary>#12274: consecutive collections over the bars before a standing low storage alert closes.</summary>
-    public const int StorageClearSamples = 2;
+    public const int StorageClearSamples = 1;
 
     /// <summary>#12274: the title of the notice that closes <see cref="StorageLowMetric"/> for a volume.</summary>
     public const string StorageLowClearedTitle = StorageLowMetric + " Cleared";
@@ -600,11 +600,11 @@ public static class PostgresAlertEvaluator
             var freeGb = volume.FreeBytes / 1024.0 / 1024.0 / 1024.0;
             /* A managed volume's warning bar is the fixed floor, but a critical GB bar set above it must still page: the bar is the larger of the two, and a managed volume at or under the critical
                bars is low whether or not it is under the warning bar, so Critical never needs Warning first (#12314). */
-            var gbBar = cloud ? Math.Max(CloudStorageFloorGb, bars.CriticalGb) : bars.WarningGb;
+            var gbBar = cloud ? CloudStorageFloorGb : bars.WarningGb;
             var percentBar = bars.WarningPercent;
             var critical = (volume.FreePercent is { } cp && bars.CriticalPercent > 0 && cp <= bars.CriticalPercent)
                 || (bars.CriticalGb > 0 && freeGb <= bars.CriticalGb);
-            var low = (volume.FreePercent is { } p && percentBar > 0 && p < percentBar) || (gbBar > 0 && freeGb < gbBar) || (cloud && critical);
+            var low = (volume.FreePercent is { } p && percentBar > 0 && p < percentBar) || (gbBar > 0 && freeGb < gbBar);
             if (!low)
             {
                 continue;
