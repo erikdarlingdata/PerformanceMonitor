@@ -314,6 +314,10 @@ public sealed class DarlingPgReadSqlParsesLiveTests
             $"{nameof(NotQueryFields)} excuses fields no reader declares any more: " + string.Join(", ", unused));
     }
 
+    /* The reader files are one repository-relative path literal: the CI test map reads path literals to
+       learn which files a test class depends on, so a change to any of them selects this class (#12255). */
+    private const string ReaderFiles = "Darling/PerformanceMonitor.Darling.Storage/DarlingPg*Reader*.cs";
+
     /// <summary>
     /// <c>Type.Field</c> for every <c>const string</c> and <c>static readonly string</c> declared in the
     /// Storage project's <c>DarlingPg*Reader*.cs</c> files, read from the SOURCE.
@@ -330,12 +334,12 @@ public sealed class DarlingPgReadSqlParsesLiveTests
     /// </summary>
     private static IReadOnlyList<string> DeclaredStringFields([CallerFilePath] string thisFile = "")
     {
-        var storage = Path.GetFullPath(Path.Combine(
-            Path.GetDirectoryName(thisFile)!, "..", "PerformanceMonitor.Darling.Storage"));
+        var root = Path.GetFullPath(Path.Combine(Path.GetDirectoryName(thisFile)!, "..", ".."));
+        var storage = Path.GetFullPath(Path.Combine(root, Path.GetDirectoryName(ReaderFiles)!));
 
         var fields = new List<string>();
 
-        foreach (var path in Directory.EnumerateFiles(storage, "DarlingPg*Reader*.cs", SearchOption.TopDirectoryOnly))
+        foreach (var path in Directory.EnumerateFiles(storage, Path.GetFileName(ReaderFiles)!, SearchOption.TopDirectoryOnly))
         {
             var map = CSharpMemberMap.Of(File.ReadAllText(path));
 
