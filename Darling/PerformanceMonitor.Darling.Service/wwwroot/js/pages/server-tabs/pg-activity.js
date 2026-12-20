@@ -10,7 +10,7 @@ import { fmtMs, el, disclosure, trendSubject } from "../../util.js";
 import { detailColumn, firstSentence, spillWord, cacheWord, rollbackWord, evictionNoteShort, pgTopWaitsHint, pgInsightsNotJoinedLine } from "../../pg-grid-text.js";
 import { plainText } from "../../plain-text.js";
 import { setPanelSignal, getPanelSignal } from "../../panels.js";
-import { codeDisclosure, listCell, pgQueryIdText, fanout, pickerControl } from "./shared.js";
+import { codeDisclosure, listCell, pgQueryIdText, fanout, pickerControl, withPgQueryLinks } from "./shared.js";
 
 /**
  * A duration cell that honours the PostgreSQL collectors' −1 "not applicable" sentinel.
@@ -566,9 +566,10 @@ export function pgTopQueryPanels(read, server, ctx) {
         subtitle: ctx.label + (byStatement ? ", by total execution time, one row per statement across databases" : ", by total execution time"),
         viz: "table",
         rowsKey: "queries",
-        columns: byStatement ? PG_TOP_FINGERPRINT_COLUMNS : PG_TOP_QUERY_COLUMNS,
+        /* #12273: the Query ID opens the statement's own page. The by-statement grid has no Query ID column. */
+        columns: byStatement ? PG_TOP_FINGERPRINT_COLUMNS : withPgQueryLinks(PG_TOP_QUERY_COLUMNS, server),
         /* #12055: the Top Waits hint by the answer's instrument, and one line under the grid when Performance Insights holds the window's waits. */
-        ...(byStatement ? {} : { columnsFrom: pgTopQueryColumnsFor, noteBelowFrom: pgInsightsNotJoinedLine }),
+        ...(byStatement ? {} : { columnsFrom: (data) => withPgQueryLinks(pgTopQueryColumnsFor(data), server), noteBelowFrom: pgInsightsNotJoinedLine }),
         emptyText: "No query statistics in this window.",
         noteKey: "evictions.note",
         noteShort: evictionNoteShort,
