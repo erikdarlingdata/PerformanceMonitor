@@ -880,6 +880,34 @@ internal static class McpHelpers
         return null;
     }
 
+    /// <summary>
+    /// #12276: one UTC instant a caller names as a window bound (<c>window_start</c>, <c>window_end</c>), in the spellings
+    /// <c>as_of</c> accepts and with the same future tolerance. Unlike <see cref="ResolveAsOf"/> it leaves the per-call anchor alone,
+    /// because a bound is not the window's anchor. Null when usable, the <see cref="Refusal"/> envelope when not.
+    /// </summary>
+    public static string? ParseWindowBound(string parameter, string text, out DateTime utc)
+    {
+        utc = default;
+        if (!DateTime.TryParseExact(
+                text.Trim(),
+                AsOfFormats,
+                CultureInfo.InvariantCulture,
+                DateTimeStyles.AdjustToUniversal | DateTimeStyles.AssumeUniversal,
+                out var parsed))
+        {
+            return Refusal(parameter, $"Invalid {parameter} value '{text}'. Expected an ISO-8601 UTC instant: '2026-08-18T14:30:00Z', " +
+                   "'2026-08-18T14:30:00' (read as UTC), '2026-08-18T16:30:00+02:00', or '2026-08-18' for midnight UTC.");
+        }
+
+        if (parsed > DateTime.UtcNow + AsOfFutureTolerance)
+        {
+            return Refusal(parameter, $"{parameter} value '{text}' is in the future. A stored read cannot cover data that has not been collected yet; use an instant at or before now (UTC).");
+        }
+
+        utc = DateTime.SpecifyKind(parsed, DateTimeKind.Utc);
+        return null;
+    }
+
     /// <summary>The anchor the current tool call's <c>as_of</c> resolved to, or null when the call named none.
     /// Set by <see cref="ResolveAsOf"/> in the tool's own flow, so an empty-window sentence can say which window it
     /// looked at without every reply builder carrying the anchor through its signature.</summary>

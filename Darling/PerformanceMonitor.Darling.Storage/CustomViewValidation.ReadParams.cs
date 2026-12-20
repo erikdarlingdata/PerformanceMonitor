@@ -87,7 +87,7 @@ public static partial class CustomViewValidation
             ["get_tempdb_trend"] = new ReadPanelParam[] { new("server", false), new("hours", false), new("as_of", false), new("bucket_minutes", false) },
             ["get_top_procedures_by_cpu"] = new ReadPanelParam[] { new("server", false), new("hours", false), new("top", false), new("database_name", false), new("order_by", false), new("as_of", false), new("detail", false), new("tag", false) },
             ["get_top_queries_by_cpu"] = new ReadPanelParam[] { new("server", false), new("hours", false), new("top", false), new("database_name", false), new("parallel_only", false), new("min_dop", false), new("order_by", false), new("as_of", false), new("detail", false), new("tag", false) },
-            ["get_pg_top_queries"] = new ReadPanelParam[] { new("server", false), new("hours", false), new("limit", false), new("full_text", false), new("as_of", false), new("group_by", false) },
+            ["get_pg_top_queries"] = new ReadPanelParam[] { new("server", false), new("hours", false), new("limit", false), new("full_text", false), new("as_of", false), new("group_by", false), new("window_start", false), new("window_end", false) },
             ["get_pg_plans"] = new ReadPanelParam[] { new("server", false), new("hours", false), new("limit", false), new("query_id", false), new("full_text", false), new("as_of", false) },
             ["get_pg_plan_capture_readiness"] = new ReadPanelParam[] { new("server", false), new("hours", false), new("limit", false), new("as_of", false) },
             ["get_pg_logging_audit"] = new ReadPanelParam[] { new("server", false) },
