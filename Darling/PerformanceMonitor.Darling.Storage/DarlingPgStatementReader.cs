@@ -211,7 +211,7 @@ public static class DarlingPgStatementReader
     /// <para>$1 server_id, $2/$3 window (naive UTC), $4 row cap — a PARAMETER, bound to the caller's limit by
     /// the page read and to <see cref="PgTopQueriesGridRowCap"/> by the unpaged one.</para>
     /// </summary>
-    public static readonly string PgTopQueriesSql = $"""
+    private static string BuildPgTopQueriesSql(string topCte) => $"""
         /* #10418: rank first. The rank reads only the stored delta_total_exec_time_ms, which needs no LAG, so the group pass and the cap run
            over six narrow columns of the window's rows, and the keys that survive the cap (top, one row per kept key, with the window total
            over every kept key before the cap) are all the seed, the seven LAG differences and the database-name aggregate below ever read.
@@ -240,14 +240,7 @@ public static class DarlingPgStatementReader
             HAVING SUM(differenced.delta_total_exec_time_ms) > 0
             AND   ($5 OR NOT {IsServiceStatementSql})
         ),
-        top AS (
-            SELECT queryid, database_id, CAST(SUM(total_ms) OVER () AS bigint) AS window_total_exec_time_ms,
-                   /* #12244: like the window total, a window aggregate over every key grp kept (rows after the window start, sampler sleep out, execution time above zero, service statements only when $5), taken before the cap, so a writer that is not on the page still counts. */
-                   bool_or(reports_wal) OVER () AS window_reports_wal
-            FROM grp
-            ORDER BY total_ms DESC
-            LIMIT $4
-        ),
+        {topCte}
         /* #12244: the one-row flag WalBytesWindowSql reads. False when no statement of the window carries a WAL figure above zero, which is how a server that accounts none (Aurora) reads. */
         wal_signal AS (
             SELECT coalesce(bool_or(window_reports_wal), false) AS window_reports_wal
@@ -506,6 +499,41 @@ public static class DarlingPgStatementReader
         """;
 
     /// <summary>
+    /// The top-queries read as it has always run: the window's first <c>$4</c> keys by execution time. $1 server_id, $2/$3 window,
+    /// $4 row cap, $5 whether the service's own statements stay in.
+    /// </summary>
+    public static readonly string PgTopQueriesSql = BuildPgTopQueriesSql("""
+        top AS (
+            SELECT queryid, database_id, CAST(SUM(total_ms) OVER () AS bigint) AS window_total_exec_time_ms,
+                   /* #12244: like the window total, a window aggregate over every key grp kept (rows after the window start, sampler sleep out, execution time above zero, service statements only when $5), taken before the cap, so a writer that is not on the page still counts. */
+                   bool_or(reports_wal) OVER () AS window_reports_wal
+            FROM grp
+            ORDER BY total_ms DESC
+            LIMIT $4
+        ),
+        """);
+
+    /// <summary>
+    /// #12273: the same read pinned to one queryid in <c>$6</c> (every database that ran it), for the single-query page. The pin sits
+    /// AFTER the window aggregates and BEFORE the cap, so the id is returned even when it ranks below <c>$4</c>, and
+    /// <c>window_total_exec_time_ms</c> and the WAL flag stay the whole window's, the same denominator the unpinned page uses.
+    /// Its own statement so the unpinned read keeps its plan. The service-statement filter in <c>$5</c> still applies, so a caller
+    /// that wants a service statement's own id passes true.
+    /// </summary>
+    public static readonly string PgTopQueriesPinnedSql = BuildPgTopQueriesSql("""
+        top AS (
+            SELECT queryid, database_id, window_total_exec_time_ms, window_reports_wal
+            FROM (SELECT queryid, database_id, total_ms,
+                         CAST(SUM(total_ms) OVER () AS bigint) AS window_total_exec_time_ms,
+                         bool_or(reports_wal) OVER () AS window_reports_wal
+                  FROM grp) AS windowed
+            WHERE queryid = $6
+            ORDER BY total_ms DESC
+            LIMIT $4
+        ),
+        """);
+
+    /// <summary>
     /// The unpaged read the WPF Viewer's grid calls: the same statement at the cap it always carried. Kept
     /// with its signature so the Viewer keeps compiling and keeps reading exactly what it read; the window
     /// total the statement now also returns is dropped here because the grid has no column for it.
@@ -528,14 +556,24 @@ public static class DarlingPgStatementReader
     /// The paged read with the service's own statements (#7567) optionally left out BEFORE the cap, so they cannot take a
     /// slot of the <paramref name="limit"/>. Change Watch passes <c>false</c>.
     /// </summary>
+    public static Task<PgTopQueriesPage> GetPgTopQueriesPageAsync(
+        NpgsqlDataSource postgres, int serverId, DateTime startUtc, DateTime endUtc, int limit,
+        bool includeServiceStatements, CancellationToken cancellationToken = default) =>
+        GetPgTopQueriesPageAsync(postgres, serverId, startUtc, endUtc, limit, includeServiceStatements, queryId: null, cancellationToken);
+
+    /// <summary>
+    /// #12273: the paged read pinned to <paramref name="queryId"/> (null reads exactly what the overload above reads). A pinned read
+    /// returns that id, one row per database that ran it, even when it ranks below <paramref name="limit"/>, and the page total stays
+    /// the whole window's.
+    /// </summary>
     public static async Task<PgTopQueriesPage> GetPgTopQueriesPageAsync(
         NpgsqlDataSource postgres, int serverId, DateTime startUtc, DateTime endUtc, int limit,
-        bool includeServiceStatements, CancellationToken cancellationToken = default)
+        bool includeServiceStatements, long? queryId, CancellationToken cancellationToken)
     {
         var rows = new List<PgStatementRow>();
         long windowTotalExecTimeMs = 0;
         var windowReportsWal = true;
-        await using var command = postgres.CreateCommand(PgTopQueriesSql);
+        await using var command = postgres.CreateCommand(queryId is null ? PgTopQueriesSql : PgTopQueriesPinnedSql);
         command.CommandTimeout = StorageCommandDeadlines.McpReadSeconds;
         command.Parameters.AddWithValue(serverId);
         /* Kind-Unspecified at the BIND, per the store's naive-UTC discipline: a Kind=Utc DateTime makes
@@ -547,6 +585,8 @@ public static class DarlingPgStatementReader
         command.Parameters.AddWithValue(DateTime.SpecifyKind(endUtc, DateTimeKind.Unspecified));
         command.Parameters.AddWithValue(limit);
         command.Parameters.AddWithValue(includeServiceStatements);
+        if (queryId is not null)
+            command.Parameters.AddWithValue(queryId.Value);
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         while (await reader.ReadAsync(cancellationToken))
         {
