@@ -897,7 +897,7 @@ public static class DarlingPgTrendReader
             FROM pg_statement_stats
             WHERE server_id = $1
             AND   queryid = $2
-            AND   collection_time >= $3 - {DarlingPgStatementReader.SeedLookbackSql}
+            AND   collection_time >= CAST($3 AS timestamp) - {DarlingPgStatementReader.SeedLookbackSql}
             AND   collection_time <= $4
             WINDOW w AS (PARTITION BY database_id, user_id, toplevel ORDER BY collection_time)
         ),
