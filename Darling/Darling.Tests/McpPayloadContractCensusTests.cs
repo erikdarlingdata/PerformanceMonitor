@@ -1575,6 +1575,8 @@ public sealed class McpPayloadContractCensusTests
     [
         ("precondition_held_truncated", ["DarlingMcpCollectorReadinessTools.cs"],
             "#9880: get_collector_readiness's precondition_held groups (one per collector and status) are kept whole and cut from the end of their order only when the per-server summaries and the groups are over the response budget with a single waiting row, observed off the serialized answer, beside the waiting rows' own truncated and budget_truncated — two bounds in one payload, the second spelled <bound>_truncated; budget_note says how many groups were left off"),
+        ("predicates_truncated", ["DarlingMcpPgIndexCandidateTools.cs"],
+            "#12277: get_pg_index_candidates reads at most MaxPredicates (5000) pg_qualstats predicate rows, busiest by rows filtered, and fetches one more to see the cut, so the cut is exact. The summary carries it, beside the candidate list's own truncated, so the key is spelled <bound>_truncated; the qualstats source repeats it as truncated and cap"),
         ("indexes_truncated", ["DarlingMcpStoreTableHealthTools.cs"],
             "#8787: get_store_table_health's indexes section is capped at top, beside the tables section's own truncated — two bounds in one payload, the second spelled <bound>_truncated"),
         ("partition_index_coverage_truncated", ["DarlingMcpStoreTableHealthTools.cs"],
