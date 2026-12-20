@@ -88,7 +88,8 @@ public static class DarlingPgWaitSamplingReader
 
        The profile is cumulative and the read differences each series against the value it held at K1, the server's first collection in the window
        (first_at, found over ALL its rows, never over the rows a caller filters to). key_count is the keys K1 holds and sampler_capture is true when
-       any of them came from the service sampler (sampled_ms is not NULL).
+       any of them came from the service sampler (sampled_ms is not NULL). One left join reads K1's rows once for both, and a window with no row
+       still yields one row: first_at NULL, key_count 0, sampler_capture false.
 
        An extension-arm K1 holds every key the profile had, up to 500, so a series with no row at K1 was not in the profile then, whatever rows it has
        before K1: it is differenced from 0 under 500 keys and from its first row after K1 at 500 (the cap may have cut it). A sampler K1 holds a series
@@ -97,8 +98,8 @@ public static class DarlingPgWaitSamplingReader
     public const string FirstSnapshotCte = """
         first_snapshot AS (
             SELECT s.first_at,
-                   (SELECT count(*) FROM pg_wait_sampling AS k WHERE k.server_id = $1 AND k.collection_time = s.first_at) AS key_count,
-                   (SELECT count(*) FROM pg_wait_sampling AS k WHERE k.server_id = $1 AND k.collection_time = s.first_at AND k.sampled_ms IS NOT NULL) > 0 AS sampler_capture
+                   count(k.collection_time) AS key_count,
+                   count(k.sampled_ms) > 0 AS sampler_capture
             FROM (
                 SELECT min(collection_time) AS first_at
                 FROM pg_wait_sampling
@@ -106,6 +107,10 @@ public static class DarlingPgWaitSamplingReader
                 AND   collection_time >= $2
                 AND   collection_time <= $3
             ) AS s
+            LEFT JOIN pg_wait_sampling AS k
+                ON  k.server_id = $1
+                AND k.collection_time = s.first_at
+            GROUP BY s.first_at
         )
         """;
 
