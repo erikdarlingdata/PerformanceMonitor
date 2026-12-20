@@ -55,7 +55,7 @@ CROSS JOIN LATERAL
     /* $1 server ids, $2 the freshness cutoff. */
     private const string FleetSummaryPgCpuSql = @"
 SELECT DISTINCT ON (server_id) server_id, cpu_percent, acu_utilization_percent, max_configured_acu,
-       " + DarlingPgCpuUtilizationReader.HasCapacityHistoryColumnSql + @"
+       " + DarlingPgCpuUtilizationReader.HasCapacityHistoryColumn + @"
 FROM pg_cpu_utilization c
 WHERE server_id = ANY($1)
 AND   collection_time >= $2

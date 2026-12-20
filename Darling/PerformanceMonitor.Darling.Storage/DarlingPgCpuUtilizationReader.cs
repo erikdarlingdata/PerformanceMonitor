@@ -125,7 +125,7 @@ public static class DarlingPgCpuUtilizationReader
     /// instance CPU only when this is false, so a Serverless v2 target the Aurora probe missed is not banded as plain RDS.
     /// The outer table must be aliased <c>c</c>.
     /// </summary>
-    public const string HasCapacityHistoryColumnSql = """
+    public const string HasCapacityHistoryColumn = """
         EXISTS (SELECT 1
                 FROM pg_cpu_utilization h
                 WHERE h.server_id = c.server_id

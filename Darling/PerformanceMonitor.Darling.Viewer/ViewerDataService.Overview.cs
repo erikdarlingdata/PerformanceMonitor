@@ -84,7 +84,7 @@ LIMIT 1";
 SELECT cpu_percent,
        acu_utilization_percent,
        max_configured_acu,
-       " + DarlingPgCpuUtilizationReader.HasCapacityHistoryColumnSql + @"
+       " + DarlingPgCpuUtilizationReader.HasCapacityHistoryColumn + @"
 FROM pg_cpu_utilization c
 WHERE server_id = $1
 AND   collection_time >= $2

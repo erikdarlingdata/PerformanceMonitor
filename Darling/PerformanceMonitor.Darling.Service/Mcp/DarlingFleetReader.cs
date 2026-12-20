@@ -250,7 +250,7 @@ SELECT DISTINCT ON (server_id)
     cpu_percent,
     acu_utilization_percent,
     max_configured_acu,
-    " + DarlingPgCpuUtilizationReader.HasCapacityHistoryColumnSql + @"
+    " + DarlingPgCpuUtilizationReader.HasCapacityHistoryColumn + @"
 FROM pg_cpu_utilization c
 WHERE collection_time >= $1
 AND   sample_time >= $1
