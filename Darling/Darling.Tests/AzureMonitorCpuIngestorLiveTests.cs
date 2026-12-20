@@ -26,6 +26,7 @@ namespace Darling.Tests;
 /// The target's host comes from <c>DARLING_TEST_PG_MANAGED_TARGET</c>. The rows land in a throwaway store (<c>DARLING_TEST_PG</c>, through
 /// <c>ScratchPostgres</c>). Skips when a variable is not set, so no CI leg runs it.
 /// </summary>
+// #1776 own-store: each test mints its store through ScratchPostgres.
 // The read judges the subscription allow list, a process-wide static the fake-credential ingestor tests also set (#5602).
 [Collection("timing")]
 public sealed class AzureMonitorCpuIngestorLiveTests : IDisposable
@@ -107,7 +108,8 @@ public sealed class AzureMonitorCpuIngestorLiveTests : IDisposable
 
         // Azure Monitor shows a new server's first one-minute points a few minutes after the server is ready, and a role assignment
         // takes a few minutes to be honoured (a 403 until then). Both are Azure's latency, so the read repeats once a minute
-        // until a minute is stored, and fails with the last answer when none lands within the window.
+        // until a minute is stored, and fails with the last answer when none lands within the window. TestWait.UntilAsync polls in
+        // milliseconds, which would call Azure Resource Manager hundreds of times a minute, so the cadence is the metric's own.
         var deadline = DateTime.UtcNow.AddMinutes(15);
         var written = 0;
         string? lastRefusal = null;
