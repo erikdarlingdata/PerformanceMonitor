@@ -870,7 +870,8 @@ public class PostgresFaultOutcomeTests
             Pg("P0002", "no data found"), collector, isAurora: isAurora);
 
         Assert.Equal("ERROR", status);
-        Assert.Equal("no data found", explanation);
+        Assert.Contains("no data found", explanation, StringComparison.Ordinal);
+        Assert.DoesNotContain("shared_preload_libraries", explanation, StringComparison.Ordinal);
     }
 
     /// <summary>
