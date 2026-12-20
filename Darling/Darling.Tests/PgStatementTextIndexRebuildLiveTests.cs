@@ -21,7 +21,7 @@ namespace Darling.Tests;
 /// #12193: the one-time rebuild of the stored statement text table's indexes. The three target indexes (the primary key and the two over last_seen) are
 /// bloated the way the stamp bloats them (rows inserted, most of them deleted, vacuumed), and a run rebuilds them only when every enabled server has its
 /// stamp key and no done marker exists, then writes the marker. The class also covers an invalid index copy that stays on the table (no marker, a retry,
-/// then a finish once the lock is gone) and a store with no server row at all (#12208).
+/// then a finish once the lock is gone) and a store with no server row at all.
 /// </summary>
 /* #1776 own-store: deliberately NOT [Collection("live-postgres")]. It reaches DARLING_TEST_PG only to create and drop its own database. */
 public sealed class PgStatementTextIndexRebuildLiveTests

@@ -88,8 +88,9 @@ public static class PgStatementTextIndexRebuild
     public readonly record struct Result(Outcome Outcome, StoreIndexRebuild.Result Rebuild);
 
     /// <summary>
-    /// The step row a run records (#12208). A retry records at least one failed build, so its outcome reads failed with the leftover detail: the pass did
-    /// not finish and no marker is written. A finished run and a run whose rebuild failed record what the rebuild counted, and a run with nothing to do is skipped.
+    /// The step row a run records (#12208). A retry records a failed count of at least 1, so its outcome reads failed: the pass did not finish and no marker
+    /// is written. A retry over a leftover copy counts 1 with the leftover detail, and a retry after a failed rebuild keeps the rebuild's own count and detail.
+    /// A finished run records what the rebuild counted, and a run with nothing to do is skipped.
     /// </summary>
     public static StorePassSteps.StepCounts StepCountsFor(Result result) => result.Outcome switch
     {
