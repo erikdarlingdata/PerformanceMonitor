@@ -194,6 +194,9 @@ public sealed class DarlingPgReadSqlParsesLiveTests
         "DarlingPgWaitSamplingReader.FirstSnapshotKeyCap",
         "DarlingPgWaitSamplingReader.PrevCountSql",
         "DarlingPgWaitSamplingReader.StartingReading",
+        /* #12291: the kernel read's newest, oldest, paired and differenced CTEs, one WITH list that ends before its next CTE, spliced into PgKernelStatsSql,
+           PgKernelStatsPinnedSql and PgKernelStatsSummarySql, all in the parse-checked population. Not a statement alone, verified where it is spliced. */
+        "DarlingPgKernelStatsReader.DifferencedCtes",
     };
 
     private static string? ConnectionString => Environment.GetEnvironmentVariable("DARLING_TEST_PG");

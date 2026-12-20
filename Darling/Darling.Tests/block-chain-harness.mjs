@@ -160,6 +160,19 @@ try {
       out.lockText = all.filter((n) => n.tag === "dd" && n.textContent === "not captured").length;
       out.noCaptureCellText = pgBlockingTreeCell("srv", { root_pid: 100 }, "get_pg_blocking_tree").textContent;
     },
+    /* #12309: two Blocking Chains rows of one capture (two roots) open and close on their own. */
+    pgtwo: async () => {
+      reply = () => ({ status: 200, body: pgAnswer() });
+      const at = "2026-01-01T12:00:00.0000000Z";
+      const a = pgBlockingTreeCell("srv", { captured_at: at, root_pid: 100 }, "get_pg_blocking_tree");
+      const b = pgBlockingTreeCell("srv", { captured_at: at, root_pid: 200 }, "get_pg_blocking_tree");
+      button(a).fire("click"); await tick();
+      out.afterOpenA = [button(a).textContent, button(b).textContent, shape(a).length, shape(b).length];
+      button(b).fire("click"); await tick();
+      out.afterOpenB = [button(a).textContent, button(b).textContent, shape(a).length, shape(b).length];
+      button(b).fire("click"); await tick();
+      out.afterCloseB = [button(a).textContent, button(b).textContent, shape(a).length, shape(b).length];
+    },
     pgunavailable: async () => {
       reply = () => ({ status: 200, body: { status: "unavailable", message: "The blocking collector has no run within five minutes before that time.", captured_at: null, truncated: false, roots: [] } });
       const cell = pgBlockingTreeCell("srv", { captured_at: "2026-01-01T12:00:00.0000000Z" }, "get_pg_blocking_tree");

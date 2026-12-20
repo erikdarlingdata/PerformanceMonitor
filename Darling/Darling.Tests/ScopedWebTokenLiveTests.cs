@@ -37,6 +37,7 @@ public sealed class ScopedWebTokenLiveTests
     /// 200 against the seeded row. A read that starts answering 400 or 404 for another reason fails the census instead of passing it.</summary>
     private static readonly IReadOnlyDictionary<string, string> AnswersWithoutARow = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
     {
+        ["/api/read/get_pg_query_detail"] = "requires queryid",
         ["/api/read/get_plan_xml"] = "requires plan_handle or query_hash",
         ["/api/read/get_query_store_plan_xml"] = "requires plan_id",
         ["/api/read/get_blocking_plan_xml"] = "requires a blocked-process report id",
@@ -462,6 +463,15 @@ public sealed class ScopedWebTokenLiveTests
         var (diskUsageDenied, _) = await Send(server, HttpMethods.Get,
             "/api/read/get_pg_disk_usage?server=operations-server", financeCookie);
         Assert.Equal(StatusCodes.Status403Forbidden, diskUsageDenied.Response.StatusCode);
+        /* #12273: the single-query read names a server and a queryid. A tag-scoped seat reads its own server's id and is refused another server's. */
+        var (queryDetail, queryDetailBody) = await Send(server, HttpMethods.Get,
+            "/api/read/get_pg_query_detail?server=finance-server&queryid=-4611686018427387905", financeCookie);
+        Assert.True(queryDetail.Response.StatusCode == StatusCodes.Status200OK, "get_pg_query_detail answered " + queryDetail.Response.StatusCode + ": " + queryDetailBody);
+        Assert.DoesNotContain("operations-server", queryDetailBody, StringComparison.Ordinal);
+        var (queryDetailDenied, queryDetailDeniedBody) = await Send(server, HttpMethods.Get,
+            "/api/read/get_pg_query_detail?server=operations-server&queryid=-4611686018427387905", financeCookie);
+        Assert.Equal(StatusCodes.Status403Forbidden, queryDetailDenied.Response.StatusCode);
+        Assert.DoesNotContain("operations-server", queryDetailDeniedBody, StringComparison.Ordinal);
 
         foreach (var read in new[] { "get_top_queries_by_cpu", "get_blocking", "get_deadlocks" })
         {

@@ -76,6 +76,7 @@ public static partial class DarlingWebEndpoints
         "/api/read/get_top_procedures_by_cpu",
         "/api/read/get_top_queries_by_cpu",
         "/api/read/get_pg_top_queries",
+        "/api/read/get_pg_query_detail",
         "/api/read/get_pg_plans",
         "/api/read/get_pg_plan_capture_readiness",
         "/api/read/get_pg_logging_audit",

@@ -38,6 +38,10 @@ public sealed class PgBlockingTreeWebReadLiveTests
     private const int QuietServerId = 53;
     private const string QuietServer = "pgtree-quiet";
     private const string NeverRanServer = "pgtree-never-ran";
+    private const int PurgedServerId = 55;
+    private const string PurgedServer = "pgtree-purged";
+    private const int ClearedServerId = 56;
+    private const string ClearedServer = "pgtree-cleared";
 
     /// <summary>A 17-digit backend id: odd, past 2^53, so a JSON number would round it onto a neighbouring backend (#2548).</summary>
     private const long RootBackendId = 17_000_000_000_000_001L;
@@ -169,6 +173,28 @@ public sealed class PgBlockingTreeWebReadLiveTests
     }
 
     [Fact]
+    public async Task ARunWhoseRowsArePurged_IsUnavailable_AndALaterEmptyRunBeatsAnOlderCapture()
+    {
+        await RunAsync(async (server, cookie, capturedAt) =>
+        {
+            /* The run stored rows but its edges are gone: never an all-clear (#12309). */
+            var purged = await ReadAsync(server, cookie, PurgedServer, capturedAt.AddMinutes(1));
+            Assert.Equal("unavailable", purged.GetProperty("status").GetString());
+            Assert.Contains("no longer stored", purged.GetProperty("message").GetString());
+            Assert.Equal(0, purged.GetProperty("roots").GetArrayLength());
+
+            /* A capture, then a later run that stored nothing: blocking had cleared by then. */
+            var cleared = await ReadAsync(server, cookie, ClearedServer, capturedAt.AddMinutes(2));
+            Assert.Equal("empty", cleared.GetProperty("status").GetString());
+            Assert.Equal(0, cleared.GetProperty("roots").GetArrayLength());
+
+            /* Read at a time before that later run, the older capture still answers. */
+            var before = await ReadAsync(server, cookie, ClearedServer, capturedAt.AddSeconds(30));
+            Assert.Equal("tree", before.GetProperty("status").GetString());
+        });
+    }
+
+    [Fact]
     public async Task AScopedSeat_ReadsItsOwnServersTree_AndIsRefusedAnothers()
     {
         await RunAsync(async (server, cookie, capturedAt) =>
@@ -218,6 +244,8 @@ public sealed class PgBlockingTreeWebReadLiveTests
         await DarlingMcpTestData.RegisterServerAsync(connection, OtherServerId, OtherServer, ct);
         await DarlingMcpTestData.RegisterServerAsync(connection, QuietServerId, QuietServer, ct);
         await DarlingMcpTestData.RegisterServerAsync(connection, 54, NeverRanServer, ct);
+        await DarlingMcpTestData.RegisterServerAsync(connection, PurgedServerId, PurgedServer, ct);
+        await DarlingMcpTestData.RegisterServerAsync(connection, ClearedServerId, ClearedServer, ct);
 
         var capturedAt = DarlingMcpTestData.Naive(DarlingMcpTestData.TruncateToSeconds(DateTime.UtcNow).AddMinutes(-20));
 
@@ -241,6 +269,12 @@ public sealed class PgBlockingTreeWebReadLiveTests
         await SeedRunAsync(connection, ct, TreeServerId, TreeServer, capturedAt.AddSeconds(5), pairs.Length);
         await SeedRunAsync(connection, ct, OtherServerId, OtherServer, capturedAt.AddSeconds(5), 4);
         await SeedRunAsync(connection, ct, QuietServerId, QuietServer, capturedAt.AddSeconds(5), 0);
+
+        /* A run that stored rows whose edges are gone (a purge), and a capture followed a minute later by a run that stored nothing. */
+        await SeedRunAsync(connection, ct, PurgedServerId, PurgedServer, capturedAt.AddSeconds(5), 3);
+        await SeedEdgeAsync(connection, ct, ClearedServerId, ClearedServer, capturedAt, 701, 700);
+        await SeedRunAsync(connection, ct, ClearedServerId, ClearedServer, capturedAt.AddSeconds(5), 1);
+        await SeedRunAsync(connection, ct, ClearedServerId, ClearedServer, capturedAt.AddSeconds(65), 0);
 
         async Task<int> AddTag(string name, int serverId)
         {
