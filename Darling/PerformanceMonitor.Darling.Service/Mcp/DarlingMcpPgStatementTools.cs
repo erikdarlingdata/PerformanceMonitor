@@ -577,6 +577,15 @@ public sealed class DarlingMcpPgStatementTools
     internal static async Task<(string Status, string Message)?> QueryDetailGateAsync(
         NpgsqlDataSource postgres, int serverId, string serverName, string collector, DateTime start, DateTime end, int hoursBack, CancellationToken cancellationToken)
     {
+        /* #12291: the findings part asks whether an analysis pass finished in the window. The pass writes its own log row, never SUCCESS (AnalysisPassRow),
+           so the run-facts read below would always say unavailable. */
+        if (collector == PgQueryDetailRead.AnalysisPassCollector)
+        {
+            return await AnalysisPassRanAsync(postgres, serverId, start, end, cancellationToken)
+                ? null
+                : (PgQueryDetailStatus.Unavailable, $"No analysis pass finished on {serverName} in this window, so there is nothing to say about this statement's findings from one.");
+        }
+
         if (await DarlingEngineCapability.NotCollectedMessageAsync(postgres, serverId, serverName, collector, cancellationToken) is { } engine)
         {
             return (PgQueryDetailStatus.NotCollected, engine);
@@ -593,6 +602,30 @@ public sealed class DarlingMcpPgStatementTools
             : (PgQueryDetailStatus.Unavailable, $"The {collector} collector recorded no successful run on {serverName} in this window, so there is nothing to say about this statement from it.");
     }
 
+    /// <summary>#12291: a scheduled analysis pass finished (ANALYZED, which includes one that found too little data to analyze) for the server inside the window.</summary>
+    internal const string AnalysisPassRanInWindowSql = """
+        SELECT EXISTS (
+            SELECT 1
+            FROM v_collection_log
+            WHERE server_id = $1
+            AND   collector_name = $2
+            AND   status = $3
+            AND   collection_time > $4
+            AND   collection_time <= $5)
+        """;
+
+    private static async Task<bool> AnalysisPassRanAsync(NpgsqlDataSource postgres, int serverId, DateTime start, DateTime end, CancellationToken cancellationToken)
+    {
+        await using var command = postgres.CreateCommand(AnalysisPassRanInWindowSql);
+        command.CommandTimeout = McpCommandDeadlines.ReadSeconds;
+        DarlingMcpReadParameters.AddInt(command, serverId);
+        command.Parameters.AddWithValue(AnalysisPassRow.CollectorName);
+        command.Parameters.AddWithValue(AnalysisPassRow.Analyzed);
+        DarlingMcpReadParameters.AddTimestamp(command, start);
+        DarlingMcpReadParameters.AddTimestamp(command, end);
+        return await command.ExecuteScalarAsync(cancellationToken) is true;
+    }
+
     private static double? Finite(double? value, int digits = 3) =>
         value is { } v && double.IsFinite(v) ? Math.Round(v, digits) : null;
 
@@ -601,8 +634,10 @@ public sealed class DarlingMcpPgStatementTools
     {
         var notice = windowNotice ?? McpWindowNotice.Unavailable;
         var rows = d.Databases;
-        var totalCalls = rows.Sum(r => r.Calls);
-        var totalMs = rows.Sum(r => r.TotalExecTimeMs);
+        /* #12291: the totals are the read's, over every database, not a sum of the listed (capped) rows. */
+        var t = d.Totals ?? new PgQueryDetailTotals(0, 0, 0, 0, 0, 0, 0, null);
+        var totalCalls = t.Calls;
+        var totalMs = t.TotalExecTimeMs;
 
         /* The duration and the resource buckets share one bucket grid; a bucket either read lacks still shows the other's figures. */
         var resourceAt = d.Series.Value.Resources.ToDictionary(r => r.BucketStartUtc);
@@ -639,6 +674,9 @@ public sealed class DarlingMcpPgStatementTools
             query_text = d.QueryText,
             statement_fingerprint = d.StatementFingerprint,
             service_statement = d.ServiceStatement,
+            databases_returned = rows.Count,
+            databases_total = d.DatabasesTotal,
+            truncated = d.DatabasesTruncated,
             databases = rows.Select(r => new
             {
                 database = r.DatabaseName ?? $"database {r.DatabaseId}",
@@ -654,12 +692,12 @@ public sealed class DarlingMcpPgStatementTools
                 calls = totalCalls,
                 total_exec_time_ms = totalMs,
                 mean_exec_time_ms = totalCalls > 0 ? Finite((double)totalMs / totalCalls) : null,
-                rows_returned = rows.Sum(r => r.RowsReturned),
-                shared_blks_hit = rows.Sum(r => r.SharedBlocksHit),
-                shared_blks_read = rows.Sum(r => r.SharedBlocksRead),
-                temp_blks_read = rows.Sum(r => r.TempBlocksRead),
-                temp_blks_written = rows.Sum(r => r.TempBlocksWritten),
-                wal_bytes = rows.Any(r => r.WalBytes is not null) ? rows.Sum(r => r.WalBytes ?? 0) : (long?)null,
+                rows_returned = t.RowsReturned,
+                shared_blks_hit = t.SharedBlocksHit,
+                shared_blks_read = t.SharedBlocksRead,
+                temp_blks_read = t.TempBlocksRead,
+                temp_blks_written = t.TempBlocksWritten,
+                wal_bytes = t.WalBytes,
                 pct_of_window_time = d.WindowTotalExecTimeMs > 0 ? Finite((double)totalMs / d.WindowTotalExecTimeMs * 100, 2) : null,
             },
             series_status = d.Series.Status,
@@ -696,6 +734,7 @@ public sealed class DarlingMcpPgStatementTools
                 system_ms = Finite(kcache?.SystemMs),
                 read_bytes = kcache?.ReadBytes,
                 write_bytes = kcache?.WriteBytes,
+                databases = kcache?.Databases,
             },
             plans = new
             {
@@ -735,6 +774,9 @@ public sealed class DarlingMcpPgStatementTools
             {
                 status = d.Predicates.Status,
                 message = d.Predicates.Message,
+                rows_returned = d.Predicates.Value.Count,
+                rows_total = d.PredicatesTotal,
+                truncated = d.PredicatesTruncated,
                 rows = d.Predicates.Value.Select(p => new
                 {
                     database = p.DatabaseName,

@@ -802,23 +802,32 @@ ORDER BY local_bucket, story_path_hash";
     /// </summary>
     public async Task<List<AnalysisFinding>> GetLatestFindingsAsync(int serverId)
     {
-        var findings = new List<AnalysisFinding>();
-
         try
         {
-            await using var connection = await _postgres.OpenConnectionAsync(StoreSessionNames.AnalysisFindings, CancellationToken.None);
-            using var command = new NpgsqlCommand(GetLatestFindingsSql, connection) { CommandTimeout = DarlingAnalysisService.AnalysisCommandTimeoutSeconds };
-            command.Parameters.AddWithValue(serverId);
-
-            using var reader = await command.ExecuteReaderAsync();
-            while (await reader.ReadAsync())
-            {
-                findings.Add(ReadFinding(reader));
-            }
+            return await ReadLatestFindingsAsync(serverId, CancellationToken.None);
         }
         catch (Exception ex)
         {
             _logger?.LogError("[PgFindingStore] GetLatestFindingsAsync failed: {Message}", ex.Message);
+            return [];
+        }
+    }
+
+    /// <summary>
+    /// #12291: <see cref="GetLatestFindingsAsync"/> without the swallow, and with a token. A failure throws, so a caller that must tell an
+    /// unreadable store from a pass that raised nothing (the single-query read) does not take an empty list for an all-clear.
+    /// </summary>
+    public async Task<List<AnalysisFinding>> ReadLatestFindingsAsync(int serverId, CancellationToken cancellationToken)
+    {
+        var findings = new List<AnalysisFinding>();
+        await using var connection = await _postgres.OpenConnectionAsync(StoreSessionNames.AnalysisFindings, cancellationToken);
+        using var command = new NpgsqlCommand(GetLatestFindingsSql, connection) { CommandTimeout = DarlingAnalysisService.AnalysisCommandTimeoutSeconds };
+        command.Parameters.AddWithValue(serverId);
+
+        using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            findings.Add(ReadFinding(reader));
         }
 
         return findings;
