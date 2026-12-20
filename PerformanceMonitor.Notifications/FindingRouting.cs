@@ -222,8 +222,9 @@ public static class FindingRouting
             return new FindingRouteDecision(FindingRoute.Page,
                 "detector-measured: the same-statement pileup is a directly observed convoy against its own baseline: 1.0 by construction, not a lone fact.");
 
-        if (IsPageBlockingChecksumFailure(rootFactKey, severity))
-            return new FindingRouteDecision(FindingRoute.Page, ChecksumFailureReason);
+        if (IsPageBlockingCorruption(rootFactKey, severity))
+            return new FindingRouteDecision(FindingRoute.Page,
+                string.Equals(rootFactKey, PgTargetFactKeys.ChecksumFailures, StringComparison.Ordinal) ? ChecksumFailureReason : CorruptionLogReason);
 
         if (recurringWeeks is { } weeks)
             return HeldBy(uncorroboratedRoute, RecurringReason(weeks));
@@ -274,7 +275,7 @@ public static class FindingRouting
     {
         if (string.Equals(rootFactKey, StoryConfidence.AbsolutionRootKey, StringComparison.Ordinal)
             || string.Equals(rootFactKey, StoryConfidence.PileupRootKey, StringComparison.Ordinal)
-            || IsPageBlockingChecksumFailure(rootFactKey, severity)
+            || IsPageBlockingCorruption(rootFactKey, severity)
             || recurringWeeks is not null
             || factCount >= 2)
         {
@@ -310,14 +311,18 @@ public static class FindingRouting
     private const string ChecksumFailureReason =
         "checksum: a monitored PostgreSQL server reported data page checksum failures, so its storage returned a damaged page. A lone fact here is silent corruption, not noise.";
 
+    private const string CorruptionLogReason =
+        "corruption log: a monitored PostgreSQL server logged damaged page or invalid block errors, the same signal as a checksum failure. A lone fact here is silent corruption, not noise.";
+
     /// <summary>
-    /// #12203: the PostgreSQL checksum-failure fact pages on its own. A failed checksum means the storage returned a damaged page, and nothing else
-    /// would corroborate it, so waiting for the digest leaves corruption unreported. Gated on the score so only a fact that scored
-    /// <see cref="PgTargetScorer.ChecksumFailuresBand"/> pages, which is any failure the counter recorded.
+    /// #12203: the PostgreSQL checksum-failure fact and the corruption-log fact page on their own. A failed checksum or a damaged page in the server
+    /// log means the storage returned a bad page, and nothing else would corroborate it, so waiting for the digest leaves corruption unreported.
+    /// Each is gated on the score, so only a fact that scored its band (<see cref="PgTargetScorer.ChecksumFailuresBand"/>,
+    /// <see cref="PgTargetScorer.CorruptionLogEventsBand"/>) pages, which is any failure or logged error the read recorded.
     /// </summary>
-    private static bool IsPageBlockingChecksumFailure(string? rootFactKey, double severity)
-        => string.Equals(rootFactKey, PgTargetFactKeys.ChecksumFailures, StringComparison.Ordinal)
-           && severity >= PgTargetScorer.ChecksumFailuresBand;
+    private static bool IsPageBlockingCorruption(string? rootFactKey, double severity)
+        => (string.Equals(rootFactKey, PgTargetFactKeys.ChecksumFailures, StringComparison.Ordinal) && severity >= PgTargetScorer.ChecksumFailuresBand)
+           || (string.Equals(rootFactKey, PgTargetFactKeys.CorruptionLogEvents, StringComparison.Ordinal) && severity >= PgTargetScorer.CorruptionLogEventsBand);
 
     private static bool IsOneFactAtTheBar(double severity, double notifySeverity)
         => severity < notifySeverity + OneFactPageMargin;
