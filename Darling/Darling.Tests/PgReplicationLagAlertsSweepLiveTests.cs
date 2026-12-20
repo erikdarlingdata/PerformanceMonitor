@@ -67,6 +67,17 @@ VALUES ($1, $2, $3, $4, 'replica1', '10.0.0.2', 'streaming', 'async', 0, $5, $5,
             await Sweep();
         }
 
+        /// <summary>One collection of an Aurora target with no standby row on the primary: the collector's clock, one stored CloudWatch lag point (milliseconds), then one sweep (#12303).</summary>
+        public async Task ObserveCloudWatchAsync(DateTime at, string sourceId, string metricName, double milliseconds)
+        {
+            await ClockAsync(at);
+            await DarlingMcpTestData.ExecAsync(Connection, Ct, @"
+INSERT INTO collect.pg_instance_metrics (collection_id, collection_time, server_id, server_name, metric_time, source_id, metric_name, metric_value, unit)
+VALUES ($1, $2, $3, $4, $2, $5, $6, $7, 'milliseconds')",
+                CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(at), ServerId, ServerName, sourceId, metricName, milliseconds);
+            await Sweep();
+        }
+
         public async Task<int> RowsAsync(string metricOrTitle)
         {
             await using var command = Source.CreateCommand("SELECT count(*) FROM config_alert_log WHERE server_id = $1 AND metric_name = $2");
@@ -178,6 +189,49 @@ VALUES ($1, $2, $3, $4, 'replica1', '10.0.0.2', 'streaming', 'async', 0, $5, $5,
             await h.ObserveAsync(now.AddMinutes(-4), 0, 7_200_000);
             await h.ObserveAsync(now.AddMinutes(-3), 0, 7_200_000);
             await h.ObserveAsync(now.AddMinutes(-2), 0, 7_200_000);
+            Assert.Equal(0, await h.RowsAsync(PostgresAlertEvaluator.ReplicationLagMetric));
+        });
+    }
+
+    [Fact]
+    public async Task Lag_AnAuroraWriterWithAClusterMaximumOverThirtySeconds_PagesOnTheThirdCollection_AndHalfASecondPagesNothing()
+    {
+        await RunAsync(async h =>
+        {
+            var now = DarlingMcpTestData.TruncateToSeconds(DateTime.UtcNow);
+            /* The writer target collects only AuroraReplicaLagMaximum (cluster dimension) and has no pg_replication_stats row for a shared-storage reader: no bytes, ever (#12303). */
+            await h.ObserveCloudWatchAsync(now.AddMinutes(-9), "aurora-prod", "AuroraReplicaLagMaximum", 500);
+            await h.ObserveCloudWatchAsync(now.AddMinutes(-8), "aurora-prod", "AuroraReplicaLagMaximum", 500);
+            await h.ObserveCloudWatchAsync(now.AddMinutes(-7), "aurora-prod", "AuroraReplicaLagMaximum", 500);
+            Assert.Equal(0, await h.RowsAsync(PostgresAlertEvaluator.ReplicationLagMetric));
+
+            await h.ObserveCloudWatchAsync(now.AddMinutes(-6), "aurora-prod", "AuroraReplicaLagMaximum", 45_000);
+            await h.ObserveCloudWatchAsync(now.AddMinutes(-5), "aurora-prod", "AuroraReplicaLagMaximum", 45_000);
+            Assert.Equal(0, await h.RowsAsync(PostgresAlertEvaluator.ReplicationLagMetric));
+            await h.ObserveCloudWatchAsync(now.AddMinutes(-4), "aurora-prod", "AuroraReplicaLagMaximum", 45_000);
+            Assert.Equal(1, await h.RowsAsync(PostgresAlertEvaluator.ReplicationLagMetric));
+        });
+    }
+
+    [Fact]
+    public async Task Lag_AnAuroraReaderTarget_PagesOnItsOwnLagWithNoPrimaryBytes_AndAPlainRdsReplicaAgeWithNoBytesPagesNothing()
+    {
+        await RunAsync(async h =>
+        {
+            var now = DarlingMcpTestData.TruncateToSeconds(DateTime.UtcNow);
+            await h.ObserveCloudWatchAsync(now.AddMinutes(-6), "reader-1", "AuroraReplicaLag", 45_000);
+            await h.ObserveCloudWatchAsync(now.AddMinutes(-5), "reader-1", "AuroraReplicaLag", 45_000);
+            await h.ObserveCloudWatchAsync(now.AddMinutes(-4), "reader-1", "AuroraReplicaLag", 45_000);
+            Assert.Equal(1, await h.RowsAsync(PostgresAlertEvaluator.ReplicationLagMetric));
+        });
+
+        await RunAsync(async h =>
+        {
+            var now = DarlingMcpTestData.TruncateToSeconds(DateTime.UtcNow);
+            /* Plain RDS ReplicaLag is a replay age in seconds, which an idle primary grows: 900 s with no bytes behind is still silent. */
+            await h.ObserveCloudWatchAsync(now.AddMinutes(-6), "db-replica-1", "ReplicaLag", 900);
+            await h.ObserveCloudWatchAsync(now.AddMinutes(-5), "db-replica-1", "ReplicaLag", 900);
+            await h.ObserveCloudWatchAsync(now.AddMinutes(-4), "db-replica-1", "ReplicaLag", 900);
             Assert.Equal(0, await h.RowsAsync(PostgresAlertEvaluator.ReplicationLagMetric));
         });
     }

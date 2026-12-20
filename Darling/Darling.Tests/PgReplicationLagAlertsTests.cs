@@ -91,7 +91,38 @@ public sealed class PgReplicationLagAlertsTests
     {
         Assert.Equal(2.8, DarlingPostgresAlertReadAdapter.CloudWatchLagSeconds("AuroraReplicaLag", 2800)!.Value, 6);
         Assert.Equal(3.0, DarlingPostgresAlertReadAdapter.CloudWatchLagSeconds("ReplicaLag", 3)!.Value, 6);
-        Assert.Null(DarlingPostgresAlertReadAdapter.CloudWatchLagSeconds("AuroraReplicaLagMaximum", 5000));
+        /* #12303: the writer target collects only the cluster maximum, in milliseconds. */
+        Assert.Equal(5.0, DarlingPostgresAlertReadAdapter.CloudWatchLagSeconds("AuroraReplicaLagMaximum", 5000)!.Value, 6);
+        Assert.Null(DarlingPostgresAlertReadAdapter.CloudWatchLagSeconds("FreeStorageSpace", 5000));
+    }
+
+    [Fact]
+    public void AnAuroraClusterMaximumOverThirtySeconds_IsWarning_NamingTheCluster_AndHalfASecondIsSilent()
+    {
+        var cluster = new PostgresReplicationLagStandby("aurora-prod", null, 45, PostgresReplicationLagSources.AuroraCluster);
+        var finding = Assert.Single(PostgresAlertEvaluator.EvaluateReplicationLag(Read(cluster)));
+        Assert.Equal(AlertSeverityLevel.Warning, finding.Severity);
+        Assert.Equal("aurora-prod", finding.Subject);
+        Assert.Contains("most-lagged reader of cluster aurora-prod", finding.ShortMessage, System.StringComparison.Ordinal);
+
+        Assert.Empty(PostgresAlertEvaluator.EvaluateReplicationLag(Read(cluster with { Seconds = 0.5 })));
+        Assert.Empty(PostgresAlertEvaluator.EvaluateReplicationLag(Read(cluster with { Seconds = 29.9 })));
+        Assert.Single(PostgresAlertEvaluator.EvaluateReplicationLag(Read(cluster with { Seconds = PostgresAlertEvaluator.AuroraReplicaLagSeconds })));
+    }
+
+    [Fact]
+    public void AnAuroraReaderOverThirtySeconds_IsWarning_WithNoByteFigure()
+    {
+        var reader = new PostgresReplicationLagStandby("reader-1", null, 45, PostgresReplicationLagSources.Aurora);
+        var finding = Assert.Single(PostgresAlertEvaluator.EvaluateReplicationLag(Read(reader)));
+        Assert.Equal("reader-1", finding.Subject);
+        Assert.Contains("Aurora reader reader-1", finding.ShortMessage, System.StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void APlainRdsReplicaAge_WithNoBytes_StaysSilent_WhateverItsAge()
+    {
+        Assert.Empty(PostgresAlertEvaluator.EvaluateReplicationLag(Read(new PostgresReplicationLagStandby("db-replica-1", null, 900, PostgresReplicationLagSources.CloudWatch))));
     }
 
     private static readonly System.DateTime s_first = new(2026, 12, 20, 12, 0, 0, System.DateTimeKind.Utc);

@@ -1005,19 +1005,29 @@ public sealed class DarlingPostgresAlertReadAdapter : IPostgresAlertReadAdapter
         ORDER BY a.application_name, a.client_addr
         """;
 
-    /// <summary>#12274: the CloudWatch lag signals, as seconds, in the one place the unit is decided. <c>ReplicaLag</c> is published in seconds and <c>AuroraReplicaLag</c> in milliseconds
-    /// (<c>RdsCloudWatchReader</c>); any other signal is not a replica lag and is null.</summary>
+    /// <summary>#12274: the CloudWatch lag signals, as seconds, in the one place the unit is decided. <c>ReplicaLag</c> is published in seconds, <c>AuroraReplicaLag</c> and
+    /// <c>AuroraReplicaLagMaximum</c> (the only lag an Aurora writer target collects, #12303) in milliseconds (<c>RdsCloudWatchReader</c>); any other signal is not a replica lag and is null.</summary>
     internal static double? CloudWatchLagSeconds(string metricName, double value) => metricName switch
     {
         "ReplicaLag" => value,
-        "AuroraReplicaLag" => value / 1000.0,
+        "AuroraReplicaLag" or "AuroraReplicaLagMaximum" => value / 1000.0,
         _ => null,
+    };
+
+    /// <summary>#12303: the alert source of a CloudWatch lag signal. The Aurora signals are judged on age alone, so they carry their own source. Plain RDS <c>ReplicaLag</c> is
+    /// <see cref="PostgresReplicationLagSources.CloudWatch"/>, which needs the primary's byte figure.</summary>
+    internal static string CloudWatchLagSource(string metricName) => metricName switch
+    {
+        "AuroraReplicaLag" => PostgresReplicationLagSources.Aurora,
+        "AuroraReplicaLagMaximum" => PostgresReplicationLagSources.AuroraCluster,
+        _ => PostgresReplicationLagSources.CloudWatch,
     };
 
     /// <summary>
     /// #12274: the standbys of a server from every source it has. The primary's own view, then the CloudWatch replica lag, then the server's own standby state. The CloudWatch figure is an age with no
     /// byte count, and an age alone is what an idle primary produces, so a replica's age is paired with the worst byte figure the primary holds for its standbys and with nothing else: a
     /// server whose primary view shows no bytes behind never fires from CloudWatch. It is left out once the primary's view already carries a standby over both bars, so one lag is one alert.
+    /// The Aurora lags are the exception (#12303): they are storage apply, not streaming replay, so they carry no byte figure and are judged on their own age.
     /// </summary>
     public async Task<PostgresReplicationLagRead> GetReplicationLagAsync(
         int serverId, int collectorMinutes, CancellationToken cancellationToken = default)
@@ -1061,16 +1071,24 @@ public sealed class DarlingPostgresAlertReadAdapter : IPostgresAlertReadAdapter
         /* CloudWatch, when the target publishes it. */
         var primaryCarriesLag = standbys.Any(s => !s.Missing && s.Bytes >= PostgresAlertEvaluator.ReplicationLagBytes && s.Seconds > PostgresAlertEvaluator.ReplicationLagSeconds);
         var primaryBytes = standbys.Where(s => !s.Missing && s.Bytes is not null).Select(s => s.Bytes).DefaultIfEmpty(null).Max();
-        if (!primaryCarriesLag)
+        var signals = await DarlingPgInstanceEventsReader.GetSignalsAsync(
+            _postgres, serverId, now - DarlingPgInstanceReader.ConnectionsFreshness, now, cancellationToken);
+        foreach (var signal in signals)
         {
-            var signals = await DarlingPgInstanceEventsReader.GetSignalsAsync(
-                _postgres, serverId, now - DarlingPgInstanceReader.ConnectionsFreshness, now, cancellationToken);
-            foreach (var signal in signals)
+            if (CloudWatchLagSeconds(signal.MetricName, signal.Value) is not { } seconds)
             {
-                if (CloudWatchLagSeconds(signal.MetricName, signal.Value) is { } seconds)
-                {
-                    standbys.Add(new PostgresReplicationLagStandby(signal.SourceId, primaryBytes, seconds, PostgresReplicationLagSources.CloudWatch));
-                }
+                continue;
+            }
+
+            var source = CloudWatchLagSource(signal.MetricName);
+            /* An Aurora reader is not a row of the writer's pg_replication_stats, so the primary never carries its lag: it is judged on its own age whatever the primary shows (#12303). */
+            if (source != PostgresReplicationLagSources.CloudWatch)
+            {
+                standbys.Add(new PostgresReplicationLagStandby(signal.SourceId, null, seconds, source));
+            }
+            else if (!primaryCarriesLag)
+            {
+                standbys.Add(new PostgresReplicationLagStandby(signal.SourceId, primaryBytes, seconds, source));
             }
         }
 
