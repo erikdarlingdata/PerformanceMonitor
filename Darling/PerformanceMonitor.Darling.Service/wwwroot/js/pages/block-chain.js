@@ -253,8 +253,10 @@ export function blockChainCell(server, row) {
  *  capture time has nothing to key the read on, so it is a dash. */
 export function pgBlockingTreeCell(server, row, tool) {
   if (!row || row.captured_at == null || row.captured_at === "") return document.createTextNode("—");
-  /* One chain row per root per capture: the root pid keeps rows of one capture from sharing a panel and an open flag (#12309). */
-  const entry = entryFor(["pg", server, row.captured_at, row.root_pid == null ? "" : row.root_pid].join("|"));
+  /* One chain row per root per capture: the root pid keeps rows of one capture from sharing a panel and an open flag (#12309). A Lock
+     Cycles row has no root pid, so its member pids tell two cycles of one capture apart (#12328). */
+  const rowKey = row.root_pid != null ? row.root_pid : (Array.isArray(row.pids) ? row.pids.join(",") : "");
+  const entry = entryFor(["pg", server, row.captured_at, rowKey].join("|"));
   return actionCell(entry, {
     loading: "Reading the blocking tree…",
     tool,
