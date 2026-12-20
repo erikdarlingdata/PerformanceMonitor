@@ -242,7 +242,7 @@ public sealed class WebDataStartNoteLiveTests
     {
         var ct = TestContext.Current.CancellationToken;
         await using var store = await Store.CreateAsync(ct);
-        Assert.Equal(25, PostgresReads.Length);
+        Assert.Equal(27, PostgresReads.Length);
 
         for (var i = 0; i < PostgresReads.Length; i++)
         {

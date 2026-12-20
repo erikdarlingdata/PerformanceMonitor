@@ -690,7 +690,10 @@ public sealed class ServerPageTabsTests
         /* The written-down decision this test asks for: a read that answers ONE queryid has no tab panel, because a tab holds no queryid to ask it
            with. get_pg_query_detail is reached from a query's own page, which takes the id from the grid that lists it (#12273 part 3). */
         var needsAnId = new[] { "get_pg_query_detail" };
-        var missing = served.Where(n => !onPg.Contains(n) && !needsAnId.Contains(n, StringComparer.Ordinal)).ToArray();
+        /* #12276: the server-wide and checkpoint trends are served over MCP and /api/read in this change, which carries no tab panel; a chart for each is the
+           follow-up. They leave this list when the Postgres registry draws them. */
+        var noPanelYet = new[] { "get_pg_server_trend", "get_pg_checkpoint_trend" };
+        var missing = served.Where(n => !onPg.Contains(n) && !needsAnId.Contains(n, StringComparer.Ordinal) && !noPanelYet.Contains(n, StringComparer.Ordinal)).ToArray();
         Assert.True(
             missing.Length == 0,
             "the service serves these PostgreSQL reads and no PostgreSQL tab shows them, so they are reachable " +
