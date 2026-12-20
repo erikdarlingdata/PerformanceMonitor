@@ -3107,9 +3107,9 @@ internal static partial class DarlingDataReader
     /// <paramref name="startUtc"/> (a bucket stamped at the window's start would hold a row the raw bound excludes) and end at or
     /// before both <paramref name="endUtc"/> and the rollup's materialization ceiling. Only the interval-honest successor serves it,
     /// or its io hourly sibling where that reaches as far back into the mid (<see cref="RollupCoverage.IoHourlyFor"/>, #10226):
-    /// a store whose interval hourly never filled stitches to the io hourly alone and takes the mid on it (#12292). The legacy rollup keeps the
-    /// first-collection rows raw leaves out, so a stitch that names it, or a successor floor after the
-    /// mid's start, reads raw. Reads has no column in that rollup, so a reads ranking reads raw as before.
+    /// a store whose interval hourly never filled stitches to the io hourly alone and takes the mid on it (#12292). The legacy rollup
+    /// keeps the first-collection rows raw leaves out, so a stitch that names it, or a successor floor after the mid's start, reads
+    /// raw. Reads has no column in that rollup, so a reads ranking reads raw as before.
     /// </summary>
     internal static HourlyMid? PlanProceduresHourlyMid(RollupAvailability rollups, RollupCoverage coverage, TopRanking ranking, DateTime startUtc, DateTime endUtc)
     {
