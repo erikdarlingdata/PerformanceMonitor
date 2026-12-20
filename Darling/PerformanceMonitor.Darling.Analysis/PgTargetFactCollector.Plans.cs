@@ -674,62 +674,25 @@ LIMIT $5";
     /// </summary>
     internal static List<SeqScanNode> WalkSeqScans(string planJson)
     {
+        /* #12275: the walk rides the shared PostgreSQL plan model. The numbers stay as the plan wrote them (per loop), so the fact
+           reads what it always read; the model's nesting limit is higher than the old default, so a plan deeper than about 32
+           levels now reads where it was skipped. */
         var nodes = new List<SeqScanNode>();
-        try
+        var plan = PgPlanParser.Parse(planJson);
+        if (plan == null)
+            return nodes;
+
+        foreach (var node in plan.Root.Descendants())
         {
-            using var document = JsonDocument.Parse(planJson);
-            var root = document.RootElement;
-            if (root.ValueKind == JsonValueKind.Array)
+            if (string.Equals(node.NodeType, "Seq Scan", StringComparison.Ordinal)
+                && !string.IsNullOrEmpty(node.RelationName)
+                && node.HasFilter)
             {
-                foreach (var element in root.EnumerateArray())
-                    WalkRoot(element, nodes);
+                nodes.Add(new SeqScanNode(node.RelationName, node.PlanRows, node.ActualRows, node.RowsRemovedByFilter));
             }
-            else
-            {
-                WalkRoot(root, nodes);
-            }
-        }
-        catch (JsonException)
-        {
-            /* Not a plan this walk can read: the redactor stored what auto_explain wrote, and a truncated log line or a
-               foreign row is a plan with no nodes, not an error worth the family's silence. */
         }
 
         return nodes;
-
-        static void WalkRoot(JsonElement element, List<SeqScanNode> nodes)
-        {
-            if (element.ValueKind != JsonValueKind.Object)
-                return;
-            if (element.TryGetProperty("Plan", out var plan))
-                WalkNode(plan, nodes);
-            else if (element.TryGetProperty("Node Type", out _))
-                WalkNode(element, nodes);
-        }
-
-        static void WalkNode(JsonElement node, List<SeqScanNode> nodes)
-        {
-            if (node.ValueKind != JsonValueKind.Object)
-                return;
-
-            if (node.TryGetProperty("Node Type", out var type) && type.ValueKind == JsonValueKind.String
-                && string.Equals(type.GetString(), "Seq Scan", StringComparison.Ordinal)
-                && node.TryGetProperty("Relation Name", out var relation) && relation.ValueKind == JsonValueKind.String
-                && !string.IsNullOrEmpty(relation.GetString())
-                && node.TryGetProperty("Filter", out var filter) && filter.ValueKind == JsonValueKind.String)
-            {
-                nodes.Add(new SeqScanNode(relation.GetString()!, Number(node, "Plan Rows"), Number(node, "Actual Rows"), Number(node, "Rows Removed by Filter")));
-            }
-
-            if (node.TryGetProperty("Plans", out var children) && children.ValueKind == JsonValueKind.Array)
-            {
-                foreach (var child in children.EnumerateArray())
-                    WalkNode(child, nodes);
-            }
-        }
-
-        static double? Number(JsonElement node, string name) =>
-            node.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.Number && value.TryGetDouble(out var d) ? d : null;
     }
 
     /// <summary>The window's captures collapsed to (statement, relation) pairs: one capture counts once per relation

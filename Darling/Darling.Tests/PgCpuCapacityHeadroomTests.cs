@@ -922,8 +922,11 @@ public sealed class PgCpuCapacityHeadroomTests
 
             /* The CPU filter stays — a NULL cpu_percent row is not the newest measurement. */
             Assert.Contains("cpu_percent IS NOT NULL", sql, StringComparison.Ordinal);
-            Assert.DoesNotContain("acu_utilization_percent IS NOT NULL", sql, StringComparison.Ordinal);
-            Assert.DoesNotContain("max_configured_acu IS NOT NULL", sql, StringComparison.Ordinal);
+            /* #12274: the has_capacity_history column is a subquery over the target's own week and filters no outer row, so it is taken out before
+               the read's own predicates are checked. */
+            var outer = sql.Replace(DarlingPgCpuUtilizationReader.HasCapacityHistoryColumn, string.Empty, StringComparison.Ordinal);
+            Assert.DoesNotContain("acu_utilization_percent IS NOT NULL", outer, StringComparison.Ordinal);
+            Assert.DoesNotContain("max_configured_acu IS NOT NULL", outer, StringComparison.Ordinal);
         }
 
         /* The alert's and the MCP read's own SQL carry all three, because those two report the allocation

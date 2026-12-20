@@ -55,7 +55,15 @@ SELECT
     MAX(w.collection_time)                      AS latest_at,
     (SELECT collection_time FROM peak)          AS peak_at,
     (SELECT serverless_capacity_acu FROM peak)  AS peak_capacity_acu,
-    (SELECT max_configured_acu FROM peak)       AS peak_max_configured_acu
+    (SELECT max_configured_acu FROM peak)       AS peak_max_configured_acu,
+    EXISTS (SELECT 1
+            FROM pg_cpu_utilization AS h
+            WHERE h.server_id = $1
+            AND   h.collection_time >= $3 - interval '7 days'
+            AND   h.collection_time <= $3
+            AND   (h.acu_utilization_percent IS NOT NULL
+                   OR h.serverless_capacity_acu IS NOT NULL
+                   OR h.max_configured_acu IS NOT NULL)) AS has_capacity_history
 FROM pg_cpu_utilization AS w
 WHERE w.server_id = $1
 AND   w.collection_time >= $2
@@ -109,19 +117,31 @@ AND   w.collection_time <= $3";
             double? peakCapacityAcu = reader.IsDBNull(8) ? null : Convert.ToDouble(reader.GetValue(8));
             double? peakMaxAcu = reader.IsDBNull(9) ? null : Convert.ToDouble(reader.GetValue(9));
 
+            var hasCapacityHistory = !reader.IsDBNull(10) && reader.GetBoolean(10);
+
             /* Rows with neither percentage (an ingest that wrote a row and no reading) are not a measurement. */
             if (peakCpu is null && peakCapacity is null) return;
 
             var banded = FleetCpuProvenance.CpuBandInputPercent(peakCpu, peakCapacity, FleetCpuSource.PerformanceInsights);
+
+            /* #12274: plain RDS. The registry says not Aurora, and no row of the target's last 7 days carries a capacity figure (the same
+               test the High CPU alert makes, DarlingPgCpuUtilizationReader.IsKnownProvisionedAsync, whose history floor is waived for plain
+               RDS), so the raw instance CPU is a share of fixed capacity and is the figure the fleet card bands this target on. A registry
+               fact that is absent makes no claim: the fact stays ungraded as before. A serverless target the probe got wrong has an ACU
+               row in the week and is not read as plain. */
+            var registry = facts.Find(f => f.Key == PgTargetFactKeys.ServerMajorVersion);
+            var plainRds = banded is null && peakCpu is not null && !hasCapacityHistory
+                && registry is not null && registry.Metadata.GetValueOrDefault("is_aurora") < 1;
+            var graded = banded ?? (plainRds ? peakCpu : null);
             var fact = new Fact
             {
                 Source = PgTargetSources.CpuSource,
                 Key = PgTargetFactKeys.CpuPercent,
-                Value = banded ?? peakCpu ?? 0,
+                Value = graded ?? peakCpu ?? 0,
                 ServerId = context.ServerId,
                 Metadata =
                 {
-                    [PgTargetScorer.CpuCapacityMeasuredKey] = banded.HasValue ? 1 : 0,
+                    [PgTargetScorer.CpuCapacityMeasuredKey] = graded.HasValue ? 1 : 0,
                     [PgTargetScorer.CpuSampleCountKey] = sampleCount,
                     [PgTargetScorer.CpuCapacitySamplesKey] = capacitySamples,
                     [PgTargetScorer.CpuObservedMsKey] = context.ObservedDurationMs,
@@ -131,6 +151,12 @@ AND   w.collection_time <= $3";
             if (avgCpu is { } ac) fact.Metadata[PgTargetScorer.CpuAvgPercentKey] = ac;
             if (peakCapacity is { } pk) fact.Metadata[PgTargetScorer.CpuPeakCapacityPctKey] = pk;
             if (avgCapacity is { } ak) fact.Metadata[PgTargetScorer.CpuAvgCapacityPctKey] = ak;
+            if (plainRds)
+            {
+                fact.Metadata[PgTargetScorer.PlainRdsKey] = 1;
+                fact.Metadata[PgTargetScorer.CpuPeakCapacityPctKey] = peakCpu!.Value;
+                if (avgCpu is { } avgRaw) fact.Metadata[PgTargetScorer.CpuAvgCapacityPctKey] = avgRaw;
+            }
             if (peakCapacityAcu is { } acu) fact.Metadata[PgTargetScorer.CpuPeakCapacityAcuKey] = acu;
             if (peakMaxAcu is { } max) fact.Metadata[PgTargetScorer.CpuMaxConfiguredAcuKey] = max;
             var windowEnd = AsNaive(context.TimeRangeEnd);
