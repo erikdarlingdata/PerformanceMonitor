@@ -44,6 +44,11 @@ SELECT g, 'pg-' || g, 'Server' || g, TRUE, 16, now() AT TIME ZONE 'UTC', now() A
         ExecAsync(c, FormattableString.Invariant($@"INSERT INTO collect.collector_state (server_id, collector_name, state_key, state_value, updated_at)
 VALUES ({serverId}, '{PgStatementText.CollectorName}', '{PgStatementText.StoredTextStampedStateKey}', '2026-11-18T03:00:00.0000000', TIMESTAMP '2026-11-18 03:00:00')"), ct);
 
+    /* One stored statement of the server: the stamp lists only an enabled server that holds stored text. */
+    private static Task SeedOneStoredTextAsync(NpgsqlConnection c, int serverId, CancellationToken ct) =>
+        ExecAsync(c, FormattableString.Invariant($@"INSERT INTO collect.pg_statement_text (server_id, queryid, query_text, first_seen, last_seen)
+VALUES ({serverId}, 1, 'SELECT 2', timestamp '2026-01-01', timestamp '2026-01-01')"), ct);
+
     private static Task WriteDoneMarkerAsync(NpgsqlConnection c, CancellationToken ct) =>
         ExecAsync(c, FormattableString.Invariant($@"INSERT INTO collect.collector_state (server_id, collector_name, state_key, state_value, updated_at)
 VALUES (0, '{PgStatementText.CollectorName}', '{PgStatementText.StoredTextIndexesRebuiltStateKey}', '2026-11-18T03:00:00.0000000', TIMESTAMP '2026-11-18 03:00:00')"), ct);
@@ -96,7 +101,7 @@ VALUES (1, 1, 'SELECT 1', timestamp '2026-01-01', timestamp '2026-01-01'), (1, 2
     private static Task<long> InvalidIndexesAsync(NpgsqlConnection c, CancellationToken ct) =>
         CountAsync(c, "SELECT count(*) FROM pg_index WHERE indrelid = 'collect.pg_statement_text'::regclass AND NOT indisvalid", ct);
 
-    /// <summary>One enabled server has no stamp key, so the stamp still has rows to write: the pass rebuilds nothing and writes no marker.</summary>
+    /// <summary>One enabled server holds stored text and has no stamp key, so the stamp still has rows to write: the pass rebuilds nothing and writes no marker.</summary>
     [Fact]
     public async Task WhileAnEnabledServerHasNoStampKey_NothingIsRebuilt_AndNoMarkerIsWritten()
     {
@@ -108,6 +113,7 @@ VALUES (1, 1, 'SELECT 1', timestamp '2026-01-01', timestamp '2026-01-01'), (1, 2
         await SeedServersAsync(store, 2, ct);
         await WriteStampKeyAsync(store, 1, ct);
         await BloatTheTextTableAsync(store, ct);
+        await SeedOneStoredTextAsync(store, 2, ct);
         var size = await PrimaryKeySizeAsync(store, ct);
         Assert.True(size > 4 * TestThresholdBytes, $"the loop should leave a bloated index, it holds {size} bytes");
         var oids = await IndexOidsAsync(store, ct);
@@ -162,7 +168,7 @@ VALUES (1, 1, 'SELECT 1', timestamp '2026-01-01', timestamp '2026-01-01'), (1, 2
         Assert.Equal(1, await MarkersAsync(store, ct));
     }
 
-    /// <summary>A disabled server that never got a stamp key does not hold the pass: the stamp walks enabled servers only.</summary>
+    /// <summary>A disabled server that holds stored text and never got a stamp key does not hold the pass: the stamp walks enabled servers only.</summary>
     [Fact]
     public async Task ADisabledServerWithNoStampKey_DoesNotHoldTheRebuild()
     {
@@ -173,6 +179,28 @@ VALUES (1, 1, 'SELECT 1', timestamp '2026-01-01', timestamp '2026-01-01'), (1, 2
         await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
         await SeedServersAsync(store, 2, ct);
         await ExecAsync(store, "UPDATE collect.servers SET is_enabled = FALSE WHERE server_id = 2", ct);
+        await WriteStampKeyAsync(store, 1, ct);
+        await BloatTheTextTableAsync(store, ct);
+        await SeedOneStoredTextAsync(store, 2, ct);
+        var oidBefore = await PrimaryKeyOidAsync(store, ct);
+
+        var result = await PgStatementTextIndexRebuild.RunOnceAsync(postgres, new ListLogger(), TestThresholdBytes, ct);
+
+        Assert.Equal(PgStatementTextIndexRebuild.Outcome.Finished, result.Outcome);
+        Assert.NotEqual(oidBefore, await PrimaryKeyOidAsync(store, ct));
+        Assert.Equal(1, await MarkersAsync(store, ct));
+    }
+
+    /// <summary>An enabled server with no stored text and no stamp key does not hold the pass: the stamp has nothing to write for it.</summary>
+    [Fact]
+    public async Task AnEnabledServerWithNoStoredText_DoesNotHoldTheRebuild()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(BaseConnectionString), SkipText);
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct, emptyStore: true);
+        await using var store = await OpenStoreAsync(scratch, ct);
+        await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
+        await SeedServersAsync(store, 2, ct);
         await WriteStampKeyAsync(store, 1, ct);
         await BloatTheTextTableAsync(store, ct);
         var oidBefore = await PrimaryKeyOidAsync(store, ct);

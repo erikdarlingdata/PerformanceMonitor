@@ -25,8 +25,8 @@ namespace PerformanceMonitor.Darling.Storage;
 ///
 /// <para><b>When it runs.</b> Once per store. The done marker is a <c>collect.collector_state</c> row under the fleet sentinel server id and
 /// <see cref="PgStatementText.CollectorName"/>, key <see cref="PgStatementText.StoredTextIndexesRebuiltStateKey"/>: with it the pass reads that one row and
-/// does nothing else. Without it the pass waits until every enabled server has its <see cref="PgStatementText.StoredTextStampedStateKey"/> key (a rebuild
-/// while the stamp still writes would be undone by it). A disabled server holds nothing, and there is no time limit on the wait. A server enabled again
+/// does nothing else. Without it the pass waits until every enabled server that holds stored text has its <see cref="PgStatementText.StoredTextStampedStateKey"/> key (a rebuild
+/// while the stamp still writes would be undone by it). A disabled server and a server with no stored text hold nothing, and there is no time limit on the wait. A server enabled again
 /// after the marker is stamped later, and its index growth is not rebuilt.</para>
 ///
 /// <para><b>How.</b> <see cref="StoreIndexRebuild"/> with <see cref="Targets"/> does the work: it drops the invalid <c>_ccnew</c> and <c>_ccold</c> copies a failed build left on the table, then rebuilds each
@@ -152,7 +152,7 @@ SELECT EXISTS (SELECT 1
         return new Result(Outcome.Finished, rebuild);
     }
 
-    /// <summary>Whether an enabled server has no done key from the stamp: <see cref="PgStatementTextStamp.ServersSql"/> lists exactly those.</summary>
+    /// <summary>Whether an enabled server that holds stored text has no done key from the stamp: <see cref="PgStatementTextStamp.ServersSql"/> lists exactly those.</summary>
     private static async Task<bool> StampStillWritesAsync(NpgsqlDataSource dataSource, CancellationToken cancellationToken)
     {
         await using var command = dataSource.CreateCommand(PgStatementTextStamp.ServersSql);
