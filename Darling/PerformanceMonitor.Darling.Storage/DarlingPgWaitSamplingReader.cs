@@ -120,7 +120,9 @@ public static class DarlingPgWaitSamplingReader
     /// <summary>
     /// #12233: the previous reading a series' row is differenced against in the per-capture (LAG) reads, by the same rule as <c>StartingReading</c>.
     /// A row at or before the window's first capture K1 is a base, never a gain: NULL. After K1, a sampler K1 takes the series' previous row in the scan
-    /// <c>PgWaitSamplingLookback.ScanFrom</c> opens, else 0 when the lookback has an earlier capture, is covered and holds under 500 keys, else NULL.
+    /// <c>PgWaitSamplingLookback.ScanFrom</c> opens, else 0 when the lookback has an earlier capture, is covered and holds under 500 keys, else 0 when
+    /// there is no earlier capture, the two hours after K1 are covered and hold under 500 keys and the row is later than K1 plus those two hours (the
+    /// series was in no full capture, so it is new), else NULL.
     /// Any other K1 takes the previous row only when it is at or after K1 (an earlier row is stale), else 0 under 500 keys at K1 and NULL at 500.
     /// Needs the rows as <c>w</c> (event_type, event, query_id, sample_count, collection_time), <c>first_snapshot</c> as <c>f</c> and <c>lookback</c> as <c>l</c>.
     /// </summary>
@@ -132,7 +134,10 @@ public static class DarlingPgWaitSamplingReader
                            WHEN f.key_count < {{FirstSnapshotKeyCap}} THEN 0
                       END
              ELSE coalesce(LAG(w.sample_count) OVER (PARTITION BY w.event_type, w.event, w.query_id ORDER BY w.collection_time),
-                           CASE WHEN l.has_earlier AND l.covered AND l.max_keys < {{FirstSnapshotKeyCap}} THEN 0 END)
+                           CASE WHEN l.has_earlier AND l.covered AND l.max_keys < {{FirstSnapshotKeyCap}} THEN 0
+                                WHEN NOT l.has_earlier AND l.head_covered AND l.head_max_keys < {{FirstSnapshotKeyCap}}
+                                     AND w.collection_time > f.first_at + interval '{{PgWaitSamplingLookback.Minutes}} minutes' THEN 0
+                           END)
         END
         """;
 
@@ -144,7 +149,9 @@ public static class DarlingPgWaitSamplingReader
          3. no row at K1 and 500 keys: the series' first row after K1 (it may have been below the cut).
        A sampler K1 writes a series only when it moved, so its base can be older:
          1. a base row: that row's value;
-         2. no capture before K1 in the lookback (the data starts at K1): the first row after K1, since K1 holds every series only when it is a full capture;
+         2. no capture before K1 in the lookback (the data starts at K1): K1 holds every series only when it is a full capture, so the first row after K1,
+            except 0 when the two hours after K1 are covered and hold under 500 keys (a full capture lies in them) and that first row is later than K1
+            plus those two hours (the series was in no full capture, so it is new);
          3. no base row and a covered lookback: 0 when its largest capture holds fewer than 500 keys (a full capture lies in it, so the series is
             new), else the first row after K1 (it may have been below the cut);
          4. no base row and a lookback with a gap (the collector was down for part of it): the first row after K1. */
@@ -157,7 +164,11 @@ public static class DarlingPgWaitSamplingReader
              WHEN e.base_collection_time IS NOT NULL
                  THEN e.base_sample_count
              WHEN NOT l.has_earlier
-                 THEN e.first_sample_count
+                 THEN CASE WHEN l.head_covered AND l.head_max_keys < {{FirstSnapshotKeyCap}}
+                                AND e.first_collection_time > f.first_at + interval '{{PgWaitSamplingLookback.Minutes}} minutes'
+                               THEN 0
+                           ELSE e.first_sample_count
+                      END
              WHEN l.covered AND l.max_keys < {{FirstSnapshotKeyCap}}
                  THEN 0
              ELSE e.first_sample_count

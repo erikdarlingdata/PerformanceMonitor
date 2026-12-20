@@ -51,6 +51,11 @@ public sealed class PgWaitSamplingSparseRowsLiveTests
     private const int StaleCapId = 122344;
     private const int StaleUnderCapId = 122345;
     private const int StaleSamplerId = 122346;
+    private const int BornLateId = 122347;
+    private const int BornLateZeroId = 122348;
+    private const int BornLateDenseId = 122349;
+    private const int BornLateGapId = 122350;
+    private const int BornLateCapId = 122351;
 
     private const int Captures = 168;
 
@@ -1291,5 +1296,177 @@ CROSS JOIN generate_series(2, 500) AS q(id)", store.Connection);
         await SeedStaleBaseAsync(store, StaleSamplerId, "stale-base-sampler", standInPresent: true, sampledMs: 30_000, periodMs: 1000, ct);
 
         await AssertStaleBaseReadsAsync(store, StaleSamplerId, gain: 450, biggestCapture: 400, peakRate: 400 * 1000 / 30.0, periodMs: 1000, ct);
+    }
+
+    /// <summary>
+    /// A history for the born-late tests: captures five minutes apart from 10:05 (the data's first capture K1) to 13:55. Series 1 (Lock:relation) moves 10
+    /// at every capture, from 100 to 560. Series 2 first has a row at 10:35 (K1 plus 30 minutes) with 300, reads 320 from 11:40 and 340 at 13:55. Series 3
+    /// first has a row at 12:10 (K1 plus 125 minutes) with 300, reads 320 from 13:20 and 340 at 13:55. <paramref name="dense"/> writes every series at
+    /// every capture it exists in; otherwise a series is written when it moved, at its first appearance and in the hourly full captures at 11:05, 12:05
+    /// and 13:05 (K1 holds series 1 only).
+    /// </summary>
+    private static List<StoredRow> BornLateRows(bool dense)
+    {
+        var rows = new List<StoredRow>();
+        for (var minute = 5; minute <= 235; minute += 5)
+        {
+            rows.Add(new StoredRow(minute, "Lock", "relation", 1, 100 + (10L * ((minute - 5) / 5))));
+            if (minute >= 35 && (dense || minute is 35 or 65 or 100 or 125 or 185 or 235))
+            {
+                rows.Add(new StoredRow(minute, "Lock", "relation", 2, minute < 100 ? 300 : minute < 235 ? 320 : 340));
+            }
+
+            if (minute >= 130 && (dense || minute is 130 or 185 or 200 or 235))
+            {
+                rows.Add(new StoredRow(minute, "Lock", "relation", 3, minute < 200 ? 300 : minute < 235 ? 320 : 340));
+            }
+        }
+
+        return rows;
+    }
+
+    /// <summary>
+    /// Every read that shares the starting-reading and previous-reading definitions, over the window 10:00 to 14:00 of a <see cref="BornLateRows"/>
+    /// history: the page, statement waits, poison, the trend, the rate, total, tile and contributor reads and the facts. Series 1 gains 460 and
+    /// series 2 gains 40, and <paramref name="seriesThreeGain"/> is what series 3 gained. <paramref name="biggestCapture"/> is the most samples one
+    /// capture gained, when the history makes that known.
+    /// </summary>
+    private static async Task AssertBornLateReadsAsync(
+        Store store, int serverId, long seriesThreeGain, long? biggestCapture, CancellationToken ct)
+    {
+        var start = Morning(0);
+        var end = Morning(240);
+        var total = 460 + 40 + seriesThreeGain;
+        var totalMs = total * 1000;
+        var expected = $"Lock:relation:1=460|Lock:relation:2=40|Lock:relation:3={seriesThreeGain}|";
+
+        Assert.Equal(expected, await ReadWaitSamplingAsync(store.Postgres, serverId, start, end, ct));
+        Assert.Equal(expected, await ReadStatementWaitsAsync(store.Postgres, serverId, start, end, [1, 2, 3], ct));
+
+        (int Id, long Samples)[] statements = [(1, 460), (2, 40), (3, seriesThreeGain)];
+        var poison = string.Join("|", statements.OrderByDescending(s => s.Samples).ThenBy(s => s.Id).Select(s => $"{s.Id}={s.Samples}")) + "|";
+        Assert.Equal(poison, await ReadPoisonAsync(store.Postgres, serverId, start, ct));
+
+        var points = await ReadTrendAsync(store.Postgres, serverId, "relation", start, end, ct);
+        Assert.Equal(total, points.Sum(p => p.Samples));
+        if (biggestCapture is { } biggest)
+        {
+            Assert.Equal(biggest, points.Max(p => p.Samples));
+        }
+
+        await using (var rate = WindowCommand(store.Postgres, PgTargetAnomalyDetector.SampledWaitRateWindowSql, serverId, start, end, withClock: false))
+        await using (var reader = await rate.ExecuteReaderAsync(ct))
+        {
+            Assert.True(await reader.ReadAsync(ct));
+            if (biggestCapture is { } peak)
+            {
+                Assert.Equal(peak * 1000 / 30.0, Convert.ToDouble(reader.GetValue(0)), precision: 3);
+            }
+
+            Assert.Equal((double)totalMs, Convert.ToDouble(reader.GetValue(2)), precision: 3);
+        }
+
+        var tileTotal = 0.0;
+        await using (var tile = WindowCommand(store.Postgres, PgTargetAnomalyDetector.SampledWaitRateTileWindowSql, serverId, start, end, withClock: true))
+        await using (var reader = await tile.ExecuteReaderAsync(ct))
+        {
+            while (await reader.ReadAsync(ct))
+            {
+                tileTotal += reader.IsDBNull(3) ? 0.0 : Convert.ToDouble(reader.GetValue(3));
+            }
+        }
+
+        Assert.Equal((double)totalMs, tileTotal, precision: 3);
+
+        var contributors = new Dictionary<string, double>();
+        await using (var contribution = WindowCommand(store.Postgres, PgTargetAnomalyDetector.SampledWaitContribWindowSql, serverId, start, end, withClock: false))
+        await using (var reader = await contribution.ExecuteReaderAsync(ct))
+        {
+            while (await reader.ReadAsync(ct))
+            {
+                contributors[reader.GetString(0) + ":" + reader.GetString(1)] = Convert.ToDouble(reader.GetValue(2));
+            }
+        }
+
+        Assert.Equal((double)totalMs, contributors["Lock:relation"], precision: 3);
+        Assert.Contains($"lock,relation,{total},{totalMs},1000,", await ReadFactsAsync(store.Postgres, serverId, start, end, ct), StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// The data starts at a sampler capture that is not a full one, and the two hours after it are covered by captures five minutes apart and hold few
+    /// keys, so a full capture lies in them. A series first written 30 minutes after the first capture may have been in the tally there and not moved,
+    /// so its first row is its base (340 less 300). A series first written 125 minutes after it was in no full capture, so it is new and reads from 0
+    /// (340), the same as a history that wrote it at 0 in the first capture. Every read that shares the definitions agrees, and so does the baseline read.
+    /// </summary>
+    [Fact]
+    public async Task ASeriesFirstWrittenAfterTheFirstTwoHoursOfSamplerHistory_ReadsFromZero_OnEveryRead()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var store = await OpenStoreAsync(ct);
+
+        await SeedRowsAsync(store.Connection, BornLateId, "born-late-sampler", BornLateRows(dense: false), sampledMs: 30_000, periodMs: 1000, ct);
+        var writtenAtZero = BornLateRows(dense: false);
+        writtenAtZero.Add(new StoredRow(5, "Lock", "relation", 3, 0));
+        await SeedRowsAsync(store.Connection, BornLateZeroId, "born-late-written-at-zero", writtenAtZero, sampledMs: 30_000, periodMs: 1000, ct);
+
+        /* The capture at 12:10 gains 300 for series 3 and 10 for series 1. */
+        await AssertBornLateReadsAsync(store, BornLateId, seriesThreeGain: 340, biggestCapture: 310, ct);
+        await AssertBornLateReadsAsync(store, BornLateZeroId, seriesThreeGain: 340, biggestCapture: 310, ct);
+
+        var baseline = PgTargetBaselineProvider.GetPgTargetBaselineQuery(MetricNames.PgSampledWaitMsPerSec);
+        Assert.NotNull(baseline);
+        await using var late = WindowCommand(store.Postgres, baseline!, BornLateId, Morning(0), Morning(240), withClock: true);
+        await using var zero = WindowCommand(store.Postgres, baseline!, BornLateZeroId, Morning(0), Morning(240), withClock: true);
+        var lateRows = await ReadRowsAsync(late, sort: true, ct);
+        Assert.NotEqual("|", lateRows);
+        Assert.Equal(lateRows, await ReadRowsAsync(zero, sort: true, ct));
+    }
+
+    /// <summary>The same history with no capture from 10:45 to 11:35, a gap of 60 minutes between two captures in the first two hours: they are not
+    /// covered, a full capture may not lie in them, and a series first written after them keeps its first row as its base (340 less 300).</summary>
+    [Fact]
+    public async Task AGapInTheFirstTwoHoursOfSamplerHistory_ReadsALaterSeriesFromItsFirstRow_OnEveryRead()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var store = await OpenStoreAsync(ct);
+
+        var rows = BornLateRows(dense: false).Where(r => r.Minute is < 45 or > 95).ToList();
+        await SeedRowsAsync(store.Connection, BornLateGapId, "born-late-with-a-gap", rows, sampledMs: 30_000, periodMs: 1000, ct);
+
+        await AssertBornLateReadsAsync(store, BornLateGapId, seriesThreeGain: 40, biggestCapture: null, ct);
+    }
+
+    /// <summary>The same history with one capture of 500 keys at 10:50: it may have cut series, so no full capture is known to hold every series and a
+    /// series first written after the first two hours keeps its first row as its base (340 less 300).</summary>
+    [Fact]
+    public async Task ACaptureAtTheKeyCapInTheFirstTwoHoursOfSamplerHistory_ReadsALaterSeriesFromItsFirstRow_OnEveryRead()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var store = await OpenStoreAsync(ct);
+
+        var rows = BornLateRows(dense: false);
+        rows.AddRange(Enumerable.Range(0, 499).Select(i => new StoredRow(50, "Lock", "tuple", 1_000 + i, 5)));
+        await SeedRowsAsync(store.Connection, BornLateCapId, "born-late-with-a-full-key-capture", rows, sampledMs: 30_000, periodMs: 1000, ct);
+
+        await AssertBornLateReadsAsync(store, BornLateCapId, seriesThreeGain: 40, biggestCapture: null, ct);
+    }
+
+    /// <summary>
+    /// The extension arm writes every series at every capture it exists in, so a series absent from the first capture and written 125 minutes after it
+    /// was new and reads from 0 (340): the same answer the sampler history gives it.
+    /// </summary>
+    [Fact]
+    public async Task ASeriesFirstWrittenAfterTheFirstTwoHoursOfDenseHistory_ReadsFromZero_AsItDoesInSamplerHistory()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var store = await OpenStoreAsync(ct);
+
+        await SeedRowsAsync(store.Connection, BornLateDenseId, "born-late-dense", BornLateRows(dense: true), sampledMs: null, periodMs: 1000, ct);
+
+        var start = Morning(0);
+        var end = Morning(240);
+        Assert.Contains("Lock:relation:3=340|", await ReadWaitSamplingAsync(store.Postgres, BornLateDenseId, start, end, ct), StringComparison.Ordinal);
+        Assert.Equal("Lock:relation:3=340|", await ReadStatementWaitsAsync(store.Postgres, BornLateDenseId, start, end, [3], ct));
+        Assert.Contains("3=340|", await ReadPoisonAsync(store.Postgres, BornLateDenseId, start, ct), StringComparison.Ordinal);
     }
 }

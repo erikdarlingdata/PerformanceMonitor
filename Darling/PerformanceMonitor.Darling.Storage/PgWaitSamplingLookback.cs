@@ -20,8 +20,9 @@ namespace PerformanceMonitor.Darling.Storage;
 /// </summary>
 public static class PgWaitSamplingLookback
 {
-    /* The lookback is twice the collector's full-capture interval, so one late full capture is not read as a first sighting. The collector writes
-       its whole tally when 60 minutes have passed since it last did, so captures at most 55 minutes apart put a full capture inside any 2 hours. */
+    /* The lookback, and the head after K1, are twice the collector's full-capture interval, so one late full capture is not read as a first
+       sighting. The collector writes its whole tally when 60 minutes have passed since it last did, so captures at most 55 minutes apart put a
+       full capture inside any 2 hours. */
     public const string Minutes = "120";
 
     /* A gap between consecutive captures above this makes the lookback uncovered. A collection interval above it makes every lookback read as
@@ -65,17 +66,25 @@ public static class PgWaitSamplingLookback
     public static string Ctes(int server, int start, int? end) =>
         Bind(DarlingPgWaitSamplingReader.FirstSnapshotCte + ",\n" + Cte, server, start, end);
 
-    /* One row about the lookback [K1 - Minutes, K1]: has_earlier (a capture strictly before K1; K1 alone is the data's beginning, not a lookback),
-       max_keys (rows of its largest capture) and covered (it holds no gap between consecutive captures, counting the stretch from its start to its
-       first capture, over MaxGapMinutes). One range scan on (server_id, collection_time). Needs $1 (server), $2 (the window's start) and the
-       first-capture CTE as first_snapshot. */
+    /* One row about the captures around K1, from one range scan on (server_id, collection_time) over [K1 - Minutes, K1 + Minutes].
+       The lookback [K1 - Minutes, K1]: has_earlier (a capture strictly before K1; K1 alone is the data's beginning, not a lookback), max_keys (rows
+       of its largest capture) and covered (no gap between consecutive captures over MaxGapMinutes, counting the stretch from its start to its first
+       capture). The head [K1, K1 + Minutes]: head_max_keys (rows of its largest capture, K1 included) and head_covered (no gap over MaxGapMinutes
+       from K1 on, and its last capture within MaxGapMinutes of K1 + Minutes). A covered head under the key cap holds a full capture, so a series
+       first written after it was in no full capture and is new. Needs $1 (server), $2 (the window's start) and the first-capture CTE as
+       first_snapshot. */
     public const string Cte = $$"""
         lookback AS (
             SELECT coalesce(count(*) FILTER (WHERE c.collection_time < c.first_at), 0) > 0 AS has_earlier,
-                   coalesce(max(c.key_count), 0) AS max_keys,
-                   coalesce(count(*) > 0 AND max(c.gap) <= interval '{{MaxGapMinutes}} minutes', false) AS covered
+                   coalesce(max(c.key_count) FILTER (WHERE c.collection_time <= c.first_at), 0) AS max_keys,
+                   coalesce(count(*) FILTER (WHERE c.collection_time <= c.first_at) > 0
+                            AND max(c.gap) FILTER (WHERE c.collection_time <= c.first_at) <= interval '{{MaxGapMinutes}} minutes', false) AS covered,
+                   coalesce(max(c.key_count) FILTER (WHERE c.collection_time >= c.first_at), 0) AS head_max_keys,
+                   coalesce(count(*) FILTER (WHERE c.collection_time >= c.first_at) > 0
+                            AND coalesce(max(c.gap) FILTER (WHERE c.collection_time > c.first_at), interval '0 minutes') <= interval '{{MaxGapMinutes}} minutes'
+                            AND min(c.head_end - c.collection_time) FILTER (WHERE c.collection_time >= c.first_at) <= interval '{{MaxGapMinutes}} minutes', false) AS head_covered
             FROM (
-                SELECT k.collection_time, k.key_count, f.first_at,
+                SELECT k.collection_time, k.key_count, f.first_at, f.first_at + interval '{{Minutes}} minutes' AS head_end,
                        k.collection_time - lag(k.collection_time, 1, f.first_at - interval '{{Minutes}} minutes') OVER (ORDER BY k.collection_time) AS gap
                 FROM (
                     SELECT collection_time, count(*) AS key_count
@@ -83,7 +92,7 @@ public static class PgWaitSamplingLookback
                     WHERE server_id = $1
                     AND   collection_time >= $2::timestamp - interval '{{Minutes}} minutes'
                     AND   collection_time >= (SELECT first_at FROM first_snapshot) - interval '{{Minutes}} minutes'
-                    AND   collection_time <= (SELECT first_at FROM first_snapshot)
+                    AND   collection_time <= (SELECT first_at FROM first_snapshot) + interval '{{Minutes}} minutes'
                     GROUP BY collection_time
                 ) AS k
                 CROSS JOIN first_snapshot AS f
