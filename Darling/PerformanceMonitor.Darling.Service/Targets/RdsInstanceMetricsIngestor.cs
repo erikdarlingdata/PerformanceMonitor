@@ -48,6 +48,9 @@ public sealed class RdsInstanceMetricsIngestor
     /// <summary>The tick source for the store time reported on <see cref="RdsIngestOutcome.StoreMs"/>. Null is the process stopwatch.</summary>
     internal Func<long>? StoreClock { get; init; }
 
+    /// <summary>#12274: how old a stored size row gets before the next one is written. The size changes only when the instance is resized, so one row per interval keeps the signal fresh without a row on every cycle, and a resize shows within it.</summary>
+    internal static readonly TimeSpan SizeRowRefresh = TimeSpan.FromHours(6);
+
     /// <summary>The clock the read's window ends at. Null is the process clock. A test sets it so a window is a stated time.</summary>
     internal Func<DateTime>? UtcNow { get; init; }
 
@@ -179,7 +182,7 @@ public sealed class RdsInstanceMetricsIngestor
         var rows = points
             .Where(p => !stored.TryGetValue((p.MemberId ?? parsed.Identifier, p.MetricName), out var at) || p.TimestampUtc > at)
             .Select(p => new PgInstanceMetricsCollector.Row(p.TimestampUtc, p.MemberId ?? parsed.Identifier, p.MetricName, p.Value, p.Unit))
-            .Concat(sizeRows.Where(r => !stored.TryGetValue((r.SourceId, r.MetricName), out var at) || r.MetricTime > at))
+            .Concat(sizeRows.Where(r => !stored.TryGetValue((r.SourceId, r.MetricName), out var at) || r.MetricTime - at >= SizeRowRefresh))
             .ToList();
 
         if (rows.Count == 0)
