@@ -45,7 +45,7 @@ public sealed class DarlingMcpPgSubscriptionTools
         "The subscriber side of logical replication, from the pg_subscription_stats collector (every 5 minutes). state is streaming (an apply worker is running), no_worker (enabled, nothing applying, the case that makes the publisher's slot retain WAL) or disabled (turned off, often by disable_on_error or by hand). " +
         "lag_seconds is the time since the publisher last reported an end position, taken on the server's own clock: a healthy idle subscription stays near zero because keepalives keep it fresh, so a large value with a running worker means the connection is stalled. " +
         "apply_errors_in_window and sync_errors_in_window are the growth of the server's error counters between the window's first capture and its newest, and a counter reset counts the activity since the reset. A one-capture window counts 0. " +
-        "Both are null with an error_counts_note on PostgreSQL 14 and older, which has no pg_stat_subscription_stats. sync_workers is the table-sync workers running now, nonzero while a table is first copied. " +
+        "Both are null with an error_counts_note on PostgreSQL 14 and older, which has no pg_stat_subscription_stats. sync_seq_errors_in_window is the same growth for the sequence synchronization worker, which PostgreSQL 19 added, and sync_errors_in_window is the table copy errors: sync_seq_errors_in_window is null below 19, never zero, and a null there is not a clean sequence sync. sync_workers is the table-sync workers running now, nonzero while a table is first copied. " +
         "The publisher's connection string is never read. A server with no subscriptions answers empty: that is the true answer there, not a missing collector. Status words: empty (no subscription on the server), unavailable (no capture in the window), precondition (the collector's latest run was refused or denied), not_collected (the engine has no such data).")]
     public static async Task<string> GetPgSubscriptions(
         NpgsqlDataSource postgres,
@@ -138,6 +138,7 @@ public sealed class DarlingMcpPgSubscriptionTools
                     latest_end_lsn = r.LatestEndLsn,
                     apply_errors_in_window = r.ApplyErrorsInWindow,
                     sync_errors_in_window = r.SyncErrorsInWindow,
+                    sync_seq_errors_in_window = r.SyncSeqErrorsInWindow,
                     error_counts_note = r.ApplyErrorsInWindow is null ? "Error counts need PostgreSQL 15 (pg_stat_subscription_stats)." : null,
                     stats_reset = Format(r.StatsReset),
                     samples = r.Samples,
