@@ -26,13 +26,13 @@ public static class StandbyStalledFinding
 
     /// <summary>How many of the newest samples must all show a cause before it counts, the consecutive-sample rule of <c>AlertPersistenceGate</c>. One sample
     /// can catch a few bytes of in-flight WAL on an idle primary, or a receiver between restarts, and is not a stall. Fewer stored samples than this is no verdict.</summary>
-    public const int PersistSamples = DarlingPgStandbyStatsReader.RecentSamples;
+    public const int PersistSamples = PostgresOutagePredictorThresholds.StandbyPersistSamples;
 
     /// <summary>The replay age, in seconds, past which replay with WAL waiting to be applied counts as stalled. CHOSEN, not measured: five minutes is
     /// longer than a replay conflict wait (<c>max_standby_streaming_delay</c> defaults to 30 seconds) and a checkpoint on the standby, and short enough
     /// that a reader on the standby is already seeing stale data. It applies only while received WAL is unreplayed, because the age also grows on an idle primary.
     /// A standby with <c>recovery_min_apply_delay</c> set waits that long on purpose, so its age is compared against this threshold plus the delay.</summary>
-    public const double ReplayLagSecondsThreshold = 300;
+    public const double ReplayLagSecondsThreshold = PostgresOutagePredictorThresholds.StandbyReplayLagSeconds;
 
     /* The metadata keys are the advice's own, so the fact and the text composed from it cannot drift apart. */
     public const string ReceiverNotStreamingKey = PgTargetAdvice.StandbyReceiverNotStreamingKey;

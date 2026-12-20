@@ -223,6 +223,30 @@ public static class PostgresAlertEvaluator
     /// <summary>#12274: how long a session sits idle in its transaction before it warns, and only when it holds the vacuum horizon back. A session that only read under READ COMMITTED holds nothing back and is no finding.</summary>
     public const int IdleInTransactionMinutes = 15;
 
+    /// <summary>#12274: a standby is behind on WAL bytes AND replay age, or has dropped out of the newest samples. One finding per standby.</summary>
+    public const string ReplicationLagMetric = "PostgreSQL Replication Lag";
+
+    /// <summary>#12274: consecutive collections a standby must stand over the bars (or stay missing) before the alert pages: the <c>PG_STANDBY_STALLED</c> fact's samples (an alias of <see cref="PostgresOutagePredictorThresholds.StandbyPersistSamples"/>), so one sample
+    /// that catches a few bytes of in-flight WAL pages nothing.</summary>
+    public const int ReplicationLagBreachSamples = PostgresOutagePredictorThresholds.StandbyPersistSamples;
+
+    /// <summary>#12274: consecutive collections without the condition before a standing replication lag alert closes: one catch-up between two bad samples closes nothing.</summary>
+    public const int ReplicationLagClearSamples = 2;
+
+    /// <summary>#12274: the title of the notice that closes <see cref="ReplicationLagMetric"/> for a standby.</summary>
+    public const string ReplicationLagClearedTitle = ReplicationLagMetric + " Cleared";
+
+    /// <summary>#12274: the bytes bar of the <c>PG_REPLICATION_LAG</c> fact (the slot alert's retained WAL bar, by reference): unreplayed WAL on a standby is WAL its primary keeps.</summary>
+    public const long ReplicationLagBytes = PostgresOutagePredictorThresholds.SlotRetainedWalWarningBytes;
+
+    /// <summary>#12274: the replay age bar, in seconds, of <c>StandbyStalledFinding.ReplayLagSecondsThreshold</c> (an alias of <see cref="PostgresOutagePredictorThresholds.StandbyReplayLagSeconds"/>, which the fact aliases too).
+    /// A standby's <c>recovery_min_apply_delay</c> is added to it, as the stalled fact does.</summary>
+    public const double ReplicationLagSeconds = PostgresOutagePredictorThresholds.StandbyReplayLagSeconds;
+
+    /// <summary>#12303: the lag, in seconds, at or over which an Aurora reader (or the most-lagged reader of a cluster) warns, on its age alone. Aurora replica lag is normally under 100 ms and is
+    /// measured on storage apply, so an idle writer does not grow it and it needs no byte figure; 30 s of stale reads is a real problem.</summary>
+    public const double AuroraReplicaLagSeconds = 30;
+
     /// <summary>#12274: the title of the notice that closes <see cref="ConnectionSaturationMetric"/> when the count falls under the warning line.</summary>
     public const string ConnectionSaturationClearedTitle = ConnectionSaturationMetric + " Cleared";
 
@@ -446,6 +470,90 @@ public static class PostgresAlertEvaluator
                 body,
                 holder.IdleMinutes,
                 IdleInTransactionMinutes));
+        }
+
+        return findings;
+    }
+
+    /// <summary>
+    /// #12274: one Warning per standby that is behind on bytes AND age, or is missing from the newest samples. The bars are the facts': on a primary or a CloudWatch replica the
+    /// bytes bar of <c>PG_REPLICATION_LAG</c> (<see cref="ReplicationLagBytes"/>) and the age bar of <c>PG_STANDBY_STALLED</c> (<see cref="ReplicationLagSeconds"/> plus the apply delay);
+    /// on the standby itself the stalled fact's lag rule, bytes above zero and the same age. Age alone is silent on those sources: an idle primary leaves a standby with nothing behind
+    /// and a replay age that only grows. Aurora is the exception (#12303): its lag is storage apply and is judged on age alone, at <see cref="AuroraReplicaLagSeconds"/>. The lag fact has no Critical band, so neither does this alert. Empty for a read that did not answer.
+    /// </summary>
+    public static List<Finding> EvaluateReplicationLag(PostgresReplicationLagRead? read)
+    {
+        var findings = new List<Finding>();
+        if (read is null || read.Status != PostgresReadStatus.Ok)
+        {
+            return findings;
+        }
+
+        foreach (var standby in read.Standbys)
+        {
+            if (standby.Missing)
+            {
+                findings.Add(new Finding(
+                    ReplicationLagMetric,
+                    AlertSeverityLevel.Warning,
+                    standby.Standby,
+                    "missing from the newest samples",
+                    "present",
+                    $"{standby.Standby} was seen on this primary recently and is absent from most of the newest samples, so it is stalled or disconnected. Check the standby's WAL receiver and the network between the servers, then pg_stat_replication on the primary. Its replication slot, if it has one, keeps WAL on the primary while it is away.",
+                    1,
+                    0));
+                continue;
+            }
+
+            /* #12303: Aurora's lag is storage apply, which does not grow on an idle writer, and its replicas are not in the writer's pg_replication_stats, so no byte figure exists to pair with. */
+            if (standby.Source is PostgresReplicationLagSources.Aurora or PostgresReplicationLagSources.AuroraCluster)
+            {
+                if (standby.Seconds is { } auroraSeconds && auroraSeconds >= AuroraReplicaLagSeconds)
+                {
+                    var who = string.Equals(standby.Source, PostgresReplicationLagSources.AuroraCluster, StringComparison.Ordinal)
+                        ? $"the most-lagged reader of cluster {standby.Standby}"
+                        : $"Aurora reader {standby.Standby}";
+                    findings.Add(new Finding(
+                        ReplicationLagMetric,
+                        AlertSeverityLevel.Warning,
+                        standby.Standby,
+                        string.Create(CultureInfo.InvariantCulture, $"{auroraSeconds:N0} s replica lag"),
+                        string.Create(CultureInfo.InvariantCulture, $"{AuroraReplicaLagSeconds:0} s"),
+                        string.Create(CultureInfo.InvariantCulture,
+                            $"{who} is {auroraSeconds:N0} s behind the writer on each of the newest samples (from the cloud provider's Aurora replica lag, which is normally under 100 ms). ")
+                        + "Reads from a lagging reader are stale by that much. Check the reader's load and long-running queries on it, and the writer's write volume.",
+                        auroraSeconds,
+                        AuroraReplicaLagSeconds));
+                }
+
+                continue;
+            }
+
+            var bytesBar = string.Equals(standby.Source, PostgresReplicationLagSources.Standby, StringComparison.Ordinal) ? 1 : ReplicationLagBytes;
+            var secondsBar = ReplicationLagSeconds + Math.Max(0, standby.ApplyDelaySeconds);
+            if (standby.Bytes is not { } bytes || standby.Seconds is not { } seconds || bytes < bytesBar || seconds <= secondsBar)
+            {
+                continue;
+            }
+
+            var gb = bytes / 1024.0 / 1024.0 / 1024.0;
+            var sourceText = standby.Source switch
+            {
+                PostgresReplicationLagSources.Standby => "from the standby's own replay state",
+                PostgresReplicationLagSources.CloudWatch => "from the cloud provider's replica lag, with the primary's WAL bytes behind as the byte figure",
+                _ => "from the primary's replication view",
+            };
+            findings.Add(new Finding(
+                ReplicationLagMetric,
+                AlertSeverityLevel.Warning,
+                standby.Standby,
+                string.Create(CultureInfo.InvariantCulture, $"{gb:0.#} GB behind, {seconds:N0} s replay age"),
+                string.Create(CultureInfo.InvariantCulture, $"{bytesBar / 1024.0 / 1024.0 / 1024.0:0.#} GB and {secondsBar:0} s"),
+                string.Create(CultureInfo.InvariantCulture,
+                    $"{standby.Standby} is at least {gb:0.#} GB of WAL behind and its last replayed transaction is {seconds:N0} s old on each of the newest samples ({sourceText}). ")
+                + "Unreplayed WAL is held on the primary, so a standby that stays behind fills its disk, and it cannot serve reads or be promoted without waiting. Check the standby's replay (a long query holding back replay, a paused replay, a slow disk) and the network.",
+                bytes,
+                bytesBar));
         }
 
         return findings;

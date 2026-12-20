@@ -112,6 +112,8 @@ public static class InvestigationFamily
         ["PostgreSQL Connection Saturation"] = Availability,
         /* #12274: a transaction left open holds the vacuum horizon back, the same family as the horizon alert it feeds. */
         ["PostgreSQL Idle In Transaction"] = Blocking,
+        /* #12274: a standby that falls behind holds WAL on its primary and stops being a failover target, the family of the slot alert. */
+        ["PostgreSQL Replication Lag"] = Availability,
         /* Not in the draft: the target cannot be reached. */
         ["Server Unreachable"] = Availability,
 

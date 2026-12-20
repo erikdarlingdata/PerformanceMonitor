@@ -88,6 +88,14 @@ public interface IPostgresAlertReadAdapter
         int serverId, CancellationToken cancellationToken = default);
 
     /// <summary>
+    /// #12274: each standby's lag, from the primary's <c>pg_replication_stats</c>, the monitored standby's own <c>pg_standby_stats</c> and the CloudWatch replica lag signals.
+    /// <paramref name="collectorMinutes"/> is the effective cadence of <c>pg_replication_stats</c>, which the missing-standby rule measures against.
+    /// <see cref="PostgresReadStatus.NoSample"/> when the collector stored no <c>pg_database_stats</c> instant inside the freshness window to read the standbys against.
+    /// </summary>
+    Task<PostgresReplicationLagRead> GetReplicationLagAsync(
+        int serverId, int collectorMinutes, CancellationToken cancellationToken = default);
+
+    /// <summary>
     /// Accumulated wait time per poison wait event over the alert's window (#2711) — an ACCUMULATION, the
     /// one departure from this interface's "current state" convention, because the poison condition is
     /// defined by recent accrual rather than a level (see
