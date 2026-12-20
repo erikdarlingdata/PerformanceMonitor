@@ -124,7 +124,8 @@ public sealed partial class ServerEditLiveTests : IDisposable
         await ExecAsync(owner, $"GRANT EXECUTE ON FUNCTION config.edit_monitored_server({DarlingManagedRoles.EditMonitoredServerLegacySignature}) TO {role}", ct);
         await ExecAsync(owner, $"GRANT EXECUTE ON FUNCTION config.set_monitored_server_azure_resource_id({DarlingManagedRoles.SetAzureResourceIdSignature}) TO {role}", ct);
         await ExecAsync(owner, "INSERT INTO config_service (id) VALUES (1) ON CONFLICT DO NOTHING", ct);
-        var mcp = NpgsqlDataSource.Create(new NpgsqlConnectionStringBuilder(ownerString) { Username = role, Password = RolePassword }.ConnectionString);
+        /* Npgsql blanks an error's DETAIL unless asked: the login a person opens with psql gets it, so the rig's login does too (#12315). */
+        var mcp = NpgsqlDataSource.Create(new NpgsqlConnectionStringBuilder(ownerString) { Username = role, Password = RolePassword, IncludeErrorDetail = true }.ConnectionString);
         return new Rig(scratch, owner, mcp, role);
     }
 
@@ -703,7 +704,7 @@ public sealed partial class ServerEditLiveTests : IDisposable
             }
 
             Assert.DoesNotContain(marker, leaked, StringComparison.Ordinal);
-            Assert.Equal("invalid_value", outcome);
+            Assert.True(outcome == "invalid_value", "outcome " + (outcome ?? "(none)") + " detail " + leaked);
             Assert.Null(await ScalarAsync<string?>(rig.Owner, "SELECT azure_resource_id FROM config_monitored_servers WHERE server_id = 5196", ct));
             ok = true;
         }
