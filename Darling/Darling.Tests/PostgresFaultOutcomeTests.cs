@@ -837,6 +837,43 @@ public class PostgresFaultOutcomeTests
     }
 
     /// <summary>
+    /// #12281: Aurora's aurora_stat_statements() raises P0002 when pg_stat_statements is not in shared_preload_libraries. The statement
+    /// collector records the quiet skip a stock target gets for the same state, with the parameter-group advice, and the match is on
+    /// the SQLSTATE: a translated message gets the same outcome.
+    /// </summary>
+    [Theory]
+    [InlineData("pg_stat_statements is not enabled, please create extension pg_stat_statements.")]
+    [InlineData("pg_stat_statements ist nicht aktiviert")]
+    public void AnAuroraStatementReadThatRaisesP0002IsTheNotLoadedSkip_NotAnError(string message)
+    {
+        var (status, explanation) = DarlingWorker.PostgresFaultOutcome(
+            Pg("P0002", message), "pg_statement_stats", isAurora: true);
+
+        Assert.Equal("PERMISSIONS", status);
+        Assert.Contains("NOT a missing grant", explanation, StringComparison.Ordinal);
+        Assert.Contains("shared_preload_libraries", explanation, StringComparison.Ordinal);
+        Assert.Contains("parameter group", explanation, StringComparison.Ordinal);
+        Assert.Contains("CREATE EXTENSION pg_stat_statements", explanation, StringComparison.Ordinal);
+        Assert.Contains("(SQLSTATE P0002)", explanation, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// #12281: P0002 is plpgsql's generic no_data_found, so the skip is only for the Aurora statement read. The same code from a
+    /// non-Aurora target, or from another collector on Aurora, is still an error.
+    /// </summary>
+    [Theory]
+    [InlineData("pg_statement_stats", false)]
+    [InlineData("pg_wait_stats", true)]
+    public void P0002OutsideTheAuroraStatementReadStaysAnError(string collector, bool isAurora)
+    {
+        var (status, explanation) = DarlingWorker.PostgresFaultOutcome(
+            Pg("P0002", "no data found"), collector, isAurora: isAurora);
+
+        Assert.Equal("ERROR", status);
+        Assert.Equal("no data found", explanation);
+    }
+
+    /// <summary>
     /// A lock timeout is a YIELD only for a collector that deliberately set a short lock timeout. For any
     /// other collector it is a genuine error and must reach the general handler.
     /// </summary>

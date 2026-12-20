@@ -2750,6 +2750,21 @@ LIMIT 1";
                 + "The collector will keep degrading until it is. Recorded as a non-fatal skip rather than "
                 + "an error so it does not fill the log every cycle."),
 
+            /* #12281: on Aurora pg_statement_stats reads aurora_stat_statements(false), which raises P0002 ("pg_stat_statements is not
+               enabled") when the module is not in shared_preload_libraries. A stock target answers the same state with 55000, which the
+               FeatureDisabled arm below records as a quiet PERMISSIONS skip, so Aurora gets the same status instead of a raw ERROR every
+               cycle. P0002 is plpgsql's generic no_data_found, so this matches only the one collector whose Aurora statement read can raise
+               it, on an Aurora target, by SQLSTATE and never by message text (lc_messages is not always English). The same code from
+               any other collector, or from a non-Aurora read, stays ERROR. */
+            CollectorTargetFault.Unclassified when isAurora
+                && string.Equals(ex.SqlState, PostgresErrorCodes.NoDataFound, StringComparison.Ordinal)
+                && string.Equals(collectorName, "pg_statement_stats", StringComparison.Ordinal) => ("PERMISSIONS",
+                $"{ex.MessageText} (SQLSTATE {ex.SqlState}): Aurora's aurora_stat_statements() refuses to answer because pg_stat_statements is "
+                + "not loaded on this cluster. NOT a missing grant. Add pg_stat_statements to shared_preload_libraries in the cluster parameter "
+                + "group (a static parameter: reboot the writer and each reader instance for it to apply), then run CREATE EXTENSION "
+                + "pg_stat_statements in the database this collector connects to if it is not created there. Recorded as a non-fatal skip because "
+                + "it will not change until the parameter group does; the collector retries every cycle."),
+
             /* 0A000 / 55000 / 55006: the server will not do this, permanently or by configuration —
                pg_stat_wal on Aurora, or an optimized-reads cache that is switched off. */
             CollectorTargetFault.FeatureDisabled => ("PERMISSIONS",
