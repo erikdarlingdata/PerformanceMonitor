@@ -2973,7 +2973,7 @@ public sealed partial class DarlingWorker
     }
 
     /// <summary>
-    /// #12274: the connection saturation, idle in transaction and replication lag alerts, each read as <c>{Status, NewestSampleUtc, values}</c> and judged by
+    /// #12274: the connection saturation, idle in transaction, replication lag and low storage alerts, each read as <c>{Status, NewestSampleUtc, values}</c> and judged by
     /// <see cref="PostgresAlertEvaluator"/>. Their own pass beside the Tier 0 group, because they are standing alerts with a cleared notice, which that group does not send.
     /// </summary>
     private async Task EvaluatePgConnectionAlertsAsync(
@@ -3041,6 +3041,31 @@ public sealed partial class DarlingWorker
             },
             cancellationToken,
             (PostgresAlertEvaluator.ReplicationLagBreachSamples, PostgresAlertEvaluator.ReplicationLagClearSamples));
+
+        /* #12274: the Low Disk switch turns the PostgreSQL storage alert off with the SQL Server one, and a standing alert stays where it stands, as High CPU does. The bars are the shared
+           Low Disk knobs as resolved for this server, so a per-server override of the SQL Server alert holds here too. */
+        var alertSettings = new DarlingAlertSettings(config, _logger);
+        if (alertSettings.LowDiskEnabled)
+        {
+            var bars = new PostgresStorageBars(
+                _thresholdOverrides.Resolve(AlertThresholdKey.LowDiskThresholdPercent, snapshot.ServerKey, null, alertSettings.LowDiskThresholdPercent),
+                _thresholdOverrides.Resolve(AlertThresholdKey.LowDiskThresholdGb, snapshot.ServerKey, null, alertSettings.LowDiskThresholdGb),
+                _thresholdOverrides.Resolve(AlertThresholdKey.DiskCriticalFreePercent, snapshot.ServerKey, null, alertSettings.DiskCriticalFreePercent),
+                _thresholdOverrides.Resolve(AlertThresholdKey.DiskCriticalFreeGb, snapshot.ServerKey, null, alertSettings.DiskCriticalFreeGb),
+                alertSettings.ExcludedVolumes);
+
+            await EvaluatePgStandingFamilyAsync(
+                runtime, snapshot, PostgresAlertEvaluator.StorageLowMetric, PostgresAlertEvaluator.StorageLowClearedTitle,
+                "PostgreSQL low storage alert read",
+                volume => $"{snapshot.ServerName}: {volume} is back above the Low Disk bars",
+                async () =>
+                {
+                    var read = await adapter.GetStorageAsync(runtime.ServerId, cancellationToken);
+                    return new PgStandingRead(read.Status, read.NewestSampleUtc, PostgresAlertEvaluator.EvaluateStorage(read, bars));
+                },
+                cancellationToken,
+                (PostgresAlertEvaluator.StorageBreachSamples, PostgresAlertEvaluator.StorageClearSamples));
+        }
     }
 
     /// <summary>

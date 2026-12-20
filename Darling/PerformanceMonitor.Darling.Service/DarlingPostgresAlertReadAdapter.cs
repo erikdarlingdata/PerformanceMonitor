@@ -1109,6 +1109,130 @@ public sealed class DarlingPostgresAlertReadAdapter : IPostgresAlertReadAdapter
         return new PostgresReplicationLagRead(PostgresReadStatus.Ok, newest, standbys);
     }
 
+    /// <summary>#12274: the newest <c>pg_host_stats</c> row inside the freshness floor ($2, naive UTC) that carries a disk figure, and when it was collected. <c>$1</c> is the server id.</summary>
+    internal const string StorageHostSql = """
+        SELECT collection_time, data_dir_mount, data_dir_total_bytes, data_dir_free_bytes, disks
+        FROM pg_host_stats
+        WHERE server_id = $1
+        AND   collection_time >= $2
+        AND   (data_dir_free_bytes IS NOT NULL OR disks IS NOT NULL)
+        ORDER BY collection_time DESC
+        LIMIT 1
+        """;
+
+    /// <summary>#12274: how far back an instance signal still names a target as a managed one. <c>AllocatedStorage</c> is written when the endpoint check describes the instance, hours apart, so it has its own, longer reach than a free-space sample.</summary>
+    internal static readonly TimeSpan StorageSignalLookback = TimeSpan.FromDays(3);
+
+    /// <summary>#12274: the collector outcomes that mean <c>system_stats</c> is not usable on the server: the extension is not created, or the login lacks <c>monitor_system_stats</c>.</summary>
+    internal static bool IsStoragePrecondition(string? collectorStatus) =>
+        string.Equals(collectorStatus, "EXTENSION_MISSING", StringComparison.Ordinal) || string.Equals(collectorStatus, "PERMISSIONS", StringComparison.Ordinal);
+
+    /// <summary>
+    /// #12274: the volumes of a server. A target that has stored a <c>FreeStorageSpace</c> or <c>FreeLocalStorage</c> signal in <see cref="StorageSignalLookback"/> is a managed one and is read from its signals:
+    /// RDS storage with its stored allocated size (no percent when <c>MaxAllocatedStorage</c> is stored, because the size is then a ceiling that grows), Aurora's local storage on its own. Any other target is
+    /// read from the newest <c>pg_host_stats</c> row inside <see cref="DarlingPgInstanceReader.ConnectionsFreshness"/>: the data directory's volume and the other real mounts. A server with no such row whose
+    /// <c>pg_host_stats</c> collector last ran into a missing extension or grant is <see cref="PostgresReadStatus.Precondition"/>, and any other silence is <see cref="PostgresReadStatus.NoSample"/>.
+    /// </summary>
+    public async Task<PostgresStorageRead> GetStorageAsync(int serverId, CancellationToken cancellationToken = default)
+    {
+        var now = DateTime.UtcNow;
+        var floor = now - DarlingPgInstanceReader.ConnectionsFreshness;
+        var signals = await DarlingPgInstanceEventsReader.GetSignalsAsync(_postgres, serverId, now - StorageSignalLookback, now, cancellationToken);
+        var storage = signals.Where(s => s.MetricName is "FreeStorageSpace" or "FreeLocalStorage").ToList();
+        if (storage.Count > 0)
+        {
+            return GradeCloudStorage(signals, floor);
+        }
+
+        DateTime? newest = null;
+        string? dataMount = null;
+        double? dataTotal = null;
+        double? dataFree = null;
+        string? disks = null;
+        await using (var command = _postgres.CreateCommand(StorageHostSql))
+        {
+            command.CommandTimeout = DarlingAlertReadAdapter.AlertPassCommandTimeoutSeconds;
+            command.Parameters.AddWithValue(serverId);
+            command.Parameters.AddWithValue(DateTime.SpecifyKind(floor, DateTimeKind.Unspecified));
+            await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+            if (await reader.ReadAsync(cancellationToken))
+            {
+                newest = DateTime.SpecifyKind(reader.GetDateTime(0), DateTimeKind.Utc);
+                dataMount = reader.IsDBNull(1) ? null : reader.GetString(1);
+                dataTotal = reader.IsDBNull(2) ? null : Convert.ToDouble(reader.GetValue(2), CultureInfo.InvariantCulture);
+                dataFree = reader.IsDBNull(3) ? null : Convert.ToDouble(reader.GetValue(3), CultureInfo.InvariantCulture);
+                disks = reader.IsDBNull(4) ? null : reader.GetString(4);
+            }
+        }
+
+        if (newest is null)
+        {
+            string? status = null;
+            await using var outcome = _postgres.CreateCommand(CollectorOutcomeStatements.LatestCollectorOutcomeSql);
+            outcome.CommandTimeout = DarlingAlertReadAdapter.AlertPassCommandTimeoutSeconds;
+            outcome.Parameters.AddWithValue(serverId);
+            outcome.Parameters.AddWithValue("pg_host_stats");
+            await using var outcomeReader = await outcome.ExecuteReaderAsync(cancellationToken);
+            if (await outcomeReader.ReadAsync(cancellationToken) && !outcomeReader.IsDBNull(0))
+            {
+                status = outcomeReader.GetString(0);
+            }
+
+            return new PostgresStorageRead(
+                IsStoragePrecondition(status) ? PostgresReadStatus.Precondition : PostgresReadStatus.NoSample, null, []);
+        }
+
+        return GradeHostStorage(newest.Value, dataMount, dataTotal, dataFree, disks);
+    }
+
+    /// <summary>#12274: the host volumes of one <c>pg_host_stats</c> row, through the same mount rules as the <c>PG_HOST_MOUNT_LOW</c> fact (<see cref="PgTargetHostMounts.AlertVolumes"/>).</summary>
+    internal static PostgresStorageRead GradeHostStorage(DateTime collectedUtc, string? dataMount, double? dataTotal, double? dataFree, string? disks)
+    {
+        var mounts = disks is null ? [] : PgTargetHostMounts.Parse(disks);
+        var volumes = PgTargetHostMounts.AlertVolumes(mounts, dataMount, dataTotal, dataFree)
+            .Select(m => new PostgresStorageVolume(
+                m.Path, (long)m.FreeBytes, (long)m.TotalBytes, m.FreeBytes / m.TotalBytes * 100, PostgresStorageSources.HostStats))
+            .ToList();
+        return volumes.Count == 0
+            ? new PostgresStorageRead(PostgresReadStatus.NoSample, null, [])
+            : new PostgresStorageRead(PostgresReadStatus.Ok, collectedUtc, volumes);
+    }
+
+    /// <summary>
+    /// #12274: the managed volumes of a target from its newest instance signals. A <c>FreeStorageSpace</c> older than <paramref name="floorUtc"/> is no sample. The allocated size makes a percent only when it is
+    /// stored, is not under the free figure, and no <c>MaxAllocatedStorage</c> is stored (storage autoscaling on: the size is a ceiling that grows, so only the GB floor is honest).
+    /// </summary>
+    internal static PostgresStorageRead GradeCloudStorage(IReadOnlyList<DarlingPgInstanceEventsReader.PgInstanceSignalRow> signals, DateTime floorUtc)
+    {
+        var volumes = new List<PostgresStorageVolume>();
+        DateTime? newest = null;
+        foreach (var signal in signals.Where(s => s.MetricName is "FreeStorageSpace" or "FreeLocalStorage" && s.MetricTimeUtc >= floorUtc))
+        {
+            var free = (long)signal.Value;
+            newest = newest is null || signal.MetricTimeUtc > newest ? signal.MetricTimeUtc : newest;
+            if (signal.MetricName == "FreeLocalStorage")
+            {
+                volumes.Add(new PostgresStorageVolume($"Aurora local storage ({signal.SourceId})", free, null, null, PostgresStorageSources.AuroraLocal));
+                continue;
+            }
+
+            long? total = null;
+            var allocated = signals.FirstOrDefault(s => s.MetricName == "AllocatedStorage" && s.SourceId == signal.SourceId);
+            var autoscaling = signals.Any(s => s.MetricName == "MaxAllocatedStorage" && s.SourceId == signal.SourceId);
+            if (!autoscaling && allocated is not null && allocated.Value >= free && allocated.Value > 0)
+            {
+                total = (long)allocated.Value;
+            }
+
+            volumes.Add(new PostgresStorageVolume(
+                $"RDS storage ({signal.SourceId})", free, total, total is { } t ? (double)free / t * 100 : null, PostgresStorageSources.Rds));
+        }
+
+        return volumes.Count == 0
+            ? new PostgresStorageRead(PostgresReadStatus.NoSample, null, [])
+            : new PostgresStorageRead(PostgresReadStatus.Ok, newest, volumes);
+    }
+
     /// <summary>
     /// #12052: the newest stored capture per sequence, from each database's newest capture, over the last <see cref="PgSequenceHeadroomFinding.WindowHours"/> hours,
     /// graded by <see cref="GradeSequences"/>. The window is a week, not <see cref="Freshness"/>, because the collector is daily.

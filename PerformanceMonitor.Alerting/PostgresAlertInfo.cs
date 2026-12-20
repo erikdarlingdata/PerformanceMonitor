@@ -363,6 +363,9 @@ public enum PostgresReadStatus
 {
     Ok,
     NoSample,
+
+    /// <summary>#12274: the source the read needs is not set up on the monitored server (the <c>system_stats</c> extension is not created, or its grant is missing), so the collector stores nothing and cannot say the server is healthy. Frozen like <see cref="NoSample"/>.</summary>
+    Precondition,
 }
 
 /// <summary>
@@ -447,3 +450,37 @@ public sealed record PostgresReplicationLagRead(
     PostgresReadStatus Status,
     DateTime? NewestSampleUtc,
     IReadOnlyList<PostgresReplicationLagStandby> Standbys);
+
+/// <summary>
+/// #12274: one volume of the storage alert, as the newest sample states it. <see cref="TotalBytes"/> and <see cref="FreePercent"/> are null when no honest percent exists: an RDS instance with
+/// storage autoscaling on (its size is a ceiling that grows, not a fixed total), an RDS instance whose allocated size is not stored, and Aurora's instance-local storage.
+/// </summary>
+/// <param name="Volume">The mount point, or <c>RDS storage</c>, or <c>Aurora local storage</c>.</param>
+/// <param name="FreeBytes">Free bytes at the newest sample.</param>
+/// <param name="TotalBytes">The volume's size, or null when it has no fixed size.</param>
+/// <param name="FreePercent">Free bytes over <paramref name="TotalBytes"/>, as a percent, or null with it.</param>
+/// <param name="Source"><see cref="PostgresStorageSources"/>.</param>
+public sealed record PostgresStorageVolume(string Volume, long FreeBytes, long? TotalBytes, double? FreePercent, string Source);
+
+/// <summary>#12274: the source names of <see cref="PostgresStorageVolume.Source"/>.</summary>
+public static class PostgresStorageSources
+{
+    /// <summary>A mount of a self-hosted server, from <c>pg_host_stats</c> (the <c>system_stats</c> extension).</summary>
+    public const string HostStats = "host";
+
+    /// <summary>A plain RDS instance's <c>FreeStorageSpace</c>.</summary>
+    public const string Rds = "rds";
+
+    /// <summary>An Aurora instance's <c>FreeLocalStorage</c>: its local temp space, not the cluster volume, which grows by itself.</summary>
+    public const string AuroraLocal = "aurora-local";
+}
+
+/// <summary>#12274: the storage read. It answers <see cref="PostgresReadStatus.Ok"/> only when at least one volume was read inside the freshness window, so its volumes are never empty.</summary>
+public sealed record PostgresStorageRead(
+    PostgresReadStatus Status,
+    DateTime? NewestSampleUtc,
+    IReadOnlyList<PostgresStorageVolume> Volumes);
+
+/// <summary>#12274: the Low Disk bars the storage alert judges against: the shared knobs (<c>lowDiskThresholdPercent</c>, <c>lowDiskThresholdGb</c>, <c>diskCriticalFreePercent</c>, <c>diskCriticalFreeGb</c>) as resolved for the server, and the shared excluded-volumes list.</summary>
+public sealed record PostgresStorageBars(
+    int WarningPercent, int WarningGb, int CriticalPercent, int CriticalGb, IReadOnlyList<string>? ExcludedVolumes);

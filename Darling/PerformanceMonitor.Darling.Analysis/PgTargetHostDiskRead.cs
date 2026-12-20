@@ -207,7 +207,7 @@ public static class PgTargetHostMounts
     /// <summary>The boot partitions fill with old kernels and are never written to by PostgreSQL, unless a tablespace was put there (#12186).</summary>
     private static readonly HashSet<string> s_bootPaths = new(StringComparer.Ordinal) { "/boot", "/boot/efi" };
 
-    private static bool IsNetworkOrBoot(Mount m) =>
+    public static bool IsNetworkOrBoot(Mount m) =>
         (!string.IsNullOrEmpty(m.FsType) && s_networkFileSystems.Contains(m.FsType)) || s_bootPaths.Contains(Normalize(m.Path));
 
     /// <summary>True for a file system that can hold data. An entry with no type is graded: a type the extension did not report is not evidence of a pseudo file system.</summary>
@@ -251,6 +251,40 @@ public static class PgTargetHostMounts
         }
 
         return mounts;
+    }
+
+    /// <summary>
+    /// #12274: the volumes the Low Storage alert judges, from the newest stored mount list: the data directory's mount first (from its own reading, or its entry in the list), then every real mount
+    /// that is not a network share or a boot partition. One entry per file system: a mount that reads the same total and free bytes as one already taken (a container's bind mount) is dropped, and the
+    /// shortest path is kept. Unlike <see cref="ToFact"/> a tablespace on a network share or boot partition is not graded: the alert has no tablespace list to say it is the operator's choice.
+    /// </summary>
+    public static List<Mount> AlertVolumes(IReadOnlyList<Mount> mounts, string? dataDirMount, double? dataTotal, double? dataFree)
+    {
+        var dataNorm = dataDirMount is null ? null : Normalize(dataDirMount);
+        var result = new List<Mount>();
+        if (dataNorm is not null && (dataTotal is null || dataFree is null) && mounts.FirstOrDefault(m => Normalize(m.Path) == dataNorm) is { } entry)
+        {
+            dataTotal = entry.TotalBytes;
+            dataFree = entry.FreeBytes;
+        }
+
+        if (dataTotal is > 0 && dataFree is { } free)
+        {
+            result.Add(new Mount(dataDirMount ?? "data directory", null, dataTotal.Value, free));
+        }
+
+        var seen = new HashSet<(double, double)>(result.Select(m => (m.TotalBytes, m.FreeBytes)));
+        foreach (var m in mounts
+                     .Where(m => IsRealFileSystem(m.FsType) && !IsNetworkOrBoot(m) && (dataNorm is null || Normalize(m.Path) != dataNorm))
+                     .OrderBy(m => Normalize(m.Path).Length).ThenBy(m => m.Path, StringComparer.Ordinal))
+        {
+            if (seen.Add((m.TotalBytes, m.FreeBytes)))
+            {
+                result.Add(m);
+            }
+        }
+
+        return result;
     }
 
     /// <summary>

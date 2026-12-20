@@ -247,6 +247,23 @@ public static class PostgresAlertEvaluator
     /// measured on storage apply, so an idle writer does not grow it and it needs no byte figure; 30 s of stale reads is a real problem.</summary>
     public const double AuroraReplicaLagSeconds = 30;
 
+    /// <summary>#12274: a volume low on free space, judged on the shared Low Disk bars. One finding per volume.</summary>
+    public const string StorageLowMetric = "PostgreSQL Low Storage";
+
+    /// <summary>#12274: consecutive collections a volume must stand under the bars before the alert pages, so one sample while a vacuum full or an index build holds its temporary files pages nothing.</summary>
+    public const int StorageBreachSamples = 3;
+
+    /// <summary>#12274: consecutive collections over the bars before a standing low storage alert closes.</summary>
+    public const int StorageClearSamples = 2;
+
+    /// <summary>#12274: the title of the notice that closes <see cref="StorageLowMetric"/> for a volume.</summary>
+    public const string StorageLowClearedTitle = StorageLowMetric + " Cleared";
+
+    /// <summary>#12274: the free-space floor, in GB, of an RDS or Aurora volume. It replaces the shared GB knob there because the managed volume is not a disk the operator sized against that knob: 10 GB is
+    /// the free space at which RDS storage autoscaling itself starts to grow a volume, so an instance that sits under it has not been able to grow (storage autoscaling is off, or the instance is at its maximum) and
+    /// is close to a read-only database. It is the only bar for an instance with storage autoscaling on and for Aurora's instance-local storage, neither of which has a fixed size to take a percent of.</summary>
+    public const int CloudStorageFloorGb = 10;
+
     /// <summary>#12274: the title of the notice that closes <see cref="ConnectionSaturationMetric"/> when the count falls under the warning line.</summary>
     public const string ConnectionSaturationClearedTitle = ConnectionSaturationMetric + " Cleared";
 
@@ -554,6 +571,66 @@ public static class PostgresAlertEvaluator
                 + "Unreplayed WAL is held on the primary, so a standby that stays behind fills its disk, and it cannot serve reads or be promoted without waiting. Check the standby's replay (a long query holding back replay, a paused replay, a slow disk) and the network.",
                 bytes,
                 bytesBar));
+        }
+
+        return findings;
+    }
+
+    /// <summary>
+    /// #12274: one finding per volume under the shared Low Disk bars (<see cref="PostgresStorageBars"/>), after the shared excluded-volumes list is applied. A volume is low when its free percent is under
+    /// the percent bar or its free GB is under the GB bar, the rule of the SQL Server Volume Free Space alert, and Critical when it is at or under the critical percent or critical GB. A volume with no percent
+    /// (an RDS instance with storage autoscaling on, Aurora's instance-local storage) is judged on GB alone. An RDS or Aurora volume uses <see cref="CloudStorageFloorGb"/> for its GB bar.
+    /// </summary>
+    public static List<Finding> EvaluateStorage(PostgresStorageRead? read, PostgresStorageBars bars)
+    {
+        var findings = new List<Finding>();
+        if (read is null || read.Status != PostgresReadStatus.Ok)
+        {
+            return findings;
+        }
+
+        foreach (var volume in read.Volumes)
+        {
+            if (VolumeExclusions.IsExcluded(volume.Volume, bars.ExcludedVolumes))
+            {
+                continue;
+            }
+
+            var cloud = volume.Source is PostgresStorageSources.Rds or PostgresStorageSources.AuroraLocal;
+            var freeGb = volume.FreeBytes / 1024.0 / 1024.0 / 1024.0;
+            var gbBar = cloud ? CloudStorageFloorGb : bars.WarningGb;
+            var percentBar = bars.WarningPercent;
+            var low = (volume.FreePercent is { } p && percentBar > 0 && p < percentBar) || (gbBar > 0 && freeGb < gbBar);
+            if (!low)
+            {
+                continue;
+            }
+
+            var critical = (volume.FreePercent is { } cp && bars.CriticalPercent > 0 && cp <= bars.CriticalPercent)
+                || (bars.CriticalGb > 0 && freeGb <= bars.CriticalGb);
+            var thresholdText = volume.FreePercent is null
+                ? string.Create(CultureInfo.InvariantCulture, $"{gbBar} GB")
+                : AlertContextBuilders.FormatLowDiskThreshold(percentBar, gbBar);
+            var valueText = volume.FreePercent is { } pct
+                ? string.Create(CultureInfo.InvariantCulture, $"{volume.Volume} {pct:F0}% free ({freeGb:F1} GB)")
+                : string.Create(CultureInfo.InvariantCulture, $"{volume.Volume} {freeGb:F1} GB free");
+            var what = volume.Source switch
+            {
+                PostgresStorageSources.AuroraLocal =>
+                    "This is the instance's local storage, the temporary space sorts, hash spills and temporary tables use, not the cluster volume, which grows by itself. Running out of it fails the queries that spill, and can restart the instance. ",
+                PostgresStorageSources.Rds =>
+                    "An RDS instance that runs out of storage goes read-only. ",
+                _ => "A PostgreSQL volume that fills stops writes and can crash the server when it is the WAL volume. ",
+            };
+            findings.Add(new Finding(
+                StorageLowMetric,
+                critical ? AlertSeverityLevel.Critical : AlertSeverityLevel.Warning,
+                volume.Volume,
+                valueText,
+                thresholdText,
+                what + $"{valueText}, under the {thresholdText} bar on each of the newest samples. Find what is growing (the largest tables and indexes, WAL held by a slot or a failing archiver, temporary files) or add space.",
+                volume.FreePercent ?? freeGb,
+                volume.FreePercent is null ? gbBar : percentBar));
         }
 
         return findings;

@@ -112,6 +112,7 @@ internal static class DarlingTriageEndpoint
         (PerformanceMonitor.Alerting.PostgresAlertEvaluator.ConnectionSaturationClearedTitle, PerformanceMonitor.Alerting.PostgresAlertEvaluator.ConnectionSaturationMetric),
         (PerformanceMonitor.Alerting.PostgresAlertEvaluator.IdleInTransactionClearedTitle, PerformanceMonitor.Alerting.PostgresAlertEvaluator.IdleInTransactionMetric),
         (PerformanceMonitor.Alerting.PostgresAlertEvaluator.ReplicationLagClearedTitle, PerformanceMonitor.Alerting.PostgresAlertEvaluator.ReplicationLagMetric),
+        (PerformanceMonitor.Alerting.PostgresAlertEvaluator.StorageLowClearedTitle, PerformanceMonitor.Alerting.PostgresAlertEvaluator.StorageLowMetric),
         (PerformanceMonitor.Alerting.WaitPileupEvaluator.ClearedTitle, PerformanceMonitor.Alerting.WaitPileupEvaluator.MetricName),
         ("tempdb Space Resolved", "tempdb Space"),
         ("tempdb Log Space Resolved", "tempdb Log Space"),
@@ -441,6 +442,11 @@ internal static class DarlingTriageEndpoint
             ["PostgreSQL Connection Saturation"] = new[]
             {
                 S("Session states", "get_pg_session_states", ("hours", "1"), ("limit", "25")),
+            },
+            ["PostgreSQL Low Storage"] = new[]
+            {
+                S("Host disks", "get_pg_host_stats", ("hours_back", "24")),
+                S("Database sizes and WAL", "get_pg_disk_usage", ("hours", "24")),
             },
             ["PostgreSQL Replication Lag"] = new[]
             {

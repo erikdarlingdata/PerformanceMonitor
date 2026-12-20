@@ -47,7 +47,9 @@ public sealed class RdsTargetLoginException : RdsEndpointMismatchException
 /// <param name="Role">writer or reader for a cluster member, instance for a stand-alone instance, replica for a read replica.</param>
 /// <param name="ParameterGroupStatus">AWS's text: for a cluster member <c>DBClusterParameterGroupStatus</c>, for an instance the distinct
 /// <c>ParameterApplyStatus</c> of its parameter groups. <c>pending-reboot</c> means a parameter change waits for a reboot.</param>
-public sealed record RdsMemberShape(string MemberId, string Role, string? ParameterGroupStatus);
+/// <param name="AllocatedStorageGb">#12274: a stand-alone instance's allocated storage in GiB, as the same describe call reports it. Null for a cluster member, which has no fixed size.</param>
+/// <param name="MaxAllocatedStorageGb">#12274: the storage autoscaling ceiling in GiB when it is on (<c>MaxAllocatedStorage</c> is set), else null.</param>
+public sealed record RdsMemberShape(string MemberId, string Role, string? ParameterGroupStatus, int? AllocatedStorageGb = null, int? MaxAllocatedStorageGb = null);
 
 /// <summary>The members the ownership check's describe call reported, and the time AWS was asked (#12056).</summary>
 public sealed record RdsEndpointShape(DateTime ObservedUtc, IReadOnlyList<RdsMemberShape> Members);
@@ -401,7 +403,10 @@ public sealed class RdsEndpointVerifier
                 [instance.Endpoint?.Address],
                 new RdsEndpointShape(
                     now,
-                    [new RdsMemberShape(instance.DBInstanceIdentifier ?? parsed.Identifier, role, statuses.Count == 0 ? null : string.Join(",", statuses))]));
+                    [new RdsMemberShape(
+                        instance.DBInstanceIdentifier ?? parsed.Identifier, role, statuses.Count == 0 ? null : string.Join(",", statuses),
+                        instance.AllocatedStorage > 0 ? instance.AllocatedStorage : null,
+                        instance.MaxAllocatedStorage > 0 ? instance.MaxAllocatedStorage : null)]));
         }
 
         DescribeDBClustersResponse clusters;
