@@ -1,0 +1,53 @@
+<Window x:Class="PerformanceMonitor.Darling.Viewer.PgQueryDetailWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:scottplot="clr-namespace:ScottPlot.WPF;assembly=ScottPlot.WPF"
+        Title="PostgreSQL Query Detail" Width="1200" Height="800"
+        WindowStartupLocation="CenterOwner"
+        Icon="EDD.ico"
+        TextOptions.TextFormattingMode="Display"
+        UseLayoutRounding="True"
+        Background="{DynamicResource BackgroundLightBrush}"
+        Foreground="{DynamicResource ForegroundBrush}">
+    <!-- #12273: one PostgreSQL queryid in one window, opened by a double-click on a PostgreSQL grid row that carries the id.
+         Shaped on QueryStatsHistoryWindow: the shared ViewerDarkTheme dictionary, a header, a chart and grids. Each part of the answer
+         is a section built in code from PgQueryDetailSections, and a part that is not ok shows its message and no grid. -->
+    <Window.Resources>
+        <ResourceDictionary>
+            <ResourceDictionary.MergedDictionaries>
+                <ResourceDictionary Source="ViewerDarkTheme.xaml"/>
+            </ResourceDictionary.MergedDictionaries>
+        </ResourceDictionary>
+    </Window.Resources>
+
+    <Grid Margin="10">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="*"/>
+            <RowDefinition Height="Auto"/>
+        </Grid.RowDefinitions>
+
+        <StackPanel Grid.Row="0" Margin="0,0,0,10">
+            <TextBlock x:Name="QueryIdentifierText" FontSize="16" FontWeight="Bold"/>
+            <TextBlock x:Name="SummaryText" FontSize="12" Margin="0,4,0,0" Foreground="{DynamicResource ForegroundDimBrush}" TextWrapping="Wrap"/>
+            <TextBox x:Name="QueryTextBox" IsReadOnly="True" TextWrapping="Wrap" MaxHeight="110" Margin="0,6,0,0"
+                     VerticalScrollBarVisibility="Auto" FontFamily="Consolas" Visibility="Collapsed"
+                     Background="{DynamicResource BackgroundDarkBrush}" Foreground="{DynamicResource ForegroundBrush}"
+                     BorderBrush="{DynamicResource BorderBrush}"/>
+        </StackPanel>
+
+        <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto">
+            <StackPanel>
+                <Border x:Name="ChartBorder" Height="220" Visibility="Collapsed" Margin="0,0,0,10"
+                        Background="{DynamicResource BackgroundDarkBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" CornerRadius="3">
+                    <scottplot:WpfPlot x:Name="DurationChart"/>
+                </Border>
+                <StackPanel x:Name="SectionsPanel"/>
+            </StackPanel>
+        </ScrollViewer>
+
+        <StackPanel Grid.Row="2" Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,10,0,0">
+            <Button Content="_Close" Padding="20,6" Click="Close_Click" IsCancel="True"/>
+        </StackPanel>
+    </Grid>
+</Window>

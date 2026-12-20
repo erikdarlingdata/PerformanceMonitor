@@ -174,6 +174,23 @@ public static class PgOwnStatement
     public static bool IsOwn(string? statementText) =>
         statementText != null && statementText.EndsWith(Marker, StringComparison.Ordinal);
 
+    /// <summary>The characters that may follow the marker in Performance Insights' tokenized text (#12293): space, tab, carriage return, line feed and form feed. <see cref="TrailingWhiteSpaceSql"/> is the same set.</summary>
+    private static readonly char[] TrailingWhiteSpace = [' ', '\t', '\r', '\n', '\f'];
+
+    /// <summary>The set of <see cref="TrailingWhiteSpace"/> as a PostgreSQL escape string literal.</summary>
+    public const string TrailingWhiteSpaceSql = @"E' \t\r\n\f'";
+
+    /// <summary>Whether tokenized statement text is one of the service's own (#12293): the marker ends it once trailing white space is cut. Null text is not.</summary>
+    public static bool IsOwnTrimmed(string? statementText) =>
+        statementText != null && statementText.TrimEnd(TrailingWhiteSpace).EndsWith(Marker, StringComparison.Ordinal);
+
+    /// <summary>The SQL twin of <see cref="IsOwnTrimmed"/> over <paramref name="textExpression"/>: true only when the text is not NULL and its marker ends it after the same trailing white space.</summary>
+    public static string IsOwnTrimmedSql(string textExpression)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(textExpression);
+        return IsOwnSql("rtrim(" + textExpression + ", " + TrailingWhiteSpaceSql + ")");
+    }
+
     /// <summary>
     /// Marks <paramref name="sql"/>: the marker goes on its own line after the last token, before a trailing
     /// semicolon. Idempotent, so a batch whose builder marked each statement is left as built.

@@ -112,6 +112,35 @@ public sealed class HypotheticalIndexLoginTests : IDisposable
         }
     }
 
+    /// <summary>
+    /// #12307: the request's database is the one the check signs in to, because the candidate's table lives there and not in the monitoring
+    /// connection's database. A request without one (null or blank) keeps the monitoring connection's database.
+    /// </summary>
+    [Theory]
+    [InlineData("app2", "app2")]
+    [InlineData("  app2  ", "app2")]
+    [InlineData(null, "postgres")]
+    [InlineData("", "postgres")]
+    [InlineData("   ", "postgres")]
+    public void TheCheckSignsInToTheRequestsDatabase_AndToTheMonitoringDatabaseWhenTheRequestNamesNone(string? requestDatabase, string expected)
+    {
+        const string variable = "PM12307_DATABASE_PASSWORD";
+        Environment.SetEnvironmentVariable(variable, "check-secret");
+        try
+        {
+            var monitoring = "Host=db.example;Database=postgres;Username=monitoring;Password=monitoring-secret;SSL Mode=Require;Options=-c search_path=pg_catalog,pg_temp";
+
+            var (connection, refusal) = HypotheticalIndexLogin.Resolve(Server("check_login", "env:" + variable), monitoring, requestDatabase);
+
+            Assert.Null(refusal);
+            Assert.Equal(expected, new NpgsqlConnectionStringBuilder(connection).Database);
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable(variable, null);
+        }
+    }
+
     [Theory]
     [InlineData("Prefer", "Require", "Require")]
     [InlineData("Require", "Require", "Require")]
