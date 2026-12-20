@@ -120,7 +120,7 @@ public sealed class PgCpuUtilizationCollector : PostgresCollectorDefinitionBase<
     /// <param name="MemoryBuffersBytes"><c>os.memory.buffers.avg</c> × 1024 — I/O buffering ahead of the
     /// storage device (V136).</param>
     /// <param name="MemoryActiveBytes"><c>os.memory.active.avg</c> × 1024 — assigned memory (V136).</param>
-    /// <param name="MemoryPercent">Azure flexible servers only (V390, #12299): <c>memory_percent</c> from Azure Monitor, 0-100. NULL on every Aurora row.</param>
+    /// <param name="MemoryPercent">Azure flexible servers only (V390, #12299): <c>memory_percent</c> from Azure Monitor, 0-100. NULL on every Aurora row. It is not a payload column: the generated table and V136's rung tests pin the payload, so the Azure ingestor's COPY appends this one column to the list (<c>RdsCopyWriter</c>) and <see cref="WritePayload"/> does not write it.</param>
     /// <param name="ConfiguredMemoryBytes">Aurora Serverless v2 only: <paramref name="ServerlessCapacityAcu"/> ×
     /// <see cref="BytesPerAcu"/>, the memory the instance is entitled to at this minute. NULL on a provisioned
     /// instance class and wherever the capacity metric had no sample (V136).</param>
@@ -168,8 +168,6 @@ public sealed class PgCpuUtilizationCollector : PostgresCollectorDefinitionBase<
         new CollectorColumn("memory_buffers_bytes", CollectorColumnType.BigInt),
         new CollectorColumn("memory_active_bytes", CollectorColumnType.BigInt),
         new CollectorColumn("configured_memory_bytes", CollectorColumnType.BigInt),
-        /* V390 (#12299): Azure Monitor's memory_percent, appended LAST like the six above. */
-        new CollectorColumn("memory_percent", CollectorColumnType.Double),
     };
 
     public override CollectorQuery BuildQuery(CollectorContext context) =>
@@ -202,7 +200,6 @@ public sealed class PgCpuUtilizationCollector : PostgresCollectorDefinitionBase<
             .Value(row.MemoryCachedBytes)
             .Value(row.MemoryBuffersBytes)
             .Value(row.MemoryActiveBytes)
-            .Value(row.ConfiguredMemoryBytes)
-            .Value(row.MemoryPercent);
+            .Value(row.ConfiguredMemoryBytes);
     }
 }

@@ -146,7 +146,8 @@ internal sealed class AzureMonitorCpuIngestor
         }
 
         var written = await store.TimeAsync(() => RdsCopyWriter.WriteAsync(
-            PgCpuUtilizationCollector.Instance, _postgres, _logger, serverId, storageName, rows, "CPU reading(s)", "Azure Monitor", cancellationToken));
+            PgCpuUtilizationCollector.Instance, _postgres, _logger, serverId, storageName, rows, "CPU reading(s)", "Azure Monitor", cancellationToken,
+            trailingDoubleColumn: "memory_percent", trailingDouble: row => row.MemoryPercent));
         return RdsIngestOutcome.Read(written) with { StoreMs = store.ElapsedMs };
     }
 
