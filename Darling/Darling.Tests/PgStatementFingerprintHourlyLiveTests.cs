@@ -536,7 +536,8 @@ FROM generate_series(1, 30) AS g"), ct);
     private const int SeededHours = 72;
 
     /// <summary>
-    /// A cut of a tick by point (#12215): at most <paramref name="older"/> older hours of passes 2 and 3 and at most <paramref name="repair"/> repair batches start, and nothing else is cut.
+    /// A cut of a tick by point (#12215): at most <paramref name="older"/> older hours of passes 2 and 3 and at most <paramref name="repair"/> repair steps start, and nothing else is cut.
+    /// A repair step is a batch, and the NULL-row check where a repair starts (no cursor and no stored first hour) counts as one before its first batch.
     /// It counts the points the tick names, not how often the code asks the clock.
     /// </summary>
     private static Func<PgStatementFingerprintHourlyBuilder.TickStep, bool> Cut(int older = int.MaxValue, int repair = int.MaxValue)
@@ -692,9 +693,9 @@ FROM generate_series(1, {SeededHours}) AS g"), ct);
         await SeedHoursBuiltUnderNullAsync(store, postgres, ct);
         await StampStoredTextAsync(postgres, ct);
 
-        /* The tick an hour later builds the new hour in pass 1 and is cut after two repair batches. */
+        /* The tick an hour later builds the new hour in pass 1 and is cut after the NULL-row check of the repair start and two repair batches. */
         var later = Now.AddHours(1);
-        var first = await PgStatementFingerprintHourlyBuilder.RunTickAsync(postgres, later, NullLogger.Instance, Cut(repair: 2), ct);
+        var first = await PgStatementFingerprintHourlyBuilder.RunTickAsync(postgres, later, NullLogger.Instance, Cut(repair: 3), ct);
 
         var batchHours = PgStatementFingerprintHourlyBuilder.RepairBatchHours;
         var top = Ceiling.AddHours(1 - PgStatementFingerprintHourlyBuilder.RebuildHours);
@@ -731,8 +732,8 @@ FROM generate_series(1, {SeededHours}) AS g"), ct);
         await SeedHoursBuiltUnderNullAsync(store, postgres, ct);
         await StampStoredTextAsync(postgres, ct);
 
-        /* The tick is cut after two repair batches. */
-        var first = await PgStatementFingerprintHourlyBuilder.RunTickAsync(postgres, Now, NullLogger.Instance, Cut(repair: 2), ct);
+        /* The tick is cut after the NULL-row check of the repair start and two repair batches. */
+        var first = await PgStatementFingerprintHourlyBuilder.RunTickAsync(postgres, Now, NullLogger.Instance, Cut(repair: 3), ct);
         var cursor = Ceiling.AddHours(-PgStatementFingerprintHourlyBuilder.RebuildHours - 2 * PgStatementFingerprintHourlyBuilder.RepairBatchHours);
         Assert.Equal(cursor, await RepairCursorAsync(store, ct));
         Assert.True(first.RepairLeft > 0);
@@ -874,12 +875,12 @@ SELECT 2000000 + g, '{Ceiling:yyyy-MM-dd HH:mm:ss}'::timestamp - make_interval(h
 FROM generate_series(1, {SeededHours}) AS g"), ct));
         await StampStoredTextAsync(postgres, ct);
 
-        /* A first tick leaves the cursor above the repair floor by less than one batch. */
+        /* A first tick (the NULL-row check, then the full batches) leaves the cursor above the repair floor by less than one batch. */
         var top = Ceiling.AddHours(-PgStatementFingerprintHourlyBuilder.RebuildHours);
         var fullBatches = (int)(top - SeededRepairFloor).TotalHours / PgStatementFingerprintHourlyBuilder.RepairBatchHours;
         var cursor = top.AddHours(-fullBatches * PgStatementFingerprintHourlyBuilder.RepairBatchHours);
         Assert.True(cursor > SeededRepairFloor);
-        await PgStatementFingerprintHourlyBuilder.RunTickAsync(postgres, Now, NullLogger.Instance, Cut(repair: fullBatches), ct);
+        await PgStatementFingerprintHourlyBuilder.RunTickAsync(postgres, Now, NullLogger.Instance, Cut(repair: 1 + fullBatches), ct);
         Assert.Equal(cursor, await RepairCursorAsync(store, ct));
         var before = await HourTotalsAsync(store, ct);
         Assert.Equal(5, before.Single(h => h.Hour == SeededRepairFloor).Calls);
@@ -951,7 +952,7 @@ FROM generate_series(1, {SeededHours}) AS g"), ct));
 
     /// <summary>
     /// The repair starts while the older fill is not done: <see cref="StartedHours"/> hours are built under the NULL fingerprint, the stamp finishes, and one tick builds six older hours (they carry the
-    /// fingerprint) and is cut after one repair batch. Returns the block's first hour as that tick read it, and the cursor the batch left.
+    /// fingerprint) and is cut after the NULL-row check of the repair start and one repair batch. Returns the block's first hour as that tick read it, and the cursor the batch left.
     /// </summary>
     private static async Task<(DateTime Started, DateTime Cursor)> StartRepairWhileTheFillGoesOnAsync(NpgsqlConnection store, NpgsqlDataSource postgres, CancellationToken ct)
     {
@@ -960,7 +961,7 @@ FROM generate_series(1, {SeededHours}) AS g"), ct));
 
         var started = Ceiling.AddHours(-StartedHours);
         Assert.Equal(started, (await BlockAsync(store, ct)).First);
-        var tick = await PgStatementFingerprintHourlyBuilder.RunTickAsync(postgres, Now, NullLogger.Instance, Cut(older: 6, repair: 1), ct);
+        var tick = await PgStatementFingerprintHourlyBuilder.RunTickAsync(postgres, Now, NullLogger.Instance, Cut(older: 6, repair: 2), ct);
 
         var cursor = Ceiling.AddHours(-PgStatementFingerprintHourlyBuilder.RebuildHours - PgStatementFingerprintHourlyBuilder.RepairBatchHours);
         Assert.Equal(PgStatementFingerprintHourlyBuilder.RepairBatchHours, tick.Repaired);
@@ -1055,7 +1056,7 @@ FROM generate_series(1, {SeededHours}) AS g"), ct));
         }, ct);
 
         /* The lock is free: a batch commits and the repair is not stalled. */
-        var progress = await PgStatementFingerprintHourlyBuilder.RunTickAsync(postgres, Now, NullLogger.Instance, Cut(repair: 1), ct);
+        var progress = await PgStatementFingerprintHourlyBuilder.RunTickAsync(postgres, Now, NullLogger.Instance, Cut(repair: 2), ct);
         Assert.Equal(PgStatementFingerprintHourlyBuilder.RepairBatchHours, progress.Repaired);
         Assert.Equal(0, progress.RepairStalled);
 
@@ -1166,9 +1167,39 @@ FROM generate_series(1, {SeededHours}) AS g"), ct));
         await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
         await SeedHoursBuiltUnderNullAsync(store, postgres, ct);
         await StampStoredTextAsync(postgres, ct);
-        await PgStatementFingerprintHourlyBuilder.RunTickAsync(postgres, Now, NullLogger.Instance, Cut(repair: 1), ct);
+        await PgStatementFingerprintHourlyBuilder.RunTickAsync(postgres, Now, NullLogger.Instance, Cut(repair: 2), ct);
         Assert.NotNull(await RepairCursorAsync(store, ct));
         await ExecAsync(store, "UPDATE collect.collector_state SET state_value = 'not a time' WHERE server_id = 1 AND collector_name = '" + PgStatementText.CollectorName + "' AND state_key = '" + PgStatementText.RollupRepairCursorStateKey + "'", ct);
+
+        var tick = await PgStatementFingerprintHourlyBuilder.RunTickAsync(postgres, Now, NullLogger.Instance, Cut(), ct);
+
+        Assert.Equal(0, tick.Failed);
+        Assert.Equal(0, tick.RepairLeft);
+        Assert.Equal(1, await StateKeyCountAsync(store, PgStatementText.RollupRepairedStateKey, ct));
+        Assert.Equal(0, await StateKeyCountAsync(store, PgStatementText.RollupRepairCursorStateKey, ct));
+        Assert.Equal(0, await CountAsync(store, "SELECT count(*) FROM collect.pg_statement_fingerprint_hourly WHERE hour_start >= '" + SeededRepairFloor.ToString("yyyy-MM-dd HH:mm:ss", System.Globalization.CultureInfo.InvariantCulture) + "' AND statement_fingerprint IS NULL", ct));
+    }
+
+    /// <summary>
+    /// #12215: a stored cursor is read in the one format the repair writes it in. A date and time that a lax read also takes for a time (here without the T and the seconds) reads as none: the repair of
+    /// that server starts again from the top of its block and rebuilds the hours between the top and that time, which a lax read of it would have skipped.
+    /// </summary>
+    [Fact]
+    public async Task AStoredCursorInAnotherTimeFormat_ReadsAsNone_AndTheRepairStartsAgainFromTheTop()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(BaseConnectionString), SkipText);
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct, emptyStore: true);
+        await using var store = await OpenStoreAsync(scratch, ct);
+        await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
+        await SeedHoursBuiltUnderNullAsync(store, postgres, ct);
+        await StampStoredTextAsync(postgres, ct);
+        await PgStatementFingerprintHourlyBuilder.RunTickAsync(postgres, Now, NullLogger.Instance, Cut(repair: 2), ct);
+        Assert.NotNull(await RepairCursorAsync(store, ct));
+
+        /* A time below the cursor the first batch left and above the repair floor: read as the cursor, it leaves the hours between it and the top under the NULL fingerprint. */
+        var laxCursor = Ceiling.AddHours(-33).ToString("yyyy-MM-dd HH:mm", System.Globalization.CultureInfo.InvariantCulture);
+        await ExecAsync(store, "UPDATE collect.collector_state SET state_value = '" + laxCursor + "' WHERE server_id = 1 AND collector_name = '" + PgStatementText.CollectorName + "' AND state_key = '" + PgStatementText.RollupRepairCursorStateKey + "'", ct);
 
         var tick = await PgStatementFingerprintHourlyBuilder.RunTickAsync(postgres, Now, NullLogger.Instance, Cut(), ct);
 
@@ -1203,5 +1234,74 @@ FROM generate_series(1, {SeededHours}) AS g"), ct));
         Assert.Equal(1, await StateKeyCountAsync(store, PgStatementText.RollupRepairedStateKey, ct));
         Assert.Equal(0, await StateKeyCountAsync(store, PgStatementText.RollupRepairCursorStateKey, ct));
         Assert.Equal(before, await RollupRowsAsync(store, ct));
+    }
+
+    /// <summary>
+    /// #12215: the check for NULL-fingerprint rows where a repair starts asks the tick's budget. With the budget spent for the repair, a stamped server whose rollup has no such row is not ended and writes no key
+    /// (no repaired key, no cursor, no stored first hour), and the next tick with budget gives it the repaired key.
+    /// </summary>
+    [Fact]
+    public async Task TheNullRowCheckAtARepairStart_ObeysTheTickBudget_AndTheNextTickEndsTheRepair()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(BaseConnectionString), SkipText);
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct, emptyStore: true);
+        await using var store = await OpenStoreAsync(scratch, ct);
+        await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
+        await SeedHoursBuiltUnderNullAsync(store, postgres, ct);
+        await ExecAsync(store, "UPDATE collect.pg_statement_fingerprint_hourly SET statement_fingerprint = '" + Sha256(Shared) + "'", ct);
+        await StampStoredTextAsync(postgres, ct);
+        var before = await RollupRowsAsync(store, ct);
+
+        var spent = await PgStatementFingerprintHourlyBuilder.RunTickAsync(postgres, Now, NullLogger.Instance, Cut(repair: 0), ct);
+
+        Assert.Equal(0, spent.Repaired);
+        Assert.True(spent.RepairLeft > 0);
+        Assert.Equal(0, await StateKeyCountAsync(store, PgStatementText.RollupRepairedStateKey, ct));
+        Assert.Equal(0, await StateKeyCountAsync(store, PgStatementText.RollupRepairCursorStateKey, ct));
+        Assert.Equal(0, await StateKeyCountAsync(store, PgStatementText.RollupRepairFirstHourStateKey, ct));
+
+        var next = await PgStatementFingerprintHourlyBuilder.RunTickAsync(postgres, Now, NullLogger.Instance, Cut(), ct);
+
+        Assert.Equal(0, next.Repaired);
+        Assert.Equal(0, next.RepairLeft);
+        Assert.Equal(1, await StateKeyCountAsync(store, PgStatementText.RollupRepairedStateKey, ct));
+        Assert.Equal(0, await StateKeyCountAsync(store, PgStatementText.RollupRepairCursorStateKey, ct));
+        Assert.Equal(before, await RollupRowsAsync(store, ct));
+    }
+
+    /// <summary>
+    /// #12215: a stored first hour below the block's first hour (a server enabled again after its state and rollup rows went, its collector_state keys kept) is not the repair floor: the repair floors at the block's
+    /// first hour, so no batch starts below the block, and ends. The repaired key exists, both repair keys are gone and no hour of the block carries the NULL fingerprint.
+    /// </summary>
+    [Fact]
+    public async Task AStoredFirstHourBelowTheBlock_IsNotTheRepairFloor_AndTheRepairEnds()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(BaseConnectionString), SkipText);
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct, emptyStore: true);
+        await using var store = await OpenStoreAsync(scratch, ct);
+        await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
+        await SeedHoursBuiltUnderNullAsync(store, postgres, ct, builtHours: StartedHours);
+        await StampStoredTextAsync(postgres, ct);
+        var blockFirst = Ceiling.AddHours(-StartedHours);
+        Assert.Equal(blockFirst, (await BlockAsync(store, ct)).First);
+
+        /* The key a block that is gone left behind: an hour below the block, with no cursor. */
+        var stale = Ceiling.AddHours(-SeededHours);
+        await ExecAsync(store, "INSERT INTO collect.collector_state (server_id, collector_name, state_key, state_value, updated_at) VALUES (1, '" + PgStatementText.CollectorName + "', '" + PgStatementText.RollupRepairFirstHourStateKey
+            + "', '" + stale.ToString(PgStatementText.MarkerFormat, System.Globalization.CultureInfo.InvariantCulture) + "', now() AT TIME ZONE 'UTC')", ct);
+
+        /* The older fill is held, so the block stays where it is, above the stored hour. */
+        for (var ticks = 0; ticks < 3 && await StateKeyCountAsync(store, PgStatementText.RollupRepairedStateKey, ct) == 0; ticks++)
+        {
+            await PgStatementFingerprintHourlyBuilder.RunTickAsync(postgres, Now, NullLogger.Instance, Cut(older: 0), ct);
+        }
+
+        Assert.Equal(blockFirst, (await BlockAsync(store, ct)).First);
+        Assert.Equal(1, await StateKeyCountAsync(store, PgStatementText.RollupRepairedStateKey, ct));
+        Assert.Equal(0, await StateKeyCountAsync(store, PgStatementText.RollupRepairCursorStateKey, ct));
+        Assert.Equal(0, await StateKeyCountAsync(store, PgStatementText.RollupRepairFirstHourStateKey, ct));
+        Assert.Equal(0, await CountAsync(store, FormattableString.Invariant($"SELECT count(*) FROM collect.pg_statement_fingerprint_hourly WHERE hour_start >= '{blockFirst:yyyy-MM-dd HH:mm:ss}' AND statement_fingerprint IS NULL"), ct));
     }
 }

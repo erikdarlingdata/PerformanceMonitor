@@ -89,12 +89,15 @@ public static class PgStatementFingerprintHourlyBuilder
 
     /// <summary>
     /// A server whose repair has not moved for this many hours (the last cursor write, or the stamp's end when no batch has committed) and made no progress in the tick
-    /// is counted as a server with no repair progress (#12215). The tick is hourly, so this is a run of ticks whose batches failed or found the server's lock held.
+    /// is counted as a server with no repair progress (#12215). The tick is hourly, so this is a run of ticks in which the repair failed, found the server's lock held, lost its edge or was not reached by the tick's budget.
     /// </summary>
     public const int RepairStalledHours = 6;
 
     /// <summary>The longest the check for NULL-fingerprint rows at a repair start (<see cref="RepairNullRowsSql"/>) may run before the repair goes on as if it had found some.</summary>
     private const int RepairNullRowsTimeoutSeconds = 10;
+
+    /// <summary>The format the repair's cursor and first hour are written in (#12215): <see cref="PgStatementText.MarkerFormat"/> of a time of unspecified kind, which has no zone suffix.</summary>
+    private const string StateTimeFormat = "yyyy'-'MM'-'dd'T'HH':'mm':'ss'.'fffffff";
 
     /// <summary>
     /// The enabled servers: server_id, the oldest raw time, first_hour and built_through of the state row (NULL when none), whether the server is
@@ -230,7 +233,7 @@ SELECT EXISTS (SELECT 1 FROM collect.pg_statement_fingerprint_hourly
 
     /// <summary>
     /// The places a tick asks whether more work may start (#12215, a test seam beside the tick's time budget): before a build of pass 1, before an older hour of pass 2 or 3
-    /// and before a repair batch. A test cuts a tick by pass or by batch at the point it names, whatever else the code asks.
+    /// and before a repair's NULL-row check or batch. A test cuts a tick by pass or by batch at the point it names, whatever else the code asks.
     /// </summary>
     public enum TickStep
     {
@@ -240,7 +243,7 @@ SELECT EXISTS (SELECT 1 FROM collect.pg_statement_fingerprint_hourly
         /// <summary>One older hour of pass 2 or 3.</summary>
         Older,
 
-        /// <summary>One batch of the repair pass.</summary>
+        /// <summary>The check for NULL-fingerprint rows where a repair starts (#12215), or one batch of the repair pass.</summary>
         Repair,
     }
 
@@ -540,7 +543,7 @@ SELECT EXISTS (SELECT 1 FROM collect.pg_statement_fingerprint_hourly
     /// <para>A server with no block when the tick started (its block was created by pass 1 in this tick, or by no pass yet) has no hour built under the NULL fingerprint, so it ends at
     /// once. A server that pass 1 deferred or skipped has no block yet and gets the repaired key on a later tick. So does a server whose cursor is at or below its floor
     /// (the raw edge moved past it). A server whose rollup has no NULL-fingerprint row in the hours the repair would rebuild ends at once too (#12215, one
-    /// <see cref="RepairNullRowsSql"/> where the repair starts). A stamped server with no raw row in a closed hour is not in the tick's list: every hour of its block has lost
+    /// <see cref="RepairNullRowsSql"/> where the repair starts, run only while the tick's budget lets a repair start). A stamped server with no raw row in a closed hour is not in the tick's list: every hour of its block has lost
     /// its raw rows, so the repair has nothing to rebuild, and its repair ends.</para>
     /// </summary>
     private static async Task RepairAsync(
@@ -562,11 +565,27 @@ SELECT EXISTS (SELECT 1 FROM collect.pg_statement_fingerprint_hourly
             var top = blockThrough.AddHours(-RebuildHours);
             var cursor = server.RepairCursor is { } saved && saved < top ? saved : top;
             var started = server.RepairCursor is null && server.RepairFirstHour is null;
-            var floorHour = server.RepairFirstHour ?? (started ? server.ListedFirstHour ?? blockFirst : blockFirst);
+            var listedFirst = server.ListedFirstHour ?? blockFirst;
+
+            /* #12215: a stored hour below the block's first hour (a server enabled again after its rows went) counts as the block's first hour, so no batch starts below the block. */
+            var floorHour = server.RepairFirstHour is { } stored ? (stored < listedFirst ? listedFirst : stored) : (started ? listedFirst : blockFirst);
             var floor = RepairFloor(floorHour, server.OldestRaw);
             var run = new RepairRun(server, floor, cursor) { RecordFirstHour = started ? floorHour : null };
-            if (!server.HadBlock || cursor <= floor
-                || (started && !await HasNullRowsAsync(connection, server.ServerId, floor, cursor, logger, cancellationToken)))
+            var endsHere = !server.HadBlock || cursor <= floor;
+            if (!endsHere && started)
+            {
+                /* The NULL-row check is the start of a repair, so it asks the tick's budget: a spent budget leaves the server for the next tick (#12215). */
+                if (!mayStart(TickStep.Repair))
+                {
+                    run.Open = false;
+                    runs.Add(run);
+                    continue;
+                }
+
+                endsHere = !await HasNullRowsAsync(connection, server.ServerId, floor, cursor, logger, cancellationToken);
+            }
+
+            if (endsHere)
             {
                 run.Open = false;
                 run.Ended = await EndRepairAsync(connection, server.ServerId, counts, logger, cancellationToken);
@@ -603,7 +622,7 @@ SELECT EXISTS (SELECT 1 FROM collect.pg_statement_fingerprint_hourly
 
             counts.RepairLeft += Math.Max(0, (int)(run.Cursor - run.Floor).TotalHours);
 
-            /* A repair that made no progress in this tick and has not moved for RepairStalledHours: its batches fail or find the server's lock held. */
+            /* A repair that made no progress in this tick and has not moved for RepairStalledHours: it failed, found the server's lock held, lost its edge or was not reached by the tick's budget. */
             if (!run.Progressed && run.Server.RepairMovedAt is { } movedAt && nowUtc - movedAt >= TimeSpan.FromHours(RepairStalledHours))
             {
                 counts.RepairStalled++;
@@ -613,7 +632,7 @@ SELECT EXISTS (SELECT 1 FROM collect.pg_statement_fingerprint_hourly
 
     /// <summary>
     /// Whether the server has a rollup row under the NULL fingerprint in [<paramref name="from"/>, <paramref name="to"/>) (<see cref="RepairNullRowsSql"/>). A check that fails or runs
-    /// longer than <see cref="RepairNullRowsTimeoutSeconds"/> says yes (logged), so the repair goes on as if the check were not there.
+    /// longer than <see cref="RepairNullRowsTimeoutSeconds"/> says yes (logged), so the repair goes on as if the check were not there. The caller asks it only while the tick's budget lets a repair start.
     /// </summary>
     private static async Task<bool> HasNullRowsAsync(
         NpgsqlConnection connection, int serverId, DateTime from, DateTime to, ILogger logger, CancellationToken cancellationToken)
@@ -936,7 +955,7 @@ SELECT EXISTS (SELECT 1 FROM collect.pg_statement_fingerprint_hourly
         return new TickResult(counts.Built, counts.Failed, counts.Skipped, counts.Deferred, counts.Held, counts.Repaired, counts.RepairLeft, counts.RepairStalled);
     }
 
-    /// <summary>A stored state time (<see cref="PgStatementText.MarkerFormat"/>), or null when it is missing or is not a time (#12215).</summary>
+    /// <summary>A stored state time, or null when it is missing or is not in <see cref="StateTimeFormat"/> exactly (#12215): a bare time, a short date or a value with a zone is unreadable.</summary>
     private static DateTime? ParseStateTime(string? text) =>
-        text is not null && DateTime.TryParse(text, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var value) ? Unspecified(value) : null;
+        text is not null && DateTime.TryParseExact(text, StateTimeFormat, CultureInfo.InvariantCulture, DateTimeStyles.None, out var value) ? Unspecified(value) : null;
 }
