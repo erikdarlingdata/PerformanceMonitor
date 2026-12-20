@@ -86,7 +86,7 @@ WHERE server_id = $1
         CancellationToken cancellationToken)
     {
         await using var connection = await postgres.OpenConnectionAsync(StoreSessionNames.CollectorState, cancellationToken).ConfigureAwait(false);
-        await using var command = new NpgsqlCommand(UpsertSql, connection);
+        await using var command = new NpgsqlCommand(UpsertSql, connection) { CommandTimeout = StorageCommandDeadlines.McpReadSeconds };
         command.Parameters.AddWithValue(serverId);
         command.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.Timestamp, Naive(seenUtc));
         command.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.Text, state);
@@ -111,7 +111,7 @@ WHERE server_id = $1
     /// <summary>The server's row read on an open connection, or null when none was written.</summary>
     public static async Task<Row?> ReadAsync(NpgsqlConnection connection, int serverId, CancellationToken cancellationToken)
     {
-        await using var command = new NpgsqlCommand(ReadSql, connection);
+        await using var command = new NpgsqlCommand(ReadSql, connection) { CommandTimeout = StorageCommandDeadlines.McpReadSeconds };
         command.Parameters.AddWithValue(serverId);
         await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
         if (!await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
