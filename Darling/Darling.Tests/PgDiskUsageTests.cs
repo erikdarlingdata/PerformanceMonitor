@@ -17,7 +17,10 @@ using System.Threading;
 using System.Threading.Tasks;
 using Npgsql;
 using PerformanceMonitor.Alerting;
+using PerformanceMonitor.Analysis;
 using PerformanceMonitor.Collectors;
+using PerformanceMonitor.Common;
+using PerformanceMonitor.Darling.Analysis;
 using PerformanceMonitor.Darling.Service;
 using PerformanceMonitor.Notifications;
 using PerformanceMonitor.Darling.Service.Mcp;
@@ -151,6 +154,88 @@ public sealed class PgDiskUsageTests
         Assert.Equal("unavailable", unmeasured.RootElement.GetProperty("tablespaces").GetProperty("status").GetString());
     }
 
+    [Fact]
+    public async Task TheBaseBackupElement_RidesInTheTablespacesJson_AndTheTablespaceListSkipsIt()
+    {
+        var row = Assert.Single(await PgDiskUsageCollector.Instance.ReadAsync(MainStatementReader(true), Context(912_020, s_now), TestContext.Current.CancellationToken));
+        Assert.NotNull(row.BaseBackup);
+
+        /* A measured array gets the element appended, a login that may not size tablespaces gets an array of just the element. */
+        var merged = PgDiskUsageCollector.WithBaseBackup("[{\"name\": \"pg_default\", \"bytes\": 1000}]", row.BaseBackup);
+        Assert.Equal(PgBaseBackupSeen.Kind.Seen, PgBaseBackupSeen.Read(merged).Kind);
+        Assert.Equal(PgBaseBackupSeen.Kind.Seen, PgBaseBackupSeen.Read(PgDiskUsageCollector.WithBaseBackup(null, row.BaseBackup)).Kind);
+        Assert.Equal("[]", PgDiskUsageCollector.WithBaseBackup("[]", null));
+
+        /* The disk read lists the tablespace and not the element. */
+        var disk = Row(s_now) with { Tablespaces = merged };
+        using var json = JsonDocument.Parse(JsonSerializer.Serialize(DarlingMcpPgDiskUsageTools.Disk(disk, Row(s_now.AddHours(-1)), 24)));
+        var items = json.RootElement.GetProperty("tablespaces").GetProperty("items");
+        Assert.Equal(1, items.GetArrayLength());
+        Assert.Equal("pg_default", items[0].GetProperty("name").GetString());
+    }
+
+    /// <summary>#12190: a failed tablespace sizing leaves NULL, and the collector then stores an array of just the base-backup element. That must read as the unmeasured NULL, not as an empty measured list.</summary>
+    [Fact]
+    public void ABaseBackupElementAlone_ReadsAsUnmeasuredTablespaces_NotAsAnEmptyList()
+    {
+        var elementOnly = PgDiskUsageCollector.WithBaseBackup(null, "{\"base_backup\":{\"readable\":true,\"name\":\"0000000100000000000000F0.00000028.backup\",\"modified\":\"2026-12-01T11:00:00Z\"}}");
+        var failedSizing = Row(s_now) with { Tablespaces = elementOnly, TablespaceMeasuredAt = null };
+        using var unmeasured = JsonDocument.Parse(JsonSerializer.Serialize(DarlingMcpPgDiskUsageTools.Disk(failedSizing, Row(s_now.AddHours(-1)), 24)));
+        Assert.Equal("unavailable", unmeasured.RootElement.GetProperty("tablespaces").GetProperty("status").GetString());
+
+        var denied = Row(s_now) with { Tablespaces = elementOnly, TablespacesReadable = false, TablespaceMeasuredAt = null };
+        using var precondition = JsonDocument.Parse(JsonSerializer.Serialize(DarlingMcpPgDiskUsageTools.Disk(denied, Row(s_now.AddHours(-1)), 24)));
+        Assert.Equal("precondition", precondition.RootElement.GetProperty("tablespaces").GetProperty("status").GetString());
+    }
+
+    [Fact]
+    public void TheServerConfigSection_SaysLowerBoundWhenSeen_NamesTheRoleWhenDenied_AndNeverStatesNoBackup()
+    {
+        string Node(string? tablespaces) => JsonSerializer.Serialize(PgBaseBackupSeenSection.Node(Row(s_now) with { Tablespaces = tablespaces }));
+
+        var seen = Node("[{\"base_backup\":{\"readable\":true,\"name\":\"000000010000000000000003.00000028.backup\",\"modified\":\"2026-11-30T08:15:00Z\"}}]");
+        Assert.Contains("\"status\":\"seen\"", seen, StringComparison.Ordinal);
+        /* observed_at is the disk-usage row's own time (Row(s_now)), in the payload's UTC format, apart from the file's modified time. */
+        Assert.Contains($"\"observed_at\":\"{McpHelpers.FormatUtcInstant(s_now)}\"", seen, StringComparison.Ordinal);
+        Assert.DoesNotContain($"\"observed_at\":\"{McpHelpers.FormatUtcInstant(new DateTime(2026, 11, 30, 8, 15, 0, DateTimeKind.Utc))}\"", seen, StringComparison.Ordinal);
+        Assert.Contains("A base backup was seen at 2026-11-30 08:15:00 UTC (lower bound)", seen, StringComparison.Ordinal);
+        Assert.Contains("A missing file proves nothing", seen, StringComparison.Ordinal);
+
+        var none = Node("[{\"base_backup\":{\"readable\":true,\"name\":null,\"modified\":null}}]");
+        Assert.Contains("\"status\":\"none_seen\"", none, StringComparison.Ordinal);
+        Assert.Contains("A missing file proves nothing", none, StringComparison.Ordinal);
+        Assert.DoesNotContain("no backup exists", none, StringComparison.OrdinalIgnoreCase);
+
+        /* The denied case is an unmeasured caveat that names the role, never "no backup". */
+        var denied = Node("[{\"base_backup\":{\"readable\":false}}]");
+        Assert.Contains("\"status\":\"precondition\"", denied, StringComparison.Ordinal);
+        Assert.Contains("pg_monitor", denied, StringComparison.Ordinal);
+        Assert.Contains("unmeasured", denied, StringComparison.Ordinal);
+
+        /* A stored row from before the read has no element. */
+        Assert.Contains("\"status\":\"not_collected_yet\"", Node("[{\"name\":\"pg_default\",\"bytes\":1000}]"), StringComparison.Ordinal);
+        Assert.Contains("\"status\":\"not_collected_yet\"", Node(null), StringComparison.Ordinal);
+        Assert.Null(PgBaseBackupSeenSection.Node(null));
+    }
+
+    [Fact]
+    public void TheWalGrowthFact_CarriesTheBaseBackupSeen_AndTheAdviceStatesItAsALowerBound()
+    {
+        const string seen = "[{\"base_backup\":{\"readable\":true,\"name\":\"000000010000000000000003.00000028.backup\",\"modified\":\"2026-11-30T08:15:00Z\"}}]";
+        var oldest = Row(s_now.AddHours(-24), wal: 100);
+        var newest = Row(s_now, wal: 3L * 1024 * 1024 * 1024) with { Tablespaces = seen };
+        var decision = Assert.IsType<PgTargetWalDirectoryGrowthFinding.Decision>(PgTargetWalDirectoryGrowthFinding.Decide(new[] { oldest, newest }));
+        var fact = PgTargetWalDirectoryGrowthFinding.ToFact(decision, 912_021);
+        Assert.Equal(new DateTimeOffset(2026, 11, 30, 8, 15, 0, TimeSpan.Zero).ToUnixTimeSeconds(), (long)fact.Metadata[PgTargetAdvice.WalBaseBackupSeenKey]);
+
+        var advice = PgTargetAdvice.Compose(PgTargetFactKeys.WalDirectoryGrowth, new Dictionary<string, Fact> { [PgTargetFactKeys.WalDirectoryGrowth] = fact });
+        Assert.Contains("(lower bound)", advice!.Investigation, StringComparison.Ordinal);
+
+        /* No file, or a login that could not list pg_wal, adds nothing: the fact never says "no backup". */
+        var denied = PgTargetWalDirectoryGrowthFinding.ToFact(decision with { Newest = newest with { Tablespaces = "[{\"base_backup\":{\"readable\":false}}]" } }, 912_021);
+        Assert.False(denied.Metadata.ContainsKey(PgTargetAdvice.WalBaseBackupSeenKey));
+    }
+
     private static CollectorContext Context(int serverId, DateTime at) => new()
     {
         CollectionTime = at,
@@ -171,12 +256,13 @@ public sealed class PgDiskUsageTests
             ("archive_status_readable", typeof(bool)), ("wal_dir_bytes", typeof(long)), ("wal_dir_files", typeof(long)), ("wal_readable", typeof(bool)),
             ("temp_dir_bytes", typeof(long)), ("temp_dir_files", typeof(long)), ("temp_readable", typeof(bool)), ("log_dir_bytes", typeof(long)),
             ("log_dir_files", typeof(long)), ("log_readable", typeof(bool)), ("logging_collector", typeof(bool)), ("tablespaces_readable", typeof(bool)),
+            ("base_backup", typeof(string)),
         })
         {
             table.Columns.Add(name, type);
         }
 
-        table.Rows.Add("on", 10L, 0L, s_now, null, null, null, 0L, true, 100L, 6L, true, 0L, 0L, true, DBNull.Value, DBNull.Value, false, false, tablespacesReadable);
+        table.Rows.Add("on", 10L, 0L, s_now, null, null, null, 0L, true, 100L, 6L, true, 0L, 0L, true, DBNull.Value, DBNull.Value, false, false, tablespacesReadable, "{\"base_backup\": {\"readable\": true, \"name\": \"000000010000000000000003.00000028.backup\", \"modified\": \"2026-11-30T08:15:00Z\"}}");
         return table.CreateDataReader();
     }
 
@@ -297,6 +383,76 @@ public sealed class PgDiskUsageLiveTests
         Assert.Equal(context.CollectionTime, row.TablespaceMeasuredAt);
         using var spaces = JsonDocument.Parse(row.Tablespaces!);
         Assert.True(spaces.RootElement.GetArrayLength() >= 2);
+    }
+
+    /// <summary>#12190: a real <c>.backup</c> history file, written by a backup start and stop on the server, is read back by name and time. The denied shape is pinned on the section itself, because a login without EXECUTE on pg_ls_waldir() fails the whole statement on the test server (42501).</summary>
+    [Fact]
+    public async Task TheCollectorQuery_ReadsTheNewestBackupHistoryFile()
+    {
+        var connectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(connectionString), "Set DARLING_TEST_PG to run the disk usage live tests.");
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(connectionString!, ct, plainPostgres: true);
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+
+        async Task<string?> ScalarAsync(string sql)
+        {
+            await using var c = new NpgsqlCommand(sql, connection);
+            return (await c.ExecuteScalarAsync(ct))?.ToString();
+        }
+
+        async Task<PgDiskUsageCollector.Row> CollectAsync(int serverId)
+        {
+            await using var command = new NpgsqlCommand(PgDiskUsageCollector.QueryText, connection);
+            await using var reader = await command.ExecuteReaderAsync(ct);
+            var context = new CollectorContext
+            {
+                CollectionTime = DateTime.UtcNow, ServerId = serverId, ServerName = "pg-base-backup-live", Deltas = new CollectorDeltaCalculator(),
+                Target = new CollectorTargetInfo { PostgresMajorVersion = 17 },
+            };
+            return Assert.Single(await PgDiskUsageCollector.Instance.ReadAsync(reader, context, ct));
+        }
+
+        /* pg_backup_stop does not leave a history file in pg_wal on the test server (PostgreSQL 18, no archiver), so the file is written the way pg_basebackup names it: the segment, the
+           start offset and .backup. */
+        var dataDirectory = await ScalarAsync("SHOW data_directory");
+        Assert.False(string.IsNullOrEmpty(dataDirectory));
+        /* The newer file by modification time sorts FIRST by name, and the two get different times that are set outright, so a read that sorted by name (or took the largest name)
+           would name the older file. Both files are deleted at the end: pg_wal belongs to the whole cluster. */
+        const string newerByTime = "0000000100000000000000F0.00000028.backup";
+        const string newerByName = "0000000100000000000000F1.00000060.backup";
+        var walDirectory = Path.Combine(dataDirectory!, "pg_wal");
+        var newerTime = DateTime.UtcNow.AddMinutes(-5);
+        var files = new[] { newerByTime, newerByName };
+        try
+        {
+            foreach (var file in files)
+            {
+                await ScalarAsync($"COPY (SELECT 'START WAL LOCATION: 0/F0000028') TO '{walDirectory.Replace("'", "''", StringComparison.Ordinal)}/{file}'");
+            }
+
+            File.SetLastWriteTimeUtc(Path.Combine(walDirectory, newerByTime), newerTime);
+            File.SetLastWriteTimeUtc(Path.Combine(walDirectory, newerByName), newerTime.AddHours(-1));
+
+            var row = await CollectAsync(912_030);
+            if (row.WalReadable != true)
+            {
+                Assert.Skip("The test login cannot list pg_wal.");
+            }
+
+            var seen = PgBaseBackupSeen.Read(PgDiskUsageCollector.WithBaseBackup(null, row.BaseBackup));
+            Assert.Equal(PgBaseBackupSeen.Kind.Seen, seen.Kind);
+            Assert.Equal(newerByTime, seen.FileName);
+            Assert.True(Math.Abs((seen.ModifiedUtc!.Value - newerTime).TotalSeconds) < 2, $"modified {seen.ModifiedUtc:O}, set {newerTime:O}");
+        }
+        finally
+        {
+            foreach (var file in files)
+            {
+                File.Delete(Path.Combine(walDirectory, file));
+            }
+        }
     }
 
     /// <summary>

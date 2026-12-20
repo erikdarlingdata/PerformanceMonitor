@@ -207,6 +207,38 @@ VALUES ($1, $2, $3, $4, $5, true)",
         Assert.DoesNotContain(context.CollectionFailures, f => f.Message.Contains("not graded", StringComparison.Ordinal));
     }
 
+    /// <summary>
+    /// #12190 review: a failed hourly sizing (the first one after a service restart) stores a tablespaces array holding only the base_backup element. That row is newer than the sized one
+    /// but sized nothing, so the tablespace names still come from the sized row.
+    /// </summary>
+    [Fact]
+    public async Task ANewerRowWithOnlyTheBaseBackupElement_DoesNotHideTheTablespaceLocationsOfTheSizedRow()
+    {
+        var cs = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to run the host mount live test.");
+        var ct = TestContext.Current.CancellationToken;
+        var (connection, scratch, context, now) = await OpenAsync(cs!, ct);
+        await using var _ = scratch;
+        await using var __ = connection;
+
+        await PlantHostRowAsync(connection, now, Disks(("/data", "ext4", 100, 50), ("/pgwal", "xfs", 50, 2)), ct);
+        const string insert = @"
+INSERT INTO pg_disk_usage (collection_id, collection_time, server_id, server_name, tablespaces, tablespaces_readable)
+VALUES ($1, $2, $3, $4, $5, true)";
+        await DarlingMcpTestData.ExecAsync(connection, ct, insert,
+            CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(now.AddMinutes(-20)), ServerId, ServerName,
+            "[{\"name\":\"pg_default\",\"bytes\":1},{\"name\":\"wal_ts\",\"bytes\":2,\"location\":\"/pgwal/ts\"}]");
+        await DarlingMcpTestData.ExecAsync(connection, ct, insert,
+            CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(now.AddMinutes(-5)), ServerId, ServerName,
+            "[{\"base_backup\":{\"readable\":true,\"name\":null,\"modified\":null}}]");
+
+        await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
+        var facts = await new PgTargetFactCollector(postgres).CollectFactsAsync(context);
+
+        var mount = Assert.Single(facts, f => f.Key == PgTargetFactKeys.HostMountLow);
+        Assert.Equal("/pgwal (tablespace wal_ts)", mount.ObjectName);
+    }
+
     [Fact]
     public async Task NoHostStats_KeepsToday_AndCarriesNoCaveat()
     {

@@ -2655,11 +2655,18 @@ internal static class PgDisplay
                 newest.LogReadable == true && newest.LogDirBytes is not null ? "The server log directory." : Unreadable));
         }
 
-        if (newest.TablespacesReadable == true && newest.Tablespaces is not null)
+        /* #12190: an array with only the base-backup element is a failed or denied sizing, shown as before the element existed. */
+        if (newest.TablespacesReadable == true && PgBaseBackupSeen.HasTablespaces(newest.Tablespaces))
         {
-            using var json = System.Text.Json.JsonDocument.Parse(newest.Tablespaces);
+            using var json = System.Text.Json.JsonDocument.Parse(newest.Tablespaces!);
             foreach (var item in json.RootElement.EnumerateArray())
             {
+                /* #12190: the base-backup element shares this array and has no name, so it is not a tablespace. */
+                if (!item.TryGetProperty("name", out _))
+                {
+                    continue;
+                }
+
                 list.Add(Line("Tablespace " + item.GetProperty("name").GetString(), item.GetProperty("bytes").GetInt64(), null,
                     newest.TablespaceMeasuredAt is { } measured
                         ? "Size of the tablespace, measured hourly (last " + measured.ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture) + " UTC)."
