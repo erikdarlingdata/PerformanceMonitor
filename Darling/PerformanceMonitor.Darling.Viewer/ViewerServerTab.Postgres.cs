@@ -38,7 +38,7 @@ namespace PerformanceMonitor.Darling.Viewer;
 /// <para><b>Every panel says why it is empty.</b> <see cref="PanelNote"/> asks
 /// <see cref="CollectorEngineCapability.NotCollectedMessage"/> first — the same sentence the MCP surface and
 /// the web dashboard print, naming the server, the engine, the collector and the exact surface it would have
-/// read, ending "and never will". That is what makes the two Aurora-only panels worth SHOWING on stock
+/// read, ending "and never will". That is what makes the Aurora-only panel worth SHOWING on stock
 /// PostgreSQL rather than hiding: the defect #2530 is about is unexplained emptiness, not emptiness, and a
 /// tab set that changed shape between two PostgreSQL servers in one fleet would be its own confusion.</para>
 /// </summary>
@@ -718,9 +718,10 @@ public partial class ViewerServerTab
         var chainsTask = Timed(timer, "PostgreSQL blocking chains read", _dataService.GetPgBlockingChainsAsync(_server.ServerId, startUtc, endUtc, PgGridRowLimit));
         var cyclesTask = Timed(timer, "PostgreSQL blocking cycles read", _dataService.GetPgBlockingCyclesAsync(_server.ServerId, startUtc, endUtc, PgGridRowLimit));
 
-        /* Aurora-only, so on stock PostgreSQL the read is skipped and the panel carries the capability
-           sentence instead. Skipped rather than run-and-discarded: the answer is decided by the collectors'
-           own gate and cannot change between now and the query returning. */
+        /* #12278: pg_statement_stats applies to every PostgreSQL target since #2625, so this is false on stock
+           PostgreSQL too and the read runs wherever pg_stat_statements is installed. When the collector's own
+           gate is on, the read is skipped and the panel carries the capability sentence instead: skipped rather
+           than run-and-discarded, because the answer cannot change between now and the query returning. */
         var statementsGatedOff = PgCollectorIsGatedOff("pg_statement_stats");
         /* #12050: the "By statement" grid. Read only while the box is ticked, so the default view runs the reads it always did. */
         var byStatement = PgTopByStatementCheckBox.IsChecked == true;

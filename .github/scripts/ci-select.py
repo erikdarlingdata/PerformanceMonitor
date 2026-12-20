@@ -3886,8 +3886,6 @@ QUARANTINE_SUITES = (("Darling.Tests.", "darling"), ("Lite.Tests.", "lite"))
 # into TestResults/*-runner-*.log, CRLF ended and with no time stamp): a test result is indented 4 spaces, its output and stack
 # trace 6, so a `[FAIL]` printed by a test's own output is not a result line. The runner prints its banner once per host start
 # and `=== TEST EXECUTION SUMMARY ===` plus one `<assembly>  Total: .., Errors: .., Failed: .., ..` line at the end of a run.
-_FAIL_LINE = re.compile(r"^ {4}(?P<name>\S.*?)\s+\[FAIL\]\s*$")
-_PASS_LINE = re.compile(r"^ {4}(?P<name>\S.*?)\s+\[PASS\]\s*$")
 _RUNNER_BANNER = re.compile(r"^xUnit\.net v3 In-Process Runner\b")
 _SUMMARY_HEADER = re.compile(r"^=== TEST EXECUTION SUMMARY ===\s*$")
 _SUMMARY_LINE = re.compile(r"^\s+\S+\s+Total:\s*\d+,\s*Errors:\s*(?P<errors>\d+),\s*Failed:\s*(?P<failed>\d+),")
@@ -3929,18 +3927,29 @@ def _log_lines(text: str) -> "list[str]":
     return [_ANSI.sub("", ln).lstrip("\ufeff") for ln in text.splitlines()]
 
 
+def _result_name(line: str, mark: str) -> "str | None":
+    """The test name of a result line `    <name> <mark>` (4 spaces, a name that starts with a non-space, white space, `mark`), or None.
+    A string check, the rule ci-record.py failed_tests_of_log reads a result line by (#12250)."""
+    s = line.rstrip()
+    if not (s.endswith(mark) and s.startswith("    ") and len(s) > 4 and not s[4].isspace()):
+        return None
+    body = s[4:-len(mark)]
+    name = body.rstrip()
+    return name if name and len(name) < len(body) else None
+
+
 def _test_name(raw: str) -> str:
     """A result line's test, with the arguments of a theory case in parentheses left off."""
     return raw.split("(")[0].strip()
 
 
 def failed_tests_of_log(text: str) -> "set[str]":
-    """The tests a runner log reports as failed: `    Namespace.Class.Method [FAIL]` (see _FAIL_LINE)."""
+    """The tests a runner log reports as failed: `    Namespace.Class.Method [FAIL]` (see _result_name)."""
     out: "set[str]" = set()
     for line in _log_lines(text):
-        m = _FAIL_LINE.match(line)
-        if m:
-            out.add(_test_name(m.group("name")))
+        name = _result_name(line, "[FAIL]")
+        if name is not None:
+            out.add(_test_name(name))
     return out
 
 
@@ -3966,8 +3975,8 @@ def judge_segment(lines: "list[str]") -> "dict | None":
     m = _SUMMARY_LINE.match(lines[at + 1])
     if not m:
         return None
-    names = [_test_name(f.group("name")) for f in map(_FAIL_LINE.match, lines[:at]) if f]
-    passed = {_test_name(f.group("name")) for f in map(_PASS_LINE.match, lines[:at]) if f}
+    names = [_test_name(n) for n in (_result_name(ln, "[FAIL]") for ln in lines[:at]) if n is not None]
+    passed = {_test_name(n) for n in (_result_name(ln, "[PASS]") for ln in lines[:at]) if n is not None}
     return {"errors": int(m.group("errors")), "failed": int(m.group("failed")), "names": names, "passed": passed}
 
 

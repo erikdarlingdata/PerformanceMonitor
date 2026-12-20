@@ -78,6 +78,10 @@ CREATE INDEX ix_tbl_mid ON public.tbl_mid (id);");
         await SetXidAgeAsync(connection, ct, await TempRelationAsync(connection, ct), 2_500_000);
         /* The multixact counter alone: its xid is young, and it still ranks above a relation whose xid is older than any young one. */
         await SetMultixactAgeAsync(connection, ct, "public.tbl_multi", 2_000_000);
+        /* #12280: a new table's relfrozenxid is the id of the OLDEST transaction running anywhere on the cluster when it was made (RecentXmin), not the next id. On a cluster the other test
+           classes share, a transaction one of them holds open puts that id behind by every id used since, so the age of a table nobody touched read in the thousands on the Linux leg. The xid is
+           set like every other relation's here, so the age is the one this test names. */
+        await SetXidAgeAsync(connection, ct, "public.tbl_multi", 10);
         await SetXidAgeAsync(connection, ct, "public.tbl_mid", 1_500_000);
         await SetXidAgeAsync(connection, ct, "public.mv_old", 1_000_000);
 
@@ -106,7 +110,8 @@ CREATE INDEX ix_tbl_mid ON public.tbl_mid (id);");
         /* The multixact counter ranks the relation by itself: its xid age is nowhere near its place. */
         var multi = top[3];
         Assert.InRange(multi.MultixidAge!.Value, 2_000_000, 2_000_100);
-        Assert.True(multi.XidAge < 1_000);
+        /* The set age is 10 and ids other classes use while this one runs add to it: far under the 2,000,000 the relation ranks by, and under every xid age set above. */
+        Assert.True(multi.XidAge < 100_000, $"xid age {multi.XidAge}");
 
         /* The older counter is what the list sorts on, and the list is in descending order of it. */
         var worst = rows.Select(r => Math.Max(r.XidAge ?? 0, r.MultixidAge ?? 0)).ToList();

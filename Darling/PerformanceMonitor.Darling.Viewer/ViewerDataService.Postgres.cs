@@ -157,12 +157,12 @@ public sealed partial class ViewerDataService
     ///
     /// <para><b>Catalog-driven, not log-driven, and that is the whole design.</b> Rows come from the nine
     /// PostgreSQL collectors <see cref="CollectorCatalog"/> ships; the log only fills them in. A collector
-    /// with no log row is therefore VISIBLE, with the reason: on stock PostgreSQL the two Aurora-only
-    /// collectors read <c>aurora_stat_system_waits()</c> and
-    /// <c>aurora_stat_statements()</c>, which core PostgreSQL has in no version, and
+    /// with no log row is therefore VISIBLE, with the reason: on stock PostgreSQL the Aurora-only
+    /// wait collector reads <c>aurora_stat_system_waits()</c>, which core PostgreSQL has in no version, and
     /// <see cref="CollectorEngineCapability.NotCollectedMessage"/> says so in the one sentence the MCP
-    /// surface and the web dashboard also print. The defect #2530 is about is unexplained emptiness; a
-    /// grid that just dropped those two would have reproduced it one layer down.</para>
+    /// surface and the web dashboard also print (#12278: <c>pg_statement_stats</c> is not one of those, it
+    /// reads the core <c>pg_stat_statements</c> there since #2625). The defect #2530 is about is unexplained
+    /// emptiness; a grid that just dropped the Aurora-only row would have reproduced it one layer down.</para>
     ///
     /// <para>The three states are deliberately distinct, because they need three different responses: a
     /// permanent engine gap is nothing to do, a collector that should be running and has no rows in the

@@ -236,6 +236,39 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)", connection);
         AssertRow(row, "IO", "DataFileRead", 1, samples: 1, estimatedMs: 1_000, backends: 1, reset: false, Start.AddMinutes(10));
     }
 
+    /// <summary>
+    /// #12269: a series with no row at the window's first capture and no base row is differenced from its first row after it, so that row's samples are not counted
+    /// and its 6 backends are not in the peak. Another series holds the first capture, which is a sampler capture.
+    /// </summary>
+    [Fact]
+    public async Task ASamplerSeriesDifferencedFromItsFirstRow_ReadsThePeakOfTheRowsAfterIt()
+    {
+        var page = await ReadSeededWindowAsync(async (connection, ct) =>
+        {
+            await AddSamplerRowAsync(connection, ct, "Lock", "relation", 9, Start.AddMinutes(5), 10, backends: 1);
+            await AddSamplerRowAsync(connection, ct, "IO", "DataFileRead", 1, Start.AddMinutes(10), 100, backends: 6);
+            await AddSamplerRowAsync(connection, ct, "IO", "DataFileRead", 1, Start.AddMinutes(15), 101, backends: 2);
+        });
+
+        var row = Assert.Single(page.Rows);
+        AssertRow(row, "IO", "DataFileRead", 1, samples: 1, estimatedMs: 1_000, backends: 2, reset: false, Start.AddMinutes(15));
+    }
+
+    /// <summary>#12269: after a counter reset the samples are the newest reading, everything since the reset, so the 7 backends of a capture before it are not in the peak.</summary>
+    [Fact]
+    public async Task ASamplerSeriesAfterACounterReset_ReadsThePeakOfTheCapturesSinceIt()
+    {
+        var page = await ReadSeededWindowAsync(async (connection, ct) =>
+        {
+            await AddSamplerRowAsync(connection, ct, "IO", "DataFileRead", 1, Start, 100, backends: 0);
+            await AddSamplerRowAsync(connection, ct, "IO", "DataFileRead", 1, Start.AddMinutes(10), 150, backends: 7);
+            await AddSamplerRowAsync(connection, ct, "IO", "DataFileRead", 1, Start.AddMinutes(20), 20, backends: 3);
+        });
+
+        var row = Assert.Single(page.Rows);
+        AssertRow(row, "IO", "DataFileRead", 1, samples: 20, estimatedMs: 20_000, backends: 3, reset: true, Start.AddMinutes(20));
+    }
+
     /// <summary>The extension's figure is a running total of the profile, so the newest row is the reading and an older, higher row is not a peak.</summary>
     [Fact]
     public async Task AnExtensionSeries_ReadsItsNewestRowsFigureNotTheHighest()
