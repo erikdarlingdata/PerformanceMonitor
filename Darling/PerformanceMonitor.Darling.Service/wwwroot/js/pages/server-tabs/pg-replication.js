@@ -19,6 +19,7 @@ export const PG_SUBSCRIPTION_COLUMNS = [
   { key: "sync_workers", label: "Sync Workers" },
   { key: "apply_errors_in_window", label: "Apply Errors" },
   { key: "sync_errors_in_window", label: "Sync Errors" },
+  { key: "sync_seq_errors_in_window", label: "Sequence Sync Errors" },
 ];
 
 export const PG_REPLICATION_STATS_COLUMNS = [

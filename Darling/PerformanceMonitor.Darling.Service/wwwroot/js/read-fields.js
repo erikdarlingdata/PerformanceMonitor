@@ -467,6 +467,7 @@ export const READ_FIELDS = {
         { key: "lag_seconds", label: "Lag (s)", format: "num1" },
         { key: "apply_errors_in_window", label: "Apply Errors" },
         { key: "sync_errors_in_window", label: "Sync Errors" },
+        { key: "sync_seq_errors_in_window", label: "Sequence Sync Errors" },
       ],
     },
   },
@@ -780,7 +781,7 @@ export const READ_FIELDS = {
   get_pg_cpu_utilization: {
     table: {
       rowsKey: "samples",
-      emptyText: "No instance CPU samples in this window. Performance Insights CPU is collected for Aurora targets only.",
+      emptyText: "No instance CPU samples in this window. Performance Insights CPU is collected for Aurora and Amazon RDS targets.",
       columns: [
         { key: "sample_time", label: "Time", format: "time" },
         { key: "cpu_percent", label: "CPU %", format: "num1" },
@@ -793,7 +794,7 @@ export const READ_FIELDS = {
       xKey: "sample_time",
       format: "pct",
       unit: "%",
-      emptyText: "No instance CPU samples in this window. Performance Insights CPU is collected for Aurora targets only.",
+      emptyText: "No instance CPU samples in this window. Performance Insights CPU is collected for Aurora and Amazon RDS targets.",
       series: [
         { key: "cpu_percent", label: "CPU %" },
         { key: "acu_utilization_percent", label: "ACU %" },

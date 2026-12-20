@@ -102,23 +102,24 @@ public sealed class PgSubscriptionStatsLiveTests
         await DarlingMcpTestData.RegisterServerAsync(connection, 912102, "subs-empty", ct);
 
         var now = DarlingMcpTestData.TruncateToSeconds(DateTime.UtcNow);
-        async Task InsertAsync(string name, bool enabled, long? pid, double? lag, long? applyErrors, long? syncErrors, DateTime? reset, DateTime at) =>
+        async Task InsertAsync(string name, bool enabled, long? pid, double? lag, long? applyErrors, long? syncErrors, DateTime? reset, DateTime at, long? seqErrors = null) =>
             await DarlingMcpTestData.ExecAsync(connection, ct, @"
 INSERT INTO pg_subscription_stats
     (collection_id, collection_time, server_id, server_name, subscription_name, database_name, enabled, apply_pid, sync_worker_count,
-     lag_seconds, apply_error_count, sync_error_count, stats_reset)
-VALUES ($1, $2, 912101, 'subs-srv', $3, 'appdb', $4, $5, 0, $6, $7, $8, $9)",
+     lag_seconds, apply_error_count, sync_error_count, stats_reset, sync_seq_error_count)
+VALUES ($1, $2, 912101, 'subs-srv', $3, 'appdb', $4, $5, 0, $6, $7, $8, $9, $10)",
                 CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(at), name, enabled, pid, lag, applyErrors, syncErrors,
-                reset is null ? DBNull.Value : DarlingMcpTestData.Naive(reset.Value));
+                reset is null ? DBNull.Value : DarlingMcpTestData.Naive(reset.Value), seqErrors);
 
         var t0 = now.AddMinutes(-30);
         var t1 = now.AddMinutes(-20);
         var t2 = now.AddMinutes(-10);
         var resetA = now.AddDays(-3);
         /* streaming: 2, 5, then a reset with 1 error since it, so 3 + 1 = 4 in the window. */
-        await InsertAsync("streamer", true, 4242, 1.5, 2, 0, resetA, t0);
-        await InsertAsync("streamer", true, 4242, 1.5, 5, 0, resetA, t1);
-        await InsertAsync("streamer", true, 4242, 2.5, 1, 0, now.AddMinutes(-15), t2);
+        /* #12284: the sequence synchronization worker's counter is differenced the same way: 3, 4, then a reset with 2 since it, so 1 + 2 = 3. A server below 19 stores NULL (the legacy row). */
+        await InsertAsync("streamer", true, 4242, 1.5, 2, 0, resetA, t0, seqErrors: 3);
+        await InsertAsync("streamer", true, 4242, 1.5, 5, 0, resetA, t1, seqErrors: 4);
+        await InsertAsync("streamer", true, 4242, 2.5, 1, 0, now.AddMinutes(-15), t2, seqErrors: 2);
         /* enabled with no worker: the case the publisher's slot suffers from. */
         await InsertAsync("stalled", true, null, null, 0, 0, resetA, t0);
         await InsertAsync("stalled", true, null, null, 0, 0, resetA, t2);
@@ -136,9 +137,13 @@ VALUES ($1, $2, 912101, 'subs-srv', $3, 'appdb', $4, $5, 0, $6, $7, $8, $9)",
         Assert.Equal(DarlingPgSubscriptionReader.StateStreaming, streamer.State);
         Assert.Equal(4, streamer.ApplyErrorsInWindow);
         Assert.Equal(0, streamer.SyncErrorsInWindow);
+        Assert.Equal(3, streamer.SyncSeqErrorsInWindow);
+        Assert.Null(rows.Single(r => r.SubscriptionName == "stalled").SyncSeqErrorsInWindow);
         Assert.Equal(DarlingPgSubscriptionReader.StateNoWorker, rows.Single(r => r.SubscriptionName == "stalled").State);
         Assert.Equal(DarlingPgSubscriptionReader.StateDisabled, rows.Single(r => r.SubscriptionName == "parked").State);
-        Assert.Null(rows.Single(r => r.SubscriptionName == "legacy").ApplyErrorsInWindow);
+        var legacyRow = rows.Single(r => r.SubscriptionName == "legacy");
+        Assert.Null(legacyRow.ApplyErrorsInWindow);
+        Assert.Null(legacyRow.SyncSeqErrorsInWindow);
 
         using var doc = JsonDocument.Parse(await DarlingMcpPgSubscriptionTools.GetPgSubscriptions(dataSource, "subs-srv", cancellationToken: ct));
         var summary = doc.RootElement.GetProperty("summary");
@@ -146,12 +151,44 @@ VALUES ($1, $2, 912101, 'subs-srv', $3, 'appdb', $4, $5, 0, $6, $7, $8, $9)",
         Assert.Equal(1, summary.GetProperty("no_worker").GetInt32());
         var listed = doc.RootElement.GetProperty("subscriptions").EnumerateArray().Select(e => e.GetProperty("subscription").GetString()).ToList();
         Assert.Equal("stalled", listed[0]);
+        var tools = doc.RootElement.GetProperty("subscriptions").EnumerateArray().ToDictionary(e => e.GetProperty("subscription").GetString()!);
+        Assert.Equal(3, tools["streamer"].GetProperty("sync_seq_errors_in_window").GetInt64());
+        Assert.Equal(JsonValueKind.Null, tools["legacy"].GetProperty("sync_seq_errors_in_window").ValueKind);
         /* Stalled first, as the Viewer lists them: the streaming subscription with rising errors outranks the healthy disabled one. */
         Assert.True(listed.IndexOf("streamer") < listed.IndexOf("parked"));
 
         /* A server with no subscriptions answers empty, never not_collected. */
         using var empty = JsonDocument.Parse(await DarlingMcpPgSubscriptionTools.GetPgSubscriptions(dataSource, "subs-empty", cancellationToken: ct));
         Assert.Equal("empty", empty.RootElement.GetProperty("status").GetString());
+    }
+
+    private static async Task<bool> HasSeqColumnAsync(NpgsqlConnection connection, CancellationToken ct)
+    {
+        await using var command = new NpgsqlCommand(
+            "SELECT count(*) FROM information_schema.columns WHERE table_schema = 'collect' AND table_name = 'pg_subscription_stats' AND column_name = 'sync_seq_error_count' AND data_type = 'bigint' AND is_nullable = 'YES' AND column_default IS NULL",
+            connection);
+        return Convert.ToInt32(await command.ExecuteScalarAsync(ct), System.Globalization.CultureInfo.InvariantCulture) == 1;
+    }
+
+    /* #12284 (V389): a store that last ran an older build has the table without the column, and V389 adds it empty (NULL, no default) and applies once. */
+    [Fact]
+    public async Task AStoreBelowV389_GainsTheSequenceSyncColumnFromTheRung_AndTheRungAppliesOnce()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(RequireLivePostgres(), ct);
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        Assert.Equal(389, PgSubscriptionSeqErrorCount.Version);
+        Assert.True(await HasSeqColumnAsync(connection, ct));
+
+        await DarlingMcpTestData.ExecAsync(connection, ct, "ALTER TABLE collect.pg_subscription_stats DROP COLUMN sync_seq_error_count");
+        await DarlingMcpTestData.ExecAsync(connection, ct, "DELETE FROM darling_schema_version WHERE version = 389");
+        Assert.False(await HasSeqColumnAsync(connection, ct));
+
+        Assert.Equal(1, await PgMigrations.MigrateAsync(connection, ct));
+        Assert.True(await HasSeqColumnAsync(connection, ct));
+        Assert.Equal(0, await PgMigrations.MigrateAsync(connection, ct));
     }
 
     [Fact]
