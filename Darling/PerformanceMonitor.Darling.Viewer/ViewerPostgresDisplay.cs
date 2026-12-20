@@ -410,6 +410,46 @@ internal static class PgDisplay
         WindowPeakMinMultiXidAgeSort = Raw(row.WindowPeakMinMultiXidAge),
     };
 
+    /// <summary>One line of the Freeze floor tables grid (#12133): a relation that holds a database's oldest unfrozen id.</summary>
+    internal sealed class WraparoundTableRow
+    {
+        public string DatabaseName { get; init; } = "";
+        public string Relation { get; init; } = "";
+        /// <summary>table, toast or matview, the words the read returns.</summary>
+        public string Kind { get; init; } = "";
+        /// <summary>The table a TOAST relation belongs to, as schema.table. Blank for any other relation.</summary>
+        public string Owner { get; init; } = "";
+        public string XidAge { get; init; } = "";
+        public long XidAgeSort { get; init; }
+        public string MultiXidAge { get; init; } = "";
+        public long MultiXidAgeSort { get; init; }
+        public string Pages { get; init; } = "";
+        public long PagesSort { get; init; }
+        /// <summary>"yes" for a temporary relation, which autovacuum cannot clean: a crashed session's leftover is the usual cause.</summary>
+        public string Temporary { get; init; } = "";
+        public string CaptureTime { get; init; } = "";
+        public DateTime CaptureTimeUtc { get; init; }
+    }
+
+    /// <summary>The Freeze floor tables grid's rows in the order the read returns them, oldest unfrozen id first.</summary>
+    internal static List<WraparoundTableRow> WraparoundTables(IEnumerable<DarlingPgWraparoundTablesReader.PgWraparoundTableRow> rows) =>
+        rows.Select(r => new WraparoundTableRow
+        {
+            DatabaseName = r.DatabaseName ?? "",
+            Relation = string.IsNullOrEmpty(r.SchemaName) ? r.RelationName ?? "" : r.SchemaName + "." + r.RelationName,
+            Kind = r.RelKind switch { "r" => "table", "t" => "toast", "m" => "matview", _ => r.RelKind ?? "" },
+            Owner = string.IsNullOrEmpty(r.OwnerTable) ? "" : string.IsNullOrEmpty(r.OwnerSchema) ? r.OwnerTable : r.OwnerSchema + "." + r.OwnerTable,
+            XidAge = r.XidAge is long x ? x.ToString("N0", CultureInfo.CurrentCulture) : "",
+            XidAgeSort = r.XidAge ?? -1,
+            MultiXidAge = r.MultixidAge is long m ? m.ToString("N0", CultureInfo.CurrentCulture) : "",
+            MultiXidAgeSort = r.MultixidAge ?? -1,
+            Pages = r.RelPages is long p ? p.ToString("N0", CultureInfo.CurrentCulture) : "",
+            PagesSort = r.RelPages ?? -1,
+            Temporary = r.IsTemp == true ? "yes" : "",
+            CaptureTime = SnapshotTime(r.CapturedAt),
+            CaptureTimeUtc = r.CapturedAt,
+        }).ToList();
+
     // ── Waits, I/O, replication ──────────────────────────────────────────────────────────────────
 
     internal sealed class WaitRow
@@ -2450,6 +2490,65 @@ internal static class PgDisplay
                     ?? (!r.InJobList ? "Unscheduled: no longer in cron.job, its stored runs remain." : r.LastRunStatus is null ? "No finished run in this window." : ""),
             })
             .ToList();
+
+    /// <summary>One finding of the Index Gaps grid (#12137): a duplicate or overlapping index, or a foreign key with no supporting index, from the newest stored capture.</summary>
+    internal sealed class IndexGapRow
+    {
+        public string? DatabaseName { get; init; }
+        /// <summary>Duplicate, Overlapping or Foreign key.</summary>
+        public string Kind { get; init; } = "";
+        public string Table { get; init; } = "";
+        /// <summary>The redundant index, or the constraint of a foreign key.</summary>
+        public string Subject { get; init; } = "";
+        public string? Columns { get; init; }
+        /// <summary>The index that makes the redundant one unnecessary, or the referenced table of a foreign key.</summary>
+        public string CoveredBy { get; init; } = "";
+        public long? SizeBytes { get; init; }
+        public string Size { get; init; } = "";
+        /// <summary>The referencing table's size for a foreign key, whose scan is as long as the table.</summary>
+        public long? TableBytes { get; init; }
+        public long? Scans { get; init; }
+        public long? CoveringScans { get; init; }
+        /// <summary>Yes when the redundant index backs no constraint and is not the replica identity. Empty for a foreign key.</summary>
+        public string CanItGo { get; init; } = "";
+        public string Fix { get; init; } = "";
+        public string CaptureTime { get; init; } = "";
+        public DateTime CaptureTimeUtc { get; init; }
+        internal int Rank { get; init; }
+    }
+
+    /// <summary>The rows of the Index Gaps grid: duplicates first, then overlaps, then foreign keys, a droppable index before one that is not, the largest first. Scan counts come from the usage collector and are blank for an index it has no row for.</summary>
+    internal static List<IndexGapRow> IndexGaps(IEnumerable<DarlingPgIndexGapsReader.PgIndexGapRow> rows) =>
+        rows.Select(r =>
+            {
+                var foreignKey = r.Kind == PgIndexGapsCollector.KindForeignKey;
+                return new IndexGapRow
+                {
+                    DatabaseName = r.DatabaseName,
+                    Kind = r.Kind == PgIndexGapsCollector.KindDuplicate ? "Duplicate" : foreignKey ? "Foreign key" : "Overlapping",
+                    Table = $"{r.SchemaName}.{r.TableName}",
+                    Subject = (foreignKey ? r.ConstraintName : r.IndexName) ?? "",
+                    Columns = r.IndexColumns,
+                    CoveredBy = foreignKey ? $"{r.ReferencedSchema}.{r.ReferencedTable}" : r.CoveringIndexName ?? "",
+                    SizeBytes = foreignKey ? null : r.IndexBytes,
+                    Size = foreignKey || r.IndexBytes is null ? "" : Bytes(r.IndexBytes.Value),
+                    TableBytes = foreignKey ? r.TableBytes : null,
+                    Scans = foreignKey ? null : r.Scans,
+                    CoveringScans = foreignKey ? null : r.CoveringScans,
+                    CanItGo = foreignKey ? "" : r.Droppable == true ? "Yes" : "No: backs a constraint or the replica identity",
+                    Fix = DarlingPgIndexGapsReader.FixStatement(r) ?? "",
+                    CaptureTime = SnapshotTime(r.CapturedAt),
+                    CaptureTimeUtc = r.CapturedAt,
+                    Rank = r.Kind == PgIndexGapsCollector.KindDuplicate ? 0 : foreignKey ? 2 : 1,
+                };
+            })
+            .OrderBy(r => r.Rank)
+            .ThenByDescending(r => r.CanItGo == "Yes")
+            .ThenByDescending(r => r.SizeBytes ?? r.TableBytes ?? 0)
+            .ThenBy(r => r.DatabaseName, StringComparer.Ordinal)
+            .ThenBy(r => r.Table, StringComparer.Ordinal)
+            .ThenBy(r => r.Subject, StringComparer.Ordinal)
+            .ToList();
     /// <summary>One line of the Logical Subscriptions grid (#12101): a subscription's state, lag and the errors that accrued in the window.</summary>
     internal sealed class SubscriptionRow
     {
@@ -2494,6 +2593,55 @@ internal static class PgDisplay
         .ThenBy(r => r.DatabaseName, StringComparer.Ordinal)
         .ThenBy(r => r.SubscriptionName, StringComparer.Ordinal)
         .ToList();
+
+    /// <summary>One running autovacuum worker of the newest sample (#12132). A run is one pid in one transaction, so <see cref="Running"/> counts from the worker's own transaction start.</summary>
+    internal sealed class AutovacuumWorkerRow
+    {
+        public string Database { get; init; } = "";
+        public string Table { get; init; } = "";
+        /// <summary>Vacuum, anti-wraparound vacuum or analyze.</summary>
+        public string Kind { get; init; } = "";
+        public string Phase { get; init; } = "";
+        /// <summary>Heap blocks scanned of the table's total, blank for an analyze or a run with no progress row.</summary>
+        public string Scanned { get; init; } = "";
+        public string IndexPasses { get; init; } = "";
+        public string Running { get; init; } = "";
+        public double RunningSort { get; init; }
+        public string CaptureTime { get; init; } = "";
+        public DateTime CaptureTimeUtc { get; init; }
+    }
+
+    /// <summary>The workers of the newest autovacuum sample, longest running first. A NULL-pid row is an idle sample and has no worker to show.</summary>
+    internal static List<AutovacuumWorkerRow> AutovacuumWorkers(IEnumerable<DarlingPgAutovacuumWorkersReader.PgAutovacuumWorkerRow> rows) =>
+        rows.Where(r => r.Pid is not null)
+            .Select(r =>
+            {
+                var running = r.XactStart is { } started ? (r.CapturedAt - started).TotalSeconds : (double?)null;
+                return new AutovacuumWorkerRow
+                {
+                    Database = r.Datname ?? "",
+                    Table = r.Relation ?? "",
+                    Kind = r.IsAnalyze == true ? "Analyze" : r.ToPreventWraparound == true ? "Anti-wraparound vacuum" : "Vacuum",
+                    Phase = r.Phase ?? "",
+                    Scanned = r.HeapBlksTotal is > 0 && r.HeapBlksScanned is { } scanned ? $"{(double)scanned / r.HeapBlksTotal.Value:P0}" : "",
+                    IndexPasses = r.IndexVacuumCount is { } passes ? passes.ToString("N0", CultureInfo.InvariantCulture) : "",
+                    Running = running is { } seconds ? DurationText(seconds) : "",
+                    RunningSort = running ?? -1,
+                    CaptureTime = SnapshotTime(r.CapturedAt),
+                    CaptureTimeUtc = r.CapturedAt,
+                };
+            })
+            .OrderByDescending(r => r.RunningSort)
+            .ThenBy(r => r.Table, StringComparer.Ordinal)
+            .ToList();
+
+    private static string DurationText(double seconds) => seconds switch
+    {
+        < 90 => $"{seconds:0} s",
+        < 5400 => $"{seconds / 60:0} min",
+        < 172800 => $"{seconds / 3600:0.#} h",
+        _ => $"{seconds / 86400:0.#} d",
+    };
 
     /// <summary>One line of the Disk Usage grid (#12096, #12097): the WAL archiver, its backlog, or a directory or tablespace PostgreSQL itself uses.</summary>
     internal sealed class DiskUsageRow

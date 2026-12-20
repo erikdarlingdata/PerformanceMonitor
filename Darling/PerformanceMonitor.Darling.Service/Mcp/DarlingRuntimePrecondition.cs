@@ -318,6 +318,53 @@ ORDER BY lower(database_name), database_name";
     }
 
     /// <summary>
+    /// #12137: the newest clean run of one collector for one server inside a window. A collector that stores a row only for a finding (<c>pg_index_gaps</c>) leaves
+    /// nothing in its table when it ran and found nothing, and nothing when it has not run yet, so the read's own rows cannot tell the two apart: this log read can.
+    /// A clean run is <c>SUCCESS</c> with no note, the same test <see cref="CollectorRuntimePrecondition.HealthyEmptyMessage"/> applies. Bounded by the window on both
+    /// sides, so an <c>as_of</c> replay is not answered by a run after it. The collector half of <see cref="CollectorLastRunSql"/>'s index
+    /// <c>idx_collection_log_watermark (server_id, collector_name, collection_time DESC)</c> serves it. $1 server_id, $2 collector, $3 window start, $4 window end.
+    /// </summary>
+    public const string CleanRunInWindowSql = @"
+SELECT collection_time
+FROM collection_log
+WHERE server_id = $1
+AND   collector_name = $2
+AND   status = 'SUCCESS'
+AND   (error_message IS NULL OR error_message = '')
+AND   collection_time > $3
+AND   collection_time <= $4
+ORDER BY collection_time DESC
+LIMIT 1";
+
+    /// <summary>
+    /// When <paramref name="collectorName"/> last completed a clean run for this server in (<paramref name="windowStartUtc"/>, <paramref name="windowEndUtc"/>], or null when it
+    /// has none there or the read fails (no claim either way: the caller keeps its not-proven answer).
+    /// </summary>
+    public static async Task<DateTime?> CleanRunInWindowAsync(
+        NpgsqlDataSource postgres,
+        int serverId,
+        string collectorName,
+        DateTime windowStartUtc,
+        DateTime windowEndUtc,
+        CancellationToken cancellationToken = default)
+    {
+        try
+        {
+            await using var command = postgres.CreateCommand(CleanRunInWindowSql);
+            command.CommandTimeout = McpCommandDeadlines.ReadSeconds;
+            DarlingMcpReadParameters.AddInt(command, serverId);
+            DarlingMcpReadParameters.AddText(command, collectorName);
+            DarlingMcpReadParameters.AddTimestamp(command, windowStartUtc);
+            DarlingMcpReadParameters.AddTimestamp(command, windowEndUtc);
+            return await command.ExecuteScalarAsync(cancellationToken) is DateTime at ? DateTime.SpecifyKind(at, DateTimeKind.Utc) : null;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>
     /// The <c>precondition</c> envelope when the collector serving this read is not being invoked against
     /// this server while the server is collecting normally — i.e. its <c>AppliesTo</c> gate is off — or
     /// <c>null</c> otherwise. A collector that has never run and is not due yet gets the <c>unavailable</c>

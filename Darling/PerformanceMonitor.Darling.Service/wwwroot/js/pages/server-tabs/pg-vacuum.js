@@ -96,6 +96,23 @@ export const PG_WRAPAROUND_COLUMNS = [
   { key: "measured_at", label: "Measured", format: "time" },
 ];
 
+/* #12133: the relations that hold each database's freeze floor, from the newest capture. worst_age is the older of the two counters and counter says which,
+   because a multixact counter points at row locks and foreign keys rather than plain writes. A temporary relation belongs to one session and autovacuum skips it. */
+export const PG_WRAPAROUND_TABLE_COLUMNS = [
+  { key: "database", label: "Database" },
+  { key: "schema", label: "Schema" },
+  { key: "relation", label: "Relation" },
+  { key: "kind", label: "Kind" },
+  { key: "owner_table", label: "TOAST Of" },
+  { key: "worst_age", label: "Worst Age", format: "int" },
+  { key: "counter", label: "Counter" },
+  { key: "pct_toward_wraparound", label: "% to Wraparound", format: "num2" },
+  { key: "xid_age", label: "XID Age", format: "int" },
+  { key: "multixid_age", label: "MultiXact Age", format: "int" },
+  { key: "relpages", label: "Pages", format: "int" },
+  { key: "is_temp", label: "Temporary", format: "bool" },
+];
+
 /* Every cause, not only the current winner. Four unrelated things produce "autovacuum runs, reports success,
    reclaims nothing", each with a different fix, so `source` and `remedy` are the columns that matter and
    `xmin_age` on its own is the one that leaves the reader where they started. */

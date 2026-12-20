@@ -75,6 +75,15 @@ internal static class PgTargetToolRecommendations
             new("get_pg_replication_stats", "The primary's view of the same standby, which keeps reading streaming while a paused replay applies nothing"),
             new("get_pg_server_config", "max_standby_streaming_delay and hot_standby_feedback, which decide how long replay waits for a query and whether it cancels it"),
         ],
+        [PgTargetFactKeys.StandbyConflicts] =
+        [
+            new("get_pg_server_config", "hot_standby_feedback, max_standby_streaming_delay and max_standby_archive_delay on the standby, which decide whether replay cancels a query or waits for it"),
+        ],
+        [PgTargetFactKeys.SyncStandbyMissing] =
+        [
+            new("get_pg_replication_stats", "Each connected standby with its sync_state, to see which named standby is missing"),
+            new("get_pg_server_config", "synchronous_standby_names and synchronous_commit as configured"),
+        ],
         [PgTargetFactKeys.JitShare] =
         [
             new("get_pg_top_queries", "jit_time_ms and jit_pct_of_exec_time for each statement in the window, to see which ones compile"),
@@ -101,13 +110,47 @@ internal static class PgTargetToolRecommendations
             new("get_pg_replication_slots", "Every slot, active or not, with the WAL each retains, to find one to drop before raising the limit"),
             new("get_pg_server_config", "max_replication_slots as configured, and whether a restart is pending"),
         ],
+        [PgTargetFactKeys.LockTableHeadroom] =
+        [
+            new("get_pg_lock_stats", "The locks held by type and mode, to find the transaction or statement that holds the most"),
+            new("get_pg_server_config", "max_locks_per_transaction, max_connections and max_prepared_transactions as configured"),
+        ],
+        [PgTargetFactKeys.BackgroundWorkerHeadroom] =
+        [
+            new("get_pg_session_states", "Sessions by backend type, including the parallel and logical replication workers the limit counts"),
+            new("get_pg_server_config", "max_worker_processes, max_parallel_workers and the replication limits as configured"),
+        ],
+        [PgTargetFactKeys.PreparedTransactionHeadroom] =
+        [
+            new("get_pg_xmin_horizon", "The oldest prepared transaction among the holders of the xmin horizon"),
+            new("get_pg_server_config", "max_prepared_transactions as configured, and whether a restart is pending"),
+        ],
+        [PgTargetFactKeys.PreparedTransactionAge] =
+        [
+            new("get_pg_xmin_horizon", "The oldest prepared transaction among the holders of the xmin horizon, with its gid and owner"),
+            new("get_pg_lock_stats", "The locks a prepared transaction still holds, which wait for its COMMIT PREPARED or ROLLBACK PREPARED"),
+        ],
         [PgTargetFactKeys.PendingRestart] =
         [
             new("get_pg_server_config", "Each setting marked pending_restart with the value the server is running now, and its source file and line"),
         ],
+        [PgTargetFactKeys.ConfigHugePages] =
+        [
+            new("get_pg_server_config", "huge_pages, huge_pages_status, shared_buffers and shared_memory_size_in_huge_pages as configured, and whether a restart is pending"),
+        ],
         [PgTargetFactKeys.InvalidIndex] =
         [
             new("get_pg_index_usage", "Each invalid index, whether it is ready, its size and its table, ranked Critical"),
+        ],
+        [PgTargetFactKeys.DuplicateIndex] =
+        [
+            new("get_pg_index_gaps", "Each duplicate and overlapping index with the index that covers it, both sizes, both scan counts since the statistics reset, and whether a drop is suggested"),
+            new("get_pg_index_usage", "The scan counts and last scan of every index on the table, to check that nothing reads the redundant one"),
+        ],
+        [PgTargetFactKeys.FkWithoutIndex] =
+        [
+            new("get_pg_index_gaps", "Each foreign key with no supporting index: its columns in key order, the referenced table, the referencing table's size and the CREATE INDEX CONCURRENTLY line"),
+            new("get_pg_lock_stats", "Lock waits on the referencing table"),
         ],
         [PgTargetFactKeys.PostureFsync] = ConfigReads(),
         [PgTargetFactKeys.PostureFullPageWrites] = ConfigReads(),
@@ -126,6 +169,11 @@ internal static class PgTargetToolRecommendations
         [
             new("get_pg_write_stats", "wal_buffers_full, WAL records and the WAL write and sync times over the window"),
             new("get_pg_server_config", "wal_buffers and track_wal_io_timing as configured"),
+        ],
+        [PgTargetFactKeys.SlruMiss] =
+        [
+            new("get_pg_write_stats", "The slru list: each SLRU cache's blocks, reads and read share over the window"),
+            new("get_pg_wait_stats", "SubtransSLRU and MultiXact LWLock waits beside the cache misses"),
         ],
         [PgTargetFactKeys.BackendFsync] =
         [
@@ -152,10 +200,39 @@ internal static class PgTargetToolRecommendations
         [
             new("get_pg_database_stats", "The per-database checksum_failures counter and the window it rose in"),
         ],
+        [PgTargetFactKeys.ParallelWorkerStarvation] =
+        [
+            new("get_pg_database_stats", "The per-database parallel_workers_to_launch and parallel_workers_launched counters the share is derived from (PostgreSQL 18 and later)"),
+            new("get_pg_server_config", "max_parallel_workers, max_worker_processes and max_parallel_workers_per_gather, with any role or database override"),
+        ],
         [PgTargetFactKeys.CorruptionLogEvents] =
         [
             new("get_pg_log_events", "The corruption family (SQLSTATE XX001, XX002): each error's time, database and message, which name the relation file, index or block"),
             new("get_pg_database_stats", "The per-database checksum_failures counter, the independent check for damaged pages"),
+        ],
+        /* #12187: get_pg_host_stats is named in the advice text and not listed here: a recommendation adds it to the /core closure, which is then 91 tools and past the ruled 70 to 90 band. */
+        [PgTargetFactKeys.PgLogDiskFull] =
+        [
+            new("get_pg_log_events", "The error family (SQLSTATE 53100): each error's time, database and message"),
+            new("get_pg_server_config", "temp_file_limit and the other settings the advice names"),
+        ],
+        [PgTargetFactKeys.PgLogOutOfMemory] =
+        [
+            new("get_pg_log_events", "The error family (SQLSTATE 53200): each error's time, database and message"),
+            new("get_pg_server_config", "work_mem, hash_mem_multiplier, maintenance_work_mem and max_connections"),
+        ],
+        [PgTargetFactKeys.PgLogTooManyConnections] =
+        [
+            new("get_pg_log_events", "The error family (SQLSTATE 53300): each refusal's time and message"),
+            new("get_pg_session_states", "Who holds the connection slots, and whether they are idle or idle in transaction"),
+        ],
+        [PgTargetFactKeys.PgLogForkFailed] =
+        [
+            new("get_pg_log_events", "The error family: each could not fork line with the OS error it ends in"),
+        ],
+        [PgTargetFactKeys.PgLogAuthBurst] =
+        [
+            new("get_pg_log_events", "The error family (SQLSTATE 28P01): each failure's time and user, and the connection family for client addresses where log_connections is on"),
         ],
         [PgTargetFactKeys.TempSpill] =
         [
@@ -210,9 +287,25 @@ internal static class PgTargetToolRecommendations
             new("get_pg_autovacuum_health", "Every disabled table past its own line, with dead tuples, threshold and when autovacuum last ran"),
             new("get_pg_table_bloat", "How much space the unvacuumed table has already cost"),
         ],
+        /* #12132: the per-minute worker sample is its own read, not the hourly table one. */
+        [PgTargetFactKeys.AutovacuumWorkersSaturated] =
+        [
+            new("get_pg_autovacuum_workers", "Each running autovacuum worker with its table, phase and progress, and how often every slot was busy"),
+            new("get_pg_autovacuum_health", "Which tables are past their own trigger line while the workers are busy"),
+        ],
+        [PgTargetFactKeys.AutovacuumLongRun] =
+        [
+            new("get_pg_autovacuum_workers", "The worker's table, phase, heap blocks scanned and index vacuum passes, and the longest runs in the window"),
+            new("get_pg_xmin_horizon", "Whether a held horizon is keeping the run from removing what it finds"),
+        ],
         [PgTargetFactKeys.StaleStatistics] =
         [
             new("get_pg_autovacuum_health", "Modifications since the last analyze per table, against each table's own analyze line, and when it last ran"),
+        ],
+        [PgTargetFactKeys.StalePartitionedStatistics] =
+        [
+            new("get_pg_autovacuum_health", "How the partitions themselves are kept analyzed: modifications since each one's last analyze and when it ran"),
+            new("get_pg_extensions", "Whether pg_cron is installed to schedule the ANALYZE of the parent"),
         ],
         [PgTargetFactKeys.WraparoundTrend] =
         [
@@ -293,10 +386,11 @@ internal static class PgTargetToolRecommendations
         [
             new("get_pg_write_stats", "WAL bytes per interval over the window against the usual level for this hour"),
         ],
-        /* Wave 2: declared, nothing emits it yet; the read is the autovacuum health one it will hang on. */
+        /* #12132: the busy-share deviation reads the per-minute worker sample first, then the tables that need the workers. */
         [PgTargetFactKeys.MaintenanceShapeShift] =
         [
-            new("get_pg_autovacuum_health", "Autovacuum worker activity by table over the window"),
+            new("get_pg_autovacuum_workers", "Each worker's table and phase, the share of samples with every slot busy and the longest runs in the window"),
+            new("get_pg_autovacuum_health", "Which tables are past their own trigger line, and what changed: a bulk load or delete, more tables needing a vacuum"),
         ],
         /* Wave 3 (#3691, between waves): the blocking family's rows, declared with its stubs — PgTargetMcpSurfaceTests
            requires a row the day a key is declared, and which get_pg_* read a family's table is a fact about the

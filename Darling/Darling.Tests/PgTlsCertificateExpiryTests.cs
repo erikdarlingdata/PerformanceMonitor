@@ -117,7 +117,7 @@ public sealed class PgTlsCertificateExpiryTests
 
         Assert.Equal(387, PgServerCertificateTable.Version);
         Assert.Equal(PgServerCertificateTable.Version, StorageVersion.SchemaVersion);
-        /* The viewer's own probe path (the reader's column list, not the reflected map) says a migrated store is V387: a probe that dropped the sentinel mapped it to 377 and the connect gate refused it. */
+        /* The viewer reads the applied rung ids through collect.darling_store_versions() (#12180), so a migrated store is V387 with no probe sentinel: the sentinel map is frozen at V385. */
         await using (var viewer = new ViewerDataService(scratch.ConnectionString))
         {
             Assert.Equal(PgServerCertificateTable.Version, await viewer.GetStoreSchemaVersionAsync(ct));

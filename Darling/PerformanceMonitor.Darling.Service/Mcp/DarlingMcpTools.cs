@@ -1337,6 +1337,10 @@ public sealed class DarlingMcpTools
         PgTargetFactKeys.PendingRestart
             => fact.Value.ToString("#,0", CultureInfo.InvariantCulture) + (fact.Value == 1 ? " setting" : " settings"),
 
+        /* #12191: the fact's value is shared_buffers, and it exists only when huge_pages_status is off. */
+        PgTargetFactKeys.ConfigHugePages
+            => "off (shared_buffers " + FormatConfigPgMb(fact.Value) + ")",
+
         /* A ratio of the configured worst case to the host's physical memory — stated as what it divides, so
            1.4 cannot be read as 1.4 GB. */
         PgTargetFactKeys.ConfigMemoryOvercommit

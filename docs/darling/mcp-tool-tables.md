@@ -116,6 +116,7 @@ This page lists every Darling MCP tool and the store objects that its SQL uses. 
 | `get_pg_deadlock_detail` | `collect.pg_deadlocks` |
 | `get_pg_deadlocks` | `collect.pg_deadlocks` |
 | `get_pg_disk_usage` | `collect.pg_disk_usage`<br>`collect.collection_log` |
+| `get_pg_autovacuum_workers` | `collect.pg_autovacuum_workers`<br>`collect.collection_log` |
 | `get_pg_extensions` | `collect.pg_extension_availability` |
 | `get_pg_index_bloat` | `collect.pg_index_bloat`<br>`collect.collection_log` |
 | `get_pg_index_usage` | `collect.pg_index_usage_stats` |
@@ -133,6 +134,7 @@ This page lists every Darling MCP tool and the store objects that its SQL uses. 
 | `get_pg_replication_slots` | `collect.pg_replication_slot_stats` |
 | `get_pg_replication_stats` | `collect.pg_replication_stats` |
 | `get_pg_subscriptions` | `collect.pg_subscription_stats`<br>`collect.collection_log` |
+| `get_pg_index_gaps` | `collect.pg_index_gaps`<br>`collect.pg_index_usage_stats`<br>`collect.collection_log` |
 | `get_pg_sequence_capacity` | `collect.pg_sequence_capacity`<br>`collect.collection_log` |
 | `get_pg_host_stats` | `collect.pg_host_stats`<br>`collect.collection_log` |
 | `get_pg_server_config` | `collect.pg_server_config` |
@@ -145,7 +147,8 @@ This page lists every Darling MCP tool and the store objects that its SQL uses. 
 | `get_pg_wait_stats` | `collect.pg_wait_stats` |
 | `get_pg_wait_trend` | `collect.pg_wait_sampling`<br>`collect.pg_wait_stats`<br>`collect.collector_state` |
 | `get_pg_wraparound_risk` | `collect.pg_wraparound_stats` |
-| `get_pg_write_stats` | `collect.pg_write_stats` |
+| `get_pg_wraparound_tables` | `collect.pg_wraparound_tables`<br>`collect.collection_log` |
+| `get_pg_write_stats` | `collect.pg_write_stats`<br>`collect.pg_slru_stats` |
 | `get_pg_xmin_horizon` | `collect.pg_xmin_horizon`<br>`collect.collection_log` |
 | `get_plan_cache_bloat` | `collect.plan_cache_stats` (through the view `collect.v_plan_cache_stats`) |
 | `get_plan_corrections` | `collect.plan_correction` |

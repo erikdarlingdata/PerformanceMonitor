@@ -274,15 +274,21 @@ public static class StoreConnectionSelfTest
                     await setPath.ExecuteNonQueryAsync(cancellationToken);
                 }
 
-                int storeVersion;
-                using (var readVersion = new NpgsqlCommand(
-                    "SELECT COALESCE(MAX(version), 0) FROM darling_schema_version", connection) { CommandTimeout = (int)NetworkProbeTimeout.TotalSeconds })
+                /* #12180: the set of stamped ids, not their maximum: from V376 on a store can hold an id above this build's top and lack one below it. */
+                var stamped = new List<int>();
+                using (var readVersions = new NpgsqlCommand(
+                    "SELECT version FROM darling_schema_version", connection) { CommandTimeout = (int)NetworkProbeTimeout.TotalSeconds })
+                using (var versionReader = await readVersions.ExecuteReaderAsync(cancellationToken))
                 {
-                    storeVersion = Convert.ToInt32(
-                        await readVersion.ExecuteScalarAsync(cancellationToken), CultureInfo.InvariantCulture);
+                    while (await versionReader.ReadAsync(cancellationToken))
+                    {
+                        stamped.Add(versionReader.GetInt32(0));
+                    }
                 }
 
-                var (outcome, detail) = EvaluateSchemaGate(storeVersion, StorageVersion.SchemaVersion);
+                var storeVersion = stamped.Count == 0 ? 0 : PgMigrations.EffectiveStoreVersion(stamped);
+                var (outcome, detail) = EvaluateSchemaGate(
+                    storeVersion, StorageVersion.SchemaVersion, storeHasUnknownRungs: PgMigrations.UnknownRungIds(stamped).Count > 0);
                 results.Add(new LayerResult(SchemaLayer, outcome, detail, stopwatch.Elapsed));
             }
         }
@@ -413,8 +419,14 @@ public static class StoreConnectionSelfTest
     /// upgrade it (the viewer never migrates); a newer store says this viewer is the old half; and
     /// 0 rows means the version table exists but has never been stamped.
     /// </summary>
-    public static (LayerOutcome Outcome, string Detail) EvaluateSchemaGate(int storeVersion, int viewerVersion)
+    public static (LayerOutcome Outcome, string Detail) EvaluateSchemaGate(int storeVersion, int viewerVersion, bool storeHasUnknownRungs = false)
     {
+        if (storeVersion == viewerVersion && storeHasUnknownRungs)
+        {
+            return (LayerOutcome.Failed,
+                $"store schema v{storeVersion.ToString(CultureInfo.InvariantCulture)} holds rungs this viewer does not know — upgrade the viewer to match");
+        }
+
         if (storeVersion == viewerVersion)
         {
             return (LayerOutcome.Passed, $"store schema v{storeVersion.ToString(CultureInfo.InvariantCulture)} matches this viewer");

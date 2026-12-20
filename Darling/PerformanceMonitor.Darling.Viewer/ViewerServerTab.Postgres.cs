@@ -1282,14 +1282,18 @@ public partial class ViewerServerTab
     {
         var (startUtc, endUtc) = GetWindowUtc();
 
-        /* Five reads, and the three data-start probes (#4966) started beside them: priced together. */
-        using var readFanOut = ViewerReadFanOut.Of(8);
+        /* Six reads, and the three data-start probes (#4966) started beside them: priced together. */
+        using var readFanOut = ViewerReadFanOut.Of(9);
 
         var sessionsTask = Timed(timer, "PostgreSQL session states read", _dataService.GetPgSessionStatesAsync(_server.ServerId, startUtc, endUtc, PgGridRowLimit));
         var xminTask = Timed(timer, "PostgreSQL xmin horizon read", _dataService.GetPgXminHorizonAsync(_server.ServerId, startUtc, endUtc));
         var autovacuumTask = Timed(timer, "PostgreSQL autovacuum read", _dataService.GetPgAutovacuumAsync(_server.ServerId, startUtc, endUtc, PgGridRowLimit));
         var wraparoundTask = Timed(timer, "PostgreSQL wraparound read", _dataService.GetPgWraparoundAsync(_server.ServerId, startUtc, endUtc));
         var planCaptureTask = Timed(timer, "PostgreSQL plan capture readiness read", _dataService.GetPgPlanCaptureReadinessAsync(_server.ServerId, startUtc, endUtc, PgGridRowLimit));
+        /* #12133: a gated-off collector is not read, so a standby or an engine that never runs it costs no query. */
+        var wraparoundTablesTask = PgCollectorIsGatedOff("pg_wraparound_tables")
+            ? Task.FromResult(new List<DarlingPgWraparoundTablesReader.PgWraparoundTableRow>())
+            : Timed(timer, "PostgreSQL wraparound tables read", _dataService.GetPgWraparoundTablesAsync(_server.ServerId, startUtc, endUtc));
 
         /* #4966: where each grid's table starts, kept OUT of the WhenAll so a probe that throws costs only its banner. */
         var sessionsStartTask = PgCollectorIsGatedOff("pg_session_states") ? Task.FromResult<DateTime?>(null) : Timed(timer, "PostgreSQL session states data start read", StartPgDataStartProbe("pg_session_states", startUtc, endUtc));
@@ -1300,7 +1304,7 @@ public partial class ViewerServerTab
         await AwaitReadWatchingProbeAsync(
             AwaitReadWatchingProbeAsync(
                 AwaitReadWatchingProbeAsync(
-                    Task.WhenAll(sessionsTask, xminTask, autovacuumTask, wraparoundTask, planCaptureTask),
+                    Task.WhenAll(sessionsTask, xminTask, autovacuumTask, wraparoundTask, planCaptureTask, wraparoundTablesTask),
                     sessionsStartTask, "PostgreSQL Session States"),
                 xminStartTask, "PostgreSQL Xmin Horizon"),
             autovacuumStartTask, "PostgreSQL Autovacuum");
@@ -1361,6 +1365,27 @@ public partial class ViewerServerTab
             "No per-database freeze headroom has been collected in this window.", string.Empty,
             ClearedRows.Wraparound(wraparoundTask.Result.Count - wraparoundCurrent.Count)));
 
+        /* #12133: which relation holds each database's freeze floor, beside the per-database headroom it explains. The collector is hourly, so a window shorter than that can hold no capture. */
+        if (PgCollectorIsGatedOff("pg_wraparound_tables"))
+        {
+            PgWraparoundTablesGrid.ItemsSource = null;
+            ShowNote(PgWraparoundTablesNote, PanelNoteParts("pg_wraparound_tables", 0, string.Empty, string.Empty));
+        }
+        else
+        {
+            var wraparoundTableRows = PgDisplay.WraparoundTables(wraparoundTablesTask.Result);
+            ClientStep(timer, "PostgreSQL wraparound tables grid build", () => PgWraparoundTablesGrid.ItemsSource = wraparoundTableRows);
+            var temporary = wraparoundTableRows.Count(r => r.Temporary == "yes");
+            ShowNote(PgWraparoundTablesNote, wraparoundTableRows.Count == 0
+                ? PanelNoteParts("pg_wraparound_tables", 0,
+                    "No relation was collected for this server in this window.",
+                    "No relation was collected for this server in this window. The collector runs once an hour, so a window shorter than that can hold no capture. "
+                    + "It lists the 20 oldest relations of each database, so a database with no relation at all reads the same way.")
+                : new PanelNoteText($"{CountText.Plural(wraparoundTableRows.Count, "relation")} from the newest capture, oldest unfrozen id first"
+                  + (temporary == 0 ? "" : $", {temporary} of them temporary (autovacuum cannot clean another session's temporary table, and a crashed session's leftover is the usual cause)")
+                  + ". A TOAST relation names the table it belongs to, and vacuuming that table is what freezes it. A blank MultiXID age is a relation with no multixact id.", null));
+        }
+
         ClientStep(timer, "PostgreSQL plan capture grid build", () => PgPlanCaptureGrid.ItemsSource = planCaptureTask.Result.Select(PgDisplay.PlanCapture).ToList());
 
         /* Three states, and they are genuinely different answers. Gated off is the engine sentence. Zero
@@ -1374,6 +1399,44 @@ public partial class ViewerServerTab
             : PlanCaptureReadinessNote(
                 planCaptureTask.Result.Select(r => (r.Facet, r.IsSatisfied)).ToList(),
                 planCaptureTask.Result.Where(r => r.IsEngineLimit).Select(r => r.Facet).ToHashSet(StringComparer.Ordinal)));
+
+        await LoadPgAutovacuumWorkersAsync(startUtc, endUtc, timer);
+    }
+
+    /// <summary>
+    /// The autovacuum workers running in the newest per-minute sample, with how often every slot was busy across the window (#12132).
+    /// A sample taken by a login that cannot see other backends is unmeasured, so the note says that and never reads it as an idle server.
+    /// </summary>
+    private async Task LoadPgAutovacuumWorkersAsync(DateTime startUtc, DateTime endUtc, ViewerLoadTimer? timer = null)
+    {
+        if (PgCollectorIsGatedOff("pg_autovacuum_workers"))
+        {
+            PgAutovacuumWorkersGrid.ItemsSource = null;
+            ShowNote(PgAutovacuumWorkersNote, PanelNoteParts("pg_autovacuum_workers", 0, string.Empty, string.Empty));
+            return;
+        }
+
+        var (newest, window) = await Timed(timer, "PostgreSQL autovacuum workers read", _dataService.GetPgAutovacuumWorkersAsync(_server.ServerId, startUtc, endUtc));
+        var rows = PgDisplay.AutovacuumWorkers(newest).Take(PgGridRowLimit).ToList();
+
+        ClientStep(timer, "PostgreSQL autovacuum workers grid build", () => PgAutovacuumWorkersGrid.ItemsSource = rows);
+
+        var unreadableNewest = newest.Count > 0 && newest.All(r => r.Readable == false);
+        var autovacuumOff = newest.Count > 0 && newest.All(r => r.AutovacuumOn == false);
+        var windowLine = $"{CountText.Plural(window.Samples, "sample")} in the window, {window.SaturatedSamples} with every worker busy (peak {window.PeakWorkers} at once)"
+            + (window.UnreadableSamples == 0 ? "" : $", {window.UnreadableSamples} not counted because the login could not see other backends");
+
+        ShowNote(PgAutovacuumWorkersNote, newest.Count == 0
+            ? PanelNoteParts("pg_autovacuum_workers", 0,
+                "No autovacuum worker sample was collected for this server in this window.",
+                "No autovacuum worker sample was collected for this server in this window. The collector runs every minute, so a server it has not reached yet has none. "
+                + "It does not run on a read replica, which has no autovacuum.")
+            : unreadableNewest
+                ? new PanelNoteText("The newest sample was taken by a login that cannot see other backends, so how many workers ran is unknown, not zero. "
+                    + "GRANT pg_monitor TO <the monitoring login>; makes it readable. " + windowLine + ".", null)
+                : rows.Count == 0
+                    ? new PanelNoteText((autovacuumOff ? "autovacuum is off on this server and no worker was running" : "No autovacuum worker was running") + " in the newest sample. " + windowLine + ".", null)
+                    : new PanelNoteText($"{CountText.Plural(rows.Count, "worker")} running in the newest sample, longest first. A run is one worker in one transaction on one table. " + windowLine + ".", null));
     }
 
     /// <summary>The plain name of a plan-capture readiness facet, for the one-line note. A facet this build does not know keeps its own name.</summary>
@@ -1801,6 +1864,7 @@ public partial class ViewerServerTab
         await LoadPgIndexBloatAsync(startUtc, endUtc, timer);
         await LoadPgPredicateStatsAsync(startUtc, endUtc, timer);
         await LoadPgSequenceCapacityAsync(startUtc, endUtc, timer);
+        await LoadPgIndexGapsAsync(startUtc, endUtc, timer);
         await LoadPgDiskUsageAsync(startUtc, endUtc, timer);
         await LoadPgCronJobsAsync(startUtc, endUtc, timer);
     }
@@ -1838,6 +1902,39 @@ public partial class ViewerServerTab
               + (unreadable == 0 ? "" : $", {unreadable} not readable by the monitoring login (never healthy: the Note column names the grant)")
               + ". Percent is measured from the sequence's minimum, and an int4 key on a bigint sequence ends at the column's own limit. "
               + "Days left needs two stored samples at least 12 hours apart and uses the pace between the oldest and newest.", null));
+    }
+
+    /// <summary>
+    /// Duplicate and overlapping indexes and foreign keys with no supporting index (#12137), from the newest stored capture in the window.
+    ///
+    /// <para>The collector runs once a day and stores a row only for a finding, so an empty list means either a clean schema or a collector that has not run yet. The note says
+    /// so and points at Collection Health, which shows the runs, rather than calling a quiet window healthy.</para>
+    /// </summary>
+    private async Task LoadPgIndexGapsAsync(DateTime startUtc, DateTime endUtc, ViewerLoadTimer? timer = null)
+    {
+        if (PgCollectorIsGatedOff("pg_index_gaps"))
+        {
+            PgIndexGapsGrid.ItemsSource = null;
+            ShowNote(PgIndexGapsNote, PanelNoteParts("pg_index_gaps", 0, string.Empty, string.Empty));
+            return;
+        }
+
+        var stored = await Timed(timer, "PostgreSQL index gaps read", _dataService.GetPgIndexGapsAsync(_server.ServerId, startUtc, endUtc));
+        var rows = PgDisplay.IndexGaps(stored).Take(PgGridRowLimit).ToList();
+
+        ClientStep(timer, "PostgreSQL index gaps grid build", () => PgIndexGapsGrid.ItemsSource = rows);
+
+        var droppable = rows.Count(r => r.CanItGo == "Yes");
+        var foreignKeys = rows.Count(r => r.Kind == "Foreign key");
+
+        ShowNote(PgIndexGapsNote, rows.Count == 0
+            ? PanelNoteParts("pg_index_gaps", 0,
+                "No duplicate index, overlapping index or foreign key without an index was stored in this window.",
+                "No finding was stored in this window. The collector runs once a day and stores a row only for a finding, so an empty list is either a schema with none or a collector "
+                + "that has not run yet: Collection Health shows its runs.")
+            : new PanelNoteText($"{CountText.Plural(rows.Count - foreignKeys, "redundant index")} ({droppable} droppable), {CountText.Plural(foreignKeys, "foreign key")} without an index"
+              + ". Scans are cumulative since each database's statistics were reset, so a count of 0 right after a reset says little, and a blank count means the usage collector has no row for the index. "
+              + "Check which queries use an index before dropping it, and drop with DROP INDEX CONCURRENTLY.", null));
     }
 
     /// <summary>

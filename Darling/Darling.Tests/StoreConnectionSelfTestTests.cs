@@ -122,6 +122,19 @@ public sealed class StoreConnectionSelfTestTests
         Assert.Contains("viewer", detail, StringComparison.OrdinalIgnoreCase);
     }
 
+    /// <summary>#12180: a store at this build's top id that also holds a rung this build does not know is newer than the viewer, so the layer fails and says to upgrade the viewer, not the service.</summary>
+    [Fact]
+    public void SchemaGate_SameVersionButUnknownRungs_FailsWithUpgradeTheViewer()
+    {
+        var (outcome, detail) = StoreConnectionSelfTest.EvaluateSchemaGate(
+            StorageVersion.SchemaVersion, StorageVersion.SchemaVersion, storeHasUnknownRungs: true);
+
+        Assert.Equal(StoreConnectionSelfTest.LayerOutcome.Failed, outcome);
+        Assert.Contains("rungs this viewer does not know", detail, StringComparison.Ordinal);
+        Assert.Contains("upgrade the viewer", detail, StringComparison.Ordinal);
+        Assert.DoesNotContain("matches", detail, StringComparison.Ordinal);
+    }
+
     [Fact]
     public void SchemaGate_NeverStamped_FailsWithStartTheService()
     {
