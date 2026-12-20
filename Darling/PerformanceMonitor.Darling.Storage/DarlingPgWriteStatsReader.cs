@@ -606,8 +606,10 @@ ORDER BY name
     /// no answer yet, not an "ok" read.</summary>
     public static bool HasDifferencedSample(IReadOnlyList<PgSlruRow> rows) => rows.Any(r => r.Samples >= 2);
 
-    /// <summary>Whether a successful <c>pg_slru_stats</c> run lies in the window (#12302). A cache stored only when a counter moves has no row in a quiet window, so the run
-    /// log is what says the collector looked. Parameters: <c>$1</c> server, <c>$2</c>/<c>$3</c> window.</summary>
+    /// <summary>Whether a successful <c>pg_slru_stats</c> run lies in the window's last gap policy span (#12302). A cache stored only when a counter moves has no row in a quiet window, so the run
+    /// log is what says the collector looked. A quiet run proves the counters equal the last stored row up to that run, so the window's head and middle are proven by the next run and
+    /// only the tail after the newest run is not: a window whose newest run is older than the gap policy was not observed to its end. Parameters: <c>$1</c> server, <c>$2</c>/<c>$3</c> window,
+    /// <c>$4</c> the gap policy in seconds.</summary>
     public const string PgSlruCollectorRanSql = """
 SELECT EXISTS (
     SELECT 1
@@ -616,10 +618,11 @@ SELECT EXISTS (
     AND   collector_name = 'pg_slru_stats'
     AND   status = 'SUCCESS'
     AND   collection_time > $2
-    AND   collection_time <= $3)
+    AND   collection_time <= $3
+    AND   collection_time >= $3 - $4 * interval '1 second')
 """;
 
-    /// <summary>The <c>slru_status</c> word (#12302). <c>ok</c> when a counter moved. <c>no_change</c> when the collector ran in the window, the caches have a base or two
+    /// <summary>The <c>slru_status</c> word (#12302). <c>ok</c> when a counter moved. <c>no_change</c> when the collector ran near the window's end, the caches have a base or two
     /// samples, none moved, and the whole window was observed: no interval of any cache was left out and no cache had a reset, which is a look that found nothing, not a missing
     /// sample. A window with an interval left out or a reset keeps the answer samples give, <c>ok</c>, because the movement may sit in what the figures leave out.
     /// <c>no_sample_yet</c> otherwise.</summary>
@@ -643,6 +646,7 @@ SELECT EXISTS (
         command.Parameters.AddWithValue(serverId);
         command.Parameters.AddWithValue(DateTime.SpecifyKind(startUtc, DateTimeKind.Unspecified));
         command.Parameters.AddWithValue(DateTime.SpecifyKind(endUtc, DateTimeKind.Unspecified));
+        command.Parameters.AddWithValue(CollectorDeltaCalculator.DefaultMaxGapSeconds);
         return await command.ExecuteScalarAsync(cancellationToken) is true;
     }
 

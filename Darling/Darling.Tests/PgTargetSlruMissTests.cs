@@ -294,8 +294,8 @@ VALUES ($1, $2, $3, $4, $5, 0, $5, timestamp '2020-02-01')",
         }
     }
 
-    private static async Task<JsonDocument> WriteStatsToolAsync(NpgsqlDataSource postgres, string serverName, DateTime end) =>
-        JsonDocument.Parse(await DarlingMcpPgServerStateTools.GetPgWriteStats(postgres, serverName, 1, as_of: AsOf(end)));
+    private static async Task<JsonDocument> WriteStatsToolAsync(NpgsqlDataSource postgres, string serverName, DateTime end, int hoursBack = 1) =>
+        JsonDocument.Parse(await DarlingMcpPgServerStateTools.GetPgWriteStats(postgres, serverName, hoursBack, as_of: AsOf(end)));
 
     private static async Task<List<DarlingPgWriteStatsReader.PgSlruRow>> ReadAsync(NpgsqlDataSource postgres, int serverId, DateTime start, DateTime end, CancellationToken ct) =>
         await DarlingPgWriteStatsReader.GetPgSlruAsync(postgres, serverId, start, end, ct);
@@ -385,6 +385,59 @@ VALUES ($1, $2, $3, $4, $5, 0, $5, timestamp '2020-02-01')",
             Assert.True(cache.GetProperty("counter_reset").GetBoolean());
             Assert.Equal(0, cache.GetProperty("blocks_hit").GetInt64());
             Assert.Equal(0, cache.GetProperty("blocks_read").GetInt64());
+        });
+
+    [Fact]
+    public Task AWindowWhoseOnlyQuietRunsAreInItsFirstMinutes_WithNoRunInTheLastGapPolicySpan_IsNotNoChange() =>
+        RunSparseAsync(MonitoredEngineKind.Postgres, async (connection, postgres, ct) =>
+        {
+            /* A six hour window with a base before it. Three quiet runs are logged in its first fifteen minutes and none after, so the tail after the newest run was never looked at. */
+            var end = HourWindow().End;
+            var start = end.AddHours(-6);
+            await InsertCacheAsync(connection, ct, SparseId, SparseName, "Xact", start.AddMinutes(-30), hit: 5_000, read: 0);
+            await PlantRunsAsync(connection, ct, SparseId, SparseName, start.AddMinutes(5), start.AddMinutes(15));
+            await PlantWriteStatsAsync(connection, ct, SparseId, SparseName, start.AddMinutes(10), start.AddMinutes(40));
+
+            using var doc = await WriteStatsToolAsync(postgres, SparseName, end, hoursBack: 6);
+            Assert.Equal("no_sample_yet", doc.RootElement.GetProperty("slru_status").GetString());
+            var cache = Assert.Single(doc.RootElement.GetProperty("slru").EnumerateArray());
+            Assert.Equal(1, cache.GetProperty("samples").GetInt32());
+            Assert.Equal(0, cache.GetProperty("blocks_hit").GetInt64());
+        });
+
+    [Fact]
+    public Task AnIntervalWithNoLoggedRun_IsFlaggedOnItsCacheOnly_AndTheBaseOnTheCachesThatHaveOne() =>
+        RunSparseAsync(MonitoredEngineKind.Postgres, async (connection, postgres, ct) =>
+        {
+            var (start, end) = HourWindow();
+            /* Xact: a base three hours before the window and a first row 10 minutes in, with no run logged in the hour before that row, so the interval is left out.
+               Subtrans: a base 30 minutes before the window and a row 20 minutes in, 50 minutes apart, so the interval is within the gap policy.
+               MultiXactOffset: one row in the window and no base. */
+            await InsertCacheAsync(connection, ct, SparseId, SparseName, "Xact", start.AddHours(-3), hit: 1_000, read: 100);
+            await InsertCacheAsync(connection, ct, SparseId, SparseName, "Xact", start.AddMinutes(10), hit: 9_000, read: 900);
+            await InsertCacheAsync(connection, ct, SparseId, SparseName, "Subtrans", start.AddMinutes(-30), hit: 1_000, read: 100);
+            await InsertCacheAsync(connection, ct, SparseId, SparseName, "Subtrans", start.AddMinutes(20), hit: 1_900, read: 300);
+            await InsertCacheAsync(connection, ct, SparseId, SparseName, "MultiXactOffset", start.AddMinutes(20), hit: 500, read: 50);
+            await PlantRunsAsync(connection, ct, SparseId, SparseName, start.AddMinutes(15), end);
+            await PlantWriteStatsAsync(connection, ct, SparseId, SparseName, start.AddMinutes(10), start.AddMinutes(40));
+
+            using var doc = await WriteStatsToolAsync(postgres, SparseName, end);
+            var caches = doc.RootElement.GetProperty("slru").EnumerateArray().ToDictionary(c => c.GetProperty("name").GetString()!);
+
+            var xact = caches["Xact"];
+            Assert.True(xact.GetProperty("interval_left_out").GetBoolean());
+            Assert.True(xact.GetProperty("has_base").GetBoolean());
+            Assert.Equal(0, xact.GetProperty("blocks_hit").GetInt64());
+
+            var subtrans = caches["Subtrans"];
+            Assert.False(subtrans.GetProperty("interval_left_out").GetBoolean());
+            Assert.True(subtrans.GetProperty("has_base").GetBoolean());
+            Assert.Equal(900, subtrans.GetProperty("blocks_hit").GetInt64());
+
+            var multixact = caches["MultiXactOffset"];
+            Assert.False(multixact.GetProperty("interval_left_out").GetBoolean());
+            Assert.False(multixact.GetProperty("has_base").GetBoolean());
+            Assert.Equal(1, multixact.GetProperty("samples").GetInt32());
         });
 
     [Fact]
