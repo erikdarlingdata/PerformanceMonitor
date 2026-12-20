@@ -135,6 +135,9 @@ check("log: a result line with colour codes around the marker and the name, and 
       (vi.failing_tests(f"{TS}     \x1b[31;1mNs.Cls.Plain\x1b[0m \x1b[31m[FAIL]\x1b[0m\n"), vi.failing_tests("\ufeff" + PLAIN),
        vi.failing_tests(f"\x1b[0m\ufeff{TS}\x1b[2m     Ns.Cls.Plain [FAIL]\n")),
       (["Ns.Cls.Plain"], ["Ns.Cls.Plain"], ["Ns.Cls.Plain"]))
+# A mark in front of a line with no time stamp is not taken by the stamp pattern, so only the strip in failing_tests lets the line read (#12319).
+check("log: a result line with no time stamp and a leading byte order mark names the same test as the plain line",
+      vi.failing_tests("\ufeff    Ns.Cls.Plain [FAIL]\n"), ["Ns.Cls.Plain"])
 
 # --- which jobs count ------------------------------------------------------------------------------------------------
 

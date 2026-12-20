@@ -1330,4 +1330,238 @@ FROM generate_series(1, {SeededHours}) AS g"), ct));
         Assert.Equal(0, await StateKeyCountAsync(store, PgStatementText.RollupRepairFirstHourStateKey, ct));
         Assert.Equal(0, await CountAsync(store, FormattableString.Invariant($"SELECT count(*) FROM collect.pg_statement_fingerprint_hourly WHERE hour_start >= '{blockFirst:yyyy-MM-dd HH:mm:ss}' AND statement_fingerprint IS NULL"), ct));
     }
+
+    /* #12311: the fleet reads repeat the window as constant bounds on both arms. The window runs from 00:00 (a start of 00:25 rounds down to it) to 12:20, so the end hour is 12:00 and
+       the raw tail floor is FleetTailHours before it. A rollup row, the raw rows of its hour and the state row are seeded straight in, and a row read from the wrong source shows in the sum.
+       The bounds remove no row, so these facts also hold without them. */
+    private static readonly DateTime BoundsStart = Ceiling.AddHours(-12);
+    private static readonly DateTime BoundsTailFloor = Ceiling.AddHours(-PgStatementFingerprintHourly.FleetTailHours);
+    private const long BoundsMs = 10;
+
+    private static Task BoundsServersAsync(NpgsqlConnection c, int count, CancellationToken ct) =>
+        ExecAsync(c, FormattableString.Invariant($@"INSERT INTO collect.servers (server_id, server_name, display_name, is_enabled, sql_major_version, created_date, modified_date)
+SELECT g, 'pg-' || g, 'S' || g, TRUE, 16, now() AT TIME ZONE 'UTC', now() AT TIME ZONE 'UTC' FROM generate_series(1, {count}) AS g"), ct);
+
+    private static Task BoundsStateAsync(NpgsqlConnection c, int serverId, DateTime firstHour, DateTime builtThrough, CancellationToken ct) =>
+        ExecAsync(c, FormattableString.Invariant($"INSERT INTO collect.pg_statement_fingerprint_hourly_state (server_id, first_hour, built_through) VALUES ({serverId}, '{firstHour:yyyy-MM-dd HH:mm:ss}', '{builtThrough:yyyy-MM-dd HH:mm:ss}')"), ct);
+
+    /// <summary>One built hour of database 5: <paramref name="calls"/> calls of the shared statement at <paramref name="msPerCall"/> ms each, and twice as many under the NULL fingerprint.</summary>
+    private static async Task BoundsRollupAsync(NpgsqlConnection c, int serverId, DateTime hour, long calls, long msPerCall, CancellationToken ct)
+    {
+        foreach (var (fingerprint, count) in new[] { ($"'{Sha256(Shared)}'", calls), ("NULL", 2 * calls) })
+        {
+            await ExecAsync(c, FormattableString.Invariant($@"INSERT INTO collect.pg_statement_fingerprint_hourly
+    (server_id, hour_start, statement_fingerprint, database_id, database_name, calls, total_exec_time_ms, rows_returned)
+VALUES ({serverId}, '{hour:yyyy-MM-dd HH:mm:ss}', {fingerprint}, 5, 'tenant_a', {count}, {count * msPerCall}, {count})"), ct);
+        }
+    }
+
+    /// <summary>One raw sample of database 5: <paramref name="calls"/> calls of the shared statement (query id 100) and twice as many of a statement with no stored text (query id 900).</summary>
+    private static async Task BoundsRawAsync(NpgsqlConnection c, int serverId, DateTime at, long calls, long msPerCall, CancellationToken ct)
+    {
+        await StatAsync(c, serverId, 100, 5, "tenant_a", at, calls, calls, calls * msPerCall, ct);
+        await StatAsync(c, serverId, 900, 5, "tenant_a", at, 2 * calls, 2 * calls, 2 * calls * msPerCall, ct);
+    }
+
+    private static Task<DarlingPgFingerprintFleetReader.PgFingerprintFleetResult> ReadBoundsWindowAsync(NpgsqlDataSource postgres, CancellationToken ct) =>
+        DarlingPgFingerprintFleetReader.ReadAsync(postgres, Sha256(Shared), BoundsStart.AddMinutes(25), Now, ct);
+
+    /// <summary>#12311: the hour the window start rounds down to is read from the rollup and the hour before it is not. A raw row inside a built hour is not read.</summary>
+    [Fact]
+    public async Task TheRollupHourAtTheWindowStart_IsRead_AndTheHourBeforeItIsNot()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(BaseConnectionString), SkipText);
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct, emptyStore: true);
+        await using var store = await OpenStoreAsync(scratch, ct);
+        await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
+        await BoundsServersAsync(store, 1, ct);
+        await WriteTextAsync(postgres, 1, [100], [Shared], BoundsStart, ct);
+
+        await BoundsStateAsync(store, 1, BoundsStart.AddHours(-3), Ceiling, ct);
+        await BoundsRollupAsync(store, 1, BoundsStart.AddHours(-1), 1, BoundsMs, ct);
+        await BoundsRollupAsync(store, 1, BoundsStart, 10, BoundsMs, ct);
+        await BoundsRollupAsync(store, 1, BoundsStart.AddHours(1), 100, BoundsMs, ct);
+        await BoundsRawAsync(store, 1, BoundsStart.AddMinutes(10), 7_000, BoundsMs, ct);
+
+        var result = await ReadBoundsWindowAsync(postgres, ct);
+
+        var row = Assert.Single(result.Rows);
+        Assert.Equal(110, row.Calls);
+        Assert.Equal(BoundsStart, row.FirstHour);
+        Assert.Equal(BoundsStart.AddHours(1), row.LastHour);
+        Assert.Equal(220, result.WithheldCalls);
+    }
+
+    /// <summary>
+    /// #12311: a server built through the window's end hour reads its last built hour from the rollup and the end hour from the raw rows, each once, up to the window's end instant. A server whose
+    /// watermark is past the end hour reads the end hour from the raw rows too, and not from its rollup row.
+    /// </summary>
+    [Fact]
+    public async Task AServerBuiltThroughTheWindowEndHour_ReadsItsLastBuiltHourFromTheRollup_AndTheEndHourFromTheRawRows()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(BaseConnectionString), SkipText);
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct, emptyStore: true);
+        await using var store = await OpenStoreAsync(scratch, ct);
+        await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
+        await BoundsServersAsync(store, 2, ct);
+        await WriteTextAsync(postgres, 1, [100], [Shared], BoundsStart, ct);
+        await WriteTextAsync(postgres, 2, [100], [Shared], BoundsStart, ct);
+
+        await BoundsStateAsync(store, 1, BoundsStart, Ceiling, ct);
+        await BoundsRollupAsync(store, 1, Ceiling.AddHours(-1), 1_000, BoundsMs, ct);
+        await BoundsRawAsync(store, 1, Ceiling.AddMinutes(-30), 4_000, BoundsMs, ct);
+        await BoundsRawAsync(store, 1, Ceiling.AddMinutes(5), 10, BoundsMs, ct);
+        await BoundsRawAsync(store, 1, Now, 5, BoundsMs, ct);
+        await BoundsRawAsync(store, 1, Now.AddMinutes(5), 9_000, BoundsMs, ct);
+        await BoundsStateAsync(store, 2, BoundsStart, Ceiling.AddHours(1), ct);
+        await BoundsRollupAsync(store, 2, Ceiling.AddHours(-1), 300, BoundsMs, ct);
+        await BoundsRollupAsync(store, 2, Ceiling, 80_000, BoundsMs, ct);
+        await BoundsRawAsync(store, 2, Ceiling.AddMinutes(5), 50, BoundsMs, ct);
+
+        var result = await ReadBoundsWindowAsync(postgres, ct);
+
+        var first = result.Rows.Single(r => r.ServerName == "pg-1");
+        Assert.Equal(1_015, first.Calls);
+        Assert.Equal(Ceiling.AddHours(-1), first.FirstHour);
+        Assert.Equal(Ceiling, first.LastHour);
+        var second = result.Rows.Single(r => r.ServerName == "pg-2");
+        Assert.Equal(350, second.Calls);
+        Assert.Equal(Ceiling.AddHours(-1), second.FirstHour);
+        Assert.Equal(Ceiling, second.LastHour);
+        Assert.Equal(2_730, result.WithheldCalls);
+    }
+
+    /// <summary>
+    /// #12311: a server with no state row reads only its raw tail (from the tail floor, inclusive), and a server whose watermark is older than the tail has the hours between the watermark and the
+    /// floor left out.
+    /// </summary>
+    [Fact]
+    public async Task AServerWithNoStateRow_ReadsOnlyItsRawTail_AndAStaleWatermarkLeavesTheHoursBetweenOut()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(BaseConnectionString), SkipText);
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct, emptyStore: true);
+        await using var store = await OpenStoreAsync(scratch, ct);
+        await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
+        await BoundsServersAsync(store, 2, ct);
+        await WriteTextAsync(postgres, 1, [100], [Shared], BoundsStart, ct);
+        await WriteTextAsync(postgres, 2, [100], [Shared], BoundsStart, ct);
+        var floor = BoundsTailFloor;
+        var watermark = floor.AddHours(-2);
+
+        await BoundsRawAsync(store, 1, floor.AddMinutes(-30), 4_000, BoundsMs, ct);
+        await BoundsRawAsync(store, 1, floor, 10, BoundsMs, ct);
+        await BoundsRawAsync(store, 1, Ceiling.AddMinutes(5), 100, BoundsMs, ct);
+        await BoundsStateAsync(store, 2, BoundsStart, watermark, ct);
+        await BoundsRollupAsync(store, 2, watermark.AddHours(-1), 1_000, BoundsMs, ct);
+        await BoundsRawAsync(store, 2, watermark.AddMinutes(30), 4_000, BoundsMs, ct);
+        await BoundsRawAsync(store, 2, floor.AddMinutes(-30), 3_000, BoundsMs, ct);
+        await BoundsRawAsync(store, 2, floor.AddMinutes(10), 20, BoundsMs, ct);
+
+        var result = await ReadBoundsWindowAsync(postgres, ct);
+
+        var first = result.Rows.Single(r => r.ServerName == "pg-1");
+        Assert.Equal(110, first.Calls);
+        Assert.Equal(floor, first.FirstHour);
+        Assert.Equal(Ceiling, first.LastHour);
+        var second = result.Rows.Single(r => r.ServerName == "pg-2");
+        Assert.Equal(1_020, second.Calls);
+        Assert.Equal(watermark.AddHours(-1), second.FirstHour);
+        Assert.Equal(floor, second.LastHour);
+        Assert.Equal(2_260, result.WithheldCalls);
+    }
+
+    /// <summary>
+    /// #12311: a server whose raw rows start later than another server's keeps its raw rows before its own start out (they are in its rollup hours already), and the earlier server keeps every raw row
+    /// from its own start, the ones before the later server's start included.
+    /// </summary>
+    [Fact]
+    public async Task AServerWhoseRawFromIsLater_IsNotCountedTwice_AndTheEarlierServerKeepsAllItsRawRows()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(BaseConnectionString), SkipText);
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct, emptyStore: true);
+        await using var store = await OpenStoreAsync(scratch, ct);
+        await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
+        await BoundsServersAsync(store, 2, ct);
+        await WriteTextAsync(postgres, 1, [100], [Shared], BoundsStart, ct);
+        await WriteTextAsync(postgres, 2, [100], [Shared], BoundsStart, ct);
+        var floor = BoundsTailFloor;
+        var later = Ceiling.AddHours(-1);
+
+        await BoundsStateAsync(store, 1, BoundsStart, later, ct);
+        await BoundsRollupAsync(store, 1, later.AddHours(-1), 100, BoundsMs, ct);
+        await BoundsRawAsync(store, 1, later.AddMinutes(-90), 5_000, BoundsMs, ct);
+        await BoundsRawAsync(store, 1, later.AddMinutes(10), 7, BoundsMs, ct);
+        await BoundsRawAsync(store, 1, Ceiling.AddMinutes(5), 3, BoundsMs, ct);
+        await BoundsRawAsync(store, 2, floor, 20, BoundsMs, ct);
+        await BoundsRawAsync(store, 2, floor.AddMinutes(75), 30, BoundsMs, ct);
+        await BoundsRawAsync(store, 2, later.AddMinutes(-30), 40, BoundsMs, ct);
+        await BoundsRawAsync(store, 2, later.AddMinutes(10), 2, BoundsMs, ct);
+
+        var result = await ReadBoundsWindowAsync(postgres, ct);
+
+        var first = result.Rows.Single(r => r.ServerName == "pg-1");
+        Assert.Equal(110, first.Calls);
+        Assert.Equal(later.AddHours(-1), first.FirstHour);
+        Assert.Equal(Ceiling, first.LastHour);
+        var second = result.Rows.Single(r => r.ServerName == "pg-2");
+        Assert.Equal(92, second.Calls);
+        Assert.Equal(floor, second.FirstHour);
+        Assert.Equal(later, second.LastHour);
+        Assert.Equal(404, result.WithheldCalls);
+    }
+
+    /// <summary>
+    /// #12311: the slower-database read takes the same rows at the window's edges: the target's window start hour and its end hour's raw rows make it a compared entry, and the rows outside the
+    /// window or the source (priced high, so a wrongly counted one moves the median) are left out of every server's entry.
+    /// </summary>
+    [Fact]
+    public async Task TheSlowerDatabaseRead_KeepsTheRowsAtTheWindowEdges_AndLeavesOutTheRowsOutsideThem()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(BaseConnectionString), SkipText);
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct, emptyStore: true);
+        await using var store = await OpenStoreAsync(scratch, ct);
+        await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
+        await BoundsServersAsync(store, 4, ct);
+        foreach (var serverId in new[] { 1, 2, 3, 4 })
+        {
+            await WriteTextAsync(postgres, serverId, [100], [Shared], BoundsStart, ct);
+        }
+
+        const long highMs = 1_000;
+        var floor = BoundsTailFloor;
+        var watermark = floor.AddHours(-2);
+
+        /* Server 1 is the target, built through the end hour: 40 calls from the start hour and 20 from the end hour's raw rows, at 30 ms a call. */
+        await BoundsStateAsync(store, 1, BoundsStart.AddHours(-3), Ceiling, ct);
+        await BoundsRollupAsync(store, 1, BoundsStart.AddHours(-1), 1_000, highMs, ct);
+        await BoundsRollupAsync(store, 1, BoundsStart, 40, 30, ct);
+        await BoundsRawAsync(store, 1, Ceiling.AddMinutes(-30), 1_000, highMs, ct);
+        await BoundsRawAsync(store, 1, Ceiling.AddMinutes(5), 20, 30, ct);
+        /* Servers 2 to 4 run it at 10 ms a call: no state row, a watermark older than the tail floor, and a watermark one hour before the end hour. */
+        await BoundsRawAsync(store, 2, floor.AddMinutes(-30), 1_000, highMs, ct);
+        await BoundsRawAsync(store, 2, floor.AddMinutes(10), 100, 10, ct);
+        await BoundsStateAsync(store, 3, BoundsStart.AddHours(-3), watermark, ct);
+        await BoundsRollupAsync(store, 3, watermark.AddHours(-1), 100, 10, ct);
+        await BoundsRawAsync(store, 3, watermark.AddMinutes(30), 1_000, highMs, ct);
+        await BoundsStateAsync(store, 4, BoundsStart, Ceiling.AddHours(-1), ct);
+        await BoundsRollupAsync(store, 4, Ceiling.AddHours(-2), 100, 10, ct);
+        await BoundsRawAsync(store, 4, Ceiling.AddHours(-2).AddMinutes(-30), 1_000, highMs, ct);
+
+        var slower = await DarlingPgFingerprintFleetReader.ReadSlowerDatabasesAsync(postgres, 1, BoundsStart.AddMinutes(25), Now, ct);
+
+        var entry = Assert.Single(slower);
+        Assert.Equal(Sha256(Shared), entry.Fingerprint);
+        Assert.Equal(5, entry.DatabaseId);
+        Assert.Equal(60, entry.Calls);
+        Assert.Equal(30, entry.MeanExecTimeMs);
+        Assert.Equal(10, entry.MedianMeanExecTimeMs);
+        Assert.Equal(3, entry.SlowerThanMedianX);
+        Assert.Equal(4, entry.ComparedEntries);
+        Assert.Equal(BoundsStart, entry.ServerFirstHour);
+    }
 }
