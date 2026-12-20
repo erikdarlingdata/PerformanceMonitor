@@ -40,28 +40,14 @@ public class PgLockStatsCollectorDefinitionTests
         }).Text;
 
     /// <summary>
-    /// The whole reason this collector exists. <c>PgBlockingCollector</c> reads <c>pg_blocking_pids()</c>
-    /// and never touches <c>pg_locks</c>, so the mode and the relation are unavailable today — and the mode
-    /// is what decides the remedy.
+    /// The whole reason this collector exists. The blocking collector reads <c>pg_blocking_pids()</c>, and since #12276 (V391) only the
+    /// waiting backends' one ungranted <c>pg_locks</c> row, so it has no counts per mode and relation, which is what decides the remedy
+    /// and what this collector groups.
     /// </summary>
     [Fact]
-    public void ItReadsPgLocks_WhichTheBlockingCollectorDoesNot()
+    public void ItReadsPgLocks()
     {
         Assert.Contains("pg_catalog.pg_locks", Sql(), StringComparison.Ordinal);
-
-        var blocking = PgBlockingCollector.Instance.BuildQuery(new CollectorContext
-        {
-            ServerId = 42,
-            ServerName = "pg-target",
-            CollectionTime = new DateTime(2026, 8, 25, 12, 0, 0, DateTimeKind.Utc),
-            Deltas = s_deltas,
-            Target = new CollectorTargetInfo { Engine = CollectorTargetEngine.PostgreSql, PostgresMajorVersion = 17 },
-            ExcludedDatabases = Array.Empty<string>(),
-        }).Text;
-
-        /* Asserted rather than assumed: if the blocking collector ever grows a pg_locks read, these two
-           overlap and that is a decision to make deliberately, not to discover. */
-        Assert.DoesNotContain("pg_locks", blocking, StringComparison.Ordinal);
     }
 
     /// <summary>
