@@ -10,6 +10,8 @@ using System;
 using System.Collections.Generic;
 using System.Data;
 using System.IO;
+using System.Linq;
+using System.Runtime.InteropServices;
 using System.Text.Json;
 using System.Threading.Tasks;
 using Npgsql;
@@ -445,6 +447,108 @@ public sealed class PgDiskUsageLiveTests
             {
                 File.Delete(Path.Combine(walDirectory, file));
             }
+        }
+    }
+
+    /// <summary>
+    /// #12186: a scratch server has only pg_default and pg_global, whose location is empty, so the collector's location arm never produced a key. This creates a real
+    /// tablespace on a temp directory (the test user is the superuser initdb made, and the server runs as the same OS user) and asserts the item carries its location
+    /// and the built-in ones carry none. A server that cannot create the tablespace skips the test with that reason.
+    /// </summary>
+    [Fact]
+    public async Task TheTablespaceQuery_NamesTheLocationOfARealTablespace_AndNoneForTheBuiltInOnes()
+    {
+        var connectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(connectionString), "Set DARLING_TEST_PG to run the disk usage live tests.");
+        /* On the Windows PostgreSQL the test cluster runs, a tablespace is a junction point that the server cannot stat: every size read of the cluster then fails with
+           "could not stat file pg_tblspc/<oid>: Invalid argument", and the tablespace cannot be dropped, so it would break every later live class on that cluster. */
+        Assert.SkipWhen(RuntimeInformation.IsOSPlatform(OSPlatform.Windows),
+            "A tablespace on the Windows PostgreSQL cannot be stat'ed (pg_tblspc junction, Invalid argument) or dropped, and would break the shared test cluster. Runs where the server is not Windows.");
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(connectionString!, ct, plainPostgres: true);
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+
+        /* The directory sits beside the data directory: the server is surely on that volume, and a tablespace on another volume (a temp folder) was not sizeable on every host. */
+        var dataDirectory = (string)(await ScalarAsync(connection, "SELECT current_setting('data_directory')", ct))!;
+        var parent = Path.GetDirectoryName(dataDirectory.TrimEnd('/', '\\'));
+        Assert.SkipWhen(string.IsNullOrEmpty(parent) || !Directory.Exists(parent), "The server's data directory is not on a path this test can reach, so it cannot make a tablespace directory for it.");
+
+        /* A tablespace is cluster-wide: one a failed run left behind would break every later sizing read, so it goes first. */
+        await DropTestTablespacesAsync(scratch.ConnectionString);
+
+        var name = "pm12186_ts_" + Guid.NewGuid().ToString("N")[..8];
+        var directory = Path.Combine(parent!, name);
+        Directory.CreateDirectory(directory);
+        try
+        {
+            try
+            {
+                await using var create = new NpgsqlCommand($"CREATE TABLESPACE {name} LOCATION '{directory.Replace("'", "''", StringComparison.Ordinal)}'", connection);
+                await create.ExecuteNonQueryAsync(ct);
+            }
+            catch (PostgresException ex) when (ex.SqlState is "42501" or "58P01" or "58030" or "58P02" or "55000" or "0A000")
+            {
+                Assert.Skip($"This server cannot create a tablespace beside its data directory ({ex.SqlState}: {ex.MessageText}), so the location arm has nothing to read.");
+            }
+
+            var context = new CollectorContext
+            {
+                CollectionTime = DateTime.UtcNow, ServerId = 912_011, ServerName = "pg-disk-usage-live", Deltas = new CollectorDeltaCalculator(),
+                Target = new CollectorTargetInfo { PostgresMajorVersion = 17 },
+            };
+            await using var command = new NpgsqlCommand(PgDiskUsageCollector.QueryText, connection);
+            await using var reader = await command.ExecuteReaderAsync(ct);
+            var rows = await PgDiskUsageCollector.Instance.ReadAsync(reader, context, ct);
+            await reader.CloseAsync();
+
+            var supplemental = PgDiskUsageCollector.Instance.BuildSupplementalQuery(context);
+            Assert.NotNull(supplemental);
+            await using (var tablespaceCommand = new NpgsqlCommand(supplemental.Text, connection))
+            await using (var tablespaceReader = await tablespaceCommand.ExecuteReaderAsync(ct))
+            {
+                await PgDiskUsageCollector.Instance.ApplySupplementalAsync(rows, tablespaceReader, context, ct);
+            }
+
+            var row = Assert.Single(rows);
+            Assert.NotNull(row.Tablespaces);
+            using var spaces = JsonDocument.Parse(row.Tablespaces!);
+            var items = spaces.RootElement.EnumerateArray().ToList();
+
+            var ours = Assert.Single(items, i => i.GetProperty("name").GetString() == name);
+            Assert.True(ours.TryGetProperty("location", out var location));
+            Assert.Equal(directory.Replace('\\', '/').TrimEnd('/'), location.GetString()!.Replace('\\', '/').TrimEnd('/'), ignoreCase: true);
+            Assert.All(items.Where(i => i.GetProperty("name").GetString() is "pg_default" or "pg_global"), i => Assert.False(i.TryGetProperty("location", out _)));
+        }
+        finally
+        {
+            await DropTestTablespacesAsync(scratch.ConnectionString);
+            Directory.Delete(directory, recursive: true);
+        }
+    }
+
+    private static async Task<object?> ScalarAsync(NpgsqlConnection connection, string sql, CancellationToken ct)
+    {
+        await using var command = new NpgsqlCommand(sql, connection);
+        return await command.ExecuteScalarAsync(ct);
+    }
+
+    /// <summary>Drops this test's tablespaces on a connection of its own, since the one the test used may be gone after a failed read.</summary>
+    private static async Task DropTestTablespacesAsync(string connectionString)
+    {
+        await using var connection = new NpgsqlConnection(connectionString);
+        await connection.OpenAsync(CancellationToken.None);
+        var names = new List<string>();
+        await using (var list = new NpgsqlCommand("SELECT spcname FROM pg_catalog.pg_tablespace WHERE spcname LIKE 'pm12186\\_ts\\_%'", connection))
+        await using (var reader = await list.ExecuteReaderAsync(CancellationToken.None))
+        {
+            while (await reader.ReadAsync(CancellationToken.None)) names.Add(reader.GetString(0));
+        }
+
+        foreach (var leftover in names)
+        {
+            await using var drop = new NpgsqlCommand($"DROP TABLESPACE IF EXISTS {leftover}", connection);
+            await drop.ExecuteNonQueryAsync(CancellationToken.None);
         }
     }
 }
