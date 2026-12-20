@@ -109,6 +109,8 @@ internal static class DarlingTriageEndpoint
         ("Deadlocks Cleared", "Deadlocks Detected"),
         ("Poison Waits Cleared", "Poison Wait"),
         ("Long-Running Queries Cleared", "Long-Running Query"),
+        (PerformanceMonitor.Alerting.PostgresAlertEvaluator.ConnectionSaturationClearedTitle, PerformanceMonitor.Alerting.PostgresAlertEvaluator.ConnectionSaturationMetric),
+        (PerformanceMonitor.Alerting.PostgresAlertEvaluator.IdleInTransactionClearedTitle, PerformanceMonitor.Alerting.PostgresAlertEvaluator.IdleInTransactionMetric),
         (PerformanceMonitor.Alerting.WaitPileupEvaluator.ClearedTitle, PerformanceMonitor.Alerting.WaitPileupEvaluator.MetricName),
         ("tempdb Space Resolved", "tempdb Space"),
         ("tempdb Log Space Resolved", "tempdb Log Space"),
@@ -433,6 +435,16 @@ internal static class DarlingTriageEndpoint
             {
                 S("WAL archiving and disk", "get_pg_disk_usage", ("hours", "24")),
                 S("Replication slots", "get_pg_replication_slots", ("hours", "24")),
+            },
+            /* #12274: the sessions that hold the connections. */
+            ["PostgreSQL Connection Saturation"] = new[]
+            {
+                S("Session states", "get_pg_session_states", ("hours", "1"), ("limit", "25")),
+            },
+            ["PostgreSQL Idle In Transaction"] = new[]
+            {
+                S("Session states", "get_pg_session_states", ("hours", "1"), ("limit", "25")),
+                S("xmin horizon holders", "get_pg_xmin_horizon", ("hours", "24")),
             },
         };
 

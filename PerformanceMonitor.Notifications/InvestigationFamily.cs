@@ -108,6 +108,10 @@ public static class InvestigationFamily
         ["PostgreSQL Sequence Exhaustion"] = Availability,
         /* #12096: an archiver that cannot ship WAL fills pg_wal until the server stops. */
         ["PostgreSQL WAL Archiving Failing"] = Availability,
+        /* #12274: at the ceiling the server refuses new connections, an outage for the next client. */
+        ["PostgreSQL Connection Saturation"] = Availability,
+        /* #12274: a transaction left open holds the vacuum horizon back, the same family as the horizon alert it feeds. */
+        ["PostgreSQL Idle In Transaction"] = Blocking,
         /* Not in the draft: the target cannot be reached. */
         ["Server Unreachable"] = Availability,
 
