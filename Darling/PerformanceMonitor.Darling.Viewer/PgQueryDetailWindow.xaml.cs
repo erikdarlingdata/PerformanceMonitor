@@ -25,25 +25,25 @@ namespace PerformanceMonitor.Darling.Viewer;
 public partial class PgQueryDetailWindow : Window
 {
     private readonly ViewerDataService _dataService;
-    private readonly int _serverId;
+    private readonly DarlingServer _server;
     private readonly string _queryId;
     private readonly DateTime _startUtc;
     private readonly DateTime _endUtc;
     private ChartHoverHelper? _chartHover;
     private PgQueryDetail? _detail;
 
-    public PgQueryDetailWindow(ViewerDataService dataService, int serverId, string serverName, string queryId, DateTime startUtc, DateTime endUtc)
+    public PgQueryDetailWindow(ViewerDataService dataService, DarlingServer server, string queryId, DateTime startUtc, DateTime endUtc)
     {
         InitializeComponent();
         SourceInitialized += (_, _) => WindowWorkArea.Clamp(this);
         LocationChanged += (_, _) => WindowWorkArea.Clamp(this);
         _dataService = dataService;
-        _serverId = serverId;
+        _server = server;
         _queryId = queryId;
         _startUtc = startUtc;
         _endUtc = endUtc;
 
-        QueryIdentifierText.Text = $"Query {queryId} on {serverName}";
+        QueryIdentifierText.Text = $"Query {queryId} on {server.DisplayName}";
         SummaryText.Text = "Loading...";
         Loaded += async (_, _) => await LoadAsync();
         ThemeManager.ThemeChanged += OnThemeChanged;
@@ -54,7 +54,7 @@ public partial class PgQueryDetailWindow : Window
     {
         try
         {
-            _detail = await _dataService.GetPgQueryDetailAsync(_serverId, _queryId, _startUtc, _endUtc);
+            _detail = await _dataService.GetPgQueryDetailAsync(_server, _queryId, _startUtc, _endUtc);
         }
         catch (Exception ex)
         {

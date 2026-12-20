@@ -71,7 +71,7 @@ public partial class ViewerServerTab
         if (!DataGridRowHit.IsOnRow(e.OriginalSource) || queryId is null) return;
 
         var (startUtc, endUtc) = GetWindowUtc();
-        var window = new PgQueryDetailWindow(_dataService, _server.ServerId, _server.DisplayName, queryId, startUtc, endUtc)
+        var window = new PgQueryDetailWindow(_dataService, _server, queryId, startUtc, endUtc)
         {
             Owner = Window.GetWindow(this),
         };
