@@ -144,6 +144,7 @@ This page lists every Darling MCP tool and the store objects that its SQL uses. 
 | `get_pg_standby_stats` | `collect.pg_standby_stats`<br>`collect.collection_log` |
 | `get_pg_table_bloat` | `collect.pg_table_bloat_stats` |
 | `get_pg_top_queries` | `collect.pg_statement_stats`<br>`collect.pg_statement_text`<br>`collect.pg_server_config`<br>`collect.collection_log`<br>`collect.v_collection_log` |
+| `get_pg_wait_load_trend` | `collect.pg_wait_sampling`<br>`collect.pg_wait_stats`<br>`collect.collector_state` |
 | `get_pg_wait_sampling` | `collect.pg_wait_sampling`<br>`collect.pg_wait_insights`<br>`collect.collector_state` |
 | `get_pg_wait_stats` | `collect.pg_wait_stats` |
 | `get_pg_wait_trend` | `collect.pg_wait_sampling`<br>`collect.pg_wait_stats`<br>`collect.collector_state` |

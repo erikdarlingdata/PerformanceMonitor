@@ -109,6 +109,7 @@ public static partial class DarlingWebEndpoints
         "/api/read/get_pg_autovacuum_workers",
         "/api/read/get_pg_wraparound_tables",
         "/api/read/get_pg_wait_trend",
+        "/api/read/get_pg_wait_load_trend",
         "/api/read/get_pg_query_duration_trend",
         "/api/read/get_pg_io_trend",
         "/api/read/get_pg_database_trend",

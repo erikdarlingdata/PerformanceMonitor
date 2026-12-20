@@ -131,6 +131,7 @@ internal static class WebDataStartNote
         ["get_pg_database_trend"] = "pg_database_stats",
         ["get_pg_query_duration_trend"] = "pg_statement_stats",
         ["get_pg_wait_trend"] = "pg_wait_sampling",
+        ["get_pg_wait_load_trend"] = "pg_wait_sampling",
         ["get_pg_io_trend"] = "pg_io_stats",
         ["get_pg_plans"] = "pg_plan_capture",
 
@@ -387,6 +388,7 @@ internal static class WebDataStartNote
         ["get_pg_query_duration_trend"] = "empty",
         ["get_pg_query_detail"] = "empty",
         ["get_pg_wait_trend"] = "empty",
+        ["get_pg_wait_load_trend"] = "empty",
         ["get_pg_io_trend"] = "empty",
         ["get_pg_plans"] = "empty",
 

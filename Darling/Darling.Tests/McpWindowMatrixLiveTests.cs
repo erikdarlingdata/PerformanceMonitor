@@ -89,6 +89,7 @@ public sealed class McpWindowMatrixStore : IAsyncLifetime
         ["get_pg_top_queries"] = "pg_statement_stats",
         ["get_pg_wait_sampling"] = "pg_wait_sampling",
         ["get_pg_wait_trend"] = "pg_wait_sampling",
+        ["get_pg_wait_load_trend"] = "pg_wait_sampling",
         ["get_pg_wraparound_risk"] = "pg_wraparound_stats",
         ["get_pg_write_stats"] = "pg_write_stats",
         ["get_pg_xmin_horizon"] = "pg_xmin_horizon",

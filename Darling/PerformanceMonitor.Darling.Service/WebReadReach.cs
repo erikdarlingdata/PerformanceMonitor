@@ -129,6 +129,7 @@ internal static class WebReadReach
         ["get_perfmon_trend"] = Trend("perfmon_stats", RawTrendHours),
         ["get_pg_cpu_utilization"] = Trend("pg_cpu_utilization", RawTrendHours),
         ["get_pg_wait_trend"] = Trend("pg_wait_sampling"),
+        ["get_pg_wait_load_trend"] = Trend("pg_wait_sampling"),
         ["get_pg_query_duration_trend"] = Trend("pg_statement_stats"),
         ["get_pg_io_trend"] = Trend("pg_io_stats", RawTrendHours),
         ["get_pg_database_trend"] = Trend("pg_database_stats", RawTrendHours),
