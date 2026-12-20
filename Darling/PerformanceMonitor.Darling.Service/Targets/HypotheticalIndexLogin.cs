@@ -61,8 +61,14 @@ internal static class HypotheticalIndexLogin
     /// setting the monitoring string happens to carry cannot reach the check's sign-in: SCRAM-SHA-256 only (<c>RequireAuth</c>), and SCRAM
     /// channel binding unless the certificate is verified in full. The server is then refused before the password is sent when it asks for
     /// a password in clear text or MD5, or for none.</para>
+    ///
+    /// <para><paramref name="databaseName"/> is the database the candidate's table lives in (#12307): the check signs in to it, and to the
+    /// monitoring connection's database when it is null or blank. A table in another database does not exist in the monitoring one, so the
+    /// check would plan against the wrong catalog. The name is set through the builder, which quotes it, and the check's own login CONNECT
+    /// grants decide whether the sign-in is allowed.</para>
     /// </summary>
-    public static (string? ConnectionString, string? Refusal) Resolve(MonitoredServer server, string monitoringConnectionString)
+    public static (string? ConnectionString, string? Refusal) Resolve(
+        MonitoredServer server, string monitoringConnectionString, string? databaseName = null)
     {
         ArgumentNullException.ThrowIfNull(server);
         var displayName = server.DisplayName;
@@ -103,7 +109,7 @@ internal static class HypotheticalIndexLogin
         var builder = new NpgsqlConnectionStringBuilder
         {
             Host = monitoring.Host,
-            Database = monitoring.Database,
+            Database = string.IsNullOrWhiteSpace(databaseName) ? monitoring.Database : databaseName.Trim(),
             Username = userName.Trim(),
             /* Not trimmed here: the value is exactly what DarlingSecretSource.Resolve returns, as for every other server secret (it trims a file's contents; an environment variable is used as set). */
             Password = password,

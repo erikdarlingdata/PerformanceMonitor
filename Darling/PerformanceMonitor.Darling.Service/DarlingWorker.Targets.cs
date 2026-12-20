@@ -1744,6 +1744,18 @@ public sealed partial class DarlingWorker
                 JsonError($"no statement text is stored for queryid {queryId} on '{displayName}'. Text is refreshed on its own cadence and a major-version upgrade re-keys every queryid, so a statement first seen minutes ago genuinely has none yet. There is nothing to re-plan until it does."));
         }
 
+        /* #12307: the candidate's table lives in the database the request names, and the check signs in to that one. Which databases the
+           check can reach is the check login's own CONNECT grants, so no list of the server's databases is consulted (a collector that is off
+           or stale would refuse the monitoring connection's own database). A name PostgreSQL cannot hold is refused here: a control character
+           cannot be sent in the startup message, and the server cuts a longer name at 63 bytes, which would sign in to a different database. */
+        var requestedDatabase = request.DatabaseName?.Trim();
+        if (!string.IsNullOrEmpty(requestedDatabase)
+            && (requestedDatabase.Any(char.IsControl) || System.Text.Encoding.UTF8.GetByteCount(requestedDatabase) > 63))
+        {
+            return new CommandOutcome(false, "invalid database name",
+                JsonError("databaseName must be the name of a database: no control characters and at most 63 bytes. Leave it out to use the monitoring connection's database."));
+        }
+
         return await RunHypotheticalIndexCheckAsync(config, runtime, displayName, request, statementText, null, cancellationToken);
     }
 
@@ -1761,7 +1773,7 @@ public sealed partial class DarlingWorker
            when its arguments are constants, and the monitoring login usually holds pg_monitor or pg_read_all_stats. With no login set up
            the check is refused with what to set up, and nothing is sent to the monitored server. */
         var (hypotheticalIndexConnectionString, loginRefusal) = Targets.HypotheticalIndexLogin.Resolve(
-            config, runtime.ConnectionString);
+            config, runtime.ConnectionString, request.DatabaseName);
         if (hypotheticalIndexConnectionString is null)
         {
             return new CommandOutcome(false, "hypothetical-index login not set up", JsonError(loginRefusal ?? "no login"));
