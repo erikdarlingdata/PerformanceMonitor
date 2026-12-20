@@ -238,6 +238,115 @@ public static class DarlingPgWriteStatsReader
         """;
 
     /// <summary>
+    /// #12276: checkpoints per bucket. Each interval is the difference of two consecutive samples of <c>num_timed</c>,
+    /// <c>num_requested</c> and <c>checkpoint_write_time_ms</c>. A negative step (or a moved <c>checkpointer_stats_reset</c>) takes the new value
+    /// whole and flags the bucket <c>counter_reset</c>, never a negative. A bucket holding a postmaster restart by <see cref="PostmasterRestart.SpansSql"/>
+    /// is flagged <c>restart</c>, and its requested count and write time are NULL (#3955, #12325): the shutdown checkpoint is counted as requested
+    /// and adds its own write time, so those two are unknown for the interval, the way the window read states none of them. <c>num_timed</c> does
+    /// not move on a restart and stays. A column the major version does not supply stays NULL (the bucket's SUM is NULL only when no interval carried it).
+    /// <para>$1 server_id, $2/$3 window (naive UTC), $4 bucket width in minutes, cut the way <see cref="DarlingPgTrendReader.ServerTrendSql"/> cuts them.</para>
+    /// </summary>
+    public static readonly string PgCheckpointTrendSql = $$"""
+        WITH sampled AS (
+            SELECT
+                collection_time,
+                CAST(extract(epoch FROM (collection_time - LAG(collection_time) OVER series)) AS double precision) AS interval_seconds,
+                num_timed,
+                num_requested,
+                checkpoint_write_time_ms,
+                num_timed                - LAG(num_timed)                OVER series AS raw_timed,
+                num_requested            - LAG(num_requested)            OVER series AS raw_requested,
+                checkpoint_write_time_ms - LAG(checkpoint_write_time_ms) OVER series AS raw_write_ms,
+                (ROW_NUMBER() OVER series > 1
+                 AND checkpointer_stats_reset IS DISTINCT FROM LAG(checkpointer_stats_reset) OVER series) AS reset_here,
+                {{PostmasterRestart.SpansSql}} AS restarted_here
+            FROM pg_write_stats
+            WHERE server_id = $1
+            AND   collection_time >= $2
+            AND   collection_time <= $3
+            WINDOW series AS (ORDER BY collection_time)
+        )
+        SELECT
+            GREATEST(date_bin(CAST($4 AS integer) * INTERVAL '1 minute', collection_time, {{TrendBucketSql.OriginSql}}), $2) AS bucket_start,
+            CAST(SUM(CASE WHEN raw_timed     < 0 THEN num_timed     ELSE raw_timed     END) AS bigint) AS checkpoints_timed,
+            /* A bucket holding any restart interval has no requested or write figure: SUM would skip a NULL interval and state the rest as the bucket's. */
+            CASE WHEN bool_or(restarted_here) THEN NULL
+                 ELSE CAST(SUM(CASE WHEN raw_requested < 0 THEN num_requested ELSE raw_requested END) AS bigint)
+            END AS checkpoints_requested,
+            CASE WHEN bool_or(restarted_here) THEN NULL
+                 ELSE CAST(SUM(CASE WHEN raw_write_ms < 0 THEN checkpoint_write_time_ms ELSE raw_write_ms END) AS double precision)
+            END AS write_ms,
+            bool_or(reset_here OR LEAST(raw_timed, raw_requested, raw_write_ms) < 0) AS counter_reset,
+            bool_or(restarted_here) AS restart,
+            COUNT(*) AS intervals
+        FROM sampled
+        WHERE interval_seconds IS NOT NULL
+        GROUP BY 1
+        ORDER BY 1
+        """;
+
+    /// <summary>One bucket of <see cref="PgCheckpointTrendSql"/>.</summary>
+    public sealed record PgCheckpointTrendPoint(
+        DateTime CollectionTimeUtc, long? CheckpointsTimed, long? CheckpointsRequested, double? WriteMs,
+        bool CounterReset, bool Restart, long Intervals);
+
+    /// <summary>#12276: the checkpoint trend, one point per bucket (empty when fewer than two samples fall in the window).</summary>
+    public static async Task<List<PgCheckpointTrendPoint>> GetPgCheckpointTrendAsync(
+        NpgsqlDataSource postgres, int serverId, DateTime startUtc, DateTime endUtc, int bucketMinutes,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(postgres);
+
+        var points = new List<PgCheckpointTrendPoint>();
+        await using var command = postgres.CreateCommand(PgCheckpointTrendSql);
+        command.CommandTimeout = StorageCommandDeadlines.McpReadSeconds;
+        command.Parameters.AddWithValue(serverId);
+        command.Parameters.AddWithValue(DateTime.SpecifyKind(startUtc, DateTimeKind.Unspecified));
+        command.Parameters.AddWithValue(DateTime.SpecifyKind(endUtc, DateTimeKind.Unspecified));
+        command.Parameters.AddWithValue(bucketMinutes);
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            points.Add(new PgCheckpointTrendPoint(
+                reader.GetDateTime(0),
+                reader.IsDBNull(1) ? (long?)null : reader.GetInt64(1),
+                reader.IsDBNull(2) ? (long?)null : reader.GetInt64(2),
+                reader.IsDBNull(3) ? (double?)null : reader.GetDouble(3),
+                !reader.IsDBNull(4) && reader.GetBoolean(4),
+                !reader.IsDBNull(5) && reader.GetBoolean(5),
+                reader.GetInt64(6)));
+        }
+
+        return points;
+    }
+
+    /// <summary>#12276: how many distinct samples (capped at two) <c>pg_write_stats</c> holds in the window, and whether it holds any at all, so an empty checkpoint trend says too early, unavailable or quiet. The window is half-open, (start, end], like every windowed read (#12325). $1 server_id, $2/$3 window (naive UTC).</summary>
+    public const string PgWriteStatsCoverageSql = """
+        SELECT
+            (SELECT count(*)
+             FROM (SELECT DISTINCT collection_time
+                   FROM pg_write_stats
+                   WHERE server_id = $1
+                   AND   collection_time > $2
+                   AND   collection_time <= $3
+                   LIMIT 2) AS windowed)                               AS samples_in_window,
+            EXISTS (SELECT 1 FROM pg_write_stats WHERE server_id = $1) AS ever_collected
+        """;
+
+    /// <summary>Runs <see cref="PgWriteStatsCoverageSql"/>.</summary>
+    public static async Task<(int SamplesInWindow, bool EverCollected)> GetCoverageAsync(
+        NpgsqlDataSource postgres, int serverId, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken = default)
+    {
+        await using var command = postgres.CreateCommand(PgWriteStatsCoverageSql);
+        command.CommandTimeout = StorageCommandDeadlines.McpReadSeconds;
+        command.Parameters.AddWithValue(serverId);
+        command.Parameters.AddWithValue(DateTime.SpecifyKind(startUtc, DateTimeKind.Unspecified));
+        command.Parameters.AddWithValue(DateTime.SpecifyKind(endUtc, DateTimeKind.Unspecified));
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        return await reader.ReadAsync(cancellationToken) ? ((int)reader.GetInt64(0), reader.GetBoolean(1)) : (0, false);
+    }
+
+    /// <summary>
     /// #12106: one promotion found from the stored samples, with no log needed. <c>TimeUtc</c> is the first sample taken after it and
     /// <c>PreviousSampleUtc</c> the one before, so it happened between the two. <c>PreviousTimelineId</c> is the timeline of the sample before.
     /// <c>TimelineId</c> is the new timeline: <c>pg_control_checkpoint()</c> keeps the old id until the checkpoint after the promotion finishes, so it is

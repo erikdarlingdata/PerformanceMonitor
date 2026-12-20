@@ -56,6 +56,34 @@ export function pgWaitTrendSpecs(ctx) {
   ];
 }
 
+/* #12276: the server's wait load as one line, the classes' rates added up (the tool's total_wait_ms_per_second). The split by class is the
+   tool's classes array, which a flat chart cannot draw, so the subtitle says where it is. `counter_reset` marks a sampler profile reset. */
+export function pgWaitLoadTrendSpecs(ctx) {
+  const tail = (data) => data && data.instrument === "measured"
+    ? "; measured wait time from the engine's cumulative counters, per second"
+    : "; estimates from a sampling profiler, so the shape is the finding";
+  return [
+    {
+      viz: "line",
+      title: "Wait Load",
+      subtitle: ctx.label + ", all wait classes added up, over time" + tail(null) + ". get_pg_wait_load_trend gives each class.",
+      subtitleFrom: (data) => ctx.label + ", all wait classes added up, over time" + tail(data) + ". get_pg_wait_load_trend gives each class.",
+      rowsKey: "points",
+      xKey: "collection_time",
+      series: [{ key: "total_wait_ms_per_second", label: "Wait ms/sec" }],
+      format: "num2",
+      unit: "ms/s",
+      span: 2,
+      hideEmptySeries: true,
+      hideWhenNotCollected: true,
+      resetKey: "counter_reset",
+      resetLabel: "Profile reset",
+      emptyText: "No wait load in the window. A bucket needs a collection after the first, so a short window is legitimately empty here.",
+      emptyLine: "No wait load in this window. A bucket needs two collections, so a short window shows nothing.",
+    },
+  ];
+}
+
 /* #7428: what the Backends Seen column counts, by the instrument the answer names. Null where the answer does not say, so no claim is made. */
 export function pgWaitSamplingBackendsNote(data) {
   if (!data || typeof data !== "object") return null;
