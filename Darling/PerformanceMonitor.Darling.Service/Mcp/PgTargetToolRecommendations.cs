@@ -520,16 +520,18 @@ internal static class PgTargetToolRecommendations
         new("get_pg_server_config_changes", "When the setting last changed and from what"),
     ];
 
+    /* #12132: get_pg_database_trend left this row. /core's closure sits at the ruled 90 and the autovacuum workers read
+       took its place there. The trend is the same counters as a series, and the stats read above carries them. */
     private static List<ToolRecommendation> DatabaseReads() =>
     [
         new("get_pg_database_stats", "Per-database transaction, block and temp counters over the window"),
-        new("get_pg_database_trend", "The same counters as a series"),
     ];
 
+    /* #12137: get_pg_wait_trend left this row. /core's closure sits at the ruled 90 and the index gaps read took its place
+       there. The trend is the wait profile as a series, and the two wait reads above already name the waits. */
     private static List<ToolRecommendation> WaitReads() =>
     [
         new("get_pg_wait_stats", "Wait events over the window (Aurora deltas)"),
         new("get_pg_wait_sampling", "Sampled wait events over the window (stock PostgreSQL)"),
-        new("get_pg_wait_trend", "The wait profile as a series"),
     ];
 }
