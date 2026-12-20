@@ -143,6 +143,73 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, 100, $13)", connectio
     }
 
     /// <summary>
+    /// #12133 review: an alert about one counter names the relation oldest by THAT counter. Two databases are over the line, one for XID and one for MultiXact, and in each the
+    /// relation with the larger raw age is the holder of the OTHER counter. Ranking by the older of the two raw ages named it, so the DBA vacuumed the wrong table.
+    /// </summary>
+    [Fact]
+    public async Task TheAlertDetail_NamesTheOldestTableOfTheCounterTheAlertIsAbout_NotTheLargerRawAge()
+    {
+        var cs = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to a Postgres connection string to run the wraparound top table test.");
+
+        var serverName = "darling-pg-wraparound-top-table-counter";
+        var serverId = ServerIdHelper.GetDeterministicHashCode(serverName);
+
+        var ct = TestContext.Current.CancellationToken;
+        using var connection = new NpgsqlConnection(cs);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        await DeleteAsync(connection, serverId, ct);
+
+        await using var postgres = NpgsqlDataSource.Create(cs!);
+
+        var bodySucceeded = false;
+        try
+        {
+            await PostgresWraparoundFirstCrossingTests.RegisterAsync(connection, serverId, serverName, ct);
+
+            /* dbxid: the XID age sits over its 200M line for 80 minutes while the MultiXact age is far under its own. dbmulti: the reverse. */
+            var newest = PostgresWraparoundFirstCrossingTests.NewestSample();
+            for (var k = 22; k >= 0; k--)
+            {
+                var over = k >= 17 ? -OneMillion - (k - 17) * 100_000L : OneMillion + (16 - k) * 100_000L;
+                await PostgresWraparoundFirstCrossingTests.PlantAsync(
+                    connection, serverId, serverName, newest.AddMinutes(-5 * k), "dbxid", XidSetting + over, 1_000L, XidSetting, MultiSetting, ct);
+                await PostgresWraparoundFirstCrossingTests.PlantAsync(
+                    connection, serverId, serverName, newest.AddMinutes(-5 * k), "dbmulti", 1_000L, MultiSetting + over, XidSetting, MultiSetting, ct);
+            }
+
+            var captured = newest.AddMinutes(-3);
+            /* dbxid: multi_holder has the larger raw age (300M against 205M) and is under the 400M MultiXact line. xid_holder is the oldest by XID. */
+            await PlantTableAsync(connection, serverId, serverName, captured, "dbxid", "app", "xid_holder", "r", null, null, 205_000_000L, 5_000_000L, false, ct);
+            await PlantTableAsync(connection, serverId, serverName, captured, "dbxid", "app", "multi_holder", "r", null, null, 100_000_000L, 300_000_000L, false, ct);
+            /* dbmulti: xid_holder_2 has the larger raw age (450M against 420M) and is not what the MultiXact alert is about. */
+            await PlantTableAsync(connection, serverId, serverName, captured, "dbmulti", "app", "xid_holder_2", "r", null, null, 450_000_000L, 10_000_000L, false, ct);
+            await PlantTableAsync(connection, serverId, serverName, captured, "dbmulti", "app", "multi_holder_2", "r", null, null, 1_000_000L, 420_000_000L, false, ct);
+
+            var adapter = new DarlingPostgresAlertReadAdapter(postgres);
+            var rows = (await adapter.GetWraparoundRiskAsync(serverId, ct)).ToDictionary(r => r.DatabaseName);
+            Assert.Equal("XID", rows["dbxid"].WorstCounter);
+            Assert.Equal("MultiXact", rows["dbmulti"].WorstCounter);
+
+            var findings = PostgresAlertEvaluator.Evaluate(rows.Values.ToList(), null, null).ToDictionary(f => f.Subject);
+            var xid = findings["dbxid"].ShortMessage;
+            Assert.Contains("Oldest table: app.xid_holder (XID age 205,000,000", xid, StringComparison.Ordinal);
+            Assert.DoesNotContain("multi_holder", xid, StringComparison.Ordinal);
+
+            var multi = findings["dbmulti"].ShortMessage;
+            Assert.Contains("Oldest table: app.multi_holder_2 (XID age 1,000,000, MultiXact age 420,000,000)", multi, StringComparison.Ordinal);
+            Assert.DoesNotContain("xid_holder_2", multi, StringComparison.Ordinal);
+
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(cs!, bodySucceeded, async (cleanup, cleanupCt) => await DeleteAsync(cleanup, serverId, cleanupCt));
+        }
+    }
+
+    /// <summary>
     /// #12133 review: the top table read adds text only, so a statement that fails (a timeout, a missing relation) leaves the wraparound finding standing with no top table
     /// and is reported to the callback, instead of failing the whole alert read. The failure here is a renamed column in a scratch store, which the top table statement selects.
     /// </summary>

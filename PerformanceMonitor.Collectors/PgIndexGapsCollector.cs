@@ -76,11 +76,25 @@ public sealed class PgIndexGapsCollector : PostgresCollectorDefinitionBase<PgInd
        Expressions and predicates compare as pg_get_expr text, which carries no parse locations. Temporary tables of another session and system schemas are skipped.
        {attached}: relispartition, PostgreSQL 10 and later, is true for the copy of a partitioned parent's index that sits on a partition. It owns that copy, so DROP INDEX on it fails: it stays in idx as a keeper
        and as the covering side (a standalone twin of it is a real duplicate), and is never the redundant index. The parent's partitioned index (relkind I) is the one reported, and CONCURRENTLY is refused on it (#12137). */
+    /* A size in bytes. A partitioned table (relkind p) and a partitioned index (relkind I) have no storage of their own, so pg_relation_size is 0 for them and a figure built on it would
+       rank a large partitioned table at the floor. The parent is sized as the sum of its leaves (pg_partition_tree, PostgreSQL 12 and later), the heap of the leaf tables or the leaf indexes.
+       Before 12 there is no way to walk the tree in SQL, so the figure is NULL and the read leaves it out rather than count it as zero (#12137 review). */
+    private static string SizeSql(string oid, string isPartitionedParent, int postgresMajorVersion)
+    {
+        var parent = postgresMajorVersion >= 12
+            ? $"(SELECT sum(pg_catalog.pg_relation_size(p.relid))::bigint FROM pg_catalog.pg_partition_tree({oid}) AS p WHERE p.isleaf)"
+            : "NULL::bigint";
+        return $"CASE WHEN {isPartitionedParent} THEN {parent} ELSE pg_catalog.pg_relation_size({oid}) END";
+    }
+
     internal static string BuildQueryText(int postgresMajorVersion)
     {
         var keyAtts = postgresMajorVersion >= 11 ? "i.indnkeyatts::int" : "i.indnatts::int";
         var rootOnly = postgresMajorVersion >= 11 ? "AND con.conparentid = 0" : "";
         var attached = postgresMajorVersion >= 10 ? "ic.relispartition" : "false";
+        var indexBytes = SizeSql("i.indexrelid", "ic.relkind = 'I'", postgresMajorVersion);
+        var tableBytes = SizeSql("i.indrelid", "t.relkind = 'p'", postgresMajorVersion);
+        var foreignKeyTableBytes = SizeSql("con.conrelid", "t.relkind = 'p'", postgresMajorVersion);
         return $@"
 WITH idx AS
 (
@@ -105,8 +119,8 @@ WITH idx AS
         {attached}                                                                   AS is_attached,
         (ic.relkind = 'I')                                                           AS is_partitioned,
         EXISTS (SELECT 1 FROM pg_catalog.pg_constraint AS con WHERE con.conindid = i.indexrelid) AS backs_constraint,
-        pg_catalog.pg_relation_size(i.indexrelid)                                    AS index_bytes,
-        pg_catalog.pg_relation_size(i.indrelid)                                      AS table_bytes
+        {indexBytes}                                                                 AS index_bytes,
+        {tableBytes}                                                                 AS table_bytes
     FROM pg_catalog.pg_index AS i
     JOIN pg_catalog.pg_class AS ic
       ON ic.oid = i.indexrelid
@@ -210,7 +224,7 @@ SELECT
     rt.relname::text,
     NULL::bigint,
     NULL::bigint,
-    pg_catalog.pg_relation_size(con.conrelid),
+    {foreignKeyTableBytes},
     NULL::boolean,
     NULL::boolean,
     NULL::boolean,

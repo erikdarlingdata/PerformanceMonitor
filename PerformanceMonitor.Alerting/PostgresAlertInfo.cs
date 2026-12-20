@@ -12,8 +12,8 @@ using System.Collections.Generic;
 namespace PerformanceMonitor.Alerting;
 
 /// <summary>
-/// #12133: the relation that holds a database's wraparound floor, as the newest <c>pg_wraparound_tables</c> capture ranked it (the older of the XID and
-/// MultiXact ages). <paramref name="OwnerSchema"/> and <paramref name="OwnerTable"/> name the table a TOAST relation belongs to.
+/// #12133: the relation that holds a database's wraparound floor, as the newest <c>pg_wraparound_tables</c> capture ranked it by the counter the alert is about
+/// (the XID age or the MultiXact age, not the older of the two raw ages). <paramref name="OwnerSchema"/> and <paramref name="OwnerTable"/> name the table a TOAST relation belongs to.
 /// </summary>
 public sealed record PostgresWraparoundTopTable(
     string? SchemaName,
@@ -46,8 +46,8 @@ public sealed record PostgresWraparoundTopTable(
 /// when every sample in the window is over the line. Null means no run (the counter is under the line, or the
 /// reader supplied none), which never counts as sustained.</param>
 /// <param name="MultiXactOverLineSinceUtc">The same for the MultiXact counter.</param>
-/// <param name="TopTable">#12133: the relation with the oldest unfrozen id in this database, from the newest <c>pg_wraparound_tables</c>
-/// capture. Null when the server has no capture yet or the capture has no row for this database, and the alert detail then says the
+/// <param name="TopTable">#12133: the relation with the oldest unfrozen id of <c>WorstCounter</c> (the counter the alert is about) in this
+/// database, from the newest <c>pg_wraparound_tables</c> capture. Null when the server has no capture yet or the capture has no row for this database, and the alert detail then says the
 /// culprit list is not collected yet. It never changes whether the alert fires.</param>
 public sealed record PostgresWraparoundAlertInfo(
     string DatabaseName,
