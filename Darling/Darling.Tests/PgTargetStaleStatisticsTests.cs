@@ -594,10 +594,10 @@ public sealed class PgTargetStaleStatisticsTests
                 ServerUtcOffset = TimeSpan.Zero,
             };
 
-            /* Stamps for the first two samples, NULL after a reset, rows still arriving, an unknown line (the one a
-               never-analyzed table is named under, #12212). */
+            /* Stamps for the first two samples, NULL after a reset, rows still arriving, autovacuum off for the table
+               (the case a never-analyzed table is named under on collected samples, #12212). */
             for (var h = 0; h < 5; h++)
-                await PlantAsync(connection, windowStart.AddHours(h), "reset_table", live: 500 + 100 * h, mods: 20, threshold: -1, analyzed: h < 2, ct);
+                await PlantAsync(connection, windowStart.AddHours(h), "reset_table", live: 500 + 100 * h, mods: 20, threshold: 50, analyzed: h < 2, ct, autovacuumDisabled: true);
 
             var afterStampLoss = await new PgTargetFactCollector(postgres).CollectFactsAsync(context);
             Assert.DoesNotContain(afterStampLoss, f => f.Key == PgTargetFactKeys.StaleStatistics);
@@ -607,7 +607,7 @@ public sealed class PgTargetStaleStatisticsTests
             await PgTargetFactCollectorTests.RegisterServerAsync(connection, ServerId, ServerName, MonitoredEngineKind.Postgres, 18, ct);
             for (var h = 0; h < 5; h++)
             {
-                await PlantAsync(connection, windowStart.AddHours(h), "unstamped", live: 500, mods: 20, threshold: -1, analyzed: false, ct);
+                await PlantAsync(connection, windowStart.AddHours(h), "unstamped", live: 500, mods: 20, threshold: 50, analyzed: false, ct, autovacuumDisabled: true);
                 await PlantDatabaseStatsAsync(connection, windowStart.AddHours(h), statsReset: windowStart.AddDays(-3), ct);
             }
 

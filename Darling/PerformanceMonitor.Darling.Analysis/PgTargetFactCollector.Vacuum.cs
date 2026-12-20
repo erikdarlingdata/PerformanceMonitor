@@ -110,6 +110,7 @@ WITH raw AS (
         COALESCE(analyze_threshold >= 0 AND mods_since_analyze > analyze_threshold, FALSE) AS past_line,
         COALESCE(live_tuples > 0 AND last_analyze IS NULL AND last_autoanalyze IS NULL, FALSE) AS unstamped,
         -- #12212: the line says whether autoanalyze should have run only when it is known and autovacuum is on.
+        -- The collector always stores a line, so on collected samples only autovacuum off makes it silent.
         COALESCE(analyze_threshold IS NULL OR analyze_threshold < 0 OR autovacuum_disabled, FALSE) AS line_silent,
         MAX(GREATEST(last_analyze, last_autoanalyze)) OVER (
             PARTITION BY database_name, schema_name, table_name
