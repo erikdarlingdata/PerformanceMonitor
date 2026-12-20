@@ -1780,7 +1780,8 @@ public sealed partial class DarlingWorker
     /// <summary>
     /// #12193: rebuilds the stored statement text table's indexes once, after the stamp has written every enabled server's text rows
     /// (<see cref="PgStatementTextIndexRebuild"/>). A tick that finds the rebuild done or the stamp still running records a skipped step and
-    /// reads one row or one short list. Its own catch-all: nothing here can fail the tick.
+    /// reads one row or one short list, and a tick that must retry records a failed step (<see cref="PgStatementTextIndexRebuild.StepCountsFor"/>).
+    /// Its own catch-all: nothing here can fail the tick.
     /// </summary>
     private async Task RebuildPgStatementTextIndexesAsync(CancellationToken stoppingToken)
     {
@@ -1789,13 +1790,7 @@ public sealed partial class DarlingWorker
             await PassSteps.StepAsync(StorePassSteps.StoreMaintenancePass, PgStatementTextIndexRebuild.StepName, async () =>
             {
                 var result = await PgStatementTextIndexRebuild.RunOnceAsync(_postgres!, _logger, stoppingToken);
-                return result.Outcome switch
-                {
-                    PgStatementTextIndexRebuild.Outcome.NotDue => new StorePassSteps.StepCounts(Skipped: true, Detail: PgStatementTextIndexRebuild.NotDueDetail),
-                    PgStatementTextIndexRebuild.Outcome.NotReady => new StorePassSteps.StepCounts(Skipped: true, Detail: PgStatementTextIndexRebuild.NotReadyDetail),
-                    _ => new StorePassSteps.StepCounts(
-                        Built: result.Rebuild.Rebuilt, Removed: result.Rebuild.Dropped, Failed: result.Rebuild.Failed, Detail: result.Rebuild.Detail),
-                };
+                return PgStatementTextIndexRebuild.StepCountsFor(result);
             });
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
