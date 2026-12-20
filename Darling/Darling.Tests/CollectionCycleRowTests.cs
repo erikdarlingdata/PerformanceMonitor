@@ -854,6 +854,8 @@ public sealed class CollectionCycleReaderCensusTests
         /* #7616: both name the pg_blocking collector, through DarlingPgBlockingReader.PgBlockingCaptureFilter (one definition of a capture, aliased and not
            copied, #3684), so the scan cannot see the collector_name predicate in the statement text. The cycle row has another collector name and never matches. */
         ["DarlingPgBlockingReader.cs::PgBlockingCaptureLogWhere"] = "filters on collector_name = 'pg_blocking' through PgBlockingCaptureFilter, the one definition of a capture",
+        /* #12276: the newest pg_blocking run before a time, filtered through the same PgBlockingCaptureFilter. */
+        ["DarlingPgBlockingReader.cs::TreeLatestRunSql"] = "filters on collector_name = 'pg_blocking' through PgBlockingCaptureFilter, the one definition of a capture",
         ["ViewerDataService.Fleet.cs::FleetTotalsSql"] = "its pg_blocking arm filters on collector_name = 'pg_blocking' through DarlingPgBlockingReader.PgBlockingCaptureFilter",
     };
 
