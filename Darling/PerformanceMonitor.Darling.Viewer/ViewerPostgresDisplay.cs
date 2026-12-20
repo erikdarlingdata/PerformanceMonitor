@@ -415,7 +415,7 @@ internal static class PgDisplay
     {
         public string DatabaseName { get; init; } = "";
         public string Relation { get; init; } = "";
-        /// <summary>table, toast or matview, the words the read returns.</summary>
+        /// <summary>table, toast or materialized_view, the words the read returns.</summary>
         public string Kind { get; init; } = "";
         /// <summary>The table a TOAST relation belongs to, as schema.table. Blank for any other relation.</summary>
         public string Owner { get; init; } = "";
@@ -437,7 +437,7 @@ internal static class PgDisplay
         {
             DatabaseName = r.DatabaseName ?? "",
             Relation = string.IsNullOrEmpty(r.SchemaName) ? r.RelationName ?? "" : r.SchemaName + "." + r.RelationName,
-            Kind = r.RelKind switch { "r" => "table", "t" => "toast", "m" => "matview", _ => r.RelKind ?? "" },
+            Kind = r.RelKind switch { "r" => "table", "t" => "toast", "m" => "materialized_view", _ => r.RelKind ?? "" },
             Owner = string.IsNullOrEmpty(r.OwnerTable) ? "" : string.IsNullOrEmpty(r.OwnerSchema) ? r.OwnerTable : r.OwnerSchema + "." + r.OwnerTable,
             XidAge = r.XidAge is long x ? x.ToString("N0", CultureInfo.CurrentCulture) : "",
             XidAgeSort = r.XidAge ?? -1,

@@ -1368,15 +1368,6 @@ export const POSTGRES_TABS = [
         1,
         "This server has no replication slots. A slot is the thing that retains WAL indefinitely, so none is one fewer way to fill a disk."
       ),
-      tablePanel(
-        "Autovacuum Workers",
-        "get_pg_autovacuum_workers",
-        { server, hours: ctx.hours },
-        "active",
-        PG_AUTOVACUUM_WORKER_COLUMNS,
-        ctx.label + ", the workers running in the newest one-minute sample and how far each has got. A second index pass means autovacuum_work_mem is too small for the table.",
-        "No autovacuum worker is running in the newest sample. The collector runs every minute on a primary server, and the MCP read says whether the window held any run."
-      ),
       findingsPanel(
         server,
         ctx,
@@ -1872,8 +1863,18 @@ export const POSTGRES_TABS = [
         { server, hours: ctx.hours, limit: 20 },
         "relations",
         PG_WRAPAROUND_TABLE_COLUMNS,
-        ctx.label + ", the oldest unfrozen id first, from the newest hourly capture",
+        ctx.label + ", the 20 oldest tables across all databases, oldest unfrozen id first, from the newest hourly capture",
         "No table list in this window. The collector runs once an hour, so a window shorter than that can be empty, and a temporary or TOAST relation is named in the MCP read."
+      ),
+      /* #12219: the workers sit with the Freeze Floor tables and the Viewer's Vacuum tab, not on the Overview. */
+      tablePanel(
+        "Autovacuum Workers",
+        "get_pg_autovacuum_workers",
+        { server, hours: ctx.hours },
+        "active",
+        PG_AUTOVACUUM_WORKER_COLUMNS,
+        ctx.label + ", the workers running in the newest one-minute sample and how far each has got. A second index pass means autovacuum_work_mem is too small for the table.",
+        "No autovacuum worker is running in the newest sample. The collector runs every minute on a primary server, and the MCP read says whether the window held any run."
       ),
     ],
   },
