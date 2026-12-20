@@ -195,6 +195,27 @@ public static class PostgresAlertEvaluator
     /// <summary>#12103: a pg_cron job had a failed run inside the alert's lookback. One finding per job, keyed on the job's newest failure.</summary>
     public const string CronJobFailedMetric = "PostgreSQL pg_cron Job Failed";
 
+    /// <summary>#12274: the connection count at the newest sample is at or over <see cref="ConnectionWarningPercent"/> of the usable ceiling.</summary>
+    public const string ConnectionSaturationMetric = "PostgreSQL Connection Saturation";
+
+    /// <summary>#12274: the percent of the usable ceiling (max_connections less the reserved slots) at which connections warn. Shipped constants like the other PostgreSQL predictors, not knobs.</summary>
+    public const double ConnectionWarningPercent = 80;
+
+    /// <summary>#12274: the percent of the usable ceiling at which connections are Critical: a new connection is minutes from being refused.</summary>
+    public const double ConnectionCriticalPercent = 90;
+
+    /// <summary>#12274: a session idle in a transaction that holds back the vacuum horizon, for at least <see cref="IdleInTransactionMinutes"/>.</summary>
+    public const string IdleInTransactionMetric = "PostgreSQL Idle In Transaction";
+
+    /// <summary>#12274: how long a session sits idle in its transaction before it warns, and only when it holds the vacuum horizon back. A session that only read under READ COMMITTED holds nothing back and is no finding.</summary>
+    public const int IdleInTransactionMinutes = 15;
+
+    /// <summary>#12274: the title of the notice that closes <see cref="ConnectionSaturationMetric"/> when the count falls under the warning line.</summary>
+    public const string ConnectionSaturationClearedTitle = ConnectionSaturationMetric + " Cleared";
+
+    /// <summary>#12274: the title of the notice that closes <see cref="IdleInTransactionMetric"/> for a database once no session there holds the horizon back past the line.</summary>
+    public const string IdleInTransactionClearedTitle = IdleInTransactionMetric + " Cleared";
+
     /// <summary>
     /// #12052: the one band that pages, spelled as <c>PgSequenceHeadroom.BandCritical</c> spells it (95 percent used, or under
     /// 7 days at the recent rate). The warning band is the analysis result and the read, not a page: like the other Tier 0
@@ -348,6 +369,73 @@ public static class PostgresAlertEvaluator
             body,
             archiver.ReadyFiles ?? archiver.FailuresSinceLast,
             ArchiveBacklogReadyFiles);
+    }
+
+    /// <summary>
+    /// #12274: connections at the newest sample against the usable ceiling. Warning from <see cref="ConnectionWarningPercent"/>, Critical from <see cref="ConnectionCriticalPercent"/>.
+    /// Null for a read that did not answer (the host freezes a standing alert on that, see <see cref="PostgresReadStatus"/>) and for a ceiling that is not positive, which describes no running server.
+    /// </summary>
+    public static Finding? EvaluateConnectionSaturation(PostgresConnectionSaturationRead? read)
+    {
+        if (read is null || read.Status != PostgresReadStatus.Ok || read.UsableCeiling <= 0 || read.Percent < ConnectionWarningPercent)
+        {
+            return null;
+        }
+
+        var critical = read.Percent >= ConnectionCriticalPercent;
+        var threshold = critical ? ConnectionCriticalPercent : ConnectionWarningPercent;
+        var percentText = read.Percent.ToString("0.#", CultureInfo.InvariantCulture);
+        var body = string.Create(CultureInfo.InvariantCulture,
+            $"{read.Backends:N0} backends of {read.UsableCeiling:N0} usable connections ({percentText}%), where usable is {read.CeilingSource}. "
+            + "At the ceiling the server refuses new connections from every role that is not reserved. Find what holds the connections (idle sessions, a pool sized past the limit) or raise max_connections, which takes a restart.");
+        return new Finding(
+            ConnectionSaturationMetric,
+            critical ? AlertSeverityLevel.Critical : AlertSeverityLevel.Warning,
+            "connections",
+            string.Create(CultureInfo.InvariantCulture, $"{percentText}% ({read.Backends:N0} of {read.UsableCeiling:N0})"),
+            string.Create(CultureInfo.InvariantCulture, $"{threshold:0}%"),
+            body,
+            read.Percent,
+            threshold);
+    }
+
+    /// <summary>
+    /// #12274: one Warning per database that has a session idle in a transaction for <see cref="IdleInTransactionMinutes"/> or more AND holding back the vacuum horizon (a positive horizon age;
+    /// -1 means the session pins nothing). The finding names the database's worst holder and how many there are. Empty for a read that did not answer.
+    /// </summary>
+    public static List<Finding> EvaluateIdleInTransaction(PostgresIdleInTransactionRead? read)
+    {
+        var findings = new List<Finding>();
+        if (read is null || read.Status != PostgresReadStatus.Ok)
+        {
+            return findings;
+        }
+
+        foreach (var holder in read.Holders)
+        {
+            if (holder.IdleMinutes < IdleInTransactionMinutes || holder.HorizonAge <= 0 || holder.HolderCount <= 0)
+            {
+                continue;
+            }
+
+            var who = string.Create(CultureInfo.InvariantCulture,
+                $"pid {holder.Pid} ({(string.IsNullOrEmpty(holder.User) ? "unknown login" : holder.User)}, {(string.IsNullOrEmpty(holder.App) ? "no application name" : holder.App)})");
+            var more = holder.HolderCount > 1 ? string.Create(CultureInfo.InvariantCulture, $" {holder.HolderCount - 1:N0} more session(s) in this database hold it back too.") : "";
+            var body = string.Create(CultureInfo.InvariantCulture,
+                $"{who} has been idle in a transaction for {holder.IdleMinutes:N0} minutes in {holder.Database} and holds back the vacuum horizon ({holder.HorizonAge:N0} transactions behind).{more} "
+                + "Vacuum cannot remove rows newer than its snapshot, so tables bloat until the transaction ends. Have the application commit or roll back, or end the session with pg_terminate_backend, and set idle_in_transaction_session_timeout.");
+            findings.Add(new Finding(
+                IdleInTransactionMetric,
+                AlertSeverityLevel.Warning,
+                holder.Database,
+                string.Create(CultureInfo.InvariantCulture, $"{holder.IdleMinutes:N0} min, pid {holder.Pid}, {holder.HolderCount:N0} holder(s)"),
+                string.Create(CultureInfo.InvariantCulture, $"{IdleInTransactionMinutes} min"),
+                body,
+                holder.IdleMinutes,
+                IdleInTransactionMinutes));
+        }
+
+        return findings;
     }
 
     /// <summary>

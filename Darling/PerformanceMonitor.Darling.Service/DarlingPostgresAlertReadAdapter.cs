@@ -9,6 +9,7 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Globalization;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
@@ -730,6 +731,198 @@ public sealed class DarlingPostgresAlertReadAdapter : IPostgresAlertReadAdapter
         return rows
             .Select(r => new PostgresCronFailureAlertInfo(r.JobId, r.DatabaseName, r.JobName, r.Failures, r.LastFailureEnd, r.LastMessage))
             .ToList();
+    }
+
+    /// <summary>
+    /// #12274: the server's backend count at its newest <c>pg_database_stats</c> instant ($2 floor) and the three connection settings of its newest server-wide
+    /// <c>pg_server_config</c> snapshot ($3 floor). The count is the SUM of <c>numbackends</c> at that one instant, the numerator the <c>PG_CONNECTION_SATURATION</c> fact
+    /// takes its window peak of. <c>$1</c> is the server id. The setting rows are the server-wide ones only: the snapshot also holds per-database and per-role overrides.
+    /// </summary>
+    internal const string ConnectionSaturationSql = """
+        SELECT
+            n.newest,
+            b.backends,
+            k.max_connections,
+            k.superuser_reserved,
+            k.reserved
+        FROM (
+            SELECT max(collection_time) AS newest
+            FROM pg_database_stats
+            WHERE server_id = $1
+            AND   collection_time >= $2
+        ) AS n
+        CROSS JOIN LATERAL (
+            SELECT sum(d.numbackends) AS backends
+            FROM pg_database_stats AS d
+            WHERE d.server_id = $1
+            AND   d.collection_time = n.newest
+        ) AS b
+        CROSS JOIN LATERAL (
+            SELECT
+                max(c.setting) FILTER (WHERE c.name = 'max_connections')                AS max_connections,
+                max(c.setting) FILTER (WHERE c.name = 'superuser_reserved_connections') AS superuser_reserved,
+                max(c.setting) FILTER (WHERE c.name = 'reserved_connections')           AS reserved
+            FROM pg_server_config AS c
+            WHERE c.server_id = $1
+            AND   c.collection_time =
+            (
+                SELECT max(x.collection_time)
+                FROM pg_server_config AS x
+                WHERE x.server_id = $1
+                AND   x.collection_time >= $3
+            )
+            AND   c.database_name IS NULL
+            AND   c.role_name IS NULL
+            AND   coalesce(c.source, '') NOT IN ('client', 'session', 'override')
+            AND   c.name IN ('max_connections', 'superuser_reserved_connections', 'reserved_connections')
+        ) AS k
+        """;
+
+    /// <summary>
+    /// #12274: the current connection saturation, on the usable ceiling the <c>PG_CONNECTION_SATURATION</c> fact divides by (max_connections less
+    /// superuser_reserved_connections less PostgreSQL 16's reserved_connections, which is 0 when the snapshot has none). A current state at the newest sample, not that fact's
+    /// window peak. <see cref="PostgresReadStatus.NoSample"/> when no instant lies inside <see cref="DarlingPgInstanceReader.ConnectionsFreshness"/>, the instant has no
+    /// <c>numbackends</c> (a pre-V133 row), or no snapshot inside <see cref="DarlingPgInstanceReader.ConfigFreshness"/> states the two settings the ceiling needs.
+    /// </summary>
+    public async Task<PostgresConnectionSaturationRead> GetConnectionSaturationAsync(
+        int serverId, CancellationToken cancellationToken = default)
+    {
+        var now = DateTime.UtcNow;
+        await using var command = _postgres.CreateCommand(ConnectionSaturationSql);
+        command.CommandTimeout = DarlingAlertReadAdapter.AlertPassCommandTimeoutSeconds;
+        command.Parameters.AddWithValue(serverId);
+        command.Parameters.AddWithValue(DateTime.SpecifyKind(now - DarlingPgInstanceReader.ConnectionsFreshness, DateTimeKind.Unspecified));
+        command.Parameters.AddWithValue(DateTime.SpecifyKind(now - DarlingPgInstanceReader.ConfigFreshness, DateTimeKind.Unspecified));
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        if (!await reader.ReadAsync(cancellationToken))
+        {
+            return new PostgresConnectionSaturationRead(PostgresReadStatus.NoSample);
+        }
+
+        DateTime? newest = reader.IsDBNull(0) ? null : DateTime.SpecifyKind(reader.GetDateTime(0), DateTimeKind.Utc);
+        long? backends = reader.IsDBNull(1) ? null : Convert.ToInt64(reader.GetValue(1), CultureInfo.InvariantCulture);
+        return GradeConnectionSaturation(
+            newest, backends,
+            reader.IsDBNull(2) ? null : reader.GetString(2),
+            reader.IsDBNull(3) ? null : reader.GetString(3),
+            reader.IsDBNull(4) ? null : reader.GetString(4));
+    }
+
+    /// <summary>
+    /// #12274: the ceiling and the percent from the stored figures. No sample unless the count, <c>max_connections</c> and <c>superuser_reserved_connections</c> all read, and the
+    /// ceiling is positive (PostgreSQL refuses to start otherwise, so a snapshot that says so does not describe a running server). An absent <c>reserved_connections</c> is 0, which
+    /// is also its default on PostgreSQL 16 and later.
+    /// </summary>
+    internal static PostgresConnectionSaturationRead GradeConnectionSaturation(
+        DateTime? newest, long? backends, string? maxConnections, string? superuserReserved, string? reserved)
+    {
+        if (newest is null || backends is null
+            || !long.TryParse(maxConnections, NumberStyles.Integer, CultureInfo.InvariantCulture, out var max)
+            || !long.TryParse(superuserReserved, NumberStyles.Integer, CultureInfo.InvariantCulture, out var superuser))
+        {
+            return new PostgresConnectionSaturationRead(PostgresReadStatus.NoSample, newest);
+        }
+
+        var hasReserved = long.TryParse(reserved, NumberStyles.Integer, CultureInfo.InvariantCulture, out var reservedSlots);
+        var usable = max - superuser - (hasReserved ? reservedSlots : 0);
+        if (usable <= 0)
+        {
+            return new PostgresConnectionSaturationRead(PostgresReadStatus.NoSample, newest);
+        }
+
+        return new PostgresConnectionSaturationRead(
+            PostgresReadStatus.Ok, newest, backends.Value, usable,
+            backends.Value * 100.0 / usable,
+            hasReserved
+                ? "max_connections less superuser_reserved_connections less reserved_connections"
+                : "max_connections less superuser_reserved_connections (this server reports no reserved_connections setting)");
+    }
+
+    /// <summary>
+    /// #12274: the newest <c>pg_session_states</c> capture inside the floor ($2, naive UTC): per database, the longest-idle session among those idle in a transaction for at least
+    /// $3 milliseconds that hold the vacuum horizon back (<c>horizon_age</c> above 0, where -1 is the collector's "holds nothing" sentinel), with the database's count of
+    /// such sessions. One row per database with the capture time, and a row with only the capture time when none qualify. <c>$1</c> is the server id.
+    /// </summary>
+    internal const string IdleInTransactionSql = """
+        WITH recent AS (
+            SELECT max(collection_time) AS capture_time
+            FROM pg_session_states
+            WHERE server_id = $1
+            AND   collection_time >= $2
+        ),
+        held AS (
+            SELECT
+                coalesce(s.database_name, '(unknown)') AS database_name,
+                s.pid,
+                s.username,
+                s.application_name,
+                s.state_duration_ms,
+                s.horizon_age,
+                row_number() OVER (
+                    PARTITION BY coalesce(s.database_name, '(unknown)')
+                    ORDER BY s.state_duration_ms DESC, s.horizon_age DESC, s.pid) AS rn,
+                count(*) OVER (PARTITION BY coalesce(s.database_name, '(unknown)')) AS holders
+            FROM pg_session_states AS s
+            JOIN recent AS r
+              ON  s.collection_time = r.capture_time
+            WHERE s.server_id = $1
+            AND   s.is_idle_in_transaction
+            AND   s.state_duration_ms >= $3
+            AND   s.horizon_age > 0
+        )
+        SELECT
+            r.capture_time,
+            h.database_name,
+            h.pid,
+            h.username,
+            h.application_name,
+            h.state_duration_ms,
+            h.horizon_age,
+            h.holders
+        FROM recent AS r
+        LEFT JOIN held AS h
+          ON  h.rn = 1
+        ORDER BY h.state_duration_ms DESC NULLS LAST, h.database_name
+        """;
+
+    /// <summary>
+    /// #12274: the idle-in-transaction holders of the newest <c>pg_session_states</c> capture inside <see cref="DarlingPgInstanceReader.ConnectionsFreshness"/>. The table is an exception
+    /// table, so a capture exists only when some session tripped a collector rule: with no capture inside the floor the read is <see cref="PostgresReadStatus.NoSample"/> and a standing
+    /// alert stays standing until a newer capture shows no holder.
+    /// </summary>
+    public async Task<PostgresIdleInTransactionRead> GetIdleInTransactionAsync(
+        int serverId, CancellationToken cancellationToken = default)
+    {
+        var now = DateTime.UtcNow;
+        await using var command = _postgres.CreateCommand(IdleInTransactionSql);
+        command.CommandTimeout = DarlingAlertReadAdapter.AlertPassCommandTimeoutSeconds;
+        command.Parameters.AddWithValue(serverId);
+        command.Parameters.AddWithValue(DateTime.SpecifyKind(now - DarlingPgInstanceReader.ConnectionsFreshness, DateTimeKind.Unspecified));
+        command.Parameters.AddWithValue(PostgresAlertEvaluator.IdleInTransactionMinutes * 60_000L);
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        DateTime? capture = null;
+        var holders = new List<PostgresIdleInTransactionHolder>();
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            capture ??= reader.IsDBNull(0) ? null : DateTime.SpecifyKind(reader.GetDateTime(0), DateTimeKind.Utc);
+            if (reader.IsDBNull(1))
+            {
+                continue;
+            }
+
+            holders.Add(new PostgresIdleInTransactionHolder(
+                reader.GetString(1),
+                reader.IsDBNull(2) ? 0 : (int)Convert.ToInt64(reader.GetValue(2), CultureInfo.InvariantCulture),
+                reader.IsDBNull(3) ? null : reader.GetString(3),
+                reader.IsDBNull(4) ? null : reader.GetString(4),
+                Convert.ToInt64(reader.GetValue(5), CultureInfo.InvariantCulture) / 60_000L,
+                Convert.ToInt64(reader.GetValue(6), CultureInfo.InvariantCulture),
+                (int)Convert.ToInt64(reader.GetValue(7), CultureInfo.InvariantCulture)));
+        }
+
+        return capture is null
+            ? new PostgresIdleInTransactionRead(PostgresReadStatus.NoSample, null, holders)
+            : new PostgresIdleInTransactionRead(PostgresReadStatus.Ok, capture, holders);
     }
 
     /// <summary>

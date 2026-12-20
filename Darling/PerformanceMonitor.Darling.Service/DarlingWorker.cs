@@ -1673,6 +1673,10 @@ public sealed partial class DarlingWorker : BackgroundService
        AlertEngine itself uses for its own SQL Server Long-Running Query check, not RollingCountAlertGate. */
     private readonly ConcurrentDictionary<string, DateTime> _lastPgLongRunningQueryAlert = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, bool> _activePgLongRunningQueryAlert = new(StringComparer.Ordinal);
+    /* #12274: the connection saturation and idle in transaction alerts. The cooldown stamp is per server|metric|subject|severity, and the standing set (server|metric|subject)
+       is what a cleared notice is judged against. Both live in memory, as the Long-Running Query alert's active flag does. */
+    private readonly ConcurrentDictionary<string, DateTime> _lastPgStandingAlert = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, bool> _pgStandingSubjects = new(StringComparer.Ordinal);
     /* #2711: Poison Wait is an ACCUMULATION check (how much wait time accrued in the read's own window),
        the same shape as AlertEngine.CheckPoisonWaitsAsync for SQL Server — so it carries that method's
        exact state kit rather than RollingCountAlertGate: a cooldown stamp, an active flag for the

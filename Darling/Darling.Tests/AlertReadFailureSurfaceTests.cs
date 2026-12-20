@@ -936,6 +936,7 @@ public sealed class AlertReadFailureSurfaceTests
         "EvaluatePgBlockingAsync",
         "EvaluatePgLongRunningQueryAsync",
         "EvaluatePgPoisonWaitAsync",
+        "EvaluatePgStandingFamilyAsync",
         "EvaluateCompressionJobHealthAsync",
         "EvaluateStoreDiskPressureAsync",
         "TryReadStoreVolumeSpace",

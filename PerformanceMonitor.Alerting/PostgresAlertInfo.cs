@@ -353,3 +353,59 @@ public sealed record PostgresArchiverAlertInfo(
     DateTime? LastArchivedTime,
     DateTime? NewestSampleUtc = null,
     long? PreviousReadyFiles = null);
+
+/// <summary>
+/// #12274: whether a stored read answered. Only <see cref="Ok"/> can fire or clear an alert. <see cref="NoSample"/> means the collector stored nothing inside the freshness
+/// window (or the settings the read divides by), so a standing alert stays standing and the silence never reads as healthy (#3653). Every PostgreSQL target runs the
+/// collectors behind these reads, so there is no "the engine never has the source" status for them.
+/// </summary>
+public enum PostgresReadStatus
+{
+    Ok,
+    NoSample,
+}
+
+/// <summary>
+/// #12274: the connection count against the usable ceiling at the newest sample (a current state, not the window peak the <c>PG_CONNECTION_SATURATION</c> fact states).
+/// </summary>
+/// <param name="Status">Whether the read answered.</param>
+/// <param name="NewestSampleUtc">The collection time (UTC) of the <c>pg_database_stats</c> instant the count was summed at.</param>
+/// <param name="Backends">The sum of <c>numbackends</c> at that instant.</param>
+/// <param name="UsableCeiling">The <c>max_connections</c> setting less <c>superuser_reserved_connections</c> and (PostgreSQL 16 and later) <c>reserved_connections</c>.</param>
+/// <param name="Percent">Backends over the usable ceiling, as a percent.</param>
+/// <param name="CeilingSource">How the ceiling was composed: which settings were subtracted.</param>
+public sealed record PostgresConnectionSaturationRead(
+    PostgresReadStatus Status,
+    DateTime? NewestSampleUtc = null,
+    long Backends = 0,
+    long UsableCeiling = 0,
+    double Percent = 0,
+    string CeilingSource = "");
+
+/// <summary>
+/// #12274: one database's sessions that sit idle in a transaction and hold back the vacuum horizon, named by the worst of them.
+/// </summary>
+/// <param name="Database">The database the sessions are in (the alert's subject).</param>
+/// <param name="Pid">The worst holder's backend pid.</param>
+/// <param name="User">The worst holder's login.</param>
+/// <param name="App">The worst holder's application name.</param>
+/// <param name="IdleMinutes">How long the worst holder has been idle in its transaction.</param>
+/// <param name="HorizonAge">The worst holder's horizon age (transactions behind), always positive here: a session with age -1 holds nothing back and is not a holder.</param>
+/// <param name="HolderCount">How many sessions in the database are idle in a transaction past the line and hold back the horizon.</param>
+public sealed record PostgresIdleInTransactionHolder(
+    string Database,
+    int Pid,
+    string? User,
+    string? App,
+    long IdleMinutes,
+    long HorizonAge,
+    int HolderCount);
+
+/// <summary>
+/// #12274: the newest <c>pg_session_states</c> capture's idle-in-transaction holders, worst database first. An empty list on an <see cref="PostgresReadStatus.Ok"/> read is the
+/// healthy case: the capture was looked at and nothing held the horizon.
+/// </summary>
+public sealed record PostgresIdleInTransactionRead(
+    PostgresReadStatus Status,
+    DateTime? NewestSampleUtc,
+    IReadOnlyList<PostgresIdleInTransactionHolder> Holders);
