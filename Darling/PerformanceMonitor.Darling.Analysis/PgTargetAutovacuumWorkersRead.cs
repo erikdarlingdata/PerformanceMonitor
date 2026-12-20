@@ -116,7 +116,7 @@ runs AS (
     GROUP BY datname, relation, pid, xact_start
 )
 SELECT
-    r.datname, r.relation, r.pid, extract(epoch FROM r.last_seen - r.xact_start) AS run_seconds,
+    r.datname, r.relation, r.pid, extract(epoch FROM (r.last_seen - r.xact_start)) AS run_seconds,
     r.wraparound, r.passes, s.is_analyze, s.phase, s.heap_blks_total, s.heap_blks_scanned,
     (SELECT count(*) FROM runs AS x
      WHERE x.datname IS NOT DISTINCT FROM r.datname
