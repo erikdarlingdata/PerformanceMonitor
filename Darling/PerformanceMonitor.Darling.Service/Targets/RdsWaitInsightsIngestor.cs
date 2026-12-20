@@ -63,7 +63,7 @@ public sealed class RdsWaitInsightsIngestor
     /// request is made, and the next window resumes at the stored end, so what the service had not ingested by then would never be read. Five minutes is
     /// the settle margin ruled on that review.
     /// </summary>
-    internal static readonly TimeSpan SettleMargin = TimeSpan.Zero;
+    internal static readonly TimeSpan SettleMargin = TimeSpan.FromMinutes(5);
 
     /// <summary>
     /// The granularity the request names (#12179 review). The read multiplies each average by the seconds between <c>window_start</c> and <c>window_end</c>,
@@ -256,8 +256,8 @@ public sealed class RdsWaitInsightsIngestor
     internal static List<PgWaitInsightsCollector.Row> BuildRows(DescribeDimensionKeysResponse response, DateTime requestedStart, DateTime requestedEnd)
     {
         var rows = new List<PgWaitInsightsCollector.Row>();
-        var start = response.AlignedStartTime ?? requestedStart;
-        var end = response.AlignedEndTime ?? requestedEnd;
+        var start = requestedStart;
+        var end = requestedEnd;
         var partitionKeys = response.PartitionKeys ?? [];
 
         foreach (var key in response.Keys ?? [])
