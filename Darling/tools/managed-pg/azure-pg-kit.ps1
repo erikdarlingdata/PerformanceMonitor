@@ -406,7 +406,9 @@ function Remove-KitApps {
     $label = if ($Id) { "run $Id" } else { 'every run' }
     $liveRuns = @{}
     if (-not $Id) { foreach ($g in @(Get-KitGroups '')) { $liveRuns[$g.name.Substring($GroupPrefix.Length)] = $true } }
-    $apps = @(Find-KitApps $Id $State)
+    # Service principals first: deleting an app registration removes its service principal, so the role assignment lookup that
+    # follows a deleted app would find no principal.
+    $apps = @(Find-KitApps $Id $State | Sort-Object { if ($_.Kind -eq 'sp') { 0 } else { 1 } })
     foreach ($a in $apps) {
         $m = [regex]::Match($a.Name, $AppNamePattern)
         if (-not $m.Success) { Write-Warning "leaving '$($a.Name)': not a kit app name"; continue }
@@ -415,7 +417,7 @@ function Remove-KitApps {
         if ($a.Kind -eq 'sp') {
             $scope = "/subscriptions/$((Invoke-Az account show).id)/resourceGroups/$GroupPrefix$($m.Groups['run'].Value)"
             if (@(Invoke-Az group list --query "[?name=='$GroupPrefix$($m.Groups['run'].Value)'].name").Count -gt 0) {
-                foreach ($ra in @(Invoke-Az role assignment list --assignee $a.ObjectId --scope $scope --query '[].id')) {
+                foreach ($ra in @(Invoke-Az role assignment list --scope $scope --query "[?principalId=='$($a.ObjectId)'].id")) {
                     $null = Invoke-Az role assignment delete --ids $ra
                     Write-Host "deleted a $ReaderRole assignment of $($a.Name)"
                 }
