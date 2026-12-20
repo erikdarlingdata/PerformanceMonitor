@@ -29,6 +29,8 @@ TITLE_PREFIX = "Test passed only on a rerun: "
 TITLE_LIMIT = 256
 # A job log line is `<UTC time stamp> <text>`, and the shard scripts add a `[darling 6-main] ` tag in front of the runner's own line.
 LOG_STAMP = re.compile(r"^\S+Z (?:\[[^\]]+\] )?")
+# A job log carries colour codes, and its first line can start with a byte order mark: both are taken off a line before it is read.
+ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 # The squash title's trailing "(#N)" is the pull request.
 PR_SUFFIX = re.compile(r"\s*\(#(?P<number>\d+)\)\s*$")
 
@@ -129,12 +131,13 @@ def result_name(line):
 
 def failing_tests(log_text):
     """The test names on the [FAIL] lines, in log order, once each. Lines end at "\\n" only and one trailing "\\r" is dropped, as in
-    ci-record.py, so a form feed or U+2028 inside a line does not split it (#12250). A line is read by result_name."""
+    ci-record.py, so a form feed or U+2028 inside a line does not split it (#12250). Colour codes and a leading byte order mark are taken
+    off a line before result_name reads it (#12290)."""
     seen = []
     for line in log_text.split("\n"):
         if line.endswith("\r"):
             line = line[:-1]
-        name = result_name(line)
+        name = result_name(ANSI.sub("", line).lstrip("\ufeff"))
         if name is not None and name not in seen:
             seen.append(name)
     return seen

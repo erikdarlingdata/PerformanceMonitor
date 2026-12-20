@@ -151,11 +151,16 @@ class OutOfBudget(Exception):
     the per-call limit (MAX_CALL_SECONDS, or the time left to the deadline when that is less), the token's hourly quota reserve is
     reached, or the API's rate limit answered. `time_stop` is True only when the sweep's own deadline has passed (the deadline itself,
     or a `gh` call stopped at or after it) and False for the others, a call that hit its own limit with time left to the sweep
-    included (#12250, #12290)."""
+    included, which is the CallTooLong subclass (#12250, #12290)."""
 
     def __init__(self, *args, time_stop=False):
         super().__init__(*args)
         self.time_stop = time_stop
+
+
+class CallTooLong(OutOfBudget):
+    """One `gh` call ran past its own limit (MAX_CALL_SECONDS) while the sweep's deadline was still ahead. It ends that call only: the
+    run being read gets no line from this sweep, a later sweep reads it again, and the sweep goes on with the next run (#12290)."""
 
 
 class GitTimeout(RuntimeError):
@@ -304,10 +309,12 @@ class Api:
             raise OutOfBudget("the sweep's time is spent", time_stop=True)
 
     def _too_long(self, seconds):
-        """The OutOfBudget for one `gh` call that ran past `seconds`. It is the sweep's own time (`time_stop`) only when the deadline has
-        passed by then: a call stopped at its per-call limit with time left to the sweep is not (#12290)."""
-        return OutOfBudget("a gh call ran longer than %s seconds" % seconds,
-                           time_stop=self.deadline is not None and self.clock() >= self.deadline)
+        """The error for one `gh` call that ran past `seconds`: the sweep's own time (an OutOfBudget with `time_stop`) when the deadline has
+        passed by then, else a CallTooLong, a call stopped at its per-call limit with time left to the sweep (#12290)."""
+        text = "a gh call ran longer than %s seconds" % seconds
+        if self.deadline is not None and self.clock() >= self.deadline:
+            return OutOfBudget(text, time_stop=True)
+        return CallTooLong(text)
 
     def _gh(self, path, limit):
         """(exit code, stdout, stderr) of one `gh api` call. With a `limit` no more than limit + 1 bytes of the response are held: when
@@ -695,7 +702,7 @@ def sync(data_dir, remote, window=None):
 
 
 # The lock files a stopped git call can leave at the top of `.git`; every `*.lock` file under `.git/refs/` is one too (#12290).
-GIT_LOCK_NAMES = ("index.lock", "shallow.lock", "HEAD.lock", "config.lock", "packed-refs.lock")
+GIT_LOCK_NAMES = ("index.lock", "shallow.lock", "HEAD.lock", "ORIG_HEAD.lock", "config.lock", "packed-refs.lock")
 
 
 def remove_git_locks(data_dir):
@@ -745,15 +752,17 @@ def publish(data_dir, remote, recs, tries=PUSH_TRIES, before_push=None, window=N
     staged. ci-data is the only ref touched. Returns the lines written."""
     env = auth_env(remote)
     allowed = None if window is None else window_names(*window)
-    why = ""
+    why, step = "", "push to %s" % BRANCH
     for attempt in range(tries):
         if attempt or resync:
             try:
                 restart(data_dir, remote, window)
             except (RuntimeError, OSError) as e:
-                # A reset that fails (a git call, or a lock file that cannot be removed) is a failed try, like a failed push (#12290).
-                why = " ".join(str(e).split())[:300]
+                # A reset that fails (a git call, or a lock file that cannot be removed) is a failed try, like a failed push. The final
+                # error names the step that failed last, so a push is not blamed when none ran (#12290).
+                step, why = "restart of the %s checkout" % BRANCH, " ".join(str(e).split())[:300]
                 continue
+        step = "push to %s" % BRANCH
         try:
             files = []
             written = append_lines(data_dir, recs, allowed, files, said)
@@ -766,12 +775,12 @@ def publish(data_dir, remote, recs, tries=PUSH_TRIES, before_push=None, window=N
                 before_push(attempt)
             p = git(data_dir, "push", "-q", "origin", "HEAD:refs/heads/" + BRANCH, check=False, env=env)
         except GitTimeout as e:
-            why = str(e)
+            step, why = "publish to %s" % BRANCH, str(e)
             continue
         if p.returncode == 0:
             return written
         why = " ".join(p.stderr.split())[:300]
-    raise RuntimeError("push to %s failed %d times: %s" % (BRANCH, tries, why))
+    raise RuntimeError("%s failed %d times: %s" % (step, tries, why))
 
 
 def bound_record(rec, unread=False):
@@ -905,7 +914,8 @@ def classes_record(api, repo, run, ended=None):
     of the run, and the caller gave a list `ended` (the error is appended to it), which
     the caller does for the first run of a group, the run that had the time left to the pass. Its `classes_ran` lacks the classes of the
     unread artifacts, so the line has "truncated": true. In every other case OutOfBudget is raised and nothing is written for the run,
-    so a later sweep reads it again (#12250). The line of a fork run carries "fork": true."""
+    so a later sweep reads it again (#12250). A download that hit its per-call limit raises CallTooLong, which cmd_record's
+    record_classes answers by going on with the next run (#12290). The line of a fork run carries "fork": true."""
     attempt = int(run["run_attempt"])
     arts = api.json("repos/%s/actions/runs/%d/artifacts?per_page=100" % (repo, run["id"])) or {}
     named = [a for a in arts.get("artifacts", []) if XUNIT_ARTIFACT.match(a["name"]) and not a.get("expired")]
@@ -1034,20 +1044,28 @@ def cmd_record(args):
 
     def record_attempts(group):
         for run, attempt, latest in group:
-            if attempt != latest:
-                # An earlier attempt's own metadata (the list holds only the latest). Its record is filed under the creation day the
-                # listing gave for the run, so a later sweep that lists the run finds the record in the file it reads (#12250).
-                listed_at = run["created_at"]
-                run = api.json("repos/%s/actions/runs/%d/attempts/%d" % (args.repo, run["id"], attempt))
-                if run is None or run.get("status") != "completed":
-                    continue
-                run["created_at"] = listed_at
-            recs.append(attempt_record(api, args.repo, run, attempt, latest, pr_cache))
+            rid = run["id"]
+            try:
+                if attempt != latest:
+                    # An earlier attempt's own metadata (the list holds only the latest). Its record is filed under the creation day the
+                    # listing gave for the run, so a later sweep that lists the run finds the record in the file it reads (#12250).
+                    listed_at = run["created_at"]
+                    run = api.json("repos/%s/actions/runs/%d/attempts/%d" % (args.repo, run["id"], attempt))
+                    if run is None or run.get("status") != "completed":
+                        continue
+                    run["created_at"] = listed_at
+                recs.append(attempt_record(api, args.repo, run, attempt, latest, pr_cache))
+            except CallTooLong as e:
+                # A call ran past its own limit with time left to the sweep: this attempt gets no record now, a later sweep reads it
+                # again, and the sweep goes on with the next one (#12290).
+                print("leaving attempt %d of run %s for a later sweep: %s" % (attempt, rid, e))
 
     def record_classes(group):
         # A run is not skipped for its age: most artifacts expire after 7 days, but `darling-pg-failure-N` sets no retention-days, so an
         # older run can still hold one. classes_record skips each artifact by its own `expired` flag, and a run whose artifacts have all
-        # expired costs one list call. Only the first run read gets a list for a stop inside its reads (#12250).
+        # expired costs one list call. Only the first run read through gets a list for a stop inside its reads, and a run left for a call
+        # that ran past its own limit is not read through: it gets no line now, a later sweep reads it again, and the next run is the
+        # first (#12250, #12290).
         first = True
         for run in group:
             if run.get("conclusion") not in ("success", "failure"):
@@ -1055,8 +1073,12 @@ def cmd_record(args):
             if ("classes", run["id"], int(run["run_attempt"])) in have:
                 continue
             ended = [] if first else None
+            try:
+                rec = classes_record(api, args.repo, run, ended)
+            except CallTooLong as e:
+                print("leaving the classes of run %s for a later sweep: %s" % (run["id"], e))
+                continue
             first = False
-            rec = classes_record(api, args.repo, run, ended)
             if rec is not None:
                 recs.append(rec)
             if ended:

@@ -1256,16 +1256,21 @@ jobs:
 
   # #12290: the record sweep runs on ubuntu, so the POSIX branches and the POSIX-only checks of ci-record-test.py run in no job
   # of the Windows matrix above. This job runs the tests whose script runs on Linux in a workflow, through the same runner, on
-  # the plan's own list: a plan that does not select one of them runs nothing and the job passes, saying so. The verdict
-  # reads its result like script-tests'.
+  # the plan's own list. The plan lists every script test whenever this job runs (ci-plan.py write_leg_extras), so a list that does
+  # not name one of them is broken plumbing and fails the job. The verdict reads its result like script-tests'. The job reads the
+  # checkout and runs pwsh and python only, so its token reads contents and nothing else, and the checkout keeps no credential.
   script-tests-linux:
     name: Script tests (Linux)
     needs: plan
     if: ${{ needs.plan.outputs.run == 'true' && needs.plan.outputs.script_tests == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    permissions:
+      contents: read
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - name: Fetch the script tests list
         uses: actions/download-artifact@v8
@@ -1274,24 +1279,24 @@ jobs:
           path: ci-class-lists
 
       - name: Pick the tests that run on Linux
-        id: pick
         shell: bash
         run: |
           set -uo pipefail
           linux_tests=(.github/scripts/tests/ci-record-test.py)
           : > ci-class-lists/linux-script-tests.txt
           for t in "${linux_tests[@]}"; do
-            grep -Fx -- "${t}" ci-class-lists/script-tests.txt >> ci-class-lists/linux-script-tests.txt || true
+            grep -Fx -- "${t}" ci-class-lists/script-tests.txt >> ci-class-lists/linux-script-tests.txt
+            rc=$?
+            if [ "${rc}" -eq 1 ]; then
+              echo "::error title=Script tests (Linux)::the plan's script tests list does not name ${t}"
+              exit 1
+            elif [ "${rc}" -ne 0 ]; then
+              echo "::error title=Script tests (Linux)::reading the plan's script tests list for ${t} failed (grep exit ${rc})"
+              exit 1
+            fi
           done
-          if [ -s ci-class-lists/linux-script-tests.txt ]; then
-            echo "run=true" >> "${GITHUB_OUTPUT}"
-          else
-            echo "run=false" >> "${GITHUB_OUTPUT}"
-            echo "The plan selects none of the script tests that run on Linux, so there is nothing to run here."
-          fi
 
       - name: Run the script tests
-        if: ${{ steps.pick.outputs.run == 'true' }}
         shell: pwsh
         run: ./.github/scripts/run-script-tests.ps1 -ScriptTestsFile ci-class-lists/linux-script-tests.txt
 

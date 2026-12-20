@@ -14,7 +14,7 @@
 # test the table does not know weighs 10 s. Every shard prints its tests and the planned seconds of every shard, so a shard whose
 # time is far from its plan shows which test differs. A shard given no test prints one line and exits 0.
 #
-# -TestTimeoutSeconds (default 900, under the job's 20 minutes and far over the heaviest test, 156 s in the weights table) is the
+# -TestTimeoutSeconds (default 900, under the job's 20 minutes and far over the heaviest test in the weights table) is the
 # time one test file may take (#12290). Each test runs as a child process whose output streams into its log group. A test still
 # running at the limit has its process tree ended (Process.Kill with the tree flag, on Windows and on Linux alike), is recorded
 # as failed with the limit in the reason, and the next test runs, so a hung test is named instead of the job ending at its own
@@ -92,12 +92,15 @@ Write-Host "script test shard $Shard of ${ShardCount}: planned seconds of every 
 foreach ($item in $mine) { Write-Host "  shard $Shard runs $($item.Test) (planned $($item.Weight) s)" }
 $tests = @($mine | ForEach-Object { $_.Test })
 
-# python on Windows, python3 where the image has no python command.
-$python = 'python'
-if (-not (Get-Command python -CommandType Application -ErrorAction SilentlyContinue)) {
-    $found = Get-Command python3 -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
-    if ($found) { $python = $found.Source }
+# python on Windows, python3 where the image has no python command. Each test starts the interpreter by the full path the command
+# resolves to, never by a bare name (#12290).
+$resolved = Get-Command python -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+if (-not $resolved) { $resolved = Get-Command python3 -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1 }
+if (-not $resolved) {
+    Write-Host '::error title=Script tests::neither python nor python3 is on the PATH'
+    exit 1
 }
+$python = $resolved.Source
 
 # Ends a process and everything it started, then waits a few seconds for it to go.
 function Stop-ProcessTree($process) {

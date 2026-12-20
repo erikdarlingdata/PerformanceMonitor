@@ -48,9 +48,9 @@ def write(path, text):
         f.write(text)
 
 
-def run_list(tests_file, *extra):
+def run_list(tests_file, *extra, timeout=120):
     done = subprocess.run([pwsh, "-NoProfile", "-File", runner, "-ScriptTestsFile", tests_file, *extra],
-                          capture_output=True, text=True, timeout=120)
+                          capture_output=True, text=True, timeout=timeout)
     return done.returncode, done.stdout + done.stderr
 
 
@@ -132,27 +132,30 @@ try:
           f"exit {code}: {out[-400:]}")
 
     # A test that never ends. It connects to this check, starts a helper that connects too, then blocks on a pipe it holds itself
-    # (a safety valve ends both after 60 s, so a runner that does not stop them cannot leave them behind). The limit is short.
-    # Both connections closing says the process tree is gone. A connection that never closes ends this read at its own timeout.
-    hang_limit = 6
+    # (a safety valve ends both after 10 limits, so a runner that does not stop them cannot leave them behind). The limit is 30 s: a
+    # loaded Windows runner can take several seconds to start a Python process, and the stand-in must be up before its limit ends it.
+    # The run, the accept and each read wait for a multiple of the limit, so they scale with it. Both connections closing says the
+    # process tree is gone. A connection that never closes ends this read at its own timeout.
+    hang_limit = 30
+    valve = hang_limit * 10
     hang = os.path.join(tmp, "hang-test.py")
     after = os.path.join(tmp, "after-test.py")
-    helper_code = ("import os, socket, threading; threading.Timer(60, os._exit, [9]).start(); "
+    helper_code = ("import os, socket, threading; threading.Timer(%d, os._exit, [9]).start(); "
                    "keep = socket.create_connection(('127.0.0.1', %d)); print('up', flush=True); r, w = os.pipe(); os.read(r, 1)")
     server = socket.socket()
     try:
         server.bind(("127.0.0.1", 0))
         server.listen(8)
         port = server.getsockname()[1]
-        write(hang, "import os, socket, subprocess, sys, threading\nthreading.Timer(60, os._exit, [9]).start()\n"
+        write(hang, "import os, socket, subprocess, sys, threading\nthreading.Timer(%d, os._exit, [9]).start()\n"
                     "keep = socket.create_connection(('127.0.0.1', %d))\n"
                     "helper = subprocess.Popen([sys.executable, '-I', '-c', %r], stdout=subprocess.PIPE)\n"
                     "helper.stdout.readline()\nprint('ran hang here', flush=True)\nr, w = os.pipe()\nos.read(r, 1)\n"
-              % (port, helper_code % port))
+              % (valve, port, helper_code % (valve, port)))
         write(after, "print('ran after here')\n")
         listed = os.path.join(tmp, "hang.txt")
         write(listed, "\n".join([hang, after]) + "\n")
-        code, out = run_list(listed, "-TestTimeoutSeconds", str(hang_limit))
+        code, out = run_list(listed, "-TestTimeoutSeconds", str(hang_limit), timeout=hang_limit * 10)
         failed_line = next((l for l in out.splitlines() if "Script tests failed::" in l), "")
         reason = failed_line.split("hang-test.py (", 1)[1].split(")", 1)[0] if "hang-test.py (" in failed_line else ""
         check("a test that never ends fails the job", code == 1, f"exit {code}: {out[-400:]}")
@@ -162,7 +165,7 @@ try:
         check("the test after the one that never ends still runs and passes",
               "ran after here" in out and "after-test.py" not in failed_line and "script tests: 1 of 2 passed" in out, out[-400:])
         connections = []
-        server.settimeout(10)
+        server.settimeout(hang_limit * 2)
         try:
             while len(connections) < 2:
                 connections.append(server.accept()[0])
@@ -170,7 +173,7 @@ try:
             pass
         ended = 0
         for conn in connections:
-            conn.settimeout(20)
+            conn.settimeout(hang_limit * 4)
             try:
                 ended += conn.recv(1) == b""
             except ConnectionResetError:

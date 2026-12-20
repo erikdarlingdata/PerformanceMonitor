@@ -128,6 +128,14 @@ check("log: a carriage return after the time stamp, in the indent, in the time s
       vi.failing_tests(f"{CR_TS}\r    Ns.Cls.A [FAIL]\n{CR_TS}  \r  Ns.Cls.B [FAIL]\n2026-11-07T12:41:5\r3.3163230Z     Ns.Cls.C [FAIL]\n"
                        f"\r    Ns.Cls.D [FAIL]\n{CR_TS}     \rNs.Cls.E [FAIL]\n{CR_TS}       printed\r    Ns.Cls.F [FAIL]\n"), [])
 
+# Colour codes and a leading byte order mark are taken off a line before it is read, as ci-record.py and ci-select.py read it (#12290): a
+# coloured result line and one that starts with a mark name the same test as the plain line.
+PLAIN = f"{TS}     Ns.Cls.Plain [FAIL]\n"
+check("log: a result line with colour codes around the marker and the name, and one with a leading byte order mark, name the same test as the plain line",
+      (vi.failing_tests(f"{TS}     \x1b[31;1mNs.Cls.Plain\x1b[0m \x1b[31m[FAIL]\x1b[0m\n"), vi.failing_tests("\ufeff" + PLAIN),
+       vi.failing_tests(f"\x1b[0m\ufeff{TS}\x1b[2m     Ns.Cls.Plain [FAIL]\n")),
+      (["Ns.Cls.Plain"], ["Ns.Cls.Plain"], ["Ns.Cls.Plain"]))
+
 # --- which jobs count ------------------------------------------------------------------------------------------------
 
 jobs = [job(1, "CI plan", "success", 1), job(2, "Build the test projects", "failure", 1), job(3, "Test leg 6/16", "failure", 1),

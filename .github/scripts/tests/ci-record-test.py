@@ -1945,6 +1945,62 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
           tried(lambda: (reserve_lines, [(x["classes_ran"], x["skipped_artifacts"], "truncated" in x) for x in reserve_after])),
           ([], [(["E.F", "K.N1"], 0, False)]))
 
+    # A `gh` call that runs past its own limit while the sweep has time left leaves the run it was reading and the sweep goes on with the
+    # next run (#12290). Run 9 is read first and its first download is stopped: it has no classes line, run 8 has its line, the sweep
+    # exits 0, and a later sweep reads run 9 whole. The same for the classes pass of fork runs.
+    def stop_run_9_download(path):
+        if "/actions/artifacts/91/zip" in path:
+            raise subprocess.TimeoutExpired(["gh"], cr.MAX_CALL_SECONDS)
+
+    for who, repo_name in (("the repository's own runs", "o/r"), ("fork runs", "x/fork")):
+        pair = [dict(r, head_repository={"full_name": repo_name}) for r in two_runs]
+        folder, rc = "call-stop-" + repo_name.split("/")[0], []
+        with contextlib.redirect_stdout(io.StringIO()):
+            tried(lambda: sweep(tmp, folder, [(900, 1000)], runs=pair, answer=two_answer, on_call=stop_run_9_download, rc=rc, read_back=False))
+            stopped_lines = classes_of_remote(folder)
+            call_stop_again = tried(lambda: sweep(tmp, folder, [(900, 1000)], runs=pair, answer=two_answer, read_back=False))
+            stopped_after = classes_of_remote(folder)
+        check("call limit: a download that runs past its own limit with time left to the sweep leaves that run with no line and the next run "
+              "of %s gets its line, and the sweep exits 0" % who,
+              tried(lambda: ([line_facts(x) for x in stopped_lines], rc)), ([(8, ["E.F", "K.N1", "K.N2"], 0, False)], [0]))
+        check("call limit: a later sweep reads the run that was left, whole, and no other, in %s" % who,
+              tried(lambda: (called_runs(call_stop_again[1], "/artifacts"), sorted(line_facts(x) for x in stopped_after))),
+              ([9], [(8, ["E.F", "K.N1", "K.N2"], 0, False), (9, ["E.F", "K.N1", "K.N2"], 0, False)]))
+
+    # A run left for a slow call is not read through, so the next run is still the one that gets a line when the sweep's time ends inside
+    # its reads: run 9's first download is stopped, then the clock passes the deadline after run 8's first artifact.
+    left_now = [0.0]
+
+    def stop_run_9_then_time_ends(path):
+        stop_run_9_download(path)
+        if "/actions/artifacts/81/zip" in path:
+            left_now[0] = MAX_SWEEP + 1
+
+    with contextlib.redirect_stdout(io.StringIO()):
+        tried(lambda: sweep(tmp, "call-stop-then-time", [(900, 1000)], runs=two_runs, answer=two_answer, on_call=stop_run_9_then_time_ends,
+                            clock=lambda: left_now[0], read_back=False))
+        left_then_time = classes_of_remote("call-stop-then-time")
+    check("call limit: when the sweep's time ends inside the next run, after a run was left for a slow call, that run gets the line of what was read, marked truncated",
+          tried(lambda: [line_facts(x) for x in left_then_time]), [(8, ["E.F", "K.N1"], 1, True)])
+
+    # The attempts pass: a call that runs past its own limit while reading a run's attempt leaves that attempt with no record, and the next
+    # runs are recorded. A later sweep records the attempt that was left.
+    three = [{"id": i, "run_attempt": 1, "event": "push", "conclusion": "failure", "created_at": "2026-12-08T00:%02d:00Z" % i,
+              "head_repository": {"full_name": "o/r"}} for i in (1, 2, 3)]
+
+    def stop_run_2_jobs(path):
+        if "runs/2/attempts/1/jobs" in path:
+            raise subprocess.TimeoutExpired(["gh"], cr.MAX_CALL_SECONDS)
+
+    rc = []
+    with contextlib.redirect_stdout(io.StringIO()):
+        left_attempt = tried(lambda: sweep(tmp, "call-stop-attempt", [(900, 1000)], runs=three, on_call=stop_run_2_jobs, rc=rc))
+        left_again = tried(lambda: sweep(tmp, "call-stop-attempt", [(900, 1000)], runs=three))
+    check("call limit: a call that runs past its own limit in the attempts pass leaves that attempt with no record, the other runs are recorded, and the sweep exits 0",
+          tried(lambda: (left_attempt[0], rc)), ([1, 3], [0]))
+    check("call limit: a later sweep records the attempt that was left",
+          tried(lambda: left_again[0]), [1, 2, 3])
+
     # A publish that stops after its lines are written and before they are committed leaves them in the data folder. The last publish
     # starts from a clean checkout of the branch tip, so every record is on the remote once and the printed total counts them (#12250).
     def sweep_with_stopped_publish(name, seeded=False, lock=False, move_tip=False, seed_day="2026-12-01"):
@@ -2024,9 +2080,9 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
 
 # -- lock files a stopped git call left (#12290) ------------------------------------------------------------------------------------------
 # `restart` removes the lock files of a stopped git call before the next try: those at the top of `.git` that git takes for a commit, a
-# fetch, a config change and a ref pack, and every `*.lock` file under `.git/refs/` in folders of any depth. A folder or a link with such a
+# fetch, a reset, a config change and a ref pack, and every `*.lock` file under `.git/refs/` in folders of any depth. A folder or a link with such a
 # name stays, and so does what a link points to. A `restart` that fails is a failed try of `publish`.
-LOCKS = ["index.lock", "shallow.lock", "HEAD.lock", "config.lock", "packed-refs.lock", "refs/heads/ci-data.lock",
+LOCKS = ["index.lock", "shallow.lock", "HEAD.lock", "ORIG_HEAD.lock", "config.lock", "packed-refs.lock", "refs/heads/ci-data.lock",
          "refs/remotes/origin/ci-data.lock", "refs/heads/team/deeper/topic.lock"]
 real_restart = cr.restart
 
@@ -2107,6 +2163,30 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
         cr.restart = real_restart
     check("publish: a restart that fails once is a failed try, and the next try sends the lines",
           (flaky, len(restarts), remote_lines(remote, "2026-12-09")), (1, 2, [1, 2]))
+
+# A publish whose restart fails on every try ends with an error that names the step that failed (the sync's own error text), and does not
+# say a push failed: no push ran (#12290).
+with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+    remote, work = published_folder(tmp, "no-push")
+    pushes = []
+
+    def sync_fails(*a):
+        raise RuntimeError("git ls-remote failed: the remote cannot be read")
+
+    real_git = cr.git
+    cr.restart = sync_fails
+    cr.git = lambda data_dir, *args, **kw: (pushes.append(args[0]) if args and args[0] == "push" else None, real_git(data_dir, *args, **kw))[1]
+    try:
+        publish_error = ""
+        try:
+            cr.publish(work, remote, [mk(2)], tries=2, resync=True)
+        except RuntimeError as e:
+            publish_error = str(e)
+    finally:
+        cr.restart = real_restart
+        cr.git = real_git
+    check("publish: a restart that fails on every try ends with an error that names the failed step and does not say a push failed, and no push ran",
+          ("ls-remote" in publish_error, "push" in publish_error, pushes), (True, False, []))
 
 # -- a sweep reads and downloads only what its window can touch (#12235) -------------------------------------------------------------------
 # The window of a sweep with `days` 2 on 2026-12-09 is the 7th to the 9th, for the files read and for the keys. A run is recorded in the
@@ -2570,6 +2650,10 @@ check("time limit: a gh call with no byte limit that runs past MAX_CALL_SECONDS 
 limit_call = hung(lambda: child_api().raw("repos/o/r/actions/jobs/1/logs", limit=1000))
 check("time limit: a gh call with a byte limit that runs past MAX_CALL_SECONDS is stopped and raises OutOfBudget, and its child has ended",
       (isinstance(limit_call[0], cr.OutOfBudget), limit_call[1], limit_call[2]), (True, [True], False))
+check("time limit: a gh call stopped at its own limit, with no deadline to the sweep, raises CallTooLong with and without a byte limit, and it is no time stop",
+      (isinstance(no_limit_call[0], getattr(cr, "CallTooLong", ())), isinstance(limit_call[0], getattr(cr, "CallTooLong", ())),
+       getattr(no_limit_call[0], "time_stop", None),
+       getattr(limit_call[0], "time_stop", None)), (True, True, False, False))
 reserve_call = hung(lambda: cr.Api(10).check_reserve())
 check("time limit: a rate limit read that runs past MAX_CALL_SECONDS changes nothing, and its child has ended", reserve_call[:3], (None, [True], False))
 
@@ -2607,7 +2691,7 @@ def second_download_stops(deadline_passes):
 
 
 check("time limit: a download that runs past MAX_CALL_SECONDS with time left to the sweep's deadline writes no line for the run, and leaves the list empty",
-      tried(lambda: second_download_stops(False)), ("raised OutOfBudget", []))
+      tried(lambda: second_download_stops(False)), ("raised CallTooLong", []))
 check("time limit: a download stopped after the sweep's deadline gives the line of what was read, marked truncated, with the error in the list",
       tried(lambda: second_download_stops(True)), ((["E.F", "G.Good"], 1, True), ["OutOfBudget"]))
 
