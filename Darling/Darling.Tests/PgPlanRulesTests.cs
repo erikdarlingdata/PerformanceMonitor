@@ -112,6 +112,49 @@ public sealed class PgPlanRulesTests
         Assert.True(Skipped(Run(notAnalyzed), PgPlanRules.RuleSpill));
     }
 
+    /* #12275: an Incremental Sort carries Full-sort Groups and Pre-sorted Groups objects, never a node-level Sort Space Type. */
+    [Fact]
+    public void Spill_IncrementalSortWithADiskGroup_FiresAndReportsTheDiskPeak()
+    {
+        const string spilled = """
+            {"Plan":{"Node Type":"Incremental Sort","Plan Rows":100,"Actual Rows":100,"Actual Loops":1,"Actual Total Time":300.0,
+              "Full-sort Groups":{"Group Count":2,"Sort Methods Used":["quicksort"],"Sort Space Memory":{"Average Sort Space Used":30,"Peak Sort Space Used":40}},
+              "Pre-sorted Groups":{"Group Count":3,"Sort Methods Used":["external merge","quicksort"],"Sort Space Memory":{"Average Sort Space Used":20,"Peak Sort Space Used":25},"Sort Space Disk":{"Average Sort Space Used":9000,"Peak Sort Space Used":12000}},
+              "Plans":[{"Node Type":"Seq Scan","Parent Relationship":"Outer","Relation Name":"orders","Plan Rows":100,"Actual Rows":100,"Actual Loops":1,"Actual Total Time":100.0}]}}
+            """;
+        var analysis = Run(spilled);
+        var fired = Fired(analysis, PgPlanRules.RuleSpill);
+
+        Assert.Single(fired);
+        Assert.Equal("Incremental Sort", fired[0].NodeType);
+        Assert.Contains("12,000 kB", fired[0].Message);
+        Assert.Contains("external merge", fired[0].Message);
+        Assert.False(Skipped(analysis, PgPlanRules.RuleSpill));
+    }
+
+    [Fact]
+    public void Spill_IncrementalSortThatStayedInMemory_DoesNotFire_AndIsNotSkipped()
+    {
+        const string inMemory = """
+            {"Plan":{"Node Type":"Incremental Sort","Plan Rows":10,"Actual Rows":10,"Actual Loops":1,
+              "Full-sort Groups":{"Group Count":1,"Sort Methods Used":["quicksort"],"Sort Space Memory":{"Average Sort Space Used":25,"Peak Sort Space Used":25}}}}
+            """;
+        var analysis = Run(inMemory);
+
+        Assert.Empty(Fired(analysis, PgPlanRules.RuleSpill));
+        Assert.False(Skipped(analysis, PgPlanRules.RuleSpill));
+    }
+
+    [Fact]
+    public void Spill_IncrementalSortWithoutGroupBlocks_IsSkipped()
+    {
+        const string estimateOnly = """
+            {"Plan":{"Node Type":"Incremental Sort","Plan Rows":10}}
+            """;
+
+        Assert.True(Skipped(Run(estimateOnly), PgPlanRules.RuleSpill));
+    }
+
     [Fact]
     public void LossyBitmap_IsReported_AndWithoutHeapBlockCountersIsSkipped()
     {
