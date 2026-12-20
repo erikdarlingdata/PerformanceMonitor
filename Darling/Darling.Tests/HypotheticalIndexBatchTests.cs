@@ -266,9 +266,9 @@ public sealed class HypotheticalIndexBatchLiveTests : IClassFixture<ScramTlsClus
             HypotheticalIndexBatch.StatementInput Stmt(string id, string? text) => new(id, text);
             var candidates = new List<HypotheticalIndexBatch.CandidateInput>
             {
-                /* Used: the plan before is a sequential scan, the plan with the index is an index scan. The second statement cannot be planned. */
+                /* Used: the plan before is a sequential scan, the plan with the index is an index scan. The second statement has parameters whose types cannot be resolved, so it cannot be planned. */
                 new("CREATE INDEX CONCURRENTLY ON \"app\".\"orders\" (\"amount\")", "CREATE INDEX ON \"app\".\"orders\" (\"amount\")", null,
-                    [Stmt("11", Lookup), Stmt("12", "SELECT id FROM app.orders WHERE amount = $1 AND $2 IS NULL")]),
+                    [Stmt("11", Lookup), Stmt("12", "SELECT id FROM app.orders WHERE amount = $1 AND $2 + $3 > 0")]),
                 /* Ignored: the planner is given an index no plan contains. */
                 new("CREATE INDEX CONCURRENTLY ON \"app\".\"orders\" (\"note\")", "CREATE INDEX ON \"app\".\"orders\" (\"note\")", null,
                     [Stmt("11", Lookup)]),
@@ -298,7 +298,7 @@ public sealed class HypotheticalIndexBatchLiveTests : IClassFixture<ScramTlsClus
             Assert.Equal("planned", usedLines[0].GetProperty("status").GetString());
             Assert.True(usedLines[0].GetProperty("uses_index").GetBoolean());
             Assert.Equal("unplannable", usedLines[1].GetProperty("status").GetString());
-            Assert.Contains("42P18", usedLines[1].GetProperty("reason").GetString(), StringComparison.Ordinal);
+            Assert.Contains("42725", usedLines[1].GetProperty("reason").GetString(), StringComparison.Ordinal);
 
             var ignored = results[1];
             Assert.Equal("not_used", ignored.GetProperty("status").GetString());
