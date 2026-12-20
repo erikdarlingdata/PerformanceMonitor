@@ -66,7 +66,9 @@ public sealed class DarlingMcpFleetTools
         "other_process_cpu_percent with the per-process split), PerformanceInsights (an Aurora PostgreSQL " +
         "target's instance CPU from the AWS API, total only, no per-process breakdown exists), NotCollected " +
         "(a source that applies here produced no current reading, check get_collection_health), or " +
-        "HostStats (a self-hosted PostgreSQL target's host CPU busy percent from the system_stats extension, memory_mb is its host memory), or " +
+        "HostStats (a self-hosted PostgreSQL target's host CPU busy percent from the system_stats extension, memory_mb is its host memory), " +
+        "AzureMonitor (an Azure flexible server's cpu_percent from Azure Monitor, read by the stored Azure resource id), " +
+        "PreconditionAzureResourceId (an Azure flexible server with no Azure resource id stored: set azure_resource_id on the server, nothing else is missing), or " +
         "NoSourceForEngine (a PostgreSQL target not known to be Aurora with no host reading, INCLUDING plain RDS for PostgreSQL: " +
         "PostgreSQL exposes no instance-CPU counter, the Performance Insights ingest is gated to Aurora, and RDS cannot install " +
         "system_stats; on a self-hosted target get_pg_host_stats names the CREATE EXTENSION or GRANT that is missing). A PostgreSQL target's " +

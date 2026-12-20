@@ -104,6 +104,29 @@ AND   w.collection_time <= $3";
                    Aurora source keeps priority: this runs only when it carried nothing. */
                 await reader.DisposeAsync();
                 await ReadHostCpuFactAsync(connection, context, facts);
+                /* #12299: an Azure server with a stored resource id has a source, Azure Monitor, and it gave nothing in this window. That is
+                   unavailable, which is not the "no source for this engine" of a stock target, so the fact says so and grades nothing. */
+                if (!facts.Exists(f => f.Key == PgTargetFactKeys.CpuPercent)
+                    && facts.Find(f => f.Key == PgTargetFactKeys.ServerMajorVersion) is { } azureRegistry
+                    && azureRegistry.Metadata.GetValueOrDefault(PgTargetScorer.AzureMonitorKey) > 0)
+                {
+                    facts.Add(new Fact
+                    {
+                        Source = PgTargetSources.CpuSource,
+                        Key = PgTargetFactKeys.CpuPercent,
+                        Value = 0,
+                        ServerId = context.ServerId,
+                        Metadata =
+                        {
+                            [PgTargetScorer.AzureMonitorKey] = 1,
+                            [PgTargetScorer.UnavailableKey] = 1,
+                            [PgTargetScorer.CpuCapacityMeasuredKey] = 0,
+                            [PgTargetScorer.CpuSampleCountKey] = 0,
+                            [PgTargetScorer.CpuObservedMsKey] = context.ObservedDurationMs,
+                        },
+                    });
+                }
+
                 return;
             }
 
@@ -130,9 +153,13 @@ AND   w.collection_time <= $3";
                fact that is absent makes no claim: the fact stays ungraded as before. A serverless target the probe got wrong has an ACU
                row in the week and is not read as plain. */
             var registry = facts.Find(f => f.Key == PgTargetFactKeys.ServerMajorVersion);
-            var plainRds = banded is null && peakCpu is not null && !hasCapacityHistory
+            var fixedCapacity = banded is null && peakCpu is not null && !hasCapacityHistory
                 && registry is not null && registry.Metadata.GetValueOrDefault("is_aurora") < 1;
-            var graded = banded ?? (plainRds ? peakCpu : null);
+            /* #12299: an Azure server with a stored resource id reads Azure Monitor. Its cpu_percent is a share of fixed compute, graded as plain
+               RDS is, and named for its own source. */
+            var azureMonitor = fixedCapacity && registry!.Metadata.GetValueOrDefault(PgTargetScorer.AzureMonitorKey) > 0;
+            var plainRds = fixedCapacity && !azureMonitor;
+            var graded = banded ?? (fixedCapacity ? peakCpu : null);
             var fact = new Fact
             {
                 Source = PgTargetSources.CpuSource,
@@ -151,9 +178,10 @@ AND   w.collection_time <= $3";
             if (avgCpu is { } ac) fact.Metadata[PgTargetScorer.CpuAvgPercentKey] = ac;
             if (peakCapacity is { } pk) fact.Metadata[PgTargetScorer.CpuPeakCapacityPctKey] = pk;
             if (avgCapacity is { } ak) fact.Metadata[PgTargetScorer.CpuAvgCapacityPctKey] = ak;
-            if (plainRds)
+            if (azureMonitor) fact.Metadata[PgTargetScorer.AzureMonitorKey] = 1;
+            if (fixedCapacity)
             {
-                fact.Metadata[PgTargetScorer.PlainRdsKey] = 1;
+                if (plainRds) fact.Metadata[PgTargetScorer.PlainRdsKey] = 1;
                 fact.Metadata[PgTargetScorer.CpuPeakCapacityPctKey] = peakCpu!.Value;
                 if (avgCpu is { } avgRaw) fact.Metadata[PgTargetScorer.CpuAvgCapacityPctKey] = avgRaw;
             }
