@@ -86,8 +86,9 @@ public static class DarlingPgKernelStatsReader
        rows look anything up. The text store is keyed on (server_id, queryid) with that pair as its PRIMARY KEY
        (#2219), so the join is an index lookup per row on every store and cannot multiply a row, including when
        one query id appears under two databases: both rows carry the same text. */
-    public const string PgKernelStatsSql = """
-        WITH newest AS (
+    /// <summary>The newest-minus-oldest differencing of every (database, query) series in the window, the CTEs both the ranked read and the #12291 summary read build on. $1 server_id, $2/$3 window.</summary>
+    private const string DifferencedCtes = """
+        newest AS (
             SELECT DISTINCT ON (database_name, query_id)
                    database_name, query_id, exec_user_time_ms, exec_system_time_ms,
                    exec_read_bytes, exec_write_bytes, major_faults, stats_since, collection_time
@@ -141,7 +142,26 @@ public static class DarlingPgKernelStatsReader
                 counter_reset,
                 collection_time
             FROM paired
-        ),
+        )
+        """;
+
+    private static string BuildPgKernelStatsSql(string rankedCte) => $"""
+        WITH {DifferencedCtes},
+        {rankedCte}
+        SELECT
+            r.database_name, r.query_id, r.user_ms, r.system_ms, r.read_bytes, r.write_bytes,
+            r.major_faults, r.counter_reset, r.collection_time, r.window_total_cpu_ms,
+            t.query_text
+        FROM ranked AS r
+        LEFT JOIN collect.pg_statement_text AS t
+               ON  t.server_id = $1
+               AND t.queryid   = r.query_id
+        ORDER BY r.user_ms + r.system_ms DESC, r.database_name, r.query_id
+        LIMIT $4
+        """;
+
+    /// <summary>The kernel read as it has always run: the window's first <c>$4</c> series by CPU. $1 server_id, $2/$3 window, $4 row cap.</summary>
+    public static readonly string PgKernelStatsSql = BuildPgKernelStatsSql("""
         ranked AS (
             SELECT
                 database_name,
@@ -158,16 +178,67 @@ public static class DarlingPgKernelStatsReader
             ORDER BY user_ms + system_ms DESC, database_name, query_id
             LIMIT $4
         )
+        """);
+
+    /// <summary>
+    /// #12273: the same read pinned to one queryid in <c>$5</c>, one row per database that ran it. The pin sits after the window
+    /// aggregate and before the cap, so the id is returned even when it ranks below <c>$4</c> and <c>window_total_cpu_ms</c> stays the
+    /// whole window's CPU. Its own statement so the unpinned read keeps its plan.
+    /// </summary>
+    public static readonly string PgKernelStatsPinnedSql = BuildPgKernelStatsSql("""
+        ranked AS (
+            SELECT
+                database_name,
+                query_id,
+                user_ms,
+                system_ms,
+                read_bytes,
+                write_bytes,
+                major_faults,
+                counter_reset,
+                collection_time,
+                window_total_cpu_ms
+            FROM (
+                SELECT
+                    database_name,
+                    query_id,
+                    user_ms,
+                    system_ms,
+                    read_bytes,
+                    write_bytes,
+                    major_faults,
+                    counter_reset,
+                    collection_time,
+                    SUM(user_ms + system_ms) OVER () AS window_total_cpu_ms
+                FROM differenced
+            ) AS windowed
+            WHERE query_id = $5
+            ORDER BY user_ms + system_ms DESC, database_name, query_id
+            LIMIT $4
+        )
+        """);
+
+    /// <summary>
+    /// #12291: the single-query page's kernel read as ONE row of sums over every database that ran <c>$4</c> (narrowed to <c>$5</c> when not NULL; $1 server_id, $2/$3 window),
+    /// taken in SQL over the differenced series, so no per-database row and no statement text reaches the service. The sums are the ones the page
+    /// adds up from the rows: the same differenced figures, the same database filter. A NULL <c>database_name</c> is out under a filter, as the C#
+    /// comparison it replaces had it.
+    /// </summary>
+    public static readonly string PgKernelStatsSummarySql = $"""
+        WITH {DifferencedCtes},
+        pinned AS (
+            SELECT user_ms, system_ms, read_bytes, write_bytes
+            FROM differenced
+            WHERE query_id = $4
+            AND   ($5::text IS NULL OR database_name = $5)
+        )
         SELECT
-            r.database_name, r.query_id, r.user_ms, r.system_ms, r.read_bytes, r.write_bytes,
-            r.major_faults, r.counter_reset, r.collection_time, r.window_total_cpu_ms,
-            t.query_text
-        FROM ranked AS r
-        LEFT JOIN collect.pg_statement_text AS t
-               ON  t.server_id = $1
-               AND t.queryid   = r.query_id
-        ORDER BY r.user_ms + r.system_ms DESC, r.database_name, r.query_id
-        LIMIT $4
+            CAST(coalesce(SUM(user_ms), 0) AS double precision),
+            CAST(coalesce(SUM(system_ms), 0) AS double precision),
+            CAST(coalesce(SUM(read_bytes), 0) AS bigint),
+            CAST(coalesce(SUM(write_bytes), 0) AS bigint),
+            CAST(COUNT(*) AS integer)
+        FROM pinned
         """;
 
     /// <summary>The rows alone — the WPF Viewer's grid, which has no column for the window total.</summary>
@@ -180,15 +251,25 @@ public static class DarlingPgKernelStatsReader
     /// The paged read: <paramref name="limit"/> rows, most CPU first, and the whole window's CPU beside them.
     /// The MCP tool asks for <c>limit + 1</c> so it can OBSERVE truncation rather than infer it.
     /// </summary>
+    public static Task<PgKernelStatsPage> GetPgKernelStatsPageAsync(
+        NpgsqlDataSource postgres, int serverId, DateTime startUtc, DateTime endUtc, int limit,
+        CancellationToken cancellationToken = default) =>
+        GetPgKernelStatsPageAsync(postgres, serverId, startUtc, endUtc, limit, queryId: null, cancellationToken);
+
+    /// <summary>
+    /// #12273: the paged read pinned to <paramref name="queryId"/> (null reads exactly what the overload above reads). A pinned read
+    /// returns that id, one row per database that ran it, even when it ranks below <paramref name="limit"/>, and the page total stays
+    /// the whole window's CPU.
+    /// </summary>
     public static async Task<PgKernelStatsPage> GetPgKernelStatsPageAsync(
         NpgsqlDataSource postgres, int serverId, DateTime startUtc, DateTime endUtc, int limit,
-        CancellationToken cancellationToken = default)
+        long? queryId, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(postgres);
 
         var rows = new List<PgKernelStatRow>();
         double windowTotalCpuMs = 0;
-        await using var command = postgres.CreateCommand(PgKernelStatsSql);
+        await using var command = postgres.CreateCommand(queryId is null ? PgKernelStatsSql : PgKernelStatsPinnedSql);
         command.CommandTimeout = StorageCommandDeadlines.McpReadSeconds;
         command.Parameters.AddWithValue(serverId);
         /* SpecifyKind(Unspecified) at the BIND — see any sibling reader: Npgsql infers timestamptz from
@@ -197,6 +278,8 @@ public static class DarlingPgKernelStatsReader
         command.Parameters.AddWithValue(DateTime.SpecifyKind(startUtc, DateTimeKind.Unspecified));
         command.Parameters.AddWithValue(DateTime.SpecifyKind(endUtc, DateTimeKind.Unspecified));
         command.Parameters.AddWithValue(limit);
+        if (queryId is not null)
+            command.Parameters.AddWithValue(queryId.Value);
 
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         while (await reader.ReadAsync(cancellationToken))
@@ -223,5 +306,29 @@ public static class DarlingPgKernelStatsReader
         }
 
         return new PgKernelStatsPage(rows, windowTotalCpuMs);
+    }
+
+    /// <summary>The sums of one queryid's kernel figures over the databases that ran it, and how many they are (#12291). Zero databases is the all-zero summary.</summary>
+    public sealed record PgKernelStatsSummary(double ExecUserTimeMs, double ExecSystemTimeMs, long ExecReadBytes, long ExecWriteBytes, int Databases);
+
+    /// <summary>#12291: one row of <see cref="PgKernelStatsSummarySql"/>. Nothing but the five sums crosses to the service.</summary>
+    public static async Task<PgKernelStatsSummary> GetPgKernelStatsSummaryAsync(
+        NpgsqlDataSource postgres, int serverId, DateTime startUtc, DateTime endUtc, long queryId, string? database,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(postgres);
+
+        await using var command = postgres.CreateCommand(PgKernelStatsSummarySql);
+        command.CommandTimeout = StorageCommandDeadlines.McpReadSeconds;
+        command.Parameters.AddWithValue(serverId);
+        command.Parameters.AddWithValue(DateTime.SpecifyKind(startUtc, DateTimeKind.Unspecified));
+        command.Parameters.AddWithValue(DateTime.SpecifyKind(endUtc, DateTimeKind.Unspecified));
+        command.Parameters.AddWithValue(queryId);
+        command.Parameters.Add(new NpgsqlParameter { Value = string.IsNullOrEmpty(database) ? DBNull.Value : database, NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Text });
+
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        return await reader.ReadAsync(cancellationToken)
+            ? new PgKernelStatsSummary(reader.GetDouble(0), reader.GetDouble(1), reader.GetInt64(2), reader.GetInt64(3), reader.GetInt32(4))
+            : new PgKernelStatsSummary(0, 0, 0, 0, 0);
     }
 }

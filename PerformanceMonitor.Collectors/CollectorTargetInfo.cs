@@ -153,6 +153,14 @@ public sealed class CollectorTargetInfo
     public bool IsAurora { get; init; }
 
     /// <summary>
+    /// True when the target is Azure Database for PostgreSQL (flexible server), probed at connect from the <c>azure.extensions</c> setting
+    /// that only Azure defines (#12297). Fixed by the engine kind <c>azure-postgres</c>, the way <see cref="IsAurora"/> is: a server does not
+    /// become Azure by a setting an operator changes. It gates the three server-log readers off, because Azure keeps <c>logging_collector</c>
+    /// off and owns <c>pg_read_file</c>, so the log is reachable only through Azure's diagnostic settings or its server logs download.
+    /// </summary>
+    public bool IsAzurePostgres { get; init; }
+
+    /// <summary>
     /// True when the target is in recovery, i.e. a read replica (<c>pg_is_in_recovery()</c>).
     /// <para>Not a routing hint: on Aurora every reader is a separate instance with its own
     /// statistics — its own <c>pg_stat_statements</c> contents and its own wait profile — so a reader

@@ -54,7 +54,7 @@ import { queryStoreHistoryColumn } from "./query-store-history.js";
 import { queryHeatmapCard } from "./query-heatmap.js";
 import { systemEventsChartSpecs, COUNTERS_INTRO, counterChartsDrawn } from "./system-events-charts.js";
 import { SQL_TAB_REACH, POSTGRES_TAB_REACH, withTabReach } from "./server-tab-reach.js";
-import { pgTopQueryPanels, PG_BLOCKING_STATS, PG_DATABASE_STATS, pgQueryDurationTrendSpecs, pgDatabaseTrendSpecs, PG_DEADLOCK_GRAPH_COLUMNS, PG_DEADLOCK_COLUMNS, PG_LOG_EVENT_COLUMNS, PG_INSTANCE_EVENT_COLUMNS, PG_INSTANCE_SIGNAL_COLUMNS, PG_INSTANCE_MEMBER_COLUMNS, PG_INSTANCE_MAINTENANCE_COLUMNS, pgInstanceSignalsNoteShort, PG_COLUMN_STATS_COLUMNS, PG_SEQUENCE_CAPACITY_COLUMNS, PG_DISK_USAGE_COLUMNS, PG_CRON_JOB_COLUMNS, PG_PREDICATE_COLUMNS, PG_LOCK_STATS_COLUMNS, PG_PLAN_COLUMNS, PG_PLAN_CAPTURE_READINESS_COLUMNS, PG_LOGGING_AUDIT_COLUMNS, PG_BLOCKING_CHAIN_COLUMNS, PG_BLOCKING_CYCLE_COLUMNS, PG_DATABASE_COLUMNS } from "./server-tabs/pg-activity.js";
+import { pgTopQueryPanels, PG_BLOCKING_STATS, PG_DATABASE_STATS, pgQueryDurationTrendSpecs, pgDatabaseTrendSpecs, PG_DEADLOCK_GRAPH_COLUMNS, PG_DEADLOCK_COLUMNS, PG_LOG_EVENT_COLUMNS, PG_INSTANCE_EVENT_COLUMNS, PG_INSTANCE_SIGNAL_COLUMNS, PG_INSTANCE_MEMBER_COLUMNS, PG_INSTANCE_MAINTENANCE_COLUMNS, pgInstanceSignalsNoteShort, PG_COLUMN_STATS_COLUMNS, PG_SEQUENCE_CAPACITY_COLUMNS, PG_DISK_USAGE_COLUMNS, PG_CRON_JOB_COLUMNS, PG_PREDICATE_COLUMNS, PG_LOCK_STATS_COLUMNS, PG_PLAN_COLUMNS, PG_PLAN_CAPTURE_READINESS_COLUMNS, PG_LOGGING_AUDIT_COLUMNS, pgBlockingChainColumns, PG_BLOCKING_CYCLE_COLUMNS, PG_DATABASE_COLUMNS } from "./server-tabs/pg-activity.js";
 import { PG_AUTOVACUUM_WORKER_COLUMNS } from "./server-tabs/pg-activity.js";
 import { PG_SERVER_CONFIG_COLUMNS, PG_CONFIG_CHANGE_COLUMNS, PG_AUDIT_COLUMNS } from "./server-tabs/pg-config.js";
 import { PG_IO_SUMMARY_STATS, pgIoTrendSpecs, PG_WRITE_STATS, pgWriteStatsBlankNote, PG_BUFFER_USAGE_COLUMNS, PG_IO_COLUMNS } from "./server-tabs/pg-io.js";
@@ -1286,7 +1286,7 @@ export const POSTGRES_TABS = [
         1,
         "No freeze-headroom samples in this window."
       ),
-      /* #2719: Aurora only. get_pg_cpu_utilization reads AWS Performance Insights' os.cpuUtilization.total.avg
+      /* #2719, #12289: Aurora and plain Amazon RDS. get_pg_cpu_utilization reads AWS Performance Insights' os.cpuUtilization.total.avg
          over the RDS/PI API, which self-hosted PostgreSQL has no route to at all — not gated by major version
          or by an extension the way the rest of this tab's panels are, but by the target being Amazon Aurora in
          the first place. On a stock PostgreSQL target the panel is permanently empty and says so in its own
@@ -1299,11 +1299,11 @@ export const POSTGRES_TABS = [
         "sample_time",
         PG_CPU_SERIES,
         {
-          subtitle: ctx.label + ", Amazon Aurora only (AWS Performance Insights)",
+          subtitle: ctx.label + ", Amazon Aurora and RDS (AWS Performance Insights)",
           format: "pct",
           unit: "%",
-          emptyText: "No CPU samples in this window. This is an Amazon Aurora feature. On a stock PostgreSQL target this panel is permanently empty.",
-          /* Click-through 3: on a server that is not Aurora the read answers "not collected", and the panel is not drawn. */
+          emptyText: "No CPU samples in this window. This reads AWS Performance Insights, so it needs an Amazon Aurora or RDS target with Performance Insights on. On a self-hosted PostgreSQL target this panel is permanently empty.",
+          /* Click-through 3: on a server that is not Aurora or RDS the read answers "not collected", and the panel is not drawn. */
           hideWhenNotCollected: true,
           atTime: false,
         }
@@ -1487,7 +1487,7 @@ export const POSTGRES_TABS = [
           subtitle: ctx.label + ", root blocker attributed",
           viz: "table",
           rowsKey: "chains",
-          columns: PG_BLOCKING_CHAIN_COLUMNS,
+          columns: pgBlockingChainColumns(server, "get_pg_blocking_tree"),
           emptyText:
             "No blocking chain was sampled in this window. Read that against the capture count above: with captures and no chains, nobody was blocked at any moment the collector looked.",
         },

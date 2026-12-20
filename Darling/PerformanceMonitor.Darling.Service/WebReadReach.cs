@@ -183,6 +183,7 @@ internal static class WebReadReach
         ["get_health_parser_significant_waits"] = List("system_health_events"),
         ["get_health_parser_system_health"] = List("system_health_events"),
         ["get_pg_top_queries"] = List("pg_statement_stats"),
+        ["get_pg_query_detail"] = List("pg_statement_stats"),
         ["get_pg_plans"] = List("pg_plan_capture"),
         ["get_pg_io_stats"] = List("pg_io_stats"),
         ["get_pg_wait_stats"] = List("pg_wait_stats"),

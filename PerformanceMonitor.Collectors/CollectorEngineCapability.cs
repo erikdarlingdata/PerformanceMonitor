@@ -383,6 +383,7 @@ public static class CollectorEngineCapability
         {
             case CollectorTargetEngine.PostgreSql:
                 var isAurora = MonitoredEngineKind.IsAurora(engineKind);
+                var isAzurePostgres = MonitoredEngineKind.IsAzurePostgres(engineKind);
 
                 foreach (var major in PostgresMajorVersionSweep)
                 {
@@ -402,13 +403,16 @@ public static class CollectorEngineCapability
                             {
                                 /* #12056: IsAwsRds is derived from the endpoint host for a PostgreSQL target, and pg_instance_events gates on it
                                    (with IsAurora), so it varies here: the kind "postgres" covers self-hosted and RDS, and a stock server does
-                                   not become RDS by a version or a setting but by where it runs, which the kind does not say. */
-                                foreach (var isAwsRds in new[] { false, true })
+                                   not become RDS by a version or a setting but by where it runs, which the kind does not say.
+                                   An Azure kind is the exception (#12297): Azure Database for PostgreSQL is never an RDS endpoint, so it pins
+                                   IsAwsRds false, and the collectors gated on IsAurora || IsAwsRds answer as not collected there. */
+                                foreach (var isAwsRds in isAzurePostgres ? new[] { false } : new[] { false, true })
                                 {
                                     yield return new CollectorTargetInfo
                                     {
                                         Engine = CollectorTargetEngine.PostgreSql,
                                         IsAurora = isAurora,
+                                        IsAzurePostgres = isAzurePostgres,
                                         IsAwsRds = isAwsRds,
                                         PostgresMajorVersion = major,
                                         PostgresVersionNum = versionNum,
@@ -668,6 +672,32 @@ public static class CollectorEngineCapability
         return applying.Count > 0 && applying.All(t => t.IsAwsRds);
     }
 
+    /// <summary>How far back a run of an RDS-endpoint collector counts as "it ran for this server" (#12296). The same two days the MCP reads use
+    /// (<c>DarlingWorker.WatermarkFloorLookback</c>), kept here because the Viewer cannot reference the service.</summary>
+    public static readonly TimeSpan RdsEndpointRunLookback = TimeSpan.FromDays(2);
+
+    /// <summary>
+    /// #12296: the not-collected sentence for a collector that runs only on an Aurora or RDS endpoint (<see cref="NeedsAwsRdsEndpoint"/>) when a
+    /// PostgreSQL server of the stock kind has no run of it on record, or <c>null</c> when it does or the collector has no such gate. The stock
+    /// kind covers self-hosted and RDS servers and the store holds no RDS fact for a PostgreSQL target, so <see cref="NotCollectedMessage"/> cannot
+    /// say which this server is: the collector's own run record does (the worker dispatches it on an RDS endpoint and never otherwise). This is the
+    /// decision <c>DarlingPgRdsOnlyStatus</c> makes for the MCP reads, for the surfaces that cannot reach the service.
+    /// </summary>
+    /// <param name="ranRecently">True when the collector has a run for this server within <see cref="RdsEndpointRunLookback"/> of the window end.</param>
+    public static string? RdsEndpointGapMessage(string serverName, string? engineKind, string collectorName, bool ranRecently)
+    {
+        if (ranRecently || CollectorCatalog.Find(collectorName) is not { } definition || !NeedsAwsRdsEndpoint(definition, engineKind))
+        {
+            return null;
+        }
+
+        return $"{serverName} runs {MonitoredEngineKind.DescribeEngineKind(engineKind)}, and the {collectorName} collector has not run for it in the last two days. " +
+               $"The service sends it only to a target whose connection host is an Aurora or RDS endpoint, so this server does not collect {CapturePathOf(collectorName)}. " +
+               "That is an engine capability gap, not a collection outage, with two exceptions. " +
+               "One is an RDS instance reached through a custom DNS name or a proxy: monitor it by its own RDS endpoint. " +
+               "The other is an RDS endpoint whose collector stopped more than two days ago: the collection log shows why.";
+    }
+
     /// <summary>
     /// #12021: the not-collected sentence for a PostgreSQL collector this server's stored facts keep out, or <c>null</c> when it makes no claim.
     /// Two facts decide it: the role (<paramref name="isInRecovery"/>: <c>pg_is_in_recovery()</c>, a read replica) and the major version. Each is
@@ -914,6 +944,17 @@ public static class CollectorEngineCapability
                        CoveredInsteadSuffix(collectorName);
             }
 
+            /* #12297: the three server-log readers on Azure Database for PostgreSQL. The generic sentence says only that the collector "does not run
+               on this engine"; the operator needs to know the log is not a missing grant and where it IS reachable. */
+            if (MonitoredEngineKind.IsAzurePostgres(engineKind) && AzureServerLogCollectors.Contains(collectorName))
+            {
+                return engine +
+                       "Azure keeps logging_collector off and owns pg_read_file, so SQL cannot read the server log, and no grant changes that. " +
+                       "The server log is reached only through Azure's diagnostic settings or the server logs download. " +
+                       $"This server does not collect {CapturePathOf(collectorName)}, and never will. {PermanentGapEpilogue}" +
+                       CoveredInsteadSuffix(collectorName);
+            }
+
             /* Not the edition axis's wording any more (#6457): that one leads with what the engine lacks,
                which is true of a SQL Server edition and not of stock PostgreSQL, where the surface exists
                and only this collector's own gate says it is not read here. The closing epilogue is still
@@ -947,8 +988,10 @@ public static class CollectorEngineCapability
                SERVERPROPERTY('EngineEdition') is 2 for both Web and Standard, so the registry's edition cannot say it and the stored fact does. */
             if (awsRdsKind == AwsRdsKind.None || IsCollectedOnAwsRds(definition, engineKind, awsRdsKind))
             {
-                /* #8913: the last axis, and the only one that needs a stored fact rather than the engine facts alone. */
-                return AuroraExtensionNotOfferedMessage(serverName, engineKind, definition, extensionsNotOffered);
+                /* #8913: the last axis, and the only one that needs a stored fact rather than the engine facts alone. #12312: an Azure target needs no
+                   stored fact, because the kind says it and Azure never offers these extensions, so a stored extension fault on it is a gap and not a setup step. */
+                return AzureExtensionNotOfferedMessage(serverName, engineKind, definition)
+                    ?? AuroraExtensionNotOfferedMessage(serverName, engineKind, definition, extensionsNotOffered);
             }
 
             if (awsRdsKind == AwsRdsKind.RdsWebOrExpress && IsCollectedOnAwsRds(definition, engineKind, AwsRdsKind.Rds))
@@ -982,6 +1025,14 @@ public static class CollectorEngineCapability
                $"which does not have {CapturePathOf(collectorName)} that this server can read, so this server does not collect {CapturePathOf(collectorName)}, and never will. " +
                PermanentGapEpilogue + $" (The collector for it is {collectorName}.)" + CoveredInsteadSuffix(collectorName);
     }
+
+    /// <summary>#12297: the collectors that read the server log, which Azure Database for PostgreSQL does not expose to SQL. Each one's AppliesTo is false on that engine kind.</summary>
+    internal static readonly IReadOnlySet<string> AzureServerLogCollectors = new HashSet<string>(StringComparer.Ordinal)
+    {
+        "pg_deadlocks",
+        "pg_plan_capture",
+        "pg_log_events",
+    };
 
     /// <summary>
     /// #8913: the collectors whose whole job is one optional extension that Amazon Aurora PostgreSQL does not offer. The extension is
@@ -1022,6 +1073,32 @@ public static class CollectorEngineCapability
         }
 
         return definition.RequiredPgExtensions[0].ExtensionName;
+    }
+
+    /// <summary>
+    /// #12312: the collectors whose whole job is one extension Azure Database for PostgreSQL does not offer (<c>system_stats</c>, <c>pg_stat_kcache</c>,
+    /// <c>pg_qualstats</c>: not in <c>azure.extensions</c>, and CREATE EXTENSION answers that they are not available). The worker records a stored
+    /// fault for them on an Azure target, which a read would answer as a precondition (fix a setup step) when none exists.
+    /// </summary>
+    public static readonly IReadOnlySet<string> AzureUnofferedExtensionCollectors = new HashSet<string>(StringComparer.Ordinal)
+    {
+        "pg_host_stats",
+        "pg_kernel_stats",
+        "pg_predicate_stats",
+    };
+
+    private static string? AzureExtensionNotOfferedMessage(string serverName, string? engineKind, ICollectorSchemaInfo definition)
+    {
+        if (!MonitoredEngineKind.IsAzurePostgres(engineKind)
+            || !AzureUnofferedExtensionCollectors.Contains(definition.Name)
+            || definition.RequiredPgExtensions.Count == 0)
+        {
+            return null;
+        }
+
+        return $"{serverName} runs {MonitoredEngineKind.DescribeEngineKind(engineKind)}. It does not offer the {definition.RequiredPgExtensions[0].ExtensionName} extension " +
+               $"(it is not in azure.extensions and CREATE EXTENSION answers that it is not available), so this server does not collect {CapturePathOf(definition.Name)}, and never will. " +
+               $"There is no setup step that adds it. {PermanentGapEpilogue}" + CoveredInsteadSuffix(definition.Name);
     }
 
     private static string? AuroraExtensionNotOfferedMessage(

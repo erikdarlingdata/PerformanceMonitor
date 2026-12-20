@@ -369,10 +369,9 @@ public sealed class McpToolGuideHeadsPgPlanTests
 /// pattern in <see cref="McpToolGuideHeadsHealthParserTests"/>.
 ///
 /// <para><b>Correction:</b> <c>get_pg_cpu_utilization</c>'s original tail said "Aurora and RDS only" and "this
-/// returns empty" for self-hosted PostgreSQL. <c>PgCpuUtilizationCollector.AppliesTo</c> gates on
-/// <c>target.IsAurora</c> alone (matching <c>PgWaitStatsCollector</c>'s own gate, per that collector's doc
-/// comment) — a plain, non-Aurora RDS PostgreSQL target is not currently reached either, and the miss for both
-/// it and a self-hosted target is <c>not_collected</c>, not <c>empty</c>. The tail now says so.</para>
+/// returns empty" for self-hosted PostgreSQL. A self-hosted target is <c>not_collected</c>, not <c>empty</c>. Until #12289
+/// the gate was <c>target.IsAurora</c> alone and plain RDS was <c>not_collected</c> too. Since #12289 it is Aurora or an
+/// RDS endpoint, and the tail says plain RDS is reached when Performance Insights is on.</para>
 /// </summary>
 public sealed class McpToolGuideHeadsPgTrendCpuTests
 {
@@ -398,7 +397,7 @@ public sealed class McpToolGuideHeadsPgTrendCpuTests
         ("get_pg_database_trend", "include_sessions=true adds session fields to each point"),
         ("get_pg_database_trend", "A point spanning a stats reset reports everything since, never a quiet interval"),
         ("get_pg_database_trend", "Empty: wrong name, only one snapshot so far, or none in the window - the message says which"),
-        ("get_pg_cpu_utilization", "Aurora only; RDS and self-hosted are not_collected"),
+        ("get_pg_cpu_utilization", "Aurora and Amazon RDS; self-hosted is not_collected"),
         ("get_pg_cpu_utilization", "cpu_percent is percent of capacity CURRENTLY ALLOCATED, not a fixed ceiling"),
         ("get_pg_cpu_utilization", "100% is often a scale-up, not saturation"),
         ("get_pg_cpu_utilization", "acu_utilization_percent is percent of the CONFIGURED ceiling, the saturation figure"),
@@ -451,7 +450,7 @@ public sealed class McpToolGuideHeadsPgTrendCpuTests
     public void CpuUtilizationTail_CorrectsTheAuroraOnlyClaim()
     {
         var served = McpToolGuideTests.Served("get_pg_cpu_utilization");
-        Assert.Contains("Aurora only - a plain RDS or self-hosted target has no route here and this is not_collected for it", served.Tail!, StringComparison.Ordinal);
+        Assert.Contains("Aurora and plain Amazon RDS for PostgreSQL, when Performance Insights is on. A self-hosted target has no route here and this is not_collected for it", served.Tail!, StringComparison.Ordinal);
         Assert.DoesNotContain("Aurora and RDS only", served.Tail!, StringComparison.Ordinal);
     }
 }

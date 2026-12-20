@@ -33,7 +33,7 @@ public static partial class PgTargetAdvice
         Headline: "Instance CPU is near its configured capacity ceiling (Aurora)",
         Investigation:
             "Percent of the CONFIGURED capacity ceiling in use (acu_utilization_percent from pg_cpu_utilization, " +
-            "AWS Performance Insights, collected for Aurora targets only), the window's peak of the collector's " +
+            "AWS Performance Insights, collected for Aurora and Amazon RDS targets), the window's peak of the collector's " +
             "five-minute averages. This is the figure the fleet card and the High CPU alert band on; the raw " +
             "cpu_percent is percent of the capacity currently allocated and is reported beside it, never graded, " +
             "because on a serverless instance it reads 100 whenever one core stays busy for a minute. The 80% / 95% " +

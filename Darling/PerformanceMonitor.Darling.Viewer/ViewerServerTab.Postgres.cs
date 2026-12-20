@@ -271,6 +271,9 @@ public partial class ViewerServerTab
     /// </summary>
     private System.Collections.Generic.IReadOnlyCollection<string>? _extensionsNotOffered;
 
+    /// <summary>#12296: the Aurora or RDS only collectors that have a run for this server in the two days before the window end. Null until read.</summary>
+    private System.Collections.Generic.IReadOnlyCollection<string>? _rdsEndpointRan;
+
     private async Task RefreshPgOfflineAsync(ViewerLoadTimer? timer = null)
     {
         if (MonitoredEngineKind.IsAurora(_server.EngineKind))
@@ -281,6 +284,18 @@ public partial class ViewerServerTab
 
         /* #12033: the stored role, read with each PostgreSQL tab load because a failover moves it, so a read replica's writer-only panels say so. */
         _postgresIsInRecovery = await Timed(timer, "PostgreSQL role read", ReadPostgresRoleAsync());
+
+        /* #12296: a stock-kind server is self-hosted or RDS and only the collectors' run record says which, so the Aurora or RDS only collectors are read
+           with each tab load. A failed read leaves it null, which makes no claim. */
+        try
+        {
+            var (_, windowEndUtc) = GetWindowUtc();
+            _rdsEndpointRan = await Timed(timer, "PostgreSQL RDS endpoint collector runs read", _dataService.GetPostgresRdsEndpointRunsAsync(_server.ServerId, _server.EngineKind, windowEndUtc));
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _rdsEndpointRan = null;
+        }
 
         try
         {
@@ -306,6 +321,7 @@ public partial class ViewerServerTab
     private string? PgCollectorEngineGap(string collectorName) =>
         CollectorEngineCapability.NotCollectedMessage(
             _server.DisplayName, _server.EngineEdition, _server.EngineKind, collectorName, awsRdsKind: AwsRdsKind.None, _extensionsNotOffered)
+        ?? ViewerDataService.RdsEndpointGap(_server, collectorName, _rdsEndpointRan)
         ?? ViewerDataService.PostgresVersionGap(_server, collectorName);
 
     /// <summary>#12033: the sentence for a collector only the stored role gates off (a read replica), or null when the role does not, or when an
@@ -348,7 +364,7 @@ public partial class ViewerServerTab
             _server.ServerId, startUtc, endUtc, collectors.Select(c => c.Name).ToList()));
 
         PgCollectorHealthGrid.ItemsSource =
-            ViewerDataService.BuildPostgresCollectorHealth(_server, collectors, facts, _extensionsNotOffered, _postgresIsInRecovery);
+            ViewerDataService.BuildPostgresCollectorHealth(_server, collectors, facts, _extensionsNotOffered, _postgresIsInRecovery, _rdsEndpointRan);
 
         /* #3691 part a2: the persisted analysis collection caveats, as on the SQL Server Collection Health tab. */
         var caveats = await Timed(timer, "collection caveats read", _dataService.GetCollectionCaveatsAsync(_server.ServerId));
