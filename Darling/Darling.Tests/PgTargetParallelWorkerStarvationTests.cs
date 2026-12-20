@@ -30,7 +30,7 @@ namespace Darling.Tests;
 public sealed class PgTargetParallelWorkerStarvationTests
 {
     private const string Prefix = "pgtarget-parallel-";
-    private static readonly string[] Names = ["fires", "bars", "resets", "below18"];
+    private static readonly string[] Names = ["fires", "bars", "resets", "falling", "below18"];
     private static readonly Dictionary<string, int> Ids = Names.ToDictionary(n => n, n => ServerIdHelper.GetDeterministicHashCode(Prefix + n));
 
     [Fact]
@@ -220,6 +220,48 @@ public sealed class PgTargetParallelWorkerStarvationTests
 
             var facts = await CollectAsync(postgres, "resets", start, end);
             Assert.DoesNotContain(facts, f => f.Key == PgTargetFactKeys.ParallelWorkerStarvation);
+
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(cs!, bodySucceeded, async (cleanup, cleanupCt) => await DeleteRowsAsync(cleanup, cleanupCt));
+        }
+    }
+
+    /// <summary>
+    /// #12239: a counter that falls with no <c>stats_reset</c> change (a restart the timestamp cannot see) is left out of the sums by the
+    /// falling-counter half of the guard. The planted fall (planned -10, launched -500 in one interval) is small enough that server-wide planned
+    /// stays above zero, so the <c>planned &lt;= 0</c> early return does not hide a missing guard: with it removed the sums read 730 unlaunched
+    /// of 2390 planned (0.31, over both bars) and the fact fires. With it the quiet database's 0.1 share stays the measured, ungraded value.
+    /// </summary>
+    [Fact]
+    public async Task AFallingCounterWithNoReset_IsLeftOutAndTheFactStaysUnderItsBars()
+    {
+        var cs = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to a Postgres connection string to run the parallel worker falling counter test.");
+        var ct = TestContext.Current.CancellationToken;
+        using var connection = new NpgsqlConnection(cs);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        await DeleteRowsAsync(connection, ct);
+        await using var postgres = NpgsqlDataSource.Create(cs!);
+
+        var bodySucceeded = false;
+        try
+        {
+            await PgTargetFactCollectorTests.RegisterServerAsync(connection, Ids["falling"], Prefix + "falling", "postgres", 18, ct);
+            var end = LiveClock.AnchoredEnd();
+            var start = end.AddHours(-4);
+
+            /* appdb grows normally: 2400 planned, 2160 launched over the window, 240 unlaunched, share 0.1, under both bars on its own. */
+            await PlantAsync(connection, "falling", start, "appdb", 1, "10 * n", "9 * n", "NULL", ct);
+            /* restarted: planned falls 1000 to 990 and launched falls 500 to 0 at n = 120, stats_reset unchanged (NULL throughout). */
+            await PlantAsync(connection, "falling", start, "restarted", 2, "CASE WHEN n >= 120 THEN 990 ELSE 1000 END", "CASE WHEN n >= 120 THEN 0 ELSE 500 END", "NULL", ct);
+
+            var fact = Assert.Single(await CollectAsync(postgres, "falling", start, end), f => f.Key == PgTargetFactKeys.ParallelWorkerStarvation);
+            Assert.Equal(0.1, fact.Value, precision: 6);
+            Assert.Equal(0.0, PgTargetScorer.ScoreBase(fact));
 
             bodySucceeded = true;
         }

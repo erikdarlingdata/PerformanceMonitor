@@ -72,6 +72,7 @@ public sealed partial class DarlingCollectorRunner
        _rdsPlans/_rdsDeadlocks get: its resume watermark lives in the store, not in this field. */
     private RdsCpuIngestor? _rdsCpu;
     private RdsInstanceEventsIngestor? _rdsEvents;
+    private RdsWaitInsightsIngestor? _rdsWaits;
 
     /* One verifier for the four RDS readers: a server's endpoint verdict and its fresh login are made once per lifetime,
        not once per collector, and ForgetRdsVerdicts clears both when the server's definition changes. */
@@ -147,6 +148,13 @@ public sealed partial class DarlingCollectorRunner
 
     /// <summary>#12056: hands this runner the events ingestor <see cref="PublishedRdsEventsIngestor"/> returns, so a test can run the worker's dispatch over a fake RDS client.</summary>
     internal void UseRdsEventsIngestorForTests(RdsInstanceEventsIngestor ingestor) => Volatile.Write(ref _rdsEvents, ingestor);
+
+    /// <summary>#12055: the Performance Insights waits ingestor, built once and sharing the verifier, the lookups and the roles of the other RDS readers.</summary>
+    internal RdsWaitInsightsIngestor PublishedRdsWaitsIngestor()
+        => LazyInitializer.EnsureInitialized(ref _rdsWaits, () => new RdsWaitInsightsIngestor(_postgres, logger: _logger, verifier: _rdsVerifier, lookups: _rdsLookups, roles: _awsRoles));
+
+    /// <summary>#12055: hands this runner the waits ingestor <see cref="PublishedRdsWaitsIngestor"/> returns, so a test can run the worker's dispatch over a fake Performance Insights client.</summary>
+    internal void UseRdsWaitsIngestorForTests(RdsWaitInsightsIngestor ingestor) => Volatile.Write(ref _rdsWaits, ingestor);
 
     /// <summary>
     /// <paramref name="result"/> with <see cref="PgServerLogTail.ForeignZoneLinesNote"/> merged into its host note
@@ -795,6 +803,28 @@ LIMIT 1";
     }
 
     /// <summary>
+    /// Waits by statement for an Aurora target, from Performance Insights <c>DescribeDimensionKeys</c> (#12055, step 2). The only route: the service's
+    /// <c>pg_stat_activity</c> sampler sees one second in thirty, and Performance Insights samples every second.
+    /// </summary>
+    public async Task<CollectorRunResult> IngestPgWaitInsightsAsync(
+        ServerRuntime server, CancellationToken cancellationToken)
+    {
+        var ingestor = PublishedRdsWaitsIngestor();
+
+        var host = new NpgsqlConnectionStringBuilder(server.ConnectionString).Host ?? string.Empty;
+
+        var started = Stopwatch.GetTimestamp();
+
+        var outcome = await ingestor.IngestAsync(
+            server.ServerId, server.StorageName, host, server.ConnectionString, server.Config.AwsRoleKey, cancellationToken);
+
+        var (sqlMs, storageMs) = RdsRunPhases((long)Stopwatch.GetElapsedTime(started).TotalMilliseconds, outcome.StoreMs);
+
+        return new CollectorRunResult(outcome.Rows, sqlMs, storageMs, CollectorContext.NoMeasurements,
+            RdsIngestNote(outcome, PiWaitsNotReachedNote, PiWaitsEmptyNote));
+    }
+
+    /// <summary>
     /// The control-plane events of an Aurora or RDS PostgreSQL target, read from RDS <c>DescribeEvents</c> (#12056). The only route:
     /// a failover or a restart is not visible from a database connection. Dispatched for every PostgreSQL target, and the collector's
     /// own gate (<see cref="PgInstanceEventsCollector.AppliesTo"/>) keeps a stock server from reaching it.
@@ -948,6 +978,14 @@ LIMIT 1";
     internal const string PiCpuNotReachedNote =
         "this target's host is not an RDS or Aurora endpoint, so Performance Insights was not queried and "
         + "no instance CPU was attempted - " + CollectorHealthClassifier.DidNotLookNoteWords;
+
+    /// <summary>Performance Insights answered and had no new load by statement and wait.</summary>
+    internal const string PiWaitsEmptyNote = "no new Performance Insights waits by statement this cycle";
+
+    /// <summary>Performance Insights was never queried: this host is not an RDS or Aurora endpoint.</summary>
+    internal const string PiWaitsNotReachedNote =
+        "this target's host is not an RDS or Aurora endpoint, so Performance Insights was not queried and "
+        + "no waits by statement were attempted - " + CollectorHealthClassifier.DidNotLookNoteWords;
 
     /// <summary>
     /// The <c>collection_log</c> note for one AWS-API ingest cycle (#3017) — the three-way rendering the

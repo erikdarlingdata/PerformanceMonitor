@@ -47,9 +47,61 @@ public static partial class PgTargetAdvice
             PgTargetFactKeys.CpuBurnCores => ComposeCpuBurnCores(factsByKey),
             PgTargetFactKeys.CpuDecomposition => ComposeCpuDecomposition(factsByKey),
             PgTargetFactKeys.HostDiskLow => ComposeHostDiskLow(factsByKey),
+            PgTargetFactKeys.TlsCertificateExpiry => ComposeTlsCertificateExpiry(factsByKey),
             PgTargetFactKeys.HostMountLow => ComposeHostMountLow(factsByKey),
             _ => null,
         };
+
+    /// <summary>
+    /// Advice for <c>PG_TLS_CERT_EXPIRY</c> (#12189): the days left on the TLS certificate the target presents. When it passes <c>NotAfter</c>
+    /// every client that verifies the certificate fails to connect. The fix is a renewed certificate in the server's ssl_cert_file and a reload,
+    /// which PostgreSQL 10 and later does on SIGHUP without a restart.
+    /// </summary>
+    private static AdviceBlock ComposeTlsCertificateExpiry(IReadOnlyDictionary<string, Fact> facts)
+    {
+        var fact = KnobFact(facts, PgTargetFactKeys.TlsCertificateExpiry);
+
+        const string Fix =
+            "Install a renewed certificate and key where ssl_cert_file and ssl_key_file point, then reload the server: pg_ctl reload, or " +
+            "SELECT pg_reload_conf() from a superuser session. PostgreSQL 10 and later re-reads the ssl files on SIGHUP, so no restart and no dropped " +
+            "connection is needed (a session already open keeps the certificate it started with). If the certificate comes from a CA, renew it there first; " +
+            "if it is self-signed, generate a new one with the same subject and give clients the new file when they pin it.";
+
+        if (fact is null)
+        {
+            return new AdviceBlock(
+                Headline: "The server's TLS certificate is close to expiry or expired",
+                Investigation: "The certificate the server presents to the collector is within the warning window or past its end date. The date was not frozen into this finding: get_pg_server_config carries the newest certificate with the time it was seen.",
+                Remediation: Fix);
+        }
+
+        if ((KnobMeta(fact, PgTargetScorer.TlsCertNotYetValidKey) ?? 0) > 0)
+        {
+            var starts = KnobMeta(fact, PgTargetScorer.TlsCertNotBeforeUnixKey) is { } beforeUnix
+                ? System.DateTimeOffset.FromUnixTimeSeconds((long)beforeUnix).UtcDateTime.ToString("u", System.Globalization.CultureInfo.InvariantCulture)
+                : "a later date";
+            return new AdviceBlock(
+                Headline: $"The server's TLS certificate is not valid yet (it starts {starts})",
+                Investigation: $"The certificate the server presents to the collector has a start date of {starts}, which is still ahead. Every client that verifies the certificate refuses it until then, so those connections fail now, which is why this grades critical whatever the end date says. The usual causes are a server or CA clock that is behind, or a certificate issued with a future start.",
+                Remediation: "Check the clock on the PostgreSQL host and on the certificate authority, and correct it if it is behind. If the clocks are right, issue a certificate whose start date has passed, install it where ssl_cert_file points, and reload the server (pg_ctl reload, or SELECT pg_reload_conf()).");
+        }
+
+        var days = fact.Value;
+        var when = KnobMeta(fact, PgTargetScorer.TlsCertNotAfterUnixKey) is { } unix
+            ? System.DateTimeOffset.FromUnixTimeSeconds((long)unix).UtcDateTime.ToString("u", System.Globalization.CultureInfo.InvariantCulture)
+            : "an unknown date";
+        var span = days <= 0
+            ? $"expired on {when} ({System.Math.Max(0, (int)System.Math.Floor(-days))} day(s) ago)"
+            : $"expires on {when}, in {System.Math.Max(0, (int)System.Math.Ceiling(days))} day(s)";
+        var bars = $"The grade is a warning at {PgTargetScorer.TlsCertWarnDays:0} days or fewer and critical at {PgTargetScorer.TlsCertCriticalDays:0} or fewer and once expired, the bars Darling's own listener certificate uses (chosen, not measured, threshold_lineage = 0).";
+
+        return new AdviceBlock(
+            Headline: days <= 0
+                ? $"The server's TLS certificate has expired ({when})"
+                : $"The server's TLS certificate expires in {System.Math.Max(0, (int)System.Math.Ceiling(days))} day(s) ({when})",
+            Investigation: $"The certificate the server presents to the collector {span}. Past that date every client that verifies the certificate fails to connect. {bars}",
+            Remediation: Fix);
+    }
 
     /// <summary>
     /// Advice for <c>PG_HOST_DISK_LOW</c> (#12100): free space on the mount that holds the data directory, read through system_stats. Names the

@@ -62,6 +62,92 @@ public sealed class PostgresTargetProvider : ITargetProvider
         }
     }
 
+    /// <summary>The read that says whether a session is encrypted (#12189): this backend's own row of <c>pg_stat_ssl</c>.</summary>
+    internal const string TlsInUseSql =
+        "SELECT ssl FROM pg_catalog.pg_stat_ssl WHERE pid OPERATOR(pg_catalog.=) pg_catalog.pg_backend_pid()";
+
+    /// <summary>
+    /// #12189: after a new physical connection, forgets the certificate recorded for <paramref name="settings"/>'s host and port when the session
+    /// is not encrypted, so a server that turned TLS off stops showing the certificate it used to. A failed read changes nothing and never fails the
+    /// open: the read is an observation, and a server that speaks the protocol without <c>pg_stat_ssl</c> must still be monitored.
+    /// </summary>
+    internal static void NoteTls(NpgsqlConnection connection, NpgsqlConnectionStringBuilder settings)
+    {
+        try
+        {
+            using var command = new NpgsqlCommand(PgOwnStatement.Mark(TlsInUseSql), connection);
+            ApplyTlsObservation(command.ExecuteScalar(), settings);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            System.Diagnostics.Debug.WriteLine($"pg_stat_ssl was not read for {settings.Host}:{settings.Port} (#12189): {ex.Message}");
+        }
+    }
+
+    /// <summary>The async twin of <see cref="NoteTls"/>.</summary>
+    internal static async System.Threading.Tasks.Task NoteTlsAsync(
+        NpgsqlConnection connection, NpgsqlConnectionStringBuilder settings, System.Threading.CancellationToken cancellationToken)
+    {
+        try
+        {
+            await using var command = new NpgsqlCommand(PgOwnStatement.Mark(TlsInUseSql), connection);
+            ApplyTlsObservation(await command.ExecuteScalarAsync(cancellationToken), settings);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            System.Diagnostics.Debug.WriteLine($"pg_stat_ssl was not read for {settings.Host}:{settings.Port} (#12189): {ex.Message}");
+        }
+    }
+
+    /// <summary>How old the recorded certificate's seen time must be before a collection tick asks its session whether it is still encrypted (#12189).</summary>
+    internal static readonly TimeSpan TlsConfirmInterval = TimeSpan.FromHours(1);
+
+    /// <summary>
+    /// #12189: a collection tick that opened <paramref name="connection"/> from the pool says here whether its session is still encrypted. A pooled
+    /// physical connection handshakes once, so the validation callback alone leaves a continuously monitored server's certificate last seen at that one
+    /// handshake, and its expiry warning would stop after the stale window. When a certificate is recorded for the connection's host and port and its seen
+    /// time is older than <see cref="TlsConfirmInterval"/>, this reads <see cref="TlsInUseSql"/> on the connection and an encrypted answer moves the
+    /// seen time (<see cref="PostgresServerCertificateObserver.ConfirmStillPresented"/>). Any other tick sends nothing, so the read costs one
+    /// statement per server per interval. An unencrypted session changes nothing: <see cref="NoteTls"/> has already forgotten the certificate when the
+    /// physical connection opened without TLS. A failed read changes nothing and never fails the open.
+    /// </summary>
+    internal static async System.Threading.Tasks.Task ConfirmTlsStillInUseAsync(DbConnection connection, System.Threading.CancellationToken cancellationToken)
+    {
+        if (connection is not NpgsqlConnection npgsql
+            || PostgresServerCertificateObserver.Get(npgsql.Host, npgsql.Port) is not { } held
+            || DateTime.UtcNow - held.SeenUtc < TlsConfirmInterval)
+        {
+            return;
+        }
+
+        try
+        {
+            await using var command = new NpgsqlCommand(PgOwnStatement.Mark(TlsInUseSql), npgsql);
+            ApplyTlsConfirmation(await command.ExecuteScalarAsync(cancellationToken), npgsql.Host, npgsql.Port);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            System.Diagnostics.Debug.WriteLine($"pg_stat_ssl was not read for {npgsql.Host}:{npgsql.Port} (#12189): {ex.Message}");
+        }
+    }
+
+    /// <summary>What <see cref="ConfirmTlsStillInUseAsync"/> does with the answer of <see cref="TlsInUseSql"/>: an encrypted session moves the seen time.</summary>
+    internal static void ApplyTlsConfirmation(object? ssl, string? host, int port)
+    {
+        if (ssl is true)
+        {
+            PostgresServerCertificateObserver.ConfirmStillPresented(host, port, DateTime.UtcNow);
+        }
+    }
+
+    private static void ApplyTlsObservation(object? ssl, NpgsqlConnectionStringBuilder settings)
+    {
+        if (ssl is false)
+        {
+            PostgresServerCertificateObserver.NotePlaintext(settings.Host, settings.Port);
+        }
+    }
+
     private static NpgsqlDataSource BuildDataSource(string connectionString)
     {
         var builder = PostgresTlsChainPolicy.CreateDataSourceBuilder(connectionString);
@@ -72,22 +158,42 @@ public sealed class PostgresTargetProvider : ITargetProvider
            so cast it to text in the SQL. */
         builder.ConfigureTypeLoading(typeLoading => typeLoading.EnableTypeLoading(false));
         var settings = builder.ConnectionStringBuilder;
-        if (MonitoredServerConnection.CarriesPin(settings.Options))
+        var pinned = MonitoredServerConnection.CarriesPin(settings.Options);
+        /* #12189: a server that stopped offering TLS under SSL Mode Prefer or Allow still shows the certificate it used to unless each new
+           physical connection says whether it ended up encrypted. Require and the verifying modes cannot open without TLS. */
+        var notesTls = settings.SslMode is SslMode.Prefer or SslMode.Allow;
+        if (pinned || notesTls)
         {
             var label = $"{settings.Host}/{settings.Database}";
             builder.UsePhysicalConnectionInitializer(
                 connection =>
                 {
-                    using var command = new NpgsqlCommand(PgOwnStatement.Mark(SearchPathSql), connection);
-                    DarlingServerConnector.EnsureSearchPathPinned(command.ExecuteScalar() as string, label);
+                    if (pinned)
+                    {
+                        using var command = new NpgsqlCommand(PgOwnStatement.Mark(SearchPathSql), connection);
+                        DarlingServerConnector.EnsureSearchPathPinned(command.ExecuteScalar() as string, label);
+                    }
+
+                    if (notesTls)
+                    {
+                        NoteTls(connection, settings);
+                    }
                 },
                 async connection =>
                 {
-                    await using var command = new NpgsqlCommand(PgOwnStatement.Mark(SearchPathSql), connection);
-                    /* The initializer runs inside the open and has no token of its own: it runs under the token of the open that is running it, so
-                       the connect budget of PostgresConnectionOpen ends it (CancellationToken.None for an open made any other way). */
-                    DarlingServerConnector.EnsureSearchPathPinned(
-                        await command.ExecuteScalarAsync(PostgresConnectionOpen.CurrentOpenToken) as string, label);
+                    if (pinned)
+                    {
+                        await using var command = new NpgsqlCommand(PgOwnStatement.Mark(SearchPathSql), connection);
+                        /* The initializer runs inside the open and has no token of its own: it runs under the token of the open that is running it, so
+                           the connect budget of PostgresConnectionOpen ends it (CancellationToken.None for an open made any other way). */
+                        DarlingServerConnector.EnsureSearchPathPinned(
+                            await command.ExecuteScalarAsync(PostgresConnectionOpen.CurrentOpenToken) as string, label);
+                    }
+
+                    if (notesTls)
+                    {
+                        await NoteTlsAsync(connection, settings, PostgresConnectionOpen.CurrentOpenToken);
+                    }
                 });
         }
 

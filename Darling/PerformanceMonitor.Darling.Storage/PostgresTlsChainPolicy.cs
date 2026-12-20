@@ -6,6 +6,7 @@
  * Licensed under the MIT License. See LICENSE file in the project root for full license information.
  */
 
+using System;
 using System.Net.Security;
 using System.Security.Cryptography.X509Certificates;
 using Npgsql;
@@ -82,7 +83,8 @@ public static class PostgresTlsChainPolicy
     public static NpgsqlConnection CreateConnection(string connectionString)
     {
         var connection = new NpgsqlConnection(connectionString);
-        connection.SslClientAuthenticationOptionsCallback = ApplyChainPolicy;
+        var settings = new NpgsqlConnectionStringBuilder(connectionString);
+        connection.SslClientAuthenticationOptionsCallback = options => ApplyChainPolicy(options, settings);
         return connection;
     }
 
@@ -98,7 +100,8 @@ public static class PostgresTlsChainPolicy
     public static NpgsqlDataSourceBuilder CreateDataSourceBuilder(string connectionString)
     {
         var builder = new NpgsqlDataSourceBuilder(connectionString);
-        builder.UseSslClientAuthenticationOptionsCallback(ApplyChainPolicy);
+        /* The builder's own settings object, read at the handshake, so an edit made after this call reaches the observer's key and its root certificate check (#12189). */
+        builder.UseSslClientAuthenticationOptionsCallback(options => ApplyChainPolicy(options, builder.ConnectionStringBuilder));
         return builder;
     }
 
@@ -110,7 +113,7 @@ public static class PostgresTlsChainPolicy
     /// <paramref name="options"/> as Npgsql built it. A new policy per handshake, because SslStream adds the server's
     /// certificates to the policy it is handed and disposes them after the validation.
     /// </summary>
-    internal static void ApplyChainPolicy(SslClientAuthenticationOptions options)
+    internal static void ApplyChainPolicy(SslClientAuthenticationOptions options, NpgsqlConnectionStringBuilder? settings = null)
     {
         var validation = options.RemoteCertificateValidationCallback;
         if (validation is null)
@@ -125,6 +128,31 @@ public static class PostgresTlsChainPolicy
                 DisableCertificateDownloads = true,
                 RevocationMode = X509RevocationMode.NoCheck,
             };
+
+            /* #12189: the server certificate the handshake received, kept for the expiry warning. Only here, because Npgsql throws when a
+               verifying mode's validation callback is replaced (NpgsqlConnector.cs, v11.0.0, 1190-1196), and when any mode has a Root
+               Certificate set and the callback is replaced (1197-1198). The wrapper records and then returns the callback's own verdict, so the
+               handshake ends as it would without it, with the chain good, bad or missing. */
+            if (settings is not null && string.IsNullOrEmpty(settings.RootCertificate))
+            {
+                var inner = validation;
+                options.RemoteCertificateValidationCallback = (sender, certificate, chain, errors) =>
+                {
+                    /* The capture is best effort and the verdict is the callback's own: a certificate that cannot be copied or read (one SslStream
+                       already disposed, a handle that will not parse) must not turn an accepted Prefer or Require handshake into a failed one. */
+                    try
+                    {
+                        PostgresServerCertificateObserver.Record(settings.Host, settings.Port, certificate);
+                    }
+                    catch (System.Exception ex) when (ex is not System.OperationCanceledException)
+                    {
+                        System.Diagnostics.Debug.WriteLine($"TLS certificate capture failed and was skipped (#12189): {ex.GetType().Name}: {ex.Message}");
+                    }
+
+                    return inner(sender, certificate, chain, errors);
+                };
+            }
+
             return;
         }
 
@@ -303,5 +331,113 @@ public static class PostgresTlsChainPolicy
         {
             return false;
         }
+    }
+}
+
+/// <summary>
+/// #12189: the leaf certificate a monitored PostgreSQL server presented at the newest TLS handshake this process made to it, keyed by host and
+/// port. <see cref="PostgresTlsChainPolicy"/> records it from the validation callback of a handshake that accepts every chain (SSL Mode Prefer
+/// and Require), so it is kept when chain validation would fail and the open still goes on. A verifying mode (VerifyCA, VerifyFull) or a Root
+/// Certificate is not recorded here: Npgsql refuses a replaced validation callback there and gives the handshake's certificate to nothing else, so the
+/// service probes those servers once a day instead.
+/// </summary>
+#if PM_EXPORTER_LINKED_POLICY
+internal static class PostgresServerCertificateObserver
+#else
+public static class PostgresServerCertificateObserver
+#endif
+{
+    /// <summary>What was read from the certificate. The times are UTC.</summary>
+    public sealed record Snapshot(
+        DateTime NotBeforeUtc, DateTime NotAfterUtc, string Subject, string Issuer, string Thumbprint, DateTime SeenUtc);
+
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, Snapshot> Seen = new(System.StringComparer.OrdinalIgnoreCase);
+
+    /* Servers whose newest connection this process opened without TLS (SSL Mode Prefer or Allow, and the server did not offer it). Set by NotePlaintext, cleared by Record. */
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, System.DateTime> Plain = new(System.StringComparer.OrdinalIgnoreCase);
+
+    private static string Key(string? host, int port) => $"{host}:{port}";
+
+    internal static void Record(string? host, int port, X509Certificate? certificate)
+    {
+        if (Read(certificate) is not { } snapshot)
+        {
+            return;
+        }
+
+        var key = Key(host, port);
+        Seen[key] = snapshot;
+        Plain.TryRemove(key, out _);
+    }
+
+    /// <summary>
+    /// What <paramref name="certificate"/> says, or null for none. The callback's certificate is SslStream's own object: this reads it and keeps nothing
+    /// of it but text and dates. Public for the once-a-day probe of a server whose handshake the connection does not expose (#12189).
+    /// </summary>
+    public static Snapshot? Read(X509Certificate? certificate)
+    {
+        if (certificate is null)
+        {
+            return null;
+        }
+
+        var leaf = certificate as X509Certificate2;
+        var copy = leaf is null ? new X509Certificate2(certificate) : null;
+        try
+        {
+            var read = leaf ?? copy!;
+            return new Snapshot(
+                read.NotBefore.ToUniversalTime(), read.NotAfter.ToUniversalTime(), read.Subject, read.Issuer, read.Thumbprint, System.DateTime.UtcNow);
+        }
+        finally
+        {
+            copy?.Dispose();
+        }
+    }
+
+    /// <summary>
+    /// A connection to <paramref name="host"/> and <paramref name="port"/> opened without TLS: forgets the certificate recorded for it, so a server that
+    /// stopped offering TLS stops showing the certificate it used to (#12189).
+    /// </summary>
+    public static void NotePlaintext(string? host, int port)
+    {
+        var key = Key(host, port);
+        Seen.TryRemove(key, out _);
+        Plain[key] = System.DateTime.UtcNow;
+    }
+
+    /// <summary>
+    /// A collection tick found its (possibly pooled) session to <paramref name="host"/> and <paramref name="port"/> still encrypted, so the certificate recorded
+    /// for it is still the one the server serves: moves that snapshot's seen time to <paramref name="nowUtc"/> and changes nothing else (#12189). A pooled
+    /// physical connection handshakes once and lives on, so the validation callback alone would leave the seen time at that one handshake and a healthy
+    /// server would read as stale after the stale window. Nothing is recorded when none is held (a verifying mode, or no handshake yet), and a certificate
+    /// recorded by a newer handshake in between is left as it is.
+    /// </summary>
+    public static void ConfirmStillPresented(string? host, int port, System.DateTime nowUtc)
+    {
+        var key = Key(host, port);
+        while (Seen.TryGetValue(key, out var current) && nowUtc > current.SeenUtc)
+        {
+            if (Seen.TryUpdate(key, current with { SeenUtc = nowUtc }, current))
+            {
+                return;
+            }
+        }
+    }
+
+    /// <summary>Whether the newest connection this process opened to <paramref name="host"/> and <paramref name="port"/> used no TLS.</summary>
+    public static bool WasPlaintext(string? host, int port) => Plain.ContainsKey(Key(host, port));
+
+    /// <summary>The newest certificate recorded for <paramref name="host"/> and <paramref name="port"/>, or null when this process has seen none.</summary>
+    public static Snapshot? Get(string? host, int port) => Seen.TryGetValue(Key(host, port), out var snapshot) ? snapshot : null;
+
+    /// <summary>Records <paramref name="snapshot"/> as if a handshake had seen it (a test seam, so a snapshot can be older than the test).</summary>
+    internal static void Plant(string? host, int port, Snapshot snapshot) => Seen[Key(host, port)] = snapshot;
+
+    /// <summary>Forgets every recorded certificate (a test seam).</summary>
+    internal static void Clear()
+    {
+        Seen.Clear();
+        Plain.Clear();
     }
 }

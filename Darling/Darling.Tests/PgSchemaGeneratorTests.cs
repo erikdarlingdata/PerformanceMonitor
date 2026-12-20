@@ -80,7 +80,8 @@ public sealed class PgSchemaGeneratorTests
         /* 94 since #12132: pg_autovacuum_workers (V379), also a plain table, so the hypertable count is unchanged. */
         /* 95 since #12137: pg_index_gaps (V380), also a plain table, so the hypertable count is unchanged. */
         /* 96 since #12136: pg_slru_stats (V383), also a plain table, so the hypertable count is unchanged. */
-        Assert.Equal(96, CollectorCatalog.All.Count);
+        /* 97 since #12055: pg_wait_insights (V384), also a plain table, so the hypertable count is unchanged. */
+        Assert.Equal(97, CollectorCatalog.All.Count);
 
         /* Uniqueness is asserted AGAINST THE COUNT rather than against a second literal. The literals here
            had drifted to 45 while the real figure tracked the count, so the test that exists to catch a
@@ -737,6 +738,7 @@ public sealed class PgSchemaGeneratorTests
             (379, PgAutovacuumWorkersCollector.Instance),
             (380, PgIndexGapsCollector.Instance),
             (383, PgSlruStatsCollector.Instance),
+            (384, PgWaitInsightsCollector.Instance),
         };
 
         /* Every PostgreSQL collector must appear above. One added without a rung listed here would

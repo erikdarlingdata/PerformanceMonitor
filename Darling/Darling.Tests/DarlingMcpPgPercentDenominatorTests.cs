@@ -352,9 +352,9 @@ public sealed class DarlingMcpPgPercentDenominatorTests
         DarlingPgDatabaseReader.PgDatabaseCounterRow Counters(string? name, long tupReturned) =>
             new(name, null, null, tupReturned, null, null, null, null, null, null, null, null, null, null, null);
 
-        var page = DatabasePage(Row(DarlingMcpPgDatabaseTools.SharedRelationsLabel), Row(null));
+        var page = DatabasePage(Row(DarlingPgDatabaseReader.SharedRelationsLabel), Row(null));
         var root = Parse(DarlingMcpPgDatabaseTools.BuildDatabaseStatsJson("srv", 24, page, limit: 5,
-            counters: [Counters(DarlingMcpPgDatabaseTools.SharedRelationsLabel, 11), Counters(null, 22)]));
+            counters: [Counters(DarlingPgDatabaseReader.SharedRelationsLabel, 11), Counters(null, 22)]));
 
         var databases = root.GetProperty("databases");
         Assert.False(databases[0].GetProperty("is_shared_relations").GetBoolean());
