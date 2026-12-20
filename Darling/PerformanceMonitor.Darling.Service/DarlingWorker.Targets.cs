@@ -1341,6 +1341,8 @@ public sealed partial class DarlingWorker
             /* #5735: the slots this server lost since its last row, written as one row by the body that noticed (at most one in
                DarlingCycleSkip.RowMinInterval), then this body's own length is kept for the next one's cause. */
             await FlushCycleSkipAsync(server, runtime, priorCauses, cancellationToken);
+            /* #12189: the TLS certificate this PostgreSQL target presented at the handshakes made so far, for its expiry warning. */
+            await RecordServerCertificateAsync(runtime, cancellationToken);
             server.LastBodyMs = (long)Stopwatch.GetElapsedTime(bodyStarted).TotalMilliseconds;
             server.LastBodySlowestName = bodySlowestName;
             server.LastBodySlowestMs = bodySlowestMs;

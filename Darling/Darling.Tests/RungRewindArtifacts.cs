@@ -1284,6 +1284,9 @@ ALTER TABLE collect.pg_statement_text DROP COLUMN IF EXISTS statement_fingerprin
         // V386 (#12134): the parallel worker counters on the database stats. No probe sentinel (a rung after V385 adds none). The rewind drops both columns, so a re-run of V386 adds them again, empty. Safe on a store that never had them.
         new(386, null,
             @"ALTER TABLE collect.pg_database_stats DROP COLUMN IF EXISTS parallel_workers_to_launch, DROP COLUMN IF EXISTS parallel_workers_launched;"),
+        // V387 (#12189): the monitored server's TLS certificate table, no probe sentinel (a rung after V385 adds none). The rewind drops it, so a re-run of V387 creates it again, empty.
+        new(387, null,
+            @"DROP TABLE IF EXISTS config.pg_server_certificate;"),
     ];
 
     /// <summary>
