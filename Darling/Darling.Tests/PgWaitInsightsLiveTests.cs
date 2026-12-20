@@ -167,6 +167,11 @@ public sealed class PgWaitInsightsLiveTests
             Assert.True(json.GetProperty("truncated").GetBoolean());
             Assert.Equal(2, json.GetProperty("waits").GetArrayLength());
             Assert.Equal("S-2", json.GetProperty("waits")[0].GetProperty("statement_id").GetString());
+
+            /* The tool itself picks the source: with rows in the window it answers from Performance Insights and never reads the sampler. */
+            var viaTool = JsonDocument.Parse(await DarlingMcpPgWaitSamplingTools.GetPgWaitSampling(postgres, ServerName, hours_back: 24, limit: 2, cancellationToken: ct)).RootElement;
+            Assert.Equal("performance_insights", viaTool.GetProperty("source").GetString());
+            Assert.Equal("S-2", viaTool.GetProperty("waits")[0].GetProperty("statement_id").GetString());
         });
     }
 
