@@ -389,7 +389,7 @@ public sealed class McpPayloadContractCensusTests
         @"\b(?:DarlingServerResolver|ServerResolver)\.(?:ResolveOrError\w*|ResolveWithFingerprintNameAsync|LoadEnabledOrFaultAsync)\("
         + @"|\bResolveMuteScope\("
         + @"|\bMcpHelpers\.(?:ValidateWindow|ValidateUncappedWindow|ValidateHoursBack|ValidateBaselineWindow|ValidateDaysBack|ValidateTop|ValidateQueryId|ResolveAsOf|ParseSummaryDate|ValidateChoice|ValidateMinMs|Refusal)\("
-        + @"|\bDarlingReadWindow\.(?:Validate|ValidateUncapped|ValidateHoursBack|ValidateDaysBack)\(" // #5814: McpHelpers' checks plus the window note
+        + @"|\bDarlingReadWindow\.(?:Validate|ValidateUncapped|ValidateHoursBack|ValidateDaysBack|ValidateRange)\(" // #5814: McpHelpers' checks plus the window note
         + @"|\bDarlingFleetSweepEndpoints\.ValidateWatchState\("
         + @"|\bTrendBuckets\.(?:Resolve|ValidateWidth|RequireWholeHours)\("
         + @"|\bHotspotPayloads\.(?:ValidateFindHotspotsArgs|ValidateAnalyzeWindowArgs)\("
