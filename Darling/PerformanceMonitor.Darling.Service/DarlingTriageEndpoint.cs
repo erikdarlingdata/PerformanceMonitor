@@ -445,7 +445,6 @@ internal static class DarlingTriageEndpoint
             ["PostgreSQL Replication Lag"] = new[]
             {
                 S("Replication stats", "get_pg_replication_stats", ("hours", "24"), ("limit", "25")),
-                S("Standby stats", "get_pg_standby_stats", ("hours", "24")),
             },
             ["PostgreSQL Idle In Transaction"] = new[]
             {
