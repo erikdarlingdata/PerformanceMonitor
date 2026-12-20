@@ -14,8 +14,8 @@ namespace PerformanceMonitor.Ui;
 
 /// <summary>
 /// Attached behavior that fixes DataGrid clipboard copy when column headers
-/// use StackPanel (e.g. filter button + text). Without this, copied headers
-/// show "System.Windows.Controls.StackPanel" instead of the column name.
+/// are elements: a panel (e.g. filter button + text in a StackPanel or DockPanel) or a TextBlock. Without this, copied headers
+/// show "System.Windows.Controls.StackPanel" or "System.Windows.Controls.TextBlock" instead of the column name.
 /// </summary>
 public static class DataGridClipboardBehavior
 {
@@ -38,18 +38,22 @@ public static class DataGridClipboardBehavior
     }
 
     /// <summary>
-    /// Extracts the display text from a DataGrid column header.
-    /// Handles StackPanel headers (filter button + TextBlock) by returning the TextBlock text.
+    /// Extracts the display text from a DataGrid column header: the text of a TextBlock or panel
+    /// header (see <see cref="ElementHeaderText"/>), else the header's ToString.
     /// </summary>
-    public static string GetHeaderText(DataGridColumn column)
+    public static string GetHeaderText(DataGridColumn column) =>
+        ElementHeaderText(column.Header) ?? column.Header?.ToString() ?? "";
+
+    /// <summary>
+    /// A TextBlock header's own text, or the first TextBlock of a panel header (StackPanel, DockPanel); null for any other header.
+    /// Both header readers use it so they cannot drift apart (#12259).
+    /// </summary>
+    private static string? ElementHeaderText(object? header) => header switch
     {
-        if (column.Header is StackPanel sp)
-        {
-            var tb = sp.Children.OfType<TextBlock>().FirstOrDefault();
-            if (tb != null) return tb.Text;
-        }
-        return column.Header?.ToString() ?? "";
-    }
+        TextBlock textBlock => textBlock.Text,
+        Panel panel => panel.Children.OfType<TextBlock>().FirstOrDefault()?.Text,
+        _ => null,
+    };
 
     /// <summary>
     /// Event handler that can be wired directly to DataGrid.CopyingRowClipboardContent. It fixes the header
@@ -76,13 +80,9 @@ public static class DataGridClipboardBehavior
                 continue;
             }
 
-            if (cell.Column?.Header is StackPanel sp)
+            if (ElementHeaderText(cell.Column?.Header) is { } headerText)
             {
-                var tb = sp.Children.OfType<TextBlock>().FirstOrDefault();
-                if (tb != null)
-                {
-                    e.ClipboardRowContent[i] = new DataGridClipboardCellContent(cell.Item, cell.Column, tb.Text);
-                }
+                e.ClipboardRowContent[i] = new DataGridClipboardCellContent(cell.Item, cell.Column, headerText);
             }
         }
     }
