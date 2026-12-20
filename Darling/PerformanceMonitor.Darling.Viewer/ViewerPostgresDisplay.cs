@@ -911,7 +911,9 @@ internal static class PgDisplay
         {
             return waits.Status switch
             {
-                "no_samples" => "No samples",
+                /* "ok" with no events or a total of 0 cannot come out of StatementWaitsRead.For (it drops zero-sample events, #12055), and if it ever did it is
+                   still a statement with nothing sampled, never the dash that means the read was not made. */
+                "no_samples" or "ok" => "No samples",
                 "sampler_off" => "Sampler off",
                 "unreadable" => "Unreadable",
                 _ => NotApplicableText,

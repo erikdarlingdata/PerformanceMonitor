@@ -722,12 +722,13 @@ public partial class ViewerServerTab
            sentence instead. Skipped rather than run-and-discarded: the answer is decided by the collectors'
            own gate and cannot change between now and the query returning. */
         var statementsGatedOff = PgCollectorIsGatedOff("pg_statement_stats");
-        var statementsTask = statementsGatedOff
-            ? Task.FromResult(new List<DarlingPgStatementReader.PgStatementRow>())
-            : Timed(timer, "PostgreSQL top queries read", _dataService.GetPgTopQueriesAsync(_server.ServerId, startUtc, endUtc));
-
         /* #12050: the "By statement" grid. Read only while the box is ticked, so the default view runs the reads it always did. */
         var byStatement = PgTopByStatementCheckBox.IsChecked == true;
+        /* #12201: the Top Waits read feeds the per-query grid, which the ticked box hides, so it runs only while that grid is shown. */
+        var statementsTask = statementsGatedOff
+            ? Task.FromResult(new List<DarlingPgStatementReader.PgStatementRow>())
+            : Timed(timer, "PostgreSQL top queries read", _dataService.GetPgTopQueriesAsync(_server.ServerId, startUtc, endUtc, withWaits: !byStatement));
+
         var fingerprintsTask = byStatement && !statementsGatedOff
             ? Timed(timer, "PostgreSQL top statements by fingerprint read", _dataService.GetPgTopFingerprintsAsync(_server.ServerId, startUtc, endUtc, PgGridRowLimit))
             : Task.FromResult(new DarlingPgStatementReader.PgFingerprintGroupPage(new List<DarlingPgStatementReader.PgFingerprintGroupRow>(), 0, 0));

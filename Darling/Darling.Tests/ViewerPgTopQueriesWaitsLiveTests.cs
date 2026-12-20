@@ -7,6 +7,7 @@
  */
 
 using System;
+using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
 using System.Threading;
@@ -124,6 +125,102 @@ public sealed class ViewerPgTopQueriesWaitsLiveTests
             Assert.Equal("sampler_off", row.TopWaits!.Status);
             Assert.Empty(row.TopWaits.Top);
             Assert.Equal("Sampler off", PgDisplay.Statement(row).TopWaits);
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(cs!, bodySucceeded, async (cleanup, cleanupCt) => await DeleteRowsAsync(cleanup, cleanupCt));
+        }
+    }
+
+    /// <summary>
+    /// #12201: the waits read is an addition to the statement list. When it throws (here a lock on the sampler's table outlasts the connection's lock timeout), every row
+    /// still loads and its cell reads Unreadable, never a blank or a dash.
+    /// </summary>
+    [Fact]
+    public async Task WhenTheWaitsReadThrows_EveryRowStillLoadsAndReadsUnreadable()
+    {
+        var cs = ConnectionString;
+        Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to a Postgres connection string to run the live Viewer waits test.");
+
+        var ct = TestContext.Current.CancellationToken;
+        using var connection = new NpgsqlConnection(cs);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        await DeleteRowsAsync(connection, ct);
+
+        var bodySucceeded = false;
+        try
+        {
+            await RegisterAsync(connection, SampledServerId, SampledServerName, ct);
+            var t0 = LiveClock.NowNotAfterReal().AddMinutes(-30);
+            var t2 = t0.AddMinutes(10);
+            foreach (var id in new[] { LockedQueryId, UnsampledQueryId })
+            {
+                await SeedStatementAsync(connection, ct, SampledServerId, SampledServerName, t0, id, deltaCalls: 0, deltaMs: 0);
+                await SeedStatementAsync(connection, ct, SampledServerId, SampledServerName, t2, id, deltaCalls: 10, deltaMs: 1_000);
+            }
+
+            await SeedWaitAsync(connection, ct, SampledServerId, SampledServerName, t0, "Lock", "relation", LockedQueryId, 0);
+            await SeedWaitAsync(connection, ct, SampledServerId, SampledServerName, t2, "Lock", "relation", LockedQueryId, 80);
+
+            /* The statement read never touches the sampler's table, so a lock another session holds on it stops only the waits read, and the connection's lock timeout turns the wait into an error. */
+            var viewerConnection = new NpgsqlConnectionStringBuilder(cs) { Options = "-c lock_timeout=500" }.ToString();
+            List<DarlingPgStatementReader.PgStatementRow> rows;
+            await using (var holder = new NpgsqlConnection(cs))
+            {
+                await holder.OpenAsync(ct);
+                await using var transaction = await holder.BeginTransactionAsync(ct);
+                await DarlingMcpTestData.ExecAsync(holder, ct, "LOCK TABLE pg_wait_sampling IN ACCESS EXCLUSIVE MODE");
+
+                await using var viewer = new ViewerDataService(viewerConnection);
+                rows = await viewer.GetPgTopQueriesAsync(SampledServerId, t0.AddMinutes(-5), t2.AddMinutes(5), ct);
+                await transaction.RollbackAsync(ct);
+            }
+
+            Assert.Equal(new[] { LockedQueryId, UnsampledQueryId }.Order().ToArray(), rows.Select(r => r.QueryId).Order().ToArray());
+            Assert.All(rows, r =>
+            {
+                Assert.Equal("unreadable", r.TopWaits!.Status);
+                Assert.Equal("Unreadable", PgDisplay.Statement(r).TopWaits);
+            });
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(cs!, bodySucceeded, async (cleanup, cleanupCt) => await DeleteRowsAsync(cleanup, cleanupCt));
+        }
+    }
+
+    /// <summary>#12201: a caller whose grid is hidden (the "By statement" view) asks for no waits: the rows load with no waits read, and the cell is the dash that means the read was not made.</summary>
+    [Fact]
+    public async Task WhenTheCallerAsksForNoWaits_TheRowsLoadWithNoWaitsRead()
+    {
+        var cs = ConnectionString;
+        Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to a Postgres connection string to run the live Viewer waits test.");
+
+        var ct = TestContext.Current.CancellationToken;
+        using var connection = new NpgsqlConnection(cs);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        await DeleteRowsAsync(connection, ct);
+
+        var bodySucceeded = false;
+        try
+        {
+            await RegisterAsync(connection, SampledServerId, SampledServerName, ct);
+            var t0 = LiveClock.NowNotAfterReal().AddMinutes(-30);
+            var t2 = t0.AddMinutes(10);
+            await SeedStatementAsync(connection, ct, SampledServerId, SampledServerName, t0, LockedQueryId, deltaCalls: 0, deltaMs: 0);
+            await SeedStatementAsync(connection, ct, SampledServerId, SampledServerName, t2, LockedQueryId, deltaCalls: 10, deltaMs: 1_000);
+            await SeedWaitAsync(connection, ct, SampledServerId, SampledServerName, t0, "Lock", "relation", LockedQueryId, 0);
+            await SeedWaitAsync(connection, ct, SampledServerId, SampledServerName, t2, "Lock", "relation", LockedQueryId, 80);
+
+            await using var viewer = new ViewerDataService(cs!);
+            var row = Assert.Single(await viewer.GetPgTopQueriesAsync(SampledServerId, t0.AddMinutes(-5), t2.AddMinutes(5), ct, withWaits: false));
+
+            Assert.Null(row.TopWaits);
+            Assert.Equal(PgDisplay.NotApplicableText, PgDisplay.Statement(row).TopWaits);
             bodySucceeded = true;
         }
         finally
