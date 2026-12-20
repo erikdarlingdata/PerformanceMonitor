@@ -214,7 +214,7 @@ differenced AS (
     )
 ),
 /* #12244: the flag WalBytesWindowSql reads. The probe is server-wide, not limited to this queryid: it ends at the first row with a WAL figure above zero,
-   and on a server with none (NULL wal_bytes, not a zero) it reads the server's statement rows of the window. */
+   and on a server with none (stored zeros, read as NULL) it reads the server's statement rows of the window. */
 wal_signal AS (
     SELECT EXISTS (SELECT 1
                    FROM pg_statement_stats
