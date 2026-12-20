@@ -21,11 +21,11 @@ using Xunit;
 namespace Darling.Tests;
 
 /// <summary>
-/// #12233: the sampled-wait readers difference a series against its newest row at or before the window's start, so they answer the same from a
-/// history the collector writes only when a series' tally moved (plus its whole tally once an hour and one row on a capture where nothing moved)
-/// as from the history that holds every series at every capture. Each test seeds a dense history of captures five minutes apart, derives the sparse
-/// history from it by the collector's rule, and reads both. Each test boots its own database through ScratchPostgres. Gated on
-/// <c>DARLING_TEST_PG</c>.
+/// #12233: the sampled-wait readers difference a series against the value it held at the window's first capture (its newest row at or before that
+/// capture, within the lookback), so they answer the same from a history the collector writes only when a series' tally moved (plus its whole tally
+/// once an hour and one row on a capture where nothing moved) as from the history that holds every series at every capture. Each test seeds a dense
+/// history of captures five minutes apart, derives the sparse history from it by the collector's rule, reads both, and compares them with the answer
+/// computed from the dense rows alone. Each test boots its own database through ScratchPostgres. Gated on <c>DARLING_TEST_PG</c>.
 /// </summary>
 /* #1776 own-store: every test here boots its own database through ScratchPostgres and works entirely inside it, so it is
    left out of [Collection("live-postgres")] deliberately. */
@@ -54,6 +54,11 @@ public sealed class PgWaitSamplingSparseRowsLiveTests
     private static readonly int[] MainSeries = [1, 2, 3, 4, 5, 6, 7, 8, 9];
     private static readonly int[] QuietSeries = [2, 6];
     private static readonly int[] RestartSeries = [11, 12, 13, 14, 15];
+
+    /// <summary>The starts the main history is read from: on <see cref="StartCapture"/>, and two minutes after it (between two captures).</summary>
+    private static readonly DateTime[] MainStarts = [At(StartCapture), At(StartCapture).AddMinutes(2)];
+
+    private static readonly long[] MainQueryIds = [1, 2, 3, 4, 5, 6, 7, 8, 9];
 
     private static long _nextId = 1_000_000_000;
 
@@ -259,24 +264,107 @@ WHERE k.keep OR k.collection_id IN (SELECT collection_id FROM beat)", connection
         Assert.True(sparse > 0 && sparse * 2 < dense, $"the sparse history holds {sparse} rows against {dense} dense rows");
     }
 
-    /// <summary>The window read as one line per series, sorted: <c>type:event:query=samples</c>, a trailing <c>!</c> when the counter reset.</summary>
+    /// <summary>One series' answer for a window: its samples, and whether the counter went backwards.</summary>
+    private sealed record Reading(string? EventType, string? Event, long? QueryId, long Samples, bool Reset);
+
+    /// <summary>The readings as one entry per series, sorted: <c>type:event:query=samples</c>, a trailing <c>!</c> when the counter reset.</summary>
+    private static string FormatWaits(IEnumerable<Reading> readings) =>
+        string.Join("|", readings
+            .OrderBy(r => r.EventType, StringComparer.Ordinal).ThenBy(r => r.Event, StringComparer.Ordinal).ThenBy(r => r.QueryId)
+            .Select(r => $"{r.EventType}:{r.Event}:{r.QueryId}={r.Samples}{(r.Reset ? "!" : string.Empty)}")) + "|";
+
+    private static string FormatStatementWaits(IEnumerable<Reading> readings) =>
+        string.Join("|", readings
+            .OrderBy(r => r.QueryId).ThenBy(r => r.EventType, StringComparer.Ordinal).ThenBy(r => r.Event, StringComparer.Ordinal)
+            .Select(r => $"{r.EventType}:{r.Event}:{r.QueryId}={r.Samples}")) + "|";
+
     private static async Task<string> ReadWaitSamplingAsync(
         NpgsqlDataSource postgres, int serverId, DateTime start, DateTime end, CancellationToken ct)
     {
         var page = await DarlingPgWaitSamplingReader.GetPgWaitSamplingPageAsync(postgres, serverId, start, end, 10_000, ct);
-        return string.Join("|", page.Rows
-            .OrderBy(r => r.EventType, StringComparer.Ordinal).ThenBy(r => r.Event, StringComparer.Ordinal).ThenBy(r => r.QueryId)
-            .Select(r => $"{r.EventType}:{r.Event}:{r.QueryId}={r.SampleCount}{(r.CounterReset ? "!" : string.Empty)}")) + "|";
+        return FormatWaits(page.Rows.Select(r => new Reading(r.EventType, r.Event, r.QueryId, r.SampleCount, r.CounterReset)));
     }
 
     private static async Task<string> ReadStatementWaitsAsync(
         NpgsqlDataSource postgres, int serverId, DateTime start, DateTime end, long[] queryIds, CancellationToken ct)
     {
         var byQuery = await DarlingPgWaitSamplingReader.GetStatementWaitsAsync(postgres, serverId, start, end, queryIds, ct);
-        return string.Join("|", byQuery
-            .SelectMany(kv => kv.Value.Select(w => (QueryId: kv.Key, w.EventType, w.Event, w.SampleCount)))
-            .OrderBy(x => x.QueryId).ThenBy(x => x.EventType, StringComparer.Ordinal).ThenBy(x => x.Event, StringComparer.Ordinal)
-            .Select(x => $"{x.EventType}:{x.Event}:{x.QueryId}={x.SampleCount}")) + "|";
+        return FormatStatementWaits(byQuery.SelectMany(kv => kv.Value.Select(w => new Reading(w.EventType, w.Event, kv.Key, w.SampleCount, false))));
+    }
+
+    /// <summary>
+    /// The answer a window has over a dense history, computed from the seeded rows alone: each series' newest reading after the start, less its
+    /// value at the window's first capture (the first capture at or after the start), the whole newest reading (flagged) when it is below that
+    /// value, and 0 as the base of a series with no row at the first capture. Series that gained nothing are left out.
+    /// </summary>
+    private static async Task<List<Reading>> DenseAnswerAsync(
+        NpgsqlConnection connection, int denseId, DateTime start, DateTime end, CancellationToken ct)
+    {
+        await using var command = new NpgsqlCommand(
+            "SELECT collection_time, event_type, event, query_id, sample_count FROM collect.pg_wait_sampling WHERE server_id = $1 AND collection_time >= $2 AND collection_time <= $3",
+            connection);
+        command.Parameters.AddWithValue(denseId);
+        command.Parameters.AddWithValue(start);
+        command.Parameters.AddWithValue(end);
+        var rows = new List<(DateTime At, string? EventType, string? Event, long? QueryId, long Count)>();
+        await using (var reader = await command.ExecuteReaderAsync(ct))
+        {
+            while (await reader.ReadAsync(ct))
+            {
+                rows.Add((
+                    reader.GetDateTime(0),
+                    reader.IsDBNull(1) ? null : reader.GetString(1),
+                    reader.IsDBNull(2) ? null : reader.GetString(2),
+                    reader.IsDBNull(3) ? null : reader.GetInt64(3),
+                    reader.GetInt64(4)));
+            }
+        }
+
+        var answer = new List<Reading>();
+        if (rows.Count == 0)
+        {
+            return answer;
+        }
+
+        var firstCapture = rows.Min(r => r.At);
+        foreach (var series in rows.GroupBy(r => (r.EventType, r.Event, r.QueryId)))
+        {
+            var newest = series.Where(r => r.At > start).OrderByDescending(r => r.At).ThenByDescending(r => r.Count).Select(r => (long?)r.Count).FirstOrDefault();
+            if (newest is null)
+            {
+                continue;
+            }
+
+            var atFirstCapture = series.Where(r => r.At == firstCapture).OrderBy(r => r.Count).Select(r => (long?)r.Count).FirstOrDefault() ?? 0;
+            var reset = newest.Value < atFirstCapture;
+            var samples = reset ? newest.Value : newest.Value - atFirstCapture;
+            if (samples > 0)
+            {
+                answer.Add(new Reading(series.Key.EventType, series.Key.Event, series.Key.QueryId, samples, reset));
+            }
+        }
+
+        return answer;
+    }
+
+    /// <summary>The window's read of both histories, each against the answer computed from the dense rows. Returns that answer as one string.</summary>
+    private static async Task<string> AssertWaitSamplingAsync(
+        Store store, int denseId, int sparseId, DateTime start, DateTime end, CancellationToken ct)
+    {
+        var expected = FormatWaits(await DenseAnswerAsync(store.Connection, denseId, start, end, ct));
+        Assert.Equal(expected, await ReadWaitSamplingAsync(store.Postgres, denseId, start, end, ct));
+        Assert.Equal(expected, await ReadWaitSamplingAsync(store.Postgres, sparseId, start, end, ct));
+        return expected;
+    }
+
+    private static async Task<string> AssertStatementWaitsAsync(
+        Store store, int denseId, int sparseId, DateTime start, DateTime end, long[] queryIds, CancellationToken ct)
+    {
+        var answer = await DenseAnswerAsync(store.Connection, denseId, start, end, ct);
+        var expected = FormatStatementWaits(answer.Where(r => r.QueryId is { } id && queryIds.Contains(id)));
+        Assert.Equal(expected, await ReadStatementWaitsAsync(store.Postgres, denseId, start, end, queryIds, ct));
+        Assert.Equal(expected, await ReadStatementWaitsAsync(store.Postgres, sparseId, start, end, queryIds, ct));
+        return expected;
     }
 
     private static async Task<string> ReadPoisonAsync(NpgsqlDataSource postgres, int serverId, DateTime start, CancellationToken ct)
@@ -315,22 +403,15 @@ WHERE k.keep OR k.collection_id IN (SELECT collection_id FROM beat)", connection
         await using var store = await OpenStoreAsync(ct);
         await SeedMainPairAsync(store, ct);
 
-        var start = At(StartCapture);
-        var expected = new Dictionary<int, string[]>
+        foreach (var start in MainStarts)
         {
-            [15] = ["Client:ClientRead:4=5|", "Lock:relation:1=21|"],
-            [60] = ["Client:ClientRead:4=20|", "Lock:relation:1=84|"],
-            [360] = ["Client:ClientRead:4=120|", "LWLock:WALWrite:3=131|", "IO:WALWrite:5=134!|", "Lock:relation:1=504|"],
-        };
-        foreach (var minutes in new[] { 15, 60, 360 })
-        {
-            var end = start.AddMinutes(minutes);
-            var dense = await ReadWaitSamplingAsync(store.Postgres, DenseId, start, end, ct);
-            var sparse = await ReadWaitSamplingAsync(store.Postgres, SparseId, start, end, ct);
-            Assert.Equal(dense, sparse);
-            foreach (var want in expected[minutes])
+            foreach (var minutes in new[] { 15, 60, 360 })
             {
-                Assert.Contains(want, dense);
+                var waits = await AssertWaitSamplingAsync(store, DenseId, SparseId, start, start.AddMinutes(minutes), ct);
+
+                /* Series 1 moves at every capture, so every window has a reading for it; the long window holds series 5's reset. */
+                Assert.Contains("Lock:relation:1=", waits);
+                Assert.Equal(minutes == 360, waits.Contains("!|", StringComparison.Ordinal));
             }
         }
     }
@@ -342,15 +423,13 @@ WHERE k.keep OR k.collection_id IN (SELECT collection_id FROM beat)", connection
         await using var store = await OpenStoreAsync(ct);
         await SeedMainPairAsync(store, ct);
 
-        var start = At(StartCapture);
-        long[] ids = [1, 2, 3, 4, 5, 6, 7, 8, 9];
-        foreach (var minutes in new[] { 15, 60, 360 })
+        foreach (var start in MainStarts)
         {
-            var end = start.AddMinutes(minutes);
-            var dense = await ReadStatementWaitsAsync(store.Postgres, DenseId, start, end, ids, ct);
-            var sparse = await ReadStatementWaitsAsync(store.Postgres, SparseId, start, end, ids, ct);
-            Assert.Equal(dense, sparse);
-            Assert.Contains("Client:ClientRead:4=", dense);
+            foreach (var minutes in new[] { 15, 60, 360 })
+            {
+                var waits = await AssertStatementWaitsAsync(store, DenseId, SparseId, start, start.AddMinutes(minutes), MainQueryIds, ct);
+                Assert.Contains("Lock:relation:1=", waits);
+            }
         }
     }
 
@@ -363,12 +442,25 @@ WHERE k.keep OR k.collection_id IN (SELECT collection_id FROM beat)", connection
 
         /* The window runs from the start to the end of the history: statement 1 moves 7 a capture, 7 moves 3 every fifth capture and 8 moves 25 at
            capture 90 and again at 140. Statement 9 never moves. */
-        var start = At(StartCapture);
-        var dense = await ReadPoisonAsync(store.Postgres, DenseId, start, ct);
-        var sparse = await ReadPoisonAsync(store.Postgres, SparseId, start, ct);
-        Assert.Equal("1=714|7=60|8=50|", dense);
-        Assert.Equal(dense, sparse);
+        foreach (var start in MainStarts)
+        {
+            var answer = await DenseAnswerAsync(store.Connection, DenseId, start, start.AddDays(30), ct);
+            var expected = PoisonAnswer(answer);
+            Assert.StartsWith("1=", expected, StringComparison.Ordinal);
+            Assert.Equal(expected, await ReadPoisonAsync(store.Postgres, DenseId, start, ct));
+            Assert.Equal(expected, await ReadPoisonAsync(store.Postgres, SparseId, start, ct));
+        }
     }
+
+    /// <summary>The top three statements on Lock / relation by samples, as the poison read lists them: <c>query=samples</c>.</summary>
+    private static string PoisonAnswer(IEnumerable<Reading> answer) =>
+        string.Join("|", answer
+            .Where(r => string.Equals(r.EventType, "Lock", StringComparison.OrdinalIgnoreCase)
+                        && string.Equals(r.Event, "relation", StringComparison.OrdinalIgnoreCase)
+                        && r.QueryId is > 0)
+            .OrderByDescending(r => r.Samples).ThenBy(r => r.QueryId)
+            .Take(3)
+            .Select(r => $"{r.QueryId}={r.Samples}")) + "|";
 
     [Fact]
     public async Task ASeriesFirstSeenInsideTheWindow_IsCreditedFromZero_OnBoth()
@@ -380,11 +472,9 @@ WHERE k.keep OR k.collection_id IN (SELECT collection_id FROM beat)", connection
         /* Series 3 is born at capture 100 with 20 and holds 20 + 3 x 37 at capture 137: its whole tally is made inside the window. */
         var start = At(StartCapture);
         var end = start.AddMinutes(360);
-        foreach (var id in new[] { DenseId, SparseId })
-        {
-            Assert.Contains("LWLock:WALWrite:3=131|", await ReadWaitSamplingAsync(store.Postgres, id, start, end, ct));
-            Assert.Contains("LWLock:WALWrite:3=131|", await ReadStatementWaitsAsync(store.Postgres, id, start, end, [3], ct));
-        }
+        var whole = 20 + 3 * (137 - 100);
+        Assert.Contains($"LWLock:WALWrite:3={whole}|", await AssertWaitSamplingAsync(store, DenseId, SparseId, start, end, ct));
+        Assert.Contains($"LWLock:WALWrite:3={whole}|", await AssertStatementWaitsAsync(store, DenseId, SparseId, start, end, [3], ct));
     }
 
     [Fact]
@@ -406,6 +496,31 @@ WHERE k.keep OR k.collection_id IN (SELECT collection_id FROM beat)", connection
 
         var byStatement = await ReadStatementWaitsAsync(store.Postgres, SparseId, start, end, [2, 6, 8, 9], ct);
         Assert.Equal("|", byStatement);
+    }
+
+    [Fact]
+    public async Task AWindowStartingBetweenTwoCaptures_ReadsWhatTheFirstCaptureOnward_Gained_OnBoth()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var store = await OpenStoreAsync(ct);
+        await SeedMainPairAsync(store, ct);
+
+        /* The window starts halfway between captures 65 and 66 and ends at capture 74. Its first capture is 66, so series 1 (7 a capture, with a row
+           at every capture in both histories) gains the 8 captures from 66 to 74, not the 9 from the capture before the start. */
+        var firstCapture = StartCapture + 1;
+        var newestCapture = StartCapture + 9;
+        var start = At(StartCapture).AddMinutes(2.5);
+        var end = At(newestCapture);
+        var gain = 7 * (newestCapture - firstCapture);
+        foreach (var id in new[] { DenseId, SparseId })
+        {
+            Assert.Contains($"Lock:relation:1={gain}|", await ReadWaitSamplingAsync(store.Postgres, id, start, end, ct));
+            Assert.Equal($"Lock:relation:1={gain}|", await ReadStatementWaitsAsync(store.Postgres, id, start, end, [1], ct));
+        }
+
+        /* Every other series is read from its value at capture 66 too. */
+        await AssertWaitSamplingAsync(store, DenseId, SparseId, start, end, ct);
+        await AssertStatementWaitsAsync(store, DenseId, SparseId, start, end, MainQueryIds, ct);
     }
 
     [Fact]
@@ -447,12 +562,8 @@ WHERE k.keep OR k.collection_id IN (SELECT collection_id FROM beat)", connection
         foreach (var minutes in new[] { 15, 60, 360 })
         {
             var end = start.AddMinutes(minutes);
-            var dense = await ReadWaitSamplingAsync(store.Postgres, MissedDenseId, start, end, ct);
-            var sparse = await ReadWaitSamplingAsync(store.Postgres, MissedSparseId, start, end, ct);
-            Assert.Contains("Lock:relation:1=", dense);
-            Assert.Equal(dense, sparse);
-            var denseWaits = await ReadStatementWaitsAsync(store.Postgres, MissedDenseId, start, end, [1, 2, 4, 6, 7, 8, 9], ct);
-            Assert.Equal(denseWaits, await ReadStatementWaitsAsync(store.Postgres, MissedSparseId, start, end, [1, 2, 4, 6, 7, 8, 9], ct));
+            Assert.Contains("Lock:relation:1=", await AssertWaitSamplingAsync(store, MissedDenseId, MissedSparseId, start, end, ct));
+            await AssertStatementWaitsAsync(store, MissedDenseId, MissedSparseId, start, end, [1, 2, 4, 6, 7, 8, 9], ct);
         }
     }
 
@@ -466,20 +577,15 @@ WHERE k.keep OR k.collection_id IN (SELECT collection_id FROM beat)", connection
         await SeedDenseAsync(store.Connection, RestartDenseId, "sparse-restart-dense", RestartSeries, ct, restartAt: 100);
         await SeedSparseFromAsync(store.Connection, RestartDenseId, RestartSparseId, "sparse-restart-sparse", ct);
 
-        var start = At(StartCapture);
-        var end = start.AddMinutes(360);
-        var dense = await ReadWaitSamplingAsync(store.Postgres, RestartDenseId, start, end, ct);
-        var sparse = await ReadWaitSamplingAsync(store.Postgres, RestartSparseId, start, end, ct);
-        Assert.Equal(dense, sparse);
+        foreach (var start in MainStarts)
+        {
+            var end = start.AddMinutes(360);
 
-        /* Capture 137 holds 2 + step x ((137 - 100) / pace) against a base of 5000 or more: the whole newest value, flagged. */
-        Assert.Equal(
-            "Client:ClientRead:14=150!|IO:DataFileRead:12=38!|LWLock:WALWrite:13=38!|Lock:relation:11=39!|Timeout:PgSleep:15=2!|",
-            dense);
-
-        Assert.Equal(
-            await ReadStatementWaitsAsync(store.Postgres, RestartDenseId, start, end, [11, 12, 13, 14, 15], ct),
-            await ReadStatementWaitsAsync(store.Postgres, RestartSparseId, start, end, [11, 12, 13, 14, 15], ct));
+            /* Capture 137 holds 2 + step x ((137 - 100) / pace) against a base of 5000 or more: the whole newest value, flagged, for every series. */
+            var waits = await AssertWaitSamplingAsync(store, RestartDenseId, RestartSparseId, start, end, ct);
+            Assert.Equal(RestartSeries.Length, waits.Count(c => c == '!'));
+            await AssertStatementWaitsAsync(store, RestartDenseId, RestartSparseId, start, end, [11, 12, 13, 14, 15], ct);
+        }
     }
 
     [Fact]
@@ -517,7 +623,11 @@ WHERE k.keep OR k.collection_id IN (SELECT collection_id FROM beat)", connection
         var dense = await ReadWaitSamplingAsync(store.Postgres, CapDenseId, start, end, ct);
         var sparse = await ReadWaitSamplingAsync(store.Postgres, CapSparseId, start, end, ct);
         Assert.Equal(dense, sparse);
-        Assert.Contains("IO:DataFileRead:2001=21|", dense);
+
+        /* Every other series gains what the dense rows give it; series 2001 gains what it gained after its first row (7 captures x 3). */
+        var answer = (await DenseAnswerAsync(store.Connection, CapDenseId, start, end, ct)).Where(r => r.QueryId != 2001).ToList();
+        answer.Add(new Reading("IO", "DataFileRead", 2001, 7 * 3, false));
+        Assert.Equal(FormatWaits(answer), dense);
         Assert.Equal(
             await ReadStatementWaitsAsync(store.Postgres, CapDenseId, start, end, [2001, 2002, 1001, 1002, 1003], ct),
             await ReadStatementWaitsAsync(store.Postgres, CapSparseId, start, end, [2001, 2002, 1001, 1002, 1003], ct));

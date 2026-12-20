@@ -128,14 +128,15 @@ public static class DarlingPgWaitSamplingReader
         CASE WHEN w.collection_time > f.first_at AND f.key_count < {{FirstSnapshotKeyCap}} THEN 0 END
         """;
 
-    /* What a series is differenced from, over the edges CTE's base_* (the series' newest row in the lookback, at or before the start) and first_*
-       (its first row inside the window), with first_snapshot as f and the lookback as l:
+    /* What a series is differenced from, the value it held at the window's first capture K1 (first_snapshot.first_at), over the edges CTE's base_*
+       (the series' newest row in the lookback [K1 - 120 minutes, K1]; a dense history holds its row at K1) and first_* (its first row after the start),
+       with first_snapshot as f and the lookback as l (#12233):
          1. a base row: that row's value;
-         2. no earlier capture in the lookback (the data starts inside the window): #12055's rule, 0 for a series first seen after the window's
-            first collection when that collection holds fewer than 500 keys, else the series' first row inside the window;
+         2. no capture before K1 in the lookback (the data starts at K1): #12055's rule, 0 for a series first seen after K1 when K1 holds fewer than
+            500 keys, else the series' first row after K1;
          3. no base row and a covered lookback: 0 when its largest capture holds fewer than 500 keys (a full capture lies in it, so the series is
-            new), else the first row inside the window (it may have been below the cut);
-         4. no base row and a lookback with a gap (the collector was down for part of it): the first row inside the window. */
+            new), else the first row after K1 (it may have been below the cut);
+         4. no base row and a lookback with a gap (the collector was down for part of it): the first row after K1. */
     public const string StartingReading = $$"""
         CASE WHEN e.base_collection_time IS NOT NULL
                  THEN e.base_sample_count
@@ -147,8 +148,9 @@ public static class DarlingPgWaitSamplingReader
             END
         """;
 
-    /* #11776: the newest reading, the base row and the first row inside the window per key come out of ONE grouped pass over the window and its lookback
-       (#12233), each an ordered array_agg: the newest and the first over the samples after the start edge, the base over the samples at or before it. A join of two per-key
+    /* #11776: the newest reading, the base row and the first row after the start per key come out of ONE grouped pass over the window and its lookback
+       (#12233), each an ordered array_agg: the newest and the first over the samples after the start edge, the base over the samples in [K1 - 120 minutes, K1]
+       (PgWaitSamplingLookback.BaseRows, K1 from the first_snapshot CTE joined as f). A join of two per-key
        results on the compound key has to be written IS NOT DISTINCT FROM so a NULL query id still pairs, and PostgreSQL
        can only run that as a nested loop, whose work grows with the square of the key count. One pass has no join to
        cost: its work is one sort of the window's rows and one aggregate over them, on the table's own time index.
@@ -178,24 +180,25 @@ public static class DarlingPgWaitSamplingReader
        multiply a row: one text per id by construction. Query id 0 and NULL find nothing and read as null. The
        outer ORDER BY repeats the inner keys plus query_id, so a tie between two statements is stable, and the outer LIMIT repeats the cap (a no-op, the page is already that size) so the cap stays the last word of the statement. */
     public const string PgWaitSamplingSql = $$"""
-        WITH edges AS (
+        WITH {{FirstSnapshotCte}},
+        {{PgWaitSamplingLookback.Cte}},
+        edges AS (
             SELECT event_type, event, query_id,
                    (array_agg(sample_count ORDER BY collection_time DESC, sample_count DESC, profile_period_ms DESC, backend_count DESC) FILTER (WHERE collection_time > $2))[1] AS newest_sample_count,
                    (array_agg(profile_period_ms ORDER BY collection_time DESC, sample_count DESC, profile_period_ms DESC, backend_count DESC) FILTER (WHERE collection_time > $2))[1] AS profile_period_ms,
                    (array_agg(backend_count ORDER BY collection_time DESC, sample_count DESC, profile_period_ms DESC, backend_count DESC) FILTER (WHERE collection_time > $2))[1] AS backend_count,
                    max(collection_time) FILTER (WHERE collection_time > $2) AS collection_time,
-                   max(collection_time) FILTER (WHERE collection_time <= $2) AS base_collection_time,
-                   (array_agg(sample_count ORDER BY collection_time DESC, sample_count ASC, profile_period_ms ASC, backend_count ASC) FILTER (WHERE collection_time <= $2))[1] AS base_sample_count,
+                   max(collection_time) FILTER (WHERE {{PgWaitSamplingLookback.BaseRows}}) AS base_collection_time,
+                   (array_agg(sample_count ORDER BY collection_time DESC, sample_count ASC, profile_period_ms ASC, backend_count ASC) FILTER (WHERE {{PgWaitSamplingLookback.BaseRows}}))[1] AS base_sample_count,
                    min(collection_time) FILTER (WHERE collection_time > $2) AS first_collection_time,
                    (array_agg(sample_count ORDER BY collection_time ASC, sample_count ASC, profile_period_ms ASC, backend_count ASC) FILTER (WHERE collection_time > $2))[1] AS first_sample_count
             FROM pg_wait_sampling
+            CROSS JOIN first_snapshot AS f
             WHERE server_id = $1
             AND   collection_time >= $2::timestamp - interval '{{PgWaitSamplingLookback.Minutes}} minutes'
             AND   collection_time <= $3
             GROUP BY event_type, event, query_id
         ),
-        {{FirstSnapshotCte}},
-        {{PgWaitSamplingLookback.Cte}},
         ranked AS (
         SELECT *
         FROM (
@@ -209,7 +212,7 @@ public static class DarlingPgWaitSamplingReader
             END AS sample_count,
             e.profile_period_ms,
             e.backend_count,
-            /* Against the series' OWN base reading (its row before the window, else its first row inside it), not the starting base: a series first seen mid-window starts from 0, which nothing falls below. */
+            /* Against the series' OWN base reading (its newest row at or before K1, else its first row after it), not the starting base: a series first seen mid-window starts from 0, which nothing falls below. */
             (n.sample_count < CASE WHEN e.base_collection_time IS NOT NULL THEN e.base_sample_count ELSE e.first_sample_count END) AS counter_reset,
             e.collection_time,
             SUM(CASE WHEN n.sample_count < o.sample_count
@@ -423,26 +426,27 @@ public static class DarlingPgWaitSamplingReader
     }
 
     /* #12055: the drill-down on get_pg_top_queries asks for the waits of the page's statements only (query_id = ANY($4)), not of the window. Same
-       differencing as PgWaitSamplingSql, newest reading after the start edge against the base row at or before it (StartingReading, #12233), whole newest when the counter went
+       differencing as PgWaitSamplingSql, newest reading after the start edge against the value held at the window's first capture (StartingReading, #12233), whole newest when the counter went
        backwards (a reset), so a statement's waits here equal what get_pg_wait_sampling reports for it. The table has no database_name (see above),
        so the key is the query id alone: a queryid that two databases share reads the same waits on both of its rows. */
     public const string StatementWaitsSql = $$"""
-        WITH edges AS (
+        WITH {{FirstSnapshotCte}},
+        {{PgWaitSamplingLookback.Cte}},
+        edges AS (
             SELECT event_type, event, query_id,
                    (array_agg(sample_count ORDER BY collection_time DESC, sample_count DESC) FILTER (WHERE collection_time > $2))[1] AS newest_sample_count,
-                   max(collection_time) FILTER (WHERE collection_time <= $2) AS base_collection_time,
-                   (array_agg(sample_count ORDER BY collection_time DESC, sample_count ASC) FILTER (WHERE collection_time <= $2))[1] AS base_sample_count,
+                   max(collection_time) FILTER (WHERE {{PgWaitSamplingLookback.BaseRows}}) AS base_collection_time,
+                   (array_agg(sample_count ORDER BY collection_time DESC, sample_count ASC) FILTER (WHERE {{PgWaitSamplingLookback.BaseRows}}))[1] AS base_sample_count,
                    min(collection_time) FILTER (WHERE collection_time > $2) AS first_collection_time,
                    (array_agg(sample_count ORDER BY collection_time ASC, sample_count ASC) FILTER (WHERE collection_time > $2))[1] AS first_sample_count
             FROM pg_wait_sampling
+            CROSS JOIN first_snapshot AS f
             WHERE server_id = $1
             AND   collection_time >= $2::timestamp - interval '{{PgWaitSamplingLookback.Minutes}} minutes'
             AND   collection_time <= $3
             AND   query_id = ANY($4)
             GROUP BY event_type, event, query_id
-        ),
-        {{FirstSnapshotCte}},
-        {{PgWaitSamplingLookback.Cte}}
+        )
         SELECT e.event_type, e.event, e.query_id,
                CASE WHEN e.newest_sample_count < o.sample_count
                     THEN e.newest_sample_count
