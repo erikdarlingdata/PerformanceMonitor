@@ -2892,6 +2892,11 @@ internal static class PgDisplay
         public double AvgDurationMs { get; init; }
         public long Captures { get; init; }
         public string PlanJson { get; init; } = "";
+        /// <summary>#12275 part 3: the plan hash, which tells two plan shapes of one query id apart for the compare menu. Empty when the row has none.</summary>
+        public string PlanHash { get; init; } = "";
+        /// <summary>#12275 part 3: when the shape was first and last captured in the window, which put the older plan on side A of a compare.</summary>
+        public DateTime FirstSeen { get; init; }
+        public DateTime LastSeen { get; init; }
     }
 
     internal static CapturedPlanRow CapturedPlan(DarlingPgPlanCaptureReader.PgPlanCaptureRow row) => new()
@@ -2906,5 +2911,8 @@ internal static class PgDisplay
         AvgDurationMs = Math.Round(row.AvgDurationMs, 1),
         Captures = row.Captures,
         PlanJson = row.PlanJson ?? "",
+        PlanHash = row.PlanHash ?? "",
+        FirstSeen = row.FirstSeen,
+        LastSeen = row.LastSeen,
     };
 }

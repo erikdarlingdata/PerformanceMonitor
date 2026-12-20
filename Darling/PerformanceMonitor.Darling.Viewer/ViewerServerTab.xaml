@@ -251,7 +251,7 @@
 
         <!-- #12275 part 2: the Captured Plans grid's menu. A double-click on its rows already opens the statement (#12273), so the plan tree
              opens from here instead. -->
-        <ContextMenu x:Key="PgCapturedPlanContextMenu">
+        <ContextMenu x:Key="PgCapturedPlanContextMenu" Opened="PgCapturedPlanMenu_Opened">
             <MenuItem Header="Copy _Cell" Click="CopyCell_Click">
                 <MenuItem.Icon><TextBlock Text="&#x1F4CB;"/></MenuItem.Icon>
             </MenuItem>
@@ -269,6 +269,9 @@
             <MenuItem Header="Open plan _tree" Click="OpenPgPlanTree_Click">
                 <MenuItem.Icon><TextBlock Text="&#x1F333;"/></MenuItem.Icon>
             </MenuItem>
+            <!-- #12275 part 3: the grid is single-select, so the second plan is picked from a list of this statement's other plan shapes. The
+                 sub-items are built when the menu opens (PgCapturedPlanMenu_Opened), and the item is disabled when there are none. -->
+            <MenuItem Header="Compare _with..." Tag="compare" IsEnabled="False"/>
         </ContextMenu>
 
         <Style x:Key="PgCapturedPlanRowStyle" TargetType="DataGridRow" BasedOn="{StaticResource DarkGridRow}">
