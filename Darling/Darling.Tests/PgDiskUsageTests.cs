@@ -19,6 +19,7 @@ using Npgsql;
 using PerformanceMonitor.Alerting;
 using PerformanceMonitor.Analysis;
 using PerformanceMonitor.Collectors;
+using PerformanceMonitor.Common;
 using PerformanceMonitor.Darling.Analysis;
 using PerformanceMonitor.Darling.Service;
 using PerformanceMonitor.Notifications;
@@ -194,6 +195,9 @@ public sealed class PgDiskUsageTests
 
         var seen = Node("[{\"base_backup\":{\"readable\":true,\"name\":\"000000010000000000000003.00000028.backup\",\"modified\":\"2026-11-30T08:15:00Z\"}}]");
         Assert.Contains("\"status\":\"seen\"", seen, StringComparison.Ordinal);
+        /* observed_at is the disk-usage row's own time (Row(s_now)), in the payload's UTC format, apart from the file's modified time. */
+        Assert.Contains($"\"observed_at\":\"{McpHelpers.FormatUtcInstant(s_now)}\"", seen, StringComparison.Ordinal);
+        Assert.DoesNotContain($"\"observed_at\":\"{McpHelpers.FormatUtcInstant(new DateTime(2026, 11, 30, 8, 15, 0, DateTimeKind.Utc))}\"", seen, StringComparison.Ordinal);
         Assert.Contains("A base backup was seen at 2026-11-30 08:15:00 UTC (lower bound)", seen, StringComparison.Ordinal);
         Assert.Contains("A missing file proves nothing", seen, StringComparison.Ordinal);
 
