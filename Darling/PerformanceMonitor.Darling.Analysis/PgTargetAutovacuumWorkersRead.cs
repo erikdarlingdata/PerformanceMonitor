@@ -78,7 +78,7 @@ SELECT
     (SELECT coalesce(max(running), 0) FROM measured)::int AS peak_workers,
     (SELECT maxw FROM measured ORDER BY t DESC LIMIT 1) AS max_workers,
     b.samples::int AS run_samples,
-    extract(epoch FROM b.last_t - b.first_t) / 60.0 AS run_minutes,
+    extract(epoch FROM (b.last_t - b.first_t)) / 60.0 AS run_minutes,
     b.last_t AS run_last_t,
     (SELECT max(t) FROM measured) AS newest_t
 FROM (SELECT 1) AS one
@@ -116,7 +116,7 @@ runs AS (
     GROUP BY datname, relation, pid, xact_start
 )
 SELECT
-    r.datname, r.relation, r.pid, extract(epoch FROM r.last_seen - r.xact_start) AS run_seconds,
+    r.datname, r.relation, r.pid, extract(epoch FROM (r.last_seen - r.xact_start)) AS run_seconds,
     r.wraparound, r.passes, s.is_analyze, s.phase, s.heap_blks_total, s.heap_blks_scanned,
     (SELECT count(*) FROM runs AS x
      WHERE x.datname IS NOT DISTINCT FROM r.datname

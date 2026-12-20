@@ -109,18 +109,35 @@ public sealed class DarlingPostgresAlertReadAdapter : IPostgresAlertReadAdapter
         """;
 
     /// <summary>
-    /// #12133: the oldest relation of each database in the server's newest <c>pg_wraparound_tables</c> capture, ranked as the collector ranks them (the older of the two
-    /// counters). One collection time covers every database of a run, so a database with no row in it is not listed. No freshness bound: the capture is hourly and the alert
-    /// detail says when it was taken. <c>$1</c> is the server id.
+    /// #12133: for each database in the server's newest <c>pg_wraparound_tables</c> capture, the oldest relation by each counter: one row per database and counter, with
+    /// <c>counter</c> naming it (<c>XID</c> or <c>MultiXact</c>, the words <see cref="PostgresAlertInfo"/>'s <c>WorstCounter</c> uses). The alert is about one counter, graded
+    /// against that counter's own setting, so the relation it names must be the oldest by THAT counter: ranking by the older of the two raw ages named the MultiXact holder
+    /// for an XID alert whenever its raw MultiXact age was larger. One collection time covers every database of a run, so a database with no row in it is not listed. No
+    /// freshness bound: the capture is hourly and the alert detail says when it was taken. <c>$1</c> is the server id.
     /// </summary>
     internal const string WraparoundTopTableSql = """
-        SELECT DISTINCT ON (database_name)
-            database_name, schema_name, relation_name, xid_age, multixid_age, is_temp, owner_schema, owner_table, collection_time
-        FROM pg_wraparound_tables
-        WHERE server_id = $1
-        AND   collection_time = (SELECT max(collection_time) FROM pg_wraparound_tables WHERE server_id = $1)
-        ORDER BY database_name,
-                 greatest(coalesce(xid_age, 0), coalesce(multixid_age, 0)) DESC, schema_name, relation_name
+        WITH latest AS (
+            SELECT max(collection_time) AS collection_time FROM pg_wraparound_tables WHERE server_id = $1
+        )
+        (
+            SELECT DISTINCT ON (t.database_name)
+                'XID'::text AS counter,
+                t.database_name, t.schema_name, t.relation_name, t.xid_age, t.multixid_age, t.is_temp, t.owner_schema, t.owner_table, t.collection_time
+            FROM pg_wraparound_tables AS t
+            JOIN latest AS l ON l.collection_time = t.collection_time
+            WHERE t.server_id = $1
+            ORDER BY t.database_name, t.xid_age DESC NULLS LAST, t.schema_name, t.relation_name
+        )
+        UNION ALL
+        (
+            SELECT DISTINCT ON (t.database_name)
+                'MultiXact'::text AS counter,
+                t.database_name, t.schema_name, t.relation_name, t.xid_age, t.multixid_age, t.is_temp, t.owner_schema, t.owner_table, t.collection_time
+            FROM pg_wraparound_tables AS t
+            JOIN latest AS l ON l.collection_time = t.collection_time
+            WHERE t.server_id = $1
+            ORDER BY t.database_name, t.multixid_age DESC NULLS LAST, t.schema_name, t.relation_name
+        )
         """;
 
     /// <summary>
@@ -506,10 +523,10 @@ public sealed class DarlingPostgresAlertReadAdapter : IPostgresAlertReadAdapter
             ? null
             : mode == McpDataDetail.MaskLiterals ? McpDataDetailMasker.MaskLiterals(statement) : statement;
 
-    /// <summary>#12133: the oldest relation per database from the newest capture, keyed by database name. Empty when the server has no capture.</summary>
-    private async Task<Dictionary<string, PostgresWraparoundTopTable>> ReadWraparoundTopTablesAsync(int serverId, CancellationToken cancellationToken)
+    /// <summary>#12133: the oldest relation per database and counter from the newest capture, keyed by database name and <c>WorstCounter</c> word. Empty when the server has no capture.</summary>
+    private async Task<Dictionary<(string Database, string Counter), PostgresWraparoundTopTable>> ReadWraparoundTopTablesAsync(int serverId, CancellationToken cancellationToken)
     {
-        var tops = new Dictionary<string, PostgresWraparoundTopTable>(StringComparer.Ordinal);
+        var tops = new Dictionary<(string Database, string Counter), PostgresWraparoundTopTable>();
         await using var command = _postgres.CreateCommand(WraparoundTopTableSql);
         command.CommandTimeout = DarlingAlertReadAdapter.AlertPassCommandTimeoutSeconds;
         command.Parameters.AddWithValue(serverId);
@@ -518,13 +535,13 @@ public sealed class DarlingPostgresAlertReadAdapter : IPostgresAlertReadAdapter
         {
             string? S(int i) => reader.IsDBNull(i) ? null : reader.GetString(i);
             long? L(int i) => reader.IsDBNull(i) ? null : reader.GetInt64(i);
-            if (S(0) is not { } database || S(2) is not { } relation)
+            if (S(0) is not { } counter || S(1) is not { } database || S(3) is not { } relation)
             {
                 continue;
             }
 
-            tops[database] = new PostgresWraparoundTopTable(
-                S(1), relation, L(3), L(4), !reader.IsDBNull(5) && reader.GetBoolean(5), S(6), S(7), AsUtc(reader, 8) ?? default);
+            tops[(database, counter)] = new PostgresWraparoundTopTable(
+                S(2), relation, L(4), L(5), !reader.IsDBNull(6) && reader.GetBoolean(6), S(7), S(8), AsUtc(reader, 9) ?? default);
         }
 
         return tops;
@@ -579,7 +596,7 @@ public sealed class DarlingPostgresAlertReadAdapter : IPostgresAlertReadAdapter
                 var topTables = await ReadWraparoundTopTablesAsync(serverId, cancellationToken);
                 for (var i = 0; i < rows.Count; i++)
                 {
-                    if (topTables.TryGetValue(rows[i].DatabaseName, out var top))
+                    if (topTables.TryGetValue((rows[i].DatabaseName, rows[i].WorstCounter), out var top))
                     {
                         rows[i] = rows[i] with { TopTable = top };
                     }

@@ -36,12 +36,26 @@ public static class DarlingPgIndexGapsReader
 
     /* The newest capture of the SERVER in the window is one collection time for every database of a run, so a database dropped or left out of collection, and an index that was dropped
        since, is not reported from an older run for the rest of the window (the same rule as the sequence read, #12118). The usage CTE takes the newest usage row per index in the window
-       with one indexed range scan, then joins the few finding rows to it. $1 server_id, $2 window start, $3 window end, $4 database name or NULL for all, $5 kind or NULL for all. */
+       with one indexed range scan, then joins the few finding rows to it. $1 server_id, $2 window start, $3 window end, $4 database name or NULL for all, $5 kind or NULL for all.
+       A clean run stores no row, so the newest row alone cannot say the run after it fixed everything (#12137 review): the collector's own newest clean run in the window (SUCCESS with no note,
+       the test CleanRunInWindowSql applies) drops every row stamped before that run started. Rows are stamped when the run starts and the log row when it ends, so the run's start is the log
+       time minus duration_ms (the sum of its fetch and storage phases, more than the run's own overhead), less 10 minutes: a run that stores rows and then logs SUCCESS keeps its own rows,
+       and the previous run is a day earlier. A newer run that did not log a clean SUCCESS (a note, an error) keeps its rows as before. No clean run logged in the window leaves the newest row in charge. */
     public const string GapsSql = """
-        WITH latest AS (
-            SELECT max(collection_time) AS t
-            FROM pg_index_gaps
-            WHERE server_id = $1 AND collection_time > $2 AND collection_time <= $3
+        WITH ran AS (
+            SELECT collection_time AS t, make_interval(secs => COALESCE(duration_ms, 0) / 1000.0) AS took
+            FROM collection_log
+            WHERE server_id = $1 AND collector_name = 'pg_index_gaps' AND status = 'SUCCESS' AND (error_message IS NULL OR error_message = '')
+            AND   collection_time > $2 AND collection_time <= $3
+            ORDER BY collection_time DESC
+            LIMIT 1
+        ),
+        latest AS (
+            SELECT max(g.collection_time) AS t
+            FROM pg_index_gaps AS g
+            LEFT JOIN ran AS r ON true
+            WHERE g.server_id = $1 AND g.collection_time > $2 AND g.collection_time <= $3
+            AND   (r.t IS NULL OR g.collection_time > r.t - r.took - interval '10 minutes')
         ),
         usage AS (
             SELECT DISTINCT ON (database_name, schema_name, table_name, index_name)
