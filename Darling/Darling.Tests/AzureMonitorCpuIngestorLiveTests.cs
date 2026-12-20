@@ -177,7 +177,7 @@ public sealed class AzureMonitorCpuIngestorLiveTests : IDisposable
         var ex = await Assert.ThrowsAsync<AzureMonitorPreconditionException>(
             () => ingestor.IngestAsync(ServerId, "azure-kit", target.Host, target.ResourceId, ct));
 
-        Assert.Contains("Monitoring Reader", ex.Message, StringComparison.Ordinal);
+        Assert.True(ex.Message.Contains("Monitoring Reader", StringComparison.Ordinal), "The precondition was: " + ex.Message);
         await using var count = store.CreateCommand("SELECT count(*) FROM collect.pg_cpu_utilization WHERE server_id = $1");
         count.Parameters.AddWithValue(ServerId);
         Assert.Equal(0L, (long)(await count.ExecuteScalarAsync(ct))!);
