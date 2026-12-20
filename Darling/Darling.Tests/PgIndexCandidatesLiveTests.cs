@@ -104,7 +104,7 @@ VALUES ($1, $2, $3, $4, 'app', 'public', 'orders', 1000000000, 122070, 0, 0, 100
                 CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(at), ServerId, ServerName, ins, upd, del, hot);
         await CountersAsync(now.AddDays(-3), null, null, null, null);
         await CountersAsync(now.AddDays(-1), 1_000, 1_000, 0, 500);
-        await CountersAsync(now, 2_000, 1_000, 1_000, 500);
+        await CountersAsync(now, 2_000, 1_500, 1_000, 750);
 
         using var doc = await ReadAsync(source, ct);
         var root = doc.RootElement;
@@ -123,7 +123,7 @@ VALUES ($1, $2, $3, $4, 'app', 'public', 'orders', 1000000000, 122070, 0, 0, 100
         Assert.Equal(7L.ToString(), status.GetProperty("queries_served")[0].GetProperty("queryid").GetString());
         Assert.Equal(90.0, status.GetProperty("evidence").GetProperty("filtered_pct").GetDouble(), 3);
         var cost = status.GetProperty("write_cost");
-        Assert.Equal(1_000.0, cost.GetProperty("ins_upd_del_per_day").GetDouble(), 3);
+        Assert.Equal(2_500.0, cost.GetProperty("ins_upd_del_per_day").GetDouble(), 3);
         Assert.Equal(0.5, cost.GetProperty("hot_update_share").GetDouble(), 3);
 
         var covered = candidates.Single(c => c.GetProperty("columns")[0].GetString() == "customer_id");

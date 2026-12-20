@@ -50,6 +50,8 @@ public sealed class DarlingMcpPgIndexCandidateTools
 
     private const string CollectorTable = "pg_index_gaps";
 
+    private const string QualstatsCollector = "pg_predicate_stats";
+
     private static string? Format(DateTime? t) =>
         t is { } v ? DateTime.SpecifyKind(v, DateTimeKind.Utc).ToString("o", CultureInfo.InvariantCulture) : null;
 
@@ -99,7 +101,7 @@ public sealed class DarlingMcpPgIndexCandidateTools
                 qualstats = await DarlingPgIndexCandidateReader.ReadQualstatsAsync(postgres, resolved.ServerId, start, windowEnd, database_name, cancellationToken);
                 sources.Add(qualstats.Count > 0
                     ? new SourceResult(PgIndexCandidates.SourceQualstats, SourceOk, null, qualstats.Count)
-                    : await MissAsync(postgres, resolved, PgIndexCandidates.SourceQualstats, DarlingPgIndexCandidateReader.QualstatsCollector, start, windowEnd, cancellationToken));
+                    : await MissAsync(postgres, resolved, PgIndexCandidates.SourceQualstats, QualstatsCollector, start, windowEnd, cancellationToken));
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {

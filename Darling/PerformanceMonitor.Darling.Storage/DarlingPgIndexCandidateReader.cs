@@ -24,11 +24,6 @@ namespace PerformanceMonitor.Darling.Storage;
 /// </summary>
 public static class DarlingPgIndexCandidateReader
 {
-    /// <summary>The collectors the sources read, by the names <c>collection_log</c> and the engine capability gate know them.</summary>
-    public const string QualstatsCollector = "pg_predicate_stats";
-
-    public const string IndexUsageCollector = "pg_index_usage_stats";
-
     /// <summary>The operator symbols a btree index can serve: equality and the four range operators. LIKE, NOT EQUAL and the rest are left out, since an index on the column would not be used for them.</summary>
     public static readonly IReadOnlyList<string> IndexableOperators = ["=", "<", "<=", ">", ">="];
 
