@@ -63,6 +63,7 @@ public partial class ViewerServerTab
         PgCapturedPlansGrid.MouseDoubleClick += (s, e) => OpenPgQueryDetail(e, PgQueryDetailSections.KeyFor((PgCapturedPlansGrid.SelectedItem as PgDisplay.CapturedPlanRow)?.QueryId));
         PgPredicateStatsGrid.MouseDoubleClick += (s, e) => OpenPgQueryDetail(e, PgQueryDetailSections.KeyFor((PgPredicateStatsGrid.SelectedItem as PgDisplay.PredicateStatRow)?.QueryId));
         PgWaitSamplingGrid.MouseDoubleClick += (s, e) => OpenPgQueryDetail(e, PgQueryDetailSections.KeyFor((PgWaitSamplingGrid.SelectedItem as PgDisplay.WaitSamplingRow)?.QueryId));
+        PgWaitInsightsGrid.MouseDoubleClick += (s, e) => OpenPgQueryDetail(e, PgQueryDetailSections.KeyFor((PgWaitInsightsGrid.SelectedItem as PgDisplay.WaitInsightsRow)?.QueryId));
         PgKernelStatsGrid.MouseDoubleClick += (s, e) => OpenPgQueryDetail(e, PgQueryDetailSections.KeyFor((PgKernelStatsGrid.SelectedItem as PgDisplay.KernelStatRow)?.QueryId));
     }
 
