@@ -2022,6 +2022,92 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
             check("restart: %s is synced and its lines are sent (a boundary check)" % how,
                   tried(lambda: (cr.publish(fresh_work, fresh_remote, [mk(1)], resync=True), remote_lines(fresh_remote, "2026-12-09"))), (1, [1]))
 
+# -- lock files a stopped git call left (#12290) ------------------------------------------------------------------------------------------
+# `restart` removes the lock files of a stopped git call before the next try: those at the top of `.git` that git takes for a commit, a
+# fetch, a config change and a ref pack, and every `*.lock` file under `.git/refs/` in folders of any depth. A folder or a link with such a
+# name stays, and so does what a link points to. A `restart` that fails is a failed try of `publish`.
+LOCKS = ["index.lock", "shallow.lock", "HEAD.lock", "config.lock", "packed-refs.lock", "refs/heads/ci-data.lock",
+         "refs/remotes/origin/ci-data.lock", "refs/heads/team/deeper/topic.lock"]
+real_restart = cr.restart
+
+
+def published_folder(tmp, name):
+    """(remote, data folder) of a data folder that has published once, so its `.git` holds a checkout of the branch."""
+    remote, work = os.path.join(tmp, name + ".git"), os.path.join(tmp, name)
+    sh("git", "init", "-q", "--bare", remote)
+    cr.sync(work, remote)
+    cr.publish(work, remote, [mk(1)])
+    return remote, work
+
+
+def write_file(path, text):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w", encoding="utf-8", newline="\n") as f:
+        f.write(text)
+
+
+with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+    remote, work = published_folder(tmp, "locks")
+    git_dir = os.path.join(work, ".git")
+    for rel in LOCKS:
+        write_file(os.path.join(git_dir, *rel.split("/")), "held\n")
+    kept_folder = os.path.join(git_dir, "refs", "stay", "folder.lock")
+    write_file(os.path.join(kept_folder, "keep.txt"), "kept\n")
+    outside_file, outside_lock = os.path.join(tmp, "outside", "other.txt"), os.path.join(tmp, "outside", "held.lock")
+    write_file(outside_file, "outside\n")
+    write_file(outside_lock, "outside\n")
+    kept_link, kept_folder_link = os.path.join(git_dir, "refs", "stay", "link.lock"), os.path.join(git_dir, "refs", "stay", "linkdir")
+    try:
+        os.symlink(outside_file, kept_link)
+        os.symlink(os.path.dirname(outside_file), kept_folder_link, target_is_directory=True)
+        linked = True
+    except (OSError, NotImplementedError):
+        linked = False
+        print("ci-record-test.py: the lock file link checks are skipped, this system does not make links for this user")
+    restarted = tried(lambda: cr.restart(work, remote, None))
+    left = [rel for rel in LOCKS if os.path.lexists(os.path.join(git_dir, *rel.split("/")))]
+    check("restart: the lock files a stopped git call left are removed, at the top of .git and under refs/ at any depth, and git goes on",
+          (restarted, left), (None, []))
+    check("restart: a folder with a lock name stays, with what it holds",
+          (os.path.isdir(kept_folder), os.path.isfile(os.path.join(kept_folder, "keep.txt"))), (True, True))
+    if linked:
+        check("restart: a link with a lock name, a link to a folder, and what they point to stay",
+              (os.path.islink(kept_link), os.path.islink(kept_folder_link), os.path.exists(outside_file), os.path.exists(outside_lock)),
+              (True, True, True, True))
+
+# A folder where git makes its lock is no lock file `restart` may remove, so git's reset fails there. That is a failed try: the next try
+# runs, and the last one ends the publish as a failed push does, with a RuntimeError.
+with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+    remote, work = published_folder(tmp, "stuck")
+    os.mkdir(os.path.join(work, ".git", "index.lock"))
+    restarts = []
+    cr.restart = lambda *a: (restarts.append(1), real_restart(*a))[1]
+    try:
+        stuck = tried(lambda: cr.publish(work, remote, [mk(2)], tries=2, resync=True))
+    finally:
+        cr.restart = real_restart
+    check("publish: a restart whose reset fails is a failed try, the next try runs, and the last one ends the publish with a RuntimeError",
+          (stuck, len(restarts), remote_lines(remote, "2026-12-09")), ("raised RuntimeError", 2, [1]))
+
+# A restart that fails once, then works: the next try sends the lines.
+with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+    remote, work = published_folder(tmp, "flaky")
+    restarts = []
+
+    def fails_once(*a):
+        restarts.append(1)
+        if len(restarts) == 1:
+            raise RuntimeError("git reset failed: a lock file is held")
+        return real_restart(*a)
+
+    cr.restart = fails_once
+    try:
+        flaky = tried(lambda: cr.publish(work, remote, [mk(2)], tries=2, resync=True))
+    finally:
+        cr.restart = real_restart
+    check("publish: a restart that fails once is a failed try, and the next try sends the lines",
+          (flaky, len(restarts), remote_lines(remote, "2026-12-09")), (1, 2, [1, 2]))
+
 # -- a sweep reads and downloads only what its window can touch (#12235) -------------------------------------------------------------------
 # The window of a sweep with `days` 2 on 2026-12-09 is the 7th to the 9th, for the files read and for the keys. A run is recorded in the
 # file of its creation day, or in the month file of its month, so no older file is read, checked out or sent again.
@@ -2486,6 +2572,44 @@ check("time limit: a gh call with a byte limit that runs past MAX_CALL_SECONDS i
       (isinstance(limit_call[0], cr.OutOfBudget), limit_call[1], limit_call[2]), (True, [True], False))
 reserve_call = hung(lambda: cr.Api(10).check_reserve())
 check("time limit: a rate limit read that runs past MAX_CALL_SECONDS changes nothing, and its child has ended", reserve_call[:3], (None, [True], False))
+
+
+# A `gh` call that hits its own limit while the sweep still has time to its deadline is not the sweep's time: the run being read gets no
+# partial line, and a later sweep reads it. A call stopped once the deadline has passed is the sweep's time and gives the partial line
+# (#12290). The first artifact comes from canned bytes, and the second goes through the real `gh` call path to a child that does not end.
+class DownloadApi(cr.Api):
+    def raw(self, path, limit=None):
+        if path.startswith("repos/o/r/actions/runs/11/artifacts"):
+            return json.dumps(ARTS3).encode("utf-8")
+        if path.endswith("/artifacts/70/zip"):
+            return good_zip
+        return super().raw(path, limit)
+
+
+def second_download_stops(deadline_passes):
+    """(what classes_record gave or raised, the errors it put in the list for a stop) when the second artifact's `gh` call runs past its
+    limit and the clock reads, by the time the call is stopped, a time before the sweep's deadline or a time after it."""
+    now, ended = [0.0], []
+    api = DownloadApi(10, 100.0, lambda: now[0])
+    api.check_reserve = lambda: None
+
+    def start(args):
+        if deadline_passes:
+            now[0] = 500.0
+        return True
+
+    got = hung(lambda: cr.classes_record(api, REPO, dict(RUN, run_attempt=1), ended), only=start)[0]
+    if isinstance(got, Exception):
+        got = "raised " + type(got).__name__
+    elif isinstance(got, dict):
+        got = (got["classes_ran"], got["skipped_artifacts"], got.get("truncated"))
+    return got, [type(e).__name__ for e in ended]
+
+
+check("time limit: a download that runs past MAX_CALL_SECONDS with time left to the sweep's deadline writes no line for the run, and leaves the list empty",
+      tried(lambda: second_download_stops(False)), ("raised OutOfBudget", []))
+check("time limit: a download stopped after the sweep's deadline gives the line of what was read, marked truncated, with the error in the list",
+      tried(lambda: second_download_stops(True)), ((["E.F", "G.Good"], 1, True), ["OutOfBudget"]))
 
 
 # One `gh` call, and the rate limit read before it, run for at most the smaller of MAX_CALL_SECONDS and the time left to the sweep's

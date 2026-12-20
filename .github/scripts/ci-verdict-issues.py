@@ -27,8 +27,8 @@ MAX_COMMITS = 300
 MAX_ISSUE_PAGES = 10
 TITLE_PREFIX = "Test passed only on a rerun: "
 TITLE_LIMIT = 256
-# xunit's console line for a failed test: optional timestamp, the test's display name, " [FAIL]".
-FAIL_LINE = re.compile(r"^(?:\S+Z\s+)?\s*(?P<test>\S.*?)\s+\[FAIL\]\s*$")
+# A job log line is `<UTC time stamp> <text>`, and the shard scripts add a `[darling 6-main] ` tag in front of the runner's own line.
+LOG_STAMP = re.compile(r"^\S+Z (?:\[[^\]]+\] )?")
 # The squash title's trailing "(#N)" is the pull request.
 PR_SUFFIX = re.compile(r"\s*\(#(?P<number>\d+)\)\s*$")
 
@@ -115,18 +115,28 @@ def failed_test_legs(jobs):
     return [j for j in jobs if str(j.get("name", "")).startswith("Test leg") and j.get("conclusion") == "failure"]
 
 
+def result_name(line):
+    """The test name of a result line, or None: an optional time stamp (and shard tag), 4 spaces, a name that starts with a non-space,
+    white space and `[FAIL]`. A string check, the rule ci-record.py failed_tests_of_log reads a result line by, so a carriage return
+    in the stamp or the indent makes the line no result line here too (#12290)."""
+    s = LOG_STAMP.sub("", line, count=1).rstrip()
+    if not (s.endswith("[FAIL]") and s.startswith("    ") and len(s) > 4 and not s[4].isspace()):
+        return None
+    body = s[4:-6]
+    name = body.rstrip()
+    return name if name and len(name) < len(body) else None
+
+
 def failing_tests(log_text):
     """The test names on the [FAIL] lines, in log order, once each. Lines end at "\\n" only and one trailing "\\r" is dropped, as in
-    ci-record.py, so a form feed or U+2028 inside a line does not split it (#12250)."""
+    ci-record.py, so a form feed or U+2028 inside a line does not split it (#12250). A line is read by result_name."""
     seen = []
     for line in log_text.split("\n"):
         if line.endswith("\r"):
             line = line[:-1]
-        m = FAIL_LINE.match(line)
-        if m:
-            name = m.group("test")
-            if name not in seen:
-                seen.append(name)
+        name = result_name(line)
+        if name is not None and name not in seen:
+            seen.append(name)
     return seen
 
 
