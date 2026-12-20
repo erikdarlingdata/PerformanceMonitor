@@ -149,6 +149,10 @@ public sealed class DarlingCoreToolProfileTests
     /// <see cref="DarlingCoreToolProfile"/>'s sources (a new <c>next_tools</c> row, a new entry tool) updates
     /// this list in the same PR, with the reason. get_pg_instance_events (#12056) joins through the PgTargetToolRecommendations
     /// row of the local-storage-low fact, which sends the reader to the FreeLocalStorage signal the tool serves.
+    /// get_pg_autovacuum_workers (#12132) takes the place of get_pg_database_trend: three rows name the workers read, and the
+    /// trend only repeated the counters database_stats already names in the same row, so it left the row to hold the band.
+    /// get_pg_index_gaps (#12137) takes the place of get_pg_wait_trend the same way: the trend is the wait profile as a series,
+    /// and the wait reads beside it in the row already name the waits.
     /// </summary>
     private static readonly List<string> ExpectedClosure =
     [
@@ -188,16 +192,17 @@ public sealed class DarlingCoreToolProfileTests
         "get_object_locking",
         "get_perfmon_trend",
         "get_pg_autovacuum_health",
+        "get_pg_autovacuum_workers",
         "get_pg_blocking",
         "get_pg_buffer_usage",
         "get_pg_column_stats",
         "get_pg_cpu_utilization",
         "get_pg_database_stats",
-        "get_pg_database_trend",
         "get_pg_deadlock_detail",
         "get_pg_deadlocks",
         "get_pg_extensions",
         "get_pg_index_bloat",
+        "get_pg_index_gaps",
         "get_pg_index_usage",
         "get_pg_instance_events",
         "get_pg_io_stats",
@@ -218,7 +223,6 @@ public sealed class DarlingCoreToolProfileTests
         "get_pg_top_queries",
         "get_pg_wait_sampling",
         "get_pg_wait_stats",
-        "get_pg_wait_trend",
         "get_pg_wraparound_risk",
         "get_pg_write_stats",
         "get_pg_xmin_horizon",
