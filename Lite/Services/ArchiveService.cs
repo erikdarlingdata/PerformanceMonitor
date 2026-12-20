@@ -2655,6 +2655,9 @@ COPY (
         try
         {
             await QueryStoreDerivedFiles.ReconcileAsync(_archivePath, _logger, cancellationToken, beforeMoveForTests: BeforeDerivedFileMoveForTests).ConfigureAwait(false);
+
+            /* #9994: the closed days the hot table still holds rows of get their day files after each pass, one hold of the read lock for each day. */
+            await QueryStoreHotDayFiles.BuildAsync(_duckDb, _archivePath, _logger, maxDays: QueryStoreDayFiles.MaxDays, waitForGate: true, today: null, cancellationToken).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -2701,6 +2704,16 @@ COPY (
                 await ReconcileQueryStoreDerivedFilesAsync(cancellationToken).ConfigureAwait(false);
                 ran = true;
             }
+
+            /* #9994: nor is it every closed day with hot rows holding its hot day file. Each is built by the first read that finds it missing, one day
+               a read (1-2 s), for the first hour of a store with none (every upgraded install, and a restart after the files were deleted). The
+               check is one hold of the read lock: the hot table's fingerprints and a file-exists test for each day. */
+            if (!ran && HotDayLacksFileAtStartup(cancellationToken))
+            {
+                _logger?.LogDebug("A closed day with hot rows has no Query Store day file; running the startup pass");
+                await ReconcileQueryStoreDerivedFilesAsync(cancellationToken).ConfigureAwait(false);
+                ran = true;
+            }
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -2708,6 +2721,20 @@ COPY (
         }
 
         return ran;
+    }
+
+    /// <summary>The start's check for a closed day with hot rows and no hot day file (#9994). A fault is logged and means no: the hourly pass builds the files.</summary>
+    private bool HotDayLacksFileAtStartup(CancellationToken cancellationToken)
+    {
+        try
+        {
+            return QueryStoreHotDayFiles.AnyClosedDayLacksFile(_duckDb, _archivePath, today: null, cancellationToken);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException and not SimulatedKillException)
+        {
+            _logger?.LogWarning(ex, "Could not check the Query Store hot day files at startup; the hourly pass builds them");
+            return false;
+        }
     }
 
     private string ResetMarkerPath => Path.Combine(_archivePath, ResetMarkerFileName);
