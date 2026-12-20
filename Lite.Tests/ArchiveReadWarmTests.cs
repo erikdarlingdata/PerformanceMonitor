@@ -34,7 +34,7 @@ public sealed class ArchiveReadWarmTests : IDisposable
     private const string AfterPassStepName = "archive_read_warm_after_pass";
 
     /// <summary>A guard against a hang, not a limit under test: a wait that reaches it fails the test.</summary>
-    private static readonly TimeSpan HangBackstop = TimeSpan.FromSeconds(60);
+    private static readonly TimeSpan HangBackstop = TimeSpan.FromSeconds(10);
 
     private static readonly DateTime NowUtc = DateTime.UtcNow;
 
@@ -138,19 +138,10 @@ public sealed class ArchiveReadWarmTests : IDisposable
         var release = new ManualResetEventSlim(false);
         var thread = new Thread(() =>
         {
-            /* A timed ask: a holder that cannot get the lock ends (the test then fails on its wait for the hold) instead of waiting for ever.
-               The hold itself lasts until the test calls the returned action. */
-            try
+            using (_duckDb.AcquireWriteLock())
             {
-                using (_duckDb.AcquireWriteLock(HangBackstop))
-                {
-                    held.Set();
-                    release.Wait(HangBackstop);
-                }
-            }
-            catch (TimeoutException)
-            {
-                /* The lock was not free within the backstop: the test sees no hold. */
+                held.Set();
+                release.Wait(HangBackstop);
             }
         })
         { IsBackground = true };
@@ -385,7 +376,7 @@ public sealed class ArchiveReadWarmTests : IDisposable
         await ExecAsync(
             "INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, status) " +
             "SELECT i, 1, 'S1', 'wait_stats', TIMESTAMP '2026-09-01 00:00:00' + INTERVAL (i) MINUTE, 'SUCCESS' FROM range(1, 6) t(i)");
-        var archive = new ArchiveService(_duckDb, _archiveDir) { WriteLockBudget = TimeSpan.FromSeconds(30) };
+        var archive = new ArchiveService(_duckDb, _archiveDir) { WriteLockBudget = TimeSpan.FromSeconds(10) };
         var service = new CollectionBackgroundService(null!, _duckDb, archiveService: archive);
         typeof(CollectionBackgroundService).GetField("_lastArchiveTime", BindingFlags.NonPublic | BindingFlags.Instance)!
             .SetValue(service, DateTime.UtcNow.AddDays(-2));
