@@ -250,6 +250,17 @@ internal static class PgTargetToolRecommendations
             new("get_pg_autovacuum_health", "Every disabled table past its own line, with dead tuples, threshold and when autovacuum last ran"),
             new("get_pg_table_bloat", "How much space the unvacuumed table has already cost"),
         ],
+        /* #12132: the per-minute worker sample is its own read, not the hourly table one. */
+        [PgTargetFactKeys.AutovacuumWorkersSaturated] =
+        [
+            new("get_pg_autovacuum_workers", "Each running autovacuum worker with its table, phase and progress, and how often every slot was busy"),
+            new("get_pg_autovacuum_health", "Which tables are past their own trigger line while the workers are busy"),
+        ],
+        [PgTargetFactKeys.AutovacuumLongRun] =
+        [
+            new("get_pg_autovacuum_workers", "The worker's table, phase, heap blocks scanned and index vacuum passes, and the longest runs in the window"),
+            new("get_pg_xmin_horizon", "Whether a held horizon is keeping the run from removing what it finds"),
+        ],
         [PgTargetFactKeys.StaleStatistics] =
         [
             new("get_pg_autovacuum_health", "Modifications since the last analyze per table, against each table's own analyze line, and when it last ran"),
@@ -333,10 +344,11 @@ internal static class PgTargetToolRecommendations
         [
             new("get_pg_write_stats", "WAL bytes per interval over the window against the usual level for this hour"),
         ],
-        /* Wave 2: declared, nothing emits it yet; the read is the autovacuum health one it will hang on. */
+        /* #12132: the busy-share deviation reads the per-minute worker sample first, then the tables that need the workers. */
         [PgTargetFactKeys.MaintenanceShapeShift] =
         [
-            new("get_pg_autovacuum_health", "Autovacuum worker activity by table over the window"),
+            new("get_pg_autovacuum_workers", "Each worker's table and phase, the share of samples with every slot busy and the longest runs in the window"),
+            new("get_pg_autovacuum_health", "Which tables are past their own trigger line, and what changed: a bulk load or delete, more tables needing a vacuum"),
         ],
         /* Wave 3 (#3691, between waves): the blocking family's rows, declared with its stubs — PgTargetMcpSurfaceTests
            requires a row the day a key is declared, and which get_pg_* read a family's table is a fact about the
@@ -481,10 +493,11 @@ internal static class PgTargetToolRecommendations
         new("get_pg_server_config_changes", "When the setting last changed and from what"),
     ];
 
+    /* #12132: get_pg_database_trend left this row. /core's closure sits at the ruled 90 and the autovacuum workers read
+       took its place there. The trend is the same counters as a series, and the stats read above carries them. */
     private static List<ToolRecommendation> DatabaseReads() =>
     [
         new("get_pg_database_stats", "Per-database transaction, block and temp counters over the window"),
-        new("get_pg_database_trend", "The same counters as a series"),
     ];
 
     private static List<ToolRecommendation> WaitReads() =>

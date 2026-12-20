@@ -78,6 +78,7 @@ public sealed class McpWindowMatrixStore : IAsyncLifetime
         ["get_pg_standby_stats"] = "pg_standby_stats",
         ["get_pg_sequence_capacity"] = "pg_sequence_capacity",
         ["get_pg_disk_usage"] = "pg_disk_usage",
+        ["get_pg_autovacuum_workers"] = "pg_autovacuum_workers",
         ["get_pg_wraparound_tables"] = "pg_wraparound_tables",
         ["get_pg_host_stats"] = "pg_host_stats",
         ["get_pg_server_config_changes"] = "pg_server_config",

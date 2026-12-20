@@ -1400,6 +1400,44 @@ public partial class ViewerServerTab
             : PlanCaptureReadinessNote(
                 planCaptureTask.Result.Select(r => (r.Facet, r.IsSatisfied)).ToList(),
                 planCaptureTask.Result.Where(r => r.IsEngineLimit).Select(r => r.Facet).ToHashSet(StringComparer.Ordinal)));
+
+        await LoadPgAutovacuumWorkersAsync(startUtc, endUtc, timer);
+    }
+
+    /// <summary>
+    /// The autovacuum workers running in the newest per-minute sample, with how often every slot was busy across the window (#12132).
+    /// A sample taken by a login that cannot see other backends is unmeasured, so the note says that and never reads it as an idle server.
+    /// </summary>
+    private async Task LoadPgAutovacuumWorkersAsync(DateTime startUtc, DateTime endUtc, ViewerLoadTimer? timer = null)
+    {
+        if (PgCollectorIsGatedOff("pg_autovacuum_workers"))
+        {
+            PgAutovacuumWorkersGrid.ItemsSource = null;
+            ShowNote(PgAutovacuumWorkersNote, PanelNoteParts("pg_autovacuum_workers", 0, string.Empty, string.Empty));
+            return;
+        }
+
+        var (newest, window) = await Timed(timer, "PostgreSQL autovacuum workers read", _dataService.GetPgAutovacuumWorkersAsync(_server.ServerId, startUtc, endUtc));
+        var rows = PgDisplay.AutovacuumWorkers(newest).Take(PgGridRowLimit).ToList();
+
+        ClientStep(timer, "PostgreSQL autovacuum workers grid build", () => PgAutovacuumWorkersGrid.ItemsSource = rows);
+
+        var unreadableNewest = newest.Count > 0 && newest.All(r => r.Readable == false);
+        var autovacuumOff = newest.Count > 0 && newest.All(r => r.AutovacuumOn == false);
+        var windowLine = $"{CountText.Plural(window.Samples, "sample")} in the window, {window.SaturatedSamples} with every worker busy (peak {window.PeakWorkers} at once)"
+            + (window.UnreadableSamples == 0 ? "" : $", {window.UnreadableSamples} not counted because the login could not see other backends");
+
+        ShowNote(PgAutovacuumWorkersNote, newest.Count == 0
+            ? PanelNoteParts("pg_autovacuum_workers", 0,
+                "No autovacuum worker sample was collected for this server in this window.",
+                "No autovacuum worker sample was collected for this server in this window. The collector runs every minute, so a server it has not reached yet has none. "
+                + "It does not run on a read replica, which has no autovacuum.")
+            : unreadableNewest
+                ? new PanelNoteText("The newest sample was taken by a login that cannot see other backends, so how many workers ran is unknown, not zero. "
+                    + "GRANT pg_monitor TO <the monitoring login>; makes it readable. " + windowLine + ".", null)
+                : rows.Count == 0
+                    ? new PanelNoteText((autovacuumOff ? "autovacuum is off on this server and no worker was running" : "No autovacuum worker was running") + " in the newest sample. " + windowLine + ".", null)
+                    : new PanelNoteText($"{CountText.Plural(rows.Count, "worker")} running in the newest sample, longest first. A run is one worker in one transaction on one table. " + windowLine + ".", null));
     }
 
     /// <summary>The plain name of a plan-capture readiness facet, for the one-line note. A facet this build does not know keeps its own name.</summary>

@@ -67,6 +67,7 @@ public static partial class PgTargetAdvice
                 or PgTargetFactKeys.ConfigAutovacuumOff or PgTargetFactKeys.ConfigMaintWorkMem
                 or PgTargetFactKeys.ConfigAutovacuumDisabled   /* #3691 step 22: pg_vacuum-sourced; the prefix arm below would compose null */
                 or PgTargetFactKeys.StaleStatistics
+                or PgTargetFactKeys.AutovacuumWorkersSaturated or PgTargetFactKeys.AutovacuumLongRun   /* #12132 */
                 => ComposeVacuum(rootFactKey, factsByKey),
             PgTargetFactKeys.TempSpill or PgTargetFactKeys.ConfigWorkMem or PgTargetFactKeys.LocalStorageLow
                 => ComposeTemp(rootFactKey, factsByKey),

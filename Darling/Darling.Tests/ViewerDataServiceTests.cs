@@ -741,14 +741,18 @@ public sealed class ViewerSchemaVersionGateTests
         var allTrue = Enumerable.Repeat((object)true, map.GetParameters().Length).ToArray();
         Assert.Equal(ViewerDataService.RequiredStoreSchemaVersion, (int)map.Invoke(null, allTrue)!);
 
-        /* #12133: a store that has every sentinel but V385's (the applied-rung-ids function) is a V378 store and maps to 378. Rungs are order-free from V376 on (#12180), so
-           a store with V385 but not V378's index still maps to V385: the V385 arm needs V377's marks, not V378's. */
-        var allButV385 = AllTrueExcept(map, "hasStoreVersionsFunction");
-        Assert.Equal(378, (int)map.Invoke(null, allButV385)!);
-        var allButV378 = AllTrueExcept(map, "hasPgWraparoundTables");
-        Assert.Equal(385, (int)map.Invoke(null, allButV378)!);
-        var v377Only = AllTrueExcept(map, "hasStoreVersionsFunction", "hasPgWraparoundTables");
-        Assert.Equal(377, (int)map.Invoke(null, v377Only)!);
+        /* #12133, #12132: the rungs from V378 to V384 land in any order (#12180) and every arm needs V377's marks, not its neighbours', so a store maps to the newest rung it has.
+           A store with the V385 function maps to 385 whatever else it holds, a store without it maps to the newest gap rung it holds, and one with none of them is a V377 store. */
+        var gapRungs = new[] { ("hasPgWraparoundTables", 378), ("hasPgAutovacuumWorkers", 379) };
+        var gapNames = gapRungs.Select(g => g.Item1).ToArray();
+        Assert.Equal(385, (int)map.Invoke(null, AllTrueExcept(map, gapNames))!);
+        Assert.Equal(gapRungs.Max(g => g.Item2), (int)map.Invoke(null, AllTrueExcept(map, "hasStoreVersionsFunction"))!);
+        foreach (var (mark, version) in gapRungs)
+        {
+            var onlyThisRung = AllTrueExcept(map, gapNames.Where(n => n != mark).Append("hasStoreVersionsFunction").ToArray());
+            Assert.Equal(version, (int)map.Invoke(null, onlyThisRung)!);
+        }
+        Assert.Equal(377, (int)map.Invoke(null, AllTrueExcept(map, gapNames.Append("hasStoreVersionsFunction").ToArray()))!);
 
         /* #12106: a store that has every sentinel but V377's (the write stats' timeline and recovery columns) is a V376 store and maps to 376, not 377. */
         var allButV377 = AllTrueExcept(map, "hasPgWriteStatsTimeline");

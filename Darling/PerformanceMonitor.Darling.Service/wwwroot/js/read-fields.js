@@ -409,6 +409,22 @@ export const READ_FIELDS = {
     },
   },
   /* #12096, #12097: the stored snapshots behind the archiving and disk figures. */
+  get_pg_autovacuum_workers: {
+    table: {
+      rowsKey: "active",
+      emptyText: "No autovacuum worker is running in the newest sample.",
+      columns: [
+        { key: "database", label: "Database" },
+        { key: "relation", label: "Relation" },
+        { key: "operation", label: "Operation" },
+        { key: "phase", label: "Phase" },
+        { key: "percent_scanned", label: "% Scanned", format: "num1" },
+        { key: "index_vacuum_count", label: "Index Passes" },
+        { key: "running_seconds", label: "Running Seconds" },
+        { key: "to_prevent_wraparound", label: "Anti-Wraparound" },
+      ],
+    },
+  },
   get_pg_disk_usage: {
     table: {
       rowsKey: "snapshots",

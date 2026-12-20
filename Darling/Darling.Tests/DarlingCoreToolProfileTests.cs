@@ -149,6 +149,8 @@ public sealed class DarlingCoreToolProfileTests
     /// <see cref="DarlingCoreToolProfile"/>'s sources (a new <c>next_tools</c> row, a new entry tool) updates
     /// this list in the same PR, with the reason. get_pg_instance_events (#12056) joins through the PgTargetToolRecommendations
     /// row of the local-storage-low fact, which sends the reader to the FreeLocalStorage signal the tool serves.
+    /// get_pg_autovacuum_workers (#12132) takes the place of get_pg_database_trend: three rows name the workers read, and the
+    /// trend only repeated the counters database_stats already names in the same row, so it left the row to hold the band.
     /// </summary>
     private static readonly List<string> ExpectedClosure =
     [
@@ -188,12 +190,12 @@ public sealed class DarlingCoreToolProfileTests
         "get_object_locking",
         "get_perfmon_trend",
         "get_pg_autovacuum_health",
+        "get_pg_autovacuum_workers",
         "get_pg_blocking",
         "get_pg_buffer_usage",
         "get_pg_column_stats",
         "get_pg_cpu_utilization",
         "get_pg_database_stats",
-        "get_pg_database_trend",
         "get_pg_deadlock_detail",
         "get_pg_deadlocks",
         "get_pg_extensions",

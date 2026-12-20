@@ -5614,6 +5614,25 @@
                     </DataGrid.Columns>
                 </DataGrid>
 
+                <TextBlock Grid.Row="16" Text="6. Autovacuum workers right now: which table each worker is on, how far it has got, and how long it has run" FontWeight="SemiBold" Margin="0,10,0,2"/>
+                <TextBlock Grid.Row="17" x:Name="PgAutovacuumWorkersNote" FontSize="12" Margin="0,0,0,6" TextWrapping="Wrap"
+                           Foreground="{DynamicResource ForegroundMutedBrush}"/>
+                <DataGrid Grid.Row="18" x:Name="PgAutovacuumWorkersGrid" Style="{StaticResource DarkGrid}"
+                          MinHeight="90" MaxHeight="220"
+                          HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto" CanUserSortColumns="True"
+                          AutoGenerateColumns="False" IsReadOnly="True">
+                    <DataGrid.Columns>
+                        <DataGridTextColumn ElementStyle="{StaticResource TrimmedCell}" Header="Database" Binding="{Binding Database}" Width="140"/>
+                        <DataGridTextColumn ElementStyle="{StaticResource TrimmedCell}" Header="Table" Binding="{Binding Table}" Width="220"/>
+                        <DataGridTextColumn ElementStyle="{StaticResource TrimmedCell}" Header="Kind" Binding="{Binding Kind}" Width="170"/>
+                        <DataGridTextColumn ElementStyle="{StaticResource TrimmedCell}" Header="Phase" Binding="{Binding Phase}" Width="160"/>
+                        <DataGridTextColumn ElementStyle="{StaticResource NumericCell}" Header="Heap Scanned" Binding="{Binding Scanned}" Width="110"/>
+                        <DataGridTextColumn ElementStyle="{StaticResource NumericCell}" Header="Index Passes" Binding="{Binding IndexPasses}" Width="110"/>
+                        <DataGridTextColumn ElementStyle="{StaticResource TrimmedCell}" Header="Running For" Binding="{Binding Running}" SortMemberPath="RunningSort" Width="110"/>
+                        <DataGridTextColumn ElementStyle="{StaticResource TrimmedCell}" Header="Collected" Binding="{Binding CaptureTime}" Width="*" SortMemberPath="CaptureTimeUtc"/>
+                    </DataGrid.Columns>
+                </DataGrid>
+
             </Grid>
             </ScrollViewer>
         </TabItem>
