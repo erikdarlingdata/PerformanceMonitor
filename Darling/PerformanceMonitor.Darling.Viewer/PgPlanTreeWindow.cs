@@ -81,7 +81,7 @@ internal sealed class PgPlanTreeWindow : Window
         Content = tabs;
     }
 
-    private UIElement TreeTab(PgPlan plan)
+    private DockPanel TreeTab(PgPlan plan)
     {
         var rows = PgPlanTree.Build(plan);
 
@@ -153,13 +153,15 @@ internal sealed class PgPlanTreeWindow : Window
         return root;
     }
 
+    private static readonly JsonSerializerOptions Indented = new() { WriteIndented = true, Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
+
     /// <summary>The stored JSON indented for reading, or the text as stored when it is not JSON.</summary>
     internal static string Pretty(string planJson)
     {
         try
         {
             using var document = JsonDocument.Parse(planJson, new JsonDocumentOptions { MaxDepth = PgPlanParser.MaxJsonDepth });
-            return JsonSerializer.Serialize(document.RootElement, new JsonSerializerOptions { WriteIndented = true, Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping });
+            return JsonSerializer.Serialize(document.RootElement, Indented);
         }
         catch (JsonException)
         {
