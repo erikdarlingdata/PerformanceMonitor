@@ -1773,7 +1773,7 @@ public sealed partial class DarlingWorker
            when its arguments are constants, and the monitoring login usually holds pg_monitor or pg_read_all_stats. With no login set up
            the check is refused with what to set up, and nothing is sent to the monitored server. */
         var (hypotheticalIndexConnectionString, loginRefusal) = Targets.HypotheticalIndexLogin.Resolve(
-            config, runtime.ConnectionString);
+            config, runtime.ConnectionString, request.DatabaseName);
         if (hypotheticalIndexConnectionString is null)
         {
             return new CommandOutcome(false, "hypothetical-index login not set up", JsonError(loginRefusal ?? "no login"));
