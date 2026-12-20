@@ -43,8 +43,10 @@ Limits a reader should know:
   * A run is found while it is inside the `--days` window of a sweep. A run that is re-run after it left the window gets no line for the
     new attempt, because the window is by creation date and the sweep never lists it again.
 
-What it reads is data and never code: the run's metadata, its jobs, the failed jobs' log text (matched with a regex) and the xunit XML
+What it reads is data and never code: the run's metadata, its jobs, the failed jobs' log text (read line by line) and the xunit XML
 inside the run's result artifacts (matched with a regex, size-capped, never handed to an XML parser, and never extracted to disk).
+What one run can add to a sweep is bounded: see MAX_LOG_LINE_CHARS, MAX_TAG_CHARS, MAX_LIST_ENTRIES, MAX_NAME_CHARS and MAX_LINE_BYTES.
+A record where a list or name cap applied has `"truncated": true`, and its lists are then the first entries of the full list.
 It writes only to `ci-data`. The caller checks out no pull request code."""
 import argparse
 import base64
@@ -79,14 +81,21 @@ PUSH_TRIES = 5
 RATE_CHECK_EVERY = 25
 RATE_RESERVE_MIN = 200
 RATE_RESERVE_DIVISOR = 5
+# What one run can add to a sweep: a log line longer than MAX_LOG_LINE_CHARS and a test tag longer than MAX_TAG_CHARS are not read, a
+# record's lists keep MAX_LIST_ENTRIES entries and its names MAX_NAME_CHARS characters (a record where a cap applied carries
+# "truncated": true), and a line over MAX_LINE_BYTES is written with its lists emptied (#12249).
+MAX_LOG_LINE_CHARS = 4000
+MAX_TAG_CHARS = 4000
+MAX_LIST_ENTRIES = 2000
+MAX_NAME_CHARS = 200
+MAX_LINE_BYTES = 1000000
 
 _ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 # A job log line is `<UTC time stamp> <text>`, and the shard scripts add a `[darling 6-main] ` tag in front of the runner's own line. That
 # line is 4 spaces, the test's display name and `[FAIL]`. Its output and stack trace are indented 6, so a `[FAIL]` a test prints itself
 # is not a result line (see ci-select.py _FAIL_LINE).
 _LOG_STAMP = re.compile(r"^\S+Z (?:\[[^\]]+\] )?")
-_FAIL_LINE = re.compile(r"^ {4}(?P<name>\S.*?)\s+\[FAIL\]\s*$")
-_TEST_TAG = re.compile(r"<test\s[^>]*>")
+_TEST_TAG = re.compile(r"<test\s[^<>]{0,%d}>" % MAX_TAG_CHARS)
 _ATTR_RESULT = re.compile(r'\sresult="([^"]*)"')
 _ATTR_TYPE = re.compile(r'\stype="([^"]*)"')
 # The shard scripts name each timing file `...-a<run attempt>.xml`.
@@ -110,13 +119,19 @@ def split_test_name(raw):
 
 
 def failed_tests_of_log(text):
-    """The failed tests of one job's log, as a sorted list of (class, method)."""
+    """The failed tests of one job's log, as a sorted list of (class, method). A line longer than MAX_LOG_LINE_CHARS is not read. A
+    result line is 4 spaces, a name that starts with a non-space, white space and `[FAIL]`."""
     out = set()
     for line in text.splitlines():
-        line = _LOG_STAMP.sub("", _ANSI.sub("", line).lstrip("﻿"), count=1)
-        m = _FAIL_LINE.match(line)
-        if m:
-            out.add(split_test_name(m.group("name")))
+        if len(line) > MAX_LOG_LINE_CHARS:
+            continue
+        s = _LOG_STAMP.sub("", _ANSI.sub("", line).lstrip("﻿"), count=1).rstrip()
+        if not (s.endswith("[FAIL]") and s.startswith("    ") and len(s) > 4 and not s[4].isspace()):
+            continue
+        body = s[4:-6]
+        name = body.rstrip()
+        if name and len(name) < len(body):
+            out.add(split_test_name(name))
     return sorted(out)
 
 
@@ -280,19 +295,40 @@ def record_day(rec):
     raise ValueError("run %s has no creation date: %r" % (rec.get("run_id"), rec.get("created_at")))
 
 
-def append_lines(data_dir, recs, allowed=None):
+def record_line(rec):
+    """The line written for a record. A line over MAX_LINE_BYTES (a backstop: bound_record keeps a record far under it) is written with
+    its lists emptied and "truncated": true, and a printed line names the run. Raises RuntimeError naming the run when it is still over
+    (#12249)."""
+    line = json.dumps(rec, separators=(",", ":")) + "\n"
+    if len(line.encode("utf-8")) <= MAX_LINE_BYTES:
+        return line
+    rec = dict(rec, truncated=True)
+    for key in ("failed", "failed_jobs", "classes_ran"):
+        if rec.get(key) is not None:
+            rec[key] = []
+    line = json.dumps(rec, separators=(",", ":")) + "\n"
+    if len(line.encode("utf-8")) > MAX_LINE_BYTES:
+        raise RuntimeError("run %s is over %d bytes with its lists emptied, nothing is written" % (rec.get("run_id"), MAX_LINE_BYTES))
+    print("run %s is over %d bytes, written with its lists emptied" % (rec.get("run_id"), MAX_LINE_BYTES))
+    return line
+
+
+def append_lines(data_dir, recs, allowed=None, wrote=None):
     """Append the records the branch lacks to the file of the day they were created, runs/<YYYY-MM-DD>.jsonl. A day stays far under
     GitHub's 100 MB file limit, which a month file reached (#12232). A month file already on the branch is read and never written.
     The records already on the branch are looked up in the files of the days the records span (#12235). A record whose created_at
-    does not start with a date, or whose day file is a link or not a regular file, raises before anything is written. When `allowed`
-    (file names) is given, a record whose day file is not among them is left out with a printed line, for a later sweep. Returns how
-    many were written."""
+    does not start with a date, whose day file is a link or not a regular file, or whose line is over MAX_LINE_BYTES when its lists
+    are emptied (see record_line) raises before anything is written. When `allowed` (file names) is given, a record whose day file is
+    not among them is left out with a printed line, for a later sweep. Returns how many were written, and adds the paths of the files
+    written (relative to data_dir) to the list `wrote` when one is given."""
     days = [record_day(rec) for rec in recs]
     names = [day.strftime("%Y-%m-%d") + ".jsonl" for day in days]
     inside = []
     for rec, day, name in zip(recs, days, names):
         if allowed is not None and name not in allowed:
-            print("run %s was created outside the days this sweep covers, left for a later sweep" % rec.get("run_id"))
+            rid = rec.get("run_id")
+            print(("run %d" if isinstance(rid, int) else "run %s") % rid
+                  + " was created outside the days this sweep covers, left for a later sweep")
         else:
             inside.append((rec, day, name))
     if not inside:
@@ -306,11 +342,13 @@ def append_lines(data_dir, recs, allowed=None):
         fp = os.path.join(data_dir, "runs", name)
         if os.path.lexists(fp) and (os.path.islink(fp) or not os.path.isfile(fp)):
             raise RuntimeError("%s is not a regular file" % fp)
-        todo.append((fp, rec))
-    for fp, rec in todo:
+        todo.append((fp, name, record_line(rec)))
+    for fp, _name, line in todo:
         os.makedirs(os.path.dirname(fp), exist_ok=True)
         with open(fp, "a", encoding="utf-8", newline="\n") as f:
-            f.write(json.dumps(rec, separators=(",", ":")) + "\n")
+            f.write(line)
+    if wrote is not None:
+        wrote.extend(sorted({"runs/" + name for _fp, name, _line in todo}))
     return len(todo)
 
 
@@ -321,7 +359,7 @@ def git(data_dir, *args, check=True, env=None):
                         "-c", "user.email=41898282+github-actions[bot]@users.noreply.github.com", *args],
                        capture_output=True, text=True, encoding="utf-8", errors="replace", env=e)
     if check and p.returncode != 0:
-        raise RuntimeError("git " + " ".join(args[:2]) + " failed: " + (p.stderr or p.stdout).strip()[:300])
+        raise RuntimeError("git " + " ".join(args[:2]) + " failed: " + " ".join((p.stderr or p.stdout).split())[:300])
     return p
 
 
@@ -342,7 +380,8 @@ by `.github/workflows/ci-record.yml` (#11106). Runs from before day files are in
 file would pass GitHub's 100 MB file limit, #12232): those files are only read now. A month holds its month file, if it has one, and its
 day files. Read it with `git fetch origin ci-data` and `git show origin/ci-data:runs/<file>`, or
 `python .github/scripts/ci-record.py read --month <YYYY-MM>`, which prints every file of the month. Fields are described in
-`.github/scripts/ci-record.py`. This branch holds data only and is written by CI alone.
+`.github/scripts/ci-record.py`. A line with `"truncated": true` had a list cut to its first entries or a name cut to its first characters, so
+its lists are not complete. This branch holds data only and is written by CI alone.
 """
 
 
@@ -404,16 +443,18 @@ def sync(data_dir, remote, window=None):
 def publish(data_dir, remote, recs, tries=PUSH_TRIES, before_push=None, window=None):
     """Append recs, commit and push. A push that loses a race (another sweep pushed first) fetches the new tip (with the same window as
     the first fetch, see sync), appends again on top of it (skipping what the other sweep recorded) and pushes again. The README is
-    rewritten when its text is not the current one. ci-data is the only ref touched. Returns the lines written."""
+    rewritten when its text is not the current one. Only the files the sweep wrote, and README.md, are staged. ci-data is the only ref
+    touched. Returns the lines written."""
     env = auth_env(remote)
     allowed = None if window is None else window_names(*window)
     for attempt in range(tries):
         if attempt:
             sync(data_dir, remote, window)
-        written = append_lines(data_dir, recs, allowed)
+        files = []
+        written = append_lines(data_dir, recs, allowed, files)
         if written == 0:
             return 0
-        git(data_dir, "add", *(["runs", "README.md"] if write_readme(data_dir) else ["runs"]))
+        git(data_dir, "add", "-f", "--", *files, *(["README.md"] if write_readme(data_dir) else []))
         ids = sorted(r["run_id"] for r in recs)
         git(data_dir, "commit", "-q", "-m", "Record %d runs (%d to %d)" % (written, ids[0], ids[-1]))
         if before_push:
@@ -421,7 +462,37 @@ def publish(data_dir, remote, recs, tries=PUSH_TRIES, before_push=None, window=N
         p = git(data_dir, "push", "-q", "origin", "HEAD:refs/heads/" + BRANCH, check=False, env=env)
         if p.returncode == 0:
             return written
-    raise RuntimeError("push to %s failed %d times: %s" % (BRANCH, tries, p.stderr.strip()[:300]))
+    raise RuntimeError("push to %s failed %d times: %s" % (BRANCH, tries, " ".join(p.stderr.split())[:300]))
+
+
+def bound_record(rec):
+    """Keep a record's lists to their first MAX_LIST_ENTRIES entries (they are sorted) and its names to MAX_NAME_CHARS characters, and
+    mark it "truncated": true when a cap applied. A record under every cap comes back as it was. A null list stays null (#12249)."""
+    cut = []
+
+    def name(v):
+        if isinstance(v, str) and len(v) > MAX_NAME_CHARS:
+            cut.append(v)
+            return v[:MAX_NAME_CHARS]
+        return v
+
+    def head(items):
+        if len(items) > MAX_LIST_ENTRIES:
+            cut.append(items)
+            return items[:MAX_LIST_ENTRIES]
+        return items
+
+    for key in ("workflow", "branch"):
+        if key in rec:
+            rec[key] = name(rec[key])
+    for key in ("failed_jobs", "classes_ran"):
+        if rec.get(key) is not None:
+            rec[key] = [name(n) for n in head(rec[key])]
+    if rec.get("failed") is not None:
+        rec["failed"] = [{"class": name(f["class"]), "method": name(f["method"])} for f in head(rec["failed"])]
+    if cut:
+        rec["truncated"] = True
+    return rec
 
 
 def attempt_record(api, repo, run, attempt, latest, pr_cache):
@@ -467,7 +538,7 @@ def attempt_record(api, repo, run, attempt, latest, pr_cache):
             rec["failed"] = [{"class": c, "method": m} for c, m in sorted(tests)]
             # `partial`: some failed job's log expired, so `failed` may lack tests that failed in it.
             rec["logs"] = "ok" if not expired else "expired" if expired == len(bad) else "partial"
-    return rec
+    return bound_record(rec)
 
 
 def classes_record(api, repo, run):
@@ -493,8 +564,8 @@ def classes_record(api, repo, run):
             classes |= got
             read = True
     # [] is XML read with no passed or failed test in it (all skipped), null is no XML read at all.
-    return {"kind": "classes", "run_id": run["id"], "attempt": attempt, "created_at": run["created_at"],
-            "classes_ran": sorted(classes) if read else None, "skipped_artifacts": skipped}
+    return bound_record({"kind": "classes", "run_id": run["id"], "attempt": attempt, "created_at": run["created_at"],
+                         "classes_ran": sorted(classes) if read else None, "skipped_artifacts": skipped})
 
 
 def _stamp(t):
