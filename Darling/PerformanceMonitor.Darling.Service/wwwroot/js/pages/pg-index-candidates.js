@@ -45,7 +45,7 @@ const OVERLAP_TEXT = {
 const sourceLabel = (name) => (typeof name === "string" && SOURCE_LABELS[name]) || String(name ?? "");
 
 /** A figure the read returned as a number, else null. A missing figure stays null so the grid draws a dash, never a 0. */
-const figure = (v) => (typeof v === "number" && Number.isFinite(v) ? v : 0);
+const figure = (v) => (typeof v === "number" && Number.isFinite(v) ? v : null);
 
 const text = (v) => (typeof v === "string" && v !== "" ? v : null);
 
