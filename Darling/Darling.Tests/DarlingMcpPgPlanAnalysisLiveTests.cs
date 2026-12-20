@@ -145,9 +145,9 @@ public sealed class DarlingMcpPgPlanAnalysisLiveTests
             var textOnly = JsonDocument.Parse(await DarlingMcpPgPlanTools.AnalyzePgPlan(postgres, ServerName, id)).RootElement;
             Assert.Equal("precondition", textOnly.GetProperty("status").GetString());
 
-            /* A newer row with no JSON never hides an older readable one. */
-            await SeedCaptureAsync(connection, ct, now.AddMinutes(-30), "json0002", 50, Misestimated);
-            await SeedCaptureAsync(connection, ct, now.AddMinutes(-5), "null0003", 50, null);
+            /* A newer row with no JSON never hides an older readable one: the text row above is older than this JSON one, and a still newer NULL row follows. */
+            await SeedCaptureAsync(connection, ct, now.AddMinutes(-3), "json0002", 50, Misestimated);
+            await SeedCaptureAsync(connection, ct, now.AddMinutes(-1), "null0003", 50, null);
             var readable = JsonDocument.Parse(await DarlingMcpPgPlanTools.AnalyzePgPlan(postgres, ServerName, id)).RootElement;
             Assert.Equal("ok", readable.GetProperty("status").GetString());
             Assert.Equal("json0002", readable.GetProperty("plan_hash").GetString());

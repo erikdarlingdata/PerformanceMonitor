@@ -296,7 +296,8 @@ public sealed class DarlingMcpPgPlanTools
                 },
             },
             finding_count = ordered.Count,
-            findings_truncated = ordered.Count > findings.Count,
+            findings_returned = findings.Count,
+            truncated = ordered.Count > findings.Count,
             findings,
             rules_skipped = analysis.Skipped.Select(s => new { rule_id = s.RuleId, needs = s.Needs }).ToList(),
         }, McpHelpers.JsonOptions);
