@@ -22,7 +22,7 @@ const FIGURES = [
 
 const nf = (n, digits = 2) => n.toLocaleString(undefined, { maximumFractionDigits: digits });
 
-const figure = (n, side) => (n && typeof n[side] === "number" && Number.isFinite(n[side]) ? n[side] : null);
+const figure = (n, side) => (n && typeof n[side] === "number" && Number.isFinite(n[side]) ? n[side] : 0);
 
 /** "rows 100 to 5,000 (+4,900)" for one figure that differs, or null when it does not, or when a side lacks it. */
 function differenceNote(label, f) {
