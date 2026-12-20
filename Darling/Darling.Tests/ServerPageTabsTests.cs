@@ -97,6 +97,7 @@ public sealed class ServerPageTabsTests
         ["get_pg_cron_jobs"] = "pg_cron_job_runs",
         ["get_pg_sequence_capacity"] = "pg_sequence_capacity",
         ["get_pg_index_gaps"] = "pg_index_gaps",
+        ["get_pg_index_candidates"] = "pg_index_gaps",
         ["get_pg_subscriptions"] = "pg_subscription_stats",
         ["get_pg_disk_usage"] = "pg_disk_usage",
         ["get_pg_autovacuum_workers"] = "pg_autovacuum_workers",
