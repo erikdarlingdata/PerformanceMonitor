@@ -48,6 +48,9 @@ public sealed class RdsInstanceMetricsIngestor
     /// <summary>The tick source for the store time reported on <see cref="RdsIngestOutcome.StoreMs"/>. Null is the process stopwatch.</summary>
     internal Func<long>? StoreClock { get; init; }
 
+    /// <summary>#12274: how old a stored size row gets before the next one is written. The size changes only when the instance is resized, so one row per interval keeps the signal fresh without a row on every cycle, and a resize shows within it.</summary>
+    internal static readonly TimeSpan SizeRowRefresh = TimeSpan.FromHours(6);
+
     /// <summary>The clock the read's window ends at. Null is the process clock. A test sets it so a window is a stated time.</summary>
     internal Func<DateTime>? UtcNow { get; init; }
 
@@ -160,9 +163,26 @@ public sealed class RdsInstanceMetricsIngestor
 
         var stored = await store.TimeAsync(() => GetNewestStoredAsync(serverId, cancellationToken));
 
+        /* #12274: the allocated size the endpoint check already received is stored as synthetic rows, so a percent free exists for RDS storage. No extra AWS call is made, and a check that was switched off
+           or did not describe a stand-alone instance leaves the GB floor as the only bar. The row is stamped with the time AWS was asked, so a cached answer is written once. */
+        var sizeRows = new List<PgInstanceMetricsCollector.Row>();
+
+        if (parsed.Kind == RdsEndpointKind.Instance
+            && _verifier.ShapeOf(parsed, host, serverId, AwsRoleKey.ScopeOf(role)) is { Members: [{ AllocatedStorageGb: > 0 } member] } shape)
+        {
+            const double BytesPerGb = 1024.0 * 1024.0 * 1024.0;
+            sizeRows.Add(new PgInstanceMetricsCollector.Row(shape.ObservedUtc, parsed.Identifier, "AllocatedStorage", member.AllocatedStorageGb!.Value * BytesPerGb, "bytes"));
+
+            if (member.MaxAllocatedStorageGb is > 0)
+            {
+                sizeRows.Add(new PgInstanceMetricsCollector.Row(shape.ObservedUtc, parsed.Identifier, "MaxAllocatedStorage", member.MaxAllocatedStorageGb.Value * BytesPerGb, "bytes"));
+            }
+        }
+
         var rows = points
             .Where(p => !stored.TryGetValue((p.MemberId ?? parsed.Identifier, p.MetricName), out var at) || p.TimestampUtc > at)
             .Select(p => new PgInstanceMetricsCollector.Row(p.TimestampUtc, p.MemberId ?? parsed.Identifier, p.MetricName, p.Value, p.Unit))
+            .Concat(sizeRows.Where(r => !stored.TryGetValue((r.SourceId, r.MetricName), out var at) || r.MetricTime - at >= SizeRowRefresh))
             .ToList();
 
         if (rows.Count == 0)

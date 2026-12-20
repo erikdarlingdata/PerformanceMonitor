@@ -114,6 +114,8 @@ public static class InvestigationFamily
         ["PostgreSQL Idle In Transaction"] = Blocking,
         /* #12274: a standby that falls behind holds WAL on its primary and stops being a failover target, the family of the slot alert. */
         ["PostgreSQL Replication Lag"] = Availability,
+        /* #12274: the PostgreSQL twin of "Volume Free Space". */
+        ["PostgreSQL Low Storage"] = Resources,
         /* Not in the draft: the target cannot be reached. */
         ["Server Unreachable"] = Availability,
 

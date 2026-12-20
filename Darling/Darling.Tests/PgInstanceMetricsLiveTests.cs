@@ -313,6 +313,76 @@ public sealed class PgInstanceMetricsLiveTests
         Assert.Empty(cloudWatch.Requests);
     }
 
+    /// <summary>An RDS client whose describe call answers the instance with a size, so the ownership check holds and the size reaches the signals (#12274).</summary>
+    private sealed class SizedRds : Amazon.RDS.AmazonRDSClient
+    {
+        public SizedRds(int allocatedGb, int? maxAllocatedGb)
+            : base(new BasicAWSCredentials("a", "b"), Amazon.RegionEndpoint.USEast1)
+        {
+            _allocatedGb = allocatedGb;
+            _maxAllocatedGb = maxAllocatedGb;
+        }
+
+        private readonly int _allocatedGb;
+        private readonly int? _maxAllocatedGb;
+
+        public override Task<DescribeDBInstancesResponse> DescribeDBInstancesAsync(DescribeDBInstancesRequest request, CancellationToken cancellationToken = default) =>
+            Task.FromResult(new DescribeDBInstancesResponse
+            {
+                DBInstances =
+                [
+                    new DBInstance
+                    {
+                        DBInstanceIdentifier = "solo",
+                        Endpoint = new Amazon.RDS.Model.Endpoint { Address = InstanceHost },
+                        AllocatedStorage = _allocatedGb,
+                        MaxAllocatedStorage = _maxAllocatedGb ?? 0,
+                    },
+                ],
+            });
+    }
+
+    [Fact]
+    public async Task AnInstancesAllocatedSize_IsStoredOnceBesideItsFreeSpace_AndTheAutoscalingCeilingOnlyWhenSet()
+    {
+        var cs = ConnectionString;
+        Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to a Postgres connection string to run the live instance metrics test.");
+
+        await WithStoreAsync(cs!, async (postgres, connection, ct) =>
+        {
+            var newest = DarlingMcpTestData.TruncateToSeconds(DateTime.UtcNow.AddMinutes(-4));
+            var cloudWatch = new RdsCloudWatchReaderTests.FakeCloudWatch();
+            cloudWatch.Series["FreeStorageSpace"] = [(newest, 40_000_000_000)];
+
+            DarlingCollectorRunner RunnerFor(int allocatedGb, int? maxGb)
+            {
+                var runner = new DarlingCollectorRunner(
+                    postgres, new CollectorDeltaCalculator(),
+                    databaseScope: (_, _) => new List<string>(), separatelyMonitoredDatabases: _ => new List<string>(), installId: () => "0a1b2c3d");
+                runner.UseRdsMetricsIngestorForTests(new RdsInstanceMetricsIngestor(
+                    postgres, cloudWatchClientFactory: _ => cloudWatch, rdsClientFactory: _ => new SizedRds(allocatedGb, maxGb),
+                    verifier: RdsEndpointVerifier.ForTests(enforce: true, loginProbe: (_, _) => Task.FromResult<string?>(null))));
+                return runner;
+            }
+
+            var runtime = Runtime();
+            var worker = NewWorker(postgres);
+            var fixedSize = RunnerFor(500, null);
+
+            await RunAsync(worker, runtime, fixedSize, Collector, ct);
+            Assert.Equal(["AllocatedStorage=536870912000", "FreeStorageSpace=40000000000"], await StoredAsync(connection, ct));
+
+            /* The size is the one the ownership check already holds, so another cycle stores no second copy of it. */
+            await RunAsync(worker, runtime, fixedSize, Collector, ct);
+            Assert.Equal(2, (await StoredAsync(connection, ct)).Length);
+
+            /* With storage autoscaling on, the ceiling is stored too, so the alert reads the size as a ceiling and not a total. */
+            await DeleteRowsAsync(connection, ct);
+            await RunAsync(NewWorker(postgres), runtime, RunnerFor(500, 2000), Collector, ct);
+            Assert.Equal(["AllocatedStorage=536870912000", "FreeStorageSpace=40000000000", "MaxAllocatedStorage=2147483648000"], await StoredAsync(connection, ct));
+        });
+    }
+
     private static async Task WithStoreAsync(
         string cs, Func<NpgsqlDataSource, NpgsqlConnection, CancellationToken, Task> body)
     {
