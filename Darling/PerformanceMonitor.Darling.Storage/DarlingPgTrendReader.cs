@@ -856,6 +856,123 @@ public static class DarlingPgTrendReader
         return points;
     }
 
+    /// <summary>
+    /// #12273: one bucket of a statement's resource series. <c>TempBlksRead</c>, <c>TempBlksWritten</c> and <c>WalBytes</c> are the
+    /// bucket's differenced increments. <c>WalBytes</c> is null when no row of the bucket carries a WAL counter (a server that does not
+    /// report it), which is not a measured zero. <c>IntervalSeconds</c> is the seconds the differenced intervals cover, summed over the
+    /// bucket's snapshots. <c>CounterResets</c> is how many (series, snapshot) intervals went backwards on a counter and so contribute
+    /// nothing to any of the three figures.
+    /// </summary>
+    public sealed record PgQueryResourceBucket(
+        DateTime BucketStartUtc,
+        long Rows,
+        long TempBlksRead,
+        long TempBlksWritten,
+        long? WalBytes,
+        double IntervalSeconds,
+        long CounterResets);
+
+    /// <summary>
+    /// #12273: one statement's rows, temp block and WAL increments over time, bucketed. <c>temp_blks_*</c> and <c>wal_bytes</c> are stored
+    /// as cumulative columns, so each series (database, user, toplevel) is differenced with <c>LAG</c> against its previous stored row, and
+    /// the first row of the window against the series' latest row up to <see cref="DarlingPgStatementReader.SeedLookbackSql"/> before it
+    /// (the collector stores a row only for a pass with new calls). A step that goes backwards on any of the three counters is a reset
+    /// (an explicit stats reset, an eviction and re-entry, or a restart): it is counted and contributes nothing, never a negative figure
+    /// and never the whole cumulative value. A NULL counter on either side of a step has no difference, so WAL stays NULL where the store
+    /// holds none. Series that share a snapshot time share its interval, so the interval is the snapshot's MAX, not a sum over series.
+    /// Rows are the stored <c>delta_rows</c>. $1 server_id, $2 queryid, $3/$4 window (naive UTC), $5 the bucket width in minutes.
+    /// </summary>
+    public static readonly string QueryResourceBucketedSql = $"""
+        WITH series AS (
+            SELECT
+                collection_time,
+                delta_rows,
+                temp_blks_read,
+                temp_blks_written,
+                wal_bytes,
+                LAG(collection_time)    OVER w AS prev_time,
+                LAG(temp_blks_read)     OVER w AS prev_temp_read,
+                LAG(temp_blks_written)  OVER w AS prev_temp_written,
+                LAG(wal_bytes)          OVER w AS prev_wal
+            FROM pg_statement_stats
+            WHERE server_id = $1
+            AND   queryid = $2
+            AND   collection_time >= $3 - {DarlingPgStatementReader.SeedLookbackSql}
+            AND   collection_time <= $4
+            WINDOW w AS (PARTITION BY database_id, user_id, toplevel ORDER BY collection_time)
+        ),
+        stepped AS (
+            SELECT
+                collection_time,
+                delta_rows,
+                extract(epoch FROM (collection_time - prev_time)) AS interval_seconds,
+                coalesce(temp_blks_read < prev_temp_read, false)
+                    OR coalesce(temp_blks_written < prev_temp_written, false)
+                    OR coalesce(wal_bytes < prev_wal, false)        AS is_reset,
+                temp_blks_read - prev_temp_read                     AS d_temp_read,
+                temp_blks_written - prev_temp_written               AS d_temp_written,
+                wal_bytes - prev_wal                                AS d_wal
+            FROM series
+            WHERE collection_time > $3
+            AND   prev_time IS NOT NULL
+        ),
+        per_snapshot AS (
+            SELECT
+                collection_time,
+                SUM(coalesce(delta_rows, 0))                                              AS delta_rows,
+                SUM(CASE WHEN is_reset THEN 0 ELSE coalesce(d_temp_read, 0) END)          AS temp_read,
+                SUM(CASE WHEN is_reset THEN 0 ELSE coalesce(d_temp_written, 0) END)       AS temp_written,
+                SUM(CASE WHEN d_wal IS NULL THEN NULL WHEN is_reset THEN 0 ELSE d_wal END) AS wal,
+                MAX(interval_seconds)                                                     AS interval_seconds,
+                COUNT(*) FILTER (WHERE is_reset)                                          AS resets
+            FROM stepped
+            GROUP BY collection_time
+        )
+        SELECT
+            GREATEST(date_bin(CAST($5 AS integer) * INTERVAL '1 minute', collection_time, {TrendBucketSql.OriginSql}), $3) AS bucket_start,
+            CAST(SUM(delta_rows) AS bigint)                  AS delta_rows,
+            CAST(SUM(temp_read) AS bigint)                   AS temp_blks_read,
+            CAST(SUM(temp_written) AS bigint)                AS temp_blks_written,
+            CAST(SUM(wal) AS bigint)                         AS wal_bytes,
+            CAST(SUM(interval_seconds) AS double precision)  AS interval_seconds,
+            CAST(SUM(resets) AS bigint)                      AS counter_resets
+        FROM per_snapshot
+        GROUP BY 1
+        ORDER BY 1
+        """;
+
+    /// <summary>Runs <see cref="QueryResourceBucketedSql"/> (#12273): one point per bucket holding a differenced snapshot of the statement.</summary>
+    public static async Task<List<PgQueryResourceBucket>> GetQueryResourceBucketsAsync(
+        NpgsqlDataSource postgres, int serverId, long queryId, DateTime startUtc, DateTime endUtc, int bucketMinutes,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(postgres);
+
+        var points = new List<PgQueryResourceBucket>();
+        await using var command = postgres.CreateCommand(QueryResourceBucketedSql);
+        command.CommandTimeout = StorageCommandDeadlines.McpReadSeconds;
+        command.Parameters.AddWithValue(serverId);
+        command.Parameters.AddWithValue(queryId);
+        /* Kind-Unspecified at the BIND, per the store's naive-UTC discipline (see GetQueryDurationBucketsAsync). */
+        command.Parameters.AddWithValue(DateTime.SpecifyKind(startUtc, DateTimeKind.Unspecified));
+        command.Parameters.AddWithValue(DateTime.SpecifyKind(endUtc, DateTimeKind.Unspecified));
+        command.Parameters.AddWithValue(bucketMinutes);
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            points.Add(new PgQueryResourceBucket(
+                DateTime.SpecifyKind(reader.GetDateTime(0), DateTimeKind.Utc),
+                reader.IsDBNull(1) ? 0 : reader.GetInt64(1),
+                reader.IsDBNull(2) ? 0 : reader.GetInt64(2),
+                reader.IsDBNull(3) ? 0 : reader.GetInt64(3),
+                reader.IsDBNull(4) ? null : reader.GetInt64(4),
+                reader.IsDBNull(5) ? 0 : reader.GetDouble(5),
+                reader.IsDBNull(6) ? 0 : reader.GetInt64(6)));
+        }
+
+        return points;
+    }
+
     public static async Task<List<PgQueryDurationTrendPoint>> GetQueryDurationTrendAsync(
         NpgsqlDataSource postgres, int serverId, long queryId, DateTime startUtc, DateTime endUtc,
         CancellationToken cancellationToken = default)
