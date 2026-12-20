@@ -106,12 +106,12 @@ SELECT coalesce(sum(wait_ms) FILTER (WHERE seconds > 0), 0)::double precision,
        count(*)::bigint
 FROM e";
 
-    /* The pg_wait_sampling profile is cumulative and DarlingPgWaitSamplingReader differences its newest reading against its oldest in the
-       window, so the figure covers the span between the window's first and last collection. The time the profile was OBSERVED over that span is
-       each later collection's sampled_ms (the service-sampled arm watches only part of each cycle), or the gap since the previous collection
-       where sampled_ms is NULL (the extension arm samples in-engine the whole time, and any row before V133). Columns: seconds observed, span
-       seconds, collections. */
-    private const string PgWaitSamplingCoverageSql = @"
+    /* The pg_wait_sampling profile is cumulative and DarlingPgWaitSamplingReader differences each series' newest reading in the window against the
+       value it held at the window's first collection, so the figure covers the span between the window's first and last collection. The time the
+       profile was OBSERVED over that span is each later collection's sampled_ms (the service-sampled arm watches only part of each cycle), or the gap
+       since the previous collection where sampled_ms is NULL (the extension arm samples in-engine the whole time, and any row before V133). Columns:
+       seconds observed, span seconds, collections. */
+    internal const string PgWaitSamplingCoverageSql = @"
 WITH c AS (
     SELECT collection_time, max(sampled_ms) AS sampled_ms
     FROM pg_wait_sampling
@@ -163,8 +163,8 @@ FROM d";
             return default;
         }
 
-        /* The reader differences against the row on its start as the baseline. The coverage above starts at the first collection after
-           the window's start, so the reader is given the same instant and both figures cover the same span. */
+        /* The reader differences each series from the value it held at the window's first collection. The coverage above starts at the first
+           collection after the window's start, so the reader is given the same instant and both figures cover the same span. */
         var page = await DarlingPgWaitSamplingReader.GetPgWaitSamplingPageAsync(_dataSource, serverId, Open(start), end, PostgresWaitSamplingRows, cancellationToken);
         var waitedMs = page.Rows.Where(r => !string.Equals(r.EventType, "CPU", StringComparison.OrdinalIgnoreCase)).Sum(r => (double)r.EstimatedWaitMs);
         return new RateSample(coverage.First > 0 ? waitedMs / coverage.First : 0, coverage.Second, coverage.Rows);

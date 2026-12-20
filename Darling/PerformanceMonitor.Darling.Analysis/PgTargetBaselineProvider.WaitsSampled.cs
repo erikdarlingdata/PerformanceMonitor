@@ -36,9 +36,9 @@ public sealed partial class PgTargetBaselineProvider
     ///
     /// <para><b>The differencing is the reader's.</b> Per series, per consecutive collection, <c>LAG(sample_count)</c>;
     /// a count that went backwards is taken WHOLE (everything since the reset — <c>DarlingPgWaitSamplingReader</c>'s
-    /// rule, never <c>GREATEST</c>'s silent zero); a series' first in-window sighting is its whole count when it comes after the
-    /// window's first collection and that collection held fewer than <c>PgWaitSamplingCollector.SamplerTallyCap</c> keys, and
-    /// contributes nothing otherwise (#12055, <c>DarlingPgWaitSamplingReader.FirstSightingBaseSql</c>, the rule the facts and the tool use). The
+    /// rule, never <c>GREATEST</c>'s silent zero); a series is differenced from its newest row at or before the window's first collection,
+    /// within the lookback, and one with no such row is credited its whole count when it was not in the profile then and nothing at its
+    /// first row otherwise (#12055 and #12233, <c>DarlingPgWaitSamplingReader.PrevCountSql</c>, the rule the facts and the tool use). The
     /// window functions run after the <c>GROUP BY collection_time</c>, so the collection's own gap is the
     /// <c>LAG</c> over the grouped collection times exactly as the Aurora arm derives it; the first collection has
     /// no predecessor and drops out of <c>clean</c>. <c>::DOUBLE PRECISION</c> on the value (the io-arm rule).</para>
@@ -51,12 +51,14 @@ public sealed partial class PgTargetBaselineProvider
     /// </summary>
     private static partial string? SampledWaitBaselineQuery() => @"
 WITH " + DarlingPgWaitSamplingReader.FirstSnapshotCte + @",
+" + PgWaitSamplingLookback.Cte + @",
 series AS (
     SELECT w.collection_time, w.event_type, w.sample_count, w.profile_period_ms, w.sampled_ms,
-           coalesce(LAG(w.sample_count) OVER (PARTITION BY w.event_type, w.event, w.query_id ORDER BY w.collection_time), " + DarlingPgWaitSamplingReader.FirstSightingBaseSql + @") AS prev_count
+           " + DarlingPgWaitSamplingReader.PrevCountSql + @" AS prev_count
     FROM pg_wait_sampling AS w
     CROSS JOIN first_snapshot AS f
-    WHERE server_id = $1 AND collection_time >= $2 AND collection_time < $3
+    CROSS JOIN lookback AS l
+    WHERE server_id = $1 AND " + PgWaitSamplingLookback.ScanFrom + @" AND collection_time < $3
 ),
 per_collection AS (
     SELECT collection_time,
@@ -68,6 +70,7 @@ per_collection AS (
                END * profile_period_ms) FILTER (WHERE lower(event_type) IS DISTINCT FROM 'cpu'), 0) AS DOUBLE PRECISION) AS total_wait_ms,
            extract(epoch FROM (date_trunc('second', collection_time) - date_trunc('second', LAG(collection_time) OVER (ORDER BY collection_time)))) AS interval_sec
     FROM series
+    WHERE collection_time >= $2
     GROUP BY collection_time
 ),
 clean AS (

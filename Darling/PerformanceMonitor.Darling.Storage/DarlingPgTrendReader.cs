@@ -101,39 +101,11 @@ public static class DarlingPgTrendReader
     /// wait growing — and the per-query attribution is what <c>get_pg_wait_sampling</c> already serves for a
     /// single window. Keeping the split here would make every point a set rather than a value.</para>
     /// </summary>
-    public const string WaitTrendSql = """
-        WITH per_snapshot AS (
-            SELECT
-                collection_time,
-                SUM(sample_count)               AS samples,
-                MAX(profile_period_ms)          AS profile_period_ms,
-                MAX(backend_count)              AS backend_count,
-                /* #7876: the milliseconds the service sampler was WATCHING in this collection (V133), one value per
-                   collection. NULL on the extension arm (it watches the whole interval) and on any pre-V133 row. */
-                MAX(sampled_ms)                 AS sampled_ms
-            FROM pg_wait_sampling
-            WHERE server_id = $1
-            AND   event = $2
-            AND   collection_time >= $3
-            AND   collection_time <= $4
-            GROUP BY collection_time
-        ),
-        differenced AS (
-            SELECT
-                collection_time,
-                samples,
-                profile_period_ms,
-                backend_count,
-                sampled_ms,
-                LAG(samples) OVER (ORDER BY collection_time) AS prev_samples,
-                extract(epoch FROM (collection_time - LAG(collection_time) OVER (ORDER BY collection_time))) AS interval_seconds
-            FROM per_snapshot
-        )
+    public static readonly string WaitTrendSql = $$"""
+        WITH {{SampledEventGainsCtes()}}
         SELECT
             collection_time,
-            /* Across a reset the new value is taken WHOLE - it is everything since the reset, which is the
-               only honest reading. GREATEST(delta, 0) would report zero waits across a restart. */
-            CASE WHEN samples < prev_samples THEN samples ELSE samples - prev_samples END AS delta_samples,
+            delta_samples,
             /* END, not ELSE 0 (#3653; the reasoning is on IoTrendSql's rate arms). interval_seconds is a LAG
                over GROUPED collection times - NULL on the first snapshot, which the WHERE below drops, and
                positive on every other - so the NULL arm is unreachable today and is the honest spelling. */
@@ -143,21 +115,98 @@ public static class DarlingPgTrendReader
                row's whole-interval arithmetic. The > 0 guard also keeps a stored sampled_ms of 0 from dividing by zero. */
             CASE
                 WHEN coalesce(sampled_ms / 1000.0, interval_seconds) > 0
-                THEN (CASE WHEN samples < prev_samples THEN samples ELSE samples - prev_samples END)
+                THEN delta_samples
                      * coalesce(profile_period_ms, 0)::double precision
                      / CAST(coalesce(sampled_ms / 1000.0, interval_seconds) AS double precision)
             END AS estimated_wait_ms_per_second,
             /* #7428: NULL, not the stored figure, on an interval with no samples. The extension's backend_count is a running
                total of distinct pids since the profile started, so it kept climbing through intervals where nothing waited. */
-            CASE WHEN (CASE WHEN samples < prev_samples THEN samples ELSE samples - prev_samples END) > 0
+            CASE WHEN delta_samples > 0
                  THEN coalesce(backend_count, 0)
             END                                 AS backend_count,
-            (samples < prev_samples)            AS counter_reset
+            counter_reset
         FROM differenced
-        /* The first snapshot has nothing to difference against. Dropping it is not a lost point: it is the
-           interval's left edge, and reporting it as a value would report the whole uptime as one interval. */
-        WHERE prev_samples IS NOT NULL
+        /* The event's left edge has nothing to difference against. Dropping it is not a lost point: reporting it as a value
+           would report the whole uptime as one interval. */
+        WHERE collection_time > (SELECT edge_at FROM event_edge)
         ORDER BY collection_time
+        """;
+
+    /// <summary>
+    /// #12233: the CTE chain of the sampler arm's trend over one event (<c>$2</c>; <c>$1</c> server, <c>$3</c>/<c>$4</c> the window), to follow
+    /// <c>WITH</c>. The profile is cumulative PER SERIES (event type, event, query id) and the collector writes a series only when its tally moved, so
+    /// a capture's total over the event's rows is not a cumulative series: a heavy series that sat a capture out would read as a counter reset. Each
+    /// series' gain at a capture is its value less the one at its previous row (<c>PrevCountSql</c>: its base row at or before the window's first
+    /// capture, within the lookback, for the first row after it), taken whole where its counter went backwards; the capture's gain is the sum of
+    /// its series' gains. The event's left edge is the window's first capture when the event has a row at or before it, else the event's first row:
+    /// the points are the window's captures after it (one with no row of the event gained nothing). The rate's span is the capture's
+    /// <c>sampled_ms</c> or its gap to the window's previous capture.
+    /// </summary>
+    private static string SampledEventGainsCtes() => $$"""
+        {{PgWaitSamplingLookback.Ctes(server: 1, start: 3, end: 4)}},
+        per_series AS (
+            SELECT event_type, event, query_id, collection_time,
+                   CAST(SUM(sample_count) AS bigint) AS sample_count,
+                   MAX(profile_period_ms)          AS profile_period_ms,
+                   MAX(backend_count)              AS backend_count,
+                   /* #7876: the milliseconds the service sampler was WATCHING in this collection (V133), one value per
+                      collection. NULL on the extension arm (it watches the whole interval) and on any pre-V133 row. */
+                   MAX(sampled_ms)                 AS sampled_ms
+            FROM pg_wait_sampling
+            WHERE server_id = $1
+            AND   event = $2
+            AND   {{PgWaitSamplingLookback.Bind(PgWaitSamplingLookback.ScanFrom, server: 1, start: 3, end: null)}}
+            AND   collection_time <= $4
+            GROUP BY event_type, event, query_id, collection_time
+        ),
+        series AS (
+            SELECT w.collection_time, w.event_type, w.event, w.query_id, w.sample_count, w.profile_period_ms, w.backend_count, w.sampled_ms,
+                   {{DarlingPgWaitSamplingReader.PrevCountSql}} AS prev_count,
+                   f.first_at
+            FROM per_series AS w
+            CROSS JOIN first_snapshot AS f
+            CROSS JOIN lookback AS l
+        ),
+        event_edge AS (
+            SELECT CASE WHEN bool_or(collection_time <= first_at) THEN max(first_at) ELSE min(collection_time) END AS edge_at
+            FROM series
+        ),
+        captures AS (
+            /* Every capture of the window, whether or not the event has a row in it: a series is written only when its tally
+               moved (#12233), so a capture without the event's row is a capture where it gained nothing, and its watched
+               seconds belong in a bucket's denominator. */
+            SELECT collection_time,
+                   MAX(profile_period_ms)          AS profile_period_ms,
+                   MAX(sampled_ms)                 AS sampled_ms
+            FROM pg_wait_sampling
+            WHERE server_id = $1
+            /* The window's start bounds the scan as a constant; first_at is never before it. */
+            AND   collection_time >= $3
+            AND   collection_time >= (SELECT first_at FROM first_snapshot)
+            AND   collection_time <= $4
+            GROUP BY collection_time
+        ),
+        per_snapshot AS (
+            SELECT c.collection_time,
+                   /* Across a reset the new value is taken WHOLE - it is everything since the reset, which is the
+                      only honest reading. GREATEST(delta, 0) would report zero waits across a restart. */
+                   coalesce(CAST(SUM(CASE WHEN s.prev_count IS NULL THEN 0
+                                          WHEN s.sample_count < s.prev_count THEN s.sample_count
+                                          ELSE s.sample_count - s.prev_count
+                                     END) AS bigint), 0) AS delta_samples,
+                   coalesce(bool_or(s.sample_count < s.prev_count), false) AS counter_reset,
+                   coalesce(MAX(s.profile_period_ms), c.profile_period_ms) AS profile_period_ms,
+                   MAX(s.backend_count)            AS backend_count,
+                   coalesce(MAX(s.sampled_ms), c.sampled_ms) AS sampled_ms
+            FROM captures AS c
+            LEFT JOIN series AS s ON s.collection_time = c.collection_time
+            GROUP BY c.collection_time, c.profile_period_ms, c.sampled_ms
+        ),
+        differenced AS (
+            SELECT collection_time, delta_samples, counter_reset, profile_period_ms, backend_count, sampled_ms,
+                   extract(epoch FROM (collection_time - LAG(collection_time) OVER (ORDER BY collection_time))) AS interval_seconds
+            FROM per_snapshot
+        )
         """;
 
     /// <summary>
@@ -229,54 +278,29 @@ public static class DarlingPgTrendReader
     /// is stamped at its bucket's start, the first at the window's start.
     /// <para>$1 server_id, $2 event, $3/$4 window (naive UTC), $5 bucket width in minutes.</para>
     /// </summary>
-    public const string WaitTrendBucketedSql = $"""
-        WITH per_snapshot AS (
-            SELECT
-                collection_time,
-                SUM(sample_count)               AS samples,
-                MAX(profile_period_ms)          AS profile_period_ms,
-                MAX(backend_count)              AS backend_count,
-                MAX(sampled_ms)                 AS sampled_ms
-            FROM pg_wait_sampling
-            WHERE server_id = $1
-            AND   event = $2
-            AND   collection_time >= $3
-            AND   collection_time <= $4
-            GROUP BY collection_time
-        ),
-        differenced AS (
-            SELECT
-                collection_time,
-                samples,
-                profile_period_ms,
-                backend_count,
-                sampled_ms,
-                LAG(samples) OVER (ORDER BY collection_time) AS prev_samples,
-                extract(epoch FROM (collection_time - LAG(collection_time) OVER (ORDER BY collection_time))) AS interval_seconds
-            FROM per_snapshot
-        ),
+    public static readonly string WaitTrendBucketedSql = $$"""
+        WITH {{SampledEventGainsCtes()}},
         per_interval AS (
             SELECT
                 collection_time,
                 /* Across a reset the new value is taken WHOLE, as WaitTrendSql takes it. */
-                CASE WHEN samples < prev_samples THEN samples ELSE samples - prev_samples END AS delta_samples,
-                (CASE WHEN samples < prev_samples THEN samples ELSE samples - prev_samples END)
-                    * coalesce(profile_period_ms, 0)::double precision AS wait_ms,
+                delta_samples,
+                delta_samples * coalesce(profile_period_ms, 0)::double precision AS wait_ms,
                 /* The seconds the profiler WATCHED (#7876): the stored sampled_ms on the service sampler, the interval on the
                    extension arm and every pre-V133 row. NULL, not 0, where there is nothing to rate over (#3653). */
                 CASE
                     WHEN coalesce(sampled_ms / 1000.0, interval_seconds) > 0
                     THEN CAST(coalesce(sampled_ms / 1000.0, interval_seconds) AS double precision)
                 END AS watched_seconds,
-                CASE WHEN (CASE WHEN samples < prev_samples THEN samples ELSE samples - prev_samples END) > 0
+                CASE WHEN delta_samples > 0
                      THEN coalesce(backend_count, 0)
                 END                                 AS backend_count,
-                (samples < prev_samples)            AS counter_reset
+                counter_reset
             FROM differenced
-            WHERE prev_samples IS NOT NULL
+            WHERE collection_time > (SELECT edge_at FROM event_edge)
         )
         SELECT
-            GREATEST(date_bin(CAST($5 AS integer) * INTERVAL '1 minute', collection_time, {TrendBucketSql.OriginSql}), $3) AS bucket_start,
+            GREATEST(date_bin(CAST($5 AS integer) * INTERVAL '1 minute', collection_time, {{TrendBucketSql.OriginSql}}), $3) AS bucket_start,
             CAST(SUM(delta_samples) AS bigint)      AS delta_samples,
             CAST(SUM(wait_ms) FILTER (WHERE watched_seconds IS NOT NULL) / NULLIF(SUM(watched_seconds), 0) AS double precision) AS estimated_wait_ms_per_second,
             CAST(MAX(backend_count) AS bigint)      AS backend_count,
@@ -554,46 +578,59 @@ public static class DarlingPgTrendReader
     /// drops a background worker's row at collection, but rows stored before that rule keep the old shape and the extension arm
     /// has no backend type, so the choice skips the event as well. Still askable by name.</para>
     /// </summary>
-    public const string DominantWaitEventSql = """
-        WITH per_snapshot AS (
-            SELECT event, collection_time, SUM(sample_count) AS sample_count
+    public const string DominantWaitEventSql = $$"""
+        WITH {{DarlingPgWaitSamplingReader.FirstSnapshotCte}},
+        {{PgWaitSamplingLookback.Cte}},
+        per_series AS (
+            SELECT event_type, event, query_id, collection_time, CAST(SUM(sample_count) AS bigint) AS sample_count
             FROM pg_wait_sampling
             WHERE server_id = $1
             AND   event IS NOT NULL
             AND   coalesce(event_type, '') <> 'CPU'
             AND   NOT (event_type IS NOT DISTINCT FROM 'Extension' AND event IS NOT DISTINCT FROM 'Extension')
-            AND   collection_time >= $2
+            AND   {{PgWaitSamplingLookback.ScanFrom}}
             AND   collection_time <= $3
-            GROUP BY event, collection_time
+            GROUP BY event_type, event, query_id, collection_time
+        ),
+        series AS (
+            SELECT w.collection_time, w.event, w.sample_count,
+                   {{DarlingPgWaitSamplingReader.PrevCountSql}} AS prev_count,
+                   f.first_at
+            FROM per_series AS w
+            CROSS JOIN first_snapshot AS f
+            CROSS JOIN lookback AS l
+        ),
+        event_edge AS (
+            SELECT event,
+                   CASE WHEN bool_or(collection_time <= first_at) THEN max(first_at) ELSE min(collection_time) END AS edge_at
+            FROM series
+            GROUP BY event
         ),
         differenced AS (
-            SELECT
-                event,
-                sample_count,
-                LAG(sample_count) OVER (PARTITION BY event ORDER BY collection_time) AS prev_samples
-            FROM per_snapshot
+            SELECT s.event,
+                   CASE
+                       WHEN s.prev_count IS NULL THEN 0
+                       WHEN s.sample_count < s.prev_count THEN s.sample_count
+                       ELSE s.sample_count - s.prev_count
+                   END AS delta_samples
+            FROM series AS s
+            JOIN event_edge AS e ON e.event = s.event
+            WHERE s.collection_time > e.edge_at
         )
         SELECT event
         FROM differenced
         GROUP BY event
         /* #7409: an event whose samples did not move in the window is not the one that dominates it. Without this the
            tie of an all-zero window fell to the name, and the trend drew a caption about an event with 0 samples. */
-        HAVING SUM(CASE
-                       WHEN prev_samples IS NULL THEN 0
-                       WHEN sample_count < prev_samples THEN sample_count
-                       ELSE sample_count - prev_samples
-                   END) > 0
-        /* Summed per-interval deltas, with WaitTrendSql's reset rule (#7205): the counters restart at zero when
+        HAVING SUM(delta_samples) > 0
+        /* Summed per-series gains, with WaitTrendSql's reset rule (#7205): the counters restart at zero when
            the target restarts, and across the restart the new value is taken whole. MAX - MIN across a window
            holding a restart is the pre-restart lifetime total, which ranks whichever event ran longest before
-           it. The first snapshot of each event has nothing to difference against, so it adds 0 rather than
-           being filtered out, and the HAVING above then drops an event whose sum is 0 (#7409), so a window with a
+           it. An event's left edge adds nothing, as in the trend: the window's first capture when the event has a row at or
+           before it, else the event's first row, so a series first seen as that row reads from its next row here, where
+           get_pg_wait_sampling counts it from 0. The HAVING above drops an event whose sum is 0 (#7409), so a window with a
            single snapshot, like one where nothing moved, chooses nothing and the tool says so in words that cover both. */
-        ORDER BY SUM(CASE
-                         WHEN prev_samples IS NULL THEN 0
-                         WHEN sample_count < prev_samples THEN sample_count
-                         ELSE sample_count - prev_samples
-                     END) DESC, event
+        ORDER BY SUM(delta_samples) DESC, event
         LIMIT 1
         """;
 

@@ -391,59 +391,46 @@ public sealed class DarlingPostgresAlertReadAdapter : IPostgresAlertReadAdapter
     /// <summary>
     /// The top three statements by sampled waits on one event over the window (#7082). Same differencing as
     /// <c>DarlingPgWaitSamplingReader.PgWaitSamplingSql</c>: the cumulative sample count at the newest capture
-    /// less the one at the oldest, and the whole count when the profile was reset inside the window. A statement
-    /// first seen after the window's first capture starts from 0 (#12055, the reader's <c>FirstSnapshotCte</c> rule,
-    /// with no upper bound here as the read has none), so a statement with one reading counts in full. Query id 0
-    /// is work that belongs to no statement and a NULL id is a target that does not report one: neither names a
-    /// statement.
+    /// less the one at the window's first capture, and the whole count when the profile was reset inside the window. A statement
+    /// first seen after the window's first capture starts from 0 when that capture is an extension-arm one, so a statement with
+    /// one reading counts in full, and from its first row when it is a sampler capture (#12055, the reader's <c>FirstSnapshotCte</c> rule,
+    /// built through <c>PgWaitSamplingLookback.Ctes</c> with no upper bound as the read has none). The base row is the
+    /// statement's newest row at or before the window's first capture,
+    /// within the reader's lookback (#12233, the reader's <c>StartingReading</c>), because the collector writes a series
+    /// only when its tally moved. Query id 0 is work that belongs to no statement and a NULL id is a target that does
+    /// not report one: neither names a statement.
     /// </summary>
-    internal const string PoisonStatementsSampledSql = $$"""
-        WITH first_snapshot AS (
-            SELECT s.first_at,
-                   (SELECT count(*) FROM pg_wait_sampling AS k WHERE k.server_id = $1 AND k.collection_time = s.first_at) AS key_count
-            FROM (
-                SELECT min(collection_time) AS first_at
-                FROM pg_wait_sampling
-                WHERE server_id = $1
-                AND   collection_time >= $2
-            ) AS s
-        )
+    internal static readonly string PoisonStatementsSampledSql = $$"""
+        WITH {{PgWaitSamplingLookback.Ctes(server: 1, start: 2, end: null)}}
         SELECT x.query_id, x.samples, t.query_text
         FROM (
-            SELECT n.query_id,
-                   CASE WHEN n.sample_count < b.sample_count
-                        THEN n.sample_count
-                        ELSE n.sample_count - b.sample_count
+            SELECT e.query_id,
+                   CASE WHEN e.newest_sample_count < b.sample_count
+                        THEN e.newest_sample_count
+                        ELSE e.newest_sample_count - coalesce(b.sample_count, 0)
                    END AS samples
             FROM (
-                SELECT DISTINCT ON (query_id) query_id, sample_count
+                SELECT query_id,
+                       (array_agg(sample_count ORDER BY collection_time DESC, sample_count DESC) FILTER (WHERE collection_time > $2))[1] AS newest_sample_count,
+                       max(collection_time) FILTER (WHERE {{PgWaitSamplingLookback.BaseRows}}) AS base_collection_time,
+                       (array_agg(sample_count ORDER BY collection_time DESC, sample_count ASC) FILTER (WHERE {{PgWaitSamplingLookback.BaseRows}}))[1] AS base_sample_count,
+                       min(collection_time) FILTER (WHERE collection_time > $2) AS first_collection_time,
+                       (array_agg(sample_count ORDER BY collection_time ASC, sample_count ASC) FILTER (WHERE collection_time > $2))[1] AS first_sample_count
                 FROM pg_wait_sampling
+                CROSS JOIN first_snapshot AS f
                 WHERE server_id = $1
-                AND   collection_time >= $2
+                AND   collection_time >= $2::timestamp - interval '{{PgWaitSamplingLookback.Minutes}} minutes'
                 AND   lower(event_type) = lower($3)
                 AND   lower(event) = lower($4)
                 AND   query_id IS NOT NULL
                 AND   query_id <> 0
-                ORDER BY query_id, collection_time DESC
-            ) AS n
-            LEFT JOIN (
-                SELECT DISTINCT ON (query_id) query_id, sample_count, collection_time
-                FROM pg_wait_sampling
-                WHERE server_id = $1
-                AND   collection_time >= $2
-                AND   lower(event_type) = lower($3)
-                AND   lower(event) = lower($4)
-                AND   query_id IS NOT NULL
-                AND   query_id <> 0
-                ORDER BY query_id, collection_time ASC
-            ) AS o ON o.query_id = n.query_id
+                GROUP BY query_id
+            ) AS e
             CROSS JOIN first_snapshot AS f
-            CROSS JOIN LATERAL (
-                SELECT CASE WHEN o.collection_time > f.first_at AND f.key_count < {{DarlingPgWaitSamplingReader.FirstSnapshotKeyCap}}
-                            THEN 0
-                            ELSE coalesce(o.sample_count, 0)
-                       END AS sample_count
-            ) AS b
+            CROSS JOIN lookback AS l
+            CROSS JOIN LATERAL (SELECT {{DarlingPgWaitSamplingReader.StartingReading}} AS sample_count) AS b
+            /* A statement with no sample after the window's start has no newest reading and is not a wait that happened in it. */
+            WHERE e.newest_sample_count IS NOT NULL
         ) AS x
         LEFT JOIN pg_statement_text AS t ON t.server_id = $1 AND t.queryid = x.query_id
         WHERE x.samples > 0

@@ -211,12 +211,12 @@ public sealed class PgStatementWaitsDrilldownLiveTests
     }
 
     /// <summary>
-    /// #12055 review fixes 2 and 3: a sampler whose readings begin 30 minutes into a 5 hour window says the window is partial and from when. A series first seen
-    /// mid-window keeps its first reading (the profile is cumulative and a key absent from the first collection started from nothing), and a series with one
-    /// reading is its count, not 0. Both tools read the same statement text, so get_pg_wait_sampling is asserted on the same rows.
+    /// #12055 review fixes 2 and 3: a sampler whose readings begin 30 minutes into a 5 hour window says the window is partial and from when. Its first collection is
+    /// a sampler capture, which holds a series only when it moved, so a series first seen mid-window is differenced from its first reading, and a series with one
+    /// reading has nothing to difference and no wait in the window. Both tools read the same statement text, so get_pg_wait_sampling is asserted on the same rows.
     /// </summary>
     [Fact]
-    public async Task ASamplerStartingMidWindow_FlagsPartialWindow_AndASeriesFirstSeenThereKeepsItsFirstReading()
+    public async Task ASamplerStartingMidWindow_FlagsPartialWindow_AndASeriesFirstSeenThereIsDifferencedFromItsFirstReading()
     {
         var cs = ConnectionString;
         Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to a Postgres connection string to run the live statement waits test.");
@@ -245,10 +245,10 @@ public sealed class PgStatementWaitsDrilldownLiveTests
             await SeedWaitAsync(connection, ct, t0, "Lock", "relation", LockedQueryId, 100, PartialServerId, PartialServerName);
             await SeedWaitAsync(connection, ct, t1, "Lock", "relation", LockedQueryId, 130, PartialServerId, PartialServerName);
             await SeedWaitAsync(connection, ct, t2, "Lock", "relation", LockedQueryId, 160, PartialServerId, PartialServerName);
-            /* First seen at t1: absent from the first collection, so it started from nothing and all 70 samples were made in the window. */
+            /* First seen at t1: the first collection is a sampler capture that need not hold it, so its 40 is the base and 30 samples were made after it. */
             await SeedWaitAsync(connection, ct, t1, "IO", "DataFileRead", ReadingQueryId, 40, PartialServerId, PartialServerName);
             await SeedWaitAsync(connection, ct, t2, "IO", "DataFileRead", ReadingQueryId, 70, PartialServerId, PartialServerName);
-            /* One reading, at t2: 25 samples, not 0. */
+            /* One reading, at t2: nothing to difference it from, so no wait in the window. */
             await SeedWaitAsync(connection, ct, t2, "LWLock", "WALWrite", UnsampledQueryId, 25, PartialServerId, PartialServerName);
             await DarlingMcpTestData.ExecAsync(connection, ct,
                 "INSERT INTO collector_state (server_id, collector_name, state_key, state_value, updated_at) VALUES ($1, 'pg_wait_sampling', 'instrument', $2, $3)",
@@ -260,10 +260,10 @@ public sealed class PgStatementWaitsDrilldownLiveTests
             JsonElement Row(long id) => rows.Single(r => r.GetProperty("queryid").GetString() == id.ToString());
 
             Assert.Equal(60, Row(LockedQueryId).GetProperty("waits_samples").GetInt64());
-            Assert.Equal(70, Row(ReadingQueryId).GetProperty("waits_samples").GetInt64());
+            Assert.Equal(30, Row(ReadingQueryId).GetProperty("waits_samples").GetInt64());
             var lone = Row(UnsampledQueryId);
-            Assert.Equal("ok", lone.GetProperty("waits_status").GetString());
-            Assert.Equal(25, lone.GetProperty("waits_samples").GetInt64());
+            Assert.Equal("no_samples", lone.GetProperty("waits_status").GetString());
+            Assert.Equal(JsonValueKind.Null, lone.GetProperty("waits_samples").ValueKind);
 
             var source = root.GetProperty("waits_source");
             Assert.Equal("ok", source.GetProperty("status").GetString());
@@ -272,7 +272,7 @@ public sealed class PgStatementWaitsDrilldownLiveTests
 
             var page = await DarlingPgWaitSamplingReader.GetPgWaitSamplingPageAsync(dataSource, PartialServerId, t0.AddHours(-5), t2.AddMinutes(1), 50, ct);
             Assert.Equal(
-                new[] { ("Lock", 60L), ("IO", 70L), ("LWLock", 25L) }.OrderBy(x => x.Item1).ToArray(),
+                new[] { ("Lock", 60L), ("IO", 30L) }.OrderBy(x => x.Item1).ToArray(),
                 page.Rows.Select(r => (r.EventType!, r.SampleCount)).OrderBy(x => x.Item1).ToArray());
             bodySucceeded = true;
         }

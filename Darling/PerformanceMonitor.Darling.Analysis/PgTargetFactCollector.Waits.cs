@@ -148,14 +148,14 @@ ORDER BY b.wait_time_us DESC NULLS LAST";
     /// count is below the oldest, takes the newest whole — everything since the reset — rather than
     /// <c>GREATEST(…, 0)</c>'s silent zero. Per-collection <c>LAG</c> applies the same rule at every step so a
     /// reset mid-window costs one interval's counts, not the window's, and <c>reset_count</c> says how often.
-    /// A series' FIRST in-window sighting is its whole count (#12055) when the window's first collection exists, does
-    /// not hold the series and holds fewer than 500 keys: the series was not in the profile then, so it started from
-    /// nothing and the sighting is a count made inside the window, exactly the starting-from-0 rule of the reader's
-    /// <c>FirstSnapshotCte</c> (shared below), so <c>analyze_server</c> and <c>get_pg_wait_sampling</c> agree on a
-    /// series first seen mid-window. A series in the window's first collection contributes nothing at that sighting
-    /// (its count accrued before the window), and neither does any first sighting when that collection already holds
-    /// 500 keys: both arms cut a collection at 500, so a series missing from it may have been below the cut and
-    /// returned with a history the window did not see.</para>
+    /// A series is differenced from the value it held at the window's first collection: its newest row at or before that
+    /// collection within the lookback of <c>PgWaitSamplingLookback</c> (#12233; the collector writes a series only when
+    /// its tally moved), so the rows of a window that has none of a flat series' history still difference exactly. A
+    /// series with no such row is credited its whole count (#12055) when it was not in the profile then, so it started
+    /// from nothing and the sighting is a count made inside the window, and nothing at its first row when it may have
+    /// been below the cut (a collection holds at most 500 keys on both arms) or the lookback has a gap. The rule is
+    /// the reader's <c>PrevCountSql</c>, so <c>analyze_server</c> and <c>get_pg_wait_sampling</c> agree on a series.
+    /// The rows before the window only supply bases: the collections and the deltas count the window's own rows.</para>
     ///
     /// <para><b>The estimate is made here, once, beside the count.</b> <c>estimated_wait_ms = Σ Δsamples ×
     /// profile_period_ms</c> per row, so a period that changed mid-window is honoured per interval. It is an
@@ -187,26 +187,30 @@ ORDER BY b.wait_time_us DESC NULLS LAST";
     /// </summary>
     public const string PgWaitSamplingSql = $@"
 WITH {DarlingPgWaitSamplingReader.FirstSnapshotCte},
+{PgWaitSamplingLookback.Cte},
 series AS (
     SELECT
-        collection_time,
-        event_type,
-        event,
-        query_id,
-        sample_count,
-        profile_period_ms,
-        backend_count,
-        sampled_ms,
-        LAG(sample_count) OVER (PARTITION BY event_type, event, query_id ORDER BY collection_time) AS prev_count
-    FROM pg_wait_sampling
-    WHERE server_id = $1
-    AND   collection_time >= $2
-    AND   collection_time <= $3
+        w.collection_time,
+        w.event_type,
+        w.event,
+        w.query_id,
+        w.sample_count,
+        w.profile_period_ms,
+        w.backend_count,
+        w.sampled_ms,
+        {DarlingPgWaitSamplingReader.PrevCountSql} AS prev_count
+    FROM pg_wait_sampling AS w
+    CROSS JOIN first_snapshot AS f
+    CROSS JOIN lookback AS l
+    WHERE w.server_id = $1
+    AND   {PgWaitSamplingLookback.ScanFrom}
+    AND   w.collection_time <= $3
 ),
 collections AS (
     SELECT collection_time,
            MAX(sampled_ms) AS sampled_ms
     FROM series
+    WHERE collection_time >= $2
     GROUP BY collection_time
 ),
 per_collection AS (
@@ -232,15 +236,13 @@ deltas AS (
         s.profile_period_ms,
         s.backend_count,
         s.sampled_ms,
-        CASE WHEN s.prev_count IS NULL
-                  AND s.collection_time > f.first_at AND f.key_count < {DarlingPgWaitSamplingReader.FirstSnapshotKeyCap} THEN s.sample_count
-             WHEN s.prev_count IS NULL THEN NULL
+        CASE WHEN s.prev_count IS NULL THEN NULL
              WHEN s.sample_count < s.prev_count THEN s.sample_count
              ELSE s.sample_count - s.prev_count
         END AS delta_samples,
         (s.prev_count IS NOT NULL AND s.sample_count < s.prev_count) AS reset_here
     FROM series AS s
-    CROSS JOIN first_snapshot AS f
+    WHERE s.collection_time >= $2
 ),
 by_event AS (
     SELECT

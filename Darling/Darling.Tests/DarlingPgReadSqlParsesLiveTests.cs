@@ -183,11 +183,12 @@ public sealed class DarlingPgReadSqlParsesLiveTests
         /* #12055: the sampled-wait first-snapshot rule. FirstSnapshotCte is a CTE fragment (no SELECT of its own to end on), spliced into
            PgWaitSamplingSql and StatementWaitsSql, and StartingReading is the CASE expression those two read through; both whole reads ARE in
            the parse-checked population, so each fragment is verified where it is spliced. FirstSnapshotKeyCap is a number's text and
-           FirstSightingBaseSql a CASE expression spliced into the analysis readers' LAG copies (outside this population; executed on a real
-           store by PgTargetSampledWaitFirstSeenLiveTests and PgSampledWaitFirstSightingReadersLiveTests). None is a statement alone. */
+           PrevCountSql (#12233) a CASE expression spliced into the trend and analysis readers' per-series LAG copies (the trend and Dominant reads
+           are in this population; the analysis copies are outside it, executed on a real store by PgTargetSampledWaitFirstSeenLiveTests,
+           PgSampledWaitFirstSightingReadersLiveTests and PgWaitSamplingSparseRowsLiveTests). None is a statement alone. */
         "DarlingPgWaitSamplingReader.FirstSnapshotCte",
         "DarlingPgWaitSamplingReader.FirstSnapshotKeyCap",
-        "DarlingPgWaitSamplingReader.FirstSightingBaseSql",
+        "DarlingPgWaitSamplingReader.PrevCountSql",
         "DarlingPgWaitSamplingReader.StartingReading",
     };
 

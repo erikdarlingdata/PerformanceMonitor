@@ -72,7 +72,8 @@ namespace PerformanceMonitor.Collectors;
 /// itself — <see cref="SamplerSnapshotsPerCycle"/> one-second snapshots per cycle, run as ONE multi-statement
 /// command so the whole window is one collection and one <c>collection_log</c> row — and accumulates the
 /// tallies across cycles in its own per-server state (<see cref="TallyStateKey"/>) so the rows it writes are
-/// CUMULATIVE like the extension's and the existing read differences them unchanged. Which arm ran is
+/// CUMULATIVE like the extension's. Unlike the extension arm, the sampler writes a series only when its window moved it,
+/// the whole tally once an hour (<see cref="SamplerFullAtStateKey"/>) and one heartbeat row when nothing moved (#12233). Which arm ran is
 /// recorded beside the tally (<see cref="InstrumentStateKey"/>, a <see cref="PgWaitInstrument"/> token) so
 /// every read can disclose the grain it is serving. It is the same shape as <c>cpu_utilization</c>'s
 /// Azure-vs-ring-buffer fork and <c>pg_statement_stats</c>' Aurora-vs-vanilla one: a target-aware definition,
@@ -196,6 +197,14 @@ public sealed class PgWaitSamplingCollector : PostgresCollectorDefinitionBase<Pg
     /// lines rather than JSON so the parser is a split and a bad line is one lost key rather than a lost
     /// tally. Capped at <see cref="SamplerTallyCap"/> keys.</summary>
     public const string TallyStateKey = "sampler_tally";
+
+    /// <summary>The state key holding the time of the sampler arm's last whole-tally capture (#12233), round-trip UTC text.
+    /// Set only by a capture that wrote the whole tally, and saved with the tally once the rows are written.</summary>
+    public const string SamplerFullAtStateKey = "sampler_full_at";
+
+    /// <summary>Minutes after which the sampler arm writes every key of its tally again (#12233). Between full captures a
+    /// capture writes only the series its window moved, so a series that stays flat still has a row at least this often.</summary>
+    public const int SamplerFullCaptureMinutes = 60;
 
     /// <summary>One-second snapshots per cycle on the sampler arm — the window is this many seconds. See the
     /// type header for why thirty and not the whole cycle.</summary>
@@ -443,7 +452,7 @@ LIMIT " + SamplerTallyCap;
     /// before the cycle and persists them after — the #1962 mechanism for state a MAX() over the table cannot
     /// recover, which a tally the table only holds as its LAST written value is.
     /// </summary>
-    public override IReadOnlyList<string> StateKeys { get; } = new[] { InstrumentStateKey, TallyStateKey };
+    public override IReadOnlyList<string> StateKeys { get; } = new[] { InstrumentStateKey, TallyStateKey, SamplerFullAtStateKey };
 
     /// <summary><c>pg_stat_activity.query_id</c> arrived in PostgreSQL 14. 0 is "unknown", which every gate
     /// here reads as newest.</summary>
@@ -523,8 +532,10 @@ LIMIT " + SamplerTallyCap;
     /// <summary>
     /// The sampler arm's read (#3604): walks the batch's result sets, tallies every four-column snapshot row
     /// by (event_type, event, query_id), folds the window into the tally carried in from the previous cycle,
-    /// and emits the CUMULATIVE tally as rows in the extension arm's shape. Internal and reader-shaped so a
-    /// test can drive it with a fixture batch and no server.
+    /// and emits CUMULATIVE tally values as rows in the extension arm's shape (#12233): the series this window moved,
+    /// the whole tally when <see cref="SamplerFullCaptureMinutes"/> have passed since the last full capture
+    /// (<see cref="SamplerFullAtStateKey"/>) or the previous capture did not come from this arm, and, when nothing moved, the heaviest key alone as a heartbeat with
+    /// backend_count 0. Internal and reader-shaped so a test can drive it with a fixture batch and no server.
     ///
     /// <para><b>Result sets, not rows, are the unit.</b> A <c>pg_sleep</c> or <c>pg_stat_clear_snapshot()</c>
     /// result set is one column wide and is drained; a snapshot is four. Counting snapshots by shape rather
@@ -578,7 +589,7 @@ LIMIT " + SamplerTallyCap;
         var tally = ParseTally(context.State.TryGetValue(TallyStateKey, out var carried) ? carried : null);
         /* #6836: a tally carried from a build that stored 0 for "not reported" on a target without the column.
            Fold those series into the NULL ones so the cumulative counts continue as one series rather than
-           freezing at the old key and being re-emitted unchanged every cycle. */
+           freezing at the old key and being written unchanged at every full capture. */
         if (!HasQueryIdColumn(context.Target))
         {
             foreach (var (key, count) in tally.Where(kv => kv.Key.QueryId == 0).ToList())
@@ -591,7 +602,7 @@ LIMIT " + SamplerTallyCap;
         else
         {
             /* #6849: a target upgraded in place from PostgreSQL 13 to 14 now samples coalesce(query_id, 0), so a
-               carried NULL series would stop growing and be re-emitted frozen every cycle. Every reader differences
+               carried NULL series would stop growing and be written frozen at every full capture. Every reader differences
                this table per (type, event, query_id), so two cumulative counts are never added. A NULL key whose 0
                key already exists is DROPPED: that NULL series is frozen on a target with the column, so nothing a
                reader differences is lost, and adding its whole total to the live 0 series would read as waits
@@ -644,10 +655,22 @@ LIMIT " + SamplerTallyCap;
         context.PendingState[TallyStateKey] = SerializeTally(tally);
         context.PendingState[InstrumentStateKey] = PgWaitInstrument.ServiceSampled;
 
-        return tally
-            .OrderByDescending(kv => kv.Value)
-            .ThenBy(kv => kv.Key.Type, StringComparer.Ordinal)
-            .ThenBy(kv => kv.Key.Event, StringComparer.Ordinal)
+        /* #12233: a series is written when this window moved it. The tally keeps every key; a capture whose full-capture
+           hour has run out writes the whole tally and stamps the time with the tally, and the host saves both only once
+           the rows are written. A capture where nothing moved writes the heaviest key, so no capture is empty. */
+        var full = SamplerFullCaptureDue(context.State, context.CollectionTime);
+        if (full)
+        {
+            context.PendingState[SamplerFullAtStateKey] = FormatFullAt(context.CollectionTime);
+        }
+
+        var emitted = SamplerRowOrder(full ? tally : tally.Where(kv => window.ContainsKey(kv.Key))).ToList();
+        if (emitted.Count == 0 && tally.Count > 0)
+        {
+            emitted.Add(SamplerRowOrder(tally).First());
+        }
+
+        return emitted
             .Select(kv => new Row(
                 EventType: kv.Key.Type,
                 Event: kv.Key.Event,
@@ -658,6 +681,41 @@ LIMIT " + SamplerTallyCap;
                 SampledMs: snapshots * SamplerPeriodMs))
             .ToList();
     }
+
+    /// <summary>Largest tally first, ties by type, event and query id, so the heartbeat key is the same one every time.</summary>
+    private static IOrderedEnumerable<KeyValuePair<(string Type, string Event, long? QueryId), long>> SamplerRowOrder(
+        IEnumerable<KeyValuePair<(string Type, string Event, long? QueryId), long>> keys) =>
+        keys.OrderByDescending(kv => kv.Value)
+            .ThenBy(kv => kv.Key.Type, StringComparer.Ordinal)
+            .ThenBy(kv => kv.Key.Event, StringComparer.Ordinal)
+            .ThenBy(kv => kv.Key.QueryId);
+
+    /// <summary>
+    /// True when the capture at <paramref name="captureTime"/> writes the whole tally (#12233): the carried instrument is not the service
+    /// sampler (the previous capture was an extension-arm one, so the sampler's rows before it are not a base), no full capture is recorded,
+    /// the recorded time does not parse or is after this capture, or <see cref="SamplerFullCaptureMinutes"/> or more have passed.
+    /// The clock is the host's collection time, so a test passes any instant.
+    /// </summary>
+    internal static bool SamplerFullCaptureDue(IReadOnlyDictionary<string, string> state, DateTime captureTime)
+    {
+        if (!state.TryGetValue(InstrumentStateKey, out var instrument)
+            || instrument != PgWaitInstrument.ServiceSampled
+            || !state.TryGetValue(SamplerFullAtStateKey, out var text)
+            || !DateTime.TryParse(
+                text,
+                System.Globalization.CultureInfo.InvariantCulture,
+                System.Globalization.DateTimeStyles.AssumeUniversal | System.Globalization.DateTimeStyles.AdjustToUniversal,
+                out var last))
+        {
+            return true;
+        }
+
+        var age = DateTime.SpecifyKind(captureTime, DateTimeKind.Utc) - last;
+        return age < TimeSpan.Zero || age >= TimeSpan.FromMinutes(SamplerFullCaptureMinutes);
+    }
+
+    private static string FormatFullAt(DateTime captureTime) =>
+        DateTime.SpecifyKind(captureTime, DateTimeKind.Utc).ToString("O", System.Globalization.CultureInfo.InvariantCulture);
 
     /// <summary>The tally's text form: one <c>type\tevent\tquery_id\tcount</c> line per key. Tabs because
     /// no wait event name carries one; a line that does not parse is skipped rather than failing the cycle.</summary>
@@ -714,7 +772,9 @@ LIMIT " + SamplerTallyCap;
         /* No deltas here. The profile is CUMULATIVE and is stored that way on purpose: a reset or a restart
            makes the counter go backwards, and a delta computed in the collector would publish a large
            negative wait at exactly the moment someone reset the profile to investigate something. The read
-           owns that subtraction and can recognise the reset. */
+           owns that subtraction and can recognise the reset. The sampler arm hands this writer a row for a series
+           its window moved, for every key at a full capture and for one heartbeat key when nothing moved (#12233);
+           a series without a row in a capture is unchanged since its last one. */
         writer
             .Value(row.EventType)
             .Value(row.Event)
