@@ -617,7 +617,9 @@ public static class OptionalTables
             RollupName = "pg_xmin_horizon_hourly",
         },
         new("pg_wait_sampling", Collect, CollectionTime, OptionalTableKind.Window, [], Group7c, OptionalTableStatus.Candidate,
-            "Wait events attributed to a query id (pg_wait_sampling profile deltas); numbers and event names, no query text and no people columns. " +
+            "Wait events attributed to a query id, as cumulative sample counts per series, not deltas. The service sampler writes a series when it moved, " +
+            "every series once an hour, and one heartbeat row when nothing moved, so a window can hold a series' first row late or not at all. " +
+            "Numbers and event names, no query text and no people columns. " +
             "Index idx_pg_wait_sampling_time (server_id, collection_time) serves the window read.")
         {
             MinDarlingSchemaVersion = 96,
