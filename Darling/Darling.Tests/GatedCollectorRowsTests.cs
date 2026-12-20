@@ -344,7 +344,10 @@ public sealed class GatedCollectorRowsLiveTests
                         Assert.Equal(new[] { "collector", "status", "message" }, row.EnumerateObject().Select(p => p.Name).ToArray());
                         Assert.Equal("not_collected", row.GetProperty("status").GetString());
                         var name = row.GetProperty("collector").GetString()!;
-                        Assert.Equal(CollectorEngineCapability.NotCollectedMessage(server, 0, MonitoredEngineKind.Postgres, name, awsRdsKind: AwsRdsKind.None, postgresMajorVersion: 15), row.GetProperty("message").GetString());
+                        Assert.Equal(
+                            CollectorEngineCapability.NotCollectedMessage(server, 0, MonitoredEngineKind.Postgres, name, awsRdsKind: AwsRdsKind.None, postgresMajorVersion: 15)
+                            ?? CollectorEngineCapability.RdsEndpointGapMessage(server, MonitoredEngineKind.Postgres, name, ranRecently: false),
+                            row.GetProperty("message").GetString());
                     }
                 }
             }
