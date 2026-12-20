@@ -126,6 +126,67 @@ public static class DarlingPgPlanCaptureReader
         LIMIT $5
         """;
 
+    /// <summary>#12275: ONE capture of a statement, as <see cref="GetLatestCaptureAsync"/> returns it. The plan hash covers the shape and
+    /// ignores estimates and counters, so a rule runs on this one capture and never on a group of them.</summary>
+    /// <param name="DurationMs">The capture's <c>duration_ms</c>: auto_explain JSON carries no Execution Time, so a JIT share divides by this.</param>
+    public sealed record PgPlanLatestCapture(
+        long QueryId, string? PlanHash, string? TopNodeType, double? DurationMs, string? PlanJson, DateTime CollectionTime);
+
+    /* #12275: the newest capture of one statement, and of one plan shape when a hash prefix is given. A capture that holds JSON
+       sorts ahead of one that does not, so a newer row with a NULL plan never hides an older readable one. starts_with over
+       lower() rather than LIKE, so a prefix cannot carry a wildcard. The window lower bound keeps the read inside the store's
+       (server_id, collection_time) index and inside the 14 day retention. */
+    public const string LatestCaptureSql = """
+        SELECT
+            query_id,
+            plan_hash,
+            top_node_type,
+            duration_ms,
+            plan_json,
+            collection_time
+        FROM pg_plan_capture
+        WHERE server_id = $1
+        AND   collection_time > $2
+        AND   collection_time <= $3
+        AND   query_id = $4
+        AND   ($5::text IS NULL OR starts_with(lower(plan_hash), lower($5)))
+        ORDER BY (plan_json IS NOT NULL) DESC, collection_time DESC, duration_ms DESC NULLS LAST
+        LIMIT 1
+        """;
+
+    /// <param name="planHashPrefix">Hex digits the plan hash starts with, or null for the latest capture of any shape of the statement.</param>
+    /// <returns>The capture, or null when the window holds none for the statement (or the prefix).</returns>
+    public static async Task<PgPlanLatestCapture?> GetLatestCaptureAsync(
+        NpgsqlDataSource postgres, int serverId, DateTime startUtc, DateTime endUtc, long queryId, string? planHashPrefix,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(postgres);
+
+        await using var command = postgres.CreateCommand(LatestCaptureSql);
+        command.CommandTimeout = StorageCommandDeadlines.McpReadSeconds;
+        command.Parameters.AddWithValue(serverId);
+        command.Parameters.AddWithValue(DateTime.SpecifyKind(startUtc, DateTimeKind.Unspecified));
+        command.Parameters.AddWithValue(DateTime.SpecifyKind(endUtc, DateTimeKind.Unspecified));
+        command.Parameters.AddWithValue(queryId);
+        command.Parameters.Add(new NpgsqlParameter
+        {
+            NpgsqlDbType = NpgsqlDbType.Text,
+            Value = (object?)planHashPrefix ?? DBNull.Value,
+        });
+
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        if (!await reader.ReadAsync(cancellationToken))
+            return null;
+
+        return new PgPlanLatestCapture(
+            QueryId: reader.IsDBNull(0) ? 0 : reader.GetInt64(0),
+            PlanHash: reader.IsDBNull(1) ? null : reader.GetString(1),
+            TopNodeType: reader.IsDBNull(2) ? null : reader.GetString(2),
+            DurationMs: reader.IsDBNull(3) ? null : Convert.ToDouble(reader.GetValue(3)),
+            PlanJson: reader.IsDBNull(4) ? null : reader.GetString(4),
+            CollectionTime: DateTime.SpecifyKind(reader.GetDateTime(5), DateTimeKind.Utc));
+    }
+
     public static Task<List<PgPlanCaptureRow>> GetPgPlanCaptureAsync(
         NpgsqlDataSource postgres, int serverId, DateTime startUtc, DateTime endUtc, int limit,
         CancellationToken cancellationToken = default) =>
