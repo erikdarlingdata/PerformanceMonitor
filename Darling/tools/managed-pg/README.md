@@ -140,6 +140,10 @@ and never printed. `Down` deletes the password, pgpass and aws-key files.
 - Aurora creates `pg_stat_statements` in `postgres` by default. RDS preloads it but does not create it, and
   `pg_statement_stats` reports `EXTENSION_MISSING` until someone runs `CREATE EXTENSION pg_stat_statements`.
 - The reader instance gets the catalog's recovery gates (`pg_autovacuum_stats`, `pg_index_bloat` and others are off).
+- With the AWS identity (#12288, Aurora 17.9 writer and reader): every AWS-routed collector ran. With `full` they landed
+  rows or reported an empty window. With `bare` (Performance Insights off) `pg_cpu_utilization` and `pg_wait_insights`
+  report `EXTENSION_MISSING`. Aurora's own defaults for `track_io_timing` (on) and `log_autovacuum_min_duration`
+  (10000) equal the `full` values, so a reset does not change what the target shows for those two.
 
 ## What a managed target cannot test
 
