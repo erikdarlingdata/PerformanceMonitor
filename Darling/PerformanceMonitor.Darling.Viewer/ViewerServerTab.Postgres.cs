@@ -1235,12 +1235,23 @@ public partial class ViewerServerTab
                 + "panel stays empty by design.")
             : new PanelNoteText($"{CountText.Plural(rows.Count, "plan shape")}, ranked by TOTAL time - a plan that takes 40ms constantly "
               + "costs more than one that took 900ms once. Captures counts how often the collector SAW "
-              + "the plan, not how often it ran. Plan JSON is redacted at collection: query text is "
+              + "the plan, not how often it ran. Double-click a row to open its plan as a tree. Plan JSON is redacted at collection: query text is "
               + "dropped and literals are replaced, so nothing here carries customer values."
               + (orphans > 0
                   ? $" {CountText.Plural(orphans, "plan")} {(orphans == 1 ? "has" : "have")} no query id, so {(orphans == 1 ? "it" : "they")} cannot be joined to a statement. A zero id means "
                     + "compute_query_id is off, or the target logs to csvlog on PostgreSQL 13, whose csvlog has no query_id column."
                   : string.Empty), null));
+    }
+
+    /// <summary>#12275 part 2: a captured plan opens as a tree, with the stored JSON on its second tab.</summary>
+    private void PgCapturedPlansGrid_MouseDoubleClick(object sender, System.Windows.Input.MouseButtonEventArgs e)
+    {
+        if (!DataGridRowHit.IsOnRow(e.OriginalSource) || PgCapturedPlansGrid.SelectedItem is not PgDisplay.CapturedPlanRow row)
+        {
+            return;
+        }
+
+        PgPlanTreeWindow.Open(Window.GetWindow(this), row.PlanJson);
     }
 
     /// <summary>
