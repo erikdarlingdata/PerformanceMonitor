@@ -14,6 +14,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Npgsql;
 using PerformanceMonitor.Collectors;
+using PerformanceMonitor.Darling.Analysis;
 using PerformanceMonitor.Darling.Service.Mcp;
 using PerformanceMonitor.Darling.Storage;
 using Xunit;
@@ -268,5 +269,106 @@ VALUES ($1, $2, 912137, 'idxgap-srv', 'appdb', 'public', 'orders', $3, $4, 0, 0,
         /* A clean run in the window with no finding stored: the collector looked and found nothing. It is the server's newest collection, so the server is not offline. */
         await RunAsync(now.AddMinutes(-1), "SUCCESS", null);
         Assert.Equal("empty", await StatusAsync());
+    }
+
+    /// <summary>
+    /// #12137 review: a finding fixed since the last run that stored one stays on the read for the rest of the window unless the newer clean run, which stores no row, counts as the newest
+    /// capture. The read, the tool and the facts read (a 48 hour window of the same reader) must stop listing it, and a run that stores rows keeps its own.
+    /// </summary>
+    [Fact]
+    public async Task ACleanRunNewerThanEveryStoredFinding_ClearsThemFromTheRead_AndARunThatStoresRowsKeepsItsOwn()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(RequireLivePostgres(), ct);
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        await DarlingMcpTestData.RegisterServerAsync(connection, 912139, "idxgap-fixed", ct);
+        await using var dataSource = NpgsqlDataSource.Create(scratch.ConnectionString);
+
+        var now = DarlingMcpTestData.TruncateToSeconds(DateTime.UtcNow);
+        async Task GapAsync(DateTime at, string kind, string? index, string? covering, string? constraint) =>
+            await DarlingMcpTestData.ExecAsync(connection, ct, @"
+INSERT INTO pg_index_gaps
+    (collection_id, collection_time, server_id, server_name, database_name, schema_name, table_name, kind, index_name, covering_index_name, index_columns,
+     covering_columns, constraint_name, referenced_schema, referenced_table, index_bytes, covering_bytes, table_bytes, index_is_unique, index_backs_constraint, droppable)
+VALUES ($1, $2, 912139, 'idxgap-fixed', 'appdb', 'public', 'orders', $3, $4, $5, 'customer_id', 'customer_id', $6, 'public', 'customers', 8000000, 8000000, 20000000, false, false, $7)",
+                CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(at), kind, index, covering, constraint, index is null ? null : true);
+        async Task RunAsync(DateTime at, long durationMs, string? note) =>
+            await DarlingMcpTestData.ExecAsync(connection, ct,
+                @"INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, error_message, rows_collected)
+                  VALUES ($1, 912139, 'idxgap-fixed', 'pg_index_gaps', $2, $3, 'SUCCESS', $4, 0)",
+                CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(at), durationMs, note);
+        async Task<List<DarlingPgIndexGapsReader.PgIndexGapRow>> ReadAsync() =>
+            await DarlingPgIndexGapsReader.ReadAsync(dataSource, 912139, now.AddHours(-PgIndexGapsFinding.WindowHours), now, null, null, ct);
+        async Task<JsonDocument> ToolAsync() =>
+            JsonDocument.Parse(await DarlingMcpPgIndexGapsTools.GetPgIndexGaps(dataSource, "idxgap-fixed", hours_back: 48, cancellationToken: ct));
+
+        /* Day 1 stored two findings. The DBA fixed both, and day 2's run (6 hours ago) logged a clean SUCCESS and stored nothing. */
+        await GapAsync(now.AddHours(-30), PgIndexGapsCollector.KindDuplicate, "ix_a", "ix_orders_cust", null);
+        await GapAsync(now.AddHours(-30), PgIndexGapsCollector.KindForeignKey, null, null, "orders_customer_fk");
+        using (var before = await ToolAsync())
+            Assert.Equal(2, before.RootElement.GetProperty("findings").GetArrayLength());
+        await RunAsync(now.AddHours(-6), 12, null);
+
+        Assert.Empty(await ReadAsync());
+        using (var cleared = await ToolAsync())
+            Assert.Equal("empty", cleared.RootElement.GetProperty("status").GetString());
+
+        /* Day 3's run stored one finding. Its rows are stamped when it starts (3.5 seconds before its log row, which carries a 3 second duration) and its log row when it ends. */
+        await GapAsync(now.AddHours(-1).AddMilliseconds(-3500), PgIndexGapsCollector.KindDuplicate, "ix_b", "ix_orders_cust", null);
+        await RunAsync(now.AddHours(-1), 3000, null);
+        Assert.Equal("ix_b", Assert.Single(await ReadAsync()).IndexName);
+        using (var kept = await ToolAsync())
+            Assert.Equal("ix_b", Assert.Single(kept.RootElement.GetProperty("findings").EnumerateArray().ToList()).GetProperty("index").GetString());
+
+        /* A newer run that was not clean (a note: it looked at no database) proves nothing was fixed, so it does not clear the finding the clean run before it stored. */
+        await RunAsync(now.AddMinutes(-10), 12, "no databases were accessible");
+        Assert.Equal("ix_b", Assert.Single(await ReadAsync()).IndexName);
+    }
+
+    /// <summary>
+    /// #12137 review: a partitioned table and a partitioned index have no storage of their own, so pg_relation_size of the parent is 0 and an unindexed foreign key on a large partitioned
+    /// table scored the floor. The collector sums the leaves instead.
+    /// </summary>
+    [Fact]
+    public async Task APartitionedParentIsSizedAsTheSumOfItsLeaves_NotAsZero()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(RequireLivePostgres(), ct, plainPostgres: true);
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        Assert.SkipWhen(connection.PostgreSqlVersion.Major < 12, "A foreign key from a partitioned table needs PostgreSQL 12.");
+
+        await DarlingMcpTestData.ExecAsync(connection, ct, @"
+CREATE TABLE public.pk_t (id int PRIMARY KEY);
+INSERT INTO public.pk_t SELECT g FROM generate_series(1, 100) AS g;
+CREATE TABLE public.part_t (id int, pid int REFERENCES public.pk_t (id), d date) PARTITION BY RANGE (d);
+CREATE TABLE public.part_t_1 PARTITION OF public.part_t FOR VALUES FROM ('2026-01-01') TO ('2026-02-01');
+CREATE TABLE public.part_t_2 PARTITION OF public.part_t FOR VALUES FROM ('2026-02-01') TO ('2026-03-01');
+INSERT INTO public.part_t SELECT g, 1 + g % 100, DATE '2026-01-10' FROM generate_series(1, 20000) AS g;
+INSERT INTO public.part_t SELECT g, 1 + g % 100, DATE '2026-02-10' FROM generate_series(1, 30000) AS g;
+CREATE INDEX ix_part_d1 ON public.part_t (d);
+CREATE INDEX ix_part_d2 ON public.part_t (d);");
+
+        async Task<long> ScalarAsync(string sql)
+        {
+            await using var command = new NpgsqlCommand(sql, connection);
+            return Convert.ToInt64(await command.ExecuteScalarAsync(ct), System.Globalization.CultureInfo.InvariantCulture);
+        }
+
+        /* The expectation comes from the partitions' own sizes, not from pg_partition_tree. */
+        var tableLeaves = await ScalarAsync("SELECT pg_relation_size('public.part_t_1') + pg_relation_size('public.part_t_2')");
+        var indexLeaves = await ScalarAsync(@"SELECT coalesce(sum(pg_relation_size(inhrelid)), 0) FROM pg_inherits WHERE inhparent = 'public.ix_part_d2'::regclass");
+        var coveringLeaves = await ScalarAsync(@"SELECT coalesce(sum(pg_relation_size(inhrelid)), 0) FROM pg_inherits WHERE inhparent = 'public.ix_part_d1'::regclass");
+        Assert.True(tableLeaves > 0 && indexLeaves > 0 && coveringLeaves > 0);
+        Assert.Equal(0L, await ScalarAsync("SELECT pg_relation_size('public.part_t')"));
+
+        var rows = await CollectAsync(connection, ct);
+
+        var dup = Assert.Single(rows, r => r.Kind == PgIndexGapsCollector.KindDuplicate);
+        Assert.Equal((indexLeaves, coveringLeaves, tableLeaves), (dup.IndexBytes, dup.CoveringBytes, dup.TableBytes));
+        var fk = Assert.Single(rows, r => r.Kind == PgIndexGapsCollector.KindForeignKey);
+        Assert.Equal(tableLeaves, fk.TableBytes);
     }
 }
