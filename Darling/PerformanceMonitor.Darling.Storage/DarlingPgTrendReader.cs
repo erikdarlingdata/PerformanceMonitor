@@ -180,6 +180,8 @@ public static class DarlingPgTrendReader
                    MAX(sampled_ms)                 AS sampled_ms
             FROM pg_wait_sampling
             WHERE server_id = $1
+            /* The window's start bounds the scan as a constant; first_at is never before it. */
+            AND   collection_time >= $3
             AND   collection_time >= (SELECT first_at FROM first_snapshot)
             AND   collection_time <= $4
             GROUP BY collection_time
@@ -624,9 +626,10 @@ public static class DarlingPgTrendReader
         /* Summed per-series gains, with WaitTrendSql's reset rule (#7205): the counters restart at zero when
            the target restarts, and across the restart the new value is taken whole. MAX - MIN across a window
            holding a restart is the pre-restart lifetime total, which ranks whichever event ran longest before
-           it. An event's left edge adds nothing (#12233, the event's first capture or the window's first one), and the
-           HAVING above then drops an event whose sum is 0 (#7409), so a window with a single snapshot, like one where
-           nothing moved, chooses nothing and the tool says so in words that cover both. */
+           it. An event's left edge adds nothing, as in the trend: the window's first capture when the event has a row at or
+           before it, else the event's first row, so a series first seen as that row reads from its next row here, where
+           get_pg_wait_sampling counts it from 0. The HAVING above drops an event whose sum is 0 (#7409), so a window with a
+           single snapshot, like one where nothing moved, chooses nothing and the tool says so in words that cover both. */
         ORDER BY SUM(delta_samples) DESC, event
         LIMIT 1
         """;

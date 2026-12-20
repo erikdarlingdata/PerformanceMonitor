@@ -160,17 +160,16 @@ public sealed class PgNumbackendsAndSampledMsRungTests
     /// <summary>
     /// The exit criterion's last clause, re-shaped as the consumers landed (the rung's "no reader yet" was the
     /// promise; each arrival moves its line here deliberately). <c>sampled_ms</c>: the wait-sampling MCP reader's
-    /// estimate keeps its <c>samples × period</c> arithmetic and names the column only in its doc as the denominator a
-    /// rate read must use — the analysis collector (<c>PgTargetFactCollector.Waits.cs</c>) is that rate read.
+    /// estimate keeps its <c>samples × period</c> arithmetic and reads the column only to tell a sampler capture from an extension-arm one (#12233), never as a
+    /// period; a rate read takes it as the denominator — the analysis collector (<c>PgTargetFactCollector.Waits.cs</c>) is that rate read.
     /// <c>numbackends</c>: read by the saturation fact (lane 25, summed at one instant) and, since the third
     /// between-waves batch (#3791), by <c>DarlingPgDatabaseReader.PgDatabaseSql</c> as the per-database window PEAK —
     /// pinned here in the shape the rung doc demanded of a consumer: <c>MAX</c>, never a <c>LAG</c> difference, and
     /// never a <c>SUM</c> across databases (the peaks land at different instants). The reader's doc says the same.
     /// </summary>
     [Fact]
-    public void TheWaitReaderStillEstimates_AndTheDatabaseReaderReadsNumbackendsAsAnUndifferencedPeak()
+    public void TheDatabaseReaderReadsNumbackendsAsAnUndifferencedPeak()
     {
-        Assert.DoesNotContain(WaitSamplingColumn, DarlingPgWaitSamplingReader.PgWaitSamplingSql, StringComparison.Ordinal);
         Assert.Contains($"MAX({DatabaseStatsColumn})", DarlingPgDatabaseReader.PgDatabaseSql, StringComparison.Ordinal);
         Assert.DoesNotContain($"LAG({DatabaseStatsColumn})", DarlingPgDatabaseReader.PgDatabaseSql, StringComparison.Ordinal);
         Assert.DoesNotContain($"SUM({DatabaseStatsColumn})", DarlingPgDatabaseReader.PgDatabaseSql, StringComparison.Ordinal);

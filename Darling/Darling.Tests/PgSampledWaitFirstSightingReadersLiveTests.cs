@@ -24,11 +24,12 @@ using Xunit;
 namespace Darling.Tests;
 
 /// <summary>
-/// #12055 review fixes: every reader of the sampled wait profile applies the one rule for a series first seen after the window's
-/// first collection. The window read, its tile twin, the contributors, the baseline arm and the Poison Wait statements read all count
-/// that first reading in full when the first collection holds fewer than <see cref="PgWaitSamplingCollector.SamplerTallyCap"/>
-/// keys, and none does when it holds that many (a series below the cut may return with a history the window did not see).
-/// Gated on <c>DARLING_TEST_PG</c>.
+/// #12055 review fixes: every reader of the sampled wait profile applies the one rule for a series with no row at the window's first
+/// collection. The window read, its tile twin, the contributors, the baseline arm and the Poison Wait statements read all difference it
+/// from its first reading when the first collection is a sampler capture (it holds a series only when the series moved, or in a full
+/// capture). They count that first reading in full only when the first collection is an extension-arm capture holding fewer than
+/// <see cref="PgWaitSamplingCollector.SamplerTallyCap"/> keys, and none does when it holds that many (a series below the cut may return
+/// with a history the window did not see). Gated on <c>DARLING_TEST_PG</c>.
 /// </summary>
 [Collection("live-postgres")]
 public sealed class PgSampledWaitFirstSightingReadersLiveTests
@@ -39,9 +40,9 @@ public sealed class PgSampledWaitFirstSightingReadersLiveTests
     private const string CapServerName = "darling-pg-sampled-first-sighting-cap";
     private static readonly int CapServerId = ServerIdHelper.GetDeterministicHashCode(CapServerName);
 
-    /// <summary>Four collections five minutes apart. Lock:relation (query 1) is in all four, 10 samples a step. IO:DataFileRead
-    /// (query 2) is first seen at the second with 60, then 70 and 80. IO:DataFileRead for query 4 is seen once, at the last, with 5.
-    /// Each collection has sampled_ms 30000 and a 1000 ms period, so a collection's rate is its samples moved times 1000 over 30 s.</summary>
+    /// <summary>Four collections five minutes apart. Lock:relation (query 1) is in all four, 10 samples a step, and alone in the first.
+    /// IO:DataFileRead (query 2) is first seen at the second with 60, then 70 and 80. IO:DataFileRead for query 4 is seen once, at the last,
+    /// with 5. Each collection has sampled_ms 30000 and a 1000 ms period, so a collection's rate is its samples moved times 1000 over 30 s.</summary>
     private static readonly (int Collection, string Type, string Event, long QueryId, long Count)[] Readings =
     [
         (0, "Lock", "relation", 1, 100), (1, "Lock", "relation", 1, 110), (2, "Lock", "relation", 1, 120), (3, "Lock", "relation", 1, 130),
@@ -50,7 +51,7 @@ public sealed class PgSampledWaitFirstSightingReadersLiveTests
     ];
 
     [Fact]
-    public async Task ASeriesFirstSeenMidWindow_KeepsItsFirstReading_InTheAnomalyBaselineAndPoisonReads()
+    public async Task ASeriesFirstSeenAfterASamplerFirstCollection_IsDifferencedFromItsFirstReading_InTheAnomalyBaselineAndPoisonReads()
     {
         var cs = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
         Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to a Postgres connection string to run the first-sighting readers test.");
@@ -76,15 +77,15 @@ public sealed class PgSampledWaitFirstSightingReadersLiveTests
 
             var windowEnd = t0.AddMinutes(16);
 
-            /* The window read: per collection (samples moved x 1000 / 30 s): 2,333.3 (Lock 10 + IO 60 first seen), 666.7, 833.3 (10 + 10 + the lone 5).
-               Without a first reading counted the first is 333.3, the last 666.7 and the total 50,000. */
+            /* The window read: per collection (samples moved x 1000 / 30 s): 333.3 (Lock 10; query 2's first reading, 60, is its base), 666.7 (10 + 10),
+               666.7 (10 + 10; query 4's lone reading has nothing to difference), a total of 50,000 and a peak of 666.7. */
             await using (var window = postgres.CreateCommand(PgTargetAnomalyDetector.SampledWaitRateWindowSql))
             {
                 BindWindow(window, ServerId, t0, windowEnd);
                 await using var reader = await window.ExecuteReaderAsync(ct);
                 Assert.True(await reader.ReadAsync(ct));
-                Assert.Equal(2_333.3333, Convert.ToDouble(reader.GetValue(0)), precision: 3);
-                Assert.Equal(115_000.0, Convert.ToDouble(reader.GetValue(2)), precision: 3);
+                Assert.Equal(666.6667, Convert.ToDouble(reader.GetValue(0)), precision: 3);
+                Assert.Equal(50_000.0, Convert.ToDouble(reader.GetValue(2)), precision: 3);
             }
 
             /* The tile twin sums to the same total. */
@@ -101,10 +102,10 @@ public sealed class PgSampledWaitFirstSightingReadersLiveTests
                     total += reader.IsDBNull(3) ? 0.0 : Convert.ToDouble(reader.GetValue(3));
                 }
 
-                Assert.Equal(115_000.0, total, precision: 3);
+                Assert.Equal(50_000.0, total, precision: 3);
             }
 
-            /* The contributors: IO:DataFileRead is 60 + 10 + 10 + the lone 5 samples of query 4 = 85, in ms. */
+            /* The contributors: IO:DataFileRead is query 2's 10 + 10 = 20 samples, in ms; query 4's lone reading adds none. */
             var contributors = new Dictionary<string, double>();
             await using (var contrib = postgres.CreateCommand(PgTargetAnomalyDetector.SampledWaitContribWindowSql))
             {
@@ -116,17 +117,16 @@ public sealed class PgSampledWaitFirstSightingReadersLiveTests
                 }
             }
 
-            Assert.Equal(85_000.0, contributors["IO:DataFileRead"], precision: 3);
+            Assert.Equal(20_000.0, contributors["IO:DataFileRead"], precision: 3);
             Assert.Equal(30_000.0, contributors["Lock:relation"], precision: 3);
 
-            /* The baseline arm reads the same rows the same way: three rated collections, mean (2,333.3 + 666.7 + 666.7 + the last's lone 5 = 83.3) / 3.
-               Rates: c1 2,333.3, c2 666.7, c3 (10 + 10 + 5) x 1000 / 30 = 833.3 (query 4's lone reading counts from 0). */
+            /* The baseline arm reads the same rows the same way: three rated collections at 333.3, 666.7 and 666.7. */
             var baselines = new PgTargetBaselineProvider(postgres);
             var bucket = await baselines.GetBaselineAsync(ServerId, MetricNames.PgSampledWaitMsPerSec, DateTime.UtcNow, ct);
             Assert.Equal(3, bucket.SampleCount);
-            Assert.Equal((2_333.3333 + 666.6667 + 833.3333) / 3.0, bucket.Mean, precision: 2);
+            Assert.Equal((333.3333 + 666.6667 + 666.6667) / 3.0, bucket.Mean, precision: 2);
 
-            /* The Poison Wait statements: query 2 is 80 samples (first seen at the second collection, from 0) and query 4 is 5. */
+            /* The Poison Wait statements: query 2 is 20 samples (80 less its first reading, 60); query 4, read once, has none and is left out. */
             await using var poison = postgres.CreateCommand(DarlingPostgresAlertReadAdapter.PoisonStatementsSampledSql);
             poison.Parameters.AddWithValue(ServerId);
             poison.Parameters.AddWithValue(t0);
@@ -141,7 +141,7 @@ public sealed class PgSampledWaitFirstSightingReadersLiveTests
                 }
             }
 
-            Assert.Equal(new[] { (2L, 80L), (4L, 5L) }, statements.ToArray());
+            Assert.Equal(new[] { (2L, 20L) }, statements.ToArray());
             bodySucceeded = true;
         }
         finally
@@ -154,7 +154,8 @@ public sealed class PgSampledWaitFirstSightingReadersLiveTests
     /// <summary>
     /// The 500-key guard: a first collection holding <see cref="PgWaitSamplingCollector.SamplerTallyCap"/> keys may have cut a series
     /// that returns later, so its first reading in the window (200, a count with history) is not a count made inside it. With one
-    /// key fewer in that first collection the same series is counted in full. Read through the paged tool read, the statement
+    /// key fewer in that first collection the same series is counted in full. The first collection is an extension-arm capture
+    /// (sampled_ms NULL), the only first collection whose absent series count from 0. Read through the paged tool read, the statement
     /// waits read, the facts read and the anomaly window read, so a guard dropped from any one of them fails here.
     /// </summary>
     [Fact]
@@ -231,8 +232,8 @@ FROM generate_series(0, 6) AS n", connection))
 
             /* First collection: SamplerTallyCap keys, query ids 1..cap, on Lock:relation, 10 samples each. Second: the same keys with
                the first one moved to 20, plus a series (IO:DataFileRead, 99,999) that was not in the first collection. */
-            await InsertKeysAsync(connection, t0, 1, PgWaitSamplingCollector.SamplerTallyCap, 10, ct);
-            await InsertKeysAsync(connection, t1, 1, PgWaitSamplingCollector.SamplerTallyCap, 10, ct);
+            await InsertKeysAsync(connection, t0, 1, PgWaitSamplingCollector.SamplerTallyCap, 10, sampledMs: null, ct);
+            await InsertKeysAsync(connection, t1, 1, PgWaitSamplingCollector.SamplerTallyCap, 10, sampledMs: 30000, ct);
             await InsertAsync(connection, CapServerId, CapServerName, t1, "Lock", "relation", 1, 20, ct, replace: true);
             await InsertAsync(connection, CapServerId, CapServerName, t1, "IO", "DataFileRead", Returning, 200, ct);
 
@@ -274,12 +275,12 @@ FROM generate_series(0, 6) AS n", connection))
         command.Parameters.AddWithValue(DateTime.SpecifyKind(end, DateTimeKind.Unspecified));
     }
 
-    private static async Task InsertKeysAsync(NpgsqlConnection connection, DateTime at, long firstQueryId, int count, long sampleCount, CancellationToken ct)
+    private static async Task InsertKeysAsync(NpgsqlConnection connection, DateTime at, long firstQueryId, int count, long sampleCount, long? sampledMs, CancellationToken ct)
     {
         await using var insert = new NpgsqlCommand(@"
 INSERT INTO pg_wait_sampling
     (collection_id, collection_time, server_id, server_name, event_type, event, query_id, sample_count, profile_period_ms, backend_count, sampled_ms)
-SELECT $1 + n, $2, $3, $4, 'Lock', 'relation', $5 + n, $6, 1000, 1, 30000
+SELECT $1 + n, $2, $3, $4, 'Lock', 'relation', $5 + n, $6, 1000, 1, $8
 FROM generate_series(0, $7 - 1) AS n", connection);
         insert.Parameters.AddWithValue(CollectionIdGenerator.Next());
         insert.Parameters.AddWithValue(at);
@@ -288,6 +289,7 @@ FROM generate_series(0, $7 - 1) AS n", connection);
         insert.Parameters.AddWithValue(firstQueryId);
         insert.Parameters.AddWithValue(sampleCount);
         insert.Parameters.AddWithValue(count);
+        insert.Parameters.Add(new NpgsqlParameter { Value = (object?)sampledMs ?? DBNull.Value, NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Bigint });
         await insert.ExecuteNonQueryAsync(ct);
     }
 

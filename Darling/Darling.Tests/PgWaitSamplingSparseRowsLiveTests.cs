@@ -28,7 +28,8 @@ namespace Darling.Tests;
 /// capture, within the lookback), so they answer the same from a history the collector writes only when a series' tally moved (plus its whole tally
 /// once an hour and one row on a capture where nothing moved) as from the history that holds every series at every capture. Each test seeds a dense
 /// history of captures five minutes apart, derives the sparse history from it by the collector's rule, reads both, and compares them with the answer
-/// computed from the dense rows alone. Each test boots its own database through ScratchPostgres. Gated on <c>DARLING_TEST_PG</c>.
+/// computed from the dense rows alone. The last two tests read a window that starts at the oldest stored capture, against figures worked out by hand. Each test boots
+/// its own database through ScratchPostgres. Gated on <c>DARLING_TEST_PG</c>.
 /// </summary>
 /* #1776 own-store: every test here boots its own database through ScratchPostgres and works entirely inside it, so it is
    left out of [Collection("live-postgres")] deliberately. */
@@ -45,6 +46,8 @@ public sealed class PgWaitSamplingSparseRowsLiveTests
     private const int CapDenseId = 122339;
     private const int CapSparseId = 122340;
     private const int OutageId = 122341;
+    private const int OldestSamplerId = 122342;
+    private const int OldestExtensionId = 122343;
 
     private const int Captures = 168;
 
@@ -1032,5 +1035,133 @@ WHERE k.keep OR k.collection_id IN (SELECT collection_id FROM beat)", connection
                 await DarlingPgTrendReader.GetDominantWaitEventAsync(store.Postgres, RestartDenseId, start, end, ct),
                 await DarlingPgTrendReader.GetDominantWaitEventAsync(store.Postgres, RestartSparseId, start, end, ct));
         }
+    }
+
+    /// <summary>One stored row: the capture's minute past 10:00 (see <see cref="Morning"/>), the series and its cumulative tally.</summary>
+    private sealed record StoredRow(int Minute, string EventType, string Event, long QueryId, long Count);
+
+    private static readonly DateTime TenOClock = new(2026, 3, 5, 10, 0, 0, DateTimeKind.Unspecified);
+
+    private static DateTime Morning(int minute) => TenOClock.AddMinutes(minute);
+
+    private static async Task SeedRowsAsync(
+        NpgsqlConnection connection, int serverId, string serverName, IEnumerable<StoredRow> rows, int? sampledMs, int periodMs, CancellationToken ct)
+    {
+        await DarlingMcpTestData.RegisterServerAsync(connection, serverId, serverName, ct);
+        var collectionId = NextIdBase();
+        foreach (var row in rows)
+        {
+            await using var insert = new NpgsqlCommand(@"
+INSERT INTO collect.pg_wait_sampling
+    (collection_id, collection_time, server_id, server_name, event_type, event, query_id, sample_count, profile_period_ms, backend_count, sampled_ms)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 1, $10)", connection);
+            insert.Parameters.AddWithValue(collectionId++);
+            insert.Parameters.AddWithValue(Morning(row.Minute));
+            insert.Parameters.AddWithValue(serverId);
+            insert.Parameters.AddWithValue(serverName);
+            insert.Parameters.AddWithValue(row.EventType);
+            insert.Parameters.AddWithValue(row.Event);
+            insert.Parameters.AddWithValue(row.QueryId);
+            insert.Parameters.AddWithValue(row.Count);
+            insert.Parameters.AddWithValue(periodMs);
+            insert.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Integer, Value = (object?)sampledMs ?? DBNull.Value });
+            await insert.ExecuteNonQueryAsync(ct);
+        }
+    }
+
+    /// <summary>
+    /// The data starts at a sampler capture that is not a full one (the hours before it are gone), so it holds only the series that moved. A series
+    /// that sat flat is first written at the next full capture, at a tally built up before the data starts, and that is not a count made inside the
+    /// window: every read leaves it out. Statement 1's Lock:relation moves 10 a capture from 10:05 and is flat at the full capture at 10:40, where
+    /// statement 2's Lock:relation (3,000) and statement 7's IO:DataFileRead (86,400) are written for the first time.
+    /// </summary>
+    [Fact]
+    public async Task AWindowStartingAtTheOldestSamplerCapture_ReadsAFlatSeriesFirstWrittenInAFullCapture_AsNoGain_OnEveryRead()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var store = await OpenStoreAsync(ct);
+
+        var moving = new[] { 120L, 130, 140, 150, 160, 170, 180, 180, 190, 200, 210 };
+        var rows = moving.Select((count, i) => new StoredRow(5 + 5 * i, "Lock", "relation", 1, count)).ToList();
+        rows.Add(new StoredRow(40, "Lock", "relation", 2, 3_000));
+        rows.Add(new StoredRow(40, "IO", "DataFileRead", 7, 86_400));
+        await SeedRowsAsync(store.Connection, OldestSamplerId, "sparse-oldest-sampler", rows, sampledMs: 30_000, periodMs: 1000, ct);
+
+        var start = Morning(0);
+        var end = Morning(60);
+
+        /* The window and statement reads: statement 1 gained 90 (120 to 210) and the two flat series nothing. */
+        Assert.Equal("Lock:relation:1=90|", await ReadWaitSamplingAsync(store.Postgres, OldestSamplerId, start, end, ct));
+        Assert.Equal("Lock:relation:1=90|", await ReadStatementWaitsAsync(store.Postgres, OldestSamplerId, start, end, [1, 2, 7], ct));
+        Assert.Equal("1=90|", await ReadPoisonAsync(store.Postgres, OldestSamplerId, start, ct));
+
+        /* The trend of the event the flat series shares with statement 1: 10 a capture, and the full capture at 10:40 gained nothing. */
+        var gains = new[] { 10L, 10, 10, 10, 10, 10, 0, 10, 10, 10 };
+        var expectedTrend = gains.Select((gain, i) => new TrendPoint(Morning(10 + 5 * i), gain, gain * 1000.0 / 30.0, false));
+        Assert.Equal(FormatTrend(expectedTrend), FormatTrend(await ReadTrendAsync(store.Postgres, OldestSamplerId, "relation", start, end, ct)));
+
+        /* The analysis reads: no capture's rate exceeds 10 samples x 1,000 ms over 30 s, and the window holds 90 samples. */
+        await using (var rate = WindowCommand(store.Postgres, PgTargetAnomalyDetector.SampledWaitRateWindowSql, OldestSamplerId, start, end, withClock: false))
+        await using (var reader = await rate.ExecuteReaderAsync(ct))
+        {
+            Assert.True(await reader.ReadAsync(ct));
+            Assert.Equal(1000.0 / 3.0, Convert.ToDouble(reader.GetValue(0)), precision: 3);
+            Assert.Equal(90_000.0, Convert.ToDouble(reader.GetValue(2)), precision: 3);
+        }
+
+        var tileTotal = 0.0;
+        await using (var tile = WindowCommand(store.Postgres, PgTargetAnomalyDetector.SampledWaitRateTileWindowSql, OldestSamplerId, start, end, withClock: true))
+        await using (var reader = await tile.ExecuteReaderAsync(ct))
+        {
+            while (await reader.ReadAsync(ct))
+            {
+                tileTotal += reader.IsDBNull(3) ? 0.0 : Convert.ToDouble(reader.GetValue(3));
+            }
+        }
+
+        Assert.Equal(90_000.0, tileTotal, precision: 3);
+
+        var contributors = new Dictionary<string, double>();
+        await using (var contribution = WindowCommand(store.Postgres, PgTargetAnomalyDetector.SampledWaitContribWindowSql, OldestSamplerId, start, end, withClock: false))
+        await using (var reader = await contribution.ExecuteReaderAsync(ct))
+        {
+            while (await reader.ReadAsync(ct))
+            {
+                contributors[reader.GetString(0) + ":" + reader.GetString(1)] = Convert.ToDouble(reader.GetValue(2));
+            }
+        }
+
+        Assert.Equal(90_000.0, contributors["Lock:relation"], precision: 3);
+        Assert.Equal(0.0, contributors.GetValueOrDefault("IO:DataFileRead"), precision: 3);
+
+        /* The analysis facts list only the event that gained. */
+        var facts = await ReadFactsAsync(store.Postgres, OldestSamplerId, start, end, ct);
+        Assert.Contains("lock,relation,90,90000,1000,1,0", facts, StringComparison.Ordinal);
+        Assert.DoesNotContain("datafileread", facts, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// The extension arm writes every series at every capture (sampled_ms NULL), so a series absent from the window's first capture did not exist yet:
+    /// its first reading is a count made inside the window and is credited from 0.
+    /// </summary>
+    [Fact]
+    public async Task AnExtensionArmHistoryStartingAtTheWindow_CountsASeriesFirstSeenLater_FromZero()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var store = await OpenStoreAsync(ct);
+
+        var rows = new List<StoredRow>
+        {
+            new(5, "Lock", "relation", 1, 100), new(10, "Lock", "relation", 1, 110), new(15, "Lock", "relation", 1, 120),
+            new(10, "IO", "DataFileRead", 7, 40), new(15, "IO", "DataFileRead", 7, 55),
+        };
+        await SeedRowsAsync(store.Connection, OldestExtensionId, "sparse-oldest-extension", rows, sampledMs: null, periodMs: 10, ct);
+
+        var start = Morning(0);
+        var end = Morning(60);
+
+        Assert.Equal("IO:DataFileRead:7=55|Lock:relation:1=20|", await ReadWaitSamplingAsync(store.Postgres, OldestExtensionId, start, end, ct));
+        Assert.Equal("IO:DataFileRead:7=55|", await ReadStatementWaitsAsync(store.Postgres, OldestExtensionId, start, end, [7], ct));
+        Assert.Contains("io,datafileread,55,550,10,", await ReadFactsAsync(store.Postgres, OldestExtensionId, start, end, ct), StringComparison.Ordinal);
     }
 }

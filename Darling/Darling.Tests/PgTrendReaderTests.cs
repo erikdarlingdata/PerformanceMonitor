@@ -16,8 +16,7 @@ namespace Darling.Tests;
 /// </summary>
 public sealed class PgTrendReaderTests
 {
-    /* #12233: the wait trend differences each series against its own previous row, so the two text pins on the old
-       sum-per-capture LAG are gone; PgWaitSamplingSparseRowsLiveTests runs the trend over dense and sparse histories
+    /* The wait trend's differencing is covered by PgWaitSamplingSparseRowsLiveTests, which runs the trend over dense and sparse histories
        (consecutive captures, a series that sat a capture out, a counter that went backwards and is taken whole). */
 
     /// <summary>

@@ -21,12 +21,12 @@ using Xunit;
 namespace Darling.Tests;
 
 /// <summary>
-/// #12055: the analysis facts' sampled wait read (<c>PgTargetFactCollector.PgWaitSamplingSql</c>) counts a series first
-/// seen after the window's first collection from 0, as <c>get_pg_wait_sampling</c> does, so <c>analyze_server</c> and the
-/// tool agree. Five collections five minutes apart, the first holding one series only (under the 500-key cut):
-/// <c>Lock:relation</c> in all five (100 to 140, 40 in the window), <c>IO:DataFileRead</c> first seen at the third
-/// with 7 and 27 at the fourth (27 in the window, 20 when its first reading is lost), <c>LWLock:WALWrite</c> seen once, at
-/// the last, with 5 (5 in the window, nothing when a lone reading reads 0). Gated on <c>DARLING_TEST_PG</c>.
+/// #12055: the analysis facts' sampled wait read (<c>PgTargetFactCollector.PgWaitSamplingSql</c>) differences a series that
+/// has no row at the window's first collection from its first reading when that collection is a sampler capture, which holds
+/// every series only when it is a full one. Five collections five minutes apart, the first holding one series only (under the
+/// 500-key cut): <c>Lock:relation</c> in all five (100 to 140, 40 in the window), <c>IO:DataFileRead</c> first seen at the
+/// third with 7 and 27 at the fourth (20 in the window: the 7 is its base), <c>LWLock:WALWrite</c> seen once, at the last,
+/// with 5 (no wait in the window). Gated on <c>DARLING_TEST_PG</c>.
 /// </summary>
 [Collection("live-postgres")]
 public sealed class PgTargetSampledWaitFirstSeenLiveTests
@@ -35,7 +35,7 @@ public sealed class PgTargetSampledWaitFirstSeenLiveTests
     private static readonly int ServerId = ServerIdHelper.GetDeterministicHashCode(ServerName);
 
     [Fact]
-    public async Task ASeriesFirstSeenMidWindow_KeepsItsFirstReading_InTheSampledWaitFacts()
+    public async Task ASeriesFirstSeenAfterASamplerFirstCollection_IsDifferencedFromItsFirstReading_InTheSampledWaitFacts()
     {
         var cs = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
         Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to a Postgres connection string to run the first-seen sampled-wait test.");
@@ -71,7 +71,7 @@ FROM generate_series(0, 21) AS n", connection))
                 await witness.ExecuteNonQueryAsync(ct);
             }
 
-            /* (collection index, event type, event, query id, cumulative count). Every collection carries sampled_ms 30000. */
+            /* (collection index, event type, event, query id, cumulative count). Every row carries sampled_ms 30000, so the first collection is a sampler capture. */
             var readings = new (int Collection, string Type, string Event, long QueryId, long Count)[]
             {
                 (0, "Lock", "relation", 1, 100), (1, "Lock", "relation", 1, 110), (2, "Lock", "relation", 1, 120),
@@ -111,13 +111,12 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 1000, 1, 30000)", connection);
             var relation = Assert.Single(waits, f => f.Key == PgTargetFactKeys.WaitKey("Lock", "relation"));
             Assert.Equal(40, relation.Metadata[PgTargetScorer.WaitDeltaSamplesKey]);
 
-            /* First seen at the third collection: its 7 are a count made inside the window, plus the 20 after. */
+            /* First seen at the third collection: the first collection is a sampler capture that need not hold it, so its 7 is the base and only the 20 after count. */
             var read = Assert.Single(waits, f => f.Key == PgTargetFactKeys.WaitKey("IO", "DataFileRead"));
-            Assert.Equal(27, read.Metadata[PgTargetScorer.WaitDeltaSamplesKey]);
+            Assert.Equal(20, read.Metadata[PgTargetScorer.WaitDeltaSamplesKey]);
 
-            /* One reading, at the last collection: 5, not 0 and absent. */
-            var walWrite = Assert.Single(waits, f => f.Key == PgTargetFactKeys.WaitKey("LWLock", "WALWrite"));
-            Assert.Equal(5, walWrite.Metadata[PgTargetScorer.WaitDeltaSamplesKey]);
+            /* One reading, at the last collection: there is nothing to difference it from, so it has no wait in the window. */
+            Assert.DoesNotContain(waits, f => f.Key == PgTargetFactKeys.WaitKey("LWLock", "WALWrite"));
 
             bodySucceeded = true;
         }

@@ -392,9 +392,10 @@ public sealed class DarlingPostgresAlertReadAdapter : IPostgresAlertReadAdapter
     /// The top three statements by sampled waits on one event over the window (#7082). Same differencing as
     /// <c>DarlingPgWaitSamplingReader.PgWaitSamplingSql</c>: the cumulative sample count at the newest capture
     /// less the one at the window's first capture, and the whole count when the profile was reset inside the window. A statement
-    /// first seen after the window's first capture starts from 0 (#12055, the reader's <c>FirstSnapshotCte</c> rule,
-    /// built through <c>PgWaitSamplingLookback.Ctes</c> with no upper bound as the read has none), so a statement with
-    /// one reading counts in full. The base row is the statement's newest row at or before the window's first capture,
+    /// first seen after the window's first capture starts from 0 when that capture is an extension-arm one, so a statement with
+    /// one reading counts in full, and from its first row when it is a sampler capture (#12055, the reader's <c>FirstSnapshotCte</c> rule,
+    /// built through <c>PgWaitSamplingLookback.Ctes</c> with no upper bound as the read has none). The base row is the
+    /// statement's newest row at or before the window's first capture,
     /// within the reader's lookback (#12233, the reader's <c>StartingReading</c>), because the collector writes a series
     /// only when its tally moved. Query id 0 is work that belongs to no statement and a NULL id is a target that does
     /// not report one: neither names a statement.

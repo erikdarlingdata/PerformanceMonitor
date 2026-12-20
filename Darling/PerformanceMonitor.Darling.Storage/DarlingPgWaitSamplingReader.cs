@@ -83,21 +83,24 @@ public static class DarlingPgWaitSamplingReader
     /// </summary>
     public sealed record PgWaitSamplingPage(List<PgWaitSamplingRow> Rows, long WindowTotalSamples);
 
-    /* #12055: where the window's readings start, and what a series that first appears AFTER that point is differenced from. Shared by this read and
+    /* #12055, #12233: where the window's readings start, and what a series with no row there is differenced from. Shared by this read and
        StatementWaitsSql, so the two tools cannot disagree about a series.
 
-       The profile is cumulative and the read differences the newest reading against the oldest one in the window. A series with no reading at the window's
-       first collection was not in the profile then (the extension arm ships every key it has, the sampler arm its tally), so it started from nothing and its
-       first reading in the window is a count made inside it. Differenced against itself it lost that first reading, and a series with one reading read 0
-       and dropped out. first_at is the server's first collection in the window, found over ALL its rows, never over the rows a caller filters to.
+       The profile is cumulative and the read differences each series against the value it held at K1, the server's first collection in the window
+       (first_at, found over ALL its rows, never over the rows a caller filters to). key_count is the keys K1 holds and sampler_capture is true when
+       any of them came from the service sampler (sampled_ms is not NULL).
 
-       Not applied when the first collection already holds 500 keys: both arms cut a collection at 500 keys, so a series missing from it may have been
-       below the cut and arrive later with a count that is not its own first, and counting that whole would overstate it. The old reading (first reading
-       as the base) stands there. A profile reset keeps its own rule: a newest reading below the base is the whole newest reading. */
+       A series with no row at K1 and no capture before K1 in the lookback is credited from 0 only when K1 is an extension-arm capture of fewer than
+       500 keys: that arm ships every key it has at every capture, so the series was not in the profile and its first reading is a count made inside
+       the window. A sampler capture holds every series only when it is a full capture, and the oldest stored capture usually is not one, so a series
+       missing from it is differenced from its first row after K1. A capture of 500 keys may have cut a series that returns later with a count that is
+       not its own first, so the rule stands down there too. A profile reset keeps its own rule: a newest reading below the base is the whole newest
+       reading. */
     public const string FirstSnapshotCte = """
         first_snapshot AS (
             SELECT s.first_at,
-                   (SELECT count(*) FROM pg_wait_sampling AS k WHERE k.server_id = $1 AND k.collection_time = s.first_at) AS key_count
+                   (SELECT count(*) FROM pg_wait_sampling AS k WHERE k.server_id = $1 AND k.collection_time = s.first_at) AS key_count,
+                   (SELECT count(*) FROM pg_wait_sampling AS k WHERE k.server_id = $1 AND k.collection_time = s.first_at AND k.sampled_ms IS NOT NULL) > 0 AS sampler_capture
             FROM (
                 SELECT min(collection_time) AS first_at
                 FROM pg_wait_sampling
@@ -117,18 +120,15 @@ public static class DarlingPgWaitSamplingReader
     public const int KeyCapIsTheTallyCap = 1 / (PgWaitSamplingCollector.SamplerTallyCap == 500 ? 1 : 0);
 
     /// <summary>
-    /// #12233: the previous reading a series' row is differenced against in the per-collection (LAG) copies of this read: the series' previous row in the
-    /// scan <c>PgWaitSamplingLookback.ScanFrom</c> opens (its base, or an earlier gain's row), else what <c>StartingReading</c> gives a series with no base
-    /// row, as a previous reading: 0 for a series whose tally was made inside the window (no capture before the window's first one and that capture
-    /// held fewer than <c>PgWaitSamplingCollector.SamplerTallyCap</c> keys, or a covered lookback whose largest capture held fewer), NULL otherwise (its
-    /// first row after the first capture contributes nothing). A row at or before the window's first capture is a base and never a gain: NULL. Needs the
-    /// rows as <c>w</c> (event_type, event, query_id, sample_count, collection_time), <c>first_snapshot</c> as <c>f</c> and <c>lookback</c> as <c>l</c>.
-    /// Every reader of sampled waits uses this rule or the edge copies' <c>StartingReading</c>, so none disagrees about a series.
+    /// #12233: the previous reading a series' row is differenced against in the per-capture (LAG) reads. A row at or before the window's first capture
+    /// K1 is a base, never a gain: NULL. Else the series' previous row in the scan <c>PgWaitSamplingLookback.ScanFrom</c> opens, else for a series with no
+    /// earlier row: 0 when <c>StartingReading</c> gives it a 0 base (rules 2 and 3), NULL when its first row after K1 is its base. Needs the rows as
+    /// <c>w</c> (event_type, event, query_id, sample_count, collection_time), <c>first_snapshot</c> as <c>f</c> and <c>lookback</c> as <c>l</c>.
     /// </summary>
     public const string PrevCountSql = $$"""
         CASE WHEN w.collection_time <= f.first_at THEN NULL
              ELSE coalesce(LAG(w.sample_count) OVER (PARTITION BY w.event_type, w.event, w.query_id ORDER BY w.collection_time),
-                           CASE WHEN NOT l.has_earlier THEN CASE WHEN f.key_count < {{FirstSnapshotKeyCap}} THEN 0 END
+                           CASE WHEN NOT l.has_earlier THEN CASE WHEN NOT f.sampler_capture AND f.key_count < {{FirstSnapshotKeyCap}} THEN 0 END
                                 WHEN l.covered AND l.max_keys < {{FirstSnapshotKeyCap}} THEN 0
                            END)
         END
@@ -138,8 +138,9 @@ public static class DarlingPgWaitSamplingReader
        (the series' newest row in the lookback [K1 - 120 minutes, K1]; a dense history holds its row at K1) and first_* (its first row after the start),
        with first_snapshot as f and the lookback as l (#12233):
          1. a base row: that row's value;
-         2. no capture before K1 in the lookback (the data starts at K1): #12055's rule, 0 for a series first seen after K1 when K1 holds fewer than
-            500 keys, else the series' first row after K1;
+         2. no capture before K1 in the lookback (the data starts at K1): 0 for a series first seen after K1 only when K1 is an extension-arm capture of
+            fewer than 500 keys (that arm holds every series); a sampler capture holds every series only when it is a full one, so otherwise the
+            series' first row after K1;
          3. no base row and a covered lookback: 0 when its largest capture holds fewer than 500 keys (a full capture lies in it, so the series is
             new), else the first row after K1 (it may have been below the cut);
          4. no base row and a lookback with a gap (the collector was down for part of it): the first row after K1. */
@@ -147,7 +148,7 @@ public static class DarlingPgWaitSamplingReader
         CASE WHEN e.base_collection_time IS NOT NULL
                  THEN e.base_sample_count
              WHEN NOT l.has_earlier
-                 THEN CASE WHEN e.first_collection_time > f.first_at AND f.key_count < {{FirstSnapshotKeyCap}} THEN 0 ELSE e.first_sample_count END
+                 THEN CASE WHEN NOT f.sampler_capture AND e.first_collection_time > f.first_at AND f.key_count < {{FirstSnapshotKeyCap}} THEN 0 ELSE e.first_sample_count END
              WHEN l.covered AND l.max_keys < {{FirstSnapshotKeyCap}}
                  THEN 0
              ELSE e.first_sample_count

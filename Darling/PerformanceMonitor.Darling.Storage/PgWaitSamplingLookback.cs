@@ -13,12 +13,10 @@ using System.Text.RegularExpressions;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// #12233: the lookback every sampled-wait read takes its base row from. A window's differencing starts at the window's first capture (K1, the
-/// <c>first_at</c> of the first-capture CTE). A series the collector writes only when its tally moved (and once an hour in full) has no row at K1
-/// unless it moved there, so its base is the value it held at K1: its newest row in the lookback [K1 - 120 minutes, K1], carried forward from the
-/// last capture where it moved. A dense history holds every series at every capture, so there the base is its row at K1. Text fragments spliced
-/// into the reads of <c>DarlingPgWaitSamplingReader</c> and the poison statements read of the alert adapter, which join the first-capture CTE
-/// as <c>first_snapshot</c> ahead of them.
+/// #12233: the lookback every sampled-wait read takes its base row from. A series the collector writes only when its tally moved has no row at the
+/// window's first capture K1 (<c>first_at</c> of the first-capture CTE) unless it moved there, so its base is its newest row in
+/// [K1 - 120 minutes, K1]; a dense history holds its row at K1. Text fragments spliced into the reads of <c>DarlingPgWaitSamplingReader</c> and
+/// the alert adapter's poison statements read, which join the first-capture CTE as <c>first_snapshot</c> ahead of them.
 /// </summary>
 public static class PgWaitSamplingLookback
 {
@@ -26,6 +24,8 @@ public static class PgWaitSamplingLookback
        its whole tally when 60 minutes have passed since it last did, so captures at most 55 minutes apart put a full capture inside any 2 hours. */
     public const string Minutes = "120";
 
+    /* A gap between consecutive captures above this makes the lookback uncovered. A collection interval above it makes every lookback read as
+       uncovered, so a new series' first reading is not counted. */
     public const string MaxGapMinutes = "55";
 
     /* The rows of a series that can be its base: its lookback rows [K1 - Minutes, K1]. Needs the first-capture CTE joined as f in the grouped
