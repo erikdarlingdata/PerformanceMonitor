@@ -222,6 +222,97 @@ public sealed class PgCollectorsOnOldTargetsLiveTests(ITestOutputHelper output)
         }
     }
 
+    /// <summary>
+    /// #12284: the subscription collector stores PostgreSQL 19's sequence synchronization error count in <c>sync_seq_error_count</c>: a count (0 for a subscription that never
+    /// errored) on 19 and later, NULL below it, where the column does not exist, so a blank is never a zero. A disabled subscription with no publisher is made on the
+    /// target and removed after, and the row travels through the real runner into a migrated store. The class's own catalog run above has no subscription to store.
+    /// </summary>
+    [Theory]
+    [MemberData(nameof(ExpectedMajors))]
+    public async Task TheSubscriptionCollector_StoresTheSequenceSyncErrorCount_OnNineteen_AndNullBelow(int major)
+    {
+        var variable = $"DARLING_TEST_PG_TARGET_{major}";
+        var targetConnectionString = Environment.GetEnvironmentVariable(variable);
+        var storeConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(targetConnectionString), $"Set {variable} (start-test-pg.ps1 -Mode StartTargets) to run the subscription collector against a real PostgreSQL {major}.");
+        Assert.SkipWhen(string.IsNullOrEmpty(storeConnectionString), "Set DARLING_TEST_PG to a Postgres connection string to run the old-target collector test.");
+
+        var ct = TestContext.Current.CancellationToken;
+        var storeBuilder = new NpgsqlConnectionStringBuilder(storeConnectionString!) { SearchPath = PgSchemaGenerator.SearchPath };
+        await using (var migrate = new NpgsqlConnection(new NpgsqlConnectionStringBuilder(storeBuilder.ConnectionString) { Pooling = false }.ConnectionString))
+        {
+            await migrate.OpenAsync(ct);
+            await PgMigrations.MigrateAsync(migrate, ct);
+        }
+
+        var target = new NpgsqlConnectionStringBuilder(targetConnectionString!);
+        var serverId = -Random.Shared.Next(1_000_000, int.MaxValue);
+        var subscription = "sub_12284_" + Guid.NewGuid().ToString("N")[..8];
+        var config = new MonitoredServer
+        {
+            Name = $"pm12284-pg{major}-" + Guid.NewGuid().ToString("N")[..8],
+            Host = target.Host ?? "127.0.0.1",
+            Port = target.Port,
+            Database = target.Database ?? "postgres",
+            Engine = "postgres",
+            Auth = "sql",
+            Username = target.Username ?? "darling",
+            EncryptMode = "Optional",
+            StoredServerId = serverId,
+        };
+
+        var bodySucceeded = false;
+        await using var store = NpgsqlDataSource.Create(storeBuilder.ConnectionString);
+        await using var targetSource = NpgsqlDataSource.Create(target.ConnectionString);
+        try
+        {
+            await using (var create = targetSource.CreateCommand(
+                $"CREATE SUBSCRIPTION {subscription} CONNECTION 'host=127.0.0.1 port=1 dbname=none' PUBLICATION pub_12284 WITH (connect = false, enabled = false, create_slot = false, slot_name = NONE)"))
+            {
+                await create.ExecuteNonQueryAsync(ct);
+            }
+
+            var runtime = await DarlingServerConnector.ConnectPostgresAsync(
+                config, MonitoredServerConnection.BuildConnectionString(config, target.Password ?? "unused"), NullLogger.Instance, ct);
+            Assert.Equal(major, runtime.Target.PostgresMajorVersion);
+
+            var runner = new DarlingCollectorRunner(store, new CollectorDeltaCalculator(), NullLogger<DarlingCollectorRunner>.Instance);
+            await RunOneAsync(runner, PgSubscriptionStatsCollector.Instance, runtime, ct);
+
+            await using var read = store.CreateCommand(
+                "SELECT sync_seq_error_count, sync_error_count FROM collect.pg_subscription_stats WHERE server_id = $1 AND subscription_name = $2");
+            read.Parameters.AddWithValue(serverId);
+            read.Parameters.AddWithValue(subscription);
+            await using var reader = await read.ExecuteReaderAsync(ct);
+            Assert.True(await reader.ReadAsync(ct), $"no pg_subscription_stats row was stored for the subscription on PostgreSQL {major}");
+
+            if (major >= 19)
+            {
+                Assert.False(reader.IsDBNull(0), "PostgreSQL 19 and later has sync_seq_error_count, so the stored value is a count, not NULL");
+                Assert.Equal(0L, reader.GetInt64(0));
+            }
+            else
+            {
+                Assert.True(reader.IsDBNull(0), $"PostgreSQL {major} has no sequence synchronization worker, so the stored value is NULL, never zero");
+            }
+
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await using (var drop = targetSource.CreateCommand($"DROP SUBSCRIPTION IF EXISTS {subscription}"))
+            {
+                await drop.ExecuteNonQueryAsync(CancellationToken.None);
+            }
+
+            await LiveStoreCleanup.RunAsync(storeBuilder.ConnectionString, bodySucceeded, async (cleanup, cleanupCt) =>
+            {
+                await using var delete = new NpgsqlCommand($"DELETE FROM collect.pg_subscription_stats WHERE server_id = {serverId}", cleanup);
+                await delete.ExecuteNonQueryAsync(cleanupCt);
+            });
+        }
+    }
+
     /// <summary>The runner's generic entry point, reached from a non-generic catalog entry through the definition's row type.</summary>
     private static async Task RunOneAsync(DarlingCollectorRunner runner, ICollectorSchemaInfo definition, ServerRuntime runtime, CancellationToken ct)
     {

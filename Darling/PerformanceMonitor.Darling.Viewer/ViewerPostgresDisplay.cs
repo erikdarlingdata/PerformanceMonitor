@@ -2617,6 +2617,9 @@ internal static class PgDisplay
         public long ApplyErrorsSort { get; init; }
         public string SyncErrors { get; init; } = "";
         public long SyncErrorsSort { get; init; }
+        /// <summary>The sequence synchronization worker's errors (#12284). Blank below PostgreSQL 19, which has no such worker. It is unknown there, not zero.</summary>
+        public string SyncSeqErrors { get; init; } = "";
+        public long SyncSeqErrorsSort { get; init; }
         public string CaptureTime { get; init; } = "";
         public DateTime CaptureTimeUtc { get; init; }
         /// <summary>True for a subscription the analysis flags: enabled with no apply worker, or with errors in the window. The row is tinted.</summary>
@@ -2637,6 +2640,8 @@ internal static class PgDisplay
             ApplyErrorsSort = r.ApplyErrorsInWindow ?? -1,
             SyncErrors = r.SyncErrorsInWindow is long s ? s.ToString("N0", CultureInfo.CurrentCulture) : "",
             SyncErrorsSort = r.SyncErrorsInWindow ?? -1,
+            SyncSeqErrors = r.SyncSeqErrorsInWindow is long q ? q.ToString("N0", CultureInfo.CurrentCulture) : "",
+            SyncSeqErrorsSort = r.SyncSeqErrorsInWindow ?? -1,
             CaptureTime = SnapshotTime(r.CapturedAt),
             CaptureTimeUtc = r.CapturedAt,
             IsStalled = PerformanceMonitor.Darling.Analysis.PgTargetSubscriptionStalledFinding.Decide([r]) is not null,

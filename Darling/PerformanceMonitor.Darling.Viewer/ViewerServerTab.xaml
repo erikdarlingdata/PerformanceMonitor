@@ -5953,6 +5953,7 @@
                         <DataGridTextColumn Header="Lag" Binding="{Binding Lag}" SortMemberPath="LagSort" ElementStyle="{StaticResource NumericCell}" Width="100"/>
                         <DataGridTextColumn Header="Apply Errors" Binding="{Binding ApplyErrors}" SortMemberPath="ApplyErrorsSort" ElementStyle="{StaticResource NumericCell}" Width="110"/>
                         <DataGridTextColumn Header="Sync Errors" Binding="{Binding SyncErrors}" SortMemberPath="SyncErrorsSort" ElementStyle="{StaticResource NumericCell}" Width="110"/>
+                        <DataGridTextColumn Header="Sequence Sync Errors" Binding="{Binding SyncSeqErrors}" SortMemberPath="SyncSeqErrorsSort" ElementStyle="{StaticResource NumericCell}" Width="150"/>
                         <DataGridTextColumn Header="Collected" Binding="{Binding CaptureTime}" Width="*" SortMemberPath="CaptureTimeUtc"/>
                     </DataGrid.Columns>
                 </DataGrid>

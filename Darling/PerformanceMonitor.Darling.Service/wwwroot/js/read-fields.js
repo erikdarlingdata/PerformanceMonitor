@@ -467,6 +467,7 @@ export const READ_FIELDS = {
         { key: "lag_seconds", label: "Lag (s)", format: "num1" },
         { key: "apply_errors_in_window", label: "Apply Errors" },
         { key: "sync_errors_in_window", label: "Sync Errors" },
+        { key: "sync_seq_errors_in_window", label: "Sequence Sync Errors" },
       ],
     },
   },
