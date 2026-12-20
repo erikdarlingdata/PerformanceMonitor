@@ -268,7 +268,7 @@ public sealed class RdsWaitInsightsIngestor
     /// <summary>
     /// The rows of <see cref="BuildRows(DescribeDimensionKeysResponse, DateTime, DateTime)"/>, and in <paramref name="ownStatementsLeftOut"/> how many of the answer's statements were the service's own
     /// (#12293): the wait sampler's sleep is Performance Insights load but not the application's, so no row is stored for it. A key with no text, or an application's own <c>pg_sleep</c>, is kept.
-    /// The 25 statements are still asked for (the service's ceiling), so a window holding one of the service's own stores at most 24.
+    /// The 25 statements are asked for (the service's ceiling), so a window holding one of the service's own stores at most 24.
     /// </summary>
     internal static List<PgWaitInsightsCollector.Row> BuildRows(
         DescribeDimensionKeysResponse response, DateTime requestedStart, DateTime requestedEnd, out int ownStatementsLeftOut)

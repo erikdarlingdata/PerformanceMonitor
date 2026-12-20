@@ -397,31 +397,29 @@ public static class DarlingPgWaitSamplingReader
     public const int TopWaitsPerStatement = 3;
 
     /// <summary>
-    /// #12055: whether <c>collect.pg_wait_insights</c> holds a row for this server in the window (start, end], the window <c>get_pg_wait_sampling</c> answers from Performance
-    /// Insights by. Performance Insights keys its rows by its own statement id, which is not a queryid, so those rows never join to a statement row: this only says they exist.
+    /// #12055: whether <c>collect.pg_wait_insights</c> holds a row for this server in the window (start, end] that is not the service's own statement (#12293), the rule
+    /// <c>get_pg_wait_sampling</c> answers from Performance Insights by. Performance Insights keys its rows by its own statement id, which is not a queryid, so those rows never
+    /// join to a statement row: this only says they exist. A row whose text ends with <see cref="PgOwnStatement.Marker"/> is the service's own and does not count.
     /// $1 server_id, $2 start, $3 end.
     /// </summary>
-    public const string InsightsInWindowSql = """
+    public static readonly string InsightsInWindowSql = $$"""
         SELECT EXISTS (
             SELECT 1
             FROM pg_wait_insights
             WHERE server_id = $1
             AND   collection_time > $2
             AND   collection_time <= $3
+            AND   NOT {{PgOwnStatement.IsOwnTrimmedSql("sql_text")}}
         )
         """;
 
     /// <summary>Runs <see cref="InsightsInWindowSql"/>.</summary>
-    public static Task<bool> HasInsightsRowsAsync(
-        NpgsqlDataSource postgres, int serverId, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken = default) =>
-        ExistsInWindowAsync(postgres, InsightsInWindowSql, serverId, startUtc, endUtc, cancellationToken);
-
-    private static async Task<bool> ExistsInWindowAsync(
-        NpgsqlDataSource postgres, string sql, int serverId, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken)
+    public static async Task<bool> HasInsightsRowsAsync(
+        NpgsqlDataSource postgres, int serverId, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(postgres);
 
-        await using var command = postgres.CreateCommand(sql);
+        await using var command = postgres.CreateCommand(InsightsInWindowSql);
         command.CommandTimeout = StorageCommandDeadlines.McpReadSeconds;
         command.Parameters.AddWithValue(serverId);
         command.Parameters.AddWithValue(DateTime.SpecifyKind(startUtc, DateTimeKind.Unspecified));
@@ -433,7 +431,7 @@ public static class DarlingPgWaitSamplingReader
     /// <summary>
     /// #12055: the sampler's answer for one page of statements. <see cref="Status"/> is the read's own state: <c>ok</c> (the store was read), <c>sampler_off</c> (it was
     /// read and no sampler has ever recorded on this server) or <c>unreadable</c> (the read failed). A statement absent from <see cref="ByQuery"/> was not seen in the window.
-    /// <see cref="InsightsRows"/> is whether Performance Insights holds rows for the window (null when that probe failed, which costs the line about it and never the sampler's rows).
+    /// <see cref="InsightsRows"/> is whether Performance Insights holds a row for the window that is not the service's own (#12293; null when that probe failed, which costs the line about it and never the sampler's rows).
     /// </summary>
     public sealed record StatementWaitsRead(
         string Status, string? Instrument, IReadOnlyDictionary<long, List<StatementWait>> ByQuery,
@@ -633,9 +631,9 @@ public static class DarlingPgWaitSamplingReader
 
     /// <summary>
     /// The Performance Insights page: the rows, most load first, and the whole window's session-seconds beside them, both without the service's own statements (#12293).
-    /// <see cref="OnlyServiceStatements"/> is true when the page is empty and the window holds stored rows, every one the service's own. A window with no stored row answers from the sampler.
+    /// Performance Insights answers a window only when the page holds a row. Every other window answers from the sampler.
     /// </summary>
-    public sealed record PgWaitInsightsPage(List<PgWaitInsightsRow> Rows, double WindowTotalSessionSeconds, bool OnlyServiceStatements = false);
+    public sealed record PgWaitInsightsPage(List<PgWaitInsightsRow> Rows, double WindowTotalSessionSeconds);
 
     /// <summary>
     /// Waits by statement from Performance Insights (#12055): <c>collect.pg_wait_insights</c>, one row per statement and wait event per collection window,
@@ -666,10 +664,7 @@ public static class DarlingPgWaitSamplingReader
         LIMIT $4
         """;
 
-    /// <summary>
-    /// Runs <see cref="PgWaitInsightsSql"/>. An empty page with <see cref="PgWaitInsightsPage.OnlyServiceStatements"/> false means the window holds no stored row.
-    /// An empty page with it true means every stored row is the service's own, which <see cref="HasInsightsRowsAsync"/> says without the filter (#12293).
-    /// </summary>
+    /// <summary>Runs <see cref="PgWaitInsightsSql"/>. An empty page means the window holds no stored row that is not the service's own, and the caller answers from the sampler (#12293).</summary>
     public static async Task<PgWaitInsightsPage> GetPgWaitInsightsPageAsync(
         NpgsqlDataSource postgres, int serverId, DateTime startUtc, DateTime endUtc, int limit,
         CancellationToken cancellationToken = default)
@@ -697,9 +692,6 @@ public static class DarlingPgWaitSamplingReader
                 reader.IsDBNull(4) ? 0 : reader.GetDouble(4)));
         }
 
-        /* #12293: an empty page over stored rows means every stored row is the service's own, and Performance Insights still answers. */
-        var onlyServiceStatements = rows.Count == 0
-            && await HasInsightsRowsAsync(postgres, serverId, startUtc, endUtc, cancellationToken);
-        return new PgWaitInsightsPage(rows, total, onlyServiceStatements);
+        return new PgWaitInsightsPage(rows, total);
     }
 }

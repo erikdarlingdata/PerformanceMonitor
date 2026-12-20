@@ -422,11 +422,40 @@ public sealed class PgWaitInsightsLiveTests
     }
 
     /// <summary>
-    /// #12293: a window whose every Performance Insights row is the service's own still answers from Performance Insights, with no waits and a total of 0: it saw the
-    /// load and none of it is the application's, which the sampler's one second in thirty would not say better.
+    /// #12293: Performance Insights answers a window only when it holds a stored row that is not the service's own. A window whose only stored rows are the service's own
+    /// leaves the page and its total empty and answers from the sampler, with the sampler's rows.
     /// </summary>
     [Fact]
-    public async Task AWindowOfOnlyTheServicesOwnStatements_AnswersFromPerformanceInsights_WithNoWaits()
+    public async Task AWindowOfOnlyTheServicesOwnStoredRows_AnswersFromTheSampler_WithTheSamplersRows()
+    {
+        var cs = ConnectionString;
+        if (string.IsNullOrEmpty(cs))
+        {
+            return;
+        }
+
+        await WithStoreAsync(cs, async (postgres, connection, ct) =>
+        {
+            var now = DateTime.UtcNow;
+            var at = now.AddMinutes(-10);
+            await SeedInsightsRowAsync(connection, ct, at.AddMinutes(-5), "S-SAMPLER", ServiceSleepStatement, "Timeout", "PgSleep", 1.0);
+            await SeedInsightsRowAsync(connection, ct, at, "S-SAMPLER", ServiceSleepStatement, "Timeout", "PgSleep", 1.0);
+            await SeedSamplerRowsAsync(connection, ct, now);
+
+            var page = await DarlingPgWaitSamplingReader.GetPgWaitInsightsPageAsync(postgres, ServerId, now.AddHours(-1), now.AddHours(1), 10, ct);
+            Assert.Empty(page.Rows);
+            Assert.Equal(0.0, page.WindowTotalSessionSeconds, 3);
+
+            AssertSamplerAnswer(await ToolAsync(postgres, ct));
+        });
+    }
+
+    /// <summary>
+    /// #12293: the probe behind <c>StatementWaitsRead.InsightsRows</c> counts only a stored row that is not the service's own, so "Performance Insights has waits for this
+    /// window" is said only when the wait read would show some.
+    /// </summary>
+    [Fact]
+    public async Task TheInsightsProbe_CountsAnApplicationsRow_AndNotTheServicesOwn()
     {
         var cs = ConnectionString;
         if (string.IsNullOrEmpty(cs))
@@ -439,16 +468,10 @@ public sealed class PgWaitInsightsLiveTests
             var at = DateTime.UtcNow.AddMinutes(-10);
             await SeedInsightsRowAsync(connection, ct, at.AddMinutes(-5), "S-SAMPLER", ServiceSleepStatement, "Timeout", "PgSleep", 1.0);
             await SeedInsightsRowAsync(connection, ct, at, "S-SAMPLER", ServiceSleepStatement, "Timeout", "PgSleep", 1.0);
+            Assert.False(await DarlingPgWaitSamplingReader.HasInsightsRowsAsync(postgres, ServerId, at.AddHours(-1), at.AddHours(1), ct));
 
-            var page = await DarlingPgWaitSamplingReader.GetPgWaitInsightsPageAsync(postgres, ServerId, at.AddHours(-1), at.AddHours(1), 10, ct);
-            Assert.Empty(page.Rows);
-            Assert.Equal(0.0, page.WindowTotalSessionSeconds, 3);
-
-            var json = JsonDocument.Parse(await DarlingMcpPgWaitSamplingTools.GetPgWaitSampling(postgres, ServerName, hours_back: 1, limit: 10, cancellationToken: ct)).RootElement;
-            Assert.Equal("performance_insights", json.GetProperty("source").GetString());
-            Assert.Equal(0, json.GetProperty("waits_returned").GetInt32());
-            Assert.Equal(0, json.GetProperty("waits").GetArrayLength());
-            Assert.Equal(0.0, json.GetProperty("total_session_seconds").GetDouble(), 3);
+            await SeedInsightsRowAsync(connection, ct, at, "S-ORDERS", "SELECT * FROM orders WHERE id = ?", "CPU", "CPU", 0.5);
+            Assert.True(await DarlingPgWaitSamplingReader.HasInsightsRowsAsync(postgres, ServerId, at.AddHours(-1), at.AddHours(1), ct));
         });
     }
 
@@ -687,7 +710,6 @@ public sealed class PgWaitInsightsLiveTests
 
             var page = await DarlingPgWaitSamplingReader.GetPgWaitInsightsPageAsync(postgres, ServerId, now.AddHours(-1), now.AddHours(1), 10, ct);
             Assert.Empty(page.Rows);
-            Assert.False(page.OnlyServiceStatements);
 
             AssertSamplerAnswer(await ToolAsync(postgres, ct));
         });
