@@ -142,7 +142,7 @@ internal static class PgQueryDetailSections
             sections.Add(Make("insights_waits", "Performance Insights waits", insights.Status, insights.Message, insightsWaits?.Events ?? [],
                 ["Event type", "Event", "Session-seconds", "% of statement"],
                 w => [Text(w.EventType), Text(w.Event), Two(w.SessionSeconds), One(insightsWaits is { SessionSeconds: > 0 } ? w.SessionSeconds / insightsWaits.SessionSeconds * 100 : null)],
-                insightsWaits is null ? null : $"{Two(insightsWaits.SessionSeconds)} session-seconds of this statement in the window."));
+                insightsWaits is null ? null : $"{Two(insightsWaits.SessionSeconds)} session-seconds of this statement in the window" + (insightsWaits.Truncated ? $", the busiest {PgDisplay.Count(insightsWaits.Events.Count)} events shown." : ".")));
         }
 
         var kcache = d.Kcache.Value is { } k ? new[] { k } : Array.Empty<PgQueryDetailKcache>();

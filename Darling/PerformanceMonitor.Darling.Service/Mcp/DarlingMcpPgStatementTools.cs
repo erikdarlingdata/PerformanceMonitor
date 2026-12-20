@@ -594,6 +594,13 @@ public sealed class DarlingMcpPgStatementTools
             return (PgQueryDetailStatus.NotCollected, engine);
         }
 
+        /* #12055: a collector gated to an Aurora or RDS endpoint (pg_wait_insights) is shut out of a self-hosted target, which the kind axis above cannot tell from
+           RDS. Its run record can, so a target with no run of it answers not_collected, as the single-purpose reads do (#12289, #12296). */
+        if (await DarlingPgRdsOnlyStatus.GapMessageAsync(postgres, serverId, serverName, end, collector, cancellationToken) is { } rdsOnly)
+        {
+            return (PgQueryDetailStatus.NotCollected, rdsOnly);
+        }
+
         if (await DarlingRuntimePrecondition.MessageAsync(postgres, serverId, serverName, collector, cancellationToken) is { } precondition)
         {
             return (PgQueryDetailStatus.Precondition, precondition);
@@ -735,7 +742,9 @@ public sealed class DarlingMcpPgStatementTools
             {
                 status = d.InsightsWaits.Status,
                 message = d.InsightsWaits.Message,
+                /* session_seconds is the statement's load over EVERY event of the window, the denominator of each share, and truncated says the listed events are its busiest. */
                 session_seconds = d.InsightsWaits.Value is null ? (double?)null : Finite(d.InsightsWaits.Value.SessionSeconds),
+                truncated = d.InsightsWaits.Value?.Truncated ?? false,
                 events = d.InsightsWaits.Value is null ? [] : d.InsightsWaits.Value.Events.Select(w => new
                 {
                     event_type = w.EventType,

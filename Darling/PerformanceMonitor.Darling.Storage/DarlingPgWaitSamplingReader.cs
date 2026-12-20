@@ -702,36 +702,51 @@ public static class DarlingPgWaitSamplingReader
     /// <summary>One wait event of one statement from Performance Insights (#12055): the load as session-seconds over the window.</summary>
     public sealed record PgWaitInsightsEvent(string? EventType, string? Event, double SessionSeconds);
 
+    /// <summary>
+    /// The events of one statement from Performance Insights (#12055): the busiest <see cref="Events"/>, and the load of EVERY event of the window beside them
+    /// (<see cref="TotalSessionSeconds"/>, <see cref="EventCount"/>), so a share is over the statement's whole load and not over the page.
+    /// </summary>
+    public sealed record PgWaitInsightsForQuery(List<PgWaitInsightsEvent> Events, double TotalSessionSeconds, long EventCount);
+
     /// <summary>The most events the query detail lists from Performance Insights (#12055).</summary>
     public const int InsightsEventsPerQuery = 20;
 
     /// <summary>
     /// #12055: the wait events of ONE queryid from Performance Insights, most session-seconds first: the rows whose <c>sql_db_id</c> is the decimal of the queryid
     /// (<c>sql_db_id = $2::text</c>, the id as <c>pg_stat_statements</c> prints it, a negative one included), over the window (start, end] and without the service's own statements (#12293).
+    /// The window's total load and event count are window functions over every grouped event, taken before the LIMIT, so the page never decides a denominator.
     /// $1 server_id, $2 queryid, $3 start, $4 end, $5 limit.
     /// </summary>
     public static readonly string PgWaitInsightsForQuerySql = $$"""
-        SELECT wait_event_type, wait_event,
-               SUM(active_sessions * GREATEST(EXTRACT(EPOCH FROM (window_end - window_start)), 0))::double precision AS session_seconds
-        FROM pg_wait_insights
-        WHERE server_id = $1
-        AND   sql_db_id = $2::bigint::text
-        AND   collection_time > $3
-        AND   collection_time <= $4
-        AND   NOT {{PgOwnStatement.IsOwnTrimmedSql("sql_text")}}
-        GROUP BY wait_event_type, wait_event
+        WITH agg AS (
+            SELECT wait_event_type, wait_event,
+                   SUM(active_sessions * GREATEST(EXTRACT(EPOCH FROM (window_end - window_start)), 0))::double precision AS session_seconds
+            FROM pg_wait_insights
+            WHERE server_id = $1
+            AND   sql_db_id = $2::bigint::text
+            AND   collection_time > $3
+            AND   collection_time <= $4
+            AND   NOT {{PgOwnStatement.IsOwnTrimmedSql("sql_text")}}
+            GROUP BY wait_event_type, wait_event
+        )
+        SELECT wait_event_type, wait_event, session_seconds,
+               SUM(session_seconds) OVER ()::double precision AS total_seconds,
+               COUNT(*) OVER ()::bigint AS event_count
+        FROM agg
         ORDER BY session_seconds DESC, wait_event_type, wait_event
         LIMIT $5
         """;
 
-    /// <summary>Runs <see cref="PgWaitInsightsForQuerySql"/>. An empty list means Performance Insights stored no wait of this queryid in the window.</summary>
-    public static async Task<List<PgWaitInsightsEvent>> GetPgWaitInsightsForQueryAsync(
+    /// <summary>Runs <see cref="PgWaitInsightsForQuerySql"/>. No events means Performance Insights stored no wait of this queryid in the window.</summary>
+    public static async Task<PgWaitInsightsForQuery> GetPgWaitInsightsForQueryAsync(
         NpgsqlDataSource postgres, int serverId, long queryId, DateTime startUtc, DateTime endUtc, int limit,
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(postgres);
 
         var events = new List<PgWaitInsightsEvent>();
+        var total = 0.0;
+        long count = 0;
         await using var command = postgres.CreateCommand(PgWaitInsightsForQuerySql);
         command.CommandTimeout = StorageCommandDeadlines.McpReadSeconds;
         command.Parameters.AddWithValue(serverId);
@@ -747,9 +762,11 @@ public static class DarlingPgWaitSamplingReader
                 reader.IsDBNull(0) ? null : reader.GetString(0),
                 reader.IsDBNull(1) ? null : reader.GetString(1),
                 reader.IsDBNull(2) ? 0 : reader.GetDouble(2)));
+            total = reader.IsDBNull(3) ? 0 : reader.GetDouble(3);
+            count = reader.IsDBNull(4) ? 0 : reader.GetInt64(4);
         }
 
-        return events;
+        return new PgWaitInsightsForQuery(events, total, count);
     }
 
     /// <summary>Runs <see cref="PgWaitInsightsSql"/>. An empty page means the window holds no stored row that is not the service's own, and the caller answers from the sampler (#12293).</summary>

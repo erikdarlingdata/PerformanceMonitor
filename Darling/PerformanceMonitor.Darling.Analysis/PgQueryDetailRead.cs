@@ -68,8 +68,11 @@ public sealed record PgQueryDetailKcache(double UserMs, double SystemMs, long Re
 /// <summary>The window's waits of the statement: its samples of every event and the top events.</summary>
 public sealed record PgQueryDetailWaits(long Samples, IReadOnlyList<StatementWait> Events);
 
-/// <summary>#12055: the window's waits of the statement from Performance Insights: the load of every event in session-seconds and the top events.</summary>
-public sealed record PgQueryDetailInsightsWaits(double SessionSeconds, IReadOnlyList<PgWaitInsightsEvent> Events);
+/// <summary>
+/// #12055: the window's waits of the statement from Performance Insights: <c>SessionSeconds</c> is the load of EVERY event of the window (the denominator of a share),
+/// <c>Events</c> the busiest ones, and <c>Truncated</c> is true when more events exist than are listed.
+/// </summary>
+public sealed record PgQueryDetailInsightsWaits(double SessionSeconds, IReadOnlyList<PgWaitInsightsEvent> Events, bool Truncated = false);
 
 /// <summary>A stored finding whose root or leaf fact is this statement's <c>PG_BAD_ACTOR_&lt;queryid&gt;</c>.</summary>
 public sealed record PgQueryDetailFinding(
@@ -307,9 +310,9 @@ public static class PgQueryDetailRead
         try
         {
             await Seam("insights_waits");
-            var events = await GetPgWaitInsightsForQueryAsync(postgres, serverId, queryId, startUtc, endUtc, InsightsEventsPerQuery, cancellationToken);
-            insightsWaits = events.Count > 0
-                ? new(PgQueryDetailStatus.Ok, null, new PgQueryDetailInsightsWaits(events.Sum(e => e.SessionSeconds), events))
+            var insights = await GetPgWaitInsightsForQueryAsync(postgres, serverId, queryId, startUtc, endUtc, InsightsEventsPerQuery, cancellationToken);
+            insightsWaits = insights.Events.Count > 0
+                ? new(PgQueryDetailStatus.Ok, null, new PgQueryDetailInsightsWaits(insights.TotalSessionSeconds, insights.Events, insights.EventCount > insights.Events.Count))
                 : await Miss<PgQueryDetailInsightsWaits?>("pg_wait_insights", null, $"Performance Insights stored no wait of queryid {queryId} in this window.");
         }
         catch (Exception ex) when (ex is not OperationCanceledException)

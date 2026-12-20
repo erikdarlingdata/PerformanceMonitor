@@ -215,6 +215,7 @@ public sealed class PgWaitInsightsQueryIdLiveTests
             Assert.Equal("DataFileRead", events[1].Event);
             Assert.Equal(150.0, events[1].SessionSeconds, 3);
             Assert.Equal(450.0, ok.InsightsWaits.Value.SessionSeconds, 3);
+            Assert.False(ok.InsightsWaits.Value.Truncated);
 
             var negative = await PgQueryDetailRead.ReadAsync(postgres, ServerId, Negative, null, now.AddHours(-2), now, 5, NoGate, null, ct);
             Assert.Equal(PgQueryDetailStatus.Ok, negative.InsightsWaits!.Status);
@@ -235,6 +236,69 @@ public sealed class PgWaitInsightsQueryIdLiveTests
             var json = JsonDocument.Parse(DarlingMcpPgStatementTools.BuildQueryDetailJson(ServerName, 2, ok)).RootElement.GetProperty("insights_waits");
             Assert.Equal("ok", json.GetProperty("status").GetString());
             Assert.Equal(2, json.GetProperty("events").GetArrayLength());
+        });
+    }
+
+    /// <summary>#12055 review: the share of an event is over the statement's whole load in the window, never over the 20 events the page lists.</summary>
+    [Fact]
+    public async Task AStatementWithMoreEventsThanTheCap_SharesAreOverTheWholeLoad_AndTheAnswerSaysTruncated()
+    {
+        await RunAsync(async (connection, postgres, ct) =>
+        {
+            const long many = 5150;
+            var now = DateTime.UtcNow;
+            var at = now.AddMinutes(-10);
+            var eventCount = DarlingPgWaitSamplingReader.InsightsEventsPerQuery + 5;
+            double allSeconds = 0;
+            for (var i = 0; i < eventCount; i++)
+            {
+                var sessions = 1.0 + (i * 0.1);
+                allSeconds += sessions * 300;
+                await SeedWaitAsync(connection, ct, at, "S-MANY", many.ToString(CultureInfo.InvariantCulture), "SELECT 1 FROM many WHERE x = ?", "IO", "Ev" + i.ToString("00", CultureInfo.InvariantCulture), sessions);
+            }
+
+            static Task<(string Status, string Message)?> NoGate(string collector, CancellationToken token) => Task.FromResult<(string Status, string Message)?>(null);
+            var detail = await PgQueryDetailRead.ReadAsync(postgres, ServerId, many, null, now.AddHours(-2), now, 5, NoGate, null, ct);
+            var part = detail.InsightsWaits!.Value!;
+            Assert.Equal(DarlingPgWaitSamplingReader.InsightsEventsPerQuery, part.Events.Count);
+            Assert.True(part.Truncated);
+            Assert.Equal(allSeconds, part.SessionSeconds, 3);
+            Assert.True(part.Events.Sum(e => e.SessionSeconds) < part.SessionSeconds);
+
+            var json = JsonDocument.Parse(DarlingMcpPgStatementTools.BuildQueryDetailJson(ServerName, 2, detail)).RootElement.GetProperty("insights_waits");
+            Assert.True(json.GetProperty("truncated").GetBoolean());
+            Assert.Equal(Math.Round(allSeconds, 3), json.GetProperty("session_seconds").GetDouble(), 3);
+            var shares = json.GetProperty("events").EnumerateArray().Select(e => e.GetProperty("pct_of_statement_session_seconds").GetDouble()).ToList();
+            Assert.Equal(DarlingPgWaitSamplingReader.InsightsEventsPerQuery, shares.Count);
+            Assert.InRange(shares.Sum(), 1, 99);
+        });
+    }
+
+    /// <summary>#12055 review: a self-hosted target (the stock kind, no run of the Performance Insights collector) reads not_collected through the real gate, and one whose collector ran reads what it did before.</summary>
+    [Fact]
+    public async Task ASelfHostedTarget_ReadsNotCollectedForInsights_AndOneThatRanTheCollectorDoesNot()
+    {
+        await RunAsync(async (connection, postgres, ct) =>
+        {
+            var now = DateTime.UtcNow;
+            var start = now.AddHours(-2);
+            Task<(string Status, string Message)?> Gate(string collector, CancellationToken token) =>
+                DarlingMcpPgStatementTools.QueryDetailGateAsync(postgres, ServerId, ServerName, collector, start, now, 2, token);
+
+            var self = await Gate("pg_wait_insights", ct);
+            Assert.Equal(PgQueryDetailStatus.NotCollected, self!.Value.Status);
+            Assert.Contains("Aurora or RDS endpoint", self.Value.Message);
+
+            var detail = await PgQueryDetailRead.ReadAsync(postgres, ServerId, 123456, null, start, now, 5, (c, t) => Gate(c, t), null, ct);
+            Assert.Equal(PgQueryDetailStatus.NotCollected, detail.InsightsWaits!.Status);
+
+            await DarlingMcpTestData.ExecAsync(connection, ct,
+                "INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, error_message, rows_collected, sql_duration_ms, duckdb_duration_ms) "
+                + "VALUES ($1, $2, $3, 'pg_wait_insights', $4, 100, 'SUCCESS', NULL, 0, 80, 20)",
+                CollectionIdGenerator.Next(), ServerId, ServerName, DarlingMcpTestData.Naive(now.AddMinutes(-10)));
+
+            var ran = await Gate("pg_wait_insights", ct);
+            Assert.Equal(PgQueryDetailStatus.Empty, ran!.Value.Status);
         });
     }
 }

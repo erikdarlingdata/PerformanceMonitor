@@ -29,6 +29,46 @@ namespace PerformanceMonitor.Darling.Service.Mcp;
 /// </summary>
 internal static class DarlingPgRdsOnlyStatus
 {
+    /// <summary>The collector has a log row for the server in the two days before <paramref name="windowEnd"/> (a keyed probe on <c>idx_collection_log_watermark</c>).</summary>
+    private static async Task<bool> RanRecentlyAsync(
+        NpgsqlDataSource postgres, int serverId, DateTime windowEnd, string collectorName, CancellationToken cancellationToken)
+    {
+        await using var command = postgres.CreateCommand(
+            "SELECT EXISTS (SELECT 1 FROM collection_log WHERE server_id = $1 AND collector_name = $4 AND collection_time >= $2 AND collection_time <= $3)");
+        command.CommandTimeout = McpCommandDeadlines.ReadSeconds;
+        DarlingMcpReadParameters.AddInt(command, serverId);
+        DarlingMcpReadParameters.AddTimestamp(command, windowEnd - DarlingWorker.WatermarkFloorLookback);
+        DarlingMcpReadParameters.AddTimestamp(command, windowEnd);
+        command.Parameters.Add(new NpgsqlParameter { Value = collectorName });
+        return (bool)(await command.ExecuteScalarAsync(cancellationToken))!;
+    }
+
+    /// <summary>
+    /// #12055: the sentence for one collector of a multi-part read (the query detail), or null when it makes no claim. A collector with the RDS-endpoint gate
+    /// (<see cref="CollectorEngineCapability.NeedsAwsRdsEndpoint"/>) on a PostgreSQL target of the stock kind that has no run of it in the two days before
+    /// <paramref name="windowEnd"/> is shut out of a self-hosted server, which the kind axis cannot see. Reads the registry only for a collector that has the gate.
+    /// The text is <see cref="CollectorEngineCapability.RdsEndpointGapMessage"/>, the one the Viewer and collection health print.
+    /// </summary>
+    internal static async Task<string?> GapMessageAsync(
+        NpgsqlDataSource postgres, int serverId, string serverName, DateTime windowEnd, string collectorName, CancellationToken cancellationToken)
+    {
+        try
+        {
+            var (_, engineKind, _, _) = await DarlingEngineCapability.ReadServerEngineAsync(postgres, serverId, cancellationToken);
+            if (CollectorCatalog.Find(collectorName) is not { } definition || !CollectorEngineCapability.NeedsAwsRdsEndpoint(definition, engineKind))
+            {
+                return null;
+            }
+
+            return CollectorEngineCapability.RdsEndpointGapMessage(
+                serverName, engineKind, collectorName, await RanRecentlyAsync(postgres, serverId, windowEnd, collectorName, cancellationToken));
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            return null;
+        }
+    }
+
     /// <param name="collectorName">The collector whose last run decides.</param>
     /// <param name="sourceClause">What the collector reads and why a stock server lacks it, ending before the sentence that says the service's routing.</param>
     /// <param name="lacking">What this server therefore does not collect, completing "So this server does not collect ...".</param>
@@ -44,14 +84,7 @@ internal static class DarlingPgRdsOnlyStatus
                 return null;
             }
 
-            await using var command = postgres.CreateCommand(
-                "SELECT EXISTS (SELECT 1 FROM collection_log WHERE server_id = $1 AND collector_name = $4 AND collection_time >= $2 AND collection_time <= $3)");
-            command.CommandTimeout = McpCommandDeadlines.ReadSeconds;
-            DarlingMcpReadParameters.AddInt(command, serverId);
-            DarlingMcpReadParameters.AddTimestamp(command, windowEnd - DarlingWorker.WatermarkFloorLookback);
-            DarlingMcpReadParameters.AddTimestamp(command, windowEnd);
-            command.Parameters.Add(new NpgsqlParameter { Value = collectorName });
-            if ((bool)(await command.ExecuteScalarAsync(cancellationToken))!)
+            if (await RanRecentlyAsync(postgres, serverId, windowEnd, collectorName, cancellationToken))
             {
                 return null;
             }
