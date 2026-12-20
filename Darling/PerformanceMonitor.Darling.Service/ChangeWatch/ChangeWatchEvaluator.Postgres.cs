@@ -111,7 +111,7 @@ FROM e";
        each later collection's sampled_ms (the service-sampled arm watches only part of each cycle), or the gap since the previous collection
        where sampled_ms is NULL (the extension arm samples in-engine the whole time, and any row before V133). Columns: seconds observed, span
        seconds, collections. */
-    private const string PgWaitSamplingCoverageSql = @"
+    internal const string PgWaitSamplingCoverageSql = @"
 WITH c AS (
     SELECT collection_time, max(sampled_ms) AS sampled_ms
     FROM pg_wait_sampling
