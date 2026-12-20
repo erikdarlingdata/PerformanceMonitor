@@ -148,6 +148,8 @@ public static partial class DarlingWebEndpoints
         "analyze_procedure_plan",
         "analyze_query_store_plan",
         "analyze_plan_xml",
+        // #12275: a stored plan read through the rules, an MCP-only analysis like the analyze_*_plan family above, no page read behind it.
+        "analyze_pg_plan",
         "describe_custom_view_catalog",
         "list_custom_views",
         "get_custom_view",

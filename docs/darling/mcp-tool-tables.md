@@ -25,6 +25,7 @@ This page lists every Darling MCP tool and the store objects that its SQL uses. 
 
 | Tool | Store objects |
 |---|---|
+| `analyze_pg_plan` | `collect.pg_plan_capture` (only when no `plan_json` is passed)<br>`collect.pg_plan_capture_readiness` (only when no plan is found) |
 | `analyze_procedure_plan` | `collect.procedure_stats`<br>`collect.query_plan_dim`<br>`collect.server_properties`<br>`collect.server_config` |
 | `analyze_query_plan` | `collect.query_stats` (through the view `collect.v_query_stats`)<br>`collect.query_plan_dim`<br>`collect.server_properties`<br>`collect.server_config`<br>`collect.database_config` |
 | `analyze_query_store_plan` | `collect.query_store_plan_map`<br>`collect.query_plan_dim`<br>`collect.query_store_stats`<br>`collect.server_properties`<br>`collect.server_config`<br>`collect.database_config`<br>`config.config_service` |
