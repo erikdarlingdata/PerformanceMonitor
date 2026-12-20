@@ -376,7 +376,7 @@ public sealed class DarlingMcpPgPlanTools
             {
                 /* #12340: the engine and capture readiness answers analyze_pg_plan gives come first. plan_expired says a plan was held and aged out,
                    which is false for a SQL Server target and for a server whose capture was never set up. */
-                var notReady = await CaptureNotSetUpStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, cancellationToken);
+                var notReady = await DarlingMcpPgPlanTools.CaptureNotSetUpStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, cancellationToken);
                 if (notReady != null) return notReady;
 
                 return PlanExpiredStatus(wantedQueryId, expired.Select(s => (s.Side, s.Prefix)).ToList());
@@ -682,9 +682,10 @@ public sealed class DarlingMcpPgPlanTools
     /// The answer for a server that cannot hold a plan to find, or null when capture is set up (#12340). The engine gate comes first
     /// (not_collected), then the capture readiness (precondition, or not_collected for the engine's plan attribution limit). The
     /// empty answer of <c>analyze_pg_plan</c> and the plan_expired answer of <c>compare_pg_plans</c> both wait for null, so neither
-    /// says "nothing crossed the threshold" or "outside the retention" about a server that never captured.
+    /// says "nothing crossed the threshold" or "outside the retention" about a server that never captured. Internal and called by its
+    /// qualified name so the payload contract census reads it as a status producer (its answers come from the gate producers), not a refusal.
     /// </summary>
-    private static async Task<string?> CaptureNotSetUpStatusAsync(
+    internal static async Task<string?> CaptureNotSetUpStatusAsync(
         NpgsqlDataSource postgres, int serverId, string displayName, CancellationToken cancellationToken)
     {
         var gated = await DarlingEngineCapability.NotCollectedStatusAsync(
@@ -744,7 +745,7 @@ public sealed class DarlingMcpPgPlanTools
         NpgsqlDataSource postgres, int serverId, string serverName, string displayName, long? wantedQueryId, int hoursBack,
         DateTime start, DateTime end, ILogger? logger, CancellationToken cancellationToken = default)
     {
-        var notReady = await CaptureNotSetUpStatusAsync(postgres, serverId, displayName, cancellationToken);
+        var notReady = await DarlingMcpPgPlanTools.CaptureNotSetUpStatusAsync(postgres, serverId, displayName, cancellationToken);
         if (notReady != null)
         {
             return notReady;
