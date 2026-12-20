@@ -95,6 +95,14 @@ public sealed class DarlingServer : INotifyPropertyChanged
     /// sidebar overlay state: it is filled by a second read after the registry rows are built.</summary>
     public IReadOnlyList<string> SameMachineAs { get; set; } = Array.Empty<string>();
 
+    /// <summary>True when an Azure resource id is stored for this server (#12299). Read in a second query by
+    /// <c>AttachAzureResourceIdAsync</c>, because a store older than V390 has no column. The Overview card's CPU source needs it to tell a server
+    /// whose Azure Monitor read has not landed from one with no resource id set.</summary>
+    public bool HasAzureResourceId { get; set; }
+
+    /// <summary>True for an Azure Database for PostgreSQL flexible server (#12299).</summary>
+    public bool IsAzurePostgres => MonitoredEngineKind.IsAzurePostgres(EngineKind);
+
     /// <summary>What <c>servers.is_aws_rds</c> (V225, #6894) and <c>servers.is_aws_rds_web_or_express</c> (V226, #6893) say this SQL Server target
     /// is: Amazon RDS, and whether on the Web or Express edition. NULL (never stamped), a store older than V225 and a failed read are all
     /// <see cref="AwsRdsKind.None"/>, which keeps the old text, and a store at V225 reads Amazon RDS but never the Web or Express edition. Filled by a

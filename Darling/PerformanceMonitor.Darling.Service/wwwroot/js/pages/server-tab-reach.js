@@ -144,12 +144,18 @@ export const POSTGRES_TAB_REACH = {
   },
   storage: {
     reachReads: [
-      "get_pg_index_bloat", "get_pg_index_gaps", "get_pg_index_usage", "get_pg_table_bloat"
+      "get_pg_index_bloat", "get_pg_index_candidates", "get_pg_index_gaps", "get_pg_index_usage", "get_pg_table_bloat"
     ]
   },
   config: {
     reachReads: [
       "get_pg_server_config_changes"
+    ]
+  },
+  timeline: {
+    reachReads: [
+      "get_alert_history", "get_pg_autovacuum_health", "get_pg_blocking", "get_pg_checkpoint_trend", "get_pg_cpu_utilization", "get_pg_deadlocks",
+      "get_pg_instance_events", "get_pg_log_events", "get_pg_server_config_changes", "get_pg_server_trend", "get_pg_wait_load_trend"
     ]
   }
 };

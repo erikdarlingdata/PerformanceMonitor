@@ -776,6 +776,74 @@ public sealed class DarlingPgTopQueriesLiveTests
         }
     }
 
+    /// <summary>#12276: a statement sampled at 50, 30 and 10 minutes ago, read over a brushed range that starts between the first and the second
+    /// sample, counts only the samples inside (start, end]. The trailing four-hour read of the same store counts all three.</summary>
+    [Fact]
+    public async Task ARangeCountsOnlyTheSamplesInsideItsEnds()
+    {
+        // #12339: one clock read for both ends, so the answer's window_start equals the one sent even across a second boundary.
+        var windowStart = Iso(MinutesAgo(40));
+        var windowEnd = Iso(MinutesAgo(5));
+        var (range, trailing) = await ReadOverAsync(
+            async (connection, ct) =>
+            {
+                await SeedStatsAsync(connection, ct, MinutesAgo(50), OutOfRangeQueryId, deltaCalls: 10, deltaTimeMs: 1_000, deltaRows: 100, walBytes: 0);
+                await SeedStatsAsync(connection, ct, MinutesAgo(30), OutOfRangeQueryId, deltaCalls: 20, deltaTimeMs: 2_000, deltaRows: 200, walBytes: 0);
+                await SeedStatsAsync(connection, ct, MinutesAgo(10), OutOfRangeQueryId, deltaCalls: 40, deltaTimeMs: 4_000, deltaRows: 400, walBytes: 0);
+            },
+            async (dataSource, ct) =>
+            {
+                var rangeAnswer = JsonDocument.Parse(await DarlingMcpPgStatementTools.GetPgTopQueries(
+                    dataSource, ServerName, window_start: windowStart, window_end: windowEnd)).RootElement;
+                var trailingAnswer = JsonDocument.Parse(await DarlingMcpPgStatementTools.GetPgTopQueries(dataSource, ServerName, 4)).RootElement;
+                return (rangeAnswer, trailingAnswer);
+            });
+
+        var rangeRow = Assert.Single(range.GetProperty("queries").EnumerateArray());
+        Assert.Equal(60, rangeRow.GetProperty("calls").GetInt64());
+        Assert.Equal(6_000, rangeRow.GetProperty("total_exec_time_ms").GetInt64());
+        Assert.Equal(windowStart, range.GetProperty("window_start").GetString());
+        var trailingRow = Assert.Single(trailing.GetProperty("queries").EnumerateArray());
+        Assert.Equal(70, trailingRow.GetProperty("calls").GetInt64());
+        Assert.False(trailing.TryGetProperty("window_start", out _));
+    }
+
+    /// <summary>#12276: the two ends go together, hours_back and as_of are refused beside them, and an end not after the start, a span past
+    /// 168 hours and a start older than the store keeps are each refused naming the parameter to change.</summary>
+    [Fact]
+    public async Task ARangeIsRefusedWhenItIsNotWellFormed()
+    {
+        var answers = await ReadOverAsync(
+            (_, _) => Task.CompletedTask,
+            async (dataSource, ct) =>
+            {
+                var end = MinutesAgo(5);
+                var start = MinutesAgo(65);
+                async Task<string> Ask(int? hours = null, string? asOf = null, string? from = null, string? to = null) =>
+                    await DarlingMcpPgStatementTools.GetPgTopQueries(dataSource, ServerName, hours, as_of: asOf, window_start: from, window_end: to);
+                return new[]
+                {
+                    await Ask(hours: 24, from: Iso(start), to: Iso(end)),
+                    await Ask(asOf: Iso(end), from: Iso(start), to: Iso(end)),
+                    await Ask(from: Iso(start)),
+                    await Ask(to: Iso(end)),
+                    await Ask(from: Iso(end), to: Iso(start)),
+                    await Ask(from: Iso(end.AddHours(-169)), to: Iso(end)),
+                    await Ask(from: Iso(end.AddDays(-40)), to: Iso(end.AddDays(-39))),
+                };
+            });
+
+        string[] parameters = ["hours_back", "as_of", "window_end", "window_start", "window_end", "window_end", "window_start"];
+        for (var i = 0; i < parameters.Length; i++)
+        {
+            var root = JsonDocument.Parse(answers[i]).RootElement;
+            Assert.Equal("invalid", root.GetProperty("status").GetString());
+            Assert.Contains($"\"parameter\":\"{parameters[i]}\"", answers[i]);
+        }
+    }
+
+    private static string Iso(DateTime utc) => utc.ToString("yyyy-MM-ddTHH:mm:ssZ", CultureInfo.InvariantCulture);
+
     private static async Task<string> DarlingMcpPgTopQueries(NpgsqlDataSource dataSource) =>
         await DarlingMcpPgStatementTools.GetPgTopQueries(dataSource, ServerName, 4);
 

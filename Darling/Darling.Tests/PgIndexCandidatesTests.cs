@@ -158,13 +158,13 @@ public sealed class PgIndexCandidatesTests
     [Fact]
     public void TheTopStatus_IsEmptyOnlyWhenEverySourceThatCanRunReadClean()
     {
-        static DarlingMcpPgIndexCandidateTools.SourceResult S(string name, string state) => new(name, state, null, 0);
+        static PgIndexCandidateComposition.SourceResult S(string name, string state) => new(name, state, null, 0);
 
-        Assert.Equal("ok", DarlingMcpPgIndexCandidateTools.TopStatus([S("qualstats", "used")], 1));
-        Assert.Equal("empty", DarlingMcpPgIndexCandidateTools.TopStatus([S("qualstats", "empty"), S("fk", "empty")], 0));
-        Assert.Equal("empty", DarlingMcpPgIndexCandidateTools.TopStatus([S("qualstats", "not_collected"), S("fk", "empty")], 0));
-        Assert.Equal("unavailable", DarlingMcpPgIndexCandidateTools.TopStatus([S("qualstats", "unavailable"), S("fk", "empty")], 0));
-        Assert.Equal("precondition", DarlingMcpPgIndexCandidateTools.TopStatus([S("qualstats", "precondition"), S("fk", "empty")], 0));
-        Assert.Equal("not_collected", DarlingMcpPgIndexCandidateTools.TopStatus([S("qualstats", "not_collected"), S("fk", "not_collected")], 0));
+        Assert.Equal("ok", PgIndexCandidateComposition.TopStatus([S("qualstats", "used")], 1));
+        Assert.Equal("empty", PgIndexCandidateComposition.TopStatus([S("qualstats", "empty"), S("fk", "empty")], 0));
+        Assert.Equal("empty", PgIndexCandidateComposition.TopStatus([S("qualstats", "not_collected"), S("fk", "empty")], 0));
+        Assert.Equal("unavailable", PgIndexCandidateComposition.TopStatus([S("qualstats", "unavailable"), S("fk", "empty")], 0));
+        Assert.Equal("precondition", PgIndexCandidateComposition.TopStatus([S("qualstats", "precondition"), S("fk", "empty")], 0));
+        Assert.Equal("not_collected", PgIndexCandidateComposition.TopStatus([S("qualstats", "not_collected"), S("fk", "not_collected")], 0));
     }
 }

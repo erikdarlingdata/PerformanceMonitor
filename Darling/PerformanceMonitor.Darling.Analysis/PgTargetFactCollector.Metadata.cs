@@ -25,7 +25,8 @@ public sealed partial class PgTargetFactCollector
     /// analysis read may name.
     /// </summary>
     public const string PgTargetServerMetadataSql = @"
-SELECT postgres_major_version, engine_kind
+SELECT postgres_major_version, engine_kind,
+       EXISTS (SELECT 1 FROM config_monitored_servers AS c WHERE c.server_id = servers.server_id AND c.azure_resource_id IS NOT NULL)
 FROM servers
 WHERE server_id = $1";
 
@@ -64,7 +65,13 @@ WHERE server_id = $1";
                 Key = PgTargetFactKeys.ServerMajorVersion,
                 Value = major,
                 ServerId = context.ServerId,
-                Metadata = { ["is_aurora"] = MonitoredEngineKind.IsAurora(kind) ? 1 : 0 },
+                Metadata =
+                {
+                    ["is_aurora"] = MonitoredEngineKind.IsAurora(kind) ? 1 : 0,
+                    /* #12299: an Azure flexible server with a stored resource id has a CPU and memory source, Azure Monitor. The config table is
+                       read only for that id, never for display. */
+                    [PgTargetScorer.AzureMonitorKey] = MonitoredEngineKind.IsAzurePostgres(kind) && !reader.IsDBNull(2) && reader.GetBoolean(2) ? 1 : 0,
+                },
             });
         }
         catch (Exception ex) when (!AnalysisShutdown.IsExpectedAbandon(ex, context.CancellationToken))

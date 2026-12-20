@@ -721,7 +721,19 @@ public sealed partial class DarlingWorker
     internal static bool PgHostIsRdsClusterEndpoint(string connectionString) =>
         RdsEndpoint.TryParse(new NpgsqlConnectionStringBuilder(connectionString).Host) is { Kind: not RdsEndpointKind.Instance };
 
-    internal static bool PgCpuUsesHostStats(CollectorTargetInfo target) => !target.IsAurora && !target.IsAwsRds;
+    internal static bool PgCpuUsesHostStats(CollectorTargetInfo target) =>
+        !target.IsAurora && !target.IsAwsRds && PgCpuSource(target) != FleetCpuSource.AzureMonitor;
+
+    /// <summary>
+    /// Which source a PostgreSQL target's <c>pg_cpu_utilization</c> rows come from (#12299): an Azure flexible server with a stored Azure
+    /// resource id is read from Azure Monitor, every other target with such rows from Performance Insights. The one place the High CPU
+    /// alert decides it, so the gate, the grade, the standing read and the text cannot name different sources for one target. A target with
+    /// no resource id has no Azure Monitor read, so it stays on the arm it had.
+    /// </summary>
+    internal static FleetCpuSource PgCpuSource(CollectorTargetInfo target) =>
+        target.IsAzurePostgres && !string.IsNullOrWhiteSpace(target.AzureResourceId)
+            ? FleetCpuSource.AzureMonitor
+            : FleetCpuSource.PerformanceInsights;
 
     /// <summary>
     /// The tier a PostgreSQL "High CPU" fire wears (#3653, A8e — the PostgreSQL host's half of what #3660
@@ -754,8 +766,9 @@ public sealed partial class DarlingWorker
     /// Warning too rather than throwing, for the same reason. An operator whose threshold is 97 sees every fire Critical, which is a coherent reading of a knob above
     /// the bar.</para>
     /// </summary>
-    internal static AlertSeverityLevel GradePgCpuFire(double cpuPercent, double? acuUtilizationPercent) =>
-        ServerHealthClassifier.CpuSeverity(cpuPercent, acuUtilizationPercent, FleetCpuSource.PerformanceInsights)
+    internal static AlertSeverityLevel GradePgCpuFire(
+        double cpuPercent, double? acuUtilizationPercent, FleetCpuSource source = FleetCpuSource.PerformanceInsights) =>
+        ServerHealthClassifier.CpuSeverity(cpuPercent, acuUtilizationPercent, source)
             == HealthSeverity.Critical
             ? AlertSeverityLevel.Critical
             : AlertSeverityLevel.Warning;
@@ -879,6 +892,8 @@ public sealed partial class DarlingWorker
                extension), read into the same sample shape: the host's busy percent is a share of every processor it has, so it stands in
                the capacity column and the gate thresholds it as it does an ACU percent. Aurora keeps pg_cpu_utilization. */
             var hostCpu = PgCpuUsesHostStats(runtime.Target);
+            /* #12299: an Azure server's rows are Azure Monitor readings, banded on the reading itself (no ACU figure exists there). */
+            var cpuSource = PgCpuSource(runtime.Target);
             /* #12274: a plain RDS instance reads Performance Insights like Aurora but publishes no ACU figure and has no serverless
                allocation, so it skips the 60-minute history floor below. It is NOT provisioned by definition: IsAwsRds also parses Aurora
                endpoints and the Aurora probe answers "not Aurora" on any error, so a Serverless v2 target can look plain. The stored samples
@@ -922,7 +937,8 @@ public sealed partial class DarlingWorker
             var knownProvisionedMemo = await PgCpuBatchKnownProvisionedAsync(
                 samples,
                 () => DarlingPgCpuUtilizationReader.IsKnownProvisionedAsync(
-                    _postgres, runtime.ServerId, now, waiveHistoryFloor: plainRds, cancellationToken: cancellationToken));
+                    _postgres, runtime.ServerId, now, waiveHistoryFloor: plainRds, cancellationToken: cancellationToken),
+                cpuSource);
             readClock.Restart();
             async Task<bool> KnownProvisionedAsync()
             {
@@ -951,7 +967,7 @@ public sealed partial class DarlingWorker
                    false on null, and "no capacity sample" deserves to be a named state rather than an
                    arithmetic accident. */
                 var capacityPercent = FleetCpuProvenance.CpuBandInputPercent(
-                    sample.CpuPercent, sample.AcuUtilizationPercent, FleetCpuSource.PerformanceInsights);
+                    sample.CpuPercent, sample.AcuUtilizationPercent, cpuSource);
 
                 /* NO CAPACITY FIGURE FREEZES THE GATE for a target not known to be provisioned: never a breach, never a
                    clear. A serverless instance has minutes Performance Insights returned a CPU point and no ACU point for
@@ -1043,7 +1059,7 @@ public sealed partial class DarlingWorker
                 else if (standing is not null)
                 {
                     lastCapacityPercent = FleetCpuProvenance.CpuBandInputPercent(
-                        standing.CpuPercent, standing.AcuUtilizationPercent, FleetCpuSource.PerformanceInsights);
+                        standing.CpuPercent, standing.AcuUtilizationPercent, cpuSource);
                     lastCounted = new DarlingPgCpuUtilizationReader.CpuSample(
                         standing.SampleTimeUtc, standing.CpuPercent, standing.AcuUtilizationPercent,
                         standing.ServerlessCapacityAcu, standing.MaxConfiguredAcu,
@@ -1110,8 +1126,9 @@ public sealed partial class DarlingWorker
                 var grade = GradePgCpuFire(
                     reading.CpuPercent,
                     FleetCpuProvenance.CapacityInputPercent(
-                        reading.AcuUtilizationPercent, reading.CpuPercent, FleetCpuSource.PerformanceInsights,
-                        isAurora: !plainRds || knownProvisionedMemo != true));
+                        reading.AcuUtilizationPercent, reading.CpuPercent, cpuSource,
+                        isAurora: !plainRds || knownProvisionedMemo != true),
+                    cpuSource);
 
                 var delivery = await _alertDeliverer.DeliverAndReportAsync(
                     new AlertOutcome(
@@ -1130,6 +1147,8 @@ public sealed partial class DarlingWorker
                             ? $"  Host CPU: {reading.CpuPercent:F0}% busy across every processor (system_stats, a short two-sample reading)\n"
                                 + $"  Threshold: {alertSettings.CpuThresholdPercent}%\n"
                                 + $"  Sustained: {AlertEngine.CpuBreachSamples} consecutive samples"
+                            : cpuSource == FleetCpuSource.AzureMonitor
+                            ? AzureMonitorCpuAlertText.Detail(reading.CpuPercent, alertSettings.CpuThresholdPercent, AlertEngine.CpuBreachSamples)
                             : lastCapacityPercent.HasValue
                             ? $"  Capacity: {lastCapacityPercent.Value:F0}% {FleetCpuProvenance.CapacityDenominator}\n"
                                 + allocation
@@ -1146,6 +1165,8 @@ public sealed partial class DarlingWorker
                         Severity: grade,
                         ShortMessage: hostCpu
                             ? $"Host CPU at {reading.CpuPercent:F0}% (threshold: {alertSettings.CpuThresholdPercent}%)"
+                            : cpuSource == FleetCpuSource.AzureMonitor
+                            ? AzureMonitorCpuAlertText.Short(reading.CpuPercent, alertSettings.CpuThresholdPercent)
                             : lastCapacityPercent.HasValue
                             ? $"Capacity at {lastCapacityPercent.Value:F0}% {FleetCpuProvenance.CapacityDenominator} "
                                 + $"(threshold: {alertSettings.CpuThresholdPercent}%)"
@@ -1167,7 +1188,9 @@ public sealed partial class DarlingWorker
                    target known to be provisioned (see the loop); on any other target it freezes the gate, so a subject
                    whose capacity readings stopped arriving never reaches it, and the text then names instance CPU. */
                 await NotifyPgResolutionAsync(key, snapshot.ServerName, metricName, OpenEngineAlerts.CpuResolvedTitle,
-                    lastCapacityPercent.HasValue
+                    cpuSource == FleetCpuSource.AzureMonitor && lastCounted is not null
+                        ? AzureMonitorCpuAlertText.Resolved(snapshot.ServerName, lastCounted.CpuPercent)
+                        : lastCapacityPercent.HasValue
                         ? $"{snapshot.ServerName}: capacity back to {lastCapacityPercent.Value:F0}% "
                             + FleetCpuProvenance.CapacityDenominator
                         : lastCounted is not null
@@ -2521,7 +2544,8 @@ public sealed partial class DarlingWorker
     /// sample moving the gate, so a failed read fails the whole pass instead of part of it.
     /// </summary>
     internal static async Task<bool?> PgCpuBatchKnownProvisionedAsync(
-        IReadOnlyList<DarlingPgCpuUtilizationReader.CpuSample> samples, Func<Task<bool>> isKnownProvisionedAsync)
+        IReadOnlyList<DarlingPgCpuUtilizationReader.CpuSample> samples, Func<Task<bool>> isKnownProvisionedAsync,
+        FleetCpuSource source = FleetCpuSource.PerformanceInsights)
     {
         ArgumentNullException.ThrowIfNull(samples);
         ArgumentNullException.ThrowIfNull(isKnownProvisionedAsync);
@@ -2529,7 +2553,7 @@ public sealed partial class DarlingWorker
         foreach (var sample in samples)
         {
             if (!FleetCpuProvenance.CpuBandInputPercent(
-                    sample.CpuPercent, sample.AcuUtilizationPercent, FleetCpuSource.PerformanceInsights).HasValue)
+                    sample.CpuPercent, sample.AcuUtilizationPercent, source).HasValue)
             {
                 return await isKnownProvisionedAsync();
             }

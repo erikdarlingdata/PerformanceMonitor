@@ -160,7 +160,7 @@ public partial class ViewerServerTab
     /// Re-deriving a verdict here would give the Viewer and every other caller two ways to describe one
     /// result, and they would eventually disagree.
     /// </summary>
-    private static string? Explanation(string? resultJson)
+    internal static string? Explanation(string? resultJson)
     {
         if (string.IsNullOrWhiteSpace(resultJson))
         {

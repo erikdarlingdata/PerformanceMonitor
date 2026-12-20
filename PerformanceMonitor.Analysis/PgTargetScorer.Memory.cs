@@ -125,6 +125,12 @@ public static partial class PgTargetScorer
     /// endpoint that does not publish <c>os.memory.*</c> (the ingestor's middle fallback step).</summary>
     public const string HostMemoryReasonNoSourceKey = "reason_no_host_memory_source";
     public const string HostMemoryReasonSparseKey = "reason_memory_columns_sparse";
+    /// <summary>The window had no row for an Azure flexible server that has a resource id stored (#12299): Azure Monitor is the source and it gave
+    /// nothing. This is unavailable, not the "no source for this engine" of <see cref="HostMemoryReasonNoSourceKey"/>.</summary>
+    public const string HostMemoryReasonAzureNoRowsKey = "reason_azure_monitor_no_rows";
+    /// <summary>1 on a pressure fact whose shares come from Azure Monitor's <c>memory_percent</c> (percent in use), so it carries no memory byte
+    /// figure and no composition fact follows it (#12299). The reclaimable share is <c>1 - memory_percent / 100</c>; no byte total is derived.</summary>
+    public const string HostMemoryPercentSourceKey = "memory_percent_source";
 
     /* ── bars ── */
 

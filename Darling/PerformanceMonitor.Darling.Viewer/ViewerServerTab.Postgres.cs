@@ -1257,7 +1257,7 @@ public partial class ViewerServerTab
                 + "panel stays empty by design.")
             : new PanelNoteText($"{CountText.Plural(rows.Count, "plan shape")}, ranked by TOTAL time - a plan that takes 40ms constantly "
               + "costs more than one that took 900ms once. Captures counts how often the collector SAW "
-              + "the plan, not how often it ran. Double-click a row to open its statement, right-click and choose Open plan tree to open its plan. Plan JSON is redacted at collection: query text is "
+              + "the plan, not how often it ran. Double-click a row to open its statement, right-click and choose Open plan tree to open its plan, or Compare with to set it beside another plan of the same statement. Plan JSON is redacted at collection: query text is "
               + "dropped and literals are replaced, so nothing here carries customer values."
               + (orphans > 0
                   ? $" {CountText.Plural(orphans, "plan")} {(orphans == 1 ? "has" : "have")} no query id, so {(orphans == 1 ? "it" : "they")} cannot be joined to a statement. A zero id means "
@@ -1275,6 +1275,41 @@ public partial class ViewerServerTab
         }
 
         PgPlanTreeWindow.Open(Window.GetWindow(this), row.PlanJson);
+    }
+
+    /// <summary>
+    /// #12275 part 3: fills the menu's "Compare with..." item from the grid when the menu opens. The row is the one the menu was opened on, and
+    /// the choices are the other plan shapes of its query id in the grid (<see cref="PgPlanCompareChoices.Others"/>). The item stays disabled
+    /// when the row has none, or has query id 0, which names no statement.
+    /// </summary>
+    private void PgCapturedPlanMenu_Opened(object sender, RoutedEventArgs e)
+    {
+        if (sender is not ContextMenu menu)
+            return;
+        var compare = menu.Items.OfType<MenuItem>().FirstOrDefault(i => i.Tag as string == "compare");
+        if (compare == null)
+            return;
+
+        compare.Items.Clear();
+        compare.IsEnabled = false;
+        var row = (menu.PlacementTarget as DataGridRow)?.Item as PgDisplay.CapturedPlanRow ?? PgCapturedPlansGrid.CurrentItem as PgDisplay.CapturedPlanRow;
+        if (row == null || PgCapturedPlansGrid.ItemsSource is not IEnumerable<PgDisplay.CapturedPlanRow> rows)
+            return;
+
+        foreach (var other in PgPlanCompareChoices.Others(rows, row))
+        {
+            var item = new MenuItem { Header = PgPlanCompareChoices.Label(other).Replace("_", "__", StringComparison.Ordinal), Tag = (row, other) };
+            item.Click += PgComparePlan_Click;
+            compare.Items.Add(item);
+        }
+
+        compare.IsEnabled = compare.Items.Count > 0;
+    }
+
+    private void PgComparePlan_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is MenuItem { Tag: ValueTuple<PgDisplay.CapturedPlanRow, PgDisplay.CapturedPlanRow> pair })
+            PgPlanCompareWindow.Open(Window.GetWindow(this), pair.Item1, pair.Item2);
     }
 
     /// <summary>
@@ -1920,12 +1955,60 @@ public partial class ViewerServerTab
 
         await LoadPgColumnStatsAsync(startUtc, endUtc, timer);
         await LoadPgIndexBloatAsync(startUtc, endUtc, timer);
+        await LoadPgIndexCandidatesAsync(startUtc, endUtc);
         await LoadPgPredicateStatsAsync(startUtc, endUtc, timer);
         await LoadPgSequenceCapacityAsync(startUtc, endUtc, timer);
         await LoadPgIndexGapsAsync(startUtc, endUtc, timer);
         await LoadPgDiskUsageAsync(startUtc, endUtc, timer);
         await LoadPgCronJobsAsync(startUtc, endUtc, timer);
     }
+
+    /// <summary>
+    /// Loads the index candidate list for the window (#12277 part C). A failure shows its sentence on the panel and never breaks the tab. It lives with the other PostgreSQL loaders: the
+    /// panel rules and the check button are in <c>ViewerServerTab.PgIndexCandidates.cs</c>.
+    /// </summary>
+    private async Task LoadPgIndexCandidatesAsync(DateTime startUtc, DateTime endUtc)
+    {
+        try
+        {
+            var hasLogin = await _dataService.HasHypotheticalIndexLoginAsync(_server.ServerId);
+            _pgCandidateLoginReason = hasLogin switch
+            {
+                true => null,
+                false => HypotheticalIndexLoginText.NoLogin(_server.DisplayName),
+                null => "Whether this server has a hypothetical-index login could not be read from the store.",
+            };
+
+            var read = await _dataService.GetPgIndexCandidatesAsync(_server.ServerId, _server.DisplayName, startUtc, endUtc);
+            var rows = read.Candidates.Take(PgIndexCandidateListLimit).ToList();
+
+            _pgCandidateSelection = new PgIndexCandidateSelection(rows, _pgCandidateLoginReason);
+            _pgCandidateSelection.Changed += UpdatePgCandidateButton;
+            PgIndexCandidatesGrid.ItemsSource = _pgCandidateSelection.Rows;
+
+            /* A new window ranks new candidates, so the result of the last check is no longer about this list (#12336). */
+            PgIndexCandidateResultsGrid.ItemsSource = null;
+            PgIndexCandidateResultsNote.Text = string.Empty;
+
+            PgIndexCandidatesNote.Text = PgIndexCandidateNote.Compose(read.Sources, read.Candidates.Count, rows.Count, read.Notes);
+
+            UpdatePgCandidateButton();
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _pgCandidateSelection = null;
+            PgIndexCandidatesGrid.ItemsSource = null;
+            /* A new window ranks new candidates, so the result of the last check is no longer about this list (#12336). */
+            PgIndexCandidateResultsGrid.ItemsSource = null;
+            PgIndexCandidateResultsNote.Text = string.Empty;
+
+            PgIndexCandidatesNote.Text = $"The index candidates could not be read: {ex.Message}";
+            UpdatePgCandidateButton();
+        }
+    }
+
+    /// <summary>The panel lists the busiest candidates only: the check takes ten, so a longer list is a scroll with nothing behind it.</summary>
+    private const int PgIndexCandidateListLimit = 50;
 
     /// <summary>
     /// How close each sequence and its key column are to the end of their range (#12052).

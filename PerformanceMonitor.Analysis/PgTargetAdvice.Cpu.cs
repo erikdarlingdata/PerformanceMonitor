@@ -62,6 +62,22 @@ public static partial class PgTargetAdvice
             ? $" The raw cpu_percent peaked at {Pct(raw)} of the capacity currently allocated (a core was pinned), which is reported, not graded."
             : string.Empty;
 
+        /* #12299: an Azure server with a stored resource id whose window holds no Azure Monitor row. The source exists and gave nothing. */
+        if (fact.Metadata.GetValueOrDefault(PgTargetScorer.UnavailableKey) >= 1.0 && fact.Metadata.GetValueOrDefault(PgTargetScorer.AzureMonitorKey) >= 1.0)
+        {
+            return s_cpuFactStatic with
+            {
+                Headline = "Instance CPU is unavailable for this window: Azure Monitor gave no rows",
+                Investigation =
+                    "This Azure flexible server has an Azure resource id stored, so its CPU is read from Azure Monitor into pg_cpu_utilization, " +
+                    "and the window holds no row. Nothing is graded: a missing reading is unknown, never healthy. The read may not have run yet, " +
+                    "or Azure Monitor returned no points (the service identity may lack the Monitoring Reader role on the server).",
+                Remediation =
+                    "get_collection_health shows whether the pg_cpu_utilization collector ran for this server and what it recorded, " +
+                    "and get_collection_log has the precondition text if the role or the resource id is wrong.",
+            };
+        }
+
         if (!measured)
         {
             return s_cpuFactStatic with
@@ -82,7 +98,10 @@ public static partial class PgTargetAdvice
             return ComposeHostCpu(fact, samplesClause);
 
         if (fact.Metadata.GetValueOrDefault(PgTargetScorer.PlainRdsKey) >= 1.0)
-            return ComposePlainRdsCpu(fact, samplesClause);
+            return ComposePlainRdsCpu(fact, samplesClause, azure: false);
+
+        if (fact.Metadata.GetValueOrDefault(PgTargetScorer.AzureMonitorKey) >= 1.0)
+            return ComposePlainRdsCpu(fact, samplesClause, azure: true);
 
         var peak = fact.Metadata.GetValueOrDefault(PgTargetScorer.CpuPeakCapacityPctKey, fact.Value);
         var avg = fact.Metadata.GetValueOrDefault(PgTargetScorer.CpuAvgCapacityPctKey);
@@ -112,7 +131,7 @@ public static partial class PgTargetAdvice
     /// nothing of ACU, because a plain RDS instance has none. The 80% and 95% bars are the Aurora fleet's, the fleet card's ladder,
     /// applied here without a measurement of their own.
     /// </summary>
-    private static AdviceBlock ComposePlainRdsCpu(Fact fact, string samplesClause)
+    private static AdviceBlock ComposePlainRdsCpu(Fact fact, string samplesClause, bool azure)
     {
         var peak = fact.Metadata.GetValueOrDefault(PgTargetScorer.CpuPeakCapacityPctKey, fact.Value);
         var avg = fact.Metadata.GetValueOrDefault(PgTargetScorer.CpuAvgCapacityPctKey);
@@ -123,7 +142,9 @@ public static partial class PgTargetAdvice
                 : $"Instance CPU peaked at {Pct(peak)} of the instance's capacity, under the warning bar",
             Investigation:
                 $"Instance CPU peaked at {Pct(peak)} and averaged {Pct(avg)}{samplesClause} (cpu_percent from pg_cpu_utilization, " +
-                "read from AWS Performance Insights: os.cpuUtilization.total, the window's peak of the collector's five-minute averages). " +
+                (azure
+                    ? "read from Azure Monitor: the flexible server's cpu_percent metric, one average per minute"
+                    : "read from AWS Performance Insights: os.cpuUtilization.total, the window's peak of the collector's five-minute averages") + "). " +
                 "On this instance that is a share of its fixed vCPU count, which is the figure the fleet card and the High CPU alert band on. " +
                 "The 80% and 95% bars are the fleet ladder measured on Aurora and applied here without a measurement of their own." +
                 (fired ? string.Empty : " Under the warning bar this fact is context and roots nothing."),

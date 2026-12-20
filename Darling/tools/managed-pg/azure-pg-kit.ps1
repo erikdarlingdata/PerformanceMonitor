@@ -8,13 +8,25 @@
 .DESCRIPTION
   -Mode Up       create the run's resource group, then a burstable flexible server in it with public access limited to
                  -AllowIp (a firewall rule per address), TLS required, and -Profile applied. Waits until the server is Ready.
+                 -WithApiIdentity it then also makes the run's Azure Monitor identity (#12343, see below).
   -Mode Profile  apply -Profile to an existing run: server parameters (azure.extensions, shared_preload_libraries and the
-                 rest), a restart when a static parameter changed, and the extension SQL (see -PsqlPath).
+                 rest), a restart when a static parameter changed, and the extension SQL (see -PsqlPath). With
+                 -WithApiIdentity a run that has no Azure Monitor identity gets one.
   -Mode Env      print the NAME=VALUE lines PgCollectorsOnManagedTargetLiveTests reads. The password is NOT in them: the
                  connection string names a pgpass file (Passfile=), -PassfilePath when the tests run on another machine.
+                 A run with an Azure Monitor identity also prints DARLING_TEST_AZURE_* lines that name the secret FILE
+                 (-SecretDirPath when the tests run on another machine), never the secret.
   -Mode Status   the run's resource group, server state, firewall rule count and profile settings.
-  -Mode Down     delete the run's resource group (only when it carries both kit tags and the name prefix), then verify.
-  -Mode Sweep    the same for every resource group the kit made, whatever its run id.
+  -Mode Down     delete the run's Azure Monitor identity (role assignment, service principal, app registration), then the
+                 run's resource group (only when it carries both kit tags and the name prefix), then verify.
+  -Mode Sweep    the same for every resource group the kit made, whatever its run id, and for every pm-pgtest-* app
+                 registration whose run's resource group is gone.
+
+  -WithApiIdentity (#12343, the counterpart of managed-pg-kit.ps1 -WithApiIdentity): a throwaway service principal
+  pm-pgtest-<run id> (an app registration and its service principal) holding the built-in Monitoring Reader role on the
+  run's resource group and nowhere else, so it reads Azure Monitor metrics for the run's server and nothing in any other
+  group. A second one, pm-pgtest-<run id>-norole, holds no role: it is what the live test uses to see the Monitoring Reader
+  refusal. Both secrets are written only to the run's state folder, never printed and never passed on a command line.
 
   State (names, the server's host name, the generated admin password, the pgpass file, the extension SQL) lives under
   -StateDir\<run id>, outside the repository. The password is generated here, written only to that folder, and reaches
@@ -51,7 +63,11 @@ param(
     # psql that runs the extension SQL. Empty: psql on PATH, else the kit only writes the file.
     [string] $PsqlPath,
     # Env: the Passfile= path to print instead of the state folder's, for tests that run on another machine.
-    [string] $PassfilePath
+    [string] $PassfilePath,
+    # #12343: Up (or Profile, for a run that has none) also makes the run's Azure Monitor identity.
+    [switch] $WithApiIdentity,
+    # Env: the folder to name the identity's secret files in instead of the state folder, for tests that run on another machine.
+    [string] $SecretDirPath
 )
 
 Set-StrictMode -Version Latest
@@ -62,6 +78,11 @@ $KitTagValue = 'managed-pg-kit'
 $RunTagKey = 'pm-test-run'
 $GroupPrefix = 'rg-pm-pgtest-'
 $AdminUser = 'pmadmin'
+# #12343: the app registrations -WithApiIdentity makes are named <prefix><run id> (and <prefix><run id>-norole), so Down and Sweep
+# find them by name, and only a name of exactly that shape is ever deleted.
+$AppPrefix = 'pm-pgtest-'
+$AppNamePattern = '^pm-pgtest-(?<run>\d{12}-[0-9a-f]{4})(-norole)?$'
+$ReaderRole = 'Monitoring Reader'
 
 function Invoke-Az {
     <# One az CLI call, JSON out. Throws with the CLI's own message on a non-zero exit. #>
@@ -295,8 +316,131 @@ function Invoke-Up {
             --rule-name "pm-allow-$i" --start-ip-address $ips[$i] --end-ip-address $ips[$i]
     }
     Wait-Ready $state
+    # Before the profile: the role assignment takes a few minutes to reach Azure Monitor, and the profile may restart the server.
+    if ($WithApiIdentity) { New-ApiIdentity $state }
     Set-Profile $state $Profile
     Write-Host "up: run $RunId, profile $Profile"
+}
+
+function New-ApiApp([hashtable] $State, [string] $Name, [string] $Prefix, [string] $SecretFile) {
+    <# One app registration with its service principal and one secret (valid two days) written to $SecretFile. Each id is saved the
+       moment it exists, so Down finds an identity whose creation died part way. Returns the app id and the service principal's object id. #>
+    Write-Host "creating app registration and service principal $Name"
+    $app = Invoke-Az ad app create --display-name $Name
+    $State["${Prefix}AppId"] = $app.appId
+    $State["${Prefix}AppObjectId"] = $app.id
+    Save-State $State
+    $sp = Invoke-Az ad sp create --id $app.appId
+    $State["${Prefix}SpObjectId"] = $sp.id
+    Save-State $State
+    $endDate = (Get-Date).ToUniversalTime().AddDays(2).ToString('yyyy-MM-dd')
+    $cred = Invoke-Az ad app credential reset --id $app.appId --display-name 'pm-pgtest-secret' --end-date $endDate
+    Set-Content -LiteralPath $SecretFile -Value $cred.password -Encoding utf8NoBOM -NoNewline
+    $cred = $null
+    return $sp.id
+}
+
+function New-ApiIdentity([hashtable] $State) {
+    <# #12343: the identity the Azure Monitor CPU read (AzureMonitorCpuIngestor) runs under in the live tests. pm-pgtest-<run id>
+       holds Monitoring Reader on the run's resource group only. pm-pgtest-<run id>-norole holds no role, for the refusal test.
+       The secrets go to <run folder>\azure-sp-secret and azure-sp-norole-secret and nowhere else. #>
+    if ($State.ContainsKey('ApiAppId') -and $State.ApiAppId) { Write-Output "run $($State.RunId) already has an Azure Monitor identity ($($State.ApiName))"; return }
+    $folder = Get-RunFolder $State.RunId
+    $account = Invoke-Az account show
+    $State.SubscriptionId = $account.id
+    $State.TenantId = $account.tenantId
+    $State.ResourceId = (Invoke-Az postgres flexible-server show --resource-group $State.ResourceGroup --name $State.Server).id
+    $groupScope = (Invoke-Az group show --name $State.ResourceGroup).id
+    if (-not $groupScope.StartsWith('/subscriptions/', [StringComparison]::OrdinalIgnoreCase) -or
+        -not $groupScope.EndsWith("/resourceGroups/$($State.ResourceGroup)", [StringComparison]::OrdinalIgnoreCase)) {
+        throw "refusing a role scope that is not the run's resource group"
+    }
+    $State.ApiName = "$AppPrefix$($State.RunId)"
+    Save-State $State
+
+    $spId = New-ApiApp $State $State.ApiName 'Api' (Join-Path $folder 'azure-sp-secret')
+    Write-Host "assigning $ReaderRole on $($State.ResourceGroup) only"
+    # --assignee-object-id with the principal type skips the directory lookup, which can lag a new service principal.
+    $deadline = (Get-Date).AddMinutes(3)
+    while ($true) {
+        try {
+            $null = Invoke-Az role assignment create --assignee-object-id $spId --assignee-principal-type ServicePrincipal --role $ReaderRole --scope $groupScope
+            break
+        }
+        catch {
+            if ((Get-Date) -ge $deadline -or "$($_.Exception.Message)" -notmatch 'PrincipalNotFound|does not exist in the directory') { throw }
+            Start-Sleep -Seconds 10
+        }
+    }
+
+    $null = New-ApiApp $State "$($State.ApiName)-norole" 'NoRole' (Join-Path $folder 'azure-sp-norole-secret')
+    Write-Output "run $($State.RunId) has an Azure Monitor identity ($($State.ApiName), $ReaderRole on $($State.ResourceGroup) only) and a no-role one. -Mode Env names the secret files."
+}
+
+function Find-KitApps {
+    <# Every app registration or service principal whose display name starts with the kit prefix (and run id, when given), found by
+       name and by the app ids the state holds. Returns objects with Kind, ObjectId, AppId, Name. #>
+    param([string] $Id, [hashtable] $State)
+    $prefix = if ($Id) { "$AppPrefix$Id" } else { $AppPrefix }
+    $found = @()
+    foreach ($a in @(Invoke-Az ad app list --display-name $prefix)) {
+        if ($a.displayName.StartsWith($prefix, [StringComparison]::Ordinal)) { $found += [pscustomobject]@{ Kind = 'app'; ObjectId = $a.id; AppId = $a.appId; Name = $a.displayName } }
+    }
+    foreach ($s in @(Invoke-Az ad sp list --display-name $prefix)) {
+        if ($s.displayName.StartsWith($prefix, [StringComparison]::Ordinal)) { $found += [pscustomobject]@{ Kind = 'sp'; ObjectId = $s.id; AppId = $s.appId; Name = $s.displayName } }
+    }
+    if ($State) {
+        foreach ($appId in @('ApiAppId', 'NoRoleAppId' | Where-Object { $State.ContainsKey($_) -and $State[$_] } | ForEach-Object { $State[$_] })) {
+            foreach ($a in @(Invoke-Az ad app list --filter "appId eq '$appId'")) { if (-not ($found | Where-Object { $_.Kind -eq 'app' -and $_.ObjectId -eq $a.id })) { $found += [pscustomobject]@{ Kind = 'app'; ObjectId = $a.id; AppId = $a.appId; Name = $a.displayName } } }
+            foreach ($s in @(Invoke-Az ad sp list --filter "appId eq '$appId'")) { if (-not ($found | Where-Object { $_.Kind -eq 'sp' -and $_.ObjectId -eq $s.id })) { $found += [pscustomobject]@{ Kind = 'sp'; ObjectId = $s.id; AppId = $s.appId; Name = $s.displayName } } }
+        }
+    }
+    return @($found)
+}
+
+function Remove-KitApps {
+    <# Deletes the kit's service principals and app registrations that a run owns ($Id) or whose run's resource group is gone
+       (Sweep, $Id empty): role assignments first (only when the group still exists), then the service principal, then the app.
+       Only a display name of exactly the kit's shape (pm-pgtest-<run id>[-norole]) is deleted. Verifies by app id and by name. #>
+    param([string] $Id, [hashtable] $State)
+    $label = if ($Id) { "run $Id" } else { 'every run' }
+    $liveRuns = @{}
+    if (-not $Id) { foreach ($g in @(Get-KitGroups '')) { $liveRuns[$g.name.Substring($GroupPrefix.Length)] = $true } }
+    # Service principals first: deleting an app registration removes its service principal, so the role assignment lookup that
+    # follows a deleted app would find no principal.
+    $apps = @(Find-KitApps $Id $State | Sort-Object { if ($_.Kind -eq 'sp') { 0 } else { 1 } })
+    foreach ($a in $apps) {
+        $m = [regex]::Match($a.Name, $AppNamePattern)
+        if (-not $m.Success) { Write-Warning "leaving '$($a.Name)': not a kit app name"; continue }
+        if ($Id -and $m.Groups['run'].Value -ne $Id) { continue }
+        if (-not $Id -and $liveRuns.ContainsKey($m.Groups['run'].Value)) { Write-Host "leaving $($a.Name): its resource group is still there"; continue }
+        if ($a.Kind -eq 'sp') {
+            $scope = "/subscriptions/$((Invoke-Az account show).id)/resourceGroups/$GroupPrefix$($m.Groups['run'].Value)"
+            if (@(Invoke-Az group list --query "[?name=='$GroupPrefix$($m.Groups['run'].Value)'].name").Count -gt 0) {
+                foreach ($ra in @(Invoke-Az role assignment list --scope $scope --query "[?principalId=='$($a.ObjectId)'].id")) {
+                    $null = Invoke-Az role assignment delete --ids $ra
+                    Write-Host "deleted a $ReaderRole assignment of $($a.Name)"
+                }
+            }
+            $null = Invoke-Az ad sp delete --id $a.ObjectId
+            Write-Host "deleted service principal $($a.Name)"
+        }
+        else {
+            $null = Invoke-Az ad app delete --id $a.ObjectId
+            Write-Host "deleted app registration $($a.Name)"
+        }
+    }
+    $left = @(Find-KitApps $Id $State)
+    $byId = @($left | Where-Object { $State -and (($State.ContainsKey('ApiAppId') -and $_.AppId -eq $State.ApiAppId) -or ($State.ContainsKey('NoRoleAppId') -and $_.AppId -eq $State.NoRoleAppId)) })
+    # Another run's identity is not this run's failure: Down reports it and only an identity of this run fails the verify.
+    $mine = @($left | Where-Object { -not $Id -or $_.Name.StartsWith("$AppPrefix$Id", [StringComparison]::Ordinal) })
+    Write-Output "verify ($label, by app id): AppRegistrations+ServicePrincipals=$($byId.Count)"
+    Write-Output "verify ($label, by name prefix $AppPrefix$Id): AppRegistrations+ServicePrincipals=$($mine.Count)"
+    if ($Id) {
+        $others = @(Invoke-Az ad app list --display-name $AppPrefix | Where-Object { -not $_.displayName.StartsWith("$AppPrefix$Id", [StringComparison]::Ordinal) })
+        if ($others.Count -gt 0) { Write-Warning "$($others.Count) $AppPrefix* app registration(s) of other runs exist (Sweep removes those whose resource group is gone)" }
+    }
+    if ($mine.Count -gt 0 -or $byId.Count -gt 0) { throw "still there: $((@($mine) + @($byId) | ForEach-Object { "$($_.Kind) $($_.Name)" } | Select-Object -Unique) -join ', ')" }
 }
 
 function Test-KitGroup($Group, [string] $Id) {
@@ -333,6 +477,16 @@ function Invoke-Env {
     Write-Output "DARLING_TEST_PG_MANAGED_TARGET=Host=$($state.HostName);Port=5432;Username=$AdminUser;Database=postgres;SSL Mode=Require;Passfile=$passfile"
     Write-Output 'DARLING_TEST_PG_MANAGED_KIND=azure'
     Write-Output "DARLING_TEST_PG_MANAGED_PROFILE=$($state.Profile)"
+    if ($state.ContainsKey('ApiAppId') -and $state.ApiAppId) {
+        # #12343: the identity AzureMonitorCpuIngestorLiveTests builds a ClientSecretCredential from. Secret FILES, never the secrets.
+        $secretDir = if ($SecretDirPath) { $SecretDirPath } else { Get-RunFolder $RunId }
+        Write-Output "DARLING_TEST_AZURE_TENANT_ID=$($state.TenantId)"
+        Write-Output "DARLING_TEST_AZURE_CLIENT_ID=$($state.ApiAppId)"
+        Write-Output "DARLING_TEST_AZURE_SECRET_FILE=$(Join-Path $secretDir 'azure-sp-secret')"
+        Write-Output "DARLING_TEST_AZURE_RESOURCE_ID=$($state.ResourceId)"
+        Write-Output "DARLING_TEST_AZURE_NOROLE_CLIENT_ID=$($state.NoRoleAppId)"
+        Write-Output "DARLING_TEST_AZURE_NOROLE_SECRET_FILE=$(Join-Path $secretDir 'azure-sp-norole-secret')"
+    }
 }
 
 function Invoke-Status {
@@ -351,13 +505,27 @@ function Invoke-Status {
 
 switch ($Mode) {
     'Up' { Invoke-Up }
-    'Profile' { if (-not $RunId) { throw '-RunId is required' }; $st = Read-State $RunId; Set-Profile $st $Profile }
+    'Profile' {
+        if (-not $RunId) { throw '-RunId is required' }
+        $st = Read-State $RunId
+        Set-Profile $st $Profile
+        if ($WithApiIdentity) { New-ApiIdentity $st }
+    }
     'Env' { if (-not $RunId) { throw '-RunId is required' }; Invoke-Env }
     'Status' { if (-not $RunId) { throw '-RunId is required' }; Invoke-Status }
     'Down' {
         if (-not $RunId) { throw '-RunId is required' }
+        # The identity first, so its secret stops working before the server goes. Whatever fails, the group is still deleted and
+        # the failure is thrown after.
+        $st = if (Test-Path -LiteralPath (Join-Path (Get-RunFolder $RunId) 'state.json')) { Read-State $RunId } else { @{} }
+        $identityError = $null
+        try { Remove-KitApps $RunId $st } catch { $identityError = $_ }
         Remove-KitGroups $RunId
-        foreach ($f in @('password', 'pgpass')) { Remove-Item -LiteralPath (Join-Path (Get-RunFolder $RunId) $f) -ErrorAction SilentlyContinue }
+        foreach ($f in @('password', 'pgpass', 'azure-sp-secret', 'azure-sp-norole-secret')) { Remove-Item -LiteralPath (Join-Path (Get-RunFolder $RunId) $f) -ErrorAction SilentlyContinue }
+        if ($identityError) { throw $identityError }
     }
-    'Sweep' { Remove-KitGroups '' }
+    'Sweep' {
+        Remove-KitGroups ''
+        Remove-KitApps '' @{}
+    }
 }

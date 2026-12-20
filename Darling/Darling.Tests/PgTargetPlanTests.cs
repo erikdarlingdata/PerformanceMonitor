@@ -405,6 +405,23 @@ public sealed class PgTargetPlanTests
         Assert.Contains("re-keyed by a major upgrade", stat.Investigation, StringComparison.Ordinal);
     }
 
+    /// <summary>#12275 part 3: the regression card names the compare call for its two hashes, in the form the tool takes (the fact carries the leading 48 bits).</summary>
+    [Fact]
+    public void TheRegressionAdvice_NamesTheCompareCallForItsTwoHashes_OnlyWhenTheFactCarriesThem()
+    {
+        var withHashes = Regression(20, 200);
+        withHashes.Metadata["plan_hash_before_prefix"] = 0x0A1B2C3D4E5F;
+        withHashes.Metadata["plan_hash_after_prefix"] = 0xFEDCBA987654;
+        new FactScorer().ScoreAll([withHashes]);
+        var remediation = PgTargetAdvice.Compose(PgTargetFactKeys.PlanRegression, new List<Fact> { withHashes }.ToFactLookup())!.Remediation;
+        Assert.Contains($"compare_pg_plans(query_id: {HotQueryId}, plan_hash_a: 0a1b2c3d4e5f, plan_hash_b: fedcba987654)", remediation, StringComparison.Ordinal);
+
+        var without = Regression(20, 200);
+        new FactScorer().ScoreAll([without]);
+        var plain = PgTargetAdvice.Compose(PgTargetFactKeys.PlanRegression, new List<Fact> { without }.ToFactLookup())!.Remediation;
+        Assert.DoesNotContain("compare_pg_plans", plain, StringComparison.Ordinal);
+    }
+
     [Fact]
     public void TheUnavailableShapes_SayWhichPreconditionIsMissing()
     {

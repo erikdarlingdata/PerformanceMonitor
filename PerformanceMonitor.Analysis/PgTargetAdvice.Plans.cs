@@ -217,6 +217,7 @@ public static partial class PgTargetAdvice
 
         var rem = new StringBuilder();
         rem.Append(CultureInfo.InvariantCulture, $"get_pg_plans for queryid {queryId} shows both plans and when each first appeared; get_pg_top_queries has the statement's text. ");
+        rem.Append(CompareCall(fact, queryId));
         rem.Append(CultureInfo.InvariantCulture, $"The step is {after - before:#,##0.#} ms on every call, {callsAfter:N0} calls since the flip: ");
         rem.Append("PostgreSQL has no plan cache to force the earlier plan back into, so the levers are the planner's inputs: ANALYZE the tables the plan reads (one sample read each) if statistics went stale; a larger statistics target on the column whose estimate hinged the plan (more ANALYZE time and statistics space on it); plan_cache_mode = force_custom_plan when the statement is prepared and its generic plan is the bad one (planning time on every execution); or a rewrite that takes the flipping predicate out of the hinge (an application change).");
 
@@ -556,6 +557,19 @@ public static partial class PgTargetAdvice
             return (name, null);
         var columns = name[(open + 2)..^1];
         return (name[..open], columns.Length == 0 ? null : columns);
+    }
+
+    /// <summary>
+    /// #12275 part 3: the next-step call for the flip, <c>compare_pg_plans</c> on the two plan hashes the fact carries (its leading 48 bits, which the
+    /// tool takes as prefixes). Empty when the fact carries no prefixes, so a flip whose hashes could not be read names no call it cannot fill in.
+    /// </summary>
+    private static string CompareCall(Fact fact, string queryId)
+    {
+        if (!fact.Metadata.TryGetValue("plan_hash_before_prefix", out var before) || !fact.Metadata.TryGetValue("plan_hash_after_prefix", out var after))
+            return string.Empty;
+        return string.Format(CultureInfo.InvariantCulture,
+            "compare_pg_plans(query_id: {0}, plan_hash_a: {1}, plan_hash_b: {2}) lines the two plans up node by node: the nodes that were added, removed or changed, and the rows and time each moved by. ",
+            queryId, ((long)before).ToString("x12", CultureInfo.InvariantCulture), ((long)after).ToString("x12", CultureInfo.InvariantCulture));
     }
 
     /// <summary>The two plan hashes' leading 48 bits, rendered back as the 12 hex characters they were read from —

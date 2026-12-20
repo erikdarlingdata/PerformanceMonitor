@@ -251,6 +251,20 @@ public static partial class PgTargetAdvice
             var sumClause = pressure.Metadata.TryGetValue(PgTargetScorer.MemoryWorstCaseBytesKey, out var worst)
                 ? $" The configured worst case from pg_server_config sums to {KnobBytes(worst)} (every term is on this fact's metadata), and there is no host memory to compare it against, so no composition verdict is given."
                 : string.Empty;
+            /* #12299: an Azure server with a stored resource id has a source, Azure Monitor, and the window holds no row from it. */
+            if (pressure.Metadata.GetValueOrDefault(PgTargetScorer.HostMemoryReasonAzureNoRowsKey) > 0)
+            {
+                return s_hostMemoryPressureStatic with
+                {
+                    Headline = "Host memory is unavailable for this window: Azure Monitor gave no rows",
+                    Investigation = "This Azure flexible server has an Azure resource id stored, so its memory is read from Azure Monitor (memory_percent) into " +
+                        "pg_cpu_utilization, and the window holds no row. No pressure reading is made: a missing reading is unknown, never no pressure. " +
+                        "The read may not have run yet, or Azure Monitor returned no points (the service identity may lack the Monitoring Reader role on the server)." + sumClause,
+                    Remediation = "get_collection_health shows whether the pg_cpu_utilization collector ran for this server, and get_collection_log has the precondition text " +
+                        "if the role or the resource id is wrong.",
+                };
+            }
+
             return s_hostMemoryPressureStatic with
             {
                 Headline = noSource
@@ -280,6 +294,26 @@ public static partial class PgTargetAdvice
         var sustained = pressure.Metadata.TryGetValue(PgTargetScorer.HostMemorySustainedMinReclaimableShareKey, out var s) ? s : (double?)null;
         var sustain = pressure.Metadata.GetValueOrDefault(PgTargetScorer.HostMemorySustainSamplesKey, PgTargetScorer.HostMemoryPressureSustainSamples);
         var active = pressure.Metadata.TryGetValue(PgTargetScorer.HostMemoryPeakActiveShareKey, out var a) ? a : (double?)null;
+        /* #12299: Azure Monitor reports memory_percent, percent in use, and no bytes: the shares are the rest of the percent and no byte total is
+           stated, because none was measured. */
+        if (pressure.Metadata.GetValueOrDefault(PgTargetScorer.HostMemoryPercentSourceKey) >= 1.0)
+        {
+            var pctFired = pressure.BaseSeverity > 0;
+            var pctSustained = pressure.Metadata.TryGetValue(PgTargetScorer.HostMemorySustainedMinReclaimableShareKey, out var ps) ? ps : (double?)null;
+            var pctSustain = pressure.Metadata.GetValueOrDefault(PgTargetScorer.HostMemorySustainSamplesKey, PgTargetScorer.HostMemoryPressureSustainSamples);
+            return s_hostMemoryPressureStatic with
+            {
+                Headline = pctFired
+                    ? $"The host's free memory fell to {Share(pressure.Metadata.GetValueOrDefault(PgTargetScorer.HostMemoryMinReclaimableShareKey, pressure.Value))} of total and stayed under {Share(PgTargetScorer.HostMemoryReclaimableWarningShare)} for {Num(pctSustain)} consecutive samples"
+                    : $"The host's free memory reached a low of {Share(pressure.Metadata.GetValueOrDefault(PgTargetScorer.HostMemoryMinReclaimableShareKey, pressure.Value))} of total, not sustained under the {Share(PgTargetScorer.HostMemoryReclaimableWarningShare)} line",
+                Investigation = "100 - memory_percent from pg_cpu_utilization, read from Azure Monitor (memory_percent is the share of the flexible server's memory in use, one average per minute). " +
+                    $"Minimum {Share(pressure.Metadata.GetValueOrDefault(PgTargetScorer.HostMemoryMinReclaimableShareKey, pressure.Value))}, mean {Share(pressure.Metadata.GetValueOrDefault(PgTargetScorer.HostMemoryMeanReclaimableShareKey))} across {Num(samples)} rows." +
+                    (pctSustained is { } pss ? $" The worst share held for {Num(pctSustain)} consecutive samples was {Share(pss)}: the graded figure." : $" No run of {Num(pctSustain)} consecutive samples exists, so nothing is graded.") +
+                    " Azure reports a percent and no byte figure, so no memory total is stated and the configured-memory composition check is not made for this server. " +
+                    "The bars were measured on Aurora and are applied here without a measurement of their own. Memory in use on PostgreSQL includes shared_buffers and the OS cache the engine keeps warm, so a high percent alone is not a fault.",
+            };
+        }
+
         var totalMin = pressure.Metadata.GetValueOrDefault(PgTargetScorer.MemoryTotalMinBytesKey);
         var totalMax = pressure.Metadata.GetValueOrDefault(PgTargetScorer.MemoryTotalMaxBytesKey, totalMin);
         var fired = pressure.BaseSeverity > 0;

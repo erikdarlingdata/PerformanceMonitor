@@ -183,7 +183,11 @@ export function buildPgQueryBody(d, deps) {
           shapes
         ),
         changes.length
-          ? el("ul", { class: "pg-query-plan-changes" }, changes.map((c) => el("li", { text: localTime(c.at) + ": " + text(c.from_plan_hash) + " to " + text(c.to_plan_hash) })))
+          ? el("ul", { class: "pg-query-plan-changes" }, changes.map((c) => el("li", {}, [
+            localTime(c.at) + ": " + text(c.from_plan_hash) + " to " + text(c.to_plan_hash) + " ",
+            /* #12275 part 3: both hashes are needed to compare them; a change without one gets no link. */
+            deps.compareHref && c.from_plan_hash && c.to_plan_hash ? el("a", { class: "btn small", href: deps.compareHref(c.from_plan_hash, c.to_plan_hash), text: "Compare plans" }) : null,
+          ])))
           : null,
       ]);
     }),

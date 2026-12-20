@@ -50,15 +50,17 @@ public sealed class DarlingMcpPgStatementTools
          !fullText && queryText != null && queryText.Length > QueryTextPreviewLength);
 
     [DarlingToolAccess(ToolAccess.Read)]
-    [McpServerTool(Name = "get_pg_top_queries"), Description("Gets top PostgreSQL query shapes by total execution time over the window ending at as_of (default 24h), from pg_stat_statements. Aurora adds an I/O source split and peak memory; elsewhere null, not zero. WAL can be null. query_text is null until hourly capture reaches that queryid (also true right after a major upgrade). queryid is a STRING: JSON doubles silently round a 64-bit value; compare and join as text. database_name is 'database <id>' if uncollected. limit bounds the page only: pct_of_total_time divides by the WHOLE window's total_exec_time_ms, so shares never sum to 100%. <<GUIDE>> Gets the top PostgreSQL query shapes by total execution time over a time period, wherever pg_stat_statements is installed: on Amazon Aurora the collector reads aurora_stat_statements(), and on any other PostgreSQL the vanilla view, with the Aurora-only columns null rather than zero. On Aurora that includes the I/O source breakdown, which stock PostgreSQL cannot provide: a block 'read' may have come from the distributed storage volume or from the local NVMe Optimized Reads cache, and the two have very different costs. Also reports peak memory per statement (Aurora only), the closest PostgreSQL equivalent of a memory grant, and WAL bytes generated, which has no SQL Server DMV counterpart. wal_bytes is null on every row, with wal_note saying so, when no statement of the window carries a WAL figure above zero, which is also how a server that does not account WAL per statement (Aurora) reads: a zero there would claim that no statement wrote. Returns query_text for each statement, captured hourly and keyed on queryid, or null when none has been captured yet (a statement first seen minutes ago, or a queryid minted by a major-version upgrade). queryid itself is stable within a major version but changes across a major upgrade, which is exactly why the text is STORED rather than fetched live: after an upgrade the live view no longer holds the old ids, so their text would otherwise be unrecoverable and the history would read as a list of integers. queryid is returned as a STRING, not a number: it is a signed 64-bit value spread over the whole int8 range, so most ids exceed what a JSON number survives and a numeric wire form would be silently rounded by any parser that decodes numbers as IEEE-754 doubles, after which it matches nothing. Compare it and join on it as text. This is a separate tool from get_top_queries_by_cpu, which covers SQL Server. THE PAGE IS BOUNDED BY limit: queries_returned is how many shapes you got, truncated says the window held more, and the rows are the heaviest so the ones past the cap are lighter. SHARES ARE OF THE WINDOW, NOT OF THE PAGE: pct_of_total_time's denominator is total_exec_time_ms, the WHOLE window's execution time across every query shape, computed in the same statement as the rows - so a three-row page does not sum to 100%, and the gap between returned_exec_time_ms (what the page adds up to) and total_exec_time_ms is the work the cap left out; returned_pct_of_total is that ratio stated once. query_text is a 400-character preview by default (query_text_truncated marks a cut row); full_text=true returns each statement whole. SERVICE STATEMENTS: service_statement is true for a statement the monitoring service itself ran (its collectors' reads). Such rows stay in the list, since a heavy collector is worth seeing, and their time is counted in the total_exec_time_ms denominator behind pct_of_total_time, so shares read lower than the application's own. Filter on the flag to read the application alone. The wait sampler's own sleep between snapshots is idle time, not load, and is left out of the list and out of total_exec_time_ms. JIT AND SPREAD: jit_time_ms is the window's JIT compile time (generation, inlining, optimization and emission, never deform, which PostgreSQL 17 already counts inside generation) and jit_pct_of_exec_time is jit_time_ms over total_exec_time_ms plus jit_time_ms: a lower bound on the share of the statement's time spent compiling, because generation is not part of total_exec_time_ms, and it never passes 100. Both are null where pg_stat_statements has no JIT columns (before version 1.10, PostgreSQL 15), and 0 means JIT was measured and idle. A large share on a short statement means jit_above_cost is too low for it: raise jit_above_cost, or turn jit off for the role or database. stddev_exec_time_ms and mean_exec_time_ms are the window's own, the standard deviation of execution time over the window's calls (pooled over every user and top-level entry of the statement) and their mean, and exec_time_spread is their ratio: a spread above about 1 says one query shape has two very different costs, which is what parameter sensitivity looks like when no plans are captured. STATEMENT FINGERPRINT: statement_fingerprint is a UUID, the first 16 bytes of the sha256 of the statement text with comments removed and whitespace collapsed, the same on every database and server where queryid is not (through PostgreSQL 17 queryid is built from object ids). It is not stable across PostgreSQL major versions (16 normalizes utility statements, 18 shortens IN lists) or over a reset or eviction that gives a queryid a new first text, so one statement can carry two fingerprints. It is null when the text is withheld or not stored yet. group_by=fingerprint sums one fingerprint across the databases of the server: each row adds database_count, the fastest and slowest database mean over databases with at least 50 calls and their ratio, and carries calls, execution time and rows only (no block or WAL figures). Statements with no fingerprint are in no row: without_fingerprint_exec_time_ms totals them. get_query_fleet_summary takes a fingerprint across servers. WAITS PER STATEMENT: each query_id row carries waits, the three wait events the statement was sampled in most (event_type, event, samples, pct_of_statement_samples), with waits_samples the statement's samples of every event and waits_status saying what an empty answer means. The source is the session wait sampler, which get_pg_wait_sampling reads as well unless Performance Insights has rows in the window (the pg_wait_sampling extension where installed, the service's own one-second snapshots elsewhere, Aurora included), so it is SAMPLED: a floor that misses waits shorter than a sample, read it as a ranking, not a duration. A share is of the statement's own samples, and CPU / Running is a sample where the backend was not waiting. waits_status ok: waits is the list. no_samples: the sampler ran and saw this statement in no sample in the window, so waits is null: a short or rare statement, a window of one collection, or a target that does not report a query id (PostgreSQL 13 and older); null is not 'no waits'. sampler_off: no wait sampler has recorded on this server. unreadable: the sampler store could not be read this time. The sampler keeps no database, so a queryid that two databases share shows the same waits on both rows. waits_source names the instrument, and its source is always sampler here. waits_source.performance_insights is null when it claims nothing. not_joined: Performance Insights has rows in this window, and get_pg_wait_sampling answers from them by its own statement id, which is not joined to queryid, so the waits on these rows are the sampler's alone and never added to Performance Insights'. permissions or off: the newest Performance Insights run found the monitoring role lacks a grant or Performance Insights off on the instance. group_by=fingerprint rows carry no waits.")]
+    [McpServerTool(Name = "get_pg_top_queries"), Description("Gets top PostgreSQL query shapes by total execution time over the window ending at as_of (default 24h), from pg_stat_statements. Aurora adds an I/O source split and peak memory; elsewhere null, not zero. WAL can be null. query_text is null until hourly capture reaches that queryid (also true right after a major upgrade). queryid is a STRING: JSON doubles silently round a 64-bit value; compare and join as text. database_name is 'database <id>' if uncollected. limit bounds the page only: pct_of_total_time divides by the WHOLE window's total_exec_time_ms, so shares never sum to 100%. <<GUIDE>> Gets the top PostgreSQL query shapes by total execution time over a time period, wherever pg_stat_statements is installed: on Amazon Aurora the collector reads aurora_stat_statements(), and on any other PostgreSQL the vanilla view, with the Aurora-only columns null rather than zero. On Aurora that includes the I/O source breakdown, which stock PostgreSQL cannot provide: a block 'read' may have come from the distributed storage volume or from the local NVMe Optimized Reads cache, and the two have very different costs. Also reports peak memory per statement (Aurora only), the closest PostgreSQL equivalent of a memory grant, and WAL bytes generated, which has no SQL Server DMV counterpart. wal_bytes is null on every row, with wal_note saying so, when no statement of the window carries a WAL figure above zero, which is also how a server that does not account WAL per statement (Aurora) reads: a zero there would claim that no statement wrote. Returns query_text for each statement, captured hourly and keyed on queryid, or null when none has been captured yet (a statement first seen minutes ago, or a queryid minted by a major-version upgrade). queryid itself is stable within a major version but changes across a major upgrade, which is exactly why the text is STORED rather than fetched live: after an upgrade the live view no longer holds the old ids, so their text would otherwise be unrecoverable and the history would read as a list of integers. queryid is returned as a STRING, not a number: it is a signed 64-bit value spread over the whole int8 range, so most ids exceed what a JSON number survives and a numeric wire form would be silently rounded by any parser that decodes numbers as IEEE-754 doubles, after which it matches nothing. Compare it and join on it as text. This is a separate tool from get_top_queries_by_cpu, which covers SQL Server. EXACT RANGE: window_start and window_end (both, ISO-8601 UTC) answer for exactly (window_start, window_end], the form a brushed chart range takes: a statement whose samples straddle the start counts only the samples after it. hours_back and as_of are refused beside them, the range is at most 168 hours, and a start older than the store keeps for these samples is refused. The answer then also carries window_start and window_end. THE PAGE IS BOUNDED BY limit: queries_returned is how many shapes you got, truncated says the window held more, and the rows are the heaviest so the ones past the cap are lighter. SHARES ARE OF THE WINDOW, NOT OF THE PAGE: pct_of_total_time's denominator is total_exec_time_ms, the WHOLE window's execution time across every query shape, computed in the same statement as the rows - so a three-row page does not sum to 100%, and the gap between returned_exec_time_ms (what the page adds up to) and total_exec_time_ms is the work the cap left out; returned_pct_of_total is that ratio stated once. query_text is a 400-character preview by default (query_text_truncated marks a cut row); full_text=true returns each statement whole. SERVICE STATEMENTS: service_statement is true for a statement the monitoring service itself ran (its collectors' reads). Such rows stay in the list, since a heavy collector is worth seeing, and their time is counted in the total_exec_time_ms denominator behind pct_of_total_time, so shares read lower than the application's own. Filter on the flag to read the application alone. The wait sampler's own sleep between snapshots is idle time, not load, and is left out of the list and out of total_exec_time_ms. JIT AND SPREAD: jit_time_ms is the window's JIT compile time (generation, inlining, optimization and emission, never deform, which PostgreSQL 17 already counts inside generation) and jit_pct_of_exec_time is jit_time_ms over total_exec_time_ms plus jit_time_ms: a lower bound on the share of the statement's time spent compiling, because generation is not part of total_exec_time_ms, and it never passes 100. Both are null where pg_stat_statements has no JIT columns (before version 1.10, PostgreSQL 15), and 0 means JIT was measured and idle. A large share on a short statement means jit_above_cost is too low for it: raise jit_above_cost, or turn jit off for the role or database. stddev_exec_time_ms and mean_exec_time_ms are the window's own, the standard deviation of execution time over the window's calls (pooled over every user and top-level entry of the statement) and their mean, and exec_time_spread is their ratio: a spread above about 1 says one query shape has two very different costs, which is what parameter sensitivity looks like when no plans are captured. STATEMENT FINGERPRINT: statement_fingerprint is a UUID, the first 16 bytes of the sha256 of the statement text with comments removed and whitespace collapsed, the same on every database and server where queryid is not (through PostgreSQL 17 queryid is built from object ids). It is not stable across PostgreSQL major versions (16 normalizes utility statements, 18 shortens IN lists) or over a reset or eviction that gives a queryid a new first text, so one statement can carry two fingerprints. It is null when the text is withheld or not stored yet. group_by=fingerprint sums one fingerprint across the databases of the server: each row adds database_count, the fastest and slowest database mean over databases with at least 50 calls and their ratio, and carries calls, execution time and rows only (no block or WAL figures). Statements with no fingerprint are in no row: without_fingerprint_exec_time_ms totals them. get_query_fleet_summary takes a fingerprint across servers. WAITS PER STATEMENT: each query_id row carries waits, the three wait events the statement was sampled in most (event_type, event, samples, pct_of_statement_samples), with waits_samples the statement's samples of every event and waits_status saying what an empty answer means. The source is the session wait sampler, which get_pg_wait_sampling reads as well unless Performance Insights has rows in the window (the pg_wait_sampling extension where installed, the service's own one-second snapshots elsewhere, Aurora included), so it is SAMPLED: a floor that misses waits shorter than a sample, read it as a ranking, not a duration. A share is of the statement's own samples, and CPU / Running is a sample where the backend was not waiting. waits_status ok: waits is the list. no_samples: the sampler ran and saw this statement in no sample in the window, so waits is null: a short or rare statement, a window of one collection, or a target that does not report a query id (PostgreSQL 13 and older); null is not 'no waits'. sampler_off: no wait sampler has recorded on this server. unreadable: the sampler store could not be read this time. The sampler keeps no database, so a queryid that two databases share shows the same waits on both rows. waits_source names the instrument, and its source is always sampler here. waits_source.performance_insights is null when it claims nothing. not_joined: Performance Insights has rows in this window, and get_pg_wait_sampling answers from them by its own statement id, which is not joined to queryid, so the waits on these rows are the sampler's alone and never added to Performance Insights'. permissions or off: the newest Performance Insights run found the monitoring role lacks a grant or Performance Insights off on the instance. group_by=fingerprint rows carry no waits.")]
     public static async Task<string> GetPgTopQueries(
         NpgsqlDataSource postgres,
         [Description("Server name or display name.")] string? server_name = null,
-        [Description("Hours of history to analyze. Default 24.")] int hours_back = 24,
+        [Description("Hours of history to analyze. Default 24. Not with window_start and window_end.")] int? hours_back = null,
         [Description("Maximum query shapes to return, heaviest first. Default 20. Bounds the page: read truncated to know whether more exist; shares stay of the whole window regardless.")] int limit = 20,
         [Description("Return each row's full query_text instead of a 400-character preview. Default false.")] bool full_text = false,
         [Description(McpHelpers.AsOfDescription)] string? as_of = null,
         [Description("query_id (default): one row per queryid and database. fingerprint: one row per statement fingerprint, summed across the server's databases.")] string group_by = "query_id",
+        [Description("Optional ISO-8601 UTC start of an exact range, with window_end (a brushed range). The range is (window_start, window_end]. Refused beside hours_back or as_of.")] string? window_start = null,
+        [Description("Optional ISO-8601 UTC end of an exact range, with window_start. At most 168 hours after it, and not before the store's retention.")] string? window_end = null,
         ILogger? logger = null,
         CancellationToken cancellationToken = default)
     {
@@ -71,8 +73,33 @@ public sealed class DarlingMcpPgStatementTools
             return McpHelpers.Refusal("group_by", $"Invalid group_by value '{group_by}'. Must be query_id or fingerprint.");
         }
 
-        var validation = DarlingReadWindow.Validate(hours_back, as_of, out var windowEnd);
-        if (validation != null) return validation;
+        /* #12276: a brushed range names its two ends. The store's retention for the statement samples is read only for a range. */
+        var retentionDays = 0;
+        if (!string.IsNullOrWhiteSpace(window_start) || !string.IsNullOrWhiteSpace(window_end))
+        {
+            var overrides = await DailySummaryHorizon.ReadFleetRetentionOverrideDaysAsync(postgres, StorageCommandDeadlines.McpReadSeconds, cancellationToken);
+            retentionDays = DarlingRetentionHorizons.ResolveFleetRetentionDays("pg_statement_stats", overrides.TryGetValue("pg_statement_stats", out var days) ? days : null);
+        }
+
+        var validation = DarlingReadWindow.ValidateRange(
+            window_start, window_end, hours_back, as_of, McpHelpers.MaxHoursBack, retentionDays, DateTime.UtcNow,
+            out var isRange, out var rangeStart, out var rangeEnd);
+        DateTime windowEnd;
+        if (isRange)
+        {
+            windowEnd = rangeEnd;
+            if (validation != null) return validation;
+        }
+        else
+        {
+            validation = DarlingReadWindow.Validate(hours_back ?? 24, as_of, out windowEnd);
+            if (validation != null) return validation;
+        }
+
+        /* A range reads from its own start; a trailing window from its end back. hoursBack is the whole hours the window covers, which the answer's hours_back
+           and the retention gates below read. */
+        var windowStart = isRange ? rangeStart : windowEnd.AddHours(-(hours_back ?? 24));
+        var hoursBack = isRange ? (int)Math.Ceiling((windowEnd - windowStart).TotalHours) : hours_back ?? 24;
         validation = McpHelpers.ValidateTop(limit);
         if (validation != null) return validation;
 
@@ -88,19 +115,19 @@ public sealed class DarlingMcpPgStatementTools
                 /* #12050: no fingerprinted statement in the window falls through to the default read below, which tells an empty store from
                    a window whose statements all have no fingerprint. */
                 var grouped = await DarlingPgStatementReader.GetPgTopFingerprintsPageAsync(
-                    postgres, resolved.ServerId, now.AddHours(-hours_back), now, limit + 1, cancellationToken);
+                    postgres, resolved.ServerId, windowStart, now, limit + 1, cancellationToken);
                 if (grouped.Rows.Count > 0)
                 {
                     var groupedEvictions = await DarlingPgStatementReader.GetEvictionInfoAsync(
-                        postgres, resolved.ServerId, now.AddHours(-hours_back), now, cancellationToken);
+                        postgres, resolved.ServerId, windowStart, now, cancellationToken);
                     var groupedNotice = await DarlingMcpWindowNotice.ReadForToolAsync(
-                        postgres, "get_pg_top_queries", resolved.ServerName, now.AddHours(-hours_back), now, emptyAnswer: false, logger, cancellationToken);
-                    return BuildTopFingerprintsJson(resolved.DisplayName, hours_back, grouped, limit, groupedEvictions, groupedNotice, full_text);
+                        postgres, "get_pg_top_queries", resolved.ServerName, windowStart, now, emptyAnswer: false, logger, cancellationToken);
+                    return WithRange(BuildTopFingerprintsJson(resolved.DisplayName, hoursBack, grouped, limit, groupedEvictions, groupedNotice, full_text), isRange, windowStart, windowEnd);
                 }
             }
 
             var page = await DarlingPgStatementReader.GetPgTopQueriesPageAsync(
-                postgres, resolved.ServerId, now.AddHours(-hours_back), now, limit + 1, cancellationToken);
+                postgres, resolved.ServerId, windowStart, now, limit + 1, cancellationToken);
 
             if (groupByFingerprint && page.Rows.Count > 0)
             {
@@ -108,7 +135,7 @@ public sealed class DarlingMcpPgStatementTools
                    withheld), and a later read can have it. unavailable says the data could exist and does not right now. */
                 return McpHelpers.Status(
                     "unavailable",
-                    $"No statement with a fingerprint ran on this server in the {hours_back} hours ending {now:yyyy-MM-ddTHH:mm:ssZ}: every statement of the window has no stored text yet or its text is withheld by the sensitive filter. "
+                    $"No statement with a fingerprint ran on this server in the {hoursBack} hours ending {now:yyyy-MM-ddTHH:mm:ssZ}: every statement of the window has no stored text yet or its text is withheld by the sensitive filter. "
                     + "Read without group_by to see them by queryid.");
             }
 
@@ -132,10 +159,10 @@ public sealed class DarlingMcpPgStatementTools
                         postgres, resolved.ServerId, resolved.DisplayName, "pg_statement_stats", cancellationToken)
                     /* #6226: the collector ran in the window (and has had a baseline: its first run stores nothing by design) and
                        stored no statement, so nothing executed: empty, not a gap. Only inside the raw tier's retention. */
-                    ?? (hours_back <= TimescaleSupport.RawRetentionSpan.TotalHours
+                    ?? (hoursBack <= TimescaleSupport.RawRetentionSpan.TotalHours
                         ? DarlingMcpDataTools.EmptyCollectorRan(
-                            await DarlingCollectorRunFactsReader.ReadAsync(postgres, resolved.ServerId, "pg_statement_stats", now.AddHours(-hours_back), now, cancellationToken),
-                            "pg_statement_stats", hours_back, "executed statements", DatabaseFilter.All, requireDeltaBaseline: true)
+                            await DarlingCollectorRunFactsReader.ReadAsync(postgres, resolved.ServerId, "pg_statement_stats", windowStart, now, cancellationToken),
+                            "pg_statement_stats", hoursBack, "executed statements", DatabaseFilter.All, requireDeltaBaseline: true)
                         : null)
                     ?? await DarlingServerOfflineNote.UnavailableAsync(
                         postgres, resolved.ServerId, resolved.DisplayName,
@@ -150,18 +177,18 @@ public sealed class DarlingMcpPgStatementTools
             }
 
             var evictions = await DarlingPgStatementReader.GetEvictionInfoAsync(
-                postgres, resolved.ServerId, now.AddHours(-hours_back), now, cancellationToken);
+                postgres, resolved.ServerId, windowStart, now, cancellationToken);
             /* #4966: where the store's coverage of the window starts, probed on the source the web's note probes. Decided after the
                not-collected branch above, which carries no notice. */
             var notice = await DarlingMcpWindowNotice.ReadForToolAsync(
-                postgres, "get_pg_top_queries", resolved.ServerName, now.AddHours(-hours_back), now, emptyAnswer: false, logger, cancellationToken);
+                postgres, "get_pg_top_queries", resolved.ServerName, windowStart, now, emptyAnswer: false, logger, cancellationToken);
             var statementWaits = await DarlingPgWaitSamplingReader.ReadStatementWaitsAsync(
-                postgres, resolved.ServerId, now.AddHours(-hours_back), now, page.Rows.Take(limit).Select(r => r.QueryId).Distinct().ToList(), logger, cancellationToken);
+                postgres, resolved.ServerId, windowStart, now, page.Rows.Take(limit).Select(r => r.QueryId).Distinct().ToList(), logger, cancellationToken);
             /* #12055: the newest Performance Insights run's setup state, read only when the window holds no Performance Insights rows (rows say it all). A failed read is null. */
             var insightsStatus = statementWaits.InsightsRows == true
                 ? null
                 : await DarlingRuntimePrecondition.LatestStatusAsync(postgres, resolved.ServerId, "pg_wait_insights", cancellationToken);
-            return BuildTopQueriesJson(resolved.DisplayName, hours_back, page, limit, evictions, notice, full_text, statementWaits, insightsStatus);
+            return WithRange(BuildTopQueriesJson(resolved.DisplayName, hoursBack, page, limit, evictions, notice, full_text, statementWaits, insightsStatus), isRange, windowStart, windowEnd);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -193,6 +220,22 @@ public sealed class DarlingMcpPgStatementTools
 
             return McpHelpers.FormatError("get_pg_top_queries", ex);
         }
+    }
+
+    /// <summary>
+    /// #12276: a range answer names the range it answered, beside the whole-hours <c>hours_back</c> its window covers, so a page that brushed it
+    /// reads back the ends it asked for. A trailing window is returned as built.
+    /// </summary>
+    private static string WithRange(string json, bool isRange, DateTime startUtc, DateTime endUtc)
+    {
+        if (!isRange || System.Text.Json.Nodes.JsonNode.Parse(json) is not System.Text.Json.Nodes.JsonObject answer)
+        {
+            return json;
+        }
+
+        answer["window_start"] = startUtc.ToString("yyyy-MM-ddTHH:mm:ss.FFFFFFFZ", CultureInfo.InvariantCulture);
+        answer["window_end"] = endUtc.ToString("yyyy-MM-ddTHH:mm:ss.FFFFFFFZ", CultureInfo.InvariantCulture);
+        return answer.ToJsonString(McpHelpers.JsonOptions);
     }
 
     /// <summary>

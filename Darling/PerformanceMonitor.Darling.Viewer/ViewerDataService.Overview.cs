@@ -1037,6 +1037,12 @@ public sealed class ServerSummaryItem
     /// </summary>
     public bool IsAurora { get; set; }
 
+    /// <summary>Whether the store says this target is an Azure flexible server (#12299), stamped from the registry row like <see cref="IsAurora"/>.</summary>
+    public bool IsAzurePostgres { get; set; }
+
+    /// <summary>Whether an Azure resource id is stored for this server (#12299): without one the Azure Monitor read cannot run.</summary>
+    public bool HasAzureResourceId { get; set; }
+
     /// <summary>
     /// Which collector produced this card's CPU number, and when there is none, which of the two reasons
     /// (#3267) — the shared <see cref="FleetCpuProvenance.ClassifyCpuSource"/>, so this card and the
@@ -1047,7 +1053,19 @@ public sealed class ServerSummaryItem
     /// than sitting at an enum default that would mean a measurement.</para>
     /// </summary>
     public FleetCpuSource CpuSource =>
-        FleetCpuProvenance.ClassifyCpuSource(CpuPercent, InstanceCpuPercent, IsPostgres, IsAurora, IsPostgres ? HostCpuPercent : null);
+        FleetCpuProvenance.ClassifyCpuSource(
+            CpuPercent, InstanceCpuPercent, IsPostgres, IsAurora, IsPostgres ? HostCpuPercent : null, IsAzurePostgres, HasAzureResourceId);
+
+    /// <summary>
+    /// The words the card's CPU row says for the two Azure sources (#12299), and null for every other source, whose row reads as it did.
+    /// An Azure Monitor reading is named for its source. A server with no resource id has nothing to wait on, so the row says what to set.
+    /// </summary>
+    internal static string? CpuSourceLabel(FleetCpuSource source) => source switch
+    {
+        FleetCpuSource.AzureMonitor => "Azure Monitor",
+        FleetCpuSource.PreconditionAzureResourceId => "set the Azure resource id",
+        _ => null,
+    };
 
     /// <summary>
     /// The <c>deadlocks</c> collector's own 7-day band for this server, or null when that collector left no
@@ -1216,7 +1234,7 @@ public sealed class ServerSummaryItem
         IsOffline ? StaleDetail
         : AcuUtilizationPercent.HasValue && MaxConfiguredAcu.HasValue
             ? $"ACU {AcuUtilizationPercent:F0}% of {MaxConfiguredAcu:0.#} configured"
-            : OtherProcessCpuPercent.HasValue ? $"Other: {OtherProcessCpuPercent:F0}%" : "";
+            : CpuSourceLabel(CpuSource) ?? (OtherProcessCpuPercent.HasValue ? $"Other: {OtherProcessCpuPercent:F0}%" : "");
 
     public string MemoryDisplay => MemoryMb.HasValue && !IsOffline ? $"{MemoryMb / 1024.0:F1} GB" : "--";
 

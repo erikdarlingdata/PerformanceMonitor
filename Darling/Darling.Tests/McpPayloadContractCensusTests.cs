@@ -389,13 +389,14 @@ public sealed class McpPayloadContractCensusTests
         @"\b(?:DarlingServerResolver|ServerResolver)\.(?:ResolveOrError\w*|ResolveWithFingerprintNameAsync|LoadEnabledOrFaultAsync)\("
         + @"|\bResolveMuteScope\("
         + @"|\bMcpHelpers\.(?:ValidateWindow|ValidateUncappedWindow|ValidateHoursBack|ValidateBaselineWindow|ValidateDaysBack|ValidateTop|ValidateQueryId|ResolveAsOf|ParseSummaryDate|ValidateChoice|ValidateMinMs|Refusal)\("
-        + @"|\bDarlingReadWindow\.(?:Validate|ValidateUncapped|ValidateHoursBack|ValidateDaysBack)\(" // #5814: McpHelpers' checks plus the window note
+        + @"|\bDarlingReadWindow\.(?:Validate|ValidateUncapped|ValidateHoursBack|ValidateDaysBack|ValidateRange)\(" // #5814: McpHelpers' checks plus the window note
         + @"|\bDarlingFleetSweepEndpoints\.ValidateWatchState\("
         + @"|\bTrendBuckets\.(?:Resolve|ValidateWidth|RequireWholeHours)\("
         + @"|\bHotspotPayloads\.(?:ValidateFindHotspotsArgs|ValidateAnalyzeWindowArgs)\("
         + @"|\b(?:Darling|Mcp)EngineCapability\.(?:(?:Fleet)?NotCollectedStatusAsync|PostgresTargetSqlServerReadStatusAsync)\("   // #6178: the fleet form asks the same question of every server; #7159: the PostgreSQL-target gate on the SQL Server-only summary reads
         + @"|\b(?:Darling|Mcp)RuntimePrecondition\.(?:StatusAsync|GatedOffStatusAsync)\("
         + @"|\bDarlingPgRdsOnlyStatus\.StatusAsync\("   // #12289: the not-collected answer for a stock server on a collector gated to Aurora or RDS
+        + @"|\bDarlingMcpPgPlanTools\.CaptureNotSetUpStatusAsync\("   // #12340: the engine gate and the plan capture readiness, both built by the gate producers above, ahead of an empty or plan_expired answer
         + @"|\bCollectAsync(?:<[^>]+>)?\(",
         RegexOptions.Compiled);
 

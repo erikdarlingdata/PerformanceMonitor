@@ -891,7 +891,7 @@ public sealed class AlertReadFailureSurfaceTests
             "not measured over the trailing seven",   /* the disclaimed window, named */
             "counting_since",                        /* the floor under the zero */
             "restart takes it to zero",              /* why the zero can be small */
-            "deliberately not persisted",            /* and why it is in memory */
+            "not persisted",                       /* and that it is in memory */
             "failed to DELIVER",                     /* the claim it refuses to make */
             "fleet-scoped conditions",              /* what the instance total covers */
             "collector-cost regression",            /* named because it is counted and was omitted */

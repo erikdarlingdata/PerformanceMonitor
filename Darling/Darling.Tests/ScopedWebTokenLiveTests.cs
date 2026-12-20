@@ -55,6 +55,7 @@ public sealed class ScopedWebTokenLiveTests
         ["/api/read/get_query_trend"] = "requires query_hash",
         ["/api/read/get_overview_baselines"] = "requires window_start",
         ["/api/read/get_finops"] = "requires view",
+        ["/api/read/compare_pg_plans"] = "requires query_id, plan_hash_a and plan_hash_b",
     };
 
     [Fact]

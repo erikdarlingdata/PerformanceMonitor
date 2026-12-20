@@ -108,7 +108,8 @@ SELECT s.server_id, COALESCE(s.display_name, s.server_name) AS display_name, s.s
            AND   m.job_name_pattern IS NULL
            AND   m.client_app_pattern IS NULL
        ) AS is_silenced,
-       {ConnectDownSinceSql.Healed} AS connect_down_since, s.last_connect_error
+       {ConnectDownSinceSql.Healed} AS connect_down_since, s.last_connect_error,
+       EXISTS (SELECT 1 FROM config_monitored_servers AS c WHERE c.server_id = s.server_id AND c.azure_resource_id IS NOT NULL) AS has_azure_resource_id
 FROM servers s
 WHERE s.is_enabled
 ORDER BY s.server_name";
@@ -1336,7 +1337,9 @@ AND   c.column_name IS NOT NULL";
            than leaving a consumer to infer it from which fields are null. */
         var instanceCpuPercent = pgCpu.InstanceCpuPercent;
         var totalCpu = FleetCpuProvenance.TotalNonIdleCpuPercent(cpuPercent, otherCpu, instanceCpuPercent ?? (isPostgres ? pgCpu.HostCpuPercent : null));
-        var cpuSource = FleetCpuProvenance.ClassifyCpuSource(cpuPercent, instanceCpuPercent, isPostgres, isAurora, isPostgres ? pgCpu.HostCpuPercent : null);
+        var cpuSource = FleetCpuProvenance.ClassifyCpuSource(
+            cpuPercent, instanceCpuPercent, isPostgres, isAurora, isPostgres ? pgCpu.HostCpuPercent : null,
+            MonitoredEngineKind.IsAzurePostgres(server.EngineKind), server.HasAzureResourceId);
         var cpuForAlert = totalCpu ?? cpuPercent;
         /* #12274: a plain RDS target has a Performance Insights reading and no ACU figure, and bands on the reading itself. */
         var bandCapacityPercent = FleetCpuProvenance.CapacityInputPercent(pgCpu.AcuUtilizationPercent, cpuForAlert, cpuSource, isAurora || pgCpu.HasCapacityHistory);
@@ -1964,7 +1967,8 @@ AND   c.column_name IS NOT NULL";
                 reader.IsDBNull(4) ? null : reader.GetString(4),
                 !reader.IsDBNull(5) && reader.GetBoolean(5),
                 reader.IsDBNull(6) ? null : DateTime.SpecifyKind(reader.GetDateTime(6), DateTimeKind.Unspecified),
-                reader.IsDBNull(7) ? null : reader.GetString(7)));
+                reader.IsDBNull(7) ? null : reader.GetString(7),
+                !reader.IsDBNull(8) && reader.GetBoolean(8)));
         }
 
         return rows;
@@ -2926,7 +2930,7 @@ FROM (
     /* ─────────────────────────── raw-read carriers (internal) ─────────────────────────── */
 
     internal readonly record struct FleetServerRow(int ServerId, string DisplayName, string ServerName, int? EngineEdition, string? EngineKind, bool IsSilenced,
-        DateTime? ConnectDownSince = null, string? LastConnectError = null);
+        DateTime? ConnectDownSince = null, string? LastConnectError = null, bool HasAzureResourceId = false);
     internal readonly record struct CpuRow(double? SqlCpu, double? OtherCpu);
 
     /// <summary>One PostgreSQL/Aurora target's newest current Performance Insights row (#3281). One struct

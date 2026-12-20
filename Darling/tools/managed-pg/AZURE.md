@@ -99,6 +99,39 @@ the kit warns that Azure does not offer them (it intersects with the parameters'
   superuser and the admin can grant neither `EXECUTE` on it nor `pg_read_server_files`. Server logs leave only through
   Azure diagnostic settings (Log Analytics, a storage account) or the server logs download feature.
 
+## Azure Monitor identity (-WithApiIdentity, #12343)
+
+`-WithApiIdentity` (on `Up`, or on `Profile` for a run that has none) makes the identity the Azure Monitor CPU read runs
+under (`AzureMonitorCpuIngestor`, #12337), so a live test can prove the read against a real server. It is the counterpart
+of `managed-pg-kit.ps1 -WithApiIdentity` on AWS.
+
+```powershell
+./Darling/tools/managed-pg/azure-pg-kit.ps1 -Mode Up -Profile full -WithApiIdentity
+```
+
+- What it makes: an app registration and service principal `pm-pgtest-<run id>` with one secret (valid two days), and the
+  built-in `Monitoring Reader` role assigned to it on the run's resource group `rg-pm-pgtest-<run id>` only, never on the
+  subscription. A second one, `pm-pgtest-<run id>-norole`, holds no role: the live test uses it to see the Monitoring
+  Reader refusal (`AzureMonitorPreconditionException`) without touching any other resource.
+- What it can read: Azure Monitor metrics and the resource properties of what sits in the run's resource group, which is
+  the one server. `Monitoring Reader` grants read actions only (no write, no data plane, no secrets). It cannot read any
+  other resource group.
+- Where the secrets are: files in the run's state folder (`azure-sp-secret`, `azure-sp-norole-secret`), never printed and
+  never passed on a command line. `Env` adds `DARLING_TEST_AZURE_TENANT_ID`, `DARLING_TEST_AZURE_CLIENT_ID`,
+  `DARLING_TEST_AZURE_SECRET_FILE` (a path), `DARLING_TEST_AZURE_RESOURCE_ID` (the server's resource id) and the
+  `DARLING_TEST_AZURE_NOROLE_*` pair for the no-role identity. `-SecretDirPath` names another folder in those paths when
+  the tests run on another machine: copy the two files there by a private route.
+- Wait a few minutes after `Up` before the read: the role assignment takes a while to reach Azure Monitor, and the first
+  one-minute metric points appear a few minutes after the server is ready.
+- Teardown: `Down` deletes the role assignment, the service principals and the app registrations before the resource
+  group, then prints `verify (run <id>, by app id)` and `verify (run <id>, by name prefix pm-pgtest-<id>)` lines, and fails
+  when anything is left. It warns about `pm-pgtest-*` registrations that belong to other runs. `Sweep` removes every
+  `pm-pgtest-<run id>` and `pm-pgtest-<run id>-norole` registration whose run's resource group is gone, and no other
+  name. Azure keeps a deleted app registration in the directory's recycle bin for 30 days, where it holds no role and
+  cannot sign in.
+- The signed-in `az` account needs the right to create app registrations in the directory and to assign roles on the
+  run's resource group (Owner or User Access Administrator there).
+
 ## Cost
 
 Roughly: a `Standard_B1ms` server costs a couple of cents an hour, and 32 GiB of storage is a few dollars a month,

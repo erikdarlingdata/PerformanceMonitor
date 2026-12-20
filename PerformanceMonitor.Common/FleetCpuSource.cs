@@ -72,6 +72,16 @@ public enum FleetCpuSource
     /// is installed and granted, so that arm now names a target with no such reading, and a target that can still be given
     /// one (the extension) is told so by <c>get_pg_host_stats</c>.</summary>
     HostStats,
+
+    /// <summary>An Azure Database for PostgreSQL flexible server's <c>cpu_percent</c> from Azure Monitor (#12299), stored in
+    /// <c>pg_cpu_utilization</c> one row per minute. It is a share of the server's FIXED compute, so the ladder reads it straight like the ring
+    /// buffer's total and a plain RDS target's reading, and it has no capacity figure to band on.</summary>
+    AzureMonitor,
+
+    /// <summary>An Azure flexible server with NO Azure resource id stored (#12299): the Azure Monitor read cannot run until the id is set
+    /// (<c>edit_server</c> <c>azure_resource_id</c>, or the Azure resource id in the add-server dialog). Unlike <see cref="NoSourceForEngine"/>
+    /// this is something an operator can change, so a consumer says to set the resource id and does not send anyone to collection health.</summary>
+    PreconditionAzureResourceId,
 }
 
 /// <summary>
@@ -105,16 +115,36 @@ public static class FleetCpuProvenance
     /// <param name="isPostgres">Whether the store says this target is PostgreSQL.</param>
     /// <param name="isAurora">Whether the store says it is Aurora PostgreSQL specifically.</param>
     /// <param name="hostCpuPercent">A self-hosted target's host CPU from <c>pg_host_stats</c> (#12100), or null.</param>
+    /// <param name="isAzurePostgres">Whether the store says the target is an Azure flexible server (#12299).</param>
+    /// <param name="hasAzureResourceId">Whether an Azure resource id is stored for it. Without one the Azure Monitor read cannot run.</param>
     public static FleetCpuSource ClassifyCpuSource(
         double? ringBufferCpuPercent,
         double? instanceCpuPercent,
         bool isPostgres,
         bool isAurora,
-        double? hostCpuPercent = null)
+        double? hostCpuPercent = null,
+        bool isAzurePostgres = false,
+        bool hasAzureResourceId = false)
     {
         if (ringBufferCpuPercent.HasValue)
         {
             return FleetCpuSource.RingBuffer;
+        }
+
+        /* #12299: an Azure server's pg_cpu_utilization rows come from Azure Monitor, never from Performance Insights, so a reading there is
+           named for its own source. An Azure server with no resource id has no read to wait on: the setting is what is missing. */
+        if (isPostgres && isAzurePostgres)
+        {
+            if (instanceCpuPercent.HasValue)
+            {
+                return FleetCpuSource.AzureMonitor;
+            }
+
+            if (!hostCpuPercent.HasValue)
+            {
+                /* With an id the source exists and gave nothing yet (a collector to look at), which is not "no source for this engine". */
+                return hasAzureResourceId ? FleetCpuSource.NotCollected : FleetCpuSource.PreconditionAzureResourceId;
+            }
         }
 
         if (instanceCpuPercent.HasValue)
@@ -209,7 +239,7 @@ public static class FleetCpuProvenance
         double? instanceCpuPercent,
         FleetCpuSource source,
         bool isAurora) =>
-        source == FleetCpuSource.PerformanceInsights && !isAurora && !acuUtilizationPercent.HasValue
+        (source == FleetCpuSource.PerformanceInsights || source == FleetCpuSource.AzureMonitor) && !isAurora && !acuUtilizationPercent.HasValue
             ? instanceCpuPercent
             : acuUtilizationPercent;
 

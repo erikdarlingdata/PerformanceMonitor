@@ -131,17 +131,9 @@ WHERE server_id = $1";
     /// <see cref="CollectorEngineCapability.AuroraOptionalExtensionCollectors"/>. Null when no read applies or the read fails, which makes
     /// no claim.
     /// </summary>
-    internal static async Task<System.Collections.Generic.IReadOnlyCollection<string>?> NotOfferedExtensionsAsync(
+    internal static Task<System.Collections.Generic.IReadOnlyCollection<string>?> NotOfferedExtensionsAsync(
         NpgsqlDataSource postgres, int serverId, string? engineKind, string collectorName, CancellationToken cancellationToken)
-    {
-        if (!MonitoredEngineKind.IsAurora(engineKind) || !CollectorEngineCapability.AuroraOptionalExtensionCollectors.Contains(collectorName))
-        {
-            return null;
-        }
-
-        var byServer = await ExtensionsNotOffered.ReadAsync(postgres, serverId, McpCommandDeadlines.ReadSeconds, cancellationToken);
-        return byServer.TryGetValue(serverId, out var names) ? names : null;
-    }
+        => ExtensionsNotOffered.ForCollectorAsync(postgres, serverId, engineKind, collectorName, McpCommandDeadlines.ReadSeconds, cancellationToken);
 
     /// <summary>
     /// #7374: the engine facts of several servers in ONE registry read, the columns <see cref="ServerEngineGateSql"/> reads for one (#12033: with
@@ -561,10 +553,7 @@ ORDER BY server_name";
     }
 
     /// <summary>The columns <see cref="ServerEngineSql"/> reads plus the stored PostgreSQL role (V366, #12027), for the per-server collection-health gate. $1 server_id.</summary>
-    public const string ServerEngineGateSql = @"
-SELECT sql_engine_edition, engine_kind, is_aws_rds, is_aws_rds_web_or_express, sql_major_version, postgres_major_version, is_in_recovery
-FROM servers
-WHERE server_id = $1";
+    public const string ServerEngineGateSql = CollectorOutcomeStatements.ServerEngineGateSql;
 
     /// <summary>
     /// #12027: every fact the per-server collection-health gate asks <see cref="FleetEngineGatedCollectors.For"/> with, in ONE read: what
