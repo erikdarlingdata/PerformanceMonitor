@@ -1744,6 +1744,29 @@ public sealed partial class DarlingWorker
                 JsonError($"no statement text is stored for queryid {queryId} on '{displayName}'. Text is refreshed on its own cadence and a major-version upgrade re-keys every queryid, so a statement first seen minutes ago genuinely has none yet. There is nothing to re-plan until it does."));
         }
 
+        /* #12307: the candidate's table lives in the database the request names, and the check signs in to that one. A name the store never
+           collected for this server is refused here, before any sign-in, so a typo or another server's database is not tried. The store's
+           pg_database_stats holds one row per database of pg_stat_database each capture, so it is the server's list. */
+        if (!string.IsNullOrWhiteSpace(request.DatabaseName))
+        {
+            bool known;
+            await using (var databaseLookup = _postgres!.CreateCommand(
+                "SELECT EXISTS (SELECT 1 FROM collect.pg_database_stats WHERE server_id = $1 AND collection_time >= $2 AND database_name = $3)"))
+            {
+                databaseLookup.CommandTimeout = ServiceCommandDeadlines.CommandPlaneSeconds;
+                databaseLookup.Parameters.AddWithValue(serverId);
+                databaseLookup.Parameters.AddWithValue(DateTime.SpecifyKind(DateTime.UtcNow.AddDays(-7), DateTimeKind.Unspecified));
+                databaseLookup.Parameters.AddWithValue(request.DatabaseName.Trim());
+                known = (await databaseLookup.ExecuteScalarAsync(cancellationToken)) is true;
+            }
+
+            if (!known)
+            {
+                return new CommandOutcome(false, "database not collected",
+                    JsonError($"no database named '{CustomAlertEvaluator.SanitizeDisplayText(request.DatabaseName, HypotheticalIndexErrorMaxLength)}' has been collected on '{displayName}' in the last 7 days, so the check does not sign in to it. Use a database name from the server's database list"));
+            }
+        }
+
         return await RunHypotheticalIndexCheckAsync(config, runtime, displayName, request, statementText, null, cancellationToken);
     }
 
@@ -1761,7 +1784,7 @@ public sealed partial class DarlingWorker
            when its arguments are constants, and the monitoring login usually holds pg_monitor or pg_read_all_stats. With no login set up
            the check is refused with what to set up, and nothing is sent to the monitored server. */
         var (hypotheticalIndexConnectionString, loginRefusal) = Targets.HypotheticalIndexLogin.Resolve(
-            config, runtime.ConnectionString);
+            config, runtime.ConnectionString, request.DatabaseName);
         if (hypotheticalIndexConnectionString is null)
         {
             return new CommandOutcome(false, "hypothetical-index login not set up", JsonError(loginRefusal ?? "no login"));
