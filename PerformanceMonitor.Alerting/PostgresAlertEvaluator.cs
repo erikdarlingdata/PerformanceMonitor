@@ -204,6 +204,19 @@ public static class PostgresAlertEvaluator
     /// <summary>#12274: the percent of the usable ceiling at which connections are Critical: a new connection is minutes from being refused.</summary>
     public const double ConnectionCriticalPercent = 90;
 
+    /// <summary>
+    /// #12287: consecutive <c>pg_database_stats</c> collections at or over <see cref="ConnectionWarningPercent"/> before connection saturation is an incident. Three, the count the
+    /// other presence-shaped alerts on a one-minute collector use (<see cref="AlertEngine.TempDbSpaceBreachSamples"/>, <see cref="AlertEngine.BlockingWaitBreachSamples"/>): a pool
+    /// reconnect storm that crosses the line for one minute and drops back is the flap #3692 measured. Counted per collection, never per 30 second sweep.
+    /// </summary>
+    public const int ConnectionSaturationBreachSamples = AlertEngine.TempDbSpaceBreachSamples;
+
+    /// <summary>
+    /// #12287: consecutive collections under <see cref="ConnectionWarningPercent"/> that close an open connection saturation incident. Two, the High CPU count
+    /// (<see cref="AlertEngine.CpuClearSamples"/>): a count that hovers around the line dips under it for one sample inside a real incident, and a cleared notice on that dip closes a page the next sample reopens.
+    /// </summary>
+    public const int ConnectionSaturationClearSamples = AlertEngine.CpuClearSamples;
+
     /// <summary>#12274: a session idle in a transaction that holds back the vacuum horizon, for at least <see cref="IdleInTransactionMinutes"/>.</summary>
     public const string IdleInTransactionMetric = "PostgreSQL Idle In Transaction";
 
@@ -212,6 +225,13 @@ public static class PostgresAlertEvaluator
 
     /// <summary>#12274: a standby is behind on WAL bytes AND replay age, or has dropped out of the newest samples. One finding per standby.</summary>
     public const string ReplicationLagMetric = "PostgreSQL Replication Lag";
+
+    /// <summary>#12274: consecutive collections a standby must stand over the bars (or stay missing) before the alert pages: the <c>PG_STANDBY_STALLED</c> fact's three samples, so one sample
+    /// that catches a few bytes of in-flight WAL pages nothing.</summary>
+    public const int ReplicationLagBreachSamples = 3;
+
+    /// <summary>#12274: consecutive collections without the condition before a standing replication lag alert closes: one catch-up between two bad samples closes nothing.</summary>
+    public const int ReplicationLagClearSamples = 2;
 
     /// <summary>#12274: the title of the notice that closes <see cref="ReplicationLagMetric"/> for a standby.</summary>
     public const string ReplicationLagClearedTitle = ReplicationLagMetric + " Cleared";

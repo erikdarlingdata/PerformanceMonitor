@@ -110,6 +110,49 @@ public sealed class PgConnectionAlertsTests
     }
 
     [Fact]
+    public void TheGate_NeedsKConsecutiveCollectionsToOpen_AndTwoUnderTheLineToClose_CountingASampleOnce()
+    {
+        var state = new System.Collections.Concurrent.ConcurrentDictionary<string, (PersistenceState State, DateTime? LastSampleUtc)>(StringComparer.Ordinal);
+        var breaching = new HashSet<string> { "connections" };
+        var none = new HashSet<string>();
+        var k = PostgresAlertEvaluator.ConnectionSaturationBreachSamples;
+        var c = PostgresAlertEvaluator.ConnectionSaturationClearSamples;
+        HashSet<string> Observe(int minute, HashSet<string> now) =>
+            DarlingWorker.PgGateObserve(state, "1|m|", s_at.AddMinutes(minute), now, k, c);
+
+        /* One breaching collection is not an incident, however many sweeps read it. */
+        Assert.Empty(Observe(0, breaching));
+        Assert.Empty(Observe(0, breaching));
+        Assert.Empty(Observe(1, breaching));
+        Assert.Contains("connections", Observe(2, breaching));
+
+        /* One dip leaves it open, a breach after it resets the clear count, two dips in a row close it. */
+        Assert.Contains("connections", Observe(3, none));
+        Assert.Contains("connections", Observe(4, breaching));
+        Assert.Contains("connections", Observe(5, none));
+        Assert.Empty(Observe(6, none));
+        Assert.Empty(state);
+    }
+
+    [Fact]
+    public void AQuietCollectorRun_IsAnAnsweredReadWithNoHolder_AndNoRunAtAllIsNoSample()
+    {
+        var holders = new List<PostgresIdleInTransactionHolder>();
+
+        var quiet = DarlingPostgresAlertReadAdapter.GradeIdleInTransaction(s_at.AddMinutes(-5), s_at, holders);
+        Assert.Equal(PostgresReadStatus.Ok, quiet.Status);
+        Assert.Equal(s_at, quiet.NewestSampleUtc);
+        Assert.Empty(quiet.Holders);
+
+        /* Holders stored by an older capture do not survive a later quiet run. */
+        holders.Add(new PostgresIdleInTransactionHolder("appdb", 1, null, null, 20, 5, 1));
+        Assert.Empty(DarlingPostgresAlertReadAdapter.GradeIdleInTransaction(s_at.AddMinutes(-5), s_at, holders).Holders);
+
+        Assert.Equal(PostgresReadStatus.NoSample, DarlingPostgresAlertReadAdapter.GradeIdleInTransaction(null, null, new List<PostgresIdleInTransactionHolder>()).Status);
+        Assert.Single(DarlingPostgresAlertReadAdapter.GradeIdleInTransaction(s_at, null, holders).Holders);
+    }
+
+    [Fact]
     public void AStaleSample_FreezesAStandingAlert_AndAnAnsweredReadClearsOnlyWhatIsGone()
     {
         var standing = new[] { "appdb", "otherdb" };
