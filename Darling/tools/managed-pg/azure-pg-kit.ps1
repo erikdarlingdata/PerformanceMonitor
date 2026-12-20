@@ -155,20 +155,19 @@ $ProfileSettings = @{
     }
 }
 
-function Get-ServerArgs([hashtable] $State) { @('--resource-group', $State.ResourceGroup, '--server-name', $State.Server) }
 
 function Get-Parameter([hashtable] $State, [string] $Name) {
-    Invoke-Az postgres flexible-server parameter show @(Get-ServerArgs $State) --name $Name
+    Invoke-Az postgres flexible-server parameter show --resource-group $State.ResourceGroup --server-name $State.Server --name $Name
 }
 
 function Set-Parameter([hashtable] $State, [string] $Name, $Value) {
     <# $null resets to the default (the az CLI resets a parameter set without --value). #>
     if ($null -eq $Value) {
-        $null = Invoke-Az postgres flexible-server parameter set @(Get-ServerArgs $State) --name $Name
+        $null = Invoke-Az postgres flexible-server parameter set --resource-group $State.ResourceGroup --server-name $State.Server --name $Name
         Write-Host "  reset $Name"
     }
     else {
-        $null = Invoke-Az postgres flexible-server parameter set @(Get-ServerArgs $State) --name $Name --value $Value
+        $null = Invoke-Az postgres flexible-server parameter set --resource-group $State.ResourceGroup --server-name $State.Server --name $Name --value $Value
         Write-Host "  set $Name = '$Value'"
     }
 }
@@ -207,7 +206,7 @@ function Set-Profile([hashtable] $State, [string] $ProfileName) {
         catch { Write-Warning "Azure refused $name, the run goes on without it: $($_.Exception.Message)" }
     }
 
-    $pending = @(Invoke-Az postgres flexible-server parameter list @(Get-ServerArgs $State) --query '[?isConfigPendingRestart].name')
+    $pending = @(Invoke-Az postgres flexible-server parameter list --resource-group $State.ResourceGroup --server-name $State.Server --query '[?isConfigPendingRestart].name')
     if ($pending.Count -gt 0) {
         Write-Host "restarting the server (pending: $($pending -join ', '))"
         $null = Invoke-Az postgres flexible-server restart --resource-group $State.ResourceGroup --name $State.Server
