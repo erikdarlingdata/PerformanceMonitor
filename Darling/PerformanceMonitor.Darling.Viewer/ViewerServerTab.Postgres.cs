@@ -1083,12 +1083,12 @@ public partial class ViewerServerTab
         var view = rowsTask.Result;
         var rows = view.SamplerRows;
         readFanOut.Release();
+        UpdateTruncationBanner(PgWaitSamplingDataStartBanner, await DataStartOrNullAsync(dataStartTask, "PostgreSQL Wait Sampling"), startUtc);
         if (view.FromInsights)
         {
             ClientStep(timer, "PostgreSQL wait sampling grid build", () => PgWaitInsightsGrid.ItemsSource = view.InsightsRows);
             PgWaitSamplingGrid.ItemsSource = null;
             ShowWaitSamplingSource(fromInsights: true);
-            UpdateTruncationBanner(PgWaitSamplingDataStartBanner, await DataStartOrNullAsync(dataStartTask, "PostgreSQL Wait Sampling"), startUtc);
             ShowNote(PgWaitSamplingNote, new PanelNoteText(PgDisplay.WaitInsightsSummary(view.InsightsRows.Count, view.InsightsTotalSessionSeconds), null));
             return;
         }
@@ -1103,7 +1103,6 @@ public partial class ViewerServerTab
         var waitMinutes = await Timed(timer, "collector schedule read", EffectiveCollectorMinutesAsync("pg_wait_sampling", 5));
 
         ClientStep(timer, "PostgreSQL wait sampling grid build", () => PgWaitSamplingGrid.ItemsSource = PgDisplay.WaitSamplingRows(rows));
-        UpdateTruncationBanner(PgWaitSamplingDataStartBanner, await DataStartOrNullAsync(dataStartTask, "PostgreSQL Wait Sampling"), startUtc);
 
         var reset = rows.Any(r => r.CounterReset);
 
