@@ -240,6 +240,18 @@ public static class PgTargetFactKeys
     /// <c>DatabaseName</c> its database, <c>Ranked</c> the largest three, <c>Metadata</c> how many are not ready and how many are ready but invalid, and their bytes. Never
     /// emitted when no index is invalid in two samples.</summary>
     public const string InvalidIndex = "PG_INVALID_INDEX";
+    /// <summary>#12137: an index the stored <c>pg_index_gaps</c> capture marks <c>droppable</c> because another index on the table does its job (a duplicate, or a btree whose key
+    /// columns lead a wider one). An index that backs a constraint or is the replica identity is never counted. A measured finding on the config source like
+    /// <see cref="InvalidIndex"/> (no CONFIG_PG_ prefix, so <c>audit_config</c> lists no setting row), scored by <see cref="PgTargetScorer.DuplicateIndexSeverity"/> on the redundant
+    /// index's size and its table's stored write rate, lower when the index has scans. Value = how many indexes are droppable, <c>ObjectName</c> = the highest scoring as
+    /// <c>schema.index ON table COVERED BY covering_index</c>, <c>DatabaseName</c> its database, <c>Ranked</c> the top three, <c>Metadata</c> the subject's sizes, scan counts and write rate.
+    /// Never emitted when the newest capture lists no droppable index.</summary>
+    public const string DuplicateIndex = "PG_DUPLICATE_INDEX";
+    /// <summary>#12137: a foreign key whose columns no valid btree or hash index leads on the referencing table, so each delete or key update on the parent scans the child. Scored by
+    /// <see cref="PgTargetScorer.FkWithoutIndexSeverity"/> on the referencing table's size, raised by the parent's stored updates and deletes and by lock waits on the referencing table.
+    /// A measured finding on the config source like <see cref="InvalidIndex"/>. Value = how many foreign keys have no index, <c>ObjectName</c> = the highest scoring as
+    /// <c>schema.table (columns) -&gt; schema.parent</c>, <c>DatabaseName</c> its database, <c>Ranked</c> the top three. Never emitted when the newest capture lists none.</summary>
+    public const string FkWithoutIndex = "PG_FK_WITHOUT_INDEX";
 
     /// <summary>#12097: the WAL directory (<c>pg_wal</c>) is at least <see cref="PgTargetAdvice.WalGrowthMinBytes"/> bigger at the newest
     /// <c>pg_disk_usage</c> snapshot of the last day than at the oldest one, and at least half again its starting size. A measured trend and not a
@@ -257,6 +269,20 @@ public static class PgTargetFactKeys
     /// <summary>#12134: the newest <c>pg_replication_slot_stats</c> sample holds at least <see cref="PgTargetScorer.CapacityHeadroomWarning"/> of <c>max_replication_slots</c>
     /// slots. Same shape as <see cref="WalSenderHeadroom"/>: Value = slots / <c>max_replication_slots</c>, a measured finding with no CONFIG_PG_ prefix.</summary>
     public const string ReplicationSlotHeadroom = "PG_REPLICATION_SLOT_HEADROOM";
+    /// <summary>#12134: the newest <c>pg_database_stats</c> capture holds at least <see cref="PgTargetScorer.CapacityHeadroomWarning"/> of the shared lock table:
+    /// non-fast-path <c>pg_locks</c> rows over <c>max_locks_per_transaction</c> x (MaxBackends + <c>max_prepared_transactions</c>), where MaxBackends is <c>max_connections</c> plus the autovacuum workers, the special worker processes, <c>max_worker_processes</c> and <c>max_wal_senders</c> (<c>PgCapacityHeadroomFinding.LockTableLimit</c>). When one of those terms is not in the settings snapshot the limit falls back to <c>max_locks_per_transaction</c> x (<c>max_connections</c> + <c>max_prepared_transactions</c>), the size the documentation gives, and is flagged as a lower bound.
+    /// Past it a statement fails with "out of shared memory". Same shape as <see cref="WalSenderHeadroom"/>: Value = used / limit, <c>Metadata</c> carries <c>used</c>, <c>limit</c>
+    /// and the value of <c>max_locks_per_transaction</c>. Never emitted when the count could not be made (NULL), a setting is missing, or the capture is older than the freshness bound.</summary>
+    public const string LockTableHeadroom = "PG_LOCK_TABLE_HEADROOM";
+    /// <summary>#12134: the newest capture holds at least the warning share of <c>max_worker_processes</c> in background worker rows of <c>pg_stat_activity</c> (parallel workers,
+    /// logical replication workers and extension workers). Past it "could not register background process" is raised. Same shape as <see cref="WalSenderHeadroom"/>.</summary>
+    public const string BackgroundWorkerHeadroom = "PG_BACKGROUND_WORKER_HEADROOM";
+    /// <summary>#12134: the newest capture holds at least the warning share of <c>max_prepared_transactions</c> in <c>pg_prepared_xacts</c> rows. Past it PREPARE TRANSACTION fails with
+    /// "maximum number of prepared transactions reached". Same shape as <see cref="WalSenderHeadroom"/>.</summary>
+    public const string PreparedTransactionHeadroom = "PG_PREPARED_TRANSACTION_HEADROOM";
+    /// <summary>#12134: the oldest prepared transaction of the newest capture is older than <see cref="PgTargetScorer.PreparedTransactionAgeWarningSeconds"/>. A prepared transaction
+    /// survives a restart, pins the xmin horizon and keeps its locks until a COMMIT PREPARED or ROLLBACK PREPARED. Value = its age in seconds, <c>Metadata</c> carries the count.</summary>
+    public const string PreparedTransactionAge = "PG_PREPARED_TRANSACTION_AGE";
     /// <summary>Context facts (value-bearing, base 0) lane 3's saturation fact reads at SCORE time.</summary>
     public const string ConfigMaxConnections = "CONFIG_PG_MAX_CONNECTIONS";
     public const string ConfigSuperuserReserved = "CONFIG_PG_SUPERUSER_RESERVED";
@@ -276,6 +302,11 @@ public static class PgTargetFactKeys
     /// <summary>#12136: a backend ran its own <c>fsync</c> because the checkpointer's request queue overflowed (<c>pg_stat_bgwriter.buffers_backend_fsync</c>, PostgreSQL
     /// before 17). Value = the fsyncs counted over the window. Any rise grades at 1.0. Never emitted on 17+ (the column is gone) or when the counter did not rise.</summary>
     public const string BackendFsync = "PG_BACKEND_FSYNC";
+    /// <summary>#12136: an SLRU cache (<c>pg_stat_slru</c>, PostgreSQL 13+) is missing: the share of its block accesses that had to read from disk over the window, for
+    /// Subtrans, MultiXact member and offset, Xact and CommitTs. Value = the worst read share in percent among the caches that met the block floor. <c>Metadata</c>
+    /// carries each watched cache's share, blocks and reads (<c>subtrans_read_pct</c> and its siblings, the worst is the one whose share equals the value), and the 17+ buffer settings from the
+    /// config snapshot. Never emitted on a server with no <c>pg_slru_stats</c> rows (below 13, or nothing collected yet), for a cache under the floor, or across a reset.</summary>
+    public const string SlruMiss = "PG_SLRU_MISS";
     /// <summary>The one <c>pg_database_stats</c> read (lane 2's <c>Database.cs</c>) emits these four.</summary>
     public const string Tps = "PG_TPS";
     public const string HitRatio = "PG_HIT_RATIO";
@@ -292,6 +323,13 @@ public static class PgTargetFactKeys
     /// when it names one. Needs a log that carries the SQLSTATE (csvlog, jsonlog, <c>%e</c>, verbose), otherwise nothing is classified and the fact never fires.
     /// Scores <see cref="PgTargetScorer.CorruptionLogEventsBand"/>, the CRITICAL band.</summary>
     public const string CorruptionLogEvents = "PG_CORRUPTION_LOG_EVENTS";
+    /// <summary>#12134: parallel workers that queries were planned to launch and did not get, from the PostgreSQL 18 <c>pg_stat_database</c> counters
+    /// <c>parallel_workers_to_launch</c> and <c>parallel_workers_launched</c>. Value = the window's unlaunched share (planned minus launched, over planned), a ratio
+    /// from 0 to 1. <c>Metadata</c> carries the planned, launched and unlaunched counts, the intervals taken, the reset intervals left out, the window in hours and,
+    /// when a config snapshot exists, the current <c>max_parallel_workers</c>, <c>max_worker_processes</c> and <c>max_parallel_workers_per_gather</c>. A reset or a
+    /// falling counter drops that interval. Never emitted below PostgreSQL 18, with no filled pair of samples, or when every planned worker launched. Scores
+    /// <see cref="PgTargetScorer.ParallelWorkerStarvationShare"/> and <see cref="PgTargetScorer.ParallelWorkerStarvationMinimumUnlaunched"/>, both unmeasured.</summary>
+    public const string ParallelWorkerStarvation = "PG_PARALLEL_WORKER_STARVATION";
     /// <summary>#12187: the exhaustion errors the server logged, one fact per class from the <c>error</c> family of <c>pg_log_events</c>, counted once each over the
     /// window. Value = the events, <c>Metadata["first_seen_age_s"]</c> and <c>["last_seen_age_s"]</c> how long before the window's end the first and newest
     /// were written. Matched on the stored SQLSTATE (<c>text_matched</c> = 0 for every event), or, on an event with no SQLSTATE stored, on its English
@@ -322,6 +360,13 @@ public static class PgTargetFactKeys
     public const string HostDiskLow = "PG_HOST_DISK_LOW";
 
     /// <summary>
+    /// Days left on the TLS certificate a target last presented to the collector, from <c>config.pg_server_certificate</c> (#12189): negative once
+    /// it is past <c>NotAfter</c>. Source <c>pg_kernel</c> (shown as "PostgreSQL host"). Emitted whenever a certificate was captured. A server
+    /// reached without TLS has none and gets no fact. A server with a verifying SSL Mode is probed once a day.
+    /// </summary>
+    public const string TlsCertificateExpiry = "PG_TLS_CERT_EXPIRY";
+
+    /// <summary>
     /// Free space on a mount of a self-hosted target's host other than the one that holds the data directory (#12186), read from the <c>disks</c> of the newest
     /// <c>pg_host_stats</c> row. One fact: Value is the free bytes of the tightest real file system mount, <c>ObjectName</c> names it and the tablespaces that live on it,
     /// and <see cref="Fact.Ranked"/> carries the tightest low mounts. A pg_wal or tablespace volume is the usual cause, and a full pg_wal volume ends in a PANIC.
@@ -348,6 +393,13 @@ public static class PgTargetFactKeys
     /// analyzed. Source <c>pg_vacuum</c> (the same <c>pg_autovacuum_stats</c> read), no co-fire edges.
     /// </summary>
     public const string StaleStatistics = "PG_STALE_STATISTICS";
+    /// <summary>
+    /// A partitioned parent table whose own planner statistics are stale (#12135): autovacuum never analyzes a
+    /// partitioned parent, so its statistics stay at the last manual ANALYZE. Either the parent has never been analyzed
+    /// while its partitions hold rows, or its partitions' live rows have moved more than the analyze line away from the
+    /// estimate its last ANALYZE left, in consecutive hourly samples. Source <c>pg_vacuum</c>, no co-fire edges.
+    /// </summary>
+    public const string StalePartitionedStatistics = "PG_STALE_PARTITIONED_STATISTICS";
     public const string ConfigAutovacuumOff = "CONFIG_PG_AUTOVACUUM_OFF";
     /// <summary>Evidence-gated on <see cref="AutovacuumBacklog"/> (D5); NOT an advisory root.</summary>
     public const string ConfigMaintWorkMem = "CONFIG_PG_MAINT_WORK_MEM";

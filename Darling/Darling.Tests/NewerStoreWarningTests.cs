@@ -69,11 +69,16 @@ public sealed class NewerStoreWarningTests
     public void A_store_holding_an_unknown_id_below_its_highest_known_one_gets_one_warning_naming_it()
     {
         var logger = new CapturingTestLogger();
-        var unknownBelowTop = Enumerable.Range(PgMigrations.DenseLadderTop + 1, BuildTop - PgMigrations.DenseLadderTop).First(v => PgMigrations.Scripts.All(m => m.Version != v));
-        Assert.DoesNotContain(unknownBelowTop, PgMigrations.Scripts.Select(m => m.Version));
-        var store = PgMigrations.Scripts.Select(m => m.Version).Append(unknownBelowTop).ToList();
+        /* The shipped ladder has no gap above the dense top (every id up to the build's top is a rung), so the build this store is read against is the shipped
+           ladder with one rung left out: an id the store holds that this "build" does not know, below the highest id it does. #12055's V384 filled the last gap. */
+        var unknownBelowTop = BuildTop - 1;
+        Assert.True(unknownBelowTop > PgMigrations.DenseLadderTop, "the id left out must sit above the dense top, where a gap can exist");
+        var build = PgMigrations.Scripts.Where(m => m.Version != unknownBelowTop).ToList();
+        Assert.DoesNotContain(unknownBelowTop, build.Select(m => m.Version));
+        Assert.Contains(build, m => m.Version > unknownBelowTop);
+        var store = PgMigrations.Scripts.Select(m => m.Version).Append(unknownBelowTop).Distinct().ToList();
 
-        Assert.True(PgMigrations.WarnIfStoreNewerThanBuild(logger, store, PgMigrations.Scripts));
+        Assert.True(PgMigrations.WarnIfStoreNewerThanBuild(logger, store, build));
 
         Assert.Equal(1, logger.CountAtLevel(LogLevel.Warning));
         Assert.Contains($"so V{unknownBelowTop} is unknown to it.", logger.Lines[0], StringComparison.Ordinal);

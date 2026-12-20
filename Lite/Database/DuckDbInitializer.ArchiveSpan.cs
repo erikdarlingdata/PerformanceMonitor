@@ -71,6 +71,9 @@ public partial class DuckDbInitializer
         }
     }
 
+    /// <summary>The cache key of the span of <paramref name="table"/>'s <paramref name="timeColumn"/> (#12229: the warm asks the cache for it by the same key).</summary>
+    internal static string SpanKey(string table, string timeColumn) => $"span:{table}.{timeColumn}";
+
     private async Task<ArchiveSpan?> ReadArchiveSpanAsync(
         string table, string timeColumn,
         ArchiveReadLimiter? limiter, Func<ReadPhaseTimer?, CancellationToken, Task<LockedConnection>>? open, CancellationToken cancellationToken)
@@ -83,7 +86,7 @@ public partial class DuckDbInitializer
         try
         {
             var generation = ArchiveViewGeneration;
-            var span = await ArchiveSpans.GetOrReadAsync($"span:{table}.{timeColumn}", generation, async () =>
+            var span = await ArchiveSpans.GetOrReadAsync(SpanKey(table, timeColumn), generation, async () =>
             {
                 var globs = ArchiveParquetGlobs(table);
                 if (globs.Count == 0)
@@ -124,6 +127,68 @@ public partial class DuckDbInitializer
             AppLogger.Warn("ArchiveSpan", $"Could not read the span of the {table} archive ({ex.GetType().Name}: {ex.Message}); reading the archive view instead");
             return null;
         }
+    }
+
+    /// <summary>
+    /// #12229: the (table, time column) pairs the analysis fact passes plan an archive read for, in the order the passes ask. They are the
+    /// first two arguments of each <c>PlanArchiveReadAsync</c> in <c>Analysis/DuckDbFactCollector*.cs</c> (Waits, Activity, Storage, QueryPerf,
+    /// Config and Resources), each written there as its own literal, so a pair added to a collector is added here too. A span is cached per
+    /// table and column, so a column that differs from a collector's is a different cache entry and warms nothing.
+    /// </summary>
+    internal static readonly IReadOnlyList<(string Table, string Column)> FactPassArchiveSpans =
+    [
+        ("wait_stats", "collection_time"),
+        ("dmv_blocking_snapshots", "collection_time"),
+        ("running_jobs", "collection_time"),
+        ("session_stats", "collection_time"),
+        ("file_io_stats", "collection_time"),
+        ("tempdb_stats", "collection_time"),
+        ("database_size_stats", "collection_time"),
+        ("query_stats", "collection_time"),
+        ("query_store_stats", "last_execution_time"),
+        ("procedure_stats", "collection_time"),
+        ("trace_flags", "capture_time"),
+        ("memory_stats", "collection_time"),
+        ("cpu_scheduler_stats", "collection_time"),
+        ("memory_grant_stats", "collection_time"),
+        ("memory_clerks", "collection_time"),
+        ("cpu_utilization_stats", "collection_time"),
+        ("perfmon_stats", "collection_time"),
+        ("plan_cache_stats", "collection_time"),
+        ("memory_pressure_events", "collection_time"),
+    ];
+
+    /// <summary>
+    /// #12229: reads the archive span of each pair of <paramref name="pairs"/> in turn, so the first analysis read after a start (or after an
+    /// archive pass, which makes every span cold) finds them cached. Each is one <see cref="GetArchiveSpanAsync"/>: one slot of the shared
+    /// archive limiter and one read lock for that table alone, none for a table with no archive file. Yields between pairs. A read that
+    /// fails is logged by <see cref="GetArchiveSpanAsync"/> and the next pair is read. A cancellation ends the call quietly. Call it with no
+    /// store lock held. Returns how many spans it read: a pair whose span the cache held for the current generation is not counted.
+    /// </summary>
+    internal async Task<int> WarmArchiveSpansAsync(IEnumerable<(string Table, string Column)> pairs, CancellationToken cancellationToken)
+    {
+        var read = 0;
+        try
+        {
+            foreach (var (table, column) in pairs)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                var cold = !ArchiveViewDedups(table) && !ArchiveSpans.IsCurrent(SpanKey(table, column), ArchiveViewGeneration);
+                await GetArchiveSpanAsync(table, column, cancellationToken);
+                if (cold)
+                {
+                    read++;
+                }
+
+                await Task.Yield();
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            /* A stop or a fired token: the read that needs a span reads it. */
+        }
+
+        return read;
     }
 
     /// <summary>

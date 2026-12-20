@@ -4362,8 +4362,22 @@ END $$;";
         new Migration(PgWraparoundTablesTable.Version, "pg-wraparound-tables", PgWraparoundTablesTable.MigrationSql),
         /* V379 (#12132): collect.pg_autovacuum_workers, a new empty plain table with its (server, time) index. Nothing is scanned and no existing table is altered. An older build never reads or writes it, so a rollback reads nothing differently. */
         new Migration(PgAutovacuumWorkersTable.Version, "pg-autovacuum-workers", PgAutovacuumWorkersTable.MigrationSql),
+        /* V380 (#12137): collect.pg_index_gaps, a new empty plain table with its (server, time) index. Nothing is scanned and no existing table is altered. An older build never reads or writes it, so a rollback reads nothing differently. */
+        new Migration(PgIndexGapsTable.Version, "pg-index-gaps", PgIndexGapsTable.MigrationSql),
+        /* V381 (#12135): three nullable columns on collect.pg_autovacuum_stats for partitioned parent rows (is_partitioned_parent, parent_reltuples, partition_live_tuples), no default and no backfill, a catalog change only. An older build never names them and reads a parent row as an ordinary table with no pending work. */
+        new Migration(PgAutovacuumPartitionedParent.Version, "pg-autovacuum-partitioned-parent", PgAutovacuumPartitionedParent.MigrationSql),
+        /* V382 (#12134): four nullable gauge columns, no default and no backfill, on collect.pg_database_stats (lock table entries, background worker slots, prepared transactions and the age of the oldest). No new table. V376 to V381 belong to open pull requests and this number renumbers when they merge. An older build never names the columns and its COPY lists the older ones, so a rollback reads nothing differently. */
+        new Migration(PgCapacityGaugeColumns.Version, "pg-capacity-gauge-columns", PgCapacityGaugeColumns.MigrationSql),
+        /* V383 (#12136): collect.pg_slru_stats, a new empty plain table with its (server, time) index. Nothing is scanned and no existing table is altered. An older build never reads or writes it, so a rollback reads nothing differently. */
+        new Migration(PgSlruStatsTable.Version, "pg-slru-stats", PgSlruStatsTable.MigrationSql),
+        /* V384 (#12055): collect.pg_wait_insights, a new empty plain table with its (server, time) index. Nothing is scanned and no existing table is altered. An older build never reads or writes it, so a rollback reads nothing differently. V376 to V383 are open pull requests, so this renumbers when they merge. */
+        new Migration(PgWaitInsightsTable.Version, "pg-wait-insights", PgWaitInsightsTable.MigrationSql),
         /* V385 (#12180): collect.darling_store_versions(), the applied rung ids for the Viewer's connect gate. The first rung of the order-free ladder: ids above V375 are unique, ascend in this list and may leave gaps (V377 to V384 belong to open rung PRs). Nothing is scanned and no table is altered. */
         new Migration(PgStoreVersionsFunction.Version, "store-versions-function", PgStoreVersionsFunction.MigrationSql),
+        /* V386 (#12134): collect.pg_database_stats.parallel_workers_to_launch and parallel_workers_launched, two nullable bigint columns with no default and no backfill, a catalog change only. V386 is a reserved number (Erik 12-19 reservation rule). An older build never names the columns, so a rollback reads nothing differently. */
+        new Migration(PgParallelWorkerCounters.Version, "pg-parallel-worker-counters", PgParallelWorkerCounters.MigrationSql),
+        /* V387 (#12189): config.pg_server_certificate, a new empty table with one row per server. Nothing is scanned and no existing table is altered. An older build never reads or writes it, so a rollback reads nothing differently. */
+        new Migration(PgServerCertificateTable.Version, "pg-server-certificate", PgServerCertificateTable.MigrationSql),
     };
 
     /// <summary>
@@ -8960,7 +8974,10 @@ CREATE TABLE IF NOT EXISTS collect.pg_autovacuum_stats (
     vacuum_count bigint,
     autovacuum_count bigint,
     analyze_count bigint,
-    autoanalyze_count bigint
+    autoanalyze_count bigint,
+    is_partitioned_parent boolean,
+    parent_reltuples bigint,
+    partition_live_tuples bigint
 );
 
 CREATE INDEX IF NOT EXISTS idx_pg_autovacuum_stats_time
@@ -9221,7 +9238,13 @@ CREATE TABLE IF NOT EXISTS collect.pg_database_stats (
     sessions bigint,
     sessions_abandoned bigint,
     sessions_fatal bigint,
-    sessions_killed bigint
+    sessions_killed bigint,
+    lock_table_entries integer,
+    background_worker_count integer,
+    prepared_xact_count integer,
+    oldest_prepared_xact_seconds bigint,
+    parallel_workers_to_launch bigint,
+    parallel_workers_launched bigint
 );
 
 CREATE INDEX IF NOT EXISTS idx_pg_database_stats_time

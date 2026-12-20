@@ -305,6 +305,7 @@ public class RollupSqlTests
     [InlineData("pg_database_stats_hourly", "session_time_delta_in_hour")]
     [InlineData("pg_database_stats_hourly", "sessions_killed_delta_in_hour")]
     [InlineData("pg_database_stats_hourly", "checksum_failures_delta_in_hour")]
+    [InlineData("pg_database_stats_hourly", "parallel_workers_launched_delta_in_hour")]
     [InlineData("pg_wait_stats_hourly", "wait_type_id")]
     [InlineData("pg_wait_stats_hourly", "wait_event_id")]
     [InlineData("pg_cpu_utilization_hourly", "sample_time")]

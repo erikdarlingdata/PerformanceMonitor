@@ -279,10 +279,17 @@ public sealed partial class ViewerDataService
         int serverId, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken = default) =>
         DarlingPgWraparoundReader.GetPgWraparoundAsync(_dataSource, serverId, startUtc, endUtc, includeCleared: true, cancellationToken: cancellationToken);
 
-    /// <summary>Vacuum tab, panel 5 (#12133): the relations that hold each database's freeze floor, from the newest capture in the window, the same read <c>get_pg_wraparound_tables</c> serves.</summary>
-    public Task<List<DarlingPgWraparoundTablesReader.PgWraparoundTableRow>> GetPgWraparoundTablesAsync(
-        int serverId, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken = default) =>
-        DarlingPgWraparoundTablesReader.ReadAsync(_dataSource, serverId, startUtc, endUtc, null, cancellationToken);
+    /// <summary>Vacuum tab, panel 5 (#12133): the 20 oldest relations across all databases (the ones that hold the freeze floors), from the newest capture in the window, the same read <c>get_pg_wraparound_tables</c> serves.</summary>
+    public async Task<List<DarlingPgWraparoundTablesReader.PgWraparoundTableRow>> GetPgWraparoundTablesAsync(
+        int serverId, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken = default)
+    {
+        /* #12219: the read lists every relation of the capture, which can be every table of every database. The MCP tool lists its default 20, oldest first, and so does this grid. */
+        var rows = await DarlingPgWraparoundTablesReader.ReadAsync(_dataSource, serverId, startUtc, endUtc, null, cancellationToken);
+        return rows.Take(PgWraparoundTablesListed).ToList();
+    }
+
+    /// <summary>The relations the Freeze floor tables grid lists: the MCP tool's default, <c>get_pg_wraparound_tables</c> limit 20.</summary>
+    internal const int PgWraparoundTablesListed = 20;
 
     /// <summary>Waits tab — Aurora's cumulative wait counters, differenced over the window.</summary>
     public Task<List<DarlingPgWaitReader.PgWaitRow>> GetPgWaitStatsAsync(
@@ -710,6 +717,12 @@ LIMIT 1";
     public Task<List<DarlingPgCronJobReader.PgCronJobRow>> GetPgCronJobsAsync(
         int serverId, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken = default) =>
         DarlingPgCronJobReader.ReadJobsAsync(_dataSource, serverId, startUtc, endUtc, cancellationToken);
+
+    /// <summary>The findings of the newest stored <c>pg_index_gaps</c> capture in the window (#12137): duplicate and overlapping indexes with their scan counts, and foreign keys with no supporting index. The same read <c>get_pg_index_gaps</c> serves.</summary>
+    public Task<List<DarlingPgIndexGapsReader.PgIndexGapRow>> GetPgIndexGapsAsync(
+        int serverId, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken = default) =>
+        DarlingPgIndexGapsReader.ReadAsync(_dataSource, serverId, startUtc, endUtc, null, null, cancellationToken);
+
     /// <summary>The newest stored state of each logical replication subscription in the window, with its apply and sync errors across it (#12101), the same read <c>get_pg_subscriptions</c> serves.</summary>
     public Task<List<DarlingPgSubscriptionReader.PgSubscriptionRow>> GetPgSubscriptionsAsync(
         int serverId, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken = default) =>

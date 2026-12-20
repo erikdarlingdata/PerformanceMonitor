@@ -108,13 +108,17 @@ public static class CollectorCatalog
         PgColumnStatsCollector.Instance,
         PgReplicationStatsCollector.Instance,
         PgStandbyStatsCollector.Instance,
+        PgSlruStatsCollector.Instance,
         PgBufferUsageCollector.Instance,
         PgIndexBloatCollector.Instance,
         PgSequenceCapacityCollector.Instance,
+        PgIndexGapsCollector.Instance,
         PgSubscriptionStatsCollector.Instance,
         /* #12133: the relations that hold each database's wraparound floor, a plain hourly per-database read of pg_class. */
         PgWraparoundTablesCollector.Instance,
         PgCpuUtilizationCollector.Instance,
+        /* #12055: Performance Insights load by statement and wait event for an Aurora target, a plain table with no SQL route. */
+        PgWaitInsightsCollector.Instance,
         /* #3691 (V136): the per-database size series — a plain hourly read of the shared catalog. Its table
            is generated from PayloadColumns like every other, and V136 is pinned to be identical to that
            generation. (V136's other series, host memory, is six columns on pg_cpu_utilization's row rather

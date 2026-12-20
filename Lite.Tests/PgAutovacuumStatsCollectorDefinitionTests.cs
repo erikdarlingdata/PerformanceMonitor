@@ -169,7 +169,11 @@ public class PgAutovacuumStatsCollectorDefinitionTests
         Assert.DoesNotContain("n_ins_since_vacuum", pg12, StringComparison.Ordinal);
         Assert.DoesNotContain("autovacuum_vacuum_insert_threshold", pg12, StringComparison.Ordinal);
 
-        Assert.Equal(pg17.Split(" AS ").Length, pg12.Split(" AS ").Length);
+        /* #12135: PG14 adds the partitioned parent half, so the shape is compared on the majors that differ only by the insert path. */
+        var pg13 = PgAutovacuumStatsCollector.Instance.BuildQuery(MakeContext(13)).Text;
+        Assert.Equal(pg13.Split(" AS ").Length, pg12.Split(" AS ").Length);
+        Assert.Contains("pg_partition_tree", pg17, StringComparison.Ordinal);
+        Assert.DoesNotContain("pg_partition_tree", pg13, StringComparison.Ordinal);
     }
 
     /// <summary>
@@ -226,7 +230,8 @@ public class PgAutovacuumStatsCollectorDefinitionTests
     {
         var columns = PgAutovacuumStatsCollector.Instance.PayloadColumns;
 
-        Assert.Equal(20, columns.Count);
+        Assert.Equal(23, columns.Count);
+        Assert.Equal("is_partitioned_parent", columns[20].Name);   // #12135, V381
         Assert.Equal("database_name", columns[0].Name);
         Assert.Equal("dead_tuples", columns[4].Name);
         Assert.Equal("vacuum_threshold", columns[7].Name);
@@ -270,6 +275,7 @@ public class PgAutovacuumStatsCollectorDefinitionTests
                 200_050L, -1L, 100_025L, false, 8_589_934_592L,
                 DBNull.Value, new DateTime(2026, 8, 11, 6, 0, 0, DateTimeKind.Unspecified),
                 DBNull.Value, DBNull.Value, 0L, 12L, 0L, 9L,
+                false, DBNull.Value, DBNull.Value,
             });
 
         var rows = await PgAutovacuumStatsCollector.Instance.ReadAsync(reader, MakeContext(), CancellationToken.None);

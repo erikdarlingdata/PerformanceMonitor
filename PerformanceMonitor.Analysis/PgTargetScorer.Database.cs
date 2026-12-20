@@ -86,6 +86,25 @@ public static partial class PgTargetScorer
     /// </summary>
     public const double ChecksumFailuresBand = 1.5;
 
+    /* unmeasured: chosen, not measured (#12134). A fifth of the workers queries asked for not starting is a pool that is regularly out of
+       workers rather than one that missed on a single busy moment, and 50 unlaunched workers keeps a quiet server that planned a
+       handful of workers (one missed worker in three planned is a 33 percent share of nothing) from reading as starved. Neither bar
+       was read from a fleet: calibrate them against pg_database_stats before the next release. */
+    public const double ParallelWorkerStarvationShare = 0.2;
+    public const double ParallelWorkerStarvationMinimumUnlaunched = 50;
+
+    /// <summary>
+    /// <c>PG_PARALLEL_WORKER_STARVATION</c> (#12134): graded 1.0 when the window's unlaunched share is at least
+    /// <see cref="ParallelWorkerStarvationShare"/> and at least <see cref="ParallelWorkerStarvationMinimumUnlaunched"/> workers went
+    /// unlaunched, 0 below either bar. <c>threshold_lineage = 0</c>: both bars are chosen, not measured.
+    /// </summary>
+    private static double ScoreParallelWorkerStarvation(Fact fact)
+    {
+        fact.Metadata["threshold_lineage"] = 0;
+        var unlaunched = fact.Metadata.GetValueOrDefault("workers_unlaunched");
+        return fact.Value >= ParallelWorkerStarvationShare && unlaunched >= ParallelWorkerStarvationMinimumUnlaunched ? 1.0 : 0.0;
+    }
+
     /// <summary>
     /// CRITICAL band for <c>PG_CORRUPTION_LOG_EVENTS</c> (#12130), the checksum counter's band: the server wrote a data_corrupted or
     /// index_corrupted error, and one is enough.
@@ -139,6 +158,7 @@ public static partial class PgTargetScorer
             return fact.Value > 0 ? ChecksumFailuresBand : 0.0;
         }
 
+        if (fact.Key == PgTargetFactKeys.ParallelWorkerStarvation) return ScoreParallelWorkerStarvation(fact);
         if (fact.Key is PgTargetFactKeys.PgLogDiskFull or PgTargetFactKeys.PgLogOutOfMemory
             or PgTargetFactKeys.PgLogTooManyConnections or PgTargetFactKeys.PgLogForkFailed)
         {

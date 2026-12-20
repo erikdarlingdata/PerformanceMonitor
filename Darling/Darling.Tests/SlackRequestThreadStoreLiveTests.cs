@@ -42,7 +42,7 @@ public sealed class SlackRequestThreadProbeTests
 
         /* Every sentinel present maps to the build's version; the sentinels above V254 off, the chat requests' message table is the newest one present. */
         var allTrue = Enumerable.Repeat((object)true, parameters.Length).ToArray();
-        Assert.Equal(StorageVersion.SchemaVersion, (int)map.Invoke(null, allTrue)!);
+        Assert.Equal(PgStoreVersionsFunction.Version, (int)map.Invoke(null, allTrue)!);
 
         var upToChat = (object[])allTrue.Clone();
         for (var i = chat + 1; i < upToChat.Length; i++)

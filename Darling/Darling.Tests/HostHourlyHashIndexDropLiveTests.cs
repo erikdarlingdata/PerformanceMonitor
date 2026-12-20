@@ -50,7 +50,7 @@ public sealed class HostHourlyHashIndexDropLiveTests
 
             Assert.False(await IndexExistsAsync(connection, HashIndex, ct), "the hash index is created at V287 and dropped at V322");
             Assert.True(await IndexExistsAsync(connection, UniqueIndex, ct));
-            Assert.Equal(StorageVersion.SchemaVersion, await ProbedVersionAsync(connection, ct));
+            Assert.Equal(PgStoreVersionsFunction.Version, await ProbedVersionAsync(connection, ct));
             Assert.Equal(StorageVersion.SchemaVersion, Convert.ToInt32(await ScalarAsync(connection, "SELECT max(version) FROM darling_schema_version", ct), System.Globalization.CultureInfo.InvariantCulture));
             bodySucceeded = true;
         }
@@ -97,7 +97,7 @@ public sealed class HostHourlyHashIndexDropLiveTests
             Assert.True(await IndexExistsAsync(connection, UniqueIndex, ct));
             Assert.Equal(before, await ScalarAsync(connection, RollupFingerprintSql, ct));
             Assert.Equal(4L, await ScalarAsync(connection, "SELECT count(*) FROM collect.query_stats_host_hourly", ct));
-            Assert.Equal(StorageVersion.SchemaVersion, await ProbedVersionAsync(connection, ct));
+            Assert.Equal(PgStoreVersionsFunction.Version, await ProbedVersionAsync(connection, ct));
 
             /* The rung runs again on a store that already lacks the index. */
             await ExecAsync(connection, "DELETE FROM darling_schema_version WHERE version >= " + HostHourlyHashIndexDrop.Version, ct);
@@ -173,7 +173,7 @@ public sealed class HostHourlyHashIndexDropLiveTests
             Assert.Equal(0, applied);
             Assert.False(await IndexExistsAsync(connection, HashIndex, ct), log.Joined);
             Assert.True(await IndexExistsAsync(connection, UniqueIndex, ct));
-            Assert.Equal(StorageVersion.SchemaVersion, await ProbedVersionAsync(connection, ct));
+            Assert.Equal(PgStoreVersionsFunction.Version, await ProbedVersionAsync(connection, ct));
             Assert.Equal(before, await ScalarAsync(connection, RollupFingerprintSql, ct));
             var named = LinesNaming(log);
             Assert.Single(named);
@@ -232,7 +232,7 @@ public sealed class HostHourlyHashIndexDropLiveTests
 
             await PgMigrations.MigrateAsync(connection, ct);
             Assert.False(await IndexExistsAsync(connection, HashIndex, ct));
-            Assert.Equal(StorageVersion.SchemaVersion, await ProbedVersionAsync(connection, ct));
+            Assert.Equal(PgStoreVersionsFunction.Version, await ProbedVersionAsync(connection, ct));
             bodySucceeded = true;
         }
         finally

@@ -18,6 +18,7 @@ using System.Threading.Tasks;
 using Microsoft.Extensions.Logging;
 using ModelContextProtocol.Server;
 using Npgsql;
+using PerformanceMonitor.Analysis;
 using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Common;
 using PerformanceMonitor.Darling.Storage;
@@ -765,6 +766,29 @@ public sealed class DarlingMcpPgServerStateTools
             var backendCountersRemoved = postgresMajor >= BuffersBackendRemovedInMajor;
             var walAbsentOnAurora = MonitoredEngineKind.IsAurora(engineKind);
 
+            /* #12136: the SLRU caches, from rows already stored. Three answers that are not interchangeable: below PostgreSQL 13 the view does not exist (not collected on this
+               major), a server with no rows in the window has had no sample yet, and a cache under the block floor is too quiet to judge, which is not the same as healthy. */
+            var slruNotCollected = postgresMajor > 0 && postgresMajor < PgSlruStatsCollector.FirstMajor;
+            var slruRows = slruNotCollected
+                ? new List<DarlingPgWriteStatsReader.PgSlruRow>()
+                : await DarlingPgWriteStatsReader.GetPgSlruAsync(postgres, resolved.ServerId, requestedStart, windowEnd, cancellationToken);
+            var slruStatus = slruNotCollected ? "not_collected" : !DarlingPgWriteStatsReader.HasDifferencedSample(slruRows) ? "no_sample_yet" : "ok";
+            var slruList = slruRows.Select(s => new
+            {
+                name = s.Name,
+                blocks_hit = s.BlksHit,
+                blocks_read = s.BlksRead,
+                read_pct = s.ReadPct is { } p ? Math.Round(p, 2) : (double?)null,
+                meets_block_floor = s.BlksHit + s.BlksRead >= PgTargetScorer.SlruMinimumBlocks,
+                blocks_zeroed = s.BlksZeroed,
+                blocks_written = s.BlksWritten,
+                flushes = s.Flushes,
+                old_segment_removals = s.Truncates,
+                samples = s.Samples,
+                counter_reset = s.ResetDuringWindow,
+            }).ToList();
+
+
             var payload = JsonSerializer.Serialize(new
             {
                 server = resolved.DisplayName,
@@ -817,6 +841,13 @@ public sealed class DarlingMcpPgServerStateTools
                       + "collected, while checkpoint_note says what the checkpoint figures mean."
                     : null,
                 counter_reset = row.ResetDuringWindow,
+                slru_status = slruStatus,
+                slru_note = slruNotCollected
+                    ? $"not_collected: pg_stat_slru exists from PostgreSQL 13 (this server runs {postgresMajor}), so no SLRU cache counters are collected here."
+                    : !DarlingPgWriteStatsReader.HasDifferencedSample(slruRows)
+                        ? "no_sample_yet: fewer than two pg_stat_slru samples are stored for this window. The collector runs every 5 minutes and the shares are differenced, so the list fills on the second sample."
+                        : "Per SLRU cache over the window: read_pct is blocks_read over hit plus read. A cache with meets_block_floor false saw too few block accesses to judge, which is not the same as healthy. High Subtrans means subtransaction overflow (SAVEPOINT, EXCEPTION blocks), high MultiXact means many sessions locking the same rows.",
+                slru = slruList,
                 /* #3955: a restart inside the window, found from consecutive rows' postmaster start times; it is
                    why checkpoints_requested, the checkpoint write and sync time and the checkpoint buffer counts are
                    null. postmaster_start_time is the window's last sample's. */
@@ -881,7 +912,7 @@ public sealed class DarlingMcpPgServerStateTools
 
     [ReadsLatestSnapshot(LatestSnapshotShape.Stamped)]
     [DarlingToolAccess(ToolAccess.Read)]
-    [McpServerTool(Name = "get_pg_server_config"), Description("Gets the PostgreSQL server's configuration from pg_settings: value, default, source, restart-or-reload need. LATEST IS A TIME: the newest stored snapshot, not a window or the live server; captured_at is when it was taken. Differing settings list FIRST, then file-pinned defaults; include_defaults adds the rest. pending_restart=true means the file and server disagree, with no other symptom. Bounded by limit (truncated says if more existed); non_default_count is the snapshot's, not the page's. database_overrides (present only if any exist) is what sessions actually run with. <<GUIDE>> Gets the PostgreSQL server's configuration from pg_settings - what each parameter is set to, whether it differs from the compiled-in default, where the value came from (configuration file, command line, ALTER SYSTEM, per-database or per-role), and whether changing it needs a restart or only a reload. Settings whose value differs from the default are listed FIRST, because a server has several hundred parameters and only the ones somebody changed are an answer. Next come settings written into a configuration file at exactly their default value (initdb does this for max_connections, for example): is_default is true for them and source says where they were set, so a setting somebody pinned on purpose stays visible without counting as a difference. default_value is shown in the same base as value, so the octal settings (log_file_mode, unix_socket_permissions, data_directory_mode) compare directly. Reports pending_restart loudly: that means postgresql.conf was edited and reloaded but the running server is still using the old value, so the file and the server disagree with no symptom until the next restart. Where pg_file_settings is read, true can also mean the file holds a value PostgreSQL rejected, which would stop the next start; the server log names the rejected setting. Session-scoped rows are excluded - pg_settings is a per-connection view and its client-source rows describe the monitoring connection, not the server. LATEST IS A TIME: this is the newest stored snapshot, not a window and not the live server - captured_at is the instant it was taken. The collector runs hourly, so a value here is 'as of' that stamp: a setting changed since (ALTER SYSTEM, a reload, a parameter-group edit) is not reflected until the next collection, and on a server whose collector has stalled the stamp is the only thing that says how stale the answer is. Compare captured_at against get_collection_log before trusting a value in an incident. THE PAGE IS BOUNDED BY limit: settings_returned is how many rows you got, truncated says the population you asked for (the non-default settings, or every setting when include_defaults is true) held more, and the rows are the chosen ones first. COUNTS ARE OF THE SNAPSHOT, NOT OF THE PAGE: non_default_count is how many settings in the whole snapshot differ from their default, computed in the same statement as the rows before the cap, so it is the same number at any limit; non_default_returned is how many of those are on this page, and the gap between the two is what the cap left out. PER-DATABASE AND PER-ROLE OVERRIDES ARE A SEPARATE SECTION: the settings list is the SERVER's configuration, and database_overrides - present only when the cluster has any - carries the values one database or one role was given with ALTER DATABASE/ROLE SET, which are what sessions there actually run with rather than the server-wide value beside them. A setting marked pending_restart is kept in the non-default view whatever its source, because it is the row that says the file and the server disagree. offset skips that many settings (a page start). The page is also held to the 32,768-byte response budget, whole settings only: budget_truncated = true says settings were left off the end for the budget (truncated is then true as well), budget_note says how many of how many fit, and next_offset is the offset that reads on. base_backup_seen, present when a pg_disk_usage snapshot is stored, says when a base backup was last seen: the newest .backup history file in pg_wal, a lower bound and information only (no finding, no score). none_seen is not \"no backup\" (WAL cleanup removes the file, standby or snapshot backups and pgBackRest, Barman or WAL-G leave none), precondition means the login cannot list pg_wal and the message names the grant, and not_collected_yet means the stored snapshot predates the read.")]
+    [McpServerTool(Name = "get_pg_server_config"), Description("Gets the PostgreSQL server's configuration from pg_settings: value, default, source, restart-or-reload need. LATEST IS A TIME: the newest stored snapshot, not a window or the live server; captured_at is when it was taken. Differing settings list FIRST, then file-pinned defaults; include_defaults adds the rest. pending_restart=true means the file and server disagree, with no other symptom. Bounded by limit (truncated says if more existed); non_default_count is the snapshot's, not the page's. database_overrides (present only if any exist) is what sessions actually run with. <<GUIDE>> Gets the PostgreSQL server's configuration from pg_settings - what each parameter is set to, whether it differs from the compiled-in default, where the value came from (configuration file, command line, ALTER SYSTEM, per-database or per-role), and whether changing it needs a restart or only a reload. Settings whose value differs from the default are listed FIRST, because a server has several hundred parameters and only the ones somebody changed are an answer. Next come settings written into a configuration file at exactly their default value (initdb does this for max_connections, for example): is_default is true for them and source says where they were set, so a setting somebody pinned on purpose stays visible without counting as a difference. default_value is shown in the same base as value, so the octal settings (log_file_mode, unix_socket_permissions, data_directory_mode) compare directly. Reports pending_restart loudly: that means postgresql.conf was edited and reloaded but the running server is still using the old value, so the file and the server disagree with no symptom until the next restart. Where pg_file_settings is read, true can also mean the file holds a value PostgreSQL rejected, which would stop the next start; the server log names the rejected setting. Session-scoped rows are excluded - pg_settings is a per-connection view and its client-source rows describe the monitoring connection, not the server. LATEST IS A TIME: this is the newest stored snapshot, not a window and not the live server - captured_at is the instant it was taken. The collector runs hourly, so a value here is 'as of' that stamp: a setting changed since (ALTER SYSTEM, a reload, a parameter-group edit) is not reflected until the next collection, and on a server whose collector has stalled the stamp is the only thing that says how stale the answer is. Compare captured_at against get_collection_log before trusting a value in an incident. THE PAGE IS BOUNDED BY limit: settings_returned is how many rows you got, truncated says the population you asked for (the non-default settings, or every setting when include_defaults is true) held more, and the rows are the chosen ones first. COUNTS ARE OF THE SNAPSHOT, NOT OF THE PAGE: non_default_count is how many settings in the whole snapshot differ from their default, computed in the same statement as the rows before the cap, so it is the same number at any limit; non_default_returned is how many of those are on this page, and the gap between the two is what the cap left out. PER-DATABASE AND PER-ROLE OVERRIDES ARE A SEPARATE SECTION: the settings list is the SERVER's configuration, and database_overrides - present only when the cluster has any - carries the values one database or one role was given with ALTER DATABASE/ROLE SET, which are what sessions there actually run with rather than the server-wide value beside them. A setting marked pending_restart is kept in the non-default view whatever its source, because it is the row that says the file and the server disagree. offset skips that many settings (a page start). The page is also held to the 32,768-byte response budget, whole settings only: budget_truncated = true says settings were left off the end for the budget (truncated is then true as well), budget_note says how many of how many fit, and next_offset is the offset that reads on. base_backup_seen, present when a pg_disk_usage snapshot is stored, says when a base backup was last seen: the newest .backup history file in pg_wal, a lower bound and information only (no finding, no score). none_seen is not \"no backup\" (WAL cleanup removes the file, standby or snapshot backups and pgBackRest, Barman or WAL-G leave none), precondition means the login cannot list pg_wal and the message names the grant, and not_collected_yet means the stored snapshot predates the read. tls_certificate is on every page: the certificate the server last presented to the collector (subject, issuer, not_before, not_after, days_left, thumbprint, seen_at), with expiry more_than_30_days, within_30_days, within_7_days, expired or not_yet_valid (the start date is ahead, so clients that verify it fail until then). Its status is ok, stale (seen more than two days ago), not_collected (the connection does not use TLS) or unavailable (not recorded yet). A server whose connection verifies the certificate (SSL Mode VerifyCA, VerifyFull, or a Root Certificate) is probed once a day with a separate TLS handshake that sends no credentials. A renewed certificate takes effect after pg_ctl reload or SELECT pg_reload_conf().")]
     public static Task<string> GetPgServerConfig(
         NpgsqlDataSource postgres,
         [Description("Server name or display name.")] string? server_name = null,
@@ -979,6 +1010,8 @@ public sealed class DarlingMcpPgServerStateTools
                settings as fit it, and the page's counts are those of the settings the answer lists. Its `truncated` is
                the page's: true when the snapshot held more settings than the answer lists, whether the limit or the
                budget ended it. */
+            var tlsCertificate = await PgTlsCertificateBlock.ReadAsync(postgres, resolved.ServerId, DateTime.UtcNow, cancellationToken);
+
             string Reply(int kept, bool truncated)
             {
                 var rows = pageRows.Take(kept).ToList();
@@ -1052,11 +1085,6 @@ public sealed class DarlingMcpPgServerStateTools
                    to tell which one a session actually gets — and every count above (settings_returned,
                    non_default_count, non_default_returned) is a count of the server-wide population, which is what
                    those names have always promised. The overrides sit beside them, not among them. */
-                if (overrides.Count == 0 && !fileSettingsUnreadable && baseBackup is null)
-                {
-                    return JsonSerializer.Serialize(configPage, McpHelpers.JsonOptions);
-                }
-
                 var node = JsonSerializer.SerializeToNode(configPage, McpHelpers.JsonOptions)?.AsObject()
                     ?? throw new InvalidOperationException("the server-config page did not serialize to a JSON object");
 
@@ -1088,6 +1116,8 @@ public sealed class DarlingMcpPgServerStateTools
                     node["pending_restart_caveat"] = PgFileSettingsCapability.UnreadableCaveat;
                 }
 
+                /* #12189: the TLS certificate the target last presented, attached on every page (status says when there is none and why). */
+                node["tls_certificate"] = JsonSerializer.SerializeToNode(tlsCertificate, McpHelpers.JsonOptions);
                 return node.ToJsonString(McpHelpers.JsonOptions);
             }
 

@@ -9,6 +9,7 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.Linq;
 using System.Text;
 using PerformanceMonitor.Common;
 
@@ -62,6 +63,7 @@ public static partial class PgTargetAdvice
             PgTargetFactKeys.ConfigMaxWalSize => ComposeMaxWalSize(factsByKey),
             PgTargetFactKeys.WalVolumeShift => ComposeWalVolumeShift(factsByKey),
             PgTargetFactKeys.WalBuffersFull => ComposeWalBuffersFull(factsByKey),
+            PgTargetFactKeys.SlruMiss => ComposeSlruMiss(factsByKey),
             PgTargetFactKeys.BackendFsync => ComposeBackendFsync(factsByKey),
             _ => null,
         };
@@ -645,5 +647,101 @@ public static partial class PgTargetAdvice
             : " Checkpoints were not yet forced this window: this is the leading edge, before the checkpointer or a slot consumer shows it.";
 
         return block with { Investigation = block.Investigation + against + pressure };
+    }
+
+    /// <summary>The watched SLRU caches, in the order the advice names them: the metadata prefix the fact collector writes, the name a DBA sees in
+    /// <c>pg_stat_slru</c>, the setting that sizes it on PostgreSQL 17+ and the cause the DBA can act on (#12136).</summary>
+    private static readonly (string Prefix, string Display, string Setting, string Cause)[] SlruCaches =
+    [
+        ("subtrans", "Subtrans", "subtransaction_buffers",
+            "Subtransaction overflow. A transaction that opens more than 64 subtransactions (a SAVEPOINT, or a PL/pgSQL block with an EXCEPTION clause, " +
+            "often emitted by an ORM or by a driver that savepoints every statement) overflows its backend's subtransaction cache. From then on every " +
+            "snapshot taken on the server has to read pg_subtrans, and the Subtrans cache is where those reads land."),
+        ("multixact_member", "MultiXactMember", "multixact_member_buffers",
+            "Many sessions locking the same rows. A multixact is created when more than one transaction holds a lock on one row, which SELECT ... FOR SHARE, " +
+            "FOR KEY SHARE and the foreign key checks that child-table inserts run against a parent row all do."),
+        ("multixact_offset", "MultiXactOffset", "multixact_offset_buffers",
+            "Many sessions locking the same rows. A multixact is created when more than one transaction holds a lock on one row, which SELECT ... FOR SHARE, " +
+            "FOR KEY SHARE and the foreign key checks that child-table inserts run against a parent row all do."),
+        ("xact", "Xact", "transaction_buffers",
+            "Commit-status lookups of old transactions. Tuples whose hint bits are not set yet (after a bulk load, or before autovacuum has reached the table) " +
+            "make readers consult pg_xact for each one."),
+        ("committs", "CommitTs", "commit_timestamp_buffers",
+            "Commit timestamp lookups. This cache is used only with track_commit_timestamp on, typically for logical replication conflict detection."),
+    ];
+
+    /// <summary>
+    /// <c>PG_SLRU_MISS</c> (#12136): an SLRU cache is reading from disk. The text names the cache over the line, its measured share and blocks over the window,
+    /// the cause a DBA can act on and, on PostgreSQL 17+, the buffer setting with its current value from the config snapshot (a line only when it differs from what
+    /// is already set). Before 17 the cache size is fixed at compile time, so the lever is the workload and the text says so. A reset or restart inside the window is
+    /// named as a floor.
+    /// </summary>
+    private static AdviceBlock ComposeSlruMiss(IReadOnlyDictionary<string, Fact> facts)
+    {
+        var fact = KnobFact(facts, PgTargetFactKeys.SlruMiss);
+        if (fact is null)
+        {
+            return new AdviceBlock(
+                Headline: "An SLRU cache is reading from disk",
+                Investigation:
+                    "pg_stat_slru shows a cache of transaction state (Subtrans, MultiXact, Xact) missing: a share of its accesses read from disk. The measured " +
+                    "share was not frozen into this finding. get_pg_write_stats over the same window lists each cache as slru, with its read share.",
+                Remediation: "Find the cause from the cache that is missing: Subtrans is subtransaction overflow (SAVEPOINT and EXCEPTION blocks), MultiXact is many sessions locking the same rows.");
+        }
+
+        var major = KnobMeta(fact, "pg_major") ?? 0;
+        var over = new List<(string Prefix, string Display, string Setting, string Cause, double Pct, double Blocks, double Reads)>();
+        foreach (var (prefix, display, setting, cause) in SlruCaches)
+        {
+            if (KnobMeta(fact, prefix + "_read_pct") is { } pct && pct >= PgTargetScorer.SlruMissPercentConcerning)
+                over.Add((prefix, display, setting, cause, pct, KnobMeta(fact, prefix + "_blocks") ?? 0, KnobMeta(fact, prefix + "_reads") ?? 0));
+        }
+        if (over.Count == 0) over.Add(("", "an SLRU cache", "", "", fact.Value, 0, 0));
+        var worst = over.OrderByDescending(o => o.Pct).First();
+
+        var sb = new StringBuilder(720);
+        foreach (var o in over.OrderByDescending(o => o.Pct))
+            sb.Append(o.Display).Append(" read ").Append(KnobNum(Math.Round(o.Pct, 1))).Append(" percent of its ").Append(KnobNum(o.Blocks)).Append(" block accesses from disk over the window (")
+              .Append(KnobNum(o.Reads)).Append(" reads). ");
+        if ((KnobMeta(fact, "reset_count") ?? 0) > 0)
+            sb.Append("A statistics reset fell inside the window. The intervals spanning one are left out, so these figures are a floor. ");
+        foreach (var o in over)
+            if (o.Cause.Length > 0 && (o.Prefix != "multixact_offset" || over.All(x => x.Prefix != "multixact_member")))
+                sb.Append(o.Cause).Append(' ');
+        if (facts.Any(kv => kv.Key.StartsWith(PgTargetFactKeys.WaitKeyPrefix, StringComparison.Ordinal) && kv.Value.BaseSeverity > 0
+                && (kv.Key.Contains("SUBTRANS", StringComparison.Ordinal) || kv.Key.Contains("MULTIXACT", StringComparison.Ordinal))))
+            sb.Append("The LWLock waits on the same cache fired in the wait samples, so sessions are paying for these misses in time. ");
+        else
+            sb.Append("get_pg_wait_stats shows whether sessions are waiting on the same cache. ");
+
+        var rem = new StringBuilder(640);
+        if (over.Any(o => o.Prefix == "subtrans"))
+            rem.Append("For Subtrans, find the transactions that overflowed: on PostgreSQL 16 and later, SELECT s.pid, x.subxact_count, x.subxact_overflowed FROM pg_stat_activity AS s " +
+                       "CROSS JOIN LATERAL pg_stat_get_backend_subxact(s.pid) AS x WHERE x.subxact_overflowed; then remove the SAVEPOINT or EXCEPTION block from the hot path " +
+                       "(a driver's per-statement autosave is the usual source), or keep each transaction under 64 subtransactions. ");
+        if (over.Any(o => o.Prefix.StartsWith("multixact", StringComparison.Ordinal)))
+            rem.Append("For MultiXact, find the rows many sessions lock together: replace FOR SHARE with FOR NO KEY UPDATE where the lock does not need to be shared, " +
+                       "and look at foreign keys whose parent row is hot, where each child insert takes a FOR KEY SHARE lock on it. ");
+        if (over.Any(o => o.Prefix == "xact"))
+            rem.Append("For Xact, VACUUM the tables being read so hint bits and freezing are set, which removes the pg_xact lookups. ");
+        if (major >= 17 && worst.Setting.Length > 0)
+        {
+            var current = KnobMeta(fact, worst.Prefix + "_buffers_setting");
+            var target = current is null || current.Value <= 0 ? 1024.0 : Math.Min(current.Value * 4, 131072.0);
+            if (current is not null && current.Value >= 131072.0)
+                rem.Append(worst.Setting).Append(" is already at its 131,072 block (1 GB) ceiling, so the lever is the workload above. ");
+            else
+                rem.Append("PostgreSQL 17 and later size this cache with ").Append(worst.Setting).Append(", ")
+                   .Append(current is null ? "whose current value is not in the config snapshot" : current.Value <= 0 ? "now 0, which sizes it automatically from shared_buffers" : "now " + KnobNum(current.Value) + " blocks of 8 kB")
+                   .Append(". A first step, not a computed size: ALTER SYSTEM SET ").Append(worst.Setting).Append(" = ").Append(((long)target).ToString(CultureInfo.InvariantCulture))
+                   .Append(" (blocks of 8 kB), then restart PostgreSQL: the setting applies only at server start, so this costs a restart. A bigger cache hides the misses and does not remove their cause. ");
+        }
+        else if (major > 0 && major < 17)
+            rem.Append("This PostgreSQL fixes the SLRU cache sizes at compile time (the buffer settings arrived in 17), so the lever is the cause above. ");
+
+        return new AdviceBlock(
+            Headline: $"{worst.Display} cache is reading {KnobNum(Math.Round(worst.Pct, 1))} percent of its accesses from disk",
+            Investigation: sb.ToString().TrimEnd(),
+            Remediation: rem.Length == 0 ? "Find the cause from the cache that is missing, as above." : rem.ToString().TrimEnd());
     }
 }

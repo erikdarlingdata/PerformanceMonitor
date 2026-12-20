@@ -29,6 +29,14 @@ namespace PerformanceMonitor.Darling.Storage;
 /// </summary>
 public static class DarlingPgDatabaseReader
 {
+    /// <summary>The name shown for PostgreSQL's NULL-<c>datname</c> row of <c>pg_stat_database</c>: activity against
+    /// SHARED relations (<c>pg_database</c>, <c>pg_authid</c> and the rest of the cluster-wide catalog), which
+    /// belongs to no single database (#12246). The MCP reads and the Viewer label that row with this text rather
+    /// than filter it, because its block counters are real and dropping it would overstate every other database's
+    /// hit ratio. A real database may legally carry the same name, so a reader tells the two apart by
+    /// <see cref="PgDatabaseRow.DatabaseName"/> being null, never by this text.</summary>
+    public const string SharedRelationsLabel = "(shared relations)";
+
     public sealed record PgDatabaseRow(
         string? DatabaseName,
         long XactCommit,
@@ -235,7 +243,7 @@ public static class DarlingPgDatabaseReader
         """;
 
     /// <summary>
-    /// The V367 counters of one database over the window (#12053), windowed differences like the rest of the read.
+    /// The V367 counters of one database over the window (#12053), and the two V386 parallel worker counters (#12134, NULL below PostgreSQL 18), windowed differences like the rest of the read.
     /// Every figure is NULL, never zero, when fewer than two filled samples are in the window (#12053: the collector fills
     /// these columns on one capture in fifteen minutes): a row stored before the rung has
     /// no value, and the seven session figures are NULL on a server older than 14. <c>SessionTimeMs</c>,
@@ -256,7 +264,9 @@ public static class DarlingPgDatabaseReader
         long? Sessions,
         long? SessionsAbandoned,
         long? SessionsFatal,
-        long? SessionsKilled);
+        long? SessionsKilled,
+        long? ParallelWorkersToLaunch = null,
+        long? ParallelWorkersLaunched = null);
 
     /// <summary>
     /// The V367 counters differenced per database over the window, on the rule <see cref="PgDatabaseSql"/> uses:
@@ -286,7 +296,10 @@ public static class DarlingPgDatabaseReader
                 sessions          - LAG(sessions)          OVER series AS c_sessions,
                 sessions_abandoned - LAG(sessions_abandoned) OVER series AS c_sessions_abandoned,
                 sessions_fatal    - LAG(sessions_fatal)    OVER series AS c_sessions_fatal,
-                sessions_killed   - LAG(sessions_killed)   OVER series AS c_sessions_killed
+                sessions_killed   - LAG(sessions_killed)   OVER series AS c_sessions_killed,
+                /* V386 (#12134): the PostgreSQL 18 parallel worker counters, filled on the same captures and NULL below 18. */
+                parallel_workers_to_launch - LAG(parallel_workers_to_launch) OVER series AS c_parallel_workers_to_launch,
+                parallel_workers_launched  - LAG(parallel_workers_launched)  OVER series AS c_parallel_workers_launched
             FROM pg_database_stats
             WHERE server_id = $1
             AND   collection_time >= $2
@@ -317,7 +330,9 @@ public static class DarlingPgDatabaseReader
             CAST(SUM((CASE WHEN c_sessions < 0 THEN 0 ELSE c_sessions END)) AS bigint)           AS sessions,
             CAST(SUM((CASE WHEN c_sessions_abandoned < 0 THEN 0 ELSE c_sessions_abandoned END)) AS bigint) AS sessions_abandoned,
             CAST(SUM((CASE WHEN c_sessions_fatal < 0 THEN 0 ELSE c_sessions_fatal END)) AS bigint)     AS sessions_fatal,
-            CAST(SUM((CASE WHEN c_sessions_killed < 0 THEN 0 ELSE c_sessions_killed END)) AS bigint)    AS sessions_killed
+            CAST(SUM((CASE WHEN c_sessions_killed < 0 THEN 0 ELSE c_sessions_killed END)) AS bigint)    AS sessions_killed,
+            CAST(SUM((CASE WHEN c_parallel_workers_to_launch < 0 THEN 0 ELSE c_parallel_workers_to_launch END)) AS bigint) AS parallel_workers_to_launch,
+            CAST(SUM((CASE WHEN c_parallel_workers_launched < 0 THEN 0 ELSE c_parallel_workers_launched END)) AS bigint)   AS parallel_workers_launched
         FROM sampled
         GROUP BY database_name
         """;
@@ -340,7 +355,8 @@ public static class DarlingPgDatabaseReader
                 reader.IsDBNull(0) ? null : reader.GetString(0),
                 Long(reader, 1), Long(reader, 2), Long(reader, 3), Long(reader, 4), Long(reader, 5), Long(reader, 6), Long(reader, 7),
                 Dbl(reader, 8), Dbl(reader, 9), Dbl(reader, 10),
-                Long(reader, 11), Long(reader, 12), Long(reader, 13), Long(reader, 14)));
+                Long(reader, 11), Long(reader, 12), Long(reader, 13), Long(reader, 14),
+                Long(reader, 15), Long(reader, 16)));
         }
 
         return rows;

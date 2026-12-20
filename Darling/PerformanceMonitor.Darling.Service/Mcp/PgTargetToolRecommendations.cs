@@ -110,6 +110,26 @@ internal static class PgTargetToolRecommendations
             new("get_pg_replication_slots", "Every slot, active or not, with the WAL each retains, to find one to drop before raising the limit"),
             new("get_pg_server_config", "max_replication_slots as configured, and whether a restart is pending"),
         ],
+        [PgTargetFactKeys.LockTableHeadroom] =
+        [
+            new("get_pg_lock_stats", "The locks held by type and mode, to find the transaction or statement that holds the most"),
+            new("get_pg_server_config", "max_locks_per_transaction, max_connections and max_prepared_transactions as configured"),
+        ],
+        [PgTargetFactKeys.BackgroundWorkerHeadroom] =
+        [
+            new("get_pg_session_states", "Sessions by backend type, including the parallel and logical replication workers the limit counts"),
+            new("get_pg_server_config", "max_worker_processes, max_parallel_workers and the replication limits as configured"),
+        ],
+        [PgTargetFactKeys.PreparedTransactionHeadroom] =
+        [
+            new("get_pg_xmin_horizon", "The oldest prepared transaction among the holders of the xmin horizon"),
+            new("get_pg_server_config", "max_prepared_transactions as configured, and whether a restart is pending"),
+        ],
+        [PgTargetFactKeys.PreparedTransactionAge] =
+        [
+            new("get_pg_xmin_horizon", "The oldest prepared transaction among the holders of the xmin horizon, with its gid and owner"),
+            new("get_pg_lock_stats", "The locks a prepared transaction still holds, which wait for its COMMIT PREPARED or ROLLBACK PREPARED"),
+        ],
         [PgTargetFactKeys.PendingRestart] =
         [
             new("get_pg_server_config", "Each setting marked pending_restart with the value the server is running now, and its source file and line"),
@@ -121,6 +141,16 @@ internal static class PgTargetToolRecommendations
         [PgTargetFactKeys.InvalidIndex] =
         [
             new("get_pg_index_usage", "Each invalid index, whether it is ready, its size and its table, ranked Critical"),
+        ],
+        [PgTargetFactKeys.DuplicateIndex] =
+        [
+            new("get_pg_index_gaps", "Each duplicate and overlapping index with the index that covers it, both sizes, both scan counts since the statistics reset, and whether a drop is suggested"),
+            new("get_pg_index_usage", "The scan counts and last scan of every index on the table, to check that nothing reads the redundant one"),
+        ],
+        [PgTargetFactKeys.FkWithoutIndex] =
+        [
+            new("get_pg_index_gaps", "Each foreign key with no supporting index: its columns in key order, the referenced table, the referencing table's size and the CREATE INDEX CONCURRENTLY line"),
+            new("get_pg_lock_stats", "Lock waits on the referencing table"),
         ],
         [PgTargetFactKeys.PostureFsync] = ConfigReads(),
         [PgTargetFactKeys.PostureFullPageWrites] = ConfigReads(),
@@ -139,6 +169,11 @@ internal static class PgTargetToolRecommendations
         [
             new("get_pg_write_stats", "wal_buffers_full, WAL records and the WAL write and sync times over the window"),
             new("get_pg_server_config", "wal_buffers and track_wal_io_timing as configured"),
+        ],
+        [PgTargetFactKeys.SlruMiss] =
+        [
+            new("get_pg_write_stats", "The slru list: each SLRU cache's blocks, reads and read share over the window"),
+            new("get_pg_wait_stats", "SubtransSLRU and MultiXact LWLock waits beside the cache misses"),
         ],
         [PgTargetFactKeys.BackendFsync] =
         [
@@ -164,6 +199,11 @@ internal static class PgTargetToolRecommendations
         [PgTargetFactKeys.ChecksumFailures] =
         [
             new("get_pg_database_stats", "The per-database checksum_failures counter and the window it rose in"),
+        ],
+        [PgTargetFactKeys.ParallelWorkerStarvation] =
+        [
+            new("get_pg_database_stats", "The per-database parallel_workers_to_launch and parallel_workers_launched counters the share is derived from (PostgreSQL 18 and later)"),
+            new("get_pg_server_config", "max_parallel_workers, max_worker_processes and max_parallel_workers_per_gather, with any role or database override"),
         ],
         [PgTargetFactKeys.CorruptionLogEvents] =
         [
@@ -212,6 +252,11 @@ internal static class PgTargetToolRecommendations
         [
             new("get_pg_replication_slots", "Retained WAL per slot, when an inactive slot is holding it"),
             new("get_pg_table_bloat", "The relations whose rebuild would give space back"),
+        ],
+        /* #12189: the certificate itself, with the time it was seen. */
+        [PgTargetFactKeys.TlsCertificateExpiry] =
+        [
+            new("get_pg_server_config", "The certificate's subject, issuer, validity dates and thumbprint, with the time the collector saw it"),
         ],
         /* #12186: a mount of the host other than the data directory's, usually a pg_wal or tablespace volume. Only tools
            already in the /core closure: get_pg_disk_usage and get_pg_host_stats are named in the advice prose, which the
@@ -264,6 +309,11 @@ internal static class PgTargetToolRecommendations
         [PgTargetFactKeys.StaleStatistics] =
         [
             new("get_pg_autovacuum_health", "Modifications since the last analyze per table, against each table's own analyze line, and when it last ran"),
+        ],
+        [PgTargetFactKeys.StalePartitionedStatistics] =
+        [
+            new("get_pg_autovacuum_health", "How the partitions themselves are kept analyzed: modifications since each one's last analyze and when it ran"),
+            new("get_pg_extensions", "Whether pg_cron is installed to schedule the ANALYZE of the parent"),
         ],
         [PgTargetFactKeys.WraparoundTrend] =
         [
@@ -500,10 +550,11 @@ internal static class PgTargetToolRecommendations
         new("get_pg_database_stats", "Per-database transaction, block and temp counters over the window"),
     ];
 
+    /* #12137: get_pg_wait_trend left this row. /core's closure sits at the ruled 90 and the index gaps read took its place
+       there. The trend is the wait profile as a series, and the two wait reads above already name the waits. */
     private static List<ToolRecommendation> WaitReads() =>
     [
         new("get_pg_wait_stats", "Wait events over the window (Aurora deltas)"),
         new("get_pg_wait_sampling", "Sampled wait events over the window (stock PostgreSQL)"),
-        new("get_pg_wait_trend", "The wait profile as a series"),
     ];
 }

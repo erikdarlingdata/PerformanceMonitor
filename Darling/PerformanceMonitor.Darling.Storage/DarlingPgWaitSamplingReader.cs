@@ -540,4 +540,67 @@ public static class DarlingPgWaitSamplingReader
 
         return byQuery;
     }
+
+    /// <summary>One statement and wait of the Performance Insights read (#12055): its tokenized statement, the wait, and the load as session-seconds.</summary>
+    public sealed record PgWaitInsightsRow(string? SqlId, string? SqlText, string? EventType, string? Event, double SessionSeconds);
+
+    /// <summary>The Performance Insights page: the rows, most load first, and the whole window's session-seconds beside them.</summary>
+    public sealed record PgWaitInsightsPage(List<PgWaitInsightsRow> Rows, double WindowTotalSessionSeconds);
+
+    /// <summary>
+    /// Waits by statement from Performance Insights (#12055): <c>collect.pg_wait_insights</c>, one row per statement and wait event per collection window,
+    /// summed over the read window as session-seconds (average active sessions times the seconds of the window it averaged). Only an Aurora target writes the
+    /// table, so a window with no rows says nothing about the target and the caller falls back to the sampler. The statement is Performance Insights' own
+    /// tokenized one: <c>sql_id</c> is <c>db.sql_tokenized.id</c>, which is not the <c>query_id</c> of <c>pg_wait_sampling</c>, so nothing here joins to it.
+    /// A row belongs to the window (start, end], placed by its <c>collection_time</c>: the half-open window the other store reads use, so two windows that meet at an instant
+    /// count the row stamped on it once (#12179 CI, McpEveryReadWindowPartitionLiveTests).
+    /// $1 server_id, $2 start, $3 end, $4 limit.
+    /// </summary>
+    public const string PgWaitInsightsSql = """
+        WITH agg AS (
+            SELECT sql_id, sql_text, wait_event_type, wait_event,
+                   SUM(active_sessions * GREATEST(EXTRACT(EPOCH FROM (window_end - window_start)), 0))::double precision AS session_seconds
+            FROM pg_wait_insights
+            WHERE server_id = $1
+            AND   collection_time > $2
+            AND   collection_time <= $3
+            GROUP BY sql_id, sql_text, wait_event_type, wait_event
+        )
+        SELECT sql_id, sql_text, wait_event_type, wait_event, session_seconds,
+               SUM(session_seconds) OVER ()::double precision AS total_seconds
+        FROM agg
+        ORDER BY session_seconds DESC, sql_id, wait_event_type, wait_event
+        LIMIT $4
+        """;
+
+    /// <summary>Runs <see cref="PgWaitInsightsSql"/>. An empty page means Performance Insights wrote nothing in the window.</summary>
+    public static async Task<PgWaitInsightsPage> GetPgWaitInsightsPageAsync(
+        NpgsqlDataSource postgres, int serverId, DateTime startUtc, DateTime endUtc, int limit,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(postgres);
+
+        var rows = new List<PgWaitInsightsRow>();
+        double total = 0;
+        await using var command = postgres.CreateCommand(PgWaitInsightsSql);
+        command.CommandTimeout = StorageCommandDeadlines.McpReadSeconds;
+        command.Parameters.AddWithValue(serverId);
+        command.Parameters.AddWithValue(DateTime.SpecifyKind(startUtc, DateTimeKind.Unspecified));
+        command.Parameters.AddWithValue(DateTime.SpecifyKind(endUtc, DateTimeKind.Unspecified));
+        command.Parameters.AddWithValue(limit);
+
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            total = reader.IsDBNull(5) ? 0 : reader.GetDouble(5);
+            rows.Add(new PgWaitInsightsRow(
+                reader.IsDBNull(0) ? null : reader.GetString(0),
+                reader.IsDBNull(1) ? null : reader.GetString(1),
+                reader.IsDBNull(2) ? null : reader.GetString(2),
+                reader.IsDBNull(3) ? null : reader.GetString(3),
+                reader.IsDBNull(4) ? 0 : reader.GetDouble(4)));
+        }
+
+        return new PgWaitInsightsPage(rows, total);
+    }
 }

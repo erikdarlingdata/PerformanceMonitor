@@ -419,6 +419,8 @@ public static class CollectorScheduleDefaults
         ["pg_replication_stats"] = new(1, 30),
         /* #12099: the standby's own side of replication, on the cadence of pg_replication_stats. One row per cycle on a replica. */
         ["pg_standby_stats"] = new(1, 30),
+        /* #12136: the SLRU caches, five minutes is enough for a share over a window of hours. */
+        ["pg_slru_stats"] = new(5, 30),
         /* #2544 buffer pool contents. HOURLY, for two reasons that point the same way. The full
            pg_buffercache view is a scan of every buffer - measured at 6.1 ms for a 512 MB pool, which scales
            linearly to roughly 780 ms at 64 GB of shared_buffers - so it is affordable hourly and not per
@@ -438,6 +440,8 @@ public static class CollectorScheduleDefaults
         ["pg_sequence_capacity"] = new(1440, 90),
         /* #12103 pg_cron job outcomes. Every 5 minutes, 30 days: a failed nightly job is read the next morning, and a run row is small. */
         ["pg_cron_job_runs"] = new(5, 30),
+        /* #12137 duplicate indexes and foreign keys without an index. DAILY, like pg_sequence_capacity: both change only with DDL, the read takes the newest run, and one run per database per day is one catalog read per connection. 30 days keeps a month of runs to show when a finding appeared. */
+        ["pg_index_gaps"] = new(1440, 30),
         /* #12101 logical replication subscribers. FIVE MINUTES and 90 days, the cadence of pg_replication_stats: a dead apply worker or a run of apply errors is worth minutes, not a day, and a few rows a run is nothing to store. */
         ["pg_subscription_stats"] = new(5, 90),
         /* #12133 the relations that hold the wraparound floor. HOURLY and 30 days: the oldest relation changes at the pace autovacuum freezes, not by the minute, and a few rows per database an hour is nothing to store. The server-level pg_wraparound_stats keeps its own finer cadence for the alert. */
@@ -465,6 +469,10 @@ public static class CollectorScheduleDefaults
            newest stored event, so a missed cycle is backfilled (the reader caps the window at one day). A YEAR of retention beside the
            PostgreSQL configuration snapshots: an instance reports a handful of events a day, and "when did it last fail over" is asked
            months later. */
+        /* #12055 Performance Insights load by statement and wait event. FIVE MINUTES like pg_cpu_utilization, which reads the same service: Performance Insights samples every
+           second, so one DescribeDimensionKeys call per cycle covers the whole window and a missed cycle is backfilled (the window reaches back at most fifteen minutes).
+           FOURTEEN DAYS: up to 25 statements by a few wait events each is a few hundred rows a cycle, so a short window is a trend and not a record. */
+        ["pg_wait_insights"] = new(5, 14),
         ["pg_instance_events"] = new(15, 365),
         /* #12056 CloudWatch instance signals. FIVE MINUTES, because RDS publishes most of these metrics at a one or five minute period and a
            local disk filling is a minutes-scale event, and one GetMetricData call per server per cycle is the whole cost. THIRTY DAYS of

@@ -20,6 +20,13 @@ internal static class LadderCounts
     /// <summary>The rungs with an id above <paramref name="version"/>: what a store stamped at <paramref name="version"/> applies.</summary>
     public static int Above(int version) => PgMigrations.Scripts.Count(m => m.Version > version);
 
+    /// <summary>
+    /// #12192: the rungs after <paramref name="version"/> that the viewer's sentinel probe has a column for. The probe is frozen at V385 (<see cref="PgStoreVersionsFunction.Version"/>)
+    /// and a rung after it adds no column, so <see cref="Above"/> overcounts once the ladder has a rung past V385, and a test that finds a rung's column by its distance
+    /// from the probe's last one lands a column too early (V354's test read V353's, which reads done on a store without the aggregate).
+    /// </summary>
+    public static int ProbedAbove(int version) => PgMigrations.Scripts.Count(m => m.Version > version && m.Version <= PgStoreVersionsFunction.Version);
+
     /// <summary>The rungs with an id of <paramref name="version"/> or above: what a store rewound to just below it applies.</summary>
     public static int From(int version) => PgMigrations.Scripts.Count(m => m.Version >= version);
 }

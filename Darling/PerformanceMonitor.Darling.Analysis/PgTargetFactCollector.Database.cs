@@ -198,6 +198,7 @@ AND   collection_time >= $4";
         await AddChecksumFailuresFactAsync(context, facts);
         await AddCorruptionLogEventsFactAsync(context, facts);
         await AddLogExhaustionFactsAsync(context, facts);
+        await AddParallelWorkerStarvationFactAsync(context, facts);
 
         if (context.ObservedDurationMs <= 0) return;
 

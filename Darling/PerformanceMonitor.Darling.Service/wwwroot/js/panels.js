@@ -449,6 +449,11 @@ const NO_FIELDS_MSG = "No fields configured — edit this view and run Auto-dete
    on a column it opts that column out. A column's `sortValue(row)` supplies the sort value when the cell is a custom
    render over a derived value. */
 function vizTable(data, desc) {
+  /* #12179 review: `columnsFrom(data)` picks the columns by the answer (get_pg_wait_sampling's Performance Insights rows have other fields than the sampler's); null keeps `columns`. */
+  if (typeof desc.columnsFrom === "function") {
+    const picked = desc.columnsFrom(data);
+    if (Array.isArray(picked) && picked.length) desc = { ...desc, columns: picked };
+  }
   if (!(Array.isArray(desc.columns) && desc.columns.length)) return emptyStrip(NO_FIELDS_MSG);
   /* rowsKey "." is a read whose payload is one object, drawn as one row. */
   const read = desc.rowsKey === "." ? (data ? [data] : []) : getPath(data, desc.rowsKey) || [];

@@ -6,7 +6,9 @@
  * Licensed under the MIT License. See LICENSE file in the project root for full license information.
  */
 
+using System;
 using System.Collections.Generic;
+using System.Linq;
 
 namespace PerformanceMonitor.Analysis;
 
@@ -63,6 +65,7 @@ public static partial class PgTargetScorer
     {
         if (fact.Key == PgTargetFactKeys.WalBuffersFull) return ScoreWalBuffersFull(fact);
         if (fact.Key == PgTargetFactKeys.BackendFsync) return ScoreBackendFsync(fact);
+        if (fact.Key == PgTargetFactKeys.SlruMiss) return ScoreSlruMiss(fact);
         if (fact.Key != PgTargetFactKeys.CheckpointPressure) return 0.0;
 
         /* Lane 15 (#3691 §A4): not_applicable on Aurora — nothing to grade, no lineage to stamp (class summary). */
@@ -120,6 +123,24 @@ public static partial class PgTargetScorer
         return fact.Value > 0 ? 1.0 : 0.0;
     }
 
+    /* unmeasured: chosen, not measured - calibrate against pg_slru_stats before the next release (#12136). A healthy SLRU cache serves
+       well over 99 percent of its accesses from memory, so a tenth of them reading from disk is the concerning line and half is critical. */
+    public const double SlruMissPercentConcerning = 10;
+    public const double SlruMissPercentCritical = 50;
+
+    /* unmeasured: chosen, not measured - the floor on hit plus read blocks a cache must have seen over the window before its share counts (#12136).
+       An idle server reads a few blocks in total and a high share of a handful is noise, so a cache under the floor is not measured. */
+    public const double SlruMinimumBlocks = 10000;
+
+    /// <summary><c>PG_SLRU_MISS</c> (#12136): the worst watched cache's read share through the shared ramp. The collector emits the fact only for a cache over
+    /// <see cref="SlruMinimumBlocks"/>, so an idle server has no fact. Below the concerning line the fact scores 0, so "fired" means "at least concerning".</summary>
+    private static double ScoreSlruMiss(Fact fact)
+    {
+        fact.Metadata["threshold_lineage"] = 0;
+        if (fact.Value < SlruMissPercentConcerning) return 0.0;
+        return FactScorer.ApplyThresholdFormula(fact.Value, SlruMissPercentConcerning, SlruMissPercentCritical);
+    }
+
     /* unmeasured: chosen, not measured — the boost that lifts the 0.4 advisory to exactly the 0.5 incident line
        (0.4 × 1.25 = 0.5), so a knob at its default crosses into a finding precisely when, and only when, the
        engine's own exhaustion signal co-fires (D5). Shared by the buffer arm for the same reason. */
@@ -130,6 +151,8 @@ public static partial class PgTargetScorer
        (lane 15) names the trigger (0.2). Neither alone lifts a 0.5 base to the 1.5 notify line — corroboration,
        not a page. */
     public const double CheckpointCauseBoost = 0.3;
+    /* unmeasured: chosen, not measured - the lift a firing Subtrans or MultiXact LWLock wait gives the SLRU miss finding (#12136). */
+    public const double SlruWaitBoost = 0.2;
     public const double CheckpointTriggerBoost = 0.2;
 
     /// <summary>
@@ -176,6 +199,20 @@ public static partial class PgTargetScorer
                         /* unmeasured: CheckpointTriggerBoost (see the constant). */
                         Boost = CheckpointTriggerBoost,
                         Predicate = facts => facts.TryGetValue(PgTargetFactKeys.AnomalyWalVolume, out var shift) && shift.BaseSeverity > 0,
+                    },
+                ];
+
+            case PgTargetFactKeys.SlruMiss:
+                return
+                [
+                    new AmplifierDefinition
+                    {
+                        Description = "The LWLock waits on the same SLRU (Subtrans or MultiXact) fired in the wait samples: the cache misses are costing sessions time, not only reads",
+                        /* unmeasured: SlruWaitBoost (see the constant). */
+                        Boost = SlruWaitBoost,
+                        Predicate = facts => facts.Any(kv => kv.Key.StartsWith(PgTargetFactKeys.WaitKeyPrefix, StringComparison.Ordinal)
+                            && kv.Value.BaseSeverity > 0
+                            && (kv.Key.Contains("SUBTRANS", StringComparison.Ordinal) || kv.Key.Contains("MULTIXACT", StringComparison.Ordinal))),
                     },
                 ];
 

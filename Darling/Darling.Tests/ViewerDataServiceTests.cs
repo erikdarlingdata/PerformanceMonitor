@@ -739,11 +739,12 @@ public sealed class ViewerSchemaVersionGateTests
             nameof(ViewerDataService.MapProbedSchemaVersion),
             System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!;
         var allTrue = Enumerable.Repeat((object)true, map.GetParameters().Length).ToArray();
-        Assert.Equal(ViewerDataService.RequiredStoreSchemaVersion, (int)map.Invoke(null, allTrue)!);
+        /* The map is frozen at V385 (#12180): a rung after it adds no sentinel, so an all-marks store maps to V385 and the connect gate reads the later ids through collect.darling_store_versions(). */
+        Assert.Equal(PgStoreVersionsFunction.Version, (int)map.Invoke(null, allTrue)!);
 
         /* #12133, #12132: the rungs from V378 to V384 land in any order (#12180) and every arm needs V377's marks, not its neighbours', so a store maps to the newest rung it has.
            A store with the V385 function maps to 385 whatever else it holds, a store without it maps to the newest gap rung it holds, and one with none of them is a V377 store. */
-        var gapRungs = new[] { ("hasPgWraparoundTables", 378), ("hasPgAutovacuumWorkers", 379) };
+        var gapRungs = new[] { ("hasPgWraparoundTables", 378), ("hasPgAutovacuumWorkers", 379), ("hasPgIndexGaps", 380), ("hasPgAutovacuumPartitionedParent", 381), ("hasPgCapacityGaugeColumns", 382), ("hasPgSlruStats", 383), ("hasPgWaitInsights", 384) };
         var gapNames = gapRungs.Select(g => g.Item1).ToArray();
         Assert.Equal(385, (int)map.Invoke(null, AllTrueExcept(map, gapNames))!);
         Assert.Equal(gapRungs.Max(g => g.Item2), (int)map.Invoke(null, AllTrueExcept(map, "hasStoreVersionsFunction"))!);
@@ -1264,7 +1265,7 @@ public sealed class ViewerSchemaVersionGateTests
             "hasPlanCacheDailyHashOrder",
             "hasSlowReadConnectionOpens");
         Assert.Equal(320, (int)map.Invoke(null, withoutV321)!);
-        Assert.Equal(ViewerDataService.RequiredStoreSchemaVersion, (int)map.Invoke(null, Enumerable.Repeat((object)true, map.GetParameters().Length).ToArray())!);
+        Assert.Equal(PgStoreVersionsFunction.Version, (int)map.Invoke(null, Enumerable.Repeat((object)true, map.GetParameters().Length).ToArray())!);
 
         /* #9923: the V321 sentinel (the connection open columns on the slow read record) is the one before the last, so a store that has every sentinel but that one and V322's is a V320 store
            and maps to 320, not 321. */

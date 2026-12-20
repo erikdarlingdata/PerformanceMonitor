@@ -60,9 +60,9 @@ import { PG_SERVER_CONFIG_COLUMNS, PG_CONFIG_CHANGE_COLUMNS, PG_AUDIT_COLUMNS } 
 import { PG_IO_SUMMARY_STATS, pgIoTrendSpecs, PG_WRITE_STATS, pgWriteStatsBlankNote, PG_BUFFER_USAGE_COLUMNS, PG_IO_COLUMNS } from "./server-tabs/pg-io.js";
 import { momentStat, PG_CPU_SERIES, PG_EXTENSION_CENSUS_COLUMNS, PG_EXTENSION_COLUMNS, PG_HOST_SERIES, PG_HOST_STATS } from "./server-tabs/pg-overview.js";
 import { PG_REPLICATION_STATS_COLUMNS, PG_SLOT_COLUMNS, PG_SUBSCRIPTION_COLUMNS } from "./server-tabs/pg-replication.js";
-import { PG_BLOAT_STATS, PG_INDEX_USAGE_STATS, PG_INDEX_BLOAT_COLUMNS, PG_BLOAT_COLUMNS, PG_BLOAT_ROWS, PG_INDEX_USAGE_COLUMNS, PG_INDEX_USAGE_ROWS } from "./server-tabs/pg-storage.js";
+import { PG_BLOAT_STATS, PG_INDEX_USAGE_STATS, PG_INDEX_BLOAT_COLUMNS, PG_BLOAT_COLUMNS, PG_BLOAT_ROWS, PG_INDEX_USAGE_COLUMNS, PG_INDEX_USAGE_ROWS, PG_INDEX_GAPS_COLUMNS } from "./server-tabs/pg-storage.js";
 import { PG_WRAPAROUND_THRESHOLD_STATS, PG_SESSION_STATE_STATS, PG_AUTOVACUUM_COLUMNS, PG_WRAPAROUND_COLUMNS, PG_WRAPAROUND_TABLE_COLUMNS, PG_XMIN_COLUMNS, PG_SESSION_STATE_COLUMNS } from "./server-tabs/pg-vacuum.js";
-import { pgWaitTrendSpecs, pgWaitSamplingBackendsNote, PG_WAIT_SAMPLING_COLUMNS, PG_KERNEL_COLUMNS, PG_WAIT_COLUMNS } from "./server-tabs/pg-waits.js";
+import { pgWaitTrendSpecs, pgWaitSamplingBackendsNote, pgWaitSamplingColumnsFor, PG_WAIT_SAMPLING_COLUMNS, PG_KERNEL_COLUMNS, PG_WAIT_COLUMNS } from "./server-tabs/pg-waits.js";
 import { fanout, pickerControl, topRankingLabel, rankedParams, withTagPick, rankedCard, tablePanel, tablePanelPlain, stat, linePanel, SNAPSHOT, PROPERTY_STATS, ALERT_READ_PANEL, COLLECTION_CAVEATS_PANEL, SWEEP_STATS, SKIPPED_CYCLES_PANEL, SERVER_CONNECTION_PANEL, withWaitLink, TOP_QUERY_COLUMNS, TOP_QUERY_GROUPS, TOP_PROC_COLUMNS, TOP_PROC_GROUPS, serverTrendPanel, seriesTrendPanel, findingsPanel, COLLECTION_LOG_COLUMNS, selectionInside, COLLECTOR_COLUMNS, HEAVIEST_COLUMNS, PG_WRAPAROUND_STATS, PG_XMIN_STATS, PG_SLOT_STATS, PG_STANDBY_STATS, PG_AUTOVACUUM_STATS } from "./server-tabs/shared.js";
 import { perfmonPanel, SESSION_STATS, sessionStatsTrendPanel, APPLICATION_COLUMNS, JOB_COLUMNS, JOB_HISTORY_COLUMNS, INDEX_COLUMNS } from "./server-tabs/sql-activity.js";
 import { slicedPanel, DEADLOCKS_EMPTY_TEXT, COUNT_SERIES, BLOCKING_REPORT_SERIES, BLOCKING_BY_SOURCE, LOCK_WAIT_SERIES, WAITING_TASK_SERIES, BLOCKED_SESSION_SERIES, BLOCKING_SEVERITY_SERIES, DEADLOCK_SEVERITY_SERIES, BLOCKING_GROUPS, BLOCKING_COLUMNS, DEADLOCK_COLUMNS, deadlockGraphsPanel, BPR_COLUMNS, OBJECT_LOCK_COLUMNS } from "./server-tabs/sql-blocking.js";
@@ -1368,15 +1368,6 @@ export const POSTGRES_TABS = [
         1,
         "This server has no replication slots. A slot is the thing that retains WAL indefinitely, so none is one fewer way to fill a disk."
       ),
-      tablePanel(
-        "Autovacuum Workers",
-        "get_pg_autovacuum_workers",
-        { server, hours: ctx.hours },
-        "active",
-        PG_AUTOVACUUM_WORKER_COLUMNS,
-        ctx.label + ", the workers running in the newest one-minute sample and how far each has got. A second index pass means autovacuum_work_mem is too small for the table.",
-        "No autovacuum worker is running in the newest sample. The collector runs every minute on a primary server, and the MCP read says whether the window held any run."
-      ),
       findingsPanel(
         server,
         ctx,
@@ -1872,8 +1863,18 @@ export const POSTGRES_TABS = [
         { server, hours: ctx.hours, limit: 20 },
         "relations",
         PG_WRAPAROUND_TABLE_COLUMNS,
-        ctx.label + ", the oldest unfrozen id first, from the newest hourly capture",
+        ctx.label + ", the 20 oldest tables across all databases, oldest unfrozen id first, from the newest hourly capture",
         "No table list in this window. The collector runs once an hour, so a window shorter than that can be empty, and a temporary or TOAST relation is named in the MCP read."
+      ),
+      /* #12219: the workers sit with the Freeze Floor tables and the Viewer's Vacuum tab, not on the Overview. */
+      tablePanel(
+        "Autovacuum Workers",
+        "get_pg_autovacuum_workers",
+        { server, hours: ctx.hours },
+        "active",
+        PG_AUTOVACUUM_WORKER_COLUMNS,
+        ctx.label + ", the workers running in the newest one-minute sample and how far each has got. A second index pass means autovacuum_work_mem is too small for the table.",
+        "No autovacuum worker is running in the newest sample. The collector runs every minute on a primary server, and the MCP read says whether the window held any run."
       ),
     ],
   },
@@ -1890,8 +1891,8 @@ export const POSTGRES_TABS = [
        were. Hiding it would buy a tidier stock-PostgreSQL page at the price of a tab set that changes shape
        between two PostgreSQL servers in one fleet, and of making the one Aurora-specific capability we have
        invisible to the operator best placed to want it. */
-    note: "Wait Events needs Amazon Aurora and is left off other targets. Sampled Waits fills on every PostgreSQL target, from the pg_wait_sampling extension when it is installed and from the service's own once-a-second sampler (a floor that undercounts short waits) when it is not. On Amazon Aurora it is the only panel that names a statement, and it always comes from the sampler. Wait Trend fills everywhere: from the engine's cumulative counters on Amazon Aurora, and from the sampler elsewhere.",
-    noteInfo: "Wait Events comes from aurora_stat_system_waits(), which core PostgreSQL does not have. Sampled Waits says which instrument fed it (instrument). On Amazon Aurora Wait Events is server-level only and Sampled Waits adds the by-statement view from the service sampler, a separate source whose counts are not added to Wait Events. Wait Trend is drawn there from the engine's cumulative counters.",
+    note: "Wait Events needs Amazon Aurora and is left off other targets. Sampled Waits fills on every PostgreSQL target, from the pg_wait_sampling extension when it is installed and from the service's own once-a-second sampler (a floor that undercounts short waits) when it is not. On Amazon Aurora it is the only panel that names a statement, and it comes from AWS Performance Insights when that collector has rows in the window and from the sampler otherwise. Wait Trend fills everywhere: from the engine's cumulative counters on Amazon Aurora, and from the sampler elsewhere.",
+    noteInfo: "Wait Events comes from aurora_stat_system_waits(), which core PostgreSQL does not have. Sampled Waits says which instrument fed it (instrument). On Amazon Aurora Wait Events is server-level only and Sampled Waits adds the by-statement view, from AWS Performance Insights when that collector has rows in the window (its own columns, source performance_insights) and from the service sampler otherwise, a separate source whose counts are not added to Wait Events. Wait Trend is drawn there from the engine's cumulative counters.",
     build: (server, ctx) => [
       tablePanel(
         "Wait Events",
@@ -1907,7 +1908,7 @@ export const POSTGRES_TABS = [
       ),
       /* #2629: the same tab carries the stock-PostgreSQL answer, so the two are read TOGETHER rather than
          one being a consolation for the other's blank. The grid above is server-level and Aurora only; this one answers by
-         statement on every target, Aurora included since #12055 (its sampler arm), and each explains its
+         statement on every target, Aurora included since #12055 (Performance Insights when it has rows, else its sampler arm), and each explains its
          own emptiness in its own words, which is what makes a permanently-empty panel informative rather
          than a defect. */
       tablePanel(
@@ -1919,10 +1920,12 @@ export const POSTGRES_TABS = [
         ctx.label + ", sample counts from a periodic profiler; event type CPU means running, not waiting",
         "No sampled waits in this window.",
         2, null, null, null, null, null, null, false, null,
-        /* #7409: not drawn on a target that answers "not collected" (none today: since #12055 Aurora answers from the sampler). */
+        /* #7409: not drawn on a target that answers "not collected" (none today: since #12055 Aurora answers from Performance Insights when that collector has rows and from the sampler otherwise). */
         true,
         /* #7428: what Backends Seen counts differs by instrument, and the answer says which instrument fed it. */
         { noteFrom: pgWaitSamplingBackendsNote, noteQuiet: true,
+          /* #12179 review: Aurora answers from Performance Insights when that collector has rows (source "performance_insights"), which has its own columns. */
+          columnsFrom: pgWaitSamplingColumnsFor,
           /* #7684 item 4: a true negative says one plain sentence; the tool's long text (instrument names, the sampler's floor) is behind "More detail". */
           emptyLine: true }
       ),
@@ -2183,6 +2186,16 @@ export const POSTGRES_TABS = [
         2,
         "note", null, null, null, null, null, false, null,
         false, { ...INDEX_BLOAT_PLAIN, emptyShare: { holder: bloatEmpty, leads: false } }
+      ),
+      /* #12137: duplicate and overlapping indexes, and foreign keys with no supporting index. They change only with DDL, so the read is the newest daily capture. */
+      tablePanel(
+        "Index Gaps",
+        "get_pg_index_gaps",
+        { server, hours: ctx.hours, limit: 50 },
+        "findings",
+        PG_INDEX_GAPS_COLUMNS,
+        ctx.label + ", duplicate indexes first, then overlapping indexes, then foreign keys with no supporting index (daily capture)",
+        "No duplicate index, overlapping index or foreign key without an index in the newest capture. The collector runs daily, so a new server answers the same way until its first run."
       ),
       ];
     },

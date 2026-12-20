@@ -122,7 +122,7 @@ public sealed class DeadlockRateBandRungTests
            against StorageVersion rather than this rung's number, so it survives every later rung instead of
            needing an edit per rung. Built by reflection so the arity tracks the signature. */
         var all = Enumerable.Repeat((object)true, arity).ToArray();
-        Assert.Equal(StorageVersion.SchemaVersion, (int)method.Invoke(null, all)!);
+        Assert.Equal(PgStoreVersionsFunction.Version, (int)method.Invoke(null, all)!);
 
         /* This rung's own arm still answers. Expressed as "false above" rather than as one named ordinal, so
            a rung landing on top of this one does not quietly turn this case into a test of that rung. */

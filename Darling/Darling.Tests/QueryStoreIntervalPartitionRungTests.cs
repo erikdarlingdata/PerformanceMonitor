@@ -610,7 +610,7 @@ SELECT -5571901, 'trg', 900000, 1, NULL, 900000, {0}, {0}, 'ph', 'qh', 1, 1, 1, 
             await using var connection = await ArrangeV170StoreAsync(scratch, ct);
             Assert.Equal(170, await ProbedVersionAsync(connection, ct));
             Assert.Equal(LadderCounts.Above(170), await PgMigrations.MigrateAsync(connection, ct));
-            Assert.Equal(StorageVersion.SchemaVersion, await ProbedVersionAsync(connection, ct));
+            Assert.Equal(PgStoreVersionsFunction.Version, await ProbedVersionAsync(connection, ct));
             bodySucceeded = true;
         }
         finally

@@ -118,6 +118,7 @@ WITH raw AS (
             ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING) AS earlier_stamp
     FROM pg_autovacuum_stats
     WHERE server_id = $1
+    AND   is_partitioned_parent IS NOT TRUE
     AND   collection_time >= $2
     AND   collection_time <= $3
 ),
@@ -258,6 +259,122 @@ ORDER BY
     l.mods_since_analyze DESC
 LIMIT $5";
 
+    /// <summary>
+    /// The partitioned-parent statistics read (#12135). The collector stores one <c>is_partitioned_parent</c> row per root
+    /// parent each pass (PostgreSQL 14 and later), with the sum of its leaf partitions' live tuples, its <c>reltuples</c>
+    /// (-1 = never analyzed) and the analyze line autovacuum would use. A sample is STALE when the parent was never analyzed
+    /// while its partitions hold rows (no stamp on this or any earlier sample, and no <c>pg_database_stats.stats_reset</c>
+    /// inside the window, because a reset empties the stamps while <c>pg_statistic</c> stays), or the partitions' live rows
+    /// differ from the parent's <c>reltuples</c> by more than the analyze line (not read after a reset in the window, which
+    /// zeroes <c>n_live_tup</c>). The parent must be stale in each of its newest <c>$4</c> samples, so an ANALYZE (which
+    /// clears the stamp test or moves <c>reltuples</c>) ends the run, and its newest sample must be its database's newest
+    /// pass over every stored row of the database (#12220), so a dropped parent stops reading once any later pass stores a row for its database. A quiet
+    /// database with no pending plain table keeps the parent's last sample as its newest pass until it leaves the window
+    /// (<c>PgAutovacuumStatsCollector</c> stores a plain table only when it has pending work). A parent never stored (a PostgreSQL older than 14, or no sample yet) returns
+    /// no row. Ranked by the ratio to the line. <c>$1</c> server_id, <c>$2</c>/<c>$3</c> window (naive UTC), <c>$4</c>
+    /// persistence samples, <c>$5</c> row limit.
+    /// </summary>
+    public const string PgTargetStalePartitionedParentSql = @"
+WITH raw AS (
+    SELECT
+        database_name, schema_name, table_name, collection_time,
+        COALESCE(partition_live_tuples, 0) AS partition_live_tuples,
+        parent_reltuples, analyze_threshold, last_analyze, last_autoanalyze,
+        GREATEST(last_analyze, last_autoanalyze) AS analyzed_at,
+        MAX(GREATEST(last_analyze, last_autoanalyze)) OVER (
+            PARTITION BY database_name, schema_name, table_name
+            ORDER BY collection_time
+            ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING) AS earlier_stamp
+    FROM pg_autovacuum_stats
+    WHERE server_id = $1
+    AND   is_partitioned_parent IS TRUE
+    AND   collection_time >= $2
+    AND   collection_time <= $3
+),
+resets AS (
+    SELECT database_name, MAX(stats_reset) AS last_reset
+    FROM pg_database_stats
+    WHERE server_id = $1
+    AND   collection_time >= $2
+    AND   collection_time <= $3
+    GROUP BY database_name
+),
+samples AS (
+    SELECT
+        r.*,
+        COALESCE(rs.last_reset >= $2, FALSE) AS reset_in_window,
+        COALESCE(r.partition_live_tuples > 0 AND r.analyzed_at IS NULL AND r.earlier_stamp IS NULL
+                 AND r.parent_reltuples < 0
+                 AND NOT COALESCE(rs.last_reset >= $2, FALSE), FALSE) AS never_analyzed,
+        COALESCE(r.partition_live_tuples > 0 AND r.parent_reltuples >= 0 AND r.analyze_threshold >= 0
+                 AND NOT COALESCE(rs.last_reset >= $2, FALSE)
+                 AND ABS(r.partition_live_tuples - r.parent_reltuples) > r.analyze_threshold, FALSE) AS drifted
+    FROM raw AS r
+    LEFT JOIN resets AS rs
+        ON rs.database_name IS NOT DISTINCT FROM r.database_name
+),
+db_newest AS (
+    -- #12220: the database's newest pass comes from every stored row, not the parent rows alone. A dropped parent stops
+    -- reading once any later pass stores a row for its database. A quiet database with no pending plain table keeps the
+    -- parent's last sample as its newest pass until it leaves the window (PgAutovacuumStatsCollector stores a plain
+    -- table only when it has pending work).
+    SELECT database_name, MAX(collection_time) AS newest
+    FROM pg_autovacuum_stats
+    WHERE server_id = $1
+    AND   collection_time >= $2
+    AND   collection_time <= $3
+    GROUP BY database_name
+),
+ranked AS (
+    SELECT
+        s.*,
+        (s.never_analyzed OR s.drifted) AS stale,
+        ROW_NUMBER() OVER per_parent_newest AS rn,
+        COUNT(*) OVER per_parent AS samples_in_window,
+        dn.newest AS database_newest
+    FROM samples AS s
+    LEFT JOIN db_newest AS dn
+        ON dn.database_name IS NOT DISTINCT FROM s.database_name
+    WINDOW
+        per_parent AS (PARTITION BY s.database_name, s.schema_name, s.table_name),
+        per_parent_newest AS (PARTITION BY s.database_name, s.schema_name, s.table_name ORDER BY s.collection_time DESC)
+),
+runs AS (
+    SELECT
+        r.*,
+        COUNT(*) FILTER (WHERE r.rn <= $4) OVER per_parent AS recent_samples,
+        COUNT(*) FILTER (WHERE r.rn <= $4 AND r.stale) OVER per_parent AS recent_stale
+    FROM ranked AS r
+    WINDOW per_parent AS (PARTITION BY r.database_name, r.schema_name, r.table_name)
+)
+SELECT
+    l.database_name,
+    l.schema_name,
+    l.table_name,
+    l.collection_time,
+    l.partition_live_tuples,
+    l.parent_reltuples,
+    l.analyze_threshold,
+    l.never_analyzed,
+    l.last_analyze,
+    l.last_autoanalyze,
+    l.samples_in_window,
+    l.recent_stale,
+    ABS(l.partition_live_tuples - GREATEST(l.parent_reltuples, 0)) AS rows_moved,
+    GREATEST(
+        ABS(l.partition_live_tuples - GREATEST(l.parent_reltuples, 0))::numeric / GREATEST(l.analyze_threshold, 1),
+        CASE WHEN l.never_analyzed THEN 1 ELSE 0 END
+    ) AS stale_ratio,
+    COUNT(*) OVER () AS stale_tables
+FROM runs AS l
+WHERE l.rn = 1
+AND   l.stale
+AND   l.collection_time = l.database_newest
+AND   l.recent_samples >= $4
+AND   l.recent_stale >= $4
+ORDER BY stale_ratio DESC, l.partition_live_tuples DESC
+LIMIT $5";
+
     /// <summary>The CTE chain both autovacuum reads share: samples → marked → runs → latest → run_start
     /// (documented on <see cref="PgTargetAutovacuumBacklogSql"/>). Private and not <c>*Sql</c>-suffixed on
     /// purpose: it is half a statement, never executed on its own, and must stay out of <c>AllSql</c>.</summary>
@@ -272,6 +389,7 @@ WITH samples AS (
             OR (insert_vacuum_threshold > 0 AND inserts_since_vacuum > insert_vacuum_threshold) AS past_line
     FROM pg_autovacuum_stats
     WHERE server_id = $1
+    AND   is_partitioned_parent IS NOT TRUE
     AND   collection_time >= $2
     AND   collection_time <= $3
 ),
@@ -644,6 +762,7 @@ LEFT JOIN modal_source AS ms ON true";
         await ReadAutovacuumBacklogAsync(context, facts, bases);
         await ReadAutovacuumDisabledAsync(context, facts, bases);
         await ReadStaleStatisticsAsync(context, facts, bases);
+        await ReadStalePartitionedStatisticsAsync(context, facts);
         await ReadXminHoldAsync(context, facts, freezeMaxAge);
         await ReadAutovacuumWorkersFactsAsync(context, facts);   /* #12132: PgTargetAutovacuumWorkersRead.cs */
     }
@@ -963,6 +1082,93 @@ AND   c.name IN ('autovacuum_vacuum_threshold', 'autovacuum_analyze_threshold', 
         catch (Exception ex) when (!AnalysisShutdown.IsExpectedAbandon(ex, context.CancellationToken))
         {
             /* Same table and classification as the backlog read; an abandonment is NOT swallowed (#2443). */
+            ReportCollectionFailure(ex, context);
+        }
+    }
+
+    /// <summary>
+    /// The partitioned-parent statistics fact (#12135), from <see cref="PgTargetStalePartitionedParentSql"/>. One fact, the
+    /// stale-statistics shape: the worst parent is the subject, the top three ride in <see cref="Fact.Ranked"/> and the count
+    /// that met the gate is <see cref="PgTargetScorer.StaleStatsTablesKey"/>. No rows, no fact.
+    /// </summary>
+    private async Task ReadStalePartitionedStatisticsAsync(AnalysisContext context, List<Fact> facts)
+    {
+        try
+        {
+            await using var connection = await _postgres.OpenConnectionAsync(StoreSessionNames.AnalysisFacts, context.CancellationToken);
+
+            using var cmd = new NpgsqlCommand(PgTargetStalePartitionedParentSql, connection) { CommandTimeout = FactCommandTimeoutSeconds };
+            cmd.Parameters.AddWithValue(context.ServerId);
+            cmd.Parameters.AddWithValue(AsNaive(context.TimeRangeStart));
+            cmd.Parameters.AddWithValue(AsNaive(context.TimeRangeEnd));
+            cmd.Parameters.AddWithValue(PgTargetScorer.BacklogPersistenceSamples);
+            cmd.Parameters.AddWithValue(BacklogRowLimit);
+
+            Fact? fact = null;
+            using var reader = await cmd.ExecuteReaderAsync(context.CancellationToken);
+            while (await reader.ReadAsync(context.CancellationToken))
+            {
+                var ratio = reader.IsDBNull(13) ? 0.0 : Convert.ToDouble(reader.GetValue(13));
+                var moved = reader.IsDBNull(12) ? 0L : ToInt64(reader.GetValue(12));
+                var databaseName = reader.IsDBNull(0) ? null : reader.GetString(0);
+                var schema = reader.IsDBNull(1) ? null : reader.GetString(1);
+                var table = reader.IsDBNull(2) ? null : reader.GetString(2);
+                var rowName = string.IsNullOrEmpty(table) ? null : string.IsNullOrEmpty(schema) ? table : $"{schema}.{table}";
+                var figures = new Dictionary<string, double>(StringComparer.Ordinal)
+                {
+                    [PgTargetScorer.StaleStatsRatioKey] = ratio,
+                    [PgTargetScorer.StaleStatsExcessKey] = moved,
+                };
+
+                if (fact is not null)
+                {
+                    if (rowName is not null)
+                        fact.Ranked.Add(new RankedObject(rowName, databaseName, ratio, figures));
+                    continue;
+                }
+
+                var neverAnalyzed = !reader.IsDBNull(7) && reader.GetBoolean(7);
+                DateTime? lastAnalyze = reader.IsDBNull(8) ? null : reader.GetDateTime(8);
+                DateTime? lastAutoanalyze = reader.IsDBNull(9) ? null : reader.GetDateTime(9);
+
+                fact = new Fact
+                {
+                    Source = PgTargetSources.VacuumSource,
+                    Key = PgTargetFactKeys.StalePartitionedStatistics,
+                    Value = ratio,
+                    ServerId = context.ServerId,
+                    DatabaseName = databaseName,
+                    ObjectName = rowName,
+                    Metadata =
+                    {
+                        [PgTargetScorer.StaleStatsRatioKey] = ratio,
+                        [PgTargetScorer.StaleStatsExcessKey] = moved,
+                        [PgTargetScorer.StaleStatsThresholdKey] = reader.IsDBNull(6) ? -1L : ToInt64(reader.GetValue(6)),
+                        [PgTargetScorer.StaleStatsNeverAnalyzedKey] = neverAnalyzed ? 1 : 0,
+                        [PgTargetScorer.StaleStatsTablesKey] = ToInt64(reader.GetValue(14)),
+                        [PgTargetScorer.StalePartitionLiveRowsKey] = reader.IsDBNull(4) ? 0L : ToInt64(reader.GetValue(4)),
+                        [PgTargetScorer.StaleParentReltuplesKey] = reader.IsDBNull(5) ? -1L : ToInt64(reader.GetValue(5)),
+                        [PgTargetScorer.BacklogTrailingSamplesKey] = ToInt64(reader.GetValue(11)),
+                        [PgTargetScorer.BacklogSamplesInWindowKey] = ToInt64(reader.GetValue(10)),
+                    },
+                };
+
+                if (rowName is not null)
+                    fact.Ranked.Add(new RankedObject(rowName, databaseName, ratio, figures));
+
+                var lastAny = lastAnalyze.HasValue && lastAutoanalyze.HasValue
+                    ? (lastAnalyze.Value > lastAutoanalyze.Value ? lastAnalyze : lastAutoanalyze)
+                    : lastAnalyze ?? lastAutoanalyze;
+                if (lastAny.HasValue)
+                    fact.Metadata[PgTargetScorer.StaleStatsHoursSinceAnalyzeKey] = (AsNaive(context.TimeRangeEnd) - lastAny.Value).TotalHours;
+            }
+
+            if (fact is not null)
+                facts.Add(fact);
+        }
+        catch (Exception ex) when (!AnalysisShutdown.IsExpectedAbandon(ex, context.CancellationToken))
+        {
+            /* Same table and classification as the stale-statistics read; an abandonment is NOT swallowed (#2443). */
             ReportCollectionFailure(ex, context);
         }
     }

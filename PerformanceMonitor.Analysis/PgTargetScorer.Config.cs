@@ -6,6 +6,7 @@
  * Licensed under the MIT License. See LICENSE file in the project root for full license information.
  */
 
+using System;
 using System.Collections.Generic;
 
 namespace PerformanceMonitor.Analysis;
@@ -69,11 +70,64 @@ public static partial class PgTargetScorer
     /// planner never uses it while every write still maintains it.</summary>
     public const double InvalidIndexSeverity = 0.8;
 
+    /* #12137: the duplicate and unindexed foreign key findings. The bands below are chosen, not engine-defined: each step is a rough order of magnitude of the cost it stands for. The
+       base puts a droppable index on the 0.5 ordinary line (a measured finding is not an advisory root), so size and write cost lift it, and scans pull it back under. */
+    /// <summary>Severity floor of a droppable duplicate or overlapping index.</summary>
+    public const double DuplicateIndexBase = 0.5;
+    /// <summary>What an index that is read (scans above 0 since the statistics reset) takes off: the twin serves those queries, so it is still redundant, but dropping it is no longer free.</summary>
+    public const double DuplicateIndexUsedPenalty = 0.15;
+    /// <summary>The most a duplicate index can score.</summary>
+    public const double DuplicateIndexCeiling = 0.75;
+    /// <summary>Redundant-index size bands in bytes (10 MiB, 100 MiB, 1 GiB) and what each adds.</summary>
+    public static readonly (double Bytes, double Add)[] DuplicateIndexSizeBands = [(10d * 1024 * 1024, 0.05), (100d * 1024 * 1024, 0.10), (1024d * 1024 * 1024, 0.15)];
+    /// <summary>Write-cost bands in index-maintaining row changes a day on the index's table (inserts, deletes and non-HOT updates) and what each adds.</summary>
+    public static readonly (double PerDay, double Add)[] DuplicateIndexWriteBands = [(10_000, 0.05), (1_000_000, 0.10)];
+
+    /// <summary>Severity floor of a foreign key with no supporting index on a table too small for the scan to matter.</summary>
+    public const double FkWithoutIndexBase = 0.4;
+    /// <summary>The most an unindexed foreign key can score, the Critical band.</summary>
+    public const double FkWithoutIndexCeiling = 0.8;
+    /// <summary>Referencing-table size bands in bytes (10 MiB, 100 MiB, 1 GiB, 10 GiB): the scan a parent delete forces is as long as the child table.</summary>
+    public static readonly (double Bytes, double Add)[] FkWithoutIndexSizeBands =
+        [(10d * 1024 * 1024, 0.10), (100d * 1024 * 1024, 0.20), (1024d * 1024 * 1024, 0.30), (10d * 1024 * 1024 * 1024, 0.35)];
+    /// <summary>Parent-table updates plus deletes a day (each runs the foreign key check against the child) and what each band adds.</summary>
+    public static readonly (double PerDay, double Add)[] FkWithoutIndexParentBands = [(1, 0.05), (1_000, 0.10), (100_000, 0.15)];
+    /// <summary>What lock waits stored on the referencing table add: the unindexed check holds locks while it scans.</summary>
+    public const double FkWithoutIndexLockWaitAdd = 0.10;
+
+    private static double Band((double Threshold, double Add)[] bands, double value)
+    {
+        var add = 0.0;
+        foreach (var (threshold, step) in bands)
+            if (value >= threshold)
+                add = step;
+        return add;
+    }
+
+    /// <summary>#12137: severity of a droppable duplicate or overlapping index from its size, its table's stored write rate (null when the store has none) and its scans since the statistics reset (null when unknown, which takes nothing off).</summary>
+    public static double DuplicateIndexSeverity(double indexBytes, double? writesPerDay, double? scans)
+    {
+        var s = DuplicateIndexBase + Band(DuplicateIndexSizeBands, indexBytes) + (writesPerDay is { } w ? Band(DuplicateIndexWriteBands, w) : 0.0);
+        s = Math.Min(s, DuplicateIndexCeiling);
+        return scans is > 0 ? s - DuplicateIndexUsedPenalty : s;
+    }
+
+    /// <summary>#12137: severity of a foreign key with no supporting index from the referencing table's size, the parent's stored updates plus deletes a day (null when the store has none) and whether lock waits are stored on the referencing table.</summary>
+    public static double FkWithoutIndexSeverity(double tableBytes, double? parentChurnPerDay, bool lockWaits) =>
+        Math.Min(FkWithoutIndexCeiling,
+            FkWithoutIndexBase + Band(FkWithoutIndexSizeBands, tableBytes) + (parentChurnPerDay is { } c ? Band(FkWithoutIndexParentBands, c) : 0.0) + (lockWaits ? FkWithoutIndexLockWaitAdd : 0.0));
+
     /// <summary>#12134: the share of a fixed-capacity limit (<c>max_wal_senders</c>, <c>max_replication_slots</c>) in use at which the headroom fact warns and at which
     /// it is critical. The same 0.8 and 0.9 bands as <see cref="ConnectionSaturationWarning"/> and <see cref="ConnectionSaturationCritical"/> and the same ramp: a limit
     /// that needs a restart to raise leaves one burst of headroom at 0.8 and none at 0.9. Chosen to match the connection ceiling, not measured on these two limits.</summary>
     public const double CapacityHeadroomWarning = ConnectionSaturationWarning;
     public const double CapacityHeadroomCritical = ConnectionSaturationCritical;
+
+    /// <summary>#12134: the age of the oldest prepared transaction at which the age fact warns (one hour) and at which it is critical (one day). A two-phase commit coordinator
+    /// finishes a prepared transaction in seconds to minutes, so an hour is long past any normal gap, and a day has held its locks and the xmin horizon across a whole business
+    /// day. Chosen to read a transaction nobody is finishing, not measured on a server.</summary>
+    public const double PreparedTransactionAgeWarningSeconds = 3600;
+    public const double PreparedTransactionAgeCriticalSeconds = 86400;
 
     /* engine-defined: shared_buffers = 128MB is the line initdb writes into every new cluster's postgresql.conf
        (src/bin/initdb/initdb.c test_config_settings, falling back to the 8 MB boot_val only where the platform
@@ -209,6 +263,21 @@ public static partial class PgTargetScorer
             /* #12131, presence-based: the fact exists only when an index was invalid in two samples at least half a collection interval apart. */
             case PgTargetFactKeys.InvalidIndex:
                 return fact.Value > 0 ? InvalidIndexSeverity : 0.0;
+            /* #12137, presence-based: the fact exists only when the newest stored capture lists a droppable index or an unindexed foreign key. The figures ride in the metadata, and a figure the store did not have is absent (never zero). */
+            case PgTargetFactKeys.DuplicateIndex:
+                return fact.Value > 0
+                    ? DuplicateIndexSeverity(
+                        fact.Metadata.GetValueOrDefault(PgTargetAdvice.IndexGapIndexBytesKey),
+                        fact.Metadata.TryGetValue(PgTargetAdvice.IndexGapWritesPerDayKey, out var dupWrites) ? dupWrites : null,
+                        fact.Metadata.TryGetValue(PgTargetAdvice.IndexGapScansKey, out var dupScans) ? dupScans : null)
+                    : 0.0;
+            case PgTargetFactKeys.FkWithoutIndex:
+                return fact.Value > 0
+                    ? FkWithoutIndexSeverity(
+                        fact.Metadata.GetValueOrDefault(PgTargetAdvice.IndexGapTableBytesKey),
+                        fact.Metadata.TryGetValue(PgTargetAdvice.IndexGapParentChurnKey, out var fkChurn) ? fkChurn : null,
+                        fact.Metadata.GetValueOrDefault(PgTargetAdvice.IndexGapLockWaitCapturesKey) > 0)
+                    : 0.0;
             /* #12097, presence-based: the fact exists only when the WAL directory grew past both bars, so a positive value is the evidence. */
             case PgTargetFactKeys.WalDirectoryGrowth:
                 return fact.Value > 0 ? WalDirectoryGrowthSeverity : 0.0;
@@ -216,7 +285,14 @@ public static partial class PgTargetScorer
             /* #12134: Value is used / limit. The connection saturation ramp: 0 below the warning share, 0.5 at it, 1.0 at the critical share. */
             case PgTargetFactKeys.WalSenderHeadroom:
             case PgTargetFactKeys.ReplicationSlotHeadroom:
+            case PgTargetFactKeys.LockTableHeadroom:
+            case PgTargetFactKeys.BackgroundWorkerHeadroom:
+            case PgTargetFactKeys.PreparedTransactionHeadroom:
                 return fact.Value < CapacityHeadroomWarning ? 0.0 : FactScorer.ApplyThresholdFormula(fact.Value, CapacityHeadroomWarning, CapacityHeadroomCritical);
+
+            /* #12134: Value is the age in seconds of the oldest prepared transaction: 0 below the warning age, 0.5 at it, 1.0 at the critical age. */
+            case PgTargetFactKeys.PreparedTransactionAge:
+                return fact.Value < PreparedTransactionAgeWarningSeconds ? 0.0 : FactScorer.ApplyThresholdFormula(fact.Value, PreparedTransactionAgeWarningSeconds, PreparedTransactionAgeCriticalSeconds);
 
             /* ── owner: vacuum (lane 4) ── */
 

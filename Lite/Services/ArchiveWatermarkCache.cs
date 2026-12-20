@@ -121,6 +121,13 @@ internal sealed class ArchiveWatermarkCache
         }
     }
 
+    /// <summary>
+    /// Whether <paramref name="key"/> holds a value read in <paramref name="generation"/> with <paramref name="variant"/>, so
+    /// <see cref="GetOrReadAsync"/> would answer it without a read (#12229).
+    /// </summary>
+    internal bool IsCurrent(string key, long generation, long variant = 0) =>
+        _entries.TryGetValue(key, out var entry) && entry.Generation == generation && entry.Variant == variant;
+
     private async Task<object?> RunFlightAsync(
         string key, long generation, long variant, Flight flight, Func<Task<object?>> readView)
     {

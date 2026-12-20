@@ -110,7 +110,7 @@ GROUP BY server_id, hour";
 
     /// <summary>
     /// Reads the map of every file in <paramref name="paths"/> that has none kept, one file at a time on one private connection with no store lock,
-    /// and a slot of <paramref name="limiter"/> for each (the startup warm's way). A file that vanishes or is replaced under the read is skipped:
+    /// and a slot of <paramref name="limiter"/> for each (the start-up footer warm takes a slot too, and also the read lock for each footer). A file that vanishes or is replaced under the read is skipped:
     /// the caller sees it unkept. Returns the files read.
     /// </summary>
     internal static async System.Threading.Tasks.Task<int> EnsureAsync(

@@ -130,6 +130,7 @@ public static class CollectorEngineCapability
             ["pg_sequence_capacity"] = "the PostgreSQL sequence catalog (pg_sequence)",
             ["pg_wraparound_tables"] = "the per-relation transaction-ID and MultiXact age in pg_class (the relations that hold each database's freeze floor)",
             ["pg_cron_job_runs"] = "the pg_cron job tables (cron.job and cron.job_run_details)",
+            ["pg_index_gaps"] = "the PostgreSQL index and constraint catalogs (pg_index, pg_constraint)",
             ["pg_subscription_stats"] = "the pg_stat_subscription logical replication subscriber states",
             ["pg_autovacuum_workers"] = "the pg_stat_activity autovacuum workers and their pg_stat_progress_vacuum progress",
             ["pg_disk_usage"] = "the WAL archiver and the local pg_wal, temp and log directories of a self-hosted or RDS PostgreSQL server (an Aurora cluster has no local WAL volume or archiver to read)",
@@ -196,6 +197,7 @@ public static class CollectorEngineCapability
                mechanism that engine does not have. */
             ["pg_wait_stats"] = "the aurora_stat_system_waits() cumulative wait counters",
             ["pg_cpu_utilization"] = "AWS Performance Insights' os.cpuUtilization.total.avg instance CPU reading",
+            ["pg_wait_insights"] = "AWS Performance Insights' load by statement and wait event (db.load.avg by db.sql_tokenized and db.wait_event)",
             ["pg_instance_events"] = "the failover, restart, parameter-change and maintenance events AWS reports for an Aurora or RDS instance",
             ["pg_instance_cluster"] = "the cluster members, their parameter group status and the pending maintenance actions AWS reports for an Aurora or RDS instance",
             ["pg_instance_metrics"] = "the CloudWatch free-storage, serverless-capacity, replica-lag and billed-I/O signals AWS reports for an Aurora or RDS instance",

@@ -1341,6 +1341,8 @@ public sealed partial class DarlingWorker
             /* #5735: the slots this server lost since its last row, written as one row by the body that noticed (at most one in
                DarlingCycleSkip.RowMinInterval), then this body's own length is kept for the next one's cause. */
             await FlushCycleSkipAsync(server, runtime, priorCauses, cancellationToken);
+            /* #12189: the TLS certificate this PostgreSQL target presented at the handshakes made so far, for its expiry warning. */
+            await RecordServerCertificateAsync(runtime, cancellationToken);
             server.LastBodyMs = (long)Stopwatch.GetElapsedTime(bodyStarted).TotalMilliseconds;
             server.LastBodySlowestName = bodySlowestName;
             server.LastBodySlowestMs = bodySlowestMs;
@@ -3704,7 +3706,7 @@ LIMIT 1";
             if (server.PerformanceInsightsOff.TryEnter(collectorName))
             {
                 _logger.LogInformation(
-                    "  [{Server}] {Collector} => {Status}: Performance Insights is off on this instance, so CPU and host memory are not collected until it is turned on",
+                    "  [{Server}] {Collector} => {Status}: Performance Insights is off on this instance, so what this collector reads from it is not collected until it is turned on",
                     server.Config.DisplayName, collectorName, CollectorRuntimePrecondition.ExtensionMissingStatus);
             }
 
@@ -3725,10 +3727,15 @@ LIMIT 1";
             await LogRunAsync(
                 server, runtime, collectorName, "PERMISSIONS", 0, runClock.ElapsedMilliseconds, 0,
                 $"{ex.Message}. The MONITORING HOST's IAM role lacks a grant this source needs, which is "
-                + "not a database grant: instance CPU on managed PostgreSQL reads AWS Performance Insights, "
-                + "so the role needs rds:DescribeDBInstances, rds:DescribeDBClusters and "
-                + "pi:GetResourceMetrics on the target instance. Nothing was read this cycle: this is NOT "
-                + "'CPU is idle'.",
+                + (collectorName == "pg_wait_insights"
+                    ? "not a database grant: waits by statement on Aurora read AWS Performance Insights, "
+                      + "so the role needs rds:DescribeDBInstances, rds:DescribeDBClusters and "
+                      + "pi:DescribeDimensionKeys on the target instance. pi:GetResourceMetrics, which the CPU read holds, does not cover it. "
+                      + "Nothing was read this cycle: this is NOT 'there were no waits'. get_pg_wait_sampling keeps answering from the service's sampler."
+                    : "not a database grant: instance CPU on managed PostgreSQL reads AWS Performance Insights, "
+                      + "so the role needs rds:DescribeDBInstances, rds:DescribeDBClusters and "
+                      + "pi:GetResourceMetrics on the target instance. Nothing was read this cycle: this is NOT "
+                      + "'CPU is idle'."),
                 fanout: null, phases: null, drain: null, fetchPhases: null, sweepPeerMaxMs: peerMaxAtDispatchMs, _logger, cancellationToken);
             return 0;
         }
@@ -4421,10 +4428,12 @@ LIMIT 1";
         ["pg_column_stats"] = (r, s, ct) => r.RunAsync(PgColumnStatsCollector.Instance, s, ct),
         ["pg_replication_stats"] = (r, s, ct) => r.RunAsync(PgReplicationStatsCollector.Instance, s, ct),
         ["pg_standby_stats"] = (r, s, ct) => r.RunAsync(PgStandbyStatsCollector.Instance, s, ct),
+        ["pg_slru_stats"] = (r, s, ct) => r.RunAsync(PgSlruStatsCollector.Instance, s, ct),
         ["pg_buffer_usage"] = (r, s, ct) => r.RunAsync(PgBufferUsageCollector.Instance, s, ct),
         ["pg_index_bloat"] = (r, s, ct) => r.RunAsync(PgIndexBloatCollector.Instance, s, ct),
         ["pg_sequence_capacity"] = (r, s, ct) => r.RunAsync(PgSequenceCapacityCollector.Instance, s, ct),
         ["pg_cron_job_runs"] = (r, s, ct) => r.RunAsync(PgCronJobRunsCollector.Instance, s, ct),
+        ["pg_index_gaps"] = (r, s, ct) => r.RunAsync(PgIndexGapsCollector.Instance, s, ct),
         ["pg_subscription_stats"] = (r, s, ct) => r.RunAsync(PgSubscriptionStatsCollector.Instance, s, ct),
         ["pg_disk_usage"] = (r, s, ct) => r.RunAsync(PgDiskUsageCollector.Instance, s, ct),
         ["pg_autovacuum_workers"] = (r, s, ct) => r.RunAsync(PgAutovacuumWorkersCollector.Instance, s, ct),
@@ -4436,6 +4445,9 @@ LIMIT 1";
            self-hosted host resolves to nothing in IngestPgCpuAsync's RdsEndpoint.TryParse and the ingestor
            no-ops, the same "not this transport" answer RdsLogSource itself gives a non-RDS host. */
         ["pg_cpu_utilization"] = (r, s, ct) => r.IngestPgCpuAsync(s, ct),
+        /* #12055 (step 2): Aurora waits by statement, Performance Insights DescribeDimensionKeys. ONE TRANSPORT like the CPU entry above. The collector's AppliesTo
+           (Aurora) keeps every other target from reaching it. */
+        ["pg_wait_insights"] = (r, s, ct) => r.IngestPgWaitInsightsAsync(s, ct),
         /* #3691 (V136): the per-database size series, an ordinary SQL collector over the shared catalog.
            (The rung's other series, host memory, has no entry here: it is six columns on the CPU row the
            pg_cpu_utilization entry above already writes from the same Performance Insights call.) */

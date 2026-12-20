@@ -127,7 +127,7 @@ public sealed class ExternalAlertRungTests
                 "SELECT column_name || ':' || data_type || ':' || is_nullable FROM information_schema.columns WHERE table_schema = 'config' AND table_name = 'config_mute_rules' AND column_name = 'external_source'", ct));
 
             /* The probe sees the registry, so a fully migrated store maps to the newest rung. */
-            Assert.Equal(StorageVersion.SchemaVersion, await ProbedVersionAsync(connection, ct));
+            Assert.Equal(PgStoreVersionsFunction.Version, await ProbedVersionAsync(connection, ct));
 
             /* The registry name shape and uniqueness, the queue's kind, severity and status checks, in the live store. */
             await Assert.ThrowsAsync<PostgresException>(() => ExecAsync(connection,
@@ -177,7 +177,7 @@ public sealed class ExternalAlertRungTests
             await RungRewindArtifacts.DropSentinelsAboveAsync(connection, ExternalAlertTables.RungVersion, ct);
             Assert.True(await ProbedVersionAsync(connection, ct) < ExternalAlertTables.RungVersion);
             await PgMigrations.MigrateAsync(connection, ct);
-            Assert.Equal(StorageVersion.SchemaVersion, await ProbedVersionAsync(connection, ct));
+            Assert.Equal(PgStoreVersionsFunction.Version, await ProbedVersionAsync(connection, ct));
             Assert.Equal(0L, await ScalarAsync(connection, "SELECT count(*) FROM config.external_alert_source", ct));
             Assert.Equal(1L, await ScalarAsync(connection,
                 "SELECT count(*) FROM information_schema.columns WHERE table_schema = 'config' AND table_name = 'config_mute_rules' AND column_name = 'external_source'", ct));

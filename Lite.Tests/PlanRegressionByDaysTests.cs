@@ -70,7 +70,8 @@ public sealed partial class PlanRegressionReducedSourceTests
         await RefreshAsync(store);
         await ReconcileAsync(store);
 
-        var byDays = new DuckDbFactCollector(store) { CostKeep = new PlanRegressionCostKeep() };
+        /* The read builds no file of a day the hot table holds rows of (#9994): these tests pin the files the pass built, and the tests of the hot day files build them. */
+        var byDays = new DuckDbFactCollector(store) { CostKeep = new PlanRegressionCostKeep(), PlanRegressionHotDayFilesOffForTests = true };
         var keyed = new DuckDbFactCollector(store) { CostKeep = new PlanRegressionCostKeep(), PlanRegressionByDaysOffForTests = true };
         var (returned, _) = await AssertTheDaysReadEqualsTheKeyedReadAsync(store, byDays, keyed);
 
@@ -165,7 +166,8 @@ public sealed partial class PlanRegressionReducedSourceTests
     {
         var store = await StoreWithADayInEachFileAsync();
         Assert.True(Directory.Exists(QueryStoreDayFiles.FolderFor(store.ArchivePath!)), "the store made no day files");
-        var byDays = new DuckDbFactCollector(store) { CostKeep = new PlanRegressionCostKeep() };
+        /* The read builds no file of a day the hot table holds rows of (#9994): these tests pin the files the pass built, and the tests of the hot day files build them. */
+        var byDays = new DuckDbFactCollector(store) { CostKeep = new PlanRegressionCostKeep(), PlanRegressionHotDayFilesOffForTests = true };
         var keyed = new DuckDbFactCollector(store) { CostKeep = new PlanRegressionCostKeep(), PlanRegressionByDaysOffForTests = true };
 
         var (returned, _) = await AssertTheDaysReadEqualsTheKeyedReadAsync(store, byDays, keyed);
@@ -346,10 +348,12 @@ public sealed partial class PlanRegressionReducedSourceTests
     /// as intervals, and the rows of the second window.
     /// </summary>
     private static async Task<(int FromFiles, int AsIntervals, object Rows)> ReadByDaysAndByKeyAsync(
-        DuckDbInitializer store, bool twoWindows, Action<DuckDbFactCollector>? configure = null, List<List<DuckDbFactCollector.PlanRegressionCandidate>>? perWindow = null)
+        DuckDbInitializer store, bool twoWindows, Action<DuckDbFactCollector>? configure = null, List<List<DuckDbFactCollector.PlanRegressionCandidate>>? perWindow = null,
+        bool hotFilesOff = true)
     {
         var token = TestContext.Current.CancellationToken;
-        var byDays = new DuckDbFactCollector(store) { CostKeep = new PlanRegressionCostKeep() };
+        /* The read builds no file of a day the hot table holds rows of (#9994): these tests pin the files the pass built, and the tests of the hot day files build them. */
+        var byDays = new DuckDbFactCollector(store) { CostKeep = new PlanRegressionCostKeep(), PlanRegressionHotDayFilesOffForTests = hotFilesOff };
         var keyed = new DuckDbFactCollector(store) { CostKeep = new PlanRegressionCostKeep(), PlanRegressionByDaysOffForTests = true };
         configure?.Invoke(byDays);
         var counts = (FromFiles: 0, AsIntervals: 0);
@@ -527,6 +531,38 @@ public sealed partial class PlanRegressionReducedSourceTests
         Assert.True(passed);
         Assert.NotEqual(withoutLate, rows);
         Assert.True(fromFiles < all, "the day the pass moved rows of was still taken from its old file");
+    }
+
+    /// <summary>
+    /// #9994: the listing now comes after the hold that reads the hot rows' fingerprints, and the hot day files are on. A day listed under its
+    /// fingerprint (its file holds its hot rows) keeps its answer when an archive pass moves those hot rows into an archive file before the day
+    /// is read: the file has every row of the day, so the read returns the keyed read's rows, and the late row is in them.
+    /// </summary>
+    [Fact]
+    public async Task AnArchivePassAfterADayWasListedUnderItsFingerprint_StillGivesTheKeyedReadsAnswer()
+    {
+        var store = await StoreForDayCasesAsync();
+        var (_, _, withoutLate) = await ReadByDaysAndByKeyAsync(store, twoWindows: false);
+        Publish(store, [LateRowOfDayNine()]);
+        await RefreshAsync(store);
+        await store.CreateArchiveViewsAsync();
+        Assert.True(await BuildHotDayFilesAsync(store) >= 2);
+        var dayNine = DateOnly.FromDateTime(Now.AddDays(-9));
+        Assert.Contains(dayNine, QueryStoreDayFiles.CurrentDays(store.ArchivePath!, HotFingerprints(store)).Select(d => d.Day));
+        var passed = false;
+
+        var (fromFiles, _, rows) = await ReadByDaysAndByKeyAsync(store, twoWindows: false, byDays => byDays.AfterDayFilesListedForTests = listed =>
+        {
+            if (passed) return;
+            passed = true;
+            Assert.Contains(dayNine, listed.Select(l => l.Day));
+            ArchiveInterval(store, 50, "20260104_000000_query_store_stats.parquet");
+            store.CreateArchiveViewsAsync().GetAwaiter().GetResult();
+        }, hotFilesOff: false);
+
+        Assert.True(passed);
+        Assert.NotEqual(withoutLate, rows);
+        Assert.True(fromFiles >= 1, "no day was taken from a file");
     }
 
     /// <summary>

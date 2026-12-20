@@ -57,7 +57,7 @@ public static partial class PgTargetAdvice
                 or PgTargetFactKeys.PostureDataChecksums
                 => ComposePosture(rootFactKey, factsByKey),
             PgTargetFactKeys.CheckpointPressure or PgTargetFactKeys.WalVolumeShift or PgTargetFactKeys.ConfigMaxWalSize
-                or PgTargetFactKeys.WalBuffersFull or PgTargetFactKeys.BackendFsync
+                or PgTargetFactKeys.WalBuffersFull or PgTargetFactKeys.BackendFsync or PgTargetFactKeys.SlruMiss
                 => ComposeWrite(rootFactKey, factsByKey),
             PgTargetFactKeys.BufferCachePressure or PgTargetFactKeys.ConfigSharedBuffers
                 => ComposeBuffer(rootFactKey, factsByKey),
@@ -66,13 +66,13 @@ public static partial class PgTargetAdvice
             PgTargetFactKeys.AutovacuumBacklog or PgTargetFactKeys.WraparoundTrend or PgTargetFactKeys.XminHold
                 or PgTargetFactKeys.ConfigAutovacuumOff or PgTargetFactKeys.ConfigMaintWorkMem
                 or PgTargetFactKeys.ConfigAutovacuumDisabled   /* #3691 step 22: pg_vacuum-sourced; the prefix arm below would compose null */
-                or PgTargetFactKeys.StaleStatistics
+                or PgTargetFactKeys.StaleStatistics or PgTargetFactKeys.StalePartitionedStatistics
                 or PgTargetFactKeys.AutovacuumWorkersSaturated or PgTargetFactKeys.AutovacuumLongRun   /* #12132 */
                 => ComposeVacuum(rootFactKey, factsByKey),
             PgTargetFactKeys.TempSpill or PgTargetFactKeys.ConfigWorkMem or PgTargetFactKeys.LocalStorageLow
                 => ComposeTemp(rootFactKey, factsByKey),
             PgTargetFactKeys.DeadlockRate or PgTargetFactKeys.Tps or PgTargetFactKeys.HitRatio or PgTargetFactKeys.ChecksumFailures
-                or PgTargetFactKeys.CorruptionLogEvents
+                or PgTargetFactKeys.CorruptionLogEvents or PgTargetFactKeys.ParallelWorkerStarvation
                 or PgTargetFactKeys.PgLogDiskFull or PgTargetFactKeys.PgLogOutOfMemory or PgTargetFactKeys.PgLogTooManyConnections
                 or PgTargetFactKeys.PgLogForkFailed or PgTargetFactKeys.PgLogAuthBurst
                 => ComposeDatabase(rootFactKey, factsByKey),
@@ -97,7 +97,7 @@ public static partial class PgTargetAdvice
                would compose null for it (the ConfigAutovacuumDisabled precedent above). */
             PgTargetFactKeys.PlanRegression or PgTargetFactKeys.ParameterSensitivity or PgTargetFactKeys.SeqScanAdvisory
                 => ComposePlan(rootFactKey, factsByKey),
-            PgTargetFactKeys.CpuBurnCores or PgTargetFactKeys.CpuDecomposition or PgTargetFactKeys.HostDiskLow or PgTargetFactKeys.HostMountLow
+            PgTargetFactKeys.CpuBurnCores or PgTargetFactKeys.CpuDecomposition or PgTargetFactKeys.HostDiskLow or PgTargetFactKeys.TlsCertificateExpiry or PgTargetFactKeys.HostMountLow
                 => ComposeKernel(rootFactKey, factsByKey),
             PgTargetFactKeys.ConfigMemoryOvercommit or PgTargetFactKeys.HostMemoryPressure
                 => ComposeMemory(rootFactKey, factsByKey),
@@ -112,6 +112,8 @@ public static partial class PgTargetAdvice
             PgTargetFactKeys.SequenceHeadroom or PgTargetFactKeys.JitShare or PgTargetFactKeys.SubscriptionStalled or PgTargetFactKeys.WalDirectoryGrowth
                 or PgTargetFactKeys.WalSenderHeadroom or PgTargetFactKeys.ReplicationSlotHeadroom or PgTargetFactKeys.InvalidIndex or PgTargetFactKeys.StandbyStalled
                 or PgTargetFactKeys.StandbyConflicts or PgTargetFactKeys.SyncStandbyMissing
+                or PgTargetFactKeys.DuplicateIndex or PgTargetFactKeys.FkWithoutIndex
+                or PgTargetFactKeys.LockTableHeadroom or PgTargetFactKeys.BackgroundWorkerHeadroom or PgTargetFactKeys.PreparedTransactionHeadroom or PgTargetFactKeys.PreparedTransactionAge
                 => ComposeConfig(rootFactKey, factsByKey),
             _ when rootFactKey.StartsWith(PgTargetFactKeys.ConfigPrefix, StringComparison.Ordinal)
                 => ComposeConfig(rootFactKey, factsByKey),

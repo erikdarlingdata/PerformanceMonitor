@@ -410,12 +410,12 @@ internal static class PgDisplay
         WindowPeakMinMultiXidAgeSort = Raw(row.WindowPeakMinMultiXidAge),
     };
 
-    /// <summary>One line of the Freeze floor tables grid (#12133): a relation that holds a database's oldest unfrozen id.</summary>
+    /// <summary>One line of the Freeze floor tables grid (#12133): one of the 20 oldest relations by unfrozen id across all databases.</summary>
     internal sealed class WraparoundTableRow
     {
         public string DatabaseName { get; init; } = "";
         public string Relation { get; init; } = "";
-        /// <summary>table, toast or matview, the words the read returns.</summary>
+        /// <summary>table, toast or materialized_view, the words the read returns.</summary>
         public string Kind { get; init; } = "";
         /// <summary>The table a TOAST relation belongs to, as schema.table. Blank for any other relation.</summary>
         public string Owner { get; init; } = "";
@@ -437,7 +437,7 @@ internal static class PgDisplay
         {
             DatabaseName = r.DatabaseName ?? "",
             Relation = string.IsNullOrEmpty(r.SchemaName) ? r.RelationName ?? "" : r.SchemaName + "." + r.RelationName,
-            Kind = r.RelKind switch { "r" => "table", "t" => "toast", "m" => "matview", _ => r.RelKind ?? "" },
+            Kind = r.RelKind switch { "r" => "table", "t" => "toast", "m" => "materialized_view", _ => r.RelKind ?? "" },
             Owner = string.IsNullOrEmpty(r.OwnerTable) ? "" : string.IsNullOrEmpty(r.OwnerSchema) ? r.OwnerTable : r.OwnerSchema + "." + r.OwnerTable,
             XidAge = r.XidAge is long x ? x.ToString("N0", CultureInfo.CurrentCulture) : "",
             XidAgeSort = r.XidAge ?? -1,
@@ -1102,7 +1102,8 @@ internal static class PgDisplay
 
         return new DatabaseRow
         {
-            DatabaseName = row.DatabaseName ?? "",
+            /* PostgreSQL's NULL-name row is the shared relations row, labelled as the MCP reads label it (#12246). */
+            DatabaseName = row.DatabaseName ?? DarlingPgDatabaseReader.SharedRelationsLabel,
             TempFiles = Count(row.TempFiles),
             TempBytes = Bytes(row.TempBytes),
             Deadlocks = Count(row.Deadlocks),
@@ -2531,6 +2532,65 @@ internal static class PgDisplay
                 Detail = r.LastFailureMessage
                     ?? (!r.InJobList ? "Unscheduled: no longer in cron.job, its stored runs remain." : r.LastRunStatus is null ? "No finished run in this window." : ""),
             })
+            .ToList();
+
+    /// <summary>One finding of the Index Gaps grid (#12137): a duplicate or overlapping index, or a foreign key with no supporting index, from the newest stored capture.</summary>
+    internal sealed class IndexGapRow
+    {
+        public string? DatabaseName { get; init; }
+        /// <summary>Duplicate, Overlapping or Foreign key.</summary>
+        public string Kind { get; init; } = "";
+        public string Table { get; init; } = "";
+        /// <summary>The redundant index, or the constraint of a foreign key.</summary>
+        public string Subject { get; init; } = "";
+        public string? Columns { get; init; }
+        /// <summary>The index that makes the redundant one unnecessary, or the referenced table of a foreign key.</summary>
+        public string CoveredBy { get; init; } = "";
+        public long? SizeBytes { get; init; }
+        public string Size { get; init; } = "";
+        /// <summary>The referencing table's size for a foreign key, whose scan is as long as the table.</summary>
+        public long? TableBytes { get; init; }
+        public long? Scans { get; init; }
+        public long? CoveringScans { get; init; }
+        /// <summary>Yes when the redundant index backs no constraint and is not the replica identity. Empty for a foreign key.</summary>
+        public string CanItGo { get; init; } = "";
+        public string Fix { get; init; } = "";
+        public string CaptureTime { get; init; } = "";
+        public DateTime CaptureTimeUtc { get; init; }
+        internal int Rank { get; init; }
+    }
+
+    /// <summary>The rows of the Index Gaps grid: duplicates first, then overlaps, then foreign keys, a droppable index before one that is not, the largest first. Scan counts come from the usage collector and are blank for an index it has no row for.</summary>
+    internal static List<IndexGapRow> IndexGaps(IEnumerable<DarlingPgIndexGapsReader.PgIndexGapRow> rows) =>
+        rows.Select(r =>
+            {
+                var foreignKey = r.Kind == PgIndexGapsCollector.KindForeignKey;
+                return new IndexGapRow
+                {
+                    DatabaseName = r.DatabaseName,
+                    Kind = r.Kind == PgIndexGapsCollector.KindDuplicate ? "Duplicate" : foreignKey ? "Foreign key" : "Overlapping",
+                    Table = $"{r.SchemaName}.{r.TableName}",
+                    Subject = (foreignKey ? r.ConstraintName : r.IndexName) ?? "",
+                    Columns = r.IndexColumns,
+                    CoveredBy = foreignKey ? $"{r.ReferencedSchema}.{r.ReferencedTable}" : r.CoveringIndexName ?? "",
+                    SizeBytes = foreignKey ? null : r.IndexBytes,
+                    Size = foreignKey || r.IndexBytes is null ? "" : Bytes(r.IndexBytes.Value),
+                    TableBytes = foreignKey ? r.TableBytes : null,
+                    Scans = foreignKey ? null : r.Scans,
+                    CoveringScans = foreignKey ? null : r.CoveringScans,
+                    CanItGo = foreignKey ? "" : r.Droppable == true ? "Yes" : "No: backs a constraint or the replica identity",
+                    Fix = DarlingPgIndexGapsReader.FixStatement(r) ?? "",
+                    CaptureTime = SnapshotTime(r.CapturedAt),
+                    CaptureTimeUtc = r.CapturedAt,
+                    Rank = r.Kind == PgIndexGapsCollector.KindDuplicate ? 0 : foreignKey ? 2 : 1,
+                };
+            })
+            .OrderBy(r => r.Rank)
+            .ThenByDescending(r => r.CanItGo == "Yes")
+            .ThenByDescending(r => r.SizeBytes ?? r.TableBytes ?? 0)
+            .ThenBy(r => r.DatabaseName, StringComparer.Ordinal)
+            .ThenBy(r => r.Table, StringComparer.Ordinal)
+            .ThenBy(r => r.Subject, StringComparer.Ordinal)
             .ToList();
     /// <summary>One line of the Logical Subscriptions grid (#12101): a subscription's state, lag and the errors that accrued in the window.</summary>
     internal sealed class SubscriptionRow

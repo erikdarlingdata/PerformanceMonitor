@@ -489,6 +489,12 @@ ORDER BY worker_ratio DESC, database_name, query_hash, query_plan_hash";
         /// <summary>#11246: on a cost read that ran, the time before its first hold that no lock covers: the text files' id bounds and the derived files' bounds, read ahead of the holds.</summary>
         public TimeSpan BeforeRead;
 
+        /// <summary>#12229: the archive footers <see cref="BeforeRead"/> read for the text files' id bounds. 0 when every file had its ranges kept.</summary>
+        public int BeforeFooters;
+
+        /// <summary>#12229: the part of <see cref="BeforeRead"/> the text files' footer read took.</summary>
+        public TimeSpan BeforeFootersTime;
+
         /// <summary>#11246: on a read by day, its time in all less its holds' lock waits and statements: the day map, the day files' listing, bounds and sums, and the merging of the holds' rows. No store lock covers any of it.</summary>
         public TimeSpan OutsideHolds;
 
@@ -574,6 +580,7 @@ ORDER BY worker_ratio DESC, database_name, query_hash, query_plan_hash";
             $", pass thread: window resolve {Ms(parts.WindowResolve)} ms, " +
             $"{parts.FailuresPart} {Ms(parts.Failures)} ms, " +
             $"cost read in all {Ms(parts.CostWall)} ms (before its holds {Ms(cost.BeforeRead)} ms" +
+            $"{(cost.BeforeFooters > 0 ? $" of which footer ranges {cost.BeforeFooters} files in {Ms(cost.BeforeFootersTime)} ms" : "")}" +
             $"{(cost.OutsideHolds > TimeSpan.Zero ? $", outside its holds {Ms(cost.OutsideHolds)} ms of which day files prepared {Ms(cost.DayFilesPrepare)} ms and summed {Ms(cost.DayFileSums)} ms" : "")}), " +
             $"unaccounted {Ms(unaccounted)} ms");
     }
