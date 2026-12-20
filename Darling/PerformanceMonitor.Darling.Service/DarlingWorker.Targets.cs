@@ -2302,6 +2302,57 @@ LIMIT 1";
         CollectorCatalog.Find(collectorName)?.RequiredPgExtensions ?? Array.Empty<PgExtensionDependency>();
 
     /// <summary>
+    /// #12298: the extensions Azure Database for PostgreSQL, Amazon RDS for PostgreSQL and Aurora PostgreSQL do not offer at all, so a collector
+    /// that reads one of them has no setup step. Azure's <c>azure.extensions</c> allowed values and the RDS and Aurora <c>rds.extensions</c> lists do
+    /// not hold them (the #12286 Azure kit run and the #12271 RDS and Aurora kit README record it, and CREATE EXTENSION answers 'is not available').
+    /// </summary>
+    internal static readonly IReadOnlySet<string> ManagedPostgresUnofferedExtensions = new HashSet<string>(StringComparer.Ordinal)
+    {
+        "system_stats",
+        "pg_stat_kcache",
+        "pg_qualstats",
+        "pg_wait_sampling",
+    };
+
+    /// <summary>The names in <see cref="ManagedPostgresUnofferedExtensions"/> that <paramref name="collectorName"/> declares it reads, or an empty list.</summary>
+    private static IReadOnlyList<string> ExtensionsNotOfferedOf(string collectorName) =>
+        RequiredExtensionsOf(collectorName)
+            .Where(r => ManagedPostgresUnofferedExtensions.Contains(r.ExtensionName))
+            .Select(r => r.ExtensionName)
+            .ToList();
+
+    private static string ManagedExtensionNotOfferedExplanation(PostgresException ex, IReadOnlyList<string> names, string engine) =>
+        $"{ex.MessageText} (SQLSTATE {ex.SqlState}): this target runs {engine}, which does not offer the {string.Join(", ", names)} "
+        + $"extension{(names.Count == 1 ? string.Empty : "s")} this collector reads. There is no setup step: CREATE EXTENSION answers that the extension is not available, "
+        + "and no GRANT changes it. This is a permanent engine capability gap, not a collection outage: enabling the collector cannot change it.";
+
+    /// <summary>
+    /// #12298: the sentence for a missing extension Azure does offer, in the order Azure needs: the name has to be on the <c>azure.extensions</c> server
+    /// parameter first (CREATE EXTENSION answers 'is not allow-listed' until it is), then <c>shared_preload_libraries</c> for a module that loads at
+    /// start (a restart), then CREATE EXTENSION. The collector's declaration decides the preload step, so the fault's text is never parsed.
+    /// </summary>
+    private static string AzureExtensionMissingExplanation(
+        PostgresException ex, IReadOnlyList<PgExtensionDependency> required, string? connectedDatabase, bool perDatabase)
+    {
+        var names = string.Join(", ", required.Select(r => r.ExtensionName));
+        var noun = required.Count == 1 ? "extension" : "extensions";
+        var preload = required.Any(r => r.InstallKind == PgExtensionInstallKind.SharedPreloadLibraries)
+            ? $"Second, {names} loads at server start, so also add it to the shared_preload_libraries server parameter, which takes a server restart. "
+            : string.Empty;
+
+        return $"{ex.MessageText} (SQLSTATE {ex.SqlState}): the {names} {noun} this collector reads is not installed on this Azure Database for PostgreSQL target. "
+            + "This is NOT a missing grant, and no GRANT will change it. "
+            + $"First, add {names} to the azure.extensions server parameter in the Azure server parameters (Azure refuses CREATE EXTENSION for a name that is not on it, "
+            + "answering that the extension is not allow-listed). "
+            + preload
+            + (preload.Length == 0 ? "Then " : "Then, after that, ")
+            + "run CREATE EXTENSION "
+            + string.Join("; CREATE EXTENSION ", required.Select(r => r.ExtensionName)) + " "
+            + WhereToCreateIt(connectedDatabase, perDatabase)
+            + "Recorded as a named non-fatal skip rather than an error so it does not fill the log every cycle; the collector retries every cycle.";
+    }
+
+    /// <summary>
     /// The sentence an <c>EXTENSION_MISSING</c> row carries (#3240): the raw error, the DECLARED extension
     /// by name, the exact <c>CREATE EXTENSION</c> to run and where (#2638's per-database caution kept — an
     /// extension installed in a different database on the same cluster is invisible from here), and the
@@ -2628,12 +2679,17 @@ LIMIT 1";
     /// nothing was observed, and every arm treats that as "no answer" rather than as "no row".</param>
     /// <param name="isAurora">#3830: whether the target is Aurora, which decides what an ABSENT extension
     /// costs a collector that declares an Aurora-native alternative.</param>
+    /// <param name="isAzurePostgres">#12298: whether the target is Azure Database for PostgreSQL, where a missing extension is either one Azure does not
+    /// offer (a permanent gap) or one that needs <c>azure.extensions</c> before CREATE EXTENSION can work.</param>
+    /// <param name="isAwsRds">#12298: whether the endpoint is an RDS host, which with <paramref name="isAurora"/> does not offer the same four extensions.</param>
     internal static (string Status, string Explanation) PostgresFaultOutcome(
         PostgresException ex,
         string collectorName,
         string? connectedDatabase = null,
         PgExtensionRowObservation extensionRow = default,
-        bool isAurora = false)
+        bool isAurora = false,
+        bool isAzurePostgres = false,
+        bool isAwsRds = false)
     {
         var fault = PostgresTargetProvider.Instance.Classify(
             ex, CollectorCatalog.YieldsOnLockTimeout(collectorName));
@@ -2730,6 +2786,19 @@ LIMIT 1";
                 (CollectorRuntimePrecondition.DegradedStatus,
                     CompanionMissingExplanation(
                         ex, found.Extension, found.Companion, connectedDatabase, extensionRow, isAurora)),
+
+            /* #12298: an extension the managed service does not offer has no setup step, so it is a permanent gap and not EXTENSION_MISSING
+               (the status every health surface reads as an optional module left uninstalled). Matched on the collector's declared extension, never on
+               the error text, because lc_messages is not always English. */
+            CollectorTargetFault.ObjectMissing when (isAzurePostgres || isAurora || isAwsRds)
+                && ExtensionsNotOfferedOf(collectorName) is { Count: > 0 } notOffered => (CollectorRuntimePrecondition.DegradedStatus,
+                    ManagedExtensionNotOfferedExplanation(ex, notOffered, isAzurePostgres ? "Azure Database for PostgreSQL" : isAurora ? "Aurora PostgreSQL" : "Amazon RDS for PostgreSQL")),
+
+            /* #12298: an extension Azure does offer but the server has not allow-listed: azure.extensions comes first, because CREATE EXTENSION is
+               refused until the name is on it. */
+            CollectorTargetFault.ObjectMissing when isAzurePostgres && RequiredExtensionsOf(collectorName) is { Count: > 0 } azureRequired =>
+                (CollectorRuntimePrecondition.ExtensionMissingStatus,
+                    AzureExtensionMissingExplanation(ex, azureRequired, connectedDatabase, RunsPerPostgresDatabase(collectorName))),
 
             CollectorTargetFault.ObjectMissing when RequiredExtensionsOf(collectorName) is { Count: > 0 } required =>
                 (CollectorRuntimePrecondition.ExtensionMissingStatus,
@@ -3998,7 +4067,9 @@ LIMIT 1";
                 collectorName,
                 CollectorFaultDatabase.For(ex, runtime.ConnectedDatabase),
                 runtime.PgStatStatementsExtension,
-                runtime.Target.IsAurora)
+                runtime.Target.IsAurora,
+                runtime.Target.IsAzurePostgres,
+                runtime.Target.IsAwsRds)
                 is { Status: not "ERROR" } outcome)
         {
             /* PostgreSQL faults classified by SQLSTATE through the same ITargetProvider.Classify the

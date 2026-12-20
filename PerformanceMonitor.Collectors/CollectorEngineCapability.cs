@@ -383,6 +383,7 @@ public static class CollectorEngineCapability
         {
             case CollectorTargetEngine.PostgreSql:
                 var isAurora = MonitoredEngineKind.IsAurora(engineKind);
+                var isAzurePostgres = MonitoredEngineKind.IsAzurePostgres(engineKind);
 
                 foreach (var major in PostgresMajorVersionSweep)
                 {
@@ -409,6 +410,7 @@ public static class CollectorEngineCapability
                                     {
                                         Engine = CollectorTargetEngine.PostgreSql,
                                         IsAurora = isAurora,
+                                        IsAzurePostgres = isAzurePostgres,
                                         IsAwsRds = isAwsRds,
                                         PostgresMajorVersion = major,
                                         PostgresVersionNum = versionNum,
@@ -914,6 +916,17 @@ public static class CollectorEngineCapability
                        CoveredInsteadSuffix(collectorName);
             }
 
+            /* #12297: the three server-log readers on Azure Database for PostgreSQL. The generic sentence says only that the collector "does not run
+               on this engine"; the operator needs to know the log is not a missing grant and where it IS reachable. */
+            if (MonitoredEngineKind.IsAzurePostgres(engineKind) && AzureServerLogCollectors.Contains(collectorName))
+            {
+                return engine +
+                       "Azure keeps logging_collector off and owns pg_read_file, so SQL cannot read the server log, and no grant changes that. " +
+                       "The server log is reached only through Azure's diagnostic settings or the server logs download. " +
+                       $"This server does not collect {CapturePathOf(collectorName)}, and never will. {PermanentGapEpilogue}" +
+                       CoveredInsteadSuffix(collectorName);
+            }
+
             /* Not the edition axis's wording any more (#6457): that one leads with what the engine lacks,
                which is true of a SQL Server edition and not of stock PostgreSQL, where the surface exists
                and only this collector's own gate says it is not read here. The closing epilogue is still
@@ -982,6 +995,14 @@ public static class CollectorEngineCapability
                $"which does not have {CapturePathOf(collectorName)} that this server can read, so this server does not collect {CapturePathOf(collectorName)}, and never will. " +
                PermanentGapEpilogue + $" (The collector for it is {collectorName}.)" + CoveredInsteadSuffix(collectorName);
     }
+
+    /// <summary>#12297: the collectors that read the server log, which Azure Database for PostgreSQL does not expose to SQL. Each one's AppliesTo is false on that engine kind.</summary>
+    internal static readonly IReadOnlySet<string> AzureServerLogCollectors = new HashSet<string>(StringComparer.Ordinal)
+    {
+        "pg_deadlocks",
+        "pg_plan_capture",
+        "pg_log_events",
+    };
 
     /// <summary>
     /// #8913: the collectors whose whole job is one optional extension that Amazon Aurora PostgreSQL does not offer. The extension is

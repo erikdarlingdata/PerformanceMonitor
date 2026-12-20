@@ -193,7 +193,12 @@ WHERE " + PgServerLogTail.NoStderrLogFileMarkerSql;
     /// the log as a PERMANENT gap on Aurora and RDS, which is false — those targets reach the same table
     /// through the RDS log API (<c>RdsLogEventIngestor</c>). The route is chosen at dispatch.
     /// </summary>
-    public override bool AppliesTo(CollectorTargetInfo target) => true;
+    /// <summary>
+    /// #12297: not Azure Database for PostgreSQL. Azure keeps <c>logging_collector</c> off and owns <c>pg_read_file</c>, so neither road reaches the
+    /// server log from SQL (it ships only through diagnostic settings or the server logs download), and no grant changes that. A false here is
+    /// the engine-capability gap the read surfaces report as not_collected, naming Azure.
+    /// </summary>
+    public override bool AppliesTo(CollectorTargetInfo target) => !target.IsAzurePostgres;
 
     /// <summary>Server-wide: one log holds every database's events.</summary>
     public override bool RunsPerDatabase(CollectorTargetInfo target) => false;
