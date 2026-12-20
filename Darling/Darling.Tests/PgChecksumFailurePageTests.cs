@@ -121,7 +121,7 @@ public class PgChecksumFailurePageTests
     [InlineData(false)]
     public async Task ABothFactsOnOneServer_AreOneIncident_AndPageOnce(bool checksumFirst)
     {
-        Fact Scored(string key)
+        static Fact Scored(string key)
         {
             var fact = new Fact { Source = PgTargetSources.DatabaseSource, Key = key, Value = 3.0, ServerId = 1 };
             fact.BaseSeverity = fact.Severity = PgTargetScorer.ScoreBase(fact);
@@ -130,7 +130,7 @@ public class PgChecksumFailurePageTests
 
         var checksum = Scored(PgTargetFactKeys.ChecksumFailures);
         var log = Scored(PgTargetFactKeys.CorruptionLogEvents);
-        var facts = checksumFirst ? new List<Fact> { checksum, log } : new List<Fact> { log, checksum };
+        List<Fact> facts = checksumFirst ? [checksum, log] : [log, checksum];
 
         var engine = new InferenceEngine(new PgTargetRelationshipGraph());
         var stories = engine.BuildStories(facts);
@@ -158,7 +158,7 @@ public class PgChecksumFailurePageTests
         await notifier.NotifyAsync(findings);
         await notifier.FlushPendingAsync();
 
-        Assert.Equal(1, endpoint.Bodies.Count);
+        Assert.Single(endpoint.Bodies);
     }
 
     /// <summary>
