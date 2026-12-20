@@ -587,8 +587,170 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)",
 
         var rows = root.GetProperty("collectors").EnumerateArray().ToArray();
         Assert.Equal(storeOrder.ToArray(), rows.Select(r => r.GetProperty("collector").GetString()!).ToArray());
+        Assert.Equal(healthy.Single(), rows[0].GetProperty("collector").GetString());
         Assert.True(rows.Single(r => healthy.Contains(r.GetProperty("collector").GetString()!)).TryGetProperty("compact", out _),
             "the seeded healthy collector compacts, so it is a row of the healthy group.");
+    }
+
+    /// <summary>#12214: how many collectors fail with a long error text in the cut-order fixtures: few enough that those rows fit the budget on their own, with room left for some of the rows after them.</summary>
+    private const int FailingRowsBeforeTheCut = 26;
+
+    /// <summary>#12214: how one collector's runs are seeded for the cut-order tests.</summary>
+    private enum CutRole
+    {
+        /// <summary>Succeeds with rows stored: the row compacts.</summary>
+        Healthy,
+
+        /// <summary>Fails with a long error text.</summary>
+        Failing,
+
+        /// <summary>Succeeds with nothing stored and a did-not-look note.</summary>
+        DidNotLook,
+
+        /// <summary>Succeeds with nothing stored and no note: a zero the finding explains when the collector's zero is its normal answer (#9086).</summary>
+        ExplainedZero,
+
+        /// <summary>Succeeded days ago and has not run since: a band other than HEALTHY with no error and no denial.</summary>
+        Stopped,
+    }
+
+    private static string[] SqlServerCollectorNames() =>
+        CollectorCatalog.All
+            .Where(d => d.TargetEngine == CollectorTargetEngine.SqlServer)
+            .Select(d => d.Name)
+            .OrderBy(n => n, StringComparer.Ordinal)
+            .ToArray();
+
+    /// <summary>The seed of one collector in a cut-order fixture (#12214).</summary>
+    private async Task SeedRoleAsync(string collector, CutRole role, DateTime now)
+    {
+        switch (role)
+        {
+            case CutRole.Failing:
+                await SeedRunsAsync(collector, didNotLook: false, canFail: true, LongFailedRunText, now);
+                break;
+
+            case CutRole.DidNotLook:
+                await SeedRunsAsync(collector, didNotLook: true, canFail: false, LongFailedRunText, now);
+                break;
+
+            case CutRole.ExplainedZero:
+                for (var s = 0; s < CollectionLogSamplesPerCollector; s++)
+                    await InsertCollectionLogRunAsync(collector, Naive(now.AddMinutes(-5 * s)), "SUCCESS", 100.0 + s, null, 0);
+                break;
+
+            case CutRole.Stopped:
+                for (var i = 0; i < 6; i++)
+                    await InsertCollectionLogRunAsync(collector, Naive(now.AddDays(-5).AddMinutes(-5 * i)), "SUCCESS", 100.0 + i * 15, null, 50 + i * 5);
+                break;
+
+            case CutRole.Healthy:
+                for (var i = 0; i < 6; i++)
+                    await InsertCollectionLogRunAsync(collector, Naive(now.AddHours(-i * 24 - 1)), "SUCCESS", 100.0 + i * 15, null, 50 + i * 5);
+                break;
+
+            default:
+                throw new ArgumentOutOfRangeException(nameof(role), role, null);
+        }
+    }
+
+    /// <summary>#12214: seeds <paramref name="roles"/> (collector, role), then reads the reply, which must be over the budget and cut. Returns the names of the rows kept and the rows left off.</summary>
+    private async Task<(string[] Kept, string[] Omitted)> SeedAndReadCutReplyAsync(IEnumerable<(string Collector, CutRole Role)> roles)
+    {
+        var now = TruncateToSeconds(DateTime.UtcNow.AddMinutes(-1));
+        var seedConn = await SeedConnectionAsync();
+        using (var batch = new SeedBatch(_duckDb, seedConn))
+        {
+            foreach (var (collector, role) in roles)
+                await SeedRoleAsync(collector, role, now);
+            batch.Commit();
+        }
+
+        var json = await McpHealthTools.GetCollectionHealth(_dataService, _serverManager);
+        var bytes = Encoding.UTF8.GetByteCount(json);
+        TestContext.Current.TestOutputHelper?.WriteLine($"over-budget get_collection_health: {bytes:N0} bytes, budget {McpResponseBudget.DefaultBytes:N0}.");
+        Assert.True(bytes <= McpResponseBudget.DefaultBytes, $"a cut reply is {bytes:N0} bytes, over the {McpResponseBudget.DefaultBytes:N0}-byte budget.");
+
+        using var doc = JsonDocument.Parse(json);
+        var root = doc.RootElement;
+        Assert.True(root.GetProperty("truncated").GetBoolean(), "the seeded store is over the budget, so the reply must say it was cut.");
+        var kept = root.GetProperty("collectors").EnumerateArray().Select(r => r.GetProperty("collector").GetString()!).ToArray();
+        var omitted = root.GetProperty("collectors_omitted").EnumerateArray().Select(n => n.GetString()!).ToArray();
+        Assert.Equal(roles.Count(), kept.Length + omitted.Length);
+        return (kept, omitted);
+    }
+
+    /// <summary>
+    /// #12214: over the budget, a zero the finding explains (#9086) is left off before a did-not-look row, whatever their names. The explained
+    /// zeros are the catalog's collectors whose zero is their normal answer, and the first of them sorts before most of the did-not-look rows,
+    /// which take the latest names, so a cut by name alone would keep it and leave a later did-not-look row off. The first row is healthy and the
+    /// next rows fail with a long error text and fit the budget on their own. The cut reaches the did-not-look rows, and by then every explained
+    /// zero is gone.
+    /// </summary>
+    [Fact]
+    public async Task CollectionHealthOverTheBudget_LeavesOffExplainedZerosBeforeDidNotLookRows_WhateverTheirNames()
+    {
+        var ordered = SqlServerCollectorNames();
+        var healthy = ordered[0];
+        var explainedZero = ordered.Skip(1)
+            .Where(n => CollectorHealthClassifier.IsZeroNormalCollector(n) && !CollectorHealthClassifier.IsEventCollector(n))
+            .ToArray();
+        Assert.NotEmpty(explainedZero);
+        var rest = ordered.Skip(1).Except(explainedZero).ToArray();
+        var failing = rest.Take(FailingRowsBeforeTheCut).ToArray();
+        var didNotLook = rest.Skip(FailingRowsBeforeTheCut).ToArray();
+        Assert.Contains(didNotLook, n => string.CompareOrdinal(n, explainedZero[0]) > 0);
+
+        var (kept, omitted) = await SeedAndReadCutReplyAsync(
+            new[] { (healthy, CutRole.Healthy) }
+                .Concat(explainedZero.Select(n => (n, CutRole.ExplainedZero)))
+                .Concat(failing.Select(n => (n, CutRole.Failing)))
+                .Concat(didNotLook.Select(n => (n, CutRole.DidNotLook))));
+
+        Assert.Contains(healthy, omitted);
+        Assert.All(failing, name => Assert.Contains(name, kept));
+        Assert.Contains(omitted, n => didNotLook.Contains(n));
+        Assert.All(explainedZero, name => Assert.Contains(name, omitted));
+    }
+
+    /// <summary>
+    /// #12214: over the budget, a row with an error is kept while a row in a band other than HEALTHY with no error and no denial (a collector that
+    /// stopped running) is left off. The stopped row sorts before every row with an error, so a cut by name alone would keep it and leave a row with an
+    /// error off.
+    /// </summary>
+    [Fact]
+    public async Task CollectionHealthOverTheBudget_KeepsRowsWithErrors_AndLeavesAStoppedRowOffFirst()
+    {
+        var ordered = SqlServerCollectorNames();
+        var healthy = ordered[0];
+        var stopped = ordered[1];
+        var failing = ordered.Skip(2).ToArray();
+
+        var (kept, omitted) = await SeedAndReadCutReplyAsync(
+            new[] { (healthy, CutRole.Healthy), (stopped, CutRole.Stopped) }
+                .Concat(failing.Select(n => (n, CutRole.Failing))));
+
+        Assert.Contains(stopped, omitted);
+        Assert.All(kept, name => Assert.Contains(name, failing));
+        Assert.Contains(omitted, n => failing.Contains(n));
+    }
+
+    /// <summary>
+    /// #12214: when every row left off is an appended row, which carries no run, the note does not send the caller to the reads that have nothing
+    /// more on it. A reply that left a mix of rows off, or a full_detail reply, keeps its own note. A unit test of the shared helper: a reply whose
+    /// cut reaches only the appended rows needs a store sized to the budget to the row.
+    /// </summary>
+    [Fact]
+    public void CollectionHealthSizeNote_ChangesOnlyWhenEveryRowLeftOffIsAnAppendedRow()
+    {
+        var mixed = McpResponseBudget.CollectionHealthSizeNote(3, 50, fullDetail: false, onlyAppendedLeftOff: false);
+        var appendedOnly = McpResponseBudget.CollectionHealthSizeNote(3, 50, fullDetail: false, onlyAppendedLeftOff: true);
+
+        Assert.NotEqual(mixed, appendedOnly);
+        Assert.DoesNotContain("get_collection_log", appendedOnly, StringComparison.Ordinal);
+        Assert.Equal(
+            McpResponseBudget.CollectionHealthSizeNote(3, 50, fullDetail: true, onlyAppendedLeftOff: false),
+            McpResponseBudget.CollectionHealthSizeNote(3, 50, fullDetail: true, onlyAppendedLeftOff: true));
     }
 
     /// <summary>The byte breakdown #5748 asked for: partial rows, split into key names, null/false/0 values and the

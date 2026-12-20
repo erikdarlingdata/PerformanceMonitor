@@ -150,46 +150,59 @@ public static class McpResponseBudget
         return FitPrefix(items.Count, Reply, budgetBytes, minimum);
     }
 
-    /// <summary><see cref="CollectionHealthCutRank"/>: the rows with a failing or denied run, kept the longest.</summary>
+    /// <summary><see cref="CollectionHealthCutRank"/>: the rows with an error or a denied run, kept the longest.</summary>
     public const int CutFailing = 0;
 
-    /// <summary><see cref="CollectionHealthCutRank"/>: the other rows that need a look (a did-not-look note, a zero the finding explains, any row that gets the partial shape).</summary>
+    /// <summary><see cref="CollectionHealthCutRank"/>: every other row that does not compact and is not an explained zero (a band other than HEALTHY with no error or denial, a did-not-look note, any other row that gets the partial shape).</summary>
     public const int CutNeedsLook = 1;
 
+    /// <summary><see cref="CollectionHealthCutRank"/>: the HEALTHY zero-row rows whose output_finding explains the zero (#9086).</summary>
+    public const int CutExplainedZero = 2;
+
     /// <summary><see cref="CollectionHealthCutRank"/>: the healthy rows that compact.</summary>
-    public const int CutHealthy = 2;
+    public const int CutHealthy = 3;
 
     /// <summary><see cref="CollectionHealthCutRank"/>: the rows appended after the logged ones (not_collected), which carry no run.</summary>
-    public const int CutAppended = 3;
+    public const int CutAppended = 4;
 
     /// <summary>
-    /// #12204: how soon a get_collection_health row is left off when the reply is over the budget, as the <c>rank</c> of
+    /// #12204, #12214: how soon a get_collection_health row is left off when the reply is over the budget, as the <c>rank</c> of
     /// <see cref="FitPrefixByRank"/>: a lower rank is kept longer. A row that compacts is healthy by the tool's own predicate
-    /// (<paramref name="compactEligible"/>) and goes after every row that needs a look. Of the rest, a row with an error, a denied run or a
-    /// band other than HEALTHY is <see cref="CutFailing"/>, and every other row (the did-not-look and explained-zero rows among them)
-    /// is <see cref="CutNeedsLook"/>. The rows appended after the logged ones rank <see cref="CutAppended"/> and are not ranked here.
+    /// (<paramref name="compactEligible"/>) and goes after every row that needs a look. Of the rest, a row with an error or a denied run is
+    /// <see cref="CutFailing"/> and a row whose zero the finding explains (<paramref name="explainedZero"/>, the tool's own #9086 predicate) is
+    /// <see cref="CutExplainedZero"/>. Every other row is <see cref="CutNeedsLook"/>. The rows appended after the logged ones rank
+    /// <see cref="CutAppended"/> and are not ranked here.
     /// </summary>
-    public static int CollectionHealthCutRank(bool compactEligible, string? healthStatus, long errorCount, long permissionDeniedCount) =>
+    public static int CollectionHealthCutRank(bool compactEligible, bool explainedZero, long errorCount, long permissionDeniedCount) =>
         compactEligible
             ? CutHealthy
-            : errorCount > 0 || permissionDeniedCount > 0 || !string.Equals(healthStatus, CollectorHealthClassifier.Healthy, StringComparison.Ordinal)
+            : errorCount > 0 || permissionDeniedCount > 0
                 ? CutFailing
-                : CutNeedsLook;
+                : explainedZero
+                    ? CutExplainedZero
+                    : CutNeedsLook;
 
     /// <summary>
-    /// #12204: get_collection_health's <c>size_note</c> for a reply that left rows off. A <c>full_detail</c> call is told to call
+    /// #12204, #12214: get_collection_health's <c>size_note</c> for a reply that left rows off. A <c>full_detail</c> call is told to call
     /// again without it, which compacts the healthy rows. A default call is already that call, so it is told how to read a row it was
     /// not given: get_collection_log with a <c>collector_name</c>, or the fleet form of the read (<c>server_name</c> of <c>*</c> with
-    /// <c>collector_name</c>). The rows left off are named in <c>collectors_omitted</c>.
+    /// <c>collector_name</c>). When every row left off is an appended row (<paramref name="onlyAppendedLeftOff"/>), those two reads have
+    /// nothing more on it, so the note says the rows are listed by name only. The rows left off are named in <c>collectors_omitted</c>.
     /// </summary>
-    public static string CollectionHealthSizeNote(int leftOff, int total, bool fullDetail)
+    public static string CollectionHealthSizeNote(int leftOff, int total, bool fullDetail, bool onlyAppendedLeftOff)
     {
         var verb = leftOff == 1 ? "was" : "were";
         var cut = string.Create(System.Globalization.CultureInfo.InvariantCulture,
             $"{leftOff} of {CountText.Plural(total, "collector row")} {verb} left off, the ones needing the least attention first, to keep this answer within about 32 KB");
-        return fullDetail
+        if (fullDetail)
+        {
+            return string.Create(System.Globalization.CultureInfo.InvariantCulture,
+                $"{cut}. Call again without full_detail: healthy collectors are then compacted and every collector fits.");
+        }
+
+        return onlyAppendedLeftOff
             ? string.Create(System.Globalization.CultureInfo.InvariantCulture,
-                $"{cut}. Call again without full_detail: healthy collectors are then compacted and every collector fits.")
+                $"{cut}. They are not_collected rows with no run to read, so collectors_omitted lists them by name only.")
             : string.Create(System.Globalization.CultureInfo.InvariantCulture,
                 $"{cut} (collectors_omitted names them): read one with get_collection_log and its collector_name, or with this read's fleet form (server_name \"*\" with collector_name).");
     }

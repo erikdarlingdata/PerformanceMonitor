@@ -368,6 +368,53 @@ public sealed class McpResponseBudgetFitPrefixTests
         Assert.Equal(0, McpResponseBudget.FitPrefix(0, Reply, budgetBytes: 10).Count);
     }
 
+    /// <summary>
+    /// #12214: <see cref="McpResponseBudget.FitPrefixByRank"/> with appended-rank items among the others. Past the budget the appended items
+    /// are left off first, then the item of the highest rank after them, and the kept list and the left-off list both reach the reply in reply order.
+    /// </summary>
+    [Fact]
+    public void FitPrefixByRank_LeavesAppendedItemsOffFirst_AndBothListsKeepReplyOrder()
+    {
+        var items = new (string Name, int Rank)[]
+        {
+            ("i0", McpResponseBudget.CutHealthy),
+            ("i1", McpResponseBudget.CutFailing),
+            ("i2", McpResponseBudget.CutAppended),
+            ("i3", McpResponseBudget.CutNeedsLook),
+            ("i4", McpResponseBudget.CutAppended),
+            ("i5", McpResponseBudget.CutExplainedZero),
+            ("i6", McpResponseBudget.CutHealthy),
+        };
+
+        /* A reply is the kept names and the count left off, and every name is two characters, so its size picks a kept count. */
+        var leftOffByReply = new System.Collections.Generic.Dictionary<string, string[]>(StringComparer.Ordinal);
+        string Reply(
+            System.Collections.Generic.IReadOnlyList<(string Name, int Rank)> kept,
+            System.Collections.Generic.IReadOnlyList<(string Name, int Rank)> leftOff)
+        {
+            var reply = string.Join(",", kept.Select(i => i.Name)) + "|" + leftOff.Count;
+            leftOffByReply[reply] = leftOff.Select(i => i.Name).ToArray();
+            return reply;
+        }
+
+        static int BudgetFor(int keptCount) => (3 * keptCount) + 1;
+
+        var (five, fiveReply) = McpResponseBudget.FitPrefixByRank(items, i => i.Rank, Reply, budgetBytes: BudgetFor(5));
+        Assert.Equal(5, five);
+        Assert.Equal("i0,i1,i3,i5,i6|2", fiveReply);
+        Assert.Equal(new[] { "i2", "i4" }, leftOffByReply[fiveReply]);
+
+        var (four, fourReply) = McpResponseBudget.FitPrefixByRank(items, i => i.Rank, Reply, budgetBytes: BudgetFor(4));
+        Assert.Equal(4, four);
+        Assert.Equal("i0,i1,i3,i5|3", fourReply);
+        Assert.Equal(new[] { "i2", "i4", "i6" }, leftOffByReply[fourReply]);
+
+        var (two, twoReply) = McpResponseBudget.FitPrefixByRank(items, i => i.Rank, Reply, budgetBytes: BudgetFor(2));
+        Assert.Equal(2, two);
+        Assert.Equal("i1,i3|5", twoReply);
+        Assert.Equal(new[] { "i0", "i2", "i4", "i5", "i6" }, leftOffByReply[twoReply]);
+    }
+
     [Fact]
     public void ComparisonFactRows_AreCutFromTheStableTail_AndEveryKeptRowIsWhole()
     {
