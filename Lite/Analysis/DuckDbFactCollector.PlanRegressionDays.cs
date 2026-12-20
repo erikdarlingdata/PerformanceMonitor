@@ -445,7 +445,15 @@ GROUP BY 1";
 
             var intervalDays = hourRows.Keys.Select(h => DateOnly.FromDateTime(h)).Distinct().OrderBy(d => d).ToList();
             daysAsIntervals = intervalDays.Count;
-            intervalNote = IntervalDaysNote(intervalDays, hotFingerprints, listed, listedBeforeBuild, servedOfDay, duckDb.ArchivePath);
+            /* The note lists the day folder, which is text only: a fault there must not drop this read to the keyed path (#12219), so it says unknown. */
+            try
+            {
+                intervalNote = IntervalDaysNote(intervalDays, hotFingerprints, listed, listedBeforeBuild, servedOfDay, duckDb.ArchivePath);
+            }
+            catch (Exception ex) when (!AnalysisAbandon.IsExpected(ex, token))
+            {
+                intervalNote = " [unknown]";
+            }
             PlanRegressionDaysForTests = (daysFromFiles, daysAsIntervals);
 
             /* The holds are planned one at a time: each is sized from the larger of the fixed row price and the row price the hold before it measured

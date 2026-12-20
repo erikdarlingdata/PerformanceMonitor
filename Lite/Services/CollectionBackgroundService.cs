@@ -889,8 +889,9 @@ public class CollectionBackgroundService : BackgroundService
     /// #11388: once per start, on the maintenance loop's first tick, builds the Query Store derived files a format change left out. The
     /// archive pass is first due an hour after start, and until it runs the plan-regression cost read uses raw rows. The housekeeping
     /// loops wait for the first collection round to end and then one <see cref="HousekeepingInterval"/>, so the pass is never inside the first
-    /// collection cycle or ahead of the first window. It takes no store lock (a build reads one source on a private connection), shares the
-    /// maintenance loop with archival and retention so it never overlaps them, and takes the same per-folder gate as the hourly pass.
+    /// collection cycle or ahead of the first window. A derived-file build reads one source on a private connection and takes no store lock. The
+    /// hot-day check and each hot-day build do take one hold of the store's read lock (#12219). The step shares the maintenance loop with archival and
+    /// retention so it never overlaps them, and takes the same per-folder gate as the hourly pass.
     /// The stop token ends it quietly. A failed build is logged by the pass and left to the hourly pass, so the step is done either way.
     /// </summary>
     private async Task RunQueryStoreDerivedStartupOnceAsync(CancellationToken stoppingToken)
