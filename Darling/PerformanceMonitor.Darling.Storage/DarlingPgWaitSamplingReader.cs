@@ -217,7 +217,7 @@ public static class DarlingPgWaitSamplingReader
                    (array_agg(profile_period_ms ORDER BY collection_time DESC, sample_count DESC, profile_period_ms DESC, backend_count DESC) FILTER (WHERE collection_time > $2))[1] AS profile_period_ms,
                    (array_agg(backend_count ORDER BY collection_time DESC, sample_count DESC, profile_period_ms DESC, backend_count DESC) FILTER (WHERE collection_time > $2))[1] AS newest_backend_count,
                    (array_agg(sampled_ms IS NOT NULL ORDER BY collection_time DESC, sample_count DESC, profile_period_ms DESC, backend_count DESC) FILTER (WHERE collection_time > $2))[1] AS newest_is_sampler,
-                   max(backend_count) FILTER (WHERE collection_time > $2 AND sampled_ms IS NOT NULL) AS peak_backend_count,
+                   max(backend_count) FILTER (WHERE collection_time > f.first_at AND sampled_ms IS NOT NULL) AS peak_backend_count,
                    max(collection_time) FILTER (WHERE collection_time > $2) AS collection_time,
                    max(collection_time) FILTER (WHERE {{PgWaitSamplingLookback.BaseRows}}) AS base_collection_time,
                    (array_agg(sample_count ORDER BY collection_time DESC, sample_count ASC, profile_period_ms ASC, backend_count ASC) FILTER (WHERE {{PgWaitSamplingLookback.BaseRows}}))[1] AS base_sample_count,
@@ -242,7 +242,8 @@ public static class DarlingPgWaitSamplingReader
                  ELSE n.sample_count - coalesce(o.sample_count, 0)
             END AS sample_count,
             e.profile_period_ms,
-            /* #12245: on the service sampler a row holds the backends of its own capture and a series has a row only where it moved, so the newest row can read 0 for a wait the window did see: the peak over the sampler's rows is the figure. The extension's running figure is the newest row's. */
+            /* #12245: a sampler row holds the backends of its own capture, so the figure is the peak over the captures after K1,
+               the ones the samples are counted from. The extension's running figure is the newest row's. */
             CASE WHEN e.newest_is_sampler THEN e.peak_backend_count ELSE e.newest_backend_count END AS backend_count,
             /* Against the series' OWN base reading (its newest row at or before K1, else its first row after it), not the starting base: a series first seen mid-window starts from 0, which nothing falls below. */
             (n.sample_count < CASE WHEN e.base_collection_time IS NOT NULL THEN e.base_sample_count ELSE e.first_sample_count END) AS counter_reset,

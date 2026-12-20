@@ -222,6 +222,20 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)", connection);
         AssertRow(row, "IO", "DataFileRead", 1, samples: 40, estimatedMs: 40_000, backends: 5, reset: false, Start.AddMinutes(30));
     }
 
+    /// <summary>The samples are counted from the window's first capture, so the backends of that capture are not part of the peak.</summary>
+    [Fact]
+    public async Task ASamplerSeriesWithMoreBackendsInTheFirstCapture_ReadsThePeakOfTheCapturesAfterIt()
+    {
+        var page = await ReadSeededWindowAsync(async (connection, ct) =>
+        {
+            await AddSamplerRowAsync(connection, ct, "IO", "DataFileRead", 1, Start.AddMinutes(5), 100, backends: 6);
+            await AddSamplerRowAsync(connection, ct, "IO", "DataFileRead", 1, Start.AddMinutes(10), 101, backends: 1);
+        });
+
+        var row = Assert.Single(page.Rows);
+        AssertRow(row, "IO", "DataFileRead", 1, samples: 1, estimatedMs: 1_000, backends: 1, reset: false, Start.AddMinutes(10));
+    }
+
     /// <summary>The extension's figure is a running total of the profile, so the newest row is the reading and an older, higher row is not a peak.</summary>
     [Fact]
     public async Task AnExtensionSeries_ReadsItsNewestRowsFigureNotTheHighest()
