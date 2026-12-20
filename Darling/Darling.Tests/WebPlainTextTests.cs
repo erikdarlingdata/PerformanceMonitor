@@ -785,8 +785,10 @@ public sealed class CollectionHealthAlwaysOnRowsTests
     [Theory]
     [InlineData("ag_replica_states", true)]
     [InlineData("ag_database_replica_states", true)]
+    [InlineData("dag_link_states", true)]
+    [InlineData("dag_link_database_states", true)]
     [InlineData("wait_stats", false)]
-    public void OnlyTheTwoAlwaysOnCollectors_AreAlwaysOnCollectors(string name, bool expected) =>
+    public void OnlyTheAlwaysOnCollectors_AreAlwaysOnCollectors(string name, bool expected) =>
         Assert.Equal(expected, PerformanceMonitor.Darling.Service.Mcp.DarlingGatedCollectorRows.IsAlwaysOnCollector(name));
 
     [Fact]

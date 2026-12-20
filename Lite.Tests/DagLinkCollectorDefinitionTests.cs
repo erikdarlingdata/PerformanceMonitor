@@ -76,7 +76,7 @@ public sealed class DagLinkCollectorDefinitionTests
         Assert.Equal(16, DagLinkDatabaseStatesCollector.Instance.PayloadColumns.Count);
     }
 
-    private static bool ServerHealthBandsAlwaysOn(string name) => PerformanceMonitor.Common.ServerHealthBands.IsAlwaysOnCollector(name);
+    private static bool ServerHealthBandsAlwaysOn(string name) => PerformanceMonitor.Common.CollectorHealthClassifier.IsAlwaysOnCollector(name);
 
     [Fact]
     public async Task LinkStates_ReadATwoGroupDistributedAg_FromBothSidesOfTheLink()
