@@ -1062,6 +1062,8 @@ public sealed class ServerSummaryItem
     /// </summary>
     internal static string? CpuSourceLabel(FleetCpuSource source) => source switch
     {
+        FleetCpuSource.AzureMonitor => "Azure Monitor",
+        FleetCpuSource.PreconditionAzureResourceId => "set the Azure resource id",
         _ => null,
     };
 

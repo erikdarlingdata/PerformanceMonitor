@@ -731,7 +731,7 @@ public sealed partial class DarlingWorker
     /// no resource id has no Azure Monitor read, so it stays on the arm it had.
     /// </summary>
     internal static FleetCpuSource PgCpuSource(CollectorTargetInfo target) =>
-        false
+        target.IsAzurePostgres && !string.IsNullOrWhiteSpace(target.AzureResourceId)
             ? FleetCpuSource.AzureMonitor
             : FleetCpuSource.PerformanceInsights;
 
