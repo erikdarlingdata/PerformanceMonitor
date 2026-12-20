@@ -118,9 +118,21 @@ public sealed class PgPlanTreeTests
         AssertMs([120, 90, 85, 60, 55], rows.Select(r => r.InclusiveMs));
         AssertMs([0, 5, 85, 5, 55], rows.Select(r => r.ExclusiveMs));
         Assert.Equal(2, Assert.Single(rows, r => r.IsHottest).NodeId);
-        Assert.Equal(85.0 / 120 * 100, rows[2].SharePercent!.Value, 6);
+        /* Share is over the sum of the exclusive times (150), not the root's 120 ms (#12326). */
+        Assert.Equal(85.0 / 150 * 100, rows[2].SharePercent!.Value, 6);
         Assert.Equal("Aggregate (Plain) [InitPlan 1]", rows[1].Label);
         Assert.Equal("Aggregate (Plain) [CTE totals]", rows[3].Label);
+    }
+
+    [Fact]
+    public void Share_WhenChildrenExceedTheParent_NeverPasses100_AndTheSharesSumTo100()
+    {
+        var rows = Rows("initplan-children-exceed-parent.json");
+
+        Assert.All(rows, r => Assert.InRange(r.SharePercent!.Value, 0, 100));
+        Assert.Equal(100.0, rows.Sum(r => r.SharePercent!.Value), 1);
+        Assert.Equal(85.0 / 150 * 100, Assert.Single(rows, r => r.IsHottest).SharePercent!.Value, 6);
+        Assert.Contains("56.7% of the time spent in the plan's nodes", PgPlanTree.Summary(rows));
     }
 
     [Fact]
@@ -131,6 +143,6 @@ public sealed class PgPlanTreeTests
         Assert.Contains("Index Scan using customers_pkey on customers c", summary);
         Assert.Contains("750 ms", summary);
         Assert.Contains("75%", summary);
-        Assert.Contains("1000 ms", summary);
+        Assert.Contains("75% of the time spent in the plan's nodes", summary);
     }
 }

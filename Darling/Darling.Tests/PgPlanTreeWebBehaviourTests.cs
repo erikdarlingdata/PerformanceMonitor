@@ -118,8 +118,12 @@ public sealed class PgPlanTreeWebBehaviourTests
         AssertMs([120, 90, 85, 60, 55], Column(t, "inclusiveMs"));
         AssertMs([0, 5, 85, 5, 55], Column(t, "exclusiveMs"));
         Assert.Equal(2, t.GetProperty("hottestId").GetInt32());
-        Assert.Equal(85.0 / 120.0, Column(t, "share")[2]!.Value, 9);
+        // Share is over the sum of the exclusive times (150 ms), not the root's 120 ms (#12326).
+        Assert.Equal(85.0 / 150.0, Column(t, "share")[2]!.Value, 9);
         Assert.Equal(0.0, Column(t, "share")[0]!.Value, 9);
+        var shares = Column(t, "share");
+        Assert.All(shares, s => Assert.InRange(s!.Value, 0.0, 1.0));
+        Assert.Equal(1.0, shares.Sum(s => s!.Value), 3);
         Assert.StartsWith("InitPlan 1: Aggregate", t.GetProperty("rows")[1].GetProperty("label").GetString());
         Assert.StartsWith("CTE totals: Aggregate", t.GetProperty("rows")[3].GetProperty("label").GetString());
     }

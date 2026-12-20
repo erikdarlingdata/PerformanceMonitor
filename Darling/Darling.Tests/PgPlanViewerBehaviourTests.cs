@@ -190,7 +190,7 @@ public sealed class PgPlanViewerBehaviourTests
         Assert.Single(r.GetProperty("hotRows").EnumerateArray());
         Assert.Contains("Seq Scan on <b>big</b> b", r.GetProperty("hotRows")[0].GetString());
         Assert.Contains("hottest", r.GetProperty("hotRows")[0].GetString());
-        Assert.StartsWith("Most expensive node: Seq Scan on <b>big</b> b, 60 ms of its own (60% of the plan)", Str(r, "hotLine"));
+        Assert.StartsWith("Most expensive node: Seq Scan on <b>big</b> b, 60 ms of its own (60% of the time spent in the plan's nodes)", Str(r, "hotLine"));
         Assert.Equal(new[] { "Node", "Est. rows", "Actual rows", "Loops", "Off by", "Own ms", "% of plan", "Shared hit", "Shared read", "Temp blocks" },
             r.GetProperty("headers").EnumerateArray().Select(h => h.GetString()).ToArray());
         Assert.Equal("true", Str(r, "treePressed"));

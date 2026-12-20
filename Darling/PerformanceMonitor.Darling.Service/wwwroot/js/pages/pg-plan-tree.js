@@ -14,7 +14,8 @@
    - Inclusive ms = `Actual Total Time` x loops. Below a `Gather` / `Gather Merge` (any depth) the loops are divided by
      (`Workers Launched` + 1) first, because the per-loop time there is an average over the processes that ran it.
    - Exclusive ms = inclusive minus the sum of the children's inclusive, never below 0 (an InitPlan or CTE child can run
-     longer than the node it hangs from). Share = exclusive / the root's inclusive, so it can pass 1.
+     longer than the node it hangs from). Share = exclusive / the sum of every node's exclusive (#12326), so the shares add up to 1 and none passes it;
+     null when that sum is 0.
    - Misestimate = max(actual, estimate) / max(min(actual, estimate), 1), reported from 10 up, only with actual rows.
    - The hottest node has the largest exclusive ms (the first in plan order on a tie). A plan with no timing has none.
    - A figure the plan did not carry is null, never 0.
@@ -133,11 +134,12 @@ export function buildPgPlanTree(plan) {
     r.exclusiveMs = Math.max(0, r.inclusiveMs - kids);
   }
   const rootInclusiveMs = rows[0].inclusiveMs;
+  const totalExclusiveMs = rows.reduce((sum, r) => sum + (r.exclusiveMs ?? 0), 0);
   let hottestId = null;
   if (hasTiming) {
     for (const r of rows) {
       if (r.exclusiveMs === null) continue;
-      if (rootInclusiveMs !== null && rootInclusiveMs > 0) r.share = r.exclusiveMs / rootInclusiveMs;
+      if (totalExclusiveMs > 0) r.share = r.exclusiveMs / totalExclusiveMs;
       if (hottestId === null || r.exclusiveMs > rows[hottestId].exclusiveMs) hottestId = r.id;
     }
     if (hottestId !== null) rows[hottestId].isHottest = true;

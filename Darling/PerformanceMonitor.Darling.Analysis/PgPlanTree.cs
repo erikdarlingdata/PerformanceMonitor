@@ -23,7 +23,7 @@ namespace PerformanceMonitor.Darling.Analysis;
 /// <param name="Loops">How many times the node ran.</param>
 /// <param name="InclusiveMs">Time in the node and everything beneath it, over every loop, with a Gather's workers folded in.</param>
 /// <param name="ExclusiveMs">Inclusive minus the children's inclusive, never below 0. Null without timing on this node or a child.</param>
-/// <param name="SharePercent">Exclusive time as a percent of the root's inclusive time.</param>
+/// <param name="SharePercent">Exclusive time as a percent of the sum of every node's exclusive time, so the shares add up to 100.</param>
 /// <param name="SharedHitBlocks">As reported (already a total).</param>
 /// <param name="SharedReadBlocks">As reported (already a total).</param>
 /// <param name="TempBlocks">Temp blocks read plus temp blocks written.</param>
@@ -67,7 +67,12 @@ internal static class PgPlanTree
         var rows = new List<(PgPlanNode Node, int Depth, double? Inclusive, double? Exclusive)>();
         Walk(plan.Root, 0, 1, rows);
 
-        var rootInclusive = rows.Count > 0 ? rows[0].Inclusive : null;
+        /* Share is each node's exclusive time over the sum of every node's exclusive time (#12326), so the shares add up to 100 and none
+           passes it. Over the root's inclusive time an InitPlan or CTE child that runs longer than the node it hangs from pushed it past 100. */
+        double totalExclusive = 0;
+        foreach (var row in rows)
+            totalExclusive += row.Exclusive ?? 0;
+
         var hottest = -1;
         double best = -1;
         for (var i = 0; i < rows.Count; i++)
@@ -83,7 +88,7 @@ internal static class PgPlanTree
         for (var i = 0; i < rows.Count; i++)
         {
             var (node, depth, inclusive, exclusive) = rows[i];
-            double? share = exclusive is { } e && rootInclusive is > 0 ? e / rootInclusive.Value * 100 : null;
+            double? share = exclusive is { } e && totalExclusive > 0 ? e / totalExclusive * 100 : null;
             result.Add(new PgPlanTreeRow(
                 node.Id, depth, Label(node), node.TotalCost, node.PlanRows, node.ActualRows, node.ActualLoops,
                 inclusive, exclusive, share,
@@ -114,7 +119,7 @@ internal static class PgPlanTree
         if (hottest != null)
         {
             notes.Add($"Most expensive node: {hottest.Label} (node {hottest.NodeId}), {Ms(hottest.ExclusiveMs)} ms on its own"
-                + (hottest.SharePercent is { } share ? $", {share.ToString("0.#", CultureInfo.InvariantCulture)}% of the plan's {Ms(rows[0].InclusiveMs)} ms." : "."));
+                + (hottest.SharePercent is { } share ? $", {share.ToString("0.#", CultureInfo.InvariantCulture)}% of the time spent in the plan's nodes." : "."));
         }
         else
         {

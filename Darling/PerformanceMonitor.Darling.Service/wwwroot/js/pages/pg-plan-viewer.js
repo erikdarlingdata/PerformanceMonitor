@@ -97,7 +97,7 @@ export function pgPlanTreeView(tree) {
   const hot = tree.hottestId === null ? null : tree.rows[tree.hottestId];
   const header = [];
   if (hot) {
-    const share = hot.share === null ? "" : " (" + nf(hot.share * 100, 1) + "% of the plan)";
+    const share = hot.share === null ? "" : " (" + nf(hot.share * 100, 1) + "% of the time spent in the plan's nodes)";
     header.push(el("div", { class: "plan-tree-hot-line", text: "Most expensive node: " + hot.label + ", " + nf(hot.exclusiveMs) + " ms of its own" + share + "." }));
   }
   if (!tree.hasActuals) header.push(el("div", { class: "strip notice", text: NO_ACTUALS_NOTE }));
