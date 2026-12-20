@@ -183,10 +183,11 @@ function Set-ProfileParameters([hashtable] $State, [string] $ProfileName) {
         $have = $current[$p.Name]
         $method = if ($p.Static) { 'pending-reboot' } else { 'immediate' }
         if ($null -eq $p.Value) {
-            if ($current.ContainsKey($p.Name)) {
-                $reset += @{ ParameterName = $p.Name; ApplyMethod = $method }
-                if ($p.Static) { $staticChanged = $true }
-            }
+            # Reset whatever the user-source listing says: on the first run's switch to bare it left out
+            # track_io_timing, log_destination and log_autovacuum_min_duration, which full had set. A reset of a
+            # parameter already at its default is harmless.
+            $reset += @{ ParameterName = $p.Name; ApplyMethod = $method }
+            if ($p.Static -and $current.ContainsKey($p.Name)) { $staticChanged = $true }
         }
         elseif ($have -ne $p.Value -or -not $current.ContainsKey($p.Name)) {
             $set += @{ ParameterName = $p.Name; ParameterValue = $p.Value; ApplyMethod = $method }
