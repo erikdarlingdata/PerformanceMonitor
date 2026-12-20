@@ -46,21 +46,12 @@ public sealed class DarlingMcpPgIndexCandidateTools
     /// <summary>The most statements one candidate lists (the count of all of them is <c>queries_served_total</c>).</summary>
     internal const int MaxQueriesServed = 10;
 
-    internal const string SourceOk = "used";
-
     private const string CollectorTable = "pg_index_gaps";
-
-    private const string QualstatsCollector = "pg_predicate_stats";
 
     private static string? Format(DateTime? t) =>
         t is { } v ? DateTime.SpecifyKind(v, DateTimeKind.Utc).ToString("o", CultureInfo.InvariantCulture) : null;
 
     private static double? Round(double? v) => v is { } d ? Math.Round(d, 4) : null;
-
-    /// <summary>One source's state: <c>used</c> (it supplied rows), <c>empty</c> (it read clean and found none), <c>not_collected</c>, <c>precondition</c> or <c>unavailable</c>.</summary>
-    /// <param name="CapturedAt">When the rows were captured: the newest <c>pg_index_gaps</c> capture, or the newest predicate row (#12317). Null when the source supplied none.</param>
-    /// <param name="Truncated">True for a source cut at <paramref name="Cap"/> rows: what is built from it covers the busiest rows only.</param>
-    internal sealed record SourceResult(string Name, string State, string? Reason, int Rows, DateTime? CapturedAt = null, bool Truncated = false, int? Cap = null);
 
     [DarlingToolAccess(ToolAccess.Read)]
     [McpServerTool(Name = "get_pg_index_candidates"), Description(
@@ -98,94 +89,17 @@ public sealed class DarlingMcpPgIndexCandidateTools
 
         try
         {
-            var sources = new List<SourceResult>();
-            var warnings = new List<string>();
-
-            /* Source 1: pg_qualstats. A read that throws is "unavailable" and never an empty source. */
-            List<DarlingPgIndexCandidateReader.QualstatsRow> qualstats = [];
-            var predicatesTruncated = false;
-            try
-            {
-                var read = await DarlingPgIndexCandidateReader.ReadQualstatsAsync(postgres, resolved.ServerId, start, windowEnd, database_name, maxPredicates, cancellationToken);
-                qualstats = read.Rows;
-                predicatesTruncated = read.Truncated;
-                /* A read cut at the cap says so: every count built from it is the busiest predicates' count, not the population's (#12317). */
-                sources.Add(qualstats.Count > 0
-                    ? new SourceResult(
-                        PgIndexCandidates.SourceQualstats, SourceOk,
-                        predicatesTruncated ? $"More than {maxPredicates} predicate rows matched, so the counts cover the busiest {maxPredicates} predicate rows (by rows filtered) and not every predicate." : null,
-                        qualstats.Count, qualstats.Max(q => q.CollectedAt), predicatesTruncated, predicatesTruncated ? maxPredicates : null)
-                    : await MissAsync(
-                        postgres, resolved, PgIndexCandidates.SourceQualstats, QualstatsCollector,
-                        await DarlingEngineCapability.NotCollectedStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "pg_predicate_stats", cancellationToken)
-                            ?? await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "pg_predicate_stats", cancellationToken),
-                        start, windowEnd, cancellationToken));
-            }
-            catch (Exception ex) when (ex is not OperationCanceledException)
-            {
-                sources.Add(new SourceResult(PgIndexCandidates.SourceQualstats, "unavailable", $"The stored read failed: {ex.Message}", 0));
-            }
-
-            /* Source 2: foreign keys without an index, the newest pg_index_gaps capture. A capture with only duplicate or overlapping index rows looked at the foreign keys and found none. */
-            List<DarlingPgIndexGapsReader.PgIndexGapRow> gaps = [];
-            var foreignKeys = new List<DarlingPgIndexGapsReader.PgIndexGapRow>();
-            try
-            {
-                gaps = await DarlingPgIndexGapsReader.ReadAsync(postgres, resolved.ServerId, start, windowEnd, database_name, null, cancellationToken);
-                foreignKeys = gaps.Where(g => g.Kind == PgIndexGapsCollector.KindForeignKey).ToList();
-                sources.Add(foreignKeys.Count > 0
-                    ? new SourceResult(PgIndexCandidates.SourceForeignKey, SourceOk, null, foreignKeys.Count, gaps.Max(g => g.CapturedAt))
-                    : gaps.Count > 0
-                        ? new SourceResult(PgIndexCandidates.SourceForeignKey, "empty", $"The pg_index_gaps capture of {Format(gaps.Max(g => g.CapturedAt))} lists no foreign key without an index.", 0, gaps.Max(g => g.CapturedAt))
-                        : await MissAsync(
-                            postgres, resolved, PgIndexCandidates.SourceForeignKey, CollectorTable,
-                            await DarlingEngineCapability.NotCollectedStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "pg_index_gaps", cancellationToken)
-                                ?? await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "pg_index_gaps", cancellationToken),
-                            start, windowEnd, cancellationToken));
-            }
-            catch (Exception ex) when (ex is not OperationCanceledException)
-            {
-                sources.Add(new SourceResult(PgIndexCandidates.SourceForeignKey, "unavailable", $"The stored read failed: {ex.Message}", 0));
-            }
-
-            /* The existing indexes and the write rate of the tables the rows name. A failure costs the figure only: overlap reads unknown and write_cost null, and the answer says so. */
-            var tables = qualstats.Select(q => PgIndexCandidates.TableKey(q.DatabaseName, q.SchemaName, q.TableName))
-                .Concat(foreignKeys.Select(f => PgIndexCandidates.TableKey(f.DatabaseName, f.SchemaName, f.TableName)))
-                .Where(t => t.Item1.Length > 0 && t.Item2.Length > 0 && t.Item3.Length > 0)
-                .Distinct()
-                .ToList();
-
-            List<DarlingPgIndexCandidateReader.ExistingIndexRow> existing = [];
-            var rates = new Dictionary<(string, string, string), PgIndexGapsFinding.TableRate>();
-            if (tables.Count > 0)
-            {
-                try
-                {
-                    existing = await DarlingPgIndexCandidateReader.ReadExistingIndexesAsync(
-                        postgres, resolved.ServerId, start, windowEnd,
-                        tables.Select(t => ((string?)t.Item1, (string?)t.Item2, (string?)t.Item3)).ToList(), cancellationToken);
-                }
-                catch (Exception ex) when (ex is not OperationCanceledException)
-                {
-                    warnings.Add($"The existing indexes could not be read ({ex.Message}), so overlap is unknown for every candidate.");
-                }
-
-                try
-                {
-                    rates = await PgIndexCandidateRates.ReadAsync(postgres, resolved.ServerId, windowEnd, tables, cancellationToken);
-                }
-                catch (Exception ex) when (ex is not OperationCanceledException)
-                {
-                    warnings.Add($"The table write counters could not be read ({ex.Message}), so write_cost is null for every candidate.");
-                }
-            }
-
-            if (predicatesTruncated)
-                warnings.Add($"The predicate read was cut at {maxPredicates} rows, so summary counts, rows_filtered and filtered_pct cover the busiest {maxPredicates} predicate rows and not every predicate.");
-
-            var ranked = PgIndexCandidates.Build(qualstats, foreignKeys, existing, rates);
+            /* One composition for this tool and the Viewer's panel (#12277). Only the miss states are the service's own: its envelope helpers decide which of not_collected, precondition, empty and unavailable a source with no rows is. */
+            var composed = await PgIndexCandidateComposition.ComposeAsync(
+                postgres, resolved.ServerId, start, windowEnd, database_name, maxPredicates,
+                (source, collector, s, e, ct) => MissAsync(postgres, resolved, source, collector, s, e, ct),
+                cancellationToken);
+            var sources = composed.Sources;
+            var warnings = composed.Warnings;
+            var predicatesTruncated = composed.PredicatesTruncated;
+            var ranked = composed.Ranked;
             var listed = ranked.Take(limit).ToList();
-            var status = TopStatus(sources, ranked.Count);
+            var status = PgIndexCandidateComposition.TopStatus(sources, ranked.Count);
 
             var notice = await DarlingMcpWindowNotice.ReadAsync(
                 () => DarlingMcpWindowNotice.Probe(postgres, CollectorTable, resolved.ServerName, start, windowEnd, cancellationToken),
@@ -196,7 +110,7 @@ public sealed class DarlingMcpPgIndexCandidateTools
             var json = JsonSerializer.Serialize(new
             {
                 status,
-                message = StatusMessage(status, sources, hours_back, windowEnd),
+                message = PgIndexCandidateComposition.StatusMessage(status, sources, hours_back, windowEnd),
                 server = resolved.DisplayName,
                 as_of = Format(windowEnd),
                 hours_back,
@@ -258,21 +172,29 @@ public sealed class DarlingMcpPgIndexCandidateTools
     }
 
     /// <summary>
-    /// The state of a source that returned no rows, given the engine gate or collector skip envelope the caller read (the calls name their collector as a literal, which the wiring pins scan for): the engine gate (<c>not_collected</c>) or the collector's named skip (<c>precondition</c>) when one applies, else <c>empty</c> when its
-    /// collector logged a clean run in the window, else <c>unavailable</c>. No clean run is not an all-clear: a new server has not been looked at yet.
+    /// The state of a source that returned no rows: the engine gate (<c>not_collected</c>) or the collector's named skip (<c>precondition</c>) when one applies, else <c>empty</c> when its
+    /// collector logged a clean run in the window, else <c>unavailable</c>. No clean run is not an all-clear: a new server has not been looked at yet. The two collector names are literals
+    /// because the wiring pins scan the calls for them.
     /// </summary>
-    private static async Task<SourceResult> MissAsync(
-        NpgsqlDataSource postgres, (int ServerId, string ServerName, string DisplayName) resolved, string source, string collector, string? envelope, DateTime start, DateTime end, CancellationToken cancellationToken)
+    private static async Task<PgIndexCandidateComposition.SourceResult> MissAsync(
+        NpgsqlDataSource postgres, (int ServerId, string ServerName, string DisplayName) resolved, string source, string collector, DateTime start, DateTime end, CancellationToken cancellationToken)
     {
+        var envelope = collector == PgIndexCandidateComposition.ForeignKeyCollector
+            ? await DarlingEngineCapability.NotCollectedStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "pg_index_gaps", cancellationToken)
+                ?? await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "pg_index_gaps", cancellationToken)
+            : await DarlingEngineCapability.NotCollectedStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "pg_predicate_stats", cancellationToken)
+                ?? await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "pg_predicate_stats", cancellationToken);
+
         if (envelope is not null)
         {
             var (word, message) = ReadEnvelope(envelope);
-            return new SourceResult(source, word is "not_collected" or "precondition" ? word : "unavailable", message, 0);
+            return new PgIndexCandidateComposition.SourceResult(source, word is "not_collected" or "precondition" ? word : "unavailable", message, 0);
         }
 
-        return await DarlingRuntimePrecondition.CleanRunInWindowAsync(postgres, resolved.ServerId, collector, start, end, cancellationToken) is { } ranAt
-            ? new SourceResult(source, "empty", $"The {collector} collector completed a clean run at {Format(ranAt)} and stored nothing for the window.", 0)
-            : new SourceResult(source, "unavailable", $"No {collector} row in the window and no clean run of the {collector} collector is logged in it, so this is NOT an all-clear. get_collection_log shows its runs.", 0);
+        var ranAt = await DarlingRuntimePrecondition.CleanRunInWindowAsync(postgres, resolved.ServerId, collector, start, end, cancellationToken);
+        return ranAt is { } at
+            ? new PgIndexCandidateComposition.SourceResult(source, "empty", $"The {collector} collector completed a clean run at {Format(at)} and stored nothing for the window.", 0)
+            : new PgIndexCandidateComposition.SourceResult(source, "unavailable", $"No {collector} row in the window and no clean run of the {collector} collector is logged in it, so this is NOT an all-clear. get_collection_log shows its runs.", 0);
     }
 
     private static (string Word, string? Message) ReadEnvelope(string envelope)
@@ -288,32 +210,5 @@ public sealed class DarlingMcpPgIndexCandidateTools
         {
             return ("unavailable", null);
         }
-    }
-
-    /// <summary>
-    /// ok with candidates. Otherwise the worst state of a source that could not read (unavailable, then precondition), then not_collected when no source can run at all, and empty only when
-    /// every source that can run read clean and found nothing.
-    /// </summary>
-    internal static string TopStatus(IReadOnlyList<SourceResult> sources, int candidates)
-    {
-        if (candidates > 0)
-            return "ok";
-        if (sources.Any(s => s.State == "unavailable"))
-            return "unavailable";
-        if (sources.Any(s => s.State == "precondition"))
-            return "precondition";
-        return sources.All(s => s.State == "not_collected") ? "not_collected" : "empty";
-    }
-
-    private static string StatusMessage(string status, IReadOnlyList<SourceResult> sources, int hoursBack, DateTime end)
-    {
-        var cannot = sources.Where(s => s.State is "not_collected" or "precondition" or "unavailable").Select(s => s.Name).ToList();
-        var tail = cannot.Count == 0 ? "" : $" Not read clean: {string.Join(", ", cannot)} (see sources).";
-        return status switch
-        {
-            "ok" => $"Index candidates for the {hoursBack}-hour window ending {Format(end)}, none checked against the planner.{tail}",
-            "empty" => $"Every source that can run read clean in the {hoursBack}-hour window ending {Format(end)} and found no index candidate, so this is a true negative for those sources.{tail}",
-            _ => $"No index candidate in the {hoursBack}-hour window ending {Format(end)}, and this is NOT an all-clear: {string.Join("; ", sources.Select(s => $"{s.Name} {s.State}"))}.{tail}",
-        };
     }
 }
