@@ -132,14 +132,18 @@ public sealed class McpToolAudit5633L3Tests
     /// no baseline number keeps the caller's own baseline, and one that names no hours_back number keeps the caller's own hours_back.
     /// </summary>
     private static System.Collections.Generic.List<(int HoursBack, int? Baseline)> AdvisedRoutes(string refusal, int hoursBack, int? baseline)
+        => AdvisedRoutesIn(McpHelpers.ErrorMessageOf(refusal), hoursBack, baseline, "hours_back");
+
+    /// <summary>The routes of a refusal's message, reading the hours parameter under <paramref name="hoursName"/> (the web read calls it hours).</summary>
+    internal static System.Collections.Generic.List<(int HoursBack, int? Baseline)> AdvisedRoutesIn(string text, int hoursBack, int? baseline, string hoursName)
     {
-        var message = McpHelpers.ErrorMessageOf(refusal).TrimEnd('.');
+        var message = text.TrimEnd('.');
         var advice = message[(message.LastIndexOf(". ", StringComparison.Ordinal) + 1)..];
 
         var routes = new System.Collections.Generic.List<(int HoursBack, int? Baseline)>();
         foreach (var clause in advice.Split(", or "))
         {
-            var hours = System.Text.RegularExpressions.Regex.Match(clause, @"(?<![A-Za-z0-9_])hours_back\D*?(\d+)");
+            var hours = System.Text.RegularExpressions.Regex.Match(clause, @"(?<![A-Za-z0-9_])" + hoursName + @"\D*?(\d+)");
             var named = System.Text.RegularExpressions.Regex.Match(clause, @"(?<![A-Za-z0-9_])baseline_hours_back\D*?(\d+)");
             if (!hours.Success && !named.Success)
             {
@@ -155,14 +159,17 @@ public sealed class McpToolAudit5633L3Tests
     }
 
     /// <summary>The next call a route stands for: the hours_back validation, then the baseline window validation, both accepting it.</summary>
-    private static bool NextCallAccepts(int hoursBack, int? baseline)
+    internal static bool NextCallAccepts(int hoursBack, int? baseline)
         => McpHelpers.ValidateHoursBack(hoursBack) is null && McpHelpers.ValidateBaselineWindow(hoursBack, baseline, out _) is null;
 
     /// <summary>#12397: past half the 168-hour limit no baseline_hours_back can clear 2 x hours_back, so the refusal advises only routes (an hours_back with its baseline) the next call accepts as sent, each the largest hours_back its baseline admits.</summary>
     [Theory]
     [InlineData(85, 150)]
     [InlineData(100, 150)]
+    [InlineData(85, 151)]
     [InlineData(85, 168)]
+    [InlineData(100, 2)]
+    [InlineData(100, 167)]
     [InlineData(100, 168)]
     [InlineData(168, 1)]
     [InlineData(168, 168)]
@@ -185,6 +192,43 @@ public sealed class McpToolAudit5633L3Tests
         {
             Assert.All(routes, r => Assert.Equal(McpHelpers.MaxHoursBack, r.Baseline));
         }
+
+        if (baseline is { } own && own < McpHelpers.MaxHoursBack && own / 2 >= 1)
+        {
+            Assert.Contains(routes, r => r.HoursBack == own / 2 && r.Baseline == own);
+        }
+    }
+
+    /// <summary>The whole numbers a message carries, a minus sign counted when it starts a number.</summary>
+    internal static System.Collections.Generic.List<int> NumbersIn(string text)
+    {
+        var numbers = new System.Collections.Generic.List<int>();
+        foreach (System.Text.RegularExpressions.Match m in System.Text.RegularExpressions.Regex.Matches(text, @"(?<![A-Za-z0-9_])-?\d+"))
+        {
+            numbers.Add(int.Parse(m.Value, System.Globalization.CultureInfo.InvariantCulture));
+        }
+
+        return numbers;
+    }
+
+    /// <summary>#12425: a baseline shorter than hours_back leaves the baseline window running past the comparison's end, and the refusal names no hour below zero while it still carries both windows' figures.</summary>
+    [Theory]
+    [InlineData(4, 1)]
+    [InlineData(4, 3)]
+    [InlineData(24, 5)]
+    [InlineData(100, 2)]
+    [InlineData(100, 99)]
+    [InlineData(168, 1)]
+    [InlineData(168, 167)]
+    public void ValidateBaselineWindow_ABaselineShorterThanHoursBack_NamesNoNegativeHour(int hoursBack, int baseline)
+    {
+        var refusal = McpHelpers.ValidateBaselineWindow(hoursBack, baseline, out _);
+
+        Assert.NotNull(refusal);
+        var numbers = NumbersIn(McpHelpers.ErrorMessageOf(refusal));
+        Assert.DoesNotContain(numbers, n => n < 0);
+        Assert.Contains(hoursBack, numbers);
+        Assert.Contains(baseline, numbers);
     }
 
     /// <summary>#12397: while 2 x hours_back fits inside the limit the overlap refusal still advises a baseline_hours_back of 2 x hours_back, and the next call accepts it.</summary>

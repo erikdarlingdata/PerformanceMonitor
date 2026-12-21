@@ -97,26 +97,19 @@ public sealed class CompareAnalysisWebRefusalLiveTests
         Assert.DoesNotContain("2 x hours_back", overlap.Message, StringComparison.Ordinal);
 
         /* #12397: each route the refusal advises (an hours, with the baseline it goes with or the caller's own 150) is accepted by the validation. */
-        var advice = overlap.Message.TrimEnd('.');
-        advice = advice[(advice.LastIndexOf(". ", StringComparison.Ordinal) + 1)..];
-        var routes = 0;
-        foreach (var clause in advice.Split(", or "))
+        var routes = McpToolAudit5633L3Tests.AdvisedRoutesIn(overlap.Message, 100, 150, "hours");
+        Assert.NotEmpty(routes);
+        foreach (var (advisedHours, advisedBaseline) in routes)
         {
-            var hours = System.Text.RegularExpressions.Regex.Match(clause, @"(?<![A-Za-z0-9_])hours\D*?(\d+)");
-            var named = System.Text.RegularExpressions.Regex.Match(clause, @"(?<![A-Za-z0-9_])baseline_hours_back\D*?(\d+)");
-            if (!hours.Success)
-            {
-                continue;
-            }
-
-            routes++;
-            var advisedHours = int.Parse(hours.Groups[1].Value, System.Globalization.CultureInfo.InvariantCulture);
-            var advisedBaseline = named.Success ? int.Parse(named.Groups[1].Value, System.Globalization.CultureInfo.InvariantCulture) : 150;
-            Assert.Null(McpHelpers.ValidateHoursBack(advisedHours));
-            Assert.Null(McpHelpers.ValidateBaselineWindow(advisedHours, advisedBaseline, out _));
+            Assert.True(McpToolAudit5633L3Tests.NextCallAccepts(advisedHours, advisedBaseline), $"route {advisedHours}/{advisedBaseline} is refused");
+            Assert.False(McpToolAudit5633L3Tests.NextCallAccepts(advisedHours + 1, advisedBaseline), $"route {advisedHours}/{advisedBaseline} is not the largest hours");
         }
 
-        Assert.NotEqual(0, routes);
+        Assert.Contains(routes, r => r.HoursBack == 75 && r.Baseline == 150);
+
+        /* #12425: a baseline shorter than the hours names no hour below zero. */
+        var shorter = await ReadAsync(ds, "hours=100&baseline_hours_back=2", ct);
+        Assert.DoesNotContain(McpToolAudit5633L3Tests.NumbersIn(shorter.Message), n => n < 0);
 
         /* A caller that sent hours_back gets the tool's own wording. */
         var mcpStyle = await ReadAsync(ds, "hours_back=4&baseline_hours_back=200", ct);
