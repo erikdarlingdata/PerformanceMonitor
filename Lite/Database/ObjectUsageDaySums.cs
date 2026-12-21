@@ -57,6 +57,23 @@ internal static class ObjectUsageDaySums
     /// collection id moved since the last pass, so an idle store is not rescanned.</summary>
     internal const int RecentDays = 3;
 
+    /// <summary>
+    /// The bytes the sums tables and their catalog take, counted as the hot store's reset point is: the distinct blocks their segments and string
+    /// overflow sit in (a shared block counts whole) times the block size (#12526). A segment no CHECKPOINT has written has no block and counts
+    /// nothing. That bounds the sums all the same: the post-collection CHECKPOINT writes a pass's days before the next pass starts (#12536).
+    /// </summary>
+    internal static long UsedBytes(DuckDBConnection connection)
+    {
+        var blocks = string.Join(" UNION ALL ", AllTables.Select(t =>
+            $"SELECT unnest(list_prepend(block_id, coalesce(additional_block_ids, [])))::BIGINT AS b FROM pragma_storage_info('{t}')"));
+        return Scalar(connection, $"SELECT (count(DISTINCT b) * (SELECT block_size FROM pragma_database_size() WHERE database_name = current_database()))::BIGINT FROM ({blocks}) WHERE b >= 0");
+    }
+
+    /// <summary>True when <paramref name="usedBytes"/> of sums are within <see cref="ArchiveService.ObjectUsageSumsResetShare"/> of the reset point. The hot store reset keeps
+    /// the sums, and a pass keeps building them, only while this holds (#12536).</summary>
+    internal static bool WithinResetShare(long usedBytes, double resetPointMb) =>
+        usedBytes <= resetPointMb * ArchiveService.ObjectUsageSumsResetShare * 1024 * 1024;
+
     /// <summary>Runs <paramref name="body"/> on a new connection under one read-lock hold and returns how long the hold lasted.</summary>
     private static T Held<T>(DuckDbInitializer duckDb, Func<DuckDBConnection, T> body, out TimeSpan hold)
     {
@@ -277,13 +294,16 @@ AND   r.collection_time >= $2 - INTERVAL '1 day'";
     /// Builds the days of every server that have no equal fingerprint in the catalog, newest first, each day in slices that each hold the
     /// read lock on their own (#12495). A pass tries at most <paramref name="maxDays"/> days and, after <see cref="BudgetFloorTries"/>, stops
     /// once it has used <paramref name="budget"/> (null: no limit), checked between days (#12496). Returns the days built. A day whose build
-    /// fails is cataloged unusable. <paramref name="afterStep"/> is a test seam called with the step's name after each hold has ended.
+    /// fails is cataloged unusable. A pass writes no new day once the sums are past <see cref="ArchiveService.ObjectUsageSumsResetShare"/> of
+    /// <paramref name="resetPoint"/> (null: <see cref="HotStoreResetLimit.Current"/>), measured before each day (#12536). A day it does not build is read from its
+    /// rows. <paramref name="afterStep"/> is a test seam called with the step's name after each hold has ended.
     /// </summary>
     internal static async Task<int> BuildAsync(
         DuckDbInitializer duckDb, ILogger? logger, int maxDays, DateTime nowUtc, CancellationToken cancellationToken,
-        Action<string>? afterStep = null, TimeSpan? budget = null, TimeProvider? time = null)
+        Action<string>? afterStep = null, TimeSpan? budget = null, TimeProvider? time = null, HotStoreResetLimit? resetPoint = null)
     {
-        return await Task.Run(() => Build(duckDb, logger, maxDays, nowUtc, afterStep, budget, time ?? TimeProvider.System, cancellationToken), cancellationToken).ConfigureAwait(false);
+        var limit = resetPoint ?? HotStoreResetLimit.Current;
+        return await Task.Run(() => Build(duckDb, logger, maxDays, nowUtc, afterStep, budget, time ?? TimeProvider.System, limit, cancellationToken), cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>The days a pass tries before its budget can end it, so a store with many servers still builds the days a fixed pass built.</summary>
@@ -392,14 +412,17 @@ AND   c.day < CAST($3 AS DATE)";
         return days;
     }
 
+    /// <summary>Whether a store's last pass stopped at the bound, so the stop is logged when it starts and not on every pass after it (#12536).</summary>
+    private static readonly ConditionalWeakTable<DuckDbInitializer, StrongBox<bool>> s_stoppedAtBound = new();
+
     private static int Build(
         DuckDbInitializer duckDb, ILogger? logger, int maxDays, DateTime nowUtc, Action<string>? afterStep, TimeSpan? budget, TimeProvider time,
-        CancellationToken cancellationToken)
+        HotStoreResetLimit resetPoint, CancellationToken cancellationToken)
     {
         var holds = new PassHolds(duckDb, logger, afterStep, cancellationToken);
         try
         {
-            return BuildPass(holds, duckDb, logger, maxDays, nowUtc, budget, time, cancellationToken);
+            return BuildPass(holds, duckDb, logger, maxDays, nowUtc, budget, time, resetPoint, cancellationToken);
         }
         finally
         {
@@ -409,7 +432,7 @@ AND   c.day < CAST($3 AS DATE)";
 
     private static int BuildPass(
         PassHolds holds, DuckDbInitializer duckDb, ILogger? logger, int maxDays, DateTime nowUtc, TimeSpan? budget, TimeProvider time,
-        CancellationToken cancellationToken)
+        HotStoreResetLimit resetPoint, CancellationToken cancellationToken)
     {
         var started = time.GetTimestamp();
         var today = nowUtc.Date;
@@ -444,6 +467,8 @@ AND   c.day < CAST($3 AS DATE)";
 
         var built = 0;
         var attempted = 0;
+        var stoppedAtBound = false;
+        long usedAtBound = 0;
         var settled = new HashSet<(int ServerId, DateTime Day)>();
         foreach (var (serverId, day) in due.OrderByDescending(d => d.Day).Take(maxDays))
         {
@@ -452,6 +477,15 @@ AND   c.day < CAST($3 AS DATE)";
             /* The budget ends a pass between days, after the floor of tries, a failed try or an uncataloged day counting as one (#12496). */
             if (attempted >= BudgetFloorTries && budget is { } limit && time.GetElapsedTime(started) >= limit)
             {
+                break;
+            }
+
+            /* Sums past their share of the reset point get no new day: newest days first, so the days kept are the recent ones (#12536). */
+            var used = holds.Run("bound", UsedBytes);
+            if (!WithinResetShare(used, resetPoint.Mb))
+            {
+                stoppedAtBound = true;
+                usedAtBound = used;
                 break;
             }
 
@@ -493,7 +527,22 @@ AND   c.day < CAST($3 AS DATE)";
             marks[serverId] = new Resume(mark, floor, recentFrom, generation, due.Where(d => d.ServerId == serverId && d.Day < recentFrom && !settled.Contains(d)).Select(d => d.Day).ToList());
         }
 
-        if (settled.Count > 0)
+        /* One line when the sums reach the bound, none for each pass that stops at it; a pass that builds a day under it clears the state. */
+        var stopped = s_stoppedAtBound.GetOrCreateValue(duckDb);
+        if (stoppedAtBound && !stopped.Value)
+        {
+            logger?.LogInformation(
+                "Object usage day sums: the sums take {SumsMb:F1} MB, past {Share:P0} of the {ResetMb:F0} MB reset point, so a pass builds no new day. The days not built are read from their rows",
+                usedAtBound / (1024.0 * 1024.0), ArchiveService.ObjectUsageSumsResetShare, resetPoint.Mb);
+        }
+
+        if (stoppedAtBound || attempted > 0)
+        {
+            stopped.Value = stoppedAtBound;
+        }
+
+        /* A pass held at the bound still prunes, so the days that age out of the kept range free the room for the next pass. */
+        if (settled.Count > 0 || stoppedAtBound)
         {
             try
             {
