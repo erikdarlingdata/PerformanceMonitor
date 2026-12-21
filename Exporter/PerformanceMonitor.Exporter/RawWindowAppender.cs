@@ -4,12 +4,11 @@ using Npgsql;
 namespace PerformanceMonitor.Exporter;
 
 /// <summary>
-/// Streams a raw window read (<see cref="NpgsqlDataReader"/>) into a DuckDB table through the appender.
-/// Shared by the procedure_stats, query_stats and Query Store windows. The store spends its time on these
-/// reads waiting for the client to drain rows, so the per-cell work is kept minimal: the reader runs
-/// with SequentialAccess and async reads, and the getter for each column is chosen once before the row
-/// loop (from the DuckDB column type and the reader's actual field type), so no cell is boxed and no
-/// type name is compared per cell. Values are identical to the old boxed path.
+/// Streams a raw window read (<see cref="NpgsqlDataReader"/>) into a DuckDB table through the appender, for the
+/// procedure_stats, query_stats and Query Store windows. The store spends its time on these reads waiting for the client to
+/// drain rows, so per-cell work is minimal: the reader uses SequentialAccess and async reads, and each column's getter is
+/// chosen once before the row loop (from the DuckDB column type and the reader's field type), so no cell is boxed and no type
+/// name is compared per cell.
 /// </summary>
 internal static class RawWindowAppender
 {
@@ -98,10 +97,10 @@ internal static class RawWindowAppender
 
     /// <summary>
     /// Reads every remaining row of <paramref name="reader"/> (opened with <see cref="Behavior"/>) into
-    /// <paramref name="tableName"/>. The socket is drained on this task into typed column batches while a second task
-    /// appends finished batches to DuckDB, so the store never waits on the appender: it only waits on the drain.
-    /// <paramref name="duckDbTypes"/> describes the reader's columns; when <paramref name="leadingText"/> is not null
-    /// it is appended as an extra first VARCHAR column on every row (the generic export's source_store).
+    /// <paramref name="tableName"/>. The socket is drained on this task into typed column batches while a second task appends
+    /// finished batches to DuckDB, so the store waits only on the drain.
+    /// <paramref name="duckDbTypes"/> describes the reader's columns. When <paramref name="leadingText"/> is not null it is
+    /// appended as an extra first VARCHAR column on every row (the generic export's source_store).
     /// Returns the number of rows appended.
     /// </summary>
     internal static async Task<long> AppendAllAsync(

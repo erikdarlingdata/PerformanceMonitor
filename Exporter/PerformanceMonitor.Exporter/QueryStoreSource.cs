@@ -71,9 +71,9 @@ public sealed record WideGateDecision(bool UseWide, string? Reason, int? ServerI
 }
 
 /// <summary>
-/// The decision whether Darling's `query_store_interval_wide` may stand in for the raw read of one window. Pure: every
-/// input is a parameter (the clock too), so each clause is unit-tested on its own. The gate only reads the three small
-/// tables; no GROUP BY, DISTINCT, sort or anti-join runs on the store.
+/// Decides whether Darling's `query_store_interval_wide` may stand in for the raw read of one window. Pure: every input is a
+/// parameter (the clock too) so each clause is unit-tested alone. The gate reads only the three small tables, with no GROUP BY,
+/// DISTINCT, sort or anti-join on the store.
 /// </summary>
 public static class QueryStoreWideGate
 {
@@ -84,11 +84,10 @@ public static class QueryStoreWideGate
     public static readonly TimeSpan QueryStoreIntervalLength = TimeSpan.FromMinutes(60);
 
     /// <summary>
-    /// The latest snapshot of an interval lands within 74 minutes of its start (measured worst: 1 h 11 min); 90
-    /// minutes is the margin `applied_through` must clear past the START of the window's LAST interval, i.e. `to - 60
-    /// min + 90 min` = `to + 30 min`. Measuring from `to` instead (to + 90 min) can never pass for a lag-2 read at to
-    /// + 1 h 20 min. The scheduler's due times (`Planner`) use the same lag settings; QueryStoreWideGateTests
-    /// cross-checks them.
+    /// The latest snapshot of an interval lands within 74 minutes of its start, so 90 minutes is the margin `applied_through` must
+    /// clear past the START of the window's LAST interval (`to - 60 min + 90 min` = `to + 30 min`). Measuring from `to` can never
+    /// pass for a lag-2 read at to + 1 h 20 min. The scheduler's due times (`Planner`) use the same lag settings, and
+    /// QueryStoreWideGateTests cross-checks them.
     /// </summary>
     public static readonly TimeSpan AppliedMargin = TimeSpan.FromMinutes(90);
 
@@ -123,16 +122,14 @@ public static class QueryStoreWideGate
         [.. coverage.Where(c => c.AppliedThrough >= fromUtc).Select(c => c.ServerId)];
 
     /// <summary>
-    /// The `applied_behind` clause needs `applied_through >= toUtc - QueryStoreIntervalLength + AppliedMargin`: 90 minutes past
-    /// the start of the window's last interval (to + 30 min), for a one-hour window and a multi-hour catch-up window alike.
-    /// Lag 3 (read at to + 2 h 20) and lag 2 (to + 1 h 20) pass when Darling is under 1 h 50 / 50 min behind; lag 1
-    /// (read at to + 50 min) passes only when Darling is less than 20 minutes behind, else it falls back to raw.
-    /// Clause order: window_not_hour_aligned, window_too_old, table_missing, then per server (ascending server_id) no_coverage, filled_late,
-    /// applied_behind, pending. The first failure refuses the whole window. Servers checked: every coverage row whose
-    /// `applied_through` reaches the window start (Darling creates a server's coverage row before its first raw COPY, so
-    /// every server that writes raw has one; a removed server with data in the window still counts, and one whose data
-    /// ended before the window does not). No server to check at all refuses as no_coverage: nothing vouches for the
-    /// window. The monitored-server registry is deliberately not read: the export login is denied that table.
+    /// The `applied_behind` clause needs `applied_through >= toUtc - QueryStoreIntervalLength + AppliedMargin` (to + 30 min), for a
+    /// one-hour and a multi-hour window alike. Lag 3 (read at to + 2 h 20) and lag 2 (to + 1 h 20) pass when Darling is under
+    /// 1 h 50 / 50 min behind. Lag 1 (to + 50 min) passes only under 20 minutes behind, else it falls back to raw.
+    /// Clause order: window_not_hour_aligned, window_too_old, table_missing, then per server (ascending server_id) no_coverage,
+    /// filled_late, applied_behind, pending. The first failure refuses the whole window. Servers checked: every coverage row whose
+    /// `applied_through` reaches the window start (Darling creates a server's coverage row before its first raw COPY). A removed
+    /// server with data in the window counts, one whose data ended before it does not. No server to check refuses as no_coverage,
+    /// since nothing vouches for the window. The monitored-server registry is not read: the export login is denied that table.
     /// </summary>
     public static WideGateDecision Evaluate(
         DateTime fromUtc, DateTime toUtc, DateTime nowUtc, bool tablesExist,
@@ -230,9 +227,9 @@ public sealed class QueryStoreSourceReport
 }
 
 /// <summary>
-/// Manifest field names of the window build's phases, on the `query_store_stats` entry next to `wide_read_ms` (the
-/// wide stage load) and `raw_read_ms` (the raw load after a fallback or in compare mode). `window_build_ms` is the
-/// whole build and contains the others; the rest of it is the build's untimed glue.
+/// Manifest field names of the window build's phases, on the `query_store_stats` entry next to `wide_read_ms` (the wide stage
+/// load) and `raw_read_ms` (the raw load after a fallback or in compare mode). `window_build_ms` is the whole build and
+/// contains the others, and the remainder is untimed glue.
 /// </summary>
 public static class QueryStoreSourcePhases
 {
