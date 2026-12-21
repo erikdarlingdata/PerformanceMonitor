@@ -151,6 +151,54 @@ public sealed class ComposeStoreAvailabilitySingleFlightTests
         Assert.Equal(new[] { CancellationToken.None }, probe.TokensSeen);
     }
 
+    /// <summary>
+    /// #12477: a caller that read the clock before a probe finished and takes the gate's lock after it must find the answer fresh.
+    /// The probe stamps its answer under that lock, so the stamp is later than the caller's <c>now</c>, and the cadence rule counts a
+    /// stamp ahead of the clock as elapsed (a backwards clock step, #4732). The old gate then started a second probe on an answer
+    /// measured a moment before, which a loaded runner showed as two probes where the daily-summary race test expected one. The
+    /// caller's clock is held at its first read, after it returns a value, until the first probe has finished.
+    /// </summary>
+    [Fact]
+    public async Task ACallerWhoReadTheClockBeforeTheProbeFinished_FindsTheAnswerFresh_AndDoesNotProbeAgain()
+    {
+        await using var dataSource = UnopenedDataSource();
+        var probe = new GatedProbe();
+        var t0 = new DateTime(2026, 12, 1, 10, 0, 0, DateTimeKind.Utc);
+        var now = t0;
+        var ct = TestContext.Current.CancellationToken;
+
+        var lead = ComposeStoreAvailability.GetRollupsAsync(dataSource, probe.Run, null, () => Volatile.Read(ref now), ct).AsTask();
+        Assert.Equal(1, probe.Calls);
+
+        using var laggardRead = new ManualResetEventSlim();
+        using var laggardGo = new ManualResetEventSlim();
+        var reads = 0;
+        DateTime LaggardClock()
+        {
+            var read = Volatile.Read(ref now);
+            if (Interlocked.Increment(ref reads) == 1)
+            {
+                laggardRead.Set();
+                laggardGo.Wait(ct);
+            }
+
+            return read;
+        }
+
+        var laggard = Task.Run(() => ComposeStoreAvailability.GetRollupsAsync(dataSource, probe.Run, null, LaggardClock, ct).AsTask(), ct);
+        laggardRead.Wait(ct);
+
+        /* The probe takes a second, and finishes while the laggard holds the time it read before. */
+        Volatile.Write(ref now, t0.AddSeconds(1));
+        probe.Gate.SetResult(Answer);
+        Assert.Equal(RollupAvailability.All, (await lead).Rollups);
+
+        laggardGo.Set();
+        Assert.Equal(RollupAvailability.All, (await laggard).Rollups);
+        Assert.Equal(1, probe.Calls);
+        Assert.Equal(1, ComposeStoreAvailability.ProbesStartedFor(dataSource));
+    }
+
     /// <summary>A caller that gives up releases itself and nobody else: the probe keeps running for the
     /// others, and its answer is cached for the next caller.</summary>
     [Fact]
