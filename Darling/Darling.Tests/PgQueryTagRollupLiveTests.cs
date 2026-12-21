@@ -125,7 +125,7 @@ public sealed class PgQueryTagRollupLiveTests
             Assert.Equal(1, row.GetProperty("own").GetProperty("waiting_session_samples").GetDouble());
             Assert.Equal(2, section.GetProperty("untagged").GetProperty("active_session_samples").GetDouble());
             Assert.Equal(4, section.GetProperty("total").GetProperty("active_session_samples").GetDouble());
-            Assert.Contains("never CPU time", section.GetProperty("unit").GetString() ?? string.Empty, StringComparison.OrdinalIgnoreCase);
+            Assert.Contains("not CPU time", section.GetProperty("unit").GetString() ?? string.Empty, StringComparison.OrdinalIgnoreCase);
         });
     }
 

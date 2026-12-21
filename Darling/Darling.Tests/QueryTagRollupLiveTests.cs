@@ -567,7 +567,8 @@ public sealed class QueryTagRollupLiveTests
             await CoverQueryStoreAsync(c, ServerOne);
 
             using var doc = await ReadAsync(c, null);
-            var sections = doc.RootElement.GetProperty("sections").EnumerateArray().ToList();
+            /* #12363: the PostgreSQL target has a section of its own beside the six SQL Server ones. */
+            var sections = doc.RootElement.GetProperty("sections").EnumerateArray().Where(s => s.GetProperty("section").GetString() != "pg_active_sessions").ToList();
             Assert.Equal(6, sections.Count);
             foreach (var section in sections)
             {
@@ -689,17 +690,20 @@ public sealed class QueryTagRollupLiveTests
         });
     }
 
-    /// <summary>#7374: a fleet of PostgreSQL servers only has nothing to read, so the whole answer is not_collected with the engine reason.</summary>
+    /// <summary>#12363: a fleet of PostgreSQL servers only reads its stored session samples, so with none in the window the answer is empty with
+    /// the PostgreSQL section alone, where it was not_collected with the engine reason when the six SQL Server sections were all there was.</summary>
     [Fact]
-    public async Task AFleetOfOnlyPostgresServers_AnswersNotCollected()
+    public async Task AFleetOfOnlyPostgresServers_AnswersTheSessionSectionAlone()
     {
         await WithStoreAsync(async c =>
         {
             await ExecAsync(c.Store, "UPDATE servers SET engine_kind = 'postgres'", c.Ct);
 
             using var doc = await ReadAsync(c, null);
-            Assert.Equal("not_collected", doc.RootElement.GetProperty("status").GetString());
-            Assert.Contains("srv-one", doc.RootElement.GetProperty("message").GetString(), StringComparison.Ordinal);
+            Assert.Equal("empty", doc.RootElement.GetProperty("status").GetString());
+            var only = Assert.Single(doc.RootElement.GetProperty("sections").EnumerateArray());
+            Assert.Equal("pg_active_sessions", only.GetProperty("section").GetString());
+            Assert.Equal("empty", only.GetProperty("status").GetString());
         });
     }
 
