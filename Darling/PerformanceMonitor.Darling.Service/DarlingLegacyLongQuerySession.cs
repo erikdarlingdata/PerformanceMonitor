@@ -20,10 +20,9 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
-/// Where the one-time legacy drop keeps its record: the store in production, memory in a test that never opens one. Both
-/// calls throw when the store cannot answer. The runner's collector-state helpers swallow their failures and return no
-/// state, which is the safe direction for a watermark and the wrong one here: a record that could not be read must never
-/// read as "not dropped yet", because that would drop the session a second time.
+/// Where the one-time legacy drop keeps its record: the store in production, memory in a test. Both calls throw when the store cannot
+/// answer: the runner's collector-state helpers swallow failures, which is safe for a watermark but here a record that could not be
+/// read must never read as "not dropped yet", or the session would be dropped a second time.
 /// </summary>
 internal interface ILegacyLongQueryRecords
 {
@@ -38,9 +37,8 @@ internal interface ILegacyLongQueryRecords
 }
 
 /// <summary>
-/// The record kept in <c>collect.collector_state</c>: collector <see cref="LegacyLongQuerySession.StateCollector"/>, one
-/// state key for each database (<see cref="LegacyLongQuerySession.StateKey"/>), the time of the drop as the value. The
-/// table needs no migration, and no prune, archive or reset step deletes these keys.
+/// The record kept in <c>collect.collector_state</c>: collector <see cref="LegacyLongQuerySession.StateCollector"/>, one state key per database
+/// (<see cref="LegacyLongQuerySession.StateKey"/>), the time of the drop as the value. No prune, archive or reset step deletes these keys.
 /// </summary>
 internal sealed class StoreLegacyLongQueryRecords : ILegacyLongQueryRecords
 {
@@ -92,14 +90,12 @@ DO UPDATE SET state_value = EXCLUDED.state_value, updated_at = EXCLUDED.updated_
 }
 
 /// <summary>
-/// The long-query session that versions before #4961 shared between installs, dropped once for each registration and
-/// database, on a full pass or the attempt after the cap, whether the trace is on or off. The drop comes first and the
-/// record second: a crash between them costs one more guarded drop, where recording first could lose the drop for good. A
-/// failed drop is not recorded, and takes the retry cap the per-install drops take. A record that cannot be read skips the
-/// step for that pass and fails the pass the same way, so a read failure never turns into a second drop.
-/// <para>Once a key is known to be recorded, that stays in memory until the registration reconnects, so the passes after
-/// the first one do not read the store again. A reconnect also lets the one Information line about a legacy session that an
-/// older install created again be logged once more.</para>
+/// The long-query session that versions before #4961 shared between installs, dropped once per registration and database, on a full
+/// pass or the attempt after the cap, trace on or off. The drop comes first and the record second: a crash between them costs one more
+/// guarded drop, where recording first could lose the drop for good. A failed drop is not recorded and takes the per-install retry cap.
+/// A record that cannot be read skips the step and fails the pass, so a read failure never becomes a second drop.
+/// <para>A key known to be recorded stays in memory until the registration reconnects. A reconnect also lets the one Information line
+/// about a legacy session an older install created again be logged once more.</para>
 /// </summary>
 internal sealed class DarlingLegacyLongQuerySession
 {
@@ -119,10 +115,9 @@ internal sealed class DarlingLegacyLongQuerySession
     }
 
     /// <summary>
-    /// Starts one reconcile pass's legacy drops. A <see cref="LongQueryTracePass.CreateOnly"/> pass has none, and neither has a
-    /// <see cref="LongQueryTracePass.Removal"/> pass: a removed server's drop is not the one-time legacy drop. Any other pass
-    /// reads the registration's records, once per connect, and a read that fails leaves the pass with nothing to drop and a
-    /// failure to report (<see cref="LegacyLongQueryDropPass.ToException"/>).
+    /// Starts one reconcile pass's legacy drops. A <see cref="LongQueryTracePass.CreateOnly"/> or <see cref="LongQueryTracePass.Removal"/>
+    /// pass has none: a removed server's drop is not the one-time legacy drop. Any other pass reads the registration's records once per
+    /// connect, and a failed read leaves nothing to drop and a failure to report (<see cref="LegacyLongQueryDropPass.ToException"/>).
     /// </summary>
     internal async Task<LegacyLongQueryDropPass> BeginPassAsync(ServerRuntime server, LongQueryTracePass pass, ILogger? logger, CancellationToken cancellationToken)
     {
@@ -204,9 +199,8 @@ internal sealed class DarlingLegacyLongQuerySession
     }
 
     /// <summary>
-    /// A legacy session is in this database, and the drop here is already recorded: an older Lite or Darling created it
-    /// again. It is left alone, and one Information line per connect says so. A session found before the drop is recorded
-    /// is not this case: the drop is still owed and the retry cap owns it.
+    /// A legacy session is in this database and its drop is already recorded: an older Lite or Darling created it again. It is left
+    /// alone and one Information line per connect says so. A session found before the drop is recorded is not this case: the retry cap owns it.
     /// </summary>
     internal void NoteFound(ServerRuntime server, string database, ILogger? logger)
     {
@@ -228,9 +222,9 @@ internal sealed class DarlingLegacyLongQuerySession
 }
 
 /// <summary>
-/// One reconcile pass's legacy drops (<see cref="DarlingLegacyLongQuerySession.BeginPassAsync"/>). It drops the session in
-/// each database it is asked about, skips a database whose drop is recorded, records each drop that succeeds, tries every
-/// database before it reports, and logs each failure at Warning, or at Debug for the attempt after the cap.
+/// One reconcile pass's legacy drops (<see cref="DarlingLegacyLongQuerySession.BeginPassAsync"/>): drops the session in each database
+/// asked about, skips recorded ones, records each success, tries every database before reporting, and logs each failure at Warning
+/// (Debug for the attempt after the cap).
 /// </summary>
 internal sealed class LegacyLongQueryDropPass
 {
@@ -255,9 +249,8 @@ internal sealed class LegacyLongQueryDropPass
     }
 
     /// <summary>
-    /// Drops the session in one database (the empty name is the server), then records the drop. <paramref name="drop"/>
-    /// takes the session's name. A failure is kept for <see cref="ToException"/>, never thrown, so the per-install work in
-    /// the same database goes on.
+    /// Drops the session in one database (the empty name is the server), then records the drop. <paramref name="drop"/> takes the
+    /// session's name. A failure is kept for <see cref="ToException"/>, never thrown, so the per-install work in the same database goes on.
     /// </summary>
     internal async Task DropAsync(string database, Func<string, CancellationToken, Task> drop, CancellationToken cancellationToken)
     {
@@ -297,9 +290,8 @@ internal sealed class LegacyLongQueryDropPass
     private static string Where(string database) => database.Length == 0 ? string.Empty : $" [{database}]";
 
     /// <summary>
-    /// The failure this pass owes the worker, or null. <paramref name="planned"/> is the databases the pass was to drop in:
-    /// a record that could not be read leaves the session where it may remain in each of them. On the server's own session
-    /// (<paramref name="onServer"/>) there are no databases to name.
+    /// The failure this pass owes the worker, or null. <paramref name="planned"/> is the databases the pass was to drop in: an unreadable
+    /// record leaves the session possibly remaining in each. On the server's own session (<paramref name="onServer"/>) no databases are named.
     /// </summary>
     internal LongQueryTraceDropException? ToException(IReadOnlyList<string> planned, string? createNote, bool onServer)
     {
