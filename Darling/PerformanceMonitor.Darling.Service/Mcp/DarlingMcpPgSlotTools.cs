@@ -27,13 +27,10 @@ namespace PerformanceMonitor.Darling.Service.Mcp;
 public sealed class DarlingMcpPgSlotTools
 {
     /// <summary>
-    /// Severity from slot state, not from the retained figure alone. The size of the hole matters far
-    /// less than whether it is still being dug: a slot holding 45 GB steadily is a consumer keeping pace,
-    /// while one that grew from 2 GB to 45 GB in an hour is a volume filling in front of you.
-    /// <para>Growth is nullable because it is not always measurable — the collector's -1 sentinel on
-    /// either endpoint, or a one-sample window. Unknown never escalates to the growing verdict, and never
-    /// reads as the flat one either: "flat" is a measured claim, and it is the claim that separates a
-    /// consumer between polls from a volume filling (#3535).</para>
+    /// Severity from slot state, not the retained figure alone: a slot steadily holding 45 GB is a consumer keeping pace, while one that grew from 2 GB to
+    /// 45 GB in an hour is a volume filling.
+    /// <para>Growth is nullable (the collector's -1 sentinel on either endpoint, or a one-sample window). Unknown never escalates to growing and never
+    /// reads as flat, because "flat" is a measured claim (#3535).</para>
     /// </summary>
     internal static string Classify(string? walStatus, bool isActive, bool? retainedWalGrowing) =>
         walStatus switch
@@ -53,11 +50,8 @@ public sealed class DarlingMcpPgSlotTools
         };
 
     /// <summary>
-    /// Rank by how bad the label is, so the headline slot is the worst-CLASSIFIED one rather than the
-    /// fattest one (the get_pg_wraparound_risk pattern). Picking worst_slot by retained size contradicted
-    /// this type's own design note: an active 45 GB keeping-pace slot ("ok") outranked an inactive 2→8 GB
-    /// grower ("critical_orphan_filling_disk") — the one slot the caller needed to see first (#3535).
-    /// Size still breaks ties within a label.
+    /// Rank by how bad the label is, so the headline slot is the worst-CLASSIFIED one, not the fattest. Ranking by retained size let an active 45 GB
+    /// keeping-pace slot outrank an inactive 2 to 8 GB grower (#3535). Size breaks ties within a label.
     /// </summary>
     internal static int Rank(string severity) => severity switch
     {

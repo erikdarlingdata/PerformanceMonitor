@@ -24,11 +24,10 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// #12096, #12097: <c>get_pg_disk_usage</c>, the WAL archiver's health and the disk PostgreSQL itself uses (<c>pg_wal</c>, temp files, the log directory,
-/// tablespaces), from the stored five-minute <c>pg_disk_usage</c> snapshots through <see cref="DarlingPgDiskUsageReader"/>. One read carries both parts because a
-/// failing archiver is what fills <c>pg_wal</c>. Each part answers with its own status word, so a part the monitoring login cannot read is a
-/// <c>precondition</c> naming the grant, archiving that is switched off is <c>off</c>, and free space on the volume is <c>not_collected</c> because core
-/// PostgreSQL has no source for it.
+/// #12096, #12097: <c>get_pg_disk_usage</c>, the WAL archiver's health and the disk PostgreSQL itself uses (<c>pg_wal</c>, temp files, log directory,
+/// tablespaces), from the stored five-minute <c>pg_disk_usage</c> snapshots through <see cref="DarlingPgDiskUsageReader"/>. One read carries both
+/// because a failing archiver fills <c>pg_wal</c>. Each part has its own status: <c>precondition</c> names the grant, <c>off</c> is archiving
+/// switched off, and volume free space is <c>not_collected</c> because core PostgreSQL has no source for it.
 /// </summary>
 [McpServerToolType]
 public sealed class DarlingMcpPgDiskUsageTools

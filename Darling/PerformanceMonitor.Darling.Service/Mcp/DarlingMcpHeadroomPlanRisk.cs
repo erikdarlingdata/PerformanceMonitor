@@ -23,9 +23,9 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// #10535: the plan_risk section of <c>get_headroom_projection</c>: the plan risk read (<see cref="DarlingPlanRiskRead.ComputeAsync"/>,
-/// shared with the Viewer's PerfCast tab) under the section's own deadline, shaped and cut to its bytes. Every listed query is a risk,
-/// never a forecast of the plan SQL Server picks.
+/// #10535: the plan_risk section of <c>get_headroom_projection</c>: the plan risk read (<see cref="DarlingPlanRiskRead.ComputeAsync"/>, shared
+/// with the Viewer's PerfCast tab) under the section's own deadline, cut to its bytes. Every listed query is a risk, never a forecast of the
+/// plan SQL Server picks.
 /// </summary>
 internal static class DarlingMcpHeadroomPlanRisk
 {
@@ -78,12 +78,11 @@ internal static class DarlingMcpHeadroomPlanRisk
     /// <summary>
     /// The section for one projection over [<paramref name="windowEnd"/> - <paramref name="lookbackDays"/>, <paramref name="windowEnd"/>].
     /// A PostgreSQL target answers <see cref="StateNotCollected"/>, a read that throws or runs past <paramref name="commandTimeoutSeconds"/>
-    /// answers <see cref="StateFailed"/>, and only the caller's own cancellation propagates. <paramref name="knownEngineKind"/> is the
-    /// engine kind the limits read found, null reads it here. <paramref name="toolName"/> is the calling tool, which a failure's warning
-    /// line names. <paramref name="cpuSampleHours"/> are the hours the projection's CPU read found holding a SQL Server CPU sample over the
-    /// same window (#11048), so the ranking does not read the raw CPU rows again. Null ranks over the hours it reads itself.
-    /// <paramref name="lineBesidePlans"/> reads the semaphores and the grant cap beside the plan read (#11212), for a caller that budgets
-    /// three connections for the section.
+    /// answers <see cref="StateFailed"/>, and only the caller's cancellation propagates. <paramref name="knownEngineKind"/> is the engine kind
+    /// the limits read found, null reads it here. <paramref name="toolName"/> is the calling tool, named in a failure's warning.
+    /// <paramref name="cpuSampleHours"/> are the hours the projection's CPU read found holding a SQL Server CPU sample (#11048), so the ranking does
+    /// not read the raw CPU rows again. <paramref name="lineBesidePlans"/> reads the semaphores and grant cap beside the plan read (#11212), for a
+    /// caller that budgets three connections.
     /// </summary>
     internal static async Task<PlanRiskSection> ReadSectionAsync(
         NpgsqlDataSource postgres, int serverId, string serverName, string toolName, DateTime windowEnd, int lookbackDays, int commandTimeoutSeconds,
