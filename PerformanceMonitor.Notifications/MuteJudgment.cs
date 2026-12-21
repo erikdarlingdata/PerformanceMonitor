@@ -8,9 +8,8 @@ namespace PerformanceMonitor.Notifications;
 
 /// <summary>
 /// What the mute rules say about one fire (#7083): muted, held for the daily digest, or neither. Every fire site asks through
-/// <see cref="Judge"/>, so the order is one rule everywhere: a mute rule wins, then a digest rule's window, else the fire pages.
-/// <para>A window hold stamps state the way a mute does (<see cref="Silenced"/>): the family's cooldown and edge memory move as
-/// they do under a mute, and only the history row differs (a digest row, not a muted one).</para>
+/// <see cref="Judge"/>: a mute rule wins, then a digest rule's window, else the fire pages. A window hold stamps state as a mute
+/// does (<see cref="Silenced"/>), and only the history row differs (a digest row, not a muted one).
 /// </summary>
 /// <param name="Muted">A mute rule matched. The host records the alert as muted.</param>
 /// <param name="Hold">A digest rule's window is open and no mute rule matched. The host records a digest row and sends nothing.</param>

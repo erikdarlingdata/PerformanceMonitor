@@ -94,19 +94,39 @@ public sealed record ForcedPlanFact(
 public sealed record ForcedPlanCapture(string DatabaseName, DateTime NewestCapture, int ForcedPlanCount);
 
 /// <summary>What <see cref="DarlingForcedPlanStateReader.ReadAsync"/> found.</summary>
-/// <param name="Plans">One entry per force, a plan in its database's newest capture or a REMOVED one.</param>
+/// <param name="Plans">One entry per force, a plan in its database's newest capture or a REMOVED one. With a <see cref="ForcedPlanPage"/> only the
+/// page's forces, FAILING first, then REMOVED, then database, plan id and query id order, each with its runs evidence (#12395).</param>
 /// <param name="Captures">Each database that has a marker row in the window, with its own newest capture.</param>
 /// <param name="StatsFloor">The oldest Query Store stats row in the span the states were read over; null when there is none.</param>
 /// <param name="StatsComplete">False when the stored stats start after the oldest time a state is measured from, or hold nothing in the span, so
 /// NOT_EXERCISED describes what the store holds, not the server.</param>
 /// <param name="ReadCapped">The window holds more forces than <see cref="DarlingForcedPlanStateReader.MaxForces"/> and the read left some out
 /// (failing forces are kept first).</param>
+/// <param name="TotalForces">Every force the read holds, counted from the capture rows before any runs evidence (#12395). Equal to
+/// <c>Plans.Count</c> when the read has no page.</param>
+/// <param name="FailingForces">Every force the read holds that is FAILING (in its database's newest capture with a failure count or reason), from the
+/// capture rows, not the page (#12395).</param>
+/// <param name="RemovedForces">Every force the read holds that is REMOVED (absent from its database's newest capture), from the capture rows, not the
+/// page (#12395).</param>
 public sealed record ForcedPlanRead(
     IReadOnlyList<ForcedPlanFact> Plans,
     IReadOnlyList<ForcedPlanCapture> Captures,
     DateTime? StatsFloor,
     bool StatsComplete,
-    bool ReadCapped = false);
+    bool ReadCapped = false,
+    int TotalForces = -1,
+    int FailingForces = -1,
+    int RemovedForces = -1)
+{
+    /// <summary>The forces the read holds: <see cref="TotalForces"/>, or the listed forces when the read was not paged.</summary>
+    public int ForceCount => TotalForces < 0 ? Plans.Count : TotalForces;
+}
+
+/// <summary>
+/// #12395: a page of the force list, cut BEFORE the runs evidence is read. The forces are ordered FAILING first, then REMOVED, then by database,
+/// plan id and query id (what the capture rows alone say: <see cref="DarlingForcedPlanStateReader.Classify"/> decides both from fields already read), and the evidence, the later-plan XML check and so the state are read for the page's forces only.
+/// </summary>
+public readonly record struct ForcedPlanPage(int Offset, int Limit);
 
 /// <summary>
 /// #5632 step 1b: whether each Query Store force works, from <c>collect.query_store_forced_plans</c> (V195, a marker row per database
@@ -515,16 +535,18 @@ LIMIT 50";
         IReadOnlyDictionary<(string Database, long PlanId), DateTime>? forcedAt = null,
         int commandTimeoutSeconds = StorageCommandDeadlines.McpReadSeconds,
         long? planId = null,
+        ForcedPlanPage? page = null,
         CancellationToken cancellationToken = default) =>
-        ReadAsync(postgres, serverId, databases, queryId, start, end, MaxForces, forcedAt, commandTimeoutSeconds, planId, cancellationToken);
+        ReadAsync(postgres, serverId, databases, queryId, start, end, MaxForces, forcedAt, commandTimeoutSeconds, planId, page, cancellationToken);
 
-    /// <summary><see cref="ReadAsync(NpgsqlDataSource,int,DatabaseFilter,long?,DateTime,DateTime,IReadOnlyDictionary{ValueTuple{string,long},DateTime},int,long?,CancellationToken)"/> with the row cap given (a test lowers it).</summary>
+    /// <summary><see cref="ReadAsync(NpgsqlDataSource,int,DatabaseFilter,long?,DateTime,DateTime,IReadOnlyDictionary{ValueTuple{string,long},DateTime},int,long?,ForcedPlanPage,CancellationToken)"/> with the row cap given (a test lowers it).</summary>
     internal static async Task<ForcedPlanRead> ReadAsync(
         NpgsqlDataSource postgres, int serverId, DatabaseFilter databases, long? queryId, DateTime start, DateTime end,
         int maxForces,
         IReadOnlyDictionary<(string Database, long PlanId), DateTime>? forcedAt = null,
         int commandTimeoutSeconds = StorageCommandDeadlines.McpReadSeconds,
         long? planId = null,
+        ForcedPlanPage? page = null,
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(postgres);
@@ -600,6 +622,23 @@ LIMIT 50";
 
         DateTime SinceOf(Force f) =>
             forcedAt is not null && forcedAt.TryGetValue((f.Database, f.PlanId), out var at) ? at : f.FirstSeen;
+
+        /* #12395: the page is cut from the capture rows alone, before any runs evidence is read. The evidence read, the later-plan XML check and
+           so the state are for the page's forces only, in page order (the stored-plan check budget is spent in that order). The cap above still
+           keeps failing forces first, because it decides which forces the read holds at all. */
+        var totalForces = forces.Count;
+        /* The two states the capture rows alone decide, as Classify decides them: REMOVED beats FAILING, so a failure count on a force absent from
+           the newest capture is REMOVED. Rank 0 FAILING, 1 REMOVED, 2 the rest. */
+        int Rank(Force f) => !InNewest(f) ? 1 : f.FailureCount > 0 || !string.IsNullOrWhiteSpace(f.FailureReason) ? 0 : 2;
+        var failingForces = forces.Count(f => Rank(f) == 0);
+        var removedForces = forces.Count(f => Rank(f) == 1);
+        if (page is { } slice)
+        {
+            forces = forces
+                .OrderBy(Rank).ThenBy(f => f.Database, StringComparer.Ordinal).ThenBy(f => f.PlanId).ThenBy(f => f.QueryId)
+                .Skip(slice.Offset).Take(slice.Limit)
+                .ToList();
+        }
 
         var live = forces.Where(InNewest).ToList();
         var ran = new Dictionary<(string Database, long ForcedPlan, long Plan), Ran>();
@@ -697,6 +736,6 @@ LIMIT 50";
         var captureList = captures
             .Select(c => new ForcedPlanCapture(c.Database, c.Newest, counts.TryGetValue(c.Database, out var n) ? n : 0))
             .ToList();
-        return new ForcedPlanRead(facts, captureList, floor, complete, readCapped);
+        return new ForcedPlanRead(facts, captureList, floor, complete, readCapped, totalForces, failingForces, removedForces);
     }
 }

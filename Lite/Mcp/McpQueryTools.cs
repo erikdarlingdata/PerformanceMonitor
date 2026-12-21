@@ -2616,7 +2616,7 @@ public sealed class McpQueryTools
                 /* #7005: the empty answer says whether the store holds the window. */
                 return await WithEmptyWindowNoticeAsync(
                     await McpEngineCapability.NotCollectedStatusAsync(dataService, serverManager, resolved.ServerId, resolved.DisplayName, "query_stats")
-                        ?? McpHelpers.Status("empty", $"No history found for query_hash '{query_hash}' in database '{database_name}' with{McpHelpers.InTheLast($"{hours_back} hours")}."),
+                        ?? McpHelpers.Status("empty", $"No history found for query_hash '{query_hash}' in database '{database_name}' {McpHelpers.InTheLast(CountText.Plural(hours_back, "hour"))}."),
                     dataService, QueryWindowRelation.QueryStats, resolved.ServerId, windowEnd.AddHours(-hours_back), windowEnd, "query_stats");
             }
 

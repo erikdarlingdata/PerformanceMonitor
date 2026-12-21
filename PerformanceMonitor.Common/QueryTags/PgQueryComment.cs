@@ -13,7 +13,7 @@ namespace PerformanceMonitor.Common.QueryTags;
 
 /// <summary>
 /// Reads the query tags an application writes into the first <c>/* ... */</c> comment of a PostgreSQL statement (#12363):
-/// sqlcommenter <c>key='value'</c> (URL-encoded values) and marginalia <c>key:value</c>. Pure, and never throws.
+/// sqlcommenter <c>key='value'</c> (URL-encoded values) and marginalia <c>key:value</c>. Pure, never throws.
 /// <c>pg_stat_statements</c> strips comments, so the input is a sampled statement.
 /// </summary>
 public static class PgQueryComment

@@ -17,12 +17,10 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
-/// #12189: reads the TLS certificate a PostgreSQL server presents without Npgsql, for a target whose connection hands
-/// the handshake's certificate to nothing else (SSL Mode VerifyCA and VerifyFull, where Npgsql throws if the validation
-/// callback is replaced, and a Root Certificate, where it throws for any mode). It sends the 8-byte SSLRequest (length 8,
-/// code 80877103) and reads one byte. On <c>S</c> it runs a client TLS handshake whose validation callback keeps the
-/// leaf certificate and accepts it, then closes. On <c>N</c> the server offers no TLS. No startup packet or credential
-/// is sent. One hard deadline covers the connect, the answer and the handshake.
+/// #12189: reads the TLS certificate a PostgreSQL server presents without Npgsql, for a target where Npgsql throws if the validation
+/// callback is replaced (SSL Mode VerifyCA and VerifyFull, or any mode with a Root Certificate). It sends the 8-byte SSLRequest and
+/// reads one byte: on <c>S</c> it runs a client TLS handshake that keeps the leaf certificate, on <c>N</c> the server offers no TLS.
+/// No startup packet or credential is sent. One hard deadline covers the whole probe.
 /// </summary>
 internal static class PostgresServerCertificateProbe
 {

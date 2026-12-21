@@ -15,9 +15,8 @@ using PerformanceMonitorLite.Services;
 namespace PerformanceMonitorLite.Windows;
 
 /// <summary>
-/// Add/Edit editor for a single <see cref="CredentialProfile"/>, offering only the profile-eligible auth types (SqlServer,
-/// ServicePrincipal, ManagedIdentity). Secrets are entered into a PasswordBox and stored only in Windows Credential Manager
-/// via <see cref="ProfileManager"/>, never in profiles.json.
+/// Add/Edit editor for a single <see cref="CredentialProfile"/>, offering only the profile-eligible auth types. Secrets are
+/// entered into a PasswordBox and stored only in Windows Credential Manager via <see cref="ProfileManager"/>, never in profiles.json.
 /// </summary>
 public partial class EditCredentialProfileDialog : Window
 {

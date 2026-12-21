@@ -12,10 +12,9 @@ namespace PerformanceMonitor.Common;
 
 /// <summary>
 /// The blocked-process report's "never" stamp. SQL Server writes <c>lastbatchstarted="1900-01-01T00:00:00"</c> (and the same
-/// for <c>lastbatchcompleted</c> and <c>lasttranstarted</c>) for a session with no such instant: a real, parseable value, not
-/// NULL. The collectors store it in the monitored server's local clock, so a reader that shifts every stamp to UTC turns it into
-/// a date near 1900 that looks measured. A stamp at or below the floor is unset and answered as null. The floor sits a day above
-/// the sentinel, so a stamp judged after a time-zone shift is still inside it.
+/// for <c>lastbatchcompleted</c> and <c>lasttranstarted</c>) for a session with no such instant. The collectors store it in the
+/// server's local clock, so shifting it to UTC gives a date near 1900 that looks measured. A stamp at or below the floor is
+/// unset and answered as null. The floor sits a day above the sentinel so a time-zone shift stays inside it.
 /// </summary>
 public static class BlockedProcessReportSentinel
 {

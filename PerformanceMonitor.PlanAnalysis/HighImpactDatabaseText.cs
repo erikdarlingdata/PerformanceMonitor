@@ -9,9 +9,9 @@
 namespace PerformanceMonitor.PlanAnalysis;
 
 /// <summary>
-/// The Database cell of a FinOps High Impact row (#7695). The row sums a query hash across every database that ran it
-/// and names the one with the most CPU, so the cell says so when more than one is in the total. The web page builds
-/// the same text in high-impact.js.
+/// The Database cell of a FinOps High Impact row (#7695). The row sums a query hash across every database that ran it and
+/// names the one with the most CPU, so the cell says so when more than one is in the total. The web page builds the same text
+/// in high-impact.js.
 /// </summary>
 public static class HighImpactDatabaseText
 {

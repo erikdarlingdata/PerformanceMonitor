@@ -28,9 +28,9 @@ public sealed record ConnectionFailureEvent(DateTime StartUtc, DateTime EndUtc, 
 
 /// <summary>
 /// Reads the Collection Health rows' newest errors for the one shape a reader cannot see from the rows alone: each collector
-/// run opens its own connection, so a target that is unreachable for one cycle fails every collector due in it, and the grid
-/// shows one ERROR on each of fifteen rows with nothing to say they are one event. This folds those rows into one sentence
-/// for the tab's header. Display text only: no band reads it.
+/// run opens its own connection, so a target unreachable for one cycle fails every collector due in it, and the grid shows
+/// one ERROR on each of fifteen rows with nothing to say they are one event. This folds them into one sentence for the
+/// tab's header. Display text only: no band reads it.
 /// </summary>
 public static class CollectionConnectionFailures
 {
@@ -82,8 +82,8 @@ public static class CollectionConnectionFailures
 
     /// <summary>
     /// The connection failures that reached two or more collectors, newest first. A row counts when its newest error is a
-    /// connection failure; rows whose instants sit within <see cref="SameEventSpan"/> of the previous one are one event. A
-    /// failure that reached one collector alone is that row's own Last Error and is not an event.
+    /// connection failure, and rows whose instants sit within <see cref="SameEventSpan"/> of the previous one are one event.
+    /// A failure that reached one collector alone is that row's own Last Error, not an event.
     /// </summary>
     public static IReadOnlyList<ConnectionFailureEvent> Group(IEnumerable<CollectorErrorSample> rows)
     {
@@ -126,13 +126,12 @@ public static class CollectionConnectionFailures
     /// <summary>
     /// The header sentence for <paramref name="rows"/>, or null when no connection failure reached two or more collectors.
     /// Names the newest event's time (<paramref name="formatTime"/> words a UTC instant in the tab's zone), how many
-    /// collectors it reached, whether each of them missed that one run alone, and how many earlier events the window holds;
-    /// the window is worded as the last <see cref="CollectionHealthWindow.Days"/> days wherever the sentence speaks of one (#8533).
-    /// The card it sits on also carries the skipped-slots line, which is read over 24 hours, so a sentence that named no window
-    /// would be read against that one.
+    /// collectors it reached, whether each missed that one run alone, and how many earlier events the window holds. The
+    /// window is worded as the last <see cref="CollectionHealthWindow.Days"/> days (#8533), because the card also carries the
+    /// skipped-slots line read over 24 hours and an unnamed window would be read against that one.
     /// "Nothing to do unless it repeats" is said only when the window holds one event and none of its collectors has another
-    /// error: <see cref="Group"/> reads each collector's newest error alone, so a later drop over the same collectors hides
-    /// the earlier one from the event count, and their other errors are the only sign that it has repeated.
+    /// error: <see cref="Group"/> reads each collector's newest error alone, so a later drop over the same collectors hides the
+    /// earlier one from the event count, and their other errors are the only sign of a repeat.
     /// </summary>
     public static string? SummaryLine(IEnumerable<CollectorErrorSample> rows, Func<DateTime, string> formatTime)
     {

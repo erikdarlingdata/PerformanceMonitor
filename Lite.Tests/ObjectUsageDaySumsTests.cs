@@ -15,6 +15,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Threading;
 using System.Threading.Tasks;
+using Darling.Tests;
 using DuckDB.NET.Data;
 using PerformanceMonitorLite.Database;
 using PerformanceMonitorLite.Services;
@@ -354,8 +355,13 @@ public sealed class ObjectUsageDaySumsTests : IDisposable
         return writer.Join(TimeSpan.FromSeconds(60)) ? failure : new TimeoutException("the writer neither got the lock nor gave up");
     }
 
+    /// <summary>
+    /// Pins the slicing: each built day runs its prepare, statements, modules, texts and catalog slices as five holds, and no hold is still
+    /// open when a step ends. The writer asks after the hold, so what fails on a build that holds across steps is the lock, and what fails on
+    /// a build that merges slices is the step count. A writer that asks during a hold is the next test.
+    /// </summary>
     [Fact]
-    public async Task AWriterGetsTheWriteLock_AtEveryStepOfAPassThatBuildsDays()
+    public async Task EachDayIsBuiltInFiveSlices_AndNoHoldOutlastsItsStep()
     {
         await InitStoreAsync();
         using (_store!.AcquireReadLock())
@@ -365,8 +371,7 @@ public sealed class ObjectUsageDaySumsTests : IDisposable
             SeedDays(c);
         }
 
-        /* A writer asks as each step ends and gets the lock: no hold outlasts its step. The outcomes are checked after the build, since the
-           builder's catch blocks swallow a failure thrown from the seam. */
+        /* The outcomes are checked after the build, since the builder's catch blocks swallow a failure thrown from the seam. */
         var steps = new List<string>();
         var writerFailures = new List<Exception>();
         await ObjectUsageDaySums.BuildAsync(
@@ -389,6 +394,138 @@ public sealed class ObjectUsageDaySumsTests : IDisposable
         {
             Assert.Equal(2, steps.Count(s => s == slice));
         }
+    }
+
+    /// <summary>
+    /// A poll clock that never times out: a writer asks again only when its wake is raised, as the builder's yield raises it. Once the
+    /// builder has yielded, <paramref name="onYield"/> runs before the writer's next ask, so that ask finds the lock free.
+    /// </summary>
+    private sealed class WakeOnlyPollClock(Func<bool> yielded, Action onYield, Task stop) : IWritePollClock
+    {
+        public long NowTicks() => 0;
+
+        public void WaitForWakeOrTime(Task wake, TimeSpan duration)
+        {
+            Task.WaitAny(new[] { wake, stop }, TimeSpan.FromSeconds(30));
+            if (wake.IsCompleted && yielded())
+            {
+                onYield();
+            }
+        }
+    }
+
+    /// <summary>Another reader's hold and a writer on a thread of its own: the hold fails the writer's first ask, so the writer is polling.</summary>
+    private sealed class PollingWriterRig(DuckDbInitializer store)
+    {
+        private static readonly TimeSpan Hang = TimeSpan.FromSeconds(30);
+        private readonly ManualResetEventSlim _otherHeld = new(false);
+        private readonly ManualResetEventSlim _otherRelease = new(false);
+        private readonly ManualResetEventSlim _writerHeld = new(false);
+        private readonly TaskCompletionSource _stop = new();
+        private Thread? _otherReader;
+        private Thread? _writer;
+
+        internal Exception? WriterFailure { get; private set; }
+
+        internal Task Stop => _stop.Task;
+
+        internal void StartWriterBehindAnotherReader()
+        {
+            _otherReader = new Thread(() =>
+            {
+                using (store.AcquireReadLock())
+                {
+                    _otherHeld.Set();
+                    _otherRelease.Wait(Hang);
+                }
+            }) { IsBackground = true };
+            _otherReader.Start();
+            if (!_otherHeld.Wait(Hang))
+            {
+                throw new TimeoutException("the other reader never took the read lock");
+            }
+
+            _writer = new Thread(() =>
+            {
+                try
+                {
+                    using (store.AcquireWriteLock(Hang))
+                    {
+                        _writerHeld.Set();
+                    }
+                }
+                catch (Exception ex)
+                {
+                    WriterFailure = ex;
+                }
+            }) { IsBackground = true };
+            _writer.Start();
+            TestWait.WaitUntil(() => store.PollingWriterCountForTests > 0, Hang, TimeSpan.FromMilliseconds(1), "the writer polling for the lock");
+        }
+
+        internal bool WriterHoldsTheLock() => _writerHeld.Wait(Hang);
+
+        internal void ReleaseOtherReader()
+        {
+            _otherRelease.Set();
+            _otherReader?.Join(Hang);
+        }
+
+        internal void Finish()
+        {
+            _stop.TrySetResult();
+            ReleaseOtherReader();
+            _writer?.Join(Hang);
+        }
+    }
+
+    /// <summary>
+    /// A writer already polling when a step's hold ends (held off by another reader until the builder's yield wakes it) takes the lock
+    /// before the builder's next hold begins. Without the yield nothing wakes the writer, so it is still polling at the next step.
+    /// </summary>
+    [Fact]
+    public async Task AWriterPollingWhenAStepEnds_GetsTheLockBeforeTheNextStep()
+    {
+        await InitStoreAsync();
+        using (_store!.AcquireReadLock())
+        using (var c = _store.CreateConnection())
+        {
+            c.Open();
+            SeedDays(c);
+        }
+
+        var store = _store!;
+        store.WriteLockParkTail = DuckDbInitializer.DefaultWriteLockParkTail;
+        store.NotesNoMeasuredReadHoldForTests = true;
+        var rig = new PollingWriterRig(store);
+        store.WritePollClockForTests = new WakeOnlyPollClock(() => store.PollingWriterYieldCountForTests > 0, rig.ReleaseOtherReader, rig.Stop);
+        var yields = -1;
+        var heldBeforeNextStep = false;
+        try
+        {
+            await ObjectUsageDaySums.BuildAsync(
+                store, logger: null, maxDays: 1, nowUtc: _today.AddHours(12), cancellationToken: TestContext.Current.CancellationToken,
+                afterStep: step =>
+                {
+                    if (step == "server list")
+                    {
+                        rig.StartWriterBehindAnotherReader();
+                    }
+                    else if (step == "watermark")
+                    {
+                        yields = store.PollingWriterYieldCountForTests;
+                        heldBeforeNextStep = yields > 0 && rig.WriterHoldsTheLock();
+                    }
+                });
+        }
+        finally
+        {
+            rig.Finish();
+        }
+
+        Assert.Null(rig.WriterFailure);
+        Assert.True(yields > 0, "the builder did not yield to the writer that was polling when its step ended");
+        Assert.True(heldBeforeNextStep, "the writer did not hold the lock before the builder's next step");
     }
 
     [Fact]

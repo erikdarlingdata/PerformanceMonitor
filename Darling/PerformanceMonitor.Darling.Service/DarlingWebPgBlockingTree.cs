@@ -18,10 +18,8 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
-/// #12276: the web's PostgreSQL blocking tree, <c>get_pg_blocking_tree</c>. Web only, with no MCP tool behind it (see
-/// <see cref="DarlingWebEndpoints.WebOnlyReadNames"/>), like <c>get_block_chain</c>: a row action of the Activity tab's blocking grid
-/// asks for every tree of that capture. <see cref="PgBlockingTreeBuilder"/> rebuilds the trees from the stored pairs, this class
-/// resolves the server, keys the read by capture time and writes JSON.
+/// #12276: <c>get_pg_blocking_tree</c>, web only with no MCP tool (see <see cref="DarlingWebEndpoints.WebOnlyReadNames"/>), like
+/// <c>get_block_chain</c>. <see cref="PgBlockingTreeBuilder"/> rebuilds the trees from the stored pairs.
 /// </summary>
 internal static class DarlingWebPgBlockingTree
 {

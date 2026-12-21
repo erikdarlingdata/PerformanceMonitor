@@ -11,9 +11,8 @@ using System.Globalization;
 namespace PerformanceMonitor.Common
 {
     /// <summary>
-    /// The count wording of a query heatmap cell tooltip, shared by the Lite chart and the Darling Viewer chart.
-    /// A cell counts distinct queries (#7881), so a cell holding one steady query is common and must read
-    /// "1 query", the same as the web page's heatmapCellText.
+    /// The count wording of a query heatmap cell tooltip, shared by the Lite and Darling Viewer charts. A cell counts distinct
+    /// queries (#7881), so a cell with one steady query must read "1 query", as the web page's heatmapCellText does.
     /// </summary>
     public static class QueryHeatmapCellText
     {

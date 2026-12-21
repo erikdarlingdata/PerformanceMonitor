@@ -17,27 +17,21 @@ namespace PerformanceMonitor.Collectors;
 
 /// <summary>
 /// The dependency list of each database (#8784 part 2), once a day: which objects each view, module and trigger names in its
-/// definition, from <c>sys.sql_expression_dependencies</c>. <c>get_object_usage</c> walks it from everything Query Store
-/// shows in use, so a view used only through another view or an inline function is not called unused: neither leaves its
-/// own name in any statement's text.
-///
-/// <para>Databases are <see cref="IndexObjectStatsCollector"/>'s, as for <see cref="ObjectInventoryCollector"/>: its
-/// enumeration statement is reused, and the host resolves this collector's #3477 scope through
-/// <see cref="DatabaseScopeFilter.ScopeOwner"/>.</para>
-///
+/// definition, from <c>sys.sql_expression_dependencies</c>. <c>get_object_usage</c> walks it from everything Query Store shows in
+/// use, so a view used only through another view or an inline function is not called unused: neither leaves its own name in any
+/// statement's text.
+/// <para>Databases are <see cref="IndexObjectStatsCollector"/>'s, as for <see cref="ObjectInventoryCollector"/>: its enumeration
+/// statement is reused, and the host resolves this collector's #3477 scope through <see cref="DatabaseScopeFilter.ScopeOwner"/>.</para>
 /// <para>Rows are object-to-object references (<c>referencing_class</c> and <c>referenced_class</c> 1) from user objects
-/// (<c>is_ms_shipped = 0</c>), one per (referencing object, referenced name), DISTINCT without the minor ids. Where SQL
-/// Server bound the name (<c>referenced_id</c> is not null) the bound object's own schema and name ship, so an unqualified
-/// reference arrives with its real schema. Rows that never name a user object (XML type method artifacts, <c>sys</c>,
-/// <c>inserted</c>/<c>deleted</c>) ship and are left out at read time by <c>ObjectDependencyFilter</c>.</para>
-///
-/// <para>Synonyms are never the referencing object in <c>sys.sql_expression_dependencies</c>, so a statement naming one
-/// would reach nothing (#8784). Each synonym ships as one more row, type <c>SN</c>, its <c>base_object_name</c> split by
-/// <c>PARSENAME</c>, so the walk carries use of the synonym on to its target, here or in another database.</para>
-///
+/// (<c>is_ms_shipped = 0</c>), one per (referencing object, referenced name), DISTINCT without the minor ids. Where SQL Server bound
+/// the name (<c>referenced_id</c> is not null) the bound object's own schema and name ship, so an unqualified reference arrives with
+/// its real schema. Rows that never name a user object (XML type method artifacts, <c>sys</c>, <c>inserted</c>/<c>deleted</c>) ship and
+/// are left out at read time by <c>ObjectDependencyFilter</c>.</para>
+/// <para>Synonyms are never the referencing object in <c>sys.sql_expression_dependencies</c>, so a statement naming one would reach
+/// nothing (#8784). Each synonym ships as one more row, type <c>SN</c>, its <c>base_object_name</c> split by <c>PARSENAME</c>, so the
+/// walk carries use of the synonym on to its target, here or in another database.</para>
 /// <para>One catalog read per database per day, bounded by <see cref="MaxRowsPerDatabase"/>. A plain table on every store
-/// (<see cref="StaysPlainTable"/>). Only the newest capture is read, and the purge keeps a database's newest list however
-/// old.</para>
+/// (<see cref="StaysPlainTable"/>). Only the newest capture is read, and the purge keeps a database's newest list however old.</para>
 /// </summary>
 public sealed class ObjectDependenciesCollector : CollectorDefinitionBase<ObjectDependenciesCollector.Row>
 {
@@ -91,11 +85,9 @@ public sealed class ObjectDependenciesCollector : CollectorDefinitionBase<Object
 
     /// <summary>
     /// The per-database read, one body for both paths (the on-prem path quote-doubles it into <c>[db].sys.sp_executesql</c>).
-    ///
-    /// <para><c>sys.sql_expression_dependencies</c> needs <c>SELECT</c> on the catalog view itself, which only <c>db_owner</c>
-    /// has by default (<c>VIEW DEFINITION</c> does not include it). Without it the read fails with Msg 229 in every database,
-    /// so it is checked first and the database ships no rows. No rows reads as no list, so its views are <c>Not tracked</c>,
-    /// never called unused.</para>
+    /// <para><c>sys.sql_expression_dependencies</c> needs <c>SELECT</c> on the catalog view itself, which only <c>db_owner</c> has by
+    /// default (<c>VIEW DEFINITION</c> does not include it). Without it the read fails with Msg 229, so it is checked first and the
+    /// database ships no rows. No rows reads as no list, so its views are <c>Not tracked</c>, never called unused.</para>
     /// </summary>
     internal static string BuildPayloadBody() => $@"
 SET NOCOUNT ON;

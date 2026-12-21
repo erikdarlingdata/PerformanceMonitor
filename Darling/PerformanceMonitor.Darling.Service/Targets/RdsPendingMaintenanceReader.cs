@@ -26,16 +26,14 @@ public sealed record RdsPendingMaintenance(
     string? OptInStatus);
 
 /// <summary>
-/// Reads the maintenance actions AWS has queued for one instance or cluster with <c>DescribePendingMaintenanceActions</c>
-/// (#12056): a system update or patch that will restart the instance, with the date it applies and the date after which AWS
-/// applies it unasked.
+/// Reads the maintenance actions AWS has queued for one instance or cluster with <c>DescribePendingMaintenanceActions</c> (#12056).
 ///
-/// <para>A refused call raises <see cref="RdsControlPlaneUnavailableException"/> with its authorization flag set and the action
-/// named, which the worker records as a precondition. <c>rds:DescribePendingMaintenanceActions</c> is its own IAM action, so a
-/// role can hold the events grant and lack this one.</para>
+/// <para>A refused call raises <see cref="RdsControlPlaneUnavailableException"/> with its authorization flag set, which the worker
+/// records as a precondition. <c>rds:DescribePendingMaintenanceActions</c> is its own IAM action, so a role can hold the events grant
+/// and lack this one.</para>
 ///
-/// <para>The filter is <c>db-cluster-id</c> for a cluster writer endpoint and <c>db-instance-id</c> for an instance. Rows carry
-/// the identifier the caller asked for, not the ARN AWS reports the action under.</para>
+/// <para>The filter is <c>db-cluster-id</c> for a cluster writer endpoint and <c>db-instance-id</c> for an instance. Rows carry the
+/// identifier the caller asked for, not the ARN AWS reports the action under.</para>
 /// </summary>
 public static class RdsPendingMaintenanceReader
 {

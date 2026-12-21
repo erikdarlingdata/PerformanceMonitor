@@ -23,8 +23,7 @@ public partial class LocalDataService
     /// <summary>
     /// #9055: what a page latch wait in get_active_queries is on, from the stored data alone: the row's plan names the indexes it
     /// touches, and the newest daily index snapshot ranks them by page latch waits. The page kind, plan pick and fallback are in
-    /// <see cref="PageLatchResource"/>, shared with Darling (twin: <c>DarlingPageLatchReader</c>). The reads run only when a row
-    /// waits on a page latch.
+    /// <see cref="PageLatchResource"/>, shared with Darling (twin: <c>DarlingPageLatchReader</c>).
     /// </summary>
     public async Task<Dictionary<(DateTime CollectionTime, int SessionId, int RequestId), PageLatchAnswer>> DescribePageLatchWaitsAsync(
         int serverId, IReadOnlyList<QuerySnapshotRow> rows, CancellationToken cancellationToken = default)

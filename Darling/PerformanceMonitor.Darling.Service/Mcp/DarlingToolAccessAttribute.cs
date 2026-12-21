@@ -25,8 +25,7 @@ internal enum ToolAccess
 
 /// <summary>
 /// The access class of the MCP tool this method implements, on its own line above <c>[McpServerTool]</c>. Every tool method carries
-/// exactly one, so adding a tool forces the read-or-write decision where it is written. <c>DarlingToolAccessTests</c> fails a tool
-/// with none and a tool whose access disagrees with the write policy's sets.
+/// exactly one. <c>DarlingToolAccessTests</c> fails a tool with none or one that disagrees with the write policy's sets.
 /// </summary>
 [AttributeUsage(AttributeTargets.Method, AllowMultiple = false, Inherited = false)]
 internal sealed class DarlingToolAccessAttribute : Attribute

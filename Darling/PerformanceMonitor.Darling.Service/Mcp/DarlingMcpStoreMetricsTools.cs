@@ -1781,7 +1781,7 @@ public sealed class DarlingMcpStoreMetricsTools
         }
 
         var role = evidence.ReaderRole ?? "(unknown role)";
-        var window = Invariant(DarlingStoreMetricsReader.JobHistoryEvidenceWindowHours);
+        var window = DarlingStoreMetricsReader.JobHistoryEvidenceWindowHours;
         var rows = Invariant(evidence.RowsObserved ?? 0);
         var ran = Invariant(evidence.JobsRunInWindow ?? 0);
         var rowsCount = evidence.RowsObserved ?? 0;
@@ -1798,7 +1798,7 @@ public sealed class DarlingMcpStoreMetricsTools
                     + "nothing about whether recording works. The service's owner role (the role that created the "
                     + "jobs) sees the rows; read job_history as that role before concluding anything from an empty "
                     + $"result. Meanwhile job_stats, which is not filtered, says {CountText.Plural(ranCount, "job")} started a run in the "
-                    + $"last {window} hours"
+                    + $"last {CountText.Plural(window, "hour")}"
                     + (newestRun is null ? "." : $" (newest start {newestRun}).");
 
             case DarlingStoreMetricsReader.JobHistoryVisibility.Partial:
@@ -1806,7 +1806,7 @@ public sealed class DarlingMcpStoreMetricsTools
                     + $" This block read as '{role}', which is a member of the owner of "
                     + $"{Invariant(evidence.HistoryVisibleJobCount ?? 0)} of {Invariant(evidence.JobCount ?? 0)} jobs "
                     + "and not of the database owner, so the count is a census of THOSE jobs only: "
-                    + $"{CountText.Plural(rowsCount, "row")} with a start {McpHelpers.InTheLast($"{window} hours")}"
+                    + $"{CountText.Plural(rowsCount, "row")} with a start {McpHelpers.InTheLast(CountText.Plural(window, "hour"))}"
                     + (newestRow is null ? ", none ever." : $", newest {newestRow}.")
                     + " A job outside that set shows this role nothing, whatever it recorded.";
 
@@ -1817,7 +1817,7 @@ public sealed class DarlingMcpStoreMetricsTools
                     : "a member of every job's owner";
                 var census =
                     $" This block read as '{role}', which is {standing}, so the count is a census: {CountText.Plural(rowsCount, "row")} with a "
-                    + $"start {McpHelpers.InTheLast($"{window} hours")}"
+                    + $"start {McpHelpers.InTheLast(CountText.Plural(window, "hour"))}"
                     + (newestRow is null ? ", none ever" : $", newest {newestRow}")
                     + $"; job_stats says {CountText.Plural(ranCount, "job")} started a run in the same window"
                     + (newestRun is null ? "." : $" (newest start {newestRun}).");

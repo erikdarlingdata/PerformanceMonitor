@@ -17,8 +17,7 @@ namespace PerformanceMonitorLite.Analysis;
 /// #11246: what the PLAN_REGRESSION fact pass hands the regressed-queries drill-down of the same pass, so the drill-down shows
 /// the window the fact scored without a second Query Store read. <see cref="Window"/> is the window the fact's cost read resolved
 /// (<see cref="DuckDbFactCollector.ResolvePlanRegressionCostWindowAsync"/>). <see cref="Kept"/> is the candidates kept after the
-/// input check, in the cost statement's order, set only when the pass got that far. Otherwise it is null and the drill-down
-/// reads over <see cref="Window"/>.
+/// input check, set only when the pass got that far, else null.
 /// </summary>
 internal sealed class PlanRegressionHandover
 {
