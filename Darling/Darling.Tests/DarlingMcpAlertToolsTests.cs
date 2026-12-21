@@ -280,7 +280,8 @@ public sealed class DarlingMcpAlertToolsSurfaceAndSqlTests
         foreach (var value in new[] { min - 1, min, max, max == int.MaxValue ? max : max + 1 })
         {
             var parts = path.Split('.');
-            var body = new JsonObject { [parts[^1]] = value };
+            /* Parsed from text, as a request body arrives. */
+            var body = (JsonObject)JsonNode.Parse($"{{\"{parts[^1]}\":{value}}}")!;
             if (parts.Length == 2)
             {
                 body = new JsonObject { [parts[0]] = body };
