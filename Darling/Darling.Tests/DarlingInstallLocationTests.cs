@@ -3463,7 +3463,7 @@ function Get-CimInstance {
     }
 
     /// <summary>
-    /// Found live on 2026-09-23, when dev's upgrade refused DARLING01's pre-#4038 install root: the refusal
+    /// Found live on 2026-09-23, when dev's upgrade refused a pre-#4038 install root: the refusal
     /// listed "BUILTIN\Users on C:\PerformanceMonitorDarling" twice. A folder made under C:\ inherits
     /// BUILTIN\Users as two ACEs (one grants append, one grants write), and two of the four callers did not
     /// drop the repeated line. The function now returns each finding once, so every caller names a principal

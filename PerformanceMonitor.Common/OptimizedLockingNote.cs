@@ -11,10 +11,9 @@ using System.Collections.Generic;
 namespace PerformanceMonitor.Common;
 
 /// <summary>
-/// The one spelling of the note the Locking &amp; Contention views and <c>get_object_locking</c> carry when a
-/// database on the server has optimized locking on. Writers on such a database wait on transaction-ID locks, and
-/// the per-index row and page lock counters those views read do not count them, so a zero there does not mean
-/// nothing blocked. Shared by Lite and Darling so both apps, both WPF views and the web say the same words.
+/// The one spelling of the note the Locking &amp; Contention views and <c>get_object_locking</c> carry when a database on
+/// the server has optimized locking on. Writers wait on transaction-ID locks, which the per-index row and page lock
+/// counters do not count, so a zero there does not mean nothing blocked. Shared by Lite and Darling.
 /// </summary>
 public static class OptimizedLockingNote
 {

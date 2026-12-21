@@ -22,45 +22,39 @@ internal enum RefreshScope
     Full = 2,
 
     /// <summary>
-    /// #8647: a <see cref="Full"/> pass without its visible-tab read: the chrome around the tab (server clock, range picker, alert
-    /// badge, status line). Only the coordinator asks for it, as the second half of a <see cref="Full"/> replay it split so the
-    /// tab the user just picked is read first. Callers never request it.
+    /// #8647: a <see cref="Full"/> pass without its visible-tab read: the chrome around the tab (server clock, range picker,
+    /// alert badge, status line). Only the coordinator asks for it, as the second half of a split <see cref="Full"/> replay.
     /// </summary>
     Surround = 3,
 }
 
 /// <summary>
 /// <para>One refresh pass in flight at a time, and the newest request that arrives meanwhile runs when it ends (#5371).
-/// Lite's server tab had a one-way check: the timer's refresh looked at <c>_isRefreshing</c> and bailed, but a tab
-/// switch never set it, so a timer tick that fired while a tab-switch read was still waiting started a second full
-/// refresh on top of it (the field trace ran 484 s). And the same check dropped a tab switch or time-range change
-/// that arrived during a refresh, leaving the combo on the new choice and the charts on the old one.</para>
+/// A timer tick must not start a second full refresh over a tab-switch read, and a tab switch or time-range change that
+/// arrives during a refresh must not be dropped, which would leave the combo on the new choice and the charts on the old.</para>
 ///
-/// <para><b>Latest wins.</b> A <see cref="RequestAsync"/> that arrives while a pass runs is remembered (only the newest;
-/// the widest scope among them, plus the scope of the pass it superseded, so a timer pass's alert badge and status
-/// are not lost when a tab switch cancels it). The running pass's token is cancelled so it can stop at its next
-/// stage boundary instead of painting a result nobody wants, and the remembered request runs once the pass returns.
-/// A pass reads the UI's selection and window at its own start, so the replay always loads whatever is selected
-/// when it begins, not what was selected when the request was made.</para>
+/// <para><b>Latest wins.</b> A <see cref="RequestAsync"/> that arrives while a pass runs is remembered (only the newest,
+/// with the widest scope among them plus the scope of the pass it superseded, so a timer pass's alert badge and status
+/// are not lost). The running pass's token is cancelled so it stops at its next stage boundary, and the remembered request
+/// runs once the pass returns. A pass reads the UI's selection and window at its own start, so a replay loads whatever is
+/// selected when it begins.</para>
 ///
-/// <para><b>The picked tab goes first (#8647).</b> A tab or sub-tab switch that arrives while a pass runs used to replay the
-/// widest scope (<see cref="RefreshScope.Full"/>): clock, range picker, the tab, badges. On a newly opened tab, whose first pass
-/// is still reading, the tab the user had just picked was read only after all of that restarted, and stayed empty meanwhile. A
-/// replay that holds a switch is now run as two passes in the same loop: the <see cref="RefreshScope.VisibleTab"/> read first,
-/// then <see cref="RefreshScope.Surround"/> (the rest of the Full scope). The cancel and latest-wins rules are the same: a
-/// request that arrives during either half cancels it, and the chrome the first half owed is not lost, it is merged into the
-/// next replay. Nothing runs beside anything: still one pass at a time.</para>
+/// <para><b>The picked tab goes first (#8647).</b> A tab or sub-tab switch that arrives while a pass runs replays as two
+/// passes in the same loop: <see cref="RefreshScope.VisibleTab"/> first, then <see cref="RefreshScope.Surround"/> (the rest
+/// of <see cref="RefreshScope.Full"/>), so the tab the user just picked is not read after the clock, range picker and
+/// badges. A request during either half cancels it, and the chrome the first half owed is merged into the next replay.
+/// Still one pass at a time.</para>
 ///
-/// <para><b>A poll does not queue.</b> <see cref="PollAsync"/> is the timer tick: when a pass is already running or
-/// remembered the data is being refreshed now, so the tick starts nothing and leaves nothing behind. (A user gesture
-/// is the opposite: it asks for a state the running pass was not started for, so it must run.)</para>
+/// <para><b>A poll does not queue.</b> <see cref="PollAsync"/> is the timer tick: when a pass is running or remembered the
+/// data is being refreshed now, so the tick starts nothing. A user gesture asks for a state the running pass was not
+/// started for, so it must run.</para>
 ///
-/// <para><b>Released on failure.</b> The flag is cleared in a <c>finally</c>, a pass that throws is reported through the
-/// fault callback and the loop carries on to any remembered request, so one failed read cannot wedge every refresh
-/// after it. Nothing here throws to the caller: callers are <c>async void</c> handlers.</para>
+/// <para><b>Released on failure.</b> The flag is cleared in a <c>finally</c>, and a pass that throws is reported through the
+/// fault callback while the loop carries on, so one failed read cannot wedge later refreshes. Nothing here throws to the
+/// caller, which is an <c>async void</c> handler.</para>
 ///
-/// <para><b>Not thread-safe, deliberately.</b> Every caller is a dispatcher handler, so requests and the loop's
-/// continuations are serialised on the UI thread (the same stance as <see cref="ScopedLoadGenerations"/>).</para>
+/// <para><b>Not thread-safe, deliberately.</b> Every caller is a dispatcher handler, so requests and continuations are
+/// serialised on the UI thread (as <see cref="ScopedLoadGenerations"/>).</para>
 /// </summary>
 internal sealed class RefreshCoordinator
 {
@@ -93,9 +87,9 @@ internal sealed class RefreshCoordinator
     internal bool HasPending => _pending is not null;
 
     /// <summary>
-    /// A user gesture or a catch-up (tab switch, time-range change, filter change, manual refresh). Starts a pass when
-    /// idle. When one is running, remembers this request (latest wins) and supersedes the running pass. The task
-    /// completes when the whole run, replay included, has finished, so a caller that joined can still await it.
+    /// A user gesture or catch-up (tab switch, time-range change, filter change, manual refresh). Starts a pass when idle.
+    /// When one is running, remembers this request (latest wins) and supersedes the running pass. The task completes when
+    /// the whole run, replay included, has finished.
     /// </summary>
     internal Task RequestAsync(RefreshScope scope)
     {

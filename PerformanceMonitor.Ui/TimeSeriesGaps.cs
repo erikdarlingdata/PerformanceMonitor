@@ -14,22 +14,14 @@ namespace PerformanceMonitor.Ui;
 
 /// <summary>
 /// Breaks a time series' line where the data has a collection gap, so charts never draw a line across a
-/// window in which nothing was collected (#1944, from discussion #1936: a monitor that was offline rendered
-/// a continuous line, which reads as data that never existed).
+/// window in which nothing was collected (#1944, #1936).
 ///
-/// <para><b>The threshold derives from the series' own cadence</b> — three times the median positive
-/// inter-point spacing — because collectors here run at wildly different frequencies (one-minute counters to
-/// daily index stats) and no constant serves both: a fixed threshold either shatters slow series into dots
-/// or papers over real outages on fast ones. Median rather than mean so the outage gaps being detected do
-/// not inflate the yardstick used to detect them — the same robust-statistics argument as #1743, one layer
-/// down.</para>
+/// <para>The threshold is three times the median positive inter-point spacing, because collectors run from one-minute
+/// counters to daily index stats and no constant serves both. Median, so the outage gaps do not inflate the yardstick (#1743).</para>
 ///
-/// <para><b>The break is a <see cref="double.NaN"/> Y injected between the gap's endpoints.</b> ScottPlot 5
-/// renders a NaN as a line break (the documented "Scatter with Gaps" behavior), the endpoints keep their
-/// markers, and axis limits ignore NaN. Callers hand their already-built OADate/value arrays to
-/// <see cref="BreakAtGaps"/> at the point they add the scatter; series too short to have a cadence (fewer
-/// than three points) and series with no measurable spacing (all duplicate timestamps) pass through
-/// untouched, because claiming a gap needs evidence of a rhythm to have gapped.</para>
+/// <para>The break is a <see cref="double.NaN"/> Y injected between the gap's endpoints. ScottPlot 5 renders a NaN as a line
+/// break, the endpoints keep their markers, and axis limits ignore NaN. Series with fewer than three points, or with no
+/// measurable spacing (all duplicate timestamps), pass through untouched.</para>
 /// </summary>
 public static class TimeSeriesGaps
 {
@@ -38,25 +30,20 @@ public static class TimeSeriesGaps
     private const double CadenceMultiplier = 3.0;
 
     /// <summary>
-    /// Returns the series with a NaN break point injected inside every gap wider than
-    /// <see cref="CadenceMultiplier"/> times the series' median positive spacing. Inputs must be parallel
-    /// arrays with X ascending (the order every chart here already builds); the inputs are never mutated.
-    /// Returns the original arrays when no break is needed, so the common no-gap case allocates nothing.
+    /// Returns the series with a NaN break point injected inside every gap wider than <see cref="CadenceMultiplier"/> times the
+    /// series' median positive spacing. Inputs are parallel arrays with X ascending and are never mutated.
+    /// Returns the original arrays when no break is needed.
     /// </summary>
     public static (double[] Xs, double[] Ys) BreakAtGaps(double[] xs, double[] ys)
         => BreakAtGaps(xs, ys, (double?)null);
 
     /// <summary>
-    /// <see cref="BreakAtGaps(double[], double[])"/> for a series that joins two grains (#7508): the Query Store
-    /// Duration Trend is one point per hour before the instant the raw intervals start (<c>routing.raw_from</c>,
-    /// <c>QueryStoreTrendRoute.RawStartUtc</c>) and one point per Query Store interval from it. One threshold for
-    /// the whole series cannot judge both: once the interval points outnumber the hourly ones the median falls to
-    /// minutes and every hourly step reads as a gap, so the older part drew as lone dots. With
-    /// <paramref name="seamX"/> (an OADate) that has points on both sides, each side gets its own threshold, so
-    /// the hourly side is judged against an hour and the raw side against its interval, and a real outage on either
-    /// side still breaks. A pair that crosses the seam is judged by the larger threshold. A side too short for a
-    /// spacing of its own borrows the other side's, so an outage next to it still breaks. With neither side able to
-    /// judge, no seam, or every point on one side of it, this is the plain rule.
+    /// <see cref="BreakAtGaps(double[], double[])"/> for a series that joins two grains (#7508): the Query Store Duration Trend
+    /// is hourly before <c>routing.raw_from</c> (<c>QueryStoreTrendRoute.RawStartUtc</c>) and per interval from it. One
+    /// median cannot judge both, because once interval points outnumber hourly ones every hourly step reads as a gap.
+    /// With <paramref name="seamX"/> (an OADate) that has points on both sides, each side gets its own threshold, and a pair
+    /// that crosses the seam takes the larger. A side too short for a spacing borrows the other side's. With no seam, one
+    /// side only, or neither side able to judge, this is the plain rule.
     /// </summary>
     public static (double[] Xs, double[] Ys) BreakAtGaps(double[] xs, double[] ys, double? seamX)
     {
@@ -135,11 +122,11 @@ public static class TimeSeriesGaps
     }
 
     /// <summary>
-    /// The spans in which NO series drew a point, judged over all the series' points together (#8644). A series with few points has no
-    /// cadence of its own to judge a gap by (two points have none, and with three the one long step drags the median up so far that
-    /// three times it passes over the gap), so Duration Trends drew a straight line across twenty hours in which nothing was collected.
-    /// The other collectors' points say what the rhythm is: the spans between neighbouring points of the combined set that are wider
-    /// than <see cref="CadenceMultiplier"/> times its median positive spacing. Empty when the combined set has no measurable cadence.
+    /// The spans in which no series drew a point, judged over all the series' points together (#8644). A series with few points
+    /// has no cadence of its own (two points have none, and with three the one long step drags the median over the gap), so
+    /// Duration Trends drew a straight line across twenty hours of nothing. The combined set's rhythm decides: spans between
+    /// neighbouring points wider than <see cref="CadenceMultiplier"/> times its median positive spacing. Empty when the
+    /// combined set has no measurable cadence.
     /// </summary>
     public static IReadOnlyList<(double From, double To)> OutagesAcross(IEnumerable<double[]> seriesXs)
     {
@@ -163,8 +150,7 @@ public static class TimeSeriesGaps
 
     /// <summary>
     /// <see cref="BreakAtGaps(double[], double[])"/>, plus a break wherever one of <paramref name="outages"/> (from
-    /// <see cref="OutagesAcross"/>) lies between two neighbouring points of this series, so a series too short to judge a gap by its own
-    /// spacing still stops where every series stopped (#8644).
+    /// <see cref="OutagesAcross"/>) lies between two neighbouring points of this series (#8644).
     /// </summary>
     public static (double[] Xs, double[] Ys) BreakAtGaps(double[] xs, double[] ys, IReadOnlyList<(double From, double To)> outages)
     {
@@ -193,10 +179,9 @@ public static class TimeSeriesGaps
     }
 
     /// <summary>
-    /// The gap threshold for an ascending X array: <see cref="CadenceMultiplier"/> x the median POSITIVE
-    /// spacing, or null when the series has no measurable cadence (fewer than two distinct timestamps).
-    /// Zero spacings — duplicate timestamps, common when several series share one collection cycle — are
-    /// excluded from the median rather than dragging it to zero, which would break the line everywhere.
+    /// The gap threshold for an ascending X array: <see cref="CadenceMultiplier"/> x the median positive spacing, or null
+    /// with fewer than two distinct timestamps. Zero spacings (duplicate timestamps from series sharing a collection cycle)
+    /// are excluded, since they would drag the median to zero and break the line everywhere.
     /// </summary>
     internal static double? GapThreshold(double[] xs)
     {

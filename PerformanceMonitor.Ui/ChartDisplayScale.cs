@@ -16,19 +16,14 @@ using ScottPlot.WPF;
 namespace PerformanceMonitor.Ui
 {
     /// <summary>
-    /// #6678: at 250% Windows scaling the chart text was about 40% of its size. ScottPlot.WPF paints into a device-pixel
-    /// canvas and takes every font size as device pixels, and nothing set <see cref="ScottPlot.Plot.ScaleFactor"/> from the
-    /// window's DPI. (The control's own <c>DisplayScale</c> is read once, in its constructor, before it has a window, and
-    /// ScottPlot never feeds it into the render.) <see cref="Apply(WpfPlot, double)"/> is the rule: the plot's scale is the
-    /// control's DPI scale, so a 13 point tick label is the same size next to the window's own text at every scaling.
-    /// <see cref="Register"/> applies it to every chart in the process when the chart is first laid out, and again when its
-    /// window moves to a monitor with another DPI.
+    /// #6678: ScottPlot.WPF paints into a device-pixel canvas and takes font sizes as device pixels, so at 250% scaling chart
+    /// text was 40% of its size. <see cref="Apply(WpfPlot, double)"/> sets the plot's scale to the control's DPI scale,
+    /// and <see cref="Register"/> applies it to every chart when first laid out and when its window changes monitor.
+    /// The control's own <c>DisplayScale</c> is read once in its constructor, before it has a window, and never feeds the render.
     /// </summary>
     /// <remarks>
-    /// Hit-testing keeps working because every caller already hands <c>Plot.GetCoordinates</c> a DEVICE pixel (the mouse
-    /// position times <c>GetDpi</c>), and <c>GetCoordinates</c> divides it by <c>ScaleFactor</c> itself. A caller that
-    /// compares a pixel with the plot's LAYOUT rectangles (the legend panel) must divide by the scale first: layout is in
-    /// scaled units, see <see cref="ChartHoverHelper"/>.
+    /// <c>Plot.GetCoordinates</c> divides a DEVICE pixel by <c>ScaleFactor</c> itself. A caller that compares a pixel with the
+    /// plot's LAYOUT rectangles (the legend panel) must divide by the scale first, see <see cref="ChartHoverHelper"/>.
     /// </remarks>
     public static class ChartDisplayScale
     {

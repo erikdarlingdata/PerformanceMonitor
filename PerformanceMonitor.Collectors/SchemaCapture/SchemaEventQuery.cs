@@ -11,13 +11,11 @@ using System;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// #7643: the statement that reads the schema-changes session's ring buffer. Two result sets. The first is one row, always: the
-/// session's <c>create_time</c> (UTC; null when the session does not run), its <c>dropped_event_count</c> (events it lost before
-/// they reached the buffer), the target's <c>totalEventsProcessed</c> and
-/// <c>eventCount</c>, and the ring-buffer truncation columns (<see cref="RingBufferXml.TruncationColumnsSql"/>). The second is the
-/// events after <c>@cutoff_time</c>, lowest sequence first. The time filter sits inside the XQuery (<c>exist()</c>), so an event
-/// older than the cutoff is never shredded. The caller passes the stored last event time less a second, so events that share the
-/// stored event's timestamp are read again; <see cref="SchemaWorkPlanner"/> drops those by sequence.
+/// #7643: the statement that reads the schema-changes session's ring buffer. Two result sets. The first is one row, always:
+/// <c>create_time</c> (UTC, null when not running), <c>dropped_event_count</c>, the target's <c>totalEventsProcessed</c> and
+/// <c>eventCount</c>, and the truncation columns (<see cref="RingBufferXml.TruncationColumnsSql"/>). The second is the events
+/// after <c>@cutoff_time</c>, lowest sequence first, filtered inside the XQuery so older events are never shredded. The caller
+/// passes the stored last event time less a second, and <see cref="SchemaWorkPlanner"/> drops repeats by sequence.
 /// </summary>
 public static class SchemaEventQuery
 {

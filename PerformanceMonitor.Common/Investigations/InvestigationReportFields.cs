@@ -15,11 +15,10 @@ using System.Text.Json.Nodes;
 namespace PerformanceMonitor.Common;
 
 /// <summary>
-/// The fields that make an investigation report reusable (#6004, D17 of #5632 Phase C): <c>family_of</c> (the first report's
-/// request id, checked to exist by the submit), a required <c>basis</c> on each evidence item, and <c>queries_run</c> (the
-/// statements the agent ran, masked as statement text when served). The caps live here once: the validation, the store's own
-/// check and the tool description name these constants, and V193's check constraint
-/// (<c>ck_investigation_reports_queries_run</c>, 20 items and 2,000 characters) holds the same numbers.
+/// The fields that make an investigation report reusable (#6004): <c>family_of</c> (the first report's request id), a required
+/// <c>basis</c> on each evidence item, and <c>queries_run</c> (the statements the agent ran, masked as statement text when
+/// served). The caps live here once. The validation, the store's check and the tool description name these constants, and
+/// V193's check constraint (<c>ck_investigation_reports_queries_run</c>) holds the same numbers.
 /// </summary>
 public static class InvestigationReportFields
 {
@@ -44,9 +43,9 @@ public static class InvestigationReportFields
     public const string FollowUpRule = "an ISO 8601 time after now and at most 30 days ahead; at most 20 pending follow-ups per route";
 
     /// <summary>
-    /// Parses the <c>follow_up_at</c> argument (null or blank is none; a time with no offset is UTC). Gives one sentence
+    /// Parses the <c>follow_up_at</c> argument (null or blank is none, a time with no offset is UTC). Gives one sentence
     /// (without the field name) when it is not a time, is not after <paramref name="nowUtc"/>, or is more than
-    /// <see cref="MaxFollowUpDays"/> days past it; never a clamp (#6008).
+    /// <see cref="MaxFollowUpDays"/> days past it, never a clamp (#6008).
     /// </summary>
     public static string? ValidateFollowUp(string? followUpAt, DateTime nowUtc, out DateTime? followUpAtUtc)
     {
@@ -67,9 +66,9 @@ public static class InvestigationReportFields
     public const int MaxModuleNameChars = 128;
 
     /// <summary>
-    /// Parses the <c>follow_up_condition</c> argument (#6009, D16): null or blank is none; otherwise
+    /// Parses the <c>follow_up_condition</c> argument (#6009): null or blank is none, otherwise
     /// <c>module:&lt;database&gt;.&lt;schema&gt;.&lt;object&gt;</c>, three non-empty names with no brackets, and only with a
-    /// <c>follow_up_at</c> (a deploy follow-up still needs an end). Gives one sentence (without the field name) when it is not.
+    /// <c>follow_up_at</c>. Gives one sentence (without the field name) when it is not.
     /// </summary>
     public static string? ValidateFollowUpCondition(string? condition, bool hasFollowUpAt, out string? normalized)
     {
@@ -125,8 +124,8 @@ public static class InvestigationReportFields
 
     /// <summary>
     /// Parses the <c>family_of</c> argument: null or blank is none, and a UUID gives <paramref name="familyOf"/>. Anything else
-    /// gives one sentence (without the field name). Whether the id names a request on the store is the caller's check, after
-    /// this one. Darling and Lite both call this, so the refusal is one sentence in one place.
+    /// gives one sentence (without the field name). Whether the id names a request is the caller's check. Darling and Lite
+    /// both call this.
     /// </summary>
     public static string? ValidateFamilyOf(string? familyOfText, out Guid? familyOf)
     {
@@ -146,7 +145,7 @@ public static class InvestigationReportFields
 
     /// <summary>
     /// Parses the <c>queries_run</c> argument: null, blank, <c>[]</c> or <c>null</c> is none. A JSON array of strings gives
-    /// <paramref name="queriesRunJson"/> normalized; anything else gives one sentence (without the field name). The caps
+    /// <paramref name="queriesRunJson"/> normalized, anything else gives one sentence (without the field name). The caps
     /// are <see cref="CapProblems"/>'s, never a clamp.
     /// </summary>
     public static string? Validate(string? queriesRun, out string? queriesRunJson)

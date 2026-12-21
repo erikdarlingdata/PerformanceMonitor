@@ -12,9 +12,8 @@ namespace PerformanceMonitor.Ui;
 
 /// <summary>
 /// What a picker chart (Wait Stats, Perfmon, Memory Clerks) says when its batched read fails. The chart is cleared before the
-/// read, so a failure that says nothing leaves a blank chart that reads as "nothing selected"; the failure goes to the tab's status
-/// line instead, named for its picker, as a slicer's does. A run a newer selection has superseded says nothing: the current run
-/// answers for the chart.
+/// read, so a silent failure reads as "nothing selected": the failure goes to the tab's status line, named for its picker.
+/// A run a newer selection superseded says nothing.
 /// </summary>
 public static class PickerChartReadFailure
 {

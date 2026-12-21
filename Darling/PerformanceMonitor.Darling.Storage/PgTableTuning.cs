@@ -1016,7 +1016,7 @@ public static class PgTableTuning
            (metric_time) alone, so every call sorted every retained row. The table keeps 400 days of hourly
            sweeps at ~250 objects/sweep, so the sort grows linearly for over a year after a store is created:
            7,772 ms and an external merge sort spilling ~180 MB at full retention on a CI-sized rig (2.4 M
-           rows), 225 ms on DARLING01 today (83,355 rows). A RESULTS-INVARIANT covering-shape index, same
+           rows). A RESULTS-INVARIANT covering-shape index, same
            reasoning as every other statement in this list — Erik's ruling on the issue was that this needed
            no migration rung, since the composer's Tuning stage already creates exactly this kind of index
            idempotently at every start and, for the ALTER TABLE settings, hourly (#3817, #3913). Paired with the skip-scan rewrite of

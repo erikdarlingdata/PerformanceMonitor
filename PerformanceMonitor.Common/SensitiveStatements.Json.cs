@@ -14,10 +14,9 @@ using System.Text.Json.Nodes;
 namespace PerformanceMonitor.Common;
 
 /// <summary>
-/// #4348: the JSON walk of the statement filter. It takes a whole tool result and hands every string in it to
-/// the text judge or the XML judge, so the caller does not have to know which fields carry statements.
-/// <see cref="JsonCore"/> holds the mechanics only. The two judges and the refusal sentence come in as
-/// arguments, so the walk is tested with fake judges and the filter wires the real ones in.
+/// #4348: the JSON walk of the statement filter. It hands every string in a tool result to the text judge or the XML
+/// judge. <see cref="JsonCore"/> holds the mechanics only, with the judges and the refusal sentence passed in, so a
+/// test can use fake judges.
 /// </summary>
 public static partial class SensitiveStatements
 {
@@ -28,16 +27,13 @@ public static partial class SensitiveStatements
     /// Walks <paramref name="output"/> and returns it with every statement-naming string replaced by what the
     /// judges return.
     /// <list type="bullet">
-    /// <item>A string value whose first non-space character is <c>&lt;</c> goes to <paramref name="xml"/>; any
-    /// other value of 5 or more characters goes to <paramref name="text"/>.</item>
-    /// <item>A key is judged with <paramref name="text"/>. A key the judge replaces becomes the replacement plus
-    /// <c>#n</c> (n = the key's 0-based position in its object), so the keys of one object stay unique.</item>
-    /// <item>When nothing changed, the ORIGINAL string instance comes back. When something changed, the tree is
-    /// re-serialized with <see cref="McpHelpers.JsonOptions"/>.</item>
-    /// <item>Output that is not JSON (raw plan XML, a plain-text message) is judged whole: first non-space
-    /// <c>&lt;</c> to <paramref name="xml"/>, else <paramref name="text"/>.</item>
-    /// <item>Any exception, from a judge or from the walk, returns <paramref name="refusal"/>, never the
-    /// input.</item>
+    /// <item>A string value starting with <c>&lt;</c> goes to <paramref name="xml"/>, any other value of 5 or more
+    /// characters to <paramref name="text"/>.</item>
+    /// <item>A key is judged with <paramref name="text"/>. A replaced key becomes the replacement plus <c>#n</c>
+    /// (n = its 0-based position in its object) so the keys of one object stay unique.</item>
+    /// <item>When nothing changed, the ORIGINAL string instance comes back.</item>
+    /// <item>Output that is not JSON (raw plan XML, plain text) is judged whole.</item>
+    /// <item>Any exception returns <paramref name="refusal"/>, never the input.</item>
     /// </list>
     /// </summary>
     internal static string JsonCore(string output, Func<string?, string?> text, Func<string?, string?> xml, string refusal) =>
@@ -50,20 +46,15 @@ public static partial class SensitiveStatements
             refusal);
 
     /// <summary>
-    /// The keyed form of the walk above (#5632): each value judge also receives the value's key, so a judge can
-    /// decide by field as well as by shape.
+    /// The keyed form of the walk above (#5632): each value judge also receives the value's key.
     /// <list type="bullet">
-    /// <item>The key is the property the value sits under; an array element takes its array's key; a bare string
-    /// root takes the empty key, and a whole non-JSON
-    /// output takes null.</item>
-    /// <item>A <c>value</c> beside a string <c>label</c> (an alert context field, <c>{"label": "Query", "value":
-    /// ...}</c>) takes the label as its key, because the label is what says what the value holds.</item>
-    /// <item>Every string value reaches a judge, however short (a login can be two characters); the unkeyed form
-    /// keeps its own 5-character floor for values inside a document.</item>
+    /// <item>The key is the property the value sits under. An array element takes its array's key, a bare string
+    /// root the empty key, a whole non-JSON output null.</item>
+    /// <item>A <c>value</c> beside a string <c>label</c> (an alert context field) takes the label as its key.</item>
+    /// <item>Every string value reaches a judge, however short (a login can be two characters).</item>
     /// <item>A key of 5 or more characters is judged by <paramref name="keyText"/> and renamed as the unkeyed form
     /// renames it.</item>
     /// </list>
-    /// Everything else (the unchanged instance, the refusal on any exception) is the unkeyed form's.
     /// </summary>
     internal static string JsonCore(
         string output,

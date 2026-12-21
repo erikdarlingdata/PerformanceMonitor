@@ -18,11 +18,10 @@ public sealed record PgSessionIdentity(
     string? ApplicationName, string? Username, string? ClientAddr, string? DatabaseName, IReadOnlyDictionary<string, string>? CommentTags = null);
 
 /// <summary>
-/// How the query tag rules read on a PostgreSQL target (#12363). The rule syntax is the SQL Server one: an <c>application</c> rule
-/// matches <c>application_name</c>, <c>login</c> the session user, <c>host</c> the client address and <c>database</c> the database
-/// name. A <c>comment</c> rule matches a tag the application wrote into the statement comment, <c>key=value</c> or <c>key</c> alone, as the
-/// collector parsed and stored it. A rule field with no PostgreSQL meaning (<c>object</c>, a SQL Server object, and <c>text</c> and <c>text_tag</c>, which read
-/// statement text the session samples do not hold) does not apply to a PostgreSQL target, and says so rather than matching nothing.
+/// How the query tag rules read on a PostgreSQL target (#12363). <c>application</c> matches <c>application_name</c>,
+/// <c>login</c> the session user, <c>host</c> the client address, <c>database</c> the database name and <c>comment</c> a
+/// stored comment tag (<c>key=value</c> or <c>key</c> alone). <c>object</c>, <c>text</c> and <c>text_tag</c> have no
+/// PostgreSQL meaning (the session samples hold no statement text): the rule says it does not apply instead of matching nothing.
 /// </summary>
 public static class PgQueryTagRules
 {

@@ -14,15 +14,14 @@ using System.Windows.Controls;
 namespace PerformanceMonitor.Ui;
 
 /// <summary>
-/// #8144: the card every chart sits in, the way the Darling Viewer and the web dashboard show one. The plot is the content. The card
-/// has a <see cref="Title"/>, an optional <see cref="Subtitle"/> (collapsed when empty) and a slot on the right of the header
-/// (<see cref="HeaderContent"/>). While <see cref="IsEmpty"/> the card keeps its title and shows <see cref="EmptyText"/> as one
-/// centered sentence in place of the plot, so no axes and no box are drawn. Its look is the default style in Themes/Generic.xaml.
+/// #8144: the card every chart sits in, as in the Darling Viewer and the web dashboard. It has a <see cref="Title"/>, an optional
+/// <see cref="Subtitle"/> (collapsed when empty) and a header slot (<see cref="HeaderContent"/>). While <see cref="IsEmpty"/> it
+/// shows <see cref="EmptyText"/> as one centered sentence in place of the plot. The look is the default style in Themes/Generic.xaml.
 /// </summary>
 /// <remarks>
-/// The card adds 13 px (12 padding, 1 border) on each side of the plot, so a chart group whose members are not all in a card gives
-/// the others a margin of that much to keep the group's plots the same width. The plot is the logical child, so a walk of the
-/// logical tree and the chart group aligner (which walks the visual tree up from the plot) both still find it.
+/// The card adds 13 px (12 padding, 1 border) on each side of the plot, so a chart group with members outside a card gives
+/// the others that margin to keep the plots the same width. The plot is the logical child, so the logical tree and the chart
+/// group aligner (which walks the visual tree up from the plot) both find it.
 /// </remarks>
 public sealed class ChartPanel : ContentControl
 {

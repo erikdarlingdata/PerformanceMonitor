@@ -1943,10 +1943,10 @@ public static class DarlingPgTrendReader
     /// <summary>
     /// <see cref="DominantIoSubjectSql"/>'s choice, read from each series' ENDPOINTS instead of differencing every row (#3961).
     /// TimescaleDB stores only, because <c>first()</c> / <c>last()</c> are TimescaleDB's.
-    /// <para>The LAG form sorts every (backend_type, object_type, context) row of the window before its window function can run: on
-    /// DARLING01 over 168 h, 788,341 rows and 3.8 to 5.8 s for a choice the trend answers in a quarter of a second, with the store's collation
-    /// already C. For a counter that never goes backwards the summed increase IS last minus first: 0.30 s over the same week, the same pair,
-    /// identical sums on the eight busiest pairs.</para>
+    /// <para>The LAG form sorts every (backend_type, object_type, context) row of the window before its window function can run: over
+    /// a week that is slow for a choice the trend answers far faster, with the store's collation
+    /// already C. For a counter that never goes backwards the summed increase IS last minus first, with
+    /// identical sums on the busiest pairs.</para>
     /// <para>It also returns <c>any_rewound</c>: whether ANY series shows a sign it went backwards (its <c>stats_reset</c> moved, which
     /// PostgreSQL stamps on <c>pg_stat_reset_shared('io')</c> and crash recovery alike, a counter dipped below its first value or ended below
     /// its peak, or a counter is NULL on some rows but not others). Then the caller discards this answer and runs

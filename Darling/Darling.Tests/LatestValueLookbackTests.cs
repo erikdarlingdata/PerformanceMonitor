@@ -34,8 +34,8 @@ namespace Darling.Tests;
 /// <see cref="AnalysisContext.LatestValueLookback"/> before the window's end, not merely capped at it.
 ///
 /// <para>Both halves of the defect are pinned. The cost: capped only above, the window functions numbered every
-/// row the server had retained to keep a few dozen, and TimescaleDB could exclude no chunk — 1,167 ms of
-/// execution for <c>DatabaseSizeSql</c> alone on DARLING01's 17-day store, against 56 ms bounded. The answer:
+/// row the server had retained to keep a few dozen, and TimescaleDB could exclude no chunk — so
+/// <c>DatabaseSizeSql</c> alone ran far longer than the bounded read (the issue holds the timings). The answer:
 /// "latest EVER" kept five dropped databases' files in <c>DATABASE_TOTAL_SIZE_MB</c> (239,068 MB against the
 /// real 182,496), and their ALTER DATABASE statements in the autogrowth drill-down, until retention aged the
 /// rows out. The same ghosts sat in <c>DB_CONFIG</c>, whose read now anchors on the newest on-load capture

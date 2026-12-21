@@ -14,10 +14,8 @@ using System.Text.RegularExpressions;
 namespace PerformanceMonitor.Common;
 
 /// <summary>
-/// Operator-based matching for popup column filters, shared by Lite and Dashboard.
-/// Pure reflection + value comparison over <see cref="ColumnFilterState"/> /
-/// <see cref="FilterOperator"/> — no WPF dependency — so both apps' DataGridFilterService
-/// forward here instead of each carrying their own (previously byte-identical) copy.
+/// Operator-based matching for popup column filters, shared by Lite and Dashboard. Pure reflection and value
+/// comparison over <see cref="ColumnFilterState"/> / <see cref="FilterOperator"/>, with no WPF dependency.
 /// </summary>
 public static class ColumnFilterMatcher
 {
@@ -161,9 +159,8 @@ public static class ColumnFilterMatcher
     }
 
     /// <summary>
-    /// The number a cell holds. A numeric cell is read as its value, with no round trip through text: a text rendering
-    /// follows the thread culture, and a comma-decimal culture would turn 1.5 into "1,5" and then into 15. A cell of any
-    /// other type is read as its text, the same way the typed value is.
+    /// The number a cell holds. A numeric cell is read as its value, with no round trip through text, since a
+    /// comma-decimal culture would turn 1.5 into "1,5" and then 15. Any other type is read as its text.
     /// </summary>
     private static bool TryGetNumeric(object rawValue, out decimal result)
     {
@@ -197,15 +194,14 @@ public static class ColumnFilterMatcher
     }
 
     /// <summary>
-    /// The number a typed value, or a text cell, means. The grids format every number in en-US whatever the machine's culture,
-    /// and a user types or pastes what they see, so the separators the text carries decide before the culture does. When both
-    /// "," and "." appear, the one that appears last is the decimal separator and the other groups thousands: "1,234.5" and
-    /// "1.234,5" are both 1234.5. When only one kind appears, exactly once, and not before a run of exactly three digits, it is
-    /// the decimal separator in any culture: "1.5", "1,5", "0,25" and "12.3456". Otherwise (one kind repeated, or once before
-    /// exactly three digits) the text is read in the thread culture with that culture's own group separator dropped, and as
-    /// invariant when the culture cannot read it, so a de-DE text cell of "1.234" or "1.234.567" is its thousands and an en-US
-    /// "1,234" is too. That last shape is the one the text cannot settle on its own. The percent sign, dollar sign and white
-    /// space are dropped first.
+    /// The number a typed value, or a text cell, means. The grids format every number in en-US whatever the culture and
+    /// a user types or pastes what they see, so the separators in the text decide before the culture does. When both
+    /// "," and "." appear, the last one is the decimal separator and the other groups thousands ("1,234.5" and
+    /// "1.234,5" are both 1234.5). When one kind appears exactly once, not before exactly three digits, it is the
+    /// decimal separator in any culture ("1,5", "12.3456"). Otherwise (one kind repeated, or once before exactly three
+    /// digits) the text is read in the thread culture with its group separator dropped, falling back to invariant, so
+    /// "1.234" under de-DE and "1,234" under en-US are both thousands. The percent sign, dollar sign and white space
+    /// are dropped first.
     /// </summary>
     private static bool TryParseNumeric(string value, out decimal result)
     {
@@ -228,9 +224,9 @@ public static class ColumnFilterMatcher
         string.Concat(value.Where(c => c != '%' && c != '$' && !char.IsWhiteSpace(c)));
 
     /// <summary>
-    /// Whether the separators in <paramref name="value"/> settle its reading on their own, and if so the text with the group
-    /// separator removed and the decimal separator written as ".", ready for an invariant parse. False when the text has no
-    /// separator, one kind repeated, or one kind once before exactly three digits: those are the culture's to read.
+    /// Whether the separators in <paramref name="value"/> settle its reading, and if so the text with the group
+    /// separator removed and the decimal separator written as ".". False when the text has no separator, one kind
+    /// repeated, or one kind once before exactly three digits, which are the culture's to read.
     /// </summary>
     private static bool SeparatorsDecide(string value, out string normalized)
     {

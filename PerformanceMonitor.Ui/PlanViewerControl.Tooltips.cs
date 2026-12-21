@@ -21,11 +21,10 @@ public partial class PlanViewerControl
     #region Tooltips
 
     /// <summary>
-    /// The text colour of a plan warning by its severity, from the theme: <c>PlanWarningCriticalTextBrush</c>, <c>PlanWarningTextBrush</c>
-    /// and <c>PlanWarningInfoTextBrush</c>. Each of the three themes sets them to 4.5:1 or better on the two backgrounds a warning is
-    /// painted on: the tooltip's <c>PlanTooltipBgBrush</c>, and <c>BackgroundLighterBrush</c>, which a Properties section fills its body
-    /// with (#8540). The fixed colours of <see cref="PlanWarningDisplay.WarningSeverityColorHex"/> are the fallback for a host whose
-    /// theme has no such key.
+    /// The text colour of a plan warning by severity, from the theme (<c>PlanWarningCriticalTextBrush</c>,
+    /// <c>PlanWarningTextBrush</c>, <c>PlanWarningInfoTextBrush</c>), each 4.5:1 or better on the tooltip background
+    /// <c>PlanTooltipBgBrush</c> and on <c>BackgroundLighterBrush</c> (#8540). <see cref="PlanWarningDisplay.WarningSeverityColorHex"/>
+    /// is the fallback for a host theme without the key.
     /// </summary>
     private SolidColorBrush WarningSeverityBrush(PlanWarningSeverity severity)
     {

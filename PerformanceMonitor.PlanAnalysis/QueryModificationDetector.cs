@@ -18,24 +18,18 @@ using System.Xml.Linq;
 namespace PerformanceMonitor.PlanAnalysis;
 
 /// <summary>
-/// Determines whether a query MODIFIES data (INSERT / UPDATE / DELETE / MERGE / …) — the safety signal that
-/// gates "Get Actual Plan" (which RE-EXECUTES the query, re-applying any writes). One shared implementation for
-/// every edition (Lite, the deprecated Dashboard, the Darling viewer).
-///
-/// <para>The authoritative signal is the PLAN XML, not the query text: SQL Server's Showplan declares a
-/// <c>StatementType</c> attribute on each statement element (<c>SELECT</c> / <c>INSERT</c> / <c>UPDATE</c> /
-/// <c>DELETE</c> / <c>MERGE</c> / <c>SELECT INTO</c> / DDL). When the plan XML is missing or unparseable there
-/// is a CONSERVATIVE text-based fallback that marks the result <see cref="QueryModificationInfo.IsUncertain"/> —
-/// and an uncertain result ALWAYS reports <see cref="QueryModificationInfo.ModifiesData"/> = true (fail safe:
-/// if we cannot prove a query is read-only, we treat it as modifying).</para>
+/// Whether a query MODIFIES data, the safety gate on "Get Actual Plan" (which RE-EXECUTES the query and
+/// re-applies any writes). One implementation for Lite, the deprecated Dashboard and the Darling viewer.
+/// The plan XML's <c>StatementType</c> attribute is authoritative. When the XML is missing or unparseable a
+/// conservative text fallback marks the result <see cref="QueryModificationInfo.IsUncertain"/>, and an
+/// uncertain result ALWAYS reports <see cref="QueryModificationInfo.ModifiesData"/> = true (fail safe).
 /// </summary>
 public static partial class QueryModificationDetector
 {
     /// <summary>
-    /// The statement-type prefixes that WRITE data or schema. Matched case-insensitively against the leading
-    /// token so variants ride along (e.g. <c>INSERT</c> covers "INSERT EXEC", <c>UPDATE</c> covers
-    /// "UPDATE STATISTICS"). <c>SELECT INTO</c> is handled explicitly (it starts with SELECT but creates+writes
-    /// a table). Erring toward flagging is the safe direction for a re-execution gate.
+    /// The statement-type prefixes that WRITE data or schema, matched case-insensitively against the leading
+    /// token so <c>INSERT</c> covers "INSERT EXEC" and <c>UPDATE</c> covers "UPDATE STATISTICS".
+    /// <c>SELECT INTO</c> is handled explicitly. Over-flagging is the safe direction for a re-execution gate.
     /// </summary>
     private static readonly string[] s_modifyingPrefixes =
     {
@@ -49,9 +43,8 @@ public static partial class QueryModificationDetector
     };
 
     /// <summary>
-    /// Determines whether the query modifies data. Prefers the plan XML's <c>StatementType</c> declarations;
-    /// falls back (marked uncertain → modifying) to a conservative text scan when the plan is missing or cannot
-    /// be parsed, or parses but declares no statement type.
+    /// Whether the query modifies data. Prefers the plan XML's <c>StatementType</c> declarations, else a
+    /// conservative text scan marked uncertain (modifying) when the plan is missing, unparseable, or has none.
     /// </summary>
     public static QueryModificationInfo Detect(string? planXml, string? queryText)
     {
@@ -158,9 +151,8 @@ public static partial class QueryModificationDetector
     }
 
     /// <summary>
-    /// The distinct <c>StatementType</c> values declared anywhere in the plan (statement elements at any nesting
-    /// — StmtSimple, and those inside StmtCond IF/ELSE blocks or StmtCursor). Returns null when the XML cannot be
-    /// parsed (the caller's fail-safe trigger); an empty list when it parses but declares no statement type.
+    /// The distinct <c>StatementType</c> values anywhere in the plan (StmtSimple, StmtCond blocks, StmtCursor).
+    /// Null when the XML cannot be parsed (the caller's fail-safe trigger), empty when it declares none.
     /// </summary>
     private static List<string>? TryReadStatementTypesFromPlan(string planXml)
     {
@@ -209,17 +201,15 @@ public static partial class QueryModificationDetector
     }
 
     /// <summary>
-    /// One sentence every "run this captured query to get its actual plan" confirmation shows: the text came
-    /// from the monitored server, and any user of that server may have written it, so the operator reads it
-    /// before allowing the run. Shared so Lite, the Darling viewer and the shared plan navigation word it alike.
+    /// The sentence every "run this captured query" confirmation shows: the text came from the monitored
+    /// server and any user there may have written it, so the operator reads it first.
     /// </summary>
     public const string CapturedQueryNotice =
         "This query text was captured from the monitored server, and any user of that server may have written it, so read it before you allow the run.";
 
     /// <summary>
-    /// The caption every "run this captured query to get its actual plan" confirmation uses, so the title says
-    /// plainly when the run will change data (or when that could not be ruled out). Shared with
-    /// <see cref="BuildConsentWarning"/> so Lite, the shared plan navigation and the Darling viewer word it alike.
+    /// The caption of every "run this captured query" confirmation. It says when the run will change data
+    /// or when that could not be ruled out. Shared with <see cref="BuildConsentWarning"/>.
     /// </summary>
     public static string BuildConsentTitle(QueryModificationInfo info)
     {
@@ -233,9 +223,8 @@ public static partial class QueryModificationDetector
     public const int ConsentQueryTextLimit = 1000;
 
     /// <summary>
-    /// The server and database a "run this captured query" confirmation names, worded the same in Lite, the
-    /// shared plan navigation and the Darling viewer: <c>server [X], database [Y]</c>. A blank database reads
-    /// as the connection's default database; a blank server reads as unknown, so the prompt never hides that.
+    /// The server and database a "run this captured query" confirmation names: <c>server [X], database [Y]</c>.
+    /// A blank database reads as the default database, a blank server as unknown, so the prompt never hides that.
     /// </summary>
     public static string BuildConsentTarget(string? serverName, string? databaseName)
     {
@@ -265,14 +254,12 @@ public static partial class QueryModificationDetector
     private const char ConsentUnprintableMarker = (char)0x00B7;
 
     /// <summary>
-    /// The query text a confirmation shows, so the operator reads what will run. This is a DISPLAY copy only: the
-    /// text that runs, and the text the data-modification check reads, are the full original.
-    /// The header gives the full length BEFORE the text ("first 1,000 of N characters" when it is cut), each shown
-    /// line starts with "| " so a line of the text cannot pass for prompt wording, a run of blank lines shows as one,
-    /// control characters (tab excepted) and Unicode format characters (bidi controls U+202A-U+202E and
-    /// U+2066-U+2069, U+200E, U+200F, U+061C, zero-width characters) show as a middle dot, and at most
-    /// <see cref="ConsentQueryTextLineLimit"/> lines show. Whatever is not shown, because of the character limit or
-    /// the line limit, is counted in "(N more characters not shown)".
+    /// The query text a confirmation shows, a DISPLAY copy only: the text that runs and the text the
+    /// modification check reads are the full original. The header gives the full length BEFORE the text,
+    /// each shown line starts with "| " so query text cannot pass for prompt wording, a run of blank lines
+    /// shows as one, control characters (tab excepted) and Unicode format characters (bidi controls,
+    /// zero-width characters) show as a middle dot, and at most <see cref="ConsentQueryTextLineLimit"/> lines
+    /// show. What is not shown is counted in "(N more characters not shown)".
     /// </summary>
     public static string BuildConsentQueryText(string? queryText)
     {
@@ -375,9 +362,8 @@ public static partial class QueryModificationDetector
     }
 
     /// <summary>
-    /// True when a query hash can be used to look up the stored plan that decides the data-modification check.
-    /// An empty or all-zero hash (with or without a 0x prefix) stands for no particular query, so a plan found by
-    /// it would say nothing about this text: the caller treats that as "no plan" and the warning shows.
+    /// True when a query hash can look up the stored plan behind the modification check. An empty or
+    /// all-zero hash (with or without 0x) stands for no particular query, so the caller treats it as "no plan".
     /// </summary>
     public static bool IsUsableQueryHash(string? queryHash)
     {
@@ -396,10 +382,8 @@ public static partial class QueryModificationDetector
     }
 
     /// <summary>
-    /// Builds the PROMINENT, distinct data-modification warning block for a consent dialog (empty string when
-    /// the query does not modify data — the caller shows only its normal "this will execute" warning). Shared
-    /// so Lite and the Darling viewer word the modification flag identically. Names the statement types and
-    /// states plainly that re-executing RE-APPLIES those writes to the database.
+    /// Builds the PROMINENT data-modification warning block for a consent dialog, empty when the query does
+    /// not modify data. Names the statement types and says re-executing RE-APPLIES those writes.
     /// </summary>
     public static string BuildConsentWarning(QueryModificationInfo info, string? databaseName)
     {
@@ -440,10 +424,9 @@ public static partial class QueryModificationDetector
 }
 
 /// <summary>
-/// The result of a data-modification check. <see cref="ModifiesData"/> is the gate signal; when
-/// <see cref="IsUncertain"/> is true it is ALWAYS true (the plan could not be analyzed, so the query is treated
-/// as modifying). <see cref="StatementTypes"/> is the distinct set of statement types found (from the plan when
-/// certain, from a text scan when uncertain) for display in the consent dialog.
+/// The result of a data-modification check. <see cref="ModifiesData"/> is the gate signal and is ALWAYS
+/// true when <see cref="IsUncertain"/>. <see cref="StatementTypes"/> is the distinct set found (from the
+/// plan when certain, a text scan when uncertain), shown in the consent dialog.
 /// </summary>
 public sealed record QueryModificationInfo(
     bool ModifiesData,

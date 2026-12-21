@@ -12,18 +12,13 @@ using System.Linq;
 
 namespace PerformanceMonitor.Ui;
 
-/// <summary>
-/// The shaded normal range (mean plus or minus two standard deviations) the Overview lanes draw behind a series.
-/// </summary>
+/// <summary>The shaded normal range (mean plus or minus two standard deviations) the Overview lanes draw behind a series.</summary>
 /// <remarks>
-/// #7433: the lanes used to call <c>Plot.Add.HorizontalSpan(lower, upper)</c>, and in ScottPlot 5 a HorizontalSpan
-/// takes a range on the X axis. <c>lower</c> and <c>upper</c> are Y values, so the band sat at dates near 1899 and
-/// never drew; only the dashed mean line showed. A <c>VerticalSpan</c> is the Y-axis range. One helper keeps the six
-/// lane call sites (three in the Darling Viewer, three in Lite) from drifting apart again.
+/// #7433: ScottPlot 5's <c>HorizontalSpan</c> takes an X range, so the Y-valued band sat near 1899 and never
+/// drew. A <c>VerticalSpan</c> is the Y range. One helper serves the six lane call sites.
 /// <para>
-/// The span is added BEFORE the lane's series so it paints behind them. It does not move the Y axis: every lane sets
-/// its Y limits explicitly after the plottables are added, and the lanes drop all pan, zoom and autoscale input, so a
-/// band whose <c>upper</c> is far above the series is clipped at the lane's edge and the series stays readable.
+/// Added BEFORE the lane's series so it paints behind them. It does not move the Y axis: every lane sets its
+/// Y limits explicitly and drops pan, zoom and autoscale input, so a band far above the series is clipped.
 /// </para>
 /// </remarks>
 public static class BaselineBand
@@ -44,9 +39,9 @@ public static class BaselineBand
     }
 
     /// <summary>
-    /// #7644: one local hour of a stepped band, on the lane's X axis (OADate days). <c>Lower</c> and <c>Upper</c> are the hour's
-    /// mean minus and plus two effective standard deviations (the lower edge not below zero). The step covers
-    /// <c>FromX</c> up to, but not including, <c>ToX</c>.
+    /// One local hour of a stepped band on the lane's X axis (OADate days) (#7644). <c>Lower</c> and <c>Upper</c>
+    /// are the hour's mean minus and plus two effective standard deviations (lower not below zero). The step
+    /// covers <c>FromX</c> up to, not including, <c>ToX</c>.
     /// </summary>
     public sealed record HourStep(double FromX, double ToX, double Mean, double Lower, double Upper)
     {
@@ -84,11 +79,11 @@ public static class BaselineBand
         => new(fromX, toX, mean, Math.Max(0, mean - 2 * effectiveStdDev), mean + 2 * effectiveStdDev);
 
     /// <summary>
-    /// #8162: draws the band as one translucent fill, not a rectangle per hour. Each hour is flat across its own width and the edge
-    /// is vertical at the hour boundary, so what is drawn is the same step every point is judged against: a mark always means
-    /// "outside the band you see". Hours that have no step split the band: each run of neighbouring steps is one fill (no seams,
-    /// no outline), and a gap stays empty. The dashed mean is stepped the same way. The fill is added first so it paints behind
-    /// the lane's series.
+    /// Draws the band as one translucent fill, not a rectangle per hour (#8162). Each hour is flat across its
+    /// width with a vertical edge at the boundary, so the drawn step is the one every point is judged against and
+    /// a mark always means "outside the band you see". Hours with no step split the band: each run of neighbouring
+    /// steps is one fill with no seams or outline, and a gap stays empty. The dashed mean is stepped the same
+    /// way. Added first so it paints behind the lane's series.
     /// </summary>
     public static void AddBand(ScottPlot.Plot plot, IReadOnlyList<HourStep> steps, string hexColor, byte fillAlpha = FillAlpha)
     {

@@ -221,7 +221,7 @@ public sealed class PgTrendReaderTests
     /// series is read as last minus first, and it reports <c>any_rewound</c> — a moved <c>stats_reset</c>, a
     /// partly-NULL counter, a counter below its first value or ending below its peak — so the reader can hand a
     /// rewound window to the LAG form rather than trust the endpoints. A NULL comparison (a counter NULL on every
-    /// row) must NOT flag: the live DARLING01 run found half the series flagged for exactly that until the
+    /// row) must NOT flag: a live run found half the series flagged for exactly that until the
     /// comparisons were coalesced.
     /// </summary>
     [Fact]

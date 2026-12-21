@@ -18,18 +18,13 @@ using ScottPlot.WPF;
 namespace PerformanceMonitor.Ui;
 
 /// <summary>
-/// #7385: the WPF half of <see cref="ChartGroupAligner"/>. A group is a <see cref="ChartGridPanel"/>, or any element marked
-/// <see cref="ChartGroup.IsAlignedProperty"/> in XAML; its charts are the WpfPlot controls beneath it.
+/// #7385: the WPF half of <see cref="ChartGroupAligner"/>. A group is a <see cref="ChartGridPanel"/> or any element marked
+/// <see cref="ChartGroup.IsAlignedProperty"/>, and its charts are the WpfPlot controls beneath it.
 /// </summary>
 /// <remarks>
-/// <para>
-/// Nothing here renders on its own schedule. Each chart reports a finished render (<see cref="Attach"/>, wired in
-/// <see cref="ChartStyle.ApplyThemeToChart"/>), a debounce collects the burst a data load or a resize causes, and one
-/// check then reads what the charts already rendered. Only when their frames differ, or the group's size changed (floors from a
-/// wider layout would otherwise stay: a caption that wrapped at one width keeps its second line), does it measure
-/// again, one headless render per chart, and refresh the charts whose frame changed. A tab switch re-renders no
-/// one and so measures nothing (#7256).
-/// </para>
+/// Each chart reports a finished render (<see cref="Attach"/>), a debounce collects the burst, and one check reads the frames
+/// the charts already rendered. Only when frames differ, or the group's size changed (a caption that wrapped at one width
+/// keeps its second line), does it measure again with one headless render per chart. A tab switch measures nothing (#7256).
 /// </remarks>
 internal static partial class ChartGroupAligner
 {
@@ -53,9 +48,8 @@ internal static partial class ChartGroupAligner
     private static readonly ConditionalWeakTable<Plot, object> s_empty = new();
 
     /// <summary>
-    /// #8086: marks a plot that shows only its empty-state sentence. It has no axes and so no plot rectangle to share; it is left
-    /// out of the group, which would otherwise floor edges that are not drawn and never see its frame match. A chart whose data
-    /// comes back is reset by <c>ClearChart</c>, which makes a new plot and so drops the mark.
+    /// #8086: marks a plot that shows only its empty-state sentence. It has no plot rectangle to share, so it is left out of
+    /// the group. <c>ClearChart</c> makes a new plot when data returns, which drops the mark.
     /// </summary>
     internal static void MarkEmpty(Plot plot) => s_empty.AddOrUpdate(plot, new object());
 

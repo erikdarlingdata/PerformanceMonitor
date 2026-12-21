@@ -16,12 +16,10 @@ namespace PerformanceMonitor.Collectors;
 
 /// <summary>
 /// Point-in-time waiting tasks from sys.dm_os_waiting_tasks. Extracted verbatim from Lite's
-/// RemoteCollectorService.WaitingTasks.cs — session ids read as smallint and widened to int on
-/// write, resource_description stays a NULL placeholder (no longer collected), and the
-/// database-exclusion filter splices at /*EXCLUSION_FILTER*/. Benign "ignored" wait types are
-/// skipped in <see cref="ReadAsync"/> via <c>context.IgnoredWaitTypes</c> — the same filter
-/// <see cref="WaitStatsCollector"/> applies — so the "Current Waits" surface honors the user's ignore
-/// list in both SKUs (Lite: ignored_wait_types.json, Darling: IgnoredWaitDefaults.All).
+/// RemoteCollectorService.WaitingTasks.cs: session ids read as smallint and widened to int, resource_description
+/// stays a NULL placeholder, the database-exclusion filter splices at /*EXCLUSION_FILTER*/. Ignored wait types
+/// are skipped in <see cref="ReadAsync"/> via <c>context.IgnoredWaitTypes</c>, the same filter
+/// <see cref="WaitStatsCollector"/> applies.
 /// </summary>
 public sealed class WaitingTasksCollector : CollectorDefinitionBase<WaitingTasksCollector.Row>
 {

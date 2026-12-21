@@ -13,9 +13,8 @@ using System.Windows.Controls;
 namespace PerformanceMonitor.Ui;
 
 /// <summary>
-/// Attached behavior that fixes DataGrid clipboard copy when column headers
-/// are elements: a panel (e.g. filter button + text in a StackPanel or DockPanel) or a TextBlock. Without this, copied headers
-/// show "System.Windows.Controls.StackPanel" or "System.Windows.Controls.TextBlock" instead of the column name.
+/// Fixes DataGrid clipboard copy when column headers are elements (a panel with a filter button and text, or a TextBlock):
+/// without it copied headers read "System.Windows.Controls.StackPanel" instead of the column name.
 /// </summary>
 public static class DataGridClipboardBehavior
 {
@@ -56,10 +55,9 @@ public static class DataGridClipboardBehavior
     };
 
     /// <summary>
-    /// Event handler that can be wired directly to DataGrid.CopyingRowClipboardContent. It fixes the header
-    /// row (see the class summary) and, on every data row, passes text cells through
-    /// <see cref="SpreadsheetText.NeutralizeClipboardCell"/>: tabs and line breaks inside a cell become one space,
-    /// and a cell that starts with a formula character is pasted into a spreadsheet as text. Cells that are not strings (numbers, dates) are left as they are.
+    /// Wire to DataGrid.CopyingRowClipboardContent. Fixes the header row (see the class summary) and passes data-row text cells
+    /// through <see cref="SpreadsheetText.NeutralizeClipboardCell"/>: tabs and line breaks become one space and a cell starting
+    /// with a formula character pastes into a spreadsheet as text. Non-string cells are left as they are.
     /// </summary>
     public static void FixHeaderCopy(object? sender, DataGridRowClipboardEventArgs e)
     {

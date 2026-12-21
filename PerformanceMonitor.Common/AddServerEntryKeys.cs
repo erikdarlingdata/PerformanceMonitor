@@ -18,15 +18,15 @@ namespace PerformanceMonitor.Common;
 internal sealed record UnreadServerKey(string Key, string? DidYouMean);
 
 /// <summary>
-/// #9780: names the keys of an <c>add_servers</c> / <c>--add-server</c> entry that the add parse does not read. An unread key is dropped by
-/// the parse, so <c>"name"</c> for <c>display_name</c> adds the server under its host name and a misspelt <c>trustServerCertifcate</c>
-/// adds it with the default, each with no word to the caller. The answer carries the key names so the caller sees what was not applied;
-/// the entry is still processed (a script that sends extra keys keeps working).
+/// #9780: names the keys of an <c>add_servers</c> / <c>--add-server</c> entry that the add parse does not read. The parse
+/// drops an unread key, so <c>"name"</c> for <c>display_name</c> adds the server under its host name and a misspelt
+/// <c>trustServerCertifcate</c> takes the default, each silently. The answer carries the key names, and the entry is
+/// still processed.
 ///
-/// <para>Darling and Lite each build one over the keys their own parse reads, with the comparer their own parse matches names by
-/// (Darling is case-sensitive, Lite is not), so the two never report a key the other one reads.</para>
+/// <para>Darling and Lite each build one over the keys their parse reads, with the comparer their parse matches names by
+/// (Darling case-sensitive, Lite not).</para>
 ///
-/// <para>Only key names are produced. No value is read, so a password, a client secret or an external ID cannot reach the answer.</para>
+/// <para>Only key names are produced, so a password, client secret or external ID cannot reach the answer.</para>
 /// </summary>
 internal sealed class AddServerEntryKeys
 {
@@ -71,9 +71,9 @@ internal sealed class AddServerEntryKeys
     internal const int MaxPrintedKeyLength = 64;
 
     /// <summary>
-    /// An unread key as the answer carries it. The key comes from the caller's JSON and is printed on a console by the verb, so a control
-    /// or format character in it (a line feed, an escape, a right-to-left override, U+2028, U+2029) is written as <c>.</c> and the key is cut
-    /// at <see cref="MaxPrintedKeyLength"/> characters. A key cannot start a line of its own, recolour the console, or fill the answer.
+    /// An unread key as the answer carries it. The key comes from the caller's JSON and is printed on a console, so a
+    /// control or format character (a line feed, an escape, a right-to-left override, U+2028, U+2029) is written as
+    /// <c>.</c> and the key is cut at <see cref="MaxPrintedKeyLength"/> characters.
     /// </summary>
     internal static string Printable(string key)
     {

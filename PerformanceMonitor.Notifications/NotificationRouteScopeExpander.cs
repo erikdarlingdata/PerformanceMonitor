@@ -14,14 +14,12 @@ namespace PerformanceMonitor.Notifications;
 
 /// <summary>
 /// Turns each route's stored scope into the loader-set members the router reads (#5750): the expanded server-id
-/// set, the scope tag's depth and the orphan flag. Pure — both products' loaders call it with the same four
-/// inputs, so the same fleet yields the same sets in Lite and Darling (a parity test pins that).
-///
-/// <para><b>Rules.</b> A fleet-wide route (no scope) comes back untouched. A server scope whose id is not among
-/// the known server ids is orphaned with an empty set. A tag scope whose tag is not in the parent map is orphaned
-/// with an empty set. A tag scope covers every known server mapped to that tag OR ANY DESCENDANT. A route with
-/// both scopes set is malformed and orphaned. The tag parent map can hold a cycle (nothing at the storage layer
-/// forbids one); every walk stops on the first revisit, so a cycle caps the walk instead of looping.</para>
+/// set, the scope tag's depth and the orphan flag. Pure: both products' loaders call it, so the same fleet yields the
+/// same sets in Lite and Darling (a parity test pins that).
+/// <para>A fleet-wide route comes back untouched. A server scope whose id is unknown, a tag scope whose tag is not in
+/// the parent map, and a route with both scopes set are orphaned with an empty set. A tag scope covers every known
+/// server mapped to that tag or any descendant. The parent map can hold a cycle, so every walk stops on the first
+/// revisit.</para>
 /// </summary>
 public static class NotificationRouteScopeExpander
 {
@@ -33,13 +31,12 @@ public static class NotificationRouteScopeExpander
     /// <param name="tagParents">Tag id to parent tag id (null for a root). A tag absent from the keys does not exist.</param>
     /// <param name="serverTags">Server id to the tag ids it is mapped to. Servers not in
     /// <paramref name="knownServerIds"/> and tags not in <paramref name="tagParents"/> are ignored.</param>
-    /// <param name="tagsReadable">False when the tag tables could not be read (the caller then passes empty tag maps). A
-    /// tag-scoped route is returned unexpanded, so it matches nothing: fail closed, and not marked orphaned, since the tag
-    /// may still exist. Server-scoped and fleet-wide routes expand as usual. This rule lives here, not in each store, so the
-    /// two products cannot drift on it.</param>
-    /// <returns>One route per input route, in the same order and so always the input's length (callers index the output
-    /// by position), scoped ones carrying <see cref="NotificationRoute.ExpandedServerIds"/>,
-    /// <see cref="NotificationRoute.ScopeTagDepth"/> and <see cref="NotificationRoute.Orphaned"/>.</returns>
+    /// <param name="tagsReadable">False when the tag tables could not be read (the caller passes empty tag maps). A
+    /// tag-scoped route is then returned unexpanded so it matches nothing, and is not marked orphaned. Kept here so the
+    /// two products cannot drift.</param>
+    /// <returns>One route per input route, in the input's order (callers index by position), scoped ones carrying
+    /// <see cref="NotificationRoute.ExpandedServerIds"/>, <see cref="NotificationRoute.ScopeTagDepth"/> and
+    /// <see cref="NotificationRoute.Orphaned"/>.</returns>
     /// <exception cref="ArgumentException">An element of <paramref name="routes"/> is null (a caller bug); the message
     /// names its index.</exception>
     public static IReadOnlyList<NotificationRoute> Expand(

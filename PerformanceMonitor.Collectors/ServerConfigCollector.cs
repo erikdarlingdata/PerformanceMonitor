@@ -14,10 +14,10 @@ using System.Threading.Tasks;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// Server configuration from sys.configurations, shared by Darling and Lite. The collector itself reads and returns
-/// every setting on each run. The Darling service checks it hourly by default and writes a capture only when a setting
-/// changed or the newest stored capture is a day old (#11009). Lite runs it at connect and hourly (#11006) and writes
-/// every run. Extracted verbatim from Lite's RemoteCollectorService.ServerConfig.cs.
+/// Server configuration from sys.configurations, shared by Darling and Lite. The collector reads every setting on each run. The
+/// Darling service checks hourly and writes a capture only when a setting changed or the newest capture is a day old (#11009).
+/// Lite runs it at connect and hourly (#11006) and writes every run. Extracted verbatim from Lite's
+/// RemoteCollectorService.ServerConfig.cs.
 /// </summary>
 public sealed class ServerConfigCollector : CollectorDefinitionBase<ServerConfigCollector.Row>
 {
@@ -52,10 +52,7 @@ OPTION(RECOMPILE);";
     public override string PrefixTimeColumnName => "capture_time";
 
     /// <summary>
-    /// NOT Azure SQL Database (edition 5): <c>sys.configurations</c> is not exposed there, so the query
-    /// errors once per connect. Azure SQL Managed Instance (edition 8) and on-prem both have it, so they
-    /// collect. Gated here in the shared AppliesTo so Lite and Darling skip identically — before this the
-    /// gate lived only in Lite's IsCollectorSupported and Darling threw on connect.
+    /// NOT Azure SQL Database (edition 5): <c>sys.configurations</c> is not exposed there. Managed Instance (edition 8) has it.
     /// </summary>
     public override bool AppliesTo(CollectorTargetInfo target) => !target.IsAzureSqlDb;
 

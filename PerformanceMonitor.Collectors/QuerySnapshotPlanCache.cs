@@ -12,38 +12,27 @@ using System.Collections.Generic;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// The estimated plans <c>query_snapshots</c> fetched recently, held by the host between runs so a statement that
-/// is still running is not asked for the same plan every minute (#9529).
-///
-/// <para><b>Why it exists.</b> The estimated plan of one (plan_handle, statement offsets, query_plan_hash) does
-/// not change while that plan stays cached, and a request that runs for an hour had it rendered and shipped
-/// sixty times. The collector names the plans this cache holds in its query, the target renders nothing for
-/// them, and the read fills each such row from here, so the stored row carries the same plan XML as before.</para>
-///
-/// <para><b>Host-owned, like the delta calculator.</b> One instance per host process, handed to the definition
-/// through <see cref="CollectorContext.SnapshotPlanCache"/>. The definition itself stays stateless. A context
-/// with no cache (Darling's on-demand live read) reuses nothing and fetches every plan under the per-run cap.</para>
-///
-/// <para><b>Bounds.</b> A plan is held for <see cref="PlanLifetime"/> from its fetch and then fetched again. A
-/// server holds at most <see cref="MaxKnownPlansPerServer"/> plans and <see cref="MaxServerChars"/> characters,
-/// and the whole cache at most <see cref="MaxTotalChars"/>. A plan that does not fit is not held, which only
-/// means the next run fetches it again.</para>
+/// The estimated plans <c>query_snapshots</c> fetched recently, held by the host between runs so a running
+/// statement is not asked for the same plan every minute (#9529). The collector names the held plans in its query,
+/// the target renders nothing for them, and the read fills each such row from here.
+/// <para>One instance per host process, handed to the definition through <see cref="CollectorContext.SnapshotPlanCache"/>.
+/// A context with no cache (Darling's on-demand live read) reuses nothing.</para>
+/// <para>A plan is held for <see cref="PlanLifetime"/>. A server holds at most <see cref="MaxKnownPlansPerServer"/>
+/// plans and <see cref="MaxServerChars"/> characters, the whole cache <see cref="MaxTotalChars"/>. A plan that does
+/// not fit is fetched again next run.</para>
 /// </summary>
 public sealed class QuerySnapshotPlanCache
 {
     /// <summary>
-    /// How long a fetched plan is reused. Ten minutes turns sixty fetches an hour into six for a long runner. It
-    /// is not longer because the key cannot see everything a recompile changes: a statement recompiled to the
-    /// same plan shape keeps its query_plan_hash, and its new compile-time values reach the store only at the
-    /// next fetch.
+    /// How long a fetched plan is reused. Not longer, because a recompile to the same plan shape keeps its
+    /// query_plan_hash while its compile-time values change.
     /// </summary>
     public static readonly TimeSpan PlanLifetime = TimeSpan.FromMinutes(10);
 
     /// <summary>
-    /// The most plans held for one server, and so the most keys the collector binds per run
-    /// (<see cref="QuerySnapshotsCollector.BuildQuery"/> binds exactly this many parameters, the unused ones NULL,
-    /// so the batch text is the same every run). Above <see cref="QuerySnapshotsCollector.MaxPlansPerRun"/> so the
-    /// requests of one full run can all be held while some of them leave and others arrive.
+    /// The most plans held for one server, and the number of key parameters <see cref="QuerySnapshotsCollector.BuildQuery"/>
+    /// binds (unused ones NULL, so the batch text is stable). Above <see cref="QuerySnapshotsCollector.MaxPlansPerRun"/>
+    /// so one full run's plans fit while others leave and arrive.
     /// </summary>
     public const int MaxKnownPlansPerServer = 32;
 
@@ -66,9 +55,8 @@ public sealed class QuerySnapshotPlanCache
     }
 
     /// <summary>
-    /// The plans held for <paramref name="serverId"/> that are still inside their lifetime at
-    /// <paramref name="nowUtc"/>, as a copy keyed by plan key. Expired plans are dropped here, so the next run
-    /// fetches them again.
+    /// The plans held for <paramref name="serverId"/> inside their lifetime at <paramref name="nowUtc"/>, as a copy
+    /// keyed by plan key. Expired plans are dropped.
     /// </summary>
     public IReadOnlyDictionary<string, string> Known(int serverId, DateTime nowUtc)
     {

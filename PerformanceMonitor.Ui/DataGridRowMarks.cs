@@ -27,44 +27,21 @@ public enum DataGridRowMark
 }
 
 /// <summary>
-/// Session-scoped row marking for every grid at once (#2645).
-///
-/// <para>
-/// Requested for the Index Analysis grid — run the analysis, then mark rows so you can remember which
-/// indexes you have dealt with and which you have decided against. It generalises for free: every grid in
-/// Lite is wrapped by <see cref="DataGridFilterManager{T}"/>, so the marks live in one place and every
-/// grid gets them.
-/// </para>
-///
-/// <para>
-/// <b>Marks are held against the row OBJECT, and that is a deliberate limit rather than an oversight.</b>
-/// <c>UpdateData</c> replaces the row objects on every refresh, and the live tabs refresh on a
-/// 60-second timer — so on those grids a mark lasts until the next refresh, and the feature is honest
-/// about lasting exactly as long as the thing it is attached to. On the run-on-demand grids, which is
-/// where this was asked for, the rows persist until the analysis is run again and so do the marks.
-/// </para>
-///
-/// <para>
-/// The alternative — keying a mark on the row's CONTENT so it survives a refresh — needs a key function
-/// per grid, fifty-two of them, and a wrong key silently moves somebody's "do not do" onto a different
-/// index. For a note whose whole value is being right about which row it is on, being wrong is worse than
-/// being brief. Content keys are worth adding to individual grids on request; they are not worth writing
-/// on spec.
-/// </para>
-///
-/// <para>
-/// A <see cref="ConditionalWeakTable{TKey,TValue}"/> holds them, so a mark never keeps a discarded result
-/// set alive: when the grid drops the old rows the marks go with them, with no bookkeeping and no leak.
-/// </para>
+/// Session-scoped row marking for every grid at once (#2645), requested for the Index Analysis grid so a user can remember which
+/// indexes they dealt with. Every grid is wrapped by <see cref="DataGridFilterManager{T}"/>, so the marks live in one place.
 /// </summary>
+/// <remarks>
+/// Marks are held against the row OBJECT, on purpose. <c>UpdateData</c> replaces row objects on every refresh, so on the
+/// 60-second live tabs a mark lasts until the next refresh, and on run-on-demand grids it lasts until the analysis is run again.
+/// Keying on row CONTENT needs a key function per grid, and a wrong key silently moves a "do not do" onto a different index.
+/// A <see cref="ConditionalWeakTable{TKey,TValue}"/> holds them, so a mark never keeps a discarded result set alive.
+/// </remarks>
 public static class DataGridRowMarks
 {
     /// <summary>
-    /// The theme resource keys the three marks paint with (#3577). One fixed tint cannot suit both a light
-    /// well and a near-black one: the 20% tints that shipped with #2645 composite to 1.2–1.4:1 against the
-    /// Dark theme's rows, and the operator who asked for the marks could not find the rows they had marked.
-    /// Each theme dictionary now carries its own values, measured against its own row backgrounds, under
-    /// these keys; the light themes keep the original tints and Dark gets stronger ones.
+    /// The theme resource keys the three marks paint with (#3577). One fixed tint cannot suit both a light well and a near-black
+    /// one: the 20% tints composite to 1.2 to 1.4:1 against the Dark theme's rows. Each theme dictionary carries its own values
+    /// under these keys, measured against its own row backgrounds.
     /// </summary>
     public const string DoneBrushKey = "RowMarkDoneBrush";
 
@@ -111,12 +88,9 @@ public static class DataGridRowMarks
             : DataGridRowMark.None;
 
     /// <summary>
-    /// Applies the mark to a realised row. Call from <c>DataGrid.LoadingRow</c>.
-    ///
-    /// <para>That event is the reason no row model needs a new property and no XAML needs a trigger — and
-    /// it is also why the paint must handle the UNMARKED case explicitly. WPF RECYCLES row containers as
-    /// you scroll, so a container that carried a mark a moment ago arrives holding that brush for a
-    /// different row; clearing it is what stops a mark smearing down the grid.</para>
+    /// Applies the mark to a realised row. Call from <c>DataGrid.LoadingRow</c>. WPF RECYCLES row containers as you scroll, so a
+    /// container that carried a mark arrives holding that brush for a different row. The UNMARKED case must clear it, or a mark
+    /// smears down the grid.
     /// </summary>
     public static void Apply(DataGridRow? row)
     {
@@ -189,12 +163,8 @@ public static class DataGridRowMarks
     }
 
     /// <summary>
-    /// The ONE context-menu handler every grid shares. The mark is taken from the menu item's
-    /// <c>Tag</c>, so the four items differ only in their XAML and no host needs four handlers.
-    ///
-    /// <para>The grid is resolved the same way the copy and export items already resolve it, through
-    /// <see cref="DataGridHelpers.FindParentDataGrid"/> — one placement rule for the whole shared menu
-    /// rather than a second one that could disagree with it.</para>
+    /// The ONE context-menu handler every grid shares. The mark comes from the menu item's <c>Tag</c>. The grid is resolved
+    /// through <see cref="DataGridHelpers.FindParentDataGrid"/>, as the copy and export items do.
     /// </summary>
     public static void OnMarkMenuItemClicked(object sender)
     {

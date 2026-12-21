@@ -14,12 +14,12 @@ namespace PerformanceMonitor.Common;
 
 /// <summary>
 /// Recognises a SQL Server connection that failed because the server's TLS certificate was rejected, and says so (#9692).
-/// SqlClient reports the failure as "A connection was successfully established with the server, but then an error occurred
-/// during the pre-login handshake ... error: 35 - An internal exception was caught". The certificate verdict is only in an
-/// inner <see cref="AuthenticationException"/> (Linux, macOS, and SqlClient's managed network layer), or in the message itself
-/// (Windows' native layer), so the text reads as a network fault. Darling's connection test and connect-failure log and Lite's
-/// connection tests all call <see cref="Append"/>, so the wording lives here once.
-/// Plain strings and BCL exception types only, so this project needs no SqlClient reference.
+/// SqlClient reports it as "A connection was successfully established with the server, but then an error occurred
+/// during the pre-login handshake ... error: 35". The certificate verdict is only in an inner
+/// <see cref="AuthenticationException"/> (Linux, macOS, SqlClient's managed network layer) or in the message itself
+/// (Windows' native layer), so the text reads as a network fault. Darling's and Lite's connection tests call
+/// <see cref="Append"/>, so the wording lives here once. Plain strings and BCL exception types only, so this project
+/// needs no SqlClient reference.
 /// </summary>
 public static class ServerCertificateTrustFailure
 {
@@ -69,10 +69,10 @@ public static class ServerCertificateTrustFailure
 
     /// <summary>
     /// The sentence that says the server certificate was rejected and what fixes it, or null when
-    /// <paramref name="exception"/> is some other failure. It names no certificate subject, because none of the exception
-    /// shapes carries one. <paramref name="strict"/> is true when the connection used <c>encrypt_mode</c> Strict, which ignores
+    /// <paramref name="exception"/> is some other failure. It names no certificate subject, since no exception shape
+    /// carries one. <paramref name="strict"/> is true for <c>encrypt_mode</c> Strict, which ignores
     /// trustServerCertificate, so the sentence names only the fixes that work under Strict. The connection tests add
-    /// <see cref="StrictEncryptionHint"/>'s line for that case, and it names the way out (Mandatory with trustServerCertificate).
+    /// <see cref="StrictEncryptionHint"/>'s line for that case.
     /// </summary>
     public static string? Describe(Exception? exception, bool strict = false)
     {
@@ -164,9 +164,9 @@ public static class ServerCertificateTrustFailure
     }
 
     /// <summary>
-    /// The message of every exception in the chain, outermost first: each <see cref="Exception.InnerException"/>, and each child
-    /// of an <see cref="AggregateException"/>. An <see cref="AuthenticationException"/> that carries none of the certificate
-    /// wordings (a TLS version or cipher mismatch, for example) matches nothing, so its failure keeps its own text.
+    /// The message of every exception in the chain, outermost first: each <see cref="Exception.InnerException"/> and
+    /// each child of an <see cref="AggregateException"/>. An <see cref="AuthenticationException"/> with none of the
+    /// certificate wordings (a TLS version or cipher mismatch) matches nothing, so its failure keeps its own text.
     /// </summary>
     private static IEnumerable<string> MessagesIn(Exception? exception)
     {

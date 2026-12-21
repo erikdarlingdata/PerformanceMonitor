@@ -13,21 +13,11 @@ namespace PerformanceMonitor.Ui
 {
     /// <summary>
     /// Cross-process "surface the existing window" channel for a single-instance app (#769, #1050).
-    ///
-    /// The first (owning) instance constructs one of these with a callback and keeps it for the life
-    /// of the process. A later launch calls the static <see cref="TrySignal"/> and exits; the owning
-    /// instance wakes and invokes the callback.
-    ///
-    /// The callback runs on this class's background listener thread — the owner is responsible for
-    /// marshalling to its UI thread and restoring the window through WPF's own <c>Window.Show()</c>
-    /// path. The bug this exists to prevent (#1050): the old approach poked the running window's HWND
-    /// with raw Win32 <c>ShowWindow(SW_RESTORE)</c>, which un-minimizes the native window but does NOT
-    /// reconcile WPF's <c>Visibility.Hidden</c> state left by a minimize-to-tray <c>Hide()</c> — so the
-    /// window comes back visible but blank. Routing the restore back through the owner lets it use
-    /// <c>Show()</c>, the only path that re-arranges and re-renders the WPF tree.
-    ///
-    /// The named event uses <see cref="EventResetMode.AutoReset"/>, so each launch delivers exactly one
-    /// restore. <see cref="Dispose"/> stops the listener; callers MUST dispose on app exit.
+    /// The owning instance keeps one of these. A later launch calls <see cref="TrySignal"/> and exits.
+    /// The callback runs on the background listener thread, so the owner marshals to its UI thread and restores through
+    /// <c>Window.Show()</c>: a raw Win32 <c>ShowWindow(SW_RESTORE)</c> leaves WPF's <c>Visibility.Hidden</c> from a
+    /// minimize-to-tray <c>Hide()</c> and the window comes back blank (#1050).
+    /// The event is <see cref="EventResetMode.AutoReset"/>, so each launch delivers one restore. Callers MUST dispose on exit.
     /// </summary>
     public sealed class SingleInstanceSignal : IDisposable
     {
@@ -52,9 +42,8 @@ namespace PerformanceMonitor.Ui
         }
 
         /// <summary>
-        /// Best-effort wake of an already-running owner. Returns true if an instance was listening on
-        /// <paramref name="eventName"/> and was signaled; false when no instance owns the channel
-        /// (nothing to surface) or the owner is mid start-up/tear-down.
+        /// Best-effort wake of a running owner. False when no instance owns <paramref name="eventName"/> or the owner is
+        /// starting up or tearing down.
         /// </summary>
         public static bool TrySignal(string eventName)
         {

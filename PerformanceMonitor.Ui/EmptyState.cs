@@ -17,18 +17,11 @@ using System.Windows.Media;
 namespace PerformanceMonitor.Ui;
 
 /// <summary>
-/// The "nothing here" text for a grid or chart that came back empty (Lite click-through F15). Without it a user cannot
-/// tell "nothing happened in this window" from "not collected": the grid is a bare header row, the chart a bare axis.
-///
-/// <para>The text is a <see cref="TextBlock"/> that sits in the SAME grid cell as the surface, in the look of the shared
-/// <c>EmptyHint</c> style (muted, upright, centred) and wrapping at the cell's width, never a narrower one, so a wide pane shows
-/// it on one line. It is made the first time a surface is empty and only toggled afterwards, so a surface that always has rows
-/// never pays for one.</para>
-///
-/// <para>A surface whose cell already holds a <c>*NoDataMessage</c> element (the System Events grids, whose message also
-/// carries the "this collector does not run on this server" wording) or any other <c>*Message</c> element (Alert History's
-/// <c>NoAlertsMessage</c>, Job History's <c>NoJobsMessage</c>, the FinOps <c>No*Message</c> texts) keeps that element as its
-/// only text: this does nothing there, so two strings are never drawn over each other.</para>
+/// The "nothing here" text for a grid or chart that came back empty (Lite click-through F15), so a user can tell
+/// "nothing happened in this window" from "not collected". It is a <see cref="TextBlock"/> in the SAME grid cell as the
+/// surface, in the shared <c>EmptyHint</c> look, made the first time a surface is empty and only toggled afterwards.
+/// A cell that already holds a <c>*NoDataMessage</c> or other <c>*Message</c> element keeps it as the only text, so two
+/// strings are never drawn over each other.
 /// </summary>
 public static class EmptyState
 {
@@ -49,8 +42,7 @@ public static class EmptyState
     /// <summary>
     /// Shows the empty-state text over <paramref name="surface"/> when <paramref name="isEmpty"/>, hides it otherwise.
     /// <paramref name="text"/> wins over the surface's attached <see cref="TextProperty"/>, which wins over the default.
-    /// <paramref name="clearOfBaseline"/> puts the text near the top instead of the middle, for a trend chart that still draws
-    /// its flat zero line when empty, so the words never sit on the line.
+    /// <paramref name="clearOfBaseline"/> puts the text near the top for a trend chart that draws a flat zero line when empty.
     /// </summary>
     public static void Show(FrameworkElement surface, bool isEmpty, string? text = null, bool clearOfBaseline = false)
     {
@@ -110,9 +102,8 @@ public static class EmptyState
     public const string LoadingElementName = "LoadingText";
 
     /// <summary>
-    /// #8647: shows <see cref="LoadingText"/> over <paramref name="surface"/> when <paramref name="loading"/>, hides it otherwise.
-    /// The text sits where <see cref="Show"/>'s sentence sits and wears the same muted look, so the empty-state sentence replaces it
-    /// in place once a read returns no rows. Nothing happens when the surface has no Grid cell to put it in.
+    /// #8647: shows <see cref="LoadingText"/> over <paramref name="surface"/> when <paramref name="loading"/>, hides it
+    /// otherwise, in the place and look of <see cref="Show"/>'s sentence. No-op when the surface has no Grid cell.
     /// </summary>
     public static void ShowLoading(FrameworkElement surface, bool loading)
     {
@@ -165,10 +156,9 @@ public static class EmptyState
             && parent.Children.OfType<TextBlock>().Any(t => t.Name == LoadingElementName + "_" + SurfaceKey(surface) && t.Visibility == Visibility.Visible);
 
     /// <summary>
-    /// #8647: puts <see cref="LoadingText"/> over a grid nobody has given rows to yet (its <see cref="ItemsControl.ItemsSource"/> is
-    /// null) and takes it away the moment a read assigns one, rows or none: the empty-state sentence or the rows then take its place.
-    /// Done once per grid: a grid that already carries the text, shown or hidden, is left alone, so a tab picked again never
-    /// says "Loading..." over rows it already holds. Returns true when it put the text up.
+    /// #8647: puts <see cref="LoadingText"/> over a grid whose <see cref="ItemsControl.ItemsSource"/> is null and removes it
+    /// when a read assigns one, rows or none. A grid that already carries the text is left alone, so a tab picked again
+    /// never says "Loading..." over rows it holds. Returns true when it put the text up.
     /// </summary>
     public static bool ShowLoadingUntilRead(DataGrid grid)
     {
@@ -228,10 +218,10 @@ public static class EmptyState
     public const string ClearFiltersLinkText = "Clear filters";
 
     /// <summary>
-    /// #8187: shows <see cref="FilteredOutText"/> with a <see cref="ClearFiltersLinkText"/> link over <paramref name="surface"/> when
-    /// <paramref name="allHidden"/>, hides it otherwise. The link runs <paramref name="clearFilters"/>. The text sits in the surface's
-    /// cell as <see cref="Show"/>'s does, and unlike that text it takes the mouse, so the link can be clicked. A grid with no rows at
-    /// all is <see cref="Show"/>'s case, never this one, so the two texts are never drawn together.
+    /// #8187: shows <see cref="FilteredOutText"/> with a <see cref="ClearFiltersLinkText"/> link over
+    /// <paramref name="surface"/> when <paramref name="allHidden"/>, hides it otherwise. The link runs
+    /// <paramref name="clearFilters"/>. Unlike <see cref="Show"/>'s text it takes the mouse. A grid with no rows is
+    /// <see cref="Show"/>'s case, never this one.
     /// </summary>
     public static void ShowFilteredOut(FrameworkElement surface, bool allHidden, Action clearFilters)
     {

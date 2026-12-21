@@ -25,10 +25,8 @@ public sealed class ItemInvokedEventArgs : EventArgs
 }
 
 /// <summary>
-/// A server list whose rows answer the UI Automation Invoke (default action) pattern (#6138). Both apps' sidebars open a
-/// server's tab on a double-click or Enter, which a screen reader or a test tool cannot send; the rows exposed only
-/// SelectionItem, so no automation route opened a tab. Invoking a row raises <see cref="ItemInvoked"/>, and the window
-/// runs the same open method its double-click and Enter run. Everything else is the plain <see cref="ListBox"/>: give it
+/// A server list whose rows answer the UI Automation Invoke pattern (#6138), which a screen reader or test tool can send
+/// where it cannot send a double-click or Enter. Invoking a row raises <see cref="ItemInvoked"/>. Give it
 /// <c>Style="{DynamicResource {x:Type ListBox}}"</c> to keep the app's ListBox theme, which a subclass does not pick up.
 /// </summary>
 public class InvokableListBox : ListBox
@@ -71,9 +69,8 @@ public class InvokableListBox : ListBox
 }
 
 /// <summary>
-/// The Overview card list with the UI Automation Invoke (default action) pattern on each card (#6138): a card opened its
-/// server's tab on a double-click only. Invoking a card raises <see cref="ItemInvoked"/> for its data item; the window
-/// runs the same open method its double-click runs.
+/// The Overview card list with the UI Automation Invoke pattern on each card (#6138). Invoking a card raises
+/// <see cref="ItemInvoked"/> for its data item.
 /// </summary>
 public class InvokableItemsControl : ItemsControl
 {

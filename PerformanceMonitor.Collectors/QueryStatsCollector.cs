@@ -19,15 +19,11 @@ using PerformanceMonitor.Common.QueryTags;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// Query statistics from sys.dm_exec_query_stats. Extracted verbatim from Lite's
-/// RemoteCollectorService.QueryStats.cs — the standard path joins plan_attributes for the
-/// database (with the exclusion splice); Azure SQL DB skips plan_attributes (it reports dbid=1
-/// for all plans) and runs per database (RunsPerDatabase). Deltas are keyed on the FULL
-/// dm_exec_query_stats row identity (sql_handle:start:end:plan_handle) — keying on plan_handle
-/// alone cross-contaminated multi-statement plans (one plan_handle, many statements at different
-/// offsets), yielding garbage resource deltas with zero execution delta. The worker-time delta
-/// also captures the collection interval (CalculateDeltaWithInterval) so the display can derive
-/// peak CPU-ms per wall-clock second.
+/// Query statistics from sys.dm_exec_query_stats. The standard path joins plan_attributes for the database (with
+/// the exclusion splice). Azure SQL DB skips plan_attributes (it reports dbid=1 for all plans) and runs per
+/// database (RunsPerDatabase). Deltas key on the full row identity (sql_handle:start:end:plan_handle): plan_handle
+/// alone cross-contaminates multi-statement plans. The worker-time delta also captures the collection interval
+/// (CalculateDeltaWithInterval) for peak CPU-ms per wall-clock second.
 /// </summary>
 public sealed class QueryStatsCollector : CollectorDefinitionBase<QueryStatsCollector.Row>
 {
@@ -81,50 +77,43 @@ public sealed class QueryStatsCollector : CollectorDefinitionBase<QueryStatsColl
         public string? QueryPlanXml { get; set; }
 
         /// <summary>
-        /// <c>DATALENGTH</c> of this statement's plan XML as measured on the monitored server, or null when
-        /// the host captures no plans or the handle aged out before the plan apply ran (#3392). Carries the
-        /// SIZE whether or not <see cref="QueryPlanXml"/> carries the CONTENT, which is what lets a reader
-        /// tell a plan omitted for size from a plan that was never there.
+        /// <c>DATALENGTH</c> of this statement's plan XML as measured on the monitored server, or null when the host
+        /// captures no plans or the handle aged out before the plan apply ran (#3392). The size is carried whether or
+        /// not <see cref="QueryPlanXml"/> carries the content, so a reader can tell a plan omitted for size from none.
         /// </summary>
         public long? QueryPlanXmlBytes { get; set; }
 
         /// <summary>
-        /// #5158: the digest the host's store already holds for this row's plan, set by a host that defers
-        /// the plan fetch and recognizes the plan from an earlier commit. When set, the writer stores the
-        /// digest instead of the content (<see cref="ICollectorRowWriter.PayloadOrDigest"/>). Null by
-        /// default, so a row writes its <see cref="QueryPlanXml"/> as it always has.
+        /// #5158: the digest the host's store already holds for this row's plan, set by a host that defers the plan
+        /// fetch. When set, the writer stores the digest instead of the content (<see cref="ICollectorRowWriter.PayloadOrDigest"/>).
         /// </summary>
         public string? KnownPlanDigest { get; set; }
 
         /// <summary>
-        /// #8994: true when the inline capture's <see cref="QueryPlanXml"/> is the statement filter's whole-plan marker
-        /// (<see cref="SensitiveStatements.PlaceholderText"/>), not this statement's plan: the read's filter budget ran out
-        /// before or during the plan, or the plan was withheld whole for its own sake (its judge threw, it cannot be parsed).
-        /// A host must not remember the marker as the plan of this statement's shape. The deferred fetch learns the same from <see cref="ReadPlanFetchAsync"/>. False on every row of
-        /// a host that captures no plans inline (Lite never sets <see cref="CollectorContext.CapturePlanXml"/>).
+        /// #8994: true when the inline <see cref="QueryPlanXml"/> is the statement filter's whole-plan marker
+        /// (<see cref="SensitiveStatements.PlaceholderText"/>), not this statement's plan: the filter budget ran out, or the
+        /// plan was withheld whole (its judge threw, or it cannot be parsed). A host must not remember the marker as the
+        /// plan of this statement's shape. False on a host that captures no plans inline (Lite never sets
+        /// <see cref="CollectorContext.CapturePlanXml"/>).
         /// </summary>
         public bool QueryPlanXmlIsPlaceholder { get; set; }
 
         /// <summary>
         /// #7419: the digest the host's store already holds for this row's statement text, set by a host that reads the
-        /// text in a second query (<see cref="CollectorContext.DeferTextFetch"/>) and recognizes the statement from an
-        /// earlier commit. When set, <see cref="QueryText"/> is null and the writer stores the digest instead of the text
-        /// (<see cref="ICollectorRowWriter.PayloadOrDigest"/>). Null for a row that carries its own text, a row whose text
-        /// is new, and a row whose text could not be read (stored with no text and filled in by a later run).
+        /// text in a second query (<see cref="CollectorContext.DeferTextFetch"/>). When set, <see cref="QueryText"/> is
+        /// null and the writer stores the digest (<see cref="ICollectorRowWriter.PayloadOrDigest"/>). Null for a row
+        /// with its own text, new text, or text that could not be read (filled in by a later run).
         /// </summary>
         public string? KnownTextDigest { get; set; }
 
         public long PlanGenerationNum { get; set; }
 
         /// <summary>
-        /// <c>sys.dm_exec_query_stats.statement_start_offset</c> / <c>statement_end_offset</c>: the statement's
-        /// position inside its batch text, in BYTES of the <c>nvarchar</c> text, so a character slice divides
-        /// by two (the <c>SUBSTRING(st.text, (start / 2) + 1, …)</c> in the SELECT above). <c>-1</c> as the end
-        /// offset means "to the end of the batch"; <c>(0, -1)</c> is the whole batch. Half of the delta key
-        /// (<c>sql_handle:start:end:plan_handle</c>) — a multi-statement batch shares one sql_handle and one
-        /// plan_handle across its statements, and only the offsets tell them apart. Stored since Darling
-        /// V128 / Lite v61 (#3540) exactly as read, <c>-1</c> included, so the restart seed can rebuild the
-        /// key from the store.
+        /// <c>statement_start_offset</c> / <c>statement_end_offset</c>: the statement's position in its batch text, in
+        /// BYTES of the <c>nvarchar</c> text, so a character slice divides by two. <c>-1</c> as the end means the end
+        /// of the batch. Half of the delta key: a multi-statement batch shares one sql_handle and plan_handle, and only
+        /// the offsets tell the statements apart. Stored as read, <c>-1</c> included, so the restart seed can rebuild
+        /// the key (#3540).
         /// </summary>
         public int StatementStartOffset { get; set; }
 
@@ -136,18 +125,16 @@ public sealed class QueryStatsCollector : CollectorDefinitionBase<QueryStatsColl
         public string? HostObjectName { get; set; }
 
         /// <summary>
-        /// #2235: seconds since this plan was compiled, as measured on the monitored server. Feeds the
-        /// delta calculator's series-age rule and is NOT stored — a recompile presents a new
-        /// <c>plan_handle</c> and therefore a new delta key, and without this the first sighting of that
-        /// key reports 0, which on a churning instance is most of the server's CPU.
+        /// #2235: seconds since this plan was compiled, as measured on the monitored server. Feeds the delta
+        /// calculator's series-age rule and is not stored. A recompile presents a new <c>plan_handle</c> and delta key,
+        /// whose first sighting would otherwise report 0.
         /// </summary>
         public int? CompileAgeSeconds { get; set; }
 
         /// <summary>
-        /// #7156, #7419: the deltas <see cref="ReadAsync"/> already computed for this row. Every row the read returns has
-        /// them (it runs the calculator once for every candidate, stored or not, so a dropped row's baseline advances), and
-        /// <see cref="WritePayload"/> writes them instead of calling the calculator a second time. Null only for a row
-        /// built by hand that never went through the read, which takes the write's own call of <c>ComputeDeltas</c>.
+        /// #7156, #7419: the deltas <see cref="ReadAsync"/> computed for this row, which <see cref="WritePayload"/> writes
+        /// instead of calling the calculator again. Null only for a row built by hand, which takes the write's own call
+        /// of <c>ComputeDeltas</c>.
         /// </summary>
         internal PrecomputedDeltas? Precomputed { get; set; }
     }
@@ -171,34 +158,23 @@ public sealed class QueryStatsCollector : CollectorDefinitionBase<QueryStatsColl
         $"{row.SqlHandle}:{row.StatementStartOffset}:{row.StatementEndOffset}:{row.PlanHandle}";
 
     /// <summary>
-    /// #7419: how many rows of one run each of the four rankings (CPU, elapsed time, executions, logical reads) keeps. A row
-    /// is stored when it is within this many of the run's rows by ANY of the four interval deltas, so a run stores at most
-    /// four times this many rows and usually far fewer, because the rankings overlap. The number is the cap the collector
-    /// stored before #7156 (the old <c>TOP (200)</c>). #7419 measured it on the two busiest stores: the union of the four
-    /// top-200 lists kept most of the interval's CPU, elapsed time and reads while cutting the rows per run several-fold,
-    /// and a top 100 lost visibly more. Ranking by CPU alone kept far less of the executions.
+    /// #7419: how many rows of one run each of the four rankings (CPU, elapsed time, executions, logical reads) keeps.
+    /// A row is stored when it is within this many by ANY of the four interval deltas. The top 200 union kept most of
+    /// the interval's CPU, elapsed time and reads, and a top 100 lost visibly more.
     /// </summary>
     public const int RowsPerRankingPerRun = 200;
 
     /// <summary>
-    /// #7156, #7419: the idle skip, the bound and the order. The main query returns every statement that ran in the last ten
-    /// minutes, and most of them did nothing since the last run. EVERY row goes through the delta calculator here, with the
-    /// arguments <see cref="WritePayload"/> would use (<see cref="ComputeDeltas"/>), so a baseline advances whether or not the
-    /// row is stored, and the write reads the result from <see cref="Row.Precomputed"/> instead of calling the calculator a
-    /// second time. A row that reports eight zero deltas over a measured interval did nothing and is dropped.
-    ///
-    /// <para>#7419: of the rest, a row is kept when it is in the top <see cref="RowsPerRankingPerRun"/> of the run by ANY of
-    /// the four stored interval deltas: CPU, elapsed time, executions or logical reads. The rank is what the calculator
-    /// reports for the row (the value that would be stored), not the lifetime counters, so a plan that just recompiled ranks
-    /// on its work since it was created (#2235), a plan the calculator has no baseline for ranks on zero, and a regressed
-    /// plan ranks on its interval. A row with no knowable delta therefore takes a slot only after every row that did work, so
-    /// a first run after a restart stores at most one ranking's worth of rows, the ones heaviest by lifetime elapsed time.
-    /// A run of this many rows or fewer is stored whole. Ties in each ranking break on the work in the other counters, then
-    /// on lifetime elapsed time, then on the delta key, so the same input stores the same rows every run.</para>
-    ///
-    /// <para>The kept rows come back by in-interval elapsed time, descending (ties by plan_handle, then the rest of the key),
-    /// which is the order the deferred plan fetch spends its <see cref="MaxPlansPerRun"/> in. A row kept only by executions
-    /// or reads sits at its elapsed position.</para>
+    /// #7156, #7419: the idle skip, the bound and the order. EVERY row goes through the delta calculator here, with the
+    /// arguments <see cref="WritePayload"/> would use (<see cref="ComputeDeltas"/>), so a baseline advances whether or
+    /// not the row is stored. A row with eight zero deltas over a measured interval is dropped.
+    /// <para>Of the rest, a row is kept when it is in the top <see cref="RowsPerRankingPerRun"/> by ANY of CPU, elapsed
+    /// time, executions or logical reads. The rank is the calculator's stored delta, not the lifetime counters. A row
+    /// with no knowable delta ranks on zero and so takes a slot only after every row that did work. A run of this many
+    /// rows or fewer is stored whole. Ties break on the work in the other counters, then lifetime elapsed time, then
+    /// the delta key, so the same input stores the same rows.</para>
+    /// <para>The kept rows come back by in-interval elapsed time, descending (ties by plan_handle, then the rest of the
+    /// key), the order the deferred plan fetch spends its <see cref="MaxPlansPerRun"/> in.</para>
     /// </summary>
     internal static List<Row> SkipIdleAndRank(List<Row> fetched, CollectorContext context, DateTime? serverNow = null)
     {
@@ -260,16 +236,13 @@ public sealed class QueryStatsCollector : CollectorDefinitionBase<QueryStatsColl
     }
 
     /// <summary>
-    /// #9533: after every candidate's baseline has advanced, arms the next read's watermark and keeps the baselines of the keys
-    /// this read did not return as fresh as an idle read would have left them.
-    ///
-    /// <para>The next watermark is this read's own server clock minus <see cref="WatermarkMarginSeconds"/>. A read that returned no
-    /// rows has no clock, advanced nothing, and hands back the watermark it was given, so a quiet server does not alternate between
-    /// narrow and whole-window reads. A rollback (<see cref="QueryStatsRows.RollBackBaselines"/>) clears what is armed here.</para>
-    ///
-    /// <para>The advance runs only when the server accepted the watermark (the same BETWEEN the statement applies, against the clock
-    /// the read returned) and the read cannot have been cut by the candidate cap. Before the watermark, such a key came back idle
-    /// and its baseline timestamp moved with every run, which is what keeps its <c>sample_interval_seconds</c> at one interval.</para>
+    /// #9533: after every candidate's baseline has advanced, arms the next read's watermark and keeps the baselines of
+    /// keys this read did not return as fresh as an idle read would have left them.
+    /// <para>The next watermark is this read's server clock minus <see cref="WatermarkMarginSeconds"/>. A read that
+    /// returned no rows hands back the watermark it was given, so a quiet server does not alternate between narrow and
+    /// whole-window reads. A rollback (<see cref="QueryStatsRows.RollBackBaselines"/>) clears what is armed here.</para>
+    /// <para>The advance runs only when the server accepted the watermark and the candidate cap cannot have cut the
+    /// read. It keeps an idle key's <c>sample_interval_seconds</c> at one interval.</para>
     /// </summary>
     private static void KeepWatermarkState(
         List<Row> fetched, CollectorContext context, string scope, ReadWatermark? taken, DateTime? serverNow)
@@ -369,11 +342,10 @@ public sealed class QueryStatsCollector : CollectorDefinitionBase<QueryStatsColl
     }
 
     /// <summary>
-    /// The eight deltas and three intervals one row is stored with, from the delta calculator, row-coherently (#4428):
-    /// <c>DecideRow</c> peeks every family first, the eight per-family calls advance the baselines, and a row that restarted
-    /// takes the credited-in-gap or the (0, 0) override for every counter together. Called ONCE per row, by
-    /// <see cref="SkipIdleAndRank"/>, whether or not the row is then stored (#7419): a row that is dropped still has to
-    /// advance its baselines, or its next stored delta would span every interval since it was last stored.
+    /// The eight deltas and three intervals one row is stored with, row-coherently (#4428): <c>DecideRow</c> peeks every
+    /// family first, the per-family calls advance the baselines, and a restarted row takes the credited-in-gap or (0, 0)
+    /// override for every counter together. Called once per row by <see cref="SkipIdleAndRank"/> whether or not the row
+    /// is stored (#7419), or a dropped row's next delta would span every interval since it was last stored.
     /// </summary>
     internal static PrecomputedDeltas ComputeDeltas(Row row, CollectorContext context)
     {
@@ -433,9 +405,8 @@ public sealed class QueryStatsCollector : CollectorDefinitionBase<QueryStatsColl
     }
 
     /// <summary>
-    /// The candidate query's <c>query_text</c> expression: the statement's slice of its batch text, by the DMV's byte offsets.
-    /// A constant so <see cref="DeferredQueryTextExpression"/> can replace exactly this text, and no other, and so the default
-    /// form of the query stays byte-identical (<c>QueryStatsSqlGoldenTests</c> pins its hash).
+    /// The candidate query's <c>query_text</c> expression: the statement's slice of its batch text by the DMV's byte
+    /// offsets. A constant so <see cref="DeferredQueryTextExpression"/> replaces exactly this text.
     /// </summary>
     private const string QueryTextExpression = @"
         CASE
@@ -458,10 +429,10 @@ public sealed class QueryStatsCollector : CollectorDefinitionBase<QueryStatsColl
         END,";
 
     /// <summary>
-    /// #7419: what the candidate query returns for <c>query_text</c> when the host reads the text in a second query
-    /// (<see cref="CollectorContext.DeferTextFetch"/>). The <c>dm_exec_sql_text</c> apply STAYS in the candidate query, because
-    /// the collector's own-statement self-filter (<c>st.text COLLATE Latin1_General_100_BIN2 NOT LIKE N'%PerformanceMonitorLite%'</c>) and the host object name
-    /// read it, so what a deferred run saves is the <c>SUBSTRING</c> and the transfer of the text, not the apply.
+    /// #7419: the <c>query_text</c> the candidate query returns when the host reads text in a second query
+    /// (<see cref="CollectorContext.DeferTextFetch"/>). The <c>dm_exec_sql_text</c> apply stays, because the own-statement
+    /// self-filter (<c>st.text COLLATE Latin1_General_100_BIN2 NOT LIKE N'%PerformanceMonitorLite%'</c>) and the host
+    /// object name read it. A deferred run saves the <c>SUBSTRING</c> and the text transfer.
     /// </summary>
     private const string DeferredQueryTextExpression = @"
         CONVERT(nvarchar(max), NULL),";
@@ -526,29 +497,20 @@ public sealed class QueryStatsCollector : CollectorDefinitionBase<QueryStatsColl
     compile_age_seconds = DATEDIFF(SECOND, qs.creation_time, GETDATE())";
 
     /// <summary>
-    /// #7156: the safety cap on the main query's candidate rows. The query keeps EVERY statement that ran in the last ten
-    /// minutes, newest first by <c>last_execution_time</c>, so a cap that bites drops the stalest rows (the least likely to
-    /// have moved) and not the busiest. It was <c>TOP (300)</c> then <c>TOP (200)</c> by LIFETIME elapsed time, which kept a
-    /// plan that had just recompiled or regressed (a lifetime total near zero) out of the store until it passed the
-    /// 200th-heaviest plan's lifetime total, and the work it did meanwhile was never recorded. The cap bounds the text
-    /// apply on a pathological cache and is several times the few hundred statements a busy server runs in ten minutes.
+    /// #7156: the safety cap on the main query's candidate rows. The query keeps EVERY statement that ran in the last
+    /// ten minutes, newest first by <c>last_execution_time</c>, so a cap that bites drops the stalest rows, not the
+    /// busiest. A lifetime-elapsed-time cap kept a just-recompiled or regressed plan out of the store.
     /// </summary>
     public const int MaxCandidateRows = 2000;
 
     /// <summary>
-    /// #7156: the most statements one run renders a plan for, in either capture mode. It is the old outer
-    /// <c>TOP (200)</c>, which is what bounded the plan work before the candidate set stopped being the bound.
-    /// #7337: the slots are split, not spent on recency alone (which left a heavy statement that runs now and then with
-    /// no plan for good): <see cref="PlansByRecency"/> go to the newest statements by <c>last_execution_time</c>, so a
-    /// plan that just recompiled or regressed still gets one, and <see cref="PlansByWeight"/> go to the heaviest by
-    /// <c>total_elapsed_time</c>. The inline apply hands each a plan handle and the rest NULL. The split is the inline
-    /// apply's only: the inline query has no counter baselines, so it can rank only by recency and lifetime weight. The
-    /// deferred fetch takes the first <see cref="MaxPlansPerRun"/> misses in the order <c>SkipIdleAndRank</c> returns,
-    /// the in-interval elapsed rank, which already covers a regressed plan and a heavy statement on the run it executes.
+    /// #7156: the most statements one run renders a plan for, in either capture mode.
+    /// #7337: the slots are split, because recency alone left a heavy occasional statement with no plan:
+    /// <see cref="PlansByRecency"/> go to the newest by <c>last_execution_time</c>, <see cref="PlansByWeight"/> to the
+    /// heaviest by <c>total_elapsed_time</c>. The inline query has no counter baselines, so only it splits this way.
+    /// The deferred fetch takes the first <see cref="MaxPlansPerRun"/> misses in the order <c>SkipIdleAndRank</c> returns.
     /// #7344: the inline ranks are taken over the self-filtered survivors of the candidate TOP, so a slot never goes to
-    /// one of the collector's own statements. Those are the newest rows at collection time and, for the heavy
-    /// collectors, among the heaviest by lifetime total; ranked before the filter they took 99 of 100 slots in both
-    /// halves on a test server and the filter then dropped them, so user statements inside the cap shipped no plan.
+    /// one of the collector's own statements.
     /// </summary>
     public const int MaxPlansPerRun = 200;
 
@@ -556,11 +518,9 @@ public sealed class QueryStatsCollector : CollectorDefinitionBase<QueryStatsColl
     public const int PlansByRecency = MaxPlansPerRun / 2;
 
     /// <summary>
-    /// #7337: the plan slots given to the heaviest statements by <c>total_elapsed_time</c>. The weight is the lifetime
-    /// total and the inline apply keeps no digest cache, so inline mode does not rotate this half: each run renders the
-    /// same lifetime-heaviest statements again, and a statement that runs now and then gets a slot only while its
-    /// lifetime total is in the top <see cref="PlansByWeight"/>. The deferred fetch has no weight half: it ranks by the in-interval
-    /// delta, and it caches a fetched plan so the next run spends its slots on the next miss.
+    /// #7337: the plan slots given to the heaviest statements by <c>total_elapsed_time</c>. The inline apply keeps no
+    /// digest cache, so this half does not rotate: a statement that runs now and then gets a slot only while its
+    /// lifetime total is in the top <see cref="PlansByWeight"/>. The deferred fetch has no weight half.
     /// </summary>
     public const int PlansByWeight = MaxPlansPerRun - PlansByRecency;
 
@@ -584,16 +544,16 @@ public sealed class QueryStatsCollector : CollectorDefinitionBase<QueryStatsColl
     private static int ServerNowOrdinal(bool inlinePlan) => inlinePlan ? 46 : 44;
 
     /// <summary>
-    /// #9533: the key a run's read watermark and activity record are kept under: the delta family's own name. An Azure SQL Database
-    /// target keeps no watermark, because both hosts build query_stats' statement once before the per-database loop, when no
-    /// database is current, so a per-database scope would be armed under one name and taken under another.
+    /// #9533: the key a run's read watermark and activity record are kept under: the delta family's own name. An Azure
+    /// SQL Database target keeps no watermark, because both hosts build the statement once before the per-database loop,
+    /// so a per-database scope would be armed under one name and taken under another.
     /// </summary>
     private const string WatermarkScope = ExecGroup;
 
     /// <summary>
-    /// #9533: a read that returned at least this many rows may have filled <see cref="MaxCandidateRows"/> before the self-filter
-    /// dropped the collector's own statements, so the keys it did not return may have changed and been cut by the cap. The
-    /// baselines of those keys must not be advanced as if they had come back idle.
+    /// #9533: a read that returned at least this many rows may have filled <see cref="MaxCandidateRows"/> before the
+    /// self-filter dropped the collector's own statements, so unreturned keys may have changed and been cut by the cap.
+    /// Their baselines must not advance as if they had come back idle.
     /// </summary>
     internal const int CapBoundRowThreshold = MaxCandidateRows - 100;
 
@@ -759,40 +719,28 @@ OUTER APPLY
     ) AS tqp";
 
     /// <summary>
-    /// One statement plan the host wants rendered by <see cref="BuildPlanFetchQuery"/>: the same
-    /// <c>plan_handle</c> and statement offsets <see cref="InlineTextApplyFragment"/> hands to
-    /// <c>sys.dm_exec_text_query_plan</c>.
+    /// One statement plan the host wants rendered by <see cref="BuildPlanFetchQuery"/>: the <c>plan_handle</c> and
+    /// statement offsets <see cref="InlineTextApplyFragment"/> hands to <c>sys.dm_exec_text_query_plan</c>.
     /// </summary>
     public readonly record struct PlanFetchKey(byte[] PlanHandle, int StartOffset, int EndOffset);
 
     /// <summary>
-    /// The most keys one <see cref="BuildPlanFetchQuery"/> call accepts. The inline <c>VALUES</c> list has no
-    /// engine limit as a derived table, so this is a bound on the statement a host can ask a monitored
-    /// server to compile, not a limit of the engine: a host with more misses splits its call.
+    /// The most keys one <see cref="BuildPlanFetchQuery"/> call accepts. A bound on the statement a monitored server
+    /// compiles, not an engine limit: a host with more misses splits its call.
     /// </summary>
     public const int MaxPlanFetchKeys = 1000;
 
     /// <summary>
-    /// #5158: the second target query for a host that sets <see cref="CollectorContext.DeferPlanXmlFetch"/>.
-    /// The main query ships no plan, and this renders plan XML for only the keys the host does not yet
-    /// have committed. Row <c>ord</c> is the key's position in <paramref name="keys"/>, so the host maps a
-    /// result back to its row without reading the handle back.
-    ///
-    /// WHY A SECOND QUERY AND NOT A NOT EXISTS IN THE MAIN ONE. The inline form renders and ships about 200
-    /// plans every run whether or not the store already holds them: on one large store that was 54 GB/h
-    /// rendered and 29 GB/h shipped against 1.1 GB/h of distinct plans (47x), and it is why the slowest
-    /// runs are bound by draining plan text. A NOT EXISTS over the TVF inside the main query does not defer
-    /// it: #1959 found the optimizer does not reliably hold the TVF back until after the filter, and the
-    /// monitored server cannot take a table-valued parameter or a temp type from us either. The host's own
-    /// commits already say which plans are in the store, so it filters first and sends the survivors here.
-    ///
-    /// The handles are inlined as hex literals, rendered host-side from bytes the same way
-    /// <c>QueryStoreCollector</c> inlines its id list: nothing in the text is operator input. The cap CASE,
-    /// the bytes column and the comment on both are the inline fragment's, unchanged: a plan over the cap
-    /// reports its size and a NULL plan, and a handle that aged out between the two queries returns no
-    /// plan and no size, which is the pairing the inline form produces for the same case.
+    /// #5158: the second target query for a host that sets <see cref="CollectorContext.DeferPlanXmlFetch"/>. The main
+    /// query ships no plan, and this renders plan XML only for keys the host does not yet have committed. Row <c>ord</c>
+    /// is the key's position in <paramref name="keys"/>.
+    /// <para>A NOT EXISTS over the TVF inside the main query does not defer the render: the optimizer does not reliably
+    /// hold the TVF back until after the filter (#1959), and the target takes no table-valued parameter or temp type.
+    /// So the host filters by its own commits and sends the survivors here.</para>
+    /// <para>The handles are inlined as host-rendered hex literals from bytes, so nothing is operator input. The cap CASE
+    /// and the bytes column are the inline fragment's: a plan over the cap reports its size and a NULL plan, and a
+    /// handle that aged out returns no plan and no size.</para>
     /// </summary>
-    /// <exception cref="InvalidOperationException">The host captures no plans, or <paramref name="keys"/> is empty.</exception>
     public static CollectorQuery BuildPlanFetchQuery(CollectorContext context, IReadOnlyList<PlanFetchKey> keys)
     {
         ArgumentNullException.ThrowIfNull(context);
@@ -870,13 +818,12 @@ OPTION(RECOMPILE);";
     }
 
     /// <summary>
-    /// Reads <see cref="BuildPlanFetchQuery"/>'s result into <c>ord</c> -> (plan, size), each plan through the
-    /// caller's statement filter session (#4348), so a caller digests and caches the filtered plan. A key whose plan
-    /// aged out maps to (null, null); a plan over the cap maps to (null, size).
-    ///
-    /// <para><paramref name="unjudged"/> receives the <c>ord</c> of each plan the session's budget could not cover.
-    /// Its result is the whole-plan marker, but a caller must not cache it: the next cycle, with a fresh budget, can
-    /// judge the plan. Any other plan, including one withheld whole because its judge failed, is a settled outcome.</para>
+    /// Reads <see cref="BuildPlanFetchQuery"/>'s result into <c>ord</c> -> (plan, size), each plan through the caller's
+    /// statement filter session (#4348). A key whose plan aged out maps to (null, null), a plan over the cap to
+    /// (null, size).
+    /// <para><paramref name="unjudged"/> receives the <c>ord</c> of each plan the session's budget could not cover. Its
+    /// result is the whole-plan marker, which a caller must not cache because the next cycle can judge the plan. Any
+    /// other plan, including one withheld whole because its judge failed, is a settled outcome.</para>
     /// </summary>
     public static async ValueTask<Dictionary<int, (string? PlanXml, long? Bytes)>> ReadPlanFetchAsync(
         DbDataReader reader, SensitiveStatements.Session scrub, CancellationToken cancellationToken,
@@ -909,20 +856,17 @@ OPTION(RECOMPILE);";
     }
 
     /// <summary>
-    /// #7419: the second target query for a host that sets <see cref="CollectorContext.DeferTextFetch"/>. The candidate query
-    /// returns no statement text, and this reads it for only the keys the host does not yet hold a digest for. Row <c>ord</c>
-    /// is the key's position in <paramref name="keys"/>.
-    ///
-    /// <para>The text is read from the PLAN, <c>sys.dm_exec_sql_text(plan_handle)</c>, not from the <c>sql_handle</c>. A plan
-    /// is compiled from one text, so the offsets of a key always slice the text they were taken against. A <c>sql_handle</c> of a
-    /// module is the module's database and object ids, not its text, so after an <c>ALTER</c> the same handle and offsets could slice a
-    /// different text. A plan that left the cache between the two queries returns no text (NULL) and never another plan's.</para>
-    ///
-    /// <para>The slice is the candidate query's own (<see cref="QueryTextExpression"/>), by the same byte offsets. The statement
-    /// carries the collector's marker comment, so the collector's own-statement filter would drop it if it were ever cached.
-    /// The handles are inlined as hex literals, rendered host-side from bytes, exactly as <see cref="BuildPlanFetchQuery"/> does.</para>
+    /// #7419: the second target query for a host that sets <see cref="CollectorContext.DeferTextFetch"/>. It reads
+    /// statement text only for keys the host holds no digest for. Row <c>ord</c> is the key's position in
+    /// <paramref name="keys"/>.
+    /// <para>The text is read from the plan, <c>sys.dm_exec_sql_text(plan_handle)</c>, not the <c>sql_handle</c>. A plan
+    /// is compiled from one text, so a key's offsets always slice the text they were taken against. A module's
+    /// <c>sql_handle</c> is its database and object ids, so after an <c>ALTER</c> the same handle and offsets could
+    /// slice a different text. A plan that left the cache returns NULL, never another plan's text.</para>
+    /// <para>The slice is the candidate query's own (<see cref="QueryTextExpression"/>). The statement carries the
+    /// collector's marker comment, so the own-statement filter would drop it if it were ever cached. Handles are inlined
+    /// as host-rendered hex literals, as in <see cref="BuildPlanFetchQuery"/>.</para>
     /// </summary>
-    /// <exception cref="InvalidOperationException">The host does not defer the text, or <paramref name="keys"/> is empty or too long.</exception>
     public static CollectorQuery BuildTextFetchQuery(CollectorContext context, IReadOnlyList<PlanFetchKey> keys)
     {
         ArgumentNullException.ThrowIfNull(context);
@@ -1005,11 +949,10 @@ OPTION(RECOMPILE);";
     }
 
     /// <summary>
-    /// Reads <see cref="BuildTextFetchQuery"/>'s result into <c>ord</c> -> statement text, each through the caller's statement
-    /// filter session (#4348). A key whose plan left the cache maps to null.
-    ///
-    /// <para><paramref name="unjudged"/> receives the <c>ord</c> of each text the session's budget could not cover. Its result
-    /// is the filter's marker, so a caller must not cache it: the next cycle, with a fresh budget, can judge the text.</para>
+    /// Reads <see cref="BuildTextFetchQuery"/>'s result into <c>ord</c> -> statement text, each through the caller's
+    /// statement filter session (#4348). A key whose plan left the cache maps to null.
+    /// <para><paramref name="unjudged"/> receives the <c>ord</c> of each text the session's budget could not cover. Its
+    /// result is the filter's marker, which a caller must not cache because the next cycle can judge the text.</para>
     /// </summary>
     public static async ValueTask<Dictionary<int, string?>> ReadTextFetchAsync(
         DbDataReader reader, SensitiveStatements.Session scrub, CancellationToken cancellationToken,
@@ -1035,9 +978,9 @@ OPTION(RECOMPILE);";
     }
 
     /// <summary>
-    /// True when the main query carries the plan columns itself: the host captures plans and has not
-    /// deferred the fetch to <see cref="BuildPlanFetchQuery"/> (#5158). One definition for the query text
-    /// and the read, so the ordinals cannot disagree with the SELECT.
+    /// True when the main query carries the plan columns itself: the host captures plans and has not deferred the fetch
+    /// to <see cref="BuildPlanFetchQuery"/> (#5158). One definition for the query text and the read, so the ordinals
+    /// agree with the SELECT.
     /// </summary>
     private static bool InlinePlanCapture(CollectorContext context) =>
         context.CapturePlanXml && !context.DeferPlanXmlFetch;
@@ -1047,11 +990,9 @@ OPTION(RECOMPILE);";
     public override string TargetTable => "query_stats";
 
     /// <summary>
-    /// On-prem/RDS require SQL Server 2016 (v13) or newer; older boxes lack columns this query reads.
-    /// Azure SQL DB / Managed Instance report a low ProductMajorVersion yet fully support the DMV, so they
-    /// are never version-gated, and an unknown version (0) is assumed newest — matching the exact condition
-    /// Lite used in IsCollectorSupported. Gated here in the shared AppliesTo so Lite and Darling skip
-    /// identically on a pre-2016 target.
+    /// On-prem/RDS require SQL Server 2016 (v13) or newer, because older boxes lack columns this query reads. Azure SQL
+    /// DB and Managed Instance report a low ProductMajorVersion yet support the DMV, so they are never version-gated.
+    /// An unknown version (0) is assumed newest. Gated in the shared AppliesTo so Lite and Darling skip identically.
     /// </summary>
     public override bool AppliesTo(CollectorTargetInfo target) =>
         target.MeetsMinimumVersion(13, unknownIsNewest: true);
@@ -1060,10 +1001,9 @@ OPTION(RECOMPILE);";
     public override bool RunsPerDatabase(CollectorTargetInfo target) => target.IsAzureSqlDb;
 
     /// <summary>
-    /// #2673: bound the per-server wall-clock (execute + DRAIN) so this collector can't run minutes on a
-    /// monitored server (measured tail 168s on one prod box, avg 1.9s) — the 60s command timeout bounds only
-    /// execution, not the drain of a large dm_exec_query_stats result. Server-scoped on on-prem/RDS, per
-    /// database on Azure SQL DB; a cycle that blows the budget ships nothing and retries next cycle.
+    /// #2673: bounds the per-server wall-clock (execute and DRAIN). The 60s command timeout bounds only execution, not
+    /// the drain of a large dm_exec_query_stats result. Server-scoped on on-prem/RDS, per database on Azure SQL DB. A
+    /// cycle that blows the budget ships nothing and retries next cycle.
     /// </summary>
     public override TimeSpan? PerItemWallClockBudget => TimeSpan.FromSeconds(120);
 
@@ -1381,14 +1321,11 @@ OPTION(RECOMPILE);";
     }
 
     /// <summary>
-    /// #4394: resolves the worker (CPU) delta to write. The worker counter's own delta call can return
-    /// interval 0 (a first sighting, a plan reset, or a gap past the policy) in the SAME collection pass
-    /// where the exec-count or elapsed-time counters return a real, knowable delta. In that case CPU is
-    /// unknowable rather than zero, so this returns a NULL worker delta and takes the row's
-    /// sample_interval_seconds from whichever of exec/elapsed has a real interval (exec first, then
-    /// elapsed). Every other case passes the worker call's own delta and interval through unchanged —
-    /// in particular a worker delta of 0 over a REAL interval (a query that ran but burned no measurable
-    /// CPU) is a measured 0, not an unknowable one, and keeps its own interval.
+    /// #4394: resolves the worker (CPU) delta to write. The worker counter can return interval 0 (a first sighting, a
+    /// plan reset, or a gap past the policy) in the same pass where exec-count or elapsed-time return a knowable delta.
+    /// CPU is then unknowable, not zero, so this returns a NULL worker delta and takes <c>sample_interval_seconds</c>
+    /// from exec, then elapsed. Otherwise the worker call's delta and interval pass through, and a delta of 0 over a
+    /// real interval is a measured 0.
     /// </summary>
     internal static (long? WorkerDelta, int IntervalSeconds) ResolveWorkerDelta(
         long workerDelta,
@@ -1415,11 +1352,9 @@ OPTION(RECOMPILE);";
     }
 
     /// <summary>
-    /// #3392: this row is a backlog candidate when its plan measured over the cap and both cache handles are
-    /// present. The offsets handed back are the SAME ones <see cref="InlineTextApplyFragment"/> passes, so the
-    /// deferred fetch re-issues the identical statement-grain call rather than a plausible-looking variant of
-    /// it — a plan_handle with the wrong offsets is a different statement's plan, which is the exact
-    /// cross-contamination the delta key's own comment records.
+    /// #3392: this row is a backlog candidate when its plan measured over the cap and both cache handles are present.
+    /// The offsets are the ones <see cref="InlineTextApplyFragment"/> passes, so the deferred fetch re-issues the
+    /// identical statement-grain call: a plan_handle with other offsets is a different statement's plan.
     /// </summary>
     public override OversizedPlanObservation? DescribeOversizedPlan(Row row)
     {

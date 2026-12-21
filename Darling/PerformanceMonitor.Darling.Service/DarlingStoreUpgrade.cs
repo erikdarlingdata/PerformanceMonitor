@@ -1065,7 +1065,7 @@ internal sealed class DarlingStoreUpgrade
 
     /// <summary>
     /// The store's PostgreSQL major, read from the data directory's <c>PG_VERSION</c>. Readable without executing
-    /// anything: on DARLING01 the extracted 17 binaries could not launch (<c>STATUS_DLL_NOT_FOUND</c>) while the data
+    /// anything: in #1738 the extracted 17 binaries could not launch (<c>STATUS_DLL_NOT_FOUND</c>) while the data
     /// directory answered "18".
     /// </summary>
     internal static int? TryReadDataDirectoryMajor(string dataDirectory)
@@ -1314,7 +1314,7 @@ internal sealed class DarlingStoreUpgrade
 
     /// <summary>
     /// Whether an unidentifiable runtime must STOP the service. True only when the store's major is KNOWN and the runtime
-    /// cannot say its own: on DARLING01 the check logged "bundled runtime: unreadable, skipping" one second before the
+    /// cannot say its own: in #1738 the check logged "bundled runtime: unreadable, skipping" one second before the
     /// bootstrap died on STATUS_DLL_NOT_FOUND, so a runtime that cannot run must not be used. An unreadable data directory
     /// stops nothing, since there is no known requirement to violate. Pure so deleting the guard inline fails a test.
     /// </summary>
@@ -1503,7 +1503,7 @@ internal sealed class DarlingStoreUpgrade
 
         /* DIRECTION CHECK (#1738) — deliberately outside the no-stamp branch, because the stamp only says
            the zip CHANGED, never which way. A stamped host that later receives an older package downgrades
-           just as surely as an unstamped one did on DARLING01. */
+           just as surely as an unstamped one did in #1738. */
         if (IsDowngradeAgainstStore(dataDirectory, runtimeZipPath))
         {
             return new RuntimeAdvance(false, null, zipHash);

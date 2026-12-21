@@ -23,31 +23,22 @@ public enum BoundSide
 }
 
 /// <summary>
-/// The display-zone side of a chart or a picker (#4766): a time is held as a naive-UTC instant, and the zone the
-/// user reads it in (UTC, this desktop's zone, or the monitored server's zone) applies only when text is drawn
-/// or typed text is read back. Everything here is a pure function of the instant and a <see cref="TimeZoneInfo"/>
-/// the caller passes, so a chart axis, a hover, a picker and a test all agree, and none reads the machine's zone.
-///
-/// <para>A zone's wall clock is not a line. Where a daylight saving change puts the clock back, one wall time
-/// happens twice; where it puts the clock forward, a stretch of wall times never happens. Four rules follow, and
-/// each function below is one of them:</para>
+/// The display-zone side of a chart or picker (#4766): a time is a naive-UTC instant, and the user's zone applies only
+/// when text is drawn or typed text is read back. Every function is pure in the instant and the <see cref="TimeZoneInfo"/>
+/// the caller passes, and none reads the machine's zone. A DST change makes one wall time happen twice or never:
 /// <list type="bullet">
-///   <item><see cref="ToDisplay"/> renders any instant, in either odd hour, as its own wall clock.</item>
+///   <item><see cref="ToDisplay"/> renders any instant as its own wall clock.</item>
 ///   <item><see cref="AmbiguousOffsetSuffix"/> tells the two occurrences of a repeated wall time apart.</item>
 ///   <item><see cref="ToUtcBound"/> turns a typed wall time into the widest instant range it can mean.</item>
-///   <item><see cref="WallTicks"/> places axis ticks at whole wall times: none where the time never happened, one
-///   per occurrence where it happened twice.</item>
+///   <item><see cref="WallTicks"/> places ticks at whole wall times: none in a gap, one per occurrence in a repeat.</item>
 /// </list>
-///
-/// <para>Every DateTime in and out is naive, <see cref="DateTimeKind.Unspecified"/>, the frame the stores keep.</para>
+/// Every DateTime in and out is <see cref="DateTimeKind.Unspecified"/>, the frame the stores keep.
 /// </summary>
 public static class DisplayZone
 {
     /// <summary>
-    /// How far, in wall time, a tick search reaches past the visible instants. The wall clock of an instant inside
-    /// the window can sit outside the wall clocks of the window's two ends when a change falls between them (the
-    /// clock goes forward past the end's wall time and comes back), and no real zone shifts its clock by more than
-    /// this in one change.
+    /// How far, in wall time, a tick search reaches past the visible instants: a change inside the window can put an
+    /// instant's wall clock outside the wall clocks of the window's ends, and no real zone shifts by more than this.
     /// </summary>
     private static readonly TimeSpan WallSearchSlack = TimeSpan.FromHours(4);
 
@@ -59,18 +50,14 @@ public static class DisplayZone
 
     /// <summary>The wall-clock time of the instant <paramref name="naiveUtc"/> in <paramref name="zone"/>, Kind Unspecified.</summary>
     /// <remarks>
-    /// Exact in the repeated hour: 05:30Z and 06:30Z on a US Eastern autumn change day both read 01:30, and each
-    /// call answers for the instant it was given. A shift that runs past <see cref="DateTime.MinValue"/> or
-    /// <see cref="DateTime.MaxValue"/> is held at that end of the calendar rather than thrown.
+    /// A shift past <see cref="DateTime.MinValue"/> or <see cref="DateTime.MaxValue"/> is held at that end, not thrown.
     /// </remarks>
     public static DateTime ToDisplay(DateTime naiveUtc, TimeZoneInfo zone)
         => Shift(naiveUtc, OffsetAt(naiveUtc, zone));
 
     /// <summary>
-    /// The UTC offset of the instant <paramref name="naiveUtc"/> as "+hh:mm" or "-hh:mm" when its wall-clock time
-    /// happens twice in <paramref name="zone"/>, else <c>null</c>. Two rows that both read 01:30 differ only by this
-    /// suffix (-04:00 for the first, -05:00 for the second), so a hover or crosshair adds it exactly when the bare
-    /// time would be ambiguous.
+    /// The UTC offset of <paramref name="naiveUtc"/> as "+hh:mm" or "-hh:mm" when its wall-clock time happens twice in
+    /// <paramref name="zone"/>, else <c>null</c>. A hover adds it only when the bare time would be ambiguous.
     /// </summary>
     public static string? AmbiguousOffsetSuffix(DateTime naiveUtc, TimeZoneInfo zone)
     {
@@ -79,17 +66,15 @@ public static class DisplayZone
     }
 
     /// <summary>
-    /// The UTC offset of the instant <paramref name="naiveUtc"/> in <paramref name="zone"/> as "+hh:mm" or "-hh:mm",
-    /// for every instant, ambiguous or not ("+00:00" in UTC). A chart CSV export writes it in its own column, so each
-    /// row names its instant exactly while the time column stays a plain date and time.
+    /// The UTC offset of <paramref name="naiveUtc"/> in <paramref name="zone"/> as "+hh:mm" or "-hh:mm" for every instant
+    /// ("+00:00" in UTC). A chart CSV export writes it in its own column.
     /// </summary>
     public static string UtcOffsetText(DateTime naiveUtc, TimeZoneInfo zone)
         => FormatOffset(OffsetAt(naiveUtc, zone));
 
     /// <summary>
-    /// The instant <paramref name="naiveUtc"/> as text in <paramref name="zone"/>: <paramref name="format"/> applied
-    /// to <see cref="ToDisplay"/> with the invariant culture, then a space and <see cref="AmbiguousOffsetSuffix"/>
-    /// when the wall time is ambiguous. The one string a hover or crosshair prints.
+    /// <paramref name="format"/> applied to <see cref="ToDisplay"/> with the invariant culture, then a space and
+    /// <see cref="AmbiguousOffsetSuffix"/> when the wall time is ambiguous. The one string a hover or crosshair prints.
     /// </summary>
     public static string Format(DateTime naiveUtc, TimeZoneInfo zone, string format)
     {
@@ -99,16 +84,10 @@ public static class DisplayZone
     }
 
     /// <summary>
-    /// The instant a typed wall-clock bound means, as the widest range the value can name:
-    /// <list type="bullet">
-    ///   <item><see cref="BoundSide.From"/> is the earliest instant whose wall clock reads at or after the value.</item>
-    ///   <item><see cref="BoundSide.To"/> is the latest instant whose wall clock reads at or before it.</item>
-    /// </list>
-    /// A wall time that happens once is that one instant. In the repeated hour, From takes the first occurrence and
-    /// To the second, so a range typed as 01:00 to 01:45 on the autumn change day holds every instant labelled in
-    /// it. A wall time that never happened (02:30 on the spring change day) gives the change instant for both sides.
-    /// UTC is never ambiguous. Never throws for a value inside the calendar; a shift that runs past either end of
-    /// the calendar is held at that end rather than thrown.
+    /// The widest instant range a typed wall-clock bound can name. <see cref="BoundSide.From"/> is the earliest instant whose
+    /// wall clock reads at or after the value, <see cref="BoundSide.To"/> the latest at or before it. In a repeated hour From
+    /// takes the first occurrence and To the second. A skipped wall time gives the change instant for both sides. A shift
+    /// past either end of the calendar is held at that end, not thrown.
     /// </summary>
     /// <param name="wall">The typed wall-clock value.</param>
     /// <param name="zone">The zone the value was typed in.</param>
@@ -143,11 +122,9 @@ public static class DisplayZone
     }
 
     /// <summary>
-    /// The instant of a wall-clock time by the rule a stored server-local stamp uses (the same one
-    /// <c>ServerClock.ToUtc</c> applies): a repeated time takes the FIRST occurrence, and a time that never
-    /// happened moves forward by the gap (02:30 on the spring change day reads as 03:30). For a value that is
-    /// already a place on another day's clock, such as a comparison line drawn a day later, where there is no typed
-    /// range to widen.
+    /// The instant of a wall-clock time by the rule a stored server-local stamp uses (<c>ServerClock.ToUtc</c>): a repeated
+    /// time takes the FIRST occurrence and a skipped time moves forward by the gap. For a value already on another day's
+    /// clock, such as a comparison line drawn a day later, where there is no typed range to widen.
     /// </summary>
     public static DateTime ToUtcFirstOccurrence(DateTime wall, TimeZoneInfo zone)
     {
@@ -173,15 +150,10 @@ public static class DisplayZone
     }
 
     /// <summary>
-    /// The ticks of a time axis over the instants <paramref name="minUtc"/> to <paramref name="maxUtc"/> (both ends
-    /// inclusive), at every whole wall-clock multiple of <paramref name="step"/> in <paramref name="zone"/>, as
-    /// (instant, wall clock) pairs in instant order. "Whole multiple" counts from the start of the calendar, so a
-    /// step that divides a day (every step a chart picks) lands on the hour, the half hour, the quarter hour and
-    /// midnight, and a zone with a half-hour offset gets its whole LOCAL hours (India's 10:00 sits at 04:30Z).
-    ///
-    /// <para>A wall time that never happened gets no tick, so the spring gap has none between 01:30 and 03:00. A
-    /// wall time that happened twice gets one tick per occurrence, at two different instants, so the autumn axis
-    /// reads 01:00 01:30 01:00 01:30 and the four sit an hour apart in real time.</para>
+    /// The ticks of a time axis over <paramref name="minUtc"/> to <paramref name="maxUtc"/> (both inclusive), at every whole
+    /// wall-clock multiple of <paramref name="step"/> in <paramref name="zone"/>, as (instant, wall clock) pairs in instant
+    /// order. Multiples count from the start of the calendar, so a zone with a half-hour offset gets whole LOCAL hours
+    /// (India's 10:00 sits at 04:30Z). A skipped wall time gets no tick. A repeated one gets a tick per occurrence.
     /// </summary>
     /// <param name="minUtc">The first visible instant.</param>
     /// <param name="maxUtc">The last visible instant.</param>
@@ -251,9 +223,8 @@ public static class DisplayZone
     }
 
     /// <summary>
-    /// The instant a clock change skips a wall time over: the first instant on the far side of the gap. Found by
-    /// halving the day either side of the wall time until the offset flips, so it needs no reading of the zone's
-    /// adjustment rules and is exact to the tick.
+    /// The first instant on the far side of the gap a clock change skips. Found by halving the day either side of the
+    /// wall time until the offset flips, so it needs no reading of the zone's adjustment rules.
     /// </summary>
     private static DateTime SkippedChangeInstant(DateTime skippedWall, TimeZoneInfo zone)
     {

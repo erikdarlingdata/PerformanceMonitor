@@ -13,17 +13,15 @@ using System.Linq;
 namespace PerformanceMonitor.Common
 {
     /// <summary>
-    /// One (object, day) size sample feeding the FinOps object-growth heatmap. <see cref="ReservedMb"/>
-    /// is the absolute reserved footprint for that object on that day (already summed across its indexes
-    /// by the read layer), NOT a per-day delta — see #1138 plan §3A.
+    /// One (object, day) size sample feeding the FinOps object-growth heatmap. <see cref="ReservedMb"/> is the absolute reserved
+    /// footprint for that object on that day (summed across its indexes by the read layer), not a per-day delta (#1138).
     /// </summary>
     public readonly record struct FinOpsObjectDaySample(string ObjectKey, DateTime Day, double ReservedMb);
 
     /// <summary>
-    /// A long-form series pivoted into the dense matrix the heatmap renderer consumes. Row index 0 is the
-    /// BOTTOM row (matching the query-heatmap renderer's <c>FlipVertically = true</c>), so callers pass row
-    /// keys bottom-to-top. Columns are days, ascending left-to-right: the distinct sample days as <see cref="FinOpsHeatmapBuilder.BuildMatrix"/>
-    /// pivots them, or every calendar day between the first and the last after <see cref="FinOpsHeatmapBuilder.WithEveryCalendarDay"/>.
+    /// A long-form series pivoted into the dense matrix the heatmap renderer consumes. Row index 0 is the bottom row (the
+    /// query-heatmap renderer's <c>FlipVertically = true</c>), so callers pass row keys bottom-to-top. Columns are days,
+    /// ascending: the distinct sample days, or every calendar day after <see cref="FinOpsHeatmapBuilder.WithEveryCalendarDay"/>.
     /// </summary>
     public sealed class FinOpsHeatmapMatrix
     {
@@ -35,17 +33,14 @@ namespace PerformanceMonitor.Common
     }
 
     /// <summary>
-    /// Pure, app-agnostic shaping helpers for the FinOps heatmaps (#1138). Lives in Common (no ScottPlot /
-    /// WPF dependency) so Dashboard and Lite share ONE implementation of the top-N ranking, the long→matrix
-    /// pivot, and the per-column color-scale math — the parity-critical logic — and both test projects can
-    /// exercise it directly without a database.
+    /// Pure shaping helpers for the FinOps heatmaps (#1138), in Common so Dashboard and Lite share one top-N ranking, pivot and
+    /// color-scale implementation.
     /// </summary>
     public static class FinOpsHeatmapBuilder
     {
         /// <summary>
-        /// Ranks objects by growth descending (biggest grower first) and returns the top-N keys. Ties break
-        /// on the key (ordinal) so the result is deterministic. Used both to choose WHICH objects appear and
-        /// to order the companion grid; the heatmap reverses this for bottom-to-top row order.
+        /// Ranks objects by growth descending and returns the top-N keys. Ties break on the key (ordinal) for a deterministic result.
+        /// The heatmap reverses it for bottom-to-top row order.
         /// </summary>
         public static List<string> RankTopGrowers(IEnumerable<(string Key, double Growth)> growthByKey, int topN)
         {
@@ -61,12 +56,10 @@ namespace PerformanceMonitor.Common
         }
 
         /// <summary>
-        /// Pivots the long-form (object, day, reserved) samples into a dense [rows, cols] matrix. Rows follow
-        /// <paramref name="rowKeysBottomToTop"/> exactly (index 0 = bottom). Columns are the distinct days
-        /// present in <paramref name="samples"/>, ascending. Cells with no sample stay 0.0, which the renderer
-        /// maps to a blank (NaN) cell — the desired "object absent / truncated that day" rendering (#1138 M2).
-        /// Samples whose key is not in <paramref name="rowKeysBottomToTop"/> are ignored; duplicate
-        /// (key, day) pairs are summed defensively.
+        /// Pivots long-form (object, day, reserved) samples into a dense [rows, cols] matrix. Rows follow
+        /// <paramref name="rowKeysBottomToTop"/> (index 0 = bottom), columns are the distinct sample days ascending. A cell with no
+        /// sample stays 0.0, which the renderer maps to a blank (NaN) cell (#1138 M2). Samples with an unknown key are ignored and
+        /// duplicate (key, day) pairs are summed.
         /// </summary>
         public static FinOpsHeatmapMatrix BuildMatrix(
             IReadOnlyList<string> rowKeysBottomToTop,
@@ -110,9 +103,8 @@ namespace PerformanceMonitor.Common
         }
 
         /// <summary>
-        /// <paramref name="matrix"/> with a column for every calendar day from its first day to its last. A day the matrix has no
-        /// column for (no object had a sample that day: a collection gap) gets a blank one, so a day axis drawn from the result
-        /// reads as a calendar and the gap shows as empty columns. A matrix with no missing day is returned as it is.
+        /// <paramref name="matrix"/> with a column for every calendar day from its first day to its last. A day with no sample
+        /// (a collection gap) gets a blank column, so the day axis reads as a calendar.
         /// </summary>
         public static FinOpsHeatmapMatrix WithEveryCalendarDay(FinOpsHeatmapMatrix matrix)
         {
@@ -157,15 +149,12 @@ namespace PerformanceMonitor.Common
         }
 
         /// <summary>
-        /// Puts every cell of a heatmap matrix into one of <paramref name="bandCount"/> discrete bands, the discrete form of
-        /// the desktop's single colour scale. Each cell above 0 is placed by <c>log1p(value)</c>, normalised across the
-        /// WHOLE matrix from <c>log1p</c> of the smallest positive cell to <c>log1p</c> of the largest:
-        /// <c>floor(t * bandCount)</c>, clamped to <c>bandCount - 1</c>, so the smallest positive cell is band 0 and the
-        /// largest is the top band. A cell of 0, or with no sample, has no band (null). When every positive cell is
-        /// equal, or there is only one, there is no range to place them in, and they all take band 0 (the darkest colour, where
-        /// the desktop's scale paints position 0.0). A non-finite cell (NaN, +Infinity or -Infinity) has no band (null) and
-        /// is left out of the range. <paramref name="bandCount"/> below 1 throws <see cref="ArgumentOutOfRangeException"/>
-        /// and a null <paramref name="matrix"/> throws <see cref="ArgumentNullException"/>. The result has the matrix's shape.
+        /// Puts every cell of a heatmap matrix into one of <paramref name="bandCount"/> discrete bands, the discrete form of the
+        /// desktop's colour scale. A cell above 0 is placed by <c>floor(t * bandCount)</c> (clamped to <c>bandCount - 1</c>), where
+        /// <c>t</c> normalizes <c>log1p(value)</c> across the whole matrix from the smallest positive cell to the largest. When every
+        /// positive cell is equal there is no range and they all take band 0. A cell of 0, with no sample, or non-finite has no band
+        /// (null) and is left out of the range. <paramref name="bandCount"/> below 1 throws
+        /// <see cref="ArgumentOutOfRangeException"/> and a null <paramref name="matrix"/> throws <see cref="ArgumentNullException"/>.
         /// </summary>
         public static int?[,] MatrixLogBands(FinOpsHeatmapMatrix matrix, int bandCount)
         {
@@ -211,10 +200,9 @@ namespace PerformanceMonitor.Common
         }
 
         /// <summary>
-        /// Computes per-column color intensities (0..1) on a log1p scale, normalized to the column max. A
-        /// column whose max is 0 yields all-zero intensities (the max=0 divide-by-zero guard, #1138 §3B).
-        /// Negative values clamp to 0. This is the math behind the Locking grid's per-column cell shading;
-        /// each wait-type column is scaled independently so a quiet column never washes out under a loud one.
+        /// Per-column color intensities (0..1) on a log1p scale, normalized to the column max. A column whose max is 0 yields all
+        /// zeros (the divide-by-zero guard, #1138). Negative values clamp to 0. Each wait-type column scales independently so a quiet
+        /// column never washes out under a loud one.
         /// </summary>
         public static double[] ColumnLogIntensities(IReadOnlyList<long> values)
         {

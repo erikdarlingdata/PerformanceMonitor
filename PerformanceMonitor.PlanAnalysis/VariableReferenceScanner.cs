@@ -13,13 +13,10 @@ namespace PerformanceMonitor.PlanAnalysis;
 
 /// <summary>
 /// Finds the <c>@name</c> references in a statement's code, in order, repeats included. A reference is an
-/// <c>@</c> followed by one or more word characters: letters, decimal digits, non-spacing marks and connector
-/// punctuation, the set .NET's <c>\w</c> matches, so a name with a combining mark or a <c>‿</c> is one token. String literals (<c>'...'</c>, including an
-/// <c>N</c>-prefixed one, with <c>''</c> for a quote inside), <c>--</c> comments to the end of the line, nested
-/// <c>/* */</c> comments, <c>"quoted"</c> identifiers (<c>""</c> inside) and <c>[bracketed]</c> names (<c>]]</c>
-/// inside) are stepped over whole, since an <c>@</c> inside them is text, not a variable. A reference starts only
-/// at an <c>@</c> whose next character is a word character, so at a <c>@@</c> function the token found is the name
-/// after its second <c>@</c>; each caller keeps its own handling of that token.
+/// <c>@</c> followed by word characters (the set .NET's <c>\w</c> matches). String literals (<c>'...'</c>,
+/// <c>N'...'</c>, <c>''</c> inside), <c>--</c> comments, nested <c>/* */</c> comments, <c>"quoted"</c>
+/// identifiers and <c>[bracketed]</c> names are stepped over whole, since an <c>@</c> inside is text. At a
+/// <c>@@</c> function the token is the name after the second <c>@</c>, and each caller handles that.
 /// </summary>
 public static class VariableReferenceScanner
 {
