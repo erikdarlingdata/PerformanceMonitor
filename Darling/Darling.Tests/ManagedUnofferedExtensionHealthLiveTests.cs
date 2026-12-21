@@ -39,7 +39,7 @@ public sealed class ManagedUnofferedExtensionHealthLiveTests
             id, kind, isAwsRds);
 
         /* The rows an upgraded store still holds inside the seven-day window: the status recorded since #12298 and the one before it. */
-        foreach (var (status, hours) in new[] { ("EXTENSION_MISSING", 30), ("PERMISSIONS", 2), ("PERMISSIONS", 1) })
+        foreach (var (status, hours) in new[] { ("EXTENSION_MISSING", 3), ("PERMISSIONS", 2), ("PERMISSIONS", 1) })
         {
             await DarlingMcpTestData.ExecAsync(connection, ct,
                 "INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, error_message, rows_collected) VALUES ($1,$2,$3,$4,$5,0,$6,$7,0)",

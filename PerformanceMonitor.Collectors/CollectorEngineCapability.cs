@@ -1050,8 +1050,8 @@ public static class CollectorEngineCapability
     /// <summary>
     /// #8913: the collectors whose whole job is one optional extension that Amazon Aurora PostgreSQL does not offer. The extension is
     /// absent from <c>pg_available_extensions</c> there, so no setup step exists, and a precondition that sends the operator to a
-    /// parameter-group change and a reboot cannot work. The gate is on the server's stored extension census, not on the engine kind
-    /// alone, so an Aurora server that does offer the extension (available but not created) keeps the precondition wording.
+    /// parameter-group change and a reboot cannot work. #12551: the engine kind alone answers this first
+    /// (<see cref="ManagedPostgresExtensions"/>), so the stored extension census no longer changes what these two read.
     /// </summary>
     public static readonly IReadOnlySet<string> AuroraOptionalExtensionCollectors = new HashSet<string>(StringComparer.Ordinal)
     {
@@ -1103,9 +1103,11 @@ public static class CollectorEngineCapability
         }
 
         var engine = isRds && !MonitoredEngineKind.IsAurora(engineKind) ? "Amazon RDS for PostgreSQL" : MonitoredEngineKind.DescribeEngineKind(engineKind);
-        var list = MonitoredEngineKind.IsAzurePostgres(engineKind) ? "azure.extensions" : "pg_available_extensions";
+        var why = MonitoredEngineKind.IsAzurePostgres(engineKind)
+            ? "it is not in azure.extensions and CREATE EXTENSION answers that it is not available"
+            : "the extension is not in pg_available_extensions";
         return $"{serverName} runs {engine}. It does not offer the {string.Join(", ", ManagedPostgresExtensions.UnofferedBy(definition))} extension " +
-               $"(it is not in {list} and CREATE EXTENSION answers that it is not available), so this server does not collect {CapturePathOf(definition.Name)}, and never will. " +
+               $"({why}), so this server does not collect {CapturePathOf(definition.Name)}, and never will. " +
                $"There is no setup step that adds it, and no grant changes it. {PermanentGapEpilogue}" + CoveredInsteadSuffix(definition.Name);
     }
 
