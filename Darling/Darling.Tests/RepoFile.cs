@@ -7,7 +7,9 @@
  */
 
 using System;
+using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Runtime.CompilerServices;
 
 namespace Darling.Tests;
@@ -69,6 +71,19 @@ internal static class RepoFile
     /// time (a per-file scan, a per-file count) must not see the same text twice. A later split adds its type
     /// name here, and to the matching set in <c>Lite.Tests/SplitRepoFile.cs</c>.</summary>
     private static readonly string[] SplitTypes = ["DarlingCollectorRunner", "DarlingWebEndpoints", "DarlingWorker"];
+
+    /// <summary>A type whose <c>&lt;Type&gt;.cs</c> read joins only the named partials (#12489), not every
+    /// <c>&lt;Type&gt;.&lt;Area&gt;.cs</c> beside it. <c>DarlingCliCommands</c> already had verb-family partials
+    /// (<c>EditServer</c>, <c>SetLoginPassword</c>, and so on) that its pins deliberately read apart, and the split
+    /// of its one big file left these seven behind, so a pin of <c>DarlingCliCommands.cs</c> still reads the
+    /// members that file held and no others.</summary>
+    private static readonly Dictionary<string, string[]> SplitPartialsNamed = new(StringComparer.Ordinal)
+    {
+        ["DarlingCliCommands"] =
+        [
+            "Collectors", "HardenFiles", "Network", "ServerRegistry", "StoreMaintenance", "ValidateConfig", "ViewerExport",
+        ],
+    };
 
     /// <summary>The page modules split into one file per server-page tab (#7027): <c>pages/server-tabs.js</c> keeps the
     /// registry and the files in <c>pages/server-tabs/</c> hold the rest. A read of the main file comes back with
@@ -134,8 +149,17 @@ internal static class RepoFile
         var stem = Path.GetFileNameWithoutExtension(full);
 
         if (!full.EndsWith(".cs", StringComparison.Ordinal)
-            || stem.Contains('.', StringComparison.Ordinal)
-            || Array.IndexOf(SplitTypes, stem) < 0)
+            || stem.Contains('.', StringComparison.Ordinal))
+        {
+            return [];
+        }
+
+        if (SplitPartialsNamed.TryGetValue(stem, out var named))
+        {
+            return named.Select(area => Path.Combine(Path.GetDirectoryName(full)!, stem + "." + area + ".cs")).ToArray();
+        }
+
+        if (Array.IndexOf(SplitTypes, stem) < 0)
         {
             return [];
         }

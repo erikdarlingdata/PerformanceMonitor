@@ -119,7 +119,7 @@ public sealed class StragglerCommandTimeoutTests
     {
         var (file, _, expected, constant, assignment) = s_regimes[regime];
         var path = SourcePath(file);
-        var text = File.ReadAllText(path);
+        var text = RepoFile.ReadRepoFile(path);
         var code = CSharpSourceWalker.StripCommentsAndStrings(text);
         var offenders = new List<string>();
         var total = 0;
@@ -183,7 +183,7 @@ public sealed class StragglerCommandTimeoutTests
     {
         var (file, _, expected, _, _) = s_regimes[regime];
         var path = SourcePath(file);
-        var text = File.ReadAllText(path);
+        var text = RepoFile.ReadRepoFile(path);
         var code = CSharpSourceWalker.StripCommentsAndStrings(text);
         var offenders = new List<string>();
         var total = 0;
@@ -224,7 +224,7 @@ public sealed class StragglerCommandTimeoutTests
     public void EveryFilesCommands_AddressTheSideItsDeadlineWasDerivedFor(int regime)
     {
         var (file, hop, _, _, _) = s_regimes[regime];
-        var code = CSharpSourceWalker.StripCommentsAndStrings(File.ReadAllText(SourcePath(file)));
+        var code = CSharpSourceWalker.StripCommentsAndStrings(RepoFile.ReadRepoFile(SourcePath(file)));
         var hasStoreHandle = s_storeHandle.IsMatch(code);
 
         if (hop == Hop.Store)
@@ -293,7 +293,7 @@ public sealed class StragglerCommandTimeoutTests
     public void NoDeadlineInScope_IsBorrowedFromANeighbouringConstruction(int regime)
     {
         var (file, _, expected, _, assignment) = s_regimes[regime];
-        var code = CSharpSourceWalker.StripCommentsAndStrings(File.ReadAllText(SourcePath(file)));
+        var code = CSharpSourceWalker.StripCommentsAndStrings(RepoFile.ReadRepoFile(SourcePath(file)));
         var timed = 0;
 
         foreach (Match ctor in s_commandCtor.Matches(code))
@@ -452,7 +452,7 @@ public sealed class StragglerCommandTimeoutTests
     [Fact]
     public void TheCliBudgetAndItsCommandDeadlineAndItsMessage_CannotDisagree()
     {
-        var code = CSharpSourceWalker.StripCommentsAndStrings(File.ReadAllText(SourcePath("DarlingCliCommands.cs")));
+        var code = CSharpSourceWalker.StripCommentsAndStrings(RepoFile.ReadRepoFile(SourcePath("DarlingCliCommands.cs")));
         const string Constant = nameof(ServiceCommandDeadlines) + "." + nameof(ServiceCommandDeadlines.CliStoreReadSeconds);
 
         Assert.Contains($"CancelAfter(TimeSpan.FromSeconds({Constant}))", code, StringComparison.Ordinal);
@@ -462,7 +462,7 @@ public sealed class StragglerCommandTimeoutTests
             @"the store did not answer within \{" + Regex.Escape(Constant) + @"\} seconds",
             RegexOptions.CultureInvariant);
 
-        Assert.Matches(message, File.ReadAllText(SourcePath("DarlingCliCommands.cs")));
+        Assert.Matches(message, RepoFile.ReadRepoFile(SourcePath("DarlingCliCommands.cs")));
 
         Assert.True(
             ServiceCommandDeadlines.CliStoreReadSeconds < 30,
@@ -499,7 +499,7 @@ public sealed class StragglerCommandTimeoutTests
             $"the backstop {ServiceCommandDeadlines.CliBudgetBackstopSeconds}s is at or above Npgsql's "
             + "inherited default, so it stops being a backstop and becomes the absence of one");
 
-        var code = CSharpSourceWalker.StripCommentsAndStrings(File.ReadAllText(SourcePath("DarlingCliCommands.cs")));
+        var code = CSharpSourceWalker.StripCommentsAndStrings(RepoFile.ReadRepoFile(SourcePath("DarlingCliCommands.cs")));
 
         /* The backstop appears exactly where a budget encloses the command, and nowhere else. */
         Assert.Equal(1, CountOf(code, "ServiceCommandDeadlines.CliBudgetBackstopSeconds"));
@@ -537,7 +537,7 @@ public sealed class StragglerCommandTimeoutTests
     [Fact]
     public void TheRecompressVerb_ReportsAStoreFailureRatherThanThrowingOutOfTheProcess()
     {
-        var raw = File.ReadAllText(SourcePath("DarlingCliCommands.cs"));
+        var raw = RepoFile.ReadRepoFile(SourcePath("DarlingCliCommands.cs"));
         var code = CSharpSourceWalker.StripCommentsAndStrings(raw);
         var start = code.IndexOf("RecompressPlanDimAsync(", StringComparison.Ordinal);
         Assert.True(start >= 0, "RecompressPlanDimAsync has moved out from under this guard");
