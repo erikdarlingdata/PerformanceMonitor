@@ -17,15 +17,11 @@ using PerformanceMonitor.Notifications;
 namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
-/// Darling's settings adapter for the Phase-5 shared alert engine: implements BOTH the engine
-/// threshold surface (<see cref="IAlertEngineSettings"/>) and the delivery surface
-/// (<see cref="IAlertSettings"/>, consumed by the shared <c>EmailSendCore</c>/
-/// <c>WebhookAlertService</c>) over one <see cref="DarlingConfig"/> — the Darling twin of Lite's
-/// <c>AppAlertSettings</c>. Pass-through reads (the config object is held by reference, so a
-/// future config-reload feature is reflected immediately); the few clamps mirror the ones Lite
-/// applies at settings-load time (cooldowns 1–120, failed-job lookback 1–1440, low-disk % 0–100,
-/// low-disk GB ≥ 0). SMTP is "enabled" when host + from + to are all configured and a webhook
-/// channel when its URL is set — no speculative enable flags.
+/// Darling's settings adapter for the shared alert engine: implements both the engine threshold surface (<see cref="IAlertEngineSettings"/>) and the
+/// delivery surface (<see cref="IAlertSettings"/>, consumed by the shared <c>EmailSendCore</c> and <c>WebhookAlertService</c>) over one
+/// <see cref="DarlingConfig"/>, the twin of Lite's <c>AppAlertSettings</c>. Reads pass through (the config is held by reference, so a reload shows
+/// immediately), with the clamps Lite applies at load (cooldowns 1 to 120, failed-job lookback 1 to 1440, low-disk % 0 to 100, low-disk GB at least 0).
+/// SMTP is enabled when host, from and to are all configured, and a webhook channel when its URL is set.
 /// </summary>
 public sealed class DarlingAlertSettings : IAlertEngineSettings, IAlertSettings
 {
@@ -60,9 +56,8 @@ public sealed class DarlingAlertSettings : IAlertEngineSettings, IAlertSettings
     IAlertSettings IAlertSettings.SnapshotForDelivery() => new DarlingAlertSettings(this, Opened);
 
     /// <summary>
-    /// The webhook settings and routes with their sealed values opened (#5366). Opened on the first read and again only
-    /// when a stored value, a route or the password key's state changes, so a sealed value is not opened for every read.
-    /// A value that will not open turns its channel off and is reported once per change.
+    /// The webhook settings and routes with their sealed values opened (#5366). Opened on the first read and again only when a stored value, a route or
+    /// the password key's state changes. A value that will not open turns its channel off and is reported once per change.
     /// </summary>
     private OpenedWebhooks Opened
     {
@@ -171,11 +166,9 @@ public sealed class DarlingAlertSettings : IAlertEngineSettings, IAlertSettings
 
     public int CpuThresholdPercent => _config.Alerts.CpuThresholdPercent;
 
-    /// <summary>#3528: floored at the same named constant as its PostgreSQL twin below, for the identical
-    /// reason — a store row hand-edited to 0 makes the gate's <c>count &gt;= threshold</c> test true for a
-    /// count of zero and fires on a server with no blocking. The floor is also the
-    /// <c>update_alert_settings</c> lower write bound and the Settings window's save gate, so no value any
-    /// writer accepts is a value this clamp then rewrites.</summary>
+    /// <summary>#3528: floored at the same constant as its PostgreSQL twin, because a store row hand-edited to 0 makes the gate's
+    /// <c>count &gt;= threshold</c> true for zero and fires with no blocking. The floor is also the <c>update_alert_settings</c> lower write bound and the
+    /// Settings window's save gate, so no accepted value is rewritten by this clamp.</summary>
     public int BlockingCountThreshold => Math.Max(
         PostgresAlertEvaluator.CountThresholdFloor,
         _config.Alerts.BlockingCountThreshold);
@@ -265,56 +258,34 @@ public sealed class DarlingAlertSettings : IAlertEngineSettings, IAlertSettings
 
     /// <summary>#2136: the Store Job Over Cadence warning percent. Clamped [5, 100].
     ///
-    /// <para><b>The ceiling is structural.</b> At 100 the Warning tier merges into the fixed Critical tier,
-    /// so higher values would only disable the warning silently.</para>
+    /// <para>The ceiling is structural: at 100 the Warning tier merges into the fixed Critical tier, so higher values would silently disable the warning.</para>
     ///
-    /// <para><b>The floor is 5 because the distribution is bimodal, NOT because the worst job runs ~7% of
-    /// cadence</b> — #2136 said the latter and it is measurably wrong (#3060). Measured over
-    /// <c>collect.store_metrics</c>' <c>object_kind = 'background_job'</c> series on both production
-    /// 42-server stores: the store carrying the Query Store workload has p50 0.003%, p90 0.056%, p99 6.1%,
-    /// p99.9 69.6% and a MAXIMUM of 369.5% of cadence over 48,030 readings (2026-08-17 to 2026-09-06); its
-    /// sibling has p50 0.003%, p90 0.016%, p99 0.29% and a maximum of 62.6% over 64,646 readings
-    /// (2026-08-09 to 2026-09-06). So the worst is 53x the figure #2136 cited, and the tail is owned almost
-    /// entirely by the continuous-aggregate refresh family.</para>
-    ///
-    /// <para><b>Which changes the reasoning and not the number.</b> A floor exists to stop a setting that
-    /// fires on the healthy body of the distribution, and 5 is still ~90x the 90th percentile and three
-    /// orders of magnitude above the median — 1.1% of readings on the busier store reach it at all. Moving
-    /// it buys nothing in either direction: only 73 of those 48,030 readings sit in [5, 7), so raising the
-    /// floor to the old rationale's own number would change almost no outcome, and lowering it would admit
-    /// settings that fire on compression policies doing ordinary work. Left at 5 deliberately — an
-    /// operator-facing knob's bound is not something to move as a side effect of correcting the sentence
-    /// that justified it.</para></summary>
+    /// <para>The floor is 5 because the distribution is bimodal (#3060, correcting #2136's "worst job runs ~7% of cadence"). Over <c>collect.store_metrics</c>'
+    /// <c>object_kind = 'background_job'</c> series on both production 42-server stores, the Query Store workload store had p50 0.003%, p90 0.056%, p99 6.1%,
+    /// p99.9 69.6% and a maximum of 369.5% of cadence over 48,030 readings, and its sibling a maximum of 62.6% over 64,646. The tail belongs to the
+    /// continuous-aggregate refresh family. A floor must not fire on the healthy body, and 5 is ~90x the 90th percentile. Only 73 readings sit in [5, 7),
+    /// so moving it changes almost no outcome, and lowering it would admit settings that fire on ordinary compression work.</para></summary>
     public int StoreJobCadenceWarnPercent => Math.Clamp(_config.Alerts.StoreJobCadenceWarnPercent, 5, 100);
 
-    /// <summary>#3297 (V119): the Retention Held WARNING tier, clamped like its siblings so a hand-edited
-    /// store value cannot drive a nonsense threshold. Both bounds are named constants shared with the MCP
-    /// write bound, because a wider bound there would let <c>update_alert_settings</c> ACCEPT a value this
-    /// clamp then rewrites — the "setting did not stick" failure the write-bound parity pins exist for. The
-    /// floor's reasoning (it is the shipped default, so the knob raises and cannot lower) and the ceiling's
-    /// live on the constants.</summary>
+    /// <summary>#3297 (V119): the Retention Held WARNING tier, clamped like its siblings so a hand-edited store value cannot drive a nonsense threshold. Both
+    /// bounds are constants shared with the MCP write bound, so <c>update_alert_settings</c> cannot accept a value this clamp rewrites. The reasoning for each
+    /// bound lives on the constants.</summary>
     public double RetentionHoldWarnRatio => Math.Clamp(
         _config.Alerts.RetentionHoldWarnRatio,
         TimescaleSupport.RetentionHoldRatioFloor,
         TimescaleSupport.RetentionHoldRatioCeiling);
 
-    /// <summary>#3297 (V119): the Retention Held CRITICAL tier, clamped to the same bounds as its warning
-    /// sibling and INDEPENDENTLY of it. Not floored at the warning ratio: a critical tier below the warning
-    /// tier means every fire is Critical and the Warning tier is empty, which is a coherent reading of what
-    /// an operator who set it there asked for — where a <c>Math.Max</c> here would silently use a number
-    /// other than the one <c>get_alert_settings</c> reports back.</summary>
+    /// <summary>#3297 (V119): the Retention Held CRITICAL tier, clamped to the same bounds as its warning sibling and independently of it. It is not floored at
+    /// the warning ratio, since a critical tier below the warning tier is a coherent setting (every fire is Critical) and a <c>Math.Max</c> would use a
+    /// number other than the one <c>get_alert_settings</c> reports.</summary>
     public double RetentionHoldCriticalRatio => Math.Clamp(
         _config.Alerts.RetentionHoldCriticalRatio,
         TimescaleSupport.RetentionHoldRatioFloor,
         TimescaleSupport.RetentionHoldRatioCeiling);
 
-    /// <summary>#3444 (V122): the PostgreSQL Deadlocks alert's rolling-window count threshold, floored so a
-    /// store row hand-edited to 0 cannot make the gate's <c>count &gt;= threshold</c> test true for a count
-    /// of zero and fire on a server with no deadlocks. Its SQL Server twin
-    /// (<see cref="DeadlockCountThreshold"/>) floors at the same constant since #3528, so the two engines'
-    /// gates are now the one shape. The floor is also the <c>update_alert_settings</c> lower write bound,
-    /// so no value the write path accepts is a value this clamp then rewrites — the "setting did not stick"
-    /// failure the write-bound parity pins exist for.</summary>
+    /// <summary>#3444 (V122): the PostgreSQL Deadlocks alert's rolling-window count threshold, floored so a store row hand-edited to 0 cannot make
+    /// <c>count &gt;= threshold</c> true for zero and fire with no deadlocks. Its SQL Server twin (<see cref="DeadlockCountThreshold"/>) floors at the same
+    /// constant since #3528. The floor is also the <c>update_alert_settings</c> lower write bound, so no accepted value is rewritten by this clamp.</summary>
     public int PgDeadlockCountThreshold => Math.Max(
         PostgresAlertEvaluator.CountThresholdFloor,
         _config.Alerts.PgDeadlockCountThreshold);
@@ -325,15 +296,11 @@ public sealed class DarlingAlertSettings : IAlertEngineSettings, IAlertSettings
         PostgresAlertEvaluator.CountThresholdFloor,
         _config.Alerts.PgBlockingCountThreshold);
 
-    /// <summary>#3368 (V120): the deadlock health band's tiers as ONE value, because they are only ever read
-    /// together and a caller handed two doubles can drop one.
+    /// <summary>#3368 (V120): the deadlock health band's tiers as one value, because they are only read together.
     ///
-    /// <para>The clamp lives on <see cref="PerformanceMonitor.Common.DeadlockRateThresholds"/> rather than
-    /// here, unlike every neighbour on this class, and that is deliberate: the band is in
-    /// <c>PerformanceMonitor.Common</c> and both cards construct the value — so a clamp here would leave the
-    /// viewer's card reading raw store values while the service's read clamped ones. The MCP write bound
-    /// names the same two constants, so <c>update_alert_settings</c> cannot ACCEPT a value the clamp then
-    /// rewrites.</para></summary>
+    /// <para>The clamp lives on <see cref="PerformanceMonitor.Common.DeadlockRateThresholds"/> and not here, because the band is in
+    /// <c>PerformanceMonitor.Common</c> and both cards construct it, so a clamp here would leave the viewer's card reading raw store values. The MCP write
+    /// bound names the same two constants, so <c>update_alert_settings</c> cannot accept a value the clamp rewrites.</para></summary>
     public DeadlockRateThresholds DeadlockRateThresholds => new(
         _config.Alerts.DeadlockWarnPerHour,
         _config.Alerts.DeadlockCriticalPerHour);
@@ -345,11 +312,8 @@ public sealed class DarlingAlertSettings : IAlertEngineSettings, IAlertSettings
     public int PvsThresholdPercent => Math.Clamp(_config.Alerts.PvsThresholdPercent, 0, 100);
     public int PvsFloorGb => Math.Max(0, _config.Alerts.PvsFloorGb);
 
-    /* #2349: the file-growth gates. Clamped the same way the neighbours are -- a negative threshold would
-       make the comparison always true, which for a gate whose whole job is to be quiet until something moves
-       is the worst possible default. A ZERO is meaningful here rather than nonsense: it disables that one
-       gate, so an operator can run rise-only or level-only without a second switch. The rise is MB per HOUR
-       averaged over the lookback (#3539 A8c); the clamp does not care about the unit, the builder does. */
+    /* #2349: the file-growth gates. A negative threshold would make the comparison always true, so they are clamped. Zero is meaningful and disables that
+       one gate, so an operator can run rise-only or level-only. The rise is MB per hour averaged over the lookback (#3539 A8c), and the builder owns the unit. */
     public bool FileGrowthEnabled => _config.Alerts.FileGrowthEnabled;
     public int FileGrowthRiseMb => Math.Max(0, _config.Alerts.FileGrowthRiseMb);
     public int FileGrowthVolumePercent => Math.Clamp(_config.Alerts.FileGrowthVolumePercent, 0, 100);
@@ -367,10 +331,9 @@ public sealed class DarlingAlertSettings : IAlertEngineSettings, IAlertSettings
     public IReadOnlyList<string> ExcludedVolumes => _config.Alerts.ExcludedVolumes;
 
     /// <summary>
-    /// The GLOBAL deadlock/blocking delivery mode (#1141), read live through the by-reference config seam so a
-    /// store reload reflects immediately. The deliverer resolves a per-server override against this via the
-    /// shared <c>AlertDeliveryModeResolver</c>. Not on the shared IAlertSettings surface — it is Darling's
-    /// delivery concern, consumed by <see cref="DarlingAlertDeliverer"/> off the concrete type.
+    /// The global deadlock and blocking delivery mode (#1141), read live through the by-reference config. The deliverer resolves a per-server override against
+    /// it with the shared <c>AlertDeliveryModeResolver</c>. It is not on the shared IAlertSettings surface and is consumed by
+    /// <see cref="DarlingAlertDeliverer"/> off the concrete type.
     /// </summary>
     public AlertNotificationMode DeliveryMode => _config.Alerts.DeliveryMode;
 
@@ -379,10 +342,9 @@ public sealed class DarlingAlertSettings : IAlertEngineSettings, IAlertSettings
     public int PerEventMax => Math.Clamp(_config.Alerts.PerEventMax, 1, 100);
 
     /// <summary>
-    /// Whether the Server-Unreachable / Server-Restored connect-edge alerts are delivered (V20), read live
-    /// through the by-reference config seam. Not on the shared <see cref="IAlertEngineSettings"/> surface — the
-    /// connect edge is not a sweep condition; it is Darling's own service-health concern, consumed by
-    /// <see cref="DarlingSelfAlertEvaluator"/> off this concrete type (the DeliveryMode precedent). Default true.
+    /// Whether the Server-Unreachable and Server-Restored connect-edge alerts are delivered (V20), read live through the by-reference config. It is not on
+    /// <see cref="IAlertEngineSettings"/>, since the connect edge is not a sweep condition, and <see cref="DarlingSelfAlertEvaluator"/> consumes it off this
+    /// concrete type. Default true.
     /// </summary>
     public bool NotifyConnectionChanges => _config.Alerts.NotifyConnectionChanges;
 
