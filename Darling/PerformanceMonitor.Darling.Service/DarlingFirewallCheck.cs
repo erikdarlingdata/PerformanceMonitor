@@ -54,12 +54,8 @@ public enum FirewallRuleVerdict
 }
 
 /// <summary>
-/// Read-only Windows Firewall verification for the three optionally-exposed Darling surfaces (the bundled
-/// store, the MCP endpoint, the web dashboard). See the file header for why this replaced the old
-/// attempt-and-fail self-heal.
-/// <para>Windows-only in whole: every member is about Windows Firewall, and the pure builders compose
-/// <see cref="DarlingManagedPostgres"/>'s own Windows-only command builders. The test project targets
-/// <c>net10.0-windows</c>, so the pure members still pin directly.</para>
+/// Read-only Windows Firewall verification for the optionally exposed Darling surfaces (store, MCP, web dashboard).
+/// Windows-only. The test project targets <c>net10.0-windows</c>, so the pure members pin directly.
 /// </summary>
 [SupportedOSPlatform("windows")]
 internal static class DarlingFirewallCheck
@@ -71,10 +67,8 @@ internal static class DarlingFirewallCheck
     internal const string ProbeSentinel = "DarlingFirewallProbe=";
 
     /// <summary>
-    /// The shared DisplayName prefix every Darling firewall rule carries. Uninstall removes rules by
-    /// <c>"{prefix}*"</c> rather than reconstructing each port-specific name, so this constant is the seam —
-    /// <c>DarlingFirewallCheckTests</c> pins it against all three real rule-name builders AND against the
-    /// literal in uninstall-darling.ps1, so a rename cannot silently orphan rules on uninstall.
+    /// DisplayName prefix every Darling firewall rule carries. Uninstall removes by <c>"{prefix}*"</c>.
+    /// <c>DarlingFirewallCheckTests</c> pins it against the rule-name builders and uninstall-darling.ps1.
     /// </summary>
     internal const string RuleNamePrefix = "PerformanceMonitor Darling ";
 
@@ -83,17 +77,10 @@ internal static class DarlingFirewallCheck
     private const string PortSuffixSeparator = " (port ";
 
     /// <summary>
-    /// PURE: the DisplayName wildcard covering EVERY port of one surface — <c>"PerformanceMonitor Darling MCP
-    /// (port *)"</c> for any MCP rule. The port is part of the rule NAME, so changing a port does not update a
-    /// rule, it makes a DIFFERENT one and strands the old: an inbound allow rule left open on a port the
-    /// service no longer listens on. Reconciling by exact name alone could never clean that up, so the
-    /// elevated verb sweeps this wildcard per surface before ensuring the desired rule.
-    /// <para>An unrecognized name (no port suffix) returns UNCHANGED rather than gaining a wildcard. That is
-    /// the safety property, not a formality: a wildcard derived from a malformed name could match — and
-    /// therefore delete — rules this product does not own. The consequence is worth stating exactly, because it
-    /// is stronger than "safe" and provable from these two lines: on that path the caller's sweep degrades to
-    /// the exact-name removal it already performed, so this change is <b>strictly additive in blast radius</b> —
-    /// it can only ever widen a delete to OTHER PORTS OF THE SAME SURFACE, never to anything else.</para>
+    /// PURE: the DisplayName wildcard covering every port of one surface, e.g. <c>"PerformanceMonitor Darling MCP (port *)"</c>.
+    /// The port is part of the rule name, so a port change makes a new rule and strands the old one open.
+    /// <para>An unrecognized name (no port suffix) returns unchanged: a wildcard from a malformed name could delete rules
+    /// this product does not own.</para>
     /// </summary>
     internal static string SurfaceRuleWildcard(string ruleName)
     {
@@ -102,36 +89,23 @@ internal static class DarlingFirewallCheck
     }
 
     /// <summary>
-    /// PURE probe command: count the rules with this DisplayName and print the count behind
-    /// <see cref="ProbeSentinel"/>. Deliberately shaped to ALWAYS exit 0 and never throw:
+    /// PURE probe command: count the rules with this DisplayName and print the count behind <see cref="ProbeSentinel"/>.
+    /// Always exits 0:
     /// <list type="bullet">
-    /// <item>An exact DisplayName that matches nothing is an <c>ObjectNotFound</c> ERROR from
-    /// Get-NetFirewallRule, not an empty result — "absent" is a normal, expected answer here, so it must not
-    /// look like a failure. <c>-ErrorAction SilentlyContinue</c> suppresses the text.</item>
-    /// <item>...but a suppressed error still leaves powershell.exe exiting 1 (the same trap
-    /// <see cref="DarlingManagedPostgres.BuildFirewallDisableCommand"/> documents), so the explicit
-    /// <c>exit 0</c> is load-bearing: without it every absent rule would read as a failed probe.</item>
-    /// <item>The result is wrapped in <c>@(...)</c> because one DisplayName can match SEVERAL rules (Windows
-    /// stores one per profile) and a single match would otherwise have no <c>.Count</c>.</item>
+    /// <item>No match is an <c>ObjectNotFound</c> error from Get-NetFirewallRule, and a suppressed error still leaves
+    /// powershell.exe exiting 1 (see <see cref="DarlingManagedPostgres.BuildFirewallDisableCommand"/>), so <c>exit 0</c> is load-bearing.</item>
+    /// <item><c>@(...)</c> because one DisplayName can match several rules (one per profile) and a single match has no <c>.Count</c>.</item>
     /// </list>
-    /// The name goes through the same single-quoted-literal escaping as the write builders.
-    /// <para>Takes either ONE rule's exact DisplayName — what <see cref="CheckAsync"/> asks, because the service
-    /// verifies the specific rule its own config wants — or a <see cref="SurfaceRuleWildcard"/>, which is what
-    /// <c>--configure-firewall</c>'s not-elevated branch asks (#2445): there the question is whether the sweep
-    /// it is about to hand over would remove anything, so the probe has to cover exactly what the sweep would
-    /// delete. Single quoting is literal to the SHELL and not to the cmdlet, so a <c>*</c> reaches
-    /// <c>-DisplayName</c> as the wildcard it is — the same way it does for the sweep's
-    /// <c>Remove-NetFirewallRule -DisplayName</c>, which is where that behaviour is already load-bearing.</para>
+    /// <para>Takes one rule's exact DisplayName (<see cref="CheckAsync"/>) or a <see cref="SurfaceRuleWildcard"/>
+    /// (<c>--configure-firewall</c> not-elevated branch, #2445). A <c>*</c> in single quotes still reaches <c>-DisplayName</c> as a wildcard.</para>
     /// </summary>
     internal static string BuildProbeCommand(string ruleName) =>
         $"$c = @(Get-NetFirewallRule -DisplayName {DarlingManagedPostgres.SingleQuotedPowerShell(ruleName)} " +
         $"-ErrorAction SilentlyContinue).Count; Write-Output ('{ProbeSentinel}' + $c); exit 0";
 
     /// <summary>
-    /// PURE parse of <see cref="BuildProbeCommand"/> output: true/false when the sentinel carried a count,
-    /// null when it is absent or unparseable (PowerShell missing, the command died, a truncated pipe). A null
-    /// is <see cref="FirewallRuleVerdict.ProbeFailed"/>, never a silent "absent" — guessing "absent" would
-    /// manufacture a bogus WARN, and guessing "present" would hide a real one.
+    /// PURE parse of <see cref="BuildProbeCommand"/> output: true/false from the count, null when the sentinel is absent
+    /// or unparseable. Null is <see cref="FirewallRuleVerdict.ProbeFailed"/>, never a guessed "absent" or "present".
     /// </summary>
     internal static bool? TryParseProbeOutput(string? output)
     {
@@ -167,10 +141,8 @@ internal static class DarlingFirewallCheck
             : (present.Value ? FirewallRuleVerdict.LoopbackStaleRule : FirewallRuleVerdict.LoopbackNoRule);
 
     /// <summary>
-    /// PURE: the elevated command that fixes this verdict, or null when there is nothing to fix. This is what
-    /// makes the WARN actionable — the operator gets the exact rule to run, not a description of one. Built by
-    /// the SAME builders the elevated <c>--configure-firewall</c> verb runs, so the printed command and the
-    /// applied command can never drift.
+    /// PURE: the elevated command that fixes this verdict, or null. Uses the same builders as the elevated
+    /// <c>--configure-firewall</c> verb, so the printed and applied commands cannot drift.
     /// </summary>
     internal static string? BuildRemedyCommand(FirewallRuleVerdict verdict, string ruleName, int port, string? cidr) =>
         verdict switch
@@ -183,19 +155,16 @@ internal static class DarlingFirewallCheck
         };
 
     /// <summary>
-    /// PURE dedup gate: report only when the (rule, verdict) pair CHANGES. The MCP and web hosts run under a
-    /// supervisor that re-attempts a failed start with backoff, so a check wired where the old reconcile sat
-    /// would otherwise repeat its WARN on every attempt — the retry spam #1771 explicitly rules out. A steady
-    /// state is stated once; a real transition (rule created by an admin, exposure turned off) reports again.
+    /// PURE dedup gate: report only when the (rule, verdict) pair changes. The hosts retry a failed start with backoff,
+    /// which would otherwise repeat the WARN each attempt (#1771).
     /// </summary>
     internal static bool ShouldReport(string? lastRuleName, FirewallRuleVerdict? lastVerdict, string ruleName, FirewallRuleVerdict verdict) =>
         lastVerdict != verdict || !string.Equals(lastRuleName, ruleName, StringComparison.Ordinal);
 
     /// <summary>
-    /// Runs the read-only probe and reports the verdict once per state change (see <see cref="ShouldReport"/>).
-    /// NEVER writes a rule and NEVER throws except on cancellation — a monitoring service must not fail to
-    /// start because it could not read the firewall. Callers pass their own last-reported state and store the
-    /// returned value back.
+    /// Runs the read-only probe and reports the verdict once per state change (<see cref="ShouldReport"/>).
+    /// Never writes a rule and never throws except on cancellation, so the service still starts if the firewall is unreadable.
+    /// Callers pass their last-reported state and store the returned value back.
     /// </summary>
     internal static async Task<(string RuleName, FirewallRuleVerdict Verdict)> CheckAsync(
         string ruleName,
