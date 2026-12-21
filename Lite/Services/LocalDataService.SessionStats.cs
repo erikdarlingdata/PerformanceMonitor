@@ -26,12 +26,9 @@ public partial class LocalDataService
        never collide. collection_time is UTC (GetTimeRange). */
 
     /// <summary>
-    /// The Session Stats trend: every server-wide session-summary snapshot in the window, bucketed to
-    /// <see cref="TrendBudget.Chart"/>'s point budget (#4234), so the chart plots the seven status counts
-    /// over time and the summary strip reads the latest bucket's attribution columns. A bucket holding
-    /// exactly one physical collection is stamped at that collection's own raw time rather than the
-    /// bucket grid when EVERY bucket this call returned is such a singleton (ruling item 3). 2,016 rows
-    /// over 7 days at the collector's 5-minute cadence, with no cap, is the issue's own measured number.
+    /// The Session Stats trend: every server-wide session-summary snapshot in the window, bucketed to <see cref="TrendBudget.Chart"/>'s point
+    /// budget (#4234), so the chart plots the seven status counts and the summary strip reads the latest bucket's attribution columns.
+    /// When every bucket holds exactly one collection, each is stamped at that collection's raw time rather than the bucket grid.
     /// </summary>
     public async Task<List<SessionStatsPoint>> GetSessionStatsAsync(int serverId, int hoursBack = 24, DateTime? fromDate = null, DateTime? toDate = null)
     {
@@ -110,13 +107,10 @@ public partial class LocalDataService
     }
 
     /// <summary>
-    /// The bucketed session-stats trend statement text (#4234), pulled out of
-    /// <see cref="GetSessionStatsAsync"/> so its shape is checkable without a live DuckDB. $1 server_id,
-    /// $2/$3 the UTC window (also the GREATEST clamp so the first bucket never renders earlier than the
-    /// window), $4 the bucket width in minutes. The eight status/count columns are gauges, averaged per
-    /// bucket; the four attribution columns cannot be averaged, so <c>latest</c> carries forward the LAST
-    /// physical collection's own values inside each bucket (DuckDB's <c>QUALIFY ROW_NUMBER()</c>, newest
-    /// first) instead of any blended or dropped answer.
+    /// The bucketed session-stats trend statement text (#4234), separate from <see cref="GetSessionStatsAsync"/> so its shape is checkable
+    /// without a live DuckDB. $1 server_id, $2/$3 the UTC window (also the GREATEST clamp so the first bucket never renders before the window),
+    /// $4 the bucket width in minutes. The status/count columns are gauges averaged per bucket. The four attribution columns cannot be averaged,
+    /// so <c>latest</c> carries the last collection's values in each bucket (<c>QUALIFY ROW_NUMBER()</c>, newest first).
     /// </summary>
     internal static string SessionStatsTrendSql => $@"
 WITH raw AS

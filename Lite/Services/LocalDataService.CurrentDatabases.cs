@@ -34,12 +34,11 @@ public partial class LocalDataService
         => sharedSql.Replace("database_states WHERE", "v_database_states WHERE", StringComparison.Ordinal);
 
     /// <summary>
-    /// #5633 item 4: the databases the server's newest <c>database_states</c> snapshot names, on the same SQL text as the
-    /// Query Store backfill's gone-database check (<see cref="QueryStoreBackfillState.NewestSnapshotSql"/>), read from
-    /// <c>v_database_states</c> (hot plus archive). Null when that is unknown (no snapshot, as on an Azure SQL Database or a
-    /// store that never collected it; one older than <see cref="CurrentDatabasesHorizon"/>; no database names; a failed
-    /// read), and every caller then filters nothing. <paramref name="asOfUtc"/> (#5633 review M2) is a historical read's anchor: the
-    /// newest snapshot at or before it, with the horizon measured from it, so a database dropped after the window still counts for it.
+    /// #5633 item 4: the databases the server's newest <c>database_states</c> snapshot names, read from <c>v_database_states</c> (hot plus
+    /// archive) on the same SQL text as the Query Store backfill's gone-database check (<see cref="QueryStoreBackfillState.NewestSnapshotSql"/>).
+    /// Null when unknown (no snapshot, as on an Azure SQL Database or a store that never collected it, one older than
+    /// <see cref="CurrentDatabasesHorizon"/>, no names, a failed read), and every caller then filters nothing.
+    /// <paramref name="asOfUtc"/> anchors a historical read at the newest snapshot at or before it, so a database dropped after the window still counts.
     /// </summary>
     public async Task<IReadOnlyList<string>?> GetCurrentDatabasesAsync(int serverId, DateTime? nowUtc = null, DateTime? asOfUtc = null)
     {
@@ -86,12 +85,10 @@ public partial class LocalDataService
     public sealed record IndexAnalysisDatabaseList(IReadOnlyList<string> Names, DateTime? AsOfUtc);
 
     /// <summary>
-    /// The databases the Index Analysis picker offers for a server: its current ones (<see cref="GetCurrentDatabasesAsync"/>) when the
-    /// store holds a recent <c>database_states</c> snapshot, else the databases named in its newest <c>database_size_stats</c>
-    /// snapshot when that is no older than <see cref="IndexAnalysisFallbackMaxAge"/>, with the snapshot's time so the picker can
-    /// say how old its list is: a store with no recent state snapshot (collection paused, or that collector off) still lists the
-    /// databases it last knew, and a database dropped since may be among them. Empty when the store knows none recent enough; the
-    /// picker is then a free text box. The fallback reads the snapshot's distinct names, not its file rows.
+    /// The databases the Index Analysis picker offers: the current ones (<see cref="GetCurrentDatabasesAsync"/>) when the store holds a recent
+    /// <c>database_states</c> snapshot, else the names in the newest <c>database_size_stats</c> snapshot no older than
+    /// <see cref="IndexAnalysisFallbackMaxAge"/>, with its time so the picker can say how old the list is (a dropped database may be among them).
+    /// Empty when nothing recent enough exists, and the picker is then a free text box.
     /// </summary>
     public async Task<IndexAnalysisDatabaseList> GetIndexAnalysisDatabaseListAsync(int serverId, DateTime? nowUtc = null)
     {
@@ -140,9 +137,8 @@ AND   database_name <> ''";
 
     /// <summary>
     /// #6651 (#5633 item 4): the databases a desktop grid's all-databases ranking over [<paramref name="startUtc"/>, <paramref name="endUtc"/>]
-    /// leaves out, the way get_top_procedures_by_cpu does: the ones the server DROPPED. Null when a database is chosen (a named database is
-    /// read as asked), when nothing was dropped, or when the set is unknown (no recent snapshot). A window that ended in the past is
-    /// anchored at its end, as the MCP tool's as_of read is, so a database dropped since still ranks for a window it existed in.
+    /// leaves out, as get_top_procedures_by_cpu does: the ones the server DROPPED. Null when a database is chosen, the server dropped none, or the
+    /// set is unknown (no recent snapshot). A window that ended in the past is anchored at its end, as the MCP tool's as_of read is.
     /// </summary>
     public async Task<IReadOnlyList<string>?> GetDatabasesLeftOutOfRankingAsync(
         int serverId, IReadOnlyList<string>? chosenDatabases, DateTime startUtc, DateTime endUtc, DateTime? nowUtc = null)
@@ -196,11 +192,10 @@ AND   database_name <> ''";
     }
 
     /// <summary>
-    /// #5633 review: the databases the server DROPPED, the twin of Darling's <c>CurrentDatabaseScope.ReadDroppedAsync</c>: names an earlier
-    /// <c>database_states</c> snapshot lists that the newest does not, so a ranking can leave them out while a database no snapshot ever
-    /// lists (created after the newest snapshot) is still read. One grouped read of <c>v_database_states</c>. Null is unknown (no
-    /// snapshot, the newest older than the horizon, a failed read); an empty list is "nothing dropped". <paramref name="asOfUtc"/>
-    /// anchors a historical read.
+    /// #5633: the databases the server DROPPED, twin of Darling's <c>CurrentDatabaseScope.ReadDroppedAsync</c>: names an earlier
+    /// <c>database_states</c> snapshot lists that the newest does not, so a ranking leaves them out while a database no snapshot lists
+    /// (created after the newest) is still read. Null is unknown (no snapshot, newest older than the horizon, a failed read), an empty list is
+    /// "nothing dropped". <paramref name="asOfUtc"/> anchors a historical read.
     /// </summary>
     public async Task<IReadOnlyList<string>?> GetDroppedDatabasesAsync(int serverId, DateTime? nowUtc = null, DateTime? asOfUtc = null, DateTime? windowStartUtc = null)
     {

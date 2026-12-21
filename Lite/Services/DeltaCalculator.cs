@@ -16,11 +16,9 @@ using PerformanceMonitorLite.Database;
 namespace PerformanceMonitorLite.Services;
 
 /// <summary>
-/// Lite's delta calculator: the shared <see cref="CollectorDeltaCalculator"/> core (baseline /
-/// counter-reset / gap-policy semantics live there, identical across SKUs) plus the DuckDB
-/// seeding that lets the first collection after an app restart produce accurate deltas instead
-/// of returning 0 for everything — for EVERY delta family Lite monitors, keys and pass window both
-/// (#3540 A4), so the restart contract in <see cref="CollectorDeltaCalculator"/>'s remarks holds here.
+/// Lite's delta calculator: the shared <see cref="CollectorDeltaCalculator"/> core (baseline, counter-reset and
+/// gap-policy semantics, identical across SKUs) plus DuckDB seeding, so the first collection after a restart yields
+/// real deltas for every delta family, keys and pass window both (#3540).
 /// </summary>
 public class DeltaCalculator : CollectorDeltaCalculator
 {
@@ -200,14 +198,9 @@ ORDER BY server_id, sql_handle, statement_start_offset, statement_end_offset, pl
     }
 
     /// <summary>
-    /// Seeds the delta cache from DuckDB so that the first collection after restart
-    /// can produce accurate deltas instead of returning 0 for everything.
-    ///
-    /// <para>Each family seeds under its own guard. Before #3540 one connection-level try wrapped four
-    /// reads in series, so the first family to throw cost every later family its continuity, silently;
-    /// at nine reads that posture is worse, and a family whose table is missing or slow is exactly the
-    /// case where the other eight still have their rows to give. A family that fails logs a warning
-    /// naming itself and the seed moves on.</para>
+    /// Seeds the delta cache from DuckDB so the first collection after a restart yields real deltas.
+    /// <para>Each family seeds under its own guard (#3540), so one family whose table is missing or slow does not cost
+    /// the others their continuity. A failing family logs a warning naming itself and the seed moves on.</para>
     /// </summary>
     public async Task SeedFromDatabaseAsync(DuckDbInitializer duckDb)
     {

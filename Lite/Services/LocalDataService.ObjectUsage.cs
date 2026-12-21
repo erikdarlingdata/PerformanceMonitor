@@ -17,28 +17,23 @@ using PerformanceMonitorLite.Database;
 namespace PerformanceMonitorLite.Services;
 
 /// <summary>
-/// The reads behind Lite's <c>get_object_usage</c> (#8784): one database's index and object stats snapshots over the window (the shared
-/// <see cref="ObjectUsageWindowRead"/> statement and mapper), fed to the shared <see cref="ObjectUsageWindow"/>, and its module executions summed from the stored Query Store rows. Lite keeps every collector for its one
-/// retention horizon, so it needs no summary table: both reads go through the <c>v_</c> views, which union the hot tables with the parquet
-/// archive. The window read answers from the persisted per-snapshot chain where it can (#9596, <see cref="GetObjectUsageWindowAsync"/>) and
-/// folds every snapshot where it cannot.
+/// The reads behind Lite's <c>get_object_usage</c> (#8784): one database's index and object stats snapshots over the window
+/// (<see cref="ObjectUsageWindowRead"/>, fed to <see cref="ObjectUsageWindow"/>), and its module executions summed from the stored
+/// Query Store rows. Both go through the <c>v_</c> views, which union the hot tables with the parquet archive. The window read
+/// answers from the persisted per-snapshot chain where it can (#9596, <see cref="GetObjectUsageWindowAsync"/>), else folds every snapshot.
 /// </summary>
 public partial class LocalDataService
 {
     /// <summary>
-    /// The window's module executions for one database. Query Store rows are cumulative per interval and the collector re-reads the open
-    /// interval every cycle, so only the newest snapshot of each interval is kept before summing (the #1841 dedup, with the #1907
-    /// execution_count tie-break every Query Store dedup carries). The window is on the interval start, with the collection_time floor as the
-    /// archive-pruning bound the other Query Store reads use. $1 server_id, $2 database_name, $3 the window start (naive UTC).
-    ///
-    /// <para>The newest snapshot of each interval is a hash aggregate, not a window function (#11909), the same shape as
-    /// <see cref="ObjectUsageStatementsSql"/>. <c>deduped</c> groups on the seven columns the window partitioned on (a GROUP BY puts NULLs
-    /// in one group, as PARTITION BY does) and takes the newest row's values with one <c>arg_max</c> of a struct, so the count, the last
-    /// execution time and the module name all come from the same row. The order is the window's: collection_time, then execution_count, with
-    /// a NULL count lowest (it was NULLS LAST under DESC), kept by the COALESCE in the key only. The window took module_name from the newest
-    /// row (rn = 1), so the aggregate takes it from the same row and the rows are equal whether or not the module name varies inside a
-    /// partition. The module filters stay on the outer query, after the pick: a NULL or Adhoc newest row drops its interval, as it did.
-    /// The window sort was 2.35 s of the read's CPU on the 85-day window.</para>
+    /// The window's module executions for one database. Query Store rows are cumulative per interval and the collector re-reads the
+    /// open interval every cycle, so only the newest snapshot of each interval is kept before summing (#1841, with the #1907
+    /// execution_count tie-break). The window is on the interval start, with the collection_time floor as the archive-pruning bound.
+    /// $1 server_id, $2 database_name, $3 the window start (naive UTC).
+    /// <para>The newest snapshot is a hash aggregate, not a window function (#11909), as in <see cref="ObjectUsageStatementsSql"/>:
+    /// <c>deduped</c> groups on seven columns (NULLs share a group, as PARTITION BY does) and takes the newest row's values with one
+    /// <c>arg_max</c> of a struct, so count, last execution time and module name come from the same row. Order is collection_time,
+    /// then execution_count, with a NULL count lowest (COALESCE in the key only). The module filters stay on the outer query, after
+    /// the pick: a NULL or Adhoc newest row drops its interval.</para>
     /// </summary>
     internal const string ObjectUsageExecutionsSql = @"
 WITH deduped AS
@@ -74,10 +69,9 @@ GROUP BY
     struct_extract(newest, 'module_name')";
 
     /// <summary>
-    /// The span of the database's stored Query Store data in the window, whether or not any module ran: a database whose modules never ran has
-    /// no module rows, and the reply still has to say which days were looked at. The third column is how many days of the window hold any
-    /// Query Store row for the database, which shows a hole the oldest and newest alone would hide. $1 server_id, $2 database_name, $3 the
-    /// window start.
+    /// The span of the database's stored Query Store data in the window, whether or not any module ran, so the reply can say which
+    /// days were looked at. The third column counts days of the window holding any Query Store row, which shows a hole. $1 server_id,
+    /// $2 database_name, $3 the window start.
     /// </summary>
     internal const string ObjectUsageExecutionSpanSql = @"
 SELECT
@@ -91,9 +85,9 @@ AND   COALESCE(interval_start_time_utc, collection_time) >= $3
 AND   collection_time >= $3 - INTERVAL '1 day'";
 
     /// <summary>
-    /// The database's Query Store capture mode in the window, from the stored health snapshots (v64's <c>query_capture_mode</c>): the newest
-    /// one that is not <c>ALL</c> where there is one, otherwise the newest, the same rule as Darling's read. No row when none was stored.
-    /// $1 server_id, $2 database_name, $3 the window start.
+    /// The database's Query Store capture mode in the window, from the stored health snapshots (v64's <c>query_capture_mode</c>): the
+    /// newest one that is not <c>ALL</c> if any, else the newest, as Darling's read does. $1 server_id, $2 database_name, $3 the
+    /// window start.
     /// </summary>
     internal const string ObjectUsageCaptureModeSql = @"
 SELECT query_capture_mode
@@ -108,26 +102,18 @@ ORDER BY
 LIMIT 1";
 
     /// <summary>
-    /// The window's statements for the view usage read (#8784 part 2): each Query Store statement's executions summed over the window (the
-    /// same newest-snapshot-per-interval dedup as <see cref="ObjectUsageExecutionsSql"/>) with its text. The database's own statements, and
-    /// those of any other database on the server whose text mentions the database's name, since a view can be read from another database by
-    /// a three-part name. $1 server_id, $2 database_name, $3 the window start (naive UTC). The mention test is a literal, case-insensitive
-    /// match (#11909): it avoids lowering a copy of every text, measured equal at 3 KB texts and 28% faster at 6 KB on a 2.6M-row
-    /// seeded store, with identical rows.
-    ///
-    /// <para>The same text repeats in every snapshot of every interval, so testing the name against each snapshot's text paid the test, and
-    /// carried the text through the dedup window, for every snapshot (#11909). <c>texts</c> reads each statement's distinct texts once
-    /// (grouped on the statement key and the text's hash, so the engine hashes the text and does not search it), <c>wanted</c> tests the name
-    /// against each distinct text, and the snapshots are then read without their text, joined to the statements wanted. A statement is wanted
-    /// when any of its texts mentions the name, and all its snapshots in the window count, so a statement whose text is missing from some
-    /// snapshots (a NULL, or a row whose branch holds no text) is no longer cut to the snapshots that carry it. The text is joined back after
-    /// the group, once per statement.</para>
-    ///
-    /// <para>The newest snapshot of each interval is a hash aggregate, not a window function (#11909). <c>deduped</c> groups on the seven
-    /// columns the window partitioned on (a GROUP BY puts NULLs in one group, as PARTITION BY does) and takes the newest row's counts with one
-    /// <c>arg_max</c> of a struct, so both values come from the same row. The order is the window's: collection_time, then execution_count, with
-    /// a NULL count lowest (it was NULLS LAST under DESC), kept by the COALESCE in the key only. The long-lived process paid about twice the
-    /// window's CPU a fresh one did, and the aggregate allocates less.</para>
+    /// The window's statements for the view usage read (#8784 part 2): each Query Store statement's executions summed over the window
+    /// (the same dedup as <see cref="ObjectUsageExecutionsSql"/>) with its text. It takes the database's own statements and those of
+    /// any other database whose text mentions the database's name, since a view can be read by a three-part name. $1 server_id,
+    /// $2 database_name, $3 the window start (naive UTC). The mention test is a literal, case-insensitive match, which avoids
+    /// lowering a copy of every text (#11909).
+    /// <para>The same text repeats in every snapshot, so <c>texts</c> reads each statement's distinct texts once (grouped on the
+    /// statement key and the text's hash), <c>wanted</c> tests the name against each distinct text, and the snapshots are read without
+    /// their text and joined to the statements wanted. A statement is wanted when any of its texts mentions the name, and all its
+    /// snapshots in the window count, even those with a NULL text. The text is joined back once per statement (#11909).</para>
+    /// <para>The newest snapshot of each interval is a hash aggregate, not a window function (#11909), with the same grouping and
+    /// <c>arg_max</c> of a struct as <see cref="ObjectUsageExecutionsSql"/>, because the long-lived process paid about twice a fresh
+    /// one's CPU for the window sort.</para>
     /// </summary>
     internal const string ObjectUsageStatementsSql = @"
 WITH texts AS
@@ -210,11 +196,10 @@ JOIN wanted AS w
     internal static readonly QueryTextScanCache ObjectUsageScanCache = new();
 
     /// <summary>
-    /// Reads the names the window's Query Store statements referenced that can be objects of <paramref name="databaseName"/> (#8784 part 2),
-    /// parsing the stored text here at read time: Lite keeps its text for its whole retention, so it needs no summary. Lite keeps no object
-    /// list, so a statement that does not parse is counted and not searched. The covered days are <paramref name="executions"/>' (the same
-    /// stored rows). With <paramref name="phases"/> the call's time is split into the statement open, execute and fetch and the statement parse (#9885, #11909): the parse
-    /// is the time inside <see cref="ObjectReferenceAggregator.Add"/>, a hash lookup on a statement seen before and a parse on one that is new. A test passes its own
+    /// Reads the names the window's Query Store statements referenced that can be objects of <paramref name="databaseName"/>
+    /// (#8784 part 2), parsing the stored text at read time. A statement that does not parse is counted and not searched. The covered
+    /// days are <paramref name="executions"/>'. With <paramref name="phases"/> the time is split into statement open, execute, fetch
+    /// and parse (#9885, #11909), the parse being the time inside <see cref="ObjectReferenceAggregator.Add"/>. A test passes its own
     /// <paramref name="scanCache"/> to count the parses.
     /// </summary>
     internal async Task<ObjectReferenceWindow> GetObjectReferencesAsync(
@@ -308,9 +293,9 @@ JOIN wanted AS w
     }
 
     /// <summary>
-    /// Reads the module executions for one database over the window, from the stored Query Store rows. With <paramref name="phases"/> the
-    /// call's time is split (#11909) into "executions execute" (the module read's ExecuteReaderAsync to its first ReadAsync returning),
-    /// "executions fetch" (the rest of that loop) and "executions" (the rest of the call: the open, the span read and the capture mode read).
+    /// Reads the module executions for one database over the window, from the stored Query Store rows. With <paramref name="phases"/>
+    /// the time is split (#11909) into "executions execute" (ExecuteReaderAsync to its first ReadAsync), "executions fetch" (the rest
+    /// of that loop) and "executions" (the open, the span read and the capture mode read).
     /// </summary>
     internal async Task<ObjectExecutionWindow> GetObjectExecutionsAsync(int serverId, string databaseName, DateTime windowStartUtc, ReadPhaseSplit? phases = null)
     {

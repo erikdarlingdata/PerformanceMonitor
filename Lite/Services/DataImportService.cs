@@ -17,9 +17,8 @@ using PerformanceMonitorLite.Database;
 namespace PerformanceMonitorLite.Services;
 
 /// <summary>
-/// Imports historical data from a previous Lite install by flushing the old DuckDB
-/// hot tables to parquet, copying parquet files to the current archive folder,
-/// and refreshing archive views.
+/// Imports a previous Lite install's data: flushes the old hot tables to parquet, copies the files to the current
+/// archive folder, and refreshes the archive views.
 /// </summary>
 public class DataImportService
 {
@@ -43,9 +42,8 @@ public class DataImportService
         public string? ErrorMessage { get; init; }
 
         /// <summary>
-        /// True when the archive views were rebuilt over the imported files: after a full import, and after a partial
-        /// one whose old hot database could not be read. The window then re-reads the store. False when the import
-        /// was cancelled at the retry prompt or failed before the copy.
+        /// True when the archive views were rebuilt over the imported files: after a full import and after a partial one
+        /// whose old hot database could not be read. False when cancelled at the retry prompt or failed before the copy.
         /// </summary>
         public bool ViewsRefreshed { get; init; }
     }
@@ -59,12 +57,10 @@ public class DataImportService
     }
 
     /// <summary>
-    /// What a flush reads from <paramref name="table"/> of the old store (#9241). A store at schema 85 or later keeps the query
-    /// text of a diverted table once in a text table and leaves the row's own text NULL, so the flush reads the <c>vh_</c> view,
-    /// which resolves the text and leaves the digest columns out: the Parquet file then has the text on every row and the shape
-    /// of a file written before the change. A store older than that has no view and no digest column, and is read as the table.
-    /// A store that has its digest column but no view (a view build that failed and is retried at the next start) is read as the
-    /// table without the digest column, which is every row's inline text and nothing the file must not carry.
+    /// What a flush reads from <paramref name="table"/> of the old store (#9241). A store at schema 85 or later keeps a
+    /// diverted table's query text once in a text table and leaves the row's own text NULL, so the flush reads the
+    /// <c>vh_</c> view, which resolves the text and leaves the digest columns out. An older store, or one with the digest
+    /// column but no view (a failed view build retried at next start), is read as the table.
     /// </summary>
     internal static string SelectForFlush(DuckDBConnection connection, string table)
     {
@@ -93,9 +89,8 @@ SELECT
     }
 
     /// <summary>
-    /// Opens the old DuckDB in read-write mode to flush hot table data to parquet. <c>Failure</c> says why the open
-    /// failed, <see cref="DataImportOpenFailure.None"/> when it opened, and <c>OpenError</c> is the exception behind a
-    /// failure, whose text the caller's message carries.
+    /// Opens the old DuckDB read-write to flush hot tables to parquet. <c>Failure</c> says why the open failed
+    /// (<see cref="DataImportOpenFailure.None"/> when it opened), and <c>OpenError</c> is the exception behind it.
     /// </summary>
     public static (DataImportOpenFailure Failure, int TablesFlushed, Exception? OpenError) FlushOldDatabase(string folderPath)
     {
@@ -177,9 +172,8 @@ SELECT
     }
 
     /// <summary>
-    /// Copies all parquet files from the old install's archive folder to the current archive folder.
-    /// Files are prefixed with "imported_" to avoid naming collisions.
-    /// Returns the count of files copied.
+    /// Copies parquet files from the old install's archive folder, prefixed "imported_" to avoid name collisions.
+    /// Returns the count copied.
     /// </summary>
     public int CopyParquetFiles(string sourceFolder)
     {
@@ -247,9 +241,8 @@ SELECT
     internal Func<string, (DataImportOpenFailure Failure, int TablesFlushed, Exception? OpenError)>? FlushOldDatabaseForTests { get; set; }
 
     /// <summary>
-    /// Runs the full import pipeline: flush old DB, copy parquet files, refresh views.
-    /// This method is designed to be called from a background thread via Task.Run.
-    /// The tryLockOldDb callback handles the retry/cancel dialog on the UI thread.
+    /// Runs the full import: flush the old DB, copy parquet files, refresh views. Called from a background thread, and
+    /// the tryLockOldDb callback shows the retry/cancel dialog on the UI thread.
     /// </summary>
     public async Task<ImportResult> RunImportAsync(string sourceFolder, Func<string, Task<bool>> tryLockOldDb)
     {

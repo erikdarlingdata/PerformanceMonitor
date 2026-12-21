@@ -23,16 +23,15 @@ public partial class LocalDataService
     public const int AlertCpuSampleLimit = 32;
 
     /// <summary>
-    /// The recent CPU samples the shared alert engine's persistence gate judges one by one (#5642): the last
-    /// <see cref="AlertCpuSampleLookback"/> before <paramref name="nowUtc"/>, at most <paramref name="limit"/>
-    /// of them, returned OLDEST FIRST in UTC. Only rows with a true <c>sample_time_utc</c> are listed (a row
-    /// from before v63 has only the monitored server's local stamp, which is not an instant), so a store with
-    /// none returns an empty list and the engine falls back to the single latest sample.
+    /// The recent CPU samples the alert engine's persistence gate judges one by one (#5642): the last
+    /// <see cref="AlertCpuSampleLookback"/> before <paramref name="nowUtc"/>, at most <paramref name="limit"/>, oldest
+    /// first in UTC. Only rows with a true <c>sample_time_utc</c> are listed (older rows have only the monitored server's
+    /// local stamp), so an empty list makes the engine fall back to the single latest sample.
     ///
-    /// <para>The newest <paramref name="limit"/> rows are kept, then reversed: bounding the OLDEST end would drop
-    /// the latest readings, the ones that matter. Hot table first, then the archive view, as every latest-row
-    /// read here does (#3895). <c>total</c> is SQL CPU plus other-process CPU, the same sum
-    /// <see cref="ServerSummaryItem.TotalCpuPercent"/> reports; a row without SQL CPU has neither value, and a row without other-process CPU (SQL Server on Linux, #7682) has no total.</para>
+    /// <para>The newest <paramref name="limit"/> rows are kept, then reversed, because bounding the oldest end would drop
+    /// the latest readings. Hot table first, then the archive view (#3895). <c>total</c> is SQL CPU plus other-process
+    /// CPU, as <see cref="ServerSummaryItem.TotalCpuPercent"/> reports. A row without other-process CPU (SQL Server on
+    /// Linux, #7682) has no total.</para>
     /// </summary>
     public async Task<List<AlertCpuSample>> GetRecentCpuSamplesAsync(
         int serverId, DateTime nowUtc, int limit = AlertCpuSampleLimit)
