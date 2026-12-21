@@ -25,8 +25,6 @@ namespace PerformanceMonitorLite.Helpers;
 
 /// <summary>
 /// Shared context menu helpers for DataGrid copy/export and chart save/export operations.
-/// Used by standalone windows (history, collection log, manage servers, settings)
-/// and all ScottPlot chart controls.
 /// </summary>
 public static class ContextMenuHelper
 {
@@ -167,11 +165,8 @@ public static class ContextMenuHelper
     private const string ChartCsvOffsetColumn = "UTC offset";
 
     /// <summary>
-    /// The header line of a chart's CSV export (#4766). The time column names the zone its times are written in
-    /// ("DateTime (UTC)", "DateTime (Eastern Standard Time)"), so a file opened later still says which clock they are
-    /// on. The last column, "UTC offset", holds the offset each row's instant carries in that zone, so the two rows
-    /// that read the same wall time in the repeated hour of a fall-back day can still be told apart. Pure, so a test
-    /// calls it without the WPF handler.
+    /// The header line of a chart's CSV export (#4766). The time column names its zone ("DateTime (UTC)"), and the last column, "UTC offset",
+    /// tells apart the two rows that read the same wall time in the repeated hour of a fall-back day. Pure, so a test calls it without the WPF handler.
     /// </summary>
     internal static string ChartCsvHeader(string separator, TimeZoneInfo displayZone)
     {
@@ -180,13 +175,9 @@ public static class ContextMenuHelper
     }
 
     /// <summary>
-    /// One data line of a chart's CSV export (#4766). A ServerTab chart plots the naive-UTC instant as X, so the
-    /// time column is that instant read in the zone (<see cref="DisplayZone.ToDisplay"/>): the same wall time the
-    /// chart's axis shows for it, always a plain date and time so a spreadsheet reads the whole column one way. A
-    /// point in the repeated hour of a fall-back day is written as the wall time it reads there, and the last cell,
-    /// on every row, is that instant's UTC offset (<see cref="DisplayZone.UtcOffsetText"/>), "-04:00" for the first
-    /// 01:30 and "-05:00" for the second on a US Eastern change day ("+00:00" in UTC). Pure, so a test calls it
-    /// without the WPF handler.
+    /// One data line of a chart's CSV export (#4766). The time is the naive-UTC plotted instant read in the zone (<see cref="DisplayZone.ToDisplay"/>),
+    /// the wall time the chart's axis shows, as a plain date and time. The last cell is that instant's UTC offset (<see cref="DisplayZone.UtcOffsetText"/>):
+    /// "-04:00" for the first 01:30 and "-05:00" for the second on a US Eastern change day. Pure, so a test calls it without the WPF handler.
     /// </summary>
     internal static string ChartCsvLine(double x, string seriesName, double y, string separator, TimeZoneInfo displayZone)
     {
@@ -202,16 +193,12 @@ public static class ContextMenuHelper
     }
 
     /// <summary>
-    /// Sets up a context menu for a ScottPlot chart with standard options:
-    /// Copy Image, Save Image As, Open in New Window, Revert, Export Data to CSV.
-    /// <paramref name="revertAction"/> lets a windowed caller (ServerTab) re-pin the X axis to its current
-    /// settable time window on Revert / double-click instead of AutoScale()'ing to the data range (which
-    /// re-introduces ScottPlot's ~10% side dead-space); windowless callers omit it and fall back to AutoScale.
-    /// <paramref name="displayZone"/> is the zone the chart's own axis labels are drawn in (#4766): the CSV export
-    /// writes each point's time in it and names it in the header (<see cref="ChartCsvLine"/>,
-    /// <see cref="ChartCsvHeader"/>). It is a function so the export reads the zone as it is when the user clicks,
-    /// after any display-mode switch. It is required: every chart this menu is set up for plots the naive-UTC
-    /// instant as X, so none is left to export it unconverted.
+    /// Sets up a context menu for a ScottPlot chart: Copy Image, Save Image As, Open in New Window, Revert, Export Data to CSV.
+    /// <paramref name="revertAction"/> lets a windowed caller (ServerTab) re-pin the X axis to its settable time window on Revert or double-click
+    /// instead of AutoScale(), which re-introduces ScottPlot's side dead-space. Windowless callers omit it.
+    /// <paramref name="displayZone"/> is the zone the chart's axis labels use (#4766). The CSV export writes each time in it and names it in the header
+    /// (<see cref="ChartCsvLine"/>, <see cref="ChartCsvHeader"/>). It is a function so the export reads the zone as it is at click time.
+    /// Required: every chart plots the naive-UTC instant as X, so none can export it unconverted.
     /// </summary>
     public static ContextMenu SetupChartContextMenu(WpfPlot chart, string chartName, Func<TimeZoneInfo> displayZone, string? dataSource = null, Action<WpfPlot>? revertAction = null)
     {
@@ -407,10 +394,8 @@ public static class ContextMenuHelper
     }
 
     /// <summary>
-    /// Shared Revert body for the menu item + double-click. A ServerTab caller supplies
-    /// <paramref name="revertAction"/> to re-pin X to the current settable window (+ auto-fit Y); it also
-    /// clears any active click-isolate. Windowless callers (standalone windows) have no window to pin to, so
-    /// this clears the isolate and falls back to AutoScale.
+    /// Shared Revert body for the menu item and double-click. A ServerTab caller's <paramref name="revertAction"/> re-pins X to the settable window
+    /// (and auto-fits Y). Windowless callers fall back to AutoScale. Both clear any click-isolate.
     /// </summary>
     private static void RevertChart(WpfPlot chart, Action<WpfPlot>? revertAction)
     {
