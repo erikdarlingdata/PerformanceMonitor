@@ -317,11 +317,13 @@ internal static class PgGenericPlanPhase
             await HypotheticalIndexExperiment.ExecuteAsync(connection, transaction, $"SET LOCAL statement_timeout = '{StatementTimeout}'", cancellationToken);
             await HypotheticalIndexExperiment.ExecuteAsync(connection, transaction, $"SET LOCAL lock_timeout = '{LockTimeout}'", cancellationToken);
 
-            await using var command = new NpgsqlCommand(PgOwnStatement.Mark(PgGenericPlanGate.ExplainCommand(text)), connection, transaction)
-            {
-                CommandTimeout = HypotheticalIndexExperiment.ForwardCommandTimeoutSeconds,
-            };
-            return (await command.ExecuteScalarAsync(cancellationToken))?.ToString();
+            /* The experiment's own EXPLAIN (HypotheticalIndexExperiment.ExplainAsync): the stored text carries $1 placeholders, which a command sent
+               through Npgsql's extended protocol would refuse, so the text travels as a GUC value into a DO block that runs EXPLAIN (GENERIC_PLAN,
+               FORMAT JSON) through EXECUTE under the search_path the database gives this login (#6143). The command never carries ANALYZE (PgGenericPlanGate.ExplainCommand has the same shape). */
+            var (_, applicationSearchPath) = await HypotheticalIndexExperiment.ReadExperimentNamesAsync(connection, transaction, cancellationToken);
+            await HypotheticalIndexExperiment.ScalarTextAsync(connection, transaction,
+                "SELECT pg_catalog.set_config('pm.search_path', $1, true)", applicationSearchPath, cancellationToken);
+            return await HypotheticalIndexExperiment.ExplainAsync(connection, transaction, text, cancellationToken);
         }
         finally
         {

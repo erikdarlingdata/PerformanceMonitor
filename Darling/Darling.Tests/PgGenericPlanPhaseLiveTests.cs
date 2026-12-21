@@ -125,7 +125,7 @@ public sealed class PgGenericPlanPhaseLiveTests
         var first = await RunPhaseAsync(store, scratch.ConnectionString, 17, now, ct);
 
         Assert.NotNull(first);
-        Assert.Equal(1, first!.Value.Planned);
+        Assert.True(first!.Value.Planned == 1, first.Value.Note());
         Assert.Equal(0, first.Value.Failed);
         Assert.Equal(1, first.Value.NotExplainable);
         Assert.Equal(1, first.Value.Truncated);
