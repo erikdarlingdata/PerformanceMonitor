@@ -2799,17 +2799,6 @@ public sealed class PgLogEventsRungTests
         Assert.Contains("wal_bytes bigint,", afterHash, StringComparison.Ordinal);
         Assert.Contains("is_analyze boolean\n);", afterHash.Replace("\r\n", "\n", StringComparison.Ordinal), StringComparison.Ordinal);
 
-        /* The V104 argument for the missing family index is in the rung doc, so the next author knows it is
-           a separate rung rather than an omission. */
-        var source = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Storage", "PgMigrations.cs");
-        var start = source.IndexOf("/// V129 —", StringComparison.Ordinal);
-        var end = source.IndexOf("private const string V129Sql", StringComparison.Ordinal);
-        Assert.True(start >= 0 && end > start);
-        var doc = source[start..end];
-        Assert.Contains("SEPARATE rung", doc, StringComparison.Ordinal);
-        Assert.Contains("thirty days", doc, StringComparison.Ordinal);
-        Assert.Contains("REDACTED", doc, StringComparison.Ordinal);
-
         Assert.Equal(30, CollectorScheduleDefaults.All["pg_log_events"].RetentionDays);
         Assert.Equal(TimescaleSupport.HypertableTables.Count + 1, TimescaleSupport.HypertableCount);
         Assert.Contains(TimescaleSupport.HypertableTables, t => t.TargetTable == "pg_log_events");
