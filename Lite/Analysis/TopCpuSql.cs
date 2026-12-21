@@ -6,21 +6,19 @@ namespace PerformanceMonitorLite.Analysis;
 
 /// <summary>
 /// Lite's two statements for the <c>top_cpu_queries</c> drill-down (#11246). Darling runs <c>PgDrillDownCollector.TopCpuQueriesSql</c>
-/// (#11897: one statement that ranks on CPU alone and reads every other figure and the text for the five groups), and both apps print the same rows and the same text: the greatest
-/// <c>query_text</c> at the group's newest <c>collection_time</c>. Lite reads the figures first and the text of the five second,
-/// the shape <see cref="BadActorBatchSql"/> uses. The figures read touches numeric columns only, so no <c>query_text</c> is decoded for the rows of
-/// the window, and the text read decodes it for the rows at the five groups' newest times alone.
+/// (#11897) and both apps print the same rows and the same text: the greatest <c>query_text</c> at the group's newest
+/// <c>collection_time</c>. Lite reads the figures first and the text of the five second, as <see cref="BadActorBatchSql"/> does,
+/// so no <c>query_text</c> is decoded for the window's rows.
 /// </summary>
 internal static class TopCpuSql
 {
     /// <summary>
     /// Pass 1: the five (database, query_hash) groups that spent the most CPU in the window, with no text and no window function.
     /// <c>$1</c> server_id, <c>$2</c> and <c>$3</c> the window. The newest row of a group (#3648) is the largest struct of
-    /// (collection_time, creation_time, delta_worker_time): DuckDB compares a NULL field as the greatest, so the <c>creation_time IS NOT NULL</c>
-    /// field before the compile time puts a NULL one last, as Darling's <c>creation_time DESC NULLS LAST</c> does. The newest row's
-    /// <c>max_dop</c> may be NULL and then stays NULL. The cross-plan maximum and when it was last seen come from one struct over the rows
-    /// that have a <c>max_dop</c>. Ordinals: 0 database_name, 1 query_hash, 2 total_cpu_us, 3 exec_count, 4 max_dop, 5 spills, 6 plan_count,
-    /// 7 max_dop_any_plan, 8 max_dop_any_plan_last_seen, 9 newest collection_time.
+    /// (collection_time, creation_time, delta_worker_time). DuckDB compares a NULL field as the greatest, so the
+    /// <c>creation_time IS NOT NULL</c> field puts a NULL compile time last, as Darling's <c>creation_time DESC NULLS LAST</c>
+    /// does. The newest row's <c>max_dop</c> may be NULL and then stays NULL. The cross-plan maximum and when it was last seen
+    /// come from one struct over the rows that have a <c>max_dop</c>.
     /// </summary>
     internal const string Figures = @"
 WITH top_queries AS
@@ -63,10 +61,9 @@ FROM top_queries
 ORDER BY total_cpu_us DESC";
 
     /// <summary>
-    /// Pass 2: the text of the rows at the given collection_times, with the same server and CPU filter as pass 1. <c>$1</c> is the server.
-    /// The range is what the scan prunes row groups on by their statistics, the list keeps the rows between the times out, and the hash list
-    /// keeps the other statements of those collections out. A NULL hash is a group of its own, so it is tested apart from the list.
-    /// Columns: 0 database_name, 1 query_hash, 2 collection_time, 3 query_text.
+    /// Pass 2: the text of the rows at the given collection_times, with pass 1's server and CPU filter. <c>$1</c> is the server.
+    /// The range lets the scan prune row groups by their statistics, the list drops the rows between the times, and the hash list
+    /// drops the other statements of those collections. A NULL hash is a group of its own, so it is tested apart from the list.
     /// </summary>
     internal static string TextAt(IEnumerable<string?> hashes, IEnumerable<DateTime> times)
     {

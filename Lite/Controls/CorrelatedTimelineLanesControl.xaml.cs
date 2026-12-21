@@ -57,9 +57,8 @@ public partial class CorrelatedTimelineLanesControl : UserControl
     }
 
     /// <summary>
-    /// Initializes the control with the data service, the server ID and the zone the lanes' text is worded in (#4766):
-    /// every lane plots the naive-UTC instant, and <paramref name="displayZone"/> is applied only to the tick labels
-    /// and the crosshair time. Must be called before RefreshAsync.
+    /// Initializes the control. Every lane plots the naive-UTC instant, and <paramref name="displayZone"/> words only the
+    /// tick labels and crosshair time (#4766). Must be called before RefreshAsync.
     /// </summary>
     public void Initialize(LocalDataService dataService, int serverId, Func<TimeZoneInfo> displayZone)
     {
@@ -156,16 +155,11 @@ public partial class CorrelatedTimelineLanesControl : UserControl
     }
 
     /// <summary>
-    /// #4296, #4766: RefreshOverviewAsync's comparison window for the Overview tab's ghost-line overlay, as UTC
-    /// instants, and the number of whole days the ghost lines are moved by (1 for Yesterday, 7 for Last week and
-    /// Same day last week; null for "no comparison"). NOT ServerTab.Comparison.cs's GetComparisonRange, which serves
-    /// the Queries tab's own comparison reads. The current window is what the axis spans
-    /// (<see cref="TimeWindows.ChartAxis"/>), and the comparison is "the same wall-clock hours N days earlier" on the
-    /// MONITORED server's clock, not in the display zone (<see cref="TimeWindows.OverviewReference"/>): 09:00 to
-    /// 13:00 today reads as 09:00 to 13:00 yesterday even when a clock change makes that 23 or 25 real hours
-    /// earlier. The reads take the bounds as they are, and a ghost row is put back on the current axis by the
-    /// same rule (<see cref="TimeWindows.GhostX"/>), so the day count is all the caller needs to carry.
-    /// utcNow/serverClock are explicit parameters so a test can drive this on either side of a change.
+    /// #4296, #4766: the Overview ghost-line comparison window as UTC instants, plus the whole days the ghost lines move
+    /// (1 for Yesterday, 7 for Last week and Same day last week, null for none). Not ServerTab.Comparison.cs's
+    /// GetComparisonRange. "Same wall-clock hours N days earlier" is on the MONITORED server's clock, so across a clock
+    /// change it is 23 or 25 real hours (<see cref="TimeWindows.OverviewReference"/>). Ghost rows return to the current
+    /// axis by <see cref="TimeWindows.GhostX"/>. utcNow and serverClock are parameters so a test can pin them.
     /// </summary>
     internal static (DateTime FromUtc, DateTime ToUtc, int Days)? GetOverviewComparisonRange(
         int selectedIndex, int hoursBack, DateTime? fromDate, DateTime? toDate, DateTime utcNow, ServerClock serverClock)
@@ -189,13 +183,10 @@ public partial class CorrelatedTimelineLanesControl : UserControl
     }
 
     /// <summary>
-    /// Refreshes all lane data for the given time range. <paramref name="serverClock"/> is the clock of the server this
-    /// tab monitors (the tab's own, whichever tab is selected): it defines "the same hours" the ghost lines are
-    /// moved by (<see cref="TimeWindows.GhostX"/>).
-    ///
-    /// <para>A read that fails costs its lane, which is drawn as failed (<see cref="ShowFailed"/>), and the other lanes draw as
-    /// usual. The return value names the reads that failed (<see cref="OverviewLaneReadFailures.Summary"/>), so the host does not
-    /// call the tab refreshed; null when all ten completed.</para>
+    /// Refreshes all lane data for the range. <paramref name="serverClock"/> is the monitored server's own clock, whichever
+    /// tab is selected, and defines "the same hours" for ghost lines (<see cref="TimeWindows.GhostX"/>).
+    /// A failed read costs its lane (<see cref="ShowFailed"/>). The return value names the failed reads
+    /// (<see cref="OverviewLaneReadFailures.Summary"/>), null when all ten completed.
     /// </summary>
     public async Task<string?> RefreshAsync(int hoursBack, DateTime? fromDate, DateTime? toDate, ServerClock serverClock,
         (DateTime FromUtc, DateTime ToUtc, int Days)? comparisonRange = null)
@@ -463,10 +454,9 @@ public partial class CorrelatedTimelineLanesControl : UserControl
     internal event Action<DateTime?>? DataStartFound;
 
     /// <summary>
-    /// Raises or hides the blocking chart's "Showing since" note (#4966). The chart's two series, blocking and deadlocks, are
-    /// event counts: an empty stretch before a series starts reads as "nothing happened". A window of 90 minutes or less
-    /// starts no probe (<see cref="ServerTab.ProbeWindowFloorOrNullAsync"/>). The text goes through the shared banner step in
-    /// the lanes' own clock (<c>_displayZone</c>, which is the tab's <c>GetPickerZone</c>), to the second.
+    /// Raises or hides the blocking chart's "Showing since" note (#4966): both series are event counts, so an empty stretch
+    /// before a series starts reads as "nothing happened". A window of 90 minutes or less starts no probe
+    /// (<see cref="ServerTab.ProbeWindowFloorOrNullAsync"/>).
     /// </summary>
     private async Task ShowBlockingLaneDataStartAsync(
         DateTime startUtc, DateTime endUtc, IReadOnlyList<TrendPoint> blockingBars, IReadOnlyList<TrendPoint> deadlockBars)
@@ -741,11 +731,8 @@ public partial class CorrelatedTimelineLanesControl : UserControl
     }
 
     /// <summary>
-    /// #4766: the X-axis window every lane is pinned to. The lanes plot the UTC instant, so the window is UTC as it is
-    /// held: a custom range's two bounds, or a preset's last hoursBack REAL hours ending at utcNow
-    /// (<see cref="TimeWindows.ChartAxis"/>). No wall-clock arithmetic is involved, so a clock change inside the window
-    /// cannot move its start; with only one bound supplied the axis falls back to the preset, as it always did. utcNow is
-    /// an explicit parameter so a test can pin the clock.
+    /// #4766: the X-axis window every lane is pinned to, held in UTC: a custom range, or a preset's last hoursBack REAL
+    /// hours ending at utcNow (<see cref="TimeWindows.ChartAxis"/>). With only one bound supplied the axis uses the preset.
     /// </summary>
     internal static (DateTime FromUtc, DateTime ToUtc) GetXAxisWindow(
         int hoursBack, DateTime? fromDate, DateTime? toDate, DateTime utcNow) =>
@@ -896,9 +883,8 @@ public partial class CorrelatedTimelineLanesControl : UserControl
     }
 
     /// <summary>
-    /// #8162: each lane's label is a caption at the top left of its lane, over the plot and clear of the Y tick labels, so the
-    /// lanes need no gutter of their own. The tick labels' width is the lanes' shared left gutter (<paramref name="gutter"/>, in
-    /// the same units the layout uses: at a display scale above 100% it is not a device pixel count, and dividing it by the scale put "CPU %" over the top Y label), and the caption starts just past it.
+    /// #8162: each lane's caption sits at the top left over the plot, clear of the Y tick labels. <paramref name="gutter"/>
+    /// is in layout units, not device pixels: dividing it by the display scale put "CPU %" over the top Y label.
     /// </summary>
     private void PlaceCaptions(double gutter)
     {

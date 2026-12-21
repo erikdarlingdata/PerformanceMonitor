@@ -21,10 +21,8 @@ using PerformanceMonitor.Ui;
 namespace PerformanceMonitorLite.Controls;
 
 /// <summary>
-/// #1138 Phase 2 — the Locking &amp; Contention tab as a color-scaled wait-type grid (a heatmap in grid
-/// form) with a database selector and an index-detail drill. The four *_wait_in_ms columns are shaded
-/// per-column (log) by their wait category's hue via <see cref="HeatIntensityToBrushConverter"/>; the
-/// numeric values stay visible. Cumulative snapshot, no delta (§3B), so this sidesteps the M1/M2 issues.
+/// #1138: the Locking &amp; Contention tab, a color-scaled wait-type grid with a database selector and an index-detail drill.
+/// The *_wait_in_ms columns are shaded per column (log) by <see cref="HeatIntensityToBrushConverter"/>.
 /// </summary>
 public partial class FinOpsTab : UserControl
 {

@@ -23,26 +23,18 @@ using PerformanceMonitorLite.Services;
 namespace PerformanceMonitorLite.Controls;
 
 /// <summary>
-/// The Lite Recommendations surface (WS1c). Renders the advise-only
-/// <see cref="LiteRecommendationItem"/> list from <see cref="LiteRecommendationsReader"/> as a
-/// card list grouped into collapsible Critical / Warning / Info sections — mirroring the
-/// Dashboard's Recommendations tab UX, but ADVISE-ONLY.
+/// The Lite Recommendations surface: renders the advise-only <see cref="LiteRecommendationItem"/> list from
+/// <see cref="LiteRecommendationsReader"/> as cards grouped into collapsible Critical / Warning / Info sections.
 ///
 /// <para>
-/// Lite is local-DuckDB, so there is NO Apply button and NO privileged execution path here, and there
-/// permanently will not be (#2138): a per-workstation store cannot hold a shared audit trail of writes
-/// to a server, which is what a remediation journal has to be. Each card offers "Ask AI" (copies an
-/// MCP investigation prompt); cards whose finding carries a derivable copy-paste statement also
-/// offer "Copy fix". The Dashboard's "Open in Active Queries" deep-link is omitted: the Lite
-/// surface is a shared tab with a server selector, not a per-server tab that owns an Active Queries
-/// view.
+/// There is no Apply button and no privileged execution path, permanently (#2138): a per-workstation store cannot hold a
+/// shared audit trail of writes to a server. Cards offer "Ask AI" and, where the finding has a derivable statement, "Copy fix".
+/// There is no "Open in Active Queries" link: this is a shared tab with a server selector, not a per-server tab.
 /// </para>
 ///
 /// <para>
-/// "Refresh" re-reads the latest persisted finding batch (advise-only — Lite does not persist the
-/// drill-down detail the SQL generators need, so copy-paste SQL is usually absent on this path).
-/// "Generate now" runs an on-demand analysis and maps the freshly-enriched in-memory findings
-/// directly, so copy-paste SQL IS populated for that pass.
+/// "Refresh" re-reads the latest persisted finding batch, which lacks the drill-down detail the SQL generators need, so copy-paste
+/// SQL is usually absent. "Generate now" maps the freshly-enriched in-memory findings, so copy-paste SQL is populated.
 /// </para>
 /// </summary>
 public partial class RecommendationsTab : UserControl
@@ -80,16 +72,13 @@ public partial class RecommendationsTab : UserControl
     }
 
     /// <summary>
-    /// Initializes the control with required dependencies. <paramref name="duckDb"/> is the shared
-    /// DuckDB handle (for the finding-store read + Generate now); <paramref name="serverManager"/>
-    /// provides the server list and connection strings (Generate now). Mirrors the FinOps/Alerts
-    /// tabs' Initialize-from-MainWindow contract.
+    /// Initializes the control with required dependencies. <paramref name="duckDb"/> is the shared DuckDB handle (finding-store read
+    /// and Generate now). <paramref name="serverManager"/> provides the server list and connection strings (Generate now).
     /// </summary>
     /// <param name="scheduleManager">Supplies each collector's cadence on the selected server (#3896). May be null:
     /// null bounds every read by the shipped default cadence.</param>
-    /// <param name="openTabClock">#4766: the clock of the open server tab for a server id, or null when that server
-    /// has no tab open. The second place a card's clock comes from, after the server's own collected one
-    /// (<see cref="LiteRecommendationsViewModel.CardClock"/>).</param>
+    /// <param name="openTabClock">#4766: the clock of the open server tab for a server id, or null when it has no tab open.
+    /// Second source of a card's clock, after the collected one (<see cref="LiteRecommendationsViewModel.CardClock"/>).</param>
     public void Initialize(
         DuckDbInitializer duckDb, ServerManager serverManager, ScheduleManager? scheduleManager,
         Func<int, ServerClock?> openTabClock)
@@ -152,9 +141,8 @@ public partial class RecommendationsTab : UserControl
     }
 
     /// <summary>
-    /// Re-reads recommendations for the selected server and re-renders. Read-only: surfaces the
-    /// Loaded or all-clear Empty state, or the insufficient-data state when there are no findings and the
-    /// server has not collected the history the analysis needs (<see cref="AnalysisHistoryGate"/>).
+    /// Re-reads recommendations for the selected server and re-renders. Read-only. Shows the insufficient-data state when there are
+    /// no findings and the server lacks the history the analysis needs (<see cref="AnalysisHistoryGate"/>).
     /// </summary>
     public async Task RefreshDataAsync()
     {
@@ -227,13 +215,10 @@ public partial class RecommendationsTab : UserControl
     }
 
     /// <summary>
-    /// The clock the cards of the server with <paramref name="serverId"/> convert on (#4766): that server's own
-    /// collected clock, else the clock of that server's own open tab (<paramref name="openTabClock"/>), else the
-    /// machine's (see <see cref="LiteRecommendationsViewModel.CardClock"/>). The read goes through the data service
-    /// directly and not through <c>McpServerLocalWindow.ClockForAsync</c>, whose UTC fallback is the MCP tools' and
-    /// not the desktop's: a server with no <c>server_properties</c> row yet is shown in UTC there and at the connect
-    /// probe's offset on its own tab. The tab's clock is asked for before the read, on the caller's (UI) thread,
-    /// because the open tabs are UI objects.
+    /// The clock the cards of the server with <paramref name="serverId"/> convert on (#4766): its collected clock, else its open
+    /// tab's (<paramref name="openTabClock"/>), else the machine's (<see cref="LiteRecommendationsViewModel.CardClock"/>).
+    /// It does not use <c>McpServerLocalWindow.ClockForAsync</c>, whose UTC fallback is the MCP tools' and not the desktop's.
+    /// The tab's clock is asked for on the caller's (UI) thread because open tabs are UI objects.
     /// </summary>
     private static async Task<ServerClock> ReadCardClockAsync(
         LocalDataService dataService, int serverId, Func<int, ServerClock?> openTabClock)
@@ -244,13 +229,10 @@ public partial class RecommendationsTab : UserControl
     }
 
     /// <summary>
-    /// Runs an on-demand analysis for the selected server (same construction path the background
-    /// collector uses), then renders the freshly-enriched in-memory findings directly — which, unlike
-    /// the stored-finding read path, carry drill-down detail, so copy-paste SQL is populated. If the
-    /// engine reports insufficient collected history, surfaces the insufficient-data state; if it
-    /// reports an empty analysis window (#3524/#3551 — the span gate passed on lifetime history but
-    /// the window itself collected nothing, a dead-collector shape), surfaces the window-empty
-    /// notice instead of the false all-clear an empty findings list would render as.
+    /// Runs an on-demand analysis for the selected server (the background collector's construction path) and renders the
+    /// freshly-enriched in-memory findings, which carry drill-down detail, so copy-paste SQL is populated. Insufficient collected
+    /// history shows the insufficient-data state. An empty analysis window (#3524, #3551: the span gate passed on lifetime
+    /// history but the window collected nothing) shows the window-empty notice, not a false all-clear.
     /// </summary>
     private async void GenerateNowButton_Click(object sender, RoutedEventArgs e)
     {

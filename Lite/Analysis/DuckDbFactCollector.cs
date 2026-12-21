@@ -33,9 +33,8 @@ public partial class DuckDbFactCollector : IFactCollector
     private readonly IQueryStorePlanSource? _queryStorePlanSource;
 
     /// <summary>
-    /// What the inputs check decided about plan pairs it already compared (#9195), so a later pass does not fetch
-    /// them again. <see cref="AnalysisService"/> passes the store's own cache; a collector built without one keeps a private
-    /// cache of its own, which only lives as long as it does.
+    /// What the inputs check decided about plan pairs it already compared (#9195). <see cref="AnalysisService"/> passes the
+    /// store's cache. A collector built without one keeps a private cache.
     /// </summary>
     private readonly PlanInputOutcomeCache _planInputCache;
 
@@ -52,52 +51,21 @@ public partial class DuckDbFactCollector : IFactCollector
     }
 
     /// <summary>
-    /// Reports a fact-collection failure that is being swallowed, so a collector that CANNOT run is
-    /// distinguishable from one that ran and found nothing (#2826). Darling's
-    /// <c>PgFactCollector.ReportCollectionFailure</c> counterpart, and the reason this file's catches
-    /// are no longer empty either — the two collectors are a method-for-method port and a blind spot
-    /// fixed on one side only would silently re-open on the other.
+    /// Reports a swallowed fact-collection failure so a collector that CANNOT run is distinguishable from one that found
+    /// nothing (#2826). Darling's <c>PgFactCollector.ReportCollectionFailure</c> is the counterpart.
     ///
-    /// <para><b>One arm here where Darling has three, and the asymmetry is the interesting part.</b>
-    /// Darling separates a command timeout (WARNING) from an undefined table (DEBUG) from everything
-    /// else (ERROR). Neither of the first two has a reachable counterpart in Lite:</para>
-    /// <list type="bullet">
-    /// <item><description><b>No timeout arm, because Lite has no timeout that can arrive here.</b>
-    /// Darling's is a real 30 s Npgsql command deadline that fires INDEPENDENTLY of the pass token,
-    /// which is what lets it survive the <c>when</c> filter. Lite's only deadline is the pass budget
-    /// itself: all thirty-one reads take <c>AcquireReadLock(context.CancellationToken)</c>, which
-    /// throws <see cref="OperationCanceledException"/> from
-    /// <c>ThrowIfCancellationRequested()</c> — never a <see cref="TimeoutException"/>, which exists
-    /// only on <c>AcquireWriteLock</c> and is never called from analysis. And that exception on that
-    /// token is precisely <c>AnalysisAbandon.IsExpected</c>, so the filter excludes it and it unwinds
-    /// to <c>AnalysisService</c>'s own abandon handling rather than reaching this method. An arm for
-    /// it would be dead code carrying a false explanation, which is the defect this issue is about
-    /// pointing the other way.</description></item>
-    /// <item><description><b>No 42P01/42703 counterpart.</b> DuckDB surfaces a missing relation or
-    /// column distinguishably only by MESSAGE TEXT, and this project detects exception meaning
-    /// structurally, never by message (the <c>PgBaselineProvider.IsCommandTimeout</c> discipline).
-    /// The condition Darling keeps quiet for also does not arise here: Darling's is a ROLLING-DEPLOY
-    /// skew, an analysis service running against a store some other process migrates, so the two can
-    /// legitimately disagree for a window. Lite's store is an embedded file migrated in-process by
-    /// <c>DuckDbInitializer</c> before any analysis runs, so there is no window in which a column can
-    /// be missing — every one of these tables comes from <c>Schema.GetAllTableStatements()</c> at
-    /// startup. A missing table or column here is a defect, not the expected condition the old
-    /// comments claimed, and that assumption is exactly what let a real fault read as "no data" for
-    /// as long as it did.</description></item>
-    /// </list>
+    /// <para>One arm here where Darling has three. Lite has no timeout arm: its only deadline is the pass token, which
+    /// surfaces as <see cref="OperationCanceledException"/> from <c>AcquireReadLock</c>, never <see cref="TimeoutException"/>
+    /// (that exists only on <c>AcquireWriteLock</c>). That exception is <c>AnalysisAbandon.IsExpected</c>, so the <c>when</c>
+    /// filter excludes it. Lite has no 42P01/42703 arm either: DuckDB exposes a missing relation only by message text,
+    /// which this project never matches on, and the embedded store is migrated in-process before any analysis runs, so a
+    /// missing table or column is a defect.</para>
     ///
-    /// <para>So everything that actually reaches here is a fault, and ERROR is the honest level.
-    /// <see cref="AppLogger.Debug"/> would have been the wrong home for a quieter arm regardless: it
-    /// is compiled out of Release builds, and a level nobody can turn on is indistinguishable from
-    /// the empty catch this replaces.</para>
+    /// <para>Everything that reaches here is a fault, so ERROR is the level. <see cref="AppLogger.Debug"/> is compiled out of Release.</para>
     ///
-    /// <para>#3691: the failure is also RECORDED on the context, beside the log line, so the pass and the
-    /// tool payloads learn what the log knew — a pass whose families failed used to score an empty fact
-    /// list and render as the <c>empty</c> all-clear. The outcome is <c>cancelled</c> for an
-    /// <see cref="OperationCanceledException"/> that was not the pass's own abandonment (the only kind the
-    /// <c>when</c> filter lets through), <c>error</c> for everything else — the two outcomes Lite can
-    /// actually see, per the two bullets above; a timeout arm here would record a shape that cannot
-    /// arrive. The log level is unchanged.</para>
+    /// <para>#3691: the failure is also RECORDED on the context so the pass and tool payloads do not render an
+    /// <c>empty</c> all-clear. The outcome is <c>cancelled</c> for an <see cref="OperationCanceledException"/> that was
+    /// not the pass's own abandonment, <c>error</c> for everything else.</para>
     /// </summary>
     private static void ReportCollectionFailure(
         Exception ex,
@@ -329,20 +297,16 @@ public partial class DuckDbFactCollector : IFactCollector
     internal Action<AnalysisContext, string>? CollectorStartedForTests { get; set; }
 
     /// <summary>
-    /// #11246: the collectors after the wait statistics, run up to <see cref="MaxFamilyParallelism"/> at a time, the way the PostgreSQL
-    /// collector runs its families (#9149). Each writes its facts and its collection failures to lists of its own, and they are put
-    /// in the collectors' order once every one has ended, so the pass returns the facts and the failures the serial pass does, in the
-    /// serial pass's order. A collector reads the coverage and the latest-value bounds stamped before this runs and no state another of
-    /// them writes. When one ends in an exception (the pass's own cancellation), the collectors before it keep their results and the
-    /// first exception in collector order is thrown, as the serial pass would throw it.
+    /// #11246: runs the collectors after the wait statistics up to <see cref="MaxFamilyParallelism"/> at a time, as the
+    /// PostgreSQL collector does (#9149). Each writes its facts and failures to lists of its own, merged in collector order
+    /// once all have ended, so the result matches the serial pass. A collector reads only state stamped before this runs.
+    /// When one ends in an exception (the pass's own cancellation), the collectors before it keep their results and the
+    /// first exception in collector order is thrown.
     ///
-    /// <para>When the context carries an <see cref="AnalysisContext.AnomalyReadBesideFamilies"/> and the coverage stamp found observed
-    /// time in the window, the anomaly read starts here too, ahead of the first collector, and holds one slot of the same gate. The
-    /// detector's other workers take slots from that gate behind the collectors already waiting (<c>AnomalyDetector</c>), so the
-    /// collectors and the detectors together never run more than <see cref="MaxFamilyParallelism"/> reads at once. The limit is 4 for
-    /// both, as Darling's is (#9879): the store's own readers share DuckDB's thread pool, so a higher figure queues behind it. This
-    /// method waits for the read to settle before it ends and leaves its facts and its failure with the pass, which awaits the read
-    /// where it ran the detector before. An unobserved window never starts it: the pass returns before the detector on one.</para>
+    /// <para>When the context carries an <see cref="AnalysisContext.AnomalyReadBesideFamilies"/> and the window was observed,
+    /// the anomaly read starts here too and holds one slot of the same gate, so collectors and detectors together never run
+    /// more than <see cref="MaxFamilyParallelism"/> reads at once. The limit is 4 as in Darling (#9879): the store's readers
+    /// share DuckDB's thread pool, so a higher figure queues behind it. This method waits for the read to settle.</para>
     /// </summary>
     private async Task RunCollectorsBesideEachOtherAsync(
         AnalysisContext context, List<Fact> facts, CollectorPassTimer timer,
@@ -414,10 +378,10 @@ public partial class DuckDbFactCollector : IFactCollector
     }
 
     /// <summary>
-    /// Starts the anomaly read of an on-demand pass beside the collectors (#11246), or returns null when the pass carries none or its
-    /// window was not observed. The caller takes one slot of <paramref name="gate"/> now, before any collector queues for one, and the read
-    /// gives it back when it ends. The read runs on a pool thread of its own, because DuckDB's async reads complete on the calling
-    /// thread and the store's read lock belongs to the thread that took it.
+    /// Starts the anomaly read of an on-demand pass beside the collectors (#11246), or returns null when the pass carries none
+    /// or its window was not observed. The caller takes one slot of <paramref name="gate"/> first and the read gives it back.
+    /// The read runs on its own pool thread because DuckDB's async reads complete on the calling thread and the store's
+    /// read lock belongs to the thread that took it.
     /// </summary>
     private static Task<List<Fact>>? StartAnomalyReadBeside(AnalysisContext context, SemaphoreSlim gate)
     {
@@ -441,13 +405,9 @@ public partial class DuckDbFactCollector : IFactCollector
     }
 
     /// <summary>
-    /// audit_config's own collection (#4192, Darling parity): exactly the config, hardware, memory and
-    /// database-size families — CONFIG_CTFP/MAXDOP/MAX_MEMORY_MB/MAX_WORKER_THREADS, SERVER_EDITION,
-    /// SERVER_HARDWARE, MEMORY_TOTAL_PHYSICAL_MB, DATABASE_TOTAL_SIZE_MB — none of the other families
-    /// <see cref="CollectFactsAsync"/> runs, and no anomaly detector or scorer after it. No coverage witness
-    /// runs here either: every fact below is a latest-snapshot read, which is why audit_config already
-    /// discards WindowCoverage. <see cref="LatestValueBounds.EnsureAsync"/> still runs, so the two
-    /// latest-value reads bind the same per-collector cadence bound the full pass gives them.
+    /// audit_config's own collection (#4192, Darling parity): only the config, hardware, memory and database-size families.
+    /// No coverage witness runs, since every fact is a latest-snapshot read. <see cref="LatestValueBounds.EnsureAsync"/> still
+    /// runs so the latest-value reads bind the same per-collector cadence bound as the full pass.
     /// </summary>
     public async Task<List<Fact>> CollectConfigAuditFactsAsync(AnalysisContext context)
     {

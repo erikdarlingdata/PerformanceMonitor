@@ -34,16 +34,11 @@ public partial class ServerTab : UserControl
     }
 
     /// <summary>
-    /// #4284: pure day-shift for the Compare-to selection -- Yesterday is 1 day back, Last week and Same day
-    /// last week are 7 days back, None (index &lt;= 0) is no comparison. Basis-agnostic: the shift is a fixed
-    /// duration, so it commutes with whatever basis (UTC or server-local) the caller's start/end are already
-    /// in. The baseline ends where the current window starts when the window is longer than the shift (a 7-day
-    /// window compared with Yesterday): a straight shift there overlaps the window by all but one day, so the
-    /// grid compares the window mostly with itself and every row reads as unchanged. The comparison reads
-    /// aggregate per-execution averages, so a baseline shorter than the window still compares like with like.
-    /// Pulled out of <see cref="GetComparisonRange"/> as a static helper, the way #4279 pulled
-    /// <see cref="LocalDataService.GetQueriesTabWindowUtc"/> out of its instance callers, so a test can drive
-    /// it directly without constructing the WPF UserControl.
+    /// #4284: pure day-shift for the Compare-to selection. Yesterday is 1 day back, Last week and Same day last week are 7,
+    /// None (index &lt;= 0) is no comparison. The shift is a fixed duration, so it works in either UTC or server-local basis.
+    /// When the window is longer than the shift (a 7-day window against Yesterday) the baseline ends where the window starts:
+    /// a straight shift would compare the window mostly with itself and every row would read as unchanged. Static so a test can
+    /// drive it without the WPF UserControl, as #4279 did for <see cref="LocalDataService.GetQueriesTabWindowUtc"/>.
     /// </summary>
     internal static (DateTime From, DateTime To)? ShiftComparisonRange(int selectedIndex, DateTime currentStart, DateTime currentEnd)
     {
@@ -61,18 +56,15 @@ public partial class ServerTab : UserControl
     }
 
     /// <summary>
-    /// #4284: computes the comparison baseline for the Queries tab's three comparison reads
-    /// (GetQueryStatsComparisonAsync / GetProcedureStatsComparisonAsync / GetQueryStoreComparisonAsync), which
-    /// compare their bounds straight against UTC collection_time with no offset conversion of their own.
-    /// <paramref name="currentStartUtc"/>/<paramref name="currentEndUtc"/> MUST be the same UTC window the
-    /// grid beside the caller read (<see cref="LocalDataService.GetQueriesTabWindowUtc"/>, or a slicer's own
-    /// <c>SlicerRangeEventArgs.StartUtc</c>/<c>EndUtc</c>) -- a server-local pair here silently shifts the
-    /// baseline by the server's UTC offset, which is what #4284 fixed. Returns null if "None" is selected.
+    /// #4284: the comparison baseline for the Queries tab's three comparison reads (GetQueryStatsComparisonAsync,
+    /// GetProcedureStatsComparisonAsync, GetQueryStoreComparisonAsync), which compare their bounds against UTC collection_time
+    /// with no offset conversion. <paramref name="currentStartUtc"/> and <paramref name="currentEndUtc"/> MUST be the UTC window
+    /// the grid beside the caller read (<see cref="LocalDataService.GetQueriesTabWindowUtc"/>, or a slicer's
+    /// <c>SlicerRangeEventArgs.StartUtc</c> and <c>EndUtc</c>): a server-local pair shifts the baseline by the UTC offset.
+    /// Returns null when "None" is selected.
     ///
-    /// <para>Not used by <c>RefreshOverviewAsync</c>'s correlated-lanes comparison (ServerTab.Refresh.cs): the
-    /// lanes plot the UTC instant and compare against the same wall-clock hours N days earlier on this tab's server
-    /// clock, so that caller takes its range from <see cref="CorrelatedTimelineLanesControl.GetOverviewComparisonRange"/>
-    /// instead of calling through here.</para>
+    /// <para>Not used by <c>RefreshOverviewAsync</c>: the correlated lanes take their range from
+    /// <see cref="CorrelatedTimelineLanesControl.GetOverviewComparisonRange"/>.</para>
     /// </summary>
     private (DateTime From, DateTime To)? GetComparisonRange(DateTime currentStartUtc, DateTime currentEndUtc)
         => CompareToCombo == null ? null : ShiftComparisonRange(CompareToCombo.SelectedIndex, currentStartUtc, currentEndUtc);
@@ -93,9 +85,9 @@ public partial class ServerTab : UserControl
     private readonly PerformanceMonitor.Ui.ScopedLoadGenerations _loads = new();
 
     /// <summary>
-    /// The baseline banner's text (#4766): both ends of the baseline window worded in <paramref name="zone"/>, the
-    /// tab's own display zone (<see cref="GetPickerZone"/>). Never the active server's clock: a tab that refreshes
-    /// while another server's tab is selected would put that other server's zone into its own banner.
+    /// The baseline banner's text (#4766): both ends of the baseline window in <paramref name="zone"/>, the tab's own display zone
+    /// (<see cref="GetPickerZone"/>), never the active server's clock, since a tab refreshing while another is selected would
+    /// word its banner in the wrong zone.
     /// </summary>
     internal static string BaselineBannerText((DateTime From, DateTime To) baseline, TimeZoneInfo zone) =>
         $"Comparing against baseline: {DisplayZone.Format(baseline.From, zone, BaselineTimeFormat)} → {DisplayZone.Format(baseline.To, zone, BaselineTimeFormat)}";

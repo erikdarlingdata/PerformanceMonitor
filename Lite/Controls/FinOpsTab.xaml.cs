@@ -105,11 +105,9 @@ public partial class FinOpsTab : UserControl
     /// <summary>The Server Inventory grid's filters, for the tests that drive a column filter the way the funnel does.</summary>
     internal DataGridFilterManager<ServerPropertyRow>? ServerInventoryFilters => _serverInventoryFilterMgr;
 
-    /// <summary>#8474: the Hardware Note column is on screen only while a bound inventory row carries a note (a server whose hardware
-    /// read was denied), so a column blank on every server takes no width from the text columns beside it. The rows are re-read on every
-    /// reload and filter, because each one binds the grid again. It reads the unfiltered rows, not the grid's filtered items, and keeps the
-    /// column while a filter is set on it: a filter on the column itself (IsEmpty hides every noted row) must not collapse the column and
-    /// with it the funnel that clears the filter. Before the first load the grid's own items are all there is.</summary>
+    /// <summary>#8474: the Hardware Note column shows only while a bound row carries a note, so a column blank on every
+    /// server takes no width. It reads the unfiltered rows and stays while a filter is set on it, so the funnel that clears
+    /// that filter does not vanish with the column.</summary>
     private void ShowHardwareNoteColumnWhenAnyRowHasANote()
     {
         var rows = _serverInventoryFilterMgr?.UnfilteredRows ?? ServerInventoryDataGrid.Items.OfType<ServerPropertyRow>().ToList();
@@ -150,9 +148,8 @@ public partial class FinOpsTab : UserControl
     /// <summary>
     /// Initializes the control with required dependencies.
     /// </summary>
-    /// <param name="openTabClock">#4766: the clock of the open server tab for a server id, or null when that server
-    /// has no tab open. The version store chart words its axis on the selected server's own clock, and this is the
-    /// second place that clock comes from, after the one the store collected (<see cref="LoadPvsStatsAsync"/>).</param>
+    /// <param name="openTabClock">#4766: the clock of the open server tab for a server id, or null when it has no tab open.
+    /// The version store chart's axis uses it after the collected clock (<see cref="LoadPvsStatsAsync"/>).</param>
     public void Initialize(LocalDataService dataService, ServerManager serverManager, Func<int, ServerClock?> openTabClock)
     {
         _dataService = dataService;
@@ -220,10 +217,9 @@ public partial class FinOpsTab : UserControl
     }
 
     /// <summary>
-    /// #5312: the selected server's saved per-server database filter (the one the server tab's database picker persists in
-    /// <see cref="ServerConnection.ViewFilterDatabases"/>) as a reader argument: null (= every database, the unfiltered
-    /// statement) when nothing is chosen. Read from the manager's current entry, because the instance in the selector can be
-    /// older than a filter change made on the server tab. Call on the UI thread, before the read goes to the pool.
+    /// #5312: the selected server's saved database filter (<see cref="ServerConnection.ViewFilterDatabases"/>) as a reader
+    /// argument, null for every database. Read from the manager's current entry because the selector's instance can be older.
+    /// Call on the UI thread, before the read goes to the pool.
     /// </summary>
     private IReadOnlyList<string>? SelectedDatabaseFilter()
     {
@@ -237,9 +233,8 @@ public partial class FinOpsTab : UserControl
         server == null || server.ViewFilterDatabases.Count == 0 ? null : server.ViewFilterDatabases.ToList();
 
     /// <summary>
-    /// The two Index Analysis grids show only while a run has rows. Before a run, or after one that finds nothing, both stay collapsed
-    /// and the one message over them (Grid.RowSpan 2) is the whole empty state, instead of a message under a bare summary grid (#8621).
-    /// The horizontal scroll bar follows the same rule: the grids are wider than the page, so it is right only while they hold rows.
+    /// The two Index Analysis grids show only while a run has rows, so the one empty-state message over them
+    /// (Grid.RowSpan 2) is the whole state (#8621). The horizontal scroll bar follows the same rule.
     /// </summary>
     private void IndexAnalysisGridsHoldRows(bool hasRows)
     {
@@ -252,11 +247,9 @@ public partial class FinOpsTab : UserControl
     }
 
     /// <summary>
-    /// Lists the server's databases in the Index Analysis picker (<see cref="LocalDataService.GetIndexAnalysisDatabaseListAsync"/>: its
-    /// current ones, or the ones in its newest size snapshot of the last seven days when the store has no recent state snapshot),
-    /// keeping whatever name is already typed. A list taken from a size snapshot says when it was collected, on the box and on
-    /// each entry's tooltip, since a database dropped since may be in it. The box stays usable as a free text field when the
-    /// store knows no databases.
+    /// Lists the server's databases in the Index Analysis picker (<see cref="LocalDataService.GetIndexAnalysisDatabaseListAsync"/>),
+    /// keeping any typed name. A list from a size snapshot says when it was collected, since a database dropped since may be in it.
+    /// The box stays free text when the store knows no databases.
     /// </summary>
     private async System.Threading.Tasks.Task PopulateIndexAnalysisDatabasesAsync(int serverId)
     {
@@ -348,9 +341,8 @@ public partial class FinOpsTab : UserControl
             : null;
 
     /// <summary>
-    /// Reads the stored plan for a High Impact row. The server and its connection string are passed in, captured
-    /// when the click was made, so a server switch while this runs cannot change which server is read. An empty or
-    /// all-zero hash names no particular query, so no plan is looked up by it (#5639).
+    /// Reads the stored plan for a High Impact row. Server and connection string are captured at click time so a server
+    /// switch cannot change the read. An empty or all-zero hash looks up no plan (#5639).
     /// </summary>
     private async System.Threading.Tasks.Task<string?> FetchFinOpsHighImpactPlanAsync(string queryHash, int serverId, string? connStr)
     {
@@ -804,10 +796,9 @@ public partial class FinOpsTab : UserControl
     }
 
     /// <summary>
-    /// The zone the selected server's days are counted in for the 7-Day Provisioning Trend, Memory Grant Efficiency and the Object
-    /// Growth heatmap: the selected time display on that server's clock (its own collected clock, else its open tab's, else the machine's), the rule
-    /// the Application Connections rows and the PVS trend use. The open tab is asked here, on the UI thread, because the tabs are
-    /// UI objects.
+    /// The zone the selected server's days are counted in for the 7-Day Provisioning Trend, Memory Grant Efficiency and the
+    /// Object Growth heatmap: the time display on that server's clock (collected, else open tab's, else the machine's).
+    /// The open tab is asked on the UI thread because tabs are UI objects.
     /// </summary>
     private async System.Threading.Tasks.Task<TimeZoneInfo> SelectedServerDayZoneAsync(int serverId)
     {
@@ -892,9 +883,9 @@ public partial class FinOpsTab : UserControl
     }
 
     /// <summary>
-    /// The Overview refresh saw that a collection for <paramref name="serverId"/> finished at <paramref name="lastCollectionUtc"/>.
-    /// A tab that is visible on that server reloads (see <see cref="FinOpsShowReloadPolicy.ShouldReloadAfterCollection"/>): the load it
-    /// holds may have read the window before the collection, and nothing else re-runs it while the tab stays shown.
+    /// The Overview refresh saw a collection for <paramref name="serverId"/> finish at <paramref name="lastCollectionUtc"/>.
+    /// A visible tab on that server reloads (<see cref="FinOpsShowReloadPolicy.ShouldReloadAfterCollection"/>), since its
+    /// load may have read the window before the collection and nothing else re-runs it.
     /// </summary>
     public void NoteCollection(int serverId, DateTime? lastCollectionUtc)
     {
@@ -1036,12 +1027,9 @@ public partial class FinOpsTab : UserControl
     }
 
     /// <summary>
-    /// One line per database, legend labels carrying each database's LATEST %-of-database (the two
-    /// numbers #1984 asked for, on one chart rather than two stacked plots). Hidden entirely when
-    /// there are no points — an ADR-less server gets no dead chart. Twin of the Darling viewer's
-    /// RenderPvsTrendChart; series colours rotate the shared palette by index so redraws are stable.
-    /// X is each sample's UTC instant (#4766); <paramref name="displayZone"/> words the ticks, and is read on
-    /// every render pass.
+    /// One line per database, legend labels carrying each database's latest %-of-database (#1984). Hidden when there are
+    /// no points. Twin of the Darling viewer's RenderPvsTrendChart. X is each sample's UTC instant and
+    /// <paramref name="displayZone"/> words the ticks, read on every render pass (#4766).
     /// </summary>
     private readonly ChartRenderHelper _chartHelper = new();
 
@@ -1084,9 +1072,8 @@ public partial class FinOpsTab : UserControl
     }
 
     /// <summary>
-    /// Starts a re-read of the Server Inventory's collected overlay onto the rows already loaded, unless one is still running or
-    /// the last read of it began too recently (<see cref="FinOpsShowReloadPolicy.ShouldReloadOnShow"/>; a first show skips the
-    /// age check). With no rows loaded yet there is nothing to lay it on: the load in flight binds its own.
+    /// Starts a re-read of the Server Inventory's collected overlay onto the loaded rows, unless one is running or the last
+    /// began too recently (<see cref="FinOpsShowReloadPolicy.ShouldReloadOnShow"/>). With no rows loaded, the load in flight binds its own.
     /// </summary>
     private void ReReadServerInventoryOverlay(bool firstShow)
     {
@@ -1095,11 +1082,10 @@ public partial class FinOpsTab : UserControl
         ServerInventoryReload = ReReadServerInventoryOverlayAsync();
     }
 
-    /// <summary>One store read (the fleet overlay), laid onto the cached rows. Each row raises a change for the cells that moved,
-    /// so the grid keeps its rows, its selection and its scroll position. A good read shows each row what a load over the same
-    /// overlay shows it, so a value missing from the store leaves its cell. A failed read is logged by
-    /// <see cref="FinOpsServerInventory.TryReadCollectedMetricsAsync"/> and keeps the values the rows have; a cell with none
-    /// then reads "Could not read". Rows a whole load replaced while the read ran are left to that load.</summary>
+    /// <summary>One store read (the fleet overlay) laid onto the cached rows. Each row raises a change for the cells that moved,
+    /// so the grid keeps its rows, selection and scroll position. A failed read is logged by
+    /// <see cref="FinOpsServerInventory.TryReadCollectedMetricsAsync"/> and keeps the row values. Rows a whole load replaced
+    /// while the read ran are left to that load.</summary>
     private async System.Threading.Tasks.Task ReReadServerInventoryOverlayAsync()
     {
         var rows = _serverInventoryCache;
@@ -1237,11 +1223,8 @@ public partial class FinOpsTab : UserControl
         }
     }
 
-    // ============================================
-    // Object/Index stats (#1103) — the standalone Object Sizes & Index Usage loaders were removed in
-    // #1138; that data is now the Storage Growth -> object -> index drill (FinOpsTab.ObjectHeatmap.cs).
-    // The read methods GetObjectSizeGrowthAsync / GetIndexUsageAsync remain on LocalDataService for MCP.
-    // ============================================
+    // Object/Index stats (#1103): the Storage Growth -> object -> index drill (FinOpsTab.ObjectHeatmap.cs, #1138) shows this data.
+    // GetObjectSizeGrowthAsync and GetIndexUsageAsync stay on LocalDataService for MCP.
 
     // LoadIndexLockingAsync (the #1138 color-scaled grid + DB selector + index drill) lives in
     // FinOpsTab.Locking.cs.

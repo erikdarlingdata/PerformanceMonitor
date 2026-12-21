@@ -15,12 +15,9 @@ namespace PerformanceMonitorLite.Analysis;
 public partial class DuckDbFactCollector
 {
     /// <summary>
-    /// Collects memory stats: total physical RAM, buffer pool size, target memory — the newest sample
+    /// Collects memory stats: total physical RAM, buffer pool size and target memory, from the newest sample
     /// within <see cref="AnalysisContext.LatestValueLookbackFor">its collector's lookback</see> of the window's end (#3896).
-    /// These facts enable RESOURCE-based memory recommendations in the config audit: max server memory is
-    /// sized against the server's physical RAM (on an Azure SQL Database the collector stores the database's own memory limit in
-    /// that column, not the host's RAM), and no check in that audit branches on the edition (which the payload reports for
-    /// context only).
+    /// Max server memory is sized against physical RAM. On an Azure SQL Database that column holds the database's own limit.
     /// </summary>
     private async Task CollectMemoryFactsAsync(AnalysisContext context, List<Fact> facts)
     {
@@ -83,21 +80,12 @@ SELECT total_runnable_tasks_count, runnable_tasks_warning
 FROM newest";
 
     /// <summary>
-    /// Collects the runnable-task-queue pressure signal from the EXISTING cpu_scheduler_stats snapshot
-    /// (its total_runnable_tasks_count = SUM(runnable_tasks_count) and its runnable_tasks_warning =
-    /// SUM(runnable_tasks_count) >= cpu_count heuristic, both already computed by the shared
-    /// CpuSchedulerStatsCollector) as one RUNNABLE_TASKS context fact (Source "cpu" — carried into the
-    /// FactScorer amplifier lookup but never scored/rooted, like every Source="cpu" key besides
-    /// CPU_SQL_PERCENT/CPU_SPIKE). The THREADPOOL runnable-queue amplifier reads the warning flag to
-    /// confirm real scheduler CPU pressure behind a thread exhaustion. No new collector — reuses the
-    /// data cpu_scheduler_stats already stores (not collected on Azure SQL DB, where the fact is simply
-    /// absent and the amplifier no-ops). The read is window-bounded to [TimeRangeStart, TimeRangeEnd]
-    /// (a lower bound, not just &lt;= end, matching CpuUtilizationSql) so a lapsed collection surfaces
-    /// no stale snapshot from outside the window — the fact is then absent and the amplifier no-ops.
+    /// Collects the RUNNABLE_TASKS context fact (Source "cpu", never scored or rooted) from cpu_scheduler_stats.
+    /// The THREADPOOL amplifier reads its warning flag. Absent on Azure SQL DB, where the amplifier no-ops.
+    /// The read is bounded below by TimeRangeStart so a lapsed collection surfaces no stale snapshot.
     /// #5710: the newest <c>collection_time</c> is found first, then ALL of its rows are combined into one
-    /// (<see cref="PerformanceMonitor.Common.CpuSchedulerCollectionSql"/>), because a collection written before the
-    /// collector fix can be split across several rows that each cover some of the schedulers. This replaces the #3936
-    /// <c>collection_id DESC</c> tiebreak; see Darling's twin (PgFactCollector.Resources.RunnableTaskStatsSql).
+    /// (<see cref="PerformanceMonitor.Common.CpuSchedulerCollectionSql"/>), because a collection can be split
+    /// across several rows that each cover some schedulers. Darling's twin is PgFactCollector.Resources.RunnableTaskStatsSql.
     /// </summary>
     private async Task CollectRunnableTaskFactsAsync(AnalysisContext context, List<Fact> facts)
     {
@@ -215,8 +203,7 @@ AND   collection_time <= $3";
 
     /// <summary>
     /// Collects top memory clerks by size, each clerk's newest sample within
-    /// <see cref="AnalysisContext.LatestValueLookbackFor">its collector's lookback</see> of the window's end (#3896). Context for
-    /// understanding where memory is allocated.
+    /// <see cref="AnalysisContext.LatestValueLookbackFor">its collector's lookback</see> of the window's end (#3896).
     /// </summary>
     private async Task CollectMemoryClerkFactsAsync(AnalysisContext context, List<Fact> facts)
     {
@@ -372,10 +359,8 @@ AND   collection_time <= $3";
     }
 
     /// <summary>
-    /// Collects key perfmon throughput counters: Batch Requests/sec, compilations, recompilations.
-    /// Unscored context that distinguishes a busy server from a sick one (used by the AI surfaces).
-    /// Fact values are per-second rates: the per-interval delta divided by the row's measured
-    /// sample_interval_seconds (#3527); the raw delta and the divisor ride the metadata.
+    /// Collects Batch Requests/sec, compilations and recompilations as unscored context.
+    /// Values are per-second rates: the delta divided by the row's sample_interval_seconds (#3527).
     /// </summary>
     private async Task CollectPerfmonFactsAsync(AnalysisContext context, List<Fact> facts)
     {
@@ -460,19 +445,11 @@ FROM latest WHERE rn = 1";
     }
 
     /// <summary>
-    /// Collects the plan-cache single-use bloat signal from the LATEST plan_cache_stats snapshot. Mirrors
-    /// the Dashboard's report.plan_cache_bloat (install/47_create_reporting_views.sql:1456-1496), which
-    /// SUMs single_use_plans / total_plans / single_use_size_mb / total_size_mb over the newest
-    /// collection_time and derives single_use_percent. Read as a point-in-time state like
-    /// CollectMemoryFactsAsync: the newest snapshot within <see cref="AnalysisContext.LatestValueLookbackFor">its collector's lookback</see>
-    /// of the window's end (#3896 — the lookback start binds as $2; it was &lt;= TimeRangeEnd alone, which
-    /// read the whole parquet archive); DENSE_RANK() picks every
-    /// row of the newest collection (avoiding QUALIFY, which is DuckDB-only and banned in the shared PG
-    /// dialect). The plan and single-use figures are over COMPILED plans only (#7445, <see cref="PlanCacheBloatRule"/>):
-    /// parse trees and extended procedures are not ad-hoc plans, and the live badges leave them out too. The fact is
-    /// emitted whenever a compiled plan exists (compiled plans &gt; 0); the FactScorer
-    /// applies the &gt; 50/30/20% bloat tiers AND the single_use_size_mb &gt;= 100 noise guard, so a
-    /// healthy or tiny cache stays context-only. Absent on an empty/uncollected cache.
+    /// Collects the plan-cache single-use bloat signal from the newest plan_cache_stats snapshot within
+    /// <see cref="AnalysisContext.LatestValueLookbackFor">its collector's lookback</see> of the window's end (#3896).
+    /// Mirrors the Dashboard's report.plan_cache_bloat. DENSE_RANK() picks every row of the newest collection
+    /// because QUALIFY is DuckDB-only and banned in the shared PG dialect. Figures cover COMPILED plans only
+    /// (#7445, <see cref="PlanCacheBloatRule"/>). The FactScorer applies the bloat tiers and the single_use_size_mb noise guard.
     /// </summary>
     private async Task CollectPlanCacheFactsAsync(AnalysisContext context, List<Fact> facts)
     {
@@ -550,16 +527,10 @@ WHERE rnk = 1";
     }
 
     /// <summary>
-    /// Collects ring-buffer physical-memory-pressure notifications from memory_pressure_events
-    /// (RING_BUFFER_RESOURCE_MONITOR / sp_pressuredetector). Mirrors the Dashboard's
-    /// report.memory_pressure_events (install/47_create_reporting_views.sql:220-238), whose severity keys
-    /// purely off memory_indicators_process / memory_indicators_system (&gt;= 3 HIGH, &gt;= 2 MEDIUM, else
-    /// LOW). Window-bounded to [TimeRangeStart, TimeRangeEnd] like the other window collectors (a distinct
-    /// signal from the deviation-based ANOMALY_MEMORY_PRESSURE, which watches peak_memory_pressure_pct).
-    /// NOISE GATE: emit only when a genuine MEDIUM+ indicator occurred (max &gt;= 2) — the ring buffer is
-    /// full of steady 0-1 samples on every healthy server, which must stay silent (mirrors the MEDIUM
-    /// severity floor, install/47:232-233). Value = the max overall indicator (drives the scored band);
-    /// event_count = the count of MEDIUM+ samples for the card.
+    /// Collects ring-buffer memory-pressure notifications from memory_pressure_events, window-bounded.
+    /// Mirrors the Dashboard's report.memory_pressure_events severity (&gt;= 3 HIGH, &gt;= 2 MEDIUM).
+    /// Emits only when a MEDIUM+ indicator occurred (max &gt;= 2), because healthy servers fill the ring buffer with 0-1 samples.
+    /// Value is the max indicator, event_count the count of MEDIUM+ samples.
     /// </summary>
     private async Task CollectMemoryPressureEventFactsAsync(AnalysisContext context, List<Fact> facts)
     {

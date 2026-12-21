@@ -19,10 +19,9 @@ using PerformanceMonitor.Ui;
 namespace PerformanceMonitorLite.Controls;
 
 /// <summary>
-/// #1319: the per-server global database filter (display-only). A toolbar button opens a popup of
-/// collected-database checkboxes (search + Select/Clear All + count), mirroring the wait-type picker.
-/// Selection is applied when the popup closes — persisted per-server (servers.json) and threaded into
-/// every database-scoped reader. Empty selection = "All" (today's unfiltered behavior).
+/// #1319: the per-server global database filter (display-only). A toolbar button opens a popup of collected-database checkboxes.
+/// The selection applies when the popup closes, persists per server (servers.json) and feeds every database-scoped reader.
+/// Empty means "All".
 /// </summary>
 public partial class ServerTab : UserControl
 {
@@ -43,9 +42,8 @@ public partial class ServerTab : UserControl
     }
 
     /// <summary>
-    /// (Re)loads the collected user-database list on each open so newly-collected databases appear.
-    /// Any currently-selected database missing from the collected list is kept (still checked) so a
-    /// sticky filter for a not-yet-collected database survives.
+    /// (Re)loads the collected user-database list on each open so new databases appear. A selected database missing from the list
+    /// stays checked, so a sticky filter for a not-yet-collected database survives.
     /// </summary>
     private async Task PopulateDatabaseFilterPickerAsync()
     {
