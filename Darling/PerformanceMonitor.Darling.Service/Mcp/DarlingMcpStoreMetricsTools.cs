@@ -424,15 +424,15 @@ public sealed class DarlingMcpStoreMetricsTools
                 ? DarlingStoreMetricsReader.SeriesFor(daily, selection.Matched[0]).Select(SeriesPoint).ToList()
                 : null;
 
-            /* #12408: the nightly upgrade adds one build change a day for the life of the store, and the summary cut build_changes last, so a long
-               history took the room the daily growth and WAL points need. A budgeted summary lists the newest few and gives the total and the call for
-               the rest. The web read has no budget and the view build_changes asks for the section alone, so both carry every change. */
+            /* #12408: the nightly upgrade adds a build change a day, and the budget cuts wal and daily_growth before build_changes. A
+               budgeted summary lists the newest few with the total and the call for the rest. The web read (no budget) and view build_changes
+               carry every change. */
             var buildList = buildChanges.List;
             var buildNote = buildChanges.Note;
             if (summary && section is null && responseByteBudget is not null && buildList is { Count: > BuildChangesSummaryLimit })
             {
                 buildNote = string.Create(CultureInfo.InvariantCulture,
-                    $"build_changes lists the newest {BuildChangesSummaryLimit} of the {buildList.Count:#,0} changes in the window, oldest of those first. view \"build_changes\" returns the whole list.");
+                    $"build_changes lists at most the newest {BuildChangesSummaryLimit} of the {buildList.Count:#,0} changes in the window, oldest of those first. view \"build_changes\" returns the whole list.");
                 buildList = buildList.Skip(buildList.Count - BuildChangesSummaryLimit).ToList();
             }
 
