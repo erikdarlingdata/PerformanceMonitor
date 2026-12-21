@@ -15,15 +15,11 @@ using System.Threading.Tasks;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// Schema tracking (#7643): the catalog definition of <c>schema_objects</c>, the Darling-only collector that keeps versioned table and view
-/// definitions in the store. Its own table, <c>schema_capture_passes</c>, is the pass log: one row per database per pass, saying what was
-/// read and written, so "nothing changed" and "nothing was read" are not the same stored answer. The definitions themselves go to the
-/// <c>schema_*</c> version tables, which the store writer owns.
-///
-/// <para>The pass runs through <c>DarlingSchemaCapture</c>, not through the host's one-query path. <see cref="BuildQuery"/> is the
-/// per-pass database probe, so the definition is complete for anything that reads it, and <see cref="ReadAsync"/> is not used.</para>
-///
-/// <para>A plain table on every store (<see cref="StaysPlainTable"/>).</para>
+/// Schema tracking (#7643): the Darling-only collector that keeps versioned table and view definitions in the store.
+/// <c>schema_capture_passes</c> is the pass log, one row per database per pass, so "nothing changed" and "nothing was read"
+/// differ. The definitions go to the <c>schema_*</c> version tables, which the store writer owns. The pass runs through
+/// <c>DarlingSchemaCapture</c>: <see cref="BuildQuery"/> is the per-pass database probe and <see cref="ReadAsync"/> is not used.
+/// A plain table on every store (<see cref="StaysPlainTable"/>).
 /// </summary>
 public sealed class SchemaObjectsCollector : CollectorDefinitionBase<SchemaObjectsCollector.PassRow>
 {

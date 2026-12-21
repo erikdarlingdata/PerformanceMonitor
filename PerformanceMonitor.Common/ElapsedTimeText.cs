@@ -9,9 +9,8 @@
 namespace PerformanceMonitor.Common;
 
 /// <summary>
-/// The elapsed time an Active Queries row shows. The collector stores it as <c>dd hh:mm:ss.fff</c>, a day count ahead of the clock, so a
-/// request a few minutes old reads <c>00 00:05:12.345</c>. A grid shows the clock alone until the request is a day old, when the day count
-/// carries meaning. The stored text, and what the MCP tools return, keep the day count.
+/// The elapsed time an Active Queries row shows. The collector stores <c>dd hh:mm:ss.fff</c>. A grid shows the clock alone
+/// until the request is a day old. The stored text and the MCP tools keep the day count.
 /// </summary>
 public static class ElapsedTimeText
 {

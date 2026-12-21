@@ -16,13 +16,11 @@ using System.Text;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// #7643: the canonical text of a table or view definition, and its SHA-256. The text is line based with a fixed order, so the same
-/// definition always gives the same bytes whatever order the catalog returned its rows in: columns by ordinal, indexes by name,
-/// constraints by kind then name, triggers by name; key columns stay in key order, included columns are sorted. Names of columns,
-/// indexes, constraints and triggers are part of it. The object's own schema and name, its object_id and its modify_date are not,
-/// and neither is an index's index_id or a trigger's enabled state. Nor is a constraint's is_not_trusted: a BULK INSERT or bcp run without
-/// CHECK_CONSTRAINTS flips it with no DDL, and in the hash the next unrelated full read would write a false altered version. It is still
-/// stored and shown with each version.
+/// #7643: the canonical text of a table or view definition, and its SHA-256. Line based with a fixed order, so the same definition
+/// gives the same bytes whatever order the catalog returned rows in: columns by ordinal, indexes by name, constraints by kind then
+/// name, triggers by name, key columns in key order, included columns sorted. Excluded: the object's own schema and name, object_id,
+/// modify_date, an index's index_id, a trigger's enabled state, and a constraint's is_not_trusted (BULK INSERT or bcp without
+/// CHECK_CONSTRAINTS flips it with no DDL). It is still stored and shown with each version.
 /// </summary>
 public static class SchemaCanonicalForm
 {
