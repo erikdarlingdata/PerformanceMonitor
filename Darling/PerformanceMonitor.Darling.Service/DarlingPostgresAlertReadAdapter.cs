@@ -22,21 +22,18 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
-/// Darling's <see cref="IPostgresAlertReadAdapter"/> — the three Tier 0 predictors plus the poison wait
-/// pressure read (#2711), out of the store.
-/// <para>The Tier 0 queries take the LATEST reading per subject rather than an aggregate, because those
-/// three are levels rather than rates: the question is "where does this stand now", not "how much
-/// accumulated". The poison wait read is the deliberate exception — accumulation IS its question; see
-/// <see cref="PoisonWaitSql"/>.</para>
+/// Darling's <see cref="IPostgresAlertReadAdapter"/>: the three Tier 0 predictors plus the poison wait pressure read
+/// (#2711), out of the store.
+/// <para>The Tier 0 queries take the latest reading per subject because those three are levels. The poison wait read
+/// accumulates, see <see cref="PoisonWaitSql"/>.</para>
 /// </summary>
 public sealed class DarlingPostgresAlertReadAdapter : IPostgresAlertReadAdapter
 {
     private readonly NpgsqlDataSource _postgres;
 
     /// <summary>
-    /// How far back a reading may be and still count as current. Two hours covers the slowest of the three
-    /// cadences (wraparound at 5 minutes) with room for a missed sweep, while still refusing to alert off a
-    /// stale row after collection has stopped — an alert fired from yesterday's number is worse than none.
+    /// How far back a reading may be and still count as current. Two hours covers the slowest cadence (wraparound, 5 minutes)
+    /// with room for a missed sweep, and refuses to alert off a stale row after collection stops.
     /// </summary>
     internal static readonly TimeSpan Freshness = TimeSpan.FromHours(2);
 
@@ -53,17 +50,12 @@ public sealed class DarlingPostgresAlertReadAdapter : IPostgresAlertReadAdapter
     }
 
     /// <summary>
-    /// Latest row per database, carrying the server's own <c>autovacuum_freeze_max_age</c> so the evaluator
-    /// can scale its thresholds to this cluster's configuration instead of to a constant.
-    /// <para>The two ages are kept separate rather than pre-maxed: which counter is worse decides which
-    /// remedy the alert names, and MultiXact exhaustion is a different (and less familiar) problem than XID
-    /// exhaustion.</para>
-    /// <para><b>#10136: when the current run over the line began.</b> <c>xid_over_line_since</c> and
-    /// <c>multixact_over_line_since</c> are, per counter, the earliest sample after the latest sample under that
-    /// counter's own setting times <c>$3</c> (<see cref="PostgresAlertEvaluator.WraparoundWarningFractionOfFreezeMaxAge"/>),
-    /// inside the window. When no sample in the window is under the line, it is the window's first sample. NULL
-    /// means the counter is not in a run now. The evaluator measures the run from this instant to the newest
-    /// sample, so the first sample over the line (the routine forced vacuum starting) is a run of zero.</para>
+    /// Latest row per database, with the server's <c>autovacuum_freeze_max_age</c> so the evaluator scales its thresholds to
+    /// this cluster. The two ages are kept separate: which counter is worse decides the remedy the alert names.
+    /// <para>#10136: <c>xid_over_line_since</c> and <c>multixact_over_line_since</c> are, per counter, the earliest sample after
+    /// the latest sample under that counter's setting times <c>$3</c>
+    /// (<see cref="PostgresAlertEvaluator.WraparoundWarningFractionOfFreezeMaxAge"/>) inside the window, or the window's first
+    /// sample when none is under the line. NULL means the counter is not in a run now. The first sample over the line is a run of zero.</para>
     /// </summary>
     internal const string WraparoundSql = """
         WITH samples AS (
@@ -110,11 +102,11 @@ public sealed class DarlingPostgresAlertReadAdapter : IPostgresAlertReadAdapter
         """;
 
     /// <summary>
-    /// #12133: for each database in the server's newest <c>pg_wraparound_tables</c> capture, the oldest relation by each counter: one row per database and counter, with
-    /// <c>counter</c> naming it (<c>XID</c> or <c>MultiXact</c>, the words <see cref="PostgresAlertInfo"/>'s <c>WorstCounter</c> uses). The alert is about one counter, graded
-    /// against that counter's own setting, so the relation it names must be the oldest by THAT counter: ranking by the older of the two raw ages named the MultiXact holder
-    /// for an XID alert whenever its raw MultiXact age was larger. One collection time covers every database of a run, so a database with no row in it is not listed. No
-    /// freshness bound: the capture is hourly and the alert detail says when it was taken. <c>$1</c> is the server id.
+    /// #12133: for each database in the newest <c>pg_wraparound_tables</c> capture, the oldest relation by each counter: one row
+    /// per database and counter, <c>counter</c> being <c>XID</c> or <c>MultiXact</c> as <see cref="PostgresAlertInfo"/>'s
+    /// <c>WorstCounter</c> uses. The relation must be the oldest by the alerted counter, since ranking by the older raw age named
+    /// the MultiXact holder for an XID alert. No freshness bound: the capture is hourly and the alert detail says when it was
+    /// taken. <c>$1</c> is the server id.
     /// </summary>
     internal const string WraparoundTopTableSql = """
         WITH latest AS (
@@ -142,40 +134,22 @@ public sealed class DarlingPostgresAlertReadAdapter : IPostgresAlertReadAdapter
         """;
 
     /// <summary>
-    /// The current winning holder, plus how persistently THAT HOLDER has won across the window.
-    /// <para>Persistence is computed here rather than left to the evaluator because it needs the whole
-    /// window, and one pass over the store is cheaper than shipping every row up to be counted. The
-    /// observation total counts DISTINCT collection times, not rows: several sources are recorded per
-    /// collection, so counting rows would inflate the denominator and make every holder look transient.</para>
-    /// <para><b>Held is counted per (source, holder), not per source.</b> Counting by source alone answered a
-    /// different question than the alert asks: sixty different sessions each winning once rendered as "pid X
-    /// held the horizon 60/60 observations", which is the exact shape of a chronic holder and the opposite of
-    /// the truth — sixty short transactions are normal, one that will not end is the incident. The alert names
-    /// a specific pid or slot, so persistence has to be that thing's persistence.</para>
-    /// <para>The denominator counts collections that recorded ANY holder. The collector emits no rows when the
-    /// horizon is unheld, so counting only holder-bearing collections is what makes the ratio mean "of the
-    /// times something held it, how often was it this one" — which is the question. Note this became reachable
-    /// only once the collector stopped attributing its own backend: while Darling's own snapshot was always a
-    /// session holder, every collection had a holder and the distinction was invisible.</para>
-    /// <para><b>#3537: two window figures the identity fraction cannot supply.</b>
-    /// <c>observations_above_threshold</c> counts the collections whose WINNING age sat at or above the
-    /// evaluator's warning threshold, holder identity ignored — the alert's own claim is about the horizon,
-    /// and a horizon continuously pinned by a parade of DISTINCT holders never accumulates any single
-    /// holder's fraction. The threshold arrives as a bind from
-    /// <see cref="PostgresAlertEvaluator.XminAgeWarningThreshold"/> so the condition counted here and the
-    /// one evaluated there cannot drift apart.</para>
-    /// <para><c>captures_in_window</c> is the horizon arm's denominator, and it comes from
-    /// <c>collection_log</c> — this collector's own SUCCESS rows — rather than from this table, whose
-    /// distinct collection times count only holder-bearing collections (see above) and so read the first
-    /// holder after quiet hours as 1 of 1, 100%, "chronic". The log gets a row per run INCLUDING zero-row
-    /// (healthy, unheld) runs, sits behind its (server_id, collection_time) index, and counts the exact
-    /// collector whose captures are being fractioned — cheaper and more honest than inferring the cadence
-    /// from a cadence-mate table like <c>pg_database_stats</c>, which measures a different collector's
-    /// fate. Runs that stored nothing (ERROR / ABANDONED / PERMISSIONS / YIELDED) are excluded: a cycle
-    /// that could not look is not evidence the horizon was clear. The log write is failure-isolated and
-    /// can silently skip a row, so the count may UNDERCOUNT — which only inflates the fraction of a
-    /// horizon already measured above threshold, and the evaluator's minimum-captures floor keeps a
-    /// near-empty log from firing at all.</para>
+    /// The current winning holder, plus how persistently that holder has won across the window.
+    /// <para>Computed here because it needs the whole window. The observation total counts distinct collection times, since
+    /// several sources are recorded per collection.</para>
+    /// <para>Held is counted per (source, holder), not per source: sixty sessions each winning once must not read as one chronic
+    /// holder.</para>
+    /// <para>The denominator counts only collections that recorded a holder (the collector emits no rows when the horizon is
+    /// unheld), so the ratio means "of the times something held it, how often was it this one".</para>
+    /// <para>#3537: <c>observations_above_threshold</c> counts collections whose winning age was at or above the warning
+    /// threshold, holder ignored, because a horizon pinned by a parade of distinct holders never accumulates one holder's
+    /// fraction. The threshold is a bind from <see cref="PostgresAlertEvaluator.XminAgeWarningThreshold"/> so the two cannot
+    /// drift.</para>
+    /// <para><c>captures_in_window</c> comes from this collector's SUCCESS rows in <c>collection_log</c>, not this table, whose
+    /// distinct times count only holder-bearing collections and would read the first holder after quiet hours as 1 of 1. The
+    /// log has a row per run including zero-row runs. ERROR / ABANDONED / PERMISSIONS / YIELDED runs are excluded, since a
+    /// cycle that could not look is no evidence the horizon was clear. A skipped log write can undercount, which only inflates
+    /// a horizon already above threshold, and the evaluator's minimum-captures floor stops a near-empty log from firing.</para>
     /// </summary>
     internal const string XminSql = """
         WITH latest AS (
@@ -227,9 +201,8 @@ public sealed class DarlingPostgresAlertReadAdapter : IPostgresAlertReadAdapter
         """;
 
     /// <summary>
-    /// Latest state per slot plus its earliest retained figure in the window, so the evaluator can see
-    /// whether the pile is still growing — the difference between a consumer that is behind and a volume
-    /// filling in front of you.
+    /// Latest state per slot plus its earliest retained figure in the window, so the evaluator can tell whether the pile is
+    /// still growing (a consumer behind versus a volume filling).
     /// </summary>
     internal const string SlotSql = """
         WITH latest AS (
@@ -261,41 +234,25 @@ public sealed class DarlingPostgresAlertReadAdapter : IPostgresAlertReadAdapter
         """;
 
     /// <summary>
-    /// Summed per-interval deltas for the poison wait pair over the evaluator's own window (#2711).
-    /// <para>Deltas, not levels — the one aggregate in this adapter, because the poison condition is
-    /// defined by recent accrual and the cumulative counters never reset. Summing <c>delta_wait_time_us</c>
-    /// is restart-safe: <c>CollectorDeltaCalculator</c> writes 0 for first sightings, counter resets and
-    /// gap re-baselines, so a disruption can only undercount, never spike.</para>
-    /// <para>Matched by NAME, lower-cased, not by the numeric event id: the ids are Aurora's own internal
-    /// enumeration with no published stability contract to hardcode against, and name CASING is what
-    /// actually differs between Aurora majors (the reason the collector keys its delta series on the id).
-    /// A NULL name — an event the lookup could not decode — cannot match, which is correct: an alert must
-    /// not fire on an event it cannot name.</para>
-    /// <para>The sums are cast to bigint because PostgreSQL's SUM(bigint) returns numeric, which Npgsql
-    /// surfaces as decimal and GetInt64 refuses at runtime — invisible to every compile-time check.</para>
-    /// <para>GROUPED on <c>lower()</c>, with <c>MAX()</c> picking a representative stored casing for
-    /// display: a window straddling an Aurora major upgrade can hold BOTH casings of one event, and
-    /// grouping on the raw names would silently split its accumulation across two rows — each possibly
-    /// under a bar the combined value clears. The cost of MAX() is that the alert subject can flip casing
-    /// once, at upgrade time, changing that subject's dedup fingerprint for one fire — a visible one-off,
-    /// versus an invisible undercount at the exact moment an upgrade makes contention most likely.</para>
-    /// <para><b>#3653: the window's observation witness rides on the same read.</b> <c>captures_in_window</c>
-    /// counts the <c>pg_wait_stats</c> collector's own SUCCESS rows in <c>collection_log</c> inside the same
-    /// window — <see cref="XminSql"/>'s <c>captures</c> CTE, same source, same reasoning (#3537): the log gets
-    /// a row per run INCLUDING a zero-row run, and since #2694 a zero-row run is exactly what a quiet poison
-    /// event produces (the collector skips an event whose waits delta is zero), so the accumulation rows
-    /// cannot witness their own absence. The host needs the witness to tell "the storm ended" from "the
-    /// collector stopped" before it announces Cleared — see <see cref="PostgresPoisonWaitWindow"/>. Joined
-    /// <c>captures LEFT JOIN accumulated ON true</c> so the read returns exactly one row when no poison
-    /// event wrote inside the window (the witness with NULL accumulation columns) and one row per event
-    /// otherwise, each carrying the same count; the reader skips the witness-only row's accumulation.</para>
-    /// <para><b>Still sub-second by shape under the alert pass's 10 s deadline (#3597).</b> The accumulation
-    /// half is unchanged: one <c>server_id</c>, the window's last ten minutes, two event literals — the
-    /// uncompressed head of one chunk, tens of rows. The witness half is one server's <c>collection_log</c>
-    /// rows for ten minutes behind <c>idx_collection_log_time (server_id, collection_time)</c> — a few
-    /// hundred rows at most on the busiest cadence, filtered on name and status, counted; the xmin-horizon
-    /// read has run this exact CTE under the same deadline since #3537. No LIMIT (a limit on a count is an
-    /// undercount), no ORDER BY, no join key beyond the constant <c>true</c>.</para>
+    /// Summed per-interval deltas for the poison wait pair over the evaluator's window (#2711).
+    /// <para>Deltas, not levels, because the poison condition is recent accrual and the counters never reset. Summing
+    /// <c>delta_wait_time_us</c> is restart-safe: <c>CollectorDeltaCalculator</c> writes 0 for first sightings, resets and gap
+    /// re-baselines, so a disruption only undercounts.</para>
+    /// <para>Matched by lower-cased NAME, not event id: the ids have no published stability contract and name casing differs
+    /// between Aurora majors. A NULL name cannot match.</para>
+    /// <para>Sums are cast to bigint because SUM(bigint) returns numeric, which Npgsql surfaces as decimal and GetInt64 refuses
+    /// at runtime.</para>
+    /// <para>Grouped on <c>lower()</c> with <c>MAX()</c> picking a display casing: a window across an Aurora major upgrade can
+    /// hold both casings of one event, and grouping on raw names would split its accumulation. The subject can flip casing once,
+    /// changing its dedup fingerprint for one fire.</para>
+    /// <para>#3653: <c>captures_in_window</c> counts the <c>pg_wait_stats</c> collector's SUCCESS rows in
+    /// <c>collection_log</c> in the same window, as <see cref="XminSql"/> does (#3537). Since #2694 a quiet poison event writes
+    /// a zero-row run, so the accumulation rows cannot witness their own absence. The host needs it to tell "the storm ended"
+    /// from "the collector stopped" before announcing Cleared (<see cref="PostgresPoisonWaitWindow"/>). Joined
+    /// <c>captures LEFT JOIN accumulated ON true</c>, so the read returns one witness-only row (NULL accumulation) when no
+    /// event wrote, else one row per event with the same count.</para>
+    /// <para>#3597: sub-second under the alert pass's 10 s deadline (one server, ten minutes, two event literals, the
+    /// <c>idx_collection_log_time</c> index). No LIMIT, since a limit on a count undercounts.</para>
     /// </summary>
     internal const string PoisonWaitSql = """
         WITH captures AS (
@@ -391,15 +348,12 @@ public sealed class DarlingPostgresAlertReadAdapter : IPostgresAlertReadAdapter
 
     /// <summary>
     /// The top three statements by sampled waits on one event over the window (#7082). Same differencing as
-    /// <c>DarlingPgWaitSamplingReader.PgWaitSamplingSql</c>: the cumulative sample count at the newest capture
-    /// less the one at the window's first capture, and the whole count when the profile was reset inside the window. A statement
-    /// first seen after the window's first capture starts from 0 when that capture is an extension-arm one, so a statement with
-    /// one reading counts in full, and from its first row when it is a sampler capture (#12055, the reader's <c>FirstSnapshotCte</c> rule,
-    /// built through <c>PgWaitSamplingLookback.Ctes</c> with no upper bound as the read has none). The base row is the
-    /// statement's newest row at or before the window's first capture,
-    /// within the reader's lookback (#12233, the reader's <c>StartingReading</c>), because the collector writes a series
-    /// only when its tally moved. Query id 0 is work that belongs to no statement and a NULL id is a target that does
-    /// not report one: neither names a statement.
+    /// <c>DarlingPgWaitSamplingReader.PgWaitSamplingSql</c>: newest cumulative count less the window's first capture, or the
+    /// whole count after a profile reset. A statement first seen after the first capture starts from 0 when that capture is an
+    /// extension-arm one, and from its first row when it is a sampler capture (#12055, the reader's <c>FirstSnapshotCte</c>
+    /// rule, built through <c>PgWaitSamplingLookback.Ctes</c> with no upper bound). The base row is the newest at or before the
+    /// first capture within the reader's lookback (#12233, <c>StartingReading</c>), because the collector writes only when its
+    /// tally moved. Query id 0 and NULL name no statement.
     /// </summary>
     internal static readonly string PoisonStatementsSampledSql = $$"""
         WITH {{PgWaitSamplingLookback.Ctes(server: 1, start: 2, end: null)}}
@@ -440,9 +394,8 @@ public sealed class DarlingPostgresAlertReadAdapter : IPostgresAlertReadAdapter
         """;
 
     /// <summary>
-    /// The same question from the session captures, for a target with no <c>pg_wait_sampling</c> rows (an Aurora
-    /// target has them since #12055, so this is the fallback for a window the sampler has not written yet):
-    /// how many captures had a backend running each statement on this event (#7082).
+    /// The same question from the session captures, the fallback for a window the sampler has not written yet (Aurora has
+    /// sampler rows since #12055): how many captures had a backend running each statement on this event (#7082).
     /// </summary>
     internal const string PoisonStatementsSessionSql = """
         SELECT s.query_id, COUNT(*)::bigint AS captures, MAX(t.query_text)
@@ -461,12 +414,11 @@ public sealed class DarlingPostgresAlertReadAdapter : IPostgresAlertReadAdapter
         """;
 
     /// <summary>
-    /// What the Poison Wait detail text names (#7082): the window's top three wait events by average waiting
-    /// backends, and the top three statements seen waiting on the finding's event (<c>pg_wait_sampling</c>
-    /// first, <c>pg_session_states</c> when that holds nothing for the event). Statement text is returned at
-    /// the <paramref name="dataDetail"/> level the other alert texts are served at: as stored for
-    /// <see cref="McpDataDetail.Full"/>, with literals replaced for <see cref="McpDataDetail.MaskLiterals"/>,
-    /// and withheld (id and count only) for <see cref="McpDataDetail.MetadataOnly"/>.
+    /// What the Poison Wait detail text names (#7082): the window's top three wait events by average waiting backends, and the
+    /// top three statements waiting on the finding's event (<c>pg_wait_sampling</c> first, <c>pg_session_states</c> when that
+    /// holds nothing). Statement text follows <paramref name="dataDetail"/>: as stored for <see cref="McpDataDetail.Full"/>,
+    /// literals replaced for <see cref="McpDataDetail.MaskLiterals"/>, id and count only for
+    /// <see cref="McpDataDetail.MetadataOnly"/>.
     /// </summary>
     public async Task<PostgresPoisonWaitDetail> GetPoisonWaitDetailAsync(
         int serverId, string waitType, string waitEvent, McpDataDetail dataDetail,
@@ -734,9 +686,10 @@ public sealed class DarlingPostgresAlertReadAdapter : IPostgresAlertReadAdapter
     }
 
     /// <summary>
-    /// #12274: the server's backend count at its newest <c>pg_database_stats</c> instant ($2 floor) and the three connection settings of its newest server-wide
-    /// <c>pg_server_config</c> snapshot ($3 floor). The count is the SUM of <c>numbackends</c> at that one instant, the numerator the <c>PG_CONNECTION_SATURATION</c> fact
-    /// takes its window peak of. <c>$1</c> is the server id. The setting rows are the server-wide ones only: the snapshot also holds per-database and per-role overrides.
+    /// #12274: the backend count at the newest <c>pg_database_stats</c> instant ($2 floor) and the three connection settings of the
+    /// newest server-wide <c>pg_server_config</c> snapshot ($3 floor). The count is the SUM of <c>numbackends</c> at that
+    /// instant, the numerator of <c>PG_CONNECTION_SATURATION</c>'s window peak. <c>$1</c> is the server id. Only server-wide
+    /// setting rows count, since the snapshot also holds per-database and per-role overrides.
     /// </summary>
     internal const string ConnectionSaturationSql = """
         SELECT
@@ -779,10 +732,11 @@ public sealed class DarlingPostgresAlertReadAdapter : IPostgresAlertReadAdapter
         """;
 
     /// <summary>
-    /// #12274: the current connection saturation, on the usable ceiling the <c>PG_CONNECTION_SATURATION</c> fact divides by (max_connections less
-    /// superuser_reserved_connections less PostgreSQL 16's reserved_connections, which is 0 when the snapshot has none). A current state at the newest sample, not that fact's
-    /// window peak. <see cref="PostgresReadStatus.NoSample"/> when no instant lies inside <see cref="DarlingPgInstanceReader.ConnectionsFreshness"/>, the instant has no
-    /// <c>numbackends</c> (a pre-V133 row), or no snapshot inside <see cref="DarlingPgInstanceReader.ConfigFreshness"/> states the two settings the ceiling needs.
+    /// #12274: the current connection saturation on the usable ceiling <c>PG_CONNECTION_SATURATION</c> divides by
+    /// (max_connections less superuser_reserved_connections less reserved_connections, 0 when absent), at the newest sample.
+    /// <see cref="PostgresReadStatus.NoSample"/> when no instant is inside <see cref="DarlingPgInstanceReader.ConnectionsFreshness"/>,
+    /// the instant has no <c>numbackends</c> (pre-V133), or no snapshot inside <see cref="DarlingPgInstanceReader.ConfigFreshness"/>
+    /// states the two settings.
     /// </summary>
     public async Task<PostgresConnectionSaturationRead> GetConnectionSaturationAsync(
         int serverId, CancellationToken cancellationToken = default)
@@ -809,9 +763,9 @@ public sealed class DarlingPostgresAlertReadAdapter : IPostgresAlertReadAdapter
     }
 
     /// <summary>
-    /// #12274: the ceiling and the percent from the stored figures. No sample unless the count, <c>max_connections</c> and <c>superuser_reserved_connections</c> all read, and the
-    /// ceiling is positive (PostgreSQL refuses to start otherwise, so a snapshot that says so does not describe a running server). An absent <c>reserved_connections</c> is 0, which
-    /// is also its default on PostgreSQL 16 and later.
+    /// #12274: the ceiling and percent from the stored figures. No sample unless the count, <c>max_connections</c> and
+    /// <c>superuser_reserved_connections</c> all read and the ceiling is positive. An absent <c>reserved_connections</c> is 0,
+    /// its default on PostgreSQL 16 and later.
     /// </summary>
     internal static PostgresConnectionSaturationRead GradeConnectionSaturation(
         DateTime? newest, long? backends, string? maxConnections, string? superuserReserved, string? reserved)
@@ -839,12 +793,14 @@ public sealed class DarlingPostgresAlertReadAdapter : IPostgresAlertReadAdapter
     }
 
     /// <summary>
-    /// #12274: the newest <c>pg_session_states</c> capture inside the floor ($2, naive UTC): per database, the longest-idle session among those idle in a transaction for at least
-    /// $3 milliseconds that hold the vacuum horizon back (<c>horizon_age</c> above 0, where -1 is the collector's "holds nothing" sentinel), with the database's count of
-    /// such sessions. One row per database with the capture time, and a row with only the capture time when none qualify. <c>$1</c> is the server id.
-    /// <c>quiet_run_time</c> (#12287) is the collector's own latest SUCCESS in <c>collection_log</c> inside the floor when it stored zero rows and is logged after the newest
-    /// capture (or there is no capture): the table is an exception table, so a run that stores nothing is the collector looking and finding no holder, which the capture rows
-    /// cannot say. A run that stored rows is logged after them and changes nothing, the rule <c>DarlingPgSubscriptionReader</c> applies to its own quiet runs.
+    /// #12274: in the newest <c>pg_session_states</c> capture inside the floor ($2, naive UTC), per database the longest-idle
+    /// session among those idle in a transaction for at least $3 ms that hold the vacuum horizon (<c>horizon_age</c> above 0, -1
+    /// being the "holds nothing" sentinel), with the count of such sessions. A row with only the capture time when none qualify.
+    /// <c>$1</c> is the server id.
+    /// <c>quiet_run_time</c> (#12287) is the collector's latest SUCCESS in <c>collection_log</c> inside the floor when it stored
+    /// zero rows and is logged after the newest capture (or there is no capture). The table is an exception table, so a run
+    /// storing nothing is the collector finding no holder, which capture rows cannot say. A run that stored rows is logged after
+    /// them and changes nothing, as in <c>DarlingPgSubscriptionReader</c>.
     /// </summary>
     internal const string IdleInTransactionSql = """
         WITH recent AS (
@@ -903,9 +859,10 @@ public sealed class DarlingPostgresAlertReadAdapter : IPostgresAlertReadAdapter
         """;
 
     /// <summary>
-    /// #12274: the idle-in-transaction holders of the newest <c>pg_session_states</c> capture inside <see cref="DarlingPgInstanceReader.ConnectionsFreshness"/>. The table is an exception
-    /// table, so a capture exists only when some session tripped a collector rule: with no capture and no quiet collector run inside the floor the read is <see cref="PostgresReadStatus.NoSample"/> and a standing
-    /// alert stays standing. A collector run that stored zero rows after the newest capture answers <see cref="PostgresReadStatus.Ok"/> with no holders (#12287).
+    /// #12274: the idle-in-transaction holders of the newest <c>pg_session_states</c> capture inside
+    /// <see cref="DarlingPgInstanceReader.ConnectionsFreshness"/>. The table is an exception table, so with no capture and no
+    /// quiet collector run inside the floor the read is <see cref="PostgresReadStatus.NoSample"/> and a standing alert stays
+    /// standing. A zero-row collector run after the newest capture answers <see cref="PostgresReadStatus.Ok"/> with no holders (#12287).
     /// </summary>
     public async Task<PostgresIdleInTransactionRead> GetIdleInTransactionAsync(
         int serverId, CancellationToken cancellationToken = default)
@@ -943,9 +900,9 @@ public sealed class DarlingPostgresAlertReadAdapter : IPostgresAlertReadAdapter
     }
 
     /// <summary>
-    /// #12287: a collector run that stored nothing, logged after the newest capture, is the collector looking and finding no holder: <see cref="PostgresReadStatus.Ok"/> with no
-    /// holders, judged at the run's time, so a standing alert clears on a quiet server. With no capture and no such run the read is <see cref="PostgresReadStatus.NoSample"/>
-    /// and a standing alert stays standing (the collector did not run, and silence is not health).
+    /// #12287: a collector run that stored nothing, logged after the newest capture, is the collector finding no holder:
+    /// <see cref="PostgresReadStatus.Ok"/> with no holders at the run's time, so a standing alert clears. With neither capture
+    /// nor run the read is <see cref="PostgresReadStatus.NoSample"/> (silence is not health).
     /// </summary>
     internal static PostgresIdleInTransactionRead GradeIdleInTransaction(
         DateTime? capture, DateTime? quietRun, List<PostgresIdleInTransactionHolder> holders)
@@ -964,13 +921,15 @@ public sealed class DarlingPostgresAlertReadAdapter : IPostgresAlertReadAdapter
     internal static readonly TimeSpan ReplicationKnownLookback = TimeSpan.FromHours(24);
 
     /// <summary>
-    /// #12274: each standby the primary stored in the lookback ($2, naive UTC), against the collector's clock: the <c>pg_replication_stats</c> collector's own latest SUCCESS in <c>collection_log</c>
-    /// inside the freshness floor ($3), the rule the exception tables use (#12287). <c>bytes</c> and <c>lag_ms</c> are the standby's newest sample. The consecutive-sample rule of <c>PG_STANDBY_STALLED</c>
-    /// is the host's, through <c>AlertPersistenceGate</c>, one observation per new run. <c>missing</c> is the fact's <c>standby_gone</c> rule: the standby's last row is older than twice the collector cadence
-    /// ($4 minutes, at least 2 minutes) before that run. The clock is the collector's log and not its table, because when the only standby is the one that left the table has no newer row to measure from,
-    /// and not another collector's table (#12303), because a <c>pg_database_stats</c> row is no evidence that this collector ran: with its own runs stopped every standby would read missing.
-    /// <c>$1</c> is the server id. One row with only the clock when no standby was stored: the collector ran and found no standby, an answered read that clears a standing alert.
-    /// A NULL clock (no successful run inside the floor) is a read with no sample.
+    /// #12274: each standby stored in the lookback ($2, naive UTC), against the collector's clock: the
+    /// <c>pg_replication_stats</c> collector's latest SUCCESS in <c>collection_log</c> inside the freshness floor ($3), as the
+    /// exception tables use (#12287). <c>bytes</c> and <c>lag_ms</c> are the standby's newest sample. The consecutive-sample rule
+    /// of <c>PG_STANDBY_STALLED</c> is the host's, through <c>AlertPersistenceGate</c>. <c>missing</c> is the fact's
+    /// <c>standby_gone</c> rule: the last row is older than twice the collector cadence ($4 minutes, at least 2) before that run.
+    /// The clock is the collector's log, not its table (the only standby leaving would leave nothing newer to measure from) and
+    /// not another collector's table (#12303), since with this collector stopped every standby would read missing.
+    /// <c>$1</c> is the server id. One clock-only row when no standby was stored, an answered read that clears a standing alert.
+    /// A NULL clock is a read with no sample.
     /// </summary>
     internal const string ReplicationLagSql = """
         WITH clock AS (
@@ -1028,10 +987,11 @@ public sealed class DarlingPostgresAlertReadAdapter : IPostgresAlertReadAdapter
     };
 
     /// <summary>
-    /// #12274: the standbys of a server from every source it has. The primary's own view, then the CloudWatch replica lag, then the server's own standby state. The CloudWatch figure is an age with no
-    /// byte count, and an age alone is what an idle primary produces, so a replica's age is paired with the worst byte figure the primary holds for its standbys and with nothing else: a
-    /// server whose primary view shows no bytes behind never fires from CloudWatch. It is left out once the primary's view already carries a standby over both bars, so one lag is one alert.
-    /// The Aurora lags are the exception (#12303): they are storage apply, not streaming replay, so they carry no byte figure and are judged on their own age.
+    /// #12274: the standbys of a server from every source: the primary's view, then the CloudWatch replica lag, then the server's
+    /// own standby state. A CloudWatch age has no byte count and an idle primary produces an age alone, so it is paired with the
+    /// worst byte figure the primary holds, and never fires when the primary shows no bytes behind. It is left out once the
+    /// primary's view has a standby over both bars, so one lag is one alert. Aurora lags are storage apply, not streaming
+    /// replay, so they carry no byte figure and are judged on age (#12303).
     /// </summary>
     public async Task<PostgresReplicationLagRead> GetReplicationLagAsync(
         int serverId, int collectorMinutes, CancellationToken cancellationToken = default)
@@ -1139,10 +1099,12 @@ public sealed class DarlingPostgresAlertReadAdapter : IPostgresAlertReadAdapter
         string.Equals(collectorStatus, "EXTENSION_MISSING", StringComparison.Ordinal) || string.Equals(collectorStatus, "PERMISSIONS", StringComparison.Ordinal);
 
     /// <summary>
-    /// #12274: the volumes of a server. A target that has stored a <c>FreeStorageSpace</c> or <c>FreeLocalStorage</c> signal in <see cref="StorageSignalLookback"/> is a managed one and is read from its signals:
-    /// RDS storage with its stored allocated size (no percent when <c>MaxAllocatedStorage</c> is stored, because the size is then a ceiling that grows), Aurora's local storage on its own. Any other target is
-    /// read from the newest <c>pg_host_stats</c> row inside <see cref="DarlingPgInstanceReader.ConnectionsFreshness"/>: the data directory's volume and the other real mounts. A server with no such row whose
-    /// <c>pg_host_stats</c> collector last ran into a missing extension or grant is <see cref="PostgresReadStatus.Precondition"/>, and any other silence is <see cref="PostgresReadStatus.NoSample"/>.
+    /// #12274: the volumes of a server. A target with a <c>FreeStorageSpace</c> or <c>FreeLocalStorage</c> signal in
+    /// <see cref="StorageSignalLookback"/> is managed and read from its signals: RDS with its stored allocated size (no percent
+    /// when <c>MaxAllocatedStorage</c> is stored, since the size is then a growing ceiling), Aurora's local storage alone. Any other
+    /// target is read from the newest <c>pg_host_stats</c> row inside <see cref="DarlingPgInstanceReader.ConnectionsFreshness"/>.
+    /// With no such row, a <c>pg_host_stats</c> collector that last hit a missing extension or grant is
+    /// <see cref="PostgresReadStatus.Precondition"/>, otherwise <see cref="PostgresReadStatus.NoSample"/>.
     /// </summary>
     public async Task<PostgresStorageRead> GetStorageAsync(int serverId, CancellationToken cancellationToken = default)
     {
@@ -1262,10 +1224,10 @@ public sealed class DarlingPostgresAlertReadAdapter : IPostgresAlertReadAdapter
     }
 
     /// <summary>
-    /// #12052: the newest <c>collection_time</c> the server has in the sequence headroom window and how many rows are stored at it, or null when
-    /// it has none. Two index reads, so the 30 second alert sweep can tell whether the daily collector stored anything new before it reads the
-    /// week again. The row count is part of the answer because one run takes one collection time for every database but commits each database's
-    /// batch on its own: the time alone stays put while the later databases land, and a sweep between two commits would otherwise keep the partial capture.
+    /// #12052: the newest <c>collection_time</c> in the sequence headroom window and the row count stored at it, or null. Two
+    /// index reads, so the 30 second alert sweep can tell whether the daily collector stored anything new. The row count is
+    /// part of the answer because one run takes one time for every database but commits each database's batch separately, so the
+    /// time alone stays put while later databases land and a sweep between commits would keep the partial capture.
     /// </summary>
     public async Task<(DateTime Newest, long Rows)?> GetSequenceNewestCaptureAsync(int serverId, CancellationToken cancellationToken = default)
     {
@@ -1282,9 +1244,9 @@ public sealed class DarlingPostgresAlertReadAdapter : IPostgresAlertReadAdapter
     }
 
     /// <summary>
-    /// #12052: grades each row with <see cref="PgSequenceHeadroom.Evaluate"/>, the grading <c>get_pg_sequence_capacity</c> and the
-    /// analysis result use, and keeps the sequences at the warning band or worse. Cycling, unreadable and unbounded sequences have
-    /// no figure and drop out here, so the alert can never page on one.
+    /// #12052: grades each row with <see cref="PgSequenceHeadroom.Evaluate"/>, as <c>get_pg_sequence_capacity</c> and the
+    /// analysis result do, and keeps the warning band or worse. Cycling, unreadable and unbounded sequences have no figure and
+    /// drop out, so the alert never pages on one.
     /// </summary>
     internal static List<PostgresSequenceAlertInfo> GradeSequences(IEnumerable<DarlingPgSequenceCapacityReader.PgSequenceRow> rows)
     {
