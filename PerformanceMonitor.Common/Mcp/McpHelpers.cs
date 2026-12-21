@@ -33,10 +33,8 @@ internal static class McpHelpers
     internal const int MaxReplyDecimals = 6;
 
     /// <summary>
-    /// A reply tree with float noise rounded away (#8572): a number with more than <see cref="MaxReplyDecimals"/> decimals is
-    /// rounded by <see cref="TrendPayloads.RoundRate(double, int)"/>, so 9.531238439784213 reads 9.53 and 0.07894736842105263 reads
-    /// 0.079. For replies from a drill-down, a fact's metadata or a stored document, where no single field is the one to round.
-    /// Integers, strings, nulls and shorter numbers are untouched. The node is changed in place and returned.
+    /// Rounds float noise in a reply tree (#8572): a number with more than <see cref="MaxReplyDecimals"/> decimals goes through
+    /// <see cref="TrendPayloads.RoundRate(double, int)"/>. Changes the node in place and returns it.
     /// </summary>
     internal static System.Text.Json.Nodes.JsonNode? RoundFloatNoise(System.Text.Json.Nodes.JsonNode? node)
     {
@@ -129,9 +127,7 @@ internal static class McpHelpers
     public const int MaxHoursBack = 168;
 
     /// <summary>
-    /// Maximum days of history the daily-summary RANGE read allows (a year). Separate from <see cref="MaxHoursBack"/>, whose
-    /// seven days is useless on a calendar of months. Bounded because the aggregate scans the raw per-collection series. Shared so
-    /// the two SKUs accept the same span.
+    /// Maximum days for the daily-summary range read (a year). Bounded because the aggregate scans the raw per-collection series.
     /// </summary>
     public const int MaxDailySummaryDaysBack = 366;
 
@@ -141,13 +137,8 @@ internal static class McpHelpers
     public const int MaxTop = 1000;
 
     /// <summary>
-    /// Shared JSON serializer options for MCP tool results: compact, not indented (#2350). A model reads the result, and
-    /// indentation cost about 23% of the bytes of a record-heavy one (less in tokens).
-    ///
-    /// <para>Not for the config files (servers.json, profiles, schedules, alert state): people hand-edit those, and their managers
-    /// keep their own indented options.</para>
-    ///
-    /// <para>Nothing parses the output positionally. Field names come from <c>[JsonPropertyName]</c>, not a naming policy.</para>
+    /// Shared JSON options for MCP tool results: compact, because indentation cost about 23% of the bytes (#2350).
+    /// The config files keep their own indented options, since people hand-edit them.
     /// </summary>
     public static readonly JsonSerializerOptions JsonOptions = new() { WriteIndented = false };
 
@@ -189,9 +180,8 @@ internal static class McpHelpers
     }
 
     /// <summary>
-    /// #6254: adds <c>read_source</c> to the <c>collectors</c> rows of a <c>get_collection_health</c> reply whose collector has one
-    /// (<paramref name="readSources"/> maps collector name to where its newest run read from). A reply with none is returned byte
-    /// for byte. Shared by Lite and Darling.
+    /// #6254: adds <c>read_source</c> to the <c>collectors</c> rows of a <c>get_collection_health</c> reply
+    /// (<paramref name="readSources"/> maps collector name to where its newest run read from).
     /// </summary>
     public static string WithCollectorReadSource(string json, IReadOnlyDictionary<string, string> readSources)
     {
@@ -249,9 +239,8 @@ internal static class McpHelpers
     }
 
     /// <summary>
-    /// <see cref="Truncate"/> for statement text (#5320): the WHOLE text is judged first (<see cref="SensitiveStatements.Text"/>),
-    /// then cut, because a prefix can be clean while the text past the cut names the secret (a URI's <c>user:secret@</c> trigger
-    /// is its closing at-sign).
+    /// <see cref="Truncate"/> for statement text (#5320): the whole text is judged by <see cref="SensitiveStatements.Text"/>
+    /// before the cut, because a prefix can be clean while the text past the cut names the secret.
     /// </summary>
     public static string? TruncateStatement(string? value, int maxLength) =>
         Truncate(SensitiveStatements.Text(value), maxLength);
@@ -268,16 +257,9 @@ internal static class McpHelpers
     }
 
     /// <summary>
-    /// How many UTF-16 units of <paramref name="text"/> to keep so the cut lands on a text-element boundary (an extended grapheme
-    /// cluster: an emoji with its modifiers, a letter with its combining accent, a CR LF pair) at or before <paramref name="limit"/>.
-    /// Matches the #3625 cut in <c>WebhookAlertService.SlackCutLength</c> on every input, which keeps its own copy because that
-    /// project does not reference this one.
-    ///
-    /// <para>When no whole element fits, the cut falls back to a code-point boundary: one unit before a surrogate pair, else the limit.</para>
-    ///
-    /// <para>The walk starts at the last position at or before the limit whose two neighbours are both ASCII and not CR then LF. No
-    /// ASCII character extends, joins or prefixes its neighbour, so that position is a boundary however the earlier text segments.
-    /// An ASCII cut costs the same at any limit. Otherwise the walk goes back and segments forward, so the cost grows with the limit.</para>
+    /// How many UTF-16 units of <paramref name="text"/> to keep so the cut lands on a text-element boundary at or before
+    /// <paramref name="limit"/>. Matches <c>WebhookAlertService.SlackCutLength</c> (#3625), which keeps its own copy.
+    /// Falls back to a code-point boundary when no whole element fits.
     /// </summary>
     internal static int TextElementCutLength(ReadOnlySpan<char> text, int limit)
     {
@@ -332,11 +314,10 @@ internal static class McpHelpers
         && !(text[index - 1] == '\r' && text[index] == '\n');
 
     /// <summary>
-    /// compare_analysis's baseline window (#5633 item 12). The comparison window is the last <paramref name="hoursBack"/> hours.
-    /// The baseline is the same length and ends <c>baselineHoursBack - hoursBack</c> hours before the comparison's end, so the two
-    /// are disjoint only when <c>baselineHoursBack &gt;= 2 x hoursBack</c>. An omitted <paramref name="baselineHoursBack"/> defaults
-    /// to <c>hoursBack + 24</c>, raised to 2 x hoursBack when larger. Returns null when valid, with the value in
-    /// <paramref name="resolved"/>, else the <see cref="Refusal"/> envelope naming both windows.
+    /// compare_analysis's baseline window (#5633 item 12): the same length as the last <paramref name="hoursBack"/> hours, ending
+    /// <c>baselineHoursBack - hoursBack</c> hours before the comparison's end. An omitted <paramref name="baselineHoursBack"/>
+    /// defaults to <c>hoursBack + 24</c>, raised to 2 x hoursBack. Returns null when valid, with the value in
+    /// <paramref name="resolved"/>, else the <see cref="Refusal"/> envelope.
     /// </summary>
     public static string? ValidateBaselineWindow(int hoursBack, int? baselineHoursBack, out int resolved)
     {
@@ -392,18 +373,13 @@ internal static class McpHelpers
     }
 
     /// <summary>
-    /// Validates hours_back. Returns null if valid, the <see cref="Refusal"/> envelope if invalid.
-    ///
-    /// <para>Every validator here returns the envelope, not the sentence (#3739): the call sites read
-    /// <c>if (error != null) return error;</c>, so the returned value is the tool's whole result and must be JSON. A caller that
-    /// needs the words reads them through <see cref="ErrorMessageOf"/>.</para>
+    /// Validates hours_back. Returns null if valid, else the <see cref="Refusal"/> envelope, which is the tool's whole result
+    /// (#3739). A caller that needs the words reads them through <see cref="ErrorMessageOf"/>.
     /// </summary>
     public static string? ValidateHoursBack(int hoursBack) => ValidateHoursBack(hoursBack, MaxHoursBack);
 
     /// <summary>
-    /// <see cref="ValidateHoursBack(int)"/> against a ceiling the read declares (#5562): a bucketed trend read accepts a window
-    /// longer than <see cref="MaxHoursBack"/>. Same refusals and sentences with the ceiling swapped in. Refuses, never clamps.
-    /// <see cref="MaxHoursBack"/> itself never moves.
+    /// <see cref="ValidateHoursBack(int)"/> against a ceiling the read declares (#5562). Refuses, never clamps.
     /// </summary>
     public static string? ValidateHoursBack(int hoursBack, int maxHours)
     {
@@ -421,12 +397,8 @@ internal static class McpHelpers
             : string.Empty;
 
     /// <summary>
-    /// Validates a <c>days_back</c> parameter against the ceiling its tool declares. Returns null if valid, the refusal if invalid:
-    /// the day-grained twin of <see cref="ValidateHoursBack"/>, in the same sentence shape.
-    ///
-    /// <para>The ceiling is a parameter (#3653) because each tool's bound is the retention of the series it reads: the daily-summary
-    /// range a year (<see cref="MaxDailySummaryDaysBack"/>), stall probes 60 days, collector cost 90, store metrics 400.
-    /// Refuses, never clamps.</para>
+    /// Validates a <c>days_back</c> parameter against the ceiling its tool declares (#3653), the retention of the series it reads.
+    /// Returns null if valid, else the refusal. Refuses, never clamps.
     /// </summary>
     public static string? ValidateDaysBack(int daysBack, int maxDaysBack)
     {
@@ -436,19 +408,14 @@ internal static class McpHelpers
     }
 
     /// <summary>
-    /// Validates a windowed read's two time knobs together and hands back the window's END, the one call every windowed read makes
-    /// in place of a bare <see cref="ValidateHoursBack"/>.
-    ///
-    /// <para>The span is checked before the anchor, so a caller who sent both wrong hears about <c>hours_back</c> first.
-    /// <paramref name="endUtc"/> is meaningful only when this returns null.</para>
+    /// Validates a windowed read's two time knobs together and hands back the window's END. The span is checked before the
+    /// anchor. <paramref name="endUtc"/> is meaningful only when this returns null.
     /// </summary>
     public static string? ValidateWindow(int hoursBack, string? asOf, out DateTime endUtc) =>
         ValidateWindow(hoursBack, asOf, MaxHoursBack, out endUtc);
 
     /// <summary>
-    /// <see cref="ValidateWindow(int, string, out DateTime)"/> with the read's own ceiling (#5562), for a bucketed trend read that
-    /// accepts a window past <see cref="MaxHoursBack"/>. Lists and rankings use the 168-hour overload, except
-    /// <c>get_alert_history</c>, which passes its retention. Refuses, never clamps.
+    /// <see cref="ValidateWindow(int, string, out DateTime)"/> with the read's own ceiling (#5562). Refuses, never clamps.
     /// </summary>
     public static string? ValidateWindow(int hoursBack, string? asOf, int maxHours, out DateTime endUtc)
     {
@@ -464,13 +431,8 @@ internal static class McpHelpers
     }
 
     /// <summary>
-    /// The window validation for the three uncapped reads (<c>get_collection_log</c>, <c>get_current_waits_trend</c>,
-    /// <c>get_blocking_stats</c>): a positive span of any length, then the anchor. <see cref="ValidateWindow"/> without its
-    /// <see cref="MaxHoursBack"/> ceiling.
-    ///
-    /// <para>A negative or zero span is refused (#3541 A13), never read as its absolute value: a window that ends before it starts
-    /// has no meaning, and a zero-length window holds nothing by construction. The refusal borrows
-    /// <see cref="ValidateHoursBack"/>'s first sentence and says there is no ceiling.</para>
+    /// Window validation for the uncapped reads (<c>get_collection_log</c>, <c>get_current_waits_trend</c>,
+    /// <c>get_blocking_stats</c>): a positive span of any length, then the anchor. A negative or zero span is refused (#3541 A13).
     /// </summary>
     public static string? ValidateUncappedWindow(int hoursBack, string? asOf, out DateTime endUtc)
     {
@@ -491,12 +453,9 @@ internal static class McpHelpers
     public const string SummaryDateFormat = "yyyy-MM-dd";
 
     /// <summary>
-    /// Parses <c>get_daily_summary</c>'s <c>summary_date</c>: <paramref name="date"/> is <c>null</c> when the caller sent nothing
-    /// (today, resolved by the reader), the UTC date when usable. Returns null when usable, the refusal when not.
-    ///
-    /// <para>Exact, not general (#3541 A9): a general <see cref="DateTime.TryParse(string, IFormatProvider, DateTimeStyles, out DateTime)"/>
-    /// reads <c>01/02/2026</c> as <c>M/d/yyyy</c> under the invariant culture, answering 2 January for a caller who meant 1 February.
-    /// This accepts <c>yyyy-MM-dd</c> only, like <see cref="ResolveAsOf"/>, and the refusal names that form.</para>
+    /// Parses <c>get_daily_summary</c>'s <c>summary_date</c>: <paramref name="date"/> is <c>null</c> when nothing was sent.
+    /// Accepts <c>yyyy-MM-dd</c> only (#3541 A9), because a general parse reads <c>01/02/2026</c> as 2 January.
+    /// Returns null when usable, else the refusal.
     /// </summary>
     public static string? ParseSummaryDate(string? summaryDate, out DateTime? date)
     {
@@ -521,27 +480,21 @@ internal static class McpHelpers
     }
 
     /// <summary>
-    /// Query Store's execution outcomes, spelled as <c>sys.query_store_runtime_stats.execution_type_desc</c> reports them and both
-    /// SKUs' collectors store them. <c>get_query_store_top</c>'s <c>execution_type</c> filter validates against this set
-    /// (<see cref="ValidateChoice"/>) and filters on the canonical spelling.
+    /// Query Store's execution outcomes, spelled as <c>sys.query_store_runtime_stats.execution_type_desc</c> reports them.
+    /// <c>get_query_store_top</c>'s <c>execution_type</c> filter validates against this set (<see cref="ValidateChoice"/>).
     /// </summary>
     public static readonly IReadOnlyList<string> QueryStoreExecutionTypes = new[] { "Regular", "Aborted", "Exception" };
 
     /// <summary>
     /// #9341: why a Query Store ranking is empty over a window whose collector runs stored rows. A window is placed by each
-    /// interval's start time, so an interval that started before it, such as an hourly interval still open, is not in it yet.
-    /// Shared by both SKUs.
+    /// interval's start time, so an interval that started before it is not in it yet.
     /// </summary>
     public const string QueryStoreNoIntervalInWindow =
         "The window holds no Query Store interval yet. A window is placed by each interval's start time, so an hourly interval that is still open, or one that started before the window, is not in it. Try a wider window with hours_back.";
 
     /// <summary>
-    /// The <c>empty</c> answer for an <c>execution_type</c> filter that matched nothing while the same read without it returns rows.
-    /// It is a measured zero: Query Store is collecting and the window has rows, just none with that outcome, so the "Query Store may
-    /// not be enabled" guess would be false. Shared by both SKUs.
-    ///
-    /// <para><paramref name="scopeText"/> (#5245) is for a read over several databases: the whole phrase (" for the chosen
-    /// databases") replaces the <c>in database 'X'</c> text. Null leaves the one-name text.</para>
+    /// The <c>empty</c> answer for an <c>execution_type</c> filter that matched nothing while the same read without it returns
+    /// rows, a measured zero. <paramref name="scopeText"/> (#5245) replaces the <c>in database 'X'</c> text for a multi-database read.
     /// </summary>
     public static string QueryStoreExecutionTypeEmpty(string executionType, int hoursBack, string? databaseName, object? hints = null, string? scopeText = null)
     {
@@ -555,11 +508,10 @@ internal static class McpHelpers
     }
 
     /// <summary>
-    /// The <c>empty</c> answer for a <c>module_name</c> filter (#4057) that matched nothing while the same read without the filters
-    /// returns rows: a measured zero, not the "may not be enabled" guess. Names an <c>execution_type</c> filter too when one rode
-    /// along. Both SKUs pass their window floor (<paramref name="windowTruncated"/> and the served window as
-    /// <paramref name="hints"/>), because the raw tier can stop short of the window asked for (#2364 Darling, #4231 Lite).
-    /// <paramref name="scopeText"/> (#5245) is the several-databases phrase, as on <see cref="QueryStoreExecutionTypeEmpty"/>.
+    /// The <c>empty</c> answer for a <c>module_name</c> filter (#4057) that matched nothing while the same read without it returns
+    /// rows. Names an <c>execution_type</c> filter too when one rode along. <paramref name="windowTruncated"/> and
+    /// <paramref name="hints"/> carry the window floor, because the raw tier can stop short of the window asked for (#2364, #4231).
+    /// <paramref name="scopeText"/> (#5245) is as on <see cref="QueryStoreExecutionTypeEmpty"/>.
     /// </summary>
     public static string QueryStoreModuleEmpty(
         string moduleName, string? executionType, int hoursBack, string? databaseName,
@@ -581,12 +533,8 @@ internal static class McpHelpers
     }
 
     /// <summary>
-    /// Validates an optional enumerated filter, a parameter whose values are a closed set the caller cannot see. Returns null when
-    /// the caller sent nothing or a member of the set, else the refusal naming the whole set. The match is case-insensitive, and the
-    /// caller uses the canonical spelling from <paramref name="accepted"/> downstream.
-    ///
-    /// <para>Refuses rather than filters to nothing (#3541 A13): an unknown value in an equality filter returns an empty list that
-    /// reads "no facts of that kind". Only a refusal that lists the set lets the caller fix it.</para>
+    /// Validates an optional enumerated filter. Returns null when nothing was sent or the value is in the set (case-insensitive),
+    /// else the refusal naming the whole set. Refuses rather than filtering to nothing (#3541 A13).
     /// </summary>
     public static string? ValidateChoice(string? value, IReadOnlyCollection<string> accepted, string paramName)
     {
@@ -607,37 +555,26 @@ internal static class McpHelpers
     }
 
     /// <summary>
-    /// The <c>as_of</c> parameter's description, shared verbatim by every windowed read on both SKUs, so the two cannot describe
-    /// it differently.
-    ///
-    /// <para>The text is paid by every tool that carries it in every client that loads the catalog (#3898), so it keeps only what a
-    /// caller must act on: the anchor is the window's END, a bare date is 00:00 UTC, omitting it means now, and a past incident is
-    /// <c>as_of</c> at its end, never a wider <c>hours_back</c>. The reason for that last rule (a wider window is a different
-    /// aggregate) lives in the server instructions under "Asking about a PAST window".</para>
+    /// The <c>as_of</c> parameter's description, shared by every windowed read on both SKUs. Every client pays for this text (#3898),
+    /// so it keeps only what a caller must act on.
     /// </summary>
     public const string AsOfDescription =
         "Optional ISO-8601 UTC END of the window (2026-08-18T14:30:00Z; 2026-08-18 = 00:00 UTC); " +
         "default now. For a past incident set as_of to its end; do not widen hours_back.";
 
     /// <summary>
-    /// <see cref="AsOfDescription"/> for the reads whose span is measured in days. Separate because the shared text names
-    /// <c>hours_back</c>, which these tools do not have: a caller would send it and the key would be ignored. The anchor day is
-    /// included (the reader keeps the UTC date and ends the range on it), hence "LAST day" and no 00:00 caveat (#3898).
+    /// <see cref="AsOfDescription"/> for reads whose span is in days: the shared text names <c>hours_back</c>, which these tools
+    /// lack. The anchor day is included, hence "LAST day" and no 00:00 caveat (#3898).
     /// </summary>
     public const string AsOfDaysDescription =
         "Optional ISO-8601 UTC LAST day of the range (2026-08-18; only the UTC date counts); default today. " +
         "For a past month set as_of to its last day; do not widen days_back.";
 
     /// <summary>
-    /// The one clause every tool that publishes the window floor carries in its description, on both SKUs (#3653 item 17, #3703).
-    ///
-    /// <para><c>truncated</c> is the page cut (the caller's <c>limit</c> bit, remedy a bigger <c>limit</c>). <c>window_truncated</c> is
-    /// the store's reach: the served series begins later than the requested start (#2364, #2353), beside <c>effective_start</c> and
-    /// <c>effective_hours_back</c>, and no <c>limit</c> changes it. A client that reads one as the other raises the cap, the wrong
-    /// move. Leading space: it is appended to each tool's own sentence.</para>
-    ///
-    /// <para>The WIRE CHANGE sentence stays served until the rename has shipped for one release (#3898). On a split description it
-    /// sits in the guide tail get_tool_guide serves, else in the tools/list text.</para>
+    /// The clause every tool that publishes the window floor carries in its description (#3653 item 17, #3703). <c>truncated</c> is
+    /// the page cut, <c>window_truncated</c> is the store's reach (#2364, #2353), and no <c>limit</c> changes the latter.
+    /// Leading space: it is appended to each tool's own sentence. The WIRE CHANGE sentence stays served until the rename has
+    /// shipped for one release (#3898).
     /// </summary>
     public const string WindowTruncatedDescription =
         " window_truncated is true when the first point served is later than the start of the window: the store holds nothing earlier in this window at this tier. " +
@@ -650,10 +587,8 @@ internal static class McpHelpers
         "changes it. WIRE CHANGE: formerly named truncated.";
 
     /// <summary>
-    /// The clock sentence of a SQL Server read whose every stamp is the store's naive UTC (<c>collection_time</c> and the bucket
-    /// starts cut from it, <c>event_time</c>, <c>deadlock_time</c>, <c>interval_start_time_utc</c>, a latest snapshot's
-    /// <c>captured_at</c>). Leading space: it is appended to the tool's prose, ahead of the shared closing sentences. Lite's
-    /// <c>get_cpu_utilization</c>, stamped on the monitored server's clock, carries its own sentence.
+    /// The clock sentence of a SQL Server read whose every stamp is the store's naive UTC. Leading space: it is appended to the
+    /// tool's prose. Lite's <c>get_cpu_utilization</c>, stamped on the monitored server's clock, carries its own sentence.
     /// </summary>
     public const string UtcStampsDescription =
         " Every stamp here is UTC, not the monitored server's clock (get_server_properties has its utc_offset_minutes).";
@@ -674,18 +609,16 @@ internal static class McpHelpers
         " sample_time is UTC, not the monitored server's clock.";
 
     /// <summary>
-    /// #4966: <c>effective_start</c> as every window-floor payload prints it, always UTC with the trailing Z, on both SKUs. The
-    /// served start is either the asked-for start (UTC) or the floor read off the store (naive), and a plain "o" printed the Z for
-    /// only one. Only the kind is set: the instant is never shifted (no <c>ToUniversalTime</c>, which would take a naive floor for
-    /// local time). A payload that keeps the store's naive form on every path does not call this.
+    /// #4966: <c>effective_start</c> as every window-floor payload prints it, always UTC with the trailing Z. The served start is
+    /// either the asked-for start (UTC) or the store's naive floor, so only the kind is set. The instant is never shifted, because
+    /// <c>ToUniversalTime</c> would take a naive floor for local time.
     /// </summary>
     public static string FormatEffectiveStart(DateTime effectiveStart) =>
         DateTime.SpecifyKind(effectiveStart, DateTimeKind.Utc).ToString("o", CultureInfo.InvariantCulture);
 
     /// <summary>
-    /// #11216: a stored collection instant (captured_at, last_collection, generated_at, window_start and the like) as UTC with the
-    /// trailing Z. A <c>DateTime</c> read from the store has <c>Kind=Unspecified</c>, which a plain "o" writes without a zone,
-    /// beside <c>sqlserver_start_time</c> which ends in Z. Only the kind is set: the instant is never shifted. Pass only a value
+    /// #11216: a stored collection instant as UTC with the trailing Z. A <c>DateTime</c> read from the store has
+    /// <c>Kind=Unspecified</c>, which a plain "o" writes without a zone. Only the kind is set, never the instant. Pass only a value
     /// whose frame is UTC, never one on a monitored server's own clock.
     /// </summary>
     public static string FormatUtcInstant(DateTime utcInstant) =>
@@ -710,10 +643,8 @@ internal static class McpHelpers
         Math.Max(1, (int)Math.Ceiling((windowEnd - newestMeasuredDeltaAt).TotalHours));
 
     /// <summary>
-    /// #6127, one sentence for both products: the window stored query_stats snapshots, but none carries a measured delta, so no CPU
-    /// can be attributed. A CPU figure is the change in a plan's counters between two snapshots, and a plan sighted once or
-    /// sighted again with unmoved counters stores zero deltas, which the ranking leaves out. Says which window would answer, when
-    /// the store holds one.
+    /// #6127: the window stored query_stats snapshots, but none carries a measured delta, so no CPU can be attributed. Says which
+    /// window would answer, when the store holds one.
     /// </summary>
     public static string SnapshotsWithoutDeltaMessage(string serverName, int hoursBack, long snapshots, DateTime? newestMeasuredDeltaAt, DateTime windowEnd)
     {
@@ -733,19 +664,13 @@ internal static class McpHelpers
     }
 
     /// <summary>
-    /// How far past <c>now</c> an <c>as_of</c> anchor may sit and still be accepted: the client-clock allowance. An agent whose
-    /// clock runs a minute or two fast must not be refused, and the store's newest row is minutes old anyway. Beyond it is a real
-    /// request for data that cannot exist yet.
+    /// How far past <c>now</c> an <c>as_of</c> anchor may sit and still be accepted: the allowance for a fast client clock.
     /// </summary>
     public static readonly TimeSpan AsOfFutureTolerance = TimeSpan.FromMinutes(5);
 
     /// <summary>
-    /// The only spellings <c>as_of</c> accepts, an allowlist rather than a general date parse: under the invariant culture
-    /// <see cref="DateTime.TryParse(string, IFormatProvider, DateTimeStyles, out DateTime)"/> reads <c>01/02/2026</c> as
-    /// <c>M/d/yyyy</c>, silently answering 2 January for a caller who meant 1 February.
-    ///
-    /// <para><c>K</c> matches an empty offset, a <c>Z</c> and a <c>±HH:mm</c>, so one format covers all three documented shapes. A
-    /// space in place of the <c>T</c> is not accepted: the refusal names the forms that work.</para>
+    /// The only spellings <c>as_of</c> accepts, an allowlist because a general date parse reads <c>01/02/2026</c> as
+    /// <c>M/d/yyyy</c>. <c>K</c> matches an empty offset, a <c>Z</c> and a <c>±HH:mm</c>. A space in place of the <c>T</c> is refused.
     /// </summary>
     private static readonly string[] AsOfFormats =
     {
@@ -757,15 +682,9 @@ internal static class McpHelpers
 
     /// <summary>
     /// Resolves the END of a windowed read from the optional <c>as_of</c> anchor: <paramref name="endUtc"/> is
-    /// <see cref="DateTime.UtcNow"/> when the caller sent nothing (#2495), else the parsed instant. Returns null when usable, an
-    /// error message when not.
-    ///
-    /// <para>Refuses rather than substitutes, like <see cref="ValidateTop"/>: falling back to now answers a different question
-    /// than the one asked, and nothing in the answer says so.</para>
-    ///
-    /// <para>There is no lower bound. An <c>as_of</c> older than the store holds gets the read's own <c>empty</c> or
-    /// <c>unavailable</c> status, and a floor would have to guess at retention, which varies per deployment, server and collector.
-    /// The span is still bounded by <see cref="ValidateHoursBack"/>.</para>
+    /// <see cref="DateTime.UtcNow"/> when nothing was sent (#2495). Returns null when usable, else an error message.
+    /// Refuses rather than substitutes, because falling back to now answers a different question. There is no lower bound,
+    /// because retention varies per deployment, server and collector.
     /// </summary>
     public static string? ResolveAsOf(string? asOf, out DateTime endUtc)
     {
@@ -804,9 +723,9 @@ internal static class McpHelpers
     }
 
     /// <summary>
-    /// #12276: one UTC instant a caller names as a window bound (<c>window_start</c>, <c>window_end</c>), in the spellings
-    /// <c>as_of</c> accepts and with the same future tolerance. Unlike <see cref="ResolveAsOf"/> it leaves the per-call anchor alone,
-    /// because a bound is not the window's anchor. Null when usable, the <see cref="Refusal"/> envelope when not.
+    /// #12276: one UTC instant a caller names as a window bound, in the spellings <c>as_of</c> accepts, with the same future
+    /// tolerance. Unlike <see cref="ResolveAsOf"/> it leaves the per-call anchor alone. Null when usable, else the
+    /// <see cref="Refusal"/> envelope.
     /// </summary>
     public static string? ParseWindowBound(string parameter, string text, out DateTime utc)
     {
@@ -841,9 +760,8 @@ internal static class McpHelpers
     public static void AnchorAsOf(DateTime? anchor) => s_asOfAnchor.Value = anchor;
 
     /// <summary>
-    /// "in the last 24 hours" for a read that ended now, and "in the 24 hours ending at 2026-11-10 12:00 UTC" for a read anchored at
-    /// <c>as_of</c>, so an empty-window sentence does not describe a window nobody asked for. <paramref name="span"/> is the counted
-    /// span ("24 hours", "7 days").
+    /// "in the last 24 hours", or "in the 24 hours ending at ..." for a read anchored at <c>as_of</c>.
+    /// <paramref name="span"/> is the counted span ("24 hours", "7 days").
     /// </summary>
     public static string InTheLast(string span)
     {
@@ -853,9 +771,8 @@ internal static class McpHelpers
     }
 
     /// <summary>
-    /// The clock a whole-day read rates its last day against (#7504). Such a read keeps only the anchor's UTC date, so rating over
-    /// the hours from midnight to the anchor gave no rate for a bare date and too high a rate for a mid-day stamp. The clock is
-    /// the end of the anchor's date, or now while that date is still running. A read with no anchor is already at now.
+    /// The clock a whole-day read rates its last day against (#7504): the end of the anchor's date, or now while that date is
+    /// still running. A read with no anchor is already at now.
     /// </summary>
     public static DateTime DayAnchorClock(string? asOf, DateTime endUtc)
     {
@@ -870,10 +787,9 @@ internal static class McpHelpers
     }
 
     /// <summary>
-    /// #7903: the name filter <c>get_perfmon_stats</c> applies to <c>counter_name</c> and <c>instance_name</c> on both products. The
-    /// rows whose name equals <paramref name="wanted"/> ignoring case, else the rows whose name contains it, so 'Transactions/sec'
-    /// does not return Write Transactions/sec beside it. A null or empty <paramref name="wanted"/> keeps every row, and a row with a
-    /// null name never matches a filter.
+    /// #7903: the name filter <c>get_perfmon_stats</c> applies to <c>counter_name</c> and <c>instance_name</c>. Rows whose name
+    /// equals <paramref name="wanted"/> ignoring case, else rows whose name contains it. A null or empty
+    /// <paramref name="wanted"/> keeps every row, and a null name never matches a filter.
     /// </summary>
     public static IReadOnlyList<T> FilterByNameExactThenContains<T>(IEnumerable<T> rows, Func<T, string?> name, string? wanted)
     {
@@ -895,9 +811,8 @@ internal static class McpHelpers
     public static string? ValidateTop(int top, string paramName = "limit") => ValidateTop(top, MaxTop, paramName);
 
     /// <summary>
-    /// <see cref="ValidateTop(int, string)"/> against a tool's own ceiling, for a read whose page is smaller than
-    /// <see cref="MaxTop"/> (#7610: <c>find_queries_by_text</c> returns text excerpts, so its ceiling is 50). The
-    /// refusal reads the same, with <paramref name="max"/> where the shared ceiling would be.
+    /// <see cref="ValidateTop(int, string)"/> against a tool's own ceiling (#7610: <c>find_queries_by_text</c> returns text
+    /// excerpts, so its ceiling is 50), with <paramref name="max"/> in the refusal.
     /// </summary>
     public static string? ValidateTop(int top, int max, string paramName = "limit")
     {
@@ -918,18 +833,10 @@ internal static class McpHelpers
             : null;
 
     /// <summary>
-    /// Turns a read fetched at <c>limit + 1</c> into the page the caller asked for and the truncation the extra row proves (#3541
-    /// A3, #3594: bound the page, not the request).
-    ///
-    /// <para><c>rows.Count &gt;= limit</c> says "more" for a window of exactly <c>limit</c> rows (#3653). An extra row past the cap
-    /// is an observation: it either came back or it did not.</para>
-    ///
-    /// <para><c>Page</c> is <paramref name="fetched"/> itself when nothing was cut, else its first <paramref name="limit"/> rows, so
-    /// every count taken off it counts the page, never the over-fetch. A window total comes from <c>COUNT(*) OVER ()</c> on the
-    /// reader's own statement, above the <c>LIMIT</c> (#3613).</para>
-    ///
-    /// <para>A fetch larger than <c>limit + 1</c> is fine: <c>Count &gt; limit</c> still holds. Callers run
-    /// <see cref="ValidateTop"/> first, so <paramref name="limit"/> is positive.</para>
+    /// Turns a read fetched at <c>limit + 1</c> into the page the caller asked for and the truncation the extra row proves
+    /// (#3541 A3, #3594, #3653). <c>Page</c> is <paramref name="fetched"/> itself when nothing was cut, else its first
+    /// <paramref name="limit"/> rows. A window total comes from <c>COUNT(*) OVER ()</c> above the <c>LIMIT</c> (#3613).
+    /// Callers run <see cref="ValidateTop"/> first, so <paramref name="limit"/> is positive.
     /// </summary>
     public static (IReadOnlyList<T> Page, bool Truncated) BoundPage<T>(IReadOnlyList<T> fetched, int limit)
     {
@@ -939,19 +846,10 @@ internal static class McpHelpers
     }
 
     /// <summary>
-    /// Validates an optional millisecond floor, a <c>min_*_ms</c> filter. Returns null when the caller sent nothing or a usable
-    /// value, an error message otherwise.
-    ///
-    /// <para>A negative floor is refused, like <see cref="ValidateTop"/>: it matches every row, and on a read where the floor also
-    /// changes the ordering it hands back a differently sorted page with nothing to say the filter did not apply.</para>
-    ///
-    /// <para>Zero is accepted and differs from omitting the parameter: it admits every row and switches an ordering-switching read
-    /// to rank by duration. Callers test for <c>null</c>, never falsiness.</para>
-    ///
-    /// <para>Non-finite is refused, and checked first because a negative test cannot see it: every comparison against <c>NaN</c> is
-    /// false, and so is <c>+Infinity &lt; 0</c>. The web surface reaches all three, because <c>double.TryParse</c> accepts the
-    /// literals <c>NaN</c> and <c>Infinity</c>, and an oversized number like <c>1e400</c> overflows to <c>+Infinity</c>. None can
-    /// match a run, so accepting one returns an empty duration-ranked page.</para>
+    /// Validates an optional millisecond floor, a <c>min_*_ms</c> filter. Returns null when nothing was sent or the value is
+    /// usable, else an error message. A negative floor is refused. Zero is accepted and differs from omitting the parameter,
+    /// so callers test for <c>null</c>, never falsiness. Non-finite is checked first because every comparison against
+    /// <c>NaN</c> is false, and <c>double.TryParse</c> accepts <c>NaN</c>, <c>Infinity</c> and overflows <c>1e400</c> to Infinity.
     /// </summary>
     public static string? ValidateMinMs(double? minMs, string paramName)
     {
@@ -979,12 +877,8 @@ internal static class McpHelpers
     public const string CollectionLogOrderSlowestFirst = "duration_ms_desc";
 
     /// <summary>
-    /// Names <c>get_collection_log</c>'s active filters back to the caller, for the status message a filtered read with no matches
-    /// returns. Shared so both SKUs say the same words. The phrase slots after "...matched ", so it names the constraint rather than
-    /// forming a sentence.
-    ///
-    /// <para>A list joined with "with" (#3869), not a per-subset cascade: the arms grow with every filter, and a missing arm drops a
-    /// filter from the sentence that names what was applied.</para>
+    /// Names <c>get_collection_log</c>'s active filters back to the caller for a filtered read with no matches. The phrase slots
+    /// after "...matched ". Joined with "with" (#3869), so no filter drops out of the sentence.
     /// </summary>
     public static string DescribeCollectionLogFilters(
         string? collectorName, double? minDurationMs, string? status = null)
@@ -1011,21 +905,12 @@ internal static class McpHelpers
 
     /// <summary>
     /// The one wire shape a tool failure takes, on both SKUs: the <see cref="Status"/> envelope with <c>status</c> = <c>error</c>,
-    /// the sentence <c>Error during {operation}: {ex.Message}</c> as <c>message</c>, and the operation again under
-    /// <c>hints.operation</c> so a client can branch on which read failed. Every <c>catch</c> in every tool body returns through here
-    /// (#3653 Q11), so a client keyed on <c>status</c> never reads a failure as successful prose. This includes the frozen
-    /// Dashboard twin, which links this assembly.
-    ///
-    /// <para>A client branches on <c>status</c>. <c>error</c> is a failure to answer (the read threw), the only status to retry or
-    /// report. The four miss words (<c>empty</c>, <c>not_collected</c>, <c>unavailable</c>, <c>precondition</c>) are answers about
-    /// the data and are never produced here. Data results never carry a top-level <c>message</c>, which lets a consumer tell the
-    /// envelope from data without a schema (the web dashboard's <c>classifyResponse</c> relies on it).</para>
-    ///
-    /// <para>A refusal (a request the tool cannot serve as given: a bad <c>hours_back</c>, an unresolvable <c>server_name</c>, a
-    /// missing required parameter) does not come through here. It goes through <see cref="Refusal"/> with status <c>invalid</c>
-    /// (#3739), which the web surface answers 400 where a failure answers 500.</para>
+    /// the sentence <c>Error during {operation}: {ex.Message}</c> as <c>message</c>, and the operation under
+    /// <c>hints.operation</c> (#3653 Q11). The four miss words are answers about the data and are never produced here. Data
+    /// results never carry a top-level <c>message</c>, which the web dashboard's <c>classifyResponse</c> relies on. A refusal goes
+    /// through <see cref="Refusal"/> with status <c>invalid</c> (#3739).
     /// </summary>
-    /// <param name="operation">The tool name (every call site passes it); echoed in the sentence and as <c>hints.operation</c>.</param>
+    /// <param name="operation">The tool name; echoed in the sentence and as <c>hints.operation</c>.</param>
     /// <param name="ex">The caught exception; only its <see cref="Exception.Message"/> reaches the wire.</param>
     public static string FormatError(string operation, Exception ex)
     {
@@ -1033,9 +918,8 @@ internal static class McpHelpers
     }
 
     /// <summary>
-    /// The failure grammar itself, <c>Error during {operation}: {ex.Message}</c>, for the surfaces that render an error as text
-    /// rather than on the MCP wire (the triage page's per-section <c>error</c> field, the web surface's <c>{"error": ...}</c> body).
-    /// <see cref="FormatError"/> wraps this sentence in the envelope, so the words cannot drift.
+    /// The failure grammar itself, <c>Error during {operation}: {ex.Message}</c>, for surfaces that render an error as text.
+    /// <see cref="FormatError"/> wraps it in the envelope, so the words cannot drift.
     /// </summary>
     public static string ErrorSentence(string operation, Exception ex) =>
         IsClientTimeout(ex)
@@ -1044,9 +928,8 @@ internal static class McpHelpers
 
     /// <summary>
     /// The stable token <see cref="ErrorSentence"/> puts after the operation when the client's own command timeout stopped the read
-    /// (#8570). The driver timeout (30 s) fires before the role's <c>statement_timeout</c> (60 s), so the store never reports
-    /// SQLSTATE 57014 and the driver prose matched nothing a web surface could classify. The service's sentence matcher anchors on
-    /// this word the way it anchors on a SQLSTATE.
+    /// (#8570). The driver timeout fires before the role's <c>statement_timeout</c>, so the store never reports SQLSTATE 57014.
+    /// The service's sentence matcher anchors on this word.
     /// </summary>
     public const string CommandTimeoutToken = "command timeout";
 
@@ -1059,18 +942,11 @@ internal static class McpHelpers
 
     /// <summary>
     /// The one wire shape a tool refusal takes, on both SKUs: <see cref="FormatError"/>'s twin for a request that cannot be served
-    /// as given (a parameter the tool cannot honor, a required parameter not sent, a server name that resolves to nothing, a write
-    /// body that will not parse). The envelope has <c>status</c> = <c>invalid</c>, the validator's sentence as <c>message</c>, and the
-    /// refused parameter under <c>hints.parameter</c>, so a client can branch on what to fix without parsing prose.
-    ///
-    /// <para>The word is <c>invalid</c> (#3739): the write tools already used it for a body that would not parse, and the web
-    /// surfaces map it to HTTP 400, the envelope as the body. <c>error</c> maps to 500, which a bad <c>limit</c> must not be.</para>
-    ///
-    /// <para>The hint is the parameter, not the operation: the producers are the shared validators and server resolvers, which know
-    /// the parameter they refused and not the tool that called them. They build the envelope, so the
-    /// <c>if (error != null) return error;</c> idiom at every call site passes it through untouched.</para>
+    /// as given. The envelope has <c>status</c> = <c>invalid</c>, the validator's sentence as <c>message</c>, and the refused
+    /// parameter under <c>hints.parameter</c>. The word is <c>invalid</c> (#3739), which the web surfaces map to HTTP 400,
+    /// where <c>error</c> maps to 500.
     /// </summary>
-    /// <param name="parameter">The parameter that was refused, by its wire name (<c>hours_back</c>, <c>server_name</c>, ...); echoed as <c>hints.parameter</c>.</param>
+    /// <param name="parameter">The parameter that was refused, by its wire name; echoed as <c>hints.parameter</c>.</param>
     /// <param name="sentence">The refusal itself: what was refused and what is accepted. Reaches the wire as <c>message</c>, verbatim.</param>
     public static string Refusal(string parameter, string sentence)
     {
@@ -1079,8 +955,7 @@ internal static class McpHelpers
 
     /// <summary>
     /// The sentence a server-name miss opens with, shared by Darling's and Lite's resolvers (#7077). It always begins
-    /// "Could not resolve server." because callers match on those words, then says whether the name matched no monitored server or
-    /// none was sent and several are monitored. The caller appends " Available servers:\n" and the list.
+    /// "Could not resolve server." because callers match on those words. The caller appends " Available servers:\n" and the list.
     /// </summary>
     /// <param name="serverName">The name the caller sent, or null or blank when it sent none.</param>
     /// <param name="serverCount">How many servers are monitored.</param>
@@ -1097,24 +972,20 @@ internal static class McpHelpers
     }
 
     /// <summary>
-    /// The bytes every error envelope begins with. <see cref="Status"/> serializes <c>status</c> first and compact, so
-    /// <c>{"status":"error",</c> is exact, and the closing quote and comma keep a first key that merely starts with <c>status</c>,
-    /// or a status of <c>error_count</c>, from matching.
+    /// The bytes every error envelope begins with. <see cref="Status"/> serializes <c>status</c> first and compact, and the closing
+    /// quote and comma keep a status of <c>error_count</c> from matching.
     /// </summary>
     public const string ErrorEnvelopePrefix = "{\"status\":\"error\",";
 
     /// <summary>
-    /// The bytes every refusal envelope begins with, <see cref="ErrorEnvelopePrefix"/>'s twin for <see cref="Refusal"/>. It also
-    /// matches the write tools' <c>Outcome("invalid", ...)</c>, which serialize the same shape: one word, one recognizer, one HTTP
-    /// code on both surfaces.
+    /// <see cref="ErrorEnvelopePrefix"/>'s twin for <see cref="Refusal"/>. It also matches the write tools'
+    /// <c>Outcome("invalid", ...)</c>, which serialize the same shape.
     /// </summary>
     public const string InvalidEnvelopePrefix = "{\"status\":\"invalid\",";
 
     /// <summary>
-    /// Whether a tool result is the error envelope (a caught exception). A prefix test rather than a parse, because the callers
-    /// (the web status mapping, the test guards) sit on the hot path of every response and a parse of a record-heavy page would
-    /// cost more than the data. Leading whitespace is tolerated like the web surface's <c>{</c>-sniff. A refusal is not this
-    /// envelope (#3739): it is <see cref="IsRefusalEnvelope"/>'s, so 500 and 400 are two prefix tests.
+    /// Whether a tool result is the error envelope (a caught exception). A prefix test, not a parse, because it sits on the hot
+    /// path of every response. Leading whitespace is tolerated. A refusal is <see cref="IsRefusalEnvelope"/>'s (#3739).
     /// </summary>
     public static bool IsErrorEnvelope(string? result) =>
         result is not null
@@ -1129,11 +1000,9 @@ internal static class McpHelpers
         && result.AsSpan().TrimStart().StartsWith(InvalidEnvelopePrefix.AsSpan(), StringComparison.Ordinal);
 
     /// <summary>
-    /// The sentence a human should read for a tool result: the envelope's <c>message</c> for an error or refusal envelope, the
-    /// result itself otherwise (a bare string is already the sentence). For consumers that render an outcome as text: the web
-    /// surface's <c>{"error": ...}</c> body, the triage page's error strip, the CLI's stderr, the <c>not_found</c> outcome a write
-    /// tool builds around the resolver's miss. An envelope that will not parse falls back to the raw result, because an error
-    /// renderer must never hide the payload.
+    /// The sentence a human should read for a tool result: the envelope's <c>message</c> for an error or refusal envelope, else the
+    /// result itself. An envelope that will not parse falls back to the raw result, because an error renderer must never hide the
+    /// payload.
     /// </summary>
     public static string ErrorMessageOf(string result)
     {
@@ -1160,27 +1029,21 @@ internal static class McpHelpers
     }
 
     /// <summary>
-    /// Builds the JSON envelope for a non-data outcome, a legitimate miss, so an LLM consumer can branch on the kind of nothing it
-    /// got back. Data-bearing results keep their own shape and must not use this.
-    ///
-    /// <para>Two more status words ride this envelope and are not misses, each with its own builder. <c>error</c> is a failure
-    /// (the read threw), built only by <see cref="FormatError"/> (#3739). <c>invalid</c> is a refusal, built by
-    /// <see cref="Refusal"/> or the write tools' <c>Outcome("invalid", ...)</c>, which write the same bytes. A client reads six
-    /// words: four kinds of nothing, one failure, one refusal.</para>
+    /// Builds the JSON envelope for a non-data outcome so an LLM consumer can branch on the kind of nothing it got back.
+    /// Data-bearing results must not use this. <c>error</c> (<see cref="FormatError"/>, #3739) and <c>invalid</c>
+    /// (<see cref="Refusal"/>) ride this envelope too and are not misses.
     /// </summary>
     /// <param name="status">
-    /// One word from the small miss vocabulary:
+    /// One word from the miss vocabulary:
     /// <list type="bullet">
-    /// <item><c>empty</c> — a true negative: we looked and there is genuinely nothing (all clear).</item>
+    /// <item><c>empty</c> — a true negative: we looked and there is nothing.</item>
     /// <item><c>not_collected</c> — the input names something this server does not collect.</item>
-    /// <item><c>unavailable</c> — it existed but is not retrievable now (evicted, purged, or not collected yet).</item>
-    /// <item><c>precondition</c> — a setup step on the monitored server is unsatisfied, and the message says
-    /// which one and how to satisfy it (#2546). Distinct from <c>not_collected</c>, which is permanent, and
-    /// from <c>unavailable</c>, which sends the reader to collection health. Re-derived on every read.</item>
+    /// <item><c>unavailable</c> — it existed but is not retrievable now.</item>
+    /// <item><c>precondition</c> — a setup step on the monitored server is unsatisfied, and the message says which (#2546).</item>
     /// </list>
     /// </param>
     /// <param name="message">The human-readable explanation.</param>
-    /// <param name="hints">Optional structured payload to help the caller recover (e.g. the counters that ARE collected). Omitted from the JSON when null.</param>
+    /// <param name="hints">Optional structured payload to help the caller recover. Omitted from the JSON when null.</param>
     public static string Status(string status, string message, object? hints = null)
     {
         return hints is null
@@ -1202,10 +1065,9 @@ internal static class McpHelpers
 
     /// <summary>
     /// #7724: the answer for an offline server whose window holds collected history up to <paramref name="newestCollectionUtc"/>.
-    /// The word stays <c>unavailable</c>, so no client reads it as an all-clear, and <c>collected_through</c> carries the newest
-    /// collection. The <c>message</c> opens with <paramref name="offlineLead"/> (the offline sentence) then
-    /// <see cref="CollectedThroughSentence"/>. <c>collected_through_note</c> is that second sentence alone, for the web page whose
-    /// red strip carries the lead. Shared by Lite and Darling.
+    /// The word stays <c>unavailable</c>, so no client reads it as an all-clear. The <c>message</c> opens with
+    /// <paramref name="offlineLead"/> then <see cref="CollectedThroughSentence"/>, and <c>collected_through_note</c> is that second
+    /// sentence alone, for the web page whose red strip carries the lead.
     /// </summary>
     public static string CollectedThroughStatus(DateTime newestCollectionUtc, string? offlineLead = null)
     {
@@ -1221,9 +1083,8 @@ internal static class McpHelpers
 
     /// <summary>
     /// #7724: what an empty read answers for a server already judged offline. A window that ends at or before the newest collection
-    /// lies inside collected history, so there is no offline answer (<c>null</c>: the read's own answer stands). A window that
-    /// starts at or before it gets <see cref="CollectedThroughStatus"/>. A window with no collection in it, or no start, gets
-    /// <paramref name="offlineAnswerJson"/>. Shared by Lite and Darling.
+    /// is inside collected history, so <c>null</c>. A window that starts at or before it gets <see cref="CollectedThroughStatus"/>.
+    /// Any other window gets <paramref name="offlineAnswerJson"/>.
     /// </summary>
     public static string? OfflineEmptyAnswer(
         string offlineLead, DateTime? newestCollectionUtc, DateTime windowEndUtc, DateTime? windowStartUtc, string offlineAnswerJson)
@@ -1260,9 +1121,8 @@ internal static class McpHelpers
     }
 
     /// <summary>
-    /// <paramref name="statusJson"/> (an envelope another helper built) with <paramref name="suffix"/> appended to its
-    /// <c>message</c> (#6074), so one sentence can ride on whichever empty answer a read produced. A null or blank suffix, an
-    /// answer with no string <c>message</c> and anything that is not a JSON object come back unchanged.
+    /// <paramref name="statusJson"/> with <paramref name="suffix"/> appended to its <c>message</c> (#6074). A null or blank suffix,
+    /// an answer with no string <c>message</c> and anything that is not a JSON object come back unchanged.
     /// </summary>
     public static string AppendToMessage(string statusJson, string? suffix)
     {
@@ -1290,10 +1150,9 @@ internal static class McpHelpers
     }
 
     /// <summary>
-    /// <see cref="Status"/> for a read that takes <c>database_name</c> (#5244): the same <c>status</c>, <c>message</c> and optional
-    /// <c>hints</c>, with the database echo beside them. <paramref name="databaseName"/> is the name for one database, "the chosen
-    /// databases" for two or more and null for every database. The key is always written, null included, so a client reads it
-    /// without first checking whether it got data.
+    /// <see cref="Status"/> for a read that takes <c>database_name</c> (#5244), with the database echo beside it.
+    /// <paramref name="databaseName"/> is the name for one database, "the chosen databases" for two or more and null for every
+    /// database. The key is always written, null included.
     /// </summary>
     public static string StatusForDatabase(string status, string message, string? databaseName, object? hints = null)
     {
@@ -1303,11 +1162,9 @@ internal static class McpHelpers
     }
 
     /// <summary>
-    /// <paramref name="statusJson"/> (a <c>not_collected</c> or <c>precondition</c> envelope another helper built) with the
-    /// <c>database_name</c> echo added (#5244), so every answer shape of a tool that takes <c>database_name</c> says which databases
-    /// it was limited to. The echo is the name for one database, "the chosen databases" for two or more and null for every
-    /// database, and the key is written even when null. Null in, null out, so it wraps a <c>??</c> ladder's rungs. An envelope
-    /// that already carries the key is returned unchanged.
+    /// <paramref name="statusJson"/> (a <c>not_collected</c> or <c>precondition</c> envelope) with the <c>database_name</c> echo
+    /// added (#5244), as on <see cref="StatusForDatabase"/>. Null in, null out. An envelope that already carries the key is
+    /// returned unchanged.
     /// </summary>
     public static string? WithDatabase(string? statusJson, string? databaseName)
     {
@@ -1327,12 +1184,11 @@ internal static class McpHelpers
     }
 
     /// <summary>
-    /// #10250: <paramref name="emptyAnswer"/> (the read's own <c>empty</c> envelope) as the <c>unavailable</c> answer for a
-    /// collector that has never run for the server: nobody looked, so "nothing found" is not an all-clear. Any other answer comes
-    /// back unchanged, and the <c>database_name</c> echo of the empty envelope rides along. The caller asks the never-ran probe
-    /// only when <see cref="IsEmptyEnvelope"/> says it matters (twins: <c>McpRuntimePrecondition.NeverRanAsync</c> on Lite,
-    /// <c>DarlingRuntimePrecondition.NeverRanAsync</c> on Darling). A read whose empty sentence says more than the generic one
-    /// (get_pvs_stats, #7699) passes it as <paramref name="message"/>.
+    /// #10250: <paramref name="emptyAnswer"/> as the <c>unavailable</c> answer for a collector that has never run for the server,
+    /// because "nothing found" is not an all-clear when nobody looked. Any other answer comes back unchanged. The caller asks the
+    /// never-ran probe only when <see cref="IsEmptyEnvelope"/> says it matters (twins: <c>McpRuntimePrecondition.NeverRanAsync</c>
+    /// on Lite, <c>DarlingRuntimePrecondition.NeverRanAsync</c> on Darling). <paramref name="message"/> overrides the generic
+    /// sentence (get_pvs_stats, #7699).
     /// </summary>
     public static string NeverRanUnavailable(string emptyAnswer, string serverName, string collectorName, string? message = null)
     {
@@ -1363,9 +1219,9 @@ internal static class McpHelpers
     }
 
     /// <summary>
-    /// #7706: <paramref name="statusJson"/> (an <c>empty</c> envelope another helper built) with <see cref="PvsSecondaryNote.Key"/>
-    /// beside its message, so a database filter that picks only availability group secondary copies, which have no PVS row, still
-    /// gets the sentence that explains why. Null in, null out. Unchanged when <paramref name="note"/> is null or the key is present.
+    /// #7706: <paramref name="statusJson"/> (an <c>empty</c> envelope) with <see cref="PvsSecondaryNote.Key"/> beside its message,
+    /// for a database filter that picks only availability group secondaries, which have no PVS row. Null in, null out. Unchanged
+    /// when <paramref name="note"/> is null or the key is present.
     /// </summary>
     public static string? WithSecondaryReplicaNote(string? statusJson, string? note)
     {
@@ -1385,9 +1241,9 @@ internal static class McpHelpers
     }
 
     /// <summary>
-    /// #5633: <paramref name="statusJson"/> (an envelope another helper built) with the databases the read left out beside it:
-    /// <see cref="DatabasesLeftOut.NamesKey"/> (capped), <see cref="DatabasesLeftOut.CountKey"/> and
-    /// <see cref="DatabasesLeftOut.NoteKey"/>. Null in, null out. Unchanged when nothing was left out or the key is present.
+    /// #5633: <paramref name="statusJson"/> with the databases the read left out beside it (<see cref="DatabasesLeftOut.NamesKey"/>,
+    /// <see cref="DatabasesLeftOut.CountKey"/>, <see cref="DatabasesLeftOut.NoteKey"/>). Null in, null out. Unchanged when nothing
+    /// was left out or the key is present.
     /// </summary>
     public static string? WithDatabasesLeftOut(string? statusJson, IReadOnlyList<string>? leftOut)
     {
@@ -1410,9 +1266,8 @@ internal static class McpHelpers
     }
 
     /// <summary>
-    /// #4966: the claim an empty answer carries instead of its "quiet" or "all-clear" clause when its window notice says the window
-    /// is cut (<c>hints.window_truncated</c> true) and names where the store's data starts (<c>hints.effective_start</c> set).
-    /// Shared by both apps so a client reads the same words from either.
+    /// #4966: the claim an empty answer carries instead of its "all-clear" clause when its window is cut
+    /// (<c>hints.window_truncated</c> true) and <c>hints.effective_start</c> is set.
     /// </summary>
     public const string CutWindowNothingMessage = "Nothing in the part of the window the store covers; the store's data for this read starts at effective_start (see hints), so the stretch before it is not a report that nothing happened.";
 
@@ -1427,12 +1282,10 @@ internal static class McpHelpers
         string.IsNullOrEmpty(effectiveStart) ? CutWindowNothingReadMessage : CutWindowNothingMessage;
 
     /// <summary>
-    /// #4966: builds the message of an empty answer at run time, replacing only the claim clause. The <paramref name="factual"/>
-    /// first sentence (counts, thresholds, filter echoes), without its closing period, is kept either way. A covered window reads
-    /// <paramref name="factual"/> + <paramref name="coveredClaim"/> (the claim carries its own leading separator). A cut window
-    /// (<paramref name="windowTruncated"/>) reads <paramref name="factual"/> + ". " + <see cref="CutWindowClaim"/> for
-    /// <paramref name="effectiveStart"/>. <paramref name="tail"/> follows the claim on both branches. A failed probe leaves the
-    /// notice uncut, so the covered text is kept.
+    /// #4966: builds the message of an empty answer, replacing only the claim clause. The <paramref name="factual"/> first sentence,
+    /// without its closing period, is kept. A covered window reads <paramref name="factual"/> + <paramref name="coveredClaim"/>. A cut
+    /// window (<paramref name="windowTruncated"/>) reads <paramref name="factual"/> + ". " + <see cref="CutWindowClaim"/> for
+    /// <paramref name="effectiveStart"/>. <paramref name="tail"/> follows the claim on both branches.
     /// </summary>
     public static string QuietUnlessCut(
         bool windowTruncated, string? effectiveStart, string factual, string coveredClaim, string tail = "") =>

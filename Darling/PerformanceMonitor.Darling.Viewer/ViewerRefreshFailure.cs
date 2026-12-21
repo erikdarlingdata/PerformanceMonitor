@@ -71,7 +71,7 @@ internal static class ViewerRefreshFailure
 
     /// <summary>Each exception in the chain by type and message, up to four deep. With <paramref name="joinLines"/>, each message's lines
     /// are joined onto one.</summary>
-    private static string Chain(Exception failure, bool joinLines = false)
+    internal static string Chain(Exception failure, bool joinLines = false)
     {
         var chain = new StringBuilder();
         var depth = 0;

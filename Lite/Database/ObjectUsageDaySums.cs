@@ -131,6 +131,34 @@ AND   collection_time >= $2 - INTERVAL '1 day'";
 
     private const string IntervalKey = "database_name, query_id, plan_id, runtime_stats_interval_id, first_execution_time, execution_type_desc, replica_role";
 
+    /// <summary>Counts at most one interval that has a snapshot on the day and one on another day (#12516). The day's keys are joined to the window's
+    /// other-day rows, so the query stops at the first match and never groups the window. $4 and $5 bound the window by collection time.</summary>
+    private static readonly string StraddleSql = @"
+WITH win AS
+(
+    SELECT " + IntervalKey + @", COALESCE(interval_start_time_utc, collection_time) AS day_key
+    FROM v_query_store_stats
+    WHERE server_id = $1
+    AND   collection_time >= $4
+    AND   collection_time < $5
+),
+day_keys AS
+(
+    SELECT DISTINCT " + IntervalKey + @"
+    FROM win
+    WHERE day_key >= $2
+    AND   day_key < $3
+)
+SELECT count(*) FROM
+(
+    SELECT 1
+    FROM win AS w
+    JOIN day_keys AS d ON " + string.Join(" AND ", IntervalKey.Split(", ").Select(key => $"w.{key} IS NOT DISTINCT FROM d.{key}")) + @"
+    WHERE w.day_key < $2
+    OR    w.day_key >= $3
+    LIMIT 1
+)";
+
     /// <summary>
     /// The fingerprint of every day of a server's rows from $2 on (the window floor $2 less a day), in the form the catalog stores it, and
     /// how many rows of the day have no interval start.
@@ -301,8 +329,13 @@ AND   r.collection_time >= $2 - INTERVAL '1 day'";
     /// <summary>What a server's old rows (the days before the recent ones) counted at a pass: a change means a day of them may have changed.</summary>
     private readonly record struct Watermark(long Rows, long? MaxCollectionId);
 
-    /// <summary>The watermark each store's builder saw per server when it last found nothing left to build in the old days.</summary>
-    private static readonly ConditionalWeakTable<DuckDbInitializer, ConcurrentDictionary<int, Watermark>> s_marks = new();
+    /// <summary>A server's old-days watermark at its last pass, the pass's day range and archive view generation, and the old days that pass found due
+    /// and left unbuilt (#12516). While all four match the next pass, the due scan reads only the recent days and takes those days as due, so a backfill
+    /// does not rescan from the floor. A new day range (the day rolled over) or a moved generation (the archive or a reset moved rows) drops it.</summary>
+    private sealed record Resume(Watermark Mark, DateTime Floor, DateTime RecentFrom, long Generation, List<DateTime> UnbuiltDays);
+
+    /// <summary>The resume point each store's builder keeps per server.</summary>
+    private static readonly ConditionalWeakTable<DuckDbInitializer, ConcurrentDictionary<int, Resume>> s_marks = new();
 
     /* The old days by the day key the due scan uses (#12459): a late row of an old day, collected inside the recent days, moves the
        watermark, so the next pass rebuilds that day. A collection_time bound would not count it. */
@@ -383,6 +416,7 @@ AND   c.day < CAST($3 AS DATE)";
         var floor = FirstKeptDay(nowUtc);
         var recentFrom = DateTime.SpecifyKind(today.AddDays(-RecentDays), DateTimeKind.Unspecified);
         var marks = s_marks.GetOrCreateValue(duckDb);
+        var generation = duckDb.ArchiveViewGeneration;
 
         var serverIds = holds.Run<List<int>?>("server list", connection =>
             Scalar(connection, TablesPresentSql) == AllTables.Length
@@ -393,23 +427,19 @@ AND   c.day < CAST($3 AS DATE)";
             return 0;
         }
 
-        /* Each server's old days are fingerprinted only when their watermark moved since the last pass that finished them. */
+        /* A server's old days are fingerprinted from the floor unless its watermark, day range and archive generation match its last pass. */
         var due = new List<(int ServerId, DateTime Day)>();
-        var oldScanned = new Dictionary<int, Watermark>();
+        var marksRead = new Dictionary<int, Watermark>();
         foreach (var serverId in serverIds)
         {
             cancellationToken.ThrowIfCancellationRequested();
             var mark = holds.Run("watermark", connection => ReadWatermark(connection, serverId, floor, recentFrom));
-            var rescanOld = !marks.TryGetValue(serverId, out var last) || last != mark;
-            foreach (var day in holds.Run("due scan", connection => ReadDueDays(connection, serverId, rescanOld ? floor : recentFrom, today)))
-            {
-                due.Add((serverId, day));
-            }
-
-            if (rescanOld)
-            {
-                oldScanned[serverId] = mark;
-            }
+            marks.TryGetValue(serverId, out var last);
+            var resume = last is not null && last.Mark == mark && last.Floor == floor && last.RecentFrom == recentFrom && last.Generation == generation ? last : null;
+            var found = holds.Run("due scan", connection => ReadDueDays(connection, serverId, resume is null ? floor : recentFrom, today));
+            var days = resume is null ? found : found.Concat(resume.UnbuiltDays.Where(d => d >= floor)).Distinct().ToList();
+            due.AddRange(days.Select(day => (serverId, day)));
+            marksRead[serverId] = mark;
         }
 
         var built = 0;
@@ -458,16 +488,9 @@ AND   c.day < CAST($3 AS DATE)";
             }
         }
 
-        foreach (var (serverId, mark) in oldScanned)
+        foreach (var (serverId, mark) in marksRead)
         {
-            if (due.All(d => d.ServerId != serverId || settled.Contains(d)))
-            {
-                marks[serverId] = mark;
-            }
-            else
-            {
-                marks.TryRemove(serverId, out _);
-            }
+            marks[serverId] = new Resume(mark, floor, recentFrom, generation, due.Where(d => d.ServerId == serverId && d.Day < recentFrom && !settled.Contains(d)).Select(d => d.Day).ToList());
         }
 
         if (settled.Count > 0)
@@ -551,18 +574,7 @@ AND   c.day < CAST($3 AS DATE)";
                 Execute(connection, $"DELETE FROM {table} WHERE server_id = $1 AND day = CAST($2 AS DATE)", serverId, dayStart);
             }
 
-            var straddle = Scalar(connection, @"
-SELECT count(*) FROM
-(
-    SELECT 1
-    FROM v_query_store_stats
-    WHERE server_id = $1
-    AND   collection_time >= $2 - INTERVAL '2 days'
-    AND   collection_time < $3 + INTERVAL '2 days'
-    GROUP BY " + IntervalKey + @"
-    HAVING count(DISTINCT CAST(COALESCE(interval_start_time_utc, collection_time) AS DATE)) > 1
-    AND    bool_or(COALESCE(interval_start_time_utc, collection_time) >= $2 AND COALESCE(interval_start_time_utc, collection_time) < $3)
-)", serverId, dayStart, dayEnd);
+            var straddle = Scalar(connection, StraddleSql, serverId, dayStart, dayEnd, dayStart.AddDays(-2), dayEnd.AddDays(2));
 
             /* A row with no interval start is placed by its collection time, so a later snapshot of its interval can land on the next day. */
             var nullStarts = Scalar(connection, "SELECT count(*) " + DayRows + "\nAND   interval_start_time_utc IS NULL", serverId, dayStart, dayEnd);

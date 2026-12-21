@@ -40,7 +40,7 @@ public sealed class AlertCadenceTests
     private static string PassOf(string source)
     {
         var passStart = source.IndexOf("private async Task RunSelfAlertPassAsync(", StringComparison.Ordinal);
-        var passEnd = source.IndexOf("Counts the collector slots that came due", passStart, StringComparison.Ordinal);
+        var passEnd = source.IndexOf("internal long CountHeldSlots(", passStart, StringComparison.Ordinal);
         Assert.True(passStart > 0 && passEnd > passStart, "the fleet pass was not found");
         return source.Substring(passStart, passEnd - passStart);
     }

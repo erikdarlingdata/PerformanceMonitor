@@ -60,7 +60,7 @@ public sealed class ObjectUsageDaySumsTests : IDisposable
     /// <summary>One snapshot: the text inline, or (with <paramref name="viaDimension"/>) held once in the dimension and referenced by its digest.</summary>
     private void Snapshot(
         DuckDBConnection connection, DateTime at, DateTime? intervalStart, string? database, long? queryId, long? intervalId, long? executions,
-        string? module, string? text, bool viaDimension, DateTime? firstExecution = null, int serverId = ServerId)
+        string? module, string? text, bool viaDimension, DateTime? firstExecution = null, DateTime? sharedFirstExecution = null, int serverId = ServerId)
     {
         if (viaDimension && text is not null)
         {
@@ -72,10 +72,10 @@ public sealed class ObjectUsageDaySumsTests : IDisposable
             @"INSERT INTO query_store_stats
                 (collection_id, collection_time, server_id, server_name, database_name, query_id, plan_id, execution_type_desc, module_name,
                  execution_count, last_execution_time, runtime_stats_interval_id, interval_start_time_utc, first_execution_time, query_text, query_text_digest)
-              SELECT $1, $2, $3, 'S', CAST($4 AS VARCHAR), CAST($5 AS BIGINT), 1, 'Regular', $6, CAST($7 AS BIGINT), $2, CAST($8 AS BIGINT), $9, COALESCE($9, $12),
+              SELECT $1, $2, $3, 'S', CAST($4 AS VARCHAR), CAST($5 AS BIGINT), 1, 'Regular', $6, CAST($7 AS BIGINT), $2, CAST($8 AS BIGINT), $9, COALESCE(CAST($13 AS TIMESTAMP), $9, $12),
                      CASE WHEN $11 THEN NULL ELSE CAST($10 AS VARCHAR) END,
                      CASE WHEN $11 AND $10 IS NOT NULL THEN unhex(sha256($10)) END",
-            _nextId--, at, serverId, database, queryId, module, executions, intervalId, intervalStart, text, viaDimension, firstExecution ?? at);
+            _nextId--, at, serverId, database, queryId, module, executions, intervalId, intervalStart, text, viaDimension, firstExecution ?? at, sharedFirstExecution);
     }
 
     /// <summary>The seed of every test: nine closed days, each with the shapes the reads dedup and filter on.</summary>
@@ -253,6 +253,37 @@ public sealed class ObjectUsageDaySumsTests : IDisposable
             var late = _today.AddDays(-6).AddHours(23).AddMinutes(50);
             Snapshot(c, late, null, "Sales", 77, null, 5, "Adhoc", "select 1 from dbo.Legacy", viaDimension: false, firstExecution: late);
             Snapshot(c, late.AddMinutes(20), null, "Sales", 77, null, 9, "Adhoc", "select 1 from dbo.Legacy", viaDimension: false, firstExecution: late);
+        });
+
+        var start = _today.AddDays(-8).AddHours(12);
+        foreach (var database in new[] { "Sales", "Other" })
+        {
+            var plan = await AssertSameReplyAsync(service, database, start);
+            Assert.DoesNotContain(DateOnly.FromDateTime(_today.AddDays(-6)), plan.SummedDays);
+            Assert.DoesNotContain(DateOnly.FromDateTime(_today.AddDays(-5)), plan.SummedDays);
+            Assert.Contains(DateOnly.FromDateTime(_today.AddDays(-4)), plan.SummedDays);
+        }
+    }
+
+    [Fact]
+    public async Task AnIntervalWithAStartAndNoIntervalId_OnTwoDays_KeepsBothDaysOutOfTheSums_AndTheReplyStaysTheScans() =>
+        await AssertAStraddlingIntervalStaysOutOfTheSums(nullQueryId: false);
+
+    [Fact]
+    public async Task AnIntervalWithAStartAndNoQueryId_OnTwoDays_KeepsBothDaysOutOfTheSums_AndTheReplyStaysTheScans() =>
+        await AssertAStraddlingIntervalStaysOutOfTheSums(nullQueryId: true);
+
+    /* Every snapshot has an interval start, so the null-start check passes and only the straddle check sees that the interval has a snapshot on each day.
+       The key's NULL column must match NULL for the straddle check to find the other snapshot. */
+    private async Task AssertAStraddlingIntervalStaysOutOfTheSums(bool nullQueryId)
+    {
+        var shared = _today.AddDays(-6).AddHours(22);
+        var service = await OpenAsync(c =>
+        {
+            var onDayMinus6 = _today.AddDays(-6).AddHours(23);
+            var onDayMinus5 = _today.AddDays(-5).AddHours(1);
+            Snapshot(c, onDayMinus6.AddMinutes(10), onDayMinus6, "Sales", nullQueryId ? null : 78, nullQueryId ? 780 : null, 5, "Adhoc", "select 1 from dbo.Legacy", viaDimension: false, sharedFirstExecution: shared);
+            Snapshot(c, onDayMinus5.AddMinutes(10), onDayMinus5, "Sales", nullQueryId ? null : 78, nullQueryId ? 780 : null, 9, "Adhoc", "select 1 from dbo.Legacy", viaDimension: false, sharedFirstExecution: shared);
         });
 
         var start = _today.AddDays(-8).AddHours(12);
@@ -1195,5 +1226,90 @@ public sealed class ObjectUsageDaySumsTests : IDisposable
             _store!, logger: null, maxDays: 100, nowUtc: now, cancellationToken: ct,
             afterStep: step => quickTries += step == "day prepare" ? 1 : 0, budget: budget, time: new SteppedTime(TimeSpan.FromMilliseconds(1)));
         Assert.Equal(6, quickTries);
+    }
+
+    /// <summary>Seeds one snapshot a day on the closed days <paramref name="from"/> to <paramref name="to"/> back, older than the recent days every pass rescans.</summary>
+    private async Task SeedOldDaysAsync(int from, int to)
+    {
+        await InitStoreAsync();
+        using (_store!.AcquireReadLock())
+        using (var c = _store.CreateConnection())
+        {
+            c.Open();
+            for (var d = from; d <= to; d++)
+            {
+                var at = _today.AddDays(-d).AddHours(3);
+                Snapshot(c, at, at, "Sales", 1, d * 100L, 5, "Adhoc", "select 1 from dbo.Orders", viaDimension: false);
+            }
+        }
+    }
+
+    [Fact]
+    public async Task APassStoppedByItsBudget_LeavesItsUntriedOldDays_ForTheResumedPassToBuild()
+    {
+        const int Oldest = 11;
+        var oldDays = Oldest - ObjectUsageDaySums.RecentDays;
+        await SeedOldDaysAsync(from: ObjectUsageDaySums.RecentDays + 1, to: Oldest);
+        var store = _store!;
+        var ct = TestContext.Current.CancellationToken;
+        var now = _today.AddHours(12);
+
+        /* Every reading of the slow clock is past the budget: the pass tries its floor of days, newest first, and stops with the older days untried. */
+        var first = await ObjectUsageDaySums.BuildAsync(
+            store, logger: null, maxDays: 100, nowUtc: now, cancellationToken: ct,
+            budget: TimeSpan.FromSeconds(20), time: new SteppedTime(TimeSpan.FromSeconds(30)));
+        Assert.Equal(ObjectUsageDaySums.BudgetFloorTries, first);
+
+        /* The newest built day loses its catalog row. A pass that rescans from the floor finds it due again, and the resumed pass reads only the days the first one left. */
+        var newest = _today.AddDays(-(ObjectUsageDaySums.RecentDays + 1));
+        using (store.AcquireReadLock())
+        using (var c = store.CreateConnection())
+        {
+            c.Open();
+            Run(c, "DELETE FROM object_usage_day_catalog WHERE server_id = $1 AND day = CAST($2 AS DATE)", ServerId, newest);
+        }
+
+        var second = await ObjectUsageDaySums.BuildAsync(store, logger: null, maxDays: 100, nowUtc: now, cancellationToken: ct);
+        Assert.Equal(oldDays - ObjectUsageDaySums.BudgetFloorTries, second);
+        Assert.Equal(0L, CatalogRowsOf(newest));
+        for (var d = ObjectUsageDaySums.RecentDays + 2; d <= Oldest; d++)
+        {
+            Assert.Equal(1L, CatalogRowsOf(_today.AddDays(-d)));
+        }
+    }
+
+    [Fact]
+    public async Task AnOldDayLeftUncatalogedByAMovedArchiveViewGeneration_IsBuiltByTheNextPass_BesideTheDaysTheCapLeft()
+    {
+        const int Oldest = 8;
+        await SeedOldDaysAsync(from: ObjectUsageDaySums.RecentDays + 1, to: Oldest);
+        var store = _store!;
+        var ct = TestContext.Current.CancellationToken;
+        var now = _today.AddHours(12);
+        var bumped = false;
+
+        /* The generation moves after the newest old day's statements slice, so its catalog slice writes no row, and the cap ends the pass after two tries. */
+        var first = await ObjectUsageDaySums.BuildAsync(
+            store, logger: null, maxDays: 2, nowUtc: now, cancellationToken: ct,
+            afterStep: step =>
+            {
+                if (step == "day statements" && !bumped)
+                {
+                    store.BumpArchiveViewGeneration();
+                    bumped = true;
+                }
+            });
+        Assert.True(bumped, "the generation never moved, so the pass proves nothing");
+        Assert.Equal(1, first);
+
+        var uncataloged = _today.AddDays(-(ObjectUsageDaySums.RecentDays + 1));
+        Assert.Equal(0L, CatalogRowsOf(uncataloged));
+
+        var second = await ObjectUsageDaySums.BuildAsync(store, logger: null, maxDays: 100, nowUtc: now, cancellationToken: ct);
+        Assert.Equal(Oldest - ObjectUsageDaySums.RecentDays - first, second);
+        for (var d = ObjectUsageDaySums.RecentDays + 1; d <= Oldest; d++)
+        {
+            Assert.Equal(1L, CatalogRowsOf(_today.AddDays(-d)));
+        }
     }
 }

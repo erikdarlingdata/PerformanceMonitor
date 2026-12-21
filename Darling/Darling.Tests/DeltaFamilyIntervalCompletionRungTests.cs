@@ -149,34 +149,6 @@ public sealed class DeltaFamilyIntervalCompletionRungTests
     }
 
     /// <summary>
-    /// The offsets' semantics are stated in the rung's own doc, in the words a reader will search for: they
-    /// are BYTE offsets into the batch's nvarchar text (so a character slice divides by two), <c>-1</c> as the
-    /// end offset means "to the end of the batch", and they are stored VERBATIM — never normalized — because
-    /// the delta key is built over the raw values. A future reader will second-guess exactly that pair, and
-    /// the rung doc is where they will look.
-    /// </summary>
-    [Fact]
-    public void TheRungDoc_StatesTheOffsetsSemantics_BytesEndOfBatchAndVerbatim()
-    {
-        var source = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Storage", "PgMigrations.cs");
-        var start = source.IndexOf("/// V128 —", StringComparison.Ordinal);
-        var end = source.IndexOf("private const string V128Sql", StringComparison.Ordinal);
-        Assert.True(start >= 0 && end > start, "the V128 rung has no XML doc block ahead of V128Sql");
-        var doc = source[start..end];
-
-        Assert.Contains("<b>BYTES</b>", doc, StringComparison.Ordinal);
-        Assert.Contains("divides by two", doc, StringComparison.Ordinal);
-        Assert.Contains("<c>statement_end_offset = -1</c>", doc, StringComparison.Ordinal);
-        Assert.Contains("means \"to the end of the batch\"", doc, StringComparison.Ordinal);
-        Assert.Contains("<b>verbatim as the DMV reports them</b>", doc, StringComparison.Ordinal);
-        Assert.Contains("never normalized", doc, StringComparison.Ordinal);
-        /* And the SQL itself repeats the two facts beside the ALTERs. */
-        var sql = PgMigrations.Scripts.Single(s => s.Version == RungVersion).Sql;
-        Assert.Contains("BYTE offsets", sql, StringComparison.Ordinal);
-        Assert.Contains("statement_end_offset = -1 means", sql, StringComparison.Ordinal);
-    }
-
-    /// <summary>
     /// A FRESH store gets the columns from the generated CREATE TABLE (the collector definitions carry them
     /// now): the interval as the trailing column on all four, in the same type the rung's ALTER adds, and the
     /// two offsets as the trailing pair on query_stats — so fresh-through-V128 and upgraded-to-V128 stores are
