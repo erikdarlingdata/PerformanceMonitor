@@ -11,27 +11,14 @@ using System.Collections.Generic;
 namespace PerformanceMonitor.Analysis;
 
 /// <summary>
-/// The saturation chain (filled by lane 3 of #3542, design §3.6): <c>PG_CONNECTION_SATURATION</c> ↔ <c>Lock</c>-type
-/// waits (parked holders block; lane 5 wrote both directions when the wait family landed — see the body);
-/// saturation ↔ <c>PG_IDLE_IN_TRANSACTION</c> — the v2 hook lane 3 left as a comment — is live since lane 14 of
-/// #3691 emitted the fact (design §3.10: "the app-defect leaf of three chains — blocking, xmin, saturation"),
-/// and this file declares the idle fact's edges into all three chains; see the body for why the vacuum-side
-/// edge is declared here and not in <c>PgTargetRelationshipGraph.Vacuum.cs</c>. Since lane 17 of #3691 the Lock
-/// waits and the idle fact also walk INTO <c>PG_BLOCKING_CHAIN</c> (the sampled chain that names the head) —
-/// declared here because this file owns those two source nodes' edges; the chain's own edges are
-/// <c>PgTargetRelationshipGraph.Blocking.cs</c>.
+/// The saturation chain: <c>PG_CONNECTION_SATURATION</c> ↔ <c>Lock</c>-type waits, and ↔ <c>PG_IDLE_IN_TRANSACTION</c>.
+/// The idle fact's edges into all three chains (blocking, xmin, saturation) are declared here, including the
+/// vacuum-side edge, as are the edges from the Lock waits and the idle fact into <c>PG_BLOCKING_CHAIN</c>. The chain's
+/// own edges are in <c>PgTargetRelationshipGraph.Blocking.cs</c>.
 ///
-/// <para><b>Lane 3 added no edge of its own, deliberately.</b> Both destinations the chain names were facts other
-/// lanes emit — the <c>PG_WAIT_LOCK*</c> family is lane 5's and <c>PG_IDLE_IN_TRANSACTION</c> was v2 — and an edge
-/// whose predicate asks <c>BaseSeverity &gt; 0</c> of a fact nobody emits is inert by construction but reads as a
-/// finished chain to the next person. The two context facts the saturation ratio is composed from
-/// (<c>CONFIG_PG_MAX_CONNECTIONS</c>, <c>CONFIG_PG_SUPERUSER_RESERVED</c>) score 0 and are stated IN the
-/// saturation advice, so an edge to them would never be followed and would say nothing the card does not.
-/// The saturation fact therefore rooted a one-card story until the wait family landed, with the
-/// parked-connections population named in its own state breakdown (the <c>peak_idle_in_transaction_share</c>
-/// amplifier) rather than reached through an edge; with lane 5 in, it meshes with the Lock waits, and with lane
-/// 14 in, the idle-in-transaction leaf joins it — gated on that same share, so the edge and the amplifier never
-/// disagree about whether parked sessions are what fills the pool.</para>
+/// <para>No edge to <c>CONFIG_PG_MAX_CONNECTIONS</c> or <c>CONFIG_PG_SUPERUSER_RESERVED</c>: both score 0 and are stated
+/// in the saturation advice. The idle edge is gated on the same <c>peak_idle_in_transaction_share</c> as the amplifier,
+/// so the two agree about whether parked sessions fill the pool.</para>
 /// </summary>
 public sealed partial class PgTargetRelationshipGraph
 {

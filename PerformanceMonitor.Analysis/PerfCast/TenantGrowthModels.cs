@@ -54,10 +54,9 @@ public enum TenantUnitKind
 
 /// <summary>
 /// The schema unit's placement (#10539), over the counted hours that also have statement CPU. <paramref name="PlacedSharePercent"/> is
-/// the CPU tied to schemas over server CPU, <paramref name="PlacedOfStatementPercent"/> the CPU tied to schemas over all statement
-/// CPU, and <paramref name="UnplacedStatementPercent"/> 100 less that, floored at 0: statement CPU outside any module procedure stats
-/// count. <paramref name="Passed"/> is the placement floor, <see cref="TenantGrowthEngine.SchemaPlacedFloorPercent"/>.
-/// <paramref name="LargestUnitName"/> is the schema with the most CPU tied to it over those hours, and
+/// the CPU tied to schemas over server CPU, <paramref name="PlacedOfStatementPercent"/> the same over all statement CPU, and
+/// <paramref name="UnplacedStatementPercent"/> 100 less that, floored at 0. <paramref name="Passed"/> is the placement floor,
+/// <see cref="TenantGrowthEngine.SchemaPlacedFloorPercent"/>. <paramref name="LargestUnitName"/> is the schema with the most CPU and
 /// <paramref name="LargestUnitSharePercent"/> its share of the CPU tied to schemas, so a shared-code dbo shows.
 /// </summary>
 public sealed record TenantPlacedShare(
@@ -70,24 +69,23 @@ public sealed record TenantPlacedShare(
     double? LargestUnitSharePercent,
     string Sentence);
 
-/// <summary>What the size read found for one server (#10528), so a request with no tenant database says why: <paramref name="FilesRead"/>
-/// is every file the size read holds, of any type, and <paramref name="DatabasesLeftOut"/> names the databases other than the system and
-/// vendor-controlled databases with no size: every file the storage projection left out (no recent sample, no used size, not in the latest collection)
-/// and no data file with an allocated size in a recent row. <paramref name="VendorDatabasesRead"/> names the vendor-controlled databases
-/// (rdsadmin, gcloud_cloudsqladmin) the size read holds a file of (#11071), so a no-tenant reason names them, not a collector that has not
-/// run. Null reads as none. <paramref name="UnnamedFilesRead"/> counts the files among <paramref name="FilesRead"/> with a blank database
-/// name, so a no-tenant reason does not read them as system database files (#11071).</summary>
+/// <summary>What the size read found for one server (#10528), so a request with no tenant database says why.
+/// <paramref name="FilesRead"/> is every file the size read holds, of any type. <paramref name="DatabasesLeftOut"/> names the
+/// databases other than the system and vendor-controlled databases with no size: every file the storage projection left out and no
+/// data file with an allocated size in a recent row. <paramref name="VendorDatabasesRead"/> names the vendor-controlled databases
+/// (rdsadmin, gcloud_cloudsqladmin) the size read holds a file of (#11071), and null reads as none.
+/// <paramref name="UnnamedFilesRead"/> counts the files among <paramref name="FilesRead"/> with a blank database name, so they do
+/// not read as system database files (#11071).</summary>
 public sealed record TenantSizeInventory(int FilesRead, IReadOnlyList<string> DatabasesLeftOut, IReadOnlyList<string>? VendorDatabasesRead = null, int UnnamedFilesRead = 0);
 
 /// <summary>What the tenant unit is asked for, for one server (#10528). <paramref name="ServerCpuHours"/> and
-/// <paramref name="CpuCounts"/> are the server's hourly CPU and CPU counts as <see cref="CpuHeadroomEngine"/> reads them (the same
+/// <paramref name="CpuCounts"/> are the inputs <see cref="CpuHeadroomEngine"/> reads (the same
 /// <see cref="CpuProjectionRequest.CpuHours"/> and <see cref="CpuProjectionRequest.CpuCounts"/>), so a database's milliseconds and
-/// the server's percent are both put in percent of today's CPUs, the last count before <paramref name="AsOfUtc"/>.
+/// the server's percent are both in percent of today's CPUs, the last count before <paramref name="AsOfUtc"/>.
 /// <paramref name="TenantsToAdd"/> is a whole number of 1 or more. <paramref name="TemplateDatabaseName"/>, when set, names the one
-/// database every added tenant is taken to look like. <paramref name="WindowStartUtc"/> and <paramref name="WindowEndUtc"/> are the
-/// window the database CPU was read over (#10893): a database's CPU in a partial first or last hour covers only the part of the hour
-/// inside the window, so it is put in percent of that part, as the server's mean percent is of its sampled minutes. A null edge takes
-/// that side of every hour as whole.</summary>
+/// database every added tenant looks like. <paramref name="WindowStartUtc"/> and <paramref name="WindowEndUtc"/> are the window the
+/// database CPU was read over (#10893): a partial first or last hour is put in percent of the part inside the window, as the
+/// server's mean percent is of its sampled minutes. A null edge takes that side of every hour as whole.</summary>
 public sealed record TenantGrowthRequest(
     IReadOnlyList<TenantDatabaseInput> Databases,
     IReadOnlyList<CpuHourSample> ServerCpuHours,
@@ -183,11 +181,9 @@ public sealed record TenantCpuCheck(
 /// <paramref name="AttributedMeanPercent"/> is the mean CPU tied to databases over the counted hours, in percent of today's CPUs.
 /// <paramref name="Multiplier"/> is (that mean plus the tenants times the tenant's mean) over that mean, and
 /// <paramref name="UpperMultiplier"/> the same with the busiest tenth's tenant. <paramref name="LoadHours"/> are the counted hours'
-/// CPU tied to databases, in percent of today's CPUs, carried in <see cref="LoadHourSample.BatchRequestsPerSecond"/>: the wiring
-/// passes them as <see cref="CpuProjectionRequest.LoadHours"/> and a multiplier as <see cref="CpuProjectionRequest.QueriesMultiplier"/>,
-/// so the CPU engine fits the checked line and moves each projected hour's mean by the line's slope times the multiplier less 1 times
-/// the hour-of-the-week median of the CPU tied to databases, and its 95th percentile by that percentile's own slope. The part of
-/// server CPU not tied to a database moves with it along the line.
+/// CPU tied to databases, carried in <see cref="LoadHourSample.BatchRequestsPerSecond"/>: the wiring passes them as
+/// <see cref="CpuProjectionRequest.LoadHours"/> and a multiplier as <see cref="CpuProjectionRequest.QueriesMultiplier"/>.
+/// The CPU not tied to a database moves with it along the line.
 /// </summary>
 public sealed record TenantCpuGrowth(
     double AttributedMeanPercent,
@@ -197,14 +193,12 @@ public sealed record TenantCpuGrowth(
     string Sentence);
 
 /// <summary>
-/// The storage growth adding the tenants makes (#10528), for the storage section. The tenant for storage is the median database by
-/// size now among the databases with a size, and the upper edge the database at the 90th percentile; growth per day takes the
-/// median and 90th percentile databases by growth among those with a growth. With a template, the template alone, for both.
-/// <paramref name="AddedSizeBytes"/> and <paramref name="AddedGrowthBytesPerDay"/> are the tenants times the tenant's, and the
-/// Upper fields the tenants times the upper edge's. A negative growth counts as 0, since a new tenant like a shrinking database adds
-/// none. A field is null when no database (or the template) has that measure. <paramref name="DatabasesWithoutSize"/> and
-/// <paramref name="DatabasesWithoutGrowth"/> name the databases left out: the tenant databases without that measure, or with a
-/// template, the template alone when it lacks it.
+/// The storage growth adding the tenants makes (#10528). The tenant is the median database by size now among those with a size,
+/// the upper edge the 90th percentile, and growth per day takes the median and 90th percentile by growth. With a template, the
+/// template alone, for both. <paramref name="AddedSizeBytes"/> and <paramref name="AddedGrowthBytesPerDay"/> are the tenants times
+/// the tenant's, and the Upper fields the tenants times the upper edge's. A negative growth counts as 0. A field is null when no
+/// database (or the template) has that measure. <paramref name="DatabasesWithoutSize"/> and
+/// <paramref name="DatabasesWithoutGrowth"/> name the databases left out of that measure.
 /// </summary>
 public sealed record TenantStorageGrowth(
     long? AddedSizeBytes,
@@ -237,10 +231,11 @@ public sealed record TenantStorageGrowth(
 /// <summary>
 /// The tenant unit for one server (#10528). <paramref name="RefusalReason"/> is set, and every other field null, when the request
 /// is refused: tenants under 1, no tenant database, or a template that matches no tenant database (the reason names up to
-/// <see cref="TenantGrowthEngine.SentenceNamesShown"/> of the tenant databases, or says the template's database has no statement CPU
-/// and no file size in the window), the last with <see cref="TemplateMismatch"/> true. <paramref name="Tenant"/> is the median database by mean CPU (or the template) and <paramref name="UpperTenant"/> the
-/// busiest tenth's, both null when no tenant database has a counted CPU hour. <paramref name="Cpu"/> is null, with
-/// <paramref name="CpuNotOfferedReason"/> saying why, when the tenant unit is not offered for CPU. Storage is offered either way.
+/// <see cref="TenantGrowthEngine.SentenceNamesShown"/> of them, or says the template's database has no statement CPU and no file
+/// size in the window), the last with <see cref="TemplateMismatch"/> true. <paramref name="Tenant"/> is the median database by mean
+/// CPU (or the template) and <paramref name="UpperTenant"/> the busiest tenth's, both null when no tenant database has a counted CPU
+/// hour. <paramref name="Cpu"/> is null, with <paramref name="CpuNotOfferedReason"/> saying why, when the tenant unit is not
+/// offered for CPU. Storage is offered either way.
 /// </summary>
 public sealed record TenantGrowthResult(
     string? RefusalReason,
