@@ -148,8 +148,8 @@ public sealed class DarlingMcpForcedPlanTools
         {
             /* #12395: the page is cut from the capture rows before the runs evidence is read, so the evidence read pays for the listed forces only. */
             var read = await DarlingForcedPlanStateReader.ReadAsync(
-                postgres, resolved.ServerId, databases, queryId, start, windowEnd, null, McpCommandDeadlines.ReadSeconds, planId, cancellationToken,
-                new ForcedPlanPage(offset, limit));
+                postgres, resolved.ServerId, databases, queryId, start, windowEnd, null, McpCommandDeadlines.ReadSeconds, planId,
+                new ForcedPlanPage(offset, limit), cancellationToken);
             ReadScope.NoteSource(ReadScope.SourceRaw);
 
             var scope = databases.Describe();

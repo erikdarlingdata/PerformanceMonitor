@@ -529,19 +529,19 @@ LIMIT 50";
         IReadOnlyDictionary<(string Database, long PlanId), DateTime>? forcedAt = null,
         int commandTimeoutSeconds = StorageCommandDeadlines.McpReadSeconds,
         long? planId = null,
-        CancellationToken cancellationToken = default,
-        ForcedPlanPage? page = null) =>
-        ReadAsync(postgres, serverId, databases, queryId, start, end, MaxForces, forcedAt, commandTimeoutSeconds, planId, cancellationToken, page);
+        ForcedPlanPage? page = null,
+        CancellationToken cancellationToken = default) =>
+        ReadAsync(postgres, serverId, databases, queryId, start, end, MaxForces, forcedAt, commandTimeoutSeconds, planId, page, cancellationToken);
 
-    /// <summary><see cref="ReadAsync(NpgsqlDataSource,int,DatabaseFilter,long?,DateTime,DateTime,IReadOnlyDictionary{ValueTuple{string,long},DateTime},int,long?,CancellationToken,ForcedPlanPage?)"/> with the row cap given (a test lowers it).</summary>
+    /// <summary><see cref="ReadAsync(NpgsqlDataSource,int,DatabaseFilter,long?,DateTime,DateTime,IReadOnlyDictionary{ValueTuple{string,long},DateTime},int,long?,ForcedPlanPage,CancellationToken)"/> with the row cap given (a test lowers it).</summary>
     internal static async Task<ForcedPlanRead> ReadAsync(
         NpgsqlDataSource postgres, int serverId, DatabaseFilter databases, long? queryId, DateTime start, DateTime end,
         int maxForces,
         IReadOnlyDictionary<(string Database, long PlanId), DateTime>? forcedAt = null,
         int commandTimeoutSeconds = StorageCommandDeadlines.McpReadSeconds,
         long? planId = null,
-        CancellationToken cancellationToken = default,
-        ForcedPlanPage? page = null)
+        ForcedPlanPage? page = null,
+        CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(postgres);
         var from = DateTime.SpecifyKind(start, DateTimeKind.Unspecified);
