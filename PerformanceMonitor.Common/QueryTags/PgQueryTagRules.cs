@@ -50,7 +50,14 @@ public static class PgQueryTagRules
     /// The tag of one session identity: the first applicable rule by (priority, id) that matches, whole-value and ignoring case, among
     /// the enabled valid rules for <paramref name="serverId"/> (its own and the every-server ones). Null when no rule matches.
     /// </summary>
-    public static long? Resolve(int serverId, PgSessionIdentity identity, IReadOnlyList<QueryTagRule> rules)
+    public static long? Resolve(int serverId, PgSessionIdentity identity, IReadOnlyList<QueryTagRule> rules) =>
+        Winner(serverId, identity, rules)?.TagId;
+
+    /// <summary>
+    /// The rule that tags one session identity, by the same order as <see cref="Resolve"/>, or null when none matches. The dry run
+    /// counts by rule (#12363): two rules that carry the same tag are still two rules, and only the winner takes the identity.
+    /// </summary>
+    public static QueryTagRule? Winner(int serverId, PgSessionIdentity identity, IReadOnlyList<QueryTagRule> rules)
     {
         ArgumentNullException.ThrowIfNull(identity);
         ArgumentNullException.ThrowIfNull(rules);
@@ -72,7 +79,7 @@ public static class PgQueryTagRules
             };
             if (QueryTagPattern.MatchesWhole(rule.Pattern, value))
             {
-                return rule.TagId;
+                return rule;
             }
         }
 

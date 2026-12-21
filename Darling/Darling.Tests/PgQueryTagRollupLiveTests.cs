@@ -14,6 +14,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Npgsql;
 using PerformanceMonitor.Collectors;
+using PerformanceMonitor.Common.QueryTags;
 using PerformanceMonitor.Darling.Service.Mcp;
 using PerformanceMonitor.Darling.Storage;
 using Xunit;
@@ -172,6 +173,86 @@ public sealed class PgQueryTagRollupLiveTests
             Assert.Equal("ok", appRule.RootElement.GetProperty("status").GetString());
             Assert.Equal(1, appRule.RootElement.GetProperty("identities_matched").GetInt32());
             Assert.Equal(1, appRule.RootElement.GetProperty("would_tag_samples").GetInt32());
+        });
+    }
+
+    /// <summary>
+    /// The dry run counts by rule, as the SQL Server arm does (#12363 review): a higher-ranked rule that carries the same tag still holds
+    /// the identity, so the tested rule's identity is held and not would_tag.
+    /// </summary>
+    [Fact]
+    public async Task TestQueryTagRule_OnAPostgresServer_CountsByRule_SoASameTagHigherRuleHoldsTheIdentity()
+    {
+        await WithStoreAsync(async c =>
+        {
+            var billing = await TagAsync(c, "billing");
+            var store = new QueryTagRuleStore(c.Source);
+            await store.InsertRuleAsync(QueryTagRuleField.Application, "billing-*", 100, true, billing, null, "test", c.Ct);
+            var tested = await store.InsertRuleAsync(QueryTagRuleField.Application, "billing-api", 200, true, billing, null, "test", c.Ct);
+            await SampleAsync(c, DateTime.UtcNow.AddMinutes(-30), "billing-api", "active");
+            await SampleAsync(c, DateTime.UtcNow.AddMinutes(-20), "billing-api", "active");
+
+            using var doc = JsonDocument.Parse(await DarlingMcpQueryTagRuleTools.TestCore(
+                store, (int)tested.Id, null, null, null, 100, PgServer, 168, TimeProvider.System, c.Ct));
+
+            Assert.Equal(1, doc.RootElement.GetProperty("identities_matched").GetInt32());
+            Assert.Equal(0, doc.RootElement.GetProperty("would_tag_identities").GetInt32());
+            Assert.Equal(0, doc.RootElement.GetProperty("would_tag_samples").GetInt32());
+            Assert.Equal(1, doc.RootElement.GetProperty("held_by_higher_rule").GetInt32());
+            Assert.Equal("held_by_higher_rule", doc.RootElement.GetProperty("samples")[0].GetProperty("outcome").GetString());
+            Assert.False(doc.RootElement.GetProperty("samples_truncated").GetBoolean());
+        });
+    }
+
+    /// <summary>
+    /// The PostgreSQL arm reads the hours asked for (#12363 review): the SQL Server widening to the sighting stamp's width does not apply
+    /// to session samples, so a sample older than a short window is not counted and the answer does not say it widened. An out of range
+    /// window is refused, never clamped.
+    /// </summary>
+    [Fact]
+    public async Task TestQueryTagRule_OnAPostgresServer_KeepsTheRequestedHours_AndRefusesOutOfRangeHours()
+    {
+        await WithStoreAsync(async c =>
+        {
+            var billing = await TagAsync(c, "billing");
+            var store = new QueryTagRuleStore(c.Source);
+            await SampleAsync(c, DateTime.UtcNow.AddMinutes(-30), "billing-api", "active");
+            await SampleAsync(c, DateTime.UtcNow.AddHours(-3), "billing-worker", "active");
+
+            using var shortWindow = JsonDocument.Parse(await DarlingMcpQueryTagRuleTools.TestCore(
+                store, null, "application", "billing-*", billing, 100, PgServer, 1, TimeProvider.System, c.Ct));
+            Assert.Equal(1, shortWindow.RootElement.GetProperty("window_hours").GetInt32());
+            Assert.Equal(1, shortWindow.RootElement.GetProperty("identities_examined").GetInt32());
+            Assert.DoesNotContain("widened", shortWindow.RootElement.GetProperty("message").GetString(), StringComparison.OrdinalIgnoreCase);
+
+            foreach (var hours in new[] { 0, DarlingMcpQueryTagRuleTools.MaxWindowHours + 1 })
+            {
+                using var refused = JsonDocument.Parse(await DarlingMcpQueryTagRuleTools.TestCore(
+                    store, null, "application", "billing-*", billing, 100, PgServer, hours, TimeProvider.System, c.Ct));
+                Assert.Equal("invalid_window", refused.RootElement.GetProperty("refusal").GetString());
+            }
+        });
+    }
+
+    /// <summary>The identity list is cut at MaxSamples and the answer says so, as the SQL Server arm does (#12363 review).</summary>
+    [Fact]
+    public async Task TestQueryTagRule_OnAPostgresServer_SaysWhenTheSamplesListIsCut()
+    {
+        await WithStoreAsync(async c =>
+        {
+            var billing = await TagAsync(c, "billing");
+            var store = new QueryTagRuleStore(c.Source);
+            for (var i = 0; i < DarlingMcpQueryTagRuleTools.MaxSamples + 1; i++)
+            {
+                await SampleAsync(c, DateTime.UtcNow.AddMinutes(-30), "billing-" + i.ToString(CultureInfo.InvariantCulture), "active");
+            }
+
+            using var doc = JsonDocument.Parse(await DarlingMcpQueryTagRuleTools.TestCore(
+                store, null, "application", "billing-*", billing, 100, PgServer, 168, TimeProvider.System, c.Ct));
+
+            Assert.Equal(DarlingMcpQueryTagRuleTools.MaxSamples + 1, doc.RootElement.GetProperty("identities_matched").GetInt32());
+            Assert.Equal(DarlingMcpQueryTagRuleTools.MaxSamples, doc.RootElement.GetProperty("samples").GetArrayLength());
+            Assert.True(doc.RootElement.GetProperty("samples_truncated").GetBoolean());
         });
     }
 }

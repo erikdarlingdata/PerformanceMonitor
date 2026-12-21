@@ -305,7 +305,7 @@ public sealed class DarlingMcpQueryTagRuleTools
     /// </summary>
     private static async Task<string> TestOnPostgresAsync(
         QueryTagRuleStore store, QueryTagRule testRule, JsonObject ruleNode, IReadOnlyList<QueryTagRuleRow> allRules,
-        bool draft, int serverId, int windowHours, TimeProvider clock, string widenedNote,
+        bool draft, int serverId, int windowHours, TimeProvider clock,
         CancellationToken ct)
     {
         if (PgQueryTagRules.NotApplicableReason(testRule.Field) is { } reason)
@@ -328,17 +328,18 @@ public sealed class DarlingMcpQueryTagRuleTools
         var alone = new[] { testRule };
         long matchedIdentities = 0, matchedSamples = 0, wouldTagIdentities = 0, wouldTagSamples = 0, heldIdentities = 0;
         var samples = new List<JsonNode?>();
+        var samplesTruncated = false;
         foreach (var (identity, count) in identities)
         {
-            if (PgQueryTagRules.Resolve(serverId, identity, alone) is null)
+            if (PgQueryTagRules.Winner(serverId, identity, alone) is null)
             {
                 continue;
             }
 
             matchedIdentities++;
             matchedSamples += count;
-            var winner = PgQueryTagRules.Resolve(serverId, identity, withTest);
-            var wins = winner == testRule.TagId;
+            // By rule, as the SQL Server arm: a higher-ranked rule that carries the same tag still holds the identity.
+            var wins = PgQueryTagRules.Winner(serverId, identity, withTest)?.Id == testRule.Id;
             if (wins)
             {
                 wouldTagIdentities++;
@@ -349,7 +350,11 @@ public sealed class DarlingMcpQueryTagRuleTools
                 heldIdentities++;
             }
 
-            if (samples.Count < MaxSamples)
+            if (samples.Count >= MaxSamples)
+            {
+                samplesTruncated = true;
+            }
+            else
             {
                 samples.Add(new JsonObject
                 {
@@ -368,7 +373,7 @@ public sealed class DarlingMcpQueryTagRuleTools
             ["status"] = identities.Count == 0 ? "empty" : "ok",
             ["message"] = (identities.Count == 0
                 ? "No active session samples in the window, so there is nothing to test against."
-                : "Nothing was written. Saving the rule changes how the next get_resource_use_by_tag counts the PostgreSQL sessions.") + widenedNote,
+                : "Nothing was written. Saving the rule changes how the next get_resource_use_by_tag counts the PostgreSQL sessions."),
             ["draft"] = draft,
             ["rule"] = ruleNode,
             ["server_id"] = serverId,
@@ -381,6 +386,7 @@ public sealed class DarlingMcpQueryTagRuleTools
             ["would_tag_identities"] = wouldTagIdentities,
             ["would_tag_samples"] = wouldTagSamples,
             ["held_by_higher_rule"] = heldIdentities,
+            ["samples_truncated"] = samplesTruncated,
             ["samples"] = new JsonArray(samples.ToArray()),
         });
     }
@@ -397,7 +403,8 @@ public sealed class DarlingMcpQueryTagRuleTools
             }
 
             /* #9456: a re-sighted key's stamp moves at most every ReSightingRefreshWidth, so it can trail by that plus the backdate. A
-               shorter window would drop a key that is still being seen, so it is widened and the answer says so. */
+               shorter window would drop a key that is still being seen, so it is widened and the answer says so. The PostgreSQL arm
+               reads session samples, which carry no sighting stamp, so it keeps the requested hours (#12363). */
             var requestedHours = windowHours;
             windowHours = Math.Max(windowHours, QueryTagSightingWriter.MinTestWindowHours);
             var widenedNote = windowHours == requestedHours
@@ -458,7 +465,7 @@ public sealed class DarlingMcpQueryTagRuleTools
                PostgreSQL meaning says so instead of answering zero matches. */
             if (serverId is int pgSid && MonitoredEngineKind.IsPostgres(await store.ReadEngineKindAsync(pgSid, ct)))
             {
-                return await TestOnPostgresAsync(store, testRule, ruleNode, allRules, draft, pgSid, windowHours, clock, widenedNote, ct);
+                return await TestOnPostgresAsync(store, testRule, ruleNode, allRules, draft, pgSid, requestedHours, clock, ct);
             }
 
             var since = clock.GetUtcNow().AddHours(-windowHours);
