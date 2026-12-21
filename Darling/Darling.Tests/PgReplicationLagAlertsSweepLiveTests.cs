@@ -96,9 +96,10 @@ VALUES ($1, $2, $3, $4, $8, $5, $6, $7, 'milliseconds')",
         /// <summary>Time passing with no collector running: every stored sample and run moves back by this many minutes, and every standing alert's cooldown has run out.</summary>
         public async Task LetPassAsync(int minutes)
         {
+            /* #12356: aged by DELETE and INSERT, never UPDATE, so a row carried across UTC midnight lands in its own daily chunk. */
             foreach (var table in new[] { "pg_database_stats", "pg_replication_stats", "collection_log" })
             {
-                await DarlingMcpTestData.ExecAsync(Connection, Ct, $"UPDATE {table} SET collection_time = collection_time - make_interval(mins => $1::int)", minutes);
+                await DarlingMcpTestData.AgeRowsAsync(Connection, Ct, table, minutes);
             }
 
             var stamps = (ConcurrentDictionary<string, DateTime>)typeof(DarlingWorker)
@@ -355,6 +356,30 @@ VALUES ($1, $2, $3, $4, $8, $5, $6, $7, 'milliseconds')",
             await h.Sweep();
             Assert.Equal(1, await h.RowsAsync(PostgresAlertEvaluator.ReplicationLagMetric));
             Assert.Equal(0, await h.RowsAsync(PostgresAlertEvaluator.ReplicationLagClearedTitle));
+        });
+    }
+
+    [Fact]
+    public async Task LetPass_AgesRowsAcrossUtcMidnight_WhereTheTablesAreDailyChunks()
+    {
+        await RunAsync(async h =>
+        {
+            /* #12356: the stored rows are TimescaleDB daily chunks, and an UPDATE of collection_time never re-routes a row, so aging rows
+               5 minutes past UTC midnight by 20 minutes used to be refused (23514) in the first 20 minutes of every UTC day. A fixed
+               instant pins that edge at any hour the test runs. */
+            var edge = new DateTime(2026, 6, 1, 0, 5, 0, DateTimeKind.Unspecified);
+            await h.ClockAsync(edge);
+            await h.StandbyAsync(edge, 0, 1_000);
+
+            await h.LetPassAsync(20);
+
+            foreach (var table in new[] { "pg_database_stats", "pg_replication_stats", "collection_log" })
+            {
+                await using var command = h.Source.CreateCommand($"SELECT count(*) FROM {table} WHERE server_id = $1 AND collection_time = $2");
+                command.Parameters.AddWithValue(ServerId);
+                command.Parameters.AddWithValue(edge.AddMinutes(-20));
+                Assert.Equal(1L, await command.ExecuteScalarAsync(h.Ct));
+            }
         });
     }
 
