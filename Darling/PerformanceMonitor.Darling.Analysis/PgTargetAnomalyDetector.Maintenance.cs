@@ -20,13 +20,13 @@ namespace PerformanceMonitor.Darling.Analysis;
 public sealed partial class PgTargetAnomalyDetector
 {
     /// <summary>
-    /// The window's autovacuum worker busy share per sample — peak, mean and count — at the SAME grain and under the SAME rules as
-    /// the <c>pg_autovacuum_workers</c> baseline arm (<c>PgTargetBaselineProvider.Maintenance.cs</c>): a sample is every row with one
-    /// <c>collection_time</c>, its share is <c>workers_running</c> over <c>max_workers</c> (a NULL-pid row is an idle sample, share 0),
-    /// and a sample with <c>readable</c> false or no positive <c>max_workers</c> is left out, never read as zero. The peak sample's
-    /// time rides along for the advice's age clause. The per-sample CTEs are <see cref="DarlingPgAutovacuumWorkersReader.BusyShareCtes"/>, shared
-    /// with the tool's hourly trend (<c>get_pg_autovacuum_workers</c> include_trend). <c>$1</c> server_id, <c>$2</c>/<c>$3</c> window (naive UTC); the tiled read's
-    /// local-hour key binds <c>$4..$6</c> from the analysis window's clock (<see cref="WindowTiles.LocalHourSql"/>).
+    /// The window's autovacuum worker busy share per sample (peak, mean and count) at the SAME grain and under the SAME rules as the
+    /// <c>pg_autovacuum_workers</c> baseline arm (<c>PgTargetBaselineProvider.Maintenance.cs</c>): a sample is every row with one
+    /// <c>collection_time</c>, its share is <c>workers_running</c> over <c>max_workers</c> (a NULL-pid row is an idle sample, share 0), and a
+    /// sample with <c>readable</c> false or no positive <c>max_workers</c> is left out, never read as zero. The peak sample's time rides along
+    /// for the advice's age clause. The per-sample CTEs are <see cref="DarlingPgAutovacuumWorkersReader.BusyShareCtes"/>, shared with the tool's
+    /// hourly trend (<c>get_pg_autovacuum_workers</c> include_trend). <c>$1</c> server_id, <c>$2</c>/<c>$3</c> window (naive UTC). The tiled
+    /// read's local-hour key binds <c>$4..$6</c> from the analysis window's clock (<see cref="WindowTiles.LocalHourSql"/>).
     /// </summary>
     public const string MaintenanceShapeWindowSql = @"
 WITH " + DarlingPgAutovacuumWorkersReader.BusyShareCtes + @"
@@ -41,21 +41,20 @@ GROUP BY " + WindowTiles.LocalHourSql + @"
 ORDER BY " + WindowTiles.LocalHourSql;
 
     /// <summary>
-    /// <c>ANOMALY_PG_MAINTENANCE_SHAPE_SHIFT</c> (#12132, <see cref="PgTargetFactKeys.MaintenanceShapeShift"/>): the window's busy share of
-    /// the <c>autovacuum_max_workers</c> slots against the <c>pg_autovacuum_workers</c> bucket for the same hour of the week — the z-score
-    /// shape, graded by the shared deviation ramp (registered in <c>PgTargetScorer.IsDeviationScoredAnomalyKey</c>). Folds onto
-    /// <c>PG_AUTOVACUUM_WORKERS_SATURATED</c>. The body is the blocking detector's: its own <c>try</c> / <c>catch</c> fence, the per-hour
-    /// tiles scored against their own (hour, day) bucket with a whole-window fallback when no tile scores, the token on every call,
-    /// <c>threshold_lineage = 0</c> on the fact (both bars unmeasured, <see cref="PgAutovacuumShareFloor"/> and
-    /// <see cref="PgAutovacuumShareFallback"/>).
+    /// <c>ANOMALY_PG_MAINTENANCE_SHAPE_SHIFT</c> (#12132, <see cref="PgTargetFactKeys.MaintenanceShapeShift"/>): the window's busy share of the
+    /// <c>autovacuum_max_workers</c> slots against the <c>pg_autovacuum_workers</c> bucket for the same hour of the week, the z-score shape,
+    /// graded by the shared deviation ramp (<c>PgTargetScorer.IsDeviationScoredAnomalyKey</c>). Folds onto <c>PG_AUTOVACUUM_WORKERS_SATURATED</c>.
+    /// The body is the blocking detector's: its own <c>try</c> / <c>catch</c> fence, the per-hour tiles scored against their own (hour, day)
+    /// bucket with a whole-window fallback when no tile scores, the token on every call, <c>threshold_lineage = 0</c> on the fact (both bars
+    /// unmeasured, <see cref="PgAutovacuumShareFloor"/> and <see cref="PgAutovacuumShareFallback"/>).
     ///
-    /// <para><b>The PAIR gate.</b> Like blocking, the window's MEAN share must clear the cutoff beside its peak, so one sample with
-    /// every slot busy in a quiet window is not "the workers were busier than this hour usually sees".</para>
+    /// <para><b>The PAIR gate.</b> As in blocking, the window's MEAN share must clear the cutoff beside its peak, so one sample with every slot
+    /// busy in a quiet window is not "the workers were busier than this hour usually sees".</para>
     ///
-    /// <para><b>Silent by design</b> when the bucket has no samples (no readable sample in the last 30 days, or the table is
-    /// younger than the collector), when the window has none (every sample unreadable, or none taken), and below
-    /// <see cref="PgAutovacuumShareFloor"/>: an idle server's share is near zero on both sides, and a share that never reaches half
-    /// the slots is ordinary vacuum traffic. A store before V379 raises 42P01, which the fence below logs like any detector failure.</para>
+    /// <para><b>Silent by design</b> when the bucket has no samples (no readable sample in the last 30 days, or the table is younger than the
+    /// collector), when the window has none (every sample unreadable, or none taken), and below <see cref="PgAutovacuumShareFloor"/>: an idle
+    /// server's share is near zero on both sides, and a share that never reaches half the slots is ordinary vacuum traffic. A store before V379
+    /// raises 42P01, which the fence below logs like any detector failure.</para>
     /// </summary>
     private async Task DetectMaintenanceShapeAnomalies(AnalysisContext context, List<Fact> anomalies)
     {

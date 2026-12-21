@@ -53,9 +53,9 @@ internal sealed record PgPlanTreeRow(
 ///
 /// <para><b>Time.</b> <c>Actual Total Time</c> is the average over one loop, so a node's inclusive time is that times <c>Actual Loops</c>.
 /// Below a <c>Gather</c> or <c>Gather Merge</c> the per-loop time is already an average over the processes that ran the node, so the loops
-/// are first divided by <c>Workers Launched</c> plus the leader: three loops of 200 ms under a Gather that launched two workers are 200 ms of
-/// wall time, not 600. Exclusive time is the node's inclusive time less its children's inclusive time, floored at 0, because an InitPlan or a
-/// CTE can sit under a node whose own time does not include it.</para>
+/// are first divided by <c>Workers Launched</c> plus the leader: three loops of 200 ms under a Gather that launched two workers are 200 ms
+/// of wall time, not 600. Exclusive time is inclusive less the children's inclusive, floored at 0, because an InitPlan or a CTE can sit
+/// under a node whose own time does not include it.</para>
 /// </summary>
 internal static class PgPlanTree
 {
