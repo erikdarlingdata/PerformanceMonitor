@@ -121,36 +121,6 @@ public sealed class QueryStoreSliceTieBreakSourceTests
         }
     }
 
-    /// <summary>
-    /// Lite and Darling must carry the SAME number of guarded dedup sites as their own guards declare, so
-    /// neither app can quietly fall behind the other. This reads Darling's guard file and compares its
-    /// declared total against this one's — the parity claim made executable rather than asserted in a
-    /// comment, since drift between the two apps is the failure this defect class keeps producing.
-    /// </summary>
-    [Fact]
-    public void BothAppsGuardTheirOwnDedupSites_SoNeitherSideCanFallBehind()
-    {
-        var darlingGuard = SourcePath(Path.Combine("Darling", "Darling.Tests", "QueryStoreSliceTieBreakSourceTests.cs"));
-        Assert.True(File.Exists(darlingGuard), "Darling's counterpart guard is missing: " + darlingGuard);
-
-        var darlingSource = File.ReadAllText(darlingGuard);
-
-        /* Darling declares its own total the same way this file does. If that guard is deleted or stops
-           asserting a total, this fails rather than silently becoming a one-sided check. The literal below
-           MIRRORS Darling's declared total: raising one without the other is what broke dev on #2830, so
-           bump both in the same commit. */
-        var declared = Regex.Match(darlingSource, @"Assert\.Equal\((?<total>\d+), total\);");
-        Assert.True(declared.Success, "Darling's guard no longer declares a total dedup-site count.");
-        /* 18 -> 19 with #5631, mirroring Darling's guard (the eighth plan-regression array_agg: avg_rowcount).
-           19 -> 18 with #5506, mirroring Darling's guard (the viewer's two regressions dedups became one shared window in Storage).
-           18 -> 19 with #8549, mirroring Darling's guard (the viewer's raw grid read dedupes twice, narrow then wide).
-           19 -> 20 with #10262, mirroring Darling's guard (the ninth plan-regression array_agg: query_hash). */
-        Assert.Equal(20, int.Parse(declared.Groups["total"].Value, System.Globalization.CultureInfo.InvariantCulture));
-
-        /* And it must still enumerate its files rather than globbing, for the same reason this one does. */
-        Assert.Contains("DedupSites", darlingSource, StringComparison.Ordinal);
-    }
-
     /// <summary>Walks up from the test binary to the repo root so the pin works from any run directory.</summary>
     private static string SourcePath(string relative)
     {

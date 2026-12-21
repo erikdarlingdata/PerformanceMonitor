@@ -48,6 +48,7 @@ on:
       - 'Darling/Darling.Tests/Fixtures/PasswordSeal/**'
       - 'Darling/PerformanceMonitor.Darling.Storage/PgSchemaGenerator.cs'
       - 'Darling/PerformanceMonitor.Darling.Storage/PgMigrations.cs'
+      - 'Darling/PerformanceMonitor.Darling.Storage/PgMigrations.*.cs'
       - 'Darling/PerformanceMonitor.Darling.Storage/RollupBackfill.cs'
       - '.github/scripts/darling-nonroot-legs.sh'
       - '.github/scripts/pull-hub-image.sh'

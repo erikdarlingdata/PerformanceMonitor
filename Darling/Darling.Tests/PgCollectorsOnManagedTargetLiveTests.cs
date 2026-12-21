@@ -291,7 +291,7 @@ public sealed class PgCollectorsOnManagedTargetLiveTests(ITestOutputHelper outpu
     }
 
     /// <summary>
-    /// #12288: the not-available verdict the worker's own catch arms (<c>DarlingWorker.Targets.cs</c>) give an AWS-routed run, or
+    /// #12288: the not-available verdict the worker's own catch arms (<c>DarlingWorker.CollectorRun.cs</c>) give an AWS-routed run, or
     /// null to fall through to <see cref="Classify"/>. An AWS refusal (<c>IsAuthorizationFailure</c>) is NOT a verdict here: the
     /// kit's identity holds every action the product names in its PERMISSIONS sentences, so a refusal under it is reported as
     /// WRONG (a grant the product calls but does not name, or a kit policy short of one).

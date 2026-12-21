@@ -4,7 +4,7 @@ Find your change kind, edit every file it names, grep the test names to see what
 
 ### 1. Columns on an existing PostgreSQL collector (#12059, #12062)
 - `PerformanceMonitor.Collectors/Pg<Name>Collector.cs`: the SELECT, `PayloadColumns`, the `Row` record, `ReadAsync`. Append after the last column. A column an old server lacks is a typed NULL, never zero, gated by a `PgVersionSql` flag or `BuildQueryText(major)`.
-- Storage: a new `Pg<Name>.cs` (`Version`, `SentinelColumn`, `MigrationSql`), a `Migration` in `PgMigrations.cs`, `StorageVersion.SchemaVersion`. Nullable, no default, no backfill. If the table has a V64 CREATE, add the columns there too. Version obligations are in section 3.
+- Storage: a new `Pg<Name>.cs` (`Version`, `SentinelColumn`, `MigrationSql`), a `Migration` in `PgMigrations.Ladder.cs` (its SQL const goes in a `PgMigrations.RungSql*.cs` file), `StorageVersion.SchemaVersion`. Nullable, no default, no backfill. If the table has a V64 CREATE, add the columns there too. Version obligations are in section 3.
 - `DarlingPg<Name>Reader.cs`: difference a cumulative column per interval and clamp with a `CASE`, because `GREATEST` turns NULL into zero.
 - The MCP tool (section 5), a trend read if one exists (`TrendBuckets` in `PerformanceMonitor.Common/Mcp`), and the rollup (section 4).
 - A column on a table with an hourly rollup needs its rollup spec entry in `Exporter/PerformanceMonitor.Exporter/RollupSql.cs` or a dropped-on-purpose line in `DroppedStoreColumns`; the Exporter's `StoreColumnCoverageTests` fails on a column that has neither (#12117).

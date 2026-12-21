@@ -54,7 +54,6 @@ public sealed class QueryStoreSliceTieBreakSourceTests
         (Path.Combine("Darling", "PerformanceMonitor.Darling.Storage", "QueryStoreRegressionBaseline.cs"), 1),
         (Path.Combine("Darling", "PerformanceMonitor.Darling.Viewer", "ViewerDataService.QueryTrends.cs"), 1),
         (Path.Combine("Darling", "PerformanceMonitor.Darling.Viewer", "ViewerDataService.ItemTimeline.cs"), 1),
-        (Path.Combine("Darling", "PerformanceMonitor.Darling.Service", "Mcp", "DarlingDataReader.cs"), 1),
         (Path.Combine("Darling", "PerformanceMonitor.Darling.Storage", "Compose", "ComposeCompiler.cs"), 1),
         /* 7, not 1, since #2827: the plan-regression dedup is one logical site but expresses its ordering
            once per projected column, as GROUP BY + ordered array_agg rather than a single window. Each of
@@ -126,8 +125,9 @@ public sealed class QueryStoreSliceTieBreakSourceTests
            18 -> 19 with #5631: the eighth ordered array_agg in that dedup (avg_rowcount).
            19 -> 18 with #5506: the viewer's two regressions dedups became the one shared window in Storage.
            18 -> 19 with #8549: the viewer's raw grid read dedupes twice (narrow, then wide).
-           19 -> 20 with #10262: the ninth ordered array_agg in the plan-regression dedup (query_hash). */
-        Assert.Equal(20, total);
+           19 -> 20 with #10262: the ninth ordered array_agg in the plan-regression dedup (query_hash).
+           20 -> 19 with #12489: the MCP reader's raw dedup left the roster, and QueryStoreTopMcpLiveTests.TheRawRead_KeepsTheHigherExecutionCountSnapshot_WhenTwoSnapshotsShareACollectionTime runs its tie-break. */
+        Assert.Equal(19, total);
     }
 
     /// <summary>

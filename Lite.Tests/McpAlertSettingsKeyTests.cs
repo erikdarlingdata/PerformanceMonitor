@@ -108,7 +108,7 @@ public sealed class McpAlertSettingsKeyTests
 
         /* And that Darling's writable surface still accepts exactly these two, so a read from either app
            round-trips through the other's update_alert_settings. */
-        var darlingTools = File.ReadAllText(FindRepoFile(Path.Combine(
+        var darlingTools = SplitRepoFile.ReadAllText(FindRepoFile(Path.Combine(
             "Darling", "PerformanceMonitor.Darling.Service", "Mcp", "DarlingMcpAlertTools.cs")));
         Assert.Contains(
             $"AddEnum(\"cpu_mode\", n, \"cpu.mode\", \"{McpAlertTools.CpuModeSql}\", \"{McpAlertTools.CpuModeTotal}\")",
@@ -133,7 +133,7 @@ public sealed class McpAlertSettingsKeyTests
         /* #8572: the reply names no tracker number. */
         Assert.DoesNotMatch(@"#\d", McpAlertTools.PoisonWaitThresholdMsNote);
 
-        var darlingTools = File.ReadAllText(FindRepoFile(Path.Combine(
+        var darlingTools = SplitRepoFile.ReadAllText(FindRepoFile(Path.Combine(
             "Darling", "PerformanceMonitor.Darling.Service", "Mcp", "DarlingMcpAlertTools.cs")));
         var declaration = Regex.Match(darlingTools, @"PoisonWaitThresholdMsNote\s*=\s*""([^""]*)"";");
         Assert.True(declaration.Success, "Darling's PoisonWaitThresholdMsNote declaration could not be located.");
@@ -256,7 +256,7 @@ public sealed class McpAlertSettingsKeyTests
     /// </summary>
     private static IReadOnlyList<KeyValuePair<string, IReadOnlyList<string>>> DarlingPayloadShape()
     {
-        var source = File.ReadAllText(FindRepoFile(Path.Combine(
+        var source = SplitRepoFile.ReadAllText(FindRepoFile(Path.Combine(
             "Darling", "PerformanceMonitor.Darling.Service", "Mcp", "DarlingMcpAlertTools.cs")));
 
         /* Comments come out first: the payload carries several, and the "(0 = off)" inside one would
@@ -656,7 +656,7 @@ public sealed class McpAlertSettingsKeyTests
 
             Assert.Equal(expected, Settings().GetProperty("delivery").GetProperty("mode").GetString());
 
-            var darlingTools = File.ReadAllText(FindRepoFile(Path.Combine(
+            var darlingTools = SplitRepoFile.ReadAllText(FindRepoFile(Path.Combine(
                 "Darling", "PerformanceMonitor.Darling.Service", "Mcp", "DarlingMcpAlertTools.cs")));
             Assert.Contains(
                 "AddEnum(\"delivery_mode\", n, \"delivery.mode\", \"Summary\", \"PerEvent\")",

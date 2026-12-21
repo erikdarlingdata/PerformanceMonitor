@@ -197,7 +197,8 @@ public sealed class RdsDeadlockIngestor
 
         var resumeAdvanced = !string.IsNullOrEmpty(chunk.Value.Resume.Marker);
 
-        if (carryKey is not null && resumeAdvanced)
+        /* A chunk that moved the position to the next file is never read again, so its csvlog carry commits with it (#12520). */
+        if (carryKey is not null && (resumeAdvanced || !string.IsNullOrEmpty(chunk.Value.Resume.NextKey)))
         {
             csvRecordsDiscarded += _csvCarry.Commit(carryKey, currentFileName, nextCarry, droppedByRotation);
         }
