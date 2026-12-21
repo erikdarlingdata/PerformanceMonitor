@@ -12,9 +12,9 @@ using System.Collections.Generic;
 namespace PerformanceMonitor.Common;
 
 /// <summary>
-/// One name that Query Store statements named as a table source over the window (#8784 part 2), with the executions of those statements.
-/// The name is as the statements wrote it, after the parse: <paramref name="SchemaName"/> is empty where a statement left the schema out, and
-/// such a name binds through the caller's default schema, so it is matched against the name under any schema.
+/// One name that Query Store statements named as a table source over the window (#8784 part 2), with the executions of those
+/// statements. The name is as the statements wrote it: <paramref name="SchemaName"/> is empty where a statement left the schema
+/// out, and such a name binds through the caller's default schema, so it is matched against the name under any schema.
 /// </summary>
 /// <param name="SchemaName">The schema as written, or empty when the statement gave none.</param>
 /// <param name="ObjectName">The object name as written.</param>
@@ -48,20 +48,9 @@ public sealed record ObjectReferenceWindow(
     long StatementsUnparsed = 0);
 
 /// <summary>
-/// One edge of the database's dependency list (<c>sys.sql_expression_dependencies</c>, #8784 part 2), already filtered of the rows that are
-/// never a reference to a user object (see <c>ObjectDependencyFilter</c>): a module, view or trigger that names another object in its
-/// definition.
+/// One edge of the database's dependency list (<c>sys.sql_expression_dependencies</c>, #8784 part 2), already filtered of rows
+/// that never reference a user object (see <c>ObjectDependencyFilter</c>): a module, view or trigger that names another object.
 /// </summary>
-/// <param name="ReferencingSchema">The schema of the object whose definition holds the reference.</param>
-/// <param name="ReferencingName">Its name.</param>
-/// <param name="ReferencingType">Its <c>sys.objects.type</c>, trimmed (e.g. <c>V</c>, <c>P</c>, <c>IF</c>, <c>TR</c>).</param>
-/// <param name="ReferencedSchema">The referenced object's schema: the bound object's own where SQL Server bound the name, otherwise as
-/// written, empty when the definition gave none.</param>
-/// <param name="ReferencedName">The referenced object's name, the same way.</param>
-/// <param name="IsBound">True where SQL Server bound the name to an object (<c>referenced_id</c> is not null), so the schema is exact.</param>
-/// <param name="ReferencingDatabase">Null for an edge of the database's own list. For an edge from another database's list into this one
-/// (<c>A.dbo.vReport</c> reading <c>B.dbo.vCustomer</c>, read for B), the database the referencing object is in: such an edge's target is
-/// taken as used, since the read does not weigh the other database's own evidence.</param>
 public sealed record ObjectDependency(
     string ReferencingSchema,
     string ReferencingName,

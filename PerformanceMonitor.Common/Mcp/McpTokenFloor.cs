@@ -4,8 +4,7 @@ namespace PerformanceMonitor.Common;
 
 /// <summary>
 /// The floor an MCP bearer token clears before it serves the write and investigation tools, for both apps: at least
-/// <see cref="MinimumLength"/> characters and <see cref="MinimumDistinctCharacters"/> different ones. Lite's
-/// <c>McpTokenStore.IsUsableToken</c> and Darling's <c>DarlingHostBinding.DescribeTokenProblem</c> both decide through
+/// <see cref="MinimumLength"/> characters and <see cref="MinimumDistinctCharacters"/> different ones, decided through
 /// <see cref="Clears"/>. A token under the floor still gates every request where one is configured. Only the write and
 /// investigation tools stay off behind it.
 /// </summary>

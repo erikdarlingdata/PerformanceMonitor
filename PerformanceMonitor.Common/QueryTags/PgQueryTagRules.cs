@@ -21,7 +21,7 @@ public sealed record PgSessionIdentity(
 /// How the query tag rules read on a PostgreSQL target (#12363). <c>application</c> matches <c>application_name</c>,
 /// <c>login</c> the session user, <c>host</c> the client address, <c>database</c> the database name and <c>comment</c> a
 /// stored comment tag (<c>key=value</c> or <c>key</c> alone). <c>object</c>, <c>text</c> and <c>text_tag</c> have no
-/// PostgreSQL meaning (the session samples hold no statement text): the rule says it does not apply instead of matching nothing.
+/// PostgreSQL meaning (the session samples hold no statement text), so the rule says it does not apply.
 /// </summary>
 public static class PgQueryTagRules
 {

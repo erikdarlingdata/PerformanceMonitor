@@ -10,11 +10,10 @@ namespace PerformanceMonitor.Common;
 
 /// <summary>
 /// The vacuum cost throttle on a PostgreSQL server that runs on Windows (#11520). The server's vacuum cost delay timer wakes
-/// on the Windows tick, so a delay below one tick sleeps about one tick (12 to 16 ms). The default 2 ms per 200 cost units then
+/// on the Windows tick, so a delay below one tick sleeps about one tick (12 to 16 ms), and the default 2 ms per 200 cost units
 /// runs at a sixth to a seventh of its nominal 100,000 cost units a second. A <see cref="CostDelayValue"/> delay with a
 /// <see cref="CostLimitValue"/> limit is the same nominal rate, and a 20 ms delay sleeps to the next tick (about 28 ms), so it
-/// runs at about three quarters of nominal, about five times the default's real rate.
-/// The values live here only: the managed settings file writes them and every text that names the pair reads them.
+/// runs at about three quarters of nominal. The values live here only.
 /// </summary>
 public static class WindowsVacuumTick
 {
