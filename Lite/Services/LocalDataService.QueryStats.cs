@@ -1621,16 +1621,12 @@ GROUP BY 1
 ORDER BY 1";
 
     /// <summary>
-    /// #7161: the collections of the query grain, as the leading <c>raw</c> CTE of the bucketed duration-trend and execution-count
-    /// reads (<c>total_elapsed_ms</c> only when <paramref name="includeElapsed"/>, <c>total_executions</c>, <c>interval_seconds</c>,
-    /// and <c>matched_rows</c> under a database filter). A collection's seconds are its gap to the previous collection, never the
-    /// longest <c>sample_interval_seconds</c> of any one query in it: the collector keeps only queries that ran in the last ten
-    /// minutes, so a query that runs every 15 or 30 minutes returns with its own long interval beside siblings at 60 s, and
-    /// <c>MAX</c> over the collection stretched the whole minute to that length and cut the rate about 15-fold. The gap is NULL
-    /// (unrated) past <see cref="CollectorDeltaCalculator.DefaultMaxGapSeconds"/>, the collector's own limit. The three states
-    /// stay distinct: every row stored 0 (a restart) is unrated whatever the gap, and the first collection of the store, which
-    /// has no previous one, keeps its stored interval. The table is read from an hour before <c>$2</c> so the first in-window
-    /// collection has its previous one, and the collections before <c>$2</c> are dropped after the LAG.
+    /// #7161: the collections of the query grain, the leading <c>raw</c> CTE of the bucketed duration-trend and execution-count
+    /// reads. A collection's seconds are its gap to the previous collection, not the longest <c>sample_interval_seconds</c> of any
+    /// one query in it: a query that runs every 15 or 30 minutes returns beside 60 s siblings, and a <c>MAX</c> would stretch the
+    /// whole minute to that length. The gap is NULL (unrated) past <see cref="CollectorDeltaCalculator.DefaultMaxGapSeconds"/>.
+    /// A restart (every row stored 0) is unrated whatever the gap, and the store's first collection keeps its stored interval.
+    /// The table is read from an hour before <c>$2</c> so the first in-window collection has a previous one.
     /// Darling's twin is <c>DurationTrendRouting.RawCollectionsCte</c>.
     /// </summary>
     internal static string QueryCollectionsSql(string relation, string dbClause, bool includeElapsed)
@@ -1668,24 +1664,16 @@ ORDER BY 1";
     }
 
     /// <summary>
-    /// #5449: the collections of the procedure grain, as the leading CTEs of both bucketed duration-trend reads, ending in
-    /// <c>raw</c> with the query grain's columns (<c>collection_time</c>, <c>total_elapsed_ms</c>, <c>total_executions</c>,
-    /// <c>interval_seconds</c>, and <c>matched_rows</c> under a database filter). The collector stores no row for a procedure
-    /// that did no work in a cycle, so the grain's time axis is the collector's SUCCESS runs: a run that stored rows is a point
-    /// at its stored collection_time, a run that stored none is an idle point (work 0) at its log time. The log stamps a run's
-    /// start and the rows follow it, so run k owns [t_k, t_k+1): it is idle when no stored collection falls there, and a slip
-    /// adds or drops a 0, never double-counts seconds. A point's seconds are its gap to the previous point, NULL (unrated) past
-    /// <see cref="CollectorDeltaCalculator.DefaultMaxGapSeconds"/> (the collector's own limit, so a point it measured is rated).
-    /// A restart collection (every stored interval 0) stays unrated whatever the gap (#3540), the store's first point keeps its
-    /// stored interval, and an idle point with no previous point is unrated. A collection that returns after a quiet stretch
-    /// carries its whole delta in the run that stored it, over that run's gap, never its own long interval: bucket totals are
-    /// exact. Both tables are read from an hour before <c>$2</c> so the first in-window point has its previous point, and the
-    /// points before <c>$2</c> are dropped after the LAG. With no log (an imported or old store) the axis is the stored
-    /// collections alone. The database filter stays inside the sums; an idle point has 0 matched rows.
-    ///
-    /// <para>Rows and runs are read to <c>$3</c> plus the gap policy and the points are cut at <c>$3</c> last: a window can end between
-    /// a run's log time and its rows (a few hundred ms later), and a run whose rows sit past <c>$3</c> would otherwise read as idle
-    /// and plot a false 0 at its log time. The next run's time (the LEAD) is read past <c>$3</c> for the same reason (#5449).</para>
+    /// #5449: the collections of the procedure grain, the leading CTEs of both bucketed duration-trend reads, ending in <c>raw</c>
+    /// with the query grain's columns. The collector stores no row for a procedure that did no work in a cycle, so the time axis is
+    /// the collector's SUCCESS runs: a run that stored rows is a point at its collection_time, a run that stored none is an idle
+    /// point (work 0) at its log time. Run k owns [t_k, t_k+1) and is idle when no stored collection falls there. A point's
+    /// seconds are its gap to the previous point, NULL past <see cref="CollectorDeltaCalculator.DefaultMaxGapSeconds"/>. A restart
+    /// stays unrated whatever the gap (#3540), the first point keeps its stored interval, and an idle point with no previous point
+    /// is unrated. Both tables are read from an hour before <c>$2</c> so the first in-window point has a previous one. With no log
+    /// the axis is the stored collections alone.
+    /// <para>Rows and runs are read to <c>$3</c> plus the gap policy and points are cut at <c>$3</c> last: a run's rows land a few
+    /// hundred ms after its log time, and a run whose rows sit past <c>$3</c> would otherwise plot a false 0 (#5449).</para>
     /// </summary>
     internal static string ProcedureCollectionsSql(string dbClause)
     {
@@ -1776,13 +1764,9 @@ raw AS
     }
 
     /// <summary>
-    /// Whether this server has EVER recorded a query-stats sample, ignoring any window.
-    /// <para>Lets an empty query-duration trend say WHICH kind of nothing it found — see
-    /// <c>LocalDataService.HasAnyMemoryStatAsync</c> for the reasoning. Reads <c>v_query_stats</c>, the
-    /// same source <see cref="GetQueryDurationTrendAsync"/> reads here. Darling's twin probes the BASE
-    /// <c>query_stats</c> table instead, because ITS duration trend does — on a Darling store
-    /// <c>v_query_stats</c> is the payload-resolving view rather than a passthrough. Each probe follows
-    /// its own read; the SENTENCES the two SKUs return are identical, which is what the caller sees.</para>
+    /// Whether this server has EVER recorded a query-stats sample, ignoring any window. Lets an empty duration trend say which kind
+    /// of nothing it found (see <c>LocalDataService.HasAnyMemoryStatAsync</c>). Reads <c>v_query_stats</c>, as
+    /// <see cref="GetQueryDurationTrendAsync"/> does. Darling's twin probes the base <c>query_stats</c> table, because its trend does.
     /// </summary>
     public async Task<bool> HasAnyQueryStatAsync(int serverId)
     {
@@ -1800,35 +1784,17 @@ LIMIT 1";
     }
 
     /// <summary>
-    /// Gets procedure duration trend — elapsed time per second per collection snapshot.
-    ///
-    /// <para>#3540 (v61): the interval is the collection's STORED one where the rows have it — <c>MAX</c>
-    /// over the collection's rows, because a plan first seen in an otherwise steady pass (a TOP (150)
-    /// readmission) carries 0 beside its siblings' real interval and contributes 0 to the sums; MAX is 0
-    /// only when EVERY row was unknowable (a restart), and that 0 becomes NULL through <c>NULLIF</c> so the
-    /// rates are NULL — an UNRATED point, kept rather than rendered as 0.00 ms/sec (#3541 A12: see
-    /// <see cref="GetQueryDurationTrendAsync"/> for why the row stays). NULL (a pre-v61 collection that never
-    /// recorded one) falls back to the LAG over collection_time this read always used, so history renders
-    /// exactly as it did. No <c>ELSE 0</c>: the first row of a pre-v61 series carries NULL rates rather than a
-    /// fabricated 0.0.</para>
-    /// <para>#4234: bucketed the same way and for the same reason as <see cref="GetQueryDurationTrendAsync"/> —
-    /// see that method's own #4234 paragraph for the shape, the summed-rate rule and the singleton-window
-    /// stamping. This read supplies <c>v_procedure_stats</c> as <see cref="ReadDurationTrendChartAsync"/>'s
-    /// <c>view</c>; everything else is shared.</para>
+    /// Gets procedure duration trend: elapsed time per second per collection snapshot. The interval rules (#3540) and bucketing
+    /// (#4234) are those of <see cref="GetQueryDurationTrendAsync"/>. This read supplies <c>v_procedure_stats</c> as
+    /// <see cref="ReadDurationTrendChartAsync"/>'s <c>view</c>.
     /// </summary>
     public Task<List<QueryTrendPoint>> GetProcedureDurationTrendAsync(int serverId, int hoursBack = 24, DateTime? fromDate = null, DateTime? toDate = null, IReadOnlyList<string>? databaseNames = null, DateTime? asOfUtc = null) =>
         ReadDurationTrendChartAsync("v_procedure_stats", serverId, hoursBack, fromDate, toDate, databaseNames, asOfUtc);
 
     /// <summary>
-    /// Gets execution count trend — executions per second per collection snapshot from query_stats: the
-    /// executions column of <see cref="GetQueryDurationTrendAsync"/> on its own, reading the interval the
-    /// same way (#3653 A11 — the stored <c>sample_interval_seconds</c>, 0 → unrated, LAG only for a pre-v61
-    /// collection). An unrated collection carries a NULL rate, not 0 — see
-    /// <see cref="GetQueryDurationTrendAsync"/> (#3541 A12).
-    /// <para>#4234: bucketed the same way and for the same reason as <see cref="GetQueryDurationTrendAsync"/> —
-    /// see that method's own #4234 paragraph. This read has no shared builder of its own (it is the only one
-    /// of the three that projects a single rate column, executions only), so it buckets in place below rather
-    /// than through <see cref="ReadDurationTrendChartAsync"/>.</para>
+    /// Gets execution count trend: executions per second per collection snapshot from query_stats. The interval rules (#3653 A11,
+    /// #3541 A12) and bucketing (#4234) are those of <see cref="GetQueryDurationTrendAsync"/>. It buckets in place because it is
+    /// the only trend that projects a single rate column.
     /// </summary>
     public async Task<List<QueryTrendPoint>> GetExecutionCountTrendAsync(int serverId, int hoursBack = 24, DateTime? fromDate = null, DateTime? toDate = null, IReadOnlyList<string>? databaseNames = null)
     {
@@ -1888,10 +1854,8 @@ LIMIT 1";
         }
 
     /// <summary>
-    /// The SQL for the bucketed execution-count trend chart (#4234): the same <c>raw</c>/<c>rated</c>/bucketed
-    /// shape as <see cref="DurationTrendChartSql"/>, projecting only <c>executions_per_second</c> — see that
-    /// method's doc comment for the rules (no ELSE, no HAVING, GREATEST-clamped bucket start, trailing width
-    /// parameter). Reads <c>v_query_stats</c> only; there is no procedure-side execution-count chart.
+    /// The SQL for the bucketed execution-count trend chart (#4234): the shape of <see cref="DurationTrendChartSql"/> and its rules,
+    /// projecting only <c>executions_per_second</c>. Reads <c>v_query_stats</c> only.
     /// </summary>
     internal static string ExecutionCountTrendChartSql(string dbClause, int widthParamIndex) => $@"
 WITH {QueryCollectionsSql("v_query_stats", dbClause, includeElapsed: false)}
@@ -1919,10 +1883,8 @@ ORDER BY 1";
     public Task<bool> HasAnyProcedureStatAsync(int serverId) => HasAnyRowAsync("v_procedure_stats", serverId);
 
     /// <summary>
-    /// The same probe over <c>v_query_store_stats</c>. See <see cref="HasAnyQueryStatAsync"/>.
-    /// <para>Worth the most of the trends' probes: zero rows here has a cause the others do not, which is that
-    /// Query Store can be OFF on every database. A server with no Query Store data is not a server with no
-    /// slow queries.</para>
+    /// The same probe over <c>v_query_store_stats</c>. See <see cref="HasAnyQueryStatAsync"/>. Query Store can be OFF on every
+    /// database, so zero rows here has a cause the other probes lack.
     /// </summary>
     public Task<bool> HasAnyQueryStoreStatAsync(int serverId) => HasAnyRowAsync("v_query_store_stats", serverId);
 
@@ -1961,20 +1923,15 @@ ORDER BY 1";
     };
 
     /// <summary>
-    /// The heatmap's column width. Must equal the <c>INTERVAL '5 minutes'</c> the read's <c>time_bucket</c> uses:
-    /// <see cref="HeatmapColumns"/> lays the columns out at this width, and a stored row lands in the column whose
-    /// start is its own bucket.
+    /// The heatmap's column width. Must equal the <c>INTERVAL '5 minutes'</c> the read's <c>time_bucket</c> uses.
     /// </summary>
     internal const int HeatmapBucketMinutes = 5;
 
     /// <summary>
-    /// #4966: one column per <see cref="HeatmapBucketMinutes"/>-minute bucket across the asked range, from the bucket
-    /// that holds <paramref name="startUtc"/> (the range's start, or where the data starts when the range starts before
-    /// it: <see cref="GetHeatmapColumnsStartAsync"/>) through the one that holds <paramref name="endUtc"/>, empty ones
-    /// included, so a gap in the data draws as a gap (the columns used to be only the buckets that hold a row, and
-    /// the chart's X axis counts columns: rows at the start and the end of a 7-day range drew two adjacent columns).
-    /// Buckets are aligned to the epoch, which is where DuckDB's <c>time_bucket</c> puts a sub-day bucket too (its
-    /// origin is a whole number of days from tick 0), so every bucket the read returns has a column.
+    /// #4966: one column per <see cref="HeatmapBucketMinutes"/>-minute bucket from the one holding <paramref name="startUtc"/>
+    /// (see <see cref="GetHeatmapColumnsStartAsync"/>) through the one holding <paramref name="endUtc"/>, empty ones included, so a
+    /// gap in the data draws as a gap: the chart's X axis counts columns. Buckets align to the epoch, as DuckDB's
+    /// <c>time_bucket</c> aligns a sub-day bucket.
     /// </summary>
     internal static DateTime[] HeatmapColumns(DateTime startUtc, DateTime endUtc)
     {
@@ -1996,29 +1953,19 @@ ORDER BY 1";
     }
 
     /// <summary>
-    /// #4966: the start of the <see cref="HeatmapBucketMinutes"/>-minute column that holds <paramref name="instant"/>:
-    /// where <see cref="HeatmapColumns"/> puts the column of a row stored at it, and the time the Query Heatmap's notice
-    /// names for a data start inside it (<c>ServerTab.FirstColumnDrawn</c>).
+    /// #4966: the start of the <see cref="HeatmapBucketMinutes"/>-minute column that holds <paramref name="instant"/>, the time
+    /// the Query Heatmap's notice names for a data start inside it (<c>ServerTab.FirstColumnDrawn</c>).
     /// </summary>
     internal static DateTime HeatmapColumnStart(DateTime instant) =>
         new(instant.Ticks - instant.Ticks % TimeSpan.FromMinutes(HeatmapBucketMinutes).Ticks, DateTimeKind.Unspecified);
 
     /// <summary>
-    /// #4991: where the heatmap's columns start: the range's start, or, when the range starts before the data, the data
-    /// start, whose column is the first one drawn and the time the Query Heatmap's "Showing since" notice names
-    /// (#4966). The notice and these columns are decided the same way, so the
-    /// columns move exactly when the notice shows: the notice's own probe (<see cref="GetQueryWindowFloorAsync"/>, the
-    /// <see cref="QueryWindowRelation.QueryStats"/> relation, over the same UTC window the read took) and its own
-    /// verdict (<see cref="Mcp.McpQueryTools.IsWindowTruncated"/>, which gives a start 90 minutes of slack), judged on
-    /// the start of the data start's column (<see cref="HeatmapColumnStart"/>), because that is the time the notice
-    /// names: a data start just past the slack whose column starts inside it shows no notice, so it trims no column. The span
-    /// before the data is what the notice already explains, and drawing it made a year-wide range over a few days of
-    /// data ~105,000 columns, nearly all of them empty. A gap AFTER the data starts is not this: every bucket from
-    /// here to the range end still has a column. The heatmap is not a capped read, so the capped grids' floor
-    /// (<c>ServerTab.CapAwareWindowFloor</c>, which gets no slack) does not apply. A range no longer than the slack
-    /// (<see cref="Mcp.McpQueryTools.CanWindowBeTruncated"/>) can never get the notice, so it skips the probe and starts
-    /// at the range start. A probe that throws costs only the trim: the columns span
-    /// the range, as they did before, and the chart is still drawn (the notice step's own rule for the same probe).
+    /// #4991: where the heatmap's columns start: the range's start, or the data start's column when the range starts before the
+    /// data. It is decided as the "Showing since" notice is (#4966): the <see cref="GetQueryWindowFloorAsync"/> probe and the
+    /// <see cref="Mcp.McpQueryTools.IsWindowTruncated"/> verdict (90 minutes of slack), judged on
+    /// <see cref="HeatmapColumnStart"/> of the data start. The empty span before the data is what the notice explains. A gap after
+    /// the data starts keeps its columns. A range within the slack (<see cref="Mcp.McpQueryTools.CanWindowBeTruncated"/>) skips the
+    /// probe. A probe that throws costs only the trim: the columns span the range.
     /// </summary>
     private Task<DateTime> GetHeatmapColumnsStartAsync(int serverId, DateTime startUtc, DateTime endUtc) =>
         HeatmapColumnsStartAsync(() => GetQueryWindowFloorAsync(QueryWindowRelation.QueryStats, serverId, startUtc, endUtc), startUtc, endUtc);
@@ -2192,29 +2139,23 @@ public class HeatmapResult
 }
 
 /// <summary>
-/// One point of a per-collection rate series. The rates are NULLABLE (#3541 A12): the window's first
-/// collection has no previous one to difference against, so it has no rate — <see cref="HasRate"/> is false
-/// and the three rate members are null, never 0 (a Query Store point that stored its end is rated over its
-/// own length instead, #4765, so only one that stored no end is left unrated this way). The MCP tool publishes
-/// such a point with the reason; the charts skip it. Darling's twin is <c>DarlingTrendReader.QueryDurationTrendPoint</c>.
+/// One point of a per-collection rate series. The rates are NULLABLE (#3541 A12): the window's first collection has no previous
+/// one to difference against, so <see cref="HasRate"/> is false and the rate members are null, never 0. The MCP tool publishes
+/// such a point with the reason, the charts skip it. Darling's twin is <c>DarlingTrendReader.QueryDurationTrendPoint</c>.
 /// </summary>
 public class QueryTrendPoint
 {
     public DateTime CollectionTime { get; set; }
     public double? Value { get; set; }
     /// <summary>
-    /// The executions summed over the point (#8073): the numerator <see cref="ExecutionsPerSecond"/> was built
-    /// from, so a caller summing it over a window gets the executions that ran. On the plan-cache trends it sums
-    /// the point's rated collections only (an unrated collection's deltas were never measured, so a point with no
-    /// rated collection carries null); a Query Store interval always stores its count, so that trend carries it
-    /// even on an unrated point. Darling's twin is <c>QueryDurationTrendPoint.ExecutionCount</c>.
+    /// The executions summed over the point (#8073): the numerator <see cref="ExecutionsPerSecond"/> is built from. On the
+    /// plan-cache trends it sums the rated collections only, so a point with none carries null. A Query Store interval always
+    /// stores its count. Darling's twin is <c>QueryDurationTrendPoint.ExecutionCount</c>.
     /// </summary>
     public long? ExecutionCount { get; set; }
 
     /// <summary>
-    /// Executions per second, the rate the charts plot: a double, because a server doing 0.4 executions a second
-    /// is quiet rather than idle and only a double can say so. Darling's twin is
-    /// <c>QueryDurationTrendPoint.ExecutionsPerSecond</c>.
+    /// Executions per second, the rate the charts plot. Darling's twin is <c>QueryDurationTrendPoint.ExecutionsPerSecond</c>.
     /// </summary>
     public double? ExecutionsPerSecond { get; set; }
 
@@ -2470,23 +2411,16 @@ public class QueryStatsHistoryRow
     public double TotalCpuMs => TotalCpuUs / 1000.0;
     public double TotalElapsedMs => TotalElapsedUs / 1000.0;
     /// <summary>
-    /// The zone the window that shows this row draws its chart in (#4766): its opening tab's picker zone. The window
-    /// sets it on every row it loads, so <see cref="CollectionTimeLocal"/> is worded in that zone and not in the zone
-    /// of whichever server's tab is selected when the row is drawn (a history window stays open after another tab is
-    /// selected). Null on a row no window set, such as the server tab's own grids, which render only while their tab
-    /// is selected: the text is then <see cref="ServerTimeHelper.FormatServerTime(DateTime?, string)"/>'s. Not bound
-    /// in any grid.
+    /// The zone the window that shows this row draws its chart in (#4766): its opening tab's picker zone, set on every row the
+    /// window loads, so <see cref="CollectionTimeLocal"/> is not worded in the zone of whichever tab is selected. Null on a row no
+    /// window set, which then uses <see cref="ServerTimeHelper.FormatServerTime(DateTime?, string)"/>. Not bound in any grid.
     /// </summary>
     public Func<TimeZoneInfo>? Zone { get; set; }
     /// <summary>
-    /// The clock of the server the window that shows this row was opened for (#4766): its opening tab's own clock,
-    /// read each time the row draws, so a collected clock that arrives while the window is open is picked up. The
-    /// window sets it on every row it loads, beside <see cref="Zone"/>. It words <see cref="CreationTimeLocal"/> and
-    /// <see cref="LastExecutionTimeLocal"/>, which are that server's own wall clock: in UTC and Local modes they are
-    /// converted on this clock and not on the clock of whichever server's tab is selected when the row is drawn. Null
-    /// on a row no window set, such as the server tab's own grids, which render only while their tab is selected: the
-    /// text is then <see cref="ServerTimeHelper.FormatServerClock(DateTime?, string)"/>'s, on the selected tab's
-    /// clock. Not bound in any grid.
+    /// The clock of the server the window that shows this row was opened for (#4766), read each time the row draws. It words
+    /// <see cref="CreationTimeLocal"/> and <see cref="LastExecutionTimeLocal"/>, which are that server's own wall clock: in UTC and
+    /// Local modes they are converted on this clock, not on the selected tab's. Null on a row no window set, which then uses
+    /// <see cref="ServerTimeHelper.FormatServerClock(DateTime?, string)"/>. Not bound in any grid.
     /// </summary>
     public Func<ServerClock>? Clock { get; set; }
     /* CreationTimeLocal and LastExecutionTimeLocal below are the SQL server's own wall clock, not an instant, so they
@@ -2557,23 +2491,16 @@ public class ProcedureStatsHistoryRow
     public double TotalCpuMs => TotalCpuUs / 1000.0;
     public double TotalElapsedMs => TotalElapsedUs / 1000.0;
     /// <summary>
-    /// The zone the window that shows this row draws its chart in (#4766): its opening tab's picker zone. The window
-    /// sets it on every row it loads, so <see cref="CollectionTimeLocal"/> is worded in that zone and not in the zone
-    /// of whichever server's tab is selected when the row is drawn (a history window stays open after another tab is
-    /// selected). Null on a row no window set, such as the server tab's own grids, which render only while their tab
-    /// is selected: the text is then <see cref="ServerTimeHelper.FormatServerTime(DateTime?, string)"/>'s. Not bound
-    /// in any grid.
+    /// The zone the window that shows this row draws its chart in (#4766): its opening tab's picker zone, set on every row the
+    /// window loads, so <see cref="CollectionTimeLocal"/> is not worded in the zone of whichever tab is selected. Null on a row no
+    /// window set, which then uses <see cref="ServerTimeHelper.FormatServerTime(DateTime?, string)"/>. Not bound in any grid.
     /// </summary>
     public Func<TimeZoneInfo>? Zone { get; set; }
     /// <summary>
-    /// The clock of the server the window that shows this row was opened for (#4766): its opening tab's own clock,
-    /// read each time the row draws, so a collected clock that arrives while the window is open is picked up. The
-    /// window sets it on every row it loads, beside <see cref="Zone"/>. It words <see cref="CachedTimeLocal"/> and
-    /// <see cref="LastExecutionTimeLocal"/>, which are that server's own wall clock: in UTC and Local modes they are
-    /// converted on this clock and not on the clock of whichever server's tab is selected when the row is drawn. Null
-    /// on a row no window set, such as the server tab's own grids, which render only while their tab is selected: the
-    /// text is then <see cref="ServerTimeHelper.FormatServerClock(DateTime?, string)"/>'s, on the selected tab's
-    /// clock. Not bound in any grid.
+    /// The clock of the server the window that shows this row was opened for (#4766), read each time the row draws. It words
+    /// <see cref="CachedTimeLocal"/> and <see cref="LastExecutionTimeLocal"/>, which are that server's own wall clock: in UTC and
+    /// Local modes they are converted on this clock, not on the selected tab's. Null on a row no window set, which then uses
+    /// <see cref="ServerTimeHelper.FormatServerClock(DateTime?, string)"/>. Not bound in any grid.
     /// </summary>
     public Func<ServerClock>? Clock { get; set; }
     /* CachedTimeLocal and LastExecutionTimeLocal below are the SQL server's own wall clock, not an instant, so they
