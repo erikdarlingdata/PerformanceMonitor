@@ -91,7 +91,7 @@ GROUP BY " + WindowTiles.LocalHourSql + @"
 ORDER BY " + WindowTiles.LocalHourSql;
 
     /// <summary>
-    /// <c>ANOMALY_PG_IO_LATENCY</c>: the window's peak quarter-hour read latency (ms per read, from <c>pg_io_stats</c>) against the <c>pg_io_read_latency</c> bucket, the z-score shape <c>DetectSessionAnomalies</c> takes, graded by the shared deviation ramp (<c>PgTargetScorer.IsDeviationScoredAnomalyKey</c>).
+    /// <c>ANOMALY_PG_IO_LATENCY</c>: the window's peak quarter-hour read latency (ms per read, from <c>pg_io_stats</c>) against the <c>pg_io_read_latency</c> bucket, the z-score shape <c>DetectSessionAnomalies</c> takes, graded by the shared deviation ramp (<c>PgTargetScorer.IsDeviationScoredAnomalyKey</c>). /* filled by lane 11 */
     /// <para>The body: its own <c>try</c> / <c>catch (Exception ex) when (!AnalysisShutdown.IsExpectedAbandon(ex, context.CancellationToken))</c>
     /// fence, the bucket through <see cref="Baselines"/>, the window read <see cref="IoLatencyWindowSql"/> over the collector table,
     /// <c>CommandTimeout = DarlingAnalysisService.AnalysisCommandTimeoutSeconds</c> (through <c>WindowCommand</c>), the token on every call, and

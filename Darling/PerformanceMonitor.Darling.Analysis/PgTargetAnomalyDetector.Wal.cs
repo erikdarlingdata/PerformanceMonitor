@@ -78,7 +78,7 @@ GROUP BY " + WindowTiles.LocalHourSql + @"
 ORDER BY " + WindowTiles.LocalHourSql;
 
     /// <summary>
-    /// <c>ANOMALY_PG_WAL_VOLUME</c>: the window's peak WAL bytes per second per collection against the <c>pg_wal_bytes_per_sec</c> bucket,
+    /// <c>ANOMALY_PG_WAL_VOLUME</c>: the window's peak WAL bytes per second per collection against the <c>pg_wal_bytes_per_sec</c> bucket, /* filled by lane 15 */
     /// through the shared gate: robust modified-z at the standard 3.5 cutoff when the bucket carries median/MAD, classical 2 sigma otherwise,
     /// <see cref="AnomalyThresholds.PgWalBytesFloorPerSec"/> as the magnitude ceiling on the trusted path and
     /// <see cref="AnomalyThresholds.PgWalBytesFallbackPerSec"/> as the bar on an untrustworthy one (both unmeasured, so the fact says

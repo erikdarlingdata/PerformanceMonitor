@@ -129,7 +129,7 @@ GROUP BY local_hour
 ORDER BY 1";
 
     /// <summary>
-    /// <c>ANOMALY_PG_CPU_BURN</c>: the window's peak AND mean cores busy per collection against the <c>pg_cpu_burn_cores</c> bucket, through the
+    /// <c>ANOMALY_PG_CPU_BURN</c>: the window's peak AND mean cores busy per collection against the <c>pg_cpu_burn_cores</c> bucket, through the /* filled by lane 28 */
     /// shared gate: robust modified-z at the standard 3.5 cutoff when the bucket carries median/MAD, classical 2 sigma otherwise,
     /// <see cref="AnomalyThresholds.PgCpuBurnCoresFloor"/> as the magnitude floor on the trusted path and
     /// <see cref="AnomalyThresholds.PgCpuBurnCoresFallback"/> as the bar on an untrustworthy one (both unmeasured, since Aurora has no

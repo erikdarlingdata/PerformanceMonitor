@@ -42,7 +42,7 @@ GROUP BY " + WindowTiles.LocalHourSql + @"
 ORDER BY " + WindowTiles.LocalHourSql;
 
     /// <summary>
-    /// <c>ANOMALY_PG_REPLICATION_LAG</c>: the window's peak worst-standby replay gap (bytes, from <c>pg_replication_stats</c>) against the
+    /// <c>ANOMALY_PG_REPLICATION_LAG</c>: the window's peak worst-standby replay gap (bytes, from <c>pg_replication_stats</c>) against the /* filled by lane 12 */
     /// <c>pg_replay_lag_bytes</c> bucket, the z-score shape through the shared <see cref="AnomalyGate"/>, graded by the shared deviation ramp
     /// (<c>PgTargetScorer.IsDeviationScoredAnomalyKey</c>). The body: its own fence, the bucket through the provider, the window read a
     /// <c>public const string ...Sql</c> in this file, the pass deadline on the command, the token on every call, and the gate's metadata plus

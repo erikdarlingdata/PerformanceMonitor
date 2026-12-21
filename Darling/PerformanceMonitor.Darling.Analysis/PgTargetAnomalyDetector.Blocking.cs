@@ -61,7 +61,7 @@ GROUP BY " + WindowTiles.LocalHourSql + @"
 ORDER BY " + WindowTiles.LocalHourSql;
 
     /// <summary>
-    /// <c>ANOMALY_PG_BLOCKING</c>: the window's peak blocked-session count per capture (<c>pg_blocking_edges</c> waiters per <c>collection_time</c>, zero for a logged capture with none) against the <c>pg_blocked_sessions</c> bucket, the z-score shape, graded by the shared deviation ramp (<c>PgTargetScorer.IsDeviationScoredAnomalyKey</c>). Folds onto <c>PG_BLOCKING_CHAIN</c>.
+    /// <c>ANOMALY_PG_BLOCKING</c>: the window's peak blocked-session count per capture (<c>pg_blocking_edges</c> waiters per <c>collection_time</c>, zero for a logged capture with none) against the <c>pg_blocked_sessions</c> bucket, the z-score shape, graded by the shared deviation ramp (<c>PgTargetScorer.IsDeviationScoredAnomalyKey</c>). Folds onto <c>PG_BLOCKING_CHAIN</c>. /* filled by lane 17 */
     /// <para>The body: its own <c>try</c> / <c>catch (Exception ex) when (!AnalysisShutdown.IsExpectedAbandon(ex, context.CancellationToken))</c>
     /// fence, the bucket through <see cref="Baselines"/>, the window read <see cref="BlockedSessionsWindowSql"/> over the collector table and the
     /// log (the detector census whitelists <c>collection_log</c> by name), <c>CommandTimeout = DarlingAnalysisService.AnalysisCommandTimeoutSeconds</c>

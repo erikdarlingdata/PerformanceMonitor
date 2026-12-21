@@ -171,6 +171,21 @@ public sealed class PgTargetAnomalyTests
         /* v3 (#3691 plumbing): both arms filled — the plan arm by lane 27, the kernel arm by lane 28 — and still routed here. */
         Assert.Contains("MetricNames.PgStatementMeanMs => StatementMeanMsBaselineQuery(),", provider, StringComparison.Ordinal);
         Assert.Contains("MetricNames.PgCpuBurnCores => CpuBurnCoresBaselineQuery(),", provider, StringComparison.Ordinal);
+
+        foreach (var (file, lane) in new[]
+        {
+            ("PgTargetAnomalyDetector.Io.cs", 11), ("PgTargetAnomalyDetector.Replication.cs", 12), ("PgTargetAnomalyDetector.Wal.cs", 15),
+            ("PgTargetBaselineProvider.Io.cs", 11), ("PgTargetBaselineProvider.Replication.cs", 12), ("PgTargetBaselineProvider.Wal.cs", 15),
+            /* wave 3 (#3691 between waves): the blocking family's two Darling-side stubs. */
+            ("PgTargetAnomalyDetector.Blocking.cs", 17), ("PgTargetBaselineProvider.Blocking.cs", 17),
+            /* v3 (#3691 plumbing): the plan and kernel families' four Darling-side stubs. */
+            ("PgTargetAnomalyDetector.Plans.cs", 27), ("PgTargetBaselineProvider.Plans.cs", 27),
+            ("PgTargetAnomalyDetector.Kernel.cs", 28), ("PgTargetBaselineProvider.Kernel.cs", 28),
+        })
+        {
+            var text = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Analysis", file);
+            Assert.Contains($"/* filled by lane {lane}", text, StringComparison.Ordinal);
+        }
     }
 
     [Fact]

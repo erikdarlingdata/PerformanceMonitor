@@ -87,12 +87,14 @@ WITH current_maxdop AS
     ORDER BY capture_time DESC
     LIMIT 1
 )
-/* #11344: one row per query, then the counts. COUNT(DISTINCT ...) sorted every snapshot row on its key (a spill to disk on a busy store).
-   The group key is the one the DISTINCT counts used, so the counts are the same.
-   #5633: DISTINCT (database, query_hash), like spilling_queries. This count drives the QUERY_HIGH_DOP threshold (5/20) and its text,
-   and v_query_stats holds one row per query per snapshot, so one high-DOP query seen in 20 collections scored as 20 queries. A NULL hash
-   collapses to one per database. The concatenated key is kept: a database name containing '/' makes a two-column key count differently.
-   bool_or ignores a NULL test, and the current setting is read once as a scalar, by the rule of QueryHighDopSignature.HighDopQueriesCountSql. */
+/* #11344: one row per query, then the counts. The COUNT(DISTINCT ...) form sorted every snapshot row on its key (a spill to disk on a
+   busy store) after joining each row to current_maxdop. The group key is the one the DISTINCT counts used, so the counts are the same.
+   #5633: DISTINCT (database, query_hash), like spilling_queries. This count drives the QUERY_HIGH_DOP threshold (5/20) and its
+   N-queries text, and v_query_stats holds one row per query per snapshot, so one high-DOP query seen in 20 collections scored at full
+   severity as 20 queries. A NULL hash collapses to one per database, as for spilling_queries. The concatenated key is kept: a
+   database name that contains '/' makes a two-column key count differently. bool_or ignores a NULL test, as the CASE did, and the
+   current setting is read once as a scalar, with the same rule as QueryHighDopSignature.HighDopQueriesCountSql (a missing row and 0
+   make no claim). */
 SELECT
     SUM(g.spills) AS total_spills,
     COUNT(*) FILTER (WHERE g.high_dop) AS high_dop_queries,
@@ -2256,23 +2258,28 @@ FROM
     }
 
     public static string PlanAdvisorySql => $@"
-/* #8570: the dimension is read only for the rows the fetch may return. query_stats holds one row per query per snapshot, so a four-hour
-   window carries tens of thousands of distinct plan digests, and a probe of the plan content's key per digest was 30,000 random reads
-   of a table of tens of millions of rows on a cold cache (25 s of a 26 s read). The rank orders each plan's rows without the dimension,
-   then the probes walk the plans' costliest rows in cost order and stop at the tenth that has a plan.
-   A row has a plan when its own column is set or its digest's stamp routes to a content row with text or gzip bytes (#2069, #11516: one
-   stamp lookup and one partition probe, or the legacy dimension row of a NULL-routed stamp). Each plan is represented by its costliest
-   row that has a plan, so a plan whose costliest row has none is ranked again over all its rows (misses, demoted). */
+/* #8570: the dimension is read only for the rows the fetch may return. query_stats holds one row per query per
+   snapshot, so a four-hour window carries tens of thousands of rows and as many distinct plan digests, and a probe
+   of the plan content's key per row or per digest is that many random reads of a table of tens of millions of
+   rows on a cold cache (30,000 probes and 25 s of a 26 s read). The rank orders each plan's rows without the
+   dimension; the probes then walk the plans' costliest rows in cost order and stop at the tenth that has a plan.
+   A row has a plan when its own column is set or its digest's stamp routes to a content row that carries text or gzip
+   bytes (#2069, #11516: one stamp lookup and one partition probe, or the legacy dimension row of a NULL-routed
+   stamp), and a digest with no such row where its stamp routes it has none. Each plan is represented by its
+   costliest row that has a plan, so a plan whose costliest row has none is ranked again over all its rows (misses,
+   demoted). */
 WITH grp AS
 (
-    /* #9495: the rows of the window are grouped before they are ranked. Every step below reads only a row's plan key, its query_plan_xml
-       and query_plan_digest, and its cost, so rows sharing those three are interchangeable except for cost, and only the costliest can
-       matter. A seven-day window holds every snapshot row of the server, and ranking them all spilled to disk. A NULL cost sorts first under
-       DESC, so a group holding any NULL-cost row takes that NULL, as the row would have ranked.
-       #11356: the group key is narrow. The plan text (up to 2 KB inline in a legacy row) in the key made the planner reject a hash aggregate
-       on a week of rows and sort every chunk's rows instead (3.7 s warm, over the family's 3 s deadline). md5 of the text stands for it
-       (md5 of NULL is NULL, so 'has a text' is 'has an md5'). seen is the group's first snapshot, so a winner's text is read back by one
-       lookup of that snapshot instead of a scan of the window. */
+    /* #9495: the rows of the window are grouped before they are ranked. Every step below reads only a row's plan key,
+       its query_plan_xml and query_plan_digest, and its cost, so rows that share those three are interchangeable
+       except for cost, and only the costliest of them can matter. A seven-day window holds every snapshot row of the
+       server, and ranking them all spilled to disk; the groups are a few percent as many. A NULL cost sorts first
+       under DESC, so a group that holds any NULL-cost row takes that NULL, as the row would have ranked.
+       #11356: the group key is narrow. The plan text (up to 2 KB inline in a legacy row) in the key made the planner
+       reject a hash aggregate on a week of rows and sort every chunk's rows instead (3.7 s warm, over the 3 s of the
+       family's deadline). md5 of the text stands for it: rows with the same text have the same md5, and a row with no
+       text has none (md5 of NULL is NULL, so 'has a text' is 'has an md5'). seen is the group's first snapshot, so the
+       text of a winner can be read back by one lookup of that snapshot instead of a scan of the window. */
     SELECT
         f.database_name,
         f.query_hash,
@@ -2289,9 +2296,11 @@ WITH grp AS
     AND   f.collection_time >= $2
     AND   f.collection_time <= $3
     AND   (f.query_plan_xml IS NOT NULL OR f.query_plan_digest IS NOT NULL)
-    /* #8570: the own column stays in this filter. 'query_plan_digest IS NOT NULL' alone implies the partial index ix_query_stats_digest_floor
-       (collection_time only), and the planner takes it over idx_query_stats_time (server_id, collection_time): it walks every server's rows
-       in the window and fetches each heap page to test server_id (25,400 pages on a store of 18 servers, against 5,600 through the server index). */
+    /* #8570: the own column stays in this filter. 'query_plan_digest IS NOT NULL' alone implies the partial index
+       ix_query_stats_digest_floor (collection_time only, rows with a digest), and the planner takes it over
+       idx_query_stats_time (server_id, collection_time): it walks the window's rows of every server and fetches
+       each one's heap page to test server_id (25,400 pages on a store of 18 servers, against 5,600 through the
+       server index, for one server's 86,000-row window). */
     GROUP BY f.database_name, f.query_hash, COALESCE(f.query_plan_hash, f.plan_handle), md5(f.query_plan_xml), f.query_plan_digest
 ),
 cand AS MATERIALIZED
@@ -2304,12 +2313,15 @@ cand AS MATERIALIZED
         g.query_plan_digest,
         g.seen,
         g.delta_worker_time,
-        /* #7886: one row per plan. query_stats holds one row per query per snapshot, and every snapshot row of a cached plan resolves to the
-           same plan XML. Without this rank the hottest plan fills all ten slots and is parsed once per snapshot, so PLAN_WARNING's counts
-           multiply by its snapshot count. The plan's costliest row with a plan stands for it. A plan is a statement's plan in one database:
-           query_plan_hash is a shape hash that two statements (or one statement in two databases) can share, and a hashless row's plan_handle is
-           shared by every statement in its batch, so database_name and query_hash stay in the key. plan_id numbers the key so the steps
-           below can match on it: the key's columns can be NULL, and an equality join would not match a NULL to a NULL. */
+        /* #7886: one row per plan. query_stats holds one row per query per snapshot, and every snapshot row of a
+           cached plan resolves to the same plan XML. Without this rank the hottest plan fills all ten slots and is
+           parsed once per snapshot, so PLAN_WARNING's warning_count and critical_count multiply by its snapshot
+           count and the two facts cover one to three plans instead of ten. The plan's costliest row with a plan
+           stands for it, and the limit counts distinct plans. A plan is a statement's plan in one database:
+           query_plan_hash is a shape hash that two statements with one shape share, as does one statement in two
+           databases, and a hashless row's plan_handle is shared by every statement in its batch, so database_name
+           and query_hash stay in the key. plan_id numbers the key so the steps below can match on it: the key's
+           columns can be NULL, and an equality join on them would not match a NULL to a NULL. */
         DENSE_RANK() OVER (ORDER BY g.database_name, g.query_hash, g.plan_key) AS plan_id,
         ROW_NUMBER() OVER (PARTITION BY g.database_name, g.query_hash, g.plan_key ORDER BY g.delta_worker_time DESC) AS plan_rank
     FROM grp AS g
@@ -2342,11 +2354,14 @@ hits AS MATERIALIZED
 ),
 misses AS MATERIALIZED
 (
-    /* The plans that are not hits and may still place: every one when there are fewer than ten hits, else those whose costliest row costs
-       at least the tenth hit or has no cost. Such a plan may still place through a cheaper row that has a plan, or a costliest row tied with
-       the tenth hit that the walk did not reach. A NULL cost sorts first, so the tenth hit's cost is the hits' lowest non-NULL (min skips
-       NULLs), and a plan whose costliest row has no cost was probed before it. When the tenth hit has no cost either, a missed plan can at
-       best tie it and the per-row order breaks that tie arbitrarily: none qualifies, so no-cost rows are not probed again. */
+    /* The plans that are not hits and may still place: every one when there are fewer than ten hits, else those
+       whose costliest row costs at least the tenth hit or has no cost. Such a plan may still place through a cheaper
+       row that has a plan, or through a costliest row tied with the tenth hit that the walk did not reach. A plan
+       whose costliest row costs less cannot place: none of its rows costs more. A NULL cost sorts first, so the
+       tenth hit's cost is the hits' lowest that is not NULL (min skips NULLs), and a plan whose costliest row has no
+       cost was probed before it. When the tenth hit has no cost either, a missed plan can at best tie it, and the
+       per-row order breaks that tie arbitrarily too: none qualifies, so rows with no cost, however many, are not
+       probed again. */
     SELECT c.plan_id
     FROM cand AS c
     CROSS JOIN (SELECT count(*) AS hit_count, min(h.delta_worker_time) AS floor_cost FROM hits AS h) AS w
