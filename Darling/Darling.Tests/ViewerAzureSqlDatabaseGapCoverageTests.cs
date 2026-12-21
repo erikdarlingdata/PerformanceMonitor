@@ -792,21 +792,14 @@ public sealed class ViewerAzureSqlDatabaseGapCoverageTests
     /// <summary>
     /// The collector half orders by the hypertable's time dimension, so the newest chunk answers first. collection_log has no
     /// primary key and no index on log_id, so an order by log_id reads the server's whole retained history on every call. The
-    /// migrations still hold what that rests on: the time dimension and the two indexes the comment on the read names.
+    /// two indexes the comment on the read names are checked on a migrated store by StoreMetricsPlainTableCensusLiveTests.
     /// </summary>
     [Fact]
-    public void CollectorLastRunSql_OrdersTheCollectorHalfByTheTimeDimension_AsTheMigrationsDefineIt()
+    public void CollectorLastRunSql_OrdersTheCollectorHalfByTheTimeDimension()
     {
         var sql = Squash(ViewerDataService.CollectorLastRunSql);
         Assert.Contains("ORDER BY collection_time DESC LIMIT 1", sql, StringComparison.Ordinal);
         Assert.DoesNotContain("log_id", sql, StringComparison.OrdinalIgnoreCase);
-
-        var migrations = Squash(RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Storage", "PgMigrations.cs"));
-        Assert.Contains("create_hypertable('collect.collection_log', by_range('collection_time'", migrations, StringComparison.Ordinal);
-        Assert.Contains("idx_collection_log_time ON collection_log(server_id, collection_time)", migrations, StringComparison.Ordinal);
-        Assert.Contains(
-            "idx_collection_log_watermark ON collect.collection_log (server_id, collector_name, collection_time DESC)",
-            migrations, StringComparison.Ordinal);
     }
 
     /// <summary>

@@ -2183,7 +2183,7 @@ def text_pattern_classes(test_map: object, changed: list[str], doc_patterns: "tu
 # ---------------------------------------------------------------------------------------------------------
 
 RUNG_STORAGE_DIR = "Darling/PerformanceMonitor.Darling.Storage/"
-RUNG_MIGRATIONS = RUNG_STORAGE_DIR + "PgMigrations.cs"
+RUNG_MIGRATIONS = RUNG_STORAGE_DIR + "PgMigrations.Ladder.cs"  # the Scripts ladder and the V<n>Sql static readonly fields (#12489 split)
 RUNG_VERSION = RUNG_STORAGE_DIR + "StorageVersion.cs"
 RUNG_VIEWER = "Darling/PerformanceMonitor.Darling.Viewer/ViewerDataService.cs"
 RUNG_FILES = (RUNG_MIGRATIONS, RUNG_VERSION, RUNG_VIEWER)
