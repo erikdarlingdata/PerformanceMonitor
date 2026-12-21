@@ -86,7 +86,7 @@ public sealed class CrossSkuSurfaceSourceTests
 
         Assert.Equal(2, files.Count);
         Assert.Contains(files, f => f.EndsWith("McpHealthTools.cs", StringComparison.Ordinal));
-        Assert.Contains(files, f => f.EndsWith("DarlingMcpDataTools.cs", StringComparison.Ordinal));
+        Assert.Contains(files, f => Path.GetFileName(f).StartsWith("DarlingMcpDataTools.", StringComparison.Ordinal));
 
         foreach (var file in files)
         {
