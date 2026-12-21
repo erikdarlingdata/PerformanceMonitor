@@ -11,6 +11,9 @@ using System.ComponentModel;
 using System.Diagnostics;
 using System.Linq;
 using System.Text.Json;
+using PerformanceMonitor.Darling.Analysis;
+using PerformanceMonitor.Darling.Service.Mcp;
+using PerformanceMonitor.Darling.Storage;
 using Xunit;
 using static Darling.Tests.RepoFile;
 
@@ -24,12 +27,16 @@ public sealed class PgQueryPageBehaviourTests
 {
     private const string BigId = "-8126435036642491494";
 
-    private static JsonElement Run(string scenario)
+    private static JsonElement Run(string scenario, string? input = null)
     {
         var psi = new ProcessStartInfo("node") { RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false };
         psi.ArgumentList.Add(PathTo("Darling", "Darling.Tests", "web-pg-query-harness.mjs"));
         psi.ArgumentList.Add(PathTo("Darling", "PerformanceMonitor.Darling.Service", "wwwroot", "js"));
         psi.ArgumentList.Add(scenario);
+        if (input is not null)
+        {
+            psi.ArgumentList.Add(input);
+        }
 
         Process proc;
         try
@@ -117,6 +124,22 @@ public sealed class PgQueryPageBehaviourTests
         Assert.Contains("G1", cells);
         Assert.DoesNotContain(cells, c => c.Contains("0 ms", StringComparison.Ordinal) || c == "0");
         Assert.Equal(2, cells.Count(c => c == "—"));
+    }
+
+    /// <summary>#12494: the page is fed the reply the service writes, so a statement with every sample in one event reads 100.0 under "% of samples".</summary>
+    [Fact]
+    public void TheWaitsTable_OfAStatementWithOneWaitEvent_ReadsOneHundredPercentOfSamples()
+    {
+        var waits = new PgQueryDetailWaits(4, [new DarlingPgWaitSamplingReader.StatementWait("IO", "DataFileRead", 4)]);
+        var reply = DarlingMcpPgStatementTools.BuildQueryDetailJson("pg one", 24, PgStatementWaitsShareScaleTests.DetailWith(waits));
+
+        var rows = Run("waitsShare", reply).GetProperty("rows").EnumerateArray()
+            .Select(r => r.EnumerateArray().Select(c => c.GetString() ?? "").ToList()).ToList();
+
+        var row = Assert.Single(rows);
+        Assert.Equal("DataFileRead", row[1]);
+        // fmtNum writes the decimal separator of the host's locale.
+        Assert.Equal("100.0", row[3].Replace(',', '.'));
     }
 
     [Fact]

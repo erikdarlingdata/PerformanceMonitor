@@ -38,16 +38,18 @@ const bodies = {
   get_top_queries_by_cpu: { queries: rows(20) },
 };
 
-/* A stub service: `held` reads wait on the gate, the fleet card waits `cardDelayMs`. `seen` lists the tools read, in order. */
-async function startStub({ cardDelayMs = 0, holdReads = false }) {
+/* A stub service: `holdReads` makes the reads wait on `release`, `holdCard` makes the fleet card wait on `releaseCard`. `seen` lists the tools read, in order. */
+async function startStub({ holdCard = false, holdReads = false }) {
   let release;
   const gate = new Promise((r) => (release = r));
+  let releaseCard;
+  const cardGate = holdCard ? new Promise((r) => (releaseCard = r)) : Promise.resolve();
   const seen = [];
   const server = http.createServer(async (req, res) => {
     const u = new URL(req.url, "http://x");
     if (u.pathname.startsWith("/api/")) {
       const send = (b) => { res.writeHead(200, { "content-type": "application/json" }); res.end(JSON.stringify(b)); };
-      if (u.pathname === "/api/fleet") { await new Promise((r) => setTimeout(r, cardDelayMs)); return send({ cards: [card], worst_servers: [] }); }
+      if (u.pathname === "/api/fleet") { await cardGate; return send({ cards: [card], worst_servers: [] }); }
       if (u.pathname === "/api/session") return send({ can_edit: false });
       const m = u.pathname.match(/^\/api\/read\/(\w+)/);
       if (m) {
@@ -63,28 +65,29 @@ async function startStub({ cardDelayMs = 0, holdReads = false }) {
     res.end(fs.readFileSync(f));
   });
   await new Promise((r) => server.listen(0, "127.0.0.1", r));
-  return { url: `http://127.0.0.1:${server.address().port}/#/server/SQL1/queries`, release, seen, close: () => server.close() };
+  return { url: `http://127.0.0.1:${server.address().port}/#/server/SQL1/queries`, release, releaseCard, seen, close: () => server.close() };
 }
 
 const failures = [];
 const check = (ok, text) => { console.log((ok ? "ok   " : "FAIL ") + text); if (!ok) failures.push(text); };
 const browser = await chromium.launch({ channel, headless: true });
 
-/* 1. The card arrives late. */
+/* 1. The card arrives after the first measurement: the stub holds it until the check releases it (#12488). */
 {
-  const stub = await startStub({ cardDelayMs: 1500 });
+  const stub = await startStub({ holdCard: true });
   const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
   await page.goto(stub.url);
   await page.waitForSelector(".tab-note-slot .strip", { timeout: 10000 });
   const probe = () => page.evaluate(() => ({
     grid: document.querySelector(".panel-grid").getBoundingClientRect().top,
     slot: document.querySelector(".subtabs-slot").getBoundingClientRect().top,
-    cardIn: !!document.querySelector(".server-why .metric-chip:not(:empty) .value:not(:empty)") && document.querySelector(".server-why .metric-bands:not(.pending)") !== null,
+    cardIn: document.querySelector(".server-why .pending") === null && document.querySelector(".server-why .metric-bands") !== null,
   }));
   await page.evaluate(() => { document.querySelector(".tab-note-slot .strip").setAttribute("data-mark", "first"); });
   const before = await probe();
-  await page.waitForFunction(() => document.querySelector(".server-why .metric-bands:not(.pending)") !== null, null, { timeout: 10000 });
-  await page.waitForTimeout(300);
+  stub.releaseCard();
+  await page.waitForFunction(() => document.querySelector(".server-why .pending") === null && document.querySelector(".server-why .metric-bands") !== null, null, { timeout: 10000 });
+  await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
   const after = await probe();
   check(!before.cardIn && after.cardIn, "the card arrived between the two measurements");
   check(Math.abs(before.grid - after.grid) < 0.5, `grid offset before ${before.grid} and after ${after.grid} the card`);
