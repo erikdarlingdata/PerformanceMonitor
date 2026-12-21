@@ -252,6 +252,24 @@ internal static class McpHelpers
     }
 
     /// <summary>
+    /// <see cref="Truncate"/> for prose (#12396): the cut lands at the last word boundary within <paramref name="maxLength"/>,
+    /// so the kept text never ends mid-word. Text with no space inside the limit is cut as <see cref="Truncate"/> cuts it.
+    /// </summary>
+    public static string? TruncateAtWord(string? value, int maxLength)
+    {
+        if (value == null || value.Length <= maxLength) return value;
+        var cut = TextElementCutLength(value, maxLength);
+        if (cut < value.Length && !char.IsWhiteSpace(value[cut]))
+        {
+            var boundary = cut;
+            while (boundary > 0 && !char.IsWhiteSpace(value[boundary - 1])) boundary--;
+            if (boundary > 0) cut = boundary;
+        }
+
+        return value[..cut].TrimEnd() + "... (truncated)";
+    }
+
+    /// <summary>
     /// <see cref="Truncate"/> for statement text (#5320): the WHOLE text is judged first
     /// (<see cref="SensitiveStatements.Text"/>), then cut. A value can sit early in a batch with the text that
     /// names it past the cut (a URI's <c>user:secret@</c> trigger is its closing at-sign), so a prefix can be

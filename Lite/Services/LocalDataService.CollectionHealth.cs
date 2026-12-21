@@ -1667,7 +1667,7 @@ public class CollectorHealthRow
                 RowsStored, TotalRuns, DeniedSinceLastSuccess, NoteCount,
                 faultedRuns: ErrorCount + SessionMissingCount,
                 isEventCollector: CollectorHealthClassifier.IsEventCollector(CollectorName),
-                isZeroNormal: CollectorHealthClassifier.IsZeroNormalCollector(CollectorName),
+                isZeroNormal: CollectorHealthClassifier.IsZeroAnswerNormal(CollectorName),
                 bandedNoPermissions: string.Equals(HealthStatus, CollectorHealthClassifier.NoPermissions, StringComparison.Ordinal),
                 newestRunDidNotLook: CollectorHealthClassifier.IsDidNotLookNote(LatestRunNote))
             is { Length: > 0 } finding

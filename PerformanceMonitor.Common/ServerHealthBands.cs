@@ -2303,8 +2303,24 @@ namespace PerformanceMonitor.Common
             collectorName is not null && ZeroIsNormalCollectorNames.Contains(collectorName);
 
         /// <summary>
+        /// #12396: collectors whose source holds no row on a server without the feature (the distributed availability group links).
+        /// Kept out of <see cref="ZeroIsNormalCollectorNames"/> so <see cref="CanProduceThenStop"/> still judges a link read that stored rows and then stopped.
+        /// </summary>
+        private static readonly HashSet<string> EmptyWithoutFeatureCollectorNames = new(StringComparer.OrdinalIgnoreCase)
+        {
+            "dag_link_states",
+            "dag_link_db_states",
+        };
+
+        /// <summary>True when a zero-row window is the normal answer for this collector's source (<see cref="IsZeroNormalCollector"/>
+        /// or <see cref="EmptyWithoutFeatureCollectorNames"/>, #12396). False for every other collector and for a null name.</summary>
+        public static bool IsZeroAnswerNormal(string? collectorName) =>
+            IsZeroNormalCollector(collectorName)
+            || (collectorName is not null && EmptyWithoutFeatureCollectorNames.Contains(collectorName));
+
+        /// <summary>
         /// #9086: a HEALTHY row whose only remark is a zero the finding explains - a collector whose zero-row window is its normal answer
-        /// (<see cref="IsZeroNormalCollector"/>, a trace-flag list with no flag set, a job snapshot with no job running) with runs behind
+        /// (<see cref="IsZeroAnswerNormal"/>, a trace-flag list with no flag set, a job snapshot with no job running) with runs behind
         /// it, no error, denial, missing-session, missing-extension or abandoned run and no recorded note, so <see cref="FormatOutputFinding"/>
         /// says it read and found nothing. It is not "a look": get_collection_health keeps it in the partial_detail shape so its
         /// output_finding still shows, and counts it apart from the collectors that need one. An event collector is not here: it already
@@ -2314,7 +2330,7 @@ namespace PerformanceMonitor.Common
             string? healthStatus, string? collectorName, long rowsStored, long totalRuns, long errorCount, long sessionMissingCount,
             long extensionMissingCount, long permissionDeniedCount, long abandonedCount, long noteCount) =>
             string.Equals(healthStatus, Healthy, StringComparison.Ordinal)
-            && IsZeroNormalCollector(collectorName)
+            && IsZeroAnswerNormal(collectorName)
             && rowsStored == 0
             && totalRuns > 0
             && errorCount == 0
@@ -3910,7 +3926,7 @@ namespace PerformanceMonitor.Common
                     "Stored 0 rows across {0:N0} runs with no current denial (denied_since_last_success is "
                     + "false), so this collector read and found nothing rather than being unable to read. "
                     + "It stores a row only when there is something to store - a trace flag turned on, a "
-                    + "job in progress, a tuning recommendation, a replication slot, a setting that changed "
+                    + "job in progress, a tuning recommendation, a replication slot, a distributed availability group link, a setting that changed "
                     + "since the last capture - so zero is a normal answer and needs no action. No run "
                     + "recorded a note or a fault, which is what that reading rests on. "
                     + ZeroOutputCaveat,
