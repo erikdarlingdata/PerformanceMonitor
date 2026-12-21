@@ -16,12 +16,10 @@ using PerformanceMonitorLite.Database;
 namespace PerformanceMonitorLite.Services;
 
 /// <summary>
-/// #10959: a monitored server whose clock runs ahead of the store's writes Query Store intervals that start after the moment they were
-/// collected. <see cref="GetQueryStoreTopQueriesAsync"/> places a row by its interval start and bounds the read with
-/// <c>collection_time &gt;= start - 1 day</c> (#7776), so a server more than a day ahead has its newest rows dropped by that bound without a word.
-/// The read probes the server's newest collected rows first. When their interval starts run more than <see cref="QueryStoreClockAheadSlack"/> past
-/// their collection time, the read moves the lower collection-time bound down by that skew, so it stays bounded and keeps the server's rows, and the
-/// answer carries <see cref="QueryStoreClockAheadNote"/>.
+/// #10959: a monitored server whose clock runs ahead writes Query Store intervals that start after they were collected.
+/// <see cref="GetQueryStoreTopQueriesAsync"/> bounds the read with <c>collection_time &gt;= start - 1 day</c> (#7776), which would drop that
+/// server's newest rows. The read probes the newest collected rows and, when interval starts run more than <see cref="QueryStoreClockAheadSlack"/>
+/// past collection time, lowers the bound by that skew and the answer carries <see cref="QueryStoreClockAheadNote"/>.
 /// </summary>
 public sealed partial class LocalDataService
 {
@@ -47,18 +45,16 @@ public sealed partial class LocalDataService
     }
 
     /// <summary>
-    /// The collection-time floor of a Query Store read that places a row by its interval's start (#7776, #10959): the window's start less the
-    /// one-day slack, less how far this server's clock runs ahead of ours (<see cref="ReadQueryStoreClockAheadAsync"/>). The top read, the strip,
-    /// the item overlay and the duration trend all take their floor here, so a server whose clock runs ahead keeps its rows in each of them.
+    /// The collection-time floor of a Query Store read that places a row by its interval start (#7776, #10959): the window's start less the
+    /// one-day slack and less the server's clock skew (<see cref="ReadQueryStoreClockAheadAsync"/>).
     /// </summary>
     internal async Task<DateTime> QueryStoreCollectionFloorAsync(int serverId, DateTime startTime, CancellationToken ct = default) =>
         startTime.AddDays(-1) - (await ReadQueryStoreClockAheadAsync(serverId, ct) ?? TimeSpan.Zero);
 
     /// <summary>
-    /// The probe (#10959): the server's newest collected rows, from the hot table first. That is where the newest rows are, and it never opens an
-    /// archive file. A server with no hot row (everything archived since its last collection) is probed in the view, which holds the archive:
-    /// bounded by THIS server's newest archived row, since the archive's newest row of any server can be later than this server's last one, and a
-    /// bound at that time would find none of this server's rows. Null: no row found, or the server's clock is not ahead.
+    /// The probe (#10959): the server's newest collected rows, from the hot table first so no archive file opens. A server with no hot row
+    /// is probed in the archive view, bounded by THIS server's newest archived row (the archive's newest row of any server can be later).
+    /// Null: no row found, or the server's clock is not ahead.
     /// </summary>
     internal async Task<TimeSpan?> ReadQueryStoreClockAheadAsync(int serverId, CancellationToken ct = default)
     {
