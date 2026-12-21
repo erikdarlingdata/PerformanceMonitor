@@ -15,30 +15,23 @@ namespace PerformanceMonitor.Collectors;
 
 /// <summary>
 /// The per-store secret that keys the two identities a log event is stored with, <c>raw_line_hash</c> and
-/// <c>statement_fingerprint</c> (#4004): HMAC-SHA-256 under a 32-byte key the service generates and keeps OUTSIDE
-/// the store, so a reader of the store has nothing to test a guess against.
+/// <c>statement_fingerprint</c> (#4004): HMAC-SHA-256 under a 32-byte key the service generates and keeps OUTSIDE the store.
 ///
-/// <para><b>Why keyed.</b> Both values hash text a store reader can mostly rebuild: the prose is stored as
-/// PostgreSQL wrote it (#3944), the SQL is stored normalized, and the prefix is the target's own. What the reader
-/// cannot see is the literals, and an unkeyed SHA-256 let them enumerate candidates offline: #3996's review
-/// recovered a four-digit PIN in a failed UPDATE from a stored <c>raw_line_hash</c> in 6 ms. The fingerprint had the
-/// same hole for a dollar-quoted body, which <see cref="PgLogTextRedactor.RedactStatement"/> does not mask. Keyed,
-/// every guess needs the key, and the key is never in the store, never logged, and never returned by any surface;
-/// neither hash is returned either.</para>
+/// <para>Keyed because an unkeyed SHA-256 over text a store reader can mostly rebuild let them enumerate the literals offline
+/// (#3996's review recovered a four-digit PIN from a stored <c>raw_line_hash</c>, and a dollar-quoted body leaked through the
+/// fingerprint, since <see cref="PgLogTextRedactor.RedactStatement"/> does not mask it). The key is never in the store, never
+/// logged, and neither hash is returned by any surface.</para>
 ///
-/// <para><b>One key per store, the same key for its life.</b> Both values are identities read over time: every
-/// log-event read dedupes on <c>raw_line_hash</c>, and the lock-wait facts group on <c>statement_fingerprint</c>.
-/// So the service loads the key once at start, shares it with every transport that stores log events, and never
-/// replaces one that exists. Two stores have two keys, so their hashes of the same text differ.</para>
+/// <para>One key per store for its life: every log-event read dedupes on <c>raw_line_hash</c> and the lock-wait facts group on
+/// <c>statement_fingerprint</c>. The service loads it once at start, shares it with every transport, and never replaces one that
+/// exists. Two stores have two keys.</para>
 ///
-/// <para><b>Rows stored before #4004</b> keep their unkeyed hashes until retention drops them. They cannot be
-/// re-keyed, because the raw text was never stored. The first cycle after the upgrade therefore stores each entry
-/// still inside the self-hosted tail's overlap window once more, and a statement shape's fingerprint changes once:
-/// the one-time discontinuity #4013 accepted.</para>
+/// <para>Rows stored before #4004 keep unkeyed hashes until retention drops them (the raw text was never stored, so they cannot
+/// be re-keyed). The first cycle after the upgrade stores each entry still in the tail's overlap window once more, and a
+/// statement shape's fingerprint changes once (#4013).</para>
 ///
-/// <para>A class, not a record, holding only the derived subkeys (the two above, and the deadlock alert key
-/// #4012's review added), and <see cref="ToString"/> names no byte of any, so no generated member can put key
-/// material in a log line.</para>
+/// <para>A class, not a record, holding only the derived subkeys, and <see cref="ToString"/> names no byte of any, so no
+/// generated member can put key material in a log line.</para>
 /// </summary>
 public sealed class PgLogHashKey
 {
@@ -50,9 +43,8 @@ public sealed class PgLogHashKey
     public const int HashBytes = 16;
 
     /// <summary>
-    /// What a collector run records when it has no key to hash with: the service could not load one at start. The
-    /// start-up error in the service log names the file and the reason; this names the remedy's shape, so the
-    /// collection_log row alone tells an operator it is a key problem and not a target problem.
+    /// What a collector run records when it has no key to hash with. The service log's start-up error names the file and the
+    /// reason, so the collection_log row alone tells an operator it is a key problem and not a target problem.
     /// </summary>
     public const string UnavailableMessage =
         "PostgreSQL log events are not collected: this service has no log-hash key (#4004). The key is loaded once at "
@@ -89,11 +81,9 @@ public sealed class PgLogHashKey
     public const string DeadlockAlertKeyTag = "hk-";
 
     /// <summary>
-    /// A stored deadlock alert's incident key whose report can no longer be found, keyed (#4012's review). Such a key
-    /// may be the SHA-256 of a report's raw graph from before #4005, a test for the literals #4004 removed, and with
-    /// the report gone nothing is left to rebuild the normalized identity from. Under its own subkey (domain
-    /// separation: never the <see cref="RawLineHash"/> one), so two alerts that shared a key still share one, and a
-    /// store reader has nothing to test a guess against.
+    /// A stored deadlock alert's incident key whose report cannot be found, keyed (#4012). Such a key may be the SHA-256
+    /// of a report's raw graph (the #4005 era), a test for the literals #4004 removed. Under its own subkey (domain separation
+    /// from <see cref="RawLineHash"/>), so two alerts that shared a key still share one.
     /// </summary>
     public string DeadlockAlertKey(string reportKey)
     {
@@ -103,20 +93,18 @@ public sealed class PgLogHashKey
     }
 
     /// <summary>
-    /// Identity of one log ENTRY across sightings, over the entry's raw text. The self-hosted tail re-reads an
-    /// overlapping window every cycle, so the same entry arrives on every cycle it stays inside the window; the reads
-    /// dedupe on this the way the deadlock reads dedupe on <c>deadlock_hash</c>. Over the RAW text on purpose: two
-    /// entries that store alike (the same error from one statement shape run with two different values, in the same
-    /// millisecond, from the same pid) are two events, and the hash has to keep them apart.
+    /// Identity of one log ENTRY across sightings, over the entry's raw text. The self-hosted tail re-reads an overlapping
+    /// window every cycle, and the reads dedupe on this as the deadlock reads do on <c>deadlock_hash</c>. Over the RAW text so
+    /// two entries that store alike (the same error from one statement shape with two values, in the same millisecond, from the
+    /// same pid) stay two events.
     /// </summary>
     public string RawLineHash(string? rawText) =>
         Convert.ToHexString(HMACSHA256.HashData(_rawLineKey, Encoding.UTF8.GetBytes(rawText ?? string.Empty)), 0, HashBytes);
 
     /// <summary>
-    /// Identity of a statement SHAPE, over <see cref="PgLogTextRedactor.RedactStatement"/>'s output: two executions
-    /// of one statement with different literals fingerprint alike. Whitespace is normalised so a statement
-    /// re-indented by a client fingerprints with its siblings; case is kept, because PostgreSQL identifiers are
-    /// case-sensitive when quoted and folding would merge two different statements. Null in, null out.
+    /// Identity of a statement SHAPE, over <see cref="PgLogTextRedactor.RedactStatement"/>'s output: executions with different
+    /// literals fingerprint alike. Whitespace is normalised so a re-indented statement matches its siblings. Case is kept,
+    /// because quoted PostgreSQL identifiers are case-sensitive. Null in, null out.
     /// </summary>
     public string? Fingerprint(string? redactedStatement)
     {
@@ -130,9 +118,9 @@ public sealed class PgLogHashKey
     }
 
     /// <summary>
-    /// <paramref name="logEvent"/> with its two identities computed under this key from the entry it was parsed from.
-    /// The classifier's one step after a family parser claims an entry (<see cref="PgLogEventClassifier"/>), so no
-    /// event leaves the pipeline without them. The statement itself is still never stored: only its fingerprint is.
+    /// <paramref name="logEvent"/> with its two identities computed under this key from the entry it was parsed from. The
+    /// classifier's step after a family parser claims an entry (<see cref="PgLogEventClassifier"/>), so no event leaves the
+    /// pipeline without them. The statement is never stored, only its fingerprint.
     /// </summary>
     public PgLogEvent Stamp(PgLogEvent logEvent, in PgLogEntry entry) => logEvent with
     {
