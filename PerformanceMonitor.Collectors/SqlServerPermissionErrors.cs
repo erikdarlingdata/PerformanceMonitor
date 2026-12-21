@@ -10,13 +10,13 @@ namespace PerformanceMonitor.Collectors;
 
 /// <summary>
 /// The SQL Server error numbers that mean "the monitoring login lacks a grant this collector needs", in ONE place. Both runners
-/// and <c>ITargetProvider.Classify</c> ask this rather than carrying their own copy, because separate lists had drifted apart. What
+/// and <c>ITargetProvider.Classify</c> ask this rather than carrying their own copy, so the lists cannot drift apart. What
 /// each caller DOES with the answer is its own business (collector catches record PERMISSIONS instead of ERROR, failed-jobs reads
 /// return an empty list, the XE catch marks the capture unavailable). What counts as a denial is not.
 ///
 /// <para>262 (#2512): "%ls permission denied in database '%.*ls'" is what a database-scoped DMV read raises when the login lacks
 /// the permission IN that database (#2150: "VIEW DATABASE PERFORMANCE STATE ... 'tempdb'" on an Azure SQL Database elastic pool).
-/// Unclassified it was ERROR every cycle, which pollutes collection health with an operator-actionable state.</para>
+/// An unclassified 262 would be ERROR every cycle, polluting collection health with an operator-actionable state.</para>
 ///
 /// <para>Not here: 208 (invalid object name) is <see cref="CollectorTargetFault.ObjectMissing"/> because the remedy is install or
 /// upgrade, and 1222 is a lock-timeout yield. 297 is here although it can ALSO mean "the Extended Events session is gone": the

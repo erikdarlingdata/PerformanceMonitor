@@ -31,9 +31,8 @@ public static class QueryStorePlanXmlState
     public const int MinCandidatePlans = 32;
 
     /// <summary>
-    /// Ceiling on the candidate cap, flat and not adaptive. #2683 and #2685 tried a runaway detector (24 consecutive
-    /// clamped passes) and it never engaged on the store it was built for, because the learned average kept the wanted
-    /// count just under the high ceiling. A flat ceiling is always in effect. A store with many small plans converges over
+    /// Ceiling on the candidate cap, flat and not adaptive (#2683, #2685): a streak-based runaway detector does not engage
+    /// when the learned average keeps the wanted  count just under the high ceiling. A flat ceiling is always in effect. A store with many small plans converges over
     /// more passes, which is acceptable for query_store because it serves historical analysis.
     /// </summary>
     public const int MaxCandidatePlans = 512;

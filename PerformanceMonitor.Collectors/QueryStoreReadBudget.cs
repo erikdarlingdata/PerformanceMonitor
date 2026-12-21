@@ -22,8 +22,8 @@ namespace PerformanceMonitor.Collectors;
 /// watermark refresh before it and the plan and text fetches after it are outside it. Darling's plan-XML fetch has
 /// <see cref="PlanFetchBudget"/> and its statement-text fetch has <see cref="TextFetchBudget"/> (#6102).</para>
 ///
-/// <para><b>Why.</b> The read was bounded only by the 500 s command timeout and the 10-minute item budget. Query Store
-/// slowness is spiky, so a row cap would not help a read that is fast at the median, and the next pass usually lands
+/// <para><b>Why.</b> Query Store slowness is spiky: a read that is fast at the median can stall, and a row cap would not
+/// help it. A per-database bound stops one slow database from using the whole item budget, and the next pass usually lands
 /// outside the spike.</para>
 ///
 /// <para><b>A timeout collects nothing.</b> The database's watermark does not move, so the next pass reads from the
