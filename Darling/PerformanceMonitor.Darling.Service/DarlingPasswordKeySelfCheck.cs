@@ -21,20 +21,14 @@ namespace PerformanceMonitor.Darling.Service;
 /// <summary>
 /// The hidden <c>--self-check-password-key &lt;vector-path&gt;</c> verb (#5366): runs the real password key code in a
 /// fresh temporary directory and exits non-zero on any failure. The Linux store workflow runs it inside the built image,
-/// because the test project runs on Windows and so never reaches the Unix owner, link-count and file-identity calls.
+/// because the Windows test project never reaches the Unix owner, link-count and file-identity calls.
 ///
-/// <para>Four groups of checks. The key file: generate it, read the mode, owner and link count back, reload it to the
-/// same key id, and see a wider mode and a second name each refused. The external key (#8006): the <c>passwordKey</c>
-/// loader reads one key to the same key id from a base64 file, a PEM file, a Kubernetes-style <c>..data</c> link chain
-/// and an environment variable, warns for a 0644 file and one another user (not root) owns, and refuses a 0664 file,
-/// <c>/dev/zero</c>, a FIFO, a pipe behind a <c>/proc/self/fd</c> link, a PKCS#1 PEM, a 2048-bit key, a link into a credentials directory and a literal. The file
-/// identity: a file and its hard link give
-/// one identity and two files give two. The vector: a sealed value made on another platform opens here to the expected
-/// text, and stops opening when a bound field changes. A check that cannot be made counts as a failure, never as a
-/// pass.</para>
+/// <para>Groups: the key file (generate, read mode, owner and link count back, reload to the same key id, refuse a wider
+/// mode and a second name), the external key loader (#8006), the file identity (a hard link gives one identity), and the
+/// vector (a value sealed on another platform opens here and stops opening when a bound field changes). A check that
+/// cannot be made counts as a failure.</para>
 ///
-/// <para>The vector is a JSON file kept in the repository and labelled as a test vector. Its key belongs to no
-/// installation and protects nothing.</para>
+/// <para>The vector is a JSON test vector in the repository. Its key belongs to no installation.</para>
 /// </summary>
 internal static class DarlingPasswordKeySelfCheck
 {
@@ -282,14 +276,10 @@ internal static class DarlingPasswordKeySelfCheck
     /// service reads, so it can never stand in for a real key.</summary>
     private const string ExternalKeyVariable = "DARLING_SELF_CHECK_PASSWORD_KEY";
 
-    /// <summary>The <c>passwordKey</c> source (#8006) on this Unix system: one generated key loads to the same key id from
-    /// a base64 file, a PEM file, a Kubernetes-style secret mount (a link to <c>..data/password-key</c>, where
-    /// <c>..data</c> links to a timestamped directory holding the file at mode 440) and an environment variable with
-    /// whitespace around the base64; the file checks hold (<see cref="CheckFileChecks"/>: a 0644 file warns, a 0664 file,
-    /// <c>/dev/zero</c>, a FIFO and a pipe behind a <c>/proc/self/fd</c> link are refused, a file another user (not root)
-    /// owns warns and a root-owned one does not); a PKCS#1 PEM, a 2048-bit key, a symbolic
-    /// link from outside a credentials directory to the key file inside it, and a literal are each refused. Returns null
-    /// when all of it held, otherwise the first thing that did not.</summary>
+    /// <summary>The <c>passwordKey</c> source (#8006) on Unix: one key loads to the same key id from a base64 file, a PEM file,
+    /// a Kubernetes-style secret mount and an environment variable. The file checks hold (<see cref="CheckFileChecks"/>), and a
+    /// PKCS#1 PEM, a 2048-bit key, a link into the credentials directory and a literal are each refused. Returns null when all
+    /// held, otherwise the first failure.</summary>
     [UnsupportedOSPlatform("windows")]
     internal static string? CheckExternalKey(string directory)
     {
@@ -401,13 +391,10 @@ internal static class DarlingPasswordKeySelfCheck
         }
     }
 
-    /// <summary>The <c>file:</c> checks (#8006 review, request 1) through the real Unix calls: a 0644 file loads with the
-    /// warning that others can read it; a 0664 file is refused; <c>/dev/zero</c>, a FIFO and a pipe behind a
-    /// <c>/proc/self/fd</c> link are refused as not regular files, at once, without being opened; and, when this runs as
-    /// root (as the workflow's first run does, with <c>--user 0:0</c>, since the image runs as user 1654), a file given
-    /// to another user (not root) loads with the owner warning, and the same file given to root loads without it. Run as
-    /// another user, which cannot give a file away, those cases are skipped.
-    /// Returns null when all of it held.</summary>
+    /// <summary>The <c>file:</c> checks (#8006) through the real Unix calls: a 0644 file loads with a warning, a 0664 file,
+    /// <c>/dev/zero</c>, a FIFO and a pipe behind a <c>/proc/self/fd</c> link are refused unopened, and as root (the workflow
+    /// runs <c>--user 0:0</c>, the image runs as 1654) a file given to another user warns and one given to root does not.
+    /// Other users cannot give a file away, so those cases are skipped. Returns null when all held.</summary>
     [UnsupportedOSPlatform("windows")]
     private static string? CheckFileChecks(char[] base64, string keyId, string directory, Microsoft.Extensions.Logging.ILogger logger)
     {
@@ -617,10 +604,9 @@ internal static class DarlingPasswordKeySelfCheck
     }
 
     /// <summary>A symbolic link outside a credentials directory that points at the <c>password-key</c> file inside it. The
-    /// Windows tests cover the link refusal with junctions and hard links only, and every other case here passes no
-    /// credentials directory, so this is the one run of the real-path and file-identity comparison on Unix. The key in the
-    /// file is usable, so a refusal can only be the directory's; the sentence must also say so. Returns null when the link
-    /// was refused for reaching the credentials directory.</summary>
+    /// Windows tests cover only junctions and hard links, so this is the one Unix run of the real-path and file-identity
+    /// comparison. The key is usable, so a refusal can only be the directory's. Returns null when the link was refused for
+    /// reaching the credentials directory.</summary>
     [UnsupportedOSPlatform("windows")]
     private static string? CheckLinkIntoCredentialsRefused(char[] base64, string directory, Microsoft.Extensions.Logging.ILogger logger)
     {
