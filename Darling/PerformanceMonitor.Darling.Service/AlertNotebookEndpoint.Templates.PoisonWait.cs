@@ -40,20 +40,15 @@ internal static partial class AlertNotebookEndpoint
         + "get_health_parser_scheduler_issues and get_health_parser_system_health (the monitored server's own events, read after the episode), "
         + "and get_memory_pressure_events.";
 
-    /// <summary>Poison Wait (#4223, both engines): header, status, <c>get_wait_stats</c> /
-    /// <c>get_pg_wait_stats</c> (each engine's own top-waits read, titled by engine so the wrong-engine read
-    /// answers "not applicable" on its own — the mechanical map's #2719 convention), <c>get_waiting_tasks</c>,
-    /// <c>get_resource_semaphore</c> + <c>get_memory_grants</c> ONLY when the firing wait type is
-    /// RESOURCE_SEMAPHORE, then <c>get_wait_trend</c> for the wait type the alert names — or, when no
-    /// incident/row carries a wait type, a note cell in its place rather than a trend call that would 400 on
-    /// a missing required <c>wait_type</c>.
+    /// <summary>Poison Wait (#4223, both engines): header, status, each engine's own top-waits read (<c>get_wait_stats</c> /
+    /// <c>get_pg_wait_stats</c>, titled by engine so the wrong-engine read answers "not applicable", the #2719 convention),
+    /// <c>get_waiting_tasks</c>, <c>get_resource_semaphore</c> + <c>get_memory_grants</c> only when the firing wait type is
+    /// RESOURCE_SEMAPHORE, then <c>get_wait_trend</c> for the wait type the alert names, or a note cell when no incident or row
+    /// carries one (the call would 400 on a missing <c>wait_type</c>).
     ///
-    /// <para>The wait type rides the alert's context as structured data (#4223 step 1):
-    /// <see cref="AlertContext.WaitType"/>, set at both fire sites
-    /// (<c>AlertEngine.CheckPoisonWaitsAsync</c>'s worst-graded <see cref="PoisonWaitEvaluator.SqlServerFinding.WaitType"/>,
-    /// <c>DarlingWorker.EvaluatePgPoisonWaitAsync</c>'s <c>finding.Subject</c>) — the same value each engine's
-    /// mute context already keys on (<c>AlertMuteContext.WaitType</c>), so this template reuses the field
-    /// rather than re-deriving it from prose.</para>
+    /// <para>The wait type rides the alert's context as <see cref="AlertContext.WaitType"/>, set at both fire sites
+    /// (<c>AlertEngine.CheckPoisonWaitsAsync</c>, <c>DarlingWorker.EvaluatePgPoisonWaitAsync</c>) and already keyed by
+    /// <c>AlertMuteContext.WaitType</c>, so it is reused rather than re-derived from prose.</para>
     /// </summary>
     private static JsonArray BuildPoisonWaitCells(
         string? metric, string? serverName, string? asOf, DateTime windowStart, DateTime windowEnd,

@@ -17,10 +17,9 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Analysis;
 
 /// <summary>
-/// #12052: the decision behind <see cref="PgTargetFactKeys.SequenceHeadroom"/>. It grades every stored sequence with the same
-/// <see cref="PgSequenceHeadroom.Evaluate"/> that <c>get_pg_sequence_capacity</c> uses, so the analysis result and the read cannot
-/// disagree, and fires on the worst band: a warning or a critical one. A cycling sequence, an unreadable one and one with no
-/// bounded range have no figure and never fire.
+/// #12052: the decision behind <see cref="PgTargetFactKeys.SequenceHeadroom"/>. It grades every stored sequence with
+/// <see cref="PgSequenceHeadroom.Evaluate"/>, as <c>get_pg_sequence_capacity</c> does, and fires on the worst band (warning or
+/// critical). A cycling, unreadable or unbounded sequence has no figure and never fires.
 /// </summary>
 public static class PgSequenceHeadroomFinding
 {
@@ -86,10 +85,10 @@ public static class PgSequenceHeadroomFinding
 public sealed partial class PgTargetFactCollector
 {
     /// <summary>
-    /// #12052: <c>PG_SEQUENCE_HEADROOM</c>. Reads the stored sequence captures of the last <see cref="PgSequenceHeadroomFinding.WindowHours"/>
-    /// hours ending at the analysis window's end through <see cref="DarlingPgSequenceCapacityReader"/> (bounded below on
-    /// <c>collection_time</c>, the newest row per sequence) and emits one fact for the worst band. No capture, or none at the
-    /// warning band, emits nothing.
+    /// #12052: <c>PG_SEQUENCE_HEADROOM</c>. Reads the sequence captures of the last
+    /// <see cref="PgSequenceHeadroomFinding.WindowHours"/> hours ending at the window's end through
+    /// <see cref="DarlingPgSequenceCapacityReader"/> and emits one fact for the worst band. No capture, or none at warning, emits
+    /// nothing.
     /// </summary>
     private async Task ReadSequenceHeadroomFactAsync(AnalysisContext context, List<Fact> facts)
     {

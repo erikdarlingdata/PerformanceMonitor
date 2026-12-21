@@ -20,46 +20,30 @@ using PerformanceMonitor.Analysis;
 namespace PerformanceMonitor.Darling.Analysis;
 
 /// <summary>
-/// The Postgres read behind <c>FactRemediation.BuildStructuredRemediation</c>'s state-taking overload
-/// (#3652) — Lite's <c>ForcePlanTargetStateReader</c> ported, kept shape-for-shape with it the way
-/// <c>DarlingPlanCorrectionReader</c> twins the Viewer's plan-correction reads: same CTEs, same
-/// column list in the same order, so the Lite.Tests parity pin can hold the two texts equal but for the
-/// view names and the parameter casts, and the two SKUs cannot reach different verdicts from the same
-/// facts. The mechanism remarks live on the Lite twin; what is Darling-specific is here.
+/// The Postgres read behind <c>FactRemediation.BuildStructuredRemediation</c>'s state-taking overload (#3652): Lite's
+/// <c>ForcePlanTargetStateReader</c> ported shape-for-shape (same CTEs, same column list in the same order), so the Lite.Tests parity
+/// pin can hold the two texts equal but for view names and parameter casts, and the two SKUs cannot reach different verdicts from the
+/// same facts. The mechanism remarks live on the Lite twin.
 ///
-/// <para><b>Access path.</b> Both halves are bounded by <c>server_id = $1 AND collection_time &gt; $2</c>
-/// with $2 the service clock minus <see cref="ForcePlanTargetState.Lookback"/> (BOUND, never
-/// <c>now() - interval</c> — <c>DarlingAlertReadAdapter.ForcePlanFailuresSql</c>'s remarks measure why).
-/// <c>query_store_stats</c> is a hypertable; the distinct target queries are an inner JOIN
-/// (<c>target_queries</c>) rather than an EXISTS filter so the planner MAY drive from them and seek
-/// <c>idx_query_store_stats_server_db_query_plan_time</c> (<c>server_id, database_name, query_id, plan_id,
-/// collection_time DESC</c>) on its leading columns per target. Stated as "may" on purpose: on the seeded
-/// rig (seven rows, no statistics worth the name) both forms planned as an index scan on
-/// <c>(server_id, collection_time &gt; $2)</c> with the targets as a join filter — one server's day, then the
-/// filter — which is a row-count decision the rig cannot settle. The production EXPLAIN is the instrument
-/// that can (the #3573 lesson: reference a column the chosen index lacks and nothing fails, the plan just
-/// changes shape silently); until it has run, the cost ceiling is one server's day of
-/// <c>query_store_stats</c> hashed on (database, query, plan, collection_time), once per tool call, only
-/// when the result carries force-plan targets.
-/// <c>plan_correction</c> is not small on a large store: it holds one row per open recommendation per capture, which is millions of rows
-/// in the uncompressed day or two. The recommendation half reads it through <c>idx_plan_correction_server_db_query_time</c> (V280, <c>server_id,
-/// database_name, query_id, collection_time DESC</c> where <c>recommendation_name IS NOT NULL</c>), so it seeks each target query's rows
-/// newest first and never reads the server's whole day. The enablement half's per-database probe reads <c>idx_plan_correction_time</c>.</para>
+/// <para><b>Access path.</b> Both halves are bounded by <c>server_id = $1 AND collection_time &gt; $2</c>, $2 the service clock minus
+/// <see cref="ForcePlanTargetState.Lookback"/>, bound and never <c>now() - interval</c> (see
+/// <c>DarlingAlertReadAdapter.ForcePlanFailuresSql</c>). The distinct target queries are an inner JOIN (<c>target_queries</c>) rather
+/// than an EXISTS filter so the planner MAY drive from them and seek <c>idx_query_store_stats_server_db_query_plan_time</c> per target.
+/// "May" on purpose: on the seeded rig both forms planned as an index scan on <c>(server_id, collection_time &gt; $2)</c> with the
+/// targets as a join filter, a row-count decision only the production EXPLAIN can settle (#3573: reference a column the chosen index
+/// lacks and nothing fails, the plan just changes shape). <c>plan_correction</c> holds one row per open recommendation per capture,
+/// millions of rows in a day or two. The recommendation half reads it through <c>idx_plan_correction_server_db_query_time</c> (V280,
+/// <c>recommendation_name IS NOT NULL</c>), seeking each target query newest first. The enablement half's per-database probe reads
+/// <c>idx_plan_correction_time</c>.</para>
 ///
-/// <para><b>The enablement half stops at one row per target database (#8570).</b> It used to number every
-/// <c>plan_correction</c> row of the server's whole lookback by database and keep the first, which hashed and
-/// sorted a day of captures to return one row per database, and then joined only the target databases. Now a
-/// LATERAL probe per distinct target database walks <c>idx_plan_correction_time</c> newest first through the last
-/// hour of the lookback and stops at that database's first row. A database with no row in that hour (a slow
-/// collector schedule, or none at all) goes to ONE numbered pass over the lookback for just those databases, which
-/// is the old cost and not N walks of the whole window, and which does not run when every database was found.
-/// MATERIALIZED so the join to the targets reads the two branches once, not once per target row. The
-/// answer is the same as before. The recommendation half had no index that led on (server, database, query) until V280, and read the server's lookback.</para>
+/// <para><b>The enablement half stops at one row per target database (#8570).</b> A LATERAL probe per distinct target database walks
+/// <c>idx_plan_correction_time</c> newest first through the last hour of the lookback and stops at that database's first row. A
+/// database with no row in that hour goes to ONE numbered pass over the lookback for just those databases, which does not run when
+/// every database was found. MATERIALIZED so the join to the targets reads the two branches once, not once per target row.</para>
 ///
-/// <para><b>The VALUES rows carry casts.</b> Postgres types a <c>VALUES</c> column from its first row and
-/// an untyped parameter there is <c>unknown</c>, so every row spells <c>$n::text, $n::bigint, $n::bigint</c>;
-/// DuckDB infers from the bound value and the Lite twin omits them. That, and the view names, are the
-/// whole of the difference.</para>
+/// <para><b>The VALUES rows carry casts.</b> Postgres types a <c>VALUES</c> column from its first row and an untyped parameter there
+/// is <c>unknown</c>, so every row spells <c>$n::text, $n::bigint, $n::bigint</c>. DuckDB infers from the bound value, so the Lite
+/// twin omits them.</para>
 /// </summary>
 public static class DarlingForcePlanTargetStateReader
 {
@@ -236,10 +220,10 @@ ORDER BY t.database_name, t.query_id, t.plan_id";
     }
 
     /// <summary>
-    /// The state for every distinct target across <paramref name="findings"/>' remediations, or null with
-    /// the reason when the read failed — the MCP tools put the reason on every target's <c>state_note</c>
-    /// and never fail the finding read over its enrichment. <paramref name="nowUtc"/> is the service clock
-    /// (the same clock that stamped <c>collection_time</c>), exposed so a rig test can pin the window edge.
+    /// The state for every distinct target across <paramref name="findings"/>' remediations, or null with the reason when the read failed.
+    /// The MCP tools put the reason on every target's <c>state_note</c> and never fail the finding read over its enrichment.
+    /// <paramref name="nowUtc"/> is the service clock (the one that stamped <c>collection_time</c>), exposed so a rig test can pin the
+    /// window edge.
     /// </summary>
     public static async Task<(IReadOnlyDictionary<ForcePlanTargetKey, ForcePlanTargetState>? States, string? UnavailableReason)> TryReadAsync(
         NpgsqlDataSource postgres, int serverId, IEnumerable<AnalysisFinding> findings, int commandTimeoutSeconds,
@@ -279,11 +263,9 @@ ORDER BY t.database_name, t.query_id, t.plan_id";
         }
         catch (Exception ex)
         {
-            /* #4316: nothing logged this failure before this line — the read degraded silently into
-               UnavailableReason and the only trace of WHY was ex.Message riding along in that reason, which
-               a payload then exposed to whoever could reach analyze_server or get_analysis_findings. Now the
-               full exception goes to the service log once, at Warning, and the reason a caller sees carries
-               only the type and (for a Postgres fault) the SQLSTATE. */
+            // #4316: the failure goes to the service log once, at Warning, with the full exception. The reason a caller sees carries only the
+            // type and (for a Postgres fault) the SQLSTATE, since ex.Message in a payload would reach whoever can call analyze_server or
+            // get_analysis_findings.
             logger?.LogWarning(ex, "The forcing and automatic-plan-correction state read failed for server {ServerId}.", serverId);
 
             return (null, $"the forcing and automatic-plan-correction state read failed ({CollectionFailure.Describe(ex, CollectionFailureOutcome.Error)}); eligible reflects only the finding's own evidence. Check get_plan_corrections and sys.query_store_plan before forcing.", ex);
@@ -298,10 +280,10 @@ ORDER BY t.database_name, t.query_id, t.plan_id";
         "the forcing and automatic-plan-correction state read was left out for time (this call's last instant ended it); eligible reflects only the finding's own evidence";
 
     /// <summary>
-    /// #10446: <see cref="TryReadAsync"/> for an on-demand pass's reply, which runs after the drill-downs and so ends at the
-    /// pass's last instant (<paramref name="passEnd"/>). The third element is true when that instant ended the read: the
-    /// states are then null and the reason is <see cref="LeftOutForTimeReason"/>, and the caller names the read in the
-    /// reply's <c>reads_left_out</c>. A read that failed for another reason keeps <see cref="TryReadAsync"/>'s answer.
+    /// #10446: <see cref="TryReadAsync"/> for an on-demand pass's reply, which runs after the drill-downs and so ends at the pass's last
+    /// instant (<paramref name="passEnd"/>). The third element is true when that instant ended the read: the states are then null, the
+    /// reason is <see cref="LeftOutForTimeReason"/>, and the caller names the read in the reply's <c>reads_left_out</c>. A read that
+    /// failed for another reason keeps <see cref="TryReadAsync"/>'s answer.
     /// </summary>
     public static async Task<(IReadOnlyDictionary<ForcePlanTargetKey, ForcePlanTargetState>? States, string? UnavailableReason, bool LeftOutForTime)> TryReadByAsync(
         NpgsqlDataSource postgres, int serverId, IEnumerable<AnalysisFinding> findings, int commandTimeoutSeconds,
@@ -324,23 +306,18 @@ ORDER BY t.database_name, t.query_id, t.plan_id";
 
     /// <summary>
     /// Whether a failed read's exception is the token's own <see cref="OperationCanceledException"/>. Npgsql reports a statement it
-    /// cancels for a token as that exception, with the server's 57014 inside it. A bare 57014 (a server statement_timeout, or a
-    /// pg_cancel_backend from another session) is a fault of its own, so the read keeps its failed reason (#10446 review).
+    /// cancels for a token as that exception, with the server's 57014 inside. A bare 57014 (a server statement_timeout, or a
+    /// pg_cancel_backend from another session) is a fault of its own, so the read keeps its failed reason (#10446).
     /// </summary>
     private static bool IsCancellation(Exception? failure) =>
         failure is OperationCanceledException;
 
-    /// <summary>Runs the statement. Distinct targets only (a finding can carry one key twice across
-    /// replicas, #1882).</summary>
-    /// <param name="commandTimeoutSeconds">The deadline regime of the CALLER, not of this file, so it is
-    /// required: the MCP tools pass <c>McpCommandDeadlines.ReadSeconds</c>, the Viewer passes its
-    /// interactive read deadline, and the force-plan bot (#3654) passes its own
-    /// <c>ServiceCommandDeadlines.PostAnalysisForcePlanSeconds</c>, because the same statement issued from a
-    /// post-analysis hook holding a sweep permit is bounded by the pass it rides on, not by an agent's
-    /// patience. A timeout there is not a fault the bot recovers from — it journals
-    /// <c>state_unavailable</c> and forces nothing. The worker's notification read (#8542) is awaited
-    /// inside the same passes and passes <c>ServiceCommandDeadlines.NotificationForcePlanStateSeconds</c>;
-    /// a timeout there sends the message with its not-checked line.</param>
+    /// <summary>Runs the statement. Distinct targets only (a finding can carry one key twice across replicas, #1882).</summary>
+    /// <param name="commandTimeoutSeconds">The deadline regime of the CALLER, so it is required: the MCP tools pass
+    /// <c>McpCommandDeadlines.ReadSeconds</c>, the Viewer its interactive read deadline, the force-plan bot (#3654)
+    /// <c>ServiceCommandDeadlines.PostAnalysisForcePlanSeconds</c> (a timeout there journals <c>state_unavailable</c> and forces nothing),
+    /// and the worker's notification read (#8542) <c>ServiceCommandDeadlines.NotificationForcePlanStateSeconds</c> (a timeout sends the
+    /// message with its not-checked line).</param>
     public static async Task<IReadOnlyDictionary<ForcePlanTargetKey, ForcePlanTargetState>> ReadAsync(
         NpgsqlDataSource postgres, int serverId, IReadOnlyList<ForcePlanTarget> targets, DateTime nowUtc,
         int commandTimeoutSeconds, CancellationToken cancellationToken = default)
