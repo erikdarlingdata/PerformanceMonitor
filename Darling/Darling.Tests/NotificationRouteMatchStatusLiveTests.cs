@@ -17,6 +17,8 @@ using Xunit;
 
 namespace Darling.Tests;
 
+/* #1776 own-store: the fact mints its own scratch database, so the class is deliberately NOT [Collection("live-postgres")]. */
+
 /// <summary>
 /// #12401: <c>get_notification_routes</c> says, on each exact-metric route, whether its metric can ever match. Against a live store with a
 /// family route, an exact route whose metric a family names, one whose metric only the alert log carries, and one nobody raises.
