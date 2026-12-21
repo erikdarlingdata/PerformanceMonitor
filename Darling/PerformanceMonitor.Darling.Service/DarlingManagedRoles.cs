@@ -28,21 +28,16 @@ namespace PerformanceMonitor.Darling.Service;
 /// The service connects as the bootstrap superuser <c>darling</c> and provisions LOGIN roles for everything else
 /// (<c>BuildProvisioningSql</c> holds the grants).
 /// <list type="bullet">
-/// <item><b><c>admin</c></b>: SELECT on both schemas, writes on <c>config</c> only. Never DROP, alter schema or touch <c>collect</c> data.</item>
-/// <item><b><c>viewer</c></b>: SELECT on both schemas plus enumerated <c>config</c> writes for the web dashboard, never DELETE or UPDATE on
-/// <c>config.config_monitored_servers</c> (<c>config.edit_monitored_server</c> does edits). <c>encrypted_password</c> stays SELECT-carved.
-/// The read-only probe relies on a privilege this role never gets (<c>ViewerDataService.ReadOnlyProbeSql</c>).</item>
-/// <item><b><c>mcp</c></b>: the network-exposed MCP host. The viewer read surface plus enumerated writes for the MCP tools. Secret columns
-/// are never granted: notification channels go through the SECURITY DEFINER <c>set_notification_channels</c> (#6392). Never <c>admin</c>,
-/// which would hand a token holder the <c>config_command</c> credential pivot. Every write grant is an explicit single-table or
-/// single-column statement, never <c>ALTER DEFAULT PRIVILEGES</c>, which would broaden <c>mcp</c> to a whole schema.</item>
+/// <item><c>admin</c>: writes on <c>config</c> only.</item>
+/// <item><c>viewer</c>: <c>encrypted_password</c> stays SELECT-carved (<c>ViewerDataService.ReadOnlyProbeSql</c>).</item>
+/// <item><c>mcp</c>: network-exposed, so enumerated single-table or single-column writes only, never <c>ALTER DEFAULT PRIVILEGES</c> and
+/// never <c>admin</c>, which would hand a token holder the <c>config_command</c> credential pivot. Secrets go through
+/// <c>set_notification_channels</c> (#6392).</item>
 /// </list>
-///
-/// <para>Managed provisioning is Windows-only (DPAPI), carried on the provisioning members rather than the type because the compose
-/// <c>statement_timeout</c> surface (<see cref="ShouldReassertComposeStatementTimeout"/>) is platform-neutral SQL that the cross-platform
-/// control-plane reload calls (#2918). The Linux compose store provisions the same roles with plain owner-only password files (#3914,
-/// <see cref="EnsureComposeStoreProvisionedAsync"/>). A bring-your-own store uses <c>Darling/tools/provision-roles.sql</c>
-/// (<see cref="DarlingStoreLogins"/>).</para>
+/// Managed provisioning is Windows-only (DPAPI), carried on the members rather than the type because the compose
+/// <c>statement_timeout</c> surface (<see cref="ShouldReassertComposeStatementTimeout"/>) is platform-neutral (#2918). The Linux compose
+/// store is <see cref="EnsureComposeStoreProvisionedAsync"/> (#3914). A bring-your-own store uses <c>Darling/tools/provision-roles.sql</c>
+/// (<see cref="DarlingStoreLogins"/>).
 /// </summary>
 public static class DarlingManagedRoles
 {
@@ -89,18 +84,9 @@ public static class DarlingManagedRoles
     public const string ComposeStoreRoleMarker = "darling-compose";
 
     /// <summary>
-    /// The <c>config</c> tables with SECRET columns the read-only <c>viewer</c> role must never read, each paired with the EXACT non-secret
-    /// columns it may (#1262). <c>admin</c> keeps its table-wide SELECT.
-    /// <list type="bullet">
-    /// <item><c>config_monitored_servers.encrypted_password</c>: a DPAPI-LocalMachine password blob.</item>
-    /// <item><c>config_command.args_json</c>: the inline test_connect credential blob (<see cref="DarlingCommandExecutor.ReportCommandSql"/>).</item>
-    /// <item><c>config_notification</c>: the SMTP password and username, and the Teams/Slack webhook URLs.</item>
-    /// </list>
-    ///
-    /// <para>Fail-CLOSED: <see cref="BuildViewerColumnAclSql"/> grants SELECT on ONLY <see cref="ViewerSecretTableAcl.NonSecretColumns"/>, so a
-    /// new column is invisible to <c>viewer</c> until added here. <c>DarlingSecuritySplitLiveTests</c> fails a migration that adds a column
-    /// without updating this list. A NEW secret-bearing <c>config</c> table must be added too, since its default-privilege grant to
-    /// <c>viewer</c> would expose every column.</para>
+    /// The <c>config</c> tables with secret columns <c>viewer</c> must never read, each with the exact non-secret columns it may (#1262).
+    /// Fail-closed: a new column stays hidden until added here (<c>DarlingSecuritySplitLiveTests</c> enforces it), and a new secret-bearing
+    /// table must be listed too, since its default-privilege grant would expose every column.
     /// </summary>
     public static readonly IReadOnlyList<ViewerSecretTableAcl> ViewerRestrictedConfigTables = new[]
     {
@@ -229,17 +215,15 @@ public static class DarlingManagedRoles
     };
 
     /// <summary>
-    /// The fail-closed viewer column-ACL block: for each <see cref="ViewerRestrictedConfigTables"/> entry, REVOKE the table-wide SELECT and
-    /// re-GRANT SELECT on ONLY the non-secret columns. Shared with the live security test so they cannot drift. Names are compile-time
-    /// constants, so interpolation is safe.
+    /// The fail-closed viewer column-ACL block: REVOKE table-wide SELECT, re-GRANT only the non-secret columns of each
+    /// <see cref="ViewerRestrictedConfigTables"/> entry. Names are compile-time constants, so interpolation is safe.
     /// </summary>
     public static string BuildViewerColumnAclSql(string configSchema, string viewerRole) =>
         BuildColumnAclSql(configSchema, viewerRole, withheld: null);
 
     /// <summary>
     /// Columns the <c>mcp</c> role is denied although <c>viewer</c> reads them (#6230): <c>config_command.result_json</c> can hold Viewer-only
-    /// results (an actual plan, live active queries). <c>mcp</c> reads a result only through <c>read_mcp_command_result</c>
-    /// (<see cref="BuildReadMcpCommandResultFunctionSql"/>), which answers only for the types the MCP tools queue.
+    /// results. <c>mcp</c> reads it through <c>read_mcp_command_result</c> (<see cref="BuildReadMcpCommandResultFunctionSql"/>).
     /// </summary>
     public static readonly IReadOnlyDictionary<string, string[]> McpWithheldColumns =
         new Dictionary<string, string[]>(StringComparer.Ordinal) { ["config_command"] = ["result_json"] };
@@ -262,17 +246,14 @@ public static class DarlingManagedRoles
         }));
 
     /// <summary>
-    /// Ensures the <c>admin</c>/<c>viewer</c>/<c>mcp</c> roles, their DPAPI credentials and the collect/config grants exist and match,
-    /// idempotent and self-healing. MUST run AFTER migration, because the <c>mcp</c> per-table INSERT grants name
-    /// <c>collect.analysis_findings</c> and <c>config.analysis_muted</c>. Throws on a hard failure, and the caller degrades but keeps collecting.
-    ///
-    /// <para>A credential file is written only after the batch that sets its password has committed, because the web and MCP hosts connect with
-    /// whatever these files hold. A missing file, or one an untrusted account owns (removed first), gets a password generated in memory.</para>
+    /// Ensures the <c>admin</c>/<c>viewer</c>/<c>mcp</c> roles, their DPAPI credentials and the grants exist and match, idempotent and
+    /// self-healing. MUST run AFTER migration, because the <c>mcp</c> INSERT grants name <c>collect.analysis_findings</c> and
+    /// <c>config.analysis_muted</c>. Throws on a hard failure, and the caller degrades but keeps collecting. A credential file is written only
+    /// after the batch that sets its password commits.
     /// </summary>
     /// <returns>
-    /// The compose <c>statement_timeout</c> in seconds actually WRITTEN onto the roles. This runs BEFORE <c>StoreConfigProvider.SeedIfEmptyAsync</c>,
-    /// so on a new store the roles get the 15 s default while the seed then inserts the <c>darling.json</c> value. The #2918 reload gate must
-    /// be seeded from this return value, not the post-seed store view, or that first-run mismatch would never be corrected.
+    /// The compose <c>statement_timeout</c> in seconds WRITTEN onto the roles. This runs BEFORE <c>StoreConfigProvider.SeedIfEmptyAsync</c>, so
+    /// a new store gets the 15 s default while the seed inserts the <c>darling.json</c> value. Seed the #2918 reload gate from this value.
     /// </returns>
     [SupportedOSPlatform("windows")]
     public static Task<int> EnsureProvisionedAsync(
@@ -327,25 +308,20 @@ public static class DarlingManagedRoles
     }
 
     /// <summary>
-    /// Provisions the <c>admin</c>/<c>viewer</c>/<c>mcp</c> roles on the Linux compose distribution's own store (#3914), as
-    /// <see cref="EnsureProvisionedAsync"/> does on the managed one. The caller runs it for a service in a container on a non-managed store,
-    /// and this decides from the store itself.
+    /// Provisions the roles on the Linux compose store (#3914), as <see cref="EnsureProvisionedAsync"/> does on the managed one, for a service
+    /// in a container on a non-managed store. The store itself decides: the login must be the cluster's bootstrap superuser (oid 10) on a
+    /// cluster with no database but the store's own, <c>postgres</c> and the templates. Anything else, or a same-named role without
+    /// <see cref="ComposeStoreRoleMarker"/>, is refused with a reason and nothing is written (<see cref="DarlingStoreLogins"/>).
     ///
-    /// <para>The service's own store is one whose login is the cluster's BOOTSTRAP superuser (oid 10) on a cluster holding no database but the
-    /// store's own, <c>postgres</c> and the templates. A superuser granted on someone else's cluster, or a multi-database cluster, is refused
-    /// with a reason and nothing is written (<see cref="DarlingStoreLogins"/>). A same-named role without <see cref="ComposeStoreRoleMarker"/>
-    /// is refused too, because re-keying it would break whoever uses it.</para>
+    /// <para>Credentials are one owner-only password file per role in <paramref name="credentialDirectory"/> (#1804), written after the batch
+    /// commits. An untrusted directory (<see cref="PrepareComposeCredentialDirectory"/>) has none of its files read, so every role gets a new
+    /// password.</para>
     ///
-    /// <para>Credentials are the <c>file:</c> secret shape (#1804): one plaintext owner-only password file per role in
-    /// <paramref name="credentialDirectory"/> (<see cref="ComposeStoreCredentialFileName"/>), written only AFTER the batch commits. A directory
-    /// that cannot be trusted (<see cref="PrepareComposeCredentialDirectory"/>) has none of its files read, so every role gets a new password.</para>
-    ///
-    /// <para>The same batch as managed mode, except <see cref="ProvisioningTarget"/> carries the login's own owner and database names, the
-    /// <see cref="ComposeStoreRoleMarker"/>, and no database-level <c>REVOKE ALL … FROM PUBLIC</c>, which would take <c>CONNECT</c> from people
-    /// who read this store directly.</para>
+    /// <para>The batch matches managed mode, except <see cref="ProvisioningTarget"/> carries the login's own owner and database names, and it
+    /// has no database-level <c>REVOKE ALL … FROM PUBLIC</c>, which would take <c>CONNECT</c> from people who read this store directly.</para>
     /// </summary>
     /// <returns>Provisioned with the applied compose statement_timeout and the viewer/mcp passwords, or refused
-    /// with the reason. Throws on a hard failure; the caller degrades to the bring-your-own rules.</returns>
+    /// with the reason. Throws on a hard failure, and the caller degrades to the bring-your-own rules.</returns>
     public static async Task<ComposeStoreProvisioning> EnsureComposeStoreProvisionedAsync(
         NpgsqlDataSource dataSource, string credentialDirectory, ILogger logger, CancellationToken cancellationToken = default)
     {
@@ -428,7 +404,7 @@ public static class DarlingManagedRoles
     /// command already built. The callback overload below has the whole contract.
     /// </summary>
     /// <remarks>
-    /// Takes the CALLER's command so each call site keeps spelling its own <c>CommandTimeout</c> (the startup-deadline census reads it there).
+    /// Takes the caller's command so each call site keeps its own <c>CommandTimeout</c> (the startup-deadline census reads it there).
     /// </remarks>
     internal static Task ExecuteSerializedAsync(
         NpgsqlCommand command, ILogger logger, CancellationToken cancellationToken, TimeSpan? lockWait = null)
@@ -447,28 +423,24 @@ public static class DarlingManagedRoles
 
     /// <summary>
     /// Runs a role-provisioning write in ONE transaction that first takes <see cref="ProvisioningLockKey"/> and lets the caller read and plan
-    /// INSIDE it (#5560). PostgreSQL does not lock the shared-catalog row a GRANT, DROP OWNED or ALTER ROLE rewrites, so two sessions doing so
-    /// at once make the second fail with XX000 "tuple concurrently updated", and two services can start against one cluster. The loser waits,
-    /// and <paramref name="prepare"/> runs after the lock is taken so nothing it read is stale. The transaction-scoped lock is released by
-    /// commit, rollback or a dropped connection.
+    /// INSIDE it (#5560). PostgreSQL does not lock the shared-catalog row a GRANT, DROP OWNED or ALTER ROLE rewrites, so a concurrent second
+    /// session fails with XX000 "tuple concurrently updated". The loser waits, and <paramref name="prepare"/> runs after the lock.
     ///
-    /// <para>The lock never fails or stalls the write. It is polled with <c>pg_try_advisory_xact_lock</c> about once a second for
-    /// <see cref="ProvisioningLockWaitSeconds"/>, since any login with a session in the database can take an advisory lock. When that runs out
-    /// one warning names the key and the holding session, and the write runs WITHOUT the lock in a fresh transaction. A write failing with a
-    /// concurrent-write code (<see cref="IsConcurrentProvisioningConflict"/>) is run again up to <see cref="ProvisioningConcurrentUpdateRetries"/>
-    /// more times, each in a fresh transaction with <paramref name="prepare"/> included (Npgsql closes the connection on an XX-class error).
-    /// Safe because every write here is idempotent.</para>
+    /// <para>The lock never fails the write. It is polled with <c>pg_try_advisory_xact_lock</c> for <see cref="ProvisioningLockWaitSeconds"/>,
+    /// since any login with a session in the database can take an advisory lock. On timeout one warning names the key and holder, and the write
+    /// runs without the lock. A concurrent-write failure (<see cref="IsConcurrentProvisioningConflict"/>) is retried up to
+    /// <see cref="ProvisioningConcurrentUpdateRetries"/> times in a fresh transaction, because Npgsql closes the connection on an XX-class
+    /// error. Every write is idempotent.</para>
     ///
-    /// <para>An advisory lock belongs to the connected database, so it serializes only sessions on the STORE's database although the catalog
-    /// rows are cluster-wide. That suffices because the managed store always uses database <c>darling</c> and the compose path refuses a
-    /// cluster holding any other non-template database (<c>RefuseComposeStore</c>). <c>ProvisioningSerializationTests</c> pins both rules.</para>
+    /// <para>The lock serializes only sessions on the store's database. That suffices because the managed store always uses database
+    /// <c>darling</c> and the compose path refuses a cluster with another non-template database (<c>RefuseComposeStore</c>).
+    /// <c>ProvisioningSerializationTests</c> pins both.</para>
     /// </summary>
     /// <param name="connection">An open connection with no transaction on it.</param>
     /// <param name="prepare">Runs inside the transaction, after the lock, and returns the command to run (the helper disposes it) or
-    /// <see langword="null"/>. It runs again on a retry, so it must not keep state between runs. A read in it that fails and is answered with
-    /// a default must take the transaction's read savepoint first and roll back to it, or the transaction stays aborted. A callback whose read
-    /// failed and was not rolled back must throw, never return null, because a null return commits.</param>
-    /// <param name="lockWait">The wait for the key; defaults to <see cref="ProvisioningLockWaitSeconds"/>.</param>
+    /// <see langword="null"/>. It runs again on a retry, so it must not keep state. A read in it that fails and is answered with a default must
+    /// roll back to the read savepoint. A callback whose read failed must throw, never return null, because a null return commits.</param>
+    /// <param name="lockWait">The wait for the key, defaulting to <see cref="ProvisioningLockWaitSeconds"/>.</param>
     internal static Task ExecuteSerializedAsync(
         NpgsqlConnection connection, Func<NpgsqlTransaction, CancellationToken, Task<NpgsqlCommand?>> prepare,
         ILogger logger, CancellationToken cancellationToken, TimeSpan? lockWait = null)
@@ -719,16 +691,11 @@ LIMIT 1", connection, transaction) { CommandTimeout = ServiceCommandDeadlines.Se
     }
 
     /// <summary>
-    /// The <c>statement_timeout</c> backstop on the two composed-query identities, as SQL, with the slow-statement line derived from it
-    /// (#3899, <see cref="SlowStatementThresholdMs"/>). The SINGLE renderer for <see cref="BuildProvisioningSql"/> and
-    /// <see cref="ReassertComposeStatementTimeoutAsync"/> (#2918), so the paths cannot disagree about the ceiling.
-    ///
-    /// <para>Clamped, not trusted, because both callers pass an operator-supplied number and 0 or negative would remove the backstop. A LIMIT
-    /// bounds output but a group-by scans first, so something must bound work. The clamp is
-    /// <see cref="StoreConfigProvider.ClampComposeStatementTimeoutSeconds"/>.</para>
-    ///
-    /// <para>The <c>temp_file_limit</c> backstop (#4605) is NOT rendered here: it does not derive from the compose timeout, so an unreadable
-    /// timeout must not drop it. See <see cref="BuildComposeTempFileLimitSql"/>.</para>
+    /// The <c>statement_timeout</c> backstop on the two composed-query identities as SQL, with the slow-statement line derived from it
+    /// (#3899, <see cref="SlowStatementThresholdMs"/>). The single renderer for <see cref="BuildProvisioningSql"/> and
+    /// <see cref="ReassertComposeStatementTimeoutAsync"/> (#2918). Clamped via <see cref="StoreConfigProvider.ClampComposeStatementTimeoutSeconds"/>
+    /// because 0 or negative would remove the backstop. <c>temp_file_limit</c> (#4605) is rendered apart, so an unreadable timeout cannot drop
+    /// it (<see cref="BuildComposeTempFileLimitSql"/>).
     /// </summary>
     public static string BuildComposeStatementTimeoutSql(int composeStatementTimeoutSeconds)
     {
@@ -748,9 +715,8 @@ ALTER ROLE {mcp}    SET log_min_duration_statement = '{slowStatement}';";
     }
 
     /// <summary>
-    /// The <c>temp_file_limit</c> backstop on the two composed-query identities (#4605, <see cref="ComposeLimits.TempFileLimit"/>), as SQL: the
-    /// cap on on-disk spill before the store cancels with SQLSTATE 53400. A constant, so it is emitted even when the compose timeout could not
-    /// be read. Used by <see cref="BuildProvisioningSql"/> and <see cref="ReassertComposeStatementTimeoutAsync"/> (#2918).
+    /// The <c>temp_file_limit</c> backstop on the two composed-query identities (#4605, <see cref="ComposeLimits.TempFileLimit"/>): the cap on
+    /// on-disk spill before the store cancels with SQLSTATE 53400. A constant, so it is emitted even when the compose timeout could not be read.
     /// </summary>
     public static string BuildComposeTempFileLimitSql()
     {
@@ -765,18 +731,16 @@ ALTER ROLE {mcp}    SET temp_file_limit = '{ComposeLimits.TempFileLimit}';";
 
     /// <summary>
     /// The slow-statement line on the two read identities (#3899), in milliseconds: a statement running this long is written to the store log
-    /// for the store-log sweep (<c>slow_statement</c>). A third of the clamped <c>statement_timeout</c>, CAPPED at 5000 ms (#4442) so the
-    /// unlogged band does not widen when the ceiling is raised. Derived because the ceiling goes down to 5 s, where a fixed 5 s line could never
-    /// fire: the statement is cancelled at the line, and a cancel logs no duration.
+    /// for the sweep (<c>slow_statement</c>). A third of the clamped <c>statement_timeout</c>, capped at 5000 ms (#4442). Derived because a
+    /// cancel logs no duration, so a fixed 5 s line could never fire when the ceiling is 5 s.
     /// </summary>
     public static int SlowStatementThresholdMs(int composeStatementTimeoutSeconds) =>
         Math.Min(5000, StoreConfigProvider.ClampComposeStatementTimeoutSeconds(composeStatementTimeoutSeconds) * 1000 / 3);
 
     /// <summary>
-    /// <c>log_parameter_max_length = 0</c> on the <c>viewer</c> and <c>mcp</c> roles, as SQL (#3899): the slow-statement line would otherwise
-    /// carry every bind parameter, and <c>mcp</c> writes alert settings whose values include webhook URLs and SMTP credentials. The statement
-    /// text stays (the sweep masks its literals, <c>StoreLogClassifier.SlowStatementClass</c>). <c>admin</c> gets no line. Superuser-only,
-    /// which the provisioning owner is.
+    /// <c>log_parameter_max_length = 0</c> on the <c>viewer</c> and <c>mcp</c> roles (#3899): the slow-statement line would otherwise carry
+    /// bind parameters, and <c>mcp</c> writes alert settings holding webhook URLs and SMTP credentials. Superuser-only, which the provisioning
+    /// owner is. The sweep masks statement literals (<c>StoreLogClassifier.SlowStatementClass</c>).
     /// </summary>
     public static string BuildSlowStatementParameterSql()
     {
@@ -796,32 +760,21 @@ ALTER ROLE {mcp}    SET log_parameter_max_length = 0;";
     internal const int ComposeStatementTimeoutUnknown = -1;
 
     /// <summary>
-    /// Whether a control-plane reload should re-assert the compose <c>statement_timeout</c> onto the roles (#2918). Pure, so the decision is
-    /// testable outside a hosted worker loop.
+    /// Whether a control-plane reload should re-assert the compose <c>statement_timeout</c> onto the roles (#2918). Pure, so it is testable
+    /// outside a hosted worker loop.
     /// </summary>
     /// <param name="storeSeconds">The value the store view just reported.</param>
-    /// <param name="appliedSeconds">
-    /// The value last WRITTEN onto the roles, or a negative sentinel for "not yet known". Compared unclamped: both sides come from the same
-    /// clamped read, so a difference is a real operator change.
-    /// </param>
-    /// <param name="managedStore">
-    /// Managed mode. Any other store names its roles itself, so <c>ALTER ROLE viewer</c> would guess at an identity we do not own, unless
-    /// <paramref name="composeStoreProvisioned"/> says otherwise.
-    /// </param>
-    /// <param name="isWindows">
-    /// Mirrors managed provisioning's gate: provisioning is where these roles get CREATED, so off-Windows they may not exist.
-    /// </param>
-    /// <param name="composeStoreProvisioned">
-    /// This process provisioned the roles on the compose store at startup (#3914). Set only on success.
-    /// </param>
+    /// <param name="appliedSeconds">The value last WRITTEN onto the roles, or a negative sentinel for "not yet known". Compared unclamped.</param>
+    /// <param name="managedStore">Managed mode. Any other store names its own roles, unless <paramref name="composeStoreProvisioned"/> says otherwise.</param>
+    /// <param name="isWindows">Mirrors managed provisioning's gate: it creates these roles, so off-Windows they may not exist.</param>
+    /// <param name="composeStoreProvisioned">This process provisioned the roles on the compose store at startup (#3914).</param>
     public static bool ShouldReassertComposeStatementTimeout(
         int storeSeconds, int appliedSeconds, bool managedStore, bool isWindows, bool composeStoreProvisioned = false) =>
         ((managedStore && isWindows) || composeStoreProvisioned) && storeSeconds != appliedSeconds;
 
     /// <summary>
-    /// Re-asserts the compose <c>statement_timeout</c> on the viewer/mcp roles from a control-plane reload (#2918). Not the whole provisioning
-    /// batch, which re-asserts every password and ACL. A role SET takes effect on the NEXT session, so lowering the ceiling bounds the next
-    /// runaway, not the one in flight. Non-throwing: a failure must never kill a reload that already applied the rest of the store view.
+    /// Re-asserts the compose <c>statement_timeout</c> on the viewer/mcp roles from a control-plane reload (#2918), not the whole batch. A role
+    /// SET applies to the NEXT session. Non-throwing: a failure must not kill a reload that already applied the rest of the store view.
     /// </summary>
     public static async Task<bool> ReassertComposeStatementTimeoutAsync(
         NpgsqlDataSource dataSource, int composeStatementTimeoutSeconds, ILogger logger,
@@ -861,9 +814,8 @@ ALTER ROLE {mcp}    SET log_parameter_max_length = 0;";
     }
 
     /// <summary>
-    /// Reads a TRUSTED existing role credential, or generates a password IN MEMORY (nothing is written here, see
-    /// <see cref="PersistGeneratedRoleCredentials"/>). Unlike the owner's, a role password can always be re-asserted, so an untrusted-owned
-    /// file is removed before the batch and replaced rather than trusted. A trusted file has its ACL restored on every start.
+    /// Reads a trusted existing role credential, or generates a password in memory (<see cref="PersistGeneratedRoleCredentials"/> writes it).
+    /// A role password can always be re-asserted, so an untrusted-owned file is removed and replaced. A trusted file has its ACL restored.
     /// </summary>
     [SupportedOSPlatform("windows")]
     internal static RoleCredential ReadOrGenerateRoleCredential(
@@ -896,9 +848,8 @@ ALTER ROLE {mcp}    SET log_parameter_max_length = 0;";
     }
 
     /// <summary>
-    /// Writes each credential that <see cref="ReadOrGenerateRoleCredential"/> generated, after the batch that gave its role that password
-    /// has committed. Every file is attempted, then one exception names the failures so the caller retries. A role whose file is missing
-    /// gets a new password on that retry, which the stored-secret check re-asserts.
+    /// Writes each credential <see cref="ReadOrGenerateRoleCredential"/> generated, after the batch that set its password commits. Every file
+    /// is attempted, then one exception names the failures so the caller retries with a new password for the missing ones.
     /// </summary>
     [SupportedOSPlatform("windows")]
     internal static void PersistGeneratedRoleCredentials(IReadOnlyList<RoleCredential> credentials, ILogger logger)
@@ -937,9 +888,8 @@ ALTER ROLE {mcp}    SET log_parameter_max_length = 0;";
     }
 
     /// <summary>
-    /// Writes one role credential the way <see cref="PersistComposeCredential"/> does: created with its ACL already applied
-    /// (<see cref="DarlingFileSecurity.CreateHardenedFile"/>), then renamed over the real name. A host polling for the file sees no file or the
-    /// whole one, and a failed write leaves nothing at the real name.
+    /// Writes one role credential as <see cref="PersistComposeCredential"/> does: created with its ACL applied
+    /// (<see cref="DarlingFileSecurity.CreateHardenedFile"/>), then renamed over the real name, so a poller sees no file or the whole one.
     /// </summary>
     [SupportedOSPlatform("windows")]
     private static void PersistRoleCredential(RoleCredential credential)
@@ -1047,14 +997,11 @@ ALTER ROLE {mcp}    SET log_parameter_max_length = 0;";
     }
 
     /// <summary>
-    /// The store's compose <c>statement_timeout</c> in seconds (#2357), or 15 when the store has no opinion (no <c>config_service</c> row
-    /// yet, because this runs BEFORE <c>StoreConfigProvider.SeedIfEmptyAsync</c>, or a store predating the column).
+    /// The store's compose <c>statement_timeout</c> in seconds (#2357), or 15 when the store has no opinion (no <c>config_service</c> row yet,
+    /// since this runs BEFORE <c>StoreConfigProvider.SeedIfEmptyAsync</c>, or a store predating the column).
     ///
-    /// <para>A failed read returns <c>null</c> and the caller leaves the roles' <c>statement_timeout</c> alone: provisioning 15 would overwrite
-    /// the operator's value and desync the server-side ceiling from the client deadline <c>McpCommandDeadlines.ResolveComposedQuerySecondsAsync</c>
-    /// reads from the same column (#2931). #2918's reload gate fires only on a <c>config_version</c> bump, so nothing else would correct it.</para>
-    ///
-    /// <para>Cancellation propagates: a shutdown mid-start must not be reported as "the store said 15".</para>
+    /// <para>A failed read returns <c>null</c> and the caller leaves the roles alone: writing 15 would overwrite the operator's value and
+    /// desync the ceiling from <c>McpCommandDeadlines.ResolveComposedQuerySecondsAsync</c> (#2931). Cancellation propagates.</para>
     /// </summary>
     internal static async Task<int?> ReadComposeStatementTimeoutAsync(
         NpgsqlConnection connection, NpgsqlTransaction? transaction, ILogger logger, CancellationToken cancellationToken)
@@ -1094,20 +1041,18 @@ ALTER ROLE {mcp}    SET log_parameter_max_length = 0;";
     }
 
     /// <summary>
-    /// The idempotent, self-healing provisioning DDL with the role secrets injected. Each secret is a SCRAM-SHA-256 VERIFIER
-    /// (<see cref="ScramSha256Verifier"/>, #3910), never a password, so no statement any log could record holds one. Anything that is not a
-    /// verifier is REFUSED, and the verifier's shape admits no quote, so building the <c>PASSWORD '…'</c> literals is escaping-safe.
-    /// <paramref name="reassert"/> names the roles whose <c>ALTER ROLE</c> carries the verifier. The <c>mcp</c> INSERT grants name
-    /// <c>collect.analysis_findings</c> and <c>config.analysis_muted</c>, so those tables must exist (<see cref="EnsureProvisionedAsync"/>
-    /// runs after migration).
+    /// The idempotent, self-healing provisioning DDL with the role secrets injected. Each secret is a SCRAM-SHA-256 verifier
+    /// (<see cref="ScramSha256Verifier"/>, #3910), never a password, so no logged statement holds one. Anything else is refused, and the
+    /// verifier's shape admits no quote, so the <c>PASSWORD '…'</c> literals are escaping-safe. <paramref name="reassert"/> names the roles whose
+    /// <c>ALTER ROLE</c> carries the verifier. The <c>mcp</c> INSERT grants need the tables to exist (<see cref="EnsureProvisionedAsync"/>).
     /// </summary>
     /// <param name="composeStatementTimeoutSeconds">
-    /// The per-session <c>statement_timeout</c> for the viewer and mcp roles (#2357).
-    /// <para><c>null</c> means "the store's value could not be read" and OMITS the two <c>ALTER ROLE</c> statements, so the roles keep the
-    /// last provisioned horizon (#2931). It is <c>null</c> and not a sentinel integer because every integer in range is a legitimate ceiling.</para>
+    /// The per-session <c>statement_timeout</c> for the viewer and mcp roles (#2357). <c>null</c> means the store's value could not be read and
+    /// OMITS the two <c>ALTER ROLE</c> statements, so the roles keep their last horizon (#2931). It is <c>null</c> and not a sentinel because
+    /// every integer in range is a legitimate ceiling.
     /// </param>
     /// <param name="target">
-    /// Which store the batch is for (#3914): null or <see cref="ProvisioningTarget.Managed"/> is the managed batch;
+    /// Which store the batch is for (#3914): null or <see cref="ProvisioningTarget.Managed"/> is the managed batch.
     /// <see cref="ProvisioningTarget.ComposeStore"/> names the compose store's owner and database, stamps <see cref="ComposeStoreRoleMarker"/>,
     /// and leaves the database-level PUBLIC revoke out.
     /// </param>
@@ -2176,21 +2121,17 @@ END $do$;
     /// <summary>
     /// The <c>SECURITY DEFINER</c> function (#5654) a registered external alert source calls to queue a fire or a clear, plus the
     /// <c>REVOKE ALL ... FROM PUBLIC</c>. The caller adds the narrow <c>GRANT EXECUTE</c> (section 10c). Built after
-    /// <see cref="BuildCustomAlertResolveFunctionSql"/>:
+    /// <see cref="BuildCustomAlertResolveFunctionSql"/>.
     /// <list type="bullet">
-    /// <item>owned by the store owner, which holds the INSERT and row lock the body needs;</item>
-    /// <item><c>SET search_path = pg_catalog, pg_temp</c> and schema-named tables, so no temporary object can stand in for a table or
-    /// for <c>clock_timestamp()</c>;</item>
-    /// <item>no dynamic SQL;</item>
-    /// <item>the source is <c>session_user</c> looked up in the registry, never an argument. No enabled registry row gets <c>DL403</c>;</item>
-    /// <item>a bad kind, severity, key, over-long text, NaN or infinite value gets <c>DL400</c>. A source over its per-minute rate or
-    /// waiting-row cap gets <c>DL429</c>. The registry row is locked <c>FOR NO KEY UPDATE</c>, so the count and insert are atomic for one
-    /// source while the service's writes to the state table (foreign key key-share on that row) are not held up. A clear without a severity
-    /// is stored as 'warning';</item>
-    /// <item>carriage returns and line feeds in the title and server name become spaces, so a text cannot forge lines in the mute pre-fill.
+    /// <item>The body runs as the owner with <c>SET search_path = pg_catalog, pg_temp</c> and schema-named tables, so no temporary object can
+    /// stand in for a table or <c>clock_timestamp()</c>.</item>
+    /// <item>The source is <c>session_user</c> in the registry, never an argument. No enabled row gets <c>DL403</c>, bad input <c>DL400</c>, a
+    /// source over its rate or waiting-row cap <c>DL429</c>.</item>
+    /// <item>The registry row is locked <c>FOR NO KEY UPDATE</c>, so count and insert are atomic per source without blocking the service's
+    /// key-share writes.</item>
+    /// <item>Carriage returns and line feeds in the title and server name become spaces, so a text cannot forge lines in the mute pre-fill.
     /// The detail keeps its line breaks, stored as one line feed (#9576).</item>
     /// </list>
-    /// The caller never supplies the context JSON, the source, the expiry or the status.
     /// </summary>
     internal static string BuildExternalAlertSubmitFunctionSql(string config) => $@"
 CREATE OR REPLACE FUNCTION {config}.submit_external_alert(
@@ -2280,15 +2221,12 @@ $fn$;
 REVOKE ALL ON FUNCTION {config}.submit_external_alert({ExternalAlertSubmitSignature}) FROM PUBLIC;";
 
     /// <summary>
-    /// The block (#5654, section 10c) that re-asserts the grants of every registered external alert source login on every start. A login is
-    /// touched only when the registry names it AND the role exists AND it carries <see cref="AlertSourceRoleMarker"/>. Per role: LOGIN,
-    /// every widening attribute off, NOINHERIT, CONNECTION LIMIT 5, every membership revoked, then CONNECT, USAGE on the config schema and
-    /// EXECUTE on the submit function, nothing else. Kept out of the statements the batch replays for a role (a test replays every GRANT and
-    /// REVOKE that names viewer on a store that has no such function).
-    /// <para>The same block owns <see cref="AlertSourceGroupRoleName"/>: it creates the NOLOGIN group with
-    /// <see cref="AlertSourceGroupRoleMarker"/>, strips its memberships and privileges, revokes it from every member that is not a registered,
-    /// marked source login, and grants it to each source login WITH INHERIT FALSE, SET FALSE from PostgreSQL 16. <see cref="ExternalAlertSourceAdmin"/>
-    /// runs this block in the transaction that creates a login.</para>
+    /// Re-asserts the grants of every registered external alert source login on every start (#5654, section 10c), only for a login the
+    /// registry names, whose role exists and carries <see cref="AlertSourceRoleMarker"/>: CONNECT, USAGE on the config schema and EXECUTE on the
+    /// submit function, nothing else. Kept out of the replayed batch because a test replays every GRANT and REVOKE naming viewer on a store with
+    /// no such function. It also owns <see cref="AlertSourceGroupRoleName"/>: revokes it from every member that is not a registered, marked
+    /// source login and grants it to each source login WITH INHERIT FALSE, SET FALSE from PostgreSQL 16.
+    /// <see cref="ExternalAlertSourceAdmin"/> runs this in the transaction that creates a login.
     /// </summary>
     internal static string BuildExternalAlertSourceRolesSql(string config) => $@"
 DO $do$
@@ -2425,9 +2363,9 @@ BEGIN
 END $do$;";
 
     /// <summary>
-    /// The query (#5654) the group sweep loops over: every grant to remove so that the members of <see cref="AlertSourceGroupRoleName"/>, at
-    /// any depth, are only registered, marked source logins. One row per <c>pg_auth_members</c> row: granted, member_name, grantor.
-    /// <paramref name="groupOid"/> is a PL/pgSQL expression. <c>tools/provision-roles.sql</c> carries the same query.
+    /// The group sweep query (#5654): every grant to remove so the members of <see cref="AlertSourceGroupRoleName"/>, at any depth, are only
+    /// registered, marked source logins. <paramref name="groupOid"/> is a PL/pgSQL expression. <c>tools/provision-roles.sql</c> carries the
+    /// same query.
     /// </summary>
     internal static string AlertSourceGroupSweepSql(string config, string groupOid) => $@"      WITH RECURSIVE valid AS (
          SELECT r.oid
@@ -2457,9 +2395,8 @@ END $do$;";
 
     /// <summary>
     /// Every role that a pg_hba line naming <c>+darling_alert_sources</c> admits and that is not a registered, marked source login (#5654):
-    /// each member of the group at any depth, plus the group itself when it can log in. This is what the provisioning step could not revoke,
-    /// such as the PostgreSQL 16 grant to the non-superuser role that created it. One row: a text array sorted by name.
-    /// <paramref name="registryExists"/> false (a store not yet upgraded) counts every member.
+    /// each group member at any depth, plus the group itself when it can log in. It finds what provisioning could not revoke, such as the
+    /// PostgreSQL 16 grant to the non-superuser creator. <paramref name="registryExists"/> false (a store not yet upgraded) counts every member.
     /// </summary>
     internal static string AlertSourceGroupExtrasSql(string config, bool registryExists)
     {
@@ -2532,12 +2469,9 @@ FROM (
     internal const string UpdateKnownPatternSignature = "bigint, integer, text, time, text, integer, text, timestamp, text";
 
     /// <summary>
-    /// The <c>SECURITY DEFINER</c> functions (#6334) that write the known-pattern entries (<c>config.config_known_patterns</c>):
-    /// <c>insert_known_pattern</c>, <c>update_known_pattern</c> and <c>delete_known_pattern</c>. The table carries NO direct write grant for
-    /// any reader role. Returns the <c>CREATE OR REPLACE FUNCTION</c> plus the <c>REVOKE ALL ... FROM PUBLIC</c> of each, and the caller adds
-    /// the <c>GRANT EXECUTE</c> (viewer, admin and mcp, #6398). The body runs as the owner, so the table's <c>config_version</c> trigger bumps
-    /// the beacon without a caller grant on <c>config_service</c>. Both writes refuse a server_id naming no registered server (DL404).
-    /// Same builder for the managed batch, the script's text and the live tests.
+    /// The <c>SECURITY DEFINER</c> functions (#6334) that write <c>config.config_known_patterns</c>, which no reader role may write directly.
+    /// The caller adds the <c>GRANT EXECUTE</c> (#6398). The body runs as the owner, so the <c>config_version</c> trigger needs no caller grant
+    /// on <c>config_service</c>. A server_id naming no registered server is refused (DL404).
     /// </summary>
     internal static string BuildKnownPatternFunctionsSql(string config) => $@"
 CREATE OR REPLACE FUNCTION {config}.insert_known_pattern(
@@ -2623,12 +2557,10 @@ $fn$;
 REVOKE ALL ON FUNCTION {config}.delete_known_pattern(bigint) FROM PUBLIC;";
 
     /// <summary>
-    /// The <c>SECURITY DEFINER</c> function (#3334) that lets the viewer/mcp roles write the ONE resolution row a custom-alert rule delete
-    /// records in <c>config_alert_log</c>, without a blanket INSERT grant that would let them fabricate history. Returns the
-    /// <c>CREATE OR REPLACE FUNCTION</c> plus the <c>REVOKE ALL ... FROM PUBLIC</c>, and the caller adds the <c>GRANT EXECUTE</c>.
-    /// Owned by the provisioning owner, with <c>SET search_path = pg_catalog, pg_temp</c> and no dynamic SQL. The write matches
-    /// <c>PgAlertHistoryStore.RecordAlertAsync</c> for a <c>BuildResolutionRecord</c>, EXCEPT it is pinned to a no-channel row
-    /// (<c>alert_sent</c> false, <c>notification_type</c> 'none') because a grantee must never write a row claiming a delivery.
+    /// The <c>SECURITY DEFINER</c> function (#3334) that lets viewer/mcp write the one resolution row a custom-alert rule delete records in
+    /// <c>config_alert_log</c>, without a blanket INSERT grant that would let them fabricate history. The write matches
+    /// <c>PgAlertHistoryStore.RecordAlertAsync</c> for a <c>BuildResolutionRecord</c>, except it is pinned to a no-channel row, because a grantee
+    /// must never write a row claiming a delivery. The caller adds the <c>GRANT EXECUTE</c>.
     /// </summary>
     internal static string BuildCustomAlertResolveFunctionSql(string config) => $@"
 CREATE OR REPLACE FUNCTION {config}.record_custom_alert_resolution(
@@ -2719,9 +2651,8 @@ $fn$;
 REVOKE ALL ON FUNCTION {config}.request_snapshot_now(integer, text, text) FROM PUBLIC;";
 
     /// <summary>
-    /// The SECURITY DEFINER function (#6386) the web route queues a <c>fetch_active_queries</c> command through: a fixed command type and a
-    /// server id. One request per server at a time and not within 10 seconds of the last, so a viewer login cannot fill the queue.
-    /// REVOKEd from PUBLIC here, and the caller adds the GRANT EXECUTE.
+    /// The SECURITY DEFINER function (#6386) the web route queues a <c>fetch_active_queries</c> command through. One request per server at a
+    /// time and not within 10 seconds of the last, so a viewer login cannot fill the queue. The caller adds the GRANT EXECUTE.
     /// </summary>
     internal static string BuildRequestActiveQueriesLiveFunctionSql(string config) => $@"
 CREATE OR REPLACE FUNCTION {config}.request_active_queries_live(
@@ -2780,9 +2711,9 @@ $fn$;
 REVOKE ALL ON FUNCTION {config}.request_active_queries_live(integer, text) FROM PUBLIC;";
 
     /// <summary>
-    /// The SECURITY DEFINER function (#6389) the web route queues an <c>analyze_now</c> command through. The requested_by label is not checked:
-    /// the web host and a locked-down Viewer share the viewer login. One request per server at a time and not within 15 seconds of the last,
-    /// under the advisory lock key the MCP analyze_now takes. REVOKEd from PUBLIC here, and the caller adds the GRANT EXECUTE.
+    /// The SECURITY DEFINER function (#6389) the web route queues an <c>analyze_now</c> command through. The requested_by label is unchecked,
+    /// since the web host and a locked-down Viewer share the viewer login. One request per server at a time and not within 15 seconds of the
+    /// last, under the advisory lock key the MCP analyze_now takes. The caller adds the GRANT EXECUTE.
     /// </summary>
     internal static string BuildRequestAnalyzeNowFunctionSql(string config) => $@"
 CREATE OR REPLACE FUNCTION {config}.request_analyze_now(
@@ -2834,13 +2765,9 @@ $fn$;
 REVOKE ALL ON FUNCTION {config}.request_analyze_now(integer, text) FROM PUBLIC;";
 
     /// <summary>
-    /// The SECURITY DEFINER functions (#6231) the MCP <c>create_notification_route</c> and <c>update_notification_route</c> tools write
-    /// through, since the <c>mcp</c> login holds no INSERT on the table and no SELECT or UPDATE on its destination columns.
-    /// <c>set_notification_route_destinations</c> sets a route's own destinations (the service seals the webhook values and the function
-    /// stores only sealed text or empty). Create inserts a route with every destination empty. Update writes the match, scope, enabled flag,
-    /// resolution override and fallback, never a destination, and changes the match or scope only on a route with no agent setting. It
-    /// re-reads the row under its lock and refuses an agent route unless the actor is an operator-class token (#6542). REVOKEd from PUBLIC
-    /// here, and the caller grants EXECUTE to mcp only.
+    /// The SECURITY DEFINER functions (#6231) the MCP notification route tools write through, since <c>mcp</c> holds no INSERT on the table and
+    /// no SELECT or UPDATE on its destination columns. Update never writes a destination, changes the match or scope only on a route with no
+    /// agent setting, and refuses an agent route unless the actor is an operator-class token (#6542). The caller grants EXECUTE to mcp only.
     /// </summary>
     internal static string BuildNotificationRouteFunctionsSql(string config) => $@"
 -- #6928 (V229): p_severities joins the argument list, so the six-argument function is dropped and stays uncallable. NULL is both.
@@ -3317,9 +3244,8 @@ REVOKE ALL ON FUNCTION {config}.set_notification_route_destinations(integer, tex
 
     /// <summary>
     /// The SECURITY DEFINER functions (#6394) the MCP webhook signing key tools write through: <c>set_webhook_signing_key</c> and
-    /// <c>clear_webhook_signing_key</c>. The service reads the saved URL and proxy on its own store connection, not through a function the
-    /// <c>mcp</c> role could call. A <c>NULL</c> route id is the settings row. The rotation window is the 7 days of
-    /// <c>WebhookSigning.RotationOverlapDays</c>.
+    /// <c>clear_webhook_signing_key</c>. The service reads the saved URL and proxy on its own connection, not through a function <c>mcp</c>
+    /// could call. A <c>NULL</c> route id is the settings row.
     /// </summary>
     internal static string BuildWebhookSigningKeyFunctionsSql(string config) => $@"
 DROP FUNCTION IF EXISTS {config}.read_webhook_signing_target(integer);
@@ -3621,8 +3547,8 @@ REVOKE ALL ON FUNCTION {config}.set_notification_channels(text[], text, integer,
 
     /// <summary>
     /// The SECURITY DEFINER read function (#6230) behind <c>get_command_result</c> and the collector-run state read: one command's status and
-    /// result, for the command types the MCP tools queue only. Any other type answers no row. The <c>mcp</c> role holds no column SELECT on
-    /// <c>result_json</c> (<see cref="McpWithheldColumns"/>), so this is its only way to that column. Granted to <c>mcp</c> only.
+    /// result, for the command types the MCP tools queue only. <c>mcp</c> has no column SELECT on <c>result_json</c>
+    /// (<see cref="McpWithheldColumns"/>), so this is its only way to it. Granted to <c>mcp</c> only.
     /// </summary>
     internal static string BuildReadMcpCommandResultFunctionSql(string config) => $@"
 CREATE OR REPLACE FUNCTION {config}.read_mcp_command_result(p_command_id bigint)
@@ -3650,10 +3576,9 @@ $fn$;
 REVOKE ALL ON FUNCTION {config}.read_mcp_command_result(bigint) FROM PUBLIC;";
 
     /// <summary>
-    /// The SECURITY DEFINER function (#6230) the MCP incident tools queue a command through: <c>analyze_now</c>, <c>purge_now</c>,
-    /// <c>test_connect</c> (built from the stored row of an enabled server, so no credential is ever an argument), <c>pause</c> and
-    /// <c>resume</c>. Any other type is refused. The row is always stamped <c>mcp</c>, a transaction above READ COMMITTED is refused, and the
-    /// lock is a try-lock that answers busy. Granted to <c>mcp</c> only.
+    /// The SECURITY DEFINER function (#6230) the MCP incident tools queue a command through. <c>test_connect</c> is built from the stored row,
+    /// so no credential is an argument. The row is stamped <c>mcp</c>, a transaction above READ COMMITTED is refused, and the lock is a try-lock
+    /// that answers busy. Granted to <c>mcp</c> only.
     /// </summary>
     internal static string BuildRequestMcpCommandFunctionSql(string config) => $@"
 CREATE OR REPLACE FUNCTION {config}.request_mcp_command(
@@ -3766,11 +3691,9 @@ REVOKE ALL ON FUNCTION {config}.request_mcp_command(text, integer, integer, text
 
     /// <summary>
     /// The <c>SECURITY DEFINER</c> function (#5240) that is the one write of a monitored-server edit, for the web edit route (viewer) and the
-    /// MCP <c>edit_server</c> tool (mcp). The caller adds the <c>GRANT EXECUTE</c>. It locks the row, compares <c>modified_at</c> to the token
-    /// the edit read (exact to the microsecond), works out a change of host or port itself, answers <c>remediation_kept</c> when the row holds
-    /// a remediation login, <c>password_needed</c> when that change or an authentication switch would keep the stored secret on a SQL or
-    /// service-principal row, and <c>invalid_value</c> for a missing required value or one the table's checks refuse. Same builder for the
-    /// managed batch, the script's text and the live tests.
+    /// MCP <c>edit_server</c> tool (mcp). The caller adds the <c>GRANT EXECUTE</c>. It locks the row, compares <c>modified_at</c> to the
+    /// token the edit read, and answers <c>remediation_kept</c>, <c>password_needed</c> or <c>invalid_value</c>. Same builder for the managed
+    /// batch, the script's text and the live tests.
     /// </summary>
     internal static string BuildEditMonitoredServerFunctionSql(string config) => $@"
 CREATE OR REPLACE FUNCTION {config}.edit_monitored_server(
@@ -4017,10 +3940,9 @@ $fn$;
 REVOKE ALL ON FUNCTION {config}.edit_monitored_server({EditMonitoredServerSignature}) FROM PUBLIC;";
 
     /// <summary>
-    /// The 17-argument <c>config.edit_monitored_server</c> (#5452), kept as a wrapper over the 18-argument function (#6254) for a caller built
-    /// before the Query Store replica column existed. It passes NULL for the replica and removes <c>query_store_replica</c> from
-    /// <c>p_columns</c>, so a caller of this signature cannot change or clear a replica. Must run after
-    /// <see cref="BuildEditMonitoredServerFunctionSql"/>.
+    /// The 17-argument <c>config.edit_monitored_server</c> (#5452), a wrapper over the 18-argument function (#6254) for a caller built before
+    /// the Query Store replica column. It passes NULL for the replica and strips <c>query_store_replica</c> from <c>p_columns</c>. Must run
+    /// after <see cref="BuildEditMonitoredServerFunctionSql"/>.
     /// </summary>
     internal static string BuildEditMonitoredServerSeventeenWrapperSql(string config) => $@"
 CREATE OR REPLACE FUNCTION {config}.edit_monitored_server(
@@ -4056,9 +3978,9 @@ $fn$;
 REVOKE ALL ON FUNCTION {config}.edit_monitored_server({EditMonitoredServerSeventeenSignature}) FROM PUBLIC;";
 
     /// <summary>
-    /// The 15-argument <c>config.edit_monitored_server</c> (#5452), kept as a wrapper over the 17-argument wrapper for a caller built before
-    /// the AWS role columns existed. It passes NULL for the role and the external ID and removes both AWS column names from <c>p_columns</c>,
-    /// so a caller of this signature cannot change or clear a role. Must run after <see cref="BuildEditMonitoredServerFunctionSql"/>.
+    /// The 15-argument <c>config.edit_monitored_server</c> (#5452), a wrapper over the 17-argument wrapper for a caller built before the AWS
+    /// role columns. It passes NULL for the role and external ID and strips both column names from <c>p_columns</c>. Must run after
+    /// <see cref="BuildEditMonitoredServerFunctionSql"/>.
     /// </summary>
     internal static string BuildEditMonitoredServerLegacyWrapperSql(string config) => $@"
 CREATE OR REPLACE FUNCTION {config}.edit_monitored_server(
@@ -4092,17 +4014,11 @@ $fn$;
 REVOKE ALL ON FUNCTION {config}.edit_monitored_server({EditMonitoredServerLegacySignature}) FROM PUBLIC;";
 
     /// <summary>
-    /// The journal rows only the store owner writes (#6003). <c>config.investigation_journal</c> is the request event log: the service signs
-    /// each event row with the agent route's key, and the MCP long-poll orders its cursor by <c>event_time</c>. <c>mcp</c> and <c>admin</c>
-    /// hold INSERT on it (<see cref="JournalWriterColumns"/>), so this <c>BEFORE INSERT</c> trigger refuses a row from any role but the owner
-    /// that
-    /// (a) is an event (<see cref="InvestigationEvents.Kinds"/>), a delivery or fallback mark, a server action switch (#6269) or one of the
-    /// three rows of an agent action (<see cref="AgentActionEvents.OwnerOnly"/>, #6569), but for the one <c>opened</c> row of a practice
-    /// request (the Viewer opens those, #5918), whose reason is exactly <c>practice of &lt;the case's request id&gt;</c>; or
-    /// (b) carries a once key outside <see cref="JournalWriterOnceKeyPrefixes"/>, so no role can pre-empt a key the service uses. A practice
-    /// <c>opened</c> row gets the once key <c>practice_opened:&lt;request id&gt;</c> from the trigger, so a racing second insert fails on the
-    /// unique index. A row dated ahead of the store's clock is clamped to it, or a future date would move every long-poll cursor past the real
-    /// events. The owner is not held to any of this. The same text is in <c>tools/provision-roles.sql</c>.
+    /// The journal rows only the store owner writes (#6003). <c>mcp</c> and <c>admin</c> hold INSERT on <c>config.investigation_journal</c>
+    /// (<see cref="JournalWriterColumns"/>), so this <c>BEFORE INSERT</c> trigger refuses a row from any other role that is an owner event
+    /// (<see cref="JournalOwnerEventList"/>), except the one <c>opened</c> row of a practice request (#5918), or carries a once key outside
+    /// <see cref="JournalWriterOnceKeyPrefixes"/>. A row dated ahead of the store's clock is clamped to it, or a future date would move every
+    /// long-poll cursor past real events. The owner is exempt. The same text is in <c>tools/provision-roles.sql</c>.
     /// </summary>
     internal static string BuildJournalEventRulesSql(string config) => $@"
 CREATE OR REPLACE FUNCTION {config}.investigation_journal_owner_rows()
@@ -4152,8 +4068,7 @@ CREATE OR REPLACE TRIGGER trg_investigation_journal_owner_rows
 
     /// <summary>
     /// The columns of <c>config.investigation_journal</c> that <c>mcp</c> and <c>admin</c> may set on an insert. Not <c>journal_id</c> (a role
-    /// that set it could fill the next million values and make every service insert fail) and not <c>event_id</c> (the unique webhook id):
-    /// both take their defaults.
+    /// that set it could exhaust the sequence range and fail every service insert) and not <c>event_id</c> (the unique webhook id).
     /// </summary>
     internal const string JournalWriterColumns = "event_time, request_id, route_id, server_id, event, actor, reason, detail, once_key";
 
@@ -4166,10 +4081,9 @@ CREATE OR REPLACE TRIGGER trg_investigation_journal_owner_rows
     private static string JournalWriterOnceKeyList => string.Join(", ", JournalWriterOnceKeyPrefixes.Select(k => "'" + k + "'"));
 
     /// <summary>
-    /// The alert links of a request (<c>config.investigation_request_alerts</c>) say which alerts a request waits on to resolve. Only the
-    /// service writes them, but for the Viewer's copy for a practice request (#5918): <c>admin</c> holds INSERT for that, so a link to a live
-    /// request (which would keep it from ever resolving) is refused here for any role but the owner. The same text is in
-    /// <c>tools/provision-roles.sql</c>.
+    /// The alert links of a request (<c>config.investigation_request_alerts</c>) say which alerts it waits on. Only the service writes them,
+    /// but for the Viewer's practice request copy (#5918), for which <c>admin</c> holds INSERT. A link to a live request would keep it from
+    /// ever resolving, so it is refused for any role but the owner. The same text is in <c>tools/provision-roles.sql</c>.
     /// </summary>
     internal static string BuildRequestAlertLinkRulesSql(string config) => $@"
 CREATE OR REPLACE FUNCTION {config}.investigation_request_alerts_owner_rows()
@@ -4195,14 +4109,10 @@ CREATE OR REPLACE TRIGGER trg_investigation_request_alerts_owner_rows
    BEFORE INSERT ON {config}.investigation_request_alerts
    FOR EACH ROW EXECUTE FUNCTION {config}.investigation_request_alerts_owner_rows();";
 
-    /// <summary>The journal events only the owner writes (<see cref="BuildJournalEventRulesSql"/>), as a SQL list. Each is journaled only by the
-    /// service on the owner connection, so no other login can forge it: <c>server_action_switched</c> (#6269), the three rows of an agent
-    /// action (<see cref="AgentActionEvents.OwnerOnly"/>, #6569, the Agent changes list offers Undo on <c>action_called</c>), the people
-    /// directory events (<see cref="PersonEvents.OwnerOnly"/>, #7107), the personal MCP token events
-    /// (<see cref="PersonalTokenEvents.OwnerOnly"/>, #8737), the action proposal events (<see cref="ProposalEvents.OwnerOnly"/>, #7109, so no
-    /// login can write a false <c>proposal_approved</c>), the proposal's notice mark (<see cref="InvestigationRequestStore.ProposalNoticeSent"/>),
-    /// <see cref="InvestigationRequestStore.AskerJournalEvent"/> (the approver check reads askers from it) and
-    /// <see cref="InvestigationEvents.ChangeWindowClosed"/> (#9485, audit only, so not in <see cref="InvestigationEvents.Kinds"/>).</summary>
+    /// <summary>The journal events only the owner writes (<see cref="BuildJournalEventRulesSql"/>), as a SQL list. The service journals each on
+    /// the owner connection, so no other login can forge it. <see cref="InvestigationRequestStore.AskerJournalEvent"/> is here because the
+    /// approver check reads askers from it, and <see cref="InvestigationEvents.ChangeWindowClosed"/> (#9485) is audit only, so not in
+    /// <see cref="InvestigationEvents.Kinds"/>.</summary>
     internal static string JournalOwnerEventList => string.Join(", ",
         InvestigationEvents.Kinds.Append(InvestigationEvents.Delivered).Append(InvestigationEvents.FallbackSent).Append(ServerActionSwitches.JournalEvent)
             .Concat(AgentActionEvents.OwnerOnly)
@@ -4218,12 +4128,10 @@ CREATE OR REPLACE TRIGGER trg_investigation_request_alerts_owner_rows
             .Select(k => "'" + k + "'"));
 
     /// <summary>
-    /// The store's own password rules for every role but the owner: a <c>BEFORE INSERT OR UPDATE</c> trigger on <c>config_monitored_servers</c>
-    /// and its function. A password starting with <c>env:</c> or <c>file:</c> (read as <see cref="DarlingSecretSource.IsReference"/> reads
-    /// it) is refused on insert and on change. An update that changes how the row connects while keeping a stored password is refused, and one
-    /// on a row holding a remediation login is refused with its own state (<c>PW003</c>). The owner (the service, <c>--add-server</c>, the
-    /// configuration-file seed and <c>edit_monitored_server</c>'s body) is not held to either rule, and no existing row is touched. The same
-    /// text is in <c>tools/provision-roles.sql</c>.
+    /// The store's password rules for every role but the owner: a <c>BEFORE INSERT OR UPDATE</c> trigger on <c>config_monitored_servers</c>
+    /// and its function. It refuses a password starting with <c>env:</c> or <c>file:</c> (<see cref="DarlingSecretSource.IsReference"/>), an
+    /// update that changes how the row connects while keeping a stored password, and (<c>PW003</c>) one on a row holding a remediation login.
+    /// The owner is exempt, and no existing row is touched. The same text is in <c>tools/provision-roles.sql</c>.
     /// </summary>
     internal static string BuildServerPasswordRulesSql(string config) => $@"
 CREATE OR REPLACE FUNCTION {config}.monitored_server_password_rules()
@@ -4339,14 +4247,12 @@ CREATE OR REPLACE TRIGGER trg_monitored_server_password_rules
    FOR EACH ROW EXECUTE FUNCTION {config}.monitored_server_password_rules();";
 
     /// <summary>
-    /// A self-managed store (not managed, not the compose store) gets its password rules from <c>tools/provision-roles.sql</c> alone, so a
-    /// store upgraded without re-running the script has none. This runs <see cref="BuildServerPasswordRulesSql"/> on the service's own
-    /// connection on every start. It never throws and never fails the start: when the connection may not create the function or trigger, one
-    /// warning names <c>provision-roles.sql</c>. Rules already in place (trigger enabled, function with the built text and search path, even
-    /// one another role created) are left alone with no table lock. The check and the command run under the provisioning advisory lock
-    /// (#5560, <see cref="ProvisioningLockKey"/>) so two services against one store do not replace the function at once. The two
-    /// <c>edit_monitored_server</c> overloads (#6170) and the journal's owner-row function (<see cref="BuildJournalEventRulesSql"/>, #6569) are
-    /// checked and replaced the same way in the same transaction. Returns whether the rules are in place.
+    /// A self-managed store gets its password rules from <c>tools/provision-roles.sql</c> alone, so a store upgraded without re-running the
+    /// script has none. This runs <see cref="BuildServerPasswordRulesSql"/> on every start and never fails the start: when the connection may
+    /// not create them, one warning names <c>provision-roles.sql</c>. Rules already in place are left alone with no table lock. The check and
+    /// command run under the provisioning advisory lock (#5560, <see cref="ProvisioningLockKey"/>), and the <c>edit_monitored_server</c>
+    /// overloads (#6170) and the journal's owner-row function (<see cref="BuildJournalEventRulesSql"/>, #6569) are replaced the same way.
+    /// Returns whether the rules are in place.
     /// </summary>
     public static async Task<bool> EnsureServerPasswordRulesAsync(
         NpgsqlDataSource dataSource, ILogger logger, CancellationToken cancellationToken = default)
@@ -4397,9 +4303,9 @@ CREATE OR REPLACE TRIGGER trg_monitored_server_password_rules
     }
 
     /// <summary>
-    /// Whether the trigger is on <c>config_monitored_servers</c>, enabled, a row-level BEFORE INSERT OR UPDATE one, and its function has the
-    /// text <see cref="BuildServerPasswordRulesSql"/> builds (full-line comments and spacing set aside) and the pinned search path. A read
-    /// that fails answers false, so the caller falls back to creating them.
+    /// Whether the trigger is on <c>config_monitored_servers</c>, enabled, row-level BEFORE INSERT OR UPDATE, and its function has the text
+    /// <see cref="BuildServerPasswordRulesSql"/> builds (full-line comments and spacing aside) and the pinned search path. A failed read
+    /// answers false, so the caller creates them.
     /// </summary>
     internal static async Task<bool> ServerPasswordRulesAreInPlaceAsync(
         NpgsqlConnection connection, NpgsqlTransaction? transaction, CancellationToken cancellationToken)
@@ -4455,10 +4361,9 @@ WHERE t.tgrelid = 'config.config_monitored_servers'::regclass
     }
 
     /// <summary>
-    /// Whether the journal's owner-row trigger (<see cref="BuildJournalEventRulesSql"/>) is on <c>config.investigation_journal</c>, enabled, a
-    /// row-level BEFORE INSERT one, and its function has the text this build writes (full-line comments and spacing set aside) and the pinned
-    /// search path (#6569). A store below V191 (no journal or no <c>practice_of</c> column) answers null: there is nothing to replace until the
-    /// service has migrated it. A read that fails answers false, so the caller falls back to replacing the function.
+    /// Whether the journal's owner-row trigger (<see cref="BuildJournalEventRulesSql"/>) is on <c>config.investigation_journal</c>, enabled,
+    /// row-level BEFORE INSERT, and its function has the text this build writes (full-line comments and spacing aside) and the pinned search
+    /// path (#6569). A store below V191 answers null: there is nothing to replace until the service migrates it. A failed read answers false.
     /// </summary>
     internal static async Task<bool?> JournalEventRulesAreInPlaceAsync(
         NpgsqlConnection connection, NpgsqlTransaction? transaction, CancellationToken cancellationToken)
@@ -4533,12 +4438,10 @@ WHERE t.tgrelid = 'config.investigation_journal'::regclass
     internal const string SetAzureResourceIdSignature = "integer, text";
 
     /// <summary>
-    /// <c>config.set_monitored_server_azure_resource_id</c> (#12299): sets or clears the Azure resource id of one server. The edit route and the
-    /// MCP edit tool call it after <c>edit_monitored_server</c> in the transaction that holds the row, so the optimistic token is already
-    /// checked. <c>SECURITY DEFINER</c>, one fixed UPDATE, revoked from PUBLIC, and the caller adds the <c>GRANT EXECUTE</c>. A blank value
-    /// clears the id. The exact rules and messages are <c>AzureResourceSettings</c>'s, applied before the call. It answers <c>saved</c> or
-    /// <c>invalid_value</c> and never lets the table's CHECK error out: that error carries the whole row in its DETAIL, which a definer
-    /// function would hand to a login with no SELECT on some of those columns (#12315).
+    /// <c>config.set_monitored_server_azure_resource_id</c> (#12299): sets or clears one server's Azure resource id, called after
+    /// <c>edit_monitored_server</c> in the transaction that holds the row. <c>SECURITY DEFINER</c>, and the caller adds the <c>GRANT EXECUTE</c>.
+    /// It answers <c>saved</c> or <c>invalid_value</c> and never lets the table's CHECK error out, whose DETAIL carries the whole row to a login
+    /// with no SELECT on some columns (#12315). The rules are <c>AzureResourceSettings</c>'s, applied before the call.
     /// </summary>
     internal static string BuildSetAzureResourceIdFunctionSql(string config) => $@"
 CREATE OR REPLACE FUNCTION {config}.set_monitored_server_azure_resource_id(
@@ -4564,16 +4467,16 @@ REVOKE ALL ON FUNCTION {config}.set_monitored_server_azure_resource_id({SetAzure
     /// <summary>
     /// All three <c>config.edit_monitored_server</c> overloads (#5240, #5452, #6254), the 18-argument function first, plus the Azure resource id
     /// function. A self-managed store replaces these on every start (<see cref="EnsureServerPasswordRulesAsync"/>) because
-    /// <c>CREATE OR REPLACE</c> keeps the grants the script made. The same text is in <c>tools/provision-roles.sql</c>.
+    /// <c>CREATE OR REPLACE</c> keeps the script's grants. The same text is in <c>tools/provision-roles.sql</c>.
     /// </summary>
     internal static string BuildEditMonitoredServerFunctionsSql(string config) =>
         BuildEditMonitoredServerFunctionSql(config) + BuildEditMonitoredServerSeventeenWrapperSql(config) + BuildEditMonitoredServerLegacyWrapperSql(config)
         + BuildSetAzureResourceIdFunctionSql(config);
 
     /// <summary>
-    /// Whether the <c>config.edit_monitored_server</c> overloads of a store are the ones this build writes (#6170): body text (full-line
-    /// comments and spacing set aside) and the pinned search path, for both. A store holding neither overload (the script was never run)
-    /// answers true. One overload or an older body answers false, and so does a failed read, so the caller replaces them.
+    /// Whether the <c>config.edit_monitored_server</c> overloads are the ones this build writes (#6170): body text (full-line comments and
+    /// spacing aside) and the pinned search path. A store with neither overload answers true. One overload, an older body or a failed read
+    /// answers false, so the caller replaces them.
     /// </summary>
     internal static async Task<bool> EditMonitoredServerFunctionsAreCurrentAsync(
         NpgsqlConnection connection, NpgsqlTransaction? transaction, CancellationToken cancellationToken)
@@ -4640,8 +4543,7 @@ REVOKE ALL ON FUNCTION {config}.set_monitored_server_azure_resource_id({SetAzure
 
     /// <summary>
     /// Fails closed unless <paramref name="secret"/> is a SCRAM-SHA-256 verifier (#3910). A plain password is refused because the batch is
-    /// recorded wherever statement text is (an ERROR's STATEMENT line in the store log, which the viewer role reads). The verifier's shape
-    /// admits no quote, which makes the <c>PASSWORD '…'</c> interpolation escaping-safe.
+    /// recorded wherever statement text is (the store log's STATEMENT line, which the viewer role reads).
     /// </summary>
     private static void RequireVerifier(string secret, string parameterName)
     {
@@ -4743,9 +4645,9 @@ REVOKE ALL ON FUNCTION {config}.set_monitored_server_azure_resource_id({SetAzure
     }
 
     /// <summary>
-    /// Where the compose distribution's store keeps the role passwords the service generates (#3914). A fixed path: the Dockerfile creates it
-    /// owner-only and the compose file mounts the <c>darling-credentials</c> volume on it. Without the volume the files regenerate and are
-    /// re-asserted. The Windows branch exists for the live tests.
+    /// Where the compose store keeps the role passwords the service generates (#3914). A fixed path: the Dockerfile creates it owner-only and
+    /// the compose file mounts the <c>darling-credentials</c> volume on it. Without the volume the files regenerate and are re-asserted. The
+    /// Windows branch exists for the live tests.
     /// </summary>
     public static string ComposeStoreCredentialDirectory => OperatingSystem.IsWindows()
         ? Path.Combine(
@@ -4758,8 +4660,8 @@ REVOKE ALL ON FUNCTION {config}.set_monitored_server_azure_resource_id({SetAzure
 
     /// <summary>
     /// The command that gives the credential file or directory at <paramref name="path"/> to <paramref name="userId"/> (#8141). Inside the
-    /// compose volume the files are reachable only through the container, so the fix is a one-off root container that chowns the volume.
-    /// Elsewhere it is a recursive chown of the path.
+    /// compose volume only the container reaches the files, so it is a one-off root container that chowns the volume. Elsewhere it is a
+    /// recursive chown.
     /// </summary>
     internal static string CredentialOwnershipFix(uint userId, string path)
     {
@@ -4782,11 +4684,9 @@ REVOKE ALL ON FUNCTION {config}.set_monitored_server_azure_resource_id({SetAzure
     internal const uint ImageUserId = 1654;
 
     /// <summary>
-    /// What to do instead of only the chown when a service that is neither root nor the image's user finds a compose credential path owned by
-    /// the image's user (#8141: <c>user:</c> set to another uid, or OpenShift's random one). With nothing mounted at /var/lib/darling that is
-    /// the image's own directory, and the one-off container's chown changes only that container, so the next start refuses again: run as the
-    /// image's user, or mount a volume. A new named volume is seeded from the image, owned by 1654, so the chown still follows the mount.
-    /// Null when it is not this case.
+    /// Advice for a service that is neither root nor the image's user and finds a compose credential path owned by the image's user (#8141:
+    /// <c>user:</c> set to another uid, or OpenShift's random one). With nothing mounted at /var/lib/darling that is the image's own directory,
+    /// and a one-off container's chown does not persist, so run as the image's user or mount a volume. Null when it is not this case.
     /// </summary>
     internal static string? ImageOwnedCredentialAdvice(uint userId, string path, uint ownerUserId)
     {
@@ -4810,10 +4710,9 @@ REVOKE ALL ON FUNCTION {config}.set_monitored_server_azure_resource_id({SetAzure
     public static string ComposeStoreCredentialFileName(string role) => $"pg-{role}-credential";
 
     /// <summary>
-    /// What the store says about the login the service connects with, the three role names and the cluster's other databases, read in one
-    /// statement before anything is written (#3914). oid 10 is <c>BOOTSTRAP_SUPERUSERID</c>, fixed in every PostgreSQL version. The other
-    /// databases exclude the store's own, <c>postgres</c> and the templates (<c>datistemplate</c>, and <c>template0</c>/<c>template1</c> by
-    /// name in case either lost the flag), because roles are cluster-wide.
+    /// The login, the three role names and the cluster's other databases, read in one statement before anything is written (#3914). oid 10 is
+    /// <c>BOOTSTRAP_SUPERUSERID</c>. The other databases exclude the store's own, <c>postgres</c> and the templates (<c>template0</c> and
+    /// <c>template1</c> by name in case either lost <c>datistemplate</c>), because roles are cluster-wide.
     /// </summary>
     internal const string ComposeStoreFactsSql = @"
 SELECT
@@ -4947,9 +4846,8 @@ WHERE u.rolname = current_user";
 
     /// <summary>
     /// The compose store's credential for <paramref name="role"/>: the trusted file's password, or a generated one that
-    /// <see cref="PersistComposeCredential"/> writes once the batch has committed (#3914). An untrusted file is discarded rather than read
-    /// (<see cref="UntrustedComposeCredentialReason"/>), because a password someone else could have written would be re-asserted on the role.
-    /// With <paramref name="readFile"/> false (a directory that cannot be trusted) the file is not looked at.
+    /// <see cref="PersistComposeCredential"/> writes after the batch commits (#3914). An untrusted file is discarded rather than read, because
+    /// a password someone else could have written would be re-asserted. With <paramref name="readFile"/> false the file is not looked at.
     /// </summary>
     private static ComposeCredential ReadOrGenerateComposeCredential(string directory, string role, bool readFile, ILogger logger)
     {
@@ -4975,13 +4873,10 @@ WHERE u.rolname = current_user";
 
     /// <summary>
     /// The password a web or MCP host connects with when this start did NOT provision the compose store's roles (#3914): refused, failed, or a
-    /// collector that stood down first. The roles still hold what an earlier start gave them, and a credential file is written only after the
-    /// batch that set its password committed, so a trusted file is a login its role accepted. Trusted by the worker's own checks: the
-    /// directory set owner-only again first (<see cref="PrepareComposeCredentialDirectory"/>), then the file
-    /// (<see cref="UntrustedComposeCredentialReason"/>). Never generates or writes anything: only the worker's batch sets a role's password
-    /// from a file, so a planted file can at worst produce a login the store refuses. The one removal is the directory check's own: a directory
-    /// found open to other users' writes loses every file it holds (#4004), because this read sets it owner-only and the next start would
-    /// trust them.
+    /// collector that stood down first. A credential file is written only after its batch committed, so a trusted file is a login its role
+    /// accepted. Trust comes from the worker's checks (<see cref="PrepareComposeCredentialDirectory"/>, then
+    /// <see cref="UntrustedComposeCredentialReason"/>). It writes nothing, so a planted file can at worst give a login the store refuses. The
+    /// one removal is the directory check's (#4004): a directory found open to other users' writes loses every file it holds.
     /// </summary>
     /// <returns>The password, or why there is none this surface can use.</returns>
     internal static EarlierComposeCredential ReadEarlierComposeCredential(string directory, string role, ILogger logger)
@@ -5062,10 +4957,9 @@ WHERE u.rolname = current_user";
     /// (<see cref="DarlingFileSecurity.IsReadableByOrdinaryUsers"/>). A plaintext password others could read may already be theirs, so the
     /// file is regenerated, not re-hardened.
     ///
-    /// <para>This checks the mode, not the owner, so a file another user created with mode 0600 passes. What keeps anyone else from creating
-    /// one is the directory: the <c>darling-credentials</c> volume is seeded owned by user 1654 at mode 0700, and the service sets it
-    /// owner-only every start and distrusts it when it cannot (<see cref="PrepareComposeCredentialDirectory"/>). A bind mount whose host
-    /// directory another host user can write to is outside what these checks can see.</para>
+    /// <para>On Unix this checks the mode, not the owner, so another user's 0600 file passes. The directory keeps others from creating one:
+    /// <see cref="PrepareComposeCredentialDirectory"/> sets it owner-only and distrusts it when it cannot. A bind mount another host user can
+    /// write to is outside what these checks see.</para>
     /// </summary>
     internal static string? UntrustedComposeCredentialReason(FileInfo info)
     {
@@ -5105,8 +4999,7 @@ WHERE u.rolname = current_user";
     /// <summary>
     /// Why the service must not start collecting with the credentials directory at <paramref name="directory"/> (#8141): another user owns
     /// it, or its owner cannot be read because a parent cannot be searched. One sentence with the path, both users and the fixing command, and
-    /// no exception text because it reaches the ping body. Null when there is nothing to refuse: no Unix modes on this platform, the service
-    /// is root, nothing is at the path, the owner cannot be told, or the service owns it.
+    /// no exception text because it reaches the ping body. Null when there is nothing to refuse.
     /// </summary>
     internal static ComposeCredentialDirectoryRefusal? ComposeCredentialDirectoryOwnershipRefusal(string directory)
     {
@@ -5145,12 +5038,11 @@ WHERE u.rolname = current_user";
 
     /// <summary>
     /// Sets the compose store's credentials directory owner-only again before any file in it is read, and says what the service may do with
-    /// it this start (#3914). A symbolic link is never followed. Unix: 0700 is re-applied on every call and read back
+    /// it this start (#3914). A symbolic link is never followed. Unix: 0700 is re-applied and read back
     /// (<see cref="JudgeComposeCredentialDirectory"/>), and a directory found open to other users' writes has every file the service reads
-    /// from it removed before the call returns (<see cref="DiscardWhatOthersCouldHavePut"/>, #4004), under a lock every caller in the process
-    /// shares (<see cref="ComposeCredentialDirectoryGuard"/>). Windows (the live tests' runtime): a directory the service creates is hardened
-    /// as it is created. <paramref name="create"/> makes a missing directory, and only the worker passes it. Never throws: a directory that
-    /// cannot be created or checked is one nothing is read from or written to, and the roles are still provisioned with this start's passwords.
+    /// removed first (<see cref="DiscardWhatOthersCouldHavePut"/>, #4004), under the lock all callers share
+    /// (<see cref="ComposeCredentialDirectoryGuard"/>). Never throws: a directory that cannot be created or checked is one nothing is read
+    /// from or written to. <paramref name="create"/> makes a missing directory, and only the worker passes it.
     /// </summary>
     internal static ComposeCredentialDirectoryTrust PrepareComposeCredentialDirectory(string directory, bool create, ILogger logger)
     {
@@ -5241,12 +5133,9 @@ WHERE u.rolname = current_user";
     /// <summary>
     /// The Unix credentials-directory verdict, pure so each arm is pinned without a Linux box (#3914).
     /// <paramref name="before"/> is the mode the directory was found with, <paramref name="after"/> its mode once the service set it to 0700.
-    /// <list type="bullet">
-    /// <item><description>Still reachable by other users afterwards (a filesystem that ignores Unix modes): nothing is read or written there.</description></item>
-    /// <item><description>Writable by other users BEFORE: a planted 0600 file passes the file check
-    /// (<see cref="UntrustedComposeCredentialReason"/> cannot see its owner), so <see cref="PrepareComposeCredentialDirectory"/> removes every
-    /// file at once (#4004) and new ones are written.</description></item>
-    /// </list>
+    /// Still reachable by other users afterwards (a filesystem that ignores Unix modes): nothing is read or written there. Writable by other
+    /// users BEFORE: a planted 0600 file passes <see cref="UntrustedComposeCredentialReason"/> (it cannot see the owner), so
+    /// <see cref="PrepareComposeCredentialDirectory"/> removes every file (#4004).
     /// </summary>
     internal static ComposeCredentialDirectoryTrust JudgeComposeCredentialDirectory(UnixFileMode before, UnixFileMode after)
     {
@@ -5269,8 +5158,8 @@ WHERE u.rolname = current_user";
 
     /// <summary>
     /// Every file the service reads from a credentials directory, and the temporary file each is written through (#4004): the three role
-    /// passwords and the log-hash key, under both platforms' names. The password key's own two names are not here, because an open directory
-    /// keeps that file, renamed (<see cref="PasswordKeyNames"/>), and only its temporary files are.
+    /// passwords and the log-hash key, under both platforms' names. The password key is not here, because an open directory keeps it renamed
+    /// (<see cref="PasswordKeyNames"/>), and only its temporary files are listed.
     /// </summary>
     internal static IReadOnlyList<string> CredentialDirectoryFileNames { get; } = BuildCredentialDirectoryFileNames();
 
@@ -5298,22 +5187,18 @@ WHERE u.rolname = current_user";
         [DarlingPasswordKeyFile.UnixFileName, DarlingPasswordKeyFile.WindowsFileName];
 
     /// <summary>
-    /// The directory was open to other users until this call set it owner-only (#4004), so any file in it could have been planted. Every
-    /// entry at a name the service reads, except the password key, is removed NOW, before anything reads it, so the discard does not depend on
-    /// this start living long enough to reach the step that would have replaced the file: the chmod is permanent and the next start trusts what
-    /// is left. The password key cannot be regenerated, so it is renamed, not removed (<see cref="SetPasswordKeyAside"/>), and every later start
-    /// finds it under its quarantine name until the key's owner accepts or retires it (<see cref="DarlingPasswordKeyFile.Accept"/>,
+    /// The directory was open to other users until this call set it owner-only (#4004), so any file in it could have been planted. Every entry
+    /// at a name the service reads is removed NOW, before anything reads it, because the chmod is permanent and the next start trusts what is
+    /// left. The password key cannot be regenerated, so it is renamed (<see cref="SetPasswordKeyAside"/>) and later starts find it under its
+    /// quarantine name until its owner accepts or retires it (<see cref="DarlingPasswordKeyFile.Accept"/>,
     /// <see cref="DarlingPasswordKeyFile.Retire"/>).
     ///
-    /// <para>Every name is tried, and the directory stays owner-only whatever is left (#4004). Stopping at the first entry that cannot be
-    /// removed and reopening the directory would let a directory planted at the first name shield 0600 files planted at the later ones. A file,
-    /// link or empty directory is removed. Only a directory with something in it can be left (never removed recursively, it is someone
-    /// else's), and every reader refuses a directory at a credential's name. When anything is left, nothing in the directory is read or written
-    /// this start by any caller in the process (<see cref="ComposeCredentialDirectoryGuard.LeftBehind"/>), and the reason names every path to
-    /// remove.</para>
+    /// <para>Every name is tried, and the directory stays owner-only whatever is left, because stopping at the first entry that cannot be
+    /// removed would let a directory planted there shield 0600 files planted at later names. A directory with contents is never removed (it is
+    /// someone else's), and every reader refuses a directory at a credential's name. When anything is left, nothing in the directory is read or
+    /// written this start (<see cref="ComposeCredentialDirectoryGuard.LeftBehind"/>) and the reason names every path to remove.</para>
     ///
-    /// <para>A key removed here is recorded on <paramref name="guard"/>, so the key's load can say the key it generates replaced one
-    /// (<see cref="ComposeCredentialDirectoryGuard.TakeDiscardedKey"/>).</para>
+    /// <para>A removed key is recorded on <paramref name="guard"/> (<see cref="ComposeCredentialDirectoryGuard.TakeDiscardedKey"/>).</para>
     /// </summary>
     private static ComposeCredentialDirectoryTrust DiscardWhatOthersCouldHavePut(
         string directory, string wasOpen, ComposeCredentialDirectoryGuard guard, ILogger logger)
@@ -5403,10 +5288,9 @@ WHERE u.rolname = current_user";
 
     /// <summary>
     /// Renames whatever is at <paramref name="name"/> in <paramref name="directory"/> to the password key's quarantine name
-    /// (<see cref="DarlingPasswordKeyFile.QuarantineSuffix"/>) with no overwrite (#5366). A file already at the quarantine name is never
-    /// replaced or trusted: this one goes to the next free <c>name.discarded-N</c>. Nothing is deleted, and a directory or link is moved as it
-    /// is. On Unix a kept regular file is set to 0600 afterwards (a mount's group setting can add group bits back), and when that fails the
-    /// load reports the file untrusted. An entry that cannot be moved is added to <paramref name="left"/>, which refuses the directory this start.
+    /// (<see cref="DarlingPasswordKeyFile.QuarantineSuffix"/>) with no overwrite (#5366): a file already there goes to the next free
+    /// <c>name.discarded-N</c>. Nothing is deleted. On Unix a kept regular file is set to 0600 afterwards (a mount's group setting can add group
+    /// bits), and a failure makes the load report it untrusted. An entry that cannot be moved is added to <paramref name="left"/>.
     /// </summary>
     private static void SetPasswordKeyAside(string directory, string name, ComposeCredentialDirectoryGuard guard, List<string> left, ILogger logger)
     {
@@ -5477,8 +5361,8 @@ WHERE u.rolname = current_user";
 
     /// <summary>
     /// Sets a kept password key to 0600 (#5366), but only a file that is the service's own with one name: as root, a chmod would otherwise
-    /// change the mode of whatever file someone linked in while the directory was open. A file whose owner cannot be told is left as it is, and
-    /// the load then reports it untrusted by its mode.
+    /// change the mode of whatever file someone linked in while the directory was open. A file whose owner cannot be told is left alone, and
+    /// the load reports it untrusted by its mode.
     /// </summary>
     private static void SetKeptKeyOwnerOnly(IUnixDirectoryModes modes, string target, ILogger logger)
     {
@@ -5511,10 +5395,9 @@ WHERE u.rolname = current_user";
 
     /// <summary>
     /// Writes a generated compose-store credential (#3914), owner-only from the moment it exists: created 0600 on Unix, and created with its
-    /// ACL already applied on Windows (<see cref="DarlingFileSecurity.CreateHardenedFile"/>), then renamed over the old file so a reader never
-    /// sees half of one. On Windows the result is checked before it replaces anything: a file ordinary users can still read after one more
-    /// harden is not put in place. Best-effort: the role already has this start's password, so a failure costs a re-assert on the next start.
-    /// The directory is the caller's (<see cref="PrepareComposeCredentialDirectory"/>).
+    /// ACL applied on Windows (<see cref="DarlingFileSecurity.CreateHardenedFile"/>), then renamed over the old file so a reader never sees
+    /// half of one. Best-effort: the role already has this start's password, so a failure costs a re-assert on the next start. The directory
+    /// is the caller's (<see cref="PrepareComposeCredentialDirectory"/>).
     /// </summary>
     private static void PersistComposeCredential(string directory, ComposeCredential credential, ILogger logger)
     {
@@ -5631,9 +5514,9 @@ public enum PasswordReassert
 }
 
 /// <summary>
-/// One secret-bearing <c>config</c> table's viewer ACL split: the <paramref name="NonSecretColumns"/> the read-only <c>viewer</c> role is
-/// granted SELECT on, and the <paramref name="SecretColumns"/> it is denied. The two sets must PARTITION the table's real columns, which
-/// the live security test asserts. See <see cref="DarlingManagedRoles.ViewerRestrictedConfigTables"/>.
+/// One secret-bearing <c>config</c> table's viewer ACL split: the <paramref name="NonSecretColumns"/> <c>viewer</c> may SELECT and the
+/// <paramref name="SecretColumns"/> it is denied. The two must partition the table's real columns, which the live security test asserts.
+/// See <see cref="DarlingManagedRoles.ViewerRestrictedConfigTables"/>.
 /// </summary>
 public sealed record ViewerSecretTableAcl(
     string Table, IReadOnlyList<string> NonSecretColumns, IReadOnlyList<string> SecretColumns);
@@ -5730,8 +5613,8 @@ public sealed class ComposeStoreProvisioning
 
 /// <summary>
 /// What the service holds from an earlier start for one of the compose store's roles (#3914,
-/// <see cref="DarlingManagedRoles.ReadEarlierComposeCredential"/>): a trusted credential file's password, or why there is none. A class,
-/// not a record, so no generated <c>ToString</c> can print the password.
+/// <see cref="DarlingManagedRoles.ReadEarlierComposeCredential"/>): a trusted file's password, or why there is none. A class, not a
+/// record, so no generated <c>ToString</c> prints the password.
 /// </summary>
 internal sealed class EarlierComposeCredential
 {
@@ -5763,14 +5646,12 @@ internal sealed record ComposeCredentialDirectoryTrust(string? Distrust, bool Ma
 /// How this process looks at its credentials directories (#4004): the Unix mode calls, and the one lock every caller of
 /// <see cref="DarlingManagedRoles.PrepareComposeCredentialDirectory"/> takes (role provisioning, a host's
 /// <see cref="DarlingManagedRoles.ReadEarlierComposeCredential"/>, <see cref="DarlingLogHashKeyFile.Load"/>), so the look, the chmod and the
-/// discard of whatever an open directory held are one step. Without the lock a second caller could find the directory owner-only between
-/// the first caller's chmod and its discard, and read a planted file before it went.
+/// discard are one step. Without it a second caller could find the directory owner-only between the first caller's chmod and its discard,
+/// and read a planted file before it went.
 ///
-/// <para>One process per volume. The shipped compose runs the worker, MCP and web in one process, so the lock covers every caller. Two
-/// services on one credentials volume (a rolling update, a second replica) are documented as unsupported (one replica,
-/// <c>strategy: Recreate</c>) rather than locked across processes (#4004), because the only place both could lock is a file in this
-/// directory, which the check exists to distrust: whoever can write to an open directory can link the lock's name to a target the service,
-/// running as root, would open through (.NET cannot open without following one), or hold the lock forever.</para>
+/// <para>One process per volume: two services on one volume are documented as unsupported (<c>strategy: Recreate</c>) rather than locked
+/// across processes (#4004), because the only shared lock site is a file in the directory the check distrusts, where whoever can write can
+/// link the lock's name to a target the root service would open through, or hold it forever.</para>
 ///
 /// A test stands in its own Unix mode calls (<see cref="BeginForTest"/>).
 /// </summary>
