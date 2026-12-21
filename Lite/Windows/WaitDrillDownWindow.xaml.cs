@@ -366,9 +366,9 @@ public partial class WaitDrillDownWindow : Window
     }
 
     /// <summary>
-    /// The window's range line (#4766): the earliest and latest collection instant of <paramref name="data"/>, each
-    /// worded as a wall time of <paramref name="zone"/> with <see cref="DisplayZone.Format"/>. Rows at 05:30Z and
-    /// 06:30Z on a US Eastern autumn change day both read 01:30, and the line says which is which.
+    /// The window's range line (#4766): the earliest and latest collection instant of <paramref name="data"/>, as wall times
+    /// of <paramref name="zone"/> via <see cref="DisplayZone.Format"/>. Rows at 05:30Z and 06:30Z on a US Eastern autumn change
+    /// day both read 01:30, and the line says which is which.
     /// </summary>
     internal static string GetTimeRangeDescription(List<QuerySnapshotRow> data, TimeZoneInfo zone)
     {

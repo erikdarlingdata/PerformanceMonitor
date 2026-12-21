@@ -11,9 +11,8 @@ using System.Windows;
 namespace PerformanceMonitorLite.Windows;
 
 /// <summary>
-/// A minimal single-line prompt reused by the tag toolbar actions (New Tag, New Child Tag, Rename).
-/// Returns the trimmed name via <see cref="TagName"/> when <see cref="Window.ShowDialog"/> is true; the
-/// empty-name guard lives in <see cref="Ok_Click"/> so an empty name can never be committed.
+/// A single-line prompt for the tag toolbar actions (New Tag, New Child Tag, Rename). Returns the trimmed name via
+/// <see cref="TagName"/>. <see cref="Ok_Click"/> rejects an empty name.
 /// </summary>
 public partial class TagNameDialog : Window
 {
