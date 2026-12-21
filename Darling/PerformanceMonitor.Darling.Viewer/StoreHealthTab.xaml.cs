@@ -20,30 +20,23 @@ using PerformanceMonitor.Ui;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// Store Health (#8787): the health of the monitoring store's own tables and indexes, read only. The Viewer twin of the web's Store
-/// health page. Every read goes through <see cref="ViewerDataService"/>'s store health reads, which call the same Storage readers the web
-/// page and the MCP tools call. The tables, the indexes and the maintenance check are three separate reads started together: the tables
-/// grid and the header render as soon as the tables read returns (the indexes read takes about as long again), and the index sections
-/// say they are loading until theirs does. Load failures surface on the host status bar via <see cref="StatusChanged"/> and in the
-/// section that failed.
-/// <para>A refresh of a page that already shows rows repaints in place (#8819): the grids and the summary lines stay readable and the
-/// strip beside Refresh says "Refreshing…". The "Loading…" text is for a section with nothing on screen. A refresh that comes right
-/// after a successful one is skipped, so a trigger that queued while a load ran (the refresh timer, a tab pick) does not run the same
-/// slow reads again the moment the first ends.</para>
-///
-/// <para>#8950: beside the tables read runs the autovacuum settings read, which fills the line under the header with the write budget,
-/// the settings in force and the cancels the store log holds in the last day. A settings read past its limit leaves the line saying it was
-/// left out, and the tables still show.</para>
-///
-/// <para>#8924: the tables and indexes reads are held for <see cref="DarlingStoreTableHealthCache.Lifetime"/>, so a refresh the timer or a
-/// tab pick starts shows the held rows and sends the store only the maintenance check. The Refresh button asks for a new read of both.
-/// The strip beside it says when the tab last refreshed and, after that, when the store answered the tables and indexes on screen, so
-/// held rows are read against the time they were true.</para>
-///
-/// <para>#10112: the first open of a store that holds a saved size measurement paints the tables and the indexes from it and sizes
-/// nothing live before that paint. The first open's clock ends there. The live reads then run on their own clock and replace the rows,
-/// and until they land the strip says the sizes are from the store's last measurement and how old it is. The Refresh button, and a first
-/// open of a store with no measurement, size live.</para>
+/// Store Health (#8787): the health of the monitoring store's own tables and indexes, read only, the Viewer twin of the web's Store
+/// health page. Reads go through <see cref="ViewerDataService"/> to the same Storage readers the web page and MCP tools use. The
+/// tables, indexes and maintenance check are three reads started together: the tables grid and header render when the tables read
+/// returns, and the index sections say they are loading until theirs does. Load failures surface on the host status bar via
+/// <see cref="StatusChanged"/> and in the failed section.
+/// <para>A refresh of a page that shows rows repaints in place (#8819): the grids and summary stay readable and the strip beside
+/// Refresh says "Refreshing…". "Loading…" is for a section with nothing on screen. A refresh right after a successful one is skipped,
+/// so a trigger queued during a load does not repeat the same slow reads.</para>
+/// <para>#8950: beside the tables read runs the autovacuum settings read, which fills the line under the header (write budget,
+/// settings in force, cancels in the last day). A read past its limit leaves the line saying it was left out, and the tables show.</para>
+/// <para>#8924: the tables and indexes reads are held for <see cref="DarlingStoreTableHealthCache.Lifetime"/>, so a timer or tab-pick
+/// refresh shows the held rows and sends the store only the maintenance check. Refresh asks for a new read of both. The strip says
+/// when the tab last refreshed and when the store answered the rows on screen, so held rows are read against the time they were true.</para>
+/// <para>#10112: the first open of a store with a saved size measurement paints the tables and indexes from it and sizes nothing live
+/// before that paint, which ends the first open's clock. The live reads then run on their own clock and replace the rows, and until
+/// they land the strip says the sizes are from the last measurement and its age. Refresh, and a first open with no measurement, size
+/// live.</para>
 /// </summary>
 public partial class StoreHealthTab : UserControl
 {

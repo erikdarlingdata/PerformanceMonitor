@@ -21,11 +21,9 @@ using PerformanceMonitor.Ui;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// The viewer's Manage Servers window — the control-plane server list. It reads the DESIRED-state
-/// <c>config.config_monitored_servers</c> through <see cref="ViewerDataService"/> (the source of truth for
-/// what the Darling service collects, Stage 3) and Add / Edit / Delete / Enable-Disable all WRITE that store,
-/// so a change here starts or stops collection on the service's next reload. Excluded-databases editing and
-/// shared credential-profile management ride along. Favorites stay viewer-local (<see cref="ViewerServerStore"/>).
+/// The control-plane server list. Add/Edit/Delete/Enable-Disable write <c>config.config_monitored_servers</c> through
+/// <see cref="ViewerDataService"/>, so the service starts or stops collection on its next reload. Favorites stay
+/// viewer-local (<see cref="ViewerServerStore"/>).
 /// </summary>
 public partial class ManageServersWindow : Window
 {
@@ -356,11 +354,8 @@ public partial class ManageServersWindow : Window
 }
 
 /// <summary>
-/// One Manage-Servers grid row — a display projection of a <see cref="MonitoredServerRow"/> from the store.
-/// The bound property names match the grid's columns (<c>DisplayNameWithIntent</c> / <c>ServerNameDisplay</c>
-/// / <c>AuthenticationDisplay</c> / <c>StatusDisplay</c> / <c>MonthlyCostUsd</c> / <c>CreatedDisplay</c>), so the
-/// XAML is unchanged from the former <c>ViewerServerEntry</c> binding; the underlying <see cref="Row"/> drives
-/// the Edit / Delete / Enable / Excluded-Databases actions.
+/// One grid row projecting a <see cref="MonitoredServerRow"/>. The property names match the grid's columns, and
+/// <see cref="Row"/> drives the Edit/Delete/Enable/Excluded-Databases actions.
 /// </summary>
 public sealed class ManagedServerListItem
 {
@@ -411,13 +406,10 @@ public sealed class ManagedServerListItem
     /// binding.</summary>
     public bool HistoryAgedOut { get; set; }
 
-    /// <summary>The "Last Collected" cell: the newest collection time rendered in the viewer's timestamp-display
-    /// mode (Server/Local/UTC via <see cref="ViewerTimeHelper.FormatForDisplay(DateTime, TimeZoneInfo, string)"/>
-    /// on this row's own <see cref="Clock"/>, which adds the UTC offset to a time in the repeated autumn hour, #4766),
-    /// "None retained" when retention
-    /// has dropped all of it, or "Never" when the service has not collected this server yet. Labeled "Last
-    /// Collected" — the SERVICE connects and collects, the viewer never does — so this reflects service
-    /// activity, not a viewer connection.</summary>
+    /// <summary>The "Last Collected" cell in the viewer's timestamp-display mode, formatted on this row's own
+    /// <see cref="Clock"/> (adds the UTC offset in the repeated autumn hour, #4766). "None retained" when retention
+    /// dropped all of it, "Never" when the service has not collected this server. It reflects service activity, not a
+    /// viewer connection.</summary>
     public string LastCollectedDisplay =>
         LastCollectedUtc is { } utc
             ? ViewerTimeHelper.FormatForDisplay(

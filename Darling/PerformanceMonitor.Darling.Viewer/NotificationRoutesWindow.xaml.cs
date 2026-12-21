@@ -18,12 +18,9 @@ using PerformanceMonitor.Ui;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// The viewer's notification-routes manager (#3598) — <see cref="MuteRulesWindow"/>'s shape over
-/// <c>config.config_notification_routes</c>: Add/Edit/Toggle/Delete, each write awaited and the list reloaded
-/// from the store so the grid always shows what was persisted. Opened from the Settings window's
-/// Notifications section, beside the parent channel fields the routes layer over. The store is the
-/// coordination point: the V131 trigger bumps <c>config_version</c> on every write here and the running
-/// service re-reads the routes on its next sweep.
+/// The notification-routes manager (#3598), <see cref="MuteRulesWindow"/>'s shape over
+/// <c>config.config_notification_routes</c>. Each write is awaited and the list reloads from the store. The V131 trigger
+/// bumps <c>config_version</c> on every write and the service re-reads the routes on its next sweep.
 /// </summary>
 public partial class NotificationRoutesWindow : Window
 {
