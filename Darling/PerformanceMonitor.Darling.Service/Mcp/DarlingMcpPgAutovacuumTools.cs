@@ -327,7 +327,7 @@ public sealed class DarlingMcpPgAutovacuumTools
     }
 
     /// <summary>Tables the advice names at most, worst first. One more is read, so a 51st behind table is reported as <c>tables_truncated</c>.</summary>
-    internal const int RecommendationTableCap = 50;
+    internal const int RecommendationTableCap = DarlingPgVacuumAdvice.TableCap;
 
     /// <summary>
     /// #12362: a failure while the advice is built (a store read that throws) costs the <c>recommendations</c> section and not the page: the
@@ -353,88 +353,29 @@ public sealed class DarlingMcpPgAutovacuumTools
     }
 
     /// <summary>
-    /// #12362 part A: the <c>recommendations</c> section. <see cref="PgVacuumRecommendations"/> turns the stored table samples, wraparound ages, worker
-    /// saturation and worker progress samples into advice, each item with the statement to run and the numbers it used. Advice only: nothing here runs.
-    /// A source the store cannot read (a store without the worker table, no config snapshot) leaves its items out and the <c>basis</c> says which.
+    /// #12362 part A: the <c>recommendations</c> section. <see cref="DarlingPgVacuumAdvice"/> (shared with the Viewer, #12362 part C) reads the stored table
+    /// samples, wraparound ages, worker saturation and worker progress samples and <see cref="PgVacuumRecommendations"/> turns them into advice, each item
+    /// with the statement to run and the numbers it used. Advice only: nothing here runs.
     /// </summary>
     internal static async Task<object> BuildRecommendationsAsync(
         NpgsqlDataSource postgres, int serverId, DateTime start, DateTime end, ILogger? logger, CancellationToken cancellationToken)
     {
-        var behind = await DarlingPgVacuumAdviceReader.ReadTablesAsync(
-            postgres, serverId, start, end, PgVacuumRecommendations.MinBehindSamples, PgVacuumRecommendations.MinLiveTuples, RecommendationTableCap + 1, cancellationToken);
-        var tablesTruncated = behind.Count > RecommendationTableCap;
-        var tables = behind
-            .Take(RecommendationTableCap)
-            .Select(r => new PgVacuumRecommendations.TableBasis(
-                r.DatabaseName, r.SchemaName, r.TableName, r.LiveTuples, r.DeadTuples, r.VacuumThreshold,
-                r.InsertsSinceVacuum, r.InsertVacuumThreshold, r.Samples, r.BehindSamples, r.AutovacuumDisabled))
-            .ToList();
-
-        var wraparound = new List<PgVacuumRecommendations.WraparoundBasis>();
-        try
-        {
-            var freeze = (await DarlingPgWraparoundReader.GetPgWraparoundAsync(postgres, serverId, start, end, includeCleared: false, cancellationToken: cancellationToken))
-                .ToDictionary(r => r.DatabaseName, r => r.AutovacuumFreezeMaxAge, StringComparer.Ordinal);
-            foreach (var r in await DarlingPgWraparoundTablesReader.ReadAsync(postgres, serverId, start, end, null, cancellationToken))
+        var section = await DarlingPgVacuumAdvice.ReadAsync(
+            postgres, serverId, start, end,
+            async ct =>
             {
-                if (r.XidAge is { } age && r.DatabaseName is { } db && freeze.TryGetValue(db, out var max))
-                {
-                    wraparound.Add(new PgVacuumRecommendations.WraparoundBasis(
-                        db, r.SchemaName, r.RelationName, r.RelKind, r.OwnerSchema, r.OwnerTable, age, max, r.IsTemp == true));
-                }
-            }
-        }
-        catch (Exception ex) when (ex is not OperationCanceledException)
-        {
-            logger?.LogDebug(ex, "get_pg_autovacuum_health: the wraparound ages could not be read for the recommendations");
-        }
+                var (_, engineKind, awsRdsKind, _) = await DarlingEngineCapability.ReadServerEngineAsync(postgres, serverId, ct);
+                return new DarlingPgVacuumAdvice.EngineFacts(engineKind, awsRdsKind);
+            },
+            (what, ex) => logger?.LogDebug(ex, "get_pg_autovacuum_health: {What}", what),
+            cancellationToken);
+        return RecommendationsShape(section);
+    }
 
-        PgVacuumRecommendations.ServerBasis? server = null;
-        List<PgVacuumRecommendations.IndexPhaseBasis>? indexPhase = null;
-        var rdsSettings = false;
-        try
-        {
-            var window = await DarlingPgAutovacuumWorkersReader.ReadWindowAsync(postgres, serverId, start, end, cancellationToken);
-            var readable = window.Samples - window.UnreadableSamples;
-            if (readable > 0)
-            {
-                long? maxWorkers = null, costLimit = null;
-                foreach (var row in await DarlingPgServerConfigReader.GetCurrentConfigAsync(postgres, serverId, 2000, cancellationToken))
-                {
-                    /* RDS for PostgreSQL has no engine kind of its own (it is "postgres", like a self-hosted server), and its endpoint is not stored. Its
-                       rds.* settings (rds.extensions and the rest) are in the config snapshot, and ALTER SYSTEM is refused there. */
-                    if (row.Name is not null && row.Name.StartsWith("rds.", StringComparison.Ordinal))
-                    {
-                        rdsSettings = true;
-                    }
-
-                    if (row.Setting is null || !long.TryParse(row.Setting, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out var value))
-                    {
-                        continue;
-                    }
-
-                    if (string.Equals(row.Name, "autovacuum_max_workers", StringComparison.Ordinal)) maxWorkers = value;
-                    else if (string.Equals(row.Name, "autovacuum_vacuum_cost_limit", StringComparison.Ordinal)) costLimit = value;
-                }
-
-                server = new PgVacuumRecommendations.ServerBasis(readable, window.SaturatedSamples, maxWorkers, costLimit);
-                indexPhase = (await DarlingPgVacuumAdviceReader.ReadIndexPhaseAsync(postgres, serverId, start, end, cancellationToken))
-                    .Select(r => new PgVacuumRecommendations.IndexPhaseBasis(r.DatabaseName, r.Relation, r.Samples, r.IndexPhaseSamples))
-                    .ToList();
-            }
-        }
-        catch (Exception ex) when (ex is not OperationCanceledException)
-        {
-            logger?.LogDebug(ex, "get_pg_autovacuum_health: the autovacuum worker samples could not be read for the recommendations");
-            server = null;
-            indexPhase = null;
-        }
-
-        var (_, engineKind, awsRdsKind, _) = await DarlingEngineCapability.ReadServerEngineAsync(postgres, serverId, cancellationToken);
-        var managed = rdsSettings || MonitoredEngineKind.IsAurora(engineKind) || MonitoredEngineKind.IsAzurePostgres(engineKind) || awsRdsKind != AwsRdsKind.None;
-
-        var result = PgVacuumRecommendations.Build(
-            tables, wraparound, server, indexPhase, managed, (schema, table) => PgIdentifier.Quote(string.IsNullOrEmpty(schema) ? "public" : schema) + "." + PgIdentifier.Quote(table));
+    /// <summary>The <c>recommendations</c> section as the tool and the web page read it.</summary>
+    internal static object RecommendationsShape(DarlingPgVacuumAdvice.Section section)
+    {
+        var result = section.Result;
         return new
         {
             basis = result.Basis,
@@ -442,7 +383,7 @@ public sealed class DarlingMcpPgAutovacuumTools
             large_table_note = result.LargeTableNote,
             advice_only = "Nothing here is run by the product. Each sql is for a DBA to review and apply.",
             count = result.Items.Count,
-            tables_truncated = tablesTruncated,
+            tables_truncated = section.TablesTruncated,
             items = result.Items.Select(i => new
             {
                 kind = i.Kind,

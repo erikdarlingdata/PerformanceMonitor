@@ -1494,6 +1494,7 @@ public partial class ViewerServerTab
                 planCaptureTask.Result.Where(r => r.IsEngineLimit).Select(r => r.Facet).ToHashSet(StringComparer.Ordinal)));
 
         await LoadPgAutovacuumWorkersAsync(startUtc, endUtc, timer);
+        await LoadPgVacuumAdviceAsync(startUtc, endUtc, timer);
     }
 
     /// <summary>
@@ -1530,6 +1531,26 @@ public partial class ViewerServerTab
                 : rows.Count == 0
                     ? new PanelNoteText((autovacuumOff ? "autovacuum is off on this server and no worker was running" : "No autovacuum worker was running") + " in the newest sample. " + windowLine + ".", null)
                     : new PanelNoteText($"{CountText.Plural(rows.Count, "worker")} running in the newest sample, longest first. A run is one worker in one transaction on one table. " + windowLine + ".", null));
+    }
+
+    /// <summary>
+    /// The vacuum recommendations of the window (#12362 part C): the same items, wording and caveats <c>get_pg_autovacuum_health</c> serves. Advice only,
+    /// so the SQL is text in the grid and nothing here runs it. A read that fails costs this panel and says so; the panels above it are already drawn.
+    /// </summary>
+    private async Task LoadPgVacuumAdviceAsync(DateTime startUtc, DateTime endUtc, ViewerLoadTimer? timer = null)
+    {
+        try
+        {
+            var section = await Timed(timer, "PostgreSQL vacuum advice read", _dataService.GetPgVacuumAdviceAsync(_server.ServerId, startUtc, endUtc));
+            var rows = PgDisplay.VacuumAdvice(section);
+            ClientStep(timer, "PostgreSQL vacuum advice grid build", () => PgVacuumAdviceGrid.ItemsSource = rows);
+            ShowNote(PgVacuumAdviceNote, new PanelNoteText(PgDisplay.VacuumAdviceNote(section), null));
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            PgVacuumAdviceGrid.ItemsSource = null;
+            ShowNote(PgVacuumAdviceNote, new PanelNoteText("The vacuum advice could not be read from the store, so no recommendations are given. The panels above are unaffected. " + ex.Message, null));
+        }
     }
 
     /// <summary>The plain name of a plan-capture readiness facet, for the one-line note. A facet this build does not know keeps its own name.</summary>
