@@ -9,6 +9,7 @@
 using System;
 using System.ComponentModel;
 using System.Diagnostics;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Text;
@@ -53,9 +54,9 @@ public sealed class WebDatabaseBlankRuleTests
     {
         // #12525: the harness reads its texts from a file. A node child that waits on a stdin pipe the test is still filling can exit 0xC0000374 (heap corruption).
         var input = Path.Combine(Path.GetTempPath(), "blank-rule-" + Guid.NewGuid().ToString("N") + ".json");
-        File.WriteAllText(input, JsonSerializer.Serialize(list.Select(t => t.Select(c => (int)c).ToArray()).ToArray()));
         try
         {
+            File.WriteAllText(input, JsonSerializer.Serialize(list.Select(t => t.Select(c => (int)c).ToArray()).ToArray()));
             return RunNodeOn(input);
         }
         finally
@@ -97,10 +98,11 @@ public sealed class WebDatabaseBlankRuleTests
             if (!proc.WaitForExit(60000))
             {
                 proc.Kill(entireProcessTree: true);
-                Assert.Fail("the blank-rule harness did not finish in 60 s");
+                proc.WaitForExit();
+                Assert.Fail("the blank-rule harness did not finish in 60 s: " + error.Result);
             }
 
-            Assert.True(proc.ExitCode == 0, "the blank-rule harness failed with exit code " + proc.ExitCode + ": " + error.Result);
+            Assert.True(proc.ExitCode == 0, "the blank-rule harness failed with exit code 0x" + proc.ExitCode.ToString("X8", CultureInfo.InvariantCulture) + ": " + error.Result);
             using var doc = JsonDocument.Parse(output.Result.Trim());
             return doc.RootElement.Clone();
         }
