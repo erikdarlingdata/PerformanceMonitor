@@ -56,7 +56,7 @@ namespace PerformanceMonitor.Collectors;
 /// review M1, M2). This closes the old 8-candidate cap's hole (a trailing partial with 8 or more embedded
 /// newlines made every trial an inverted-parity one) at the cost of exactly two scoring passes. Scoring cannot
 /// see an edge it was never told, so a single statement bigger than the tail can still straddle the read's start
-/// and let inverted parity out-score the true one (#4053 review Q2) — naming that residual risk is why
+/// or end and let inverted parity out-score the true one (#4053 review Q2) — naming that residual risk is why
 /// <see cref="CsvBodyEdges"/> exists: a caller that knows an edge should state it rather than lean on scoring.
 /// The partial is not emitted. Every complete record is still shape-checked: 24 or 26 fields, a <c>log_time</c>
 /// that parses, a numeric <c>process_id</c>, and a <c>session_id</c> shaped <c>hex.hex</c>.</para>
@@ -199,7 +199,7 @@ public static class PgServerLogCsvParser
                inverted-parity trial, so the true parity was never even tried.
 
                Residual risk (#4053 review Q2): a single statement bigger than the read's own tail can
-               straddle the read's start, and an inverted-parity hypothesis can then out-score the true one
+               straddle the read's start or end, and an inverted-parity hypothesis can then out-score the true one
                by sheer bulk. Scoring cannot fix that without knowing an edge — which is exactly why a
                caller that knows one should state it via <see cref="CsvBodyEdges"/> instead of leaving this
                parser to guess. */
@@ -404,7 +404,7 @@ public static class PgServerLogCsvParser
     }
 
     /// <summary>The length of text the records bounded by <paramref name="marks"/> that parse cover (#12344), each
-    /// counted from its start mark through its end mark, so the sum never exceeds the body's length.</summary>
+    /// counted as its text and its closing newline, so the sum never exceeds the body's length.</summary>
     private static int CoveredByParseableRecords(string body, List<int> marks)
     {
         var covered = 0;
