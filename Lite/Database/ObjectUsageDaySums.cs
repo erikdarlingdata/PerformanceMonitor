@@ -264,12 +264,15 @@ AND   r.collection_time >= $2 - INTERVAL '1 day'";
     /// <summary>The watermark each store's builder saw per server when it last found nothing left to build in the old days.</summary>
     private static readonly ConditionalWeakTable<DuckDbInitializer, ConcurrentDictionary<int, Watermark>> s_marks = new();
 
+    /* The old days by the day key the due scan uses (#12459): a late row of an old day, collected inside the recent days, moves the
+       watermark, so the next pass rebuilds that day. A collection_time bound would not count it. */
     private const string WatermarkSql = @"
 SELECT count(*), max(collection_id)
 FROM v_query_store_stats
 WHERE server_id = $1
-AND   collection_time >= $2 - INTERVAL '1 day'
-AND   collection_time < $3";
+AND   COALESCE(interval_start_time_utc, collection_time) >= $2
+AND   COALESCE(interval_start_time_utc, collection_time) < $3
+AND   collection_time >= $2 - INTERVAL '1 day'";
 
     private static Watermark ReadWatermark(DuckDBConnection connection, int serverId, DateTime floor, DateTime recentFrom)
     {

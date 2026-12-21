@@ -577,4 +577,163 @@ public sealed class ObjectUsageDaySumsTests : IDisposable
             Assert.Equal(0L, TextRowsOf(c, "select 1 from dbo.TooOld"));
         }
     }
+
+    private static (DateTime Day, DateTime MinCt, DateTime MaxCt, bool Summed) PlanDay(DateTime day, bool summed) =>
+        (day, day.AddHours(1), day.AddHours(2), summed);
+
+    [Fact]
+    public void AWindowWithMoreRawDaysThanTheLimit_ReadsEveryRow_AndOneAtTheLimitStillUsesSums()
+    {
+        var start = new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Unspecified);
+        List<(DateTime Day, DateTime MinCt, DateTime MaxCt, bool Summed)> Days(int rawDays)
+        {
+            var days = new List<(DateTime Day, DateTime MinCt, DateTime MaxCt, bool Summed)> { PlanDay(start, summed: true) };
+            for (var i = 1; i <= rawDays; i++)
+            {
+                days.Add(PlanDay(start.AddDays(i * 2), summed: false));
+            }
+
+            return days;
+        }
+
+        Assert.True(ObjectUsageDaySums.BuildPlan(Days(ObjectUsageDaySums.MaxResidualDays)).UsesSums);
+        Assert.Same(ObjectUsageDayPlan.None, ObjectUsageDaySums.BuildPlan(Days(ObjectUsageDaySums.MaxResidualDays + 1)));
+    }
+
+    /// <summary>The rows the day key (interval start, else collection time) puts on <paramref name="day"/>, and what the catalog stored for it.</summary>
+    private (long Rows, long Cataloged) DayRowsAndCatalog(DateTime day)
+    {
+        using (_store!.AcquireReadLock())
+        using (var c = _store.CreateConnection())
+        {
+            c.Open();
+            return (
+                CountOf(c, "SELECT count(*) FROM v_query_store_stats WHERE server_id = $1 AND CAST(COALESCE(interval_start_time_utc, collection_time) AS DATE) = CAST($2 AS DATE)", ServerId, day),
+                CountOf(c, "SELECT COALESCE(max(row_count), -1) FROM object_usage_day_catalog WHERE server_id = $1 AND day = CAST($2 AS DATE)", ServerId, day));
+        }
+    }
+
+    [Fact]
+    public async Task AnOldDayThatChangedAfterPassOne_IsRebuiltByPassTwo_AndItsCatalogRowEqualsTheNewRows()
+    {
+        var service = await OpenAsync();
+        var oldDay = _today.AddDays(-6);
+        var start = _today.AddDays(-8).AddHours(12);
+        Assert.Contains(DateOnly.FromDateTime(oldDay), (await service.PlanObjectUsageDaysAsync(ServerId, start)).SummedDays);
+
+        /* A new interval of day -6, collected on day -6: the day is older than the recent days and its rows changed. */
+        using (_store!.AcquireReadLock())
+        using (var c = _store.CreateConnection())
+        {
+            c.Open();
+            var at = oldDay.AddHours(20);
+            Snapshot(c, at, at, "Sales", 61, 661, 12, "Adhoc", "select 1 from dbo.Changed", viaDimension: false);
+        }
+
+        Assert.DoesNotContain(DateOnly.FromDateTime(oldDay), (await service.PlanObjectUsageDaysAsync(ServerId, start)).SummedDays);
+
+        var built = await ObjectUsageDaySums.BuildAsync(_store, logger: null, maxDays: 100, nowUtc: _today.AddHours(12), cancellationToken: TestContext.Current.CancellationToken);
+
+        Assert.Equal(1, built);
+        var (rows, cataloged) = DayRowsAndCatalog(oldDay);
+        Assert.Equal(rows, cataloged);
+        foreach (var database in new[] { "Sales", "Other" })
+        {
+            var plan = await AssertSameReplyAsync(service, database, start);
+            Assert.Contains(DateOnly.FromDateTime(oldDay), plan.SummedDays);
+        }
+    }
+
+    [Fact]
+    public async Task ALateRowOfAnOldDay_CollectedInTheRecentDays_GetsThatDayRebuiltByTheNextPass()
+    {
+        var service = await OpenAsync();
+        var oldDay = _today.AddDays(-6);
+        var start = _today.AddDays(-8).AddHours(12);
+        Assert.Contains(DateOnly.FromDateTime(oldDay), (await service.PlanObjectUsageDaysAsync(ServerId, start)).SummedDays);
+
+        /* The interval starts on day -6 and the snapshot is collected on day -1, inside the recent days the builder re-fingerprints every pass. */
+        using (_store!.AcquireReadLock())
+        using (var c = _store.CreateConnection())
+        {
+            c.Open();
+            Snapshot(c, _today.AddDays(-1).AddHours(4), oldDay.AddHours(20), "Sales", 62, 662, 12, "Adhoc", "select 1 from dbo.Late", viaDimension: false);
+        }
+
+        Assert.DoesNotContain(DateOnly.FromDateTime(oldDay), (await service.PlanObjectUsageDaysAsync(ServerId, start)).SummedDays);
+
+        var built = await ObjectUsageDaySums.BuildAsync(_store, logger: null, maxDays: 100, nowUtc: _today.AddHours(12), cancellationToken: TestContext.Current.CancellationToken);
+
+        Assert.Equal(1, built);
+        var (rows, cataloged) = DayRowsAndCatalog(oldDay);
+        Assert.Equal(rows, cataloged);
+        foreach (var database in new[] { "Sales", "Other" })
+        {
+            var plan = await AssertSameReplyAsync(service, database, start);
+            Assert.Contains(DateOnly.FromDateTime(oldDay), plan.SummedDays);
+        }
+    }
+
+    [Fact]
+    public async Task AStandaloneReadWithNoPlan_ReadsTheRows_EvenWhenAnEqualFingerprintDayHoldsDifferentSums()
+    {
+        var service = await OpenAsync();
+        var start = _today.AddDays(-6).AddHours(12);
+        var scanned = await service.GetObjectExecutionsAsync(ServerId, "Sales", start, null, ObjectUsageDayPlan.None);
+
+        /* Sums that disagree with their rows under a catalog row that still matches: the read that takes the day's sums shows it. */
+        using (_store!.AcquireReadLock())
+        using (var c = _store.CreateConnection())
+        {
+            c.Open();
+            Run(c, "UPDATE object_usage_day_modules SET executions = executions + 1000 WHERE server_id = $1 AND day = CAST($2 AS DATE)", ServerId, _today.AddDays(-3));
+        }
+
+        var plan = await service.PlanObjectUsageDaysAsync(ServerId, start);
+        Assert.Contains(DateOnly.FromDateTime(_today.AddDays(-3)), plan.SummedDays);
+        Assert.NotEqual(Canon(scanned), Canon(await service.GetObjectExecutionsAsync(ServerId, "Sales", start, null, plan)));
+
+        var standaloneExecutions = await service.GetObjectExecutionsAsync(ServerId, "Sales", start);
+        Assert.Equal(Canon(scanned), Canon(standaloneExecutions));
+
+        var scannedReferences = await service.GetObjectReferencesAsync(ServerId, "Sales", start, scanned, null, null, ObjectUsageDayPlan.None);
+        var standaloneReferences = await service.GetObjectReferencesAsync(ServerId, "Sales", start, scanned);
+        Assert.Equal(Canon(scannedReferences), Canon(standaloneReferences));
+    }
+
+    [Fact]
+    public async Task AStoreStampedV94_UpgradesToV95WithAllFiveSumsTables()
+    {
+        Directory.CreateDirectory(_root);
+        var path = Path.Combine(_root, "v94.duckdb");
+        using (var first = new DuckDbInitializer(path))
+        {
+            await first.InitializeAsync();
+        }
+
+        /* The shape of a v94 store: no sums tables. */
+        using (var connection = new DuckDBConnection($"Data Source={path}"))
+        {
+            connection.Open();
+            foreach (var table in ObjectUsageDaySums.AllTables)
+            {
+                Run(connection, $"DROP TABLE {table}");
+            }
+
+            Run(connection, "DELETE FROM schema_version");
+            Run(connection, "INSERT INTO schema_version (version) VALUES (94)");
+        }
+
+        using (var upgraded = new DuckDbInitializer(path))
+        {
+            await upgraded.InitializeAsync();
+        }
+
+        using (var connection = new DuckDBConnection($"Data Source={path}"))
+        {
+            connection.Open();
+            Assert.Equal((long)DuckDbInitializer.CurrentSchemaVersion, CountOf(connection, "SELECT MAX(version) FROM schema_version"));
+            Assert.Equal((long)ObjectUsageDaySums.AllTables.Length, CountOf(connection, ObjectUsageDaySums.TablesPresentSql));
+        }
+    }
 }
