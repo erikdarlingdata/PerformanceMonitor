@@ -13,12 +13,8 @@ using PerformanceMonitor.Analysis;
 namespace PerformanceMonitor.Darling.Analysis;
 
 /// <summary>
-/// The anomaly-detection seam the analysis service composes per engine (#3542). <see cref="IFactCollector"/>
-/// already existed as the collector's seam; the detector and the drill-down had none, because until a
-/// PostgreSQL-target family existed there was exactly one of each. Minimal by intent — one method, the
-/// signature <see cref="PgAnomalyDetector.DetectAnomaliesAsync"/> already had — so introducing it is a
-/// signature-only change on the SQL Server implementation and the shared baseline MODEL
-/// (<c>SharedBaselineModelPinTests</c>) is untouched.
+/// The anomaly-detection seam the analysis service composes per engine (#3542). One method, the signature
+/// <see cref="PgAnomalyDetector.DetectAnomaliesAsync"/> had, so the shared baseline MODEL (<c>SharedBaselineModelPinTests</c>) is untouched.
 /// </summary>
 public interface IAnomalyDetector
 {
