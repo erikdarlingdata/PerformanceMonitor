@@ -210,7 +210,7 @@ JOIN wanted AS w
         ArgumentNullException.ThrowIfNull(executions);
         using var own = open is null ? await OpenConnectionAsync() : null;
         var connection = open ?? own!;
-        /* #12459: no plan reads the rows. Only ReadObjectUsageStatementsAsync plans and reads in one transaction, so a build between a plan and a read cannot drop a day. */
+        /* #12459: no plan reads the rows. Only ReadObjectUsageStatementsAsync plans, and it plans again after its reads (#12566), so a build between a plan and a read cannot drop a day. */
         dayPlan ??= ObjectUsageDayPlan.None;
 
         var aggregator = new ObjectReferenceAggregator(cache: scanCache ?? ObjectUsageScanCache);

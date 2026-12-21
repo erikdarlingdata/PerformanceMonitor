@@ -9,6 +9,8 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.Linq;
+using System.Threading;
 using System.Threading.Tasks;
 using DuckDB.NET.Data;
 using PerformanceMonitor.Analysis.ObjectReferences;
@@ -94,12 +96,63 @@ public partial class LocalDataService
         return ObjectUsageDaySums.BuildPlan(days);
     }
 
-    /// <summary>The executions and references reads of one window and their plan, on one connection in one transaction (#12402), so a build of a
-    /// day between them cannot change what the reads take from the sums. <paramref name="afterPlan"/> is a test seam that runs between the plan
-    /// and the reads.</summary>
+    /// <summary>How many times the split read runs before the single-transaction read takes over (#12566).</summary>
+    private const int SplitReadTries = 2;
+
+    /// <summary>True when both plans take the same days from the sums and read the same raw ranges (#12566).</summary>
+    internal static bool SamePlan(ObjectUsageDayPlan first, ObjectUsageDayPlan second)
+        => first.SummedDays.SequenceEqual(second.SummedDays) && first.RawRanges.SequenceEqual(second.RawRanges);
+
+    /// <summary>
+    /// The executions and references reads of one window and their plan (#12402), each in its own read-lock hold so a writer gets in
+    /// between them (#12566). A plan or archive view change across the reads reruns the split read once, then runs the one-transaction read.
+    /// <paramref name="afterPlan"/> and <paramref name="betweenReads"/> are test seams that run after the plan and between the reads.
+    /// </summary>
     internal async Task<(ObjectExecutionWindow Executions, ObjectReferenceWindow References)> ReadObjectUsageStatementsAsync(
         int serverId, string databaseName, DateTime windowStartUtc, ReadPhaseSplit? phases = null, QueryTextScanCache? scanCache = null,
-        Func<Task>? afterPlan = null)
+        Func<Task>? afterPlan = null, Func<Task>? betweenReads = null)
+    {
+        var token = ReadScope.Effective(CancellationToken.None);
+        for (var attempt = 0; attempt < SplitReadTries; attempt++)
+        {
+            var generation = _duckDb.ArchiveViewGeneration;
+            var plan = await PlanObjectUsageDaysTimedAsync(serverId, windowStartUtc, phases);
+            if (afterPlan is not null)
+            {
+                await afterPlan();
+            }
+
+            await _duckDb.YieldToPollingWriterAsync(token);
+            var executions = await GetObjectExecutionsAsync(serverId, databaseName, windowStartUtc, phases, plan);
+            await _duckDb.YieldToPollingWriterAsync(token);
+            if (betweenReads is not null)
+            {
+                await betweenReads();
+            }
+
+            var references = await GetObjectReferencesAsync(serverId, databaseName, windowStartUtc, executions, phases, scanCache, plan);
+            await _duckDb.YieldToPollingWriterAsync(token);
+
+            /* The plan is read again under its own short hold: the reads took the days the first plan named, so an equal plan means no day moved. */
+            var again = await PlanObjectUsageDaysTimedAsync(serverId, windowStartUtc, phases);
+            if (SamePlan(plan, again) && generation == _duckDb.ArchiveViewGeneration)
+            {
+                return (executions, references);
+            }
+        }
+
+        return await ReadObjectUsageStatementsInOneTransactionAsync(serverId, databaseName, windowStartUtc, phases, scanCache, afterPlan);
+    }
+
+    private Task<ObjectUsageDayPlan> PlanObjectUsageDaysTimedAsync(int serverId, DateTime windowStartUtc, ReadPhaseSplit? phases)
+        => phases is null
+            ? PlanObjectUsageDaysAsync(serverId, windowStartUtc)
+            : phases.TimeAsync("day sums plan", () => PlanObjectUsageDaysAsync(serverId, windowStartUtc));
+
+    /// <summary>The plan, executions and references reads on one connection in one transaction (#12402), so a build of a day between
+    /// them cannot change what the reads take from the sums. It holds the read lock for all three reads.</summary>
+    private async Task<(ObjectExecutionWindow Executions, ObjectReferenceWindow References)> ReadObjectUsageStatementsInOneTransactionAsync(
+        int serverId, string databaseName, DateTime windowStartUtc, ReadPhaseSplit? phases, QueryTextScanCache? scanCache, Func<Task>? afterPlan)
     {
         using var connection = await OpenConnectionAsync();
         using (var begin = connection.CreateCommand())

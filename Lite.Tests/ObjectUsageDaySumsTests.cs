@@ -672,6 +672,125 @@ public sealed class ObjectUsageDaySumsTests : IDisposable
         }
     }
 
+    /// <summary>What a build that catalogs a day unusable does: the day's sums go, and its catalog row says it is not usable.</summary>
+    private void MakeDayUnusable(DateTime day)
+    {
+        using (_store!.AcquireReadLock())
+        using (var c = _store.CreateConnection())
+        {
+            c.Open();
+            foreach (var table in new[] { "object_usage_day_statements", "object_usage_day_modules", "object_usage_day_texts" })
+            {
+                Run(c, $"DELETE FROM {table} WHERE server_id = $1 AND day = CAST($2 AS DATE)", ServerId, day);
+            }
+
+            Run(c, "UPDATE object_usage_day_catalog SET usable = false WHERE server_id = $1 AND day = CAST($2 AS DATE)", ServerId, day);
+        }
+    }
+
+    /// <summary>Takes the store's write lock on another thread, which a read lock held across the caller refuses until the wait ends.</summary>
+    private Task TakeTheWriteLockAsync(Action onTaken)
+        => Task.Run(() =>
+        {
+            using (_store!.AcquireWriteLock(TimeSpan.FromSeconds(5)))
+            {
+                onTaken();
+            }
+        });
+
+    private async Task<(string Executions, string References)> ScannedReplyAsync(LocalDataService service, string database, DateTime start)
+    {
+        var executions = await service.GetObjectExecutionsAsync(ServerId, database, start, null, ObjectUsageDayPlan.None);
+        var references = await service.GetObjectReferencesAsync(ServerId, database, start, executions, null, null, ObjectUsageDayPlan.None);
+        return (Canon(executions), Canon(references));
+    }
+
+    [Fact]
+    public async Task BetweenThePlanAndTheReads_NoReadLockIsHeld_SoAWriterGetsIn()
+    {
+        var service = await OpenAsync();
+        var taken = false;
+
+        await service.ReadObjectUsageStatementsAsync(ServerId, "Sales", _today.AddDays(-6).AddHours(12), afterPlan: () => TakeTheWriteLockAsync(() => taken = true));
+
+        Assert.True(taken);
+    }
+
+    [Fact]
+    public async Task BetweenTheExecutionsAndReferencesReads_NoReadLockIsHeld_SoAWriterGetsIn()
+    {
+        var service = await OpenAsync();
+        var taken = false;
+
+        await service.ReadObjectUsageStatementsAsync(ServerId, "Sales", _today.AddDays(-6).AddHours(12), betweenReads: () => TakeTheWriteLockAsync(() => taken = true));
+
+        Assert.True(taken);
+    }
+
+    [Fact]
+    public async Task ASumsChangeBetweenThePlanAndTheReads_RunsTheSplitReadAgain_AndTheReplyIsTheScans()
+    {
+        var service = await OpenAsync();
+        var start = _today.AddDays(-6).AddHours(12);
+        var scanned = await ScannedReplyAsync(service, "Sales", start);
+        var fired = 0;
+
+        var (executions, references) = await service.ReadObjectUsageStatementsAsync(ServerId, "Sales", start, afterPlan: () =>
+        {
+            fired++;
+            MakeDayUnusable(_today.AddDays(-3));
+            return Task.CompletedTask;
+        });
+
+        Assert.Equal(2, fired);
+        Assert.Equal(scanned.Executions, Canon(executions));
+        Assert.Equal(scanned.References, Canon(references));
+    }
+
+    [Fact]
+    public async Task AnArchiveViewChangeBetweenThePlanAndTheReads_RunsTheSplitReadAgain_AndTheReplyIsTheScans()
+    {
+        var service = await OpenAsync();
+        var start = _today.AddDays(-6).AddHours(12);
+        var scanned = await ScannedReplyAsync(service, "Sales", start);
+        var fired = 0;
+
+        var (executions, references) = await service.ReadObjectUsageStatementsAsync(ServerId, "Sales", start, afterPlan: () =>
+        {
+            if (fired++ == 0)
+            {
+                _store!.BumpArchiveViewGeneration();
+            }
+
+            return Task.CompletedTask;
+        });
+
+        Assert.Equal(2, fired);
+        Assert.Equal(scanned.Executions, Canon(executions));
+        Assert.Equal(scanned.References, Canon(references));
+    }
+
+    [Fact]
+    public async Task APlanThatKeepsChanging_EndsOnTheOneTransactionRead_AndTheReplyIsTheScans()
+    {
+        var service = await OpenAsync();
+        var start = _today.AddDays(-6).AddHours(12);
+        var scanned = await ScannedReplyAsync(service, "Sales", start);
+        var pruned = new[] { -3, -2, -1 };
+        var fired = 0;
+
+        var (executions, references) = await service.ReadObjectUsageStatementsAsync(ServerId, "Sales", start, afterPlan: () =>
+        {
+            /* Every try's plan is changed by the time its reads end: two split tries, then the one-transaction read. */
+            MakeDayUnusable(_today.AddDays(pruned[fired++]));
+            return Task.CompletedTask;
+        });
+
+        Assert.Equal(3, fired);
+        Assert.Equal(scanned.Executions, Canon(executions));
+        Assert.Equal(scanned.References, Canon(references));
+    }
+
     private long CatalogRowsOf(DateTime day)
     {
         using (_store!.AcquireReadLock())
