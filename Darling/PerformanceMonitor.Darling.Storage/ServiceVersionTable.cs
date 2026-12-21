@@ -22,14 +22,13 @@ namespace PerformanceMonitor.Darling.Storage;
 public sealed record ServiceVersionRow(string ServiceHost, string ProductVersion, DateTime ProcessStartedUtc, DateTime UpdatedUtc);
 
 /// <summary>
-/// The store's record of which version each service host runs (V174, #5655), its creating script, and the one write and
-/// one read that the service and the viewers share. The Manage Servers window used to show the VIEWER's own version as
-/// every server's "Installed Version"; this table is where the service says what it really is.
+/// The store's record of which version each service host runs (V174, #5655), its creating script, and the one write and one read
+/// the service and the viewers share. The Manage Servers window showed the VIEWER's own version as every server's "Installed
+/// Version"; this table is where the service says what it is.
 ///
-/// <para>A table of its own, keyed by the service host like <c>config.password_key_service</c>, because more than one
-/// service host can write to one store. It is deliberately not a column of <c>config.config_service</c>: that row's
-/// <c>trg_service_self_bump</c> trigger bumps <c>config_version</c> on every update, and a write at each service start
-/// would make every service reload its configuration.</para>
+/// <para>A table of its own, keyed by the service host like <c>config.password_key_service</c>, because more than one service host
+/// can write to one store. Not a column of <c>config.config_service</c>: its <c>trg_service_self_bump</c> trigger bumps
+/// <c>config_version</c> on every update, so a write at each service start would make every service reload its configuration.</para>
 /// </summary>
 public static class ServiceVersionTable
 {
@@ -37,10 +36,9 @@ public static class ServiceVersionTable
     public const int RungVersion = 174;
 
     /// <summary>
-    /// The table, as the V174 rung runs it. Idempotent (<c>IF NOT EXISTS</c>), so a re-run changes nothing. No GRANT:
-    /// the <c>config</c> schema's blanket SELECT and default privileges for the desktop viewer's roles cover it, as they
-    /// cover every other plain <c>config</c> table. The rung embeds this text, so once V174 has shipped, editing it
-    /// edits a shipped rung: add a new rung instead.
+    /// The table, as the V174 rung runs it. Idempotent (<c>IF NOT EXISTS</c>). No GRANT: the <c>config</c> schema's blanket SELECT
+    /// and default privileges for the viewer roles cover it. The rung embeds this text, so once V174 has shipped, editing it edits a
+    /// shipped rung: add a new rung instead.
     /// </summary>
     public const string CreateSql = @"
 CREATE TABLE IF NOT EXISTS config.service_version
@@ -89,9 +87,8 @@ ORDER BY service_host;";
     }
 
     /// <summary>
-    /// Every service host's row. A store that lacks the table (a store whose service predates V174) reads as no rows:
-    /// only the undefined-table error (SQLSTATE 42P01) is answered that way, so a permission or connection failure still
-    /// surfaces to the caller.
+    /// Every service host's row. A store without the table (its service predates V174) reads as no rows. Only SQLSTATE 42P01 is
+    /// answered that way, so a permission or connection failure still surfaces.
     /// </summary>
     public static async Task<IReadOnlyList<ServiceVersionRow>> ReadAsync(
         NpgsqlDataSource dataSource, int commandTimeoutSeconds, CancellationToken cancellationToken = default)

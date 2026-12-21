@@ -58,10 +58,9 @@ public enum TrigramIndexStatus
 /// <param name="BuildRunning">Whether a backend this login can see is building an index on the table.</param>
 /// <param name="SampleIndexValid">Null when the sample index on <c>collect.query_stats</c> does not exist, otherwise its <c>pg_index.indisvalid</c>.</param>
 /// <param name="SampleIndexSizeBytes">The sample index's size over the table and its chunks, null when it does not exist.</param>
-/// <param name="SampleBuildRunning">Whether a backend this login can see is building an index on <c>collect.query_stats</c> or one of its chunks.</param>
-/// <param name="KeyExtensionSchema">#8570, the Query Store text index only: the schema <c>btree_gin</c> is installed in (the operator class of its
-/// server key), null when it is not installed.</param>
-/// <param name="ReplacedIndexExists">#8570, the Query Store text index only: whether the index it replaces, on the text alone, still exists.</param>
+/// <param name="SampleBuildRunning">Whether a backend this login can see is building the sample index.</param>
+/// <param name="KeyExtensionSchema">#8570, Query Store text index only: the schema <c>btree_gin</c> is installed in, null when it is not.</param>
+/// <param name="ReplacedIndexExists">#8570, Query Store text index only: whether the index it replaces, on the text alone, still exists.</param>
 public sealed record TrigramCatalogState(
     bool TableExists, bool? IndexValid, long? IndexSizeBytes, string? ExtensionSchema, bool ExtensionAvailable, bool BuildRunning,
     bool? SampleIndexValid = null, long? SampleIndexSizeBytes = null, bool SampleBuildRunning = false,
@@ -91,11 +90,10 @@ public sealed record TrigramIndexHealth(
     bool ReplacedIndexExists = false);
 
 /// <summary>
-/// What this process remembers about the trigram index between passes: whether the option is on, whether a build or a drop is
-/// running, the last failure and its backoff, and whether <c>pg_trgm</c> could not be created. The catalog says what exists;
-/// only this says why it does not. Thread-safe: the worker's background pass writes it and the MCP and web hosts, which run in
-/// the same process, read it. Tests make their own instance; production uses <see cref="Shared"/> for the plan-cache index and
-/// <see cref="QueryStoreTextTrigramIndex.SharedTracker"/> for the Query Store text index.
+/// What this process remembers about the trigram index between passes: whether the option is on, whether a build or a drop is running,
+/// the last failure and its backoff, and whether <c>pg_trgm</c> could not be created. The catalog says what exists, only this says why
+/// it does not. Thread-safe: the worker's pass writes it and the MCP and web hosts in the same process read it. Production uses
+/// <see cref="Shared"/> for the plan-cache index and <see cref="QueryStoreTextTrigramIndex.SharedTracker"/> for the Query Store text index.
 /// </summary>
 public sealed class QueryTextTrigramIndexTracker
 {
@@ -140,11 +138,10 @@ public sealed class QueryTextTrigramIndexTracker
     public int SampleBuildsStarted { get { lock (_gate) { return _sampleBuildsStarted; } } }
 
     /// <summary>
-    /// Sets whether the option is on, as resolved: the store's value when its column holds one, else <c>darling.json</c>'s (#8978). The
-    /// pass calls it at the start of every pass with the value it acts on, and the worker calls it with <paramref name="optionSource"/>
-    /// the moment it loads <c>darling.json</c> (before it migrates the store) and each time it applies the store's config, so the health
-    /// read carries the option from process start and follows a store write before the next pass. Once called, a later
-    /// <see cref="ConfigureFromFile"/> is ignored. Until either is called the tracker is unconfigured and
+    /// Sets whether the option is on, as resolved: the store's value when its column holds one, else <c>darling.json</c>'s (#8978). The pass
+    /// calls it at the start of every pass, and the worker calls it with <paramref name="optionSource"/> when it loads <c>darling.json</c>
+    /// (before it migrates the store) and each time it applies the store's config, so the health read carries the option from process start.
+    /// Once called, a later <see cref="ConfigureFromFile"/> is ignored. Until either is called the tracker is unconfigured and
     /// <see cref="QueryTextTrigramIndex.Classify"/> reports <see cref="TrigramIndexStatus.Unconfigured"/>, never Off or DropPending.
     /// </summary>
     public void Configure(bool enabled, string? optionSource = null)
@@ -159,10 +156,9 @@ public sealed class QueryTextTrigramIndexTracker
     }
 
     /// <summary>
-    /// Sets the option from <c>darling.json</c> alone, for a host that loads the file on its own: the MCP and web hosts call it from
-    /// their own loads, so get_store_metrics reads the real option even when such a host loads before the worker does. Ignored once
-    /// <see cref="Configure"/> has set the value, so a host that loads the file later (the MCP host started by the store's mcp_enabled)
-    /// cannot put back a value the store has overridden.
+    /// Sets the option from <c>darling.json</c> alone, for a host that loads the file on its own (the MCP and web hosts), so
+    /// get_store_metrics reads the real option even when such a host loads before the worker. Ignored once <see cref="Configure"/> has set
+    /// the value, so a later file load cannot put back a value the store has overridden.
     /// </summary>
     public void ConfigureFromFile(bool enabled)
     {
@@ -267,42 +263,35 @@ public sealed class QueryTextTrigramIndexTracker
 }
 
 /// <summary>
-/// The opt-in trigram index on the plan-cache text, <c>collect.query_text_dim.query_text</c> (#7674). Measured on a store the size of the
-/// largest field store: 3.1 GB (52% of the table), a 16.6 minute build, about 0.5 ms added to each written row. So it is off by default,
-/// it is never built by a migration rung (an upgrade must not wait that long), and turning the option off drops it.
+/// The opt-in trigram index on the plan-cache text, <c>collect.query_text_dim.query_text</c> (#7674). On the largest field store it was
+/// 3.1 GB (52% of the table), a 16.6 minute build and about 0.5 ms added to each written row. So it is off by default, never built by a
+/// migration rung (an upgrade must not wait that long), and turning the option off drops it.
 ///
-/// <para><b>The Query Store text has its own index and option.</b> <c>collect.query_store_text</c> is indexed by
-/// <see cref="QueryStoreTextTrigramIndex"/> under its own option, with its own tracker, so either index can be on without the other.</para>
+/// <para>The Query Store text has its own index, option and tracker (<see cref="QueryStoreTextTrigramIndex"/>).</para>
 ///
-/// <para><b>One pass.</b> <see cref="RunPassAsync"/> reads the catalog and does the one thing the option calls for: option off and index
-/// present, drop it (<c>DROP INDEX CONCURRENTLY</c>); option on and index valid, nothing; option on and a build running in another
-/// backend (a build of a service that was killed keeps running until PostgreSQL notices), nothing; option on and an INVALID leftover, drop it;
-/// then create <c>pg_trgm</c> (once per process: a login that cannot is reported as <see cref="TrigramIndexStatus.WaitingOnExtension"/>
-/// with the statement an operator runs, and is not asked again) and build with <c>CREATE INDEX CONCURRENTLY</c>. A failed build drops its
-/// own INVALID leftover at once (a leftover is still maintained by every write) and waits <see cref="Backoff"/> before the next try.</para>
+/// <para><see cref="RunPassAsync"/> reads the catalog and does the one thing the option calls for: option off and index present, drop it
+/// (<c>DROP INDEX CONCURRENTLY</c>). Option on and index valid, or a build running in another backend (a killed service's build keeps
+/// running until PostgreSQL notices), nothing. Option on and an INVALID leftover, drop it. Then create <c>pg_trgm</c> (once per process: a
+/// login that cannot is reported as <see cref="TrigramIndexStatus.WaitingOnExtension"/> with the statement an operator runs) and build
+/// with <c>CREATE INDEX CONCURRENTLY</c>. A failed build drops its own INVALID leftover at once (a leftover is still maintained by every
+/// write) and waits <see cref="Backoff"/>.</para>
 ///
-/// <para><b>Collection never waits.</b> <see cref="RunAsync"/> is a background task the worker starts after migrations and drains at shutdown, the
-/// way the Query Store index ensures are. It uses its own connections and never holds a collector's.</para>
+/// <para>Collection never waits: <see cref="RunAsync"/> is a background task the worker starts after migrations and drains at shutdown. It
+/// uses its own connections and never holds a collector's.</para>
 ///
-/// <para><b>#7849: the sample index rides on the same option, and the search does not wait for it.</b> The trigram index finds the matching
-/// texts; the all-servers search then has to find where those texts ran, which is a read of <c>collect.query_stats</c> by <c>query_text_digest</c>, and
-/// no index a migration ships has that column as a key. The search reads the matched digests first and binds them to the sample read as an array
-/// (at most 1,000 of them; past that it joins the window to the matches, which is the right plan for a pattern most texts contain), so it is served
-/// as soon as the trigram index is valid. The same pass then owns a second index, <see cref="SampleIndexName"/> on <c>collect.query_stats
-/// (query_text_digest, collection_time DESC) WHERE query_text_digest IS NOT NULL</c>, built after the trigram index is valid and dropped with it when
-/// the option is off, which turns the probe's filtered scan of an uncompressed chunk into an index scan. <c>Ready</c> is the trigram index valid; the
-/// health read carries the sample index's own state beside it. Measured on TimescaleDB 2.30.1 (40 servers, 3.0 M rows over four days, 300,000 texts,
-/// the older half of the window compressed the way the product runs it): a pattern matching one text took 0.73 s cold through the join, 0.33 s
-/// through the probe with no sample index, and 0.11 s with it, where the uncompressed chunks cost 0.02 ms each and the compressed chunks' decompression
-/// is what remains; a pattern a third of the texts contain stays at about 2 s through the join, with or without the index. A compressed chunk keeps no
-/// rows in the index, and the probe applies the digest's per-batch min/max metadata there instead, which skips nothing when the batch spans the digest's
-/// whole range, so each compressed chunk is still decompressed once per read.
-/// <c>query_stats</c> is a hypertable on a TimescaleDB store, which refuses <c>CREATE INDEX CONCURRENTLY</c> and <c>DROP INDEX CONCURRENTLY</c>,
-/// so there the build is <c>WITH (timescaledb.transaction_per_chunk)</c>, which takes a ShareLock on one chunk at a time for that chunk's scan
-/// and none on the root (measured on TimescaleDB 2.30.1: an insert into the newest chunk during the build of an older one waited 58 ms, against
-/// 0.7 s behind a plain build of the same index), and the drop is a plain <c>DROP INDEX</c>, which is a catalog change (14 ms on the seeded store).
-/// A build that stops part way leaves the parent INVALID, which the next pass drops and rebuilds, as it does a trigram leftover. On a plain PostgreSQL
-/// store both are <c>CONCURRENTLY</c>, as the trigram index's are.</para>
+/// <para>#7849: the sample index rides on the same option, and the search does not wait for it. The trigram index finds the matching
+/// texts, and the all-servers search then reads <c>collect.query_stats</c> by <c>query_text_digest</c>, which no shipped index has as a
+/// key. The search binds the matched digests (at most 1,000, past that it joins the window to the matches) to the sample read, so it is
+/// served as soon as the trigram index is valid. The same pass owns a second index, <see cref="SampleIndexName"/> on
+/// <c>collect.query_stats (query_text_digest, collection_time DESC) WHERE query_text_digest IS NOT NULL</c>, built after the trigram index
+/// is valid and dropped with it, which turns the probe's filtered scan of an uncompressed chunk into an index scan. <c>Ready</c> is the
+/// trigram index valid, and the health read carries the sample index's own state beside it. On TimescaleDB 2.30.1 (40 servers, 3.0 M rows)
+/// a pattern matching one text took 0.73 s cold through the join, 0.33 s through the probe and 0.11 s with the sample index. A compressed
+/// chunk keeps no rows in the index and is still decompressed once per read.
+/// <c>query_stats</c> is a hypertable on a TimescaleDB store, which refuses <c>CREATE INDEX CONCURRENTLY</c> and
+/// <c>DROP INDEX CONCURRENTLY</c>, so there the build is <c>WITH (timescaledb.transaction_per_chunk)</c> (a ShareLock on one chunk at a
+/// time, none on the root) and the drop is a plain <c>DROP INDEX</c>. A build that stops part way leaves the parent INVALID, which the next
+/// pass drops and rebuilds. On plain PostgreSQL both are <c>CONCURRENTLY</c>.</para>
 /// </summary>
 public static class QueryTextTrigramIndex
 {
@@ -400,19 +389,15 @@ LEFT JOIN (SELECT n.nspname FROM pg_extension AS e JOIN pg_namespace AS n ON n.o
         + QuoteIdentifier(extensionSchema) + ".gin_trgm_ops) WITH (gin_pending_list_limit = " + PendingListLimitKb + ")";
 
     /// <summary>The index's <c>gin_pending_list_limit</c> in kB (64 MB, the option's own unit), against the server default of 4 MB.
-    /// Every row of a collector batch adds its text's trigrams to the index's pending list, and the insert that takes the list past
-    /// the limit flushes the whole list inside its own call. A 4 MB list is reached every few dozen calls and each flush reads
-    /// a share of the index; 64 MB makes the flush rare, and the <see cref="CleanInterval"/> clean empties the list long
-    /// before it can reach that size, so the insert rarely pays for one.</summary>
+    /// Every row of a collector batch adds trigrams to the pending list, and the insert that takes the list past the limit flushes it inside
+    /// its own call. At 64 MB the flush is rare, and the <see cref="CleanInterval"/> clean empties the list long before it reaches that size.</summary>
     internal const int PendingListLimitKb = 65536;
 
-    /// <summary>The time between cleans of the pending list. The list grows with the collector's calls, and the clean must run often enough
-    /// that a store far busier than the largest field store still never fills it between cleans.
-    /// <para>#9460 measured a longer interval and found 2 minutes is the longest safe one. At 60,000 new distinct texts an hour into one table
-    /// (texts of about 1.4 KB with about 460 distinct trigrams, so about 2 pending pages a row) the list peaked at about 4,000 pages between
-    /// cleans every 2 minutes, just under half of the 8,192-page limit, and no insert merged it. Cleaning every 5 or 10 minutes let it reach the
-    /// limit: the inserts then merged it inline, the stall #9303 fixed. A longer interval
-    /// would save WAL only by moving the merge into the collection insert. <see cref="QueryStoreTextTrigramIndex.CleanInterval"/> stays the same.</para></summary>
+    /// <summary>The time between cleans of the pending list. The clean must run often enough that a store far busier than the largest field
+    /// store never fills the list between cleans.
+    /// <para>#9460: 2 minutes is the longest safe interval. At 60,000 new distinct texts an hour the list peaked at about 4,000 pages, under
+    /// half of the 8,192-page limit. Cleaning every 5 or 10 minutes let it reach the limit, so inserts merged it inline (the stall #9303 fixed).
+    /// <see cref="QueryStoreTextTrigramIndex.CleanInterval"/> stays the same.</para></summary>
     public static readonly TimeSpan CleanInterval = TimeSpan.FromMinutes(2);
 
     /// <summary>#9303: the wait before the first clean after a start. Zero: the clean does not wait for the build's <see cref="StartDelay"/>,
@@ -469,8 +454,8 @@ LEFT JOIN (SELECT n.nspname FROM pg_extension AS e JOIN pg_namespace AS n ON n.o
 
     /// <summary>
     /// One pass (see the class summary). Returns true when there is nothing to do: the option is off and no index remains. The loop goes on
-    /// regardless, because the option is read at every pass (#8978) and can be turned on later. Throws only on cancellation or on a failure
-    /// to read the catalog; a failed build, drop or extension create is recorded in <paramref name="tracker"/> and logged.
+    /// regardless, because the option is read at every pass (#8978). Throws only on cancellation or on a failure to read the catalog. A
+    /// failed build, drop or extension create is recorded in <paramref name="tracker"/> and logged.
     /// </summary>
     public static Task<bool> RunPassAsync(
         NpgsqlDataSource postgres, bool enabled, QueryTextTrigramIndexTracker tracker, DateTime utcNow, ILogger logger,
@@ -612,11 +597,11 @@ LEFT JOIN (SELECT n.nspname FROM pg_extension AS e JOIN pg_namespace AS n ON n.o
     }
 
     /// <summary>
-    /// #7849: the sample index on <see cref="SampleTableName"/>, once the trigram index is valid. Valid, nothing (and the tracker's failure record is
-    /// cleared, so the health read says <c>Ready</c>); a build running in another backend, nothing; inside the wait after a failed build, nothing; an
-    /// INVALID leftover (a per-chunk build that stopped part way, or an interrupted <c>CONCURRENTLY</c> build), dropped first; then the build, with the
-    /// form the table calls for (<see cref="CreateSampleIndexSql"/>). A failed build is recorded on the tracker with the same backoff as a failed
-    /// trigram build, and its leftover is dropped at once.
+    /// #7849: the sample index on <see cref="SampleTableName"/>, once the trigram index is valid. Valid: nothing, and the tracker's failure
+    /// record is cleared so the health read says <c>Ready</c>. A build running in another backend, or inside the wait after a failed build:
+    /// nothing. An INVALID leftover (a per-chunk build that stopped part way, or an interrupted <c>CONCURRENTLY</c> build) is dropped first.
+    /// Then the build, in the form the table calls for (<see cref="CreateSampleIndexSql"/>). A failed build is recorded on the tracker with
+    /// the trigram build's backoff and its leftover is dropped at once.
     /// </summary>
     private static async Task EnsureSampleIndexAsync(
         NpgsqlDataSource postgres, NpgsqlConnection connection, TrigramCatalogState state, QueryTextTrigramIndexTracker tracker, DateTime utcNow,
