@@ -49,11 +49,12 @@ import { keepScroll, refreshGridInPlace, replaceNodes } from "../refresh-in-plac
 import { hasLazyPanels, refreshLazyGrid, watchLazyGrid } from "../lazy-panels.js";
 import { keepLonePanelsWide } from "../panel-layout.js";
 import { el, mount, apiGet, apiGetFleet, setChartDataStart, onPageLeave, bandClass, loadingStrip, noticeStrip, setActiveRange, setActiveDatabaseFilter, localTime, localizeIsoText, storeHash, clampTileDetails } from "../util.js";
-import { getDatabaseFilter, hasDatabaseFilter, isRememberedPostgres, isRememberedReason, rememberEngine, rememberReason, rememberedServerId, rememberServerId } from "../viewer-local.js";
+import { getDatabaseFilter, hasDatabaseFilter, isRememberedPostgres, isRememberedReason, rememberEngine, rememberExtraChips, rememberReason, rememberedExtraChips, rememberedServerId, rememberServerId } from "../viewer-local.js";
 import { databaseFilterControl, databaseFilterUnavailable, closeDatabaseFilter } from "./database-filter.js";
 import { setPanelSignal } from "../panels.js";
 import { serverTabsFor, isPostgresTarget, findServerTab, tabNote, tabAlwaysHasNote } from "./server-tabs.js";
 import { metricBands, metricBandsPending } from "./fleet.js";
+import { extraChipCount, heldExtraChips } from "./fleet.js";
 import { timeRangePicker, DEFAULT_REACH_HOURS } from "../time-range-picker.js";
 import { serverCatalog, collectorIntervalFromCatalog, readsReachHours, offerReach } from "../page-range.js";
 import { browserZone, resolveSpec, relativeSpec, fixedSpec, specName, wholeHours, readWindow, reachText, ROLLING_PRESETS, MINIMUM_SPAN_MS } from "../time-range.js";
@@ -358,9 +359,10 @@ export function renderServer(main, server, tabId, opts) {
      no card for yet holds their place until the card lands (fillServerHead), so the grid's offset is the same before and after it. */
   /* #12394: the place held is the height of the band the card will draw, so it takes the engine this browser last saw for the server: a card seen before
      named it PostgreSQL, or left an id for a server that is not (SQL Server). A server it has never seen holds the tallest standard band.
-     The reason line is held only for a server whose last card drew one: only a server that needs attention has a reason, so a Healthy server's band has none. */
+     The reason line is held only for a server whose last card drew one: only a server that needs attention has a reason, so a Healthy server's band has none.
+     #12486: the chips the last card drew beyond the standard tiles are held too, and a SQL Server never seen holds one. */
   const knownEngine = isRememberedPostgres(server) ? "postgres" : rememberedServerId(server) !== null ? "sqlserver" : null;
-  const whySlot = el("div", { class: "server-why" }, lastCard.has(server) ? [] : [metricBandsPending(knownEngine, isRememberedReason(server))]);
+  const whySlot = el("div", { class: "server-why" }, lastCard.has(server) ? [] : [metricBandsPending(knownEngine, isRememberedReason(server), heldExtraChips(knownEngine, rememberedExtraChips(server)))]);
   /* The database filter's button (#5245): placed once the card is known, because the card says which engine this is and which
      id the choice is stored under. */
   const dbSlot = el("span", { class: "db-filter-slot" });
@@ -451,6 +453,7 @@ export function renderServer(main, server, tabId, opts) {
           lastCard.set(exactName, { card, reason, at: Date.now() });
           rememberEngine(exactName, isPostgresTarget(card));
           rememberReason(exactName, !!reason);
+          rememberExtraChips(exactName, extraChipCount(card));
           rememberServerId(exactName, card.server_id);
           const next = storeHash("#/server/" + encodeURIComponent(exactName)) + (tabId ? "/" + encodeURIComponent(tabId) : "");
           if (typeof history !== "undefined" && history.replaceState) history.replaceState(null, "", next);
@@ -486,6 +489,7 @@ export function renderServer(main, server, tabId, opts) {
         lastCard.set(server, { card, reason, at: Date.now() });
         rememberEngine(server, isPostgresTarget(card));
         rememberReason(server, !!reason);
+        rememberExtraChips(server, extraChipCount(card));
         rememberServerId(server, card.server_id);
       }
       fillServerHead(title, dot, badgeSlot, engineSlot, whySlot, card, reason);

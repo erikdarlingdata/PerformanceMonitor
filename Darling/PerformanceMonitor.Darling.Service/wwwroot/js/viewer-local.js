@@ -39,6 +39,9 @@ export const KEY_PG_SERVERS = "darling.local.pgServers.v1";
 /** The servers whose last fleet card drew a reason sentence in the page header (#12394), as hashes of the route's server name (a name is never stored). Only a
  *  server that needs attention has a reason, so the header's placeholder holds that line only for a server in this set. */
 export const KEY_REASON_SERVERS = "darling.local.reasonServers.v1";
+/** How many chips beyond the engine's standard tiles the last fleet card drew for each server this browser has opened (#12486), by hash of the route's
+ *  server name (a name is never stored). The header's placeholder holds that many tiles after the standard band. */
+export const KEY_EXTRA_CHIPS = "darling.local.extraChips.v1";
 /** The server id a fleet card gave each server this browser has opened (#8554), by hash of the route's server name (a name is never stored).
  *  A saved database filter is keyed by that id, so with it the server page can apply the filter before the card arrives. */
 export const KEY_SERVER_IDS = "darling.local.serverIds.v1";
@@ -58,6 +61,9 @@ export const MAX_DB_QUERY_BYTES = 4096;
 const DB_PAIR_OVERHEAD = "&database_name=".length;
 const MAX_PG_SERVERS = 500;
 const MAX_REASON_SERVERS = 500;
+const MAX_EXTRA_CHIPS_SERVERS = 500;
+/** The most extra chips a stored count may name: a card adds a handful at most, so anything above is not a count this code wrote. */
+export const MAX_EXTRA_CHIPS = 16;
 const MAX_SERVER_IDS = 500;
 
 /** The severities with a colour choice, in the order the settings list them, and the palette each falls back to. */
@@ -93,6 +99,7 @@ let viewGroups = new Set(); // collapsed Custom Views sidebar groups (#6214): "m
 let sidebarGroups = new Set(); // collapsed sidebar groups: tag ids, plus the fixed ids "favourites" and "untagged"
 let pgServers = new Set(); // hashes of the route names of servers a fleet card called PostgreSQL (#8554), oldest first
 let reasonServers = new Set(); // hashes of the route names of servers whose last card drew a reason line (#12394), oldest first
+let extraChips = new Map(); // hash of the route's server name -> the extra chips its last card drew (#12486), oldest first
 let serverIds = new Map(); // hash of the route's server name -> the server id its fleet card gave (#8554), oldest first
 let storeScope = null; // the front door's picked store, or null (store mode: the keys are what they always were)
 let attention = new Map(); // server_id -> { count, critical, latestMs } from the last alert read
@@ -193,6 +200,14 @@ export function reload() {
 
   const rs = readJson(KEY_REASON_SERVERS);
   reasonServers = new Set(rs && Array.isArray(rs.hashes) ? rs.hashes.filter(Number.isInteger).slice(-MAX_REASON_SERVERS) : []);
+
+  extraChips = new Map();
+  const ec = readJson(KEY_EXTRA_CHIPS);
+  if (ec && Array.isArray(ec.chips)) {
+    for (const pair of ec.chips.slice(-MAX_EXTRA_CHIPS_SERVERS)) {
+      if (Array.isArray(pair) && Number.isInteger(pair[0]) && isExtraChipCount(pair[1])) extraChips.set(pair[0], pair[1]);
+    }
+  }
 
   serverIds = new Map();
   const si = readJson(KEY_SERVER_IDS);
@@ -399,6 +414,28 @@ export function rememberReason(routeName, hasReason) {
     reasonServers.delete(h);
   }
   writeJson(KEY_REASON_SERVERS, { hashes: [...reasonServers] });
+}
+
+/** True for a count of extra chips this code could have stored: a whole number from 0 to MAX_EXTRA_CHIPS. */
+export function isExtraChipCount(n) {
+  return Number.isInteger(n) && n >= 0 && n <= MAX_EXTRA_CHIPS;
+}
+
+/** How many chips beyond the standard tiles the last fleet card this browser drew for the server named by the route had (#12486), or null when none is remembered. */
+export function rememberedExtraChips(routeName) {
+  const n = extraChips.get(nameHash(routeName));
+  return n === undefined ? null : n;
+}
+
+/** Notes how many chips beyond the standard tiles the card just drawn for the server named by the route had. A value that is not a count leaves what was there. */
+export function rememberExtraChips(routeName, count) {
+  if (!isExtraChipCount(count)) return;
+  const h = nameHash(routeName);
+  if (extraChips.get(h) === count) return;
+  extraChips.delete(h);
+  extraChips.set(h, count);
+  if (extraChips.size > MAX_EXTRA_CHIPS_SERVERS) extraChips.delete(extraChips.keys().next().value);
+  writeJson(KEY_EXTRA_CHIPS, { chips: [...extraChips] });
 }
 
 /** The server id a fleet card gave the server named by the route when this browser last saw one, or null. */

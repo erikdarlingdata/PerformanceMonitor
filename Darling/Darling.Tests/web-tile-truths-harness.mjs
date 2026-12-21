@@ -354,9 +354,9 @@ try {
     tiles: findAll(root, (n) => hasClass(n, "metric-chip")).length,
     reasonLines: findAll(root, (n) => hasClass(n, "server-reason")).length,
   });
-  const realHead = (isPostgres, reason) => {
+  const realHead = (isPostgres, reason, more = {}) => {
     const why = new FakeNode("div");
-    const card = { server_name: "s", display_name: "s", is_online: true, collector_count: 4, band: reason ? "yellow" : "green", status: reason ? "Warning" : "Healthy", ...(isPostgres ? { is_postgres: true } : {}) };
+    const card = { server_name: "s", display_name: "s", is_online: true, collector_count: 4, band: reason ? "yellow" : "green", status: reason ? "Warning" : "Healthy", ...(isPostgres ? { is_postgres: true } : {}), ...more };
     serverPage.fillServerHead(new FakeNode("h1"), new FakeNode("span"), new FakeNode("span"), new FakeNode("span"), why, card, reason);
     return shape(why);
   };
@@ -370,6 +370,84 @@ try {
     unknownHealthy: { real: realHead(true, null), held: shape(fleet.metricBandsPending(null, false)) },
     sqlserverDefault: shape(fleet.metricBandsPending("sqlserver")),
   };
+
+  /* #12486: the placeholder also holds the chips the server's last card drew beyond the standard tiles. Each case draws the real head for a card
+     (fillServerHead), asks the shipped code how many extra chips that card drew (what the page stores), and draws the held head for that count. The
+     counts are stored and read back through the shipped viewer-local.js, loaded as its own instance over a fake browser store. A failure in this
+     section is reported as `error` so the tests that read it fail by their own assertion. */
+  const extraChips = await (async () => {
+    try {
+      const sqlProtection = { database_protection_overdue: [{ kind: "checkdb", database: "Sales", state: "overdue", age_seconds: 1, text: "Sales checkdb" }] };
+      const sqlTwo = { ...sqlProtection, identity_capacity: { worst_band: "critical", columns_at_bar: 1, worst_database: "Sales", worst_table: "dbo.Orders", worst_column: "OrderId", worst_percent_used: 100, worst_values_remaining: "0" } };
+      const pgRestart = { pg_pending_restart_count: 2, pg_pending_restart_advisory: "two settings wait for a restart" };
+      const heldTiles = (engine, remembered) => shape(fleet.metricBandsPending(engine, false, fleet.heldExtraChips(engine, remembered))).tiles;
+      const remembered = (engine, isPostgres, more) => {
+        const real = realHead(isPostgres, null, more).tiles;
+        const count = fleet.extraChipCount({ server_name: "s", display_name: "s", is_online: true, collector_count: 4, band: "green", status: "Healthy", ...(isPostgres ? { is_postgres: true } : {}), ...more });
+        return { real, count, held: heldTiles(engine, count) };
+      };
+
+      const viewerLocalUrl = pathToFileURL(path.join(scratch, "viewer-local.js")).href;
+      const loadViewerLocal = async (label, files) => {
+        const data = new Map(Object.entries(files));
+        const fake = { getItem: (k) => (data.has(k) ? data.get(k) : null), setItem: (k, v) => { data.set(k, String(v)); }, removeItem: (k) => { data.delete(k); } };
+        Object.defineProperty(globalThis, "localStorage", { value: fake, configurable: true, writable: true });
+        try {
+          return { mod: await import(viewerLocalUrl + "?" + label), data };
+        } finally {
+          delete globalThis.localStorage;
+        }
+      };
+      const first = await loadViewerLocal("first", {});
+      first.mod.rememberExtraChips("srv-a", 2);
+      first.mod.rememberExtraChips("srv-b", 0);
+      for (const notACount of [99, -1, 1.5, "3", null]) first.mod.rememberExtraChips("srv-d", notACount);
+      const key = first.mod.KEY_EXTRA_CHIPS;
+      const stored = first.data.get(key);
+      const second = await loadViewerLocal("second", { [key]: stored });
+      const roundTrip = {
+        two: second.mod.rememberedExtraChips("srv-a"),
+        zero: second.mod.rememberedExtraChips("srv-b"),
+        unseen: second.mod.rememberedExtraChips("srv-c"),
+        notACount: second.mod.rememberedExtraChips("srv-d"),
+      };
+
+      const parsed = JSON.parse(stored);
+      const hashes = parsed.chips.map((pair) => pair[0]);
+      const withChips = (chips) => JSON.stringify({ ...parsed, chips });
+      const variants = {
+        notJson: "{ not json",
+        olderShape: JSON.stringify({ v: parsed.v, hashes }),
+        notAnArray: withChips("two"),
+        words: withChips(hashes.map((h) => [h, "two"])),
+        negative: withChips(hashes.map((h) => [h, -1])),
+        fraction: withChips(hashes.map((h) => [h, 1.5])),
+        huge: withChips(hashes.map((h) => [h, 1000])),
+        noCount: withChips(hashes.map((h) => [h])),
+      };
+      const fallbacks = {};
+      for (const [name, text] of Object.entries(variants)) {
+        const loaded = await loadViewerLocal("variant-" + name, { [key]: text });
+        const value = loaded.mod.rememberedExtraChips("srv-a");
+        fallbacks[name] = { remembered: value, held: heldTiles("sqlserver", value) };
+      }
+
+      return {
+        remembered: {
+          sqlserverNone: remembered("sqlserver", false, {}),
+          sqlserverOne: remembered("sqlserver", false, sqlProtection),
+          sqlserverTwo: remembered("sqlserver", false, sqlTwo),
+          postgresNone: remembered("postgres", true, {}),
+          postgresOne: remembered("postgres", true, pgRestart),
+        },
+        neverSeen: { sqlserver: heldTiles("sqlserver", null), postgres: heldTiles("postgres", null), unknown: heldTiles(null, null) },
+        roundTrip,
+        fallbacks,
+      };
+    } catch (e) {
+      return { error: String((e && e.stack) || e) };
+    }
+  })();
 
   let protectionRead = null;
   if (process.argv[3]) {
@@ -386,6 +464,7 @@ try {
   console.log(JSON.stringify({
     protectionRead,
     pending,
+    extraChips,
     alertSetup, quietChips, workersPastCeiling, runnableWarning, engineChips, blockingTile, windowChips, sweepTiles, skippedCycles, recommendations, pools, semaphoreWords, windowCellClasses, windowHeaderClasses, windowHeaderClassesAfterSort, sortedState, fileIoHeaders, runnable, platform, unrateable,
     deadlockRates,
     protectionChip: chipText("Protection"),

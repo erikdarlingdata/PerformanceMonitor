@@ -84,6 +84,68 @@ public sealed class WebTileTruthsTests
         Assert.NotEqual(p.GetProperty("sqlserverHealthy").GetProperty("held").GetProperty("tiles").GetInt32(), p.GetProperty("postgresHealthy").GetProperty("held").GetProperty("tiles").GetInt32());
     }
 
+    private static JsonElement ExtraChips()
+    {
+        var x = Run().GetProperty("extraChips");
+        Assert.False(x.TryGetProperty("error", out var error), "the extra-chip cases of the tile-truths harness failed: " + error);
+        return x;
+    }
+
+    [Fact]
+    public void TheServerPageHeaderPlaceholder_HoldsTheExtraChipsTheServersLastCardDrew()
+    {
+        // #12486: the placeholder held the standard tiles only, so a card that added a chip (Protection, Identity capacity, Restart pending) still moved the panels below it.
+        // Each case draws the real head of a card, takes the extra-chip count the page stores for it, and draws the held head for that count: the tile counts agree.
+        var r = ExtraChips().GetProperty("remembered");
+        foreach (var name in new[] { "sqlserverNone", "sqlserverOne", "sqlserverTwo", "postgresNone", "postgresOne" })
+        {
+            var c = r.GetProperty(name);
+            Assert.Equal(c.GetProperty("real").GetInt32(), c.GetProperty("held").GetInt32());
+        }
+
+        int Held(string name) => r.GetProperty(name).GetProperty("held").GetInt32();
+        Assert.Equal(Held("sqlserverNone") + 1, Held("sqlserverOne"));
+        Assert.Equal(Held("sqlserverNone") + 2, Held("sqlserverTwo"));
+        Assert.Equal(Held("postgresNone") + 1, Held("postgresOne"));
+        Assert.Equal(1, r.GetProperty("sqlserverOne").GetProperty("count").GetInt32());
+        Assert.Equal(0, r.GetProperty("sqlserverNone").GetProperty("count").GetInt32());
+    }
+
+    [Fact]
+    public void TheServerPageHeaderPlaceholder_ForAServerNeverSeen_HoldsTheStandardSixPlusOneChipOnSqlServer()
+    {
+        // #12486: nothing remembered for a SQL Server holds the standard six and one more (the Protection chip is common), PostgreSQL keeps its seven-tile band,
+        // and a server whose engine is not known keeps the tallest standard band.
+        var x = ExtraChips();
+        int Held(string name) => x.GetProperty("remembered").GetProperty(name).GetProperty("held").GetInt32();
+        var never = x.GetProperty("neverSeen");
+        Assert.Equal(Held("sqlserverNone") + 1, never.GetProperty("sqlserver").GetInt32());
+        Assert.Equal(Held("postgresNone"), never.GetProperty("postgres").GetInt32());
+        Assert.Equal(Held("postgresNone"), never.GetProperty("unknown").GetInt32());
+    }
+
+    [Fact]
+    public void TheRememberedChipCount_RoundTripsThroughTheBrowserStore_AndAnOlderShapeOrGarbageFallsBackToTheDefault()
+    {
+        // #12486: the count is stored per server name hash. A value that is not a count is never stored, and one that is stored but not readable as a count
+        // (older shape, wrong types, out of range, not JSON) reads as nothing remembered, so the placeholder holds the default for the engine.
+        var x = ExtraChips();
+        var round = x.GetProperty("roundTrip");
+        Assert.Equal(2, round.GetProperty("two").GetInt32());
+        Assert.Equal(0, round.GetProperty("zero").GetInt32());
+        Assert.Equal(JsonValueKind.Null, round.GetProperty("unseen").ValueKind);
+        Assert.Equal(JsonValueKind.Null, round.GetProperty("notACount").ValueKind);
+
+        var neverSeen = x.GetProperty("neverSeen").GetProperty("sqlserver").GetInt32();
+        var variants = x.GetProperty("fallbacks").EnumerateObject().ToList();
+        Assert.NotEmpty(variants);
+        foreach (var v in variants)
+        {
+            Assert.True(v.Value.GetProperty("remembered").ValueKind == JsonValueKind.Null, v.Name + " reads as nothing remembered");
+            Assert.True(neverSeen == v.Value.GetProperty("held").GetInt32(), v.Name + " holds the default for a SQL Server");
+        }
+    }
+
     [Fact]
     public void TheProtectionTile_SaysItemsAndDatabases_NotABareCount()
     {
