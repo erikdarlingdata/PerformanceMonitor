@@ -105,8 +105,9 @@ public sealed class ObjectUsageDaySumsResetTests : IDisposable
         return start;
     }
 
-    private async Task ResetFailingToRestoreAsync(string table)
+    private async Task ResetFailingToRestoreAsync(string table, ArchiveService? archive = null)
     {
+        archive ??= new ArchiveService(_store!, _store!.ArchivePath!, NullLogger<ArchiveService>.Instance);
         ArchiveService.BeforePreservedTableRestoreForTests = t =>
         {
             if (t == table)
@@ -116,12 +117,65 @@ public sealed class ObjectUsageDaySumsResetTests : IDisposable
         };
         try
         {
-            await new ArchiveService(_store!, _store!.ArchivePath!, NullLogger<ArchiveService>.Instance).ArchiveAllAndResetAsync();
+            await archive.ArchiveAllAndResetAsync();
         }
         finally
         {
             ArchiveService.BeforePreservedTableRestoreForTests = null;
         }
+    }
+
+    private ArchiveService ArchiveWithResetPoint(double resetMb) =>
+        new(_store!, _store!.ArchivePath!, NullLogger<ArchiveService>.Instance) { HotStoreReset = new HotStoreResetLimit(resetMb, "test") };
+
+    /// <summary>The sums tables that have a copy anywhere under the archive folder, the preserve folder of a reset among it.</summary>
+    private string[] SumsWithACopyOnDisk() =>
+        ObjectUsageDaySums.AllTables.Where(t => Directory.GetFiles(_store!.ArchivePath!, t + ".parquet", SearchOption.AllDirectories).Length > 0).ToArray();
+
+    /// <summary>Runs the reset and returns the sums tables that had a copy when the store was reset and nothing was restored yet.</summary>
+    private async Task<string[]> SumsWithACopyAtTheResetAsync(ArchiveService archive)
+    {
+        string[]? copies = null;
+        archive.AfterDatabaseResetForTests = () => copies = SumsWithACopyOnDisk();
+        await archive.ArchiveAllAndResetAsync();
+        return Assert.IsType<string[]>(copies);
+    }
+
+    /// <summary>Adds rows of a server the reads of these tests do not touch, enough to put the store's used blocks well past the sums' blocks, and checkpoints so every segment has its block.</summary>
+    private void GrowTheStoreBeyondTheSums()
+    {
+        using (_store!.AcquireReadLock())
+        using (var connection = _store.CreateConnection())
+        {
+            connection.Open();
+            using (var insert = connection.CreateCommand())
+            {
+                insert.CommandText = @"INSERT INTO query_store_stats
+                    (collection_id, collection_time, server_id, server_name, database_name, query_id, plan_id, execution_type_desc, module_name,
+                     execution_count, last_execution_time, runtime_stats_interval_id, interval_start_time_utc, first_execution_time, query_text)
+                    SELECT -(1000000 + i), $1, $2, 'Other', 'Other', i, 1, 'Regular', md5(i::VARCHAR), 1, $1, i, $1, $1, md5((i * 7)::VARCHAR) || md5((i * 13)::VARCHAR)
+                    FROM range(60000) AS r(i)";
+                insert.Parameters.Add(new DuckDBParameter { Value = _today.AddHours(1) });
+                insert.Parameters.Add(new DuckDBParameter { Value = ServerId + 1 });
+                insert.ExecuteNonQuery();
+            }
+
+            using var checkpoint = connection.CreateCommand();
+            checkpoint.CommandText = "CHECKPOINT";
+            checkpoint.ExecuteNonQuery();
+        }
+    }
+
+    /// <summary>The bytes the store's used blocks take, the unit the reset point counts.</summary>
+    private long StoreUsedBytes() =>
+        CountOf("SELECT (used_blocks * block_size)::BIGINT FROM pragma_database_size() WHERE database_name = current_database()");
+
+    /// <summary>The bytes of the distinct blocks the sums tables' segments and string overflow sit in.</summary>
+    private long SumsBlockBytes()
+    {
+        var blocks = string.Join(" UNION ALL ", ObjectUsageDaySums.AllTables.Select(t =>
+            $"SELECT block_id AS b FROM pragma_storage_info('{t}') UNION ALL SELECT unnest(additional_block_ids) FROM pragma_storage_info('{t}')"));
+        return CountOf($"SELECT (count(DISTINCT b) * (SELECT block_size FROM pragma_database_size() WHERE database_name = current_database()))::BIGINT FROM ({blocks}) WHERE b >= 0");
     }
 
     private static IEnumerable<(string, long)> ModuleTotals(PerformanceMonitor.Common.ObjectExecutionWindow window) =>
@@ -165,6 +219,107 @@ public sealed class ObjectUsageDaySumsResetTests : IDisposable
         var summed = await service.GetObjectExecutionsAsync(ServerId, "Sales", start, null, after);
         Assert.NotEmpty(summed.Modules);
         Assert.Equal(ModuleTotals(scanned), ModuleTotals(summed));
+    }
+
+    [Fact]
+    public async Task SumsPastTheShareOfTheResetPoint_AreNotKeptThroughTheReset_AndTheReadEqualsTheScan()
+    {
+        var start = await BuildSixDaysAsync();
+        var service = new LocalDataService(_store!);
+        Assert.All(ObjectUsageDaySums.AllTables, t => Assert.True(CountOf($"SELECT count(*) FROM {t}") > 0));
+
+        /* A reset point this small puts the blocks the sums take past the share, so the reset writes no copy of them. */
+        Assert.Empty(await SumsWithACopyAtTheResetAsync(ArchiveWithResetPoint(0.0001)));
+        Assert.Equal(0L, CountOf("SELECT count(*) FROM query_store_stats"));
+
+        /* The catalog goes with the sums it vouches for, so no day is read from sums that are gone. */
+        Assert.All(ObjectUsageDaySums.AllTables, t => Assert.Equal(0L, CountOf($"SELECT count(*) FROM {t}")));
+        var plan = await service.PlanObjectUsageDaysAsync(ServerId, start);
+        Assert.Empty(plan.SummedDays);
+        await AssertReadEqualsScanAsync(service, start, plan);
+    }
+
+    [Fact]
+    public async Task SumsUnderTheShareOfTheResetPoint_AreKeptThroughTheReset_AndTheReadsStayOnThem()
+    {
+        var start = await BuildSixDaysAsync();
+        var service = new LocalDataService(_store!);
+        var tables = ObjectUsageDaySums.AllTables.ToDictionary(t => t, t => CountOf($"SELECT count(*) FROM {t}"));
+        Assert.All(tables.Values, rows => Assert.True(rows > 0));
+
+        /* Every copy exists between the reset and the restore, which is what makes the search of the past-the-share test mean something. */
+        Assert.Equal(ObjectUsageDaySums.AllTables.Length, (await SumsWithACopyAtTheResetAsync(ArchiveWithResetPoint(HotStoreResetSetting.DefaultMb))).Length);
+        Assert.Equal(0L, CountOf("SELECT count(*) FROM query_store_stats"));
+
+        foreach (var (table, rows) in tables)
+        {
+            Assert.Equal(rows, CountOf($"SELECT count(*) FROM {table}"));
+        }
+
+        var plan = await service.PlanObjectUsageDaysAsync(ServerId, start);
+        Assert.Equal(6, plan.SummedDays.Count);
+        await AssertReadEqualsScanAsync(service, start, plan);
+    }
+
+    [Fact]
+    public async Task SumsWithinTheShareOfAStorePastIt_AreKeptThroughTheReset_AndTheReadsStayOnThem()
+    {
+        var start = await BuildSixDaysAsync();
+        var service = new LocalDataService(_store!);
+        var tables = ObjectUsageDaySums.AllTables.ToDictionary(t => t, t => CountOf($"SELECT count(*) FROM {t}"));
+        Assert.All(tables.Values, rows => Assert.True(rows > 0));
+        GrowTheStoreBeyondTheSums();
+
+        /* The reset point's share lies between the sums' blocks and the store's used blocks: the sums are within it and the store is past it,
+           so only a measure of the sums' own blocks keeps them. */
+        var sumsBytes = SumsBlockBytes();
+        var storeBytes = StoreUsedBytes();
+        Assert.True(sumsBytes > 0);
+        Assert.True(storeBytes > 2 * sumsBytes, $"the store takes {storeBytes} bytes and the sums {sumsBytes}");
+        var resetMb = (sumsBytes + storeBytes) / 2.0 / ArchiveService.ObjectUsageSumsResetShare / (1024.0 * 1024.0);
+
+        Assert.Equal(ObjectUsageDaySums.AllTables.Length, (await SumsWithACopyAtTheResetAsync(ArchiveWithResetPoint(resetMb))).Length);
+        Assert.Equal(0L, CountOf("SELECT count(*) FROM query_store_stats"));
+
+        foreach (var (table, rows) in tables)
+        {
+            Assert.Equal(rows, CountOf($"SELECT count(*) FROM {table}"));
+        }
+
+        var plan = await service.PlanObjectUsageDaysAsync(ServerId, start);
+        Assert.Equal(6, plan.SummedDays.Count);
+        await AssertReadEqualsScanAsync(service, start, plan);
+    }
+
+    [Fact]
+    public async Task SumsTheGuardDropped_StayOutAtTheNextStart_WhenAnotherTablesRestoreFailed()
+    {
+        var start = await BuildSixDaysAsync();
+        var service = new LocalDataService(_store!);
+        using (_store!.AcquireReadLock())
+        using (var connection = _store.CreateConnection())
+        {
+            connection.Open();
+            using var insert = connection.CreateCommand();
+            insert.CommandText = "INSERT INTO collector_state (server_id, collector_name, state_key, state_value, updated_at) VALUES (1, 'c', 'k', 'v', TIMESTAMP '2026-10-01 00:00:00')";
+            insert.ExecuteNonQuery();
+        }
+
+        await ResetFailingToRestoreAsync("collector_state", ArchiveWithResetPoint(0.0001));
+
+        /* The preserve folder holds the failed table's copy and none of the sums', and the marker names the failed table and none of the
+           sums, so the next start has no catalog to put back without its sums. */
+        Assert.Single(Directory.GetFiles(_store.ArchivePath!, "collector_state.parquet", SearchOption.AllDirectories));
+        Assert.Empty(SumsWithACopyOnDisk());
+        Assert.True(PreservedTableRestore.IsRestorePendingFor(_store.ArchivePath!, "collector_state"));
+        Assert.All(ObjectUsageDaySums.AllTables, t => Assert.False(PreservedTableRestore.IsRestorePendingFor(_store.ArchivePath!, t)));
+
+        await _store.InitializeAsync();
+        Assert.Equal(1L, CountOf("SELECT count(*) FROM collector_state"));
+        Assert.All(ObjectUsageDaySums.AllTables, t => Assert.Equal(0L, CountOf($"SELECT count(*) FROM {t}")));
+        var plan = await service.PlanObjectUsageDaysAsync(ServerId, start);
+        Assert.Empty(plan.SummedDays);
+        await AssertReadEqualsScanAsync(service, start, plan);
     }
 
     [Fact]
