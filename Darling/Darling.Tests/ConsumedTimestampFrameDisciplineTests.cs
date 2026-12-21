@@ -1741,14 +1741,14 @@ public sealed class ConsumedTimestampFrameDisciplineTests
         var topQueriesReader = SourceText(RepoPath("Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingDataReader.cs"));
         Assert.Contains("Time(0), Time(1),", topQueriesReader, StringComparison.Ordinal);
         Assert.Contains("last_execution_time = McpHelpers.FormatUtcInstant(d.LastExecutionTime)",
-            SourceText(RepoPath("Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpDataTools.cs")), StringComparison.Ordinal);
+            RepoFile.ReadRepoFile("Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpDataTools.cs"), StringComparison.Ordinal);
 
         /* get_top_procedures_by_cpu detail=full emits last_execution_time beside cached_time, declined for the same reason
            and pinned the same way: one reader converts both through the server's clock. */
         var topProceduresReader = SourceText(RepoPath("Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingDataReader.cs"));
         Assert.Contains("ReadTopProcedureDetail(reader, 17, clock)", topProceduresReader, StringComparison.Ordinal);
         Assert.Contains("last_execution_time = McpHelpers.FormatUtcInstant(d.LastExecutionTime)",
-            SourceText(RepoPath("Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpDataTools.cs")), StringComparison.Ordinal);
+            RepoFile.ReadRepoFile("Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpDataTools.cs"), StringComparison.Ordinal);
 
         /* #11469: Darling's four get_pvs_stats cleaner times left the emission inventory when they moved to
            McpHelpers.FormatUtcInstant, but the reader still converts each through the server's clock, so that
@@ -1778,7 +1778,7 @@ public sealed class ConsumedTimestampFrameDisciplineTests
             ("Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpDataTools.cs", "ServerClock.Resolve(row.TimeZoneId, row.UtcOffsetMinutes).ToUtc(started)"),
         })
         {
-            Assert.Contains(conversion, SourceText(RepoPath(readerFile)), StringComparison.Ordinal);
+            Assert.Contains(conversion, RepoFile.ReadRepoFile(readerFile), StringComparison.Ordinal);
         }
 
         foreach (var (column, readerFile, conversion) in evidence)
