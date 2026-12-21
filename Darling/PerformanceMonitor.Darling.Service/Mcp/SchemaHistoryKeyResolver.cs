@@ -18,12 +18,10 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// #7643: what a server and a database name mean in the schema history. <see cref="Collected"/> is false when the collector never stored
-/// a state row for the server. <see cref="Keys"/> are the history keys to read (one for a database; with no database, every key the server
-/// writes to or reads from). <see cref="Database"/> is the name as the history spells it. <see cref="ResolvedFromAg"/> is true when a key
-/// is an availability group's, so the history read is the group's and not the server's. <see cref="DatabaseUntracked"/> is true for a
-/// named database with no state row and no availability group: no pass ever read it (not writable, excluded, out of scope), so a miss there
-/// is not a true negative. <see cref="SessionNotRunning"/> is true when the server row of a finished pass shows no running session.
+/// #7643: what a server and a database name mean in the schema history. <see cref="Keys"/> are the history keys to read (with no database,
+/// every key the server writes to or reads from). <see cref="ResolvedFromAg"/> is true when a key is an availability group's.
+/// <see cref="DatabaseUntracked"/> is true for a named database with no state row and no group, so a miss there is not a true negative.
+/// <see cref="SessionNotRunning"/> is true when the server row of a finished pass shows no running session.
 /// </summary>
 internal sealed record SchemaHistoryResolution(bool Collected, IReadOnlyList<SchemaHistoryKey> Keys, string? Database, bool ResolvedFromAg)
 {
@@ -33,15 +31,11 @@ internal sealed record SchemaHistoryResolution(bool Collected, IReadOnlyList<Sch
 }
 
 /// <summary>
-/// #7643: maps (server, database) to the key the history is stored under. A database of an availability group is stored under the
-/// group (<c>ag_group_id</c>), from whichever replica was the primary, so a read through a secondary has to land on the group's rows.
-///
-/// <para><b>Where the key comes from.</b> First <c>collect.schema_capture_state</c>: the pass stores, per server and database, the key it
-/// wrote the history under (<c>history_ag_group_id</c> or <c>history_server_id</c>), a table of a row per database that is read by its
-/// server id. It does not hold a database the server only ever held as a secondary (a secondary is never tracked), so the second source is the AG
-/// collector's <c>collect.ag_database_replica_states</c>: the group of each database this server holds a replica of, newest sighting
-/// within a week. It is the same table <c>get_ag_health</c> reads, and the group id is the one the writer takes from
-/// <c>sys.availability_groups</c>. With neither, the key is the server's own.</para>
+/// #7643: maps (server, database) to the key the history is stored under. An availability group's database is stored under the group
+/// (<c>ag_group_id</c>) from whichever replica was primary, so a read through a secondary must land on the group's rows.
+/// <para>The key comes from <c>collect.schema_capture_state</c> first (<c>history_ag_group_id</c> or <c>history_server_id</c>). A database
+/// held only as a secondary is never tracked there, so the second source is <c>collect.ag_database_replica_states</c>, newest sighting within
+/// a week, the table <c>get_ag_health</c> reads. With neither, the key is the server's own.</para>
 /// </summary>
 internal static class SchemaHistoryKeyResolver
 {

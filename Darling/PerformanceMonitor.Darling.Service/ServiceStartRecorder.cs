@@ -21,15 +21,15 @@ namespace PerformanceMonitor.Darling.Service;
 /// <summary>
 /// Writes this service start's row, and a row for each migration rung it tried, to the store's start history (#9415).
 ///
-/// <para><b>Held in memory until the table exists.</b> The migration that creates the history tables is itself a rung, so the rungs the runner
-/// reports before it cannot be written when they finish. This hears them as an <see cref="IMigrationRungObserver"/>, keeps them, and
-/// <see cref="FlushAsync"/> writes what it holds as soon as the tables exist. A flush that finds no tables (a store still below V307) keeps
-/// everything and tries again, quietly. A rung that fails is reported by the runner too, so a start that dies in a rung still shows it.</para>
+/// <para><b>Held in memory until the table exists.</b> The migration that creates the history tables is itself a rung, so rungs
+/// reported before it cannot be written when they finish. This hears them as an <see cref="IMigrationRungObserver"/> and
+/// <see cref="FlushAsync"/> writes what it holds once the tables exist. A flush that finds no tables (a store below V307) keeps
+/// everything and tries again quietly.</para>
 ///
-/// <para><b>The counts</b> come from <see cref="ServiceLogTally"/>. <see cref="RunAsync"/> flushes them once a minute and writes the two fixed
-/// snapshots (<see cref="FirstSnapshotAfter"/> and <see cref="SecondSnapshotAfter"/> after the process start) the first time a flush finds each one
-/// due, so a snapshot is taken within one flush interval after its time. A final flush runs when the service stops, which is what a later start
-/// reads as the time this one stopped: the service writes nothing else on a clean stop.</para>
+/// <para><b>The counts</b> come from <see cref="ServiceLogTally"/>. <see cref="RunAsync"/> flushes them every minute and writes
+/// the two fixed snapshots (<see cref="FirstSnapshotAfter"/> and <see cref="SecondSnapshotAfter"/> after the process start) the
+/// first time a flush finds each due. A final flush runs when the service stops, which a later start reads as the time this one
+/// stopped.</para>
 ///
 /// <para>Nothing here throws except for a cancellation, and nothing here fails or delays the start.</para>
 /// </summary>
@@ -97,9 +97,9 @@ internal sealed class ServiceStartRecorder : IMigrationRungObserver, IDisposable
     }
 
     /// <summary>
-    /// The full build string and the commit from an informational version (<c>3.14.0-nightly.20261124.730+0993a1441...</c>): everything before the
-    /// <c>+</c> is the build. The commit is the build's metadata commit when it has text (#9591), else everything after the <c>+</c>
-    /// (<see cref="ProductBuildText.Commit(string?, string?)"/>), so a clean informational version still names its commit. A build with neither has no commit.
+    /// The full build string and the commit from an informational version (<c>3.14.0-nightly.20261124.730+0993a1441...</c>):
+    /// everything before the <c>+</c> is the build. The commit is the build's metadata commit when it has text (#9591), else
+    /// everything after the <c>+</c> (<see cref="ProductBuildText.Commit(string?, string?)"/>). A build with neither has no commit.
     /// </summary>
     internal static (string Version, string? Commit) SplitBuild(string? informationalVersion, string fallbackVersion, string? metadataCommit = null)
     {
@@ -189,14 +189,14 @@ internal sealed class ServiceStartRecorder : IMigrationRungObserver, IDisposable
     }
 
     /// <summary>
-    /// Writes the start row and the rungs held so far. Returns true when the row was written. A store without the tables is not a failure: false,
-    /// and everything is kept for the next flush. Any other failure logs one warning for the run and debug lines after, and keeps everything.
+    /// Writes the start row and the rungs held so far. Returns true when the row was written. A store without the tables is not a
+    /// failure: false, and everything is kept for the next flush. Any other failure logs one warning for the run and debug lines
+    /// after, and keeps everything.
     ///
-    /// <para>Two callers know why a store that is not there (<see cref="StoreStopNotice.IsStoreUnavailable"/>) is no news (#9794), and for them
-    /// that one failure logs no Warning. The last flush at stop passes <paramref name="stopNotice"/>: a store going down with the service gets the
-    /// unwritten update added to the notice, which the worker reports as one Information line for the whole stop. The start's store-retry arms
-    /// pass <paramref name="startIsRetrying"/>: they have just logged that the store cannot be reached and flush again after every attempt and once
-    /// more when the store is ready, so the row is written inside the start's own wait for the store. Every other failure warns as above.</para>
+    /// <para>Two callers know why a store is not there (<see cref="StoreStopNotice.IsStoreUnavailable"/>), and for them that
+    /// failure logs no Warning (#9794). The last flush at stop passes <paramref name="stopNotice"/>, so the unwritten update is
+    /// added to the notice the worker reports as one Information line. The start's store-retry arms pass
+    /// <paramref name="startIsRetrying"/>: they have just logged that the store cannot be reached and flush after every attempt.</para>
     /// </summary>
     internal async Task<bool> FlushAsync(
         NpgsqlDataSource postgres, ILogger logger, CancellationToken cancellationToken, StoreStopNotice? stopNotice = null, bool startIsRetrying = false)
@@ -294,9 +294,8 @@ internal sealed class ServiceStartRecorder : IMigrationRungObserver, IDisposable
         new(this, postgres, logger, interval, stoppingToken, stopNotice);
 
     /// <summary>
-    /// A running flush loop and the means to end it. Declare it with <c>await using</c> AFTER the recorder and the data source the loop uses: every way out
-    /// of the scope then ends the loop and awaits its last flush before those two are disposed, so the loop never touches a released gate or data source
-    /// and its task never faults unobserved.
+    /// A running flush loop and the means to end it. Declare it with <c>await using</c> AFTER the recorder and the data source the
+    /// loop uses, so every way out of the scope ends the loop and awaits its last flush before those two are disposed.
     /// </summary>
     internal sealed class FlushLoop : IAsyncDisposable
     {
@@ -335,8 +334,8 @@ internal sealed class ServiceStartRecorder : IMigrationRungObserver, IDisposable
     }
 
     /// <summary>
-    /// The flush loop: every <paramref name="interval"/> until <paramref name="stoppingToken"/> is cancelled, then one last flush bounded by
-    /// <see cref="FinalFlushBudget"/>. Never throws. The last flush is tried once, and a store going down with the service gets it added to
+    /// The flush loop: every <paramref name="interval"/> until <paramref name="stoppingToken"/> is cancelled, then one last flush
+    /// bounded by <see cref="FinalFlushBudget"/>. Never throws. A store going down with the service gets the last flush added to
     /// <paramref name="stopNotice"/> instead of a Warning (#9794).
     /// </summary>
     internal async Task RunAsync(

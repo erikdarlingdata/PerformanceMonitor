@@ -17,11 +17,10 @@ namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
 /// #7545: what the web page does with the reports get_blocked_process_xml left out to stay within its reply size target.
-/// Each report is a whole XML document, so the page of 5 can hold one, and the tool lists the others by their identifying
-/// fields in <c>left_out_reports</c>. The Blocked Process Reports grid reads <c>reports</c> only, so those rows were
-/// invisible and the note above the grid blamed the row limit. This puts them in <c>reports</c> as rows without their XML
-/// (<c>xml_left_out: true</c>, for the grid's Load XML button), says in <c>left_out_note</c> why they have none, and moves
-/// the page's oldest-row time to the oldest row the grid now shows. The tool's own reply and its size target are untouched.
+/// Each report is a whole XML document, so the page of 5 can hold one, and the tool lists the others in
+/// <c>left_out_reports</c>. The grid reads <c>reports</c> only, so this adds them there as rows without XML
+/// (<c>xml_left_out: true</c>, for the Load XML button), puts the reason in <c>left_out_note</c>, and moves the page's
+/// oldest-row time to the oldest row the grid shows. The tool's own reply is untouched.
 /// </summary>
 internal static class WebBlockedReportFold
 {

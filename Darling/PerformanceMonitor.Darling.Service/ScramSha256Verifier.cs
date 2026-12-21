@@ -16,19 +16,14 @@ namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
 /// A PostgreSQL SCRAM-SHA-256 password verifier, computed client-side (#3910), so role provisioning sends
-/// <c>PASSWORD 'SCRAM-SHA-256$...'</c> instead of the password itself. PostgreSQL stores a string already in
-/// that format as-is, whatever <c>password_encryption</c> says, which is exactly what psql's <c>\password</c>
-/// does; the password never appears in any statement, so no surface that records statement text (the server
-/// log's <c>STATEMENT:</c> lines, <c>log_statement</c>, <c>auto_explain</c>, <c>pg_stat_statements</c> with
-/// utility tracking on) can capture it. A leaked verifier is not a login: the generated passwords are 32
-/// random alphanumerics (~190 bits), far beyond a dictionary.
+/// <c>PASSWORD 'SCRAM-SHA-256$...'</c> and the password never appears in any statement text (server log, <c>log_statement</c>,
+/// <c>auto_explain</c>, <c>pg_stat_statements</c>). PostgreSQL stores a string already in that format as-is, whatever
+/// <c>password_encryption</c> says.
 ///
-/// <para>The format and derivation are RFC 5802 / RFC 7677 as PostgreSQL implements them
-/// (<c>scram_build_secret</c>): <c>SCRAM-SHA-256$&lt;iterations&gt;:&lt;salt&gt;$&lt;StoredKey&gt;:&lt;ServerKey&gt;</c>,
-/// base64 with padding, where SaltedPassword = PBKDF2-HMAC-SHA-256(password, salt, iterations),
-/// StoredKey = SHA-256(HMAC(SaltedPassword, "Client Key")) and ServerKey = HMAC(SaltedPassword, "Server Key").
-/// PostgreSQL applies SASLprep to the password first; that is the identity on ASCII alphanumerics, the only
-/// passwords this is given (<see cref="DarlingManagedPostgres.GeneratePassword"/>).</para>
+/// <para>The format and derivation are RFC 5802 / RFC 7677 as PostgreSQL implements them (<c>scram_build_secret</c>):
+/// <c>SCRAM-SHA-256$&lt;iterations&gt;:&lt;salt&gt;$&lt;StoredKey&gt;:&lt;ServerKey&gt;</c>, base64 with padding. PostgreSQL applies
+/// SASLprep first, which is the identity on the ASCII alphanumerics this is given
+/// (<see cref="DarlingManagedPostgres.GeneratePassword"/>).</para>
 /// </summary>
 internal static class ScramSha256Verifier
 {
@@ -77,10 +72,9 @@ internal static class ScramSha256Verifier
     public static bool IsVerifier(string? text) => text is not null && s_shape.IsMatch(text);
 
     /// <summary>
-    /// Whether the verifier PostgreSQL holds (<c>pg_authid.rolpassword</c>) accepts <paramref name="password"/>:
-    /// the keys are re-derived under the stored salt and iteration count and compared in constant time. False
-    /// for anything that is not a SCRAM-SHA-256 verifier (an MD5 hash, a missing password), which provisioning
-    /// then re-asserts.
+    /// Whether the verifier PostgreSQL holds (<c>pg_authid.rolpassword</c>) accepts <paramref name="password"/>: the keys are
+    /// re-derived under the stored salt and iteration count and compared in constant time. False for anything that is not a
+    /// SCRAM-SHA-256 verifier (an MD5 hash, a missing password), which provisioning then re-asserts.
     /// </summary>
     public static bool Verifies(string? storedSecret, string password)
     {

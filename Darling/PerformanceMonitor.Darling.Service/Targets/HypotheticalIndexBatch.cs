@@ -19,25 +19,18 @@ namespace PerformanceMonitor.Darling.Service.Targets;
 
 /// <summary>
 /// #12277 part B: the batch form of <see cref="HypotheticalIndexExperiment"/>. One sign-in and one read-only transaction check several
-/// index candidates: for each, the hypothetical index is created, every statement it serves is planned with <c>EXPLAIN (GENERIC_PLAN)</c>
-/// (no ANALYZE, so nothing runs), the total cost is read before and after, and the hypothetical index is dropped before the next candidate.
-///
-/// <para>Everything the single check does to keep the monitored server safe is reused, not copied: the same planning SQL
-/// (<see cref="HypotheticalIndexExperiment.ExplainAsync"/>), the same single-statement and SELECT-only guards on the statement text, the same
-/// statement timeout, the same command deadlines, the same read-only transaction that is rolled back, and the same <c>hypopg_reset()</c>
-/// in the <c>finally</c>. The plan before is read once per statement and shared by every candidate that serves it.</para>
-///
-/// <para><b>A failed EXPLAIN does not end the batch.</b> PostgreSQL aborts a transaction on any error, so each EXPLAIN and each hypothetical
-/// index creation runs under a savepoint that is rolled back on failure. The failing statement is reported on its own line with the reason,
-/// and the others are still checked. hypopg keeps its indexes in the session, not in the transaction, so a rolled back savepoint does not
-/// undo a created index: the reset after each candidate does.</para>
-///
-/// <para><b>One time budget for the whole batch</b> (<see cref="TimeBudgetSeconds"/>), because the command has one lease and every EXPLAIN may
-/// take up to <see cref="HypotheticalIndexExperiment.StatementTimeoutSeconds"/>. The budget is checked before EVERY statement (each plan
-/// before, the creation, each plan after), not once per candidate: one candidate sends up to eleven statements, and a check per candidate let a
-/// batch run past the lease (#12330). A statement starts only when the time used plus its own client deadline
-/// (<see cref="HypotheticalIndexExperiment.ForwardCommandTimeoutSeconds"/>) stays under the budget. A candidate cut part way is reported
-/// <c>budget</c> with the statements it finished, and a candidate never started is <c>budget</c> too, not left out.</para>
+/// index candidates: for each, the hypothetical index is created, every statement it serves is planned with <c>EXPLAIN (GENERIC_PLAN)</c>,
+/// the total cost is read before and after, and the index is dropped before the next candidate.
+/// <para>The safety measures are the single check's own (<see cref="HypotheticalIndexExperiment.ExplainAsync"/>, the SELECT-only guards,
+/// statement timeout, command deadlines, the rolled-back read-only transaction, <c>hypopg_reset()</c> in the <c>finally</c>). The plan before
+/// is read once per statement and shared.</para>
+/// <para>A failed EXPLAIN does not end the batch. PostgreSQL aborts a transaction on any error, so each EXPLAIN and index creation runs under
+/// a savepoint rolled back on failure. hypopg keeps its indexes in the session, not the transaction, so the reset after each candidate
+/// removes them, not the rollback.</para>
+/// <para>One time budget (<see cref="TimeBudgetSeconds"/>) covers the batch because the command has one lease. It is checked before every
+/// statement, not once per candidate (#12330). A statement starts only when the time used plus its client deadline
+/// (<see cref="HypotheticalIndexExperiment.ForwardCommandTimeoutSeconds"/>) stays under it. A candidate cut part way, or never started, is
+/// reported <c>budget</c>.</para>
 /// </summary>
 public static class HypotheticalIndexBatch
 {
@@ -60,12 +53,9 @@ public static class HypotheticalIndexBatch
 
     /// <summary>
     /// How long the batch may keep starting work. <c>DarlingCommandExecutor.StaleCommandTimeout</c> reclaims the command 300 s after its last
-    /// heartbeat, while it still holds the target connection and a hypothetical index. A statement starts only when the time used plus its
-    /// client deadline (<see cref="HypotheticalIndexExperiment.ForwardCommandTimeoutSeconds"/>, 20 s) stays under this budget, so every
-    /// statement ends inside it. Worst case: 15 s to open the connection, then this budget, then the cleanup after the last statement, where
-    /// the first command that finds the server unresponsive spends its deadline and breaks the connection for the rest: one candidate
-    /// reset (20 s) and the final <c>hypopg_reset()</c> (<see cref="HypotheticalIndexExperiment.ResetCommandTimeoutSeconds"/>, 120 s).
-    /// 15 + 120 + 20 + 120 = 275 s, under the 300 s lease. At 150 s that sum is 305 s, over it.
+    /// heartbeat. A statement starts only when the time used plus its client deadline stays under this budget. Worst case: 15 s to open the
+    /// connection, this budget, one candidate reset (20 s) and the final <c>hypopg_reset()</c>
+    /// (<see cref="HypotheticalIndexExperiment.ResetCommandTimeoutSeconds"/>, 120 s): 15 + 120 + 20 + 120 = 275 s, under the lease. At 150 s the sum is 305 s.
     /// </summary>
     public const int TimeBudgetSeconds = 120;
 

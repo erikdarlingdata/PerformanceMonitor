@@ -121,6 +121,73 @@ public sealed class WebDetails7702BehaviourTests
         Assert.DoesNotContain(notes[3][(stockReasonStart + 2)..], auroraRestartSentence, StringComparison.Ordinal);
     }
 
+    private static int Occurrences(string text, string part)
+    {
+        var count = 0;
+        for (var at = text.IndexOf(part, StringComparison.Ordinal); at >= 0; at = text.IndexOf(part, at + part.Length, StringComparison.Ordinal))
+        {
+            count++;
+        }
+
+        return count;
+    }
+
+    [Fact]
+    public void TheCheckpointsAndWalTab_SaysWhyTheWalTilesAreBlank_AfterTheAuroraNote_AndNothingForAReplyWithWalValues()
+    {
+        var notes = Strings(Run().GetProperty("writeStatsWalNotes"));
+        const string checkpointNote = "Aurora checkpoint note.";
+        const string reason = "Aurora does not implement pg_stat_wal";
+
+        /* #12393: a reply whose wal_availability is not_collected adds its reason after the Aurora note. */
+        Assert.StartsWith(checkpointNote, notes[0], StringComparison.Ordinal);
+        Assert.Equal(1, Occurrences(notes[0], reason));
+        Assert.True(notes[0].IndexOf(reason, StringComparison.Ordinal) > checkpointNote.Length, notes[0]);
+
+        /* A reply with WAL values has no WAL sentence. */
+        Assert.Equal(checkpointNote, notes[1]);
+    }
+
+    [Fact]
+    public void TheCheckpointsAndWalTab_KeepsTheRestartSentenceBeforeTheWalSentence_AndTheBuffersSentenceAfterIt()
+    {
+        var run = Run();
+        var restartOnly = Strings(run.GetProperty("writeStatsNotes"))[2];
+        var notes = Strings(run.GetProperty("writeStatsWalNotes"));
+        const string checkpointNote = "Aurora checkpoint note.";
+        const string reason = "Aurora does not implement pg_stat_wal";
+        var restartSentence = restartOnly[checkpointNote.Length..].Trim();
+
+        /* Aurora note, restart sentence once, WAL sentence once, in that order. */
+        Assert.StartsWith(restartOnly, notes[2], StringComparison.Ordinal);
+        Assert.Equal(1, Occurrences(notes[2], restartSentence));
+        Assert.Equal(1, Occurrences(notes[2], reason));
+        Assert.True(notes[2].IndexOf(reason, StringComparison.Ordinal) > restartOnly.Length, notes[2]);
+
+        /* The buffers sentence stays last: the note is the restart-and-buffers note with the WAL sentence between. */
+        Assert.StartsWith(restartOnly, notes[5], StringComparison.Ordinal);
+        var buffersSentence = notes[5][restartOnly.Length..];
+        Assert.EndsWith(buffersSentence, notes[4], StringComparison.Ordinal);
+        Assert.StartsWith(restartOnly, notes[4], StringComparison.Ordinal);
+        var between = notes[4][restartOnly.Length..^buffersSentence.Length];
+        Assert.Equal(1, Occurrences(between, reason));
+    }
+
+    [Fact]
+    public void TheCheckpointsAndWalTab_TakesTheWalReasonFromTheReply_NotFromTheTab()
+    {
+        var notes = Strings(Run().GetProperty("writeStatsWalNotes"));
+
+        /* A reason other than Aurora's is the one printed, up to its first clause, without the detail after it. */
+        Assert.Contains("the pg_stat_wal view is missing here", notes[3], StringComparison.Ordinal);
+        Assert.DoesNotContain("Aurora", notes[3], StringComparison.Ordinal);
+        Assert.DoesNotContain("so nothing is collected", notes[3], StringComparison.Ordinal);
+        Assert.DoesNotContain("read the other tool", notes[3], StringComparison.Ordinal);
+
+        /* A not_collected status with no reason still says the WAL tiles are blank. */
+        Assert.NotNull(notes[6]);
+    }
+
     [Fact]
     public void Admin_PrintsTheEngineInWords_OnTheServersAndServerActionsTabs()
     {

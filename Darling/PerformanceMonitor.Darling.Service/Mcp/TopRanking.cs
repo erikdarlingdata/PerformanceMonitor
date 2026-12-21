@@ -12,10 +12,9 @@ using System.Collections.Generic;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// #5226: what the web's Top Queries and Top Procedures lists rank by. The desktop ranks both by duration; the
-/// web ranked by CPU only, so a long query that used little CPU (blocked, or waiting on I/O) never appeared in
-/// the browser. <see cref="Cpu"/> is the default and is today's ranking: the same metric, with ties and NULL sums
-/// now put in a fixed order (see <see cref="TopRankings"/>).
+/// #5226: what the web's Top Queries and Top Procedures lists rank by. The desktop ranks by duration, so a long query that used little CPU
+/// (blocked, or waiting on I/O) must be reachable in the browser. <see cref="Cpu"/> is the default, with ties and NULL sums in a fixed
+/// order (see <see cref="TopRankings"/>).
 /// </summary>
 public enum TopRanking
 {
@@ -34,20 +33,13 @@ public enum TopRanking
 }
 
 /// <summary>
-/// The whitelist behind <see cref="TopRanking"/>: the wire spelling, and the FIXED metric each choice maps to for
-/// each of the five top-N statements. PostgreSQL cannot parameterize a sort expression, so the choice is spliced
-/// as text, and the text comes from this file only: a request value is parsed to the enum by
-/// <see cref="TryParse"/> (an unknown spelling is refused, never carried along) and the enum picks a literal here.
-/// Request text never reaches SQL.
-///
-/// <para>The five statements stay public consts, so the suite can pin their dialect and columns without a live
-/// store. Each carries the anchor <see cref="RankAnchor"/> exactly once, in its ranking pass's select list as
-/// <c>$RANK$ AS rank_metric</c>; every <c>ORDER BY</c> in the statement sorts on the <c>rank_metric</c> and
-/// <c>rank_cpu</c> aliases and is written out in the const, with <c>NULLS LAST</c> and the group key at its end. So
-/// the ranking choice is the ONE thing <see cref="Apply"/> varies, and the ordering rules (NULLs last, a total
-/// order) are the same text for every choice and cannot be forgotten by one of them. <see cref="Apply"/> throws
-/// when the anchor is missing or appears more than once, so a future edit to a const cannot turn a ranking choice
-/// into a silent no-op, and it also expands the CPU default: a const is never run as it stands.</para>
+/// The whitelist behind <see cref="TopRanking"/>: the wire spelling and the FIXED metric each choice maps to for each of the five top-N
+/// statements. PostgreSQL cannot parameterize a sort expression, so the text is spliced from this file only: a request value is parsed to
+/// the enum by <see cref="TryParse"/> (an unknown spelling is refused) and the enum picks a literal here. Request text never reaches SQL.
+/// <para>Each const carries <see cref="RankAnchor"/> exactly once, in its ranking pass's select list as <c>$RANK$ AS rank_metric</c>, and every
+/// <c>ORDER BY</c> sorts on the <c>rank_metric</c> and <c>rank_cpu</c> aliases with <c>NULLS LAST</c> and the group key at its end. So the
+/// ranking choice is the one thing <see cref="Apply"/> varies. It throws when the anchor is missing or repeated, and it expands the CPU
+/// default too: a const is never run as it stands.</para>
 /// </summary>
 public static class TopRankings
 {
@@ -55,9 +47,8 @@ public static class TopRankings
     public const string Accepted = "cpu, duration, reads or executions";
 
     /// <summary>
-    /// The one anchor each top-N const carries, replaced by the chosen ranking's sum (<c>SUM(delta_logical_reads)</c>,
-    /// <c>SUM(elapsed_time_sum)</c>, and so on). It sits in the select list of the pass that ranks, as
-    /// <c>$RANK$ AS rank_metric</c>, and nowhere else.
+    /// The one anchor each top-N const carries, replaced by the chosen ranking's sum (<c>SUM(delta_logical_reads)</c>, <c>SUM(elapsed_time_sum)</c>
+    /// and so on). It sits in the select list of the pass that ranks, as <c>$RANK$ AS rank_metric</c>, and nowhere else.
     /// </summary>
     public const string RankAnchor = "$RANK$";
 
@@ -101,19 +92,15 @@ public static class TopRankings
     };
 
     /// <summary>
-    /// True when the hourly relation a read names carries the column the ranking sorts on. The stitched hourly
-    /// rollups keep worker time, elapsed time and execution counts per bucket and no logical reads
-    /// (<c>s_stitchColumnsByLegacy</c> in <c>TimescaleSupport.cs</c>), so <see cref="TopRanking.Reads"/> is
-    /// answered from the raw tier, the way the parallelism filter is. #5329: <c>collect.query_stats_io_hourly</c>
-    /// (<paramref name="io"/>) keeps every column the interval sibling does PLUS the three sums
-    /// (<see cref="HourlyIoSums"/>), so on that shape every ranking has a column, reads included.
+    /// True when the hourly relation a read names carries the column the ranking sorts on. The stitched hourly rollups keep no logical reads
+    /// (<c>s_stitchColumnsByLegacy</c> in <c>TimescaleSupport.cs</c>), so <see cref="TopRanking.Reads"/> reads the raw tier. #5329:
+    /// <c>collect.query_stats_io_hourly</c> (<paramref name="io"/>) also keeps the three sums (<see cref="HourlyIoSums"/>), so every ranking has a column there.
     /// </summary>
     public static bool HourlyCarries(TopRanking ranking, bool io = false) => io || ranking != TopRanking.Reads;
 
     /// <summary>
-    /// #5329: the projection of the three sums only <c>query_stats_io_hourly</c> keeps, aliased to the
-    /// names the page carries them under. The stitched shape cannot name the columns, so its twin
-    /// (<see cref="HourlyNoIoSums"/>) projects typed NULLs under the same names and the page keeps one column layout.
+    /// #5329: the projection of the three sums only <c>query_stats_io_hourly</c> keeps, under the names the page carries them. The stitched shape
+    /// cannot name the columns, so <see cref="HourlyNoIoSums"/> projects typed NULLs under the same names.
     /// </summary>
     public const string HourlyIoSums =
         "CAST(SUM(logical_reads_sum) AS bigint) AS total_logical_reads, "
@@ -137,12 +124,10 @@ public static class TopRankings
     /// Where a read ranked by <paramref name="ranking"/> goes when the tier is Hourly (#5329).
     /// <list type="bullet">
     /// <item><c>Io</c>: <c>query_stats_io_hourly</c> reaches the window's start (<paramref name="ioFloor"/> at or before
-    /// <paramref name="startUtc"/>), so EVERY ranking reads it: the shared columns equal the interval sibling's and it
-    /// carries the reads sums. A null floor (the relation is absent or holds nothing) never covers.</item>
-    /// <item>Otherwise a reads ranking cannot be answered whole from a rollup: raw when it reaches the start;
-    /// else whichever of the two reaches further back (io partial, with the hourly window notice, or raw with its
-    /// retention notice). A tie goes to raw, which carries the detail columns.</item>
-    /// <item>Otherwise (any other ranking) <c>Stitched</c>: today's route, byte for byte.</item>
+    /// <paramref name="startUtc"/>), so every ranking reads it. A null floor never covers.</item>
+    /// <item>Otherwise a reads ranking cannot be answered whole from a rollup: raw when it reaches the start, else whichever of io (partial,
+    /// with the hourly window notice) and raw (with its retention notice) reaches further back. A tie goes to raw, which carries the detail columns.</item>
+    /// <item>Otherwise <c>Stitched</c>.</item>
     /// </list>
     /// </summary>
     public static HourlyRoute ChooseHourlyRoute(TopRanking ranking, DateTime startUtc, DateTime? ioFloor, DateTime? rawOldest)
@@ -168,12 +153,10 @@ public static class TopRankings
     }
 
     /// <summary>
-    /// Expands one of the top-N consts for the chosen ranking: replaces its single <see cref="RankAnchor"/> with
-    /// the ranking's sum. <paramref name="hourly"/> names the shape: the raw tables sum <c>delta_*</c> columns, the
-    /// hourly rollups sum <c>*_sum</c> ones. The CPU choice is expanded too (to the worker-time sum), so every read
-    /// goes through here and no const is run unexpanded. Throws <see cref="InvalidOperationException"/> when the
-    /// anchor is absent or present more than once, and for a reads ranking on the hourly shape unless
-    /// <paramref name="io"/> (#5329: only <c>query_stats_io_hourly</c> has the column).
+    /// Expands one of the top-N consts for the chosen ranking: replaces its single <see cref="RankAnchor"/> with the ranking's sum.
+    /// <paramref name="hourly"/> names the shape: raw tables sum <c>delta_*</c> columns, hourly rollups sum <c>*_sum</c> ones. The CPU choice is
+    /// expanded too. Throws <see cref="InvalidOperationException"/> when the anchor is absent or repeated, and for a reads ranking on the hourly
+    /// shape unless <paramref name="io"/> (#5329).
     /// </summary>
     public static string Apply(string statement, TopRanking ranking, bool hourly, bool io = false, bool floatSums = false)
     {
@@ -187,9 +170,9 @@ public static class TopRankings
     }
 
     /// <summary>
-    /// #10111: <paramref name="metric"/> (a <c>SUM(column)</c> from <see cref="HourlyMetric"/>) with its column added up as double precision,
-    /// the way the Viewer grid's hourly statement adds its sums, so the ranking pass keeps eight bytes of state per sum where a numeric sum
-    /// keeps an arbitrary-precision one. Exact up to 2^53 (see <c>ViewerDataService.BuildTopQueriesHourlySql</c>).
+    /// #10111: <paramref name="metric"/> (a <c>SUM(column)</c> from <see cref="HourlyMetric"/>) added up as double precision, as the Viewer grid's
+    /// hourly statement does, so the ranking pass keeps eight bytes of state per sum instead of an arbitrary-precision numeric. Exact up to 2^53
+    /// (see <c>ViewerDataService.BuildTopQueriesHourlySql</c>).
     /// </summary>
     private static string FloatSum(string metric) => "SUM(CAST(" + metric["SUM(".Length..^1] + " AS double precision))";
 

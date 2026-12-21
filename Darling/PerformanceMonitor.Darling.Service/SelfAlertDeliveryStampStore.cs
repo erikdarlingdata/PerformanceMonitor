@@ -18,28 +18,18 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
-/// Where the two DOCUMENT-class self-alerts — the collector-cost digest (#3443) and the fleet-sweep daily
-/// rollup (#3466) — record that a copy was DELIVERED, so their once-a-day gate can outlive the process
-/// that fired them (#3580).
+/// Where the two DOCUMENT-class self-alerts, the collector-cost digest (#3443) and the fleet-sweep daily rollup (#3466), record
+/// that a copy was DELIVERED, so their once-a-day gate outlives the process that fired them (#3580).
 ///
-/// <para><b>The question this answers is "was one delivered today", not "did I send one today".</b> Both
-/// gates lived in process memory — one <c>ConcurrentDictionary</c> each, one fixed key — and a fresh
-/// process has empty dictionaries, so the first tick after ANY start delivered both documents again
-/// whatever the previous process had delivered an hour earlier. On the v3.8.0 install night three stores
-/// restarted once each and the channel carried six re-announcements among ~23 overnight posts: a quarter
-/// of the channel was the same two documents, twice. The same night showed the case any fix must keep: a
-/// digest/rollup pair whose delivery had FAILED (a transport fault, not a suppression) was correctly
-/// re-attempted after the restart and landed. A failed delivery is not a delivery. So the evaluator writes
-/// a stamp here only when the deliverer reports a disposition other than
-/// <see cref="PerformanceMonitor.Notifications.AlertDelivery.ChannelFailed"/>, reads it back before firing,
-/// and skips while the stamp is inside the document's interval — restart or not. A failed delivery writes
-/// nothing, so the next tick retries, restart or not.</para>
+/// <para><b>The question is "was one delivered today", not "did I send one today".</b> An in-memory gate re-delivers both
+/// documents on the first tick after any restart. A delivery that FAILED must still be retried after a restart, so the
+/// evaluator writes a stamp only when the deliverer reports a disposition other than
+/// <see cref="PerformanceMonitor.Notifications.AlertDelivery.ChannelFailed"/>, reads it back before firing, and skips while the
+/// stamp is inside the document's interval. A failed delivery writes nothing, so the next tick retries.</para>
 ///
-/// <para><b>The store may throw; the evaluator isolates.</b> The <c>FleetSweepStore</c> shape rather than
-/// <c>PgAlertStateStore</c>'s catch-inside: the evaluator is the one place that knows what a missing
-/// answer means for the gate (fall back to the process-memory gate, warn, count the read into the #3013
-/// swallowed-read census), and putting the catch there means a fake that throws exercises the real
-/// fallback path rather than a mirror of it.</para>
+/// <para><b>The store may throw and the evaluator isolates.</b> The evaluator is the one place that knows what a missing answer
+/// means for the gate (fall back to the process-memory gate, warn, count the read into the #3013 swallowed-read census), so a
+/// fake that throws exercises the real fallback path.</para>
 /// </summary>
 public interface ISelfAlertDeliveryStampStore
 {
@@ -56,42 +46,26 @@ public interface ISelfAlertDeliveryStampStore
 }
 
 /// <summary>
-/// <see cref="ISelfAlertDeliveryStampStore"/> over <c>collect.collector_state</c> (V44) — the store's
-/// general key/value state table, under a fleet-sentinel <c>server_id</c> and an owner name of its own. No
-/// migration rung: the table already holds one short row per (server, collector, key), which is exactly
-/// two rows of this shape, and #3580's fix shape names an existing key/value table as the natural home.
+/// <see cref="ISelfAlertDeliveryStampStore"/> over <c>collect.collector_state</c> (V44), the store's general key/value state
+/// table, under a fleet-sentinel <c>server_id</c> and an owner name of its own. It needs no migration (#3580).
 ///
-/// <para><b><c>server_id = 0</c> — the fleet sentinel the store already uses, in two places.</b>
-/// <c>DarlingObservability.FleetServerId</c> is 0 for the fleet-wide retention purge's
-/// <c>collection_log</c> run-record, and <c>FleetSweepStore.FleetScopeServerId</c> is 0 for watch items
-/// about the fleet rather than one member; both rest on the same fact, that server_ids are FNV-1a hashes
-/// of a storage name and no monitored server is registered at 0. These two documents are fleet-level
-/// self-alerts (they fire under the synthetic store label, not a server), so they take the same id rather
-/// than mint a third convention. The table's <c>server_id</c> is <c>integer NOT NULL</c> and part of the
-/// primary key, which is also why a sentinel and not a NULL.</para>
+/// <para><b><c>server_id = 0</c></b> is the fleet sentinel the store already uses for the fleet-wide retention run record
+/// (<c>DarlingObservability.FleetServerId</c>) and for fleet-scope watch items (<c>FleetSweepStore.FleetScopeServerId</c>). Server
+/// ids are FNV-1a hashes of a storage name, so no monitored server is registered at 0. The column is <c>integer NOT NULL</c>
+/// and part of the primary key, so it is a sentinel and not a NULL.</para>
 ///
-/// <para><b><c>collector_name = 'self_alert'</c> — an owner name that is not a collector definition's.</b>
-/// The <c>QueryStoreBackfill</c> precedent: a worker that keeps state in this table under its own name,
-/// deliberately outside the definitions' <c>StateKeys</c> machinery, so no collector's declared-key read or
-/// per-database prune can reach it. Every prune in <c>DarlingCollectorRunner</c> is scoped to a real
-/// <c>server_id</c> AND a collector's own name, and the two migration-time deletes (V77, V114) name their
-/// collector; nothing retires rows under this name, which is the point — this is state, not facts, and
-/// the table carries no retention by design.</para>
+/// <para><b><c>collector_name = 'self_alert'</c></b> is an owner name that is not a collector definition's, like
+/// <c>QueryStoreBackfill</c>, so no collector's declared-key read or per-database prune reaches it. Every prune in
+/// <c>DarlingCollectorRunner</c> is scoped to a real <c>server_id</c> and a collector's own name. The table carries no
+/// retention by design, because this is state and not facts.</para>
 ///
-/// <para><b>The stamp is the value, as ISO 8601 round-trip text, and <c>updated_at</c> is the write
-/// time.</b> Two different instants: the stamp is the evaluator's clock at the fire (the controllable
-/// <c>utcNow</c> seam, so a test can place it), and <c>updated_at</c> is the wall clock the row was written
-/// at, the column's meaning on every other row of the table. The stamp travels as text because the column
-/// is <c>text</c>; the "O" format round-trips to the tick and carries its <c>Z</c>, so the read side gets
-/// <see cref="DateTimeKind.Utc"/> back without a <c>SpecifyKind</c> that could lie. A value that does not
-/// parse — hand-edited, or written by nothing this build knows — reads as no stamp, with a warning, rather
-/// than as a throw: the gate then falls back to memory for that tick, and the next successful delivery
-/// overwrites the row.</para>
+/// <para><b>The stamp is the value, as ISO 8601 round-trip text, and <c>updated_at</c> is the write time.</b> The stamp is the
+/// evaluator's clock at the fire (the <c>utcNow</c> seam, so a test can place it). The column is <c>text</c>, and the "O" format
+/// carries its <c>Z</c>, so the read gets <see cref="DateTimeKind.Utc"/> back without a <c>SpecifyKind</c>. A value that does not
+/// parse reads as no stamp, with a warning, and the next successful delivery overwrites the row.</para>
 ///
-/// <para>Schema-qualified like the V44 DDL and <c>FleetSweepStore</c>, not bare like the runner's own
-/// reads: this store is also handed a scratch database in the live test, where the connection string
-/// carries no search path and only the migrator's best-effort <c>ALTER DATABASE</c> would resolve a bare
-/// name. Naming the schema costs nothing and removes the dependency.</para>
+/// <para>Queries are schema-qualified like the V44 DDL and <c>FleetSweepStore</c>, because the live test hands this store a
+/// scratch database whose connection string has no search path.</para>
 /// </summary>
 public sealed class PgSelfAlertDeliveryStampStore : ISelfAlertDeliveryStampStore
 {

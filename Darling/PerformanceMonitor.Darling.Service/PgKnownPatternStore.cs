@@ -21,16 +21,15 @@ namespace PerformanceMonitor.Darling.Service;
 /// <summary>
 /// #6334: the known-pattern entries (<c>config.config_known_patterns</c>, V214) over a Postgres data source.
 ///
-/// <para><b>Reads</b> take the table as it is: <see cref="LoadAllAsync"/> returns every entry, expired or not, because an alert is
-/// matched against the entries in force at ITS time (<see cref="KnownPatternMatcher"/>). The table is small (an operator types each
-/// row), so a reader loads it once per call and matches in memory; it never queries per alert.</para>
+/// <para>Reads: <see cref="LoadAllAsync"/> returns every entry, expired or not, because an alert is matched against the
+/// entries in force at its time (<see cref="KnownPatternMatcher"/>). The table is small, so a reader loads it once per
+/// call and matches in memory.</para>
 ///
-/// <para><b>Writes</b> go through the owner-rights functions <c>config.insert_known_pattern</c>, <c>update_known_pattern</c> and
-/// <c>delete_known_pattern</c> (<see cref="DarlingManagedRoles.BuildKnownPatternFunctionsSql"/>), the only write the viewer and admin roles
-/// hold on the table. Input is checked first with <see cref="KnownPatternInput.Validate"/>, so a refusal reads the same in every
-/// editor; a refused write throws <see cref="ArgumentException"/> carrying that reason. The web editor, the Viewer and the admin MCP write tools
-/// (<see cref="Mcp.DarlingMcpKnownPatternWriteTools"/>, #6398) all write through them, and <c>insert_known_pattern</c> refuses an add once
-/// <see cref="KnownPatternMatcher.MaxEntries"/> entries exist (DL409).</para>
+/// <para>Writes go through the owner-rights functions <c>config.insert_known_pattern</c>, <c>update_known_pattern</c> and
+/// <c>delete_known_pattern</c> (<see cref="DarlingManagedRoles.BuildKnownPatternFunctionsSql"/>), the only write the
+/// viewer and admin roles hold on the table. Input is checked first with <see cref="KnownPatternInput.Validate"/>, so a
+/// refusal reads the same in every editor, and a refused write throws <see cref="ArgumentException"/> with that reason.
+/// <c>insert_known_pattern</c> refuses an add once <see cref="KnownPatternMatcher.MaxEntries"/> entries exist (DL409).</para>
 /// </summary>
 public sealed class PgKnownPatternStore
 {
@@ -79,10 +78,9 @@ public sealed class PgKnownPatternStore
     internal static void UseSharedLogger(ILogger logger) => Interlocked.CompareExchange(ref _sharedLogger, logger, null);
 
     /// <summary>
-    /// Every entry that can be read, oldest id first. A store fault propagates: an empty list must mean "no entries", never "could not
-    /// read them". A single row that cannot be read (a value the model cannot hold) is skipped and reported once with its id and the
-    /// reason, so one bad row never breaks the read of every other entry (the table's CHECKs keep such rows out, but a store older than
-    /// them, or a restore, can still hold one).
+    /// Every entry that can be read, oldest id first. A store fault propagates: an empty list must mean "no entries", never
+    /// "could not read them". A row that cannot be read (a value the model cannot hold) is skipped and reported once with
+    /// its id, so one bad row never breaks the rest. The table's CHECKs keep such rows out, but a restore can hold one.
     /// </summary>
     public async Task<IReadOnlyList<KnownPattern>> LoadAllAsync(CancellationToken cancellationToken = default)
     {
@@ -131,10 +129,11 @@ public sealed class PgKnownPatternStore
     }
 
     /// <summary>
-    /// The one place a known-pattern write's raw fields become a checked <see cref="KnownPatternInput"/> (#6398): the web routes (after their JSON
-    /// parse) and the MCP write tools both call it, so they refuse the same things in the same words. Returns the input, or the reason it is
-    /// refused: a time of day or expiry that does not parse, <see cref="KnownPatternInput.Validate"/>'s own text, then a server id that
-    /// <paramref name="serverLookup"/> says is not registered. The web routes and the MCP tools pass <see cref="MonitoredServerNameAsync"/>, the table the store functions check.
+    /// The one place a known-pattern write's raw fields become a checked <see cref="KnownPatternInput"/> (#6398), shared by
+    /// the web routes and the MCP write tools so they refuse the same things in the same words. Returns the input, or the
+    /// reason it is refused: a time of day or expiry that does not parse, <see cref="KnownPatternInput.Validate"/>'s text,
+    /// then a server id that <paramref name="serverLookup"/> says is not registered
+    /// (callers pass <see cref="MonitoredServerNameAsync"/>, the table the store functions check).
     /// </summary>
     internal static async Task<(KnownPatternInput? Input, string? Refusal)> BuildInputAsync(
         int? serverId, string? metricName, string? timeOfDayText, string? timeZone, int? windowMinutes, string? note, string? expiresText,

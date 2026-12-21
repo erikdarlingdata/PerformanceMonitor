@@ -15,12 +15,10 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service.Targets;
 
 /// <summary>
-/// Which Azure subscriptions the service may read Azure Monitor metrics from (#12299). The list comes from darling.json: the
-/// <c>azureMonitor.allowedAzureSubscriptions</c> setting plus the subscription of the <c>azureResourceId</c> of every <c>servers[]</c> entry.
-/// A resource id saved from the web or MCP is accepted only when its subscription is on the list, so an editor cannot point the service at any
-/// resource its credential can read (the service never reads the resource to prove ownership). Entries are subscription guids, compared
-/// without case. <see cref="Empty"/> allows none. The twin of <see cref="AwsRoleAllowlist"/>: read once at start, <see cref="Current"/> set
-/// once by the worker, and tests pass a list to the overloads.
+/// Which Azure subscriptions the service may read Azure Monitor metrics from (#12299): <c>azureMonitor.allowedAzureSubscriptions</c> plus the
+/// subscription of each <c>servers[]</c> <c>azureResourceId</c>. A resource id saved from the web or MCP is accepted only when its
+/// subscription is listed, so an editor cannot point the service at any resource its credential can read. Entries are subscription guids,
+/// compared without case. <see cref="Empty"/> allows none. The twin of <see cref="AwsRoleAllowlist"/>.
 /// </summary>
 public sealed class AzureSubscriptionAllowlist
 {
