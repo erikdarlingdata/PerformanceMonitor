@@ -223,7 +223,7 @@ internal static class PgGenericPlanPhase
             {
                 connection = PostgresTargetProvider.CreatePinnedConnection(connectionString);
                 /* The open waits at most what is left of the budget. */
-                using (var openLimit = deadline.LinkedToken(cancellationToken, limitToCommand: false))
+                using (var openLimit = deadline.LinkedToken(limitToCommand: false, cancellationToken))
                 {
                     await PostgresConnectionOpen.OpenAsync(connection, logger, null, openLimit.Token);
                 }
@@ -319,19 +319,19 @@ internal static class PgGenericPlanPhase
     {
         public bool Spent => clock.Elapsed >= budget;
 
-        public async Task<T> RunAsync<T>(Func<CancellationToken, Task<T>> command, CancellationToken cancellationToken, bool limitToCommand = true)
+        public async Task<T> RunAsync<T>(Func<CancellationToken, Task<T>> command, CancellationToken cancellationToken)
         {
-            using var linked = LinkedToken(cancellationToken, limitToCommand);
+            using var linked = LinkedToken(true, cancellationToken);
             return await command(linked.Token);
         }
 
         public async Task RunAsync(Func<CancellationToken, Task> command, CancellationToken cancellationToken)
         {
-            using var linked = LinkedToken(cancellationToken, true);
+            using var linked = LinkedToken(true, cancellationToken);
             await command(linked.Token);
         }
 
-        public CancellationTokenSource LinkedToken(CancellationToken cancellationToken, bool limitToCommand)
+        public CancellationTokenSource LinkedToken(bool limitToCommand, CancellationToken cancellationToken)
         {
             var remaining = budget - clock.Elapsed;
             var limit = limitToCommand && CommandDeadline < remaining ? CommandDeadline : remaining;
