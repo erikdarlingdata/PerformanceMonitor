@@ -42,12 +42,11 @@ namespace PerformanceMonitor.Darling.Viewer;
 internal static class SystemEventRowFormat
 {
     /// <summary>
-    /// A time converted from a STORED server wall clock (the Default Trace <c>StartTime</c>), as the plain wall time
-    /// (#4766). <see cref="ServerClock.ToUtc"/> maps both passes of a repeated local hour to the first, so the
-    /// instant cannot say which pass the event was in; appending the offset would print the first pass's for an
-    /// event that ran in the second. Every other time reads as <see cref="Local"/> does. Declared before
-    /// <see cref="Local"/> on purpose: the wrapper census reads each wrapper's body as the text that follows its
-    /// signature, and a renderer named in the next member would be read as this one's.
+    /// A time converted from a stored server wall clock (the Default Trace <c>StartTime</c>), as the plain wall time (#4766).
+    /// <see cref="ServerClock.ToUtc"/> maps both passes of a repeated local hour to the first, so the instant cannot say which pass the event was in,
+    /// and appending the offset would print the first pass's for an event in the second. Every other time reads as <see cref="Local"/> does.
+    /// Declared before <see cref="Local"/> because the wrapper census reads each wrapper's body as the text after its signature,
+    /// and a renderer named in the next member would be read as this one's.
     /// </summary>
     public static string StoredWallClock(DateTime? utc) =>
         utc.HasValue ? ViewerTimeHelper.ForDisplay(utc.Value).ToString("yyyy-MM-dd HH:mm:ss") : "";
@@ -74,9 +73,8 @@ public sealed class SchedulerIssueRow(SchedulerIssueRecord record)
 }
 
 /// <summary>
-/// One severe-error row (Severe Errors sub-tab). Mirrors <c>*_SevereErrors</c>. <see cref="DatabaseName"/>
-/// is resolved from the store's collected database_id↔database_name history, the name the id carried at the error's
-/// time (see <see cref="DatabaseNameHistory"/>, #5373) — Stage 2a's DB-free shred left it null.
+/// One severe-error row (Severe Errors sub-tab), mirroring <c>*_SevereErrors</c>. <see cref="DatabaseName"/> is the name the database_id carried
+/// at the error's time, from the store's collected history (<see cref="DatabaseNameHistory"/>, #5373).
 /// </summary>
 public sealed class SevereErrorRow(SevereErrorRecord record, string databaseName)
 {
@@ -232,18 +230,14 @@ public sealed class IoIssuesRow(IoIssuesRecord record)
 }
 
 /// <summary>
-/// One significant Default Trace event (the Default Trace sub-tab) — the always-on server events no DMV
-/// captures (file auto-grow/shrink stalls, severe ErrorLog writes, schema DDL, security audits, Server
-/// Memory Change), classified via <see cref="SystemEventSignificance.ClassifyDefaultTraceEvent"/>. Unlike the
-/// system_health rows, whose <c>event_time</c> is the UTC XE @timestamp, the Default Trace StartTime is the
-/// monitored server's LOCAL wall clock — <see cref="ViewerDataService.GetDefaultTraceEventsAsync"/> converts
-/// it to naive-UTC in C# with the server's <see cref="ServerClock"/> (its time zone where SQL Server reports
-/// one, else the collected <c>server_properties.utc_offset_minutes</c>, else UTC) BEFORE it reaches this row,
-/// so <see cref="EventTimeUtc"/> is the event's real UTC time on either side of a daylight-saving change and
-/// <see cref="EventTimeLocal"/> sorts consistently with every other System Events grid (the inverse of the MCP
-/// reader's bounds conversion; mirrors CorrelatedTimelineLanesControl's CPU-lane de-skew) (#4766). It renders through
-/// <see cref="SystemEventRowFormat.StoredWallClock"/>, not <see cref="SystemEventRowFormat.Local"/>: the wall time is
-/// stored, so an event in the repeated autumn hour cannot say which pass it was in and never takes an offset.
+/// One significant Default Trace event (the Default Trace sub-tab): the always-on server events no DMV captures (file auto-grow/shrink stalls,
+/// severe ErrorLog writes, schema DDL, security audits, Server Memory Change), classified via <see cref="SystemEventSignificance.ClassifyDefaultTraceEvent"/>.
+/// Unlike the system_health rows, whose <c>event_time</c> is the UTC XE @timestamp, the Default Trace StartTime is the monitored server's local wall clock.
+/// <see cref="ViewerDataService.GetDefaultTraceEventsAsync"/> converts it to naive UTC with the server's <see cref="ServerClock"/> (its time zone where SQL Server reports one,
+/// else the collected <c>server_properties.utc_offset_minutes</c>, else UTC) before it reaches this row (#4766), so <see cref="EventTimeUtc"/> is the real UTC time
+/// across a daylight-saving change and <see cref="EventTimeLocal"/> sorts with every other System Events grid.
+/// It renders through <see cref="SystemEventRowFormat.StoredWallClock"/>, not <see cref="SystemEventRowFormat.Local"/>:
+/// an event in the repeated autumn hour cannot say which pass it was in, so it never takes an offset.
 /// </summary>
 public sealed class DefaultTraceEventRow
 {
@@ -305,15 +299,11 @@ public sealed class DefaultTraceEventRow
 public sealed partial class ViewerDataService
 {
     /// <summary>
-    /// Raw event_xml for one XE event type over the tab window, newest first. The System Events reads
-    /// window on <c>event_time</c> (the XE <c>@timestamp</c> — the event's real time, which for the ring-
-    /// buffer categories can lag when it was collected), not <c>collection_time</c>, so "last 24 hours"
-    /// means events that happened in the last 24 hours. Naive-UTC bounds (the store's timestamps are
-    /// <c>timestamp without time zone</c>). $1 server_id, $2/$3 window (naive UTC), $4 event_type. $5 is the
-    /// <see cref="EventWindowFloor"/> for $2 — <c>v_system_health_events</c> is a hypertable partitioned on
-    /// <c>collection_time</c>, which this event-time window alone gives the planner nothing to exclude a
-    /// chunk on (#4229); the floor lets it skip every chunk older than the window, without being able to drop
-    /// a row (an event is collected after it happens).
+    /// Raw event_xml for one XE event type over the tab window, newest first. The reads window on <c>event_time</c> (the XE <c>@timestamp</c>, the event's real time,
+    /// which for the ring-buffer categories can lag collection), not <c>collection_time</c>. Naive-UTC bounds.
+    /// $1 server_id, $2/$3 window (naive UTC), $4 event_type. $5 is the <see cref="EventWindowFloor"/> for $2: <c>v_system_health_events</c> is a hypertable
+    /// partitioned on <c>collection_time</c>, so the event-time window alone gives the planner nothing to exclude a chunk on (#4229).
+    /// The floor skips chunks older than the window and drops no row, because an event is collected after it happens.
     /// </summary>
     public const string SystemHealthEventsByTypeSql = """
         SELECT
@@ -515,9 +505,8 @@ public sealed partial class ViewerDataService
     // ── CPU Tasks ──
 
     /// <summary>
-    /// Significant CPU-task warnings (QUERY_PROCESSING state WARNING with pendingTasks &gt;= 10) for the
-    /// window, newest first. Reads the same sp_server_diagnostics feed as Memory Conditions / I/O Issues;
-    /// only the QUERY_PROCESSING component yields a record.
+    /// Significant CPU-task warnings (QUERY_PROCESSING state WARNING with pendingTasks &gt;= 10) for the window, newest first.
+    /// Reads the sp_server_diagnostics feed shared with Memory Conditions / I/O Issues, and only the QUERY_PROCESSING component yields a record.
     /// </summary>
     public async Task<List<CpuTasksRow>> GetCpuTasksAsync(
         int serverId, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken = default)
@@ -542,9 +531,8 @@ public sealed partial class ViewerDataService
     // ── I/O Issues ──
 
     /// <summary>
-    /// Significant potential-IO issues (IO_SUBSYSTEM state WARNING) for the window, newest first. Each event
-    /// can carry several pending-request files, so the shred fans out to one row per file (durations summed);
-    /// only the IO_SUBSYSTEM component yields records.
+    /// Significant potential-IO issues (IO_SUBSYSTEM state WARNING) for the window, newest first. An event can carry several pending-request files,
+    /// so the shred fans out to one row per file (durations summed). Only the IO_SUBSYSTEM component yields records.
     /// </summary>
     public async Task<List<IoIssuesRow>> GetIoIssuesAsync(
         int serverId, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken = default)
@@ -571,12 +559,9 @@ public sealed partial class ViewerDataService
     // ── System Health (Corruption + Contention counter charts) ──
 
     /// <summary>
-    /// Every SYSTEM-component health snapshot for the window, oldest first (time-series order for the
-    /// charts). Reads the same sp_server_diagnostics feed as Memory Conditions / CPU Tasks / I/O Issues;
-    /// only the SYSTEM component yields a record. Unlike the grid categories this applies NO significance
-    /// filter — the Dashboard's Corruption Events + Contention Events tabs plot every collected snapshot's
-    /// counters over time, so the viewer returns them all (records with no event time can't sit on a time
-    /// axis and are dropped). Both chart sub-tabs read this one list and select their own columns.
+    /// Every SYSTEM-component health snapshot for the window, oldest first (time-series order for the charts), from the sp_server_diagnostics feed.
+    /// No significance filter: the Corruption Events and Contention Events tabs plot every collected snapshot's counters, so all are returned
+    /// (records with no event time cannot sit on a time axis and are dropped). Both chart sub-tabs read this list and select their own columns.
     /// </summary>
     public async Task<List<SystemHealthRecord>> GetSystemHealthAsync(
         int serverId, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken = default)
@@ -624,23 +609,16 @@ public sealed partial class ViewerDataService
     // ── Default Trace (always-on server events; the Default Trace sub-tab) ──
 
     /// <summary>
-    /// Significant Default Trace events for the window, newest first. Reads the BASE <c>default_trace_events</c>
-    /// table (no <c>v_*</c> view, like server_properties). The Default Trace StartTime is the monitored
-    /// server's LOCAL wall clock, so the SQL returns <c>event_time</c> RAW and
-    /// <see cref="GetDefaultTraceEventsAsync"/> converts it to naive-UTC in C# with the server's
-    /// <see cref="ServerClock"/> — the SQL cannot do that (PostgreSQL <c>AT TIME ZONE</c> does not resolve
-    /// Windows zone ids, and one subtracted offset is an hour off on the far side of a daylight-saving
-    /// change). The window ($2/$3, naive UTC) is therefore only a PRE-FILTER here: it subtracts the latest
-    /// collected <c>server_properties.utc_offset_minutes</c> (single-row COALESCE CTE, 0 when none yet) and
-    /// widens each bound by an hour, and the C# side keeps exactly the rows inside [$2, $3] after the
-    /// conversion (#4766). The read has no LIMIT, so the extra hour drops nothing. $1 server_id, $2/$3 window
-    /// (naive UTC). The ErrorLog severity gate is applied on read
-    /// (<see cref="SystemEventSignificance.IsSignificantDefaultTraceEvent"/>), the same significance surface
-    /// the tab uses everywhere else. $5 is the <see cref="EventWindowFloor"/> for $2, bound against
-    /// <c>collection_time</c> directly rather than the offset expression — <c>default_trace_events</c> is a
-    /// hypertable partitioned on <c>collection_time</c>, which this event-time window alone gives the planner
-    /// nothing to exclude a chunk on (#4229). The event's real UTC time is always ≤ <c>collection_time</c>
-    /// (store UTC at collection), so the floor cannot drop a qualifying row.
+    /// Significant Default Trace events for the window, newest first. Reads the base <c>default_trace_events</c> table (no <c>v_*</c> view, as server_properties).
+    /// The Default Trace StartTime is the monitored server's local wall clock, so the SQL returns <c>event_time</c> raw and
+    /// <see cref="GetDefaultTraceEventsAsync"/> converts it to naive UTC with the server's <see cref="ServerClock"/> (#4766).
+    /// The SQL cannot: PostgreSQL <c>AT TIME ZONE</c> does not resolve Windows zone ids, and one subtracted offset is an hour off across a daylight-saving change.
+    /// The window ($2/$3, naive UTC) is only a pre-filter: it subtracts the latest collected <c>server_properties.utc_offset_minutes</c>
+    /// (single-row COALESCE CTE, 0 when none yet) and widens each bound by an hour, and the C# side keeps the rows inside [$2, $3] after conversion.
+    /// The read has no LIMIT, so the extra hour drops nothing. $1 server_id, $2/$3 window (naive UTC).
+    /// The ErrorLog severity gate is applied on read (<see cref="SystemEventSignificance.IsSignificantDefaultTraceEvent"/>).
+    /// $5 is the <see cref="EventWindowFloor"/> for $2, bound against <c>collection_time</c> directly: <c>default_trace_events</c> is a hypertable partitioned on it,
+    /// and the event-time window gives the planner nothing to exclude a chunk on (#4229). The real UTC time is at most <c>collection_time</c>, so the floor cannot drop a qualifying row.
     /// </summary>
     public const string DefaultTraceEventsByWindowSql = """
         WITH svr AS (
@@ -679,13 +657,10 @@ public sealed partial class ViewerDataService
         """;
 
     /// <summary>
-    /// Significant Default Trace events for the window, newest first by their real UTC time. The SQL returns
-    /// the server-local StartTime and this converts it with the server's <see cref="ServerClock"/> (see
-    /// <see cref="DefaultTraceEventsByWindowSql"/>), then <see cref="ReadDefaultTraceEventsAsync"/> keeps the
-    /// events inside the window exactly. Gated by
-    /// <see cref="SystemEventSignificance.IsSignificantDefaultTraceEvent"/> and tagged with their category.
-    /// The gate is cheap (a category + severity check), so it runs inline on the read rather than off-thread
-    /// like the XML-shredding system_health categories.
+    /// Significant Default Trace events for the window, newest first by real UTC time. The SQL returns the server-local StartTime, this converts it with the
+    /// server's <see cref="ServerClock"/> (see <see cref="DefaultTraceEventsByWindowSql"/>), and <see cref="ReadDefaultTraceEventsAsync"/> keeps the events inside the window.
+    /// Gated by <see cref="SystemEventSignificance.IsSignificantDefaultTraceEvent"/> and tagged with their category.
+    /// The gate is a cheap category and severity check, so it runs inline rather than off-thread like the XML-shredding system_health categories.
     /// </summary>
     public async Task<List<DefaultTraceEventRow>> GetDefaultTraceEventsAsync(
         int serverId, DateTime startUtc, DateTime endUtc, IReadOnlyList<string>? databaseNames = null, CancellationToken cancellationToken = default)
@@ -705,12 +680,9 @@ public sealed partial class ViewerDataService
     }
 
     /// <summary>
-    /// Maps <see cref="DefaultTraceEventsByWindowSql"/>'s result set. The event time arrives as the server's
-    /// own wall clock and leaves as naive UTC, converted with <paramref name="clock"/>; the SQL window is
-    /// only a pre-filter an hour wider on each side, so the rows outside [<paramref name="startUtc"/>,
-    /// <paramref name="endUtc"/>] once converted are dropped here. The rows come back newest first by that UTC
-    /// time; a STABLE sort, so events at the same instant keep the reader's order (the SQL had no tie-break
-    /// either) (#4766).
+    /// Maps <see cref="DefaultTraceEventsByWindowSql"/>'s result set. The event time arrives as the server's wall clock and leaves as naive UTC via <paramref name="clock"/>.
+    /// The SQL window is an hour wider on each side, so rows outside [<paramref name="startUtc"/>, <paramref name="endUtc"/>] once converted are dropped here.
+    /// Rows come back newest first by that UTC time in a stable sort, so events at the same instant keep the reader's order (#4766).
     /// </summary>
     internal static async Task<List<DefaultTraceEventRow>> ReadDefaultTraceEventsAsync(
         DbDataReader reader, ServerClock clock, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken)
@@ -779,25 +751,22 @@ public sealed partial class ViewerDataService
     // ── Where the System Events data starts (#4966) ──
 
     /// <summary>
-    /// Where this server's system_health_events coverage starts for the window, through the shared probe
-    /// (<see cref="DataWindowFloor"/>): the later of its first collection and the table's retention edge, or its first
-    /// row in the window if that is earlier. One table feeds all eight System Events grids, so one probe serves them. The
-    /// column the probe reads is <c>collection_time</c>, the collector's own UTC clock. The grids window on the event's
-    /// <c>event_time</c> (the XE <c>@timestamp</c>, UTC), and a server's first collection stores the ring buffer's history,
-    /// so a row can carry an event time from before the coverage: the caller names the earlier of this and the earliest
-    /// event the grid shows (<see cref="ViewerEventDataStart.Of"/>). Null when the window holds no row and no logged run,
-    /// and when it lies wholly before the coverage.
+    /// Where this server's system_health_events coverage starts for the window, through <see cref="DataWindowFloor"/>: the later of its first collection and
+    /// the table's retention edge, or its first row in the window if that is earlier. One table feeds all eight System Events grids, so one probe serves them.
+    /// The probe reads <c>collection_time</c>, the collector's UTC clock. The grids window on the event's <c>event_time</c> (the XE <c>@timestamp</c>, UTC),
+    /// and a server's first collection stores the ring buffer's history, so a row can carry an event time earlier than the coverage start:
+    /// the caller names the earlier of this and the earliest event the grid shows (<see cref="ViewerEventDataStart.Of"/>).
+    /// Null when the window holds no row and no logged run, and when it lies wholly before the coverage.
     /// </summary>
     public Task<DateTime?> GetSystemHealthEventsDataStartAsync(int serverId, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken = default) =>
         DataWindowFloor.GetForServerAsync(_dataSource, DataWindowFloor.Source.ForCollectorTable("system_health_events"), serverId, startUtc, endUtc,
             ViewerCommandDeadlines.CurrentInteractiveReadSeconds, cancellationToken);
 
     /// <summary>
-    /// The same for the Default Trace grid (default_trace_events). Its event time is the server's LOCAL wall clock,
-    /// converted to UTC in <see cref="GetDefaultTraceEventsAsync"/> with the server's clock, but the probe never reads
-    /// that column: it reads <c>collection_time</c>, UTC, so the coverage needs no conversion and no clock. The grid's
-    /// earliest event is measured on the rows the read returns, already converted per row (the offset at that row's own
-    /// date) and trimmed to the window in UTC, so the notice compares UTC with UTC.
+    /// The same for the Default Trace grid (default_trace_events). Its event time is the server's local wall clock, converted in <see cref="GetDefaultTraceEventsAsync"/>,
+    /// but the probe reads <c>collection_time</c> (UTC), so the coverage needs no conversion and no clock.
+    /// The grid's earliest event is measured on the rows the read returns, converted per row (the offset at that row's own date) and trimmed to the window in UTC,
+    /// so the notice compares UTC with UTC.
     /// </summary>
     public Task<DateTime?> GetDefaultTraceDataStartAsync(int serverId, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken = default) =>
         DataWindowFloor.GetForServerAsync(_dataSource, DataWindowFloor.Source.ForCollectorTable("default_trace_events"), serverId, startUtc, endUtc,

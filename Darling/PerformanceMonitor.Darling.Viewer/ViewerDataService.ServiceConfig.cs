@@ -14,24 +14,16 @@ using Npgsql;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// The viewer's control-plane reads + writes of <c>config.config_service</c> — the single-row (id=1)
-/// service-wide flags the Stage-1 <c>StoreConfigProvider</c> honors: <c>capture_plans</c> (global plan
-/// capture), <c>mcp_enabled</c>/<c>mcp_port</c> (the service's embedded MCP), <c>web_enabled</c>/<c>web_port</c>
-/// (the read-only web dashboard, #1562), and the observed <c>paused</c> state. Saving the Settings window's
-/// Data Collection + MCP + Web sections now drives the running service.
+/// The viewer's control-plane reads and writes of <c>config.config_service</c>, the single-row (id=1) service-wide flags <c>StoreConfigProvider</c> honors:
+/// <c>capture_plans</c>, <c>mcp_enabled</c>/<c>mcp_port</c>, <c>web_enabled</c>/<c>web_port</c> (#1562), and the observed <c>paused</c> state.
 ///
-/// <para><b>Write shape is UPDATE-only, never INSERT.</b> The service SEEDS this row LAST in its startup
-/// (its presence marks the seed complete — the reload gate keys on <c>config_version</c>); if the viewer
-/// INSERTed it early, the service would skip seeding the OTHER desired-state sections from darling.json. So
-/// the viewer only ever <c>UPDATE ... WHERE id = 1</c> (a no-op affecting zero rows on an unseeded store —
-/// correct: nothing to change until the service has seeded). The BEFORE-UPDATE self-bump trigger increments
-/// <c>config_version</c> so the service reloads on its next sweep. <c>paused</c> is NOT written here — it is a
-/// <c>pause</c>/<c>resume</c> command (see <c>ViewerDataService.ControlCommands.cs</c>) so the imperative
-/// intent flows through the command plane; the viewer only READS it here to reflect the toggle's state.</para>
+/// <para>Writes are UPDATE-only, never INSERT. The service seeds this row last in its startup (its presence marks the seed complete, and the reload gate keys on
+/// <c>config_version</c>), so an early viewer INSERT would make the service skip seeding the other desired-state sections from darling.json.
+/// <c>UPDATE ... WHERE id = 1</c> is a no-op on an unseeded store. The BEFORE-UPDATE self-bump trigger increments <c>config_version</c> so the service reloads on its next sweep.
+/// <c>paused</c> is not written here: it is a <c>pause</c>/<c>resume</c> command (<c>ViewerDataService.ControlCommands.cs</c>), and the viewer only reads it.</para>
 ///
-/// <para>Same discipline as the sibling write partials: public-const SQL (Darling.Tests pin the shape +
-/// parity with <c>StoreConfigProvider.ReadServiceRowAsync</c>), bound <c>$N</c> parameters, routed through
-/// <see cref="ExecuteWriteAsync"/> so a read-only seat degrades to <see cref="ViewerReadOnlyException"/>.</para>
+/// <para>As the sibling write partials: public-const SQL (Darling.Tests pin the shape and parity with <c>StoreConfigProvider.ReadServiceRowAsync</c>),
+/// bound <c>$N</c> parameters, routed through <see cref="ExecuteWriteAsync"/> so a read-only seat gets <see cref="ViewerReadOnlyException"/>.</para>
 /// </summary>
 public sealed partial class ViewerDataService
 {
@@ -80,9 +72,8 @@ WHERE id = 1";
     }
 
     /// <summary>
-    /// Whether the service reports itself paused right now (reflected on the Pause/Resume toggle). Fails safe
-    /// to <c>false</c> on ANY non-cancellation error (a pre-V17 store, a transient blip) — mirrors
-    /// <see cref="IsConfigSeededAsync"/>'s posture so the toggle degrades to "Running" rather than throwing.
+    /// Whether the service reports itself paused (the Pause/Resume toggle's state). Returns <c>false</c> on any non-cancellation error
+    /// (a pre-V17 store, a transient blip), as <see cref="IsConfigSeededAsync"/> does, so the toggle degrades to "Running".
     /// </summary>
     public async Task<bool> IsServicePausedAsync(CancellationToken cancellationToken = default)
     {
@@ -121,30 +112,21 @@ WHERE id = 1";
     }
 
     /// <summary>
-    /// Touches <c>config_service</c> to bump the <c>config_version</c> reload beacon WITHOUT changing any flag
-    /// (mirrors the service's <c>reload</c> command SQL) — the self-bump trigger increments the beacon, so the
-    /// worker re-reads the store and re-<c>LoadAsync()</c>es its caches on the next sweep — the only thing that
-    /// makes a write to a <c>config.*</c> table without its own statement-level bump trigger take effect live.
-    /// A no-op on an unseeded store (zero rows).
+    /// Touches <c>config_service</c> to bump the <c>config_version</c> reload beacon without changing any flag (mirrors the service's <c>reload</c> command SQL).
+    /// The self-bump trigger increments the beacon, so the worker re-reads the store and reloads its caches on the next sweep. It is the only thing that makes
+    /// a write to a <c>config.*</c> table without its own statement-level bump trigger take effect live. A no-op on an unseeded store (zero rows).
     ///
-    /// <para>The mute-rule writers below call this even though <c>config_mute_rules</c> carries
-    /// <c>trg_bump_mute_rules</c> (V117), which bumps the beacon for every writer of that table including
-    /// them. The two bumps collapse into one reload — the worker compares <c>config_version</c> to its
-    /// watermark and reloads once per change it observes, not once per increment — so the redundancy costs
-    /// nothing, and the viewer keeps signalling explicitly rather than inferring the trigger's presence from
-    /// a store whose version it does not check before writing.</para>
+    /// <para>The mute-rule writers call this even though <c>config_mute_rules</c> carries <c>trg_bump_mute_rules</c> (V117). The two bumps collapse into one reload,
+    /// because the worker reloads once per <c>config_version</c> change it observes, so the redundancy costs nothing, and the viewer does not check the store's version before writing.</para>
     /// </summary>
     public const string ConfigReloadSignalSql =
         "UPDATE config_service SET updated_at = (now() AT TIME ZONE 'UTC') WHERE id = 1";
 
     /// <summary>
-    /// How long, at most, the running service takes to NOTICE a beacon bump: it polls <c>config_version</c> at
-    /// the top of every sweep tick, and the tick is <c>DarlingWorker.s_sweepInterval</c> (15 s). The viewer
-    /// does not reference the Service project, so the figure is restated here for the status line a mute
-    /// write shows (#3570: "the service picks it up within N s") and pinned against the service's source by
-    /// <c>Darling.Tests.ViewerTraySnoozeTests</c>, so the sentence cannot quietly outlive the cadence it
-    /// describes. What it bounds is the service's OWN channels (email/webhook); the tray toast the viewer
-    /// raises honors the rule on the viewer's next poll without waiting on this.
+    /// At most how long the running service takes to notice a beacon bump: it polls <c>config_version</c> at the top of every sweep tick, <c>DarlingWorker.s_sweepInterval</c> (15 s).
+    /// The viewer does not reference the Service project, so the figure is restated for the status line a mute write shows (#3570)
+    /// and pinned against the service's source by <c>Darling.Tests.ViewerTraySnoozeTests</c>.
+    /// It bounds the service's own channels (email/webhook). The viewer's tray toast honors the rule on its next poll.
     /// </summary>
     public const int ServiceReloadTickSeconds = 15;
 
