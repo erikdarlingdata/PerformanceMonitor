@@ -5639,99 +5639,28 @@ WITH NO DATA";
     public const double OtherHourlyRefreshObservedCeilingSeconds = 226.8;
 
     /// <summary>
-    /// How long after a light refresh starts a compression policy may be scheduled — a DECLARED width of 4
-    /// minutes, checked against a 226.8 s ceiling, and derived from no measurement at all (#3188).
+    /// How long after a light refresh starts a compression policy may be scheduled. The width is declared, not
+    /// derived from a measurement, and <c>CompressionPhaseGuardMinutes * 60 &gt;= OtherHourlyRefreshObservedCeilingSeconds</c>
+    /// is held by TimescaleSupportTests (#3188).
     ///
-    /// <para><b>WHY IT IS DECLARED, and this is the whole of #3188's repair.</b> This member IS
-    /// <see cref="UnboundedLightRefreshSeparationMinutes"/>, so its width decides the adjacency the twelve
-    /// light refreshes run under — and their runtimes are a measurement OF that adjacency. Deriving the
-    /// width from <see cref="OtherHourlyRefreshObservedCeilingSeconds"/> therefore made the grid's shape a
-    /// function of a measurement the shape itself produced, and it closed in BOTH directions: a reading
-    /// taken while two of them overlapped asks for a WIDER width than the overlap warrants, and a reading
-    /// taken after the separation worked asks for a NARROWER one that re-creates the overlap. Both
-    /// directions were available on one store inside one day. A declared width has no such input, and what
-    /// the measurement does instead is stated two paragraphs down.</para>
+    /// <para>This member IS <see cref="UnboundedLightRefreshSeparationMinutes"/>. The light refreshes' runtimes
+    /// are a measurement of that adjacency, so deriving the width from them made the grid's shape depend on a
+    /// measurement the shape produced (#3188).</para>
     ///
-    /// <para><b>FOUR, and the reason is what the width BUYS rather than which reading produced it — because
-    /// "this was the maximum we measured" is the defect rather than a justification.</b> UPPER BOUND:
-    /// <see cref="WidestFeasibleCompressionPhaseGuardMinutes"/>, read rather than re-derived — past it the
-    /// heaviest refresh's window no longer clears its own recorded ceiling with the watch line's lead
-    /// intact. COVERAGE: 240 s, which covers every light-refresh population this file admits as a source.
-    /// WHAT IT DECLINES TO COVER: the 265.5 s runs measured under the two-minute adjacency #3186 removed,
-    /// and declining is deliberate —
-    /// <see cref="UnboundedLightRefreshSeparationMinutes"/> states why a ceiling taken from an overlapping
-    /// population would size the separation from the defect the separation exists to remove, and a width
-    /// chosen to cover those runs would do exactly that. THE TRADE, both ways: every minute here is a minute
-    /// off <see cref="HeaviestRefreshWindowMinutes"/> and 50 s off
-    /// <see cref="RefreshSlotWarningSeconds"/>, and every minute here is 60 s more clearance for the light
-    /// class. WHAT IS NOT SETTLED: whether four is the best point on that trade. It is where the grid runs,
-    /// this declaration's job is to stop it moving as a SIDE EFFECT of a measurement, and moving it
-    /// deliberately is a scheduling decision with the upper bound above as its ceiling.</para>
+    /// <para>The upper bound is <see cref="WidestFeasibleCompressionPhaseGuardMinutes"/>. Every minute here comes off
+    /// <see cref="HeaviestRefreshWindowMinutes"/> and 50 s off <see cref="RefreshSlotWarningSeconds"/>.
+    /// A reading past the coverage bound is reported by <see cref="LogRefreshCeilingStaleness"/>.</para>
     ///
-    /// <para><b>THE DIRECTION OF FAILURE INVERTED WITH THE DEPENDENCY, which is what makes this a stronger
-    /// check and not a looser one.</b> Under the derivation ANY measurement was satisfiable: a larger
-    /// reading silently widened this band and took minutes from the heaviest refresh's window, with no
-    /// upper bound of its own — which is why #3183 had to add
-    /// <see cref="WidestFeasibleOtherRefreshCeilingSeconds"/> as the bound the derivation was missing. Under
-    /// the declaration a reading past 240 s fails the coverage requirement
-    /// (<c>CompressionPhaseGuardMinutes * 60 &gt;= OtherHourlyRefreshObservedCeilingSeconds</c>, held by
-    /// TimescaleSupportTests) and is reported live by <see cref="LogRefreshCeilingStaleness"/>. The old form
-    /// could be satisfied by a width that had stopped covering anything; this one goes red.</para>
-    ///
-    /// <para><b>The guard is one-sided, and that asymmetry is the mechanism rather than a simplification.</b>
-    /// #3012's convoy needs compression's <c>AccessExclusiveLock</c> request to ARRIVE while a refresh already
-    /// holds <c>AccessShareLock</c> on the same hypertable: a QUEUED exclusive blocks every subsequent shared
-    /// request, so collector writes pile up behind a lock nobody holds. The reverse order does not compose
-    /// that way — a compression run already holding its lock blocks collectors for its own duration whether or
-    /// not a refresh starts, which is the ordinary cost of compressing and not something a schedule can move.
-    /// So compression is kept clear of the minutes AFTER a refresh start and needs no clearance before the
-    /// next one. That one-sidedness is also what decides which band opens the hour — see
-    /// <see cref="HeaviestRefreshStartMinute"/>.</para>
-    ///
-    /// <para><b>What the width has been, in order, because each form was rejected for a different reason
-    /// (#3174, #3188).</b> It was <c>step / 2</c> — 7 minutes of a uniform slot, asserted as 3x the light
-    /// refreshes' then-recorded ceiling, which was a check on the CHARACTERISATION rather than on anything
-    /// the grid rested on. #3174 made it the ceiling rounded up, which tied it to the measurement it has to
-    /// cover and left the rounding as the whole margin — thin, and stated rather than dressed up. #3188
-    /// removed the tie: a measurement whose own population is decided by this width cannot set it. <b>The
-    /// coverage margin is the whole of what the width buys, and it is 13.2 s</b> against the ceiling
-    /// recorded today — as thin as the derivation's rounding left it, because the recorded value has not
-    /// moved. What the declaration changes is that the value CAN now move without moving a job, and the
-    /// margin the current layout's measured maximum would leave is stated on
-    /// <see cref="OtherHourlyRefreshObservedCeilingSeconds"/> along with why it is not adopted yet. Either
-    /// way the margin can only be consumed by the light refreshes actually getting slower, which goes red at
-    /// the coverage requirement.</para>
-    ///
-    /// <para><b>It can never exceed the gap it sits in</b>, because
-    /// <see cref="HeaviestRefreshStartMinute"/> and <see cref="CompressionPhaseBandMinutes"/> are both
-    /// expressed over it: widening the guard moves the heaviest refresh later and narrows its window rather
-    /// than overrunning a neighbour. TimescaleContinuousAggregateTests holds the three bands to tiling the
-    /// hour exactly, so a guard wide enough to leave no window at all is red rather than silent.</para>
-    ///
-    /// <para><b>It answers a SECOND question, and the same number answers both (#3185).</b>
-    /// <see cref="UnboundedLightRefreshSeparationMinutes"/> IS this member: "how long after a light refresh
-    /// starts is it safe to start something else" is the question the guard asks about a compression policy
-    /// and the light band asks about the next long-running refresh. Two derivations from one constant would
-    /// be two places to update; one declaration cannot disagree with itself. <b>And this is the second
-    /// reason the width is declared rather than derived (#3188):</b> while it was
-    /// <c>ceil(OtherHourlyRefreshObservedCeilingSeconds / 60)</c>, re-deriving that constant moved the light
-    /// band's internal spacing as well as this band's width — so a measurement of the light class silently
-    /// re-laid out the light class. Now re-deriving it moves neither, and whether the spacing should change
-    /// is asked here, once, as a scheduling question.</para>
+    /// <para>The guard is one-sided. A compression <c>AccessExclusiveLock</c> request that arrives while a refresh
+    /// holds <c>AccessShareLock</c> queues and blocks every later shared request, so collector writes pile up
+    /// behind it (#3012). The reverse order has no such convoy, so compression needs no clearance before the next
+    /// refresh. See <see cref="HeaviestRefreshStartMinute"/>.</para>
     /// </summary>
     public const int CompressionPhaseGuardMinutes = 4;
 
     /// <summary>
-    /// The minutes <see cref="CompressionPhaseGuardMinutes"/> and
-    /// <see cref="HeaviestRefreshWindowMinutes"/> SHARE — what the hour has left once the light band and the
-    /// compression band are at the widths their own measurements ask for.
-    ///
-    /// <para>Named because it is the budget the two of them compete for, and because it is the term that
-    /// makes that competition arithmetic rather than prose: every minute the guard takes is a minute the
-    /// heaviest refresh's window loses, and this is the total there is to divide. Derived from the same
-    /// expressions <see cref="HeaviestRefreshStartMinute"/> and
-    /// <see cref="HeaviestRefreshWindowMinutes"/> are built from, so a re-derived grid moves it rather than
-    /// leaving it behind as a second opinion.</para>
+    /// The minutes <see cref="CompressionPhaseGuardMinutes"/> and <see cref="HeaviestRefreshWindowMinutes"/> share:
+    /// what the hour has left after the light and compression bands. Widening the guard shrinks the window.
     /// </summary>
     public static int GuardAndWindowSharedMinutes =>
         MinutesInHourlyCadence
@@ -5740,44 +5669,17 @@ WITH NO DATA";
         - HierarchicalHourlyRefreshCount;
 
     /// <summary>
-    /// The watch line a guard of <paramref name="guardMinutes"/> would leave — the same chain
-    /// <see cref="RefreshSlotWarningSeconds"/> is, evaluated at a hypothetical guard instead of the shipped
-    /// one.
-    ///
-    /// <para><b>It exists so the feasibility question can be ASKED, which the shipped chain cannot do.</b>
-    /// <see cref="HeaviestRefreshWindowMinutes"/> reads <see cref="CompressionPhaseGuardMinutes"/>, so the
-    /// live chain answers for exactly one guard and there is no way to find out what a WIDER guard would
-    /// cost without re-spelling the arithmetic. This is that arithmetic in one place, and
-    /// TimescaleSupportTests requires it to agree with the shipped chain at the live guard — so it cannot
-    /// drift into being a second, kinder model of the grid.</para>
-    ///
-    /// <para>Integer division throughout, matching <see cref="RefreshSlotWarningSeconds"/>: a line computed
-    /// with rounding would sit above the shipped one on some widths and the two would disagree about
-    /// feasibility at exactly the boundary the question is about.</para>
-    ///
-    /// <para>Delegates to <see cref="RefreshSlotWarningSecondsForLightBandAndGuard"/> at the shipped band
-    /// span rather than carrying its own copy of the arithmetic, so the two feasibility questions the hour
-    /// admits — a wider guard and a wider light band — are asked of ONE expression.</para>
+    /// The watch line a guard of <paramref name="guardMinutes"/> would leave: <see cref="RefreshSlotWarningSeconds"/>
+    /// evaluated at a hypothetical guard. TimescaleSupportTests requires it to agree with the shipped chain at the
+    /// live guard. Integer division matches <see cref="RefreshSlotWarningSeconds"/>, so feasibility agrees at the boundary.
     /// </summary>
     public static int RefreshSlotWarningSecondsForGuardMinutes(int guardMinutes) =>
         RefreshSlotWarningSecondsForLightBandAndGuard(LightBandSpanMinutes, guardMinutes);
 
     /// <summary>
     /// The watch line a light band spanning <paramref name="lightBandSpanMinutes"/> and a guard of
-    /// <paramref name="guardMinutes"/> would leave — the shipped chain with BOTH of the terms that compete
-    /// for the hour opened up (#3185).
-    ///
-    /// <para><b>Why the band span had to become a parameter too.</b> #3182 opened the guard because the
-    /// guard's derivation had no upper bound and the hour does. The light band's width has exactly the same
-    /// shape: it is <see cref="LightHourlyRefreshCount"/> minus one times
-    /// <see cref="LightRefreshStepMinutes"/>, neither of which consults what the hour has left, and the
-    /// obvious repair for #3185 was to widen the step. Nothing could ask what that would cost without
-    /// re-spelling the arithmetic, and re-spelled arithmetic is how a second and kinder model of the grid
-    /// gets built. <see cref="WidestFeasibleLightRefreshStepMinutes"/> asks it here instead.</para>
-    ///
-    /// <para>The hour is <see cref="MinutesInHourlyCadence"/> and
-    /// <see cref="CompressionPhaseBandMinutes"/> comes from the catalog, so those two stay closed: what is
-    /// open is the two terms a re-derivation can actually move.</para>
+    /// <paramref name="guardMinutes"/> would leave (#3185). Both terms are open so
+    /// <see cref="WidestFeasibleLightRefreshStepMinutes"/> can ask what a wider step costs without re-spelling the arithmetic.
     /// </summary>
     public static int RefreshSlotWarningSecondsForLightBandAndGuard(
         int lightBandSpanMinutes, int guardMinutes) =>
@@ -5785,35 +5687,13 @@ WITH NO DATA";
         * WindowWatchLeadNumerator / WindowWatchLeadDenominator;
 
     /// <summary>
-    /// The WIDEST <see cref="CompressionPhaseGuardMinutes"/> the hour can carry while the grid's own stated
-    /// precondition still holds at <see cref="HeaviestHourlyRefreshObservedCeilingSeconds"/> — negative when
-    /// no guard at all leaves a wide enough window.
+    /// The widest <see cref="CompressionPhaseGuardMinutes"/> the hour can carry while
+    /// <see cref="HeaviestHourlyRefreshObservedCeilingSeconds"/> stays under <see cref="RefreshSlotWarningSeconds"/>.
+    /// Negative when no guard leaves a wide enough window (#3182). That is a grid the hour cannot hold at any guard,
+    /// and the repair is a cheaper refresh or a longer cadence for that aggregate.
     ///
-    /// <para><b>Why this is stated rather than discovered (#3182), and what it became at #3188.</b> The
-    /// guard USED TO BE <see cref="OtherHourlyRefreshObservedCeilingSeconds"/> rounded up to a whole minute,
-    /// and that ceiling is a MAXIMUM over a series with a long tail — so the derivation had no upper bound of
-    /// its own, while the hour does. Nothing in it noticed when the two conflicted: the conflict surfaced as
-    /// a grid already widened past what the hour contains, and then as an argument about which number to
-    /// bend. This term is the bound that derivation was missing. It still binds now the width is DECLARED,
-    /// and it binds a different act: it is the ceiling on what a re-declaration may choose, rather than a
-    /// backstop on what a measurement may silently impose. And
-    /// <see cref="WidestFeasibleOtherRefreshCeilingSeconds"/> converts it back into the units the constant is
-    /// measured in, so a re-derivation that does not fit is red AT THE CONSTANT rather than after the grid
-    /// has been re-dimensioned around it.</para>
-    ///
-    /// <para><b>Searched downward rather than solved, so it is the SHIPPED comparison that decides.</b> The
-    /// precondition is <c>HeaviestHourlyRefreshObservedCeilingSeconds &lt; RefreshSlotWarningSeconds</c>, and
-    /// that line is an integer-divided fraction of an integer window. A closed form would have to reproduce
-    /// two truncations, and a closed form that reproduced them slightly differently would answer feasible
-    /// where the build answers infeasible — the one disagreement this term must not be capable of. The walk
-    /// evaluates the same expression the grid does, at most
-    /// <see cref="GuardAndWindowSharedMinutes"/> times, once.</para>
-    ///
-    /// <para><b>Negative is a real answer, not an error code.</b> A heaviest ceiling large enough that even a
-    /// zero-minute guard leaves too narrow a window is a grid the hour cannot contain at ANY guard, which is
-    /// a different fact from "the guard is too wide" and calls for a different repair — a cheaper refresh or
-    /// a longer cadence for that one aggregate, neither of which is a constant to re-derive. Returning a
-    /// negative says so; throwing would make the caller decide what it meant.</para>
+    /// <para>Searched downward, because the precondition is an integer-divided fraction of an integer window and a
+    /// closed form could disagree with the build at the boundary.</para>
     /// </summary>
     public static int WidestFeasibleCompressionPhaseGuardMinutes
     {
@@ -5833,50 +5713,22 @@ WITH NO DATA";
     }
 
     /// <summary>
-    /// The widest <see cref="CompressionPhaseGuardMinutes"/> the hour can carry, expressed in the unit
-    /// <see cref="OtherHourlyRefreshObservedCeilingSeconds"/> is measured in —
-    /// <see cref="WidestFeasibleCompressionPhaseGuardMinutes"/> back in seconds.
-    ///
-    /// <para><b>What it bounds changed at #3188 while the arithmetic did not.</b> While the width was that
-    /// constant rounded up, this was the largest value the CONSTANT could take before the grid stopped
-    /// fitting the hour — a backstop on what a measurement could silently impose. The width is declared now,
-    /// so a measurement imposes nothing and this is the ceiling on what a RE-DECLARATION may choose. Stated
-    /// in seconds either way, because the question a reader arrives with is still "the light refreshes are
-    /// taking N seconds, can the hour give them that", and the answer is a comparison against this
-    /// number.</para>
-    ///
-    /// <para>This is the number a re-derivation of that constant has to be read against. A light-refresh
-    /// census whose maximum lands above it is not a constant to update: it is a statement that the guard the
-    /// measurement asks for and the window the heaviest refresh needs cannot both be had, and that is a
-    /// SCHEDULING decision rather than a renumbering — the same distinction
-    /// <see cref="RefreshSlotHeadroom.SlotExceeded"/> draws for the other constant.</para>
-    ///
-    /// <para>Zero when no guard is feasible at all, because a negative ceiling is not a value the constant
-    /// can take and a bound expressed as one would read as a wider allowance than it is.</para>
+    /// <see cref="WidestFeasibleCompressionPhaseGuardMinutes"/> in the unit
+    /// <see cref="OtherHourlyRefreshObservedCeilingSeconds"/> is measured in (#3188). A light-refresh maximum above it
+    /// is a scheduling decision, not a renumbering. Zero when no guard is feasible, because a negative ceiling reads as a
+    /// wider allowance than it is.
     /// </summary>
     public static int WidestFeasibleOtherRefreshCeilingSeconds =>
         Math.Max(0, WidestFeasibleCompressionPhaseGuardMinutes) * 60;
 
     /// <summary>
-    /// The WIDEST <see cref="LightRefreshStepMinutes"/> the hour can carry while the grid's own stated
-    /// precondition still holds at <see cref="HeaviestHourlyRefreshObservedCeilingSeconds"/> — zero when
-    /// even a one-minute step leaves too narrow a window.
+    /// The widest <see cref="LightRefreshStepMinutes"/> the hour can carry while
+    /// <see cref="HeaviestHourlyRefreshObservedCeilingSeconds"/> stays under the watch line. Zero when even a one-minute
+    /// step leaves too narrow a window.
     ///
-    /// <para><b>This exists to answer #3185's first candidate repair in the build rather than in a
-    /// discussion.</b> "Give the light band a step that respects member duration" is the obvious reading of
-    /// a band that overlaps its own members, and it sounds like a trade against
-    /// <see cref="HeaviestRefreshWindowMinutes"/> that someone could choose to make. It is not a trade: this
-    /// returns <see cref="LightRefreshStepMinutes"/> itself, so the shipped step is already the widest the
-    /// hour carries and every duration-derived step is red. A member's duration is answered by
-    /// <see cref="UnboundedLightRefreshSeparationMinutes"/> INSIDE the band because outside it there is
-    /// nothing to spend.</para>
-    ///
-    /// <para><b>Searched downward through the shipped comparison</b>, for
-    /// <see cref="WidestFeasibleCompressionPhaseGuardMinutes"/>'s reason: the line is an integer-divided
-    /// fraction of an integer window, and a closed form that reproduced the two truncations slightly
-    /// differently would answer feasible where the build answers red. Evaluated at the SHIPPED guard, since
-    /// widening the step and widening the guard are alternatives rather than a pair — each is measured
-    /// against the hour with the other where it is.</para>
+    /// <para>It returns <see cref="LightRefreshStepMinutes"/> itself, so a wider step cannot fit and a duration-derived
+    /// step is red (#3185). Searched downward at the shipped guard, for the reason on
+    /// <see cref="WidestFeasibleCompressionPhaseGuardMinutes"/>.</para>
     /// </summary>
     public static int WidestFeasibleLightRefreshStepMinutes
     {
@@ -5897,107 +5749,44 @@ WITH NO DATA";
     }
 
     /// <summary>
-    /// The most compression policies the grid will put on one minute — the input the compression band's WIDTH
-    /// is derived from, rather than a figure read off it afterwards.
-    ///
-    /// <para><b>Why this is the input and the width is the output (#3174).</b> The band used to be whatever
-    /// minutes a uniform refresh step left over, and how thinly 70 hypertables spread across them was a
-    /// consequence nobody chose — a test asserted the resulting ceiling was 3 and would have accepted 4 or 5
-    /// from a moved step. The thing that has an operational meaning is the spread: every hypertable's newest
-    /// chunk becomes eligible at a shared UTC boundary (see <see cref="CompressionPhaseMinutes"/>) — midnight
-    /// holds for every rung on the ladder, 1-day, 12h or 6h (#4211), since each divides a day evenly — so the
-    /// count sharing a minute is still the count of simultaneous chunk rewrites at that boundary; a table
-    /// <see cref="RawChunkIntervalPlanner"/> has narrowed only adds boundaries of its own besides it. So the
-    /// spread is stated and the width follows from the catalog.</para>
-    ///
-    /// <para><b>3 preserves the shipped behaviour rather than proposing new behaviour</b>, which is the
-    /// reason to prefer it to any other number here: it is the spread the grid has always produced, so a
-    /// re-derivation that lands on it changes where compression runs without changing how concentrated it is.
-    /// The failure direction is stated: a catalog grown past
-    /// <c>CompressionPhaseMaxPerMinute * CompressionPhaseBandMinutes</c> is red, and the repair is a wider
-    /// band — which the hour can only pay for out of <see cref="HeaviestRefreshWindowMinutes"/>, and only
-    /// while that window still clears <see cref="HeaviestHourlyRefreshObservedCeilingSeconds"/>.</para>
+    /// The most compression policies the grid puts on one minute. The compression band's width derives from it (#3174).
+    /// Every hypertable's newest chunk becomes eligible at a shared UTC boundary (see
+    /// <see cref="CompressionPhaseMinutes"/>), so the count sharing a minute is the count of simultaneous chunk rewrites.
+    /// A catalog grown past <c>CompressionPhaseMaxPerMinute * CompressionPhaseBandMinutes</c> is red, and the repair is a
+    /// wider band, paid for out of <see cref="HeaviestRefreshWindowMinutes"/>.
     /// </summary>
     public const int CompressionPhaseMaxPerMinute = 3;
 
     /// <summary>
-    /// The compression band's width in minutes: enough for every hypertable we own to start at no more than
-    /// <see cref="CompressionPhaseMaxPerMinute"/> per minute, taken from
-    /// <see cref="HypertableCount"/> so registering a collector moves the band instead of quietly crowding
-    /// it.
+    /// The compression band's width in minutes: enough for every hypertable to start at no more than
+    /// <see cref="CompressionPhaseMaxPerMinute"/> per minute, taken from <see cref="HypertableCount"/>.
     /// </summary>
     public static int CompressionPhaseBandMinutes =>
         (HypertableCount + CompressionPhaseMaxPerMinute - 1) / CompressionPhaseMaxPerMinute;
 
     /// <summary>
-    /// Every minute of the hour a compression policy may start on — the tail of the hour, once every hourly
-    /// refresh has had the clearance its own recorded ceiling asks for.
+    /// Every minute of the hour a compression policy may start on: the tail of the hour, once every hourly refresh
+    /// has had the clearance its own recorded ceiling asks for (#3174).
     ///
-    /// <para><b>RE-DERIVED at #3174, not renumbered.</b> These minutes were the second half of each uniform
-    /// refresh slot with the heaviest refresh's slot dropped, and a grid with no uniform slot makes those
-    /// minutes meaningless. The rule below is the same rule the old one was — no compression minute may start
-    /// while a refresh is running — applied to the re-derived refresh grid, which is why it produces a
-    /// contiguous band at the end of the hour instead of three chunks inside it: the refreshes are contiguous
-    /// now too.</para>
+    /// <para>One predicate: a minute is clear when it is at least its own band past every refresh start, measured
+    /// forward round the hour. The band is <see cref="CompressionPhaseGuardMinutes"/> for a light refresh and the whole
+    /// <see cref="HeaviestRefreshWindowMinutes"/> for <see cref="HeaviestHourlyRefreshView"/>. It walks
+    /// <see cref="HourlyRefreshPhaseOrder"/> through <see cref="RefreshPhaseMinutesFor"/>, so the grid and this band
+    /// cannot drift apart.</para>
     ///
-    /// <para><b>ONE predicate, and both exclusions are cases of it.</b> A minute is clear when it is at least
-    /// its own band past EVERY refresh start, measured forward round the hour. The band is
-    /// <see cref="CompressionPhaseGuardMinutes"/> for a light refresh and
-    /// <see cref="HeaviestRefreshWindowMinutes"/> — the whole window — for
-    /// <see cref="HeaviestHourlyRefreshView"/>. Writing the exclude-whole decision as "its band is its whole
-    /// window" is what keeps it a decision rather than a special case, and it walks
-    /// <see cref="HourlyRefreshPhaseOrder"/> through <see cref="RefreshPhaseMinutesFor"/>, so the grid and
-    /// this band cannot drift apart.</para>
+    /// <para>The heaviest window is excluded whole because the ordinary guard band is the wrong size for it. That
+    /// view occupies most of its window, so the guard would admit minutes inside the refresh. Recovering the few
+    /// minutes past the refresh means sizing a band against a bound that is still moving, which is #3035's
+    /// exclude-versus-guard decision.</para>
     ///
-    /// <para><b>Why the heaviest window is excluded whole rather than guarded.</b>
-    /// <see cref="HeaviestHourlyRefreshView"/> occupies 896 of the 1140 seconds in its window and the
-    /// <see cref="CompressionPhaseGuardMinutes"/> band is 4, so applying the ordinary band to this window
-    /// would admit 11 minutes that sit INSIDE the refresh — the band is the wrong size for it, which is the
-    /// arithmetic the exclusion rests on and the reason widening the band is not the alternative. The other
-    /// 4 minutes of the window are past the refresh and are left on the table deliberately (3 of #3653's
-    /// 1,080 s window, 6 at the A6 freeze's 1,260 s one; #5329's io hourlies took two): recovering them
-    /// means sizing a band for one window against a bound whose population is 57 readings and still moving
-    /// (194 s to 896 s within the clean regime), which is #3035's exclude-versus-guard decision to reopen and
-    /// not a renumbering. Stated in SECONDS against the window in seconds, because the occupancy is only
-    /// exactly stateable to a tenth of a minute while the ceiling happens to be a multiple of six seconds, and
-    /// 896 is not: a figure that has to be rounded to stay in its unit is a rounded claim wearing an exact
-    /// one's clothes.</para>
+    /// <para>Policies are spread over the band rather than sharing one minute. They do not contend on locks, but
+    /// <see cref="CompressAfterDays"/> is 1 day on every table and TimescaleDB epoch-aligns every chunk rung (#4211),
+    /// so every newest chunk becomes eligible at the same UTC midnight. One shared minute would concentrate that
+    /// rewrite into a burst. <see cref="CompressionPhaseMaxPerMinute"/> sets how thin the spread is.
+    /// Clearance to the next refresh differs per minute: see <see cref="CompressionMinuteClearanceMinutes"/>.</para>
     ///
-    /// <para><b>Why a spread rather than one shared minute.</b> All the compression policies would happily
-    /// share a minute as far as LOCKS go — they compress different hypertables, so they do not contend with
-    /// each other at all — but they would then do their real work simultaneously. <see cref="CompressAfterDays"/>
-    /// is 1 day on every table (#4211 ruling decision 1) and TimescaleDB epoch-aligns every rung of the chunk
-    /// ladder — 1-day, 12h or 6h (#4211) — so every hypertable's newest closed chunk becomes eligible at the
-    /// same UTC midnight regardless of which rung it is on; a table <see cref="RawChunkIntervalPlanner"/> has
-    /// narrowed also becomes eligible at its OTHER chunk boundaries through the day, which is more spread to
-    /// account for, not less. Drifting policies discover eligibility at whatever minute they have drifted to,
-    /// which spreads the daily rewrite across the hour; collapsing them onto one minute would concentrate it
-    /// into one. That is a burst this
-    /// change would be INTRODUCING, not removing, so the grid keeps the spread and takes only the drift away.
-    /// How thin the spread has to be is <see cref="CompressionPhaseMaxPerMinute"/>, and the band's width
-    /// follows from it — so the re-derivation moves WHERE compression runs without changing how concentrated
-    /// it is.</para>
-    ///
-    /// <para><b>Concentration is NOT the only property #3112's midnight band is sensitive to, and the
-    /// correction matters because the other one moved.</b> #3174 held the spread constant — <b>24</b> minutes
-    /// at <b>3</b> per minute before and after — and said so. What it did not hold constant, and did not
-    /// claim to, is each minute's CLEARANCE to the next refresh start
-    /// (<see cref="CompressionMinuteClearanceMinutes"/>): under the previous grid the three hypertables whose
-    /// chunk-close runs were measured sat on minutes with 240 s, 180 s and 120 s of clearance against runs of
-    /// 360 s, 198 s and 552 s, so every one of them ran past the refresh that followed it. On this grid the
-    /// same three hold minutes with <b>960 s</b>, <b>480 s</b> and <b>1,440 s</b> — stated in the paragraph's
-    /// standing order (<c>query_stats</c>, <c>query_snapshots</c>, <c>query_store_stats</c>) rather than
-    /// descending, because since #3678 the largest run holds the band's widest minute and the three are no
-    /// longer in band order at all. A contiguous refresh
-    /// band followed by a contiguous compression band puts most of the compression minutes a long way from
-    /// the next refresh, where three chunks of a uniform grid put every compression minute within a guard
-    /// band of one — so the re-derivation changed the axis the band actually ran through, as a consequence of
-    /// its shape rather than as an aim. It remains true that NOTHING here reduces what midnight
-    /// carries.</para>
-    ///
-    /// <para>Declared HERE, after <see cref="HourlyRefreshPhaseOrder"/>, because a static field initializer
-    /// runs in declaration order and this one reads that list through
-    /// <see cref="RefreshPhaseMinutesFor"/>.</para>
+    /// <para>Declared after <see cref="HourlyRefreshPhaseOrder"/> because a static field initializer runs in
+    /// declaration order and this one reads that list through <see cref="RefreshPhaseMinutesFor"/>.</para>
     /// </summary>
     public static readonly IReadOnlyList<int> CompressionPhaseMinutes = BuildCompressionPhaseMinutes();
 
@@ -6033,60 +5822,32 @@ WITH NO DATA";
     }
 
     /// <summary>
-    /// The hypertables that carry a compression policy, in phase order — the collector catalog, then
-    /// <c>collection_log</c>, which is a hypertable OUTSIDE that catalog (the same <c>+ 1</c>
-    /// <see cref="HypertableCount"/> accounts for).
+    /// The hypertables that carry a compression policy, in phase order: the collector catalog, then
+    /// <c>collection_log</c>, a hypertable outside that catalog (the same <c>+ 1</c> <see cref="HypertableCount"/>
+    /// accounts for).
     ///
-    /// <para><b>Keyed on the HYPERTABLE, never on a job id.</b> TimescaleDB assigns job ids per deployment, so
-    /// an encoded id would name a different job on every other store. A compression job reports its own
-    /// hypertable directly in <c>timescaledb_information.jobs</c>, which is why the converge needs no catalog
-    /// join to recover identity the way the refresh converge does — and why the id only ever reaches
-    /// <c>alter_job</c> as a bound parameter.</para>
-    ///
-    /// <para>Derived from <see cref="HypertableTables"/> rather than hand-listed, so a new collector is
-    /// registered by adding it to the catalog and there is no second list to forget. That is why an
-    /// unrecognised name is a FOREIGN hypertable — a bring-your-own store's own table, or a fixture table —
-    /// rather than an omission, and is left unphased instead of throwing the way an unregistered hourly view
-    /// does.</para>
+    /// <para>Keyed on the hypertable, never a job id, because TimescaleDB assigns job ids per deployment.
+    /// An unrecognised name is a foreign hypertable (a bring-your-own store's table or a fixture) and is left
+    /// unphased rather than throwing.</para>
     /// </summary>
     public static readonly IReadOnlyList<string> CompressionPhaseOrder =
         HypertableTables.Select(t => t.TargetTable).Append(CollectionLogTable).ToArray();
 
     /// <summary>
-    /// The hypertables whose compression runs are long enough that WHICH minute of the band they hold is an
-    /// operational fact rather than bookkeeping — spread across the band by
-    /// <see cref="s_compressionPhaseSlots"/> instead of taking whatever three minutes their registry
-    /// positions happen to be adjacent to.
+    /// The hypertables whose compression runs are long enough that the minute of the band they hold matters. They
+    /// are spread across the band by <see cref="s_compressionPhaseSlots"/> instead of landing on adjacent minutes.
     ///
-    /// <para><b>Measured, on one production store class, 2026-09-21 — the second night of the band at steady
-    /// state.</b> These are the three longest hourly compression runs and the three largest raw hypertables
-    /// this product has: <c>query_store_stats</c> at 552 s, <c>query_stats</c> at 360 s and
-    /// <c>query_snapshots</c> at 198 s (last-run readings, so no maximum question is answered by them —
-    /// #3119's caveat, and these are the same three readings <c>CompressionClearanceWatchTests</c> quotes).
-    /// Registry order put them at catalog indices 28, 29 and 30 — CONSECUTIVE — so an
-    /// <c>index % Count</c> assignment gave them
-    /// three CONSECUTIVE minutes of the band, they overlapped three-wide for about five minutes at the daily
-    /// chunk close, and eleven alert reads were cancelled inside four minutes. Three runs that each fit their
-    /// own clearance still convoy when they start one minute apart: that is the defect, and the minute
-    /// assignment is where it lives.</para>
+    /// <para>These three registered in consecutive catalog positions, so an <c>index % Count</c> assignment gave them
+    /// consecutive minutes. Their runs overlapped at the daily chunk close and alert reads were cancelled (#3678).</para>
     ///
-    /// <para><b>ORDERED LONGEST-RUN FIRST, and the order is load-bearing rather than tidy.</b> Clearance
-    /// falls one minute per minute across the band (<see cref="CompressionMinuteClearanceMinutes"/>), so the
-    /// first entry takes the band's first slot — its widest clearance — and each later one takes the next
-    /// evenly spaced slot down. Longest first is therefore the only order that puts the most runtime where
-    /// the most space is: reversing this list hands <c>query_store_stats</c>' 552 s the band's tightest
-    /// evenly spaced slot, which <c>CompressionClearanceWatchTests</c> classifies
-    /// <see cref="CompressionClearanceBand.RefreshOverrun"/> and reddens, rather than accepting.</para>
+    /// <para>The order is longest run first. Clearance falls one minute per minute across the band
+    /// (<see cref="CompressionMinuteClearanceMinutes"/>), so the first entry takes the widest clearance. Reversing
+    /// the list reddens <c>CompressionClearanceWatchTests</c> (<see cref="CompressionClearanceBand.RefreshOverrun"/>).</para>
     ///
-    /// <para><b>A table joins this set by MEASUREMENT, recorded here.</b> No predicate over the catalog can
-    /// know which hypertables are big on a given install — row counts, column widths and collector cadence
-    /// all feed it and none is knowable at compile time — so membership is a recorded reading with the
-    /// reading beside it, the way <see cref="HeaviestHourlyRefreshView"/> names its view. A member that
-    /// leaves the catalog is caught by <c>CompressionPhaseAssignmentTests</c> rather than thrown for: a
-    /// static initializer on this type that throws takes every retention horizon and every compression
-    /// statement down with it for the life of the process (<see cref="LightBandHoldsUnboundedRefreshCount(int)"/>
-    /// argues that at length and measured it), so a misspelling degrades to the ordinary fill and goes red in
-    /// CI instead.</para>
+    /// <para>Membership is a recorded measurement: no predicate over the catalog knows which tables are big on an
+    /// install. A member that leaves the catalog is caught by <c>CompressionPhaseAssignmentTests</c> rather than thrown
+    /// for, because a throwing static initializer on this type takes every retention horizon and compression
+    /// statement down for the life of the process.</para>
     /// </summary>
     public static readonly IReadOnlyList<string> HeaviestCompressionTables = new[]
     {
@@ -6096,36 +5857,18 @@ WITH NO DATA";
     };
 
     /// <summary>
-    /// Which SLOT of <see cref="CompressionPhaseMinutes"/> each hypertable's compression policy starts on,
-    /// computed once. <see cref="TryCompressionPhaseMinutesFor"/> is the only reader.
+    /// Which slot of <see cref="CompressionPhaseMinutes"/> each hypertable's compression policy starts on, computed
+    /// once. <see cref="TryCompressionPhaseMinutesFor"/> is the only reader.
     ///
-    /// <para><b>What this replaced, and what it kept.</b> The assignment was
-    /// <c>CompressionPhaseMinutes[index % Count]</c> over <see cref="CompressionPhaseOrder"/> — a pure
-    /// function of a table's REGISTRY POSITION, which is a fact about the order collectors were written in
-    /// and about nothing operational. The BAND is untouched: same start, same width, same minutes, same
-    /// <see cref="CompressionPhaseMaxPerMinute"/> ceiling, so every constant the grid is derived from
-    /// (<see cref="CompressionPhaseBandMinutes"/>, <see cref="HeaviestRefreshWindowMinutes"/>,
-    /// <see cref="AggregateCompressionBandMinute"/>) holds its value. Only WHICH hypertable holds which
-    /// minute moves.</para>
+    /// <para>The Nth member of <see cref="HeaviestCompressionTables"/> takes slot <c>N * Count / HeaviestCompressionTables.Count</c>.
+    /// Every other hypertable fills the remaining seats in registry order, skipping full slots, so the
+    /// <see cref="CompressionPhaseMaxPerMinute"/> ceiling holds by construction.</para>
     ///
-    /// <para><b>The spacing is the band divided by the set.</b> The Nth member of
-    /// <see cref="HeaviestCompressionTables"/> takes slot <c>N * Count / HeaviestCompressionTables.Count</c>
-    /// — for today's 24-minute band and three members, slots 0, 8 and 16: eight minutes apart rather than
-    /// one. Every other hypertable fills the remaining seats in registry order, advancing one slot per table
-    /// and skipping full ones, so the ordinary tables stay spread exactly as the modulus spread them and the
-    /// per-minute ceiling holds by CONSTRUCTION rather than by arithmetic that happens to divide: each slot
-    /// is given <see cref="CompressionPhaseMaxPerMinute"/> seats and a table is never placed in a slot with
-    /// none left.</para>
+    /// <para>A catalog grown past <c>MaxPerMinute * BandMinutes</c> has no seat for its last tables. They fall back
+    /// to the <c>index % Count</c> modulus (#3174) rather than throwing, and TimescaleSupportTests holds that overflow red in CI.</para>
     ///
-    /// <para><b>The overflow case degrades rather than throws</b>, for the reason the heaviest set's doc
-    /// gives. A catalog grown past <c>MaxPerMinute * BandMinutes</c> has no seat for its last tables; those
-    /// fall back to the modulus this map replaced, which is #3174's grid — a grid that shipped, not a new
-    /// one — and TimescaleSupportTests holds that overflow red in CI, where widening the band is a decision
-    /// someone makes deliberately out of the heaviest refresh's window.</para>
-    ///
-    /// <para>Declared HERE, after <see cref="CompressionPhaseMinutes"/> and
-    /// <see cref="CompressionPhaseOrder"/>, because a static field initializer runs in declaration order and
-    /// this one reads both.</para>
+    /// <para>Declared after <see cref="CompressionPhaseMinutes"/> and <see cref="CompressionPhaseOrder"/> because a
+    /// static field initializer runs in declaration order.</para>
     /// </summary>
     private static readonly Dictionary<string, int> s_compressionPhaseSlots = BuildCompressionPhaseSlots();
 
@@ -6205,13 +5948,9 @@ WITH NO DATA";
     }
 
     /// <summary>
-    /// Which minute of the hour <paramref name="table"/>'s compression policy starts on; <c>false</c> when
-    /// this product does not own the hypertable, in which case its schedule is none of this code's business
-    /// beyond the <see cref="CompressScheduleInterval"/> tick #1778 already converges.
-    ///
-    /// <para>Accepts a bare or <c>collect.</c>-qualified name: the product always passes the bare
-    /// <c>TargetTable</c>, but the raw-name overload of <see cref="AddCompressionPolicySql(string)"/> is
-    /// reachable with a qualified one.</para>
+    /// Which minute of the hour <paramref name="table"/>'s compression policy starts on. <c>false</c> when this
+    /// product does not own the hypertable. Accepts a bare or <c>collect.</c>-qualified name, because the raw-name
+    /// overload of <see cref="AddCompressionPolicySql(string)"/> is reachable with a qualified one.
     /// </summary>
     public static bool TryCompressionPhaseMinutesFor(string table, out int minutes)
     {
@@ -6238,85 +5977,28 @@ WITH NO DATA";
 
     /// <summary>
     /// How many minutes a compression policy starting on <paramref name="minute"/> has before the next hourly
-    /// refresh starts — the space that minute's run actually has, measured forward round the hour.
+    /// refresh starts, measured forward round the hour (#3112).
     ///
-    /// <para><b>Why this quantity and not the cadence (#3112).</b> The compression band's WIDTH is derived
-    /// from a COUNT (<see cref="CompressionPhaseBandMinutes"/> over
-    /// <see cref="CompressionPhaseMaxPerMinute"/>), and nothing in the grid compares a compression run's
-    /// DURATION to anything. Both instruments that look as though they would catch it miss it, and one of
-    /// them misses by a factor rather than by a margin. #2136's Store Job Over Cadence judges a job against
-    /// its own <c>schedule_interval</c>, which for a compression policy is
-    /// <see cref="CompressScheduleInterval"/> — so its shipped warning share
-    /// (<see cref="RefreshSlotPercentOfHourlyCadence"/>) puts the line at 900 s of a 3,600 s hour, while the
-    /// wall a compression run actually faces is its own minute's clearance, as little as 60 s. That is
-    /// FIFTEEN times too high on the tightest minute in the band; the 552 s chunk-close run measured below
-    /// reads 15.3% of cadence and never approaches the knob at all. And #1778's
-    /// <see cref="LogCompressionActivity"/> reports a run that is STILL RUNNING and a chunk backlog, never a
-    /// completed run's duration against the space it had. So the compression band is the one band of this
-    /// grid with no runtime instrument over its own geometry, and the daily chunk close is precisely a
-    /// compression-runtime event.</para>
+    /// <para>This is the wall a compression run faces. #2136's Store Job Over Cadence judges a job against its own
+    /// <c>schedule_interval</c>, which for compression is <see cref="CompressScheduleInterval"/>, so its warning share
+    /// (<see cref="RefreshSlotPercentOfHourlyCadence"/>) sits far above the clearance of the tightest minute.
+    /// #1778's <see cref="LogCompressionActivity"/> reports only a run still running and a chunk backlog.</para>
     ///
-    /// <para><b>Relation-AGNOSTIC, deliberately, and it is a LOWER BOUND on the true clearance.</b> The lock
-    /// adjacency #3012 formed on is per-relation: a compression policy holds
-    /// <c>AccessExclusiveLock</c> on ONE hypertable and only a refresh reading THAT hypertable queues behind
-    /// it. This takes the minimum over EVERY refresh start, which is the same predicate
-    /// <see cref="CompressionPhaseMinutes"/> is built from — a minimum over a superset can only be smaller
-    /// than a minimum over the contending subset, so this figure is never larger than the true clearance and
-    /// the watch over it therefore speaks EARLIER than a relation-aware one, never later. Taken in that
-    /// direction on purpose: recovering each view's contended relation means parsing
-    /// <see cref="HourlyRefreshDefinitions"/>' CREATE text, which is a test-time capability here and not an
-    /// hourly-sweep one, and a watch that fails toward flagging a harmless overrun is worth more than one
-    /// that can miss a harmful one.</para>
+    /// <para>The minimum is over every refresh start, not only a refresh reading the same hypertable (the lock
+    /// adjacency of #3012 is per relation). It is a lower bound on the true clearance, so the watch over it speaks
+    /// earlier, never later. Recovering each view's relation would mean parsing
+    /// <see cref="HourlyRefreshDefinitions"/>' CREATE text, which only tests can do.</para>
     ///
-    /// <para><b>The band's own range, which is what says where the residual is.</b> Clearance falls one
-    /// minute per minute across the band: 1,440 s on its first minute down to <b>60 s</b> on its last, that
-    /// last figure being exactly one <see cref="LightRefreshStepMinutes"/> step because the bands partition
-    /// the hour and the light band opens the next one. The tail minute is always OCCUPIED — the band is sized
-    /// to hold the whole catalog at <see cref="CompressionPhaseMaxPerMinute"/> per minute, so every minute in
-    /// it carries a policy — so a one-step clearance is a permanent feature of the grid rather than an
-    /// arrangement that happens to be tight today. That is the one-sidedness
-    /// <see cref="HeaviestRefreshStartMinute"/> accepted by DECISION, now carried as a number: which refresh
-    /// band opens the hour was chosen knowing something would still be compressing, and this is how much
-    /// space the something has.</para>
+    /// <para>Clearance falls one minute per minute across the band down to one
+    /// <see cref="LightRefreshStepMinutes"/> step on its last minute. That minute is always occupied because the band is
+    /// sized to hold the whole catalog, so a one-step clearance is permanent. This is the one-sidedness
+    /// <see cref="HeaviestRefreshStartMinute"/> accepted by decision. Placements are derived values pinned by tests.</para>
     ///
-    /// <para><b>What the shipped grid puts where, so the residual is named rather than left to be found.</b>
-    /// <c>query_store_stats</c> — the largest hypertable this store has — sits at <b>:35</b> with
-    /// <b>1,440 s</b>, and <c>procedure_stats</c> sits at <b>:57</b> with <b>120 s</b>, the tightest placement
-    /// any of the large hypertables has. The first of those follows from
-    /// <see cref="HeaviestCompressionTables"/> (#3678: it is that list's first member, so it takes the band's
-    /// widest minute by MEASUREMENT rather than by where its collector sits in the catalog); the second still
-    /// follows from the catalog's ORDER, so a collector registered ahead of it moves it. Both are pinned as
-    /// derived values rather than stated as facts about those two tables, and the prose going stale is what
-    /// reddens the pin.</para>
+    /// <para>The readings that motivated #3112 and #3678 are recorded in those issues. They are last-run readings, so
+    /// none answers a maximum question (#3119).</para>
     ///
-    /// <para><b>The measurement this exists because of, scoped (#3112).</b> In the <c>2026-09-08 00:00Z</c>
-    /// hour on ONE store, three compression policies were read at <b>360 s</b> (<c>query_stats</c>),
-    /// <b>198 s</b> (<c>query_snapshots</c>) and <b>552 s</b> (<c>query_store_stats</c>) — stated in that
-    /// order throughout this paragraph, which is the order of the minutes they held. Those are
-    /// <c>collect.store_metrics</c>' hourly <c>background_job</c> snapshot — a LAST-RUN reading, so no
-    /// maximum question is answered by them (#3119) — and they are one store's and one night's. A far broader
-    /// population exists and is recorded on the change that added this member rather than restated here: a
-    /// multi-week <c>timescaledb_information.job_history</c> census of the same hypertables by hour of day,
-    /// which is maximum-capable where these readings are not. It puts <c>query_store_stats</c>' typical
-    /// midnight run INSIDE the clearance below and its upper tail PAST it. The readings quoted here are
-    /// therefore the weaker instrument, and they are kept because they are the ones the shares stated below
-    /// are computed from — a figure this file can be checked against beats a larger one it cannot. Under the
-    /// grid in force that night the three started at <c>00:26</c>, <c>00:27</c> and <c>00:28</c> with
-    /// <b>240 s</b>, <b>180 s</b> and <b>120 s</b> of clearance, so every one of them ran past the refresh
-    /// that followed it. The one whose hypertable that refresh also READ was <c>query_store_stats</c>, and it
-    /// is that refresh — not the other two — whose runtime went to 160.4 s and then 226.8 s against a
-    /// 20–58 s steady state. On the grid this file ships the same three hold <c>:43</c>, <c>:51</c> and
-    /// <c>:35</c>, where those readings are <b>38%</b>, <b>41%</b> and <b>38%</b> of their clearance —
-    /// eight minutes apart rather than consecutive, because #3678's
-    /// <see cref="HeaviestCompressionTables"/> places these three by measured weight and the rest of the
-    /// catalog fills in around them.
-    /// <b>Nothing here reduces what midnight carries</b>, and the placement that absorbs it was not chosen
-    /// for that: it is a consequence of #3174's re-derivation, which claimed neutrality on CONCENTRATION and
-    /// was neutral on it. Clearance is a different axis and it moved.</para>
-    ///
-    /// <para>Modular in <paramref name="minute"/> rather than range-checked: minute-of-hour arithmetic is
-    /// modular anyway, and this feeds an observability line off a catalog timestamp, so an impossible value
-    /// must cost the line and never the sweep.</para>
+    /// <para>Modular in <paramref name="minute"/> rather than range-checked, because this feeds an observability line and
+    /// an impossible value must cost the line, never the sweep.</para>
     /// </summary>
     public static int CompressionMinuteClearanceMinutes(int minute)
     {
@@ -6346,19 +6028,16 @@ WITH NO DATA";
 
     /// <summary>
     /// The line at which a compression run on <paramref name="minute"/> is worth saying something about:
-    /// <see cref="WindowWatchLeadNumerator"/>/<see cref="WindowWatchLeadDenominator"/> of that minute's
-    /// clearance, the same lead-time fraction #3044 chose for the heaviest refresh's window.
-    ///
-    /// <para>Integer division, so the line is never ABOVE the fraction — a watch that rounded up would speak
-    /// later than its own stated lead time on some widths and not others.</para>
+    /// <see cref="WindowWatchLeadNumerator"/>/<see cref="WindowWatchLeadDenominator"/> of that minute's clearance, the
+    /// lead-time fraction #3044 chose for the heaviest refresh's window. Integer division keeps the line from rising
+    /// above the fraction.
     /// </summary>
     public static int CompressionClearanceWatchSeconds(int minute) =>
         CompressionMinuteClearanceSeconds(minute) * WindowWatchLeadNumerator / WindowWatchLeadDenominator;
 
     /// <summary>
-    /// Where one observed compression run sits against the clearance the minute it started on had. Produced by
-    /// <see cref="ClassifyCompressionClearance"/>; nothing here reads a clock or a catalog, so it pins
-    /// directly.
+    /// Where one observed compression run sits against the clearance its start minute had. Produced by
+    /// <see cref="ClassifyCompressionClearance"/>, which reads no clock or catalog.
     /// </summary>
     public enum CompressionClearanceBand
     {
@@ -6373,30 +6052,18 @@ WITH NO DATA";
         ApproachingRefresh,
 
         /// <summary>At or past <see cref="CompressionMinuteClearanceSeconds"/>. The run was still holding its
-        /// <c>AccessExclusiveLock</c> when AT LEAST ONE hourly refresh started, which is the queue
-        /// <see cref="HourlyRefreshPhaseOrder"/>'s stagger exists to keep empty.
-        ///
-        /// <para><b>At least one, and the band does not say how many.</b> A grid places a job's START; it
-        /// cannot bound its END, and no arrangement of a sixty-minute hour contains a run longer than an
-        /// hour. A long enough compression run passes several refresh starts in sequence — the light band
-        /// alone holds one per minute — so this band must not be read as "one refresh waited". How far past
-        /// the FIRST start the run went is reported (<see cref="CompressionActivity.ClearOfRefreshSeconds"/>);
-        /// how many starts it passed is not derived, because that needs each refresh's own runtime and not
-        /// just its minute.</para></summary>
+        /// <c>AccessExclusiveLock</c> when at least one hourly refresh started. A long run passes several refresh
+        /// starts in sequence, so this does not mean one refresh waited. <see cref="CompressionActivity.ClearOfRefreshSeconds"/>
+        /// reports how far past the first start the run went.</summary>
         RefreshOverrun,
     }
 
     /// <summary>
-    /// Classifies one observed compression runtime against the clearance of the minute it started on.
-    ///
-    /// <para><b>Both boundaries are inclusive</b>, for the reason
-    /// <see cref="ClassifyRefreshSlotHeadroom"/>'s are: a run that took exactly its clearance was still
-    /// running when the refresh started, so <see cref="CompressionClearanceBand.RefreshOverrun"/> has to
-    /// begin at <c>&gt;=</c> rather than past it.</para>
-    ///
-    /// <para>Negative and NaN readings classify <see cref="CompressionClearanceBand.InsideClearance"/> rather
-    /// than throwing — same posture as the refresh classifier, and the same reason: a catalog handing back
-    /// something impossible must cost the line, never the sweep that carries it.</para>
+    /// Classifies one observed compression runtime against the clearance of the minute it started on. Both
+    /// boundaries are inclusive, as in <see cref="ClassifyRefreshSlotHeadroom"/>: a run that took exactly its
+    /// clearance was still running when the refresh started. Negative and NaN readings classify
+    /// <see cref="CompressionClearanceBand.InsideClearance"/> rather than throwing, so a bad catalog value costs the
+    /// line and never the sweep.
     /// </summary>
     public static CompressionClearanceBand ClassifyCompressionClearance(double observedSeconds, int startMinute)
     {
@@ -6429,11 +6096,10 @@ WITH NO DATA";
             RefreshPhaseMinutesFor(view));
 
     /// <summary>
-    /// A DAILY continuous aggregate's refresh policy: <see cref="DailyRefreshStartOffset"/> of window on a
-    /// daily cadence, and NO <c>initial_start</c> — the daily tier keeps TimescaleDB's finish-to-start
-    /// scheduling, exactly as it did before #3012, because it was never near its own cadence and never
-    /// appeared in the convoy. A daily whose parent is another daily takes the one-bucket-wider
-    /// <see cref="DailyChildRefreshStartOffset"/> instead (#6070, <see cref="DailyRefreshStartOffsetFor"/>).
+    /// A DAILY continuous aggregate's refresh policy: <see cref="DailyRefreshStartOffset"/> of window on a daily
+    /// cadence and no <c>initial_start</c>, so the daily tier keeps TimescaleDB's finish-to-start scheduling (it was never
+    /// in the #3012 convoy). A daily whose parent is another daily takes the one-bucket-wider
+    /// <see cref="DailyChildRefreshStartOffset"/> (#6070, <see cref="DailyRefreshStartOffsetFor"/>).
     /// </summary>
     public static string AddDailyRefreshPolicySql(string view)
         => AddContinuousAggregatePolicySql(
@@ -6451,33 +6117,21 @@ WITH NO DATA";
     public const string RefreshPolicyProcName = "policy_refresh_continuous_aggregate";
 
     /// <summary>
-    /// Whether a background job's <c>schedule_interval</c> is ALSO its <c>end_offset</c>, decided from the
-    /// job label the store telemetry names it by.
+    /// Whether a background job's <c>schedule_interval</c> is also its <c>end_offset</c>, decided from the job label
+    /// the store telemetry names it by.
     ///
-    /// <para><b>It is the same argument twice for every refresh policy this product creates except the
-    /// query_stats io hourly's and its sample-count child's.</b>
-    /// <see cref="AddHourlyRefreshPolicySql"/> passes <see cref="HourlyRefreshScheduleInterval"/> as both,
-    /// and <see cref="AddDailyRefreshPolicySql"/> passes <see cref="DailyRefreshScheduleInterval"/> as both;
-    /// TimescaleContinuousAggregateTests pins that equality out of the EMITTED statement, so this predicate
-    /// cannot outlive the fact it reports. The two views with their own end offset
-    /// (<see cref="HasOwnRefreshEndOffset"/>) are answered false: their <c>end_offset</c> is
-    /// <see cref="QueryStatsIoHourlyEndOffset"/> whatever the interval is, so widening the interval does not move
-    /// it. The view is the second token of the label (<see cref="JobCadenceReadSql"/> builds the label as
-    /// <c>proc_name</c> then <c>hypertable_name</c>); a label that names no view keeps the default answer.</para>
+    /// <para>True for every refresh policy this product creates except the query_stats io hourly and its sample-count
+    /// child (<see cref="HasOwnRefreshEndOffset"/>), whose <c>end_offset</c> is
+    /// <see cref="QueryStatsIoHourlyEndOffset"/> whatever the interval is. TimescaleContinuousAggregateTests pins the
+    /// equality out of the emitted statements. The view is the second token of the label
+    /// (<see cref="JobCadenceReadSql"/> builds it as <c>proc_name</c> then <c>hypertable_name</c>).</para>
     ///
-    /// <para><b>Which makes "widen the interval" a collection change here, not a relaxed deadline</b> — the
-    /// half of #3060 an operator actually hits. On the hourly tier it does three things at once: the refresh
-    /// materializes a narrower window, a wider still-filling tail is left unmaterialized, and
-    /// <c>QueryStoreBackfill.RollupStoreHorizon</c> — derived as <see cref="HourlyRefreshStartSpan"/> minus
-    /// that interval — silently shortens with it. Advice that is correct for a compression or retention
-    /// policy alters what gets collected here.</para>
+    /// <para>So widening the interval on the hourly tier changes collection: the refresh materializes a narrower window,
+    /// a wider still-filling tail stays unmaterialized, and <c>QueryStoreBackfill.RollupStoreHorizon</c>
+    /// (<see cref="HourlyRefreshStartSpan"/> minus that interval) shortens with it (#3060).</para>
     ///
-    /// <para>Keyed on <c>proc_name</c> rather than the view or the job id: the policy proc is what decides
-    /// whether the interval carries a second meaning, it is uniform across every deployment, and job ids are
-    /// per-deployment (the <see cref="HourlyRefreshPhaseOrder"/> reasoning). The label is
-    /// <c>proc_name</c> followed by a space or by nothing, so an exact-or-prefixed-token match is the whole
-    /// test — never a substring, which would also match a hypertable that happened to be named after a
-    /// policy.</para>
+    /// <para>Keyed on <c>proc_name</c> because job ids are per deployment (see <see cref="HourlyRefreshPhaseOrder"/>).
+    /// The match is exact or prefixed-token, never a substring, which would also match a hypertable named after a policy.</para>
     /// </summary>
     public static bool ScheduleIntervalDoublesAsEndOffset(string? jobLabel)
         => IsRefreshPolicyLabel(jobLabel) && !HasOwnRefreshEndOffset(ViewOfRefreshPolicyLabel(jobLabel));
@@ -6516,31 +6170,21 @@ WITH NO DATA";
     }
 
     /// <summary>
-    /// The refresh policy for a continuous aggregate: materialize
-    /// <c>[now - startOffset, now - endOffset]</c> every <c>scheduleInterval</c>. <c>endOffset</c> leaves the
-    /// still-filling current bucket unmaterialized (no repeated rework); <c>scheduleInterval</c> matches the
-    /// bucket. <c>if_not_exists</c> so a restart re-converges. Prefer
-    /// <see cref="AddHourlyRefreshPolicySql"/> / <see cref="AddDailyRefreshPolicySql"/>, which carry the
-    /// per-tier decisions; this overload exists so those two share one statement shape.
+    /// The refresh policy for a continuous aggregate: materialize <c>[now - startOffset, now - endOffset]</c> every
+    /// <c>scheduleInterval</c>. <c>endOffset</c> leaves the still-filling current bucket unmaterialized.
+    /// <c>if_not_exists</c> lets a restart re-converge. Prefer <see cref="AddHourlyRefreshPolicySql"/> and
+    /// <see cref="AddDailyRefreshPolicySql"/>, which carry the per-tier decisions.
     ///
-    /// <para><b><paramref name="phaseMinutes"/> does two things, and the second one is the less obvious
-    /// half.</b> It puts the job on a known minute of the hour, which is the stagger. It also switches the job
-    /// to a FIXED schedule: TimescaleDB computes the next start from the previous FINISH when
-    /// <c>initial_start</c> is absent, and from the previous START when it is present. Finish-to-start is what
-    /// let one convoy phase-lock a whole family permanently — three jobs with unrelated schedules and very
-    /// different workloads finished within 119 seconds of each other, and then re-started together every hour
-    /// after that. A fixed schedule cannot inherit a phase from a bad hour.</para>
+    /// <para><paramref name="phaseMinutes"/> sets the minute of the hour and also switches the job to a fixed schedule.
+    /// TimescaleDB computes the next start from the previous finish when <c>initial_start</c> is absent and from the
+    /// previous start when it is present. Finish-to-start let one convoy phase-lock a whole family (#3012).</para>
     ///
-    /// <para>The anchor is the NEXT whole hour plus the phase, deliberately in the future: a fixed schedule
-    /// needs a non-null <c>initial_start</c>, and anchoring forward means the statement never depends on
-    /// TimescaleDB's handling of a past anchor. It is computed in UTC (<c>now() AT TIME ZONE 'UTC'</c>, then
-    /// back to <c>timestamptz</c>) rather than with a bare <c>date_trunc('hour', now())</c>, which truncates
-    /// in the SESSION time zone and would land off-grid on any of the half-hour and quarter-hour zones.</para>
+    /// <para>The anchor is the next whole hour plus the phase, in the future, so the statement never depends on how
+    /// TimescaleDB handles a past anchor. It is computed in UTC because <c>date_trunc('hour', now())</c> truncates in the
+    /// session time zone and lands off-grid on half-hour and quarter-hour zones.</para>
     ///
-    /// <para><b><paramref name="bucketsPerBatch"/> slices the run into one transaction per bucket</b> and is
-    /// named only when a caller passes it — see <see cref="DailyRefreshBucketsPerBatch"/> for the incident that
-    /// made a multi-bucket window's single transaction the thing to break up, and for why the hourly tier has
-    /// nothing to slice.</para>
+    /// <para><paramref name="bucketsPerBatch"/> slices the run into one transaction per bucket and is named only when a
+    /// caller passes it. See <see cref="DailyRefreshBucketsPerBatch"/>.</para>
     /// </summary>
     public static string AddContinuousAggregatePolicySql(
         string view,
@@ -6567,24 +6211,19 @@ WITH NO DATA";
     }
 
     /// <summary>
-    /// The composer-dimension reshape: the QS hourly CAGG regrouped query_id/plan_id → module_name/query_hash
-    /// (+ weighted sums), and the procedure_stats CAGGs gained schema_name. <c>CREATE ... IF NOT EXISTS</c> cannot
-    /// ALTER an existing CAGG, so a store that already built the OLD shape must DROP it first;
-    /// <see cref="EnsureContinuousAggregatesAsync"/> (run right after) recreates it in the new shape. Each affected
-    /// CAGG is empty (QS on a read-only replica) or only a day or two old, so the drop loses little and the refresh
-    /// backfills the recent window within the hour. Staleness is detected STRUCTURALLY — the OLD QS CAGG still has
-    /// a <c>query_id</c> column; the OLD procedure_stats CAGG lacks <c>schema_name</c> — so this is a strict no-op
-    /// once reshaped, and on a fresh store (no CAGG yet) nothing matches. Failure-isolated: a failed drop leaves the
-    /// old shape in place (logged), never kills startup. query_stats CAGGs are unchanged and untouched. CASCADE
-    /// drops the dependent daily CAGG, which the ensure sweep also recreates.
+    /// Drops a continuous aggregate built on an older shape: the QS hourly CAGG with a <c>query_id</c> column (before the
+    /// <c>module_name</c>/<c>query_hash</c> regroup), and a procedure_stats CAGG lacking <c>schema_name</c>.
+    /// <c>CREATE ... IF NOT EXISTS</c> cannot alter an existing CAGG, so <see cref="EnsureContinuousAggregatesAsync"/>
+    /// recreates it after. Detection is structural, so this is a no-op once reshaped and on a fresh store. A failed drop is
+    /// logged and never kills startup. CASCADE drops the dependent daily CAGG, which the ensure sweep also recreates.
     /// </summary>
     public static Task<int> DropStaleContinuousAggregatesAsync(NpgsqlConnection connection, ILogger? logger, CancellationToken cancellationToken = default)
         => DropStaleContinuousAggregatesAsync(connection, logger, AggregateJobQuiesceOptions.Default, cancellationToken);
 
     /// <summary>
-    /// The same reshape with the wait for a running job worker (#5551) set by the caller; see
+    /// The same reshape with the wait for a running job worker (#5551) set by the caller, see
     /// <see cref="DropRetiredBaselineAggregatesAsync(NpgsqlConnection, ILogger?, DateTime, AggregateJobQuiesceOptions, CancellationToken)"/>.
-    /// The jobs of an aggregate built on the one being dropped are stopped with it, because the CASCADE takes both.
+    /// Jobs of an aggregate built on the one being dropped are stopped with it, because the CASCADE takes both.
     /// </summary>
     public static async Task<int> DropStaleContinuousAggregatesAsync(
         NpgsqlConnection connection, ILogger? logger, AggregateJobQuiesceOptions quiesce, CancellationToken cancellationToken = default)
@@ -6702,32 +6341,22 @@ WITH NO DATA";
 
     /// <summary>
     /// Creates the continuous aggregates and attaches each one's refresh policy
-    /// (<see cref="AddContinuousAggregatePolicySql"/>): three HOURLY (query_stats, procedure_stats,
-    /// query_store_stats) then two DAILY (query_stats, procedure_stats). The daily tier is HIERARCHICAL — each
-    /// daily CAGG is sourced from its hourly CAGG, so the ordered sweep creates the hourly ones first. Runs in the
-    /// worker's TimescaleDB block (CAGGs need the extension), AFTER hypertables + compression are in place. The
-    /// CREATE and the policy are SEPARATE commands
-    /// per aggregate — a CAGG CREATE cannot run inside a transaction, so it is never batched with another
-    /// statement. Failure-isolated per aggregate: one failure warns and the composer keeps querying raw.
-    /// Idempotent (IF NOT EXISTS on both), so it re-converges every restart. Returns the number ready.
+    /// (<see cref="AddContinuousAggregatePolicySql"/>). The daily tier is hierarchical, so the ordered sweep creates the
+    /// hourly aggregates first. Runs in the worker's TimescaleDB block after hypertables and compression are in place.
+    /// The CREATE and the policy are separate commands per aggregate because a CAGG CREATE cannot run inside a
+    /// transaction. Failure-isolated per aggregate: one failure warns and the composer keeps querying raw. Idempotent,
+    /// so it re-converges every restart. Returns the number ready.
     ///
-    /// <para><b>MUST run AFTER <see cref="ConvergeContinuousAggregateRefreshAsync"/> (#3012).</b> The policy
-    /// half is idempotent only against a policy whose window MATCHES: <c>if_not_exists =&gt; true</c> returns
-    /// -1 for an identical policy, but against one whose window differs it raises <c>22023 refresh interval
-    /// overlaps with an existing continuous aggregate policy</c>. That is measured, and it is unlike
-    /// <c>add_compression_policy</c> and <c>add_retention_policy</c>, which both skip quietly. Run BEFORE the
-    /// converge, this sweep would raise on every hourly view of every already-deployed store, swallow it in
-    /// the per-aggregate catch, and report a count that reads as "the aggregates are broken" when only their
-    /// refresh windows are stale.</para>
+    /// <para>Must run after <see cref="ConvergeContinuousAggregateRefreshAsync"/> (#3012).
+    /// <c>add_continuous_aggregate_policy</c> with <c>if_not_exists =&gt; true</c> returns -1 for an identical policy
+    /// but raises <c>22023 refresh interval overlaps with an existing continuous aggregate policy</c> for one whose
+    /// window differs, unlike <c>add_compression_policy</c> and <c>add_retention_policy</c>. Run first, this sweep
+    /// would raise on every hourly view of an upgraded store and report a count that reads as broken aggregates.</para>
     ///
-    /// <para>Does NOT backfill history, and on a store that already holds history that leaves a real gap rather
-    /// than a merely un-accelerated one (#1759): the aggregates are born WITH NO DATA and each refresh policy
-    /// only reaches its own start offset back (<see cref="HourlyRefreshStartOffset"/> hourly,
-    /// <see cref="DailyRefreshStartOffset"/> daily), so the materialized span begins at roughly creation minus
-    /// that offset and never reaches further back on its own. Reads stay CORRECT because <see cref="RetentionTierRouter"/> routes windows
-    /// below a rollup's measured floor to raw; the materialization itself is an operator op
-    /// (<c>--backfill-rollups</c>), which is where the disk cost is preflighted rather than incurred at
-    /// startup.</para>
+    /// <para>Does not backfill history (#1759). The aggregates are born WITH NO DATA and each policy reaches back only
+    /// its own start offset. Reads stay correct because <see cref="RetentionTierRouter"/> routes windows below a
+    /// rollup's floor to raw. Materializing older history is an operator op (<c>--backfill-rollups</c>), which
+    /// preflights the disk cost instead of incurring it at startup.</para>
     /// </summary>
     public static async Task<int> EnsureContinuousAggregatesAsync(NpgsqlConnection connection, ILogger? logger, CancellationToken cancellationToken = default)
     {
@@ -7004,30 +6633,17 @@ WITH NO DATA";
     }
 
     /// <summary>
-    /// Every continuous-aggregate REFRESH job in <c>collect</c>, with the three things #3012's treatment is
-    /// made of: the window it re-materializes, whether it is on a fixed schedule, and which minute of the hour
-    /// it starts on.
+    /// Every continuous-aggregate refresh job in <c>collect</c>: the window it re-materializes, whether it is on a
+    /// fixed schedule, and which minute of the hour it starts on (#3012).
     ///
-    /// <para><b>Keyed on the VIEW, and the join matches EITHER identity on purpose.</b> The caller decides
-    /// what each view should look like from <see cref="HourlyRefreshPhaseOrder"/>, so this has to hand it a
-    /// <c>view_name</c>; nothing here or in the caller reads a job id for anything except passing it back to
-    /// <c>alter_job</c>. What the join cannot assume is WHICH name a refresh job reports. The underlying
-    /// <c>bgw_job</c> row carries the aggregate's MATERIALIZATION hypertable id, so the obvious form joins on
-    /// <c>materialization_hypertable_schema/name</c> — and that form is measured to find NOTHING, because
-    /// <c>timescaledb_information.jobs</c> already resolves a continuous-aggregate job back to its USER VIEW
-    /// and reports <c>collect</c> / <c>&lt;view&gt;</c>. Matching either identity is therefore not
-    /// belt-and-braces for its own sake: it is one measured behaviour plus the one the catalog columns imply,
-    /// and it cannot double-count, because a user view lives in <c>collect</c> while a materialization
-    /// hypertable lives in <c>_timescaledb_internal</c> — disjoint, so at most one row can match per job.
-    /// This was a real defect caught by the live test rather than a hypothetical: the materialization-only
-    /// form shipped first and read back nothing at all.</para>
+    /// <para>Keyed on the view, and the join matches either identity. <c>timescaledb_information.jobs</c> resolves a
+    /// continuous-aggregate job back to its user view (<c>collect</c> / <c>&lt;view&gt;</c>), so a join on
+    /// <c>materialization_hypertable_schema/name</c> finds nothing. A user view lives in <c>collect</c> and a
+    /// materialization hypertable in <c>_timescaledb_internal</c>, so at most one row matches per job.</para>
     ///
-    /// <para>Emitted as NUMBERS, not text: <c>start_offset</c> and <c>end_offset</c> come back as seconds so a C# comparison cannot
-    /// be fooled by <c>1 day</c> / <c>1 day 00:00:00</c> / <c>24:00:00</c> all meaning the same interval, and
-    /// the phase comes back as a minute-of-hour already converted to UTC (a bare
-    /// <c>EXTRACT(MINUTE FROM initial_start)</c> would read the SESSION time zone). A policy created with a
-    /// NULL <c>start_offset</c> — refresh from the beginning of time — yields NULL here and is treated as
-    /// stale, which is correct: it is the widest window there is.</para>
+    /// <para>Offsets come back as seconds so a C# comparison cannot be fooled by <c>1 day</c> / <c>24:00:00</c>. The phase
+    /// is converted to UTC because a bare <c>EXTRACT(MINUTE FROM initial_start)</c> reads the session time zone.
+    /// A NULL <c>start_offset</c> (refresh from the beginning of time) yields NULL and is treated as stale.</para>
     /// </summary>
     public const string ContinuousAggregateRefreshStateSql = @"
 SELECT
@@ -7048,28 +6664,18 @@ WHERE j.proc_name = 'policy_refresh_continuous_aggregate'
 AND   ca.view_schema = 'collect'";
 
     /// <summary>
-    /// Moves one EXISTING hourly refresh policy onto the shipped window and phase. <c>$1</c> the job id
-    /// (<c>::integer</c> — <c>alter_job</c> takes <c>job_id INTEGER</c> and PostgreSQL does not down-cast
-    /// bigint during function resolution, the #1586 trap), <c>$2</c> the <c>start_offset</c> text, <c>$3</c>
-    /// the minute of the hour, <c>$4</c> the <c>end_offset</c> text (#11477) or NULL to leave the job's own <c>end_offset</c> as it is.
+    /// Moves one existing hourly refresh policy onto the shipped window and phase. <c>$1</c> the job id
+    /// (<c>::integer</c>, because <c>alter_job</c> takes <c>job_id INTEGER</c> and PostgreSQL does not down-cast bigint
+    /// during function resolution, #1586), <c>$2</c> the <c>start_offset</c> text, <c>$3</c> the minute of the hour,
+    /// <c>$4</c> the <c>end_offset</c> text (#11477) or NULL to leave the job's own <c>end_offset</c>.
     ///
-    /// <para><b>Why this has to exist, and why it is worse than the sibling cases.</b>
-    /// <see cref="ConvergeRetentionHorizonSql"/> and <see cref="ConvergeCompressionScheduleAsync"/> exist
-    /// because their <c>add_*</c> function returns -1 for a policy the store already has and changes nothing.
-    /// <c>add_continuous_aggregate_policy</c> does that only when the window MATCHES. Against a policy whose
-    /// window DIFFERS it raises <c>22023 refresh interval overlaps with an existing continuous aggregate
-    /// policy</c> — measured on a live store, and it is why
-    /// <see cref="EnsureContinuousAggregatesAsync"/> must run AFTER this rather than before. So without this
-    /// the narrowing would not merely fail to reach an upgraded store: the create path would raise on all
-    /// thirteen hourly views every start, be swallowed by that sweep's per-aggregate isolation, and leave the
-    /// policies re-materializing three days an hour forever, with nothing failing until the hypertable grew
-    /// into the same convoy.</para>
+    /// <para>Needed because <c>add_continuous_aggregate_policy</c> raises <c>22023</c> against a policy whose window
+    /// differs, which is why <see cref="EnsureContinuousAggregatesAsync"/> must run after this. Without it an upgraded
+    /// store keeps re-materializing the old wide window forever while that sweep's per-aggregate isolation swallows the error.</para>
     ///
-    /// <para><c>config</c> is updated with <c>jsonb_set</c> against the job's OWN config so the other keys
-    /// (<c>mat_hypertable_id</c>, and <c>end_offset</c> when <c>$4</c> is NULL) are preserved untouched, which is why this is a
-    /// <c>SELECT ... FROM timescaledb_information.jobs</c> rather than a bare function call. <c>scheduled</c>
-    /// is deliberately not named: every un-named <c>alter_job</c> parameter means "leave unchanged", so this
-    /// cannot arm a paused job.</para>
+    /// <para><c>config</c> is updated with <c>jsonb_set</c> against the job's own config so other keys
+    /// (<c>mat_hypertable_id</c>, and <c>end_offset</c> when <c>$4</c> is NULL) survive. <c>scheduled</c> is not named,
+    /// because an un-named <c>alter_job</c> parameter leaves it unchanged and this cannot arm a paused job.</para>
     /// </summary>
     public const string SetContinuousAggregateRefreshSql = @"
 SELECT alter_job(
@@ -7081,37 +6687,27 @@ FROM timescaledb_information.jobs AS j
 WHERE j.job_id = $1::integer";
 
     /// <summary>
-    /// Converges EXISTING hourly continuous-aggregate refresh policies onto both halves of #3012's treatment —
-    /// the narrowed <see cref="HourlyRefreshStartOffset"/> window and the
-    /// <see cref="RefreshPhaseMinutesFor"/> phase grid — for stores that already have policies.
+    /// Converges existing hourly continuous-aggregate refresh policies onto the narrowed
+    /// <see cref="HourlyRefreshStartOffset"/> window and the <see cref="RefreshPhaseMinutesFor"/> phase grid (#3012).
     ///
-    /// <para><b>Behaviour on each of the three store states, because that is the whole contract.</b> A FRESH
-    /// store has no refresh jobs yet — its aggregates are created moments LATER — so this reads an empty set
-    /// and returns 0. A store still carrying the OLD values gets both halves applied on the first start after
-    /// deploy, and the create that follows then finds policies which match. A store an operator already
-    /// patched BY HAND to the right window is matched on the window and left alone on it — it is only
-    /// re-phased if its job is not on a fixed schedule or not on this grid, which is the one case where code
-    /// deliberately wins over a live hand-applied value, and production settled that argument: measured about
-    /// two hours after the offsets were applied by hand, every job read <c>fixed_schedule = false</c> and only
-    /// one of six hourly refreshes was still on the minute it had been set to. Without a fixed schedule the
-    /// next start comes off the previous FINISH, so a hand-applied stagger decays back into coincidence within
-    /// hours.</para>
+    /// <para>A fresh store has no refresh jobs yet, so this reads an empty set and returns 0. A store still on the old
+    /// values gets both applied on the first start and the create that follows finds matching policies. A store
+    /// patched by hand to the right window is re-phased only if its job is off a fixed schedule or off this grid,
+    /// where code deliberately wins over a hand-applied value: without a fixed schedule the next start comes off the
+    /// previous finish and a hand-applied stagger decays back into coincidence within hours.</para>
     ///
-    /// <para><b>DAILY refresh policies are skipped, by membership rather than by name-matching.</b> A view
-    /// that is not on <see cref="HourlyRefreshPhaseOrder"/> is passed over untouched, so the daily tier keeps
-    /// <see cref="DailyRefreshStartOffset"/> and its finish-to-start scheduling. This is the guard against the
-    /// obvious future regression — a "make every refresh window consistent" edit — arriving through the
-    /// converge path instead of through the create path.</para>
+    /// <para>Daily refresh policies are skipped by membership: a view not on <see cref="HourlyRefreshPhaseOrder"/> is
+    /// left untouched, so the daily tier keeps <see cref="DailyRefreshStartOffset"/> and its finish-to-start
+    /// scheduling.</para>
     ///
-    /// <para><b>The io hourly's own end offset (#11477).</b> <see cref="QueryStatsIoHourlyView"/> and its sample-count child
+    /// <para>The io hourly (#11477): <see cref="QueryStatsIoHourlyView"/> and its sample-count child
     /// (<see cref="IoHourlySampleCounts.QueryStatsView"/>, off the grid) are also stale when their <c>end_offset</c> is not
-    /// <see cref="QueryStatsIoHourlyEndOffset"/>, and are rewritten to it together with their minute in one <c>alter_job</c>. Every other
-    /// view's <c>end_offset</c> is neither compared nor written. The first start after deploy rewrites the two policies and the
-    /// next start finds them current and returns 0.</para>
+    /// <see cref="QueryStatsIoHourlyEndOffset"/>, and are rewritten with their minute in one <c>alter_job</c>. No other
+    /// view's <c>end_offset</c> is compared or written.</para>
     ///
-    /// <para>Failure-isolated PER JOB, the #1775 shape: one <c>alter_job</c> that fails (most often because a
-    /// least-privilege bring-your-own store's login does not own the job) leaves that one policy on its old
-    /// window and the rest still converge. Returns how many it moved.</para>
+    /// <para>Failure-isolated per job (#1775): an <c>alter_job</c> that fails, usually because a least-privilege
+    /// bring-your-own store's login does not own the job, leaves that policy on its old window and the rest still
+    /// converge. Returns how many it moved.</para>
     /// </summary>
     public static async Task<int> ConvergeContinuousAggregateRefreshAsync(
         NpgsqlConnection connection, ILogger? logger, CancellationToken cancellationToken = default)
@@ -7198,23 +6794,16 @@ WHERE j.job_id = $1::integer";
     }
 
     /// <summary>
-    /// What every continuous-aggregate refresh policy on this store currently batches at — the read half of
+    /// What every continuous-aggregate refresh policy on this store currently batches at: the read half of
     /// <see cref="ConvergeContinuousAggregateBatchingAsync"/> (#3745).
     ///
-    /// <para>Deliberately a SEPARATE statement from <see cref="ContinuousAggregateRefreshStateSql"/> rather
-    /// than a column added to it: that one is the #3012 window-and-phase read, it drives an
-    /// <c>alter_job</c> that MOVES a schedule, and the two converges must be able to disagree about which
-    /// policies they touch — this one reaches only the daily tier, which the other one is explicitly written to
-    /// pass over. The JOIN is the same measured pair of identities for the same reason
-    /// (<c>timescaledb_information.jobs</c> resolves a continuous-aggregate job back to its user view, and the
-    /// materialization-hypertable form reads nothing — matching either cannot double-count, because a user view
-    /// lives in <c>collect</c> and a materialization hypertable in <c>_timescaledb_internal</c>).</para>
+    /// <para>A separate statement from <see cref="ContinuousAggregateRefreshStateSql"/> because the two converges must
+    /// be able to disagree about which policies they touch. This one reaches only the daily tier. The join matches both
+    /// identities for the reason on that statement.</para>
     ///
-    /// <para>The value is read out of the job's own <c>config</c> JSONB, which is where
-    /// <c>add_continuous_aggregate_policy</c> stores it (measured on 2.28.1: <c>"buckets_per_batch": 1</c>).
-    /// A policy created before #3745 has NO such key, so this yields NULL — and NULL is treated as needing
-    /// converge, which is correct: absent means TimescaleDB's default of ten buckets a batch, which for a
-    /// 3-bucket window is the single transaction the incident was.</para>
+    /// <para>The value is read from the job's <c>config</c> JSONB (<c>"buckets_per_batch": 1</c> on 2.28.1). A policy
+    /// without the key yields NULL, treated as needing converge, because absent means TimescaleDB's default of ten
+    /// buckets a batch, which for a 3-bucket window is the single transaction behind #3745.</para>
     /// </summary>
     public const string ContinuousAggregateBatchingStateSql = @"
 SELECT
@@ -7229,50 +6818,31 @@ WHERE j.proc_name = 'policy_refresh_continuous_aggregate'
 AND   ca.view_schema = 'collect'";
 
     /// <summary>
-    /// Sets <c>buckets_per_batch</c> on ONE existing refresh policy and touches nothing else. <c>$1</c> the job
-    /// id (<c>::integer</c> — <c>alter_job</c> takes <c>job_id INTEGER</c> and PostgreSQL does not down-cast
-    /// bigint during function resolution, the #1586 trap), <c>$2</c> the bucket count.
+    /// Sets <c>buckets_per_batch</c> on one existing refresh policy and touches nothing else. <c>$1</c> the job id
+    /// (<c>::integer</c>, the #1586 trap: <c>alter_job</c> takes <c>job_id INTEGER</c>), <c>$2</c> the bucket count.
     ///
-    /// <para><b>The narrowness is the point, and it is what separates this from its #3012 sibling.</b>
-    /// <see cref="SetContinuousAggregateRefreshSql"/> also names <c>fixed_schedule</c> and
-    /// <c>initial_start</c>, because re-phasing a decayed hourly job is half of what it is for. Re-phasing is
-    /// exactly what must NOT happen here: the daily tier keeps TimescaleDB's finish-to-start scheduling on
-    /// purpose (it was never near its own cadence and never appeared in the convoy), and an <c>initial_start</c>
-    /// arriving through a batching converge would silently put seven daily jobs on a fixed schedule as a side
-    /// effect. So only <c>config</c> is named, and only the ONE key inside it is written — <c>jsonb_set</c>
-    /// against the job's own config, so <c>start_offset</c>, <c>end_offset</c> and <c>mat_hypertable_id</c>
-    /// survive verbatim, which is why this is a <c>SELECT … FROM timescaledb_information.jobs</c> rather than a
-    /// bare function call. Verified on a 2.28.1 rig: this form sets the key and leaves <c>initial_start</c>
-    /// unmoved. Every un-named <c>alter_job</c> parameter means "leave unchanged", so this also cannot arm a
-    /// paused job.</para>
+    /// <para>Narrower than <see cref="SetContinuousAggregateRefreshSql"/> on purpose. Naming <c>initial_start</c> would
+    /// put the daily jobs on a fixed schedule, but the daily tier keeps finish-to-start scheduling. Only the one key is
+    /// written with <c>jsonb_set</c> so <c>start_offset</c>, <c>end_offset</c> and <c>mat_hypertable_id</c> survive, and an
+    /// un-named <c>alter_job</c> parameter is left unchanged, so a paused job stays paused. Verified on 2.28.1.</para>
     /// </summary>
     public const string SetContinuousAggregateBatchingSql = "SELECT alter_job(j.job_id, config => jsonb_set(j.config, '{buckets_per_batch}', to_jsonb($2::int))) FROM timescaledb_information.jobs AS j WHERE j.job_id = $1::integer";
 
     /// <summary>
-    /// Converges the DAILY refresh policies an already-deployed store carries onto
-    /// <see cref="DailyRefreshBucketsPerBatch"/> (#3745), without moving a single schedule.
+    /// Converges the daily refresh policies of an existing store onto <see cref="DailyRefreshBucketsPerBatch"/> (#3745),
+    /// without moving a schedule.
     ///
-    /// <para><b>Why a converge is needed at all, when the create path already passes the argument.</b>
-    /// <c>add_continuous_aggregate_policy(… if_not_exists => true)</c> returns -1 for a policy the store
-    /// ALREADY has whose window matches — it does not reconcile the rest of the config — so the batching
-    /// argument added to the create statement reaches new stores only. Every store that survived the incident
-    /// is by definition an old one: its seven daily policies would keep refreshing three buckets in one
-    /// transaction forever while the source read as if it had been fixed. That is the same gap #3012's window
-    /// converge exists to close, arriving one argument later.</para>
+    /// <para><c>add_continuous_aggregate_policy(... if_not_exists => true)</c> returns -1 for an existing policy whose
+    /// window matches and does not reconcile the rest of the config, so the batching argument on the create statement
+    /// reaches new stores only. Same gap as #3012's window converge.</para>
     ///
-    /// <para><b>DAILY only, by membership in <see cref="DailyAggregates"/> rather than by name.</b> An hourly
-    /// policy refreshes one bucket per run already (#3012 made the window the cadence), so setting the key
-    /// there would write a config value that changes no behaviour and would have to be maintained anyway. The
-    /// membership test is against the registry list the ensure sweep and the compression registry read, so a
-    /// daily view added later is batched without an edit here — the <see cref="DailyAggregates"/> hoist is what
-    /// makes that true.</para>
+    /// <para>Daily only, by membership in <see cref="DailyAggregates"/>. An hourly policy already refreshes one bucket
+    /// per run, so the key would change nothing there. A daily view added to that list is batched without an edit here.</para>
     ///
-    /// <para><b>Selects only what differs</b> (NULL — the pre-#3745 shape — counts as different), so a
-    /// converged store issues no <c>alter_job</c> at all and this step is one catalog read per pass. Returns
-    /// how many it set. Failure-isolated PER JOB, the #1775 shape: one <c>alter_job</c> that fails (most often
-    /// a least-privilege bring-your-own store whose login does not own the job) leaves that policy unsliced and
-    /// the rest still converge, and the read itself failing on a plain-PostgreSQL store is a debug line and a
-    /// zero.</para>
+    /// <para>Selects only rows that differ (NULL counts as different), so a converged store issues no <c>alter_job</c>.
+    /// Returns how many it set. Failure-isolated per job (#1775): a failing <c>alter_job</c> (often a least-privilege
+    /// store whose login does not own the job) leaves that policy unsliced, and a failing read on a plain-PostgreSQL store
+    /// is a debug line and a zero.</para>
     /// </summary>
     public static async Task<int> ConvergeContinuousAggregateBatchingAsync(
         NpgsqlConnection connection, ILogger? logger, CancellationToken cancellationToken = default)
@@ -7436,26 +7006,20 @@ AND   ca.view_schema = 'collect'";
 
     /// <summary>
     /// The <c>retry_period</c> every scheduled job this product creates carries (#8302): the hourly and daily
-    /// continuous-aggregate refresh policies, and the compression policies on the raw tables, on
-    /// <c>collection_log</c> and on the aggregates.
+    /// continuous-aggregate refresh policies, and the compression policies on the raw tables, <c>collection_log</c> and
+    /// the aggregates.
     ///
-    /// <para><b>Why it must stay well under an hour.</b> After a crashed run (a worker killed between its start and
-    /// end marks: PostgreSQL stopped, a failover, a crash-restart) the scheduler does not run the job at its persisted
-    /// <c>next_start</c>. It recomputes the start in memory as <c>max(5 minutes, retry_period × consecutive_crashes)</c>
-    /// from the moment it last reloaded its job list, and it reloads that list on every <c>alter_job</c>, <c>add_job</c>
-    /// or <c>delete_job</c> anywhere on the store. <see cref="SetRawLastPurgeOutcomeSql"/> is an <c>alter_job</c> once
-    /// an hour, so a retry period at or over the hour is never reached: each reload moves the crashed job another retry
-    /// period out, and a daily refresh policy, whose default retry period is a day, never runs again until a person
-    /// starts it. Measured on a field store: one crash, 45 hours without a run, two daily buckets lost. At 15 minutes a
-    /// crashed job runs within about 15 minutes of the next reload whatever its schedule, three consecutive crashes
-    /// still fit inside the hour, and the value stays above the scheduler's five-minute floor, below which a shorter
-    /// one changes nothing.</para>
+    /// <para>It must stay well under an hour. After a crashed run (PostgreSQL stopped, a failover, a crash-restart) the
+    /// scheduler recomputes the start in memory as <c>max(5 minutes, retry_period × consecutive_crashes)</c> from its last
+    /// job-list reload, and it reloads on every <c>alter_job</c>, <c>add_job</c> or <c>delete_job</c> on the store.
+    /// <see cref="SetRawLastPurgeOutcomeSql"/> is an <c>alter_job</c> once an hour, so a retry period at or over the hour is
+    /// never reached, and a daily refresh policy (default retry period a day) never runs again until a person starts it.
+    /// At 15 minutes a crashed job runs within about 15 minutes of the next reload, three crashes still fit inside the
+    /// hour, and it stays above the scheduler's five-minute floor.</para>
     ///
-    /// <para><b>The constraint this leaves on the rest of the product.</b> Nothing may call <c>alter_job</c>,
-    /// <c>add_job</c> or <c>delete_job</c> more often than every <see cref="PolicyJobListReloadFloorSpan"/>, or a crashed
-    /// job never reaches its retry whatever this value is. Every converge in this file alters only a job whose stored
-    /// value differs, so a converged store issues none; the hourly purge record is the one frequent caller, and once an
-    /// hour is well clear of the floor.</para>
+    /// <para>So nothing may call <c>alter_job</c>, <c>add_job</c> or <c>delete_job</c> more often than every
+    /// <see cref="PolicyJobListReloadFloorSpan"/>. Every converge in this file alters only a job whose stored value
+    /// differs, and the hourly purge record is the one frequent caller.</para>
     /// </summary>
     public const string PolicyJobRetryPeriod = "15 minutes";
 
@@ -7470,10 +7034,9 @@ AND   ca.view_schema = 'collect'";
     /// <summary>
     /// Every scheduled policy job this product creates whose <c>retry_period</c> is not <see cref="PolicyJobRetryPeriod"/>:
     /// the <c>collect</c> refresh policies and the compression policies (raw tables, <c>collection_log</c> and the
-    /// aggregates' materializations, so the compression arm is unscoped the way <see cref="StuckPolicyJobsSql"/>'s is).
-    /// Retention policies are left out: this product never schedules them (#4299), so the scheduler never computes a
-    /// retry for them. TimescaleDB's own jobs match neither arm. One catalog read per pass; a converged store returns
-    /// no rows.
+    /// aggregates' materializations, so the compression arm is unscoped like <see cref="StuckPolicyJobsSql"/>'s).
+    /// Retention policies are left out because this product never schedules them (#4299). TimescaleDB's own jobs match
+    /// neither arm. A converged store returns no rows.
     /// </summary>
     public static string PolicyJobRetryStateSql =>
         $@"SELECT j.job_id, j.proc_name, j.hypertable_name, EXTRACT(EPOCH FROM j.retry_period)::bigint AS retry_seconds
@@ -7490,13 +7053,12 @@ AND   j.retry_period IS DISTINCT FROM INTERVAL '{PolicyJobRetryPeriod}'";
         $"SELECT alter_job($1::integer, retry_period => INTERVAL '{PolicyJobRetryPeriod}')";
 
     /// <summary>
-    /// Puts every scheduled job this product creates on <see cref="PolicyJobRetryPeriod"/> (#8302). Runs AFTER the
-    /// policies exist, on the start path and on the hourly store-maintenance tick, so a fresh store leaves setup with
-    /// it and a store made under a build without it converges on the first pass. Differ-only
-    /// (<see cref="PolicyJobRetryStateSql"/>), so a converged store issues no <c>alter_job</c>, which is what keeps this
-    /// step inside the <see cref="PolicyJobListReloadFloorSpan"/> constraint it exists to serve. Failure-isolated per
-    /// job, the #1775 shape: one that fails (often a least-privilege store whose login does not own the job) logs a
-    /// warning and leaves the rest. Returns how many it changed.
+    /// Puts every scheduled job this product creates on <see cref="PolicyJobRetryPeriod"/> (#8302). Runs after the
+    /// policies exist, on the start path and the hourly store-maintenance tick. Differ-only
+    /// (<see cref="PolicyJobRetryStateSql"/>), so a converged store issues no <c>alter_job</c>, which keeps this step inside
+    /// the <see cref="PolicyJobListReloadFloorSpan"/> constraint. Failure-isolated per job (#1775): a failing
+    /// <c>alter_job</c> (often a least-privilege store whose login does not own the job) logs a warning and leaves the
+    /// rest. Returns how many it changed.
     /// </summary>
     public static async Task<int> ConvergePolicyJobRetryPeriodAsync(
         NpgsqlConnection connection, ILogger? logger, CancellationToken cancellationToken = default)
@@ -10225,40 +9787,27 @@ AND   j.hypertable_name = '{relation}'";
     }
 
     /// <summary>
-    /// One aggregate's compression policy: its tier's <c>compress_after</c>, the once-a-day cadence, and a
-    /// FIXED schedule pinned to its hour on the daily band, first running <paramref name="nightOffset"/> nights
-    /// after the next UTC midnight. <c>if_not_exists</c> so a restart re-converges; the -1 it returns for a
-    /// policy the store already has is the quiet skip <c>add_compression_policy</c> is documented to give
-    /// (<see cref="AddCompressionPolicySql(string)"/>), which is why parameter drift on an EXISTING policy is
-    /// the converge's business (<see cref="SetAggregateCompressionPolicySql"/>) and not this statement's.
+    /// One aggregate's compression policy: its tier's <c>compress_after</c>, the daily cadence, and a fixed schedule
+    /// pinned to its band hour, first running <paramref name="nightOffset"/> nights after the next UTC midnight.
+    /// <c>if_not_exists</c> returns -1 for a policy the store has, so drift on one is
+    /// <see cref="SetAggregateCompressionPolicySql"/>'s job.
     /// </summary>
     public static string AddAggregateCompressionPolicySql(string view, int nightOffset)
         => $"SELECT add_compression_policy('collect.{view}', compress_after => INTERVAL '{AggregateCompressAfterFor(view)}', schedule_interval => INTERVAL '{AggregateCompressionScheduleInterval}', if_not_exists => true, initial_start => {AggregateCompressionInitialStartSql(AggregateCompressionBandHourFor(view), AggregateCompressionBandMinute, nightOffset)})";
 
     /// <summary>
-    /// Every registered aggregate's compression state in one cheap read: whether compression is enabled on the
-    /// materialization, and its compression job if any (with the four things a converged policy is made of —
-    /// <c>compress_after</c>, cadence, fixed schedule, and the UTC hour and minute it is pinned to).
+    /// Every registered aggregate's compression state in one read: whether compression is enabled on the
+    /// materialization, and its compression job if any (<c>compress_after</c>, cadence, fixed schedule, UTC hour and minute).
     ///
-    /// <para>Joins the job on EITHER identity, the view or its materialization, for the reason
-    /// <see cref="ContinuousAggregateRefreshStateSql"/> documents: the job catalog resolves an aggregate's
-    /// jobs back to the user view (measured for compression jobs too — <c>collect</c> / <c>&lt;view&gt;</c>),
-    /// but the underlying row carries the materialization, and the two schemas are disjoint so no job can
-    /// match twice. The hour and minute are extracted in UTC so a session time zone cannot make a correctly
-    /// pinned job read as stale.</para>
+    /// <para>The job joins on EITHER identity, the view or its materialization, for the reason
+    /// <see cref="ContinuousAggregateRefreshStateSql"/> documents. Hour and minute are extracted in UTC so a session
+    /// time zone cannot make a pinned job read as stale.</para>
     ///
-    /// <para><b>Sizes and chunk counts are NOT here (#6648).</b> They were columns of this read, so every hourly
-    /// ensure ran <c>hypertable_size</c> and two correlated counts over <c>timescaledb_information.chunks</c> for
-    /// every one of the registered aggregates, and that read grows with the chunk count — to feed a staging
-    /// decision that only an aggregate with no policy yet ever makes. <see cref="AggregateCompressionSizeSql"/>
-    /// reads them, for those aggregates only; a converged store makes no second read at all.</para>
+    /// <para>Sizes and chunk counts are not here (#6648): they cost a read that grows with the chunk count, and only an
+    /// aggregate with no policy needs them (<see cref="AggregateCompressionSizeSql"/>).</para>
     ///
-    /// <para><b>Each information view is read ONCE (#7016).</b> The join's <c>OR</c> between the two identities
-    /// cannot be a hash or merge join, so the planner ran it as a nested loop and re-evaluated the whole
-    /// <c>timescaledb_information.jobs</c> view (itself a join of the job catalog, the job stats and the
-    /// hypertable and aggregate catalogs) once per aggregate row: 29 evaluations for one answer, every hour.
-    /// The two views are now <c>MATERIALIZED</c> CTEs, the jobs one already narrowed to compression jobs, so the
-    /// <c>OR</c> only compares small in-memory sets. The rows are the same.</para>
+    /// <para>Each information view is read once via <c>MATERIALIZED</c> CTEs (#7016): the <c>OR</c> between the two
+    /// identities forces a nested loop that would re-evaluate <c>timescaledb_information.jobs</c> per aggregate row.</para>
     /// </summary>
     public static string AggregateCompressionStateSql =>
         $@"
@@ -10289,20 +9838,13 @@ LEFT JOIN j
    OR (j.hypertable_schema = ca.materialization_hypertable_schema AND j.hypertable_name = ca.materialization_hypertable_name)";
 
     /// <summary>
-    /// How large each named materialization is, and how many of its chunks would compress on a policy's first
-    /// run under EACH tier's <c>compress_after</c> — both counted, the caller picks its tier's, because the tier
-    /// is a C# registry fact and the read should not restate it (#6648; the columns
-    /// <see cref="AggregateCompressionStateSql"/> used to carry for all registered aggregates every hour).
-    /// <c>$1</c> is the view names (<c>text[]</c>): only the aggregates still without a policy, the ones
-    /// <see cref="StageAggregateCompressionNights"/> orders. Columns: view, bytes, eligible under the hourly rule,
-    /// eligible under the daily rule.
+    /// Size of each named materialization, and how many of its chunks would compress on a first run under EACH tier's
+    /// <c>compress_after</c> (#6648). The caller picks its tier's count, so the read does not restate the registry.
+    /// <c>$1</c> is the view names (<c>text[]</c>), only the aggregates without a policy. Columns: view, bytes, eligible
+    /// hourly, eligible daily.
     ///
-    /// <para>One grouped pass over <c>timescaledb_information.chunks</c>, restricted to the named
-    /// materializations, rather than two correlated counts per aggregate. Chunks are keyed by the
-    /// MATERIALIZATION, which is the only identity that view knows an aggregate by — a count keyed by the view
-    /// name reads zero forever, silently, which is the shape #3582 recorded for the store-metrics tool. Sizes
-    /// come from <c>hypertable_size</c> over the materialization — the whole relation, indexes included, because
-    /// indexes are what compression removes on a chunk.</para>
+    /// <para>Chunks are keyed by the MATERIALIZATION, the only identity <c>timescaledb_information.chunks</c> knows: a
+    /// count keyed by view name reads zero forever, silently (#3582). Sizes include indexes, which compression removes.</para>
     /// </summary>
     public static string AggregateCompressionSizeSql =>
         $@"
@@ -10333,13 +9875,10 @@ LEFT JOIN eligible AS e
   AND e.hypertable_name = w.table_name";
 
     /// <summary>
-    /// Applies the size rows of <see cref="AggregateCompressionSizeSql"/> to the aggregates about to be staged (#6648).
-    /// The window picks the chunk count: a target on the hourly window takes <c>EligibleHourly</c>, any other
-    /// <c>EligibleDaily</c>. A view the rows do not name is returned as unread and is NOT in the sized list: its
-    /// 0 bytes and 0 eligible chunks mean "not read", and staging them would read as "nothing eligible, night zero is
-    /// harmless" and put a full backlog on night zero, the thing #3581 staged against. That is what a failed read does
-    /// too; the caller adds no policy for an unread view this pass and the next ensure sizes it. A converged store
-    /// never gets here: only an aggregate with no policy yet is in <paramref name="needingPolicy"/>.
+    /// Applies <see cref="AggregateCompressionSizeSql"/> rows to the aggregates about to be staged (#6648). A target on the
+    /// hourly window takes <c>EligibleHourly</c>, any other <c>EligibleDaily</c>. A view the rows do not name is returned
+    /// as unread, not sized: its 0 bytes would read as "nothing eligible" and put a full backlog on night zero (#3581).
+    /// The caller adds no policy for an unread view this pass.
     /// </summary>
     internal static (List<AggregateCompressionState> Sized, List<string> Unread) ApplyAggregateCompressionSizes(
         IReadOnlyList<AggregateCompressionState> needingPolicy,
@@ -10374,15 +9913,11 @@ LEFT JOIN eligible AS e
     /// instant. <c>$1</c> the job id (<c>::integer</c>, the #1586 trap), <c>$2</c> the <c>compress_after</c>
     /// text, <c>$3</c> the hour, <c>$4</c> the minute.
     ///
-    /// <para>Exists because <c>add_compression_policy(if_not_exists =&gt; true)</c> returns -1 and changes
-    /// nothing against a policy the store already has (<see cref="AddCompressionPolicySql(string)"/> measured
-    /// it), so a later change to either tier's <c>compress_after</c>, or to the band, would reach fresh stores
-    /// only — the #1937/#1778 drift this project treats as a defect, pre-empted here rather than filed later.
-    /// <c>config</c> is updated with <c>jsonb_set</c> against the job's OWN config so its other keys survive;
-    /// <c>scheduled</c> is not named, so this can neither arm nor pause. The anchor is re-taken at night zero:
-    /// a policy this converges is one whose hour, minute, cadence or window DIFFERS from the shipped values, and
-    /// a policy created by this build cannot differ before its first run — so re-anchoring never disturbs a
-    /// staged first night, and never re-anchors a policy that merely has not run yet.</para>
+    /// <para><c>add_compression_policy(if_not_exists =&gt; true)</c> returns -1 and changes nothing against an existing
+    /// policy (<see cref="AddCompressionPolicySql(string)"/>), so this converges drift (#1937, #1778). <c>config</c> is
+    /// updated with <c>jsonb_set</c> so the job's other keys survive. <c>scheduled</c> is not named, so this can neither
+    /// arm nor pause. The anchor is re-taken at night zero: a policy created by this build cannot differ before its first
+    /// run, so a staged first night is never disturbed.</para>
     /// </summary>
     public static string SetAggregateCompressionPolicySql =>
         $@"SELECT alter_job(
@@ -10410,46 +9945,24 @@ WHERE j.job_id = $1::integer";
         long EligibleChunksNow);
 
     /// <summary>
-    /// THE STAGING (#3581): which night each aggregate that still needs a compression policy gets its FIRST run
-    /// — one aggregate per night, largest first, and every aggregate with nothing to compress on night zero.
+    /// The staging (#3581): which night each aggregate that needs a compression policy gets its FIRST run, one aggregate
+    /// per night, largest first, and every aggregate with nothing to compress on night zero.
     /// Returns <c>(view, nightOffset)</c> in the order the policies should be created.
     ///
-    /// <para><b>Why a first run is the heavy event and a steady-state run is not.</b> A compression policy's
-    /// first run compresses EVERY chunk older than <c>compress_after</c>, one chunk per transaction, in one
-    /// pass. On a store that has been materializing for weeks that is the whole aggregate minus its newest
-    /// <see cref="AggregateCompressMarginSpan"/> — on the largest production store, four Query Store aggregates
-    /// of 71.5, 55.6, 54.7 and 33.5 GiB, ~235 GiB across all twenty. Every run after the first finds at most the
-    /// chunks that aged in since yesterday. So the question the staging answers is only ever about the first
-    /// run, and it answers it the way #3581 ruled: one aggregate's backlog per night, so each night's rewrite
-    /// is one bounded relation and the phase grid's runtime watch (#3044/#3166) sees the effect of one before
-    /// the next begins.</para>
+    /// <para>A first run compresses every chunk older than <c>compress_after</c>, one chunk per transaction, which is
+    /// most of the aggregate (<see cref="AggregateCompressMarginSpan"/>). Later runs find only what aged in since
+    /// yesterday. One backlog per night keeps each rewrite to one bounded relation, and the phase grid's runtime watch
+    /// (#3044, #3166) sees it before the next begins.</para>
     ///
-    /// <para><b>Largest first, by measured materialization size.</b> The largest aggregate is the one whose
-    /// backlog pass costs the most and saves the most disk; taking it first front-loads the saving onto the
-    /// store that needs it and puts the biggest single night where the operator is watching most closely —
-    /// the first one. Size is read from the store (<see cref="AggregateCompressionSizeSql"/>) rather than
-    /// assumed from the registry, because which aggregate is largest is a property of the workload: on a store
-    /// with no writable Query Store primary the Query Store family is empty and the query_stats rollups
-    /// lead.</para>
+    /// <para>Largest first, by size read from the store (<see cref="AggregateCompressionSizeSql"/>) because which
+    /// aggregate is largest depends on the workload. An aggregate with no chunk past <c>compress_after</c> has no backlog,
+    /// so its policy starts on night zero and finds nothing: a fresh store gets every policy at once.</para>
     ///
-    /// <para><b>Nothing to compress means night zero, not a place in the queue.</b> An aggregate with no chunk
-    /// past its <c>compress_after</c> — every aggregate on a fresh store, and the empty ones on any store — has
-    /// no backlog pass to stage, so its policy simply starts tomorrow and finds nothing. A fresh store therefore
-    /// gets all twenty policies at once, exactly as the ruling asks, with no special case: the queue is empty
-    /// and everything is on night zero.</para>
+    /// <para>The nights are written into each policy's <c>initial_start</c>, so the plan shows in
+    /// <c>timescaledb_information.jobs</c> and survives a restart with no cursor. A start that created only some policies
+    /// stages the rest from night zero on the next start, so two aggregates can share a night, each at its own hour.</para>
     ///
-    /// <para><b>Carried by the schedule, not by state.</b> The nights are written into each policy's
-    /// <c>initial_start</c> when it is created, so the plan is visible in <c>timescaledb_information.jobs</c>
-    /// (<c>next_start</c> reads as consecutive calendar days) and survives a restart with nothing to remember —
-    /// the alternative, adding one policy per daily tick, needs a tick the startup path does not have and a
-    /// cursor that a restart mid-sequence would have to recover. The one thing this shape does not do is
-    /// re-plan around a partial failure: a start that created ten of twenty policies and lost its connection
-    /// stages the remaining ten from night zero on the next start, so up to two aggregates can share a night
-    /// on that path, each still at its own hour. That is the bounded, visible consequence and it is accepted
-    /// over a stateful cursor.</para>
-    ///
-    /// <para>Pure — no clock, no catalog — so the order pins directly, and ties on size break on registry
-    /// order so the result is deterministic on a store where two empty aggregates read the same bytes.</para>
+    /// <para>Pure, so the order pins directly. Ties on size break on registry order.</para>
     /// </summary>
     public static IReadOnlyList<(string View, int NightOffset)> StageAggregateCompressionNights(
         IReadOnlyList<AggregateCompressionState> needingPolicy)
@@ -10489,10 +10002,8 @@ WHERE j.job_id = $1::integer";
     /* ─────────────── materialization chunk width (#3620) ─────────────── */
 
     /// <summary>
-    /// The chunk interval every continuous aggregate's materialization hypertable is held at: ONE raw chunk,
-    /// <see cref="ChunkIntervalDays"/>, as a span. Derived from the constant rather than written as a day so the
-    /// raw tables and their rollups cannot disagree — a store whose raw tier moved to a different width would
-    /// move its materializations with it on the next start.
+    /// The chunk interval every continuous aggregate's materialization hypertable is held at: one raw chunk,
+    /// <see cref="ChunkIntervalDays"/>, so raw tables and rollups cannot disagree.
     /// </summary>
     public static TimeSpan MaterializationChunkIntervalSpan => TimeSpan.FromDays(ChunkIntervalDays);
 
@@ -10502,12 +10013,8 @@ WHERE j.job_id = $1::integer";
 
     /// <summary>
     /// Every registered aggregate's CURRENT materialization chunk interval, in seconds, keyed by view name.
-    /// <c>timescaledb_information.dimensions</c> carries one <c>time_interval</c> per hypertable dimension; a
-    /// materialization has exactly one, its time dimension, and the join is on the materialization identity
-    /// because that is the only name the dimensions view knows an aggregate by (the same rule as the chunk
-    /// counts in <see cref="AggregateCompressionSizeSql"/>). Seconds rather than the interval itself so the
-    /// comparison is an integer equality in C# against <see cref="MaterializationChunkIntervalSpan"/>, and a
-    /// session setting cannot change how the interval renders.
+    /// The join is on the materialization identity, the only name <c>timescaledb_information.dimensions</c> knows.
+    /// Seconds so the comparison is an integer equality in C# against <see cref="MaterializationChunkIntervalSpan"/>.
     /// </summary>
     public static string MaterializationChunkIntervalStateSql =>
         @"
@@ -10523,13 +10030,9 @@ WHERE ca.view_schema = 'collect'";
 
     /// <summary>
     /// Moves ONE aggregate's materialization hypertable onto <see cref="MaterializationChunkInterval"/>. The
-    /// materialization is resolved from the catalog inside the statement — its schema and name are TimescaleDB's
-    /// (<c>_timescaledb_internal._materialized_hypertable_N</c>), never stable across stores, so the view name
-    /// from the registry is the only identity this file should carry. <c>set_chunk_time_interval</c> affects
-    /// chunks created AFTER the call and nothing else — measured on 2.28.1: existing chunks keep their range,
-    /// the aggregate's refresh, compression and retention jobs read back byte-identical, and re-running with the
-    /// interval the hypertable already has is a no-op — but the ensure still gates it on the catalog so a
-    /// settled store issues no statement at all.
+    /// materialization is resolved from the catalog because its name (<c>_timescaledb_internal._materialized_hypertable_N</c>)
+    /// is never stable across stores. <c>set_chunk_time_interval</c> affects only chunks created AFTER the call (2.28.1),
+    /// and the ensure gates it on the catalog so a settled store issues no statement.
     /// </summary>
     public static string SetMaterializationChunkIntervalSql(string view)
     {
@@ -10542,56 +10045,23 @@ WHERE ca.view_schema = 'collect' AND ca.view_name = '{view}'";
     }
 
     /// <summary>
-    /// Holds every registered aggregate's materialization at one raw chunk of width (#3620). Idempotent under
-    /// the catalog — a settled store reads <c>timescaledb_information.dimensions</c> once and issues nothing —
-    /// and failure-isolated per aggregate. Returns the number of materializations whose interval this call
-    /// changed. Called first thing by <see cref="EnsureAggregateCompressionAsync"/>, so the order the worker
-    /// sees is: aggregates exist → chunk width set → compression enabled and scheduled.
+    /// Holds every registered aggregate's materialization at one raw chunk of width (#3620). Idempotent under the
+    /// catalog and failure-isolated per aggregate. Returns the number of materializations changed. Runs first in
+    /// <see cref="EnsureAggregateCompressionAsync"/>: aggregates exist, then chunk width, then compression.
     ///
-    /// <para><b>The default this overrides, measured on 2.28.1.</b> TimescaleDB sizes a first-level continuous
-    /// aggregate's materialization chunks at TEN TIMES the raw hypertable's chunk interval as it stands at
-    /// creation (1-day raw → 10-day, 2-day → 20-day, 3-day → 30-day), and a hierarchical aggregate's at exactly
-    /// its PARENT materialization's interval as it stands at creation (a parent set to 5 days yields a 5-day
-    /// daily; a parent at 1 day yields a 1-day daily). On an untouched store the two rules agree — the parent is
-    /// already root × 10 — which is why the #3581 rig read the dailies as inheriting from the root. Nothing in
-    /// this file ever set the materializations' interval, so every one of the twenty aggregates on every store
-    /// carries 10-day chunks: on the largest production store all twenty read <c>10 days</c>, the interval-dedup
-    /// tiers in two chunks spanning twenty days and the rest in four spanning forty.</para>
+    /// <para>TimescaleDB (2.28.1) sizes a first-level aggregate's materialization chunks at TEN TIMES the raw interval at
+    /// creation, and a hierarchical aggregate's at its parent materialization's interval at creation. Left alone,
+    /// retention over-holds (<c>drop_chunks</c> removes a chunk only once its whole range is past the horizon, so a tier
+    /// holds up to ten extra days, #1958) and compression reaches less (a chunk compresses only once its whole range is
+    /// past <c>compress_after</c>).</para>
     ///
-    /// <para><b>The two consequences, with that store's numbers.</b> First, retention over-holds:
-    /// <c>drop_chunks</c> removes a chunk only once its WHOLE range is past the horizon, so a 7-day tier on
-    /// 10-day chunks holds between 7 and 17 days of rows at any moment (the 7-day
-    /// <see cref="QueryStoreStatsIntervalHourlyView"/> was holding Sep 4 → Sep 24 in two chunks, ~14 days) and
-    /// the 10-day tier between 10 and 20 — tiers that are "internal plumbing sized only to outlive what gates on
-    /// them" (#1958) holding roughly double their design, and a per-day ingest figure derived from their size at
-    /// the assumed width reading ~2× high. Second, compression reaches less than #3581 projected: a policy
-    /// compresses a chunk only once its whole range is past <c>compress_after</c>, so with a 10-day head chunk
-    /// the newest ~10 days of every aggregate stay uncompressed regardless of a 2-day window — ~11% of a 90-day
-    /// tier, but most of a 7-day one, whose only compressible chunk is the one already past the horizon's edge.
-    /// Both were reasoned about as if the chunks were a day wide.</para>
+    /// <para>One raw chunk is the granularity retention and compression both act at, and the unit
+    /// <see cref="AggregateCompressMarginSpan"/> is stated in. It leaves the disjointness argument of #3581 intact.</para>
     ///
-    /// <para><b>Why one raw chunk.</b> It is the granularity every raw table already has
-    /// (<see cref="ChunkIntervalDays"/>), the granularity retention and compression both act at (chunks close at
-    /// UTC midnight; eligibility flips at UTC midnight), and the unit the whole compression derivation on
-    /// <see cref="AggregateCompressMarginSpan"/> is stated in. It does not touch the disjointness argument #3581
-    /// pinned: a chunk compresses only when its whole range is past <c>compress_after</c>, which holds at any
-    /// width, and the daily tier's 3-day refresh <c>start_offset</c> reads hourly rows by bucket, not by chunk.
-    /// The cost is ten times as many materialization chunks — a few hundred rather than a few dozen, inside
-    /// what the raw tier already carries across ~70 hypertables — and one more job-free catalog read per start.</para>
+    /// <para>Convergence is gradual: existing chunks keep their range and age out, and only new chunks are narrow.</para>
     ///
-    /// <para><b>The honest side-effect: convergence is gradual, not immediate.</b> Existing 10-day chunks keep
-    /// their range and age out on their own schedule; only chunks created after this runs are a day wide. So the
-    /// interval tiers' VISIBLE hold tightens toward its designed 7 / 10 days over roughly two weeks as the old
-    /// chunks drop — a one-time ~5–10 GiB reclaim on the largest store, spread over that fortnight — and
-    /// #3581's compression reaches everything older than <c>compress_after</c> + 1 day instead of + 10 on the
-    /// same timetable. Modest movement on the first nights after this ships is the expected shape, not evidence
-    /// against either change.</para>
-    ///
-    /// <para><b>All twenty, every start, under the catalog check</b> — not only the first-level aggregates.
-    /// The creation sweep (<see cref="EnsureContinuousAggregatesAsync"/>) builds every aggregate BEFORE this
-    /// runs, so on a fresh store the hierarchical dailies inherit 10 days from hourlies that have not been
-    /// narrowed yet; on an existing store they already carry it. Setting each one directly is correct under
-    /// either inheritance rule and costs nothing on a settled store.</para>
+    /// <para>All aggregates, every start: creation builds every aggregate BEFORE this runs, so a fresh store's hierarchical
+    /// dailies inherit the wide interval. Setting each directly is correct under either inheritance rule.</para>
     /// </summary>
     public static async Task<int> EnsureMaterializationChunkIntervalAsync(NpgsqlConnection connection, ILogger? logger, CancellationToken cancellationToken = default)
     {
@@ -10676,27 +10146,17 @@ WHERE ca.view_schema = 'collect' AND ca.view_name = '{view}'";
 
     /// <summary>
     /// The per-GROUP-BY-column indexes TimescaleDB's default <c>create_group_indexes</c> built on
-    /// <see cref="QueryStoreStatsIntervalHourlyView"/>'s materialization hypertable, resolved from the catalog
-    /// by SHAPE rather than by name: a btree on the materialization whose key is exactly one column followed by
-    /// <c>bucket DESC</c>. The bucket index (<c>(bucket DESC)</c> alone) does not match and stays — the refresh's
-    /// DELETE, the coverage probe's <c>min(bucket)</c> and the children's bucket-range reads all use it. The
-    /// materialization's schema and name are TimescaleDB's (<c>_timescaledb_internal._materialized_hypertable_N</c>),
-    /// never stable across stores, so the statement resolves them from the view name, the same rule as
-    /// <see cref="SetMaterializationChunkIntervalSql"/>. Hypertable-level indexes only (<c>pg_indexes</c> on the
-    /// parent): dropping the parent drops every chunk's copy, so the per-chunk names never need to be known —
-    /// they are read here only to SIZE what a drop releases, and for that the naming convention is the only
-    /// map 2.28.1 offers (no catalog row and no <c>pg_inherits</c>/<c>pg_depend</c> edge ties a chunk's copy to
-    /// its parent index): a copy is named <c>&lt;chunk&gt;_&lt;parent index&gt;</c> truncated to 63 characters.
-    /// A copy TimescaleDB had to suffix to keep unique after truncation is missed by that join, which
-    /// understates the logged figure and changes nothing else.
+    /// <see cref="QueryStoreStatsIntervalHourlyView"/>'s materialization, resolved by SHAPE rather than name: a btree whose
+    /// key is exactly one column followed by <c>bucket DESC</c>. The bucket index (<c>(bucket DESC)</c> alone) stays: the
+    /// refresh's DELETE, the coverage probe and the children's bucket-range reads use it. The materialization is resolved
+    /// from the view name, as in <see cref="SetMaterializationChunkIntervalSql"/>. Hypertable-level indexes only, since
+    /// dropping the parent drops every chunk copy. Chunk copies are read only to SIZE a drop, by the naming convention
+    /// <c>&lt;chunk&gt;_&lt;parent index&gt;</c> truncated to 63 characters (2.28.1 has no catalog edge). A copy suffixed
+    /// after truncation is missed, which understates the logged figure and changes nothing else.
     ///
-    /// <para><b>The one relation is resolved BEFORE any index is deparsed (#7016).</b> This runs in every hourly
-    /// upkeep pass and finds nothing on a settled store, so its cost is all overhead. The <c>pg_indexes</c> view's
-    /// <c>indexdef</c> column IS <c>pg_get_indexdef()</c>, and the shape filter on it could run for every index in
-    /// the database, chunk indexes included, before the join narrowed the rows to one table: a read that grew with
-    /// the chunk count and found nothing. The index list is now read from <c>pg_index</c> by the materialization's
-    /// own <c>indrelid</c>, so the definition is deparsed for that relation's indexes alone, and the chunk copies
-    /// are sized only for an index that matched.</para>
+    /// <para>The relation is resolved BEFORE any index is deparsed (#7016): <c>pg_indexes.indexdef</c> is
+    /// <c>pg_get_indexdef()</c>, which could run for every chunk index in the database before the join narrowed it. The
+    /// list comes from <c>pg_index</c> by the materialization's <c>indrelid</c>, and chunk copies are sized only for a match.</para>
     /// </summary>
     public static string IntervalDedupMaterializationGroupIndexesSql =>
         $@"
@@ -10735,50 +10195,29 @@ WHERE i.index_def ~ 'USING btree \([a-z_]+, bucket DESC\)$'
 ORDER BY i.index_name";
 
     /// <summary>
-    /// The lock wait the index drops below will tolerate before giving the start back, as a PostgreSQL
-    /// <c>lock_timeout</c> literal. <c>DROP INDEX</c> takes <c>AccessExclusiveLock</c> on the materialization and
-    /// its chunks, and the hourly refresh that this exists to lighten holds <c>RowExclusiveLock</c> on the same
-    /// relation for its whole run — up to fifteen minutes on the largest store. A drop that queued behind it
-    /// would not merely wait: a QUEUED exclusive request blocks every later shared request too (the convoy
-    /// <see cref="HourlyRefreshStartOffset"/> documents), so the three child aggregates' refreshes and the
-    /// coverage probe would pile up behind a lock that was only requested. Ten seconds is long enough for the
-    /// lock to be free whenever no refresh is running and short enough that a running refresh costs this start
-    /// nothing but a warning; the next start retries. Set with <c>SET LOCAL</c> inside each drop's own
-    /// transaction, so it never outlives the statement it guards.
+    /// The lock wait the index drops tolerate before giving the start back, as a <c>lock_timeout</c> literal.
+    /// <c>DROP INDEX</c> takes <c>AccessExclusiveLock</c>, and the hourly refresh holds <c>RowExclusiveLock</c> on the same
+    /// relation for its whole run. A queued exclusive request blocks every later shared request too (the convoy
+    /// <see cref="HourlyRefreshStartOffset"/> documents), so the drop gives up after this and the next start retries.
+    /// Set with <c>SET LOCAL</c> inside each drop's own transaction.
     /// </summary>
     public const string IntervalDedupIndexDropLockTimeout = "10s";
 
     /// <summary>
-    /// Drops the per-column group indexes an earlier build's <c>CREATE MATERIALIZED VIEW</c> left on
-    /// <see cref="QueryStoreStatsIntervalHourlyView"/>'s materialization (#3597), so an existing store reaches
-    /// the shape <see cref="CreateQueryStoreStatsIntervalHourlySql"/>'s <c>create_group_indexes = false</c> gives
-    /// a fresh one. Idempotent under the catalog — a settled store reads <c>pg_indexes</c> once and issues
-    /// nothing — and failure-isolated per index. Returns the number of indexes dropped this start.
+    /// Drops the per-column group indexes <c>CREATE MATERIALIZED VIEW</c> left on
+    /// <see cref="QueryStoreStatsIntervalHourlyView"/>'s materialization (#3597), so an existing store matches the
+    /// <c>create_group_indexes = false</c> shape of <see cref="CreateQueryStoreStatsIntervalHourlySql"/>. Idempotent under
+    /// the catalog and failure-isolated per index. Returns the number of indexes dropped this start.
     ///
-    /// <para><b>What was measured and what was not, stated apart because the lever is licensed by the first
-    /// and not the second.</b> The refresh's cost per re-materialized bucket was measured with and without
-    /// these indexes on a rig at one tenth of the largest store's scale (the figures are on
-    /// <see cref="CreateQueryStoreStatsIntervalHourlySql"/>): 4.3x the WAL, 1.19 M extra buffer touches and
-    /// 108x the dirtied buffers per bucket with them, from twelve index inserts per row where one suffices.
-    /// That is the write amplification, and it is a property of the statement, not of the rig. What the rig
-    /// could NOT reproduce is the production I/O regime — its indexes fit in shared buffers, so its wall clock
-    /// barely moved — and so this file does not claim a refresh-duration figure for the largest store. The
-    /// issue's own <c>job_history</c> series after this lands is that measurement; the trough value
-    /// (276–286 s at the quietest hours, when only the newly-closed bucket is dirty) is the per-bucket floor
-    /// this should lower.</para>
+    /// <para>A drop rather than a recreate: the create option speaks only at CREATE, and recreating would discard the
+    /// materialization the corrected tiers are gated on. <c>DROP INDEX</c> on the parent hypertable is transactional,
+    /// propagates to every chunk, and leaves the refresh, <c>compress_chunk</c> and <c>decompress_chunk</c> working on the
+    /// bucket index alone. The saving is write amplification per refreshed bucket (figures on
+    /// <see cref="CreateQueryStoreStatsIntervalHourlySql"/>), not a measured refresh duration.</para>
     ///
-    /// <para><b>Why a drop at startup rather than a recreate.</b> The option that keeps a fresh store from
-    /// building these speaks only at CREATE, and recreating the aggregate would discard seven days of
-    /// materialization the corrected tiers are gated on. <c>DROP INDEX</c> on the parent hypertable is
-    /// transactional, propagates to every chunk, and is measured harmless to what remains: the hourly refresh,
-    /// the three child aggregates' refreshes, <c>compress_chunk</c> on a materialization chunk and
-    /// <c>decompress_chunk</c> all ran unchanged on the rig with the bucket index alone.</para>
-    ///
-    /// <para><b>Ordering.</b> After <see cref="EnsureContinuousAggregatesAsync"/> (the aggregate must exist)
-    /// and before <see cref="EnsureAggregateCompressionAsync"/> (so the nightly compression pass compresses a
-    /// relation that is already smaller). Under a <see cref="IntervalDedupIndexDropLockTimeout"/> so a refresh
-    /// in flight at startup is yielded to rather than convoyed — that arm logs at Warning and the next start
-    /// retries, which on an hourly grid is at most one refresh away from succeeding.</para>
+    /// <para>Runs after <see cref="EnsureContinuousAggregatesAsync"/> and before
+    /// <see cref="EnsureAggregateCompressionAsync"/>, so compression sees the smaller relation. Under
+    /// <see cref="IntervalDedupIndexDropLockTimeout"/> a refresh in flight is yielded to: a Warning, and the next start retries.</para>
     /// </summary>
     public static async Task<int> EnsureIntervalDedupMaterializationIndexesAsync(NpgsqlConnection connection, ILogger? logger, CancellationToken cancellationToken = default)
     {
@@ -10898,74 +10337,34 @@ ORDER BY i.index_name";
     /// <summary>
     /// Puts every continuous aggregate this product owns on the compression ladder (#3581): enables columnar
     /// compression on each materialization, attaches a once-a-day compression policy on the daily band, stages
-    /// the first runs one aggregate per night largest first, and converges any policy an earlier build left on
-    /// different values. Idempotent under the catalog — a settled store runs no ALTER, adds no policy and
-    /// alters no job — and failure-isolated per aggregate, the <see cref="EnsureRetentionPoliciesAsync"/>
+    /// the first runs one aggregate per night largest first, and converges any policy on different values.
+    /// Idempotent under the catalog and failure-isolated per aggregate, the <see cref="EnsureRetentionPoliciesAsync"/>
     /// shape. Returns the number of aggregates with a compression policy in place afterwards.
     ///
-    /// <para><b>The omission this closes, with the production numbers that set its stakes.</b> Every raw
-    /// hypertable has compressed since the archival tier existed (<see cref="CompressAfterDays"/>); no
-    /// continuous aggregate ever did, and nothing in this file said so — an omission, not a decision. On the
-    /// largest production store the twenty materializations were 235 GiB of a 415 GiB database with every one
-    /// reading <c>compression_enabled = false</c>: the four Query Store aggregates alone 71.5 / 55.6 / 54.7 /
-    /// 33.5 GiB against a raw <c>query_store_stats</c> of 25 GiB compressing at ~9x, because the hourly grain is
-    /// only a ~4x row reduction and an uncompressed rollup of a 9x-compressed source is LARGER than the source.
-    /// The 90-day hourly tier was a month into its first fill, so uncompressed the store was on course for a
-    /// 600–650 GB plateau in mid-November; at the raw tier's measured ratio the same plateau is ~200 GB. The
-    /// rig reproduces the shape in miniature — 1,056 MB of raw compressing to 32 MB while its five Query Store
-    /// aggregates held 110 / 110 / 179 / 148 / 5 MB uncompressed — and the aggregates compressed at 10.1x to
-    /// 18.6x once enabled.</para>
+    /// <para>A startup ensure, not a schema rung: <c>ALTER MATERIALIZED VIEW ... SET (timescaledb.compress ...)</c> is
+    /// idempotent under a catalog check and <c>add_compression_policy</c> has <c>if_not_exists</c>, so it re-converges
+    /// each start and contends for nothing on the migration ladder.</para>
     ///
-    /// <para><b>A startup ensure, not a schema rung</b>, for the reason the retention and raw-compression
-    /// policies are: <c>ALTER MATERIALIZED VIEW ... SET (timescaledb.compress ...)</c> is idempotent under a
-    /// catalog check and <c>add_compression_policy</c> has <c>if_not_exists</c>, so this re-converges on every
-    /// start and contends for nothing on the migration ladder.</para>
+    /// <para>Ordering: MUST run AFTER <see cref="EnsureContinuousAggregatesAsync"/>. It sets the chunk width
+    /// (<see cref="EnsureMaterializationChunkIntervalAsync"/>) first, and the ALTER precedes
+    /// <c>add_compression_policy</c> inside each aggregate's own try, so a failed ALTER never attaches a policy to an
+    /// uncompressible relation.</para>
     ///
-    /// <para><b>Ordering.</b> MUST run AFTER <see cref="EnsureContinuousAggregatesAsync"/> — the aggregates have
-    /// to exist; it then sets their materializations' chunk width (<see cref="EnsureMaterializationChunkIntervalAsync"/>)
-    /// before anything else, and compression has to be enabled on a materialization BEFORE a policy is attached to it (the
-    /// ALTER precedes the <c>add_compression_policy</c> inside each aggregate's own try, so a failed ALTER costs
-    /// that aggregate its policy too rather than attaching a policy to an uncompressible relation). It runs
-    /// BEFORE <see cref="EnsureRetentionPoliciesAsync"/> only because that is where the raw tier's compression
-    /// sits relative to its retention; nothing here depends on the retention sweep either way.</para>
+    /// <para>Chunk width: the separation argument on <see cref="AggregateCompressMarginSpan"/> holds at any width, but
+    /// the shape of the work does not. Narrowing the width FIRST (#3620) makes every chunk the policies see a day wide.
+    /// Existing 10-day chunks keep their range until they age out.</para>
     ///
-    /// <para><b>The materialization chunk width, which this design is correct at either value of and which
-    /// <see cref="EnsureMaterializationChunkIntervalAsync"/> now holds at one raw chunk (#3620).</b> Left to
-    /// TimescaleDB, a materialization's chunks are ten times the raw hypertable's interval — measured on 2.28.1:
-    /// a 1-day raw table yields 10-day materialization chunks, hierarchical aggregates take their parent's width
-    /// (see that method for the exact rule). #3581's staging note describes the production backlog as "~60 1-day
-    /// chunks" per aggregate; a store whose raw tables were created with <see cref="ChunkIntervalDays"/> = 1 had
-    /// 10-day materialization chunks instead. The separation argument on
-    /// <see cref="AggregateCompressMarginSpan"/> holds at any width, because a chunk compresses only when its
-    /// whole range is past <c>compress_after</c>. What changes with the width is the SHAPE of the work: at 1-day
-    /// chunks each aggregate compresses one day's chunk every night and the 7-day interval tier spends five of
-    /// its seven days compressed; at 10-day chunks each aggregate compresses one 10-day chunk every tenth
-    /// night, a 10-day chunk of the 7-day tier lives seventeen days and is compressed for the last five of
-    /// them, and the 90-day tiers hold up to 100 days. This ensure therefore narrows the width FIRST, so every
-    /// chunk the policies it attaches will ever see created is a day wide; the 10-day chunks a store already
-    /// holds keep their range and compress on the tenth-night shape until they age out.</para>
+    /// <para>Concurrency: a compression run holds <c>AccessShareLock</c> on the materialization and escalates only on
+    /// the chunk it rewrites (<see cref="AggregateCompressionBandMinute"/>), so it cannot block the aggregate's own
+    /// refresh. The daily refreshes and the nightly purge (<c>DarlingWorker</c>'s <c>_nextPurgeUtc</c>) run at instants no
+    /// fixed band can avoid, and neither is a lock hazard: the purge is chunk drops and the refreshes only read.</para>
     ///
-    /// <para><b>Concurrency with the rest of the store.</b> A compression run holds <c>AccessShareLock</c> on
-    /// the materialization and escalates only on the chunk it rewrites
-    /// (<see cref="AggregateCompressionBandMinute"/>), so it cannot block the aggregate's own refresh; a
-    /// hierarchical daily's refresh READS the compressed hourly region (measured at 578 ms for three days on
-    /// the rig, working) and a reader of the chunk being swapped waits for the swap. The daily refreshes and the
-    /// nightly purge (<c>DarlingWorker</c>'s <c>_nextPurgeUtc</c>, anchored to service start) run at drifting
-    /// or per-process instants that no fixed band can avoid by construction; the purge is chunk drops on a
-    /// TimescaleDB store and the refreshes are read-only against these chunks, so neither is a lock hazard, and
-    /// that is stated rather than papered over with a schedule that claims to dodge them.</para>
+    /// <para><see cref="ConvergeCompressionScheduleAsync(NpgsqlConnection, ILogger, CancellationToken)"/> skips every
+    /// <see cref="IsAggregateCompressionTarget"/> job, because its cadence test would retune this family to the hourly
+    /// tick. The stuck-job check (#1581, #3575) covers these jobs with a <see cref="StuckRunningBound"/>.</para>
     ///
-    /// <para><b>What the raw converge must not do to these jobs</b> is handled on its side:
-    /// <see cref="ConvergeCompressionScheduleAsync(NpgsqlConnection, ILogger, CancellationToken)"/> skips every
-    /// <see cref="IsAggregateCompressionTarget"/> job, because its cadence test would otherwise retune this
-    /// family to the hourly tick on the first start after it exists. The stuck-job check (#1581/#3575) covers
-    /// these jobs as it covers every compression job, with a <see cref="StuckRunningBound"/> of 48 hours at this
-    /// cadence, and its samples at <c>:30</c> of the minute stay off these jobs' <c>:00</c> starts exactly as
-    /// they stay off the raw band's.</para>
-    ///
-    /// <para><b>The summary line names every aggregate and its window</b>, the #1958 way: an operator
-    /// cross-checking it against <c>timescaledb_information.jobs</c> should meet every job it promises and no
-    /// job it does not.</para>
+    /// <para>The summary line names every aggregate and its window (#1958), so it can be cross-checked against
+    /// <c>timescaledb_information.jobs</c>.</para>
     /// </summary>
     public static async Task<int> EnsureAggregateCompressionAsync(NpgsqlConnection connection, ILogger? logger, CancellationToken cancellationToken = default)
     {
@@ -11213,32 +10612,23 @@ ORDER BY i.index_name";
     /* ─────────────── the frozen dailies' compression drain (#3653, LC point 7) ─────────────── */
 
     /// <summary>
-    /// One of the six frozen rollups' (<see cref="FrozenRollupAggregates"/> members) own compression drain
-    /// state, as <see cref="FrozenDailyCompressionDrainStateSql"/> reads it — its compression job if any,
-    /// and how many of its materialization's chunks are uncompressed.
+    /// One frozen rollup's (<see cref="FrozenRollupAggregates"/>) compression drain state, as
+    /// <see cref="FrozenDailyCompressionDrainStateSql"/> reads it: its compression job if any, and how many of its
+    /// materialization's chunks are uncompressed.
     /// </summary>
     public sealed record FrozenDailyCompressionDrainState(string View, int? JobId, long UncompressedChunks);
 
     /// <summary>
-    /// All six frozen rollups' (<see cref="FrozenRollupAggregates"/>) own compression drain state in one
-    /// read: whether each still carries a compression job, and how many of its materialization's chunks are
-    /// uncompressed — EVERY uncompressed chunk, of any age, not the age-gated
-    /// <c>eligible_under_hourly_rule</c> / <c>eligible_under_daily_rule</c> columns
-    /// <see cref="AggregateCompressionStateSql"/> reads for the registered targets.
+    /// The compression drain state of every frozen rollup (<see cref="FrozenRollupAggregates"/>) in one read: whether it
+    /// still carries a compression job, and how many of its materialization's chunks are uncompressed, of ANY age.
     ///
-    /// <para><b>Why not those columns.</b> They answer "how many chunks would this policy's NEXT run compress",
-    /// which is gated on a tier's <c>compress_after</c> — a chunk younger than that window is not eligible YET
-    /// but is still uncompressed. <see cref="ShouldDrainFrozenDailyCompression"/> asks a different question:
-    /// has this aggregate finished compressing everything it will ever hold. A young uncompressed chunk must
-    /// still count toward that, or the drain would remove the policy while a chunk was still waiting its turn
-    /// to compress, and nothing would ever compress it afterward.</para>
+    /// <para>Not the age-gated <c>eligible_under_*_rule</c> columns of <see cref="AggregateCompressionStateSql"/>: a chunk
+    /// younger than <c>compress_after</c> is not eligible YET but is still uncompressed, and
+    /// <see cref="ShouldDrainFrozenDailyCompression"/> must count it, or the drain would remove the policy while that
+    /// chunk still waits its turn.</para>
     ///
-    /// <para>Scoped BY NAME to exactly <see cref="FrozenRollupAggregates"/>'s six members — all six this
-    /// rule ever drains (three legacy hourlies and three legacy dailies; existing stores had compression
-    /// policies on all six before the LC freeze) — rather than reading every non-target aggregate under
-    /// <c>collect</c>, so an unrelated off-grid or newly-registered-but-not-yet-enabled aggregate can never be
-    /// swept in by a broadened <c>WHERE</c> later. Same join shape as <see cref="AggregateCompressionStateSql"/>
-    /// (job resolved on either the view or the materialization identity) for the same measured reason.</para>
+    /// <para>Scoped BY NAME to <see cref="FrozenRollupAggregates"/>, so a broadened <c>WHERE</c> can never sweep in an
+    /// unrelated aggregate. The job joins on either identity, as in <see cref="AggregateCompressionStateSql"/>.</para>
     /// </summary>
     public static string FrozenDailyCompressionDrainStateSql
     {
@@ -11269,14 +10659,10 @@ AND   ca.view_name IN ({views})";
     }
 
     /// <summary>
-    /// THE DRAIN RULE (#3653, LC point 7), pure so the truth table pins directly: does
-    /// <paramref name="state"/>'s frozen daily lose its compression policy now? Only once there is a policy to
-    /// lose — <c>JobId</c> not null; a store that never enabled compression on it, or has already been
-    /// drained, changes nothing — AND every one of its materialization's chunks is already compressed
-    /// (<c>UncompressedChunks == 0</c>). Any uncompressed chunk, however old or young, holds the policy in
-    /// place, because compression still has a chunk left to do; once that count reaches zero it can only ever
-    /// STAY zero, since nothing refreshes a frozen daily past the freeze to create another one
-    /// (<see cref="FrozenRollupAggregates"/>).
+    /// The drain rule (#3653), pure so the truth table pins directly: does <paramref name="state"/>'s frozen daily lose
+    /// its compression policy? Only when there is a policy (<c>JobId</c> not null) AND every chunk is already compressed
+    /// (<c>UncompressedChunks == 0</c>). Any uncompressed chunk holds the policy in place. Once the count reaches zero it
+    /// stays zero, since nothing refreshes a frozen daily to create another (<see cref="FrozenRollupAggregates"/>).
     /// </summary>
     public static bool ShouldDrainFrozenDailyCompression(FrozenDailyCompressionDrainState state)
     {
@@ -11296,29 +10682,17 @@ AND   ca.view_name IN ({views})";
         => $"SELECT remove_compression_policy('collect.{view}', if_exists => true)";
 
     /// <summary>
-    /// THE DRAIN (#3653, LC point 7, Medium finding fix): walks all six frozen rollups
-    /// (<see cref="FrozenRollupAggregates"/>) and removes a compression policy that has nothing left to
-    /// compress (<see cref="ShouldDrainFrozenDailyCompression"/>), via
+    /// The drain (#3653): walks the frozen rollups (<see cref="FrozenRollupAggregates"/>) and removes a compression policy
+    /// that has nothing left to compress (<see cref="ShouldDrainFrozenDailyCompression"/>), via
     /// <see cref="RemoveFrozenDailyCompressionPolicySql"/>. Called once, at the end of
-    /// <see cref="EnsureAggregateCompressionAsync"/> — a separate concern from that function's own
-    /// enable/stage/converge loops, which never see these six (<see cref="IsAggregateCompressionTarget"/>
-    /// excludes the active twenty; <see cref="IsFrozenRollupAggregate"/> identifies these six) the way this
-    /// method's own scoped probe never sees a registered target.
+    /// <see cref="EnsureAggregateCompressionAsync"/>, whose own loops never see these aggregates
+    /// (<see cref="IsAggregateCompressionTarget"/> excludes them).
     ///
-    /// <para><b>Why these six ever HAD a policy to drain.</b> Every store that took a build before LC's
-    /// freeze enabled compression and attached a policy on all six the same as any other registered aggregate;
-    /// the freeze stopped their REFRESH (<see cref="RemoveFrozenRollupRefreshPolicySql"/>) but left the
-    /// existing compression policy running, because a policy already converged onto the shipped window is not
-    /// itself wrong — it is aimed at an aggregate that will, from the freeze on, only ever gain MORE compressed
-    /// chunks and never another uncompressed one. This is what eventually turns that policy off, once there is
-    /// truly nothing left for it to do — never on a fresh store past the freeze, which creates these six with
-    /// no compression policy at all (<see cref="FrozenRollupAggregates"/> carries no policy builder), so
-    /// there is nothing here to drain and <see cref="ShouldDrainFrozenDailyCompression"/> reads a null
-    /// <c>JobId</c> forever.</para>
+    /// <para>Stores that took a build before the freeze have a policy on each of them, and the freeze stopped only the
+    /// REFRESH (<see cref="RemoveFrozenRollupRefreshPolicySql"/>). A fresh store creates them with no compression policy,
+    /// so <c>JobId</c> reads null forever and nothing drains.</para>
     ///
-    /// <para>Failure-isolated per aggregate and per statement, the same as every other step in
-    /// <see cref="EnsureAggregateCompressionAsync"/>: a read or removal that fails costs a warning and the
-    /// others still run.</para>
+    /// <para>Failure-isolated per aggregate and per statement: a failure costs a warning and the others still run.</para>
     /// </summary>
     public static async Task<int> DrainFrozenDailyCompressionPoliciesAsync(NpgsqlConnection connection, ILogger? logger, CancellationToken cancellationToken = default)
     {
@@ -11380,11 +10754,10 @@ AND   ca.view_name IN ({views})";
     /* ─────────────── rollup availability (the plain-PostgreSQL guard, #1664) ─────────────── */
 
     /// <summary>
-    /// One catalog round trip answering "which retention rollups exist in THIS store?" — the availability
-    /// input to <see cref="RetentionTierRouter.Resolve(DateTime, DateTime, bool, bool)"/>. <c>to_regclass</c>
-    /// needs no table privilege and returns NULL for a missing relation, so this is safe under the viewer's
-    /// least-privilege role and on any store shape. Column order matches
-    /// <see cref="RollupAvailability"/>'s constructor.
+    /// One catalog round trip answering "which retention rollups exist in THIS store?", the availability input to
+    /// <see cref="RetentionTierRouter.Resolve(DateTime, DateTime, bool, bool)"/>. <c>to_regclass</c> needs no table
+    /// privilege and returns NULL for a missing relation, so it is safe under the viewer's least-privilege role.
+    /// Column order matches <see cref="RollupAvailability"/>'s constructor.
     /// </summary>
     public static readonly string RollupProbeSql =
         "SELECT " +
@@ -11436,13 +10809,10 @@ AND   ca.view_name IN ({views})";
         $"to_regclass('collect.{ProcedureStatsIoDailyView}') IS NOT NULL";
 
     /// <summary>
-    /// Detects which continuous-aggregate rollups exist in the store (<see cref="RollupProbeSql"/>). On a
-    /// plain-PostgreSQL store every flag is false — and that is a COMPLETE configuration, not a degraded one:
-    /// without the extension no retention policy ever drops raw, so the raw tables hold full history and
-    /// routing everything to raw loses nothing. On a TimescaleDB store the worker's ensure sweep creates the
-    /// views before any reader can need them; a partially-built store (one aggregate's failure-isolated
-    /// setup failed) reports exactly what exists, so the router degrades per tier instead of a reader
-    /// throwing 42P01 at a user (#1664, the gated-live catch on #1661's first cut).
+    /// Detects which continuous-aggregate rollups exist (<see cref="RollupProbeSql"/>). On a plain-PostgreSQL store every
+    /// flag is false, which is a COMPLETE configuration: no retention policy drops raw there, so routing to raw loses
+    /// nothing. A partially-built store reports exactly what exists, so the router degrades per tier instead of a reader
+    /// throwing 42P01 (#1664).
     /// </summary>
     public static async Task<RollupAvailability> DetectRollupsAsync(NpgsqlDataSource dataSource, CancellationToken cancellationToken = default)
     {
@@ -11468,47 +10838,30 @@ AND   ca.view_name IN ({views})";
 
     /* ─────────────── rollup COVERAGE (the un-materialized-history guard, #1759) ─────────────── */
 
-    /// <summary>The hourly rollups' bucket width — named so <see cref="RollupViews"/> reads as data.
-    /// <para>Declared BEFORE <see cref="RollupViews"/> and that is not cosmetic: C# runs static field
-    /// initializers in DECLARATION order, so a list declared above these would capture
-    /// <c>default(TimeSpan)</c> — zero — for every width, and every backfill bucket count would divide by
-    /// zero-width buckets. Caught by RollupBackfillTests going red on exactly that.</para></summary>
+    /// <summary>The hourly rollups' bucket width.
+    /// <para>Declared BEFORE <see cref="RollupViews"/>: static field initializers run in declaration order, so a list
+    /// declared above would capture <c>default(TimeSpan)</c> for every width and divide backfill bucket counts by zero.</para></summary>
     public static readonly TimeSpan HourlyBucket = TimeSpan.FromHours(1);
 
     /// <summary>The daily rollups' bucket width. See <see cref="HourlyBucket"/> on declaration order.</summary>
     public static readonly TimeSpan DailyBucket = TimeSpan.FromDays(1);
 
     /// <summary>
-    /// Every rollup view in probe order, with the two DIFFERENT relations it is measured against. One list, so
-    /// the coverage probe's column order, <see cref="RollupCoverage"/>'s constructor and
-    /// <see cref="RollupCoverage.RawTableFor"/> cannot drift into disagreeing.
+    /// Every rollup view in probe order, with the two DIFFERENT relations it is measured against. One list, so the
+    /// coverage probe's column order, <see cref="RollupCoverage"/>'s constructor and
+    /// <see cref="RollupCoverage.RawTableFor"/> cannot drift apart.
     ///
-    /// <para><b><c>RawTable</c> and <c>Source</c> are not the same question, and conflating them was #1798.</b>
-    /// <c>RawTable</c> is where a READ falls back to when this rollup cannot answer a window — always the raw
-    /// hypertable, because that is the only relation holding per-sweep rows. <c>Source</c> is what this rollup
-    /// is BUILT FROM, and therefore the most history it can ever contain: raw for the hourlies, but the HOURLY
-    /// VIEW for every daily, since all four dailies are hierarchical continuous aggregates
-    /// (<c>time_bucket('1 day', bucket) FROM collect.&lt;x&gt;_hourly</c>).</para>
+    /// <para><c>RawTable</c> is where a READ falls back to when the rollup cannot answer a window: always the raw
+    /// hypertable. <c>Source</c> is what the rollup is BUILT FROM, so the most history it can contain: raw for the
+    /// hourlies, the HOURLY VIEW for every daily (hierarchical aggregates). Conflating them was #1798: a backfill that
+    /// converges a daily to raw's oldest row stops short of its hourly, so the #1680 arming gate (source-relative) stays
+    /// held while the verb reports DONE.</para>
     ///
-    /// <para>The distinction decides whether a backfill can ever finish. The #1680 arming gate for an
-    /// HOURLY-tier retention policy is SOURCE-relative — the daily must cover what the hourly holds — while the
-    /// backfill verb converged every rollup to RAW's oldest row. On a store whose raw purges are armed, raw is
-    /// a few days deep and the hourlies legitimately hold weeks, so a daily converged "to raw" stops well short
-    /// of its hourly and the gate stays correctly held while the verb reports DONE. Worse, a hierarchical daily
-    /// added AFTER its hourly on such a store enters a hold NOTHING can clear: the pre-raw region exists only
-    /// in the hourly, and a verb aiming at raw never targets it.</para>
+    /// <para><c>SourceTimeColumn</c> is <c>collection_time</c> on raw tables and <c>bucket</c> on rollup views.</para>
     ///
-    /// <para><c>SourceTimeColumn</c> follows from that: raw tables are keyed on <c>collection_time</c>,
-    /// rollup views on <c>bucket</c>.</para>
-    ///
-    /// <para><b><c>BucketWidth</c> is carried EXPLICITLY, not inferred (#1849).</b> Until the corrected Query
-    /// Store rollups existed, "hierarchical" and "daily" were the same fact, so the backfill derived a rollup's
-    /// bucket width from whether its source time column was <c>bucket</c>. <see cref="QueryStoreStatsCorrectedHourlyView"/>
-    /// breaks that: it is hierarchical (sourced from L1) but its buckets are HOURS. Inferring would have given
-    /// its backfill a 24x-too-wide bucket, so every bucket count, slice count and disk estimate for it would
-    /// have been silently wrong — an under-estimate, which is the one direction the preflight exists to
-    /// prevent. Ordering still keys on the source column (raw-sourced rollups must be backfilled before the
-    /// rollups that read them); only the width became its own column.</para>
+    /// <para><c>BucketWidth</c> is carried explicitly, not inferred from the source column (#1849):
+    /// <see cref="QueryStoreStatsCorrectedHourlyView"/> is hierarchical but its buckets are hours, and inferring would give
+    /// its backfill a 24x-too-wide bucket and an under-estimated disk preflight. Ordering still keys on the source column.</para>
     /// </summary>
     public static readonly (string View, string RawTable, string Source, string SourceTimeColumn, TimeSpan BucketWidth)[] RollupViews =
     {
@@ -11565,11 +10918,12 @@ AND   ca.view_name IN ({views})";
     };
 
     /// <summary>
-    /// #10530: the raw-sourced members of <see cref="OffGridAggregates"/> that <c>--backfill-rollups</c> and the hole scan walk, in the
-    /// shape of a <see cref="RollupViews"/> row. Each is created <c>WITH NO DATA</c> with a refresh window of a few days, so an existing
-    /// store's older raw history reaches it only through the backfill. They are kept out of <see cref="RollupViews"/>, which is the
-    /// coverage-probe set: no reader routes on their floors. <see cref="RollupBackfill.Targets"/> appends them to the rollups that list
-    /// derives, and <see cref="MaterializationHoleTargets"/> reads their CREATE from <see cref="OffGridAggregates"/>.
+    /// #10530: the raw-sourced members of <see cref="OffGridAggregates"/> that <c>--backfill-rollups</c> and the hole scan
+    /// walk, in the shape of a <see cref="RollupViews"/> row. They are created <c>WITH NO DATA</c> with a few days of refresh
+    /// window, so older raw history reaches them only through the backfill. Kept out of <see cref="RollupViews"/> (the
+    /// coverage-probe set) because no reader routes on their floors.
+    /// <see cref="RollupBackfill.Targets"/> appends them, and <see cref="MaterializationHoleTargets"/> reads their CREATE
+    /// from <see cref="OffGridAggregates"/>.
     /// </summary>
     public static readonly (string View, string RawTable, string Source, string SourceTimeColumn, TimeSpan BucketWidth)[] OffGridBackfillRollups =
     {
@@ -11592,33 +10946,22 @@ AND   ca.view_name IN ({views})";
     internal const string EarlierFloorMarker = "/* coverage-floor:earlier */";
 
     /// <summary>
-    /// #4539: for each rollup PRESENT in <paramref name="availability"/>, its materialization's OLDEST chunk —
-    /// the identity the floor cache keys on. A rollup's floor only moves when its oldest chunk changes
-    /// (retention drops it, or an older backfill creates an earlier one), so this catalog read is the cheap
-    /// half of the check that lets <see cref="DetectRollupCoverageAsync"/> skip re-sorting a chunk that has
-    /// not moved. Single-digit milliseconds measured against two hypertables' chunk catalogs — nothing here
-    /// touches a compressed batch. A rollup with no chunks at all (freshly created, no data yet) reads a NULL
-    /// chunk name; the caller treats that as "always measure", because an empty read is itself cheap.
+    /// #4539: for each rollup PRESENT in <paramref name="availability"/>, its materialization's OLDEST chunk, the identity
+    /// the floor cache keys on. A floor moves only when the oldest chunk changes (retention drops it, or an older backfill
+    /// creates an earlier one), so this catalog read lets <see cref="DetectRollupCoverageAsync"/> skip re-sorting a chunk
+    /// that has not moved. A rollup with no chunks reads a NULL chunk name, which the caller treats as "always measure".
     ///
-    /// <para>Also reads the aggregate's <b>materialization hypertable identity</b> (its schema-qualified
-    /// name from the continuous-aggregate catalog, which is stable metadata rather than a scan). A DROP and
-    /// re-CREATE of the continuous aggregate mints a brand-new materialization hypertable, and by coincidence
-    /// its first chunk can land with the SAME generated chunk name a previous incarnation once had (Timescale
-    /// names chunks from a sequence that is not scoped per-hypertable in every version) — the oldest-chunk name
-    /// alone is not a reliable identity across a drop/re-create. The hypertable identity is, so the planner
-    /// must treat EITHER one changing as a reason to re-measure.</para>
+    /// <para>Also reads the materialization hypertable identity. A DROP and re-CREATE of the aggregate mints a new
+    /// hypertable whose first chunk can reuse a previous incarnation's generated chunk name, so the chunk name alone is not
+    /// a reliable identity. Either changing means re-measure.</para>
     ///
-    /// <para>#4957: every row also carries the <b>database's OID</b>, read from the same catalog round trip. A
-    /// database dropped and recreated under the same name, with the same layout, reproduces both names above
-    /// exactly (chunk ids and hypertable ids come from per-database sequences), and the floor cache is now held
-    /// per store, so the name alone would let a recreated database be served its predecessor's floors. A recreated
-    /// database gets a new OID, so the OID is the third half of the identity.</para>
+    /// <para>#4957: every row also carries the database's OID. A database dropped and recreated under the same name with
+    /// the same layout reproduces both names, and the floor cache is held per store, so the OID is the third part of the
+    /// identity.</para>
     ///
-    /// <para>#5808: the same statement also returns one row per raw table in <see cref="RolledRawTables"/>
-    /// (<c>is_raw</c> true): its oldest chunk, NULL when the table has none (an empty hypertable, or a plain table whose
-    /// hypertable conversion failed). Raw retention is <c>drop_chunks</c>, so a retention pass changes that oldest
-    /// chunk, and <see cref="MeasureRollupCoverageAsync"/> re-reads the table's raw floor on the same probe instead of
-    /// serving a cached floor the drop made too early.</para>
+    /// <para>#5808: one row per raw table in <see cref="RolledRawTables"/> (<c>is_raw</c> true) gives its oldest chunk, NULL
+    /// when it has none. Raw retention is <c>drop_chunks</c>, so <see cref="MeasureRollupCoverageAsync"/> re-reads the raw
+    /// floor on the same probe instead of serving a floor the drop made too early.</para>
     /// </summary>
     public static string? RollupOldestChunkSql(RollupAvailability availability)
     {
@@ -11669,32 +11012,24 @@ LEFT JOIN LATERAL (
     }
 
     /// <summary>
-    /// #4957: the rollup floor cache, ONE PER STORE for the whole process — keyed on the store's identity
-    /// (<see cref="RollupStoreKey"/>: host, port and database from the connection string), not on the
-    /// <see cref="NpgsqlDataSource"/>. The service opens several data sources on one store (the collector's, the MCP
-    /// host's, the web host's), and the cache used to be one per data source, so each paid the cold
-    /// <c>min(bucket)</c> sort of every rollup's oldest compressed chunk on its own, about ten seconds on a store
-    /// with a long history, at the first call, after every failed probe and every hour.
+    /// #4957: the rollup floor cache, ONE PER STORE for the process, keyed on the store's identity
+    /// (<see cref="RollupStoreKey"/>: host, port and database), not on the <see cref="NpgsqlDataSource"/>. The service
+    /// opens several data sources on one store (collector, MCP host, web host), and a cache per data source made each pay
+    /// the cold <c>min(bucket)</c> sort of every rollup's oldest compressed chunk on its own.
     ///
-    /// <para>This keeps both goals #4539/#4553 held the per-data-source key for. <b>No cross-store
-    /// pollution:</b> two stores differ in host, port or database, so they never share an entry; and every entry
-    /// also records the database's OID (<see cref="RollupChunkIdentity"/>), so a database dropped and recreated
-    /// under the same name is never served its predecessor's floors even when the new one reproduces the old
-    /// chunk and hypertable names. <b>Nothing grows without bound:</b> there is one small entry per store this
-    /// process has opened, not one per data source or per call; a process that talks to a handful of stores
-    /// holds a handful of entries.</para>
+    /// <para>Two stores differ in host, port or database, so they never share an entry, and each entry records the
+    /// database's OID (<see cref="RollupChunkIdentity"/>) so a recreated database is never served its predecessor's floors.
+    /// There is one small entry per store opened.</para>
     ///
-    /// <para>The cache's own dictionary is a plain (thread-unsynchronized) <see cref="Dictionary{TKey,TValue}"/>
-    /// guarded by a lock — <see cref="DetectRollupCoverageAsync"/> is called on a timer AND on demand from every
-    /// data source on the store, so calls race.</para>
+    /// <para>Each cache's dictionary is a plain <see cref="Dictionary{TKey,TValue}"/> guarded by a lock:
+    /// <see cref="DetectRollupCoverageAsync"/> runs on a timer AND on demand from every data source, so calls race.</para>
     /// </summary>
     private static readonly ConcurrentDictionary<string, RollupFloorCache> RollupFloorCaches = new(StringComparer.Ordinal);
 
     /// <summary>
-    /// #4957: the key <see cref="RollupFloorCaches"/> holds a store under: host (case-insensitive), port and database,
-    /// from <paramref name="dataSource"/>'s connection string. The user, password and session options are left out on
-    /// purpose: the floors are a fact about the store, not about the role that read them. A connection string Npgsql
-    /// cannot parse falls back to itself, so the same string still shares one entry.
+    /// #4957: the key <see cref="RollupFloorCaches"/> holds a store under: host (case-insensitive), port and database.
+    /// User, password and session options are left out because the floors are a fact about the store, not the role. A
+    /// connection string Npgsql cannot parse falls back to itself.
     /// </summary>
     internal static string RollupStoreKey(NpgsqlDataSource dataSource)
     {
@@ -11714,27 +11049,20 @@ LEFT JOIN LATERAL (
     }
 
     /// <summary>
-    /// #4553: bounds how long a cached rollup floor may be reused even when its oldest chunk's identity has
-    /// not changed. A retention DELETE that runs against the oldest materialization chunk (raw data aging out
-    /// past its retention while the chunk itself is left in place) can move the true floor LATER without
-    /// changing the chunk's identity at all — the cache has no catalog signal for that. Re-measuring on a
-    /// timer, independent of the chunk-identity check, bounds the staleness (the bound itself, with the #4957
-    /// background pass, is stated in the paragraph below). An hour still cuts the expensive re-sort from every
-    /// five-minute probe cycle to at most once an hour.
+    /// #4553: bounds how long a cached rollup floor is reused even when its oldest chunk's identity is unchanged. A
+    /// retention DELETE inside the oldest materialization chunk can move the true floor LATER without changing the chunk's
+    /// identity, and the cache has no catalog signal for that.
     ///
-    /// <para><b>#5808: past the hour the caller never waits for the re-measure, however old the entry.</b> A caller
-    /// that finds an entry this old whose identity (oldest chunk, materialization hypertable, database) is UNCHANGED
-    /// is served the cached floor and queues the view for the store's one background drain, which re-measures it
-    /// within the drain's queue. The two-hour cap that used to measure such an entry inline is gone: nothing
-    /// refreshes a store no caller reaches, so the first caller after a quiet two hours paid every view's cold sort
-    /// at once. <b>The staleness bound</b> is now one hour while callers keep arriving, and, after a quiet spell, the
-    /// first call's: it is served the old floor once and the drain replaces it. The reused floor can only be EARLIER
-    /// than the true one by what a retention delete inside the oldest chunk removed meanwhile (a routing over-claim of
-    /// at most that much). <b>A changed OLDEST CHUNK</b> on the same materialization hypertable and database is also
-    /// served the last floor while the drain re-measures it: a compression job replaces the chunk without moving the
-    /// floor, and a retention drop moves it later by one chunk. That answer is <see cref="RollupCoverage.FloorsPending"/>,
-    /// so no caller caches it: the over-claim lasts until the drain lands the fresh floor, seconds on a live store. A
-    /// changed hypertable or database is never served the old floor.</para>
+    /// <para>#5808: past this age the caller never waits for the re-measure. An entry with an UNCHANGED identity (oldest
+    /// chunk, materialization hypertable, database) is served the cached floor and queued for the store's one background
+    /// drain. The staleness bound is one hour while callers keep arriving, and after a quiet spell the first call's, since
+    /// nothing refreshes a store no caller reaches. A reused floor can only be EARLIER than the true one, by what a
+    /// retention delete inside the oldest chunk removed meanwhile.</para>
+    ///
+    /// <para>A changed OLDEST CHUNK on the same hypertable and database is also served the last floor while the drain
+    /// re-measures: a compression job replaces the chunk without moving the floor, and a retention drop moves it later by
+    /// one chunk. That answer is <see cref="RollupCoverage.FloorsPending"/>, so no caller caches it. A changed hypertable
+    /// or database is never served the old floor.</para>
     /// </summary>
     internal static readonly TimeSpan RollupFloorMaxReuse = TimeSpan.FromHours(1);
 
@@ -11811,10 +11139,10 @@ LEFT JOIN LATERAL (
     }
 
     /// <summary>
-    /// #10239: one legacy daily's measured newest bucket and what it was measured against: the materialization hypertable and
-    /// database (a dropped and re-created aggregate or database is a new identity) and the aggregate's materialization ceiling
-    /// at the measure (a refresh moves it, so a legacy that took a new day is measured again). <see cref="LastBucket"/> is null
-    /// when the measure failed, which is retried after <see cref="RollupFloorRetryDelay"/> of one failure.
+    /// #10239: one legacy daily's measured newest bucket and what it was measured against: the materialization hypertable
+    /// and database (a re-created aggregate or database is a new identity) and the materialization ceiling at the measure
+    /// (a refresh moves it). <see cref="LastBucket"/> is null when the measure failed, retried after
+    /// <see cref="RollupFloorRetryDelay"/>.
     /// </summary>
     internal readonly record struct LegacyLastBucketEntry(
         string? MaterializationHypertable, long DatabaseOid, DateTime? Ceiling, DateTime? LastBucket, DateTime MeasuredAtUtc);
@@ -11832,8 +11160,8 @@ LEFT JOIN LATERAL (
 
     /// <summary>
     /// #5808 pure: how long a view whose floor measure failed <paramref name="failures"/> times in a row waits before the
-    /// next try: one minute, doubling with each failure, never more than <see cref="RollupFloorMaxReuse"/>. A view that
-    /// always fails is tried 1, 2, 4, 8, 16, 32 and then 60 minutes apart, not on every probe.
+    /// next try: one minute, doubling per failure, capped at <see cref="RollupFloorMaxReuse"/>, so it is not retried on
+    /// every probe.
     /// </summary>
     internal static TimeSpan RollupFloorRetryDelay(int failures)
     {
@@ -11851,24 +11179,21 @@ LEFT JOIN LATERAL (
     internal readonly record struct RawFloorCacheEntry(DateTime? Oldest, DateTime MeasuredAtUtc, long DatabaseOid, string? ChunkName = null);
 
     /// <summary>
-    /// #4553: one view's cached floor and the identity it was measured against — the oldest chunk's name AND
-    /// the materialization hypertable's own identity (schema-qualified name), because a DROP and re-CREATE of
-    /// the continuous aggregate mints a new materialization hypertable whose first chunk can, by coincidence,
-    /// land with the same generated chunk name a previous incarnation once had. Either identity changing means
-    /// the cached floor no longer describes the relation actually being read. <see cref="MeasuredAtUtc"/> backs
-    /// <see cref="RollupFloorMaxReuse"/>. <see cref="DatabaseOid"/> (#4957) is the third half of that identity:
-    /// the OID of the database the floor was measured in, so a database dropped and recreated under the same name
-    /// never matches the entry its predecessor left (0 when the catalog read did not return one).
+    /// #4553: one view's cached floor and the identity it was measured against: the oldest chunk's name AND the
+    /// materialization hypertable's name, because a DROP and re-CREATE of the aggregate can reuse a chunk name. Either
+    /// changing means the floor does not describe the relation being read. <see cref="MeasuredAtUtc"/> backs
+    /// <see cref="RollupFloorMaxReuse"/>. <see cref="DatabaseOid"/> (#4957) keeps a recreated database from matching its
+    /// predecessor's entry (0 when the catalog read returned none).
+    ///
+    /// <para><see cref="Ceiling"/> (#4605) is the materialization ceiling at the measuring cycle. A probe does not report
+    /// it (#7240): it moves with every refresh, so a cached one can be hours old and send a fleet read to raw. Every probe
+    /// reads each rollup's <c>cagg_watermark</c> in one statement
+    /// (<see cref="RollupMaterializationWatermark.GetManyAsync"/>), and this value serves only a view that statement did
+    /// not return.</para>
+    ///
+    /// <para><see cref="NoFloor"/> (#5808): the view was measured and holds nothing. Cached like a floor, so an empty view
+    /// is not measured again until its identity changes.</para>
     /// </summary>
-    /// <para><see cref="Ceiling"/> (#4605) is the materialization ceiling as of the cycle that measured
-    /// <see cref="Floor"/>. It is no longer what a probe reports (#7240). The ceiling moves with every refresh, and a floor
-    /// is trusted from cache for an hour and then served as it is while the drain re-measures it, so after a quiet spell a
-    /// cached ceiling was hours old and sent a fleet read to raw. Every probe now reads each present rollup's
-    /// <c>cagg_watermark</c> in one catalog statement (<see cref="RollupMaterializationWatermark.GetManyAsync"/>), and this
-    /// value is used only for a view that statement did not return: the whole statement failed, or it returned no watermark
-    /// for that view.</para>
-    /// <para><see cref="NoFloor"/> (#5808): the view was measured and holds nothing, so <see cref="Floor"/> means nothing.
-    /// Cached like a floor, so an empty view is not measured again until its identity changes.</para>
     internal readonly record struct RollupFloorCacheEntry(string? ChunkName, string? MaterializationHypertable, DateTime Floor, DateTime MeasuredAtUtc, DateTime? Ceiling = null, long DatabaseOid = 0, bool NoFloor = false);
 
     /// <summary>The oldest-chunk catalog read's per-view identity, before any floor has been attached to it:
@@ -11878,21 +11203,19 @@ LEFT JOIN LATERAL (
     internal readonly record struct RollupChunkIdentity(string? ChunkName, string? MaterializationHypertable, long DatabaseOid = 0, DateTime? RangeStart = null);
 
     /// <summary>
-    /// #4957: which present views a coverage cycle cannot serve from the cache (<see cref="Inline"/>: no entry, or a
-    /// changed identity) and which it serves while the background drain re-measures them (<see cref="Background"/>:
-    /// the entry is at least <see cref="RollupFloorMaxReuse"/> old). #5808: an Inline view is no longer sorted by the
-    /// caller; it takes the catalog floor when that is honest and is otherwise served no floor and measured in the
-    /// background.
+    /// #4957: which present views a coverage cycle cannot serve from the cache (<see cref="Inline"/>: no entry, or a changed
+    /// identity) and which it serves while the background drain re-measures them (<see cref="Background"/>: the entry is at
+    /// least <see cref="RollupFloorMaxReuse"/> old). #5808: an Inline view takes the catalog floor when that is honest,
+    /// otherwise it is served no floor and measured in the background.
     /// </summary>
     internal readonly record struct RollupFloorPlan(IReadOnlySet<string> Inline, IReadOnlySet<string> Background);
 
     /// <summary>
     /// #4957: which present views of <paramref name="oldestNow"/> a coverage cycle can serve from
-    /// <paramref name="cached"/>. A view with no entry or a changed identity (oldest chunk, materialization hypertable
-    /// or database OID) is <see cref="RollupFloorPlan.Inline"/>: its cached floor is wrong or absent. A view whose
-    /// identity matches and whose entry is at least <see cref="RollupFloorMaxReuse"/> old is
-    /// <see cref="RollupFloorPlan.Background"/>: the cached floor is only old, at any age (#5808). A view with no chunk
-    /// (a NULL chunk name) is matched like any identity (#5808): its first chunk changes it.
+    /// <paramref name="cached"/>. A view with no entry or a changed identity (oldest chunk, materialization hypertable or
+    /// database OID) is <see cref="RollupFloorPlan.Inline"/>. A view with a matching identity and an entry at least
+    /// <see cref="RollupFloorMaxReuse"/> old is <see cref="RollupFloorPlan.Background"/> (#5808). A view with no chunk
+    /// (NULL chunk name) matches like any identity, since its first chunk changes it.
     /// </summary>
     internal static RollupFloorPlan PlanRollupFloorMeasurements(
         IReadOnlyDictionary<string, RollupFloorCacheEntry> cached,
@@ -11931,23 +11254,20 @@ LEFT JOIN LATERAL (
 
     /// <summary>
     /// #5329: the bounded "anything earlier than the cached floor?" read for <paramref name="views"/>, one column each,
-    /// <c>$1</c>, <c>$2</c>... being each view's cached floor. <c>min(m.bucket) ... WHERE m.bucket &lt; floor</c> is
-    /// answered from the chunk constraints and, on a compressed chunk, the batch metadata: every batch whose smallest
-    /// bucket is at or after the cached floor is skipped without being decompressed, so a rollup with nothing earlier
-    /// costs a metadata read, not the cold sort of <see cref="RollupColdFloorSql"/>.
-    /// A non-NULL answer IS the new floor: everything at or after the cached floor is not smaller, so the smallest row
-    /// below it is the smallest row there is. NULL means the cached floor still stands. The statement carries
-    /// <see cref="EarlierFloorMarker"/> and the cold probe <see cref="ColdFloorMarker"/>, which is what the floor-cache tests
-    /// count to prove the cold probe is not re-run (the alias spelling is no longer what keeps them apart).
+    /// <c>$1</c>, <c>$2</c>... being each view's cached floor. <c>min(m.bucket) ... WHERE m.bucket &lt; floor</c> is answered
+    /// from chunk constraints and, on a compressed chunk, batch metadata, so a rollup with nothing earlier costs a metadata
+    /// read, not the cold sort of <see cref="RollupColdFloorSql"/>. A non-NULL answer IS the new floor. NULL means the cached
+    /// floor stands. The statement carries <see cref="EarlierFloorMarker"/> and the cold probe <see cref="ColdFloorMarker"/>,
+    /// which the floor-cache tests count to prove the cold probe is not re-run.
     /// </summary>
     internal static string RollupEarlierFloorProbeSql(IReadOnlyList<string> views)
         => RollupEarlierFloorProbeSql(views, Array.Empty<string>());
 
     /// <summary>
-    /// #10226: <see cref="RollupEarlierFloorProbeSql(IReadOnlyList{string})"/> with one more column per io sample-count child in
-    /// <paramref name="ioChildren"/>, after the views' columns: the child's <c>min(bucket)</c> (<see cref="RollupCoverage.IoChildFloors"/>). The
-    /// children's floors ride the coverage cycle's earlier-floor read, so they cost the cycle no round trip of their own. With no view to check, the
-    /// statement reads the children only and carries <see cref="IoChildFloorMarker"/> instead of <see cref="EarlierFloorMarker"/>.
+    /// #10226: <see cref="RollupEarlierFloorProbeSql(IReadOnlyList{string})"/> with one more column per io sample-count child
+    /// in <paramref name="ioChildren"/>: the child's <c>min(bucket)</c> (<see cref="RollupCoverage.IoChildFloors"/>), so it
+    /// costs no round trip of its own. With no view to check, the statement reads the children only and carries
+    /// <see cref="IoChildFloorMarker"/> instead of <see cref="EarlierFloorMarker"/>.
     /// </summary>
     internal static string RollupEarlierFloorProbeSql(IReadOnlyList<string> views, string[] ioChildren)
         => "SELECT " + string.Join(", ", views.Select((view, i) =>
@@ -11964,9 +11284,8 @@ LEFT JOIN LATERAL (
 
     /// <summary>
     /// #5329: runs <see cref="RollupEarlierFloorProbeSql"/> for <paramref name="views"/> against their cached floors and
-    /// returns the views whose true floor is EARLIER, with that floor. A failed read returns nothing: the cached floor
-    /// is kept, the conservative direction (a later floor never claims coverage a rollup lacks), and the hour's
-    /// re-measure still applies.
+    /// returns the views whose true floor is EARLIER, with that floor. A failed read returns nothing: the cached floor is
+    /// kept, the conservative direction (a later floor never claims coverage a rollup lacks).
     /// </summary>
     private static async Task<(Dictionary<string, DateTime> Moved, Dictionary<string, DateTime> IoChildFloors)> ReadEarlierRollupFloorsAsync(
         NpgsqlDataSource dataSource,
@@ -12030,13 +11349,11 @@ LEFT JOIN LATERAL (
     }
 
     /// <summary>
-    /// #4957: writes one coverage cycle's result into a store's cache, touching only what that cycle measured. A view
-    /// measured this cycle gets its new entry, or none when it came back empty; a view whose rollup is gone is
-    /// dropped; every other view is left as the cache holds it NOW. The cycle's result
-    /// was computed from a snapshot taken before the (slow) measure, so overwriting the whole cache with it would
-    /// let a cycle that started earlier undo a newer measurement of a view this cycle did not measure, made meanwhile
-    /// by another data source or by the background re-measure. For a view both cycles measured, the last writer still
-    /// wins.
+    /// #4957: writes one coverage cycle's result into a store's cache, touching only what that cycle measured: a measured
+    /// view gets its new entry (or none when empty), a view whose rollup is gone is dropped, every other view is left as
+    /// the cache holds it. The cycle's result came from a snapshot taken before the slow measure, so overwriting the whole
+    /// cache would undo a newer measurement made meanwhile by another data source or the background re-measure. For a view
+    /// both cycles measured, the last writer wins.
     /// </summary>
     internal static void ApplyRollupFloorMeasurements(
         Dictionary<string, RollupFloorCacheEntry> cache,
@@ -12065,39 +11382,29 @@ LEFT JOIN LATERAL (
     /// <summary>
     /// Every rollup's materialized floor and every rolled raw table's oldest row, from the per-store floor cache
     /// (<see cref="MeasureRollupCoverageAsync"/> says where each floor comes from). <paramref name="availability"/> comes from
-    /// <see cref="DetectRollupsAsync"/> in the same probe cycle and decides which relations are named at
-    /// all.
+    /// <see cref="DetectRollupsAsync"/> in the same probe cycle and decides which relations are named.
     ///
-    /// <para>NOTE that a DAILY rollup's floor is the day-FLOOR of its oldest hourly bucket, so it can read
-    /// up to a day earlier than the hourly it is sourced from. That over-claims coverage by at most one
-    /// bucket, and it is exactly the semantics the arming gate already runs on — matching it is the point.</para>
+    /// <para>A DAILY rollup's floor is the day-FLOOR of its oldest hourly bucket, so it can read up to a day earlier than
+    /// its hourly source. That over-claims coverage by at most one bucket, the semantics the arming gate already runs on.</para>
     ///
-    /// <para><b>#4539: a floor is re-measured only for a rollup whose oldest materialization chunk changed.</b>
-    /// <c>min(bucket)</c> on a compressed materialization chunk sorts every one of that chunk's compressed
-    /// batches by their batch metadata before it can decompress the first one — measured on a production store
-    /// at ~170 MB of temp every five minutes, because the oldest Query Store rollup chunks hold tens of
-    /// thousands of batches. The floor only MOVES when the oldest chunk changes (retention drops it, or an
-    /// older backfill creates an earlier one), so a cheap catalog read of each rollup's oldest chunk
-    /// (<see cref="RollupOldestChunkSql"/>) decides which rollups actually need that sort re-run; the rest
-    /// reuse their last-measured floor. A reused floor can only be LATER than the true one (an older backfill
-    /// landing in the same chunk moves the true floor earlier, never later), which is the conservative
-    /// direction for routing — it can never claim coverage a rollup does not actually have. <b>#5329: it is also
-    /// not left that way.</b> Every probe asks each reused view one bounded question, "is any bucket earlier than the
-    /// floor I hold?" (<see cref="RollupEarlierFloorProbeSql"/>), because a fill of earlier buckets (the refresh
-    /// policy catching up on a new rollup, or <c>--backfill-rollups</c> in another process) usually lands in the
-    /// chunk the cache already knows and moves neither identity; the next probe after the fill reports the new floor
-    /// instead of the hour-old one. #5808: a failed catalog read serves the cached floors and queues the aged ones
-    /// to the background drain (<see cref="MeasureRollupCoverageAsync"/>); a plain-PostgreSQL store has no rollup
-    /// present, so it never reads the catalog.</para>
+    /// <para>#4539: a floor is re-measured only for a rollup whose oldest materialization chunk changed. <c>min(bucket)</c>
+    /// on a compressed chunk sorts all of its batches by batch metadata before decompressing the first, which is heavy
+    /// temp I/O every five minutes on a store whose oldest Query Store rollup chunks hold tens of thousands of batches.
+    /// <see cref="RollupOldestChunkSql"/> decides which rollups need the sort. A reused floor can only be LATER than the
+    /// true one, the conservative direction for routing.</para>
+    ///
+    /// <para>#5329: each reused view is also asked "is any bucket earlier than the floor I hold?"
+    /// (<see cref="RollupEarlierFloorProbeSql"/>), because a fill of earlier buckets usually lands in the chunk the cache
+    /// already knows and moves neither identity. #5808: a failed catalog read serves the cached floors and queues the aged
+    /// ones to the background drain. A plain-PostgreSQL store has no rollup present and never reads the catalog.</para>
     /// </summary>
     public static Task<RollupCoverage> DetectRollupCoverageAsync(
         NpgsqlDataSource dataSource, RollupAvailability availability, CancellationToken cancellationToken = default)
         => DetectRollupCoverageAsync(dataSource, availability, DateTime.UtcNow, cancellationToken);
 
     /// <summary>
-    /// #4553: the same probe as the three-argument overload, with the wall clock <paramref name="now"/> is
-    /// measured against injectable for the TTL check (<see cref="RollupFloorMaxReuse"/>) rather than always
-    /// reading <see cref="DateTime.UtcNow"/> — so a live test can force a TTL expiry without sleeping an hour.
+    /// #4553: the three-argument probe with <paramref name="now"/> injectable for the TTL check
+    /// (<see cref="RollupFloorMaxReuse"/>), so a live test can force an expiry without sleeping an hour.
     /// </summary>
     internal static Task<RollupCoverage> DetectRollupCoverageAsync(
         NpgsqlDataSource dataSource, RollupAvailability availability, DateTime now, CancellationToken cancellationToken = default)
@@ -12105,10 +11412,9 @@ LEFT JOIN LATERAL (
 
     /// <summary>
     /// #10098: the floors the Daily Summary statement reads. The tier router reads the legacy hourly and daily pair, and the
-    /// stitch reads each one's interval successor. #11787: the tier router and the stitch also read the io hourly and io daily
-    /// floors, the rollups a store frozen since #10226 keeps filling for the query grain. The wait rollups are read for their existence
-    /// alone (<see cref="RollupAvailability"/>), so no floor of theirs is needed. A probe that measures these six inline leaves
-    /// every other cold view for the caller that reads it.
+    /// stitch reads each one's interval successor. #11787: the router and stitch also read the io hourly and io daily floors.
+    /// The wait rollups are read for existence alone (<see cref="RollupAvailability"/>). A probe that measures these six
+    /// inline leaves every other cold view for the caller that reads it.
     /// </summary>
     public static IReadOnlyCollection<string> DailySummaryFloorViews
         => new[]
@@ -12118,11 +11424,11 @@ LEFT JOIN LATERAL (
         };
 
     /// <summary>
-    /// #11841: the floors the tag rollup routes read (<c>DarlingQueryTagRollupRouting.ChooseStatsRoutesAsync</c>): for the plan-cache and the
-    /// procedures section each, the tier router's legacy hourly and daily pair, the stitch's interval successor of each, and the io hourly
-    /// and io daily (<see cref="RollupCoverage.For"/>, <see cref="RollupCoverage.HourlyEndCeiling"/> and <see cref="RollupCoverage.FloorOf"/>
-    /// read no others for these four rollup tables' pairs). The wait and Query Store rollups are not read, so a first read waits on
-    /// twelve floors and not on every rollup's.
+    /// #11841: the floors the tag rollup routes read (<c>DarlingQueryTagRollupRouting.ChooseStatsRoutesAsync</c>): for the
+    /// plan-cache and the procedures section each, the legacy hourly and daily pair, the stitch's interval successor of each,
+    /// and the io hourly and io daily (<see cref="RollupCoverage.For"/>, <see cref="RollupCoverage.HourlyEndCeiling"/> and
+    /// <see cref="RollupCoverage.FloorOf"/> read no others). The wait and Query Store rollups are not read, so a first read
+    /// does not wait on every rollup's floor.
     /// </summary>
     public static IReadOnlyCollection<string> QueryTagFloorViews
         => new[]
@@ -12134,14 +11440,12 @@ LEFT JOIN LATERAL (
         };
 
     /// <summary>
-    /// #10098: <see cref="DetectRollupCoverageAsync(NpgsqlDataSource, RollupAvailability, CancellationToken)"/> for a caller that
-    /// reads the floors of <paramref name="inlineViews"/> only. A view outside the set that has no floor to serve is neither
-    /// measured on the calling thread nor queued for the background drain: it stays cold, it is named in
-    /// <see cref="RollupCoverage.PendingViews"/>, and the answer carries <see cref="RollupCoverage.FloorsPending"/>, so no
-    /// all-views caller caches it. The next caller that reads that view finds it not held and measures it on its own call. A view
-    /// outside the set that serves a last floor, or is aged, is queued for its re-measure as for any caller. The probe changes the
-    /// store's shared floor state only by floors it measured. Null measures every cold view inline, the behavior of the overload
-    /// without the set.
+    /// #10098: <see cref="DetectRollupCoverageAsync(NpgsqlDataSource, RollupAvailability, CancellationToken)"/> for a caller
+    /// that reads the floors of <paramref name="inlineViews"/> only. A view outside the set with no floor to serve is neither
+    /// measured on the calling thread nor queued for the drain: it is named in <see cref="RollupCoverage.PendingViews"/> and
+    /// the answer carries <see cref="RollupCoverage.FloorsPending"/>, so no all-views caller caches it. A view outside the
+    /// set that serves a last floor, or is aged, is queued for re-measure as for any caller. Null measures every cold view
+    /// inline.
     /// </summary>
     public static Task<RollupCoverage> DetectRollupCoverageAsync(
         NpgsqlDataSource dataSource, RollupAvailability availability, IReadOnlyCollection<string>? inlineViews, CancellationToken cancellationToken)
@@ -12150,31 +11454,24 @@ LEFT JOIN LATERAL (
     /// <summary>
     /// The coverage cycle behind <see cref="DetectRollupCoverageAsync(NpgsqlDataSource, RollupAvailability, CancellationToken)"/>.
     ///
-    /// <para><b>#5808: where each floor comes from.</b> A view whose cached identity (oldest chunk, materialization
-    /// hypertable, database) still matches the catalog is served from the cache, at any age; one at least
-    /// <see cref="RollupFloorMaxReuse"/> old is also queued for the background drain. A view whose identity is new or
-    /// changed takes its floor from the catalog: no bucket is earlier than its oldest chunk's range start, so when a
-    /// bucket sits exactly there (<see cref="RollupCatalogFloorCheckSql"/>, which stops at the first matching row) the
-    /// range start IS the floor, the same value <c>min(bucket)</c> returns. Otherwise the oldest chunk starts before
-    /// the view's first real bucket (a young rollup, or one created over existing history), and the range start would
-    /// claim coverage the view lacks, so the view is measured with <c>min(bucket)</c> by the background drain, one view
-    /// at a time (<see cref="DrainRollupFloorWorkAsync"/>). Until then it is served its LAST floor when only its oldest
-    /// chunk changed (same materialization hypertable and database): a compression job replaces the chunk without
-    /// moving the floor, and a retention drop moves it later by one chunk. A view with no last floor to serve (a new
-    /// view, one that was empty and now has rows, a changed hypertable or database) is measured on the calling thread
-    /// to completion (#5818: no time budget, since a null floor routes a past-horizon window to raw and mislabels the hourly
-    /// route's empty answer); only one the drain already holds, or whose last measure failed, is served none, the router's
-    /// null floor. Either way an answer that serves a last floor or no floor for a cold view carries
-    /// <see cref="RollupCoverage.FloorsPending"/>, so no caller caches it: the next probe after the drain lands the
-    /// fresh floor serves it. No statement names more than one rollup to find a floor.</para>
+    /// <para>#5808: a view whose cached identity (oldest chunk, materialization hypertable, database) matches the catalog is
+    /// served from the cache at any age, and queued for the drain when at least <see cref="RollupFloorMaxReuse"/> old. A view
+    /// with a new or changed identity takes its floor from the catalog: no bucket is earlier than its oldest chunk's range
+    /// start, so when a bucket sits exactly there (<see cref="RollupCatalogFloorCheckSql"/>) the range start IS the floor.
+    /// Otherwise the oldest chunk starts before the first real bucket (a young rollup, or one created over existing history),
+    /// the range start would claim coverage the view lacks, and the drain measures it with <c>min(bucket)</c>
+    /// (<see cref="DrainRollupFloorWorkAsync"/>). Until then it is served its LAST floor when only its oldest chunk changed
+    /// (a compression job replaces the chunk without moving the floor, a retention drop moves it later by one chunk). A view
+    /// with no last floor to serve is measured on the calling thread to completion (#5818: a null floor would route a
+    /// past-horizon window to raw), unless the drain already holds it or its last measure failed, which serves none. An answer
+    /// that serves a last floor or none for a cold view carries <see cref="RollupCoverage.FloorsPending"/>, so no caller
+    /// caches it. No statement names more than one rollup to find a floor.</para>
     ///
-    /// <para>A failed chunk-catalog read serves every cached floor, queues each one at least
-    /// <see cref="RollupFloorMaxReuse"/> old to the drain against its cached identity (so floors are still re-measured
-    /// while the read keeps failing), and logs at Warning on the first failure and once an hour while it persists,
-    /// Debug in between.</para>
+    /// <para>A failed chunk-catalog read serves every cached floor and queues each aged one to the drain against its cached
+    /// identity. It logs at Warning on the first failure and once an hour while it persists.</para>
     ///
     /// <para>The raw tables' oldest rows are cached the same way: read inline only when a table has no entry for this
-    /// database, and refreshed in the background once an entry is <see cref="RollupFloorMaxReuse"/> old.</para>
+    /// database, refreshed in the background once an entry is <see cref="RollupFloorMaxReuse"/> old.</para>
     /// </summary>
     private static async Task<RollupCoverage> MeasureRollupCoverageAsync(
         NpgsqlDataSource dataSource, RollupAvailability availability, DateTime now, IReadOnlyCollection<string>? inlineViews, CancellationToken cancellationToken)
@@ -12575,11 +11872,10 @@ LEFT JOIN LATERAL (
     }
 
     /// <summary>
-    /// #10226: the first hour each io sample-count child in <paramref name="ioChildren"/> holds a row for (<see cref="RollupCoverage.IoChildFloors"/>), one
-    /// <c>min(bucket)</c> per child over its small materialization (one row per server and hour). The coverage cycle reads the children in its earlier-floor
-    /// statement; this is its fallback when that statement fails, so one unreadable child costs only its own floor. A child that is absent (a store between the
-    /// rung and the ensure sweep), empty or unreadable has no entry, which <see cref="RollupCoverage.IoChildCovers"/> reads as "the child does not cover the window",
-    /// so the interval hourly keeps the panel.
+    /// #10226: the first hour each io sample-count child in <paramref name="ioChildren"/> holds a row for
+    /// (<see cref="RollupCoverage.IoChildFloors"/>), one <c>min(bucket)</c> per child. The coverage cycle reads these in its
+    /// earlier-floor statement, and this is the fallback when that fails. A child that is absent, empty or unreadable has no
+    /// entry, which <see cref="RollupCoverage.IoChildCovers"/> reads as "does not cover", so the interval hourly keeps the panel.
     /// </summary>
     private static async Task<Dictionary<string, DateTime>> ReadIoChildFloorsAsync(
         NpgsqlDataSource dataSource, string[] ioChildren, CancellationToken cancellationToken)
@@ -12607,16 +11903,14 @@ LEFT JOIN LATERAL (
 
     /// <summary>
     /// #10239: the newest bucket each legacy daily of <see cref="SupersededDailyRollups"/> holds a row for, one
-    /// <c>max(bucket)</c> per view, for the daily stitch boundary (<see cref="RollupCoverage.DailyStitchBoundary"/>), which must not
-    /// hand a day to a legacy that ends before it. #10226: each frozen interval daily of <see cref="IoSupersededDailyRollups"/> is read
-    /// the same way, as the legacy side of its io daily's stitch. Only a legacy that has a floor beside a successor daily that exists is
-    /// read, because only that pair is stitched. The legacy stopped taking new days at the #3653 freeze, so the answer is cached per
-    /// store with the identity the floors use (materialization hypertable and database) and the view's materialization ceiling:
-    /// it is measured again only when either changes, so a steady probe pays nothing. A view whose measure fails is left out
-    /// (an unknown end, which the boundary reads as "the legacy holds the first day") and tried again after
-    /// <see cref="RollupFloorRetryDelay"/> of one failure. A caller that reads the floors of <paramref name="inlineViews"/> only
-    /// does not measure a view outside it, and a failed chunk-catalog read (<paramref name="chunksNow"/> null) measures nothing and
-    /// serves what is cached.
+    /// <c>max(bucket)</c> per view, for <see cref="RollupCoverage.DailyStitchBoundary"/>, which must not hand a day to a legacy
+    /// that ends before it. #10226: each frozen interval daily of <see cref="IoSupersededDailyRollups"/> is read the same way.
+    /// Only a legacy with a floor beside an existing successor daily is read, because only that pair is stitched. The legacy
+    /// stopped taking new days at the #3653 freeze, so the answer is cached per store with the floors' identity and the view's
+    /// materialization ceiling, and measured again only when either changes. A view whose measure fails is left out (an
+    /// unknown end, which the boundary reads as "the legacy holds the first day") and retried after
+    /// <see cref="RollupFloorRetryDelay"/>. A caller reading <paramref name="inlineViews"/> only does not measure a view
+    /// outside it, and a failed chunk-catalog read (<paramref name="chunksNow"/> null) measures nothing and serves the cache.
     /// </summary>
     private static async Task<Dictionary<string, DateTime>> ReadLegacyDailyLastBucketsAsync(
         NpgsqlDataSource dataSource,
@@ -12713,16 +12007,16 @@ LEFT JOIN LATERAL (
     /// <summary>
     /// #10098: measures <paramref name="jobs"/> at most <see cref="RollupColdMeasureParallelism"/> at a time and returns every
     /// outcome in the jobs' order. No clock stops a measure (#5818): only <paramref name="cancellationToken"/> does, and it
-    /// propagates once every started measure has ended. A view's failure is recorded (<see cref="RecordRollupFloorFailure"/>) as it
-    /// happens and returned, and does not stop the others. <paramref name="hook"/> is awaited with each view's name just before its
-    /// measure, inside the bound.
+    /// propagates once every started measure has ended. A failure is recorded (<see cref="RecordRollupFloorFailure"/>) and
+    /// returned without stopping the others. <paramref name="hook"/> is awaited with each view's name just before its measure,
+    /// inside the bound.
     ///
-    /// <para>#11579: a view is measured once at a time per store. A probe that asks for a view another probe is measuring inline
-    /// against the same identity (<see cref="RollupFloorCache.InlineMeasuring"/>) awaits that measure's outcome and holds no slot of the
-    /// bound while it waits, and a view whose entry another probe wrote after this probe read its snapshot is not measured again. The
-    /// Viewer's start-up warm-up and its first routed read, or the service's warm-up and its first MCP read, reach the same cold views
-    /// together, and measured apart they contend on the pool and the statement timeout until a floor measure fails. A measure whose own
-    /// caller cancelled it hands its joiners no answer, and each joiner whose caller is still live measures the view itself.</para>
+    /// <para>#11579: a view is measured once at a time per store. A probe asking for a view another probe is measuring against
+    /// the same identity (<see cref="RollupFloorCache.InlineMeasuring"/>) awaits that outcome and holds no slot while it waits,
+    /// and a view whose entry another probe wrote after this probe's snapshot is not measured again. Two callers reaching the
+    /// same cold views together (a warm-up and a first routed read) otherwise contend on the pool and the statement timeout
+    /// until a measure fails. A measure its own caller cancelled hands its joiners no answer, and each live joiner measures the
+    /// view itself.</para>
     /// </summary>
     private static async Task<ColdFloorMeasure[]> MeasureColdRollupFloorsAsync(
         NpgsqlDataSource dataSource,
@@ -12859,13 +12153,12 @@ LEFT JOIN LATERAL (
             && job.Now < failure.RetryAt;
 
     /// <summary>
-    /// #11483 pure: how long a view whose floor measure failed <paramref name="failures"/> times in a row, the last
-    /// one <paramref name="timedOut"/> or not, waits before the next try. A failure of any other kind waits
-    /// <see cref="RollupFloorRetryDelay"/>. A statement timeout is usually contention (a duplicate cold measure from the
-    /// Viewer's warm-up, a refresh job, a busy store) and not a view that cannot be measured, so the first one is retried
-    /// by the very next probe, and a run of them backs off one step behind the other failures: a view that always times
-    /// out is still tried 1, 2, 4 ... and then 60 minutes apart, one try more than before. Until that retry the view is
-    /// held, its floor is pending and a High Impact read answers raw (<see cref="RollupFloorRetryNotDue"/>).
+    /// #11483 pure: how long a view whose floor measure failed <paramref name="failures"/> times in a row, the last one
+    /// <paramref name="timedOut"/> or not, waits before the next try. Any other failure waits
+    /// <see cref="RollupFloorRetryDelay"/>. A statement timeout is usually contention (a duplicate cold measure, a refresh
+    /// job, a busy store), so the first is retried by the very next probe and a run of them backs off one step behind the
+    /// others. Until that retry the view is held, its floor is pending and a High Impact read answers raw
+    /// (<see cref="RollupFloorRetryNotDue"/>).
     /// </summary>
     internal static TimeSpan RollupFloorRetryDelayFor(int failures, bool timedOut)
         => !timedOut ? RollupFloorRetryDelay(failures)
@@ -12873,10 +12166,9 @@ LEFT JOIN LATERAL (
             : RollupFloorRetryDelay(failures - 1);
 
     /// <summary>
-    /// #5808: notes a failed floor measure of <paramref name="job"/>'s view and when to try it again
-    /// (<see cref="RollupFloorRetryDelayFor"/>). The first failure logs at Debug; the second in a row logs once at Warning,
-    /// and later ones at Debug again. A stopped drain or a disposed data source is not the view's failure and is not
-    /// counted.
+    /// #5808: notes a failed floor measure of <paramref name="job"/>'s view and when to try again
+    /// (<see cref="RollupFloorRetryDelayFor"/>). The first failure logs at Debug, the second in a row once at Warning, later
+    /// ones at Debug. A stopped drain or a disposed data source is not the view's failure and is not counted.
     /// </summary>
     private static void RecordRollupFloorFailure(RollupFloorCache cache, RollupFloorJob job, Exception ex, ILogger? logger)
     {
@@ -12916,12 +12208,11 @@ LEFT JOIN LATERAL (
     }
 
     /// <summary>
-    /// #11579: the ceiling cached beside <paramref name="view"/>'s floor, read after the floor was found. The read is the cached fallback
-    /// of <see cref="ComposeRollupCeilings"/> and nothing more: every probe reads each view's fresh ceiling afterwards. A read that
-    /// throws (a client command timeout, or any other failure <see cref="RollupMaterializationWatermark.GetAsync"/> does not absorb) costs
-    /// only that cached ceiling, which stays null, and not the floor just found or the probe that found it. A caller's own cancellation
-    /// and a disposed data source still propagate. The cache's <see cref="RollupFloorCache.CeilingReadHook"/> is a test seam awaited first
-    /// with the view's name.
+    /// #11579: the ceiling cached beside <paramref name="view"/>'s floor, read after the floor was found. It is only the cached
+    /// fallback of <see cref="ComposeRollupCeilings"/>, since every probe reads each view's fresh ceiling. A read that throws
+    /// (a client command timeout, or a failure <see cref="RollupMaterializationWatermark.GetAsync"/> does not absorb) costs
+    /// only that cached ceiling, which stays null, not the floor just found. A caller's cancellation and a disposed data
+    /// source still propagate. <see cref="RollupFloorCache.CeilingReadHook"/> is a test seam awaited first with the view's name.
     /// </summary>
     private static async Task<DateTime?> ReadCeilingCachedWithFloorAsync(
         NpgsqlDataSource dataSource, RollupFloorCache cache, string view, TimeSpan bucketWidth, CancellationToken cancellationToken)
@@ -12959,7 +12250,7 @@ LEFT JOIN LATERAL (
     /// <summary>
     /// #7240: the ceilings a probe reports. A view's ceiling is the watermark this probe read for it
     /// (<paramref name="fresh"/>). A view that read did not return (<paramref name="fresh"/> is null when the whole statement
-    /// failed) keeps the ceiling cached with its floor, if it has one.
+    /// failed) keeps the ceiling cached with its floor, if any.
     /// </summary>
     internal static Dictionary<string, DateTime> ComposeRollupCeilings(
         IReadOnlyDictionary<string, RollupFloorCacheEntry> held, IReadOnlyDictionary<string, DateTime>? fresh)
@@ -12981,11 +12272,11 @@ LEFT JOIN LATERAL (
     }
 
     /// <summary>
-    /// #7240: the fallback for a store where the one-statement watermark read (<see cref="RollupMaterializationWatermark.GetManyAsync"/>)
+    /// #7240: the fallback when the one-statement watermark read (<see cref="RollupMaterializationWatermark.GetManyAsync"/>)
     /// fails with a <see cref="PostgresException"/>: each view's ceiling from <see cref="RollupMaterializationWatermark.GetAsync"/>,
-    /// which answers <c>max(bucket)</c> plus the bucket width when <c>cagg_watermark</c> does not resolve. That is an expected store
-    /// shape and the answer is fresh, so it logs at Debug. A view that read does not answer keeps the ceiling cached with its floor,
-    /// and when none answers the original failure is logged at Warning as it was before.
+    /// which answers <c>max(bucket)</c> plus the bucket width when <c>cagg_watermark</c> does not resolve. That is an expected
+    /// store shape and the answer is fresh, so it logs at Debug. A view that read does not answer keeps the ceiling cached
+    /// with its floor, and when none answers the original failure is logged at Warning.
     /// </summary>
     private static async Task<Dictionary<string, DateTime>?> ReadRollupCeilingsPerViewAsync(
         NpgsqlDataSource dataSource, RollupFloorCache cache, IEnumerable<string> views, DateTime now,
@@ -13041,9 +12332,8 @@ LEFT JOIN LATERAL (
     }
 
     /// <summary>
-    /// #7240: logs a failed per-probe watermark read, at Warning on the first failure and again each hour
-    /// (<see cref="RollupFloorMaxReuse"/>) it persists, at Debug in between. A successful read resets it. Each view then reports
-    /// the ceiling cached with its floor.
+    /// #7240: logs a failed per-probe watermark read at Warning on the first failure and again each hour
+    /// (<see cref="RollupFloorMaxReuse"/>) it persists, at Debug in between. A successful read resets it.
     /// </summary>
     private static void LogRollupCeilingReadFailure(RollupFloorCache cache, DateTime now, Exception ex)
     {
@@ -13126,9 +12416,9 @@ LEFT JOIN LATERAL (
     }
 
     /// <summary>
-    /// #5808 pure: why a present view's cached floor cannot be served, or null when it can. Null means the view has an
-    /// entry measured against the identity the catalog reports now (oldest chunk, materialization hypertable, database;
-    /// a view the catalog does not list is matched against an entry measured while it was not listed either).
+    /// #5808 pure: why a present view's cached floor cannot be served, or null when it can. Null means an entry measured
+    /// against the identity the catalog reports (oldest chunk, materialization hypertable, database). A view the catalog does
+    /// not list matches an entry measured while it was not listed either.
     /// </summary>
     internal static string? RollupFloorColdReason(bool hasEntry, RollupFloorCacheEntry entry, RollupChunkIdentity identity, bool catalogMiss)
     {
@@ -13187,25 +12477,23 @@ LEFT JOIN LATERAL (
     internal const string RawFloorMarker = "/* coverage-floor:raw */";
 
     /// <summary>
-    /// #5808: does <paramref name="view"/> hold a bucket exactly at <c>$1</c>, its oldest chunk's range start? Chunk
-    /// exclusion keeps the read to that one chunk, and on a compressed chunk the batch metadata skips every batch that
-    /// cannot hold the bucket and the read stops at the first row, so this is not the sort <c>min(bucket)</c> needs.
+    /// #5808: does <paramref name="view"/> hold a bucket exactly at <c>$1</c>, its oldest chunk's range start? Chunk exclusion
+    /// keeps the read to that chunk, batch metadata skips batches that cannot hold the bucket, and the read stops at the first
+    /// row, so this is not the sort <c>min(bucket)</c> needs.
     /// </summary>
     internal static string RollupCatalogFloorCheckSql(string view)
         => $"SELECT EXISTS (SELECT 1 FROM collect.{view} WHERE bucket = $1) {CatalogFloorMarker}";
 
     /// <summary>
-    /// #5808: the cold floor of ONE view, with <see cref="ColdFloorMarker"/>: how far back the rollup has actually
-    /// MATERIALIZED (#1759). A continuous aggregate created <c>WITH NO DATA</c> over existing history serves only what
-    /// was materialized, so its floor, not the age ladder, decides whether it can answer a window.
+    /// #5808: the cold floor of ONE view, with <see cref="ColdFloorMarker"/>: how far back the rollup has MATERIALIZED
+    /// (#1759). An aggregate created <c>WITH NO DATA</c> over existing history serves only what was materialized, so its
+    /// floor, not the age ladder, decides whether it can answer a window.
     ///
-    /// <para><c>min(bucket)</c> is deliberately the SAME value <see cref="RetentionArmSafetySql"/> gates arming on
-    /// (the gate reads it from compressed batch metadata through <see cref="OldestRowSql"/>, #10567, and falls back to
-    /// this plain <c>min</c>). Routing and arming must agree about what a rollup covers, or the router would serve a window the arming
-    /// gate considers uncovered (or the reverse). A view is named only when <see cref="RollupAvailability"/> proved it
-    /// present: a relation is resolved at PARSE time, so no in-statement <c>to_regclass</c> test could keep this off a
-    /// view that does not exist. Only the background drain, and a probe measuring a view with no floor to serve, run
-    /// it.</para>
+    /// <para><c>min(bucket)</c> is the SAME value <see cref="RetentionArmSafetySql"/> gates arming on (which reads compressed
+    /// batch metadata through <see cref="OldestRowSql"/>, #10567, and falls back to this plain <c>min</c>), so routing and
+    /// arming agree about what a rollup covers. A view is named only when <see cref="RollupAvailability"/> proved it present,
+    /// since a relation is resolved at PARSE time and no in-statement <c>to_regclass</c> test could keep this off a missing
+    /// view. Only the drain, and a probe measuring a view with no floor to serve, run it.</para>
     /// </summary>
     internal static string RollupColdFloorSql(string view)
         => $"SELECT (SELECT {ColdFloorMarker} min(bucket) FROM collect.{view})";
@@ -13218,11 +12506,10 @@ LEFT JOIN LATERAL (
     internal const string RawFloorCheckMarker = "/* coverage-floor:raw-check */";
 
     /// <summary>
-    /// #5818: is each cached raw floor still exact? One boolean per table, in order. A table whose cached floor is a
-    /// time (bound as the next <c>$n</c>, in order) holds when a row sits exactly there and none is earlier; a table
-    /// cached as empty (<paramref name="hasFloor"/> false) holds while it has no row. Each probe stops at the first row,
-    /// and chunk exclusion plus the compressed batches' min/max metadata keep it to the oldest chunk, so it never sorts
-    /// the way <c>min(collection_time)</c> can on a compressed chunk.
+    /// #5818: is each cached raw floor still exact? One boolean per table, in order. A table whose cached floor is a time
+    /// (bound as the next <c>$n</c>) holds when a row sits exactly there and none is earlier. A table cached as empty
+    /// (<paramref name="hasFloor"/> false) holds while it has no row. Each probe stops at the first row, and chunk exclusion
+    /// plus batch min/max metadata keep it to the oldest chunk, so it never sorts like <c>min(collection_time)</c>.
     /// </summary>
     internal static string RawFloorCheckSql(IReadOnlyList<string> tables, IReadOnlyList<bool> hasFloor)
     {
@@ -13252,8 +12539,8 @@ LEFT JOIN LATERAL (
 
     /// <summary>
     /// #5808 pure: whether a probe reads <paramref name="table"/>'s raw floor inline: no entry, an entry from another
-    /// database, or (when the catalog was read, <paramref name="rawChunksNow"/> not null) a table whose oldest chunk is
-    /// not the one its floor was read with, or that has no chunk at all. A failed catalog read leaves only the first two.
+    /// database, or (when the catalog was read, <paramref name="rawChunksNow"/> not null) a table whose oldest chunk differs
+    /// from the one its floor was read with, or that has no chunk. A failed catalog read leaves only the first two.
     /// </summary>
     internal static bool RawFloorNeedsRead(
         bool hasEntry, RawFloorCacheEntry entry, long databaseOid, IReadOnlyDictionary<string, string?>? rawChunksNow, string table)
@@ -13338,8 +12625,8 @@ LEFT JOIN LATERAL (
 
     /// <summary>
     /// #5808: names the service log as where a store's background floor measures report (<see cref="RollupCoverageWarmup"/>
-    /// passes the worker's logger). The floor cache is one per store for the process, so one registration covers every
-    /// data source on the store. A null logger leaves the current one in place.
+    /// passes the worker's logger). The cache is one per store, so one registration covers every data source. A null logger
+    /// leaves the current one in place.
     /// </summary>
     public static void UseRollupFloorLogger(NpgsqlDataSource dataSource, ILogger? logger)
     {
@@ -13424,8 +12711,8 @@ LEFT JOIN LATERAL (
 
     /// <summary>
     /// #5808: queues <paramref name="jobs"/> (a newer job for a view replaces a queued one) and the raw refresh, and starts
-    /// the store's ONE background drain unless it is already running. Every data source on the store shares it, so
-    /// callers that arrive together, from any surface, queue one measure per view between them.
+    /// the store's ONE background drain unless it is running. Every data source on the store shares it, so callers arriving
+    /// together queue one measure per view.
     /// </summary>
     private static void EnqueueRollupFloorWork(
         NpgsqlDataSource dataSource, RollupFloorCache cache, IEnumerable<RollupFloorJob> jobs, DateTime? rawAt, long databaseOid)
@@ -13473,12 +12760,11 @@ LEFT JOIN LATERAL (
     }
 
     /// <summary>
-    /// #5808: the store's background drain. Takes one job at a time until the queue is empty: the raw refresh, or one
-    /// view, which keeps its floor when a bucket still sits at its oldest chunk's range start and is otherwise measured
-    /// with <see cref="RollupColdFloorSql"/>. Each cold measure writes one log line naming the view and why it was cold.
-    /// Runs on no caller's token, and a failed measure leaves the entry as it was: the view is retried after
-    /// <see cref="RollupFloorRetryDelayFor"/> by the next probe that finds it cold or aged, and a repeated failure is logged
-    /// once at Warning (<see cref="RecordRollupFloorFailure"/>).
+    /// #5808: the store's background drain. Takes one job at a time until the queue is empty: the raw refresh, or one view,
+    /// which keeps its floor when a bucket sits at its oldest chunk's range start and is otherwise measured with
+    /// <see cref="RollupColdFloorSql"/>. Each cold measure logs one line naming the view and why it was cold. Runs on no
+    /// caller's token. A failed measure leaves the entry as it was, and the next probe that finds the view cold or aged retries
+    /// after <see cref="RollupFloorRetryDelayFor"/>. A repeated failure logs once at Warning (<see cref="RecordRollupFloorFailure"/>).
     /// </summary>
     private static async Task DrainRollupFloorWorkAsync(NpgsqlDataSource dataSource, RollupFloorCache cache, long databaseOid)
     {
@@ -13668,27 +12954,25 @@ LEFT JOIN LATERAL (
     }
 
     /// <summary>
-    /// Converts every collector table to a hypertable (<see cref="ConvertedTables"/> scope;
-    /// <see cref="CreateHypertableSql"/> per table). Failure-isolated per table: one failed
-    /// conversion warns and the sweep continues — that table stays a plain PG table, keeps
-    /// working (COPY and DELETE-based retention are hypertable-agnostic), and is retried on the
-    /// next service start. Returns the number of tables that converted (or no-op'd) cleanly.
+    /// Converts every collector table to a hypertable (<see cref="ConvertedTables"/> scope, <see cref="CreateHypertableSql"/>
+    /// per table). Failure-isolated per table: a failed conversion warns and the sweep continues, and the table stays a plain
+    /// PG table (COPY and DELETE-based retention are hypertable-agnostic) and is retried on the next start. Returns the number
+    /// of tables that converted or no-op'd cleanly.
     /// </summary>
     public static Task<int> ConvertToHypertablesAsync(NpgsqlConnection connection, ILogger? logger, CancellationToken cancellationToken = default) =>
         ConvertToHypertablesAsync(connection, logger, AttentionConversionMaxHeapBytes, cancellationToken);
 
     /// <summary>
-    /// The largest heap <c>collect.attention_events</c> may have for the conversion to copy it (#8967). <c>create_hypertable</c> with
-    /// <c>migrate_data</c> holds an exclusive lock for the whole copy, so a table over this is left alone until the swap has given it
-    /// back empty. Internal so a test can lower it.
+    /// The largest heap <c>collect.attention_events</c> may have for the conversion to copy it (#8967). <c>create_hypertable</c>
+    /// with <c>migrate_data</c> holds an exclusive lock for the whole copy. Internal so a test can lower it.
     /// </summary>
     internal const long AttentionConversionMaxHeapBytes = 64L * 1024 * 1024;
 
     /// <summary>
     /// The conversion walk with the attention heap limit given. <c>attention_events</c> is converted when its own heap is under
-    /// <paramref name="attentionMaxHeapBytes"/>, and that is read from the table, not from what the swap did: a hypertable's parent has
-    /// no heap, a freshly swapped table is empty, and a populated plain table the swap could not move (a busy lock) is big. The hourly
-    /// pass runs this too, so a table the swap left behind is skipped each pass until the swap succeeds.
+    /// <paramref name="attentionMaxHeapBytes"/>, read from the table and not from what the swap did: a hypertable's parent has
+    /// no heap, a swapped table is empty, and a populated plain table the swap could not move (a busy lock) is big. The hourly
+    /// pass skips that table until the swap succeeds.
     /// </summary>
     internal static async Task<int> ConvertToHypertablesAsync(
         NpgsqlConnection connection, ILogger? logger, long attentionMaxHeapBytes, CancellationToken cancellationToken = default)
@@ -13751,18 +13035,18 @@ LEFT JOIN LATERAL (
     }
 
     /// <summary>
-    /// The statement V293 (#9277) and the runtime swap both run: <c>idx_attention_events_count_time</c>, the partial index the Client Timeouts counter
-    /// rows are read through. A catalog read when the index exists. Shared so the table the runtime swap puts in place gets the same index V293 gave the
-    /// table it replaced (<see cref="PgMigrations.AttentionSwapSql"/> builds only the time index, and its text is V277's).
+    /// The statement V293 (#9277) and the runtime swap both run: <c>idx_attention_events_count_time</c>, the partial index the
+    /// Client Timeouts counter rows are read through. Shared so the swapped-in table gets the same index V293 gave the one it
+    /// replaced (<see cref="PgMigrations.AttentionSwapSql"/> builds only the time index).
     /// </summary>
     internal const string CreateAttentionCountIndexSql =
         "CREATE INDEX IF NOT EXISTS " + PgMigrations.AttentionCountIndexName
         + " ON collect.attention_events (server_id, collection_time) INCLUDE (attention_count) WHERE event_kind = 'count';";
 
     /// <summary>
-    /// Run by the runtime swap just before <see cref="CreateAttentionCountIndexSql"/>: the swap renames the table it moves and the time index with it,
-    /// but not the counter-row index, and index names are unique in a schema, so the old table's index would make the build a no-op by name and leave
-    /// the new table without one. A no-op when the old table has no such index (a store that never ran V293).
+    /// Run by the runtime swap just before <see cref="CreateAttentionCountIndexSql"/>: the swap renames the time index with
+    /// the table but not the counter-row index, and index names are unique in a schema, so the old table's index would make
+    /// the build a no-op by name. A no-op when the old table has no such index (a store that never ran V293).
     /// </summary>
     internal const string RenameLegacyAttentionCountIndexSql =
         "ALTER INDEX IF EXISTS collect." + PgMigrations.AttentionCountIndexName + " RENAME TO " + PgMigrations.AttentionCountIndexName + "_legacy;";
@@ -13771,11 +13055,11 @@ LEFT JOIN LATERAL (
     internal const string AttentionSwapLockTimeout = "5s";
 
     /// <summary>
-    /// Runs <see cref="PgMigrations.AttentionSwapSql"/> in its own transaction (#8967): on a store that has TimescaleDB and a populated plain
-    /// <c>collect.attention_events</c>, rename it to <c>_legacy</c> and put an empty table in its place for the conversion to make a hypertable.
-    /// Does nothing for an empty, fresh, plain-PostgreSQL, already converted or already swapped table. Failure-isolated: a busy lock or any
-    /// other fault warns, rolls back and leaves the table as it was. Whether the conversion that follows may copy the table is decided
-    /// from the table's size, not from this method.
+    /// Runs <see cref="PgMigrations.AttentionSwapSql"/> in its own transaction (#8967): on a store with TimescaleDB and a
+    /// populated plain <c>collect.attention_events</c>, renames it to <c>_legacy</c> and puts an empty table in its place for
+    /// the conversion. A no-op for an empty, fresh, plain-PostgreSQL, converted or swapped table. Failure-isolated: a busy lock
+    /// or other fault warns, rolls back and leaves the table as it was. Whether the conversion may then copy the table is
+    /// decided from its size, not here.
     /// </summary>
     internal static async Task SwapAttentionEventsAsync(NpgsqlConnection connection, ILogger? logger, CancellationToken cancellationToken)
     {
@@ -13821,9 +13105,9 @@ LEFT JOIN LATERAL (
     internal const string HourlyDdlLockTimeout = "3s";
 
     /// <summary>
-    /// Consecutive busy results per object across hourly passes; process lifetime. Tests reset it, and a reset clears EVERY
-    /// key, so a test that counts passes hands <see cref="TryRunBoundedDdlAsync(NpgsqlConnection, IReadOnlyList{string}, ILogger, string, CancellationToken, BoundedDdlBusyStreaks)"/>
-    /// its own registry instead of sharing this one (#5672).
+    /// Consecutive busy results per object across hourly passes, for the process lifetime. A reset clears EVERY key, so a test
+    /// that counts passes gives <see cref="TryRunBoundedDdlAsync(NpgsqlConnection, IReadOnlyList{string}, ILogger, string, CancellationToken, BoundedDdlBusyStreaks)"/>
+    /// its own registry (#5672).
     /// </summary>
     internal static readonly BoundedDdlBusyStreaks BusyStreaks = new();
 
@@ -13850,16 +13134,14 @@ LEFT JOIN LATERAL (
     }
 
     /// <summary>
-    /// Runs DDL that takes an AccessExclusiveLock (the compression-settings ALTER on a hypertable or a continuous
-    /// aggregate) without letting it queue indefinitely. The statements run in ONE explicit transaction behind
-    /// <c>SET LOCAL lock_timeout</c> (<see cref="HourlyDdlLockTimeout"/>, or the internal <c>lockTimeoutOverride</c> a test passes), because <c>SET LOCAL</c> outside a
-    /// transaction is a no-op and a waiting AccessExclusiveLock request holds up every collector write to the
-    /// table behind it. A busy lock (<c>55P03</c>) costs one Information line and the next hourly pass tries again;
-    /// the same <paramref name="what"/> busy <see cref="BoundedDdlBusyStreaks.EscalateAfter"/> passes in a row also
-    /// costs ONE Warning (a store that never converges must not stay at Information), and the Information line
-    /// that follows its eventual success says how long it was busy. Any other failure rolls back and costs one
-    /// Warning and clears the streak. Neither throws, so the caller keeps its per-table
-    /// isolation; cancellation still propagates.
+    /// Runs DDL that takes an AccessExclusiveLock (the compression-settings ALTER on a hypertable or aggregate) without
+    /// queueing indefinitely. The statements run in ONE transaction behind <c>SET LOCAL lock_timeout</c>
+    /// (<see cref="HourlyDdlLockTimeout"/>, or the internal <c>lockTimeoutOverride</c> a test passes), because <c>SET LOCAL</c>
+    /// outside a transaction is a no-op and a waiting AccessExclusiveLock request holds up every collector write behind it.
+    /// A busy lock (<c>55P03</c>) costs one Information line and the next hourly pass retries. The same <paramref name="what"/>
+    /// busy <see cref="BoundedDdlBusyStreaks.EscalateAfter"/> passes in a row costs ONE Warning, and the Information line after
+    /// its eventual success says how long it was busy. Any other failure rolls back, costs one Warning and clears the streak.
+    /// Neither throws, so the caller keeps its per-table isolation. Cancellation propagates.
     /// </summary>
     internal static Task<BoundedDdlOutcome> TryRunBoundedDdlAsync(
         NpgsqlConnection connection, IReadOnlyList<string> statements, ILogger? logger, string what, CancellationToken cancellationToken,
@@ -13878,15 +13160,13 @@ LEFT JOIN LATERAL (
 
     /// <summary>
     /// <see cref="TryRunBoundedDdlAsync(NpgsqlConnection, IReadOnlyList{string}, ILogger, string, CancellationToken, BoundedDdlBusyStreaks)"/>
-    /// for a body that needs a statement's result (#5574: the chunk re-group counts its rows between the decompress and
-    /// the compress). <paramref name="body"/> runs in the same transaction, behind the same <c>SET LOCAL
-    /// lock_timeout</c>, and the same outcomes and log lines apply. The list overload is this one with a loop for a body.
+    /// for a body that needs a statement's result (#5574: the chunk re-group counts its rows between the decompress and the
+    /// compress). <paramref name="body"/> runs in the same transaction behind the same <c>SET LOCAL lock_timeout</c>. The list
+    /// overload is this one with a loop for a body.
     /// </summary>
     /// <param name="streaks">
-    /// #5672: the test seam for the busy streak. Production passes null and shares <see cref="BusyStreaks"/>; a test that
-    /// counts passes passes its own registry, because other classes' <c>BusyStreaks.Reset()</c> clears every key, not just
-    /// theirs, and a reset between two of the test's passes restarts its count (no Warning) or drops its streak before the
-    /// Applied pass (no "busy passes" line).
+    /// #5672: the test seam for the busy streak. Production passes null and shares <see cref="BusyStreaks"/>. A test that counts
+    /// passes gives its own registry, because another class's <c>BusyStreaks.Reset()</c> clears every key.
     /// </param>
     internal static async Task<BoundedDdlOutcome> TryRunBoundedDdlAsync(
         NpgsqlConnection connection, Func<NpgsqlTransaction, Task> body, ILogger? logger, string what, CancellationToken cancellationToken,
@@ -13958,9 +13238,9 @@ LEFT JOIN LATERAL (
     }
 
     /// <summary>
-    /// Whether <paramref name="ex"/> is a statement that ran into its client <c>CommandTimeout</c> (and not the caller's
-    /// cancellation): Npgsql reports it as a <see cref="TimeoutException"/> (itself or inside an <see cref="NpgsqlException"/>),
-    /// or as the server's query-cancelled error (57014) its cancel request caused.
+    /// Whether <paramref name="ex"/> is a statement that hit its client <c>CommandTimeout</c> (not the caller's cancellation):
+    /// Npgsql reports it as a <see cref="TimeoutException"/> (itself or inside an <see cref="NpgsqlException"/>), or as the
+    /// server's query-cancelled error (57014) its cancel request caused.
     /// </summary>
     internal static bool IsStatementTimeout(Exception ex, CancellationToken cancellationToken) =>
         !cancellationToken.IsCancellationRequested
@@ -13969,23 +13249,19 @@ LEFT JOIN LATERAL (
             || (ex is PostgresException { SqlState: PostgresErrorCodes.QueryCanceled }));
 
     /// <summary>
-    /// Enables compression and adds the <see cref="CompressAfterDays"/>-day background policy on
-    /// every collector table (both statements per table, failure-isolated per table — a table
-    /// that failed hypertable conversion warns here too and stays uncompressed). Compressed
-    /// chunks remain fully queryable: this is Darling's archival tier (see
-    /// <see cref="CompressAfterDays"/>). Returns the number of tables with a policy in place.
+    /// Enables compression and adds the <see cref="CompressAfterDays"/>-day background policy on every collector table,
+    /// failure-isolated per table (a table that failed hypertable conversion warns and stays uncompressed). Compressed chunks
+    /// stay queryable: this is Darling's archival tier. Returns the number of tables with a policy in place.
     ///
-    /// <para>The enable ALTER runs through <see cref="TryRunBoundedDdlAsync"/>: it takes an AccessExclusiveLock,
-    /// so behind a long reader it gives up after <see cref="HourlyDdlLockTimeout"/> instead of queueing every
-    /// collector write to the table. A table whose ALTER was busy or failed is not counted and gets no policy
-    /// call this pass; the next hourly pass retries. The policy call stays outside that transaction: it takes no
-    /// exclusive lock on the hypertable.</para>
+    /// <para>The enable ALTER runs through <see cref="TryRunBoundedDdlAsync"/>: it takes an AccessExclusiveLock, so behind a
+    /// long reader it gives up after <see cref="HourlyDdlLockTimeout"/> instead of queueing every collector write. A table
+    /// whose ALTER was busy or failed gets no policy call this pass and the next hourly pass retries. The policy call stays
+    /// outside that transaction because it takes no exclusive lock on the hypertable.</para>
     ///
-    /// <para><paramref name="hourly"/> is true on the hourly store-maintenance pass, which runs beside live
-    /// collection, and false on the start path, where no collection runs. When the settings read fails
-    /// (<see cref="ReadTablesNeedingCompressionEnableAsync"/> returns <c>null</c>) the start path issues every
-    /// enable ALTER, bounded, so a store that cannot answer one catalog query still converges; the hourly pass
-    /// skips the enable ALTERs with one Warning and the next hourly pass reads again.</para>
+    /// <para><paramref name="hourly"/> is true on the hourly maintenance pass, which runs beside live collection, and false on
+    /// the start path, where none runs. When the settings read fails (<see cref="ReadTablesNeedingCompressionEnableAsync"/>
+    /// returns <c>null</c>), the start path issues every enable ALTER, bounded, and the hourly pass skips them with one Warning
+    /// and reads again next pass.</para>
     /// </summary>
     public static Task<int> ApplyCompressionPolicyAsync(NpgsqlConnection connection, ILogger? logger, CancellationToken cancellationToken = default) =>
         ApplyCompressionPolicyAsync(connection, logger, hourly: false, cancellationToken);
@@ -14088,11 +13364,11 @@ LEFT JOIN LATERAL (
     public static readonly Version RestartRowSparseIndexMinVersion = new(2, 27);
 
     /// <summary>
-    /// #11955: the per-batch sparse entries <c>collect.query_stats</c> compresses with. <c>minmax(sample_interval_seconds)</c> lets a read of the
-    /// restart rows (the value 0, the least the column holds) skip a batch that has none instead of decompressing it. An explicit list replaces the
-    /// entries TimescaleDB derives from the table's indexes, so the bloom from <c>idx_query_stats_server_hash_time</c> is named again here.
-    /// <see cref="ConvergeRestartRowSparseIndexAsync"/> looks only for the minmax entry, so a later change to this list, or to
-    /// <see cref="ProcedureStatsSparseIndex"/>, needs its own step to reach a store that already has it.
+    /// #11955: the per-batch sparse entries <c>collect.query_stats</c> compresses with. <c>minmax(sample_interval_seconds)</c>
+    /// lets a read of the restart rows (value 0) skip a batch that has none. An explicit list replaces the entries
+    /// TimescaleDB derives from the table's indexes, so the bloom from <c>idx_query_stats_server_hash_time</c> is named again.
+    /// <see cref="ConvergeRestartRowSparseIndexAsync"/> looks only for the minmax entry, so a change to this list or to
+    /// <see cref="ProcedureStatsSparseIndex"/> needs its own step to reach a store that has it.
     /// </summary>
     public const string QueryStatsSparseIndex = "minmax(sample_interval_seconds), bloom(query_hash, collection_time)";
 
@@ -14115,10 +13391,9 @@ LEFT JOIN LATERAL (
     }
 
     /// <summary>
-    /// #11955: the statement that gives <paramref name="table"/> its sparse-entry list. The segmentby and orderby are stated as the enable
-    /// statement states them (the sparse list needs an orderby, and a table with none of its own compresses on the time descending, which is
-    /// what it is stated as), so neither changes. New settings apply to chunks compressed after the statement; a chunk already compressed
-    /// keeps the entries it has until retention drops it.
+    /// #11955: the statement that gives <paramref name="table"/> its sparse-entry list. Segmentby and orderby are stated as the
+    /// enable statement states them (the sparse list needs an orderby, and a table with none compresses on time descending),
+    /// so neither changes. Chunks already compressed keep their entries until retention drops them.
     /// </summary>
     public static string RestartRowSparseIndexSql(string table)
     {
@@ -14129,10 +13404,9 @@ LEFT JOIN LATERAL (
     }
 
     /// <summary>
-    /// #11955: the <c>collect</c> hypertables of <see cref="RestartRowSparseIndexFor"/> whose settings already carry the restart-row entry.
-    /// TimescaleDB keeps a hypertable's explicit entries in <c>_timescaledb_catalog.compression_settings.index</c> (a chunk has a row of its
-    /// own, with the entries it was compressed with), which only releases from <see cref="RestartRowSparseIndexMinVersion"/> have, so the
-    /// caller reads the version first.
+    /// #11955: the <c>collect</c> hypertables of <see cref="RestartRowSparseIndexFor"/> whose settings carry the restart-row
+    /// entry. TimescaleDB keeps explicit entries in <c>_timescaledb_catalog.compression_settings.index</c>, which only releases
+    /// from <see cref="RestartRowSparseIndexMinVersion"/> have, so the caller reads the version first.
     /// </summary>
     public const string RestartRowSparseIndexStateSql = @"
 SELECT h.hypertable_name,
@@ -14149,11 +13423,11 @@ AND   h.compression_enabled
 AND   h.hypertable_name = ANY($1)";
 
     /// <summary>
-    /// #11955: gives <c>query_stats</c> and <c>procedure_stats</c> the restart-row sparse entry (<see cref="QueryStatsSparseIndex"/>) on a
-    /// TimescaleDB that takes one (<see cref="RestartRowSparseIndexMinVersion"/>), once. A store on an older release, a plain PostgreSQL store
-    /// (no extension version, no compressed hypertables) and a table already carrying the entry are left alone, so the statement, which takes
-    /// an AccessExclusiveLock as every settings ALTER does, runs once per table and not on each hourly pass. A busy table is tried again on the
-    /// next pass. Chunks already compressed are not touched. Returns how many tables the statement was applied to.
+    /// #11955: gives <c>query_stats</c> and <c>procedure_stats</c> the restart-row sparse entry
+    /// (<see cref="QueryStatsSparseIndex"/>) on a TimescaleDB that takes one (<see cref="RestartRowSparseIndexMinVersion"/>),
+    /// once. An older release, a plain PostgreSQL store and a table with the entry are left alone, so the statement (an
+    /// AccessExclusiveLock like every settings ALTER) runs once per table. A busy table is retried next pass. Chunks already
+    /// compressed are not touched. Returns how many tables the statement was applied to.
     /// </summary>
     public static async Task<int> ConvergeRestartRowSparseIndexAsync(NpgsqlConnection connection, ILogger? logger, CancellationToken cancellationToken = default)
     {
@@ -14212,35 +13486,22 @@ AND   h.hypertable_name = ANY($1)";
     }
 
     /// <summary>
-    /// Which hypertables in <c>collect</c> already have compression enabled, and with which
-    /// <c>segmentby</c> — ONE read for the whole sweep, so the enable ALTER below can be skipped on the
-    /// tables that already carry it (#3817).
+    /// Which hypertables in <c>collect</c> already have compression enabled, and with which <c>segmentby</c>: ONE read for the
+    /// whole sweep, so the enable ALTER can be skipped on tables that carry it (#3817).
     ///
-    /// <para><b>Why this read exists, measured rather than reasoned.</b>
-    /// <c>ALTER TABLE ... SET (timescaledb.compress ...)</c> is idempotent in EFFECT but not in COST: it is
-    /// processed by TimescaleDB's utility hook and takes an <c>AccessExclusiveLock</c> on the hypertable for
-    /// the statement even when every setting already matches. Measured on TimescaleDB 2.28.1 / PostgreSQL
-    /// 17.10: with one session holding a plain <c>SELECT</c> (AccessShareLock) on the hypertable, the
-    /// re-issued no-op ALTER appears in <c>pg_locks</c> as <c>AccessExclusiveLock</c> with
-    /// <c>granted = false</c>, and an <c>INSERT</c> arriving behind it queues its <c>RowExclusiveLock</c>
-    /// behind the ALTER — a lock convoy in which one long reader plus one no-op DDL blocks every writer to
-    /// that table. That was harmless while these statements ran once per service start, before any collector
-    /// was writing; #3817 put them on the hourly store-maintenance tick at :30 past the minute, which is
-    /// inside the window the collectors are COPYing into these tables and the heaviest hourly refresh is
-    /// still open. So the ALTER has to become conditional, and this is the condition.</para>
+    /// <para><c>ALTER TABLE ... SET (timescaledb.compress ...)</c> is idempotent in effect but not in cost: it takes an
+    /// <c>AccessExclusiveLock</c> even when every setting matches (TimescaleDB 2.28.1). Behind a session holding a plain
+    /// <c>SELECT</c>, the no-op ALTER waits and an <c>INSERT</c> queues behind it, a convoy where one long reader plus one
+    /// no-op DDL blocks every writer. #3817 put these statements on the hourly tick, inside the window collectors are COPYing,
+    /// so the ALTER is conditional on this read.</para>
     ///
-    /// <para><b><c>timescaledb_information.compression_settings</c> rather than the 2.18+
-    /// <c>hypertable_compression_settings</c></b>, which reports the same facts more conveniently but is
-    /// younger than the 2.x floor this file targets; this view carries <c>hypertable_schema</c> +
-    /// <c>hypertable_name</c> + per-column <c>segmentby_column_index</c> and has been present throughout.
-    /// Joined LEFT from <c>hypertables</c> so a table with compression enabled and NO segmentby is
-    /// distinguishable from one that is not enabled at all — the first needs the ALTER (its settings differ
-    /// from what this product wants), the second needs it too, and only "enabled AND segmentby is exactly
-    /// ours" is skippable.</para>
+    /// <para>Uses <c>timescaledb_information.compression_settings</c> rather than the 2.18+
+    /// <c>hypertable_compression_settings</c>, which is younger than the 2.x floor this file targets. Joined LEFT from
+    /// <c>hypertables</c> so a table with compression enabled and NO segmentby differs from one not enabled. Both need the
+    /// ALTER, and only "enabled AND segmentby is exactly ours" is skippable.</para>
     ///
-    /// <para>Scoped to the <c>collect</c> schema for the reason <see cref="CompressionPolicyStateSql"/>
-    /// gives: a bring-your-own store may carry its own <c>wait_stats</c> hypertable elsewhere, and this
-    /// product has no business reading, let alone altering, that one.</para>
+    /// <para>Scoped to <c>collect</c> for the reason <see cref="CompressionPolicyStateSql"/> gives: a bring-your-own store may
+    /// carry its own <c>wait_stats</c> hypertable elsewhere.</para>
     /// </summary>
     public const string CompressionEnabledStateSql = $@"
 SELECT
@@ -14264,10 +13525,9 @@ FROM timescaledb_information.hypertables AS h
 WHERE h.hypertable_schema = 'collect'";
 
     /// <summary>
-    /// The select-list expression that reads a hypertable's orderby back from <c>timescaledb_information.compression_settings</c> (alias <c>cs</c>,
-    /// the rows with an <c>orderby_column_index</c>) in the spelling <see cref="CompressionOrderByFor"/> documents: <c>query_hash, collection_time DESC</c>
-    /// for query_stats's wanted order and <c>collection_time DESC</c> for the default. One text for the convergence read and the re-group gate, so they
-    /// cannot read the same setting two ways (#11404).
+    /// The select-list expression that reads a hypertable's orderby back from <c>timescaledb_information.compression_settings</c>
+    /// (alias <c>cs</c>, rows with an <c>orderby_column_index</c>) in the spelling <see cref="CompressionOrderByFor"/> documents.
+    /// One text for the convergence read and the re-group gate, so they cannot read the same setting two ways (#11404).
     /// </summary>
     private const string HypertableOrderBySpellingSql = @"string_agg(
                    cs.attname
@@ -14279,15 +13539,12 @@ WHERE h.hypertable_schema = 'collect'";
 
     /// <summary>
     /// Every <c>collect</c> hypertable that ALREADY has compression enabled with exactly the segmentby
-    /// <see cref="CompressionSegmentByFor"/> gives it — the CONVERGED set, whatever the name says: the enable
-    /// ALTER is issued for every table NOT in it, and for nothing else (#3817). A table absent from the read
-    /// (not a hypertable yet, or a catalog too old for the view) is therefore treated as NEEDING the ALTER: the
-    /// conservative direction, because the cost of a needless ALTER is one lock and the cost of a skipped one is
-    /// a table that never compresses.
+    /// <see cref="CompressionSegmentByFor"/> gives it, the CONVERGED set. The enable ALTER is issued for every table NOT in it
+    /// (#3817). A table absent from the read (not a hypertable yet, or a catalog too old for the view) needs the ALTER: a
+    /// needless ALTER costs one lock and a skipped one leaves a table that never compresses.
     ///
-    /// <para>Failure-isolated to the same conservative answer: if the read throws, this returns <c>null</c>
-    /// and the caller issues every ALTER exactly as it did before this guard existed. A store that cannot
-    /// answer one catalog query must not silently stop converging its compression settings.</para>
+    /// <para>If the read throws, this returns <c>null</c> and the caller issues every ALTER, so a store that cannot answer one
+    /// catalog query keeps converging its compression settings.</para>
     /// </summary>
     public static async Task<IReadOnlySet<string>?> ReadTablesNeedingCompressionEnableAsync(
         NpgsqlConnection connection, ILogger? logger, CancellationToken cancellationToken = default)
@@ -14333,43 +13590,30 @@ WHERE h.hypertable_schema = 'collect'";
     }
 
     /// <summary>
-    /// Every COMPRESSION-policy job's schedule, with the three things a converged policy is made of: the
-    /// cadence it wakes on, whether that cadence is a FIXED schedule, and which minute of the hour it starts
-    /// on.
+    /// Every COMPRESSION-policy job's schedule, with the three things a converged policy is made of: the cadence it wakes on,
+    /// whether that cadence is a FIXED schedule, and which minute of the hour it starts on.
     ///
-    /// <para><b>Unfiltered, with staleness decided in C# (#3035).</b> The #1778 form carried
-    /// <c>schedule_interval IS DISTINCT FROM INTERVAL '1 hour'</c> in the WHERE clause, and that cannot
-    /// express the phase test: the wanted minute is PER HYPERTABLE, so no single SQL literal stands for it and
-    /// a job stale only on its phase would be filtered out before the caller ever saw it. The cadence is
-    /// therefore emitted as SECONDS as well as text, which is what the typed-INTERVAL comparison used to
-    /// provide — <c>01:00:00</c> and <c>1 hour</c> cannot read as a difference and re-alter the same job on
-    /// every start — and the text form stays because the line an operator reads names the cadence the policy
+    /// <para>Unfiltered, with staleness decided in C# (#3035): the wanted minute is PER HYPERTABLE, so no single SQL literal
+    /// can express the phase test, and a job stale only on its phase would be filtered out before the caller saw it. The
+    /// cadence is emitted as SECONDS as well as text so <c>01:00:00</c> and <c>1 hour</c> cannot read as a difference and
+    /// re-alter the same job every start (#1778). The text stays because the operator's log line names the cadence the policy
     /// LEFT.</para>
     ///
     /// <para>Scoped to compression jobs the SAME tolerant way <see cref="ReadStuckPolicyJobsAsync"/> is
-    /// (<c>policy_compression</c> plus the 2.18+ <c>columnstore</c> rebrand). Retention, continuous-aggregate
-    /// refresh, reorder and every other job type are deliberately untouched: their cadences are separate
-    /// decisions, and the retention jobs in particular carry an armed/paused state (#1680) this must never
-    /// disturb.</para>
+    /// (<c>policy_compression</c> plus the 2.18+ <c>columnstore</c> rebrand). Retention, refresh and reorder jobs are
+    /// untouched, and retention jobs carry an armed/paused state (#1680) this must never disturb.</para>
     ///
-    /// <para><b>Two of these columns are younger than the rest of the read, which is why
-    /// <see cref="CompressionCadenceOnlyStateSql"/> exists.</b> <c>fixed_schedule</c> and
-    /// <c>initial_start</c> entered <c>timescaledb_information.jobs</c> later than <c>schedule_interval</c>
-    /// did, so on a store old enough to lack them this statement throws — and #1778's cadence converge, which
-    /// only ever needed the older columns, would be lost with it. The caller retries with the narrow read
-    /// instead of returning zero.</para>
+    /// <para><c>fixed_schedule</c> and <c>initial_start</c> entered <c>timescaledb_information.jobs</c> later than
+    /// <c>schedule_interval</c>, so on an older store this statement throws. The caller retries with
+    /// <see cref="CompressionCadenceOnlyStateSql"/> instead of returning zero.</para>
     ///
-    /// <para>The phase comes back as a minute-of-hour already converted to UTC. A bare
-    /// <c>EXTRACT(MINUTE FROM initial_start)</c> would read the SESSION time zone, which on any of the
-    /// half-hour and quarter-hour zones is a store-wide silent skew rather than a local oddity.</para>
+    /// <para>The phase is a minute-of-hour converted to UTC: a bare <c>EXTRACT(MINUTE FROM initial_start)</c> reads the SESSION
+    /// time zone, a store-wide silent skew on half-hour and quarter-hour zones.</para>
     ///
-    /// <para><b><c>hypertable_schema</c> is selected because a bare name is not an identity.</b>
-    /// <see cref="CompressionPhaseOrder"/> holds bare table names, so a bring-your-own store carrying its own
-    /// <c>wait_stats</c> hypertable in another schema would otherwise match one of ours and be given a minute
-    /// this code has no basis for choosing. The cadence converge stays deliberately unscoped — that is
-    /// #1778's reach and narrowing it would be a behaviour change — so the schema gates the PHASE only.
-    /// Appended rather than inserted, so every ordinal the reader already uses keeps its position: an ordinal
-    /// shift in a column list is a defect nothing but a live store can see.</para>
+    /// <para><c>hypertable_schema</c> is selected because a bare name is not an identity: <see cref="CompressionPhaseOrder"/>
+    /// holds bare table names, so a bring-your-own <c>wait_stats</c> in another schema would otherwise be given a minute. The
+    /// cadence converge stays unscoped (#1778), so the schema gates the PHASE only. Columns are appended so every ordinal the
+    /// reader uses keeps its position.</para>
     /// </summary>
     public const string CompressionPolicyStateSql = @"
 SELECT
@@ -14388,31 +13632,18 @@ FROM timescaledb_information.jobs AS j
 WHERE (j.proc_name LIKE '%compression%' OR j.proc_name LIKE '%columnstore%')";
 
     /// <summary>
-    /// The same read as <see cref="CompressionPolicyStateSql"/> minus the two columns the PHASE needs — the
-    /// fallback for a store whose <c>timescaledb_information.jobs</c> does not have them.
+    /// <see cref="CompressionPolicyStateSql"/> minus the two columns the PHASE needs, the fallback for a store whose
+    /// <c>timescaledb_information.jobs</c> lacks them.
     ///
-    /// <para><b>This exists because widening a read can turn a partial capability into a total outage, and
-    /// that direction is worse than the one it was widening for.</b> <c>schedule_interval</c> has been in that
-    /// view far longer than <c>fixed_schedule</c> and <c>initial_start</c> have. #1778's cadence converge only
-    /// ever needed the former, so a store old enough to lack the latter two used to be converged fine — and
-    /// once the phase columns were added to the one read this function makes, that store's probe would throw,
-    /// be caught, return 0, and lose the cadence converge it already had. A silent TOTAL regression in the
-    /// name of a feature it cannot use. Falling back keeps the old behaviour exactly: cadence converged, phase
-    /// skipped. Raised by review.</para>
+    /// <para>Widening a read can turn a partial capability into a total outage: a store without <c>fixed_schedule</c> and
+    /// <c>initial_start</c> would throw on the wide read, be caught, return 0, and lose the cadence converge (#1778) it
+    /// needs only <c>schedule_interval</c> for. Falling back keeps cadence converged and skips the phase.</para>
     ///
-    /// <para><b>The version range this is for is the one this file already states, not one assumed from the
-    /// bundled runtime.</b> Nothing in the product declares a TimescaleDB floor and nothing checks
-    /// <c>extversion</c>: <see cref="EnableCompressionSql"/> says the pre-2.18 compression vocabulary is
-    /// "preferred here for compatibility across 2.x", the forced-refresh path already handles a store where
-    /// <c>force</c> does not exist (2.18+), and the continuous-aggregate converge's own catch already names "a
-    /// TimescaleDB too old to expose <c>initial_start</c>" as a state that reaches it. Fixed-schedule
-    /// background jobs — and therefore these two columns — are a later 2.x addition than
-    /// <c>schedule_interval</c>, so inside a stated 2.x compatibility target they cannot be assumed present.
-    /// That is the whole argument for degrading rather than for a floor pin.</para>
+    /// <para>No TimescaleDB floor is declared or checked. <see cref="EnableCompressionSql"/> prefers the pre-2.18 vocabulary
+    /// "for compatibility across 2.x", and fixed-schedule jobs are a later 2.x addition than <c>schedule_interval</c>, so
+    /// inside that target the two columns cannot be assumed present.</para>
     ///
-    /// <para>The first four columns are byte-identical to the wide read's, in the same order, because the
-    /// caller reads both with one set of ordinals — the phase columns are what it stops reading, not a
-    /// different shape it starts reading.</para>
+    /// <para>The first four columns match the wide read's, in order, because the caller reads both with one set of ordinals.</para>
     /// </summary>
     public const string CompressionCadenceOnlyStateSql = @"
 SELECT
@@ -14424,43 +13655,30 @@ FROM timescaledb_information.jobs AS j
 WHERE (j.proc_name LIKE '%compression%' OR j.proc_name LIKE '%columnstore%')";
 
     /// <summary>
-    /// Retunes one existing compression policy to <see cref="CompressScheduleInterval"/>. The job id is BOUND
-    /// as <c>$1</c> and cast <c>::integer</c> — <c>alter_job</c> takes <c>job_id INTEGER</c> and PostgreSQL does
-    /// not down-cast bigint during function resolution, the #1586 trap that shipped once already. The interval
-    /// is a compile-time constant, never user input, so it interpolates like every other literal here.
+    /// Retunes one existing compression policy to <see cref="CompressScheduleInterval"/>. The job id is BOUND as <c>$1</c> and
+    /// cast <c>::integer</c>: <c>alter_job</c> takes <c>job_id INTEGER</c> and PostgreSQL does not down-cast bigint during
+    /// function resolution (#1586). The interval is a compile-time constant, so it interpolates.
     ///
-    /// <para>Only <c>schedule_interval</c> is passed; every other <c>alter_job</c> parameter defaults to NULL,
-    /// which TimescaleDB reads as "leave unchanged" — so this cannot arm a paused job or alter what a policy
-    /// considers eligible. Measured on 2.28.1: the change also re-anchors <c>next_start</c> immediately
-    /// (a job sitting at last-finish + 12h moved to last-finish + 1h), so a converged store starts honoring the
-    /// new cadence on the next tick rather than after one final half-day wait.</para>
+    /// <para>Only <c>schedule_interval</c> is passed, and every other <c>alter_job</c> parameter defaults to NULL, which
+    /// TimescaleDB reads as "leave unchanged", so this cannot arm a paused job or alter eligibility. The change also
+    /// re-anchors <c>next_start</c> immediately (2.28.1), so the new cadence applies on the next tick.</para>
     ///
     /// <para>This is the FOREIGN-hypertable form. A hypertable this product owns takes
-    /// <see cref="SetCompressionSchedulePhaseSql"/> instead, which also pins the schedule; leaving a foreign
-    /// hypertable's <c>fixed_schedule</c> alone keeps #1778's reach exactly as wide as it was without this
-    /// code choosing a minute for a table it knows nothing about.</para>
+    /// <see cref="SetCompressionSchedulePhaseSql"/>, which also pins the schedule. Leaving a foreign hypertable's
+    /// <c>fixed_schedule</c> alone keeps #1778's reach as wide as it was.</para>
     /// </summary>
     public static string SetCompressionScheduleSql =>
         $"SELECT alter_job($1::integer, schedule_interval => INTERVAL '{CompressScheduleInterval}')";
 
     /// <summary>
-    /// Moves one existing compression policy onto <see cref="CompressScheduleInterval"/> AND onto its slot on
-    /// the compression phase grid. <c>$1</c> the job id (<c>::integer</c>, the #1586 trap), <c>$2</c> the
-    /// minute of the hour.
-    ///
-    /// <para><b>Naming <c>initial_start</c> is the half that makes the minute durable</b>, not decoration:
-    /// TimescaleDB computes the next start from the previous FINISH when <c>initial_start</c> is absent, which
-    /// is why a compression policy set to a minute by hand slides off it by its own runtime every cycle. The
-    /// anchor is the NEXT whole hour plus the phase — deliberately in the future, because a fixed schedule
-    /// needs a non-null <c>initial_start</c> and anchoring forward never depends on how a past anchor is
-    /// handled — and computed in UTC rather than with a bare <c>date_trunc('hour', now())</c>, which truncates
-    /// in the SESSION time zone. Both for the same reasons
-    /// <see cref="AddContinuousAggregatePolicySql"/> computes it that way.</para>
-    ///
-    /// <para><c>scheduled</c> is deliberately not named, so this cannot arm a paused job. That is
-    /// load-bearing here rather than defensive: the fixture idiom for a deterministic compression test is a
-    /// policy created and parked at <c>scheduled = false</c> in one transaction (#1888), and a converge that
-    /// re-armed it would make those tests race the scheduler again.</para>
+    /// Moves one compression policy onto <see cref="CompressScheduleInterval"/> and its slot on the phase grid.
+    /// <c>$1</c> the job id (<c>::integer</c>, the #1586 trap), <c>$2</c> the minute of the hour.
+    /// <para><c>initial_start</c> is named because TimescaleDB computes the next start from the previous FINISH
+    /// without it, so the minute slides by the job's runtime every cycle. The anchor is the next whole hour in UTC
+    /// (a bare <c>date_trunc('hour', now())</c> truncates in the session time zone), the same way
+    /// <see cref="AddContinuousAggregatePolicySql"/> computes it.</para>
+    /// <para><c>scheduled</c> is not named so this cannot arm a paused job. Compression tests park the policy at
+    /// <c>scheduled = false</c> (#1888) and re-arming it would make them race the scheduler.</para>
     /// </summary>
     public static string SetCompressionSchedulePhaseSql =>
         $@"SELECT alter_job(
@@ -14470,19 +13688,12 @@ WHERE (j.proc_name LIKE '%compression%' OR j.proc_name LIKE '%columnstore%')";
     initial_start => date_trunc('hour', now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC' + INTERVAL '1 hour' + ($2::int * INTERVAL '1 minute'))";
 
     /// <summary>
-    /// #4510: retunes one EXISTING raw hypertable's compression policy onto its own
-    /// <see cref="HeavyCompressAfterOffsetHours"/> stagger — the converge's ONLY path to a deployed store,
-    /// the same reason <see cref="SetAggregateCompressionPolicySql"/> exists for the aggregate side
-    /// (<see cref="AddCompressionPolicySql(string)"/>'s <c>if_not_exists =&gt; true</c> is a documented
-    /// no-op against a policy the store already has). <c>$1</c> the job id (<c>::integer</c>, the #1586
-    /// trap), <c>$2</c> the <c>compress_after</c> text this table's <see cref="CompressAfterFor"/> renders.
-    ///
-    /// <para><c>config =&gt; jsonb_set(j.config, ...)</c> against the job's OWN config, not a replacement
-    /// object, so the job's other config keys (and its job id, cadence and phase, none of which this
-    /// statement names) survive untouched — <see cref="SetAggregateCompressionPolicySql"/>'s own template.
-    /// Never <c>remove_compression_policy</c> + <c>add_compression_policy</c>: that loses the job's stats
-    /// history and hands the hypertable a NEW job id, which is the mistake the design this fixes explicitly
-    /// rejects.</para>
+    /// #4510: retunes one existing raw hypertable's compression policy onto its <see cref="HeavyCompressAfterOffsetHours"/>
+    /// stagger. <see cref="AddCompressionPolicySql(string)"/>'s <c>if_not_exists =&gt; true</c> is a no-op against an
+    /// existing policy, so this is the only path to a deployed store. <c>$1</c> the job id (<c>::integer</c>, #1586),
+    /// <c>$2</c> the <c>compress_after</c> text from <see cref="CompressAfterFor"/>.
+    /// <para><c>jsonb_set</c> on the job's own config keeps its other keys. Never remove and re-add the policy:
+    /// that loses the job's stats history and issues a new job id.</para>
     /// </summary>
     public static string SetCompressAfterSql =>
         @"SELECT alter_job(
@@ -14492,53 +13703,29 @@ FROM timescaledb_information.jobs AS j
 WHERE j.job_id = $1::integer";
 
     /// <summary>
-    /// Converges EXISTING compression policies onto <see cref="CompressScheduleInterval"/> (#1778) and onto
-    /// the <see cref="CompressionPhaseMinutes"/> grid on a fixed schedule (#3035) — one function owning both
-    /// properties, because they are set by the same <c>alter_job</c> and a second sweep would fight this one
-    /// for the same rows.
-    ///
-    /// <para><b>Why converging is the only path that reaches a deployed store, and why the reason is not the
-    /// one the refresh side has.</b> <see cref="AddCompressionPolicySql"/> carries both the interval and the
-    /// phase, but <c>if_not_exists =&gt; true</c> makes it a documented no-op against a policy the store
-    /// already has (measured: returns -1, NOTICE, parameters untouched) — it keys on the policy EXISTING, not
-    /// on its parameters matching. So the create path reaches fresh installs only. That is a quiet skip rather
-    /// than the <c>22023</c> raise <c>add_continuous_aggregate_policy</c> answers a differing window with,
-    /// which is why the compression create can keep running BEFORE this converge while the refresh create has
-    /// to run after its own.</para>
-    ///
-    /// <para><b>Behaviour on each of the three store states.</b> A FRESH store has already had its policies
-    /// created by <see cref="ApplyCompressionPolicyAsync"/> and
-    /// <see cref="EnsureCollectionLogHypertableAsync"/> moments earlier, WITH <c>initial_start</c>, so this
-    /// reads them back matching and returns 0 — the mirror image of the refresh converge, which sees an empty
-    /// set on a fresh store because its aggregates do not exist yet. A store carrying OLD values gets both
-    /// properties on the first start after deploy. A store an operator already patched BY HAND to a minute is
-    /// re-phased anyway, and that is deliberate: a hand-set minute on a finish-to-start job is not a stagger
-    /// with a slow leak, it is one with a countdown, and the production store settled the argument by reading
-    /// <c>fixed_schedule = f</c> on every compression job it had.</para>
-    ///
-    /// <para><b>Idempotent by construction</b>: only jobs that DIFFER on cadence or on phase are altered, so
-    /// the first start after deploy converges the store and every start after that finds nothing and logs
-    /// nothing. FOREIGN hypertables — a bring-your-own store's own tables, fixture tables — keep #1778's
-    /// cadence converge and are left off the grid, because <see cref="CompressionPhaseOrder"/> is derived from
-    /// the collector catalog and an unrecognised name means "not ours" rather than "forgotten".</para>
-    ///
-    /// <para>Failure-isolated PER JOB, the #1775 shape: one <c>alter_job</c> that fails (most often because a
-    /// least-privilege bring-your-own store's login does not own the job) leaves that one hypertable on its old
-    /// schedule and the rest still converge. Returns how many it moved.</para>
+    /// Converges existing compression policies onto <see cref="CompressScheduleInterval"/> (#1778) and the
+    /// <see cref="CompressionPhaseMinutes"/> grid on a fixed schedule (#3035). One function owns both because one
+    /// <c>alter_job</c> sets them. Returns how many jobs it moved.
+    /// <para><see cref="AddCompressionPolicySql"/> carries both, but <c>if_not_exists =&gt; true</c> keys on the policy
+    /// existing, not its parameters matching (returns -1, parameters untouched), so the create path reaches fresh
+    /// installs only. That is a quiet skip, unlike the <c>22023</c> raise <c>add_continuous_aggregate_policy</c> gives
+    /// a differing window, so the compression create can run before this converge.</para>
+    /// <para>A fresh store reads back matching and returns 0. A hand-patched minute is re-phased anyway: on a
+    /// finish-to-start job it slides every cycle. Only jobs that differ on cadence or phase are altered. Foreign
+    /// hypertables keep the #1778 cadence converge and stay off the grid, since <see cref="CompressionPhaseOrder"/>
+    /// comes from the collector catalog.</para>
+    /// <para>Failure-isolated per job (#1775): an <c>alter_job</c> that fails, usually because a least-privilege
+    /// login does not own the job, leaves that table on its old schedule.</para>
     /// </summary>
     public static Task<int> ConvergeCompressionScheduleAsync(
         NpgsqlConnection connection, ILogger? logger, CancellationToken cancellationToken = default)
         => ConvergeCompressionScheduleAsync(connection, logger, CompressionPolicyStateSql, cancellationToken);
 
     /// <summary>
-    /// #4510: warns once per converge run when a heavy table (a <see cref="HeavyCompressAfterOffsetHours"/>
-    /// key) is found on 6-hour chunks. <see cref="HeavyCompressAfterOffsetHours"/>' offsets were chosen so
-    /// the {N, N+12} eligibility hours a 24-hour or 12-hour chunked table produces never collide across the
-    /// heavy set — but a table narrowed that far also becomes eligible at N+6 and N+18
-    /// (<see cref="RawChunkIntervalPlanner"/>), and N+6 can land on another heavy table's own hour. Fixing
-    /// that needs the field's actual chunk widths, which this compile-time map cannot see, so this logs
-    /// rather than silently tolerating the possible collision. Failure-isolated the way every other
-    /// converge probe in this class is: a read that fails costs the warning and nothing else.
+    /// #4510: warns once per converge run when a heavy table (a <see cref="HeavyCompressAfterOffsetHours"/> key) is on
+    /// 6-hour chunks. A table narrowed that far also becomes eligible at N+6 and N+18
+    /// (<see cref="RawChunkIntervalPlanner"/>), which can land on another heavy table's hour. The real chunk widths
+    /// are not visible to this compile-time map, so it logs. A failed read costs only the warning.
     /// </summary>
     internal static async Task WarnIfHeavyTableOnNarrowChunksAsync(
         NpgsqlConnection connection, ILogger? logger, CancellationToken cancellationToken)
@@ -14584,21 +13771,11 @@ WHERE d.hypertable_schema = 'collect' AND d.dimension_type = 'Time'",
     }
 
     /// <summary>
-    /// The seam that lets the FALLBACK DIRECTION be tested: <paramref name="phasedStateSql"/> is the wide read
-    /// the public entry point supplies, and a test supplies a deliberately-failing one instead.
-    ///
-    /// <para><b>Why a seam rather than prose.</b> The property that has to hold is not "the phase applies" but
-    /// "a probe failure costs the phase and NOTHING ELSE" — an old store must keep the
-    /// <see cref="CompressScheduleInterval"/> cadence converge it already had from #1778. Returning 0 there
-    /// would be a total regression wearing a partial's clothes, which is the failure shape this whole area
-    /// keeps producing: silent and partial, never loud. Against a runtime that HAS the phase columns there is
-    /// no other way to make the wide read fail, so without this the direction could only be reasoned about,
-    /// and that is exactly what a reviewer had to do.</para>
-    ///
-    /// <para>The FALLBACK statement is deliberately NOT injectable — <see cref="CompressionCadenceOnlyStateSql"/>
-    /// is always the one used, so a test cannot accidentally prove the degradation against a statement the
-    /// product does not ship. And the wide statement being injectable costs nothing: the public path's own
-    /// live assertions land real phases, which a wrong wide read could not do.</para>
+    /// Test seam for the fallback direction: <paramref name="phasedStateSql"/> is the wide read, and a test supplies a
+    /// failing one. A probe failure must cost the phase and nothing else, so an old store keeps the
+    /// <see cref="CompressScheduleInterval"/> cadence converge (#1778) instead of returning 0.
+    /// <para>The fallback statement (<see cref="CompressionCadenceOnlyStateSql"/>) is not injectable, so a test never
+    /// proves the degradation against a statement the product does not ship.</para>
     /// </summary>
     internal static async Task<int> ConvergeCompressionScheduleAsync(
         NpgsqlConnection connection, ILogger? logger, string phasedStateSql, CancellationToken cancellationToken)
@@ -14807,40 +13984,22 @@ WHERE d.hypertable_schema = 'collect' AND d.dimension_type = 'Time'",
     public const string CollectionHealthHourlyView = "collection_health_hourly";
 
     /// <summary>
-    /// The fleet collection-health rollup's inputs, materialized per hour so the seven-day read stops
-    /// decompressing six of its seven days on every call (#3893 arm 2). The first ELEVEN aggregates are
-    /// <c>DarlingFleetReader.FleetCollectionHealthSql</c>'s, expression for expression, and each one
-    /// re-aggregates losslessly over hours — COUNT by SUM, SUM by SUM, MAX by MAX — which is why the read can
-    /// be served from buckets EXACTLY (the reader composes the partial head hour from raw). The TWELFTH,
-    /// <c>latest_run_note</c> (#4812), is deliberately not one of those eleven and not pinned with them.
-    ///
-    /// <para><b>Why the twelfth is <c>last()</c>, re-aggregated by newest time rather than SUM or MAX
-    /// (#4812).</b> A collector that lost half its databases still records SUCCESS, so the note of its newest
-    /// run is the only record of the loss, and the per-server reads band on it. The rollup used to drop the
-    /// note, which banded the same collector Healthy on the fleet overview and the Overview cards while its own
-    /// tab said Warning. A note is not a count or an instant, so it has no SUM or MAX: the bucket keeps the note of its
-    /// newest run (<c>last(x, collection_time)</c>, the ordered aggregate TimescaleDB accepts inside a
-    /// continuous aggregate, as <c>query_store_stats_hourly</c> does), and the composer re-aggregates the
-    /// buckets by keeping the note of the bucket with the greatest <c>last_run_time</c>
-    /// (<c>CollectionHealthRollupSupport.LatestRunNoteComposedSql</c>). The value is NULL unless the hour's
-    /// newest run IS a SUCCESS run carrying the partial-failure sentence
-    /// (<c>CollectionHealthRollupSupport.PartialFailureRunPredicateSql</c>), so the rollup stores only that
-    /// sentence, never arbitrary error text. It joins the frozen predicates below: the sentence
-    /// (<c>PartialDatabaseFailureNote.Marker</c>) is baked at materialization time.</para>
-    ///
-    /// <para><b>THE FROZEN-PREDICATE PRICE (#3698's known cost; the #1757 comment above states the rule:
-    /// baking a row filter is safe only when nothing can freeze a configurable behavior).</b> This CREATE
-    /// bakes, at materialization time, <c>EnumeratedCollectorDriver.AbandonedByNotePredicateSql</c> (and
-    /// through it <c>WholeCycleBudgetNoteSqlPattern</c>), <c>EnumeratedCollectorDriver.AbandonedRunPredicateSql</c>
-    /// (and through it <c>AbandonedStatus</c>), <c>CollectorRuntimePrecondition.NamedSkipStatusSqlList</c>
-    /// (and its three statuses), and the literals <c>'SUCCESS'</c>, <c>'ERROR'</c>, <c>'SKIPPED'</c>,
-    /// <c>'PERMISSIONS'</c>, <c>'EXTENSION_MISSING'</c>. Changing ANY of them changes what already-materialized
-    /// buckets MEAN: the aggregate must be dropped and rebuilt (CREATE ... IF NOT EXISTS will not re-define
-    /// it), or the fleet card bands a week of history under the old predicate.</para>
-    ///
-    /// <para>FROM the hypertable, not <c>v_collection_log</c> (every precedent aggregate selects from its
-    /// hypertable); <c>server_id &lt;&gt; 0</c> is a literal and is baked for the reason the read excludes the
-    /// fleet-maintenance sentinel.</para>
+    /// The fleet collection-health rollup's inputs, materialized per hour so the seven-day read stops decompressing
+    /// six of its seven days (#3893). The first eleven aggregates are <c>DarlingFleetReader.FleetCollectionHealthSql</c>'s
+    /// and re-aggregate losslessly over hours (COUNT by SUM, SUM by SUM, MAX by MAX), so the read is exact (the reader
+    /// composes the partial head hour from raw).
+    /// <para>The twelfth, <c>latest_run_note</c> (#4812), is <c>last(x, collection_time)</c>, which TimescaleDB accepts
+    /// inside a continuous aggregate. A collector that lost half its databases still records SUCCESS, so the note is
+    /// the only record of the loss. The composer keeps the note of the bucket with the greatest <c>last_run_time</c>
+    /// (<c>CollectionHealthRollupSupport.LatestRunNoteComposedSql</c>). It is NULL unless the newest run is a SUCCESS
+    /// carrying the partial-failure sentence (<c>CollectionHealthRollupSupport.PartialFailureRunPredicateSql</c>).</para>
+    /// <para>Frozen predicates (#3698, #1757): this CREATE bakes
+    /// <c>EnumeratedCollectorDriver.AbandonedByNotePredicateSql</c>, <c>EnumeratedCollectorDriver.AbandonedRunPredicateSql</c>,
+    /// <c>CollectorRuntimePrecondition.NamedSkipStatusSqlList</c>, <c>PartialDatabaseFailureNote.Marker</c> and the
+    /// status literals into buckets at materialization time. Changing any of them changes what existing buckets mean,
+    /// so the aggregate must be dropped and rebuilt (CREATE ... IF NOT EXISTS will not re-define it).</para>
+    /// <para>Selects from the hypertable like every precedent aggregate. <c>server_id &lt;&gt; 0</c> excludes the
+    /// fleet-maintenance sentinel the read excludes.</para>
     /// </summary>
     public const string CreateCollectionHealthHourlySql = $@"
 CREATE MATERIALIZED VIEW IF NOT EXISTS collect.{CollectionHealthHourlyView}
@@ -14875,28 +14034,16 @@ GROUP BY server_id, collector_name, bucket
 WITH NO DATA";
 
     /// <summary>
-    /// How far back each refresh of <see cref="CollectionHealthHourlyView"/> re-materializes: EIGHT DAYS — the
-    /// seven-day consumer window + one bucket (the head hour straddling the window's start) + margin, rounded up
-    /// to the whole day, equal to <see cref="CollectionHealthRetentionInterval"/>.
-    ///
-    /// <para><b>THE WINDOW MUST COVER THE CONSUMER WINDOW, OR HOLES ARE PERMANENT (#3893's watermark hole, found
-    /// before merge).</b> <c>materialized_only = false</c> serves raw rows only ABOVE the watermark; below it only
-    /// materialized buckets exist. A refresh moves the watermark to the end of its window, so a run whose window
-    /// starts AFTER the current watermark jumps it past every unrefreshed hour in between, and those hours are
-    /// never materialized. The first design (start_offset 3 h) did exactly that twice over: the FIRST run after
-    /// the ensure pass (which creates the aggregate WITH NO DATA — exact until then, because nothing is
-    /// materialized and the whole window is served real-time from raw) stranded all history older than 3 h, and
-    /// any outage longer than two hours stranded its gap. A run whose window starts at or before the watermark
-    /// can never jump a gap; with the window starting eight days back, far below the watermark, a hole cannot
-    /// form inside the consumer window BY CONSTRUCTION (an outage longer than eight days leaves its gap older
-    /// than the consumer window). The first run after install therefore IS the one-time backfill.</para>
-    ///
-    /// <para><b>Cost.</b> A refresh re-materializes only the INVALIDATED ranges inside its window, not the whole
-    /// window, so a steady-state run touches only the new hour (measured in the #3893 PR: 1–3 ms with nothing or
-    /// one still-filling hour new, 0.12 s for a whole fleet hour). A late row landing in a compressed chunk
-    /// invalidates its bucket, which the next run heals once, by decompressing that range once. This window sizes
-    /// the REFRESH, not the READ tail — the tail stays bounded by <see cref="CollectionHealthTailWorstCaseAge"/>
-    /// whatever this is. A pin fails if it ever drops below the consumer window plus a bucket.</para>
+    /// How far back each refresh of <see cref="CollectionHealthHourlyView"/> re-materializes: eight days, equal to
+    /// <see cref="CollectionHealthRetentionInterval"/> (the seven-day consumer window plus the head hour plus margin).
+    /// <para>The window must cover the consumer window or holes are permanent (#3893).
+    /// <c>materialized_only = false</c> serves raw rows only above the watermark, and a refresh whose window starts after
+    /// the watermark jumps it past every unrefreshed hour. A window starting at or before the watermark cannot jump
+    /// a gap. The first run after install is the one-time backfill.</para>
+    /// <para>A refresh re-materializes only invalidated ranges, so a steady-state run touches the new hour (cost in
+    /// the #3893 PR). A late row in a compressed chunk is healed by one decompression. This sizes the refresh, not the
+    /// read tail (<see cref="CollectionHealthTailWorstCaseAge"/>). A pin fails if it drops below the consumer window
+    /// plus a bucket.</para>
     /// </summary>
     public const string CollectionHealthRefreshStartOffset = "8 days";
 
@@ -14922,33 +14069,22 @@ WITH NO DATA";
     public static readonly TimeSpan CollectionHealthRefreshRunAllowance = TimeSpan.FromHours(1);
 
     /// <summary>
-    /// The WORST-CASE AGE of the real-time tail a <see cref="CollectionHealthHourlyView"/> read serves from raw
-    /// (watermark to now): the end offset, plus the still-filling bucket the watermark rounds down past, plus
-    /// a whole schedule interval between runs, plus a run's own duration — 1 h + 1 h + 1 h + 1 h = 4 h.
-    ///
-    /// <para><b>It must stay well under <see cref="CompressAfterDays"/> (one day), and a pin fails if it does
-    /// not.</b> <c>materialized_only = false</c> serves the tail from raw <c>collection_log</c>; if the tail
-    /// ever reached a compressed chunk, every read would decompress again and the problem #3893 removes would
-    /// be rebuilt inside the fix.</para>
+    /// Worst-case age of the real-time tail a <see cref="CollectionHealthHourlyView"/> read serves from raw: the end
+    /// offset, plus the still-filling bucket, plus a schedule interval, plus a run's duration (1 h each, 4 h).
+    /// <para>It must stay well under <see cref="CompressAfterDays"/> (a pin fails otherwise). A tail that reached a
+    /// compressed chunk would decompress on every read, rebuilding the problem #3893 removes.</para>
     /// </summary>
     public static TimeSpan CollectionHealthTailWorstCaseAge =>
         CollectionHealthRefreshScheduleSpan + HourlyBucket + CollectionHealthRefreshScheduleSpan + CollectionHealthRefreshRunAllowance;
 
-    /// <summary>Retention horizon of <see cref="CollectionHealthHourlyView"/>. Its one consumer reads seven days;
-    /// 7 d + one bucket (the head hour straddling the cut) + margin, rounded UP to whole days = 8 days — the
-    /// same span as <see cref="CollectionHealthRefreshStartOffset"/>. A chunk-level drop, so the slack costs one
-    /// small chunk.
-    ///
-    /// <para><b>So this aggregate is NEVER compressed, deliberately (#4619).</b> Retention equal to the refresh
-    /// window means every chunk it keeps overlaps the window every refresh re-materializes. This store keeps
-    /// compression out of that window (<see cref="AggregateCompressMarginSpan"/>: <c>compress_after</c> is the
-    /// refresh start offset plus one raw chunk, because a refresh that reaches a compressed chunk decompresses what
-    /// it re-materializes, turning compression into hourly churn), and that point — nine days here — is past the eight-day
-    /// retention, so no chunk would ever become eligible before it is dropped. Hence no compression settings,
-    /// no compression policy and no <see cref="AggregateCompressionTargets"/> entry, and
-    /// <c>get_store_metrics</c> states this instead of counting the aggregate among those with compression
-    /// DISABLED. A pin fails if the refresh window plus that margin ever falls inside retention, which is the
-    /// point where leaving it uncompressed would become a choice to revisit.</para></summary>
+    /// <summary>Retention horizon of <see cref="CollectionHealthHourlyView"/>: seven days read, plus one bucket and
+    /// margin, rounded up to eight, the same span as <see cref="CollectionHealthRefreshStartOffset"/>.
+    /// <para>Never compressed (#4619). Retention equals the refresh window, so every kept chunk overlaps what each
+    /// refresh re-materializes. <see cref="AggregateCompressMarginSpan"/> keeps compression out of that window
+    /// (a refresh reaching a compressed chunk decompresses it), and that point, nine days, is past the eight-day
+    /// retention, so no chunk becomes eligible before it is dropped. Hence no compression settings, policy or
+    /// <see cref="AggregateCompressionTargets"/> entry, and <c>get_store_metrics</c> says so. A pin fails if the
+    /// refresh window plus that margin ever falls inside retention.</para></summary>
     public const string CollectionHealthRetentionInterval = "8 days";
 
     /// <summary><see cref="TimeSpan"/> twin of <see cref="CollectionHealthRetentionInterval"/>, pinned equal by
@@ -14956,29 +14092,18 @@ WITH NO DATA";
     public static readonly TimeSpan CollectionHealthRetentionSpan = TimeSpan.FromDays(8);
 
     /// <summary>
-    /// <see cref="CollectionHealthHourlyView"/>'s refresh policy — OFF the minute grid, deliberately.
-    ///
-    /// <para><b>Why not the grid.</b> The hourly phase grid has no free light slot: a
-    /// <see cref="HourlyAggregates"/> or <see cref="BaselineAggregates"/> member grows the light band by a
-    /// minute and drops <see cref="RefreshSlotWarningSeconds"/> about 50 s, below the 896 s
-    /// <see cref="HeaviestHourlyRefreshObservedCeilingSeconds"/> (the #3698 arithmetic), and any registry
-    /// membership would be a 24th <see cref="AggregateCompressionTargets"/> entry in a band full at
-    /// twenty-three. So it is on none of those lists (<see cref="OffGridAggregates"/>): no grid minute, no
-    /// compression target.</para>
-    ///
-    /// <para><b>Finish-to-start, no <c>initial_start</c> — the daily tier's precedent
-    /// (<see cref="AddDailyRefreshPolicySql"/>).</b> Its start minute therefore DRIFTS forward run by run and
-    /// will eventually visit the heaviest refresh window. That is acceptable ONLY because the refresh is
-    /// measured cheap even with its eight-day window (the fleet-sized steady-state measurement is in the #3893
-    /// PR: milliseconds, 0.12 s for a whole fleet hour). If that stops holding, this belongs on the grid
-    /// (#3892), not here.</para>
-    ///
-    /// <para>Every converge that walks refresh jobs skips it by MEMBERSHIP: the #3012 window/phase converge
-    /// reads <see cref="HourlyRefreshPhaseOrder"/>, the #3745 batching converge reads
-    /// <see cref="DailyAggregates"/>, and the compression / chunk-interval ensures read
-    /// <see cref="AggregateCompressionTargets"/> — none of which contains it. Its materialization WIDTH is
-    /// nonetheless #3620's one raw chunk, set by the creation sweep itself before this policy exists
-    /// (<see cref="SetOffGridMaterializationChunkIntervalSql"/> says why it cannot wait for #3620's ensure).</para>
+    /// <see cref="CollectionHealthHourlyView"/>'s refresh policy, off the minute grid.
+    /// <para>The hourly phase grid has no free light slot: a <see cref="HourlyAggregates"/> or
+    /// <see cref="BaselineAggregates"/> member drops <see cref="RefreshSlotWarningSeconds"/> below
+    /// <see cref="HeaviestHourlyRefreshObservedCeilingSeconds"/> (#3698), and a registry entry would be a 24th
+    /// <see cref="AggregateCompressionTargets"/> entry in a band full at 23. It is on none of those lists
+    /// (<see cref="OffGridAggregates"/>).</para>
+    /// <para>Finish-to-start with no <c>initial_start</c>, like the daily tier (<see cref="AddDailyRefreshPolicySql"/>),
+    /// so its minute drifts and will visit the heaviest refresh window. That is fine only while the refresh stays cheap
+    /// (#3893). If not, it belongs on the grid (#3892).</para>
+    /// <para>Every converge that walks refresh jobs skips it by membership (#3012, #3745). Its materialization width
+    /// is #3620's one raw chunk, set by the creation sweep before this policy exists
+    /// (<see cref="SetOffGridMaterializationChunkIntervalSql"/>).</para>
     /// </summary>
     public static string AddCollectionHealthRefreshPolicySql()
         => AddContinuousAggregatePolicySql(
@@ -14989,33 +14114,22 @@ WITH NO DATA";
             phaseMinutes: null);
 
     /// <summary>
-    /// The ONE refresh of <see cref="CollectionHealthHourlyView"/>'s whole window that follows a rebuild
-    /// (#4812): <c>[now - <see cref="CollectionHealthRefreshStartSpan"/>, now - <see cref="CollectionHealthRefreshScheduleSpan"/>]</c>,
-    /// the policy's own window, so the watermark lands where the policy would put it and the still-filling hour
-    /// stays real-time.
-    ///
-    /// <para><b>Why it exists.</b> The reshape sweep drops the old view and the ensure sweep recreates it WITH NO
-    /// DATA. Until a refresh runs, every fleet read answers from raw over seven days - the cost the rollup
-    /// removed (#3893). The policy is finish-to-start with no <c>initial_start</c>, so its first run is launched
-    /// AT ONCE, when the ensure sweep commits it, not up to an hour later (see
-    /// <see cref="RollupBackfill.ConcurrentRefreshSqlState"/>), and it refreshes this same window. This refresh
-    /// can therefore land on the policy's own run: TimescaleDB serializes refreshes of one aggregate and raises
-    /// <c>55P03</c> rather than waiting. When it does, the policy is doing the same refresh, so that is logged at
-    /// Information and this returns false; every other failure is a Warning. Measured at about 11 s and about
-    /// 1 GB read on a 44-server store (8.9M <c>collection_log</c> rows over eight days). The service launches it
-    /// OFF the start path (never awaited by startup), on its own connection.</para>
-    ///
-    /// <para><b>Gated on the state, not on having just dropped the view:</b> it refreshes only when the view
-    /// exists in the shape the composer reads (<see cref="CollectionHealthRollupSupport.RollupProbeSql"/>) and
-    /// holds nothing yet (no watermark, <see cref="CollectionHealthRollupSupport.WatermarkSql"/>). That is the
-    /// state the rebuild leaves, so it also covers a restart inside the first hour, and it is a two-statement
-    /// no-op on every start after the view has been materialized. It reuses
-    /// <see cref="RollupBackfill.RefreshSliceSql"/> (the same statement the operator backfill issues, without
-    /// the newest-first option a one-window refresh does not need) rather than a second refresh statement.
-    /// A failure is logged and left to the policy: the reads stay exact from raw.</para>
+    /// The one refresh of <see cref="CollectionHealthHourlyView"/>'s whole window after a rebuild (#4812):
+    /// <c>[now - <see cref="CollectionHealthRefreshStartSpan"/>, now - <see cref="CollectionHealthRefreshScheduleSpan"/>]</c>,
+    /// the policy's own window, so the watermark lands where the policy puts it.
+    /// <para>The ensure sweep recreates the view WITH NO DATA, so fleet reads answer from raw over seven days until a
+    /// refresh runs. The policy has no <c>initial_start</c> and launches at once (see
+    /// <see cref="RollupBackfill.ConcurrentRefreshSqlState"/>), so this can collide with it. TimescaleDB raises
+    /// <c>55P03</c> rather than waiting. That is logged at Information and returns false, and any other failure is a
+    /// Warning. Cost is in #4812. The service launches it off the start path, on its own connection.</para>
+    /// <para>Gated on state: it refreshes only when the view exists in the shape the composer reads
+    /// (<see cref="CollectionHealthRollupSupport.RollupProbeSql"/>) and has no watermark
+    /// (<see cref="CollectionHealthRollupSupport.WatermarkSql"/>), so a restart in the first hour is covered and later
+    /// starts do two statements. It reuses <see cref="RollupBackfill.RefreshSliceSql"/>. A failure is left to the
+    /// policy and the reads stay exact from raw.</para>
     /// </summary>
-    /// <returns>True when it ran the refresh; false when the view was absent, already materialized, the
-    /// policy's own refresh held the aggregate's lock, or the refresh failed.</returns>
+    /// <returns>True when it ran the refresh. False when the view was absent, already materialized, the
+    /// policy's refresh held the lock, or the refresh failed.</returns>
     public static async Task<bool> WarmCollectionHealthHourlyAsync(
         NpgsqlConnection connection, ILogger? logger, DateTime nowUtc, CancellationToken cancellationToken = default)
     {
@@ -15086,13 +14200,11 @@ WITH NO DATA";
     }
 
     /// <summary>
-    /// Continuous aggregates <see cref="EnsureContinuousAggregatesAsync"/> creates that are on NONE of the
-    /// three registry lists — no grid minute, no compression target — each paired with its own policy builder
-    /// (#3893). The sweep appends them LAST, after every hourly aggregate, so a member built from one (the #9960 sample-count children)
-    /// finds its parent. Grants: none of their own,
-    /// exactly like every other aggregate in <c>collect</c> — the roles reach them through
-    /// <c>DarlingManagedRoles</c>' <c>GRANT SELECT ON ALL TABLES IN SCHEMA collect TO mcp</c> (re-run every
-    /// start) and its <c>ALTER DEFAULT PRIVILEGES ... IN SCHEMA collect</c> grant to admin/viewer.
+    /// Continuous aggregates <see cref="EnsureContinuousAggregatesAsync"/> creates that are on none of the three
+    /// registry lists (no grid minute, no compression target), each paired with its policy builder (#3893). The sweep
+    /// appends them last so a member built from one (the #9960 sample-count children) finds its parent. Grants come
+    /// from <c>DarlingManagedRoles</c> (<c>GRANT SELECT ON ALL TABLES IN SCHEMA collect TO mcp</c> on every start, and
+    /// <c>ALTER DEFAULT PRIVILEGES</c> for admin and viewer), as for every aggregate in <c>collect</c>.
     /// </summary>
     public static readonly (string CreateSql, string View, Func<string> PolicySql)[] OffGridAggregates =
     {
@@ -15119,33 +14231,20 @@ WITH NO DATA";
     };
 
     /// <summary>
-    /// Builds the <c>DO</c> block that gives a FRESH migrate the EXACT index a store upgrading through
-    /// V152's own <c>DO</c> block reaches by keeping (rather than dropping) its surviving auto-created group
-    /// index, for one kept <paramref name="column"/> on <paramref name="view"/> — called once per kept
-    /// column, so a view keeping two (the hourly pair's <c>server_id</c> and <c>server_name</c>) gets two
-    /// separate statements concatenated by <see cref="KeptIndexesSql(string, string[])"/>.
-    ///
-    /// <para><b>Why an unnamed <c>CREATE INDEX</c> issued against the aggregate's view, not a hand-typed name.</b>
-    /// The <c>DO</c> block below issues its <c>CREATE INDEX</c> against the continuous aggregate's VIEW (<c>collect.&lt;view&gt;</c>), the same
-    /// statement TimescaleDB's own <c>create_group_indexes</c> issues, and lets TimescaleDB route it to the materialization, which names it by
-    /// ITS OWN default-naming rule (<c>&lt;table&gt;_&lt;column&gt;_bucket_idx</c>, truncated to 63 bytes with PostgreSQL's own
-    /// de-duplicating suffix if that truncation collides), never a string this code builds. A hand-built name matching that pattern for five of
-    /// the six views would still be WRONG for the sixth: <c>query_store_stats_interval_daily</c>'s materialization name is itself a generated
-    /// <c>_materialized_hypertable_N</c>, wider than the fixed views' own table names, so a name built from the VIEW's name would drift from
-    /// what PostgreSQL actually assigns the materialization's copy, the exact bug #4503's PR body traces on the upgrade side
-    /// (<see cref="PgMigrations"/>'s V152 remarks). Going through the view also keeps the statement inside what the aggregate's owner may do:
-    /// naming <c>_timescaledb_internal._materialized_hypertable_N</c> needs CREATE on that schema, which a login that owns its database and is
-    /// not a superuser lacks (#9691). <c>bucket DESC</c>, never ASC, for the same reason: an upgraded store's survivor was built DESC, and an
-    /// index with a different sort order is a DIFFERENT index to <c>CaggGroupIndexDropLiveTests</c>'s fresh-vs-upgraded comparison.</para>
-    ///
-    /// <para><b>Idempotent by a catalog read, not by <c>IF NOT EXISTS</c></b> (an unnamed <c>CREATE INDEX</c>
-    /// has no name to guard with one — a second unnamed <c>CREATE INDEX</c> on the same columns would create
-    /// a SECOND index under PostgreSQL's own collision-suffixed name). The <c>DO</c> block instead reads
-    /// <c>pg_index</c>/<c>pg_attribute</c> for a two-key btree already carrying <paramref name="column"/>
-    /// then <c>bucket</c> — the same shape-matching rule <see cref="PgMigrations"/>'s V152 drop uses on the
-    /// upgrade side — and issues the <c>CREATE INDEX</c> only when that read finds nothing, so every start
-    /// after the first is a read with no write. A missing view (<c>v_mat_oid IS NULL</c>, a plain-PostgreSQL
-    /// store or one where this aggregate never enabled) is skipped rather than erroring.</para>
+    /// Builds the <c>DO</c> block that gives a fresh migrate the same index a store upgrading through V152 keeps
+    /// (its surviving auto-created group index), for one kept <paramref name="column"/> on <paramref name="view"/>.
+    /// Called once per kept column, and <see cref="KeptIndexesSql(string, string[])"/> concatenates the statements.
+    /// <para>The <c>CREATE INDEX</c> is unnamed and issued against the aggregate's view (<c>collect.&lt;view&gt;</c>),
+    /// like TimescaleDB's own <c>create_group_indexes</c>, so TimescaleDB names the materialization's copy. A built name
+    /// would be wrong for <c>query_store_stats_interval_daily</c>, whose materialization is a generated
+    /// <c>_materialized_hypertable_N</c> (#4503, <see cref="PgMigrations"/>'s V152 remarks). Going through the view also
+    /// stays within what the aggregate's owner may do: naming <c>_timescaledb_internal</c> needs CREATE on that schema,
+    /// which a non-superuser database owner lacks (#9691). <c>bucket DESC</c> matches the upgraded survivor, and a
+    /// different sort order is a different index to <c>CaggGroupIndexDropLiveTests</c>.</para>
+    /// <para>Idempotence comes from a catalog read, not <c>IF NOT EXISTS</c>, since a second unnamed
+    /// <c>CREATE INDEX</c> would create a second index. The block reads <c>pg_index</c>/<c>pg_attribute</c> for a two-key
+    /// btree on <paramref name="column"/> then <c>bucket</c> (V152's shape-matching rule) and creates only when it finds
+    /// none. A missing view (<c>v_mat_oid IS NULL</c>) is skipped.</para>
     /// </summary>
     private static string KeptIndexesSql(string view, string column) => $@"
 DO $$
@@ -15176,12 +14275,10 @@ BEGIN
 END $$;";
 
     /// <summary>
-    /// #9343: runs <paramref name="sql"/> in one transaction of its own on <paramref name="connection"/>, so a leading
-    /// <c>SET LOCAL lock_timeout</c> applies to the statements after it and ends with the commit. A <c>SET LOCAL</c> sent on a plain connection is outside
-    /// any transaction block: PostgreSQL warns "can only be used in transaction blocks" (measured on 17.12 and 18.7), the setting reaches the rest of that one
-    /// command and is gone for the next command.
-    /// The connection must not already be inside a transaction. Not for <c>CREATE MATERIALIZED VIEW ... WITH (timescaledb.continuous)</c>, which
-    /// cannot run in one.
+    /// #9343: runs <paramref name="sql"/> in a transaction of its own so a leading <c>SET LOCAL lock_timeout</c> applies
+    /// to the statements after it. Outside a transaction block PostgreSQL warns and the setting reaches only that one
+    /// command. The connection must not already be in a transaction. Not for
+    /// <c>CREATE MATERIALIZED VIEW ... WITH (timescaledb.continuous)</c>, which cannot run in one.
     /// </summary>
     internal static async Task ExecuteInTransactionAsync(NpgsqlConnection connection, string sql, CancellationToken cancellationToken)
     {
@@ -15199,13 +14296,10 @@ END $$;";
         string.Join("\n", columns.Select(column => KeptIndexesSql(view, column)));
 
     /// <summary>
-    /// #4503: the six Query Store rollups whose <c>Create...Sql</c> now carries <c>create_group_indexes =
-    /// false</c>, mapped to the follow-on <c>KeptIndexesSql</c> <c>DO</c> block(s) that give a FRESH
-    /// store the same kept-index shape a store that upgrades through V152 reaches by resolving and keeping
-    /// (rather than dropping) its own two-key group indexes. Read by <see cref="EnsureContinuousAggregatesAsync"/>
-    /// right after each view's CREATE, so a fresh migrate and an upgraded store land the identical index —
-    /// same key order, <c>bucket DESC</c>, and the same PostgreSQL-assigned name
-    /// (<see cref="PgSchemaGeneratorTests"/>'s fresh-vs-upgraded comparison checks both).
+    /// #4503: the six Query Store rollups whose <c>Create...Sql</c> carries <c>create_group_indexes = false</c>, mapped
+    /// to the <c>KeptIndexesSql</c> blocks that give a fresh store the index shape a V152 upgrade keeps. Read by
+    /// <see cref="EnsureContinuousAggregatesAsync"/> after each view's CREATE
+    /// (<see cref="PgSchemaGeneratorTests"/> compares fresh and upgraded key order, <c>bucket DESC</c> and name).
     /// </summary>
     public static readonly IReadOnlyDictionary<string, string> QueryStoreRollupKeptIndexesSql = new Dictionary<string, string>(StringComparer.Ordinal)
     {
@@ -15232,20 +14326,15 @@ END $$;";
 
     /// <summary>
     /// Holds an off-grid aggregate's materialization at the width <see cref="OffGridMaterializationChunkIntervalSpanFor"/>
-    /// gives it: #3620's one raw chunk (<see cref="MaterializationChunkInterval"/>), or 30 days for the CPU rollups
-    /// (#10585). It issues <c>set_chunk_time_interval</c> ONLY when the catalog
-    /// reads another width, so a settled start calls nothing. Run by <see cref="EnsureContinuousAggregatesAsync"/>
-    /// between the aggregate's CREATE and its policy (#3893).
-    ///
-    /// <para><b>Why here, not in #3620's ensure.</b> Left alone, TimescaleDB gives a first-level aggregate's
-    /// materialization TEN raw chunks (10 days here), and <c>drop_chunks</c> removes a chunk only once its whole
-    /// range is past the horizon. The 8-day <see cref="CollectionHealthRetentionInterval"/> would then hold 8 to
-    /// 18 days, the over-hold #3620 removed from every other aggregate. #3620's ensure cannot catch this one in
-    /// time. It runs in the aggregate-compression step, a LATER convergence stage than this sweep, and
-    /// <c>set_chunk_time_interval</c> governs only chunks created after the call. This aggregate's policy carries
-    /// no <c>initial_start</c>, and its first run is the seven-day backfill, which creates the first chunks. The
-    /// aggregate is created <c>WITH NO DATA</c>, so a width set before the policy exists covers every chunk it
-    /// will ever have.</para>
+    /// gives it: one raw chunk (<see cref="MaterializationChunkInterval"/>, #3620) or 30 days for the CPU rollups
+    /// (#10585). It calls <c>set_chunk_time_interval</c> only when the catalog reads another width. Run by
+    /// <see cref="EnsureContinuousAggregatesAsync"/> between the aggregate's CREATE and its policy (#3893).
+    /// <para>It cannot wait for #3620's ensure. TimescaleDB gives a first-level aggregate ten raw chunks by default and
+    /// <c>drop_chunks</c> removes a chunk only once its whole range is past the horizon, so the 8-day
+    /// <see cref="CollectionHealthRetentionInterval"/> would hold 8 to 18 days. #3620's ensure runs in a later stage,
+    /// and <c>set_chunk_time_interval</c> governs only chunks created after the call. The policy has no
+    /// <c>initial_start</c> and its first run (the seven-day backfill) creates the first chunks. Created
+    /// <c>WITH NO DATA</c>, a width set before the policy covers every chunk.</para>
     /// </summary>
     public static string SetOffGridMaterializationChunkIntervalSql(string view)
     {
@@ -15275,11 +14364,11 @@ AND   EXTRACT(EPOCH FROM d.time_interval)::bigint <> {(long)width.TotalSeconds}"
     }
 
     /// <summary>
-    /// Runs <see cref="SetOffGridMaterializationChunkIntervalSql"/> for <paramref name="view"/> when it is an off-grid aggregate, and
-    /// nothing otherwise. The statement already does nothing when the width is set. The ensure sweep runs it, and so do the two paths that
-    /// can write the aggregate's first chunks without a sweep before them (#10634): the <c>--backfill-rollups</c> verb on a store whose
-    /// aggregate a rung just created (V337's CPU rollups), and the rebuilt-rollup refill when the sweep's width step failed for the view.
-    /// A chunk made at TimescaleDB's default width stays until retention ages it out.
+    /// Runs <see cref="SetOffGridMaterializationChunkIntervalSql"/> for <paramref name="view"/> when it is an off-grid
+    /// aggregate, and nothing otherwise. The ensure sweep runs it, and so do the two paths that can write the first
+    /// chunks without a sweep before them (#10634): <c>--backfill-rollups</c> on a store whose aggregate a rung just
+    /// created (V337's CPU rollups), and the rebuilt-rollup refill when the sweep's width step failed for the view.
+    /// A chunk made at the default width stays until retention ages it out.
     /// </summary>
     public static async Task EnsureOffGridMaterializationChunkIntervalAsync(NpgsqlConnection connection, string view, CancellationToken cancellationToken)
     {
@@ -15293,14 +14382,13 @@ AND   EXTRACT(EPOCH FROM d.time_interval)::bigint <> {(long)width.TotalSeconds}"
     }
 
     /// <summary>
-    /// <see cref="EnsureOffGridMaterializationChunkIntervalAsync"/> for a path that writes <paramref name="view"/>'s chunks on a schedule of
-    /// its own (#10634): the startup daily backfill and the collection-health warmup (both retried at the next start) and the
-    /// materialization-hole repair (retried by the next repair, #10663). Returns true when the width is set or the view is not off the grid.
-    /// When the width cannot be set (a lock timeout on the dimension row, for example) it logs a Warning that ends with
-    /// <paramref name="retry"/> and returns false, and the caller skips its write for this view this time: a write would make chunks at
-    /// TimescaleDB's default width, which stay until retention ages them out. A cancel of the caller's token goes through. The rebuilt-rollup
-    /// refill calls <see cref="EnsureOffGridMaterializationChunkIntervalAsync"/> directly instead, so its own catches tell a lock timeout
-    /// (deferred, under the refill's lock-deferral count) from any other failure.
+    /// <see cref="EnsureOffGridMaterializationChunkIntervalAsync"/> for a path that writes <paramref name="view"/>'s
+    /// chunks on its own schedule (#10634): the startup daily backfill, the collection-health warmup, and the
+    /// materialization-hole repair (#10663). Returns true when the width is set or the view is not off-grid. When the
+    /// width cannot be set (a lock timeout on the dimension row) it logs a Warning ending with
+    /// <paramref name="retry"/>, returns false, and the caller skips its write, since a write would make default-width
+    /// chunks. A cancel of the caller's token goes through. The rebuilt-rollup refill calls the Ensure method directly
+    /// so its own catches tell a lock timeout (deferred) from any other failure.
     /// </summary>
     internal static async Task<bool> TryEnsureOffGridWidthBeforeFirstWriteAsync(
         NpgsqlConnection connection, ILogger? logger, string view, string write, string retry, CancellationToken cancellationToken)
@@ -15320,16 +14408,13 @@ AND   EXTRACT(EPOCH FROM d.time_interval)::bigint <> {(long)width.TotalSeconds}"
     }
 
     /// <summary>
-    /// The materialization chunk width an off-grid aggregate is held at. One raw chunk
-    /// (<see cref="MaterializationChunkIntervalSpan"/>) for every off-grid aggregate except the two hourly CPU rollups,
-    /// which take <see cref="CpuHourlyRollup.MaterializationChunkDays"/> days.
-    ///
-    /// <para><b>Why the CPU rollups are wider (#10585).</b> The one-day width (#3893) exists so a short horizon is not
-    /// held for ten extra days. The CPU rollups keep 396 days, so at one day each held about 396 uncompressed chunks with three
-    /// indexes apiece, and a 13 month read planned and opened every one of them. At 30 days a 13 month read opens about 14
-    /// chunks. <c>drop_chunks</c> removes a chunk only once its whole range is past the horizon, so a 30 day chunk holds data
-    /// up to 426 days against the 396 day horizon. That over-hold is small next to the horizon, unlike the 8 day
-    /// horizon #3893 was about.</para>
+    /// The materialization chunk width an off-grid aggregate is held at: one raw chunk
+    /// (<see cref="MaterializationChunkIntervalSpan"/>) except the two hourly CPU rollups, which take
+    /// <see cref="CpuHourlyRollup.MaterializationChunkDays"/> days (#10585).
+    /// <para>The one-day width (#3893) keeps a short horizon from being held ten extra days. The CPU rollups keep 396
+    /// days, so one-day chunks would be about 396 uncompressed chunks with three indexes each, all opened by a 13 month
+    /// read. At 30 days that read opens about 14. <c>drop_chunks</c> acts on whole chunks, so the over-hold is up to 30
+    /// days against 396, small unlike the 8-day horizon.</para>
     /// </summary>
     public static TimeSpan OffGridMaterializationChunkIntervalSpanFor(string view)
     {
@@ -15349,39 +14434,25 @@ AND   EXTRACT(EPOCH FROM d.time_interval)::bigint <> {(long)width.TotalSeconds}"
     public const string CollectionLogTimeColumn = "collection_time";
 
     /// <summary>
-    /// The AUTHORITATIVE conversion + compression of <c>collection_log</c> — a hypertable since V23, but OUTSIDE
-    /// the collector catalog, so <see cref="ConvertToHypertablesAsync"/>/<see cref="ApplyCompressionPolicyAsync"/>
-    /// (which iterate the catalog) never reach it. Called by the worker in the runtime TimescaleDB block, AFTER
-    /// <see cref="TryEnableAsync"/> has created the extension — which is exactly why this, not the V23 migration,
-    /// is authoritative: migrations run BEFORE <c>CREATE EXTENSION</c>, so a fresh store's V23 guard skips the
-    /// conversion, and this heals it. Same three statements the collector tables get, via the raw-name overloads
-    /// (<see cref="CreateHypertableSql(string, string)"/>: <c>migrate_data</c> moves any existing rows into
-    /// chunks — the proven non-transactional path, so no migration-transaction risk; compression segments by
-    /// <see cref="CollectionLogSegmentBy"/> at <see cref="CompressAfterDays"/>). Idempotent (<c>if_not_exists</c>),
-    /// so it re-converges every pass; on a table the V23 migration already converted, the conversion is a no-op,
-    /// the settings change below moves the segment-by, and the policy step adds the policy V23 does not. The long
-    /// <see cref="SetupTimeoutSeconds"/> command timeout covers a large first <c>migrate_data</c>.
-    ///
-    /// <para><b>The settings change (#4951).</b> A store converted before #4951 compresses by <c>server_id</c>
-    /// alone, and a table V23 converts is enabled with <c>server_id</c>, because V23's text keeps it. V23 adds no
-    /// compression policy (#8275): this method adds it, after the ALTER below, on the hourly cadence and its phase
-    /// minute, so on a store V23 converted no chunk is compressed under <c>server_id</c> alone, whether the table
-    /// was empty (a new store) or carried rows V23 moved into chunks (an upgrade).
-    /// The ALTER moves the hypertable to <see cref="CollectionLogSegmentBy"/>; every chunk already
-    /// compressed keeps the settings it was compressed with, and only chunks compressed from then on use the new
-    /// one, so no chunk is rewritten and the mix ages out with retention. The ALTER runs only when the settings
-    /// differ, in its own transaction, waiting at most <see cref="HourlyDdlLockTimeout"/> for its
-    /// lock (<see cref="TryRunBoundedDdlAsync"/>). Changing the settings while compressed chunks
-    /// exist needs TimescaleDB <see cref="CompressionSettingsChangeWithCompressedChunksFrom"/>; on an older store
-    /// with compressed chunks the ALTER is not attempted, and the table keeps compressing by <c>server_id</c> until
-    /// the extension is upgraded (<see cref="CollectionLogSettingsChangeBlockedAsync"/>).</para>
-    ///
-    /// <para>Failure-isolated step by step: a step that fails logs what it left unchanged, the pass returns
-    /// <c>false</c>, and the next pass tries again. A failed conversion leaves a plain table as it was, and its
-    /// DELETE-based retention (DarlingRetention) still honors the horizon. A settings change that fails for any
-    /// reason but a busy lock still lets the policy step run, because the table stays compressible under its current
-    /// setting and no other step adds a missing compression policy. A busy lock ends the pass before the policy
-    /// step, which could queue behind the same lock; the next pass does both.</para>
+    /// The authoritative conversion and compression of <c>collection_log</c>, a hypertable since V23 but outside the
+    /// collector catalog, so <see cref="ConvertToHypertablesAsync"/> and <see cref="ApplyCompressionPolicyAsync"/> never
+    /// reach it. The worker calls it after <see cref="TryEnableAsync"/> creates the extension. Migrations run before
+    /// <c>CREATE EXTENSION</c>, so a fresh store's V23 guard skips the conversion and this heals it. It uses the
+    /// raw-name overloads (<see cref="CreateHypertableSql(string, string)"/>, <c>migrate_data</c> moves existing rows)
+    /// and compresses by <see cref="CollectionLogSegmentBy"/> at <see cref="CompressAfterDays"/>. Idempotent
+    /// (<c>if_not_exists</c>). <see cref="SetupTimeoutSeconds"/> covers a large first <c>migrate_data</c>.
+    /// <para>Settings change (#4951): a table V23 converts is enabled with <c>server_id</c> alone and V23 adds no
+    /// compression policy (#8275), so this adds it after the ALTER, on the hourly cadence and its phase minute. The
+    /// ALTER moves the hypertable to the new segment-by. Compressed chunks keep their settings, so no chunk is rewritten.
+    /// It runs only when the settings differ, in its own transaction, waiting at most
+    /// <see cref="HourlyDdlLockTimeout"/> (<see cref="TryRunBoundedDdlAsync"/>). Changing settings while compressed
+    /// chunks exist needs TimescaleDB <see cref="CompressionSettingsChangeWithCompressedChunksFrom"/>, and on an older
+    /// store the ALTER is not attempted (<see cref="CollectionLogSettingsChangeBlockedAsync"/>).</para>
+    /// <para>Failure-isolated per step: a failed step logs what it left unchanged, the pass returns <c>false</c> and the
+    /// next pass retries. A failed conversion leaves a plain table whose DELETE-based retention (DarlingRetention) still
+    /// honors the horizon. A settings change that fails for any reason but a busy lock still lets the policy step run,
+    /// because no other step adds a missing policy. A busy lock ends the pass before the policy step, which could queue
+    /// behind the same lock.</para>
     /// </summary>
     public static async Task<bool> EnsureCollectionLogHypertableAsync(NpgsqlConnection connection, ILogger? logger, CancellationToken cancellationToken = default)
     {
@@ -15456,10 +14527,10 @@ AND   EXTRACT(EPOCH FROM d.time_interval)::bigint <> {(long)width.TotalSeconds}"
     }
 
     /// <summary>
-    /// The statement that adds the attention_events compression policy (#9267): the same <c>compress_after</c> and cadence as
-    /// <see cref="AddCompressionPolicySql(string)"/> gives it, plus an <c>initial_start</c> of
-    /// <see cref="AttentionEventsCompressionFirstRunDelay"/> from now. Against a policy the store already has,
-    /// <c>if_not_exists</c> returns -1 and changes nothing, so a policy that is already running keeps its schedule.
+    /// Adds the attention_events compression policy (#9267): the <c>compress_after</c> and cadence of
+    /// <see cref="AddCompressionPolicySql(string)"/>, plus an <c>initial_start</c> of
+    /// <see cref="AttentionEventsCompressionFirstRunDelay"/> from now. <c>if_not_exists</c> returns -1 against an
+    /// existing policy, so a running policy keeps its schedule.
     /// </summary>
     public static string AddAttentionEventsCompressionPolicySql() =>
         $"SELECT add_compression_policy('{AttentionEventsTable}', compress_after => INTERVAL '{CompressAfterFor(AttentionEventsTable)}', schedule_interval => INTERVAL '{CompressScheduleInterval}', if_not_exists => true, "
@@ -15468,11 +14539,9 @@ AND   EXTRACT(EPOCH FROM d.time_interval)::bigint <> {(long)width.TotalSeconds}"
     /// <summary>
     /// Sets <c>maxchunks_to_compress</c> on the attention_events compression job (#9267), only when it differs from
     /// <see cref="AttentionEventsCompressionChunkCap"/> (<c>$1</c>, an integer), so a converged store issues no
-    /// <c>alter_job</c>. The policy function has no argument for the key, so it is written into the job's own config with
-    /// <c>jsonb_set</c>, which leaves <c>compress_after</c> and the rest as they were. Only <c>config</c> is named, so the
-    /// schedule, <c>next_start</c> and a paused job stay as they are (measured on 2.32.1). A store whose policy already existed
-    /// takes the cap too: its backlog, if it has one left, then goes over several runs, and a store that compressed its
-    /// backlog already compresses the same chunks, one a day. Returns a row for each job changed.
+    /// <c>alter_job</c>. The policy function has no argument for the key, so it goes into the job's config with
+    /// <c>jsonb_set</c>. Only <c>config</c> is named, so the schedule, <c>next_start</c> and a paused job stay as they
+    /// are (TimescaleDB 2.32.1). Returns a row for each job changed.
     /// </summary>
     public const string SetAttentionEventsChunkCapSql = @"
 SELECT alter_job(j.job_id, config => jsonb_set(j.config, '{maxchunks_to_compress}', to_jsonb($1::int)))
@@ -15489,31 +14558,22 @@ AND   (j.config ->> 'maxchunks_to_compress') IS DISTINCT FROM $1::int::text";
         "SELECT EXISTS (SELECT 1 FROM timescaledb_information.hypertables WHERE hypertable_schema = 'collect' AND hypertable_name = '" + AttentionEventsTable + "')";
 
     /// <summary>
-    /// Compression for <c>collect.attention_events</c> (#9216): the compression settings (segmentby
-    /// <see cref="AttentionEventsSegmentBy"/>) and the compression policy at <see cref="CompressAfterDays"/>, in the
-    /// convergence pass. The table is a hypertable since V277 (#8967) but is in no compression list:
-    /// <see cref="ApplyCompressionPolicyAsync"/> walks <see cref="HypertableTables"/>, which leaves out the entries that declare
-    /// <see cref="ICollectorSchemaInfo.CompressionOffGrid"/>, so a store ran with every daily chunk uncompressed until retention
-    /// dropped it. This is <see cref="EnsureCollectionLogHypertableAsync"/>'s settings and policy steps for a table the compression
-    /// grid does not own: it joins no phase slot, so the job takes TimescaleDB's own start time and the band, the worker sizing and
-    /// <see cref="HypertableCount"/> do not move. The converge of the compression schedule still keeps its cadence and its
-    /// <c>compress_after</c> (it keys on the table being owned, not on a phase).
-    ///
-    /// <para>Nothing updates or deletes an attention row outside retention (<c>drop_chunks</c> on a hypertable), so compressed
-    /// chunks are never rewritten by a writer. The legacy copy (#8967) only inserts, and a chunk takes inserts after it is
-    /// compressed.</para>
-    ///
-    /// <para>The ALTER takes an ACCESS EXCLUSIVE lock even when it changes nothing (#3817), so it runs only when the settings
-    /// differ, in its own transaction, waiting at most <see cref="HourlyDdlLockTimeout"/> (#4951): a busy lock ends the pass
-    /// before the policy step and the next pass does both. A settings change that fails for another reason still lets the
-    /// policy step run, as it does for collection_log. A table that is not a hypertable is left alone without a line; the
-    /// conversion step names why.</para>
-    ///
-    /// <para>#9267: the policy is added with a first run <see cref="AttentionEventsCompressionFirstRunDelay"/> after it is
-    /// added, and the job takes <see cref="AttentionEventsCompressionChunkCap"/> as <c>maxchunks_to_compress</c>, a pass
-    /// after pass, only when it differs. A store with weeks of uncompressed attention events then compresses them over several
-    /// hourly runs, not in one run at the restart that adds the policy.</para>
-    ///
+    /// Compression for <c>collect.attention_events</c> (#9216): settings (segmentby <see cref="AttentionEventsSegmentBy"/>)
+    /// and the policy at <see cref="CompressAfterDays"/>. The table is a hypertable (V277, #8967) but is in no compression
+    /// list: <see cref="ApplyCompressionPolicyAsync"/> walks <see cref="HypertableTables"/>, which leaves out entries that
+    /// declare <see cref="ICollectorSchemaInfo.CompressionOffGrid"/>. This is
+    /// <see cref="EnsureCollectionLogHypertableAsync"/>'s settings and policy steps for a table the grid does not own:
+    /// no phase slot, so the band, worker sizing and <see cref="HypertableCount"/> do not move. The schedule converge still
+    /// keeps its cadence and <c>compress_after</c> (it keys on ownership, not phase).
+    /// <para>Nothing updates or deletes an attention row outside retention, so compressed chunks are never rewritten by a
+    /// writer. The legacy copy (#8967) only inserts, and a compressed chunk takes inserts.</para>
+    /// <para>The ALTER takes an ACCESS EXCLUSIVE lock even when it changes nothing (#3817), so it runs only when settings
+    /// differ, in its own transaction, waiting at most <see cref="HourlyDdlLockTimeout"/> (#4951). A busy lock ends the
+    /// pass before the policy step. Another failure still lets the policy step run, as for collection_log. A table that
+    /// is not a hypertable is left alone, and the conversion step names why.</para>
+    /// <para>#9267: the policy's first run is <see cref="AttentionEventsCompressionFirstRunDelay"/> after it is added, and
+    /// the job takes <see cref="AttentionEventsCompressionChunkCap"/> as <c>maxchunks_to_compress</c>, so weeks of
+    /// uncompressed events compress over several hourly runs and not in one at restart.</para>
     /// <para>Returns true only when the table is a hypertable with the settings and the policy in place.</para>
     /// </summary>
     public static async Task<bool> EnsureAttentionEventsCompressionAsync(NpgsqlConnection connection, ILogger? logger, CancellationToken cancellationToken = default)
@@ -15588,22 +14648,19 @@ AND   (j.config ->> 'maxchunks_to_compress') IS DISTINCT FROM $1::int::text";
     }
 
     /// <summary>
-    /// The TimescaleDB release from which a hypertable's compression settings can change while compressed chunks
-    /// exist (#4951). The 2.14.0 release notes (2024-02-08, upstream #6513 and #6545): "Ability to change compression
-    /// settings on existing compressed hypertables at any time. New compression settings take effect on any new
-    /// chunks that are compressed after the change." Before it the ALTER is refused while any chunk is compressed.
-    /// Two parts on purpose: an <c>extversion</c> of <c>2.14</c> parses as <c>2.14</c>, which a three-part
-    /// <c>2.14.0</c> would rank below.
+    /// The TimescaleDB release from which compression settings can change while compressed chunks exist (#4951): 2.14.0
+    /// ("Ability to change compression settings on existing compressed hypertables at any time", upstream #6513 and
+    /// #6545). Before it the ALTER is refused while any chunk is compressed. Two parts on purpose: an <c>extversion</c>
+    /// of <c>2.14</c> parses as <c>2.14</c>, which a three-part <c>2.14.0</c> would rank below.
     /// </summary>
     public static readonly Version CompressionSettingsChangeWithCompressedChunksFrom = new(2, 14);
 
     /// <summary>
-    /// Whether the store cannot take a compression-settings change now (#4951): only below
-    /// <see cref="CompressionSettingsChangeWithCompressedChunksFrom"/>, and only while a chunk is compressed (with
-    /// none, any 2.x takes the ALTER). An unknown version is NOT blocked, the opposite of
-    /// <see cref="SchedulerRecoversNegativeInfinity"/>'s choice and for the mirror reason: here, treating a new store
-    /// as old would keep it on the old setting forever, while trying the ALTER on an old one costs a rolled-back
-    /// statement and a log line. Pure, so the arms pin.
+    /// Whether the store cannot take a compression-settings change (#4951): only below
+    /// <see cref="CompressionSettingsChangeWithCompressedChunksFrom"/> and only while a chunk is compressed. An unknown
+    /// version is not blocked, the opposite of <see cref="SchedulerRecoversNegativeInfinity"/> for the mirror reason:
+    /// treating a new store as old would keep it on the old setting forever, while trying the ALTER on an old one costs
+    /// a rolled-back statement and a log line. Pure, so the arms pin.
     /// </summary>
     public static bool CompressionSettingsChangeBlocked(Version? timescaleVersion, bool hasCompressedChunks)
         => hasCompressedChunks && timescaleVersion is not null && timescaleVersion < CompressionSettingsChangeWithCompressedChunksFrom;
@@ -15620,17 +14677,15 @@ SELECT (SELECT e.extversion FROM pg_extension AS e WHERE e.extname = 'timescaled
 
     /// <summary>
     /// Whether collection_log's settings change must wait for a newer TimescaleDB (#4951, see
-    /// <see cref="CompressionSettingsChangeBlocked"/>). When it must, one Information line says so on each pass that
-    /// finds the settings differ, which is every hourly pass on such a store, so the line says what changes it. A read
-    /// that fails is not a block: the ALTER is attempted, and its own failure line covers a store that refuses it.
+    /// <see cref="CompressionSettingsChangeBlocked"/>). It logs one Information line on each pass that finds the settings
+    /// differ, so the line says what changes it. A failed read is not a block: the ALTER is attempted.
     /// </summary>
     private static Task<bool> CollectionLogSettingsChangeBlockedAsync(NpgsqlConnection connection, ILogger? logger, CancellationToken cancellationToken)
         => SettingsChangeBlockedAsync(connection, CollectionLogTable, logger, cancellationToken);
 
     /// <summary>
     /// <see cref="CollectionLogSettingsChangeBlockedAsync"/> for any <c>collect</c> table (#5574 asks it for
-    /// perfmon_stats): the same version floor, the same "a failed read is not a block" rule, the same line each pass.
-    /// Every table that asks wants a segmentby of its own on top of plain <c>server_id</c>, so "keeps compressing by
+    /// perfmon_stats). Every table that asks has a segmentby on top of plain <c>server_id</c>, so "keeps compressing by
     /// server_id" is true of each.
     /// </summary>
     private static async Task<bool> SettingsChangeBlockedAsync(NpgsqlConnection connection, string table, ILogger? logger, CancellationToken cancellationToken)
@@ -15670,17 +14725,14 @@ SELECT (SELECT e.extversion FROM pg_extension AS e WHERE e.extname = 'timescaled
     /* ---------------- perfmon_stats chunk re-group (#5574) ---------------- */
 
     /// <summary>
-    /// How many days back the perfmon chunk re-group reaches (#5574): the window the one-counter trend read can ask
-    /// for, so a chunk older than this is never read by it and ages out with retention, untouched. The same 30 days
-    /// as the web and MCP trend reads' raw reach.
+    /// How many days back the perfmon chunk re-group reaches (#5574): the web and MCP trend reads' 30-day raw reach.
+    /// An older chunk is never read by the one-counter trend and ages out with retention.
     /// </summary>
     public const int PerfmonRegroupReachDays = 30;
 
     /// <summary>
-    /// The least the re-group drain waits after a chunk (#5574). It waits as long as the chunk it just did took, so the
-    /// store is busy with the rewrite at most half the time, and never less than this, so a small chunk cannot turn the
-    /// drain into back-to-back rewrites. Measured on a 13.1 M-row chunk the rewrite takes about 90 s, so the wait there is
-    /// the chunk's own time and this floor only matters for the small chunks of a quiet store.
+    /// The least the re-group drain waits after a chunk (#5574). It waits as long as the chunk took, so the rewrite keeps
+    /// the store busy at most half the time, and never less than this, so a small chunk cannot make back-to-back rewrites.
     /// </summary>
     public static readonly TimeSpan PerfmonRegroupMinPause = TimeSpan.FromSeconds(15);
 
@@ -15695,10 +14747,9 @@ SELECT (SELECT e.extversion FROM pg_extension AS e WHERE e.extname = 'timescaled
     internal const int PerfmonRegroupLostRewriteLimit = 3;
 
     /// <summary>
-    /// How many times the compress half of one chunk's re-group is tried (#5574). By then the decompress has committed, so
-    /// the chunk is uncompressed and a busy lock is worth a short retry; after the last try the chunk is left for the
-    /// compression policy, which compresses every uncompressed chunk past <see cref="CompressAfterDays"/> with the
-    /// hypertable's current grouping, which is the wanted one.
+    /// How many times the compress half of one chunk's re-group is tried (#5574). The decompress has committed, so a busy
+    /// lock is worth a short retry. After the last try the compression policy compresses the chunk with the
+    /// hypertable's current grouping.
     /// </summary>
     internal const int PerfmonRegroupCompressAttempts = 3;
 
@@ -15710,11 +14761,9 @@ SELECT (SELECT e.extversion FROM pg_extension AS e WHERE e.extname = 'timescaled
     internal static readonly string FileIoStatsChunkSegmentBy = FileIoStatsSegmentBy.Replace(", ", ",", StringComparison.Ordinal);
 
     /// <summary>The first TimescaleDB release with <c>timescaledb_information.chunk_compression_settings</c> (#5574).
-    /// Settings can change with compressed chunks from 2.14.0
-    /// (<see cref="CompressionSettingsChangeWithCompressedChunksFrom"/>), but the per-chunk view that says which grouping
-    /// a chunk was compressed with arrived in 2.14.1 (<c>sql/updates/2.14.0--2.14.1.sql</c> creates it; the 2.14.0 views
-    /// file has no such view). Without it the re-group cannot tell an old chunk from a new one, so the gate reads the
-    /// view's presence, not a version number.</summary>
+    /// Settings can change with compressed chunks from 2.14.0 (<see cref="CompressionSettingsChangeWithCompressedChunksFrom"/>),
+    /// but the per-chunk view arrived in 2.14.1. Without it the re-group cannot tell an old chunk from a new one,
+    /// so the gate reads the view's presence, not a version.</summary>
     public static readonly Version PerChunkCompressionSettingsViewFrom = new(2, 14, 1);
 
     /// <summary>The version, whether the per-chunk settings view exists, and perfmon_stats's own segmentby, in one round
@@ -15730,13 +14779,10 @@ SELECT (SELECT e.extversion FROM pg_extension AS e WHERE e.extname = 'timescaled
 
     /// <summary>
     /// The compressed perfmon_stats chunks inside the reach that were compressed with another grouping, newest first:
-    /// $1 the reach in days, $2 the wanted grouping in the per-chunk view's spelling. Each chunk's OWN setting is read
-    /// (the view joins the chunk, not the hypertable), because the hypertable's setting says nothing about a chunk
-    /// compressed before it changed. <c>range_end</c> is the chunk's upper bound as a real instant (the view converts the
-    /// internal UTC microseconds), so it compares to <c>now()</c> without a time zone step. The result is empty on a
-    /// converged store, and the read costs one catalog join. The join is a LEFT JOIN (#5574): a compressed chunk with no
-    /// per-chunk settings row (one compressed before the extension moved to per-chunk settings) has no known grouping, so
-    /// it counts as the old one, and the drain's done-set stops any loop over a chunk that stays a candidate.
+    /// $1 the reach in days, $2 the wanted grouping in the per-chunk view's spelling. Each chunk's own setting is read,
+    /// since the hypertable's setting says nothing about a chunk compressed before it changed. <c>range_end</c> is a real
+    /// instant, so it compares to <c>now()</c> without a time zone step. The LEFT JOIN (#5574) counts a compressed chunk
+    /// with no per-chunk settings row as the old grouping, and the drain's done-set stops any loop over it.
     /// </summary>
     private const string PerfmonRegroupCandidatesSql = @"
 SELECT format('%I.%I', c.chunk_schema, c.chunk_name), s.segmentby
@@ -15751,13 +14797,11 @@ AND   s.segmentby IS DISTINCT FROM $2
 ORDER BY c.range_start DESC";
 
     /// <summary>
-    /// Why the perfmon chunk re-group cannot run now, or <c>null</c> when it can (#5574). Pure, so the arms pin. Three
-    /// reasons, checked in this order: a TimescaleDB below
-    /// <see cref="CompressionSettingsChangeWithCompressedChunksFrom"/> (the settings never changed, so there is nothing to
-    /// re-group to), no per-chunk settings view (<see cref="PerChunkCompressionSettingsViewFrom"/>), and a hypertable that
-    /// does not yet carry the wanted grouping (the settings change was busy or failed this pass: compressing a chunk now
-    /// would write it with the OLD grouping again, and the next pass would find it again). An unknown version is not a
-    /// reason, for the reason <see cref="CompressionSettingsChangeBlocked"/> gives; the view test covers it.
+    /// Why the perfmon chunk re-group cannot run now, or <c>null</c> when it can (#5574). Pure, so the arms pin. In order:
+    /// a TimescaleDB below <see cref="CompressionSettingsChangeWithCompressedChunksFrom"/>, no per-chunk settings view
+    /// (<see cref="PerChunkCompressionSettingsViewFrom"/>), and a hypertable without the wanted grouping yet (a chunk
+    /// compressed now would get the old grouping again). An unknown version is not a reason, as in
+    /// <see cref="CompressionSettingsChangeBlocked"/>.
     /// </summary>
     internal static string? PerfmonRegroupBlockedReason(
         Version? timescaleVersion, bool hasPerChunkSettingsView, string? hypertableSegmentBy,
@@ -15862,14 +14906,10 @@ ORDER BY c.range_start DESC";
 
     /// <summary>
     /// The compressed perfmon_stats chunks inside the reach that still have the old grouping, newest first (#5574), as a
-    /// <see cref="PerfmonRegroupRead"/> that says which of three things happened: the candidates (an empty list means
-    /// converged), the gate blocked the re-group (<see cref="PerfmonRegroupBlockedReason"/>; one Debug line, a normal state of
-    /// some store), or the catalog could not be read (the caller logs it).
-    ///
-    /// <para>This is the whole of the "is anything left" check, two catalog reads, and it is what the drain repeats
-    /// before every chunk: the gate (the hypertable's own setting is checked every time because compressing under the old
-    /// one would undo the work) and the candidates are read fresh, so a chunk the compression policy has meanwhile
-    /// compressed with the new grouping drops out of the list on its own.</para>
+    /// <see cref="PerfmonRegroupRead"/>: the candidates (empty means converged), the gate blocked it
+    /// (<see cref="PerfmonRegroupBlockedReason"/>, one Debug line), or the catalog could not be read.
+    /// <para>The drain repeats this before every chunk. The hypertable's setting is checked each time because compressing
+    /// under the old one would undo the work, and a chunk the policy compressed meanwhile drops out on its own.</para>
     /// </summary>
     internal static Task<PerfmonRegroupRead> ReadPerfmonRegroupCandidatesAsync(
         NpgsqlConnection connection, ILogger? logger, int reachDays, CancellationToken cancellationToken)
@@ -15918,10 +14958,10 @@ SELECT (SELECT e.extversion FROM pg_extension AS e WHERE e.extname = 'timescaled
         AND   cs.orderby_column_index IS NOT NULL)";
 
     /// <summary>
-    /// The compressed query_stats chunks inside the reach ($1 days) whose own settings differ from the hypertable's, newest first (#11404). Both sides come from
-    /// the settings views (the chunk's own row, and <c>hypertable_compression_settings</c> for the hypertable), as the aggregate recompress reads them
-    /// (<see cref="AggregateRecompressCandidatesSql"/>), so the two are spelled alike whatever the TimescaleDB release. Segmentby and orderby are both compared. A
-    /// compressed chunk with no per-chunk settings row has no known settings and counts as old.
+    /// The compressed query_stats chunks inside the reach ($1 days) whose own settings differ from the hypertable's,
+    /// newest first (#11404). Both sides come from the settings views, as <see cref="AggregateRecompressCandidatesSql"/>
+    /// reads them, so they are spelled alike on any TimescaleDB release. Segmentby and orderby are both compared.
+    /// A compressed chunk with no per-chunk settings row counts as old.
     /// </summary>
     private const string QueryStatsRegroupCandidatesSql = $@"
 SELECT format('%I.%I', c.chunk_schema, c.chunk_name),
@@ -15940,11 +14980,11 @@ AND   (s.segmentby IS DISTINCT FROM hs.segmentby OR s.orderby IS DISTINCT FROM h
 ORDER BY c.range_start DESC";
 
     /// <summary>
-    /// Why the query_stats recompress cannot run now, or <c>null</c> when it can (#11404). Pure, so the arms pin. In this order: a TimescaleDB below
-    /// <see cref="CompressionSettingsChangeWithCompressedChunksFrom"/> (the settings never changed, so there is nothing to recompress to), no per-chunk or
-    /// per-hypertable settings view (<see cref="PerChunkCompressionSettingsViewFrom"/>), and a hypertable that does not yet carry
-    /// <see cref="QueryStatsOrderBy"/> (the settings change was busy or failed this pass: a chunk compressed now would get the old order again). An unknown
-    /// version is not a reason, for the reason <see cref="CompressionSettingsChangeBlocked"/> gives; the view test covers it.
+    /// Why the query_stats recompress cannot run now, or <c>null</c> when it can (#11404). Pure, so the arms pin. In order:
+    /// a TimescaleDB below <see cref="CompressionSettingsChangeWithCompressedChunksFrom"/>, no per-chunk or per-hypertable
+    /// settings view (<see cref="PerChunkCompressionSettingsViewFrom"/>), and a hypertable without
+    /// <see cref="QueryStatsOrderBy"/> yet (a chunk compressed now would get the old order again). An unknown version is
+    /// not a reason, as in <see cref="CompressionSettingsChangeBlocked"/>.
     /// </summary>
     internal static string? QueryStatsRegroupBlockedReason(Version? timescaleVersion, bool hasViews, string? hypertableOrderBy)
     {
@@ -16107,45 +15147,29 @@ ORDER BY c.range_start DESC";
     }
 
     /// <summary>
-    /// Re-groups ONE perfmon_stats chunk that was compressed by <c>server_id</c> alone, so a one-counter trend read over it
-    /// skips every other counter's batches the way it already does on a chunk compressed after the settings change
-    /// (#5574).
-    ///
-    /// <para><b>Why it exists.</b> The settings change (<see cref="PerfmonStatsSegmentBy"/>) reaches only chunks compressed
-    /// after it (<see cref="EnsureCollectionLogHypertableAsync"/> explains why), and collection_log can let its old chunks
-    /// age out. perfmon_stats cannot: its trend read reaches 30 days, and chunks compress after a day, so a store would
-    /// read old-shape chunks for the better part of a month. The drain (<see cref="PerfmonRegroupDrain"/>) calls this for
-    /// the chunks inside <see cref="PerfmonRegroupReachDays"/>; older ones are never read by that query and go with
-    /// retention.</para>
-    ///
-    /// <para><b>Two transactions, because of when the lock escalates.</b> <c>decompress_chunk</c> holds only an
-    /// EXCLUSIVE lock on the chunk, which lets reads go on, until the very end, where it takes ACCESS EXCLUSIVE to drop the
-    /// old compressed chunk (TimescaleDB 2.30.1, <c>tsl/src/compression/api.c</c>, <c>decompress_chunk_impl</c>);
-    /// <c>compress_chunk</c> holds EXCLUSIVE throughout. A lock is held to the end of its transaction, so
-    /// decompress and compress in ONE transaction (the first version of this) kept every read of the chunk waiting for the
-    /// whole compress half: 54 s of a 113 s re-group on a 13.1 M-row chunk. Two transactions put the ACCESS EXCLUSIVE at
-    /// the end of the first, so a read waits at most the <see cref="HourlyDdlLockTimeout"/> a busy lock is given, and
-    /// measured 0 waits and a slowest read of 2 s over a 94 s re-group (reads slow down from the disk work, not from
-    /// a lock). <c>compress_chunk(..., recompress =&gt; true)</c> does not help: with changed settings it runs the same two
-    /// halves inside one statement and measured a 34 s wait of 85 s.</para>
-    ///
-    /// <para><b>A crash between the two leaves an uncompressed chunk, not a broken one.</b> The compression policy compresses
-    /// every uncompressed chunk older than <see cref="CompressAfterDays"/> with the hypertable's current grouping, so the
-    /// chunk comes back compressed with the NEW grouping at the policy's next run. The compress half is retried
-    /// <see cref="PerfmonRegroupCompressAttempts"/> times first, and passes <c>if_not_compressed</c> so a policy run that got
-    /// there first is not an error. Between the two calls the chunk's rows are counted (a plain heap scan, for the log
-    /// line). Needs room for the whole chunk uncompressed plus its indexes, and writes it to the WAL, for the length of one
-    /// chunk.</para>
-    ///
-    /// <para><b>A marker for the chunk the drain left behind (#10046).</b> The decompress transaction also writes a row to
-    /// <c>collect.collector_state</c> (<see cref="LeftUncompressedMarkerSql"/>: server 0, <see cref="LeftUncompressedMarkerOwner"/>, the chunk's
-    /// quoted name as the key, and the table and grouping as the value), so the marker commits exactly when the decompress commits and rolls back with it. The
-    /// compress half (<see cref="CompressRegroupedChunkAsync"/>) deletes it in the transaction that compresses the chunk. A chunk the compress half left
-    /// uncompressed therefore keeps its marker, and the drain's next start finds the chunk by it (<see cref="ReadLeftUncompressedChunksAsync"/>), which is the
-    /// only way the drain takes a chunk it did not just decompress: a chunk decompressed by anyone else has no marker and stays as it is. A marker that
-    /// outlives its chunk, because retention dropped the chunk or the compression policy compressed it, is deleted by the next start's read. After a
-    /// rollback to a build that never reads the markers a stray marker is harmless, and the next start of this build deletes it.</para>
-    ///
+    /// Re-groups one perfmon_stats chunk that was compressed by <c>server_id</c> alone, so a one-counter trend read skips
+    /// other counters' batches as it does on a chunk compressed after the settings change (#5574).
+    /// <para>The settings change (<see cref="PerfmonStatsSegmentBy"/>) reaches only chunks compressed after it
+    /// (<see cref="EnsureCollectionLogHypertableAsync"/>), and the trend read reaches 30 days while chunks compress after a
+    /// day, so old-shape chunks would be read for most of a month. The drain (<see cref="PerfmonRegroupDrain"/>) calls this
+    /// for chunks inside <see cref="PerfmonRegroupReachDays"/>. Older ones go with retention.</para>
+    /// <para>Two transactions, because of when the lock escalates. <c>decompress_chunk</c> holds EXCLUSIVE, which lets reads
+    /// go on, until it takes ACCESS EXCLUSIVE at the very end to drop the old compressed chunk (TimescaleDB 2.30.1,
+    /// <c>tsl/src/compression/api.c</c>). <c>compress_chunk</c> holds EXCLUSIVE throughout. In one transaction every read
+    /// waited through the compress half (54 s of a 113 s re-group on a 13.1 M-row chunk). Two put the ACCESS EXCLUSIVE at
+    /// the end of the first, so a read waits at most <see cref="HourlyDdlLockTimeout"/>. <c>compress_chunk(..., recompress =&gt; true)</c>
+    /// runs the same two halves in one statement and measured a 34 s wait of 85 s.</para>
+    /// <para>A crash between the two leaves an uncompressed chunk, not a broken one: the compression policy compresses it
+    /// with the current grouping at its next run. The compress half is retried
+    /// <see cref="PerfmonRegroupCompressAttempts"/> times and passes <c>if_not_compressed</c> so a policy run that got there
+    /// first is not an error. Between the calls the chunk's rows are counted for the log line. It needs room for the whole
+    /// chunk uncompressed plus indexes, and writes it to the WAL.</para>
+    /// <para>Marker (#10046): the decompress transaction also writes a <c>collect.collector_state</c> row
+    /// (<see cref="LeftUncompressedMarkerSql"/>: server 0, <see cref="LeftUncompressedMarkerOwner"/>, the chunk's quoted name
+    /// as key), so it commits and rolls back with the decompress. <see cref="CompressRegroupedChunkAsync"/> deletes it in
+    /// the transaction that compresses the chunk. A chunk the compress half left uncompressed keeps its marker, and the next
+    /// start finds the chunk by it (<see cref="ReadLeftUncompressedChunksAsync"/>), the only way the drain takes a chunk it
+    /// did not just decompress. A marker whose chunk was dropped or compressed is deleted by that read.</para>
     /// <para>Never throws, except for cancellation.</para>
     /// </summary>
     internal static async Task<PerfmonRegroupChunkOutcome> RegroupPerfmonChunkAsync(
@@ -16254,12 +15278,11 @@ ORDER BY c.range_start DESC";
     }
 
     /// <summary>
-    /// What a "relation does not exist" (42P01) from either half of a chunk's re-group means (#5574): the chunk catalog is read
-    /// again, and only a chunk that is really gone (retention dropped it between the half before and this one) is
-    /// <see cref="PerfmonRegroupChunkResult.Gone"/>, which costs a Debug line and no failure. A chunk the catalog still lists did
-    /// not fail for that reason (a name or quoting bug, a catalog that disagrees with itself), so it is a
-    /// <see cref="PerfmonRegroupChunkResult.Failed"/> chunk with a Warning. A catalog that cannot be read is no proof of
-    /// anything and counts as Failed too.
+    /// What a "relation does not exist" (42P01) from either half of a chunk's re-group means (#5574): the chunk catalog is
+    /// read again. A chunk that is really gone (retention dropped it between the halves) is
+    /// <see cref="PerfmonRegroupChunkResult.Gone"/>, a Debug line. A chunk the catalog still lists failed for another reason
+    /// (a name or quoting bug), so it is <see cref="PerfmonRegroupChunkResult.Failed"/> with a Warning. An unreadable
+    /// catalog proves nothing and counts as Failed.
     /// </summary>
     internal static async Task<PerfmonRegroupChunkResult> ResolveMissingRelationAsync(
         NpgsqlConnection connection, ILogger? logger, string chunk, string half, CancellationToken cancellationToken, string table = PerfmonStatsTable)
@@ -16293,27 +15316,22 @@ WHERE format('%I.%I', c.chunk_schema, c.chunk_name) = $1)",
     }
 
     /// <summary>
-    /// The compress half of a chunk's re-group (#5574): the chunk was decompressed in a transaction that has committed,
-    /// so it is uncompressed now and a busy lock is worth <paramref name="attempts"/> tries, <paramref name="retryDelay"/>
-    /// apart, each behind the lock timeout (<see cref="HourlyDdlLockTimeout"/> unless the caller passes <paramref name="lockTimeoutOverride"/>). Returns <see cref="PerfmonRegroupChunkResult.Regrouped"/> when the chunk is compressed again,
-    /// <see cref="PerfmonRegroupChunkResult.Gone"/> when the chunk is really gone (retention dropped it between the halves),
-    /// and <see cref="PerfmonRegroupChunkResult.LeftUncompressed"/> otherwise. When every try failed the
-    /// chunk stays uncompressed, with one Warning, and the compression policy compresses it with the hypertable's grouping
-    /// at its next run. <c>if_not_compressed</c> makes a policy run that got there first a success, not an error.
-    /// A cancellation (the service stopping) leaves the chunk the same way, says so at Information, and propagates.
-    ///
-    /// <para><b>The extra try (#10046).</b> <paramref name="extraTry"/> marks the call the drain makes for a chunk an earlier re-group left uncompressed
-    /// (one attempt). A chunk still busy then logs Debug instead of the Warning, since the re-group that left it has said so, and any other failure
-    /// returns <see cref="PerfmonRegroupChunkResult.Failed"/>, so the caller can leave the chunk alone instead of repeating a compression that failed.</para>
-    ///
-    /// <para><b>The marker.</b> Every try deletes the chunk's marker (<see cref="LeftUncompressedMarkerOwner"/>) inside the transaction that runs
-    /// <c>compress_chunk</c>, so a chunk compressed here, or one the policy had already compressed (<c>if_not_compressed</c> is then a no-op and the delete still runs),
-    /// keeps none, and a try that rolls back leaves it for the next start.</para>
-    ///
-    /// <para><b>Only a busy lock is retried</b> (55P03, behind that lock timeout): any other error, a statement that ran
-    /// into its cap included, ends the tries at once, because a second try of a compression that just failed (or ran
-    /// 30 minutes) is another whole compression. The busy tries are not fed to <see cref="BusyStreaks"/>: three tries inside
-    /// ten seconds are not "three passes", and the Warning below is the one line an all-busy half logs.</para>
+    /// The compress half of a chunk's re-group (#5574): the chunk is uncompressed now, so a busy lock is worth
+    /// <paramref name="attempts"/> tries, <paramref name="retryDelay"/> apart, each behind the lock timeout
+    /// (<see cref="HourlyDdlLockTimeout"/> unless <paramref name="lockTimeoutOverride"/>). Returns
+    /// <see cref="PerfmonRegroupChunkResult.Regrouped"/> when compressed again, <see cref="PerfmonRegroupChunkResult.Gone"/>
+    /// when retention dropped it, and <see cref="PerfmonRegroupChunkResult.LeftUncompressed"/> otherwise (one Warning, and the
+    /// policy compresses it later). <c>if_not_compressed</c> makes a policy run that got there first a success.
+    /// A cancellation leaves the chunk the same way, says so at Information, and propagates.
+    /// <para><paramref name="extraTry"/> (#10046) marks the drain's single attempt on a chunk an earlier re-group left
+    /// uncompressed. A chunk still busy logs Debug, not the Warning, and any other failure returns
+    /// <see cref="PerfmonRegroupChunkResult.Failed"/> so the caller does not repeat a failed compression.</para>
+    /// <para>Every try deletes the chunk's marker (<see cref="LeftUncompressedMarkerOwner"/>) inside the
+    /// <c>compress_chunk</c> transaction, also when <c>if_not_compressed</c> is a no-op. A try that rolls back leaves it for
+    /// the next start.</para>
+    /// <para>Only a busy lock (55P03) is retried. Any other error, a statement that hit its cap included, ends the tries,
+    /// since a retry is another whole compression. Busy tries are not fed to <see cref="BusyStreaks"/> (three tries in ten
+    /// seconds are not three passes).</para>
     /// </summary>
     internal static async Task<PerfmonRegroupChunkResult> CompressRegroupedChunkAsync(
         NpgsqlConnection connection, ILogger? logger, string chunk, int attempts, TimeSpan retryDelay, CancellationToken cancellationToken,
@@ -16401,8 +15419,8 @@ WHERE format('%I.%I', c.chunk_schema, c.chunk_name) = $1)",
 
     /// <summary>
     /// How many days back the aggregate recompress reaches (#10007): the rollup trend reads' reach
-    /// (<c>WebReadReach.RollupTrendHours</c>, 90 days), so a daily chunk older than the oldest window any read asks for is left as it is.
-    /// An aggregate with a retention policy reaches <see cref="AggregateRecompressRetentionMarginDays"/> less than its <c>drop_after</c> when that is shorter.
+    /// (<c>WebReadReach.RollupTrendHours</c>, 90 days). An aggregate with a retention policy reaches
+    /// <see cref="AggregateRecompressRetentionMarginDays"/> less than its <c>drop_after</c> when that is shorter.
     /// </summary>
     public const int AggregateRecompressReachDays = 90;
 
@@ -16420,20 +15438,18 @@ SELECT (SELECT e.extversion FROM pg_extension AS e WHERE e.extname = 'timescaled
        to_regclass('timescaledb_information.hypertable_compression_settings') IS NOT NULL";
 
     /// <summary>
-    /// The compressed chunks of the aggregates whose compression order was changed (an <c>applied</c> row in
-    /// <c>collect.aggregate_compression_order_history</c>, written by V279, V294 and V324) that were compressed with other settings than
-    /// the aggregate's materialization hypertable has now, newest first: $1 the reach in days, $2 the clock (a <c>timestamptz</c> bind), $3 the
-    /// retention margin in days (<see cref="AggregateRecompressRetentionMarginDays"/>). Each chunk's OWN settings are read, as
-    /// <see cref="PerfmonRegroupCandidatesSql"/> does, because a catalog-only settings change never touches a chunk compressed before
-    /// it. The catalog is the whole record: a chunk recompressed in the hypertable's settings equals them and is no candidate. A compressed
-    /// chunk with no per-chunk settings row has no known settings and counts as a candidate. The reach is the smaller of $1 and the aggregate's
-    /// retention <c>drop_after</c> less $3 days (a hypertable with no policy has only $1).
-    ///
-    /// <para><b>Both job lookups are by the aggregate's VIEW name</b> (<c>j.hypertable_schema = 'collect' AND j.hypertable_name = m.view_name</c>), because
-    /// <c>timescaledb_information.jobs</c> lists a continuous aggregate's jobs under the view, never under its materialization hypertable (trap #3610;
-    /// <see cref="ConsumerRetentionHorizonSql"/> reads it the same way). The fifth column says whether the aggregate has a SCHEDULED compression policy job (a paused one, <c>scheduled = false</c>, compresses nothing until someone arms it again, so it counts as none): a
-    /// chunk the drain decompresses and then cannot compress again is left uncompressed for that policy, so an aggregate without one (a frozen
-    /// daily, whose policy V324 removes once it is drained) is left out by the reader, which names it once.</para>
+    /// The compressed chunks of aggregates whose compression order changed (an <c>applied</c> row in
+    /// <c>collect.aggregate_compression_order_history</c>, from V279, V294 and V324) that were compressed with other
+    /// settings than the materialization hypertable has now, newest first: $1 the reach in days, $2 the clock
+    /// (<c>timestamptz</c>), $3 the retention margin in days (<see cref="AggregateRecompressRetentionMarginDays"/>). Each
+    /// chunk's own settings are read, as <see cref="PerfmonRegroupCandidatesSql"/> does, because a catalog-only settings
+    /// change never touches an earlier chunk. A chunk with no per-chunk settings row counts as a candidate. The reach is
+    /// the smaller of $1 and the retention <c>drop_after</c> less $3 days.
+    /// <para>Both job lookups are by the aggregate's view name (<c>j.hypertable_name = m.view_name</c>), because
+    /// <c>timescaledb_information.jobs</c> lists a continuous aggregate's jobs under the view (trap #3610, as
+    /// <see cref="ConsumerRetentionHorizonSql"/>). The fifth column says whether a scheduled compression policy job
+    /// exists (a paused one compresses nothing). A decompressed chunk is left for that policy, so an aggregate without one
+    /// (a frozen daily whose policy V324 removes once drained) is left out by the reader, which names it once.</para>
     /// </summary>
     private const string AggregateRecompressCandidatesSql = @"
 WITH applied AS (
@@ -16481,13 +15497,12 @@ AND   (s.segmentby IS DISTINCT FROM hs.segmentby OR s.orderby IS DISTINCT FROM h
 ORDER BY c.range_start DESC";
 
     /// <summary>
-    /// Why the aggregate recompress cannot run now, or <c>null</c> when it can (#10007). Pure, so the arms pin. In this order: a TimescaleDB below
-    /// <see cref="CompressionSettingsChangeWithCompressedChunksFrom"/> (the settings never changed with compressed chunks, so there is nothing to
-    /// recompress to), no order history (a store before V279 has no aggregate whose order was changed), and no per-chunk or no per-hypertable
-    /// settings view (<see cref="PerChunkCompressionSettingsViewFrom"/>: without them an old chunk cannot be told from a new one). An unknown
-    /// version is not a reason, for the reason <see cref="CompressionSettingsChangeBlocked"/> gives. There is no "hypertable not yet in the wanted
-    /// settings" reason as perfmon has: a candidate is a chunk that differs from the hypertable's own current settings, so a recompress can only
-    /// write what the hypertable has, and an aggregate whose ALTER never applied has no <c>applied</c> row.
+    /// Why the aggregate recompress cannot run now, or <c>null</c> when it can (#10007). Pure, so the arms pin. In order:
+    /// a TimescaleDB below <see cref="CompressionSettingsChangeWithCompressedChunksFrom"/>, no order history (a store
+    /// before V279), and no per-chunk or per-hypertable settings view (<see cref="PerChunkCompressionSettingsViewFrom"/>).
+    /// An unknown version is not a reason, as in <see cref="CompressionSettingsChangeBlocked"/>. There is no "hypertable not
+    /// yet in the wanted settings" reason as perfmon has: a candidate differs from the hypertable's current settings, and an
+    /// aggregate whose ALTER never applied has no <c>applied</c> row.
     /// </summary>
     internal static string? AggregateRecompressBlockedReason(Version? timescaleVersion, bool hasHistory, bool hasPerChunkSettingsView, bool hasPerHypertableSettingsView)
     {
@@ -16510,9 +15525,10 @@ ORDER BY c.range_start DESC";
     }
 
     /// <summary>
-    /// The compressed chunks of every aggregate whose compression order was changed that still carry their old settings, newest first
-    /// (#10007), in the shape of <see cref="ReadPerfmonRegroupCandidatesAsync"/>: the candidates (empty means converged), the gate
-    /// (<see cref="AggregateRecompressBlockedReason"/>), or a failed read. A store without TimescaleDB is blocked, never read.
+    /// The compressed chunks of every aggregate whose compression order changed that still carry their old settings,
+    /// newest first (#10007), shaped like <see cref="ReadPerfmonRegroupCandidatesAsync"/>: the candidates (empty means
+    /// converged), the gate (<see cref="AggregateRecompressBlockedReason"/>), or a failed read. A store without
+    /// TimescaleDB is blocked, never read.
     /// </summary>
     internal static async Task<PerfmonRegroupRead> ReadAggregateRecompressCandidatesAsync(
         NpgsqlConnection connection, ILogger? logger, int reachDays, CancellationToken cancellationToken)
@@ -16599,9 +15615,9 @@ ORDER BY c.range_start DESC";
     internal const string LeftUncompressedMarkerOwner = "regroup_left_uncompressed";
 
     /// <summary>
-    /// The marker of a chunk the drain has decompressed (#10046): $1 the chunk's quoted name (the state key), $2 the table the drain-level lines
-    /// name (the hypertable, or the aggregate's view), $3 the grouping the compress writes, the last two as a JSON object in the state value.
-    /// It runs inside the decompress transaction, so it commits with the decompress and rolls back with it.
+    /// The marker of a chunk the drain has decompressed (#10046): $1 the chunk's quoted name (the state key), $2 the table
+    /// the drain-level lines name (the hypertable, or the aggregate's view), $3 the grouping the compress writes, the last
+    /// two as a JSON object in the state value. It runs inside the decompress transaction.
     /// </summary>
     private const string LeftUncompressedMarkerSql = $@"
 INSERT INTO collect.collector_state AS s (server_id, collector_name, state_key, state_value, updated_at)
@@ -16618,15 +15634,14 @@ WHERE server_id = 0 AND collector_name = '{LeftUncompressedMarkerOwner}' AND sta
     internal readonly record struct LeftUncompressedChunk(string Chunk, string Table, string Wanted);
 
     /// <summary>
-    /// The chunks the drain decompressed and has not compressed again, for the perfmon job ($1 false) or the aggregate job ($1 true), newest first, at most
-    /// $2 (#10046). A chunk is in the list when it has a marker (<see cref="LeftUncompressedMarkerSql"/>) and the catalog shows it uncompressed: a chunk
-    /// without a marker, one an operator decompressed or one no re-group ever touched, is never in it. A marker whose chunk is compressed (the compression
-    /// policy got there) or gone (retention dropped it) is deleted by the same statement, through a data-modifying CTE, so the markers do not pile up.
-    ///
-    /// <para>The marker is the whole eligibility. The compression policy's <c>compress_after</c> and its job are not read: the chunk was compressed
-    /// when the drain took it, so it is past the policy's age, and the drain compresses it in the same grouping the policy would. The chunk's own
-    /// hypertable is found by the marker's table (a perfmon_stats marker names the hypertable, an aggregate marker its view, whose materialization
-    /// hypertable the continuous aggregate catalog gives), so the chunk catalog is read for those hypertables only, and not at all when there is no marker.</para>
+    /// The chunks the drain decompressed and has not compressed again, for the perfmon job ($1 false) or the aggregate job
+    /// ($1 true), newest first, at most $2 (#10046). A chunk is in the list when it has a marker
+    /// (<see cref="LeftUncompressedMarkerSql"/>) and the catalog shows it uncompressed, so a chunk an operator decompressed
+    /// is never in it. A marker whose chunk is compressed or gone is deleted by the same statement, through a
+    /// data-modifying CTE.
+    /// <para>The marker is the whole eligibility. The policy's <c>compress_after</c> is not read, since the chunk was
+    /// compressed when the drain took it. The chunk's hypertable is found by the marker's table (a perfmon_stats marker names
+    /// the hypertable, an aggregate marker its view), so the chunk catalog is read for those hypertables only.</para>
     /// </summary>
     private const string LeftUncompressedSql = $@"
 WITH m AS MATERIALIZED (
@@ -16660,10 +15675,11 @@ ORDER BY l.range_start DESC
 LIMIT $2";
 
     /// <summary>
-    /// The chunks the drain decompressed and has not compressed again (#10046), for the perfmon job (<paramref name="aggregates"/> false) or the
-    /// aggregate job: one statement through <see cref="JobCatalogReadTimeoutSeconds"/> (<see cref="LeftUncompressedSql"/>), which also deletes the markers
-    /// whose chunk is compressed or gone. A chunk left by an earlier process or by a cancelled compress half is found as well as one left by this run,
-    /// because the marker is durable. Returns an empty list when the read fails (Debug): the chunks wait for the next start and nothing else depends on this read.
+    /// The chunks the drain decompressed and has not compressed again (#10046), for the perfmon job
+    /// (<paramref name="aggregates"/> false) or the aggregate job: one statement through
+    /// <see cref="JobCatalogReadTimeoutSeconds"/> (<see cref="LeftUncompressedSql"/>) that also deletes markers whose chunk is
+    /// compressed or gone. The marker is durable, so a chunk left by an earlier process or a cancelled compress half is
+    /// found too. A failed read returns an empty list (Debug) and nothing else depends on it.
     /// </summary>
     internal static async Task<IReadOnlyList<LeftUncompressedChunk>> ReadLeftUncompressedChunksAsync(
         NpgsqlConnection connection, ILogger? logger, bool aggregates, CancellationToken cancellationToken)
@@ -16697,60 +15713,42 @@ LIMIT $2";
     /* ---------------- compression-job self-heal (#1581) ---------------- */
 
     /// <summary>
-    /// The TimescaleDB release from which a persisted <c>next_start = -infinity</c> stopped being a PERMANENT
-    /// state (#3591): upstream #9360, "Sanitize <c>DT_NOBEGIN</c> next_start to recover jobs stuck after
-    /// primary failover", shipped in the 2.26.4 patch release (2026-04-28 — the CHANGELOG lists it under
-    /// 2.26.4, not 2.27.0 as the issue first said) and is therefore in every 2.27+ release as well.
+    /// The TimescaleDB release from which a persisted <c>next_start = -infinity</c> stopped being permanent (#3591):
+    /// upstream #9360, "Sanitize <c>DT_NOBEGIN</c> next_start to recover jobs stuck after primary failover", in the 2.26.4
+    /// patch release (2026-04-28, not 2.27.0 as the issue first said) and every 2.27+ release.
     /// <see cref="SchedulerRecoversNegativeInfinity"/> is the predicate over it.
-    ///
-    /// <para><b>What the fix changed, from the 2.28.1 source (<c>src/bgw/job_stat.c</c>,
-    /// <c>ts_bgw_job_stat_next_start</c>).</b> The scheduler computes each job's in-memory next start from
-    /// its stat row in three arms, in this order: a row with <c>consecutive_crashes &gt; 0</c> gets the CRASH
-    /// BACKOFF (below); otherwise, since #9360, a row whose persisted <c>next_start</c> is <c>-infinity</c> is
-    /// sanitized to "now" and runs at once; otherwise the persisted value stands. Before the fix the second arm
-    /// did not exist: the sentinel was returned as-is, the scheduler's due-time subtraction on <c>INT64_MIN</c>
-    /// wrapped, and the job was never due again — the permanent dead state #1581's arm was built against and
-    /// the field incident that filled a disk. A row reaches that state with <c>consecutive_crashes = 0</c> through
-    /// <c>on_failure_to_start_job</c>'s <c>next_start != DT_NOBEGIN</c> restore guard, or by inheriting a
-    /// mid-run row across a primary failover; both are named in the upstream fix's own comment.</para>
-    ///
-    /// <para><b>What a PERSISTENT <c>-infinity</c> is on a fixed store.</b> Only the first arm's row: a worker
-    /// killed between <c>mark_start</c> and <c>mark_end</c> (a SIGKILL, a crash-restart, a failover — a SIGTERM
-    /// is caught and marked as a FAILURE with a finite next start) leaves <c>next_start = -infinity</c>,
-    /// <c>last_finish = -infinity</c> (the view's <c>last_run_status IS NULL</c>) and <c>consecutive_crashes = 1</c>,
-    /// and the scheduler holds it there, un-persisted, for
-    /// <c>max(MIN_WAIT_AFTER_CRASH_MS, retry_period × crashes)</c> capped at five schedule intervals and
-    /// jittered ±13 %: at least FIVE MINUTES, and for a policy on <see cref="PolicyJobRetryPeriod"/> about
-    /// fifteen minutes (a compression policy's own default is one hour, measured on 2.28.1). The wait runs from
-    /// the scheduler's last job-list reload, not from the crash, and every <c>alter_job</c> reloads the list
-    /// (#8302). Then it re-runs the job itself. (#3575's test cluster read
-    /// exactly five minutes because its 10-second probe policy capped the retry term at 50 s; the five-minute
-    /// floor is the whole backoff only when the retry term is smaller than it.) So on 2.26.4+ the row this
-    /// product's dead-job arm fires on is a self-recovering condition, not a permanent one, and the alert's
-    /// sentence has to say which — <see cref="ClassifyPolicyJob(bool, string?, DateTime?, TimeSpan?, DateTime, Version?, out string)"/>
-    /// does, by version.</para>
-    ///
-    /// <para>The version is read from <c>pg_extension.extversion</c> by <see cref="ReadTimescaleVersionAsync"/>
-    /// — the first place in this file to read it. Nothing else here declares a TimescaleDB floor (the stated
-    /// target is "2.x"), and this does not either: a version that cannot be read or parsed is treated as OLD,
-    /// because "the scheduler will never run it again" is the sentence that costs nothing when wrong on a new
-    /// store and everything when wrong on an old one.</para>
+    /// <para>The scheduler (<c>src/bgw/job_stat.c</c>, <c>ts_bgw_job_stat_next_start</c>, 2.28.1) computes a job's next start
+    /// in three arms: <c>consecutive_crashes &gt; 0</c> gets the crash backoff, otherwise a persisted <c>-infinity</c> is
+    /// sanitized to now (#9360), otherwise the persisted value stands. Before the fix the sentinel was returned as is, the
+    /// due-time subtraction on <c>INT64_MIN</c> wrapped, and the job was never due again (the dead state #1581 was built
+    /// against). A row reaches it with <c>consecutive_crashes = 0</c> through <c>on_failure_to_start_job</c>'s
+    /// <c>next_start != DT_NOBEGIN</c> restore guard or a mid-run row inherited across a failover.</para>
+    /// <para>A persistent <c>-infinity</c> on a fixed store is the first arm only: a worker killed between
+    /// <c>mark_start</c> and <c>mark_end</c> (SIGKILL, crash-restart, failover, not SIGTERM) leaves
+    /// <c>next_start</c> and <c>last_finish</c> at <c>-infinity</c> with <c>consecutive_crashes = 1</c>. The scheduler holds
+    /// it for <c>max(MIN_WAIT_AFTER_CRASH_MS, retry_period × crashes)</c>, capped at five schedule intervals and jittered
+    /// ±13 %: at least five minutes, about fifteen for a policy on <see cref="PolicyJobRetryPeriod"/> (a compression
+    /// policy's default is one hour, 2.28.1). The wait runs from the scheduler's last job-list reload and every
+    /// <c>alter_job</c> reloads it (#8302). So on 2.26.4+ the dead-job arm's row recovers by itself, and the alert says
+    /// which (<see cref="ClassifyPolicyJob(bool, string?, DateTime?, TimeSpan?, DateTime, Version?, out string)"/>).</para>
+    /// <para>The version comes from <see cref="ReadTimescaleVersionAsync"/>. No other floor is declared (the target is
+    /// "2.x"), and a version that cannot be read or parsed counts as old: "the scheduler will never run it again" costs
+    /// nothing when wrong on a new store and everything when wrong on an old one.</para>
     /// </summary>
     public static readonly Version TimescaleNextStartSanitizedFrom = new(2, 26, 4);
 
     /// <summary>
-    /// Whether <paramref name="timescaleVersion"/> has upstream #9360 (#3591): <c>true</c> from
-    /// <see cref="TimescaleNextStartSanitizedFrom"/> up, <c>false</c> below it AND for <c>null</c> — an unknown
-    /// version is the old behaviour, deliberately (see the constant). Pure, so the version arms pin.
+    /// Whether <paramref name="timescaleVersion"/> has upstream #9360 (#3591): true from
+    /// <see cref="TimescaleNextStartSanitizedFrom"/> up, false below it and for <c>null</c> (unknown means old, see the
+    /// constant). Pure, so the arms pin.
     /// </summary>
     public static bool SchedulerRecoversNegativeInfinity(Version? timescaleVersion)
         => timescaleVersion is not null && timescaleVersion >= TimescaleNextStartSanitizedFrom;
 
     /// <summary>
-    /// <c>pg_extension.extversion</c> for timescaledb as a <see cref="Version"/>, or <c>null</c> when it cannot
-    /// be read (#3591). Failure-isolated for the same reason the job-stat read is: this decides a SENTENCE,
-    /// not whether to page, and a store hiccup on it must fall back to the conservative text rather than
-    /// fail the check. Debug on failure; the caller already gates on the extension being present.
+    /// <c>pg_extension.extversion</c> for timescaledb as a <see cref="Version"/>, or <c>null</c> when it cannot be read
+    /// (#3591). It decides a sentence, not whether to page, so a store hiccup falls back to the conservative text instead of
+    /// failing the check. Debug on failure.
     /// </summary>
     public static async Task<Version?> ReadTimescaleVersionAsync(
         NpgsqlConnection connection, ILogger? logger, CancellationToken cancellationToken = default)
@@ -16781,10 +15779,9 @@ LIMIT $2";
     }
 
     /// <summary>
-    /// The numeric prefix of an <c>extversion</c> string as a <see cref="Version"/> (#3591): <c>2.28.1</c>
-    /// parses whole; a development suffix (<c>2.29.0-dev</c>) is dropped and the number kept, because the
-    /// scheduler code in a dev build past 2.26.4 has the fix; anything with fewer than two dotted numbers
-    /// (<c>null</c>, empty, a bare <c>2</c>) is <c>null</c>, which the caller reads as OLD. Pure so it pins.
+    /// The numeric prefix of an <c>extversion</c> string as a <see cref="Version"/> (#3591). A development suffix
+    /// (<c>2.29.0-dev</c>) is dropped because a dev build past 2.26.4 has the fix. Fewer than two dotted numbers
+    /// (<c>null</c>, empty, a bare <c>2</c>) gives <c>null</c>, which the caller reads as old. Pure so it pins.
     /// </summary>
     public static Version? ParseTimescaleVersion(string? extversion)
     {
@@ -16805,18 +15802,12 @@ LIMIT $2";
     }
 
     /// <summary>
-    /// The parameterized re-arm statement (#1581): reschedule a background job to run immediately, which
-    /// un-sticks a job whose <c>next_start</c> has become <c>-infinity</c> (the scheduler will never re-fire
-    /// it otherwise — the field-incident root cause, on TimescaleDB below 2.26.4; see
-    /// <see cref="TimescaleNextStartSanitizedFrom"/> for what the same row is above it, and
-    /// <see cref="StuckPolicyJob.SchedulerRetries"/> for why this statement must NOT be run against it
-    /// there — measured, it resets the scheduler's crash backoff rather than shortening it, #3591). The job_id is ALWAYS bound as <c>$1</c>, never
-    /// interpolated (the discipline is uniform with DarlingRetention's parameterized paths); <c>now()</c> is
-    /// SQL, not a value. It is cast <c>$1::integer</c> because TimescaleDB's <c>alter_job</c> takes
-    /// <c>job_id integer</c>, but <see cref="StuckPolicyJob.JobId"/> is a <c>long</c> that Npgsql sends as
-    /// <c>bigint</c>; Postgres does NOT down-cast bigint→integer during function resolution, so an un-cast bind
-    /// fails with <c>42883: function alter_job(bigint, ...) does not exist</c> (a real defect the gated-live
-    /// test caught — a TimescaleDB job_id never exceeds int4, so the cast is always safe).
+    /// The re-arm statement (#1581): reschedules a job to run now, which un-sticks a <c>next_start = -infinity</c> job the
+    /// scheduler never re-fires on TimescaleDB below 2.26.4. See <see cref="TimescaleNextStartSanitizedFrom"/> for the same
+    /// row above it, and <see cref="StuckPolicyJob.SchedulerRetries"/> for why it must not run against it there (it resets the
+    /// crash backoff, #3591). The job_id is always bound as <c>$1</c>, cast <c>::integer</c> because <c>alter_job</c> takes
+    /// <c>integer</c> and <see cref="StuckPolicyJob.JobId"/> is a <c>long</c> that Npgsql sends as <c>bigint</c>, which
+    /// PostgreSQL does not down-cast (<c>42883: function alter_job(bigint, ...) does not exist</c>). A job_id never exceeds int4.
     /// </summary>
     public const string RearmJobSql = "SELECT alter_job($1::integer, next_start => now())";
 
@@ -16838,9 +15829,9 @@ LIMIT $2";
     private static readonly TimeSpan s_stuckRunningFloor = TimeSpan.FromHours(6);
 
     /// <summary>
-    /// The stuck-<c>Running</c> bound: <c>max(2x the schedule interval, a floor)</c>. A run legitimately in
-    /// progress finishes well within twice its own cadence; crossing this bound means it hung. A missing or
-    /// non-positive schedule interval falls back to the floor. Pure so the predicate pins directly.
+    /// The stuck-<c>Running</c> bound: <c>max(2x the schedule interval, a floor)</c>. A run in progress finishes well within
+    /// twice its cadence, so crossing it means it hung. A missing or non-positive interval falls back to the floor. Pure so
+    /// the predicate pins.
     /// </summary>
     public static TimeSpan StuckRunningBound(TimeSpan? scheduleInterval)
     {
@@ -16854,116 +15845,57 @@ LIMIT $2";
     }
 
     /// <summary>
-    /// How long <see cref="ReadStuckPolicyJobsAsync(NpgsqlConnection, DateTime, ILogger, CancellationToken)"/>
-    /// waits before it RE-READS a job whose <c>-infinity</c> arm tripped, and requires the trip to persist
-    /// (#3575). Only taken when that arm trips; a pass with nothing to confirm costs nothing.
-    ///
-    /// <para><b>Why a confirm-read exists at all.</b> The <c>-infinity</c> arm already carried a running
-    /// guard (<c>nextStartIsNegativeInfinity &amp;&amp; !isRunning</c>) and a false page came through it
-    /// anyway, on a production store, with the alert's stamp 53 ms inside a 63 ms scheduled run that
-    /// succeeded. The guard's two inputs are read from INDEPENDENT sources inside TimescaleDB's own view,
-    /// and the 2.28.1 definition (<c>pg_get_viewdef('timescaledb_information.job_stats')</c>, read live)
-    /// says so exactly: <c>job_status</c> is <c>CASE WHEN pgs.state = 'active' THEN 'Running' WHEN
-    /// j.scheduled = false THEN 'Paused' ELSE 'Scheduled' END</c> over a <c>LEFT JOIN pg_stat_activity pgs
-    /// ON pgs.application_name = j.application_name</c>, while <c>next_start</c> is
-    /// <c>_timescaledb_internal.bgw_job_stat.next_start</c>. The scheduler's <c>mark_start</c> writes
-    /// <c>next_start = -infinity</c> (and <c>last_finish = -infinity</c>) in its OWN transaction and commits
-    /// it BEFORE the worker process is even registered; the worker then has to start, initialise its
-    /// connection, run one catalog transaction, report its <c>application_name</c> and finally call
-    /// <c>pgstat_report_activity(STATE_RUNNING)</c> before the join can say <c>Running</c>. Every read that
-    /// lands in that START EDGE sees <c>-infinity</c> AND <c>Scheduled</c>, which is this predicate's
-    /// dead-job arm. There is an END EDGE too, with a different cause: the catalog row is read under the
-    /// statement's MVCC snapshot while <c>pg_stat_activity</c> is read live from shared memory, so one SELECT
-    /// can pair a pre-<c>mark_end</c> row (<c>-infinity</c>) with a post-exit activity view (no backend, so
-    /// <c>Scheduled</c>). Both edges were captured on a PG18 + TimescaleDB 2.28.1 rig by polling
-    /// <see cref="StuckPolicyJobsSql"/> in a tight loop across a 10-second-cadence policy: every run
-    /// showed ~3 ms of <c>-infinity + Scheduled</c> before the first <c>Running</c> sample and one more such
-    /// sample after the last, in a run ~7.5 ms long end to end. On a Windows store — where the production
-    /// page came from — backend process creation is far slower than a Linux fork, so the start edge is a
-    /// larger share of a run that is itself only tens of milliseconds when there is nothing to compress.</para>
-    ///
-    /// <para><b>Why a confirm-read and not a same-source running signal.</b> The stat row DOES carry its own
-    /// mid-run marker — <c>mark_start</c> sets <c>last_finish = -infinity</c>, which the view surfaces as
-    /// <c>last_run_status IS NULL</c> and <c>last_run_duration IS NULL</c> (the duration is
-    /// <c>CASE WHEN js.last_finish &gt; js.last_start</c> in every <c>sql/views.sql</c> from 2.14 through
-    /// 2.28.1, so it reads NULL mid-run and never negative; the belief that it "goes negative" is not borne
-    /// out by any version checked) — and deriving "running" from it would make both inputs one row. It was
-    /// rejected because that marker is IDENTICAL for a run whose worker died
-    /// before <c>mark_end</c> ever ran, which is precisely the state this arm exists to catch: reproduced on
-    /// the rig by SIGKILLing a job's worker, after which the row read <c>-infinity + Scheduled +
-    /// last_run_status NULL</c> for the whole five-minute crash backoff. A same-source guard would have read
-    /// that as "running" and stayed silent on the one state it is for. Re-reading after a delay makes no such
-    /// assumption: an edge is over in milliseconds, a dead row is still dead seconds later.</para>
-    ///
-    /// <para><b>Why five seconds.</b> The transient it has to outlast is bounded by the run's own edges: the
-    /// start edge is one process start plus one catalog transaction (~3 ms measured on Linux; tens of
-    /// milliseconds is the realistic Windows figure, and a pathological second is still covered five times
-    /// over), and a short run bounds the whole exposure at its own duration (40–100 ms is what a production
-    /// store's hourly no-op compressions measure). Against what it costs, five seconds is 1/720 of the hourly
-    /// cadence and 1/4,320 of the six-hour <see cref="StuckRunningBound"/> floor, so a genuinely dead job is
-    /// detected on the same hourly pass it always was, five seconds later. And it is far below the shortest
-    /// PERSISTENT <c>-infinity</c> state there is: TimescaleDB's crash backoff holds the row at
-    /// <c>-infinity</c> for at least <c>MIN_WAIT_AFTER_CRASH_MS</c> (five minutes) before the scheduler
-    /// re-runs a crashed job, so a real crash cannot slip between the two reads. The check is AWAITED on the
-    /// worker's serial sweep loop (#2327's concern), so the delay is bounded, cancellable, and paid only on
-    /// the rare pass where the arm tripped at all.</para>
+    /// How long <see cref="ReadStuckPolicyJobsAsync(NpgsqlConnection, DateTime, ILogger, CancellationToken)"/> waits before it
+    /// re-reads a job whose <c>-infinity</c> arm tripped, and requires the trip to persist (#3575). A pass with nothing to
+    /// confirm pays nothing.
+    /// <para>Why confirm: a false page came through the arm's running guard (<c>nextStartIsNegativeInfinity &amp;&amp; !isRunning</c>)
+    /// because its two inputs come from independent sources in TimescaleDB's view (2.28.1
+    /// <c>pg_get_viewdef('timescaledb_information.job_stats')</c>). <c>job_status</c> is <c>Running</c> only when a LEFT JOIN to
+    /// <c>pg_stat_activity</c> on <c>application_name</c> finds an active backend, while <c>next_start</c> is
+    /// <c>_timescaledb_internal.bgw_job_stat.next_start</c>. The scheduler's <c>mark_start</c> commits
+    /// <c>next_start = -infinity</c> before the worker is registered (start edge), and one SELECT can pair a pre-<c>mark_end</c>
+    /// row with a post-exit activity view (end edge, the catalog row is read under the statement's snapshot and
+    /// <c>pg_stat_activity</c> live). Either edge reads <c>-infinity</c> plus <c>Scheduled</c>, the dead-job arm. Polling
+    /// <see cref="StuckPolicyJobsSql"/> on a 10-second policy showed about 3 ms of each edge in a run of about 7.5 ms. Process
+    /// creation on Windows is slower than a Linux fork, so the start edge is a larger share of a run of tens of milliseconds.</para>
+    /// <para>Why not a same-source running signal: the stat row's own mid-run marker (<c>last_run_status IS NULL</c> and
+    /// <c>last_run_duration IS NULL</c>, since the duration is <c>CASE WHEN js.last_finish &gt; js.last_start</c> in every
+    /// <c>sql/views.sql</c> from 2.14 through 2.28.1) is identical for a run whose worker died before <c>mark_end</c>, the state
+    /// this arm exists to catch (reproduced by SIGKILLing a worker, the row stayed that way for the whole five-minute backoff).
+    /// A re-read after a delay assumes nothing: an edge lasts milliseconds, a dead row is still dead seconds later.</para>
+    /// <para>Why five seconds: it outlasts the edges (about 3 ms on Linux, tens of ms on Windows) and a short run (tens of
+    /// milliseconds for an hourly no-op compression). It is 1/720 of the hourly cadence and far below the shortest persistent
+    /// <c>-infinity</c>, TimescaleDB's crash backoff of at least five minutes (<c>MIN_WAIT_AFTER_CRASH_MS</c>), so a real crash
+    /// cannot slip between the two reads. The wait is awaited on the serial sweep loop (#2327), so it is bounded and cancellable.</para>
     /// </summary>
     public static readonly TimeSpan StuckPolicyJobConfirmDelay = TimeSpan.FromSeconds(5);
 
     /// <summary>
-    /// The compression-job health check's wall-clock phase (#3575): how many seconds past a minute boundary
-    /// the hourly check is pinned to. <see cref="NextCompressionCheckUtc"/> applies it.
-    ///
-    /// <para><b>Why the check needs a phase at all, stated against how the two schedules are really
-    /// anchored — which is not how the postmortem first described them.</b> Every compression policy this
-    /// product owns runs on a FIXED schedule whose <c>initial_start</c> is <c>date_trunc('hour', now()) +
-    /// 1 hour + &lt;phase minutes&gt;</c> (<see cref="AddCompressionPolicySql(string)"/>, #3035), so its runs
-    /// begin at <c>:MM:00.000</c> of the wall clock for the 24 minutes of <see cref="CompressionPhaseMinutes"/>
-    /// — three jobs to a minute, every hour, on every store. The continuous aggregates' compression policies
-    /// (#3581) are anchored the same way at <c>:MM:00.000</c> of their own minute
-    /// (<see cref="AggregateCompressionBandMinute"/>), one job an hour once a day, so the half-step below is
-    /// as far from their starts as it is from the raw band's. The health check, by contrast, was anchored to
-    /// nothing in the wall clock: its first sample was the first sweep pass after service start and each
-    /// later one was scheduled as <c>UtcNow + 1 hour</c> at the moment of the previous fire, which lands on
-    /// the first 15-second sweep pass at or after that instant. So its second-of-the-hour SLIPPED forward by
-    /// the loop's latency every hour — a few seconds to fifteen — and swept across every minute boundary in
-    /// the band in turn, roughly one boundary every twelve hours. The service behind the production page
-    /// started at <c>:46:13</c>; seven hourly slips later its sample sat 53 ms past <c>:47:00</c>, the minute
-    /// <c>file_io_stats</c> compresses on. The schedules were therefore NOT aligned by construction — a
-    /// service-start anchor drifts, a wall-clock anchor does not — and the collision was the ~1-in-a-hundred
-    /// draw a drifting sample takes each time it crosses a boundary: the crossing is certain, the landing
-    /// inside a ~60 ms window is chance. That is still a false page every month or two per store, forever,
-    /// which is what "structural" correctly meant.</para>
-    ///
-    /// <para><b>Why thirty seconds and not an offset from the service start.</b> Any offset from a DRIFTING
-    /// anchor drifts with it, so "+N minutes from start" would cross the same boundaries N minutes later.
-    /// The only offset that holds is one measured from the jobs' own grid, and the grid step is one minute
-    /// with every job at <c>:00</c> of its minute — so half a step, <c>:30</c>, is the point furthest from
-    /// every job's start instant in both directions: 30 s from the previous boundary and 30 s from the next,
-    /// against edges measured in milliseconds and runs measured in tens of milliseconds when there is nothing
-    /// to compress. (A run that IS compressing a chunk lasts minutes and straddles <c>:30</c>, but a job that
-    /// long reports <c>Running</c>, which the <c>-infinity</c> arm already yields to.) Pinning to the wall
-    /// clock rather than the previous fire is what stops the drift: <see cref="NextCompressionCheckUtc"/>
-    /// floors the hourly due time to its minute and adds this phase, so a fire at <c>:47:3x</c> schedules
-    /// the next at exactly <c>:47:30</c>. A fire that lands LATE in its minute (a slow sweep pass) snaps the
-    /// next due back to <c>:30</c> of that same minute, a few seconds short of a full hour; one that lands in
-    /// the NEXT minute moves the check one whole minute later. Either way the sample is at <c>:30</c>, and
-    /// nothing the loop does can walk it toward <c>:00</c>.</para>
-    ///
-    /// <para>The first check after a restart is deliberately NOT phased — it runs on the first sweep pass,
-    /// because a restart is when an operator is reading the log and wants the store's job health now — so
-    /// that single sample keeps the pre-#3575 odds (24 minutes × ~0.1 s of edge in 3,600 s, under 0.1 %),
-    /// and <see cref="StuckPolicyJobConfirmDelay"/> covers it the same way it covers every other sample.
-    /// The phase is the hardening; the confirm-read is the fix.</para>
+    /// The compression-job health check's wall-clock phase (#3575): seconds past a minute boundary the hourly check is pinned
+    /// to. <see cref="NextCompressionCheckUtc"/> applies it.
+    /// <para>Every compression policy runs on a fixed schedule whose <c>initial_start</c> is <c>date_trunc('hour', now()) +
+    /// 1 hour + &lt;phase minutes&gt;</c> (<see cref="AddCompressionPolicySql(string)"/>, #3035), so runs begin at <c>:MM:00.000</c>
+    /// for the 24 minutes of <see cref="CompressionPhaseMinutes"/>, three jobs a minute. Aggregate compression policies (#3581)
+    /// start at <c>:MM:00.000</c> of <see cref="AggregateCompressionBandMinute"/>. A check anchored to nothing in the wall clock
+    /// (first sample at service start, then <c>UtcNow + 1 hour</c> on the next 15-second sweep pass) slips forward by the loop's
+    /// latency each hour and crosses a minute boundary about every twelve hours. A sample landing within about 60 ms of a
+    /// boundary collides with a run, which is a false page every month or two per store.</para>
+    /// <para>Thirty seconds, not an offset from service start: any offset from a drifting anchor drifts with it. Half the
+    /// one-minute grid step is the point furthest from every job's start in both directions. A run that is compressing a chunk
+    /// lasts minutes and straddles <c>:30</c>, but it reports <c>Running</c>, which the <c>-infinity</c> arm yields to.
+    /// <see cref="NextCompressionCheckUtc"/> floors the due time to its minute and adds this phase, so the sample is always at
+    /// <c>:30</c>.</para>
+    /// <para>The first check after a restart is not phased: an operator reading the log wants job health now. That sample
+    /// keeps the old odds (under 0.1 %) and <see cref="StuckPolicyJobConfirmDelay"/> covers it. The phase is the hardening, the
+    /// confirm-read is the fix.</para>
     /// </summary>
     public const int CompressionCheckPhaseSeconds = 30;
 
     /// <summary>
     /// When the compression-job health check should next run (#3575): one <paramref name="interval"/> after
-    /// <paramref name="nowUtc"/>, snapped to <see cref="CompressionCheckPhaseSeconds"/> past that minute so no
-    /// steady-state sample is ever taken on the <c>:MM:00</c> instant the compression policies fire on.
-    /// Pure, so it pins. The snap moves the due time by at most 30 s either way, so the cadence stays
-    /// hourly to within the loop's own latency; what it never does is land on <c>:00</c>.
+    /// <paramref name="nowUtc"/>, snapped to <see cref="CompressionCheckPhaseSeconds"/> past that minute so no steady-state
+    /// sample lands on the <c>:MM:00</c> instant the policies fire on. Pure, so it pins. The snap moves the due time by at
+    /// most 30 s either way.
     /// </summary>
     public static DateTime NextCompressionCheckUtc(DateTime nowUtc, TimeSpan interval)
     {
@@ -16973,14 +15905,10 @@ LIMIT $2";
     }
 
     /// <summary>
-    /// Which family of TimescaleDB policy job a row of <see cref="StuckPolicyJobsSql"/> belongs to (#3816) —
-    /// the grain the self-heal bands on, because the three have different consequences, different remedies
-    /// and therefore different alert text and severity.
-    ///
-    /// <para>This is a vocabulary over <c>proc_name</c> and nothing else. It does NOT decide scope: which
-    /// jobs are read at all is the statement's WHERE, and the two must agree — <see cref="ClassifyPolicyJobFamily"/>
-    /// answers <see cref="Other"/> for a proc name the statement could not have returned, which is a state a
-    /// future widening reaches before anyone writes its sentence.</para>
+    /// Which family of TimescaleDB policy job a row of <see cref="StuckPolicyJobsSql"/> belongs to (#3816), the grain the
+    /// self-heal bands on because the consequences, remedies, alert text and severity differ.
+    /// <para>A vocabulary over <c>proc_name</c> only. Scope is the statement's WHERE and the two must agree:
+    /// <see cref="ClassifyPolicyJobFamily"/> answers <see cref="Other"/> for a proc name the statement could not return.</para>
     /// </summary>
     public enum StorePolicyJobFamily
     {
@@ -17005,24 +15933,18 @@ LIMIT $2";
         Other,
     }
 
-    /// <summary>The TimescaleDB policy proc behind a retention job — what
-    /// <c>timescaledb_information.jobs.proc_name</c> reports, and the exact spelling
-    /// <see cref="StuckPolicyJobsSql"/>, <see cref="RetentionHoldReadSql"/> and the converge statements all
-    /// match on. Named (like <see cref="RefreshPolicyProcName"/>) because <c>LIKE '%retention%'</c> also
-    /// catches TimescaleDB's own <c>policy_job_stat_history_retention</c>, whose subject is the extension's
-    /// bookkeeping rather than this store's archival tier.</summary>
+    /// <summary>The TimescaleDB policy proc behind a retention job, as <c>timescaledb_information.jobs.proc_name</c> spells it and
+    /// <see cref="StuckPolicyJobsSql"/>, <see cref="RetentionHoldReadSql"/> and the converge statements match it. Named (like
+    /// <see cref="RefreshPolicyProcName"/>) because <c>LIKE '%retention%'</c> also catches the extension's own
+    /// <c>policy_job_stat_history_retention</c>.</summary>
     public const string RetentionPolicyProcName = "policy_retention";
 
     /// <summary>
-    /// Which family a <c>proc_name</c> names (#3816). Exact match for the two families
-    /// <see cref="StuckPolicyJobsSql"/> lists by name; the same tolerant substring test as that statement's
-    /// compression arm for compression, so the classification cannot disagree with the scope; and
-    /// <see cref="StorePolicyJobFamily.Other"/> for everything else, including <c>null</c>.
-    ///
-    /// <para>Pure and total, so it pins directly — and the pin that matters is the AGREEMENT one: every
-    /// proc name the statement admits must classify to something other than <see cref="StorePolicyJobFamily.Other"/>,
-    /// and the extension's own jobs must not classify as a family whose text would then be spoken about
-    /// them.</para>
+    /// Which family a <c>proc_name</c> names (#3816): exact match for the two families <see cref="StuckPolicyJobsSql"/> lists by
+    /// name, the same tolerant substring test as its compression arm for compression, and
+    /// <see cref="StorePolicyJobFamily.Other"/> for everything else including <c>null</c>.
+    /// <para>Pure and total. The pin that matters is agreement: every proc name the statement admits classifies to something
+    /// other than <see cref="StorePolicyJobFamily.Other"/>, and the extension's own jobs do not classify as a family.</para>
     /// </summary>
     public static StorePolicyJobFamily ClassifyPolicyJobFamily(string? procName)
     {
@@ -17056,91 +15978,50 @@ LIMIT $2";
     }
 
     /// <summary>
-    /// Whether a policy job is HELD — deliberately not scheduled — rather than dead or hung (#3816, guarding
-    /// #1680/#1877). THE discrimination this widening turns on, and the one whose failure mode is destructive
-    /// rather than noisy.
-    ///
-    /// <para><b>Why a held policy is not a dead one, and what conflating them would destroy.</b>
-    /// <see cref="EnsureRetentionPoliciesAsync"/> creates every retention policy PAUSED
-    /// (<see cref="PauseJobSql"/>) and the rollup-coverage gate keeps it paused until that tier's consumer
-    /// covers everything raw holds; #3812's hourly re-evaluation is what arms it. So <c>scheduled = false</c>
-    /// on a retention policy is the product working correctly, and the history it is holding exists nowhere
-    /// else. A self-heal that "revives dead jobs" and treated a hold as one would call
-    /// <c>alter_job(next_start => now())</c> on it — dropping, in one run, exactly the chunks the gate exists
-    /// to protect. The issue names this as the caveat that must be honored; this is where it is honored.</para>
-    ///
-    /// <para><b>The view already makes it structurally impossible, and this guard still exists.</b> Measured
-    /// on 2.28.1 (<c>pg_get_viewdef('timescaledb_information.job_stats')</c>, read live):
-    /// <c>next_start</c> is <c>CASE WHEN j.scheduled THEN js.next_start ELSE NULL END</c> and
-    /// <c>job_status</c> is <c>CASE … WHEN j.scheduled = false THEN 'Paused' …</c>. So a held policy reads
-    /// <c>next_start IS NULL</c> — which makes <c>(js.next_start = '-infinity')</c> NULL, not true, and the
-    /// reader maps a NULL to <c>false</c> — and reads <c>Paused</c>, never <c>Running</c>. Both arms are
-    /// therefore already unreachable for it through that view. The guard is here anyway because that
-    /// immunity is TimescaleDB's view definition rather than this product's decision: it is one upstream
-    /// refactor away from changing, the raw <c>_timescaledb_internal.bgw_job_stat</c> row DOES keep a real
-    /// <c>next_start</c> for a paused job, and the cost of being wrong is deleted history. Two independent
-    /// gates for one destructive action, neither of them load-bearing alone.</para>
-    ///
-    /// <para>Both inputs are tested, not just the flag: <c>scheduled = false</c> is the catalog's statement of
-    /// intent and <c>'Paused'</c> is the view's rendering of the same fact, and a row that says either is not
-    /// a job the scheduler has abandoned.</para>
+    /// Whether a policy job is held (deliberately not scheduled) rather than dead or hung (#3816, guarding #1680/#1877). The
+    /// failure mode is destructive, not noisy.
+    /// <para><see cref="EnsureRetentionPoliciesAsync"/> creates every retention policy paused (<see cref="PauseJobSql"/>) and
+    /// the rollup-coverage gate keeps it paused until that tier's consumer covers everything raw holds (#3812 re-evaluates
+    /// hourly). So <c>scheduled = false</c> on a retention policy is correct, and its history exists nowhere else. Treating
+    /// a hold as dead would call <c>alter_job(next_start => now())</c> and drop exactly the chunks the gate protects.</para>
+    /// <para>The view already hides a held policy (2.28.1 <c>pg_get_viewdef('timescaledb_information.job_stats')</c>:
+    /// <c>next_start</c> is NULL when not scheduled, so <c>(js.next_start = '-infinity')</c> is NULL and maps to false, and
+    /// <c>job_status</c> is <c>Paused</c>, never <c>Running</c>). This guard stays because that immunity is TimescaleDB's
+    /// view definition, the raw <c>_timescaledb_internal.bgw_job_stat</c> row keeps a real <c>next_start</c> for a paused job,
+    /// and the cost of being wrong is deleted history. Both <c>scheduled = false</c> and <c>'Paused'</c> are tested.</para>
     /// </summary>
     public static bool IsPolicyJobHeld(bool scheduled, string? jobStatus)
         => !scheduled || string.Equals(jobStatus, "Paused", StringComparison.OrdinalIgnoreCase);
 
     /// <summary>
-    /// The pure stuck-compression-job decision (#1581). A compression policy job is STUCK when either:
+    /// The pure stuck-compression-job decision (#1581). A job is stuck when either:
     /// <list type="bullet">
-    /// <item>its <c>next_start</c> is <c>-infinity</c> while the job is NOT currently running — on TimescaleDB
-    /// below 2.26.4 the scheduler abandoned it and will NEVER re-fire it (the dead-job bug that let uncompressed
-    /// data grow without bound until the disk filled); from 2.26.4 on (upstream #9360,
-    /// <see cref="TimescaleNextStartSanitizedFrom"/>) it is a crashed run in the scheduler's crash backoff,
-    /// which the scheduler clears by itself (#3591) — the same arm, a different sentence, and no re-arm; or</item>
-    /// <item>it has been in the <c>Running</c> state since a <c>last_run_started_at</c> older than
-    /// <see cref="StuckRunningBound"/> — a run that began long ago and never finished (a hung run).</item>
+    /// <item>its <c>next_start</c> is <c>-infinity</c> while the job is not running. Below TimescaleDB 2.26.4 the scheduler
+    /// never re-fires it (the dead-job bug that filled a disk). From 2.26.4 (upstream #9360,
+    /// <see cref="TimescaleNextStartSanitizedFrom"/>) it is a crashed run in crash backoff that the scheduler clears itself
+    /// (#3591): the same arm with a different sentence and no re-arm. Or</item>
+    /// <item>it has been <c>Running</c> since a <c>last_run_started_at</c> older than <see cref="StuckRunningBound"/>
+    /// (a hung run).</item>
     /// </list>
-    /// A job with neither condition is healthy and is NOT flagged. No I/O, so it pins directly with a
-    /// controllable clock. Scoping to compression jobs happens in the query — this decides only "stuck".
-    /// <see cref="ClassifyPolicyJob"/> is the same decision naming WHICH arm fired, for the caller that
-    /// has to treat the two arms differently.
-    ///
-    /// <para><b><c>-infinity</c> is ALSO the engine's mid-run marker</b>, measured live on TimescaleDB
-    /// 2.x (pg17): from the moment the scheduler picks up a due job until its run completes,
-    /// <c>job_stats.next_start</c> reads <c>-infinity</c> with <c>job_status = 'Running'</c>, and the real
-    /// next start is only computed at completion. So <c>-infinity</c> alone cannot mean "dead" — an
-    /// unconditioned first arm flagged every healthy job the check happened to catch mid-run, alerted it as
-    /// stuck, and "self-healed" it with a pointless re-arm (the field's transient stuck→self-healed noise;
-    /// the CI flake was the live test catching its own re-arm-triggered run). A running job is therefore
-    /// left to the second arm, whose elapsed bound is what actually distinguishes a hung run from a
-    /// healthy one.</para>
-    ///
-    /// <para><b>And the running guard is itself a non-atomic read (#3575).</b> <c>job_status</c> comes from
-    /// <c>pg_stat_activity</c> and <c>next_start</c> from <c>bgw_job_stat</c>; the scheduler commits
-    /// <c>-infinity</c> before the worker exists, and the worker is gone before its <c>mark_end</c> is
-    /// visible to a snapshot taken a moment earlier, so at both edges of every run the view reads
-    /// <c>-infinity</c> AND <c>Scheduled</c> — this arm, on a healthy job, for a few milliseconds an hour.
-    /// A production store paged on exactly that: the alert stamp sat 53 ms inside a 63 ms run that
-    /// succeeded. This predicate stays pure and single-shot on purpose; the caller closes the race by
-    /// re-reading after <see cref="StuckPolicyJobConfirmDelay"/> and requiring the <c>-infinity</c> arm
-    /// to persist (<see cref="ReadStuckPolicyJobsAsync(NpgsqlConnection, DateTime, ILogger, CancellationToken)"/>),
-    /// and the worker keeps its samples off the jobs' run instant (<see cref="NextCompressionCheckUtc"/>).</para>
-    ///
-    /// <para>A <paramref name="lastRunStartedAtUtc"/> of <see cref="DateTime.MinValue"/> counts as NEVER RAN,
-    /// not as "started in year 1" (#1760). <see cref="StuckPolicyJobsSql"/> already NULLIFs TimescaleDB's
-    /// <c>-infinity</c> never-ran sentinel, so this is the second line of defence: the sentinel maps to
-    /// MinValue through Npgsql, and any future caller reading the column un-guarded would otherwise compute a
-    /// ~739,000-day elapsed that clears every bound and flag a healthy job on its very first run.</para>
-    ///
-    /// <para><b>"Will never run it again" is true of TimescaleDB below 2.26.4 and false above it (#3591).</b>
-    /// Upstream #9360 (<see cref="TimescaleNextStartSanitizedFrom"/>) made the scheduler sanitize a persisted
-    /// <c>-infinity</c>, so on a fixed store the only PERSISTENT <c>-infinity</c> is a crashed run sitting out
-    /// its crash backoff, which the scheduler clears by itself. The VERDICT is the same on every version — the
-    /// row is still reported, still re-armed once, still paged, because the arm is also the backstop for the
-    /// older 2.x stores the compatibility target admits and for whatever the next upstream regression is — but
-    /// the SENTENCE differs, and this overload without a version says the old one. Production goes through
-    /// <see cref="ClassifyPolicyJob(bool, string?, DateTime?, TimeSpan?, DateTime, Version?, out string)"/>
-    /// with the version <see cref="ReadTimescaleVersionAsync"/> read; the version-less form is the pre-#3591
-    /// pins' entry point and the "unknown version" case, which are the same text.</para>
+    /// No I/O, so it pins with a controllable clock. Scoping to compression jobs is in the query.
+    /// <see cref="ClassifyPolicyJob"/> names which arm fired.
+    /// <para><c>-infinity</c> is also the engine's mid-run marker (TimescaleDB 2.x, pg17): from pickup until the run completes,
+    /// <c>job_stats.next_start</c> reads <c>-infinity</c> with <c>job_status = 'Running'</c>. An unconditioned first arm flagged
+    /// every healthy job caught mid-run, so a running job is left to the second arm.</para>
+    /// <para>The running guard is itself a non-atomic read (#3575): <c>job_status</c> comes from <c>pg_stat_activity</c> and
+    /// <c>next_start</c> from <c>bgw_job_stat</c>, so at both edges of every run the view reads <c>-infinity</c> plus
+    /// <c>Scheduled</c> for a few milliseconds. This predicate stays pure and single-shot. The caller re-reads after
+    /// <see cref="StuckPolicyJobConfirmDelay"/>
+    /// (<see cref="ReadStuckPolicyJobsAsync(NpgsqlConnection, DateTime, ILogger, CancellationToken)"/>), and the worker keeps its
+    /// samples off the jobs' run instant (<see cref="NextCompressionCheckUtc"/>).</para>
+    /// <para>A <paramref name="lastRunStartedAtUtc"/> of <see cref="DateTime.MinValue"/> counts as never ran, not "started in
+    /// year 1" (#1760). <see cref="StuckPolicyJobsSql"/> NULLIFs the <c>-infinity</c> sentinel, which Npgsql maps to MinValue,
+    /// and an unguarded caller would compute about 739,000 days elapsed and flag a healthy first run.</para>
+    /// <para>"Will never run it again" is true below 2.26.4 only (#3591). The verdict is the same on every version (still
+    /// reported, re-armed once and paged, as a backstop for older 2.x and the next upstream regression) but the sentence
+    /// differs. This version-less overload says the old one, as it does for an unknown version. Production uses
+    /// <see cref="ClassifyPolicyJob(bool, string?, DateTime?, TimeSpan?, DateTime, Version?, out string)"/> with the version
+    /// <see cref="ReadTimescaleVersionAsync"/> read.</para>
     /// </summary>
     public static bool IsPolicyJobStuck(
         bool nextStartIsNegativeInfinity,
@@ -17168,12 +16049,10 @@ LIMIT $2";
             != StuckPolicyJobArm.None;
 
     /// <summary>
-    /// <see cref="IsPolicyJobStuck"/> with the arm named (#3575): the confirm-read applies ONLY to
-    /// <see cref="StuckPolicyJobArm.NextStartNegativeInfinity"/>, because that is the arm whose inputs
-    /// race; <see cref="StuckPolicyJobArm.RunningPastBound"/> is judged on six hours of elapsed time and
-    /// a second read five seconds later could not change it. Same decision, same reason text — this is the
-    /// implementation and the boolean is its projection, so the two cannot drift. Version-less: the
-    /// <c>-infinity</c> reason is the pre-2.26.4 text (#3591); see the overload below.
+    /// <see cref="IsPolicyJobStuck"/> with the arm named (#3575). The confirm-read applies only to
+    /// <see cref="StuckPolicyJobArm.NextStartNegativeInfinity"/>, whose inputs race. <see cref="StuckPolicyJobArm.RunningPastBound"/>
+    /// is judged on six hours of elapsed time that a second read five seconds later cannot change. This is the implementation and
+    /// the boolean its projection, so they cannot drift. Version-less: the <c>-infinity</c> reason is the pre-2.26.4 text (#3591).
     /// </summary>
     public static StuckPolicyJobArm ClassifyPolicyJob(
         bool nextStartIsNegativeInfinity,
@@ -17185,18 +16064,16 @@ LIMIT $2";
         => ClassifyPolicyJob(nextStartIsNegativeInfinity, jobStatus, lastRunStartedAtUtc, scheduleInterval, nowUtc, timescaleVersion: null, out reason);
 
     /// <summary>
-    /// The <c>-infinity</c> arm's reason on a TimescaleDB below <see cref="TimescaleNextStartSanitizedFrom"/>,
-    /// or of unknown version: the #1581 sentence, byte for byte, because on those stores it is true — the
-    /// scheduler returns the sentinel as the due time and the job is never due again.
+    /// The <c>-infinity</c> arm's reason on a TimescaleDB below <see cref="TimescaleNextStartSanitizedFrom"/> or of unknown
+    /// version: the #1581 sentence, true there because the scheduler returns the sentinel as the due time.
     /// </summary>
     public const string NextStartNegativeInfinityPermanentReason =
         "next_start is -infinity — the scheduler will never run it again";
 
     /// <summary>
-    /// The <c>-infinity</c> arm's reason on a TimescaleDB with upstream #9360 (#3591): the row is a crashed
-    /// run in the scheduler's crash backoff, and the scheduler clears it without help. Names the fix and the
-    /// floor so an operator reading the page knows which condition they are looking at and where the claim
-    /// comes from; how long the backoff is, and what the re-arm does to it, is the evaluator's detail text.
+    /// The <c>-infinity</c> arm's reason on a TimescaleDB with upstream #9360 (#3591): a crashed run in the scheduler's crash
+    /// backoff, which the scheduler clears without help. It names the fix and the floor so the operator knows the condition.
+    /// The backoff length and the re-arm's effect are the evaluator's detail text.
     /// </summary>
     public const string NextStartNegativeInfinityCrashBackoffReason =
         "a crashed run left the job in the scheduler's crash backoff: it is re-run max(5 minutes, retry_period x consecutive_crashes) after the scheduler last reloaded its job list, and every alter_job on the store reloads that list (TimescaleDB 2.26.4+)";
@@ -17211,13 +16088,11 @@ LIMIT $2";
             : NextStartNegativeInfinityCrashBackoffReason;
 
     /// <summary>
-    /// <see cref="ClassifyPolicyJob(bool, string?, DateTime?, TimeSpan?, DateTime, out string)"/> with the
-    /// store's TimescaleDB version (#3591). The <c>-infinity</c> arm fires on exactly the same inputs whatever
-    /// the version — the confirm-read, the re-arm, the alert key and the severity all see one arm — and only
-    /// its <paramref name="reason"/> changes: <see cref="NextStartNegativeInfinityCrashBackoffReason"/> when
-    /// <see cref="SchedulerRecoversNegativeInfinity"/> says the scheduler has the fix,
-    /// <see cref="NextStartNegativeInfinityPermanentReason"/> below it and for <c>null</c>. The stuck-Running
-    /// arm does not read the version; nothing about a hung run changed upstream.
+    /// <see cref="ClassifyPolicyJob(bool, string?, DateTime?, TimeSpan?, DateTime, out string)"/> with the store's TimescaleDB
+    /// version (#3591). The <c>-infinity</c> arm fires on the same inputs on every version, so the confirm-read, re-arm, alert
+    /// key and severity see one arm, and only <paramref name="reason"/> changes:
+    /// <see cref="NextStartNegativeInfinityCrashBackoffReason"/> when <see cref="SchedulerRecoversNegativeInfinity"/> is true,
+    /// <see cref="NextStartNegativeInfinityPermanentReason"/> below it and for <c>null</c>. The stuck-Running arm ignores the version.
     /// </summary>
     public static StuckPolicyJobArm ClassifyPolicyJob(
         bool nextStartIsNegativeInfinity,
@@ -17230,12 +16105,11 @@ LIMIT $2";
         => ClassifyPolicyJob(nextStartIsNegativeInfinity, consecutiveCrashes: 0, jobStatus, lastRunStartedAtUtc, scheduleInterval, nowUtc, timescaleVersion, out reason);
 
     /// <summary>
-    /// <see cref="ClassifyPolicyJob(bool, string?, DateTime?, TimeSpan?, DateTime, Version?, out string)"/> with the
-    /// row's <c>consecutive_crashes</c> (#8302). The crash arm trips on EITHER input: a persisted <c>-infinity</c>, or a
-    /// standing crash count with a finite <c>next_start</c>. The second is what a job looks like after <c>CALL run_job</c>
-    /// has run it by hand: the run does not clear the count, and the scheduler still computes the job's start from the
-    /// count on every job-list reload, so the job is as stuck as it was. A count that returns to zero (a scheduler-run
-    /// finished) clears the arm, which is what lets the alert resolve when the job really runs again.
+    /// <see cref="ClassifyPolicyJob(bool, string?, DateTime?, TimeSpan?, DateTime, Version?, out string)"/> with the row's
+    /// <c>consecutive_crashes</c> (#8302). The crash arm trips on a persisted <c>-infinity</c> or on a standing crash count with
+    /// a finite <c>next_start</c>. The second is a job after <c>CALL run_job</c> ran it by hand: the run does not clear the count
+    /// and the scheduler still computes the start from it on every reload. A count back at zero clears the arm, so the alert
+    /// resolves when the job really runs.
     /// </summary>
     public static StuckPolicyJobArm ClassifyPolicyJob(
         bool nextStartIsNegativeInfinity,
@@ -17278,99 +16152,46 @@ LIMIT $2";
     }
 
     /// <summary>
-    /// The stuck-compression-job detection query, exposed as a const (like <see cref="RearmJobSql"/>) so the
-    /// gated live test can settle on and pin THIS text rather than a hand-copied paraphrase that drifts.
-    ///
-    /// <para>Both <c>-infinity</c> tests run IN SQL, never through Npgsql's infinity-to-DateTime mapping.
-    /// For <c>next_start</c> that is a correctness guard on the comparison. For <c>last_run_started_at</c> it
-    /// is load-bearing (#1760): TimescaleDB stores <b>-infinity</b>, not NULL, as the never-ran sentinel in
-    /// <c>_timescaledb_internal.bgw_job_stat.last_start</c>, and Npgsql maps that to
-    /// <see cref="DateTime.MinValue"/> — so an un-guarded read turned "this job has never run" into "this run
-    /// started in year 1", i.e. an elapsed of ~739,000 days that clears every <see cref="StuckRunningBound"/>.
-    /// <c>NULLIF</c> restores the intended meaning: no start time, so the stuck-Running arm cannot fire.</para>
-    ///
-    /// <para>Why that was reachable at all: <c>job_status</c> and <c>last_run_started_at</c> come from
-    /// INDEPENDENT sources in TimescaleDB's own view — <c>job_status</c> is
-    /// <c>CASE WHEN pg_stat_activity.state = 'active' THEN 'Running'</c>, joined on <c>application_name</c>,
-    /// while <c>last_run_started_at</c> is <c>bgw_job_stat.last_start</c>. A job's FIRST run therefore reads
-    /// <c>Running</c> while its start time is still the sentinel, and that window flagged a perfectly healthy
-    /// job as stuck — which the self-heal then "fixed" by re-arming a job that was running fine.</para>
-    ///
-    /// <para><b>The same two sources are why one execution of this statement cannot be trusted alone on the
-    /// <c>-infinity</c> arm (#3575).</b> <c>next_start_neg_infinity</c> is the stat row under the statement's
-    /// snapshot; <c>job_status</c> is <c>pg_stat_activity</c> read live. At the start of every run the row
-    /// already says <c>-infinity</c> while no backend yet says <c>Running</c>, and at the end the backend can
-    /// be gone while the snapshot still holds the pre-<c>mark_end</c> row. No rewrite of this SELECT closes
-    /// that — the skew is between a catalog snapshot and live shared memory inside TimescaleDB's own view —
-    /// which is why <see cref="ReadStuckPolicyJobsAsync(NpgsqlConnection, DateTime, ILogger, CancellationToken)"/>
-    /// executes it TWICE, <see cref="StuckPolicyJobConfirmDelay"/> apart, when that arm trips. The text is
-    /// unchanged from #1760; what changed is how many times it is asked.</para>
-    ///
-    /// <para><b>What a confirmed <c>next_start_neg_infinity</c> row IS depends on the store's TimescaleDB
-    /// (#3591), and this statement does not carry that.</b> Below 2.26.4 it is the permanent dead state #1581
-    /// was built against. From 2.26.4 (upstream #9360, <see cref="TimescaleNextStartSanitizedFrom"/>) the
-    /// scheduler sanitizes a persisted <c>-infinity</c> to "now", so the only row that stays <c>-infinity</c>
-    /// across the confirm delay is a crashed run in the scheduler's crash backoff, which the view shows as
-    /// <c>-infinity + Scheduled + last_run_status IS NULL</c> — and that <c>last_run_status IS NULL</c> is NOT a
-    /// discriminator between the two, because both are a <c>mark_start</c> whose <c>mark_end</c> never came.
-    /// The discriminator is <c>pg_extension.extversion</c>, read separately by
-    /// <see cref="ReadTimescaleVersionAsync"/> on the pass where the arm trips, and applied to the verdict's
-    /// text and re-arm by <see cref="ClassifyStuckPolicyJobs"/>.</para>
-    ///
-    /// <para><b>Renamed from <c>StuckCompressionJobsSql</c> and widened past compression (#3816), which is
-    /// the whole content of that issue.</b> The failure mode is not compression-specific:
-    /// <c>next_start = -infinity</c> is how the scheduler retires ANY job it has given up on, and a dead
-    /// <c>policy_refresh_continuous_aggregate</c> is the upstream cause of #3812's retention holds — a rollup
-    /// stops materializing, the coverage gate refuses to arm that tier's retention, and the operator is told to
-    /// run <c>--backfill-rollups</c>, which fixes the symptom and leaves the dead job in place to cause it
-    /// again. The <c>-infinity</c> NULLIF handling, the stuck-<c>Running</c> bound and the confirm-read apply
-    /// unchanged; what changed is WHICH jobs reach them, and that the row now carries <c>proc_name</c> (so the
-    /// evaluator bands per family), <c>j.scheduled</c> (so a HELD policy can never be read as a DEAD one) and
-    /// the two failure counters #3816's fourth arm judges.
-    ///
-    /// <para><b>The WHERE has two arms with deliberately different scopes, and the asymmetry is
-    /// load-bearing.</b> The compression arm is the pre-#3816 predicate byte for byte — UNSCOPED, so a
-    /// compression policy on a hypertable this product did not create stays watched exactly as it has been
-    /// since #1581; scoping it would silently switch off coverage a deployed store has today. The new arm is
-    /// scoped to <c>j.hypertable_schema = 'collect'</c> because its alert TEXT asserts what only this
-    /// product's own policies make true — the refresh sentence names the coverage gate and the raw tier
-    /// behind it, the retention sentence names <c>--backfill-rollups</c> — and both are wrong advice about a
-    /// policy this product never created, the same judgement <see cref="RetentionHoldReadSql"/> makes with the
-    /// same two predicates.</para>
-    ///
-    /// <para><b>Scoping on <c>j.hypertable_schema</c> and NOT <c>js.hypertable_schema</c> is the difference
-    /// between reading every aggregate policy and reading none of them</b> (measured on 2.28.1;
-    /// <c>pg_get_viewdef</c> read live). <c>jobs</c> reports a policy on a continuous aggregate under the
-    /// aggregate's USER VIEW identity (<c>COALESCE(ca.user_view_schema, ht.schema_name)</c>), while
-    /// <c>job_stats</c> joins the raw catalog and reports the MATERIALIZATION's
-    /// (<c>_timescaledb_internal</c> / <c>_materialized_hypertable_3</c>). On the rig, every one of the five
-    /// policies on a CAGG — refresh, aggregate compression (#3581) and aggregate retention — read
-    /// <c>collect</c> through <c>j.</c> and <c>_timescaledb_internal</c> through <c>js.</c>. The projected
-    /// <c>hypertable_name</c> is <c>j.</c>'s for the same reason: it is the name the alert must say and the
-    /// one the operator can find.</para>
-    ///
-    /// <para><b>The new arm matches proc names EXACTLY while the compression arm keeps its tolerant LIKE, and
-    /// that is not inconsistency.</b> <c>LIKE '%retention%'</c> would also match
-    /// <c>policy_job_stat_history_retention</c> — TimescaleDB's own job-history trimmer, whose proc name
-    /// contains the word and whose subject is the extension's bookkeeping, not this store's archival tier.
-    /// The compression arm's LIKE is tolerant on purpose (#1581: <c>policy_compression</c> is the long-stable
-    /// name and <c>columnstore</c> the 2.18+ rebrand; measured on 2.28.1,
-    /// <c>CALL add_columnstore_policy(...)</c> still records <c>proc_name = 'policy_compression'</c>, so the
-    /// second pattern is future-proofing that matches nothing today).</para>
-    ///
-    /// <para><b>What the scope excludes is the reason it exists, measured rather than reasoned about.</b> On a
-    /// VIRGIN 2.28.1 container with no network, the extension's own <c>policy_telemetry</c> job (job_id 1,
-    /// no hypertable) sat at a PERSISTENT <c>next_start = -infinity</c> with
-    /// <c>bgw_job_stat.consecutive_crashes = 1</c> — the exact confirmed dead-job shape, stable across
-    /// minutes, on a store where nothing is wrong with anything this product owns. An unscoped widening
-    /// therefore pages about TimescaleDB's phone-home on every air-gapped store, forever. Both extension jobs
-    /// are excluded twice over: they name no hypertable, so <c>j.hypertable_schema</c> is NULL, and neither
-    /// proc name is in the list.</para>
-    ///
-    /// <para><b><c>policy_reorder</c> and user-defined actions are read by neither arm</b>, deliberately:
-    /// this product creates none (the rig grew one by hand to confirm it is enumerated and then excluded), so
-    /// there is no tier of ours for a dead one to stall and no sentence this evaluator could honestly say
-    /// about it. A family this product starts creating joins the list, the band and the text together.</para>
+    /// The stuck-job detection query, a const (like <see cref="RearmJobSql"/>) so the gated live test pins this text and not a
+    /// paraphrase.
+    /// <para>Both <c>-infinity</c> tests run in SQL, not through Npgsql's infinity-to-DateTime mapping. For
+    /// <c>last_run_started_at</c> that is load-bearing (#1760): TimescaleDB stores <b>-infinity</b>, not NULL, as the never-ran
+    /// sentinel in <c>bgw_job_stat.last_start</c>, and Npgsql maps it to <see cref="DateTime.MinValue"/>, an elapsed of about
+    /// 739,000 days that clears every <see cref="StuckRunningBound"/>. <c>NULLIF</c> gives no start time, so the stuck-Running
+    /// arm cannot fire. That was reachable because <c>job_status</c> (<c>pg_stat_activity</c>, joined on
+    /// <c>application_name</c>) and <c>last_run_started_at</c> (<c>bgw_job_stat.last_start</c>) are independent sources in the
+    /// view, so a first run reads <c>Running</c> while its start is still the sentinel.</para>
+    /// <para>The same two sources mean one execution cannot be trusted on the <c>-infinity</c> arm (#3575):
+    /// <c>next_start_neg_infinity</c> is the stat row under the statement's snapshot and <c>job_status</c> is live. No rewrite of
+    /// this SELECT closes that skew, so <see cref="ReadStuckPolicyJobsAsync(NpgsqlConnection, DateTime, ILogger, CancellationToken)"/>
+    /// executes it twice, <see cref="StuckPolicyJobConfirmDelay"/> apart, when that arm trips.</para>
+    /// <para>What a confirmed <c>next_start_neg_infinity</c> row is depends on the TimescaleDB version, which this statement does
+    /// not carry (#3591). Below 2.26.4 it is the permanent dead state. From 2.26.4
+    /// (<see cref="TimescaleNextStartSanitizedFrom"/>) the only row that stays <c>-infinity</c> is a crashed run in crash backoff,
+    /// and <c>last_run_status IS NULL</c> does not tell the two apart (both are a <c>mark_start</c> without a <c>mark_end</c>).
+    /// <see cref="ReadTimescaleVersionAsync"/> reads <c>pg_extension.extversion</c> when the arm trips and
+    /// <see cref="ClassifyStuckPolicyJobs"/> applies it to the text and re-arm.</para>
+    /// <para>It reads every policy job this product owns, not only compression (#3816). <c>next_start = -infinity</c> is how the
+    /// scheduler retires any job it gave up on, and a dead <c>policy_refresh_continuous_aggregate</c> is the upstream cause of
+    /// #3812's retention holds. The row carries <c>proc_name</c> (the evaluator bands per family), <c>j.scheduled</c> (a held
+    /// policy is never read as dead) and the two failure counters #3816's fourth arm judges.</para>
+    /// <para>The WHERE arms differ in scope on purpose. The compression arm is unscoped, so a compression policy on a hypertable
+    /// this product did not create stays watched (#1581) and scoping would switch that off on a deployed store. The new arm is
+    /// scoped to <c>j.hypertable_schema = 'collect'</c> because its alert text (the coverage gate, <c>--backfill-rollups</c>)
+    /// is wrong advice for a policy this product never created, as in <see cref="RetentionHoldReadSql"/>.</para>
+    /// <para>Scope on <c>j.hypertable_schema</c>, not <c>js.hypertable_schema</c> (2.28.1, <c>pg_get_viewdef</c>): <c>jobs</c>
+    /// reports a continuous-aggregate policy under the user view (<c>collect</c>), <c>job_stats</c> under the materialization
+    /// (<c>_timescaledb_internal</c>), so <c>js.</c> would read no aggregate policy. The projected <c>hypertable_name</c> is
+    /// <c>j.</c>'s for the same reason, since it is the name the operator can find.</para>
+    /// <para>The new arm matches proc names exactly because <c>LIKE '%retention%'</c> also matches the extension's own
+    /// <c>policy_job_stat_history_retention</c>. The compression arm's LIKE is tolerant on purpose (#1581: <c>policy_compression</c>
+    /// and the 2.18+ <c>columnstore</c> rebrand). On 2.28.1 <c>add_columnstore_policy</c> still records
+    /// <c>policy_compression</c>, so the second pattern matches nothing today.</para>
+    /// <para>The scope excludes the extension's <c>policy_telemetry</c> job (job_id 1, no hypertable), which sits at a persistent
+    /// <c>next_start = -infinity</c> with <c>consecutive_crashes = 1</c> on a virgin air-gapped 2.28.1 container, the confirmed
+    /// dead-job shape. An unscoped read would page about it forever. Both extension jobs name no hypertable and no listed proc.</para>
+    /// <para><c>policy_reorder</c> and user-defined actions are read by neither arm: this product creates none, so there is no
+    /// tier of ours to stall. A family it starts creating joins the list, band and text together.</para>
     /// </summary>
     public const string StuckPolicyJobsSql = @"
 SELECT
@@ -17394,47 +16215,25 @@ WHERE j.proc_name LIKE '%compression%'
        AND j.proc_name IN ('policy_refresh_continuous_aggregate', 'policy_retention'))";
 
     /// <summary>
-    /// Reads every POLICY background job this product owns — compression (raw and aggregate), and, scoped to
-    /// the <c>collect</c> schema, continuous-aggregate refresh and retention (#3816; see
-    /// <see cref="StuckPolicyJobsSql"/> for which arm scopes and why) — and returns both the ones the pure
-    /// <see cref="IsPolicyJobStuck"/> predicate flags as stuck AND the census of everything it looked at.
-    /// The <c>-infinity</c> tests run IN SQL; the stuck-Running bound is computed in C# from the raw fields.
-    /// Failure-isolated: a store hiccup, or the views being absent (a plain-PostgreSQL store — the caller also
-    /// gates on the extension), yields <see cref="StorePolicyJobHealth.Empty"/> and a Debug line, never a
-    /// throw.
-    ///
-    /// <para><b>A HELD policy is not a stuck one and never reaches the returned list</b> —
-    /// <see cref="ClassifyStuckPolicyJobs"/> drops it, <see cref="IsPolicyJobHeld"/> says why, and the census
-    /// counts it so the summary line can report a hold without anything acting on it. That is the one
-    /// discrimination in this widening whose failure mode is destructive rather than noisy: #1680/#1877
-    /// deliberately leave a retention policy <c>scheduled = false</c> until its tier's rollups cover raw, and
-    /// re-arming one drops the only copy of the history the gate exists to protect.</para>
-    ///
-    /// <para><b>The <c>-infinity</c> arm is CONFIRMED before it is reported (#3575).</b> When, and only when,
-    /// the first read flags a job on that arm, this waits <see cref="StuckPolicyJobConfirmDelay"/>, runs
-    /// <see cref="StuckPolicyJobsSql"/> once more, and reports the job only if the same arm trips
-    /// again. A run-instant edge — the view pairing the scheduler's already-committed <c>-infinity</c> with a
-    /// worker that is not yet, or no longer, visible as <c>Running</c> — is over in milliseconds and clears;
-    /// a row the scheduler has genuinely abandoned (TimescaleDB below 2.26.4), or a crashed run sitting out its
-    /// crash backoff (the only persistent <c>-infinity</c> from 2.26.4 on, #3591 — reported with
-    /// <see cref="StuckPolicyJob.SchedulerRetries"/> set so the evaluator neither re-arms nor pages it on
-    /// first sight), reads the same on both passes and is reported with the latency it always had plus five seconds. One
-    /// confirm per pass, not per job: the delay is taken once however many jobs tripped. The
-    /// <see cref="StuckPolicyJobArm.RunningPastBound"/> arm is reported from the first read as before —
-    /// a six-hour elapsed bound has nothing to gain from a second look five seconds later.</para>
-    ///
-    /// <para><b>A confirm read that FAILS confirms nothing.</b> Its <c>-infinity</c> trips are dropped for
-    /// this pass, with a Warning naming the jobs and the consequence, rather than reported on the strength of
-    /// the one read this issue proved insufficient: compression is a slow archival tier where a dead job
-    /// takes hours to matter, so deferring a real detection to the next hourly pass costs little, while a
-    /// false page on the family that reports the store's own health is the very thing being fixed. The
-    /// stuck-Running results from the first read are still returned. Like the first read's own catch, this
-    /// swallow is logged but not counted by the #3013 read-failure surface — that census covers the worker's
-    /// catch blocks, and both reads sit one level below it.</para>
-    ///
-    /// <para>The gated live test polls this method until a job it just re-armed reads healthy, and the
-    /// confirm only makes that settle sooner: the mid-run marker it used to have to wait out is now judged
-    /// twice and cleared inside one call instead of surfacing as a flagged poll.</para>
+    /// Reads every policy background job this product owns, compression (raw and aggregate) and, scoped to <c>collect</c>,
+    /// continuous-aggregate refresh and retention (#3816, see <see cref="StuckPolicyJobsSql"/>). It returns the jobs
+    /// <see cref="IsPolicyJobStuck"/> flags and the census of everything it read. The <c>-infinity</c> tests run in SQL and the
+    /// stuck-Running bound in C#. A store hiccup or absent views (plain PostgreSQL) yield <see cref="StorePolicyJobHealth.Empty"/>
+    /// and a Debug line, never a throw.
+    /// <para>A held policy never reaches the returned list: <see cref="ClassifyStuckPolicyJobs"/> drops it
+    /// (<see cref="IsPolicyJobHeld"/>) and the census counts it. Re-arming one would drop the only copy of the history the
+    /// coverage gate protects (#1680/#1877).</para>
+    /// <para>The <c>-infinity</c> arm is confirmed before it is reported (#3575). Only when the first read flags a job on it, this
+    /// waits <see cref="StuckPolicyJobConfirmDelay"/>, runs <see cref="StuckPolicyJobsSql"/> again, and reports the job only if the
+    /// same arm trips. A run-instant edge clears in milliseconds. An abandoned row (below 2.26.4) or a crash-backoff row (2.26.4+,
+    /// #3591, reported with <see cref="StuckPolicyJob.SchedulerRetries"/> set so the evaluator neither re-arms nor pages on first
+    /// sight) reads the same on both passes. One confirm per pass, however many jobs tripped.
+    /// <see cref="StuckPolicyJobArm.RunningPastBound"/> is reported from the first read, since a six-hour bound gains nothing
+    /// from a second look.</para>
+    /// <para>A confirm read that fails confirms nothing. Its <c>-infinity</c> trips are dropped for this pass with a Warning naming
+    /// the jobs, since deferring a real detection to the next hourly pass costs little on a slow archival tier while a false page
+    /// is what #3575 fixes. The stuck-Running results are still returned. The swallow is logged but not counted by the #3013
+    /// read-failure surface, which covers the worker's catch blocks.</para>
     /// </summary>
     public static async Task<StorePolicyJobHealth> ReadStuckPolicyJobsAsync(
         NpgsqlConnection connection, DateTime nowUtc, ILogger? logger, CancellationToken cancellationToken = default)
@@ -17474,11 +16273,11 @@ WHERE j.proc_name LIKE '%compression%'
 
     /// <summary>
     /// Every <c>collect</c> continuous aggregate's refresh job with the aggregate's watermark (the end of its newest
-    /// materialized bucket, through the same catalog function <c>CollectionHealthRollupSupport.WatermarkSql</c> reads)
-    /// and the job's status (#8302). The watermark is NULL while nothing is materialized, and the extension's own
-    /// "nothing yet" sentinel is the minimum finite timestamp, which the <c>2000-01-01</c> floor catches. The join
-    /// matches either identity a refresh job reports, as <see cref="ContinuousAggregateRefreshStateSql"/> does and for
-    /// the same measured reason. Paused jobs are left out: a held rollup is not a missed one.
+    /// materialized bucket, from the catalog function <c>CollectionHealthRollupSupport.WatermarkSql</c> reads) and the job's
+    /// status (#8302). The watermark is NULL while nothing is materialized, and the extension's "nothing yet" sentinel is the
+    /// minimum finite timestamp, which the <c>2000-01-01</c> floor catches. The join matches either identity a refresh job
+    /// reports, as <see cref="ContinuousAggregateRefreshStateSql"/> does. Paused jobs are left out: a held rollup is not a
+    /// missed one.
     /// </summary>
     public const string DailyRollupWatermarkSql = @"
 SELECT
@@ -17503,27 +16302,17 @@ WHERE cagg.user_view_schema = 'collect'
 AND   j.scheduled";
 
     /// <summary>
-    /// The margin a daily rollup's staleness threshold keeps below its own <c>start_offset</c> (#8302): the threshold
-    /// is <c>start_offset - 12 hours</c> on the age of the newest materialized bucket's END against the clock, judged
-    /// only while the rollup's SOURCE has a newer bucket than it has
-    /// (<see cref="DailyRollupStaleAfterSpanFor"/>, <see cref="IsDailyRollupStale"/>).
-    ///
-    /// <para><b>Why below the window, and why twelve hours.</b> A daily policy refreshes the whole buckets inside
-    /// <c>[now - start_offset, now - 1 day]</c> once a day on finish-to-start scheduling. Just after a run the newest
-    /// bucket's end is <c>end_offset</c> plus the time of day old, and just before the next run a schedule interval
-    /// more, so a healthy daily's end-age peaks at about <c>end_offset + one bucket + one schedule interval</c>: three
-    /// days, when the run falls just before 00:00 UTC, plus the run's own length. Its hourly source's newest bucket
-    /// trails the clock by one to two hours, so the LAG behind the source peaks just under that. A daily-parented
-    /// daily refreshes a day on the run after its parent wrote it (#6070), so it peaks a day later. At a lag of
-    /// <c>start_offset</c> the next bucket has already fallen out of the window, so a threshold AT the window would
-    /// report a day already lost; half a day under it warns before the loss, with about twelve hours of margin above
-    /// the healthy peak and about twelve below the loss.</para>
-    ///
-    /// <para><b>Why the source gates the age.</b> A source that stops producing rows (Query Store collection off, every
-    /// monitored server offline for days) leaves the daily with nothing to materialize, and its newest bucket ages
-    /// with the clock while nothing is wrong with the rollup or its job. A daily whose newest bucket is at or past its
-    /// source's is therefore never stale, however old both are; the age alone decides only once the source holds
-    /// something newer.</para>
+    /// The margin a daily rollup's staleness threshold keeps below its <c>start_offset</c> (#8302): the threshold is
+    /// <c>start_offset - 12 hours</c> on the age of the newest materialized bucket's end against the clock, judged only while
+    /// the rollup's source has a newer bucket (<see cref="DailyRollupStaleAfterSpanFor"/>, <see cref="IsDailyRollupStale"/>).
+    /// <para>A daily policy refreshes whole buckets in <c>[now - start_offset, now - 1 day]</c> once a day, finish-to-start. A
+    /// healthy daily's end-age peaks at about <c>end_offset + one bucket + one schedule interval</c> (three days when the run
+    /// falls just before 00:00 UTC, plus the run's length), and a daily-parented daily peaks a day later (#6070). At a lag of
+    /// <c>start_offset</c> the next bucket has fallen out of the window, so a threshold at the window reports a day already
+    /// lost. Half a day under it warns before the loss, with about twelve hours of margin on each side.</para>
+    /// <para>A source that stops producing rows (Query Store collection off, every server offline) leaves the daily nothing to
+    /// materialize, and its newest bucket ages with the clock while nothing is wrong. A daily at or past its source's newest
+    /// bucket is never stale, and the age decides only once the source holds something newer.</para>
     /// </summary>
     public static readonly TimeSpan DailyRollupStaleMarginSpan = TimeSpan.FromHours(12);
 
@@ -17535,33 +16324,23 @@ AND   j.scheduled";
 
     /// <summary>Whether a daily rollup whose newest materialized bucket ended at <paramref name="newestBucketEndUtc"/>
     /// is stale at <paramref name="nowUtc"/> (#8302): its newest bucket is strictly more than
-    /// <see cref="DailyRollupStaleAfterSpanFor"/> old against the clock, AND its source's newest bucket
+    /// <see cref="DailyRollupStaleAfterSpanFor"/> old against the clock, and its source's newest bucket
     /// (<paramref name="sourceNewestBucketEndUtc"/>) is past its own.
-    ///
-    /// <para><b>The age is against the clock</b> because the clock is what the policy's window moves with: a bucket is
-    /// lost once <c>now - start_offset</c> passes it, whatever the source holds. A lag against the source would not do
-    /// for a daily-parented daily: its source, the parent daily, itself sits one to about three days behind the clock,
-    /// so "4.5 days behind the parent" is 5.5 to 7.5 days behind the clock, past the child's 5-day window and a day
-    /// already lost.</para>
-    ///
-    /// <para><b>The source only gates out a frozen source.</b> When the source has stopped producing rows (collection
-    /// off, every server offline), a daily that has caught up to it has its newest bucket at or past the source's and
-    /// stays silent at any age; one still short of a source that moved on is behind by its own fault. A lag exactly at
-    /// the threshold is not yet stale. Pure, so the boundary pins on both sides.</para></summary>
+    /// <para>The age is against the clock because the policy's window moves with it: a bucket is lost once
+    /// <c>now - start_offset</c> passes it. A lag against the source would fail for a daily-parented daily, whose source sits
+    /// one to about three days behind the clock, so "4.5 days behind the parent" is already past the child's 5-day window.</para>
+    /// <para>The source only gates out a frozen source. A lag exactly at the threshold is not stale. Pure, so the boundary pins
+    /// on both sides.</para></summary>
     public static bool IsDailyRollupStale(string view, DateTime newestBucketEndUtc, DateTime sourceNewestBucketEndUtc, DateTime nowUtc)
         => sourceNewestBucketEndUtc > newestBucketEndUtc
             && nowUtc - newestBucketEndUtc > DailyRollupStaleAfterSpanFor(view);
 
     /// <summary>
     /// The daily rollups whose newest materialized bucket ended longer ago than <see cref="DailyRollupStaleAfterSpanFor"/>
-    /// allows, each as a <see cref="StuckPolicyJob"/> on <see cref="StuckPolicyJobArm.DailyRollupStale"/> under its
-    /// refresh job (#8302). See <see cref="DailyRollupStaleMarginSpan"/> for the threshold and the healthy maximum it
-    /// sits above. A rollup with nothing materialized yet is not stale (a fresh store), a rollup whose job is Running
-    /// is not judged mid-run, and only the daily tier is read: an hourly rollup that stops is caught within hours by
-    /// the hourly arms.
-    ///
-    /// <para>Failure-isolated: a store without TimescaleDB, or a read that fails, yields an empty list and a Debug
-    /// line, never a throw.</para>
+    /// allows, each as a <see cref="StuckPolicyJob"/> on <see cref="StuckPolicyJobArm.DailyRollupStale"/> under its refresh job
+    /// (#8302, threshold in <see cref="DailyRollupStaleMarginSpan"/>). A rollup with nothing materialized is not stale, one whose
+    /// job is Running is not judged mid-run, and only the daily tier is read since the hourly arms catch an hourly rollup within
+    /// hours. A store without TimescaleDB or a failed read yields an empty list and a Debug line.
     /// </summary>
     public static async Task<IReadOnlyList<StuckPolicyJob>> ReadStaleDailyRollupsAsync(
         NpgsqlConnection connection, DateTime nowUtc, ILogger? logger, CancellationToken cancellationToken = default)
@@ -17634,18 +16413,14 @@ AND   j.scheduled";
     }
 
     /// <summary>
-    /// The seam <see cref="ReadStuckPolicyJobsAsync(NpgsqlConnection, DateTime, ILogger, CancellationToken)"/>
-    /// is built on, with the two things a test needs to control injected: the read (so a transient edge and
-    /// a persistent dead row can each be scripted as a pair of result sets, and a failing confirm as a throw)
-    /// and the delay (so the pin can assert it is taken exactly when the <c>-infinity</c> arm tripped and
-    /// never otherwise, without sleeping). Internal rather than private for that reason alone; production
-    /// reaches it only through the connection overload.
-    ///
-    /// <para><paramref name="readVersion"/> (#3591) is the store's TimescaleDB version, read ONLY on a pass
-    /// where the <c>-infinity</c> arm tripped — it decides that arm's sentence and nothing else, so the common
-    /// hourly pass still costs one read. Omitted (the pre-#3591 pins) or failing, the version is unknown and
-    /// the sentence is the conservative pre-2.26.4 one. Read before the confirm delay, on the same connection
-    /// the first read used, so the two reads that decide the page are not pushed further apart.</para>
+    /// The seam <see cref="ReadStuckPolicyJobsAsync(NpgsqlConnection, DateTime, ILogger, CancellationToken)"/> is built on, with
+    /// the read injected (so a transient edge, a persistent dead row and a failing confirm can be scripted) and the delay
+    /// injected (so a pin asserts it is taken exactly when the <c>-infinity</c> arm tripped, without sleeping). Production uses
+    /// the connection overload.
+    /// <para><paramref name="readVersion"/> (#3591) is the store's TimescaleDB version, read only on a pass where the
+    /// <c>-infinity</c> arm tripped, so the common pass costs one read. Omitted or failing, the version is unknown and the
+    /// sentence is the pre-2.26.4 one. It is read before the confirm delay on the first read's connection, so the two reads that
+    /// decide the page stay close.</para>
     /// </summary>
     internal static async Task<StorePolicyJobHealth> ReadStuckPolicyJobsAsync(
         Func<CancellationToken, Task<IReadOnlyList<PolicyJobStatRow>>> readRows,
@@ -17733,28 +16508,20 @@ AND   j.scheduled";
     }
 
     /// <summary>
-    /// The pure merge of a first pass with its confirm pass (#3575), separated so the decision table pins
-    /// without a clock or a store:
+    /// The pure merge of a first pass with its confirm pass (#3575), so the decision table pins without a clock or a store:
     /// <list type="bullet">
-    /// <item><see cref="StuckPolicyJobArm.RunningPastBound"/> from the first pass — reported, untouched by
-    /// the confirm.</item>
-    /// <item><see cref="StuckPolicyJobArm.NextStartNegativeInfinity"/> from the first pass, and the SAME arm
-    /// on the confirm pass — reported, carrying the confirm pass's reason (the two are identical today; the
-    /// later read is the one that stood).</item>
-    /// <item>That arm on the first pass but not on the confirm — the run-instant edge; cleared, and logged at
-    /// Information because a person reading the log after this alert family fires deserves to find the near
-    /// miss, and it is rare enough (a few a year per store) never to be noise.</item>
-    /// <item><paramref name="confirm"/> null (the confirm read failed) — every <c>-infinity</c> trip is
-    /// dropped; the caller has already logged why.</item>
+    /// <item><see cref="StuckPolicyJobArm.RunningPastBound"/> from the first pass is reported untouched.</item>
+    /// <item><see cref="StuckPolicyJobArm.NextStartNegativeInfinity"/> on both passes is reported with the confirm pass's
+    /// reason.</item>
+    /// <item>That arm on the first pass only is a run-instant edge: cleared and logged at Information, rare enough never to be
+    /// noise.</item>
+    /// <item><paramref name="confirm"/> null (the confirm read failed) drops every <c>-infinity</c> trip, and the caller has
+    /// logged why.</item>
     /// </list>
-    /// A job that appears on the confirm pass but not the first is not reported either: the confirm exists to
-    /// ratify the first pass, not to widen it, and a job that only just went <c>-infinity</c> gets its own
-    /// two reads next hour.
-    ///
-    /// <para><paramref name="timescaleVersion"/> (#3591) phrases the confirmed rows' reason for the store's
-    /// TimescaleDB; it is applied to the CONFIRM pass's classification because that is the row carried. The
-    /// first pass is classified without it on purpose — the arm is version-independent, and the first pass
-    /// only decides whether there is anything to confirm.</para>
+    /// A job on the confirm pass but not the first is not reported: the confirm ratifies the first pass, and a job that just
+    /// went <c>-infinity</c> gets its own two reads next hour.
+    /// <para><paramref name="timescaleVersion"/> (#3591) phrases the confirmed rows' reason and is applied to the confirm pass's
+    /// classification, the row carried. The first pass is classified without it since the arm is version-independent.</para>
     /// </summary>
     internal static IReadOnlyList<StuckPolicyJob> ConfirmStuckPolicyJobs(
         IReadOnlyList<ClassifiedPolicyJob> first,
@@ -17810,16 +16577,12 @@ AND   j.scheduled";
     }
 
     /// <summary>
-    /// One pass of the pure predicate over a result set: every row it flags, with the arm that fired. Rows
-    /// the predicate clears are not returned. <paramref name="timescaleVersion"/> (#3591) phrases the
-    /// <c>-infinity</c> arm's reason; <c>null</c> is the pre-2.26.4 text.
-    ///
-    /// <para><b>A HELD row is skipped before the predicate ever sees it (#3816).</b> This is the first of the
-    /// two gates that keep the self-heal off a deliberately paused retention policy — see
-    /// <see cref="IsPolicyJobHeld"/> for the measurement that says the view already makes it unreachable and
-    /// why one gate is nevertheless not enough when being wrong deletes history. It is a <c>continue</c>
-    /// rather than a classification because a hold is not a degree of stuck: it is the product working, and
-    /// the only thing that should happen to it is being counted (which the census does, from the same rows).</para>
+    /// One pass of the pure predicate over a result set: every row it flags, with the arm that fired.
+    /// <paramref name="timescaleVersion"/> (#3591) phrases the <c>-infinity</c> arm's reason, and <c>null</c> is the
+    /// pre-2.26.4 text.
+    /// <para>A held row is skipped before the predicate sees it (#3816). That is the first of two gates that keep the self-heal off
+    /// a paused retention policy (<see cref="IsPolicyJobHeld"/>). It is a <c>continue</c> because a hold is the product working,
+    /// and the census counts it from the same rows.</para>
     /// </summary>
     internal static List<ClassifiedPolicyJob> ClassifyStuckPolicyJobs(
         IReadOnlyList<PolicyJobStatRow> rows, DateTime nowUtc, Version? timescaleVersion = null)
@@ -17851,10 +16614,8 @@ AND   j.scheduled";
     }
 
     /// <summary>
-    /// One execution of <see cref="StuckPolicyJobsSql"/>, mapped row for row and NOT failure-isolated:
-    /// the isolation belongs to the caller, which has to tell a failed FIRST read (no signal, Debug) from a
-    /// failed CONFIRM read (a deferred judgement, Warning). Both <c>-infinity</c> tests already ran in SQL;
-    /// the #1760 sentinel arrives here as a NULL.
+    /// One execution of <see cref="StuckPolicyJobsSql"/>, mapped row for row and not failure-isolated: the caller tells a failed
+    /// first read (Debug) from a failed confirm read (a deferred judgement, Warning). The #1760 sentinel arrives as NULL.
     /// </summary>
     private static async Task<IReadOnlyList<PolicyJobStatRow>> ReadPolicyJobStatRowsAsync(
         NpgsqlConnection connection, CancellationToken cancellationToken)
@@ -17899,17 +16660,13 @@ AND   j.scheduled";
     }
 
     /// <summary>
-    /// The #2136 job-cadence catalog read, public for the reason <see cref="RetentionHoldReadSql"/> is: one
-    /// of its projections is now load-bearing for what an ALERT SAYS, so it belongs in CI rather than only
-    /// in a throwaway harness. <see cref="StoreJobCadenceReading.JobName"/> is built <c>proc_name</c> FIRST,
-    /// which is what lets <see cref="ScheduleIntervalDoublesAsEndOffset"/> decide whether widening this
-    /// job's interval would move an <c>end_offset</c>; reversing the concatenation would keep collecting
-    /// perfectly good readings while silently restoring the wrong remedy text.
-    ///
-    /// <para><c>job_stats</c> for the same reason the #1778 observability path uses it (maintained
-    /// unconditionally; the per-execution history table is empty unless job-execution logging is on). Only
-    /// a SUCCESSFUL last run judges: a failed run's duration is not a cadence signal, and job failures are
-    /// their own condition (<c>total_failures</c> rides the V56 telemetry).</para>
+    /// The #2136 job-cadence catalog read, public like <see cref="RetentionHoldReadSql"/> because a projection decides what an
+    /// alert says. <see cref="StoreJobCadenceReading.JobName"/> is built <c>proc_name</c> first, which lets
+    /// <see cref="ScheduleIntervalDoublesAsEndOffset"/> decide whether widening the interval would move an <c>end_offset</c>.
+    /// Reversing the concatenation would silently restore the wrong remedy text.
+    /// <para>It uses <c>job_stats</c> as the #1778 path does (maintained unconditionally, while the per-execution history table
+    /// is empty unless job-execution logging is on). Only a successful last run judges: a failed run's duration is not a cadence
+    /// signal, and job failures are their own condition (<c>total_failures</c> rides the V56 telemetry).</para>
     /// </summary>
     public static readonly string JobCadenceReadSql = $@"
 SELECT
@@ -17927,10 +16684,8 @@ WHERE js.last_run_status = 'Success'
   )";
 
     /// <summary>
-    /// Every background job's last-run duration against its own schedule interval (#2136) — the readings the
-    /// Store Job Over Cadence self-alert judges. Tolerant like
-    /// <see cref="ReadStuckPolicyJobsAsync"/> — a plain-PG store or a hiccup yields no readings, never
-    /// an exception. See <see cref="JobCadenceReadSql"/> for the statement and its decisions.
+    /// Every background job's last-run duration against its schedule interval (#2136), the readings the Store Job Over Cadence
+    /// self-alert judges. A plain-PostgreSQL store or a hiccup yields no readings. See <see cref="JobCadenceReadSql"/>.
     /// </summary>
     public static async Task<IReadOnlyList<StoreJobCadenceReading>> ReadJobCadenceReadingsAsync(
         NpgsqlConnection connection, ILogger? logger, CancellationToken cancellationToken = default)
@@ -17963,21 +16718,14 @@ WHERE js.last_run_status = 'Success'
     }
 
     /// <summary>
-    /// Everything <see cref="HeaviestRefreshRuntimeSql"/> and <see cref="OtherHourlyRefreshRuntimesSql"/>
-    /// have in common: the projection, the MEASURED OR-join, and the two filters that make the rows refresh
-    /// policies on this store's own aggregates. The two statements differ only in which views they keep.
-    ///
-    /// <para><b>Shared rather than copied, and the copy it replaces is the reason (#3182).</b> This join was
-    /// already carried in two places — here and
-    /// <see cref="ContinuousAggregateRefreshStateSql"/> — because the materialization-hypertable arm ALONE
-    /// was measured to find nothing, so both arms have to be present and a re-guessed join reads back empty
-    /// rather than wrong. A third copy would be a third chance to lose an arm, and it would be the copy with
-    /// the fewest readers. One text, two filters.</para>
-    ///
-    /// <para>Not a full statement on its own: it opens with the <c>FROM</c> and ends inside the
-    /// <c>WHERE</c>, so a caller appends its own <c>AND</c> clauses. That shape is what lets the composed
-    /// text be byte-identical to what each statement used to spell out, which is what keeps the pins on them
-    /// reading the statements rather than this fragment.</para>
+    /// What <see cref="HeaviestRefreshRuntimeSql"/> and <see cref="OtherHourlyRefreshRuntimesSql"/> share: the projection, the
+    /// measured OR-join, and the two filters that make the rows refresh policies on this store's aggregates. They differ only in
+    /// which views they keep.
+    /// <para>Shared because the join already lived in two places (with <see cref="ContinuousAggregateRefreshStateSql"/>), the
+    /// materialization-hypertable arm alone was measured to find nothing, and a re-guessed join reads back empty rather than
+    /// wrong (#3182).</para>
+    /// <para>Not a full statement: it opens with the <c>FROM</c> and ends inside the <c>WHERE</c> so a caller appends its own
+    /// <c>AND</c> clauses. The composed text matches what each statement spelled out, so the pins read the statements.</para>
     /// </summary>
     private const string RefreshPolicyRuntimeProjectionSql = @"
 SELECT
@@ -17992,35 +16740,18 @@ WHERE j.proc_name = 'policy_refresh_continuous_aggregate'
 AND   ca.view_schema = 'collect'";
 
     /// <summary>
-    /// The last SUCCESSFUL run of <see cref="HeaviestHourlyRefreshView"/>'s refresh policy, in seconds — the
-    /// live figure <see cref="HeaviestHourlyRefreshObservedCeilingSeconds"/>'s envelope is about (#3044).
-    ///
-    /// <para><b>Keyed on the VIEW, and the join is <see cref="ContinuousAggregateRefreshStateSql"/>'s
-    /// measured one rather than a fresh guess.</b> A refresh job's identity cannot be a job id — those are
-    /// assigned per deployment — and it cannot be the display string the V56 telemetry builds either, because
-    /// matching on a concatenation is the drifting paraphrase this file keeps warning about. It has to be the
-    /// view name, which is what the grid is keyed on. The OR-join is copied deliberately: the
-    /// materialization-hypertable form alone was measured to find NOTHING, and the two identities are disjoint
-    /// (a user view lives in <c>collect</c>, a materialization hypertable in
-    /// <c>_timescaledb_internal</c>), so at most one row matches per job.</para>
-    ///
-    /// <para><c>last_run_status = 'Success'</c> for the reason #2136's read has it: a failed run's duration is
-    /// not an envelope reading, and job failures are their own condition. <see cref="HeaviestHourlyRefreshView"/>
-    /// is a compile-time constant, so it interpolates like every other literal here.</para>
-    ///
-    /// <para><b>Deliberately a SAMPLE and not a record of every run.</b> The refresh and the sweep that reads
-    /// this both tick hourly but on independent anchors, and the refresh's start-minute walks (finish-to-start,
-    /// so it advances by its own runtime each cycle), so some runs are seen twice and some not at all. That is
-    /// adequate and it is what the condition needs: the thing being watched is a runtime trending with volume
-    /// over days, and a figure that persists near the line is seen by every tick. Neither this read nor the
-    /// recorded series it is often confused with is MAX-PRESERVING: <c>collect.store_metrics</c>
-    /// (<c>object_kind = 'background_job'</c>, #2136/V56) is the same hourly grain taken by a different
-    /// sweep, and the daily point <c>get_store_metrics</c> serves from it is that day's LAST reading rather
-    /// than the day's largest — so a maximum question asked of either lands short, and a day's peak is
-    /// dropped rather than smoothed. The route that carries one row per run is
-    /// <c>timescaledb_information.job_history</c>, named on
-    /// <see cref="HeaviestHourlyRefreshObservedCeilingSeconds"/> and read there for the live envelope
-    /// (#3119). This read supplies the BOUND, which is what was missing, not the history.</para>
+    /// The last successful run of <see cref="HeaviestHourlyRefreshView"/>'s refresh policy, in seconds, the live figure
+    /// <see cref="HeaviestHourlyRefreshObservedCeilingSeconds"/>'s envelope is about (#3044).
+    /// <para>Keyed on the view name, since job ids are per deployment and a concatenated display string drifts. The OR-join is
+    /// <see cref="ContinuousAggregateRefreshStateSql"/>'s measured one: the materialization-hypertable form alone finds nothing,
+    /// and the two identities are disjoint (a user view in <c>collect</c>, a materialization in <c>_timescaledb_internal</c>), so
+    /// one row matches per job. <c>last_run_status = 'Success'</c> because a failed run's duration is not an envelope reading.</para>
+    /// <para>A sample, not a record of every run. The refresh and the sweep that reads it are hourly on independent anchors and
+    /// the refresh's start minute walks (finish-to-start), so some runs are seen twice and some never. That suffices for a
+    /// runtime trending with volume over days. Neither this read nor <c>collect.store_metrics</c>
+    /// (<c>object_kind = 'background_job'</c>, #2136/V56) preserves a maximum: the daily point <c>get_store_metrics</c> serves is
+    /// that day's last reading. One row per run is in <c>timescaledb_information.job_history</c>, named on
+    /// <see cref="HeaviestHourlyRefreshObservedCeilingSeconds"/> (#3119). This read supplies the bound, not the history.</para>
     /// </summary>
     public static string HeaviestRefreshRuntimeSql =>
         $@"{RefreshPolicyRuntimeProjectionSql}
