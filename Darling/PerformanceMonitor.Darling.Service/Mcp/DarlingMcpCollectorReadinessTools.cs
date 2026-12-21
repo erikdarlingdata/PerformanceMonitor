@@ -60,7 +60,7 @@ public sealed class DarlingMcpCollectorReadinessTools
 
     [DarlingToolAccess(ToolAccess.Read)]
     [McpServerTool(Name = "get_collector_readiness"), Description(
-        "Install check: since THIS service process started, which due collectors have not had a good cycle yet. One-line verdict first, then the waiting list, then done. "
+        "Collector check after an install or restart: since THIS service process started, which due collectors have not had a good cycle yet. The store's own install safety is get_store_maintenance_readiness. One-line verdict first, then the waiting list, then done. "
         + "Omit server_name for every enabled server (waiting rows plus one done summary per server); give one server for every collector's first good cycle, errors and skips since the start. "
         + "Disabled collectors and ones not collected on the server's engine are not waiting. <<GUIDE>> "
         + "Reads the collection log since the service's own start instant (the started_at get_collection_health carries) and the collector schedules. "

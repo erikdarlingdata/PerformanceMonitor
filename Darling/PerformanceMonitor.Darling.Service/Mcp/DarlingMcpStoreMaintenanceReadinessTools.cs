@@ -44,7 +44,7 @@ public sealed class DarlingMcpStoreMaintenanceReadinessTools
     [DarlingToolAccess(ToolAccess.Read)]
     [McpServerTool(Name = "get_store_maintenance_readiness"), Description(
         "Says whether the monitoring STORE (not a monitored server) is safe for maintenance right now: an install, an upgrade or a table "
-        + "rewrite. One verdict line, 'Safe for maintenance now.' or the reasons it is not, plus the detail. Run it before every install. "
+        + "rewrite, judged from its locks, transactions, vacuums and slots, not from collector cycles (that is get_collector_readiness). One verdict line, 'Safe for maintenance now.' or the reasons it is not, plus the detail. Run it before every install. "
         + "<<GUIDE>> No server_name. Reasons: a strong lock (SHARE ROW EXCLUSIVE, EXCLUSIVE or ACCESS EXCLUSIVE) granted to another session on "
         + "a product table, a transaction open longer than 2 minutes, a manual VACUUM or an autovacuum to prevent wraparound running (a plain "
         + "autovacuum is listed but is not a reason, because it stops by itself when a rewrite asks for a lock), an inactive replication slot "
