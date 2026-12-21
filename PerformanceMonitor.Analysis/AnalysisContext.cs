@@ -506,10 +506,8 @@ public class AnalysisContext
 }
 
 /// <summary>
-/// The anomaly detector's read of one pass, for a collector to start beside its family reads (#9879). The detector reads
-/// the server id, the window and the pass's token from the context and no family's facts, so it does not need the
-/// families to finish first. The pass still places what it produced: the facts go after the family facts and the
-/// failures after the family failures, where both land when the detector runs after collection.
+/// The anomaly detector's read of one pass, started beside the family reads (#9879). It needs only the server id, the
+/// window and the pass's token, so it does not wait for the families. Its facts and failures are placed after the family ones.
 /// </summary>
 public sealed class AnomalyReadBesideFamilies(Func<AnalysisContext, Task<List<Fact>>> read)
 {
@@ -529,18 +527,15 @@ public sealed class AnomalyReadBesideFamilies(Func<AnalysisContext, Task<List<Fa
     public List<CollectionFailure> Failures { get; set; } = [];
 
     /// <summary>
-    /// The gate the collector's family reads run under, for as long as the collector runs this read beside them, and
-    /// null at every other time. The read holds one of its slots. A detector that runs more than one of its own reads at
-    /// once takes each further slot from this gate, so the family reads and the detector's reads together never hold
-    /// more slots than the gate has.
+    /// The gate the family reads run under while the collector runs this read beside them, else null. The read holds one slot,
+    /// and each further read the detector runs at once takes its slot from this gate.
     /// </summary>
     public SemaphoreSlim? FamilyGate { get; set; }
 }
 
 /// <summary>
-/// One statement the PLAN_REGRESSION fact reported (#3902) — see <see cref="AnalysisContext.PlanRegressionOffenders"/>. #10262: a
-/// renumbered query_id can hold two statements, so the offender carries its statement's <see cref="QueryHash"/>. A NULL hash is a
-/// statement the read could not tell apart, and it names every statement of the query.
+/// One statement the PLAN_REGRESSION fact reported (#3902), see <see cref="AnalysisContext.PlanRegressionOffenders"/>.
+/// A renumbered query_id can hold two statements (#10262), so the offender carries <see cref="QueryHash"/>. A NULL hash names every statement of the query.
 /// </summary>
 public readonly record struct PlanRegressionOffender(string DatabaseName, long QueryId, string? QueryHash = null)
 {
@@ -548,12 +543,9 @@ public readonly record struct PlanRegressionOffender(string DatabaseName, long Q
     private const char KeySeparator = '\u0001';
 
     /// <summary>
-    /// #10262: the drill-down's statement filter, as two key lists. <c>Queries</c> holds <c>database chr(1) query_id</c> for each
-    /// query every offender of which has a known hash, and <c>Statements</c> holds <c>database chr(1) query_id chr(1) query_hash</c>
-    /// for those offenders. A drill-down row of such a query is kept only when its own statement is listed, so a statement the
-    /// fact left out never reaches the drill-down or a force. That holds for its NULL-hash rows too: the fact named no NULL-hash
-    /// statement of the query, so the input check never judged one with it. Every row of a query one of whose offenders has a
-    /// NULL hash is kept as before: the check judged that query whole, and the statement cannot be told apart there.
+    /// #10262: the drill-down's statement filter as two key lists. <c>Queries</c> holds <c>database chr(1) query_id</c> for each
+    /// query whose offenders all have a hash, and <c>Statements</c> holds <c>database chr(1) query_id chr(1) query_hash</c>.
+    /// A row of such a query is kept only when its statement is listed. A query with any NULL-hash offender is kept whole.
     /// </summary>
     public static (string[] Queries, string[] Statements) StatementFilter(IEnumerable<PlanRegressionOffender> offenders)
     {
@@ -568,10 +560,8 @@ public readonly record struct PlanRegressionOffender(string DatabaseName, long Q
 }
 
 /// <summary>
-/// How a family read failed (#3691) — the three-outcome degrade the collectors already classify for their log
-/// level, plus the cancellation the Lite filter lets through, named so a payload reader can tell a growth
-/// signal (<see cref="Timeout"/>) from a deploy-window skew (<see cref="MissingSchema"/>) from a fault
-/// (<see cref="Error"/>) without reading the message text.
+/// How a family read failed (#3691), so a payload reader can tell a growth signal (<see cref="Timeout"/>), a deploy-window
+/// skew (<see cref="MissingSchema"/>) and a fault (<see cref="Error"/>) without reading the message text.
 /// </summary>
 public enum CollectionFailureOutcome
 {
@@ -621,13 +611,9 @@ public sealed record CollectionFailure(string Family, string Read, CollectionFai
     }
 
     /// <summary>
-    /// The family label for a collector partial file: the dotted segment before <c>.cs</c>, lower-cased —
-    /// <c>PgTargetFactCollector.Vacuum.cs</c> → <c>vacuum</c>, <c>PgTargetFactCollector.Write.cs</c> → <c>write</c>.
-    /// For the collector whose families read through helper methods (the PostgreSQL target's vacuum family is
-    /// three reads in three methods), the FILE is the family and the method is the read; the reporter takes the
-    /// path from <see cref="CallerFilePathAttribute"/>, which is a compile-time
-    /// constant on the call site in the partial file. Either directory separator is honoured, because the
-    /// path is the build machine's.
+    /// The family label for a collector partial file: the dotted segment before <c>.cs</c>, lower-cased
+    /// (<c>PgTargetFactCollector.Vacuum.cs</c> → <c>vacuum</c>). The file is the family and the method is the read.
+    /// The path comes from <see cref="CallerFilePathAttribute"/>, so either separator is honoured.
     /// </summary>
     public static string FamilyOfFile(string callerFilePath)
     {
@@ -641,13 +627,9 @@ public sealed record CollectionFailure(string Family, string Read, CollectionFai
     }
 
     /// <summary>
-    /// The family label for a collect method name, derived rather than tabled: <c>CollectWriteFactsAsync</c>
-    /// → <c>write</c>, <c>CollectPlanRegressionFactsAsync</c> → <c>plan_regression</c>,
-    /// <c>CollectDatabaseSizeFactAsync</c> → <c>database_size</c>, <c>CollectObservedCoverageAsync</c> →
-    /// <c>observed_coverage</c>. The prefix and the <c>Fact(s)Async</c> suffix are the collectors' naming
-    /// convention (every family method in all three matches <c>Collect*Async(AnalysisContext, List&lt;Fact&gt;)</c>,
-    /// which <see cref="CollectionCaveats.CountFamilies"/> also rests on); a name outside it is returned
-    /// snake-cased whole rather than rejected, so a renamed method still reports under SOME name.
+    /// The family label for a collect method name: <c>CollectWriteFactsAsync</c> → <c>write</c>, <c>CollectPlanRegressionFactsAsync</c>
+    /// → <c>plan_regression</c>. The prefix and <c>Fact(s)Async</c> suffix are the collectors' naming convention, which
+    /// <see cref="CollectionCaveats.CountFamilies"/> also rests on. A name outside it is snake-cased whole.
     /// </summary>
     public static string FamilyOf(string collectMethod)
     {
@@ -684,18 +666,15 @@ public sealed record CollectionFailure(string Family, string Read, CollectionFai
 }
 
 /// <summary>
-/// What a facts read hands its caller about collection (#3691): the failures and the family total off the
-/// context the read ran on, as ONE value so the read's tuple grows by one element rather than two (#5558 adds the
-/// secondary-replica set the read filtered with, riding the same value for the same reason; the callers build the
-/// <c>secondary_replica_note</c> from it with <c>AgReplicaScope.SkippedNote</c>, which this project cannot reference). Returned
-/// rather than parked on a service property for the reason <c>CollectAndScoreFactsAsync</c>'s coverage is:
-/// that path has no <c>IsAnalyzing</c> guard, two on-demand callers can overlap, and a shared property would
-/// let one read the other's failures.
+/// What a facts read hands its caller about collection (#3691): the failures and the family total, as ONE value so the read's
+/// tuple grows by one element. It also carries the secondary-replica set the read filtered with (#5558), which callers pass to
+/// <c>AgReplicaScope.SkippedNote</c> (not referenceable from this project). It is returned rather than parked on a service
+/// property because on-demand callers can overlap and a shared property would let one read the other's failures.
 ///
-/// <para>#9888: <c>PlanRegressionCostNote</c> is Lite's note on a plan regression cost read that found no candidate (null on Darling and when owed nothing).</para>
+/// <para>#9888: <c>PlanRegressionCostNote</c> is Lite's note on a plan regression cost read that found no candidate (null on Darling).</para>
 ///
-/// <para>#8570: <c>SourcesNarrowed</c> is true when the collector read only the families the requested sources need
-/// (<see cref="AnalysisContext.RequestedFactSources"/>), so the facts read are not the server's whole fact set.</para>
+/// <para>#8570: <c>SourcesNarrowed</c> is true when only the families the requested sources need were read
+/// (<see cref="AnalysisContext.RequestedFactSources"/>).</para>
 /// </summary>
 public sealed record CollectionCaveatState(
     IReadOnlyList<CollectionFailure> Failures, int FamiliesTotal, IReadOnlySet<string>? SecondaryReplicaDatabases = null, bool SourcesNarrowed = false,
@@ -774,23 +753,18 @@ public sealed record CollectionCaveatState(
 }
 
 /// <summary>
-/// The <c>collection_caveats</c> block and its sentence (#3691), built once here so <c>analyze_server</c> and
-/// <c>get_analysis_facts</c> say the same thing on both SKUs — the <see cref="WindowCoverage"/> pattern.
+/// The <c>collection_caveats</c> block and its sentence (#3691), built once so <c>analyze_server</c> and <c>get_analysis_facts</c>
+/// agree on both SKUs (the <see cref="WindowCoverage"/> pattern).
 ///
-/// <para><b>Emitted only when a family failed.</b> The SQL Server exit checks pin a clean pass's payload
-/// byte-for-byte, and the serializer the tools use writes nulls, so a <c>collection_caveats = null</c>
-/// property would be a byte change on every clean pass for a caveat that was not owed. <see cref="Attach"/>
-/// therefore returns the caller's payload object UNTOUCHED when there is nothing to say — the same object
-/// through the same serializer call — and only a failing pass takes the path that adds the block.</para>
+/// <para>Emitted only when a family failed: the SQL Server exit checks pin a clean pass's payload byte-for-byte, so
+/// <see cref="Attach"/> returns the caller's payload untouched when there is nothing to say.</para>
 /// </summary>
 public static class CollectionCaveats
 {
     /// <summary>
     /// How many family reads a collector type runs: its non-public instance methods of the shape
-    /// <c>Collect*Async(AnalysisContext, List&lt;Fact&gt;)</c>, which is every family method in all three
-    /// collectors and nothing else (the public <c>CollectFactsAsync</c> entry point is excluded by
-    /// visibility; a local function compiles to a mangled name that does not start with <c>Collect</c>).
-    /// Derived from the type so a new family cannot leave the denominator stale.
+    /// <c>Collect*Async(AnalysisContext, List&lt;Fact&gt;)</c>. The public <c>CollectFactsAsync</c> is excluded by visibility, and a
+    /// local function's mangled name does not start with <c>Collect</c>. Derived from the type so the denominator cannot go stale.
     /// </summary>
     public static int CountFamilies(Type collectorType)
     {
@@ -850,11 +824,9 @@ public static class CollectionCaveats
     }
 
     /// <summary>
-    /// Adds <c>collection_caveats</c> to a payload object ONLY when a family failed. With no failures the
-    /// very same <paramref name="payload"/> reference is returned, so the caller's serializer call is the
-    /// one it always made and a clean pass's bytes cannot move. With failures the payload is serialized to
-    /// a <see cref="JsonObject"/> with the caller's options, the block is appended as the LAST property,
-    /// and the node is returned for the caller to serialize in place of the object.
+    /// Adds <c>collection_caveats</c> to a payload only when a family failed. With no failures the same <paramref name="payload"/>
+    /// reference is returned, so a clean pass's bytes cannot move. Otherwise the payload is serialized to a <see cref="JsonObject"/>
+    /// with the caller's options and the block is appended as the last property.
     /// </summary>
     public static object Attach(object payload, IReadOnlyList<CollectionFailure> failures, int familiesTotal, JsonSerializerOptions options)
     {
@@ -877,70 +849,38 @@ public static class CollectionCaveats
 }
 
 /// <summary>
-/// The share of an analysis window the collector was actually up for, measured from the collection
-/// series itself (#3538 A2) — the stamp every rate and fraction fact divides by, and the evidence the
-/// coverage caveat states.
+/// The share of an analysis window the collector was up for, measured from the collection series (#3538 A2). Every rate and
+/// fraction fact divides by it.
 ///
-/// <para><b>What it measures.</b> Every delta-family row (wait stats first among them) carries the
-/// change since the PREVIOUS collection, so the row at time T accounts for the interval
-/// (LAG(T), T]. The observed time in a window is therefore the sum of those intervals for the rows
-/// inside it — the exact pattern the anomaly path already uses for its ms/sec rates ("interval via
-/// LAG — never an assumed cadence", <c>PgAnomalyDetector.WaitRateWindowSql</c>), applied to the
-/// denominator instead of to a per-sample rate. Three rules make the sum honest:</para>
+/// <para>A delta-family row at time T accounts for the interval (LAG(T), T], so observed time is the sum of those intervals
+/// in the window (the pattern <c>PgAnomalyDetector.WaitRateWindowSql</c> uses). Three rules:</para>
 /// <list type="bullet">
-/// <item><description>An interval longer than the delta gap policy
-/// (<c>CollectorDeltaCalculator.DefaultMaxGapSeconds</c>, an hour) counts as ZERO observed time, not as
-/// an hour. The calculator DISCARDS a delta whose gap exceeds the policy — the row after a three-hour
-/// outage is stored with delta 0 and no interval — so the numerator has already lost that stretch, and
-/// a denominator that credited any of it would re-create the deflation in miniature.</description></item>
-/// <item><description>The first in-window row's interval is clipped at the window start (its
-/// predecessor is found by scanning one gap-policy back), so observed time never exceeds the nominal
-/// window and the fraction needs no clamp. That row's delta straddles the boundary and is counted whole
-/// by the numerator, as it always has been — a bias of at most one collection cadence per window, the
-/// same one the nominal division carried, and not one this change is about.</description></item>
-/// <item><description>A row with no predecessor inside the lookback — the first collection ever, or the
-/// first after an outage longer than the policy — contributes nothing. Its delta was unknowable, and
-/// so is the time it stands for.</description></item>
+/// <item><description>An interval over the delta gap policy (<c>CollectorDeltaCalculator.DefaultMaxGapSeconds</c>) counts as
+/// zero, because the calculator discards that delta and the numerator has already lost the stretch.</description></item>
+/// <item><description>The first in-window row's interval is clipped at the window start, so observed time never exceeds the
+/// window.</description></item>
+/// <item><description>A row with no predecessor inside the lookback contributes nothing, since its delta is unknowable.</description></item>
 /// </list>
 ///
-/// <para><b>Why wait_stats is the witness, on both SKUs.</b> It is the series the wait fractions
-/// themselves are summed from, so numerator and denominator come from ONE set of rows and cannot
-/// disagree about when the collector was up. It is also already the product's canary for "is this server
-/// being collected": the analysis data-span gate (<c>TotalDataSpanSql</c>) and the anomaly baseline gate
-/// (<c>HasBaselineDataSql</c>) both read it for exactly that reason. The blocking and deadlock rates
-/// divide by the same observed time even though their rows come from event tables — those collectors
-/// run in the same service on the same schedule, and when it was down neither table got rows either.
-/// The collection log was the alternative witness; it was rejected because it records when a collector
-/// RAN, not what interval its rows account for, and the gap policy is defined on the latter.</para>
+/// <para>wait_stats is the witness on both SKUs: the wait fractions are summed from the same rows, and the data-span and anomaly
+/// baseline gates (<c>TotalDataSpanSql</c>, <c>HasBaselineDataSql</c>) already read it as the collected-or-not canary. The
+/// collection log records when a collector ran, not what interval its rows account for.</para>
 ///
-/// <para><b>What it does not do.</b> It says nothing about the monitored server's own uptime — a
-/// server that was down while the collector kept failing to reach it shows as unobserved here, which is
-/// the right reading for a rate but not a claim about the server. And it does not correct the wait
-/// numerator's other known scale-dependence: <c>delta_wait_time_ms</c> sums CONCURRENT waiting tasks,
-/// so the same fraction of observed time means something different on 4 cores than on 64 (a 25%
-/// CXPACKET fraction on a 64-core box is a handful of parallel queries; on a 4-core box it is most of
-/// the machine). That is documented on the wait facts and left to the threshold work (#3538 A5).</para>
+/// <para>It says nothing about the monitored server's uptime. <c>delta_wait_time_ms</c> sums concurrent waiting tasks, so the
+/// same fraction means more on 4 cores than on 64 (#3538 A5).</para>
 /// </summary>
 public sealed class WindowCoverage
 {
     /// <summary>
-    /// Below this observed fraction the pass emits the <see cref="FactKey"/> context fact and every
-    /// tool payload carries a caveat. Not fleet-measured — a judgment about materiality set by the
-    /// #3538 engine review: at 70% the old nominal division was understating every rate by 1/0.7 ≈
-    /// 1.43×, which is enough to move a fact across a severity band on the wait ladder (most
-    /// concerning→critical pairs there are within a factor of two), while above it the understatement
-    /// stays inside the ordinary sample-to-sample movement of a four-hour window. The rates themselves
-    /// are corrected at EVERY coverage; this bar only decides when the correction is large enough that
-    /// the reader must be told the window had a hole in it. Revise it against the fleet distribution of
-    /// observed coverage once that has been measured.
+    /// Below this observed fraction the pass emits the <see cref="FactKey"/> context fact and every tool payload carries a caveat.
+    /// Not fleet-measured: at 70% the nominal division understates every rate by about 1.43x, enough to move a fact across a
+    /// severity band (#3538). Rates are corrected at every coverage, this only decides when the reader must be told.
     /// </summary>
     public const double PartialThreshold = 0.70;
 
     /// <summary>
-    /// The context fact's source — its own, scored 0 by <c>FactScorer.ScoreAll</c>'s default arm
-    /// (unknown sources score nothing), so it can never root a story or reach a notification. It exists
-    /// to be READ: in <c>get_analysis_facts</c> next to the facts it qualifies, and in
-    /// <c>compare_analysis</c> side by side across the two windows.
+    /// The context fact's source. It scores 0 in <c>FactScorer.ScoreAll</c>'s default arm, so it never roots a story or reaches a
+    /// notification. It exists to be read next to the facts it qualifies.
     /// </summary>
     public const string FactSource = "coverage";
 
@@ -966,17 +906,14 @@ public sealed class WindowCoverage
     public DateTime? LastSampleTime { get; init; }
 
     /// <summary>
-    /// The longest single unobserved stretch inside the window, in milliseconds: the largest interval
-    /// that exceeded the gap policy (clipped to the window), the lead-in before a first row that had no
-    /// predecessor, or the tail after the last row — whichever is longest. Equals <see cref="NominalMs"/>
-    /// when nothing was collected.
+    /// The longest single unobserved stretch in the window, in milliseconds: an over-policy interval (clipped), the lead-in before a
+    /// first row, or the tail after the last row. Equals <see cref="NominalMs"/> when nothing was collected.
     /// </summary>
     public double LargestGapMs { get; init; }
 
     /// <summary>
-    /// Observed share of the nominal window, 0..1. Clipping keeps <see cref="ObservedMs"/> at or under
-    /// <see cref="NominalMs"/> by construction; the bound here is a guard against sub-millisecond
-    /// rounding in the epoch arithmetic, not a correction of the measurement.
+    /// Observed share of the nominal window, 0..1. Clipping keeps <see cref="ObservedMs"/> at or under <see cref="NominalMs"/>,
+    /// so the clamp only guards sub-millisecond rounding in the epoch arithmetic.
     /// </summary>
     public double Fraction => NominalMs > 0 ? Math.Clamp(ObservedMs / NominalMs, 0.0, 1.0) : 0.0;
 
@@ -997,9 +934,8 @@ public sealed class WindowCoverage
     };
 
     /// <summary>
-    /// The <see cref="FactKey"/> context fact: Value is the observed fraction; the metadata carries the
-    /// numbers a reader needs to reason about the hole without re-deriving them. Built here so both
-    /// SKUs emit exactly the same shape.
+    /// The <see cref="FactKey"/> context fact: Value is the observed fraction and the metadata carries the numbers behind the
+    /// hole. Built here so both SKUs emit the same shape.
     /// </summary>
     public Fact ToGapFact(int serverId) => new()
     {
@@ -1034,9 +970,8 @@ public sealed class WindowCoverage
     };
 
     /// <summary>
-    /// One sentence of prose for the caveats: what share of the window was observed and how long the
-    /// largest hole was. Written once so <c>analyze_server</c>, <c>get_analysis_facts</c> and
-    /// <c>compare_analysis</c> say the same thing on both SKUs.
+    /// One sentence of prose for the caveats: the observed share and the largest hole. Shared so <c>analyze_server</c>,
+    /// <c>get_analysis_facts</c> and <c>compare_analysis</c> agree on both SKUs.
     /// </summary>
     public string Describe()
     {
