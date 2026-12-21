@@ -177,7 +177,7 @@ public sealed class StartupCommandTimeoutTests
         ("StoreConfigProvider.cs", "ReadScheduleRowsAsync", 0, 0, 1, 0),
         ("StoreConfigProvider.cs", "ReadRunTimesAsync", 0, 0, 1, 0),
         ("DarlingObservability.cs", "SyncServerEnabledStatesAsync", 0, 0, 2, 0),
-        ("DarlingManagedRoles.cs", "ReassertComposeStatementTimeoutAsync", 0, 0, 1, 0),
+        ("DarlingManagedRoles.ComposeTimeout.cs", "ReassertComposeStatementTimeoutAsync", 0, 0, 1, 0),
         ("DarlingWorker.cs", "ReadStoreSizeBytesAsync", 0, 0, 1, 0),
 
         /* The daily retention sweep's own run-record. Same thread, same token, same fail-open posture:
