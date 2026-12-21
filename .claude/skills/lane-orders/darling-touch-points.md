@@ -15,13 +15,13 @@ Find your change kind, edit every file it names, grep the test names to see what
 - First run: Lite.Tests `*CollectorDefinitionTests*` and `*PgStatementStats*`, then `PgSchemaGeneratorTests`, `PgCollectorsOnOldTargetsLiveTests`, `ViewerPostgresTabsTests`.
 
 ### 2. A new PostgreSQL collector and table (#12063)
-- Copy from: a merged or open PR that added a collector, table, MCP read, alert and fact together is the fastest template. List its changed files with `git diff --stat origin/dev...<branch>` and copy their shapes instead of exploring. The current example is PR #12107 (WAL archiving and disk use).
+- Copy from: a PR that added a collector, table, MCP read, alert and fact together is the fastest template. The current example is PR #12107 (WAL archiving and disk use), merged as `3bd3ddb505`. List its changed files with `git diff --stat 3bd3ddb505^1 3bd3ddb505` and copy their shapes instead of exploring.
 - Collectors project: the new `Pg<Name>Collector` (`StaysPlainTable => true` for a plain table, `IsDarlingOnly => true` when Lite has none), then `CollectorCatalog.All`, `CollectorScheduleDefaults` (minutes and retention days), `CollectorEngineCapability` (the source named in the empty-read text).
 - `Darling.Service/DarlingWorker.Targets.cs`: the `RunAsync` dispatch entry.
 - Storage: `Pg<Name>Table.cs` (`Version`, `TableName`, `MigrationSql` equal to what `PgSchemaGenerator` emits), the `Migration`, `StorageVersion`.
 - `ViewerPostgresTabs.cs`: place the table name, even for a panel the WPF Viewer does not draw.
 - Docs: `docs/darling/postgresql-targets.md` and `docs/darling/mcp-tool-tables.md`.
-- Pins: `PgSchemaGeneratorTests` (catalog count, hypertable count, the `(version, collector)` list), `PgLogEventMetricsTests` (PostgreSQL collector count), `DailyCollectorDetachTests` (daily names), `AttentionPlainTableTests`, `JobCountWithinWorkerSizingTests`, `PgRegistryPanelPlacementTests`, `CollectorEngineCapabilityDerivationTests`, `DarlingMcpToolTablesDocTests`.
+- Pins: `PgSchemaGeneratorTests` (catalog count, hypertable count, the `(version, collector)` list), `PgLogEventMetricsTests` (PostgreSQL collector count), `DailyCollectorDetachTests` (daily names), `AttentionPlainTableTests`, `JobCountWithinWorkerSizingTests`, `PgRegistryPanelPlacementTests`, `CollectorEngineCapabilityMovingGateTests`, `CollectorEngineCapabilitySweepDimensionTests`, `DarlingMcpToolTablesDocTests`.
 - `CollectorEngineCapability`: a collector gated on an engine property (for example `IsAwsRds`) needs the capability sweep to vary that property, or the sweep pins fail.
 - A PostgreSQL collector that runs only on an AWS RDS or Aurora endpoint gates on `CollectorEngineCapability.NeedsAwsRdsEndpoint`, because `servers.is_aws_rds` is a SQL Server fact and is NULL for every PostgreSQL target. Run `RdsControlPlaneRoleFailureTests` and `CollectorReadinessPostgresGateLiveTests`.
 - `RungRewindArtifacts` (`Darling/Darling.Tests/RungRewindArtifacts.cs`): list the new table there with the migration rung.
