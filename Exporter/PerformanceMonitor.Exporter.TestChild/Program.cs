@@ -12,6 +12,9 @@ using System.Globalization;
 //   --tc-sleep-if <s>=<ms>  sleep ms when the joined arguments contain s
 //   --tc-print-priority x   after any sleep, print "priority=<ProcessPriorityClass>"
 //   --tc-write-file <path>  write the pid to the file at start (the lock test reads it)
+//   --tc-ready-file <path>  after the allocation, write the file: the test's signal that the child holds its memory
+//   --tc-wait-file <path>   after the ready file, block until this file exists (at most 120 s), then carry on: the test decides
+//                           when the child may exit, so a slow host cannot end it before the sampler has read what the test needs
 var tc = new List<(string Key, string Value)>();
 for (var i = 0; i < args.Length; i++)
 {
@@ -32,6 +35,13 @@ if (Get("--tc-alloc-mb") is { } alloc)
 {
     held = new byte[int.Parse(alloc, CultureInfo.InvariantCulture) * 1024 * 1024];
     for (var i = 0; i < held.Length; i += 4096) held[i] = 1;
+}
+
+if (Get("--tc-ready-file") is { } readyFile) File.WriteAllText(readyFile, "ready");
+if (Get("--tc-wait-file") is { } waitFile)
+{
+    var giveUp = Stopwatch.StartNew();
+    while (!File.Exists(waitFile) && giveUp.Elapsed < TimeSpan.FromSeconds(120)) Thread.Sleep(20);
 }
 
 foreach (var (k, v) in tc.Where(t => t.Key == "--tc-print")) Console.Out.WriteLine(v);
