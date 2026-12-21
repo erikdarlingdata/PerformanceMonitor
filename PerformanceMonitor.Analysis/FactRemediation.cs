@@ -830,17 +830,9 @@ public static class FactRemediation
     }
 
     /// <summary>
-    /// The #2138 gap-3 caution, emitted only for a target whose query ALSO carried the
-    /// PARAMETER_SENSITIVITY detector's plan-cache signature in the same analysis window (the
-    /// regressed_queries drill-down computes the flag with the detector's own thresholds, so this text
-    /// can never appear without the detector's evidence). Forcing under parameter sensitivity is the
-    /// one case where the recommendation itself can become the regression: the "best" and "regressed"
-    /// plans may each be right for DIFFERENT parameter populations, and pinning the cheap one hands the
-    /// other population the wrong plan permanently — quietly, because a forced plan no longer
-    /// recompiles away. So the gentler levers are named first, and the future auto-force bot treats
-    /// this flag as a hard gate: a flagged target is never auto-forced, it gets an investigate verdict.
-    /// Emits NOTHING when the flag is false, which keeps the render-stability golden meaningful — the
-    /// unflagged rendering is still the one it pins (the #1882 replica-disclosure discipline).
+    /// The #2138 caution, emitted only when the target's query also carried the PARAMETER_SENSITIVITY
+    /// plan-cache signature. Forcing one plan pins it for every parameter population, so the gentler
+    /// levers are named first. Emits nothing when the flag is false (the render-stability golden pins that).
     /// </summary>
     private static void AppendParameterSensitivityCaution(StringBuilder sb, ForcePlanTarget target)
     {
@@ -859,37 +851,15 @@ public static class FactRemediation
     }
 
     /// <summary>
-    /// THE force-plan policy gate (#2138): the named reasons this target must not be force-planned
-    /// without a human. Fills <see cref="StructuredForcePlanTarget.Blockers"/> on the MCP surfaces
-    /// today, and is the function the Phase 1+ auto-force bot consults before acting — one
-    /// implementation, so what agents inspect is what the bot enforces.
-    ///
-    /// <para><b>The arc (#3652).</b> This overload is the ORIGINAL gate, built only from fields the
-    /// persisted target carries, on the reasoning that a gate re-deriving evidence at judgment time can
-    /// disagree with the evidence the finding displayed. That reasoning was right about the finding's
-    /// own evidence (regression factor, hashes, replica) and wrong about everything the finding never
-    /// carried: two blockers meant <c>eligible</c> read as "not PSP, not on a secondary", and on one
-    /// production store a live PLAN_REGRESSION incident handed a reader five <c>eligible: true,
-    /// blockers: []</c> force statements that were five-for-five contraindicated — two plans automatic
-    /// plan correction was mid-verification on (<c>forcing_type AUTO</c>, <c>last_good_plan_is_forced</c>,
-    /// state <c>Verifying</c>), one a known forcing failure on that plan (<c>Reverted / ForcingFailed</c>),
-    /// one the engine had withdrawn (<c>Expired / TempTableChanged</c>), one already resolved through a
-    /// different plan (<c>Success</c>). The store knew all of it, one surface over: <c>query_store_stats</c>
-    /// (the same <c>force_failure_count</c> the Forced Plan Failing family pages on, #2157/#3579) and
-    /// <c>plan_correction</c> (#1952). So the verdict now has two halves: this one, from the target, and
-    /// <see cref="ForcePlanBlockers(ForcePlanTarget, ForcePlanTargetState?)"/>, from a read-time
-    /// <see cref="ForcePlanTargetState"/> — the pure function stays pure and pinnable, the caller reads the
-    /// state. This overload remains as the target-carried half on its own (tests pin the two halves
-    /// agree on it); nothing that acts consults it — the bot (<c>PlanForceBot</c>) reads the state once
-    /// per pass and judges through <see cref="ForcePlanBotPolicy.Blockers"/>, the whole gate plus its
-    /// own two, since #3654.</para>
+    /// The force-plan policy gate (#2138): the named reasons this target must not be force-planned without
+    /// a human. The target-carried half of the verdict. The read-time half is
+    /// <see cref="ForcePlanBlockers(ForcePlanTarget, ForcePlanTargetState?)"/> (#3652), which adds the
+    /// store's forcing and automatic-plan-correction state. The bot judges through
+    /// <see cref="ForcePlanBotPolicy.Blockers"/>, not this overload.
     /// <list type="bullet">
-    /// <item><b>parameter_sensitivity_cofired</b> — the query's plan-cache history shows the PSP
-    /// signature (#2140); forcing pins ONE shape for every parameter value, so the "best" plan may be
-    /// the wrong plan for the population that preferred the other one.</item>
-    /// <item><b>secondary_replica_evidence</b> — the regression was measured on a non-primary replica,
-    /// but the statement forces on the PRIMARY (#1882's disclosure, as data): acting on it changes the
-    /// primary's write workload on the strength of what a read-only replica did.</item>
+    /// <item><b>parameter_sensitivity_cofired</b>: the plan-cache history shows the PSP signature (#2140).</item>
+    /// <item><b>secondary_replica_evidence</b>: the regression was measured on a non-primary replica but the
+    /// statement forces on the primary (#1882).</item>
     /// </list>
     /// </summary>
     public static IReadOnlyList<string> ForcePlanBlockers(ForcePlanTarget target)
@@ -914,41 +884,25 @@ public static class FactRemediation
     }
 
     /// <summary>
-    /// The whole gate (#3652): the two target-carried blockers above, then the five the store's forcing
-    /// and automatic-plan-correction state adds, each WITH the evidence and snapshot time it was built
-    /// from. Pure — the caller reads the state (<c>ForcePlanTargetStateReader</c> on Lite,
-    /// <c>DarlingForcePlanTargetStateReader</c> on Darling) and passes it in; a null state yields exactly
-    /// the #2138 verdict, and the projection says the state was unavailable rather than letting silence
-    /// read as eligible.
-    ///
-    /// <para>The five, in evaluation order, with what each fires on. Every comparison is against OBSERVED
-    /// values: a null <c>plan_is_forced</c> (no <c>query_store_stats</c> row for the target plan inside the
-    /// lookback — the normal shape for a best plan that is not the one executing) fires nothing.</para>
+    /// The whole gate (#3652): the two target-carried blockers above, then five from the store's forcing and
+    /// automatic-plan-correction state, each with its evidence and snapshot time. Pure: the caller reads the
+    /// state. A null state yields the #2138 verdict and the projection says the state was unavailable.
+    /// A null <c>plan_is_forced</c> (no <c>query_store_stats</c> row for the target plan in the lookback)
+    /// fires nothing.
     /// <list type="bullet">
-    /// <item><b>apc_owns_it</b> — the target plan is forced with <c>plan_forcing_type = AUTO</c>; or the
-    /// engine's recommendation names the target as <c>last_good_plan_id</c> and is <c>Verifying</c> or
-    /// <c>Success</c>; or a DIFFERENT plan of the query is AUTO-forced (evidence names it). A manual force
-    /// replaces AUTO forcing and removes the engine's revert path.</item>
-    /// <item><b>already_forced</b> — the target plan is forced and not AUTO (nothing to do); or a different
-    /// plan is forced and not AUTO (one forced plan per query — forcing the target replaces it).</item>
-    /// <item><b>forcing_failed_on_this_plan</b> — <c>force_failure_count &gt; 0</c> on the target plan
-    /// (reason quoted); or the recommendation on the target plan is <c>Reverted</c>, or its reason is
-    /// <c>ForcingFailed</c>, or the collector recorded a <c>last_good_plan_force_failure_reason</c> on
-    /// it.</item>
-    /// <item><b>apc_withdrew_it</b> — the recommendation on the target plan is <c>Expired</c>; the
-    /// engine's <c>state.reason</c> (<c>TempTableChanged</c>, <c>SchemaChanged</c>,
-    /// <c>StatisticsChanged</c>, <c>VerificationAborted</c>, ...) is quoted verbatim. Evaluated after the
-    /// failure arm so an <c>Expired / ForcingFailed</c> row is named a failure, which is what it is.</item>
-    /// <item><b>apc_resolved_differently</b> — the recommendation is <c>Success</c> and its
-    /// <c>last_good_plan_id</c> is a different plan; the evidence says which.</item>
+    /// <item><b>apc_owns_it</b>: the target plan is forced with <c>plan_forcing_type = AUTO</c>, or the
+    /// recommendation names it as <c>last_good_plan_id</c> and is <c>Verifying</c> or <c>Success</c>, or a
+    /// different plan of the query is AUTO-forced.</item>
+    /// <item><b>already_forced</b>: the target plan, or a different plan, is forced and not AUTO.</item>
+    /// <item><b>forcing_failed_on_this_plan</b>: <c>force_failure_count &gt; 0</c>, or the recommendation is
+    /// <c>Reverted</c> or <c>ForcingFailed</c>, or a <c>last_good_plan_force_failure_reason</c> is recorded.</item>
+    /// <item><b>apc_withdrew_it</b>: the recommendation is <c>Expired</c>, with <c>state.reason</c> quoted.
+    /// Evaluated after the failure arm so <c>Expired / ForcingFailed</c> is named a failure.</item>
+    /// <item><b>apc_resolved_differently</b>: the recommendation is <c>Success</c> with a different
+    /// <c>last_good_plan_id</c>.</item>
     /// </list>
-    /// <para>An <c>Active</c> recommendation (FORCE_LAST_GOOD_PLAN off, the engine offering the script)
-    /// blocks nothing: when it names the target plan the manual force is exactly what the engine
-    /// suggests, and when it names another plan the disagreement is stated in the target's guidance
-    /// rather than as a blocker — the operator has two candidate plans and the evidence for both. When it
-    /// names the TARGET as the regressed plan the guidance says that too (#4736), and it is still the
-    /// operator's call here: only the unattended bot, which has no one to hand the decision to, gets a
-    /// blocker (<see cref="ForcePlanBotPolicy.ReasonApcNamesPlanAsRegressed"/>).</para>
+    /// An <c>Active</c> recommendation blocks nothing for a person, and guidance states the disagreement.
+    /// Only the unattended bot gets a blocker (<see cref="ForcePlanBotPolicy.ReasonApcNamesPlanAsRegressed"/>, #4736).
     /// </summary>
     public static IReadOnlyList<ForcePlanBlocker> ForcePlanBlockers(ForcePlanTarget target, ForcePlanTargetState? state)
     {
@@ -1083,13 +1037,10 @@ public static class FactRemediation
         string.Equals(forcingType, ForcePlanTargetState.ForcingTypeAuto, StringComparison.OrdinalIgnoreCase);
 
     /// <summary>
-    /// #8628: whether the automatic-plan-correction (<c>plan_correction</c>) observation is NEWER than the
-    /// forced-plan (<c>query_store_stats</c>) row and says that row no longer holds: the recommendation is
-    /// <c>Reverted</c> or <c>Expired</c> (the engine has backed out), or the plan it named
-    /// (<c>last_good_plan_id</c>, the forced plan in question) is not forced. Only a strictly newer
-    /// observation supersedes; the same age or an older one leaves the forced-plan row to decide, and a forced
-    /// row with no snapshot time is never superseded. One predicate for every reader of the gate, so the
-    /// analyze_server blocker, the guidance and <c>get_plan_force_precheck</c> read it the same way.
+    /// #8628: whether the <c>plan_correction</c> observation is strictly newer than the forced-plan
+    /// (<c>query_store_stats</c>) row and says that row does not hold: the recommendation is <c>Reverted</c>
+    /// or <c>Expired</c>, or the plan it named is not forced. A forced row with no snapshot time is never
+    /// superseded. One predicate for every reader of the gate.
     /// </summary>
     internal static bool ApcSupersedesForcedRow(ForcePlanTargetState state, DateTime? forcedObservedAtUtc, long forcedPlanId)
     {
@@ -1108,15 +1059,10 @@ public static class FactRemediation
         string.Equals(apcState, "Expired", StringComparison.OrdinalIgnoreCase);
 
     /// <summary>
-    /// #4736: the engine's own OPEN (<c>Active</c>) recommendation names the proposed plan as the regressed,
-    /// worse one (<c>regressedPlanId</c> equals the target's plan). One predicate for the two readers: the
-    /// target's guidance says so to a person, and <see cref="ForcePlanBotPolicy.Blockers"/> stops the bot,
-    /// so what the page says and what the bot enforces cannot drift apart (#2146).
-    ///
-    /// <para><b>Only <c>Active</c>.</b> <c>Reverted</c> and <c>Expired</c> are the engine withdrawing the
-    /// claim (no gain, or the situation changed), so the row no longer says the plan is worse.
-    /// <c>Verifying</c> and <c>Success</c> already block through <c>apc_owns_it</c> and
-    /// <c>apc_resolved_differently</c>, because the engine is forcing (or has forced) a different plan.</para>
+    /// #4736: the engine's own <c>Active</c> recommendation names the proposed plan as the regressed one.
+    /// Shared by the target's guidance and <see cref="ForcePlanBotPolicy.Blockers"/> (#2146). Only
+    /// <c>Active</c>: <c>Reverted</c> and <c>Expired</c> withdraw the claim, and <c>Verifying</c> and
+    /// <c>Success</c> already block through <c>apc_owns_it</c> and <c>apc_resolved_differently</c>.
     /// </summary>
     internal static bool ApcNamesPlanAsRegressed(ForcePlanTarget target, ForcePlanTargetState state) =>
         string.Equals(state.ApcState, "Active", StringComparison.OrdinalIgnoreCase)
@@ -1132,9 +1078,8 @@ public static class FactRemediation
             : "(no snapshot time)";
 
     /// <summary>
-    /// Whether the action is a standing CONFIG fix: a database-config, RCSI, or percent-autogrowth file
-    /// target list is non-empty. Force-plan and missing-index actions are not config
-    /// fixes, so those findings stay incidents. The viewer card and the MCP <c>is_config_fix</c> field share this.
+    /// Whether the action is a standing CONFIG fix (a database-config, RCSI, or percent-autogrowth target list
+    /// is non-empty). Force-plan and missing-index actions are not. Shared by the viewer card and MCP <c>is_config_fix</c>.
     /// </summary>
     public static bool IsConfigFix(RemediationAction? action)
     {
@@ -1145,26 +1090,18 @@ public static class FactRemediation
     }
 
     /// <summary>
-    /// The machine-first remediation projection (#2138) — see <see cref="StructuredRemediation"/> for
-    /// why it exists and why it is built at read time rather than persisted. Null when the action is
-    /// null or carries no force-plan targets (other verbs can gain shapes when a consumer needs them).
-    ///
-    /// <para>This overload carries NO store state and exists for callers that have none (tests, the
-    /// bot's journal rendering). Every target it produces says so in <c>state_note</c> — since #3652 a
-    /// projection without the forcing/APC state is an incomplete verdict, and an incomplete verdict that
-    /// reads <c>eligible: true</c> without a note is exactly the lie the issue recorded.</para>
+    /// The machine-first remediation projection (#2138), see <see cref="StructuredRemediation"/>. Null when the
+    /// action is null or carries no force-plan targets. This overload carries no store state, so every target
+    /// says so in <c>state_note</c> (#3652): a verdict without it must not read as <c>eligible: true</c>.
     /// </summary>
     public static StructuredRemediation? BuildStructuredRemediation(RemediationAction? action) =>
         BuildStructuredRemediation(action, states: null, stateUnavailableReason: null);
 
     /// <summary>
-    /// The projection WITH the read-time forcing/APC state (#3652). <paramref name="states"/> is what the
-    /// SKU's state reader returned for this action's targets, keyed by <see cref="ForcePlanTargetKey"/>;
-    /// null when the read did not happen or failed, in which case <paramref name="stateUnavailableReason"/>
-    /// (or a default sentence) becomes every target's <c>state_note</c>. A target the dictionary lacks, or
-    /// whose state is <see cref="ForcePlanTargetState.IsEmpty"/>, gets a note saying no snapshot was found
-    /// inside the lookback. The note is never a blocker — absence of evidence is not evidence — but it is
-    /// never silent either.
+    /// The projection with the read-time forcing/APC state (#3652), keyed by <see cref="ForcePlanTargetKey"/>.
+    /// A null <paramref name="states"/> (read failed or skipped) puts <paramref name="stateUnavailableReason"/>
+    /// in every target's <c>state_note</c>. A target with no state, or an <see cref="ForcePlanTargetState.IsEmpty"/>
+    /// one, gets a no-snapshot note. The note is never a blocker.
     /// </summary>
     public static StructuredRemediation? BuildStructuredRemediation(
         RemediationAction? action,
@@ -1246,14 +1183,10 @@ public static class FactRemediation
     }
 
     /// <summary>
-    /// The per-target verb (#3652): when FORCE_LAST_GOOD_PLAN is ON for the database the remediation is no
-    /// longer "run this" but "the engine is doing X for this query; intervene only if it reverts or
-    /// expires" — stated with the engine's own state and reason. #8628: once the state IS Reverted or
-    /// Expired the engine has backed out, and the sentence says that (with the state, its reason and any
-    /// standing blocker's reason) instead of telling the reader to wait for what already happened. When the enablement is OFF or unknown,
-    /// the only guidance is the non-blocking disagreement cases (an <c>Active</c> recommendation naming a
-    /// different plan, or naming this plan as the regressed one — #4736). Null when there is nothing to add
-    /// to the blockers.
+    /// The per-target verb (#3652): with FORCE_LAST_GOOD_PLAN ON the guidance states what the engine is doing
+    /// and its state and reason. #8628: once the state is Reverted or Expired it says the engine backed out.
+    /// With enablement OFF or unknown only the non-blocking disagreement cases remain (#4736). Null when there
+    /// is nothing to add to the blockers.
     /// </summary>
     private static string? BuildForcePlanGuidance(ForcePlanTarget t, ForcePlanTargetState? state, IReadOnlyList<ForcePlanBlocker> blockers)
     {
@@ -1334,18 +1267,9 @@ public static class FactRemediation
     }
 
     /// <summary>
-    /// The post-force verification an agent (or the future bot's self-review window) runs: did the force
-    /// STICK (<c>is_forced_plan</c>, <c>plan_forcing_type_desc</c>, <c>force_failure_count</c>, and the
-    /// failure reason when it did not), what does the engine's own automatic plan correction say about
-    /// the query, and what has the per-interval cost looked like SINCE — the first two are the same facts
-    /// the eligibility half now reads from the store (#3652: <c>apc_owns_it</c> reads
-    /// <c>plan_forcing_type = AUTO</c>, <c>forcing_failed_on_this_plan</c> reads <c>force_failure_count</c>,
-    /// the APC blockers read <c>state.currentValue</c> / <c>state.reason</c> / <c>recommendedPlanId</c>),
-    /// so "verify after forcing" and "eligible before forcing" speak one vocabulary; the third is the
-    /// #2141 arc's "re-check the spread, not just the average", as runnable statements. Column aliases
-    /// are the store's spellings where the DMV's differ (<c>plan_forcing_type</c>,
-    /// <c>apc_state</c> / <c>apc_state_reason</c> / <c>apc_last_good_plan_id</c>) so a reader can lay the
-    /// live result beside <c>forcing_state</c> field for field.
+    /// The post-force verification SQL: did the force stick, what does the engine's automatic plan correction
+    /// say, and what has the per-interval cost looked like since (#2141). Column aliases use the store's
+    /// spellings so the live result lines up with <c>forcing_state</c> field for field.
     /// </summary>
     private static string BuildForcePlanVerifySql(ForcePlanTarget t)
     {
@@ -1371,19 +1295,14 @@ public static class FactRemediation
     }
 
     /// <summary>
-    /// The back-out counterpart of <see cref="AppendSecondaryReplicaDisclosure"/>, emitted for any target
-    /// the server attributed to a replica at all — including the primary's own rows, because the trap it
-    /// warns about is one an operator hits on a correctly-scoped primary force too.
-    ///
-    /// <para>The two procedures do NOT default the same way, and the asymmetry is easy to miss because
-    /// the argument has the same name on both.
+    /// The back-out counterpart of <see cref="AppendSecondaryReplicaDisclosure"/>, emitted for any target the
+    /// server attributed to a replica, primary rows included. The two procedures default
+    /// <c>@replica_group_id</c> differently:
     /// <see href="https://learn.microsoft.com/en-us/sql/relational-databases/system-stored-procedures/sp-query-store-force-plan-transact-sql">
-    /// Force</see> says @replica_group_id "defaults to the primary replica";
+    /// force</see> defaults to the primary,
     /// <see href="https://learn.microsoft.com/en-us/sql/relational-databases/system-stored-procedures/sp-query-store-unforce-plan-transact-sql">
-    /// unforce</see> says it "defaults to the local replica where the command is being executed". So the
-    /// unforce line above, which reads like the exact inverse of the force line above it, silently is not
-    /// one when it is run anywhere but the primary — it would un-force a different replica's plan and
-    /// leave the forced plan in place. Nothing warns the operator; this does.</para>
+    /// unforce</see> to the local replica. Run anywhere but the primary, the unforce line un-forces a different
+    /// replica's plan and leaves the forced plan in place.
     /// </summary>
     private static void AppendUnforceScopeNote(StringBuilder sb, ForcePlanTarget target)
     {
@@ -1395,17 +1314,10 @@ public static class FactRemediation
     }
 
     /// <summary>
-    /// Extracts the always-safe DB-config targets from a DB_CONFIG finding's
-    /// drill-down <c>config_issues</c> array. For each row with a non-empty
-    /// <c>database</c>, emits one target per safe setting currently in the wrong
-    /// state, reading the STRUCTURED typed fields (<c>auto_shrink</c> bool,
-    /// <c>auto_close</c> bool, <c>page_verify</c> string) — never parsing the human
-    /// <c>issues</c> strings (which are display wording defined in two collectors
-    /// and would drift). RCSI is NEVER emitted (destructive — excluded);
-    /// recovery_model / query_store are out of scope. This is the single parse:
-    /// <see cref="GenerateForDbConfig"/> renders entirely from this list and
-    /// <see cref="BuildAction"/> persists it. A defensive cap of 50 targets mirrors
-    /// the force-plan cap discipline.
+    /// Extracts the always-safe DB-config targets from a DB_CONFIG finding's <c>config_issues</c> drill-down.
+    /// Reads the structured typed fields (<c>auto_shrink</c>, <c>auto_close</c>, <c>page_verify</c>), never the
+    /// display <c>issues</c> strings, which are worded in two collectors. RCSI is never emitted (destructive).
+    /// <see cref="GenerateForDbConfig"/> renders from this list and <see cref="BuildAction"/> persists it.
     /// </summary>
     public static IReadOnlyList<DbConfigTarget> ExtractDbConfigTargets(AnalysisFinding finding)
     {
@@ -1463,14 +1375,9 @@ public static class FactRemediation
     }
 
     /// <summary>
-    /// Thin renderer over <see cref="ExtractDbConfigTargets"/>. Emits the exact
-    /// <c>ALTER DATABASE [db] SET ...;</c> statements that will run (matching the
-    /// executor and the audited generated_sql), grouped by database, with a "was X"
-    /// comment per statement and an explicit note when a database ALSO has RCSI OFF
-    /// (intentionally NOT auto-fixed). The bracketed identifier uses the same
-    /// QUOTENAME doubling as the force-plan renderer; the displayed text is NEVER
-    /// executed (the executor builds its own statement from the validated identifier
-    /// + the enum literal).
+    /// Renders <see cref="ExtractDbConfigTargets"/> as the exact <c>ALTER DATABASE [db] SET ...;</c> statements
+    /// the executor runs, grouped by database, with a note when a database also has RCSI OFF (not auto-fixed).
+    /// The displayed text is never executed: the executor builds its own statement from the validated identifier.
     /// </summary>
     private static string? GenerateForDbConfig(AnalysisFinding finding)
     {
@@ -1531,10 +1438,8 @@ public static class FactRemediation
     }
 
     /// <summary>
-    /// The full <c>ALTER DATABASE [db] SET ...;</c> statement text for display
-    /// rendering, built from the QUOTENAME'd identifier + a hardcoded SET-clause
-    /// literal selected by the enum. The Dashboard executor builds its OWN
-    /// byte-identical statement and never executes this rendered string.
+    /// The display <c>ALTER DATABASE [db] SET ...;</c> text. The Dashboard executor builds its own identical
+    /// statement and never executes this string.
     /// </summary>
     private static string StatementFor(DbConfigSetting setting, string database)
     {
@@ -1550,14 +1455,10 @@ public static class FactRemediation
     }
 
     /// <summary>
-    /// Extracts the percent-autogrowth file targets from a FILE_AUTOGROWTH_PERCENT
-    /// finding's drill-down <c>autogrowth_percent_files</c> array (WS3). For each row with a
-    /// non-empty <c>database</c> and <c>logical_file_name</c>, emits one
-    /// <see cref="FileGrowthTarget"/> carrying the structured fields (<c>total_size_mb</c>,
-    /// <c>growth_pct</c>) — never parsing the human <c>issue</c>/<c>alter_statement</c>
-    /// strings. The recommended fixed-MB step is computed once here via
-    /// <see cref="RecommendedGrowthMbFor"/> so the collector's rendered statement and the
-    /// reader's rendered statement agree. A defensive cap of 50 mirrors the other extractors.
+    /// Extracts the percent-autogrowth file targets from a FILE_AUTOGROWTH_PERCENT finding's
+    /// <c>autogrowth_percent_files</c> drill-down (WS3), reading structured fields and never the display
+    /// <c>issue</c>/<c>alter_statement</c> strings. The fixed-MB step comes from <see cref="RecommendedGrowthMbFor"/>
+    /// so the collector's and the reader's statements agree.
     /// </summary>
     public static IReadOnlyList<FileGrowthTarget> ExtractFileGrowthTargets(AnalysisFinding finding)
     {
@@ -1602,14 +1503,9 @@ public static class FactRemediation
     }
 
     /// <summary>
-    /// Extracts the missing-index suggestions from a MISSING_INDEX finding's drill-down
-    /// <c>missing_indexes</c> array (WS4). For each row with a non-empty <c>create_statement</c> it
-    /// emits one <see cref="MissingIndexTarget"/> carrying the schema-qualified <c>table</c>, the
-    /// <c>impact</c> estimate, and the SQL Server-suggested <c>create_statement</c> (the copy-paste
-    /// payload — never parsed or executed, only surfaced). The structured fields are exactly those
-    /// the drill-down collectors emit (<c>SqlServerDrillDownCollector</c> / Lite
-    /// <c>DrillDownCollector</c> "missing_indexes"). A defensive cap of 5 mirrors the drill-down's
-    /// own Take(5) and the other extractors.
+    /// Extracts the missing-index suggestions from a MISSING_INDEX finding's <c>missing_indexes</c> drill-down
+    /// (WS4): schema-qualified <c>table</c>, <c>impact</c>, and the suggested <c>create_statement</c>, which is
+    /// surfaced for copy-paste and never parsed or executed. The cap mirrors the drill-down's own Take.
     /// </summary>
     public static IReadOnlyList<MissingIndexTarget> ExtractMissingIndexTargets(AnalysisFinding finding)
     {
@@ -1653,10 +1549,8 @@ public static class FactRemediation
     }
 
     /// <summary>
-    /// Thin renderer over <see cref="ExtractFileGrowthTargets"/> for the read-only surfaces
-    /// (email / webhook / MCP): the exact copy-paste <c>ALTER DATABASE ... MODIFY FILE</c>
-    /// statements, one per file, with a "was N% on X GB" comment. Nothing executes this — it
-    /// is advisory text (there is no handler for the fact key). Null when no file applies.
+    /// Renders <see cref="ExtractFileGrowthTargets"/> for the read-only surfaces (email, webhook, MCP) as one
+    /// <c>ALTER DATABASE ... MODIFY FILE</c> statement per file. Advisory text, nothing executes it. Null when no file applies.
     /// </summary>
     private static string? GenerateForFileAutogrowth(AnalysisFinding finding)
     {
@@ -1713,10 +1607,9 @@ public static class FactRemediation
     }
 
     /// <summary>
-    /// The fixed-MB FILEGROWTH recommended for a file by its type and size (#12400): a flat, predictable step, so every growth is a
-    /// bounded allocation instead of an ever-larger percentage of the file, and never larger than the percent step it replaces
-    /// (<paramref name="currentGrowthPercent"/> of <paramref name="sizeMb"/>). Single source of truth so the drill-down collectors and
-    /// the Recommendations reader render byte-identical statements.
+    /// The fixed-MB FILEGROWTH recommended for a file by its type and size (#12400): a flat step, never larger than the
+    /// percent step it replaces (<paramref name="currentGrowthPercent"/> of <paramref name="sizeMb"/>). The drill-down
+    /// collectors and the Recommendations reader share it so their statements are identical.
     /// </summary>
     public static int RecommendedGrowthMbFor(string fileType, double sizeMb, int currentGrowthPercent)
     {
@@ -1740,53 +1633,37 @@ public static class FactRemediation
     }
 
     /// <summary>
-    /// Renders one copy-paste <c>ALTER DATABASE [db] MODIFY FILE (NAME = [logical],</c>
-    /// <c>FILEGROWTH = NMB);</c> statement with both identifiers QUOTENAME-bracketed. Shared by
-    /// the drill-down collectors (the per-file <c>alter_statement</c>) and the reader's
-    /// copy-paste rebuild so they never drift. Advisory text only — nothing executes it.
+    /// Renders one <c>ALTER DATABASE [db] MODIFY FILE (NAME = [logical], FILEGROWTH = NMB);</c> statement with
+    /// both identifiers QUOTENAME-bracketed. Shared by the drill-down collectors and the reader. Advisory text only.
     /// </summary>
     public static string BuildModifyFileStatement(string database, string logicalFileName, int growthMb)
     {
         return $"ALTER DATABASE {QuoteName(database)} MODIFY FILE (NAME = {QuoteName(logicalFileName)}, FILEGROWTH = {growthMb}MB);";
     }
 
-    // ── Copy-paste command rendering (shared: Darling viewer today; available to Dashboard/Lite) ──
+    // ── Copy-paste command rendering ──
     //
-    // The Darling viewer is advise-only (Postgres read-through, no in-app remediation executor), so a
-    // runnable copy-paste command IS its remediation surface: for EVERY remediable finding it must
-    // hand the operator T-SQL they can run themselves. RenderCopyPasteCommand turns a PERSISTED
-    // RemediationAction back into that runnable T-SQL for all five shapes — the single source of
-    // truth so no surface (Darling / Dashboard reader / email / MCP) can drift from another. The three
-    // always-safe shapes render bare (percent-autogrowth MODIFY FILE, missing-index CREATE, safe
-    // DB-config ALTER); force-plan (USE + sp_query_store_force_plan, which is database-scoped so each
-    // target carries its own USE) and RCSI render too. RCSI is DESTRUCTIVE (IsDestructive) and prepends
-    // its two-sided FactRiskDisclosure text as a /* ... */ header so the copy-paste itself states the
-    // risk of changing AND of not changing. Reuses BuildModifyFileStatement / StatementFor /
-    // FactRiskDisclosure.
+    // The Darling viewer is advise-only, so a runnable copy-paste command is its remediation surface.
+    // RenderCopyPasteCommand turns a persisted RemediationAction back into T-SQL for all five shapes, so no
+    // surface (Darling, Dashboard, email, MCP) can drift. Force-plan targets carry their own USE (the
+    // procedure is database-scoped). RCSI is destructive and prepends its FactRiskDisclosure as a /* */ header.
 
     /// <summary>
-    /// Renders runnable, copy-paste T-SQL for a persisted <see cref="RemediationAction"/> — one command
-    /// (or block) per target across all five remediation shapes — or null when the action carries no
-    /// renderable target. This is the shared source the Darling viewer's copy-paste affordance delegates
-    /// to; it operates purely on the persisted typed targets (the ephemeral drill-down is gone on
-    /// read-back), so it never parses preview prose. The always-safe shapes render bare; the
-    /// destructive shape (RCSI) prepends the two-sided <see cref="FactRiskDisclosure"/> text
-    /// as a <c>/* ... */</c> comment header. Nothing here executes — it is advisory text the operator runs.
+    /// Renders runnable, copy-paste T-SQL for a persisted <see cref="RemediationAction"/> across all five
+    /// remediation shapes, or null when the action has no renderable target. It reads only the persisted typed
+    /// targets and never parses preview prose. The destructive shape (RCSI) prepends the two-sided
+    /// <see cref="FactRiskDisclosure"/> as a <c>/* ... */</c> header. Advisory text, nothing here executes.
     /// </summary>
     public static string? RenderCopyPasteCommand(RemediationAction? action) =>
         RenderCopyPasteCommand(action, states: null);
 
     /// <summary>
-    /// <see cref="RenderCopyPasteCommand(RemediationAction?)"/> with the read-time forcing and
-    /// automatic-plan-correction state of the action's force-plan targets (#8542). A force-plan target
-    /// that state blocks (<see cref="BlockersFor"/>) is named in comments with its blockers and gets no
-    /// runnable statement; when it blocks every target the text says so and carries no force statement.
-    /// A target the read holds no row for keeps its statement under a line saying its state is unknown
-    /// (<see cref="StateUnknownLine"/>). A null <paramref name="states"/> withholds nothing; when the
-    /// read failed, pass why in <paramref name="stateUnavailableReason"/> and the force-plan text opens by
-    /// saying no target was checked (<see cref="StateNotReadPrefix"/>). With a null
-    /// <paramref name="states"/> and no reason the text carries no such line: the caller made no read,
-    /// and says nothing about the store. The other remediation shapes ignore both.
+    /// <see cref="RenderCopyPasteCommand(RemediationAction?)"/> with the read-time forcing and automatic-plan-correction
+    /// state of the force-plan targets (#8542). A target that state blocks (<see cref="BlockersFor"/>) is named in
+    /// comments with its blockers and gets no statement. A target with no row keeps its statement under
+    /// <see cref="StateUnknownLine"/>. When the read failed, pass why in <paramref name="stateUnavailableReason"/> and
+    /// the text opens with <see cref="StateNotReadPrefix"/>. A null <paramref name="states"/> with no reason says
+    /// nothing about the store. The other shapes ignore both.
     /// </summary>
     public static string? RenderCopyPasteCommand(
         RemediationAction? action,
@@ -1823,16 +1700,13 @@ public static class FactRemediation
             return sb.Length == 0 ? null : sb.ToString();
         }
 
-        // PLAN_REGRESSION (force-plan) — sp_query_store_force_plan is DATABASE-scoped, so each target
-        // is a standalone USE + EXEC block (the copy-paste runs without an ambient database). Safe.
+        // PLAN_REGRESSION (force-plan): sp_query_store_force_plan is database-scoped, so each target is a
+        // standalone USE + EXEC block.
         //
-        // #1882: a target measured on a NON-PRIMARY replica gets a two-line disclosure ahead of its
-        // block. This surface matters more than the preview's fuller version, not less — the preview is
-        // read, this is PASTED, and the omitted @replica_group_id makes the statement primary-scoped
-        // while its evidence is not. Kept to two lines because a paste target buried in prose stops
-        // being a paste target; the preview carries the lookup query and the doc link. Nothing is
-        // emitted when the target has no replica_role, so the byte-exact goldens over this renderer
-        // still pin the shape every non-AG server gets.
+        // #1882: a target measured on a non-primary replica gets a two-line disclosure ahead of its block. The
+        // omitted @replica_group_id makes the statement primary-scoped while its evidence is not. Two lines
+        // because a paste target buried in prose stops being one. Nothing is emitted without a replica_role,
+        // so the byte-exact goldens still pin the non-AG shape.
         if (action.Targets is { Count: > 0 } forceTargets)
         {
             var blocks = new List<string>(forceTargets.Count);
@@ -1920,9 +1794,8 @@ public static class FactRemediation
     }
 
     /// <summary>
-    /// Renders one destructive RCSI enable block: the two-sided <see cref="FactRiskDisclosure"/> comment
-    /// header (reconstructed as a distinct FactKey "RCSI" action so the shared disclosure renders the REAL
-    /// carried figures) above the enabling <c>ALTER DATABASE … SET READ_COMMITTED_SNAPSHOT ON;</c>.
+    /// Renders one destructive RCSI enable block: the two-sided <see cref="FactRiskDisclosure"/> header (built from
+    /// a distinct "RCSI" action so it carries the real figures) above <c>ALTER DATABASE … SET READ_COMMITTED_SNAPSHOT ON;</c>.
     /// </summary>
     private static string RenderRcsiBlock(string database, RcsiInactionFigures? figures, string nl)
     {
@@ -1940,10 +1813,9 @@ public static class FactRemediation
     }
 
     /// <summary>
-    /// Renders a two-sided <see cref="RiskDisclosure"/> as a <c>/* … */</c> T-SQL comment header, so a
-    /// destructive copy-paste command states the risk of changing AND of not changing inline. The prose
-    /// is fixed/reviewed (only validated identifiers + numeric figures are substituted); any embedded
-    /// <c>*/</c> is defused so a pathological identifier cannot close the comment early.
+    /// Renders a two-sided <see cref="RiskDisclosure"/> as a <c>/* … */</c> T-SQL comment header. Only validated
+    /// identifiers and numeric figures are substituted, and any embedded <c>*/</c> is defused so it cannot close
+    /// the comment early.
     /// </summary>
     private static string RenderRiskDisclosureComment(RiskDisclosure disclosure, string nl)
     {
@@ -1967,11 +1839,8 @@ public static class FactRemediation
         string.IsNullOrEmpty(text) ? string.Empty : text.Replace("*/", "* /");
 
     /// <summary>
-    /// QUOTENAME-equivalent: wrap an identifier in square brackets and double
-    /// any embedded close-bracket. The database name comes from
-    /// sys.databases (via the drill-down collector), so it is already a valid
-    /// SQL identifier — this guards against pathologically bracketed names
-    /// without trusting that guarantee.
+    /// QUOTENAME-equivalent: wraps an identifier in square brackets and doubles any embedded close-bracket.
+    /// The name already comes from sys.databases, and this guards against bracketed names without trusting that.
     /// </summary>
     private static string QuoteName(string identifier)
     {
