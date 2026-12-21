@@ -9,14 +9,10 @@
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// Who owns the managed PostgreSQL process (#8787 part D2), from the service's own state: the worker publishes whether it started
-/// the postmaster or adopted one already running, and <c>get_store_host</c> reads it. Stopping the service stops PostgreSQL only when
-/// this service started it (<c>DarlingManagedPostgres.StopIfStartedByThisProcessAsync</c>), so an operator planning maintenance needs
-/// the answer, and nothing else in the product showed it.
-///
-/// <para>One process-wide <see cref="Shared"/> instance, the way <c>StoreHostProfileCache.Shared</c> is: the worker, the MCP host and
-/// the web host are hosted services of one process, and the worker has no constructor seat for a new dependency. A test builds its
-/// own instance. A bring-your-own store never publishes (the tool reads <c>postgres.managed</c> for that case).</para>
+/// Who owns the managed PostgreSQL process (#8787), read by <c>get_store_host</c>. Stopping the service stops PostgreSQL only when this service
+/// started it (<c>DarlingManagedPostgres.StopIfStartedByThisProcessAsync</c>), so an operator planning maintenance needs the answer.
+/// <para>One process-wide <see cref="Shared"/> instance, because the worker, MCP host and web host share a process and the worker has no
+/// constructor seat for a new dependency. A bring-your-own store never publishes (the tool reads <c>postgres.managed</c>).</para>
 /// </summary>
 public sealed class StoreProcessOwnership
 {

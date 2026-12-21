@@ -9,22 +9,13 @@
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// The live web-dashboard enable/port state, published by the WORKER (the control-plane owner) and observed
-/// by <see cref="DarlingWebHostService"/>'s supervisor loop (#1562) — the exact twin of
-/// <see cref="McpRuntimeState"/> for the second Kestrel host. This is the seam that makes the viewer's
-/// Settings toggle (config_service.web_enabled / web_port) take effect WITHOUT a service restart: the
-/// worker's reload beacon applies the store row to the live config every ~15 seconds and publishes it here;
-/// the web host polls and starts/stops/rebinds its inner web app to match.
-///
-/// <para>Before the first <see cref="Publish"/> (worker still bootstrapping, or the store and file both
-/// unreadable) the host falls back to the file-loaded values. The LAN-exposure block (web.network) is
-/// deliberately NOT carried here: network exposure stays file-defined and restart-only (changing an
-/// exposure surface should require touching the host), but the store toggle still acts as an instant kill
-/// switch for an exposed dashboard.</para>
-///
-/// <para>Thread-safety: one writer (the worker's sweep thread), one reader (the web host's supervisor).
-/// State is swapped as one immutable record reference, so the reader always sees a coherent
-/// (Enabled, Port) pair — never a torn mix of old and new.</para>
+/// The live web-dashboard enable/port state, published by the worker and observed by <see cref="DarlingWebHostService"/>'s supervisor loop (#1562),
+/// the twin of <see cref="McpRuntimeState"/>. It lets the Viewer's Settings toggle (config_service.web_enabled / web_port) take effect without
+/// a service restart: the worker's reload beacon publishes the store row here and the web host starts, stops or rebinds to match.
+/// <para>Before the first <see cref="Publish"/> the host falls back to the file-loaded values. The LAN-exposure block (web.network) is not carried
+/// here: network exposure stays file-defined and restart-only, while the store toggle still works as a kill switch for an exposed dashboard.</para>
+/// <para>One writer (the worker's sweep thread), one reader (the web host's supervisor). One immutable record reference is swapped, so the
+/// reader never sees a torn (Enabled, Port) pair.</para>
 /// </summary>
 public sealed class WebRuntimeState
 {

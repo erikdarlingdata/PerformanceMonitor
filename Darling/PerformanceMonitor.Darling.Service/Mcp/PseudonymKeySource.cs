@@ -16,15 +16,11 @@ using PerformanceMonitor.Common;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// The store's pseudonym key (#6066), read once over the store owner's connection and kept in this process's memory. The key is
-/// the one row of <c>config.pseudonym_key</c> (V198), which no role but the store owner can read. It is a singleton in the service's
-/// services and a service parameter only: <b>no <c>[McpServerTool]</c> method takes it</b> (<c>PseudonymKeySourceTests</c> pins that by
-/// reflection), the MCP host's filter, the brief composer and the worker's webhook dispatcher take it as <see cref="IPseudonymKeySource"/>,
-/// and it hands out a <see cref="PseudonymKey"/>, which has no member that returns its bytes to a caller outside the product's assemblies.
-/// The key is never logged, returned, journaled or put in an error: a failed read logs the failure's type and message only.
-/// <para>Until the worker has published the owner's data source (<see cref="StoreOwnerSource"/>), or while a read fails, <see cref="GetAsync"/>
-/// answers null, so a <c>metadataOnly</c> answer numbers logins per answer (still no name); it is asked again on the next answer, but at
-/// most once every <see cref="RetryAfterMilliseconds"/> after a failure, so a store that is down does not add a wait to every answer.</para>
+/// The store's pseudonym key (#6066), read once over the store owner's connection (<c>config.pseudonym_key</c>, V198) and kept in memory.
+/// A service parameter only: <b>no <c>[McpServerTool]</c> method takes it</b> (<c>PseudonymKeySourceTests</c> pins that by reflection).
+/// It is never logged, returned, journaled or put in an error.
+/// <para>Until the owner's data source is published (<see cref="StoreOwnerSource"/>), or while a read fails, <see cref="GetAsync"/> answers null,
+/// so a <c>metadataOnly</c> answer numbers logins per answer. A failed read is retried at most every <see cref="RetryAfterMilliseconds"/>.</para>
 /// </summary>
 public sealed class PseudonymKeySource : IPseudonymKeySource, IDisposable
 {

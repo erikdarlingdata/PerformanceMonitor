@@ -20,34 +20,16 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// #9882: <c>get_query_store_clutter</c>'s fleet reference, computed once at a time per store, <c>hours_back</c> and clock hour of
-/// the window end, and kept for the rest of that clock hour when it was dear or a call stopped waiting for it.
-///
-/// <para><b>One computation per key, and one at a time per store.</b> The first call for a key starts the computation and every call
-/// that arrives while it runs shares it. A call for another key while it runs starts nothing and answers at once. It runs detached
-/// from any one call, outside that call's <see cref="ReadScope"/>, under its own cap (<see cref="CapSeconds"/>), so a call that stops
-/// waiting at its budget does not stop it. Every store read in it takes the cap's token, so at the cap its statements are cancelled and their
-/// connections go back to the pool.</para>
-///
-/// <para><b>Where it is recorded.</b> The computation is a read of its own: it runs in its own <see cref="ReadScope"/>, which holds
-/// its statements, its connection waits and its window, and counts in the reads in progress. When it takes as long as the slow-read
-/// threshold, or ends at its cap or in an error, it is one row of the slow-read record under <see cref="Route"/>, written to the log
-/// of the call that started it and as that call's caller. The starting call's own row holds none of it. It takes no read-admission
-/// slot: one per store is its bound, and a slot of its own would make a call at a limit of one wait out its budget for a
-/// computation queued behind that same call.</para>
-///
-/// <para><b>Who waits.</b> A call waits for a computation only until the computation is as old as the call's wait, which is what is
-/// left of the read bar after the call's own per-server reads and the allowance for the work after the wait
-/// (<c>DarlingMcpQueryStoreClutterTools.FleetWait</c>). From then on a
-/// call for the same key answers at once: still computing, the kept reference, or unfinished.</para>
-///
-/// <para><b>What is kept.</b> A reference stays until the clock hour it was started in ends when it took longer than
-/// <see cref="KeepAboveSeconds"/>, and also when any call that waited for it answered without it: its wait ended first, or the
-/// computation was already older than its wait when it arrived, and the overrun note it carried says the reference is kept once it
-/// is done. A computation that did not finish stays too, so the hour does not pay for it twice. A cheaper reference that every call
-/// that waited for it received is dropped as it finishes and the next call reads the store again. Without the second rule a store
-/// whose per-server reads leave a wait shorter than a computation that takes under <see cref="KeepAboveSeconds"/> would overrun on
-/// every call and never deliver the reference. Nothing is written to the store: a service restart starts empty.</para>
+/// #9882: <c>get_query_store_clutter</c>'s fleet reference, computed once per store, <c>hours_back</c> and clock hour of the window end.
+/// <para>One computation runs at a time per store, detached from any call, in its own <see cref="ReadScope"/> under its own cap
+/// (<see cref="CapSeconds"/>). Calls that arrive while it runs share it, and a call for another key answers at once. It takes no
+/// read-admission slot: a call at a limit of one would otherwise wait out its budget for a computation queued behind itself.
+/// When it is slow, capped or fails, it is one row of the slow-read record under <see cref="Route"/>.</para>
+/// <para>A call waits only until the computation is as old as the call's wait (<c>DarlingMcpQueryStoreClutterTools.FleetWait</c>).
+/// After that a call for the same key answers at once with the kept reference, or unfinished.</para>
+/// <para>A reference is kept to the end of its clock hour when it took longer than <see cref="KeepAboveSeconds"/>, when a call that waited
+/// answered without it, or when it did not finish. Otherwise it is dropped as it finishes, and the next call reads the store again.
+/// Nothing is written to the store.</para>
 /// </summary>
 internal static class QueryStoreClutterFleetReference
 {
@@ -99,11 +81,10 @@ internal static class QueryStoreClutterFleetReference
     private static readonly ConditionalWeakTable<NpgsqlDataSource, Dictionary<Key, Flight>> s_stores = new();
 
     /// <summary>
-    /// The fleet reference for (<paramref name="hoursBack"/>, the clock hour of <paramref name="windowEndUtc"/>, <paramref name="anchored"/>)
-    /// on this store. <paramref name="compute"/> runs only when no computation for the key is in flight or kept. The wait ends when
-    /// <paramref name="budget"/> fires, with its <see cref="OperationCanceledException"/>: the caller arms it for <paramref name="budgetLength"/>,
-    /// the wait it gives the call, and a call that shares a computation already running has it re-armed to what is left of that
-    /// length at the computation's age. An anchored read is keyed apart because it keeps databases dropped since its anchor.
+    /// The fleet reference for (<paramref name="hoursBack"/>, the clock hour of <paramref name="windowEndUtc"/>, <paramref name="anchored"/>).
+    /// <paramref name="compute"/> runs only when no computation for the key is in flight or kept. The wait ends when <paramref name="budget"/> fires
+    /// with its <see cref="OperationCanceledException"/>: the caller arms it for <paramref name="budgetLength"/>, re-armed to what is left at the
+    /// computation's age when the call shares one already running. An anchored read is keyed apart because it keeps databases dropped since its anchor.
     /// </summary>
     internal static async Task<Answer> GetAsync(
         NpgsqlDataSource postgres, int hoursBack, DateTime windowEndUtc, bool anchored,
