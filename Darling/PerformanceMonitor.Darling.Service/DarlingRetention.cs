@@ -25,50 +25,33 @@ using PerformanceMonitor.Common;
 namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
-/// Daily retention purge for the Darling Postgres store. The baseline is DELETE-based and works on any Postgres. With
-/// TimescaleDB (<c>timescaleAvailable</c>, see TimescaleSupport in Darling.Storage) the collector tables purge via
-/// hypertable <c>drop_chunks</c>, which detaches whole expired chunks. collection_log (a hypertable since V23) purges the
-/// same way, with a DELETE fallback on plain PostgreSQL. config_alert_log, config.config_command and
-/// collect.plan_force_actions stay DELETE-based, as do the analysis tables (PgFindingStore.CleanupOldFindingsAsync owns
-/// those). Horizons are the shared per-collector <see cref="CollectorScheduleDefaults"/>, identity-pinned to Lite's
-/// ScheduleManager table. Lite archives expired rows to parquet first, Darling purges without archiving: with Timescale the
-/// compression policy is the archival tier.
-/// <para>Every sweep writes one run-record to collection_log under the fleet-sentinel server_id
-/// (<see cref="DarlingObservability.FleetServerId"/>): SUCCESS, WARNING (some tables failed, logged and isolated) or ERROR.
-/// The DELETE path drains each table in one-day slices (<see cref="TimeSlicedDeleteSql"/>), which is compressed-chunk-safe.
-/// collection_log is kept 2x the base window so a run-record outlives the metric rows it explains.</para>
+/// Daily retention purge for the Darling Postgres store: DELETE-based on any Postgres, <c>drop_chunks</c> on the collector
+/// hypertables with TimescaleDB (<c>timescaleAvailable</c>). Horizons are the per-collector <see cref="CollectorScheduleDefaults"/>.
+/// Expired rows are not archived.
+/// <para>Each sweep writes one run-record to collection_log under <see cref="DarlingObservability.FleetServerId"/>.
+/// The DELETE path drains in one-day slices (<see cref="TimeSlicedDeleteSql"/>), safe for compressed chunks.</para>
 /// </summary>
 public static class DarlingRetention
 {
     /// <summary>
-    /// The base data-retention window the collection_log horizon is a multiple of. 30 days matches the dominant
-    /// <see cref="CollectorScheduleDefaults"/> horizon and the Dashboard's <c>@effective_retention_days</c> default.
-    /// <para>#3653: the number lives on <see cref="DarlingRetentionHorizons"/> in Storage, so the daily-summary readers of both
-    /// apps judge a day against the horizon this purge enforces. This and the aliases below keep the purge's names.</para>
+    /// The base retention window, kept on <see cref="DarlingRetentionHorizons"/> so both apps' daily-summary readers judge a
+    /// day against the horizon this purge enforces (#3653).
     /// </summary>
     internal const int DataRetentionBaseDays = DarlingRetentionHorizons.DataRetentionBaseDays;
 
-    /// <summary>
-    /// collection_log is not a collector, so it has no <see cref="CollectorScheduleDefaults"/> entry. It is kept at 2x the base
-    /// window (as the Dashboard's <c>retention_date x2</c>), so a run-record outlives its metric rows and can still explain a
-    /// failure. Aliased from Storage (#3653, see <see cref="DataRetentionBaseDays"/>).
-    /// </summary>
+    /// <summary>collection_log is not a collector. Kept 2x the base window so a run-record outlives the rows it explains (#3653).</summary>
     internal const int CollectionLogRetentionDays = DarlingRetentionHorizons.CollectionLogRetentionDays;
 
     /// <summary>
-    /// #1743: the raw collectors whose hypertables serve baselines directly (their retired sum/sumsq rollups could not produce
-    /// a median). Their purge horizon is floored at <see cref="BaselineMath.BaselineWindowDays"/> whatever the user-editable
-    /// schedule says. BaselineSupplyTests pins membership against the provider's raw-reading arms. Aliased from Storage (#3653,
-    /// see <see cref="DataRetentionBaseDays"/>), where #3691 adds the four <c>pg_*</c> hypertables the PostgreSQL baselines read.
+    /// #1743: raw collectors whose hypertables serve baselines directly. Their horizon is floored at
+    /// <see cref="BaselineMath.BaselineWindowDays"/>. BaselineSupplyTests pins membership (#3653, #3691).
     /// </summary>
     internal static readonly IReadOnlySet<string> BaselineServingRawCollectors = DarlingRetentionHorizons.BaselineServingRawCollectors;
 
     /// <summary>
-    /// The horizon the purge applies to one collector, given the resolved days: clamped at one day (0 or negative would put
-    /// the cutoff in the present and drop_chunks / DELETE the whole table, a second guard beside the resolver and the V17
-    /// CHECK), then floored at <see cref="BaselineMath.BaselineWindowDays"/> for the
-    /// <see cref="BaselineServingRawCollectors"/> (#1757, #3691), so a user retention under 30 days cannot shorten their
-    /// baseline supply. Pure, and the only place the two rules meet, so BaselineSupplyTests can drive it directly.
+    /// The horizon for one collector: clamped at one day (zero would drop the whole table), then floored at
+    /// <see cref="BaselineMath.BaselineWindowDays"/> for <see cref="BaselineServingRawCollectors"/> (#1757, #3691).
+    /// Pure so BaselineSupplyTests can drive it.
     /// </summary>
     internal static int EffectivePurgeRetentionDays(string collectorName, int resolvedDays)
     {
@@ -78,21 +61,14 @@ public static class DarlingRetention
             : retentionDays;
     }
 
-    /// <summary>
-    /// True when the collector's target table is one of the three raw relations, so a store running TimescaleDB may keep its raw
-    /// rows under the gated raw purge instead of the schedule (#11043). Callers ask the probe
-    /// (<see cref="ProbeGatedRawRelationsAsync"/>) only when this is true.
-    /// </summary>
+    /// <summary>True when the collector's target table is a raw relation that TimescaleDB may keep under the gated raw purge (#11043).</summary>
     internal static bool TargetsRawRelation(string collectorName) =>
         CollectorCatalog.All.Any(c => string.Equals(c.Name, collectorName, StringComparison.Ordinal)
             && TimescaleSupport.RawRelations.Contains(c.TargetTable));
 
     /// <summary>
-    /// The days the store keeps this collector's raw rows when that differs from the schedule (#11043), or null when
-    /// <see cref="EffectivePurgeRetentionDays"/> applies to the raw rows too. A raw relation left to the gated raw purge
-    /// (<paramref name="gatedRawRelations"/>, from <see cref="ProbeGatedRawRelationsAsync"/>) loses rows at
-    /// <see cref="TimescaleSupport.RawRetentionSpan"/> whatever the schedule holds. Its rollups follow the store's rollup policy
-    /// (hourly drop at <see cref="TimescaleSupport.HourlyRetentionInterval"/>, daily kept). A plain store lists none.
+    /// The days the store keeps this collector's raw rows when the gated raw purge applies (#11043), else null.
+    /// <paramref name="gatedRawRelations"/> comes from <see cref="ProbeGatedRawRelationsAsync"/>.
     /// </summary>
     internal static int? RawKeptDays(string collectorName, IReadOnlySet<string> gatedRawRelations)
     {
@@ -103,9 +79,8 @@ public static class DarlingRetention
     }
 
     /// <summary>
-    /// The days the purge keeps <c>query_store_stats</c> raw rows (#9221): the retention of the collector whose target table it
-    /// is, through <see cref="EffectivePurgeRetentionDays"/>. The collector is named <c>query_store</c> and schedule rows and
-    /// defaults are keyed by collector, so passing the table name would find no default and throw.
+    /// The days the purge keeps <c>query_store_stats</c> raw rows (#9221). The collector is named <c>query_store</c> and defaults
+    /// are keyed by collector, so the table name would find none.
     /// </summary>
     internal static int QueryStoreStatsPurgeRetentionDays(IReadOnlyList<ScheduleOverride> overrides)
     {
@@ -114,87 +89,55 @@ public static class DarlingRetention
     }
 
     /// <summary>
-    /// config_alert_log (fired-alert history, read by the viewer Alert History tab and <c>get_alert_history</c>) is a plain
-    /// <c>config</c> table, not a collector and not a hypertable, so it purges by batched DELETE. It is INSERT-only
-    /// (PgAlertHistoryStore), so without a horizon it grows unbounded (as the #1471 findings gap did). Kept 90 days. No operator
-    /// setting governs it. Read from Storage since #3653 (see <see cref="DataRetentionBaseDays"/>).
+    /// config_alert_log is a plain <c>config</c> table purged by batched DELETE, kept 90 days with no operator setting.
+    /// INSERT-only, so it grows unbounded without a horizon (#1471, #3653).
     /// </summary>
     internal const int AlertHistoryRetentionDays = DarlingRetentionHorizons.AlertHistoryRetentionDays;
 
     /// <summary>
-    /// config.config_command keeps its terminal rows this long. Nothing reads command history (callers poll their own
-    /// command_id), so the rows exist only for forensics, worth as long as the metric data
-    /// (<see cref="DataRetentionBaseDays"/>). It is higher-volume than alert history (every live-plan, actual-plan and
-    /// active-queries fetch enqueues a row), hence the base window and not 90 days.
+    /// config.config_command terminal rows are forensics only. The base window, not 90 days, because every live-plan,
+    /// actual-plan and active-queries fetch enqueues a row.
     /// </summary>
     internal const int CommandHistoryRetentionDays = DataRetentionBaseDays;
 
     /// <summary>
-    /// collect.plan_force_actions (the auto force-plan bot's decision journal) keeps its rows this long. It is not a collector
-    /// or a hypertable and is append-only with no other purge path, so this horizon is the only bound. The bot's cooldowns bound
-    /// the rate, not the size.
-    /// <para>A full year, the longest in the store: this is the audit trail of a bot writing to production servers and must
-    /// outlive the metrics behind each decision (<see cref="DataRetentionBaseDays"/>). It is nearly free, since the per-query
-    /// cooldown and per-server daily force budget cap volume at a few decisions per server per day, and it clears the longest
-    /// window the bot reads back (a week, for the two-taken-back-forces cooldown). No operator setting governs it.</para>
+    /// collect.plan_force_actions, the auto force-plan bot's decision journal, has no other purge path. A year, the longest in
+    /// the store: the audit trail of a bot writing to production servers must outlive the metrics behind each decision.
+    /// No operator setting.
     /// </summary>
     internal const int PlanForceLedgerRetentionDays = 365;
 
     /// <summary>
-    /// <c>collect.oversized_plan_backlog</c> (#3392) keeps a row this long past its last sighting, not its creation or capture.
-    ///
-    /// <para>A backlog row explains a <c>query_stats</c> / <c>procedure_stats</c> row whose plan XML was omitted for size. Once
-    /// every fact row that could reference the plan has aged out, it explains nothing. Keying on the sighting means a plan still
-    /// being collected is never pruned.</para>
-    ///
-    /// <para>It uses <see cref="DataRetentionBaseDays"/> so the backlog follows the data it explains, and it matches the horizon
-    /// of both feeding collectors.</para>
-    ///
-    /// <para>Like <see cref="AlertHistoryRetentionDays"/> and <see cref="PlanForceLedgerRetentionDays"/> it is not a collector or
-    /// hypertable and nothing else prunes it, so this horizon alone bounds a table whose rows carry megabytes of plan XML. No
-    /// operator setting governs it.</para>
+    /// <c>collect.oversized_plan_backlog</c> (#3392) is kept the base window past its last sighting, not its creation, so a plan
+    /// still being collected is never pruned. Nothing else prunes it and its rows carry plan XML. No operator setting.
     /// </summary>
     internal const int OversizedPlanBacklogRetentionDays = DataRetentionBaseDays;
 
-    /// <summary>
-    /// #6977: the reconcile-run log's horizon. <c>collect.raw_chunk_interval_reconcile_runs</c> is one row per reconcile run,
-    /// written by <c>RawChunkIntervalReconciler</c> and never read back (the planner's "days since the last move" comes from
-    /// <c>raw_chunk_interval_rung_history</c>), so the base horizon is only an operator look-back.
-    /// </summary>
+    /// <summary>#6977: <c>collect.raw_chunk_interval_reconcile_runs</c> is never read back, so the base horizon is only an operator look-back.</summary>
     internal const int RawChunkIntervalReconcileRunsRetentionDays = DataRetentionBaseDays;
 
     /// <summary>
-    /// #3953: the latest-snapshot interval table's horizon, on <c>first_execution_time</c>: 15 days, the detector's 14-day window
-    /// plus a day. Not a knob and in no collector schedule: the horizon is the detector's, so a held purge (#1759) does not hold
-    /// it. It is not in <c>RetentionPolicies</c> and not a raw-tier coverage consumer: it has no <c>bucket</c> column for the
-    /// arming gate, and joining the gate would hold raw's purge until the table covered raw's oldest row.
+    /// #3953: the latest-snapshot interval table keeps the detector's 14-day window plus a day, on <c>first_execution_time</c>.
+    /// Not a knob. It has no <c>bucket</c> column for the arming gate, so a held purge (#1759) does not hold it.
     /// </summary>
     internal const int QueryStoreIntervalLatestRetentionDays = 15;
 
     /// <summary>
-    /// #3953 (V145): the wide interval table's own horizon, on <c>first_execution_time</c>, separate from
-    /// <see cref="QueryStoreIntervalLatestRetentionDays"/> because the two serve different readers. #5809 raised it to 10 days so
-    /// get_query_store_regressions can read it: its span is the 7-day baseline plus the window (8 days for a 24-hour call), and
-    /// the wide gate's #5541 edge (span start - 26 h at or above the table floor) needs 9 days 2 hours held. Windows up to about
-    /// 46 hours take the table, longer ones read raw. Reads go below raw's chunk floor down to L = max(window start,
-    /// filled_since, table floor + 26 h), where the table floor is the oldest <c>first_execution_time</c> the purge left. Not a
-    /// knob and in no collector schedule.
+    /// #3953 (V145): the wide interval table's own horizon, on <c>first_execution_time</c>. 10 days since #5809 so
+    /// get_query_store_regressions can read it: the 7-day baseline plus window and the #5541 edge need 9 days 2 hours held.
+    /// Not a knob.
     /// </summary>
     internal const int QueryStoreIntervalWideRetentionDays = QueryStoreIntervalPartitions.WideHorizonDays;
 
     /// <summary>
-    /// #3466: the fleet-sweep tables' horizon, the base data horizon, because a sweep document summarizes the base data and one
-    /// outliving it has dangling drill-downs and diffs no reader can re-check. Runs and their two children prune on
-    /// <c>swept_at</c>. Watch items prune on <c>last_seen_at</c>, the backlog's rule, where last-seen means sighting, never
-    /// evaluation (the engine carries the stamps through a miss), so an episode still being carried never loses its row.
+    /// #3466: fleet-sweep tables keep the base horizon so no sweep document outlives the data it summarizes. Runs and their
+    /// children prune on <c>swept_at</c>. Watch items prune on <c>last_seen_at</c>, a sighting and never an evaluation.
     /// </summary>
     internal const int FleetSweepRetentionDays = DataRetentionBaseDays;
 
     /// <summary>
-    /// The terminal-status filter for the command purge: the two states <c>ViewerDataService.IsTerminal</c> recognizes, the only
-    /// two <c>DarlingCommandExecutor</c> writes (its report path and stale-command reaper). A <c>pending</c> or
-    /// <c>in_progress</c> row is never purged: deleting a live command would strand its poller, and an old pending row is the
-    /// reaper's job.
+    /// The terminal-status filter for the command purge: the two states <c>ViewerDataService.IsTerminal</c> recognizes.
+    /// A <c>pending</c> or <c>in_progress</c> row is never purged, the reaper owns old pending rows.
     /// </summary>
     internal const string TerminalCommandStatuses = "status IN ('succeeded', 'failed')";
 
@@ -210,34 +153,28 @@ public static class DarlingRetention
         "DELETE FROM config.mcp_personal_token WHERE least(coalesce(revoked_at, expires_at), expires_at) < $1";
 
     /// <summary>
-    /// config.external_alert_pending (alerts other services submit, #5654) keeps its finished rows this long. Like the command
-    /// queue it is not an audit surface (alert history is the record). Nothing else bounds the table, since a source may submit up
-    /// to its per-minute cap for as long as it runs.
+    /// config.external_alert_pending (#5654) keeps finished rows the base window. Nothing else bounds it, since a source may
+    /// submit up to its per-minute cap indefinitely.
     /// </summary>
     internal const int ExternalAlertRetentionDays = DataRetentionBaseDays;
 
     /// <summary>
-    /// The finished-row filter for the external alert queue purge: every status except the two a live row holds. A <c>pending</c>
-    /// row is undelivered and a <c>claimed</c> row may still be sending (the reaper marks a dead run's claims <c>interrupted</c>,
-    /// which makes them finished). Compile-time constant.
+    /// Finished-row filter for the external alert queue: all but <c>pending</c> (undelivered) and <c>claimed</c> (may still be
+    /// sending). The reaper marks a dead run's claims <c>interrupted</c>, which makes them finished.
     /// </summary>
     internal const string FinishedExternalAlertStatuses = "status NOT IN ('pending', 'claimed')";
 
     /// <summary>
-    /// The purge filter for config.external_alert_state (#5654): a subject that is not firing. A cleared row only keeps its last
-    /// episode's identity, which the next fire overwrites, and an absent row reads as not firing. A firing row is never purged.
+    /// The purge filter for config.external_alert_state (#5654): a subject that is not firing. A firing row is never purged.
     /// The age column is <c>last_fired_at</c>, which a clear does not move.
     /// </summary>
     internal const string ClearedExternalAlertState = "NOT firing";
 
     /// <summary>
-    /// config.investigation_requests and config.investigation_journal (#5632) keep their rows a year, like
+    /// config.investigation_requests and config.investigation_journal (#5632) keep a year, like
     /// <see cref="PlanForceLedgerRetentionDays"/>, because they record what an agent was asked and answered.
-    /// <para>config.investigation_feedback (V191, #5909) needs no pass: its <c>ON DELETE CASCADE</c> from the request does it.
-    /// A practice request (<c>practice_of</c>) ages like any other. config.config_threshold_overrides is configuration and never
-    /// ages.</para>
-    /// <para>config.investigation_notes and config.agent_environment_profiles get no pass: they are configuration, and a note
-    /// carries its own <c>expires_at</c>.</para>
+    /// <para>config.investigation_feedback (#5909) cascades from the request. config.investigation_notes,
+    /// config.agent_environment_profiles and config.config_threshold_overrides are configuration and never age.</para>
     /// </summary>
     internal const int InvestigationRetentionDays = 365;
 
@@ -254,11 +191,9 @@ public static class DarlingRetention
     internal const string ClearInvestigationBriefSql =
         "UPDATE config.investigation_requests SET brief = NULL WHERE brief IS NOT NULL AND opened_at < $1";
 
-    /// <summary>The evidence rows of a request (config.investigation_evidence, V193, #5997) are cleared with its brief at
-    /// <see cref="InvestigationBriefRetentionDays"/>, and the request keeps <see cref="InvestigationRetentionDays"/>. A request
-    /// still open or claimed keeps its evidence (<see cref="FinishedInvestigationStates"/>), since an agent may be reading it.
-    /// Evidence also goes with its request at the year (<c>ON DELETE CASCADE</c>). The delete is capped at
-    /// <see cref="InvestigationEvidenceBatchRows"/> rows a statement and the drain loop repeats it. <c>$1</c> is the cutoff.</summary>
+    /// <summary>Evidence rows (config.investigation_evidence, #5997) are cleared with the brief at
+    /// <see cref="InvestigationBriefRetentionDays"/>, except for a request still open or claimed (<see cref="FinishedInvestigationStates"/>).
+    /// Capped at <see cref="InvestigationEvidenceBatchRows"/> rows a statement, the drain loop repeats. <c>$1</c> is the cutoff.</summary>
     internal static readonly string ClearInvestigationEvidenceSql =
         "DELETE FROM config.investigation_evidence WHERE evidence_id IN ("
         + "SELECT e.evidence_id FROM config.investigation_evidence AS e "
@@ -279,18 +214,16 @@ public static class DarlingRetention
         "DELETE FROM config.investigation_signature_days WHERE day < $1::date";
 
     /// <summary>
-    /// The planned change windows (config.investigation_change_windows, V318, #9485) a request still points at are never deleted.
-    /// A window goes when it ended before the cutoff (<c>$1</c>) and no request names it. A request still open or claimed is
-    /// kept by the request purge, and so keeps its window.
+    /// A change window (config.investigation_change_windows, #9485) goes when it ended before the cutoff (<c>$1</c>) and no
+    /// request names it.
     /// </summary>
     internal const string PurgeInvestigationChangeWindowsSql =
         "DELETE FROM config.investigation_change_windows AS w WHERE w.ends_at < $1 "
         + "AND NOT EXISTS (SELECT 1 FROM config.investigation_requests AS r WHERE r.held_window_id = w.window_id)";
 
     /// <summary>
-    /// Row cap for the <see cref="QueryStorePlanMap"/> and <see cref="QueryStoreTextStore"/> prune (#4250), shared by both tables.
-    /// Sized so one run, even after a single missed run, clears the backlog in one batch. A longer gap drains in committed batches,
-    /// never one unbounded delete.
+    /// Row cap for the <see cref="QueryStorePlanMap"/> and <see cref="QueryStoreTextStore"/> prune (#4250). A longer gap drains
+    /// in committed batches, never one unbounded delete.
     /// </summary>
     internal const int LivenessTouchedTablePruneRowCap = 300_000;
 
@@ -309,53 +242,48 @@ public static class DarlingRetention
     /// <summary>
     /// Purges every collector table past its <see cref="CollectorScheduleDefaults"/> RetentionDays, plus collection_log,
     /// config_alert_log, terminal config.config_command rows and collect.plan_force_actions past their own horizons.
-    /// With <paramref name="timescaleAvailable"/> the collector tables purge via <c>drop_chunks</c> (<see cref="DropChunksSqlFor"/>)
-    /// with a per-table DELETE fallback, otherwise by DELETE. One failed table is logged as a warning and the sweep continues.
-    /// Returns a coarse activity count: rows deleted plus whole chunks dropped (Timescale reports no per-row count for a drop).
+    /// With <paramref name="timescaleAvailable"/> collector tables use <c>drop_chunks</c> (<see cref="DropChunksSqlFor"/>) with a
+    /// DELETE fallback. One failed table is logged as a warning and the sweep continues.
+    /// Returns a coarse activity count: rows deleted plus whole chunks dropped (a drop reports no row count).
     /// </summary>
     /// <param name="retentionDaysFor">
-    /// Optional resolver for a collector's retention horizon (fleet-wide overrides on <see cref="CollectorScheduleDefaults"/>).
-    /// Null, or a collector it does not override, uses the shared default. Per-server overrides cannot apply: the purge is per table.
+    /// Optional resolver for a collector's horizon (fleet-wide overrides). Null, or no override, uses the shared default.
+    /// Per-server overrides cannot apply: the purge is per table.
     /// </param>
     /// <returns>
-    /// A <see cref="PurgeSummary"/>: tables touched and the coarse activity count. Callers log it and record it in the sweep's
-    /// collection_log run-record. <c>purge_now</c> answers "started" at once and does not return it (#4825).
+    /// A <see cref="PurgeSummary"/>: tables touched and the activity count, recorded in the sweep's collection_log run-record.
+    /// <c>purge_now</c> answers "started" at once and does not return it (#4825).
     /// </returns>
     /// <param name="planContentRetentionDays">
-    /// The plan-content horizon (#2316): days a payload-dimension row outlives its last sighting before the GC may take it.
-    /// 0 disables it, so the fact-coupled horizon stands alone.
+    /// The plan-content horizon (#2316): days a payload-dimension row outlives its last sighting. 0 disables it.
     /// </param>
     /// <param name="livenessTouchedTablePruneRowCap">
-    /// Test seam (#4250): the map/text prune row cap in place of <see cref="LivenessTouchedTablePruneRowCap"/>, so a live test can
-    /// drain several batches without seeding hundreds of thousands of rows.
+    /// Test seam (#4250): the map/text prune row cap, so a live test can drain several batches cheaply.
     /// </param>
     /// <param name="paceWal">
-    /// True paces the purge's WAL (#4823) through a <see cref="RetentionWalPacer"/>, holding the rate to half of what the store's
-    /// checkpoint schedule absorbs. The daily sweep and <c>purge_now</c> pass true (#4825). False never reads <c>pg_settings</c>.
+    /// True paces the purge's WAL (#4823) through a <see cref="RetentionWalPacer"/> at half what the checkpoint schedule absorbs.
+    /// The daily sweep and <c>purge_now</c> pass true (#4825). False never reads <c>pg_settings</c>.
     /// </param>
     /// <param name="runLabel">
-    /// Names the run in its collection_log run-record (#4825): <c>purge_now</c> passes <see cref="BuildManualPurgeLabel"/>.
-    /// Null (the daily sweep) leaves the record text unchanged.
+    /// Names the run in its collection_log run-record (#4825). Null (the daily sweep) leaves the text unchanged.
     /// </param>
     /// <param name="collectionPressure">
-    /// #5592: whether collection is keeping up. On a paced run the drain waits before each batch while collection is behind,
-    /// pauses after each batch for its own run time, and stops at a batch boundary after <paramref name="wallBudget"/>.
-    /// Null, or an unpaced run, does none of that.
+    /// #5592: on a paced run the drain waits before each batch while collection is behind, pauses after each batch for its own
+    /// run time, and stops at a batch boundary after <paramref name="wallBudget"/>. Null, or an unpaced run, does none of that.
     /// </param>
     /// <param name="wallBudget">
-    /// Wall time a pass with a <paramref name="collectionPressure"/> may run before stopping at a batch boundary. Null takes
-    /// <see cref="RetentionCollectionYield.DefaultWallBudget"/>.
+    /// Wall time a pass with a <paramref name="collectionPressure"/> may run. Null takes <see cref="RetentionCollectionYield.DefaultWallBudget"/>.
     /// </param>
     /// <param name="queryTextPruneGate">
     /// The once-per-24-hours rule for the <c>collect.query_store_text</c> prune. Null prunes on every pass.
     /// </param>
     /// <param name="livenessAdopt">
-    /// Where the adopt step is in each liveness table (<see cref="LivenessAdoptState"/>), so a pass resumes from the key the last
-    /// one stopped at, also after a restart. Null starts every table at its first key and keeps no cursor in the store.
+    /// Where the adopt step is in each liveness table (<see cref="LivenessAdoptState"/>), so a pass resumes from the last key,
+    /// also after a restart. Null starts every table at its first key.
     /// </param>
     /// <param name="sightings">
     /// The query-tag sightings buffer (#10224). Its seen cache is cleared before the pass moves expired sightings and again when
-    /// the move ends, however it ends, so a moved identity is probed and inserted again by its next sighting. Null clears nothing.
+    /// the move ends, so a moved identity is inserted again by its next sighting. Null clears nothing.
     /// </param>
     public static async Task<PurgeSummary> PurgeAsync(
         NpgsqlDataSource postgres, bool timescaleAvailable, ILogger? logger, CancellationToken cancellationToken,
@@ -386,7 +314,7 @@ public static class DarlingRetention
     /// <summary>
     /// The sweep behind <see cref="PurgeAsync"/> with its <see cref="RetentionWalPacer"/> supplied (null runs unpaced), so a test
     /// can pass a tiny rate and a delay that does not sleep (#4823). <paramref name="nowUtc"/> is the instant every cutoff is
-    /// taken from (the wall clock when null), so a test can seed rows against the same instant.
+    /// taken from (the wall clock when null).
     /// </summary>
     internal static async Task<PurgeSummary> PurgeWithPacerAsync(
         NpgsqlDataSource postgres, bool timescaleAvailable, ILogger? logger, CancellationToken cancellationToken,
@@ -2063,9 +1991,8 @@ public static class DarlingRetention
             : "Manual purge (purge_now)";
 
     /// <summary>
-    /// The retention horizon of the object usage chain tables (#9349): the one <see cref="PurgeWithPacerAsync"/> resolves for
-    /// <c>index_object_stats</c>, so the chain never keeps a day the raw table has dropped. A store with no
-    /// <c>index_object_stats</c> schedule gets the clamp floor.
+    /// The horizon of the object usage chain tables (#9349): the one resolved for <c>index_object_stats</c>, so the chain never
+    /// keeps a day the raw table has dropped.
     /// </summary>
     internal static int ObjectUsageChainRetentionDays(Func<string, int>? retentionDaysFor)
     {
@@ -2077,10 +2004,9 @@ public static class DarlingRetention
 
     /// <summary>
     /// Purges <c>collect.object_usage_snapshots</c> and <c>collect.object_usage_deltas</c> at <see cref="ObjectUsageChainRetentionDays"/>
-    /// (#9349): <c>drop_chunks</c> on a TimescaleDB hypertable, the time-sliced DELETE otherwise or where the drop failed.
-    /// A table not there yet (a store behind V300) fails its statement and counts as failed. The closed rows of
-    /// <c>collect.object_usage_runs</c> older than both the horizon and the oldest raw chunk are deleted in the same call, and so
-    /// are the open runs of a pair with no raw row left.
+    /// (#9349): <c>drop_chunks</c> on a hypertable, the time-sliced DELETE otherwise or where the drop failed. Closed
+    /// <c>collect.object_usage_runs</c> older than the horizon and the oldest raw chunk go in the same call, and so do the open
+    /// runs of a pair with no raw row left.
     /// </summary>
     internal static async Task<(int TablesPurged, int RowsDeleted, int ChunksDropped, int TablesFailed)> PurgeObjectUsageChainAsync(
         NpgsqlDataSource postgres, bool timescaleAvailable, Func<string, int>? retentionDaysFor, DateTime utcNow, ILogger? logger,
@@ -2171,9 +2097,8 @@ public static class DarlingRetention
 
     /// <summary>
     /// The open runs (<c>last_time</c> NULL) of every (server, database) pair with no <c>index_object_stats</c> row left (#9349).
-    /// <c>$1</c> is the raw horizon: a run first seen after it belongs to a pair the horizon cannot have emptied. Each pair is
-    /// probed once on <c>idx_index_object_stats_object</c>, so the cost is one index descent per pair. The probe is a
-    /// <c>LATERAL</c> with <c>LIMIT 1</c> because <c>NOT EXISTS</c> made the planner pick a hash anti join over every raw row.
+    /// <c>$1</c> is the raw horizon: a run first seen after it belongs to a pair the horizon cannot have emptied.
+    /// <c>LATERAL</c> with <c>LIMIT 1</c> because <c>NOT EXISTS</c> made the planner hash anti join every raw row.
     /// </summary>
     internal const string OpenRunsOfDeadPairsDeleteSql = @"
 WITH open_pairs AS
@@ -2213,9 +2138,8 @@ AND   r.database_name = d.database_name";
     internal static readonly TimeSpan RunsFallbackMargin = TimeSpan.FromDays(7);
 
     /// <summary>
-    /// The <c>range_start</c> of the oldest chunk <c>collect.index_object_stats</c> has (#9349), as naive UTC: no raw row is older.
-    /// Null with no TimescaleDB, no hypertable or chunk, or a failed read (warned), and the caller keeps closed runs
-    /// <see cref="RunsFallbackMargin"/> past the raw horizon.
+    /// The <c>range_start</c> of the oldest chunk <c>collect.index_object_stats</c> has (#9349), as naive UTC. Null with no
+    /// TimescaleDB, no chunk, or a failed read (warned): the caller then keeps closed runs <see cref="RunsFallbackMargin"/> past the raw horizon.
     /// </summary>
     internal static async Task<DateTime?> ReadOldestRawChunkStartAsync(
         NpgsqlDataSource postgres, bool timescaleAvailable, ILogger? logger, CancellationToken cancellationToken)
@@ -2247,9 +2171,8 @@ AND   c.hypertable_name = $1", connection) { CommandTimeout = DeleteTimeoutSecon
     }
 
     /// <summary>
-    /// The batched purge statement for one collector table: deletes expired rows one time slice at a time on the definition's
-    /// prefix time column, looped until drained (<see cref="PurgeOneAsync"/>). Table and column names come from catalog constants,
-    /// never user input, so interpolation is safe.
+    /// The batched purge statement for one collector table: one time slice at a time on the definition's prefix time column,
+    /// looped until drained (<see cref="PurgeOneAsync"/>). Names come from catalog constants, never user input.
     /// </summary>
     internal static string DeleteSqlFor(ICollectorSchemaInfo schema)
         => schema switch
@@ -2281,14 +2204,12 @@ AND   c.hypertable_name = $1", connection) { CommandTimeout = DeleteTimeoutSecon
     /// <summary>
     /// #8784, #9706: the time-sliced purge of a daily per-database list table, <see cref="ObjectDependenciesTable"/> or
     /// <see cref="ObjectInventoryTable"/>. Reads take only a database's newest capture, so a list must not age out while it is
-    /// still the newest: a database whose capture fails for longer than the retention would read as having no list. An expired row
-    /// goes only while a newer capture of the same (server, database) exists. A dropped database's list goes through
-    /// <see cref="DroppedDatabaseObjectListDeleteSql"/>.
-    /// <para>Written as <c>EXISTS (newer capture)</c> inside <see cref="TimeSlicedDeleteSql"/>, the planner builds a hash semi join
-    /// where a kept list of R rows costs about R squared checks (a 150,000-row list ran past 180 s). Here each pair's newest time is
-    /// found once, by a skip scan and a backward seek on the <c>(server_id, database_name, collection_time)</c> index.</para>
-    /// <para>The slice is the shape <see cref="TimeSlicedDeleteSql"/> writes. <c>slice_start</c> is taken over deletable rows only,
-    /// so a kept row never anchors an empty slice. <c>$1</c> is the cutoff.</para>
+    /// still the newest. An expired row goes only while a newer capture of the same (server, database) exists. A dropped
+    /// database's list goes through <see cref="DroppedDatabaseObjectListDeleteSql"/>.
+    /// <para>A plain <c>EXISTS (newer capture)</c> inside <see cref="TimeSlicedDeleteSql"/> plans a hash semi join that costs about
+    /// R squared checks for a list of R rows. Each pair's newest time is found once instead, by a skip scan and a backward seek on
+    /// <c>(server_id, database_name, collection_time)</c>.</para>
+    /// <para><c>slice_start</c> is taken over deletable rows only, so a kept row never anchors an empty slice. <c>$1</c> is the cutoff.</para>
     /// </summary>
     /// <param name="table">One of <see cref="ObjectListTables"/>' tables, schema-qualified. A catalog constant, never user input.</param>
     internal static string ObjectListSliceDeleteSql(string table) => $@"
@@ -2346,16 +2267,15 @@ AND   d.collection_time < s.slice_start + INTERVAL '{TimescaleSupport.ChunkInter
 
     /// <summary>
     /// #8784, #9706: the rows of a database the server no longer has, in a daily per-database list table
-    /// (<see cref="ObjectDependenciesTable"/> or <see cref="ObjectInventoryTable"/>). A dropped database's kept newest list
+    /// (<see cref="ObjectDependenciesTable"/> or <see cref="ObjectInventoryTable"/>). A dropped database's newest list
     /// (<see cref="ObjectListSliceDeleteSql"/>) goes once it is past the cutoff ($1) and the server's newest
     /// <c>collect.database_states</c> capture is newer than the list and does not name the database. The cutoff keeps a database
     /// that is briefly gone (detached and attached, renamed and renamed back).
-    /// <para>The newest capture is read once, behind the MATERIALIZED and <c>OFFSET 0</c> fence, and the decision is made per pair.
-    /// <c>NOT EXISTS</c> against <c>database_states</c> per expired row makes the planner hash anti join every
-    /// <c>database_states</c> row, which spills to disk on TimescaleDB.</para>
+    /// <para>The newest capture is read once, behind the MATERIALIZED and <c>OFFSET 0</c> fence. <c>NOT EXISTS</c> per expired
+    /// row makes the planner hash anti join every <c>database_states</c> row, which spills to disk on TimescaleDB.</para>
     /// <para>The <c>u</c> EXISTS keeps every list on a server whose newest capture names no user database (<c>database_id</c> above
-    /// 4): a login that lost VIEW ANY DATABASE sees only master, tempdb and its own databases, and without the check every list
-    /// would drop. A server with no <c>database_states</c> rows (collector off, or Azure SQL Database) keeps its lists too.</para>
+    /// 4): a login without VIEW ANY DATABASE sees only a few databases, and without the check every list would drop. A server
+    /// with no <c>database_states</c> rows keeps its lists too.</para>
     /// </summary>
     /// <param name="table">One of <see cref="ObjectListTables"/>' tables, schema-qualified. A catalog constant, never user input.</param>
     internal static string DroppedDatabaseObjectListDeleteSql(string table) => $@"
@@ -2425,11 +2345,9 @@ AND   d.collection_time < g.state_time";
     /// <summary>
     /// #8719: <see cref="TimeSlicedDeleteSql"/> for a plain table whose only index is <c>(server_id, {col})</c> and whose rows are
     /// scattered through the heap (the attention table). It deletes the same rows, one oldest day per execution.
-    /// <para>Each <c>min({col})</c> in the plain shape scans every expired index entry and fetches heap pages that are no longer
-    /// all-visible after a purge. Here the server ids come from a loose index scan and each server's oldest expired time is one
-    /// index probe, so the DELETE reads the heap once.</para>
-    /// <para>Needs <c>(server_id, {col})</c> as an index: the loose scan is unsafe without it. Table and column come from catalog
-    /// constants, never user input.</para>
+    /// <para>Each <c>min({col})</c> in the plain shape scans every expired index entry and fetches heap pages. Here server ids come
+    /// from a loose index scan and each server's oldest expired time is one index probe, so the DELETE reads the heap once.
+    /// The loose scan is unsafe without the <c>(server_id, {col})</c> index. Names come from catalog constants.</para>
     /// </summary>
     internal static string ServerIndexedTimeSlicedDeleteSql(string table, string timeColumn)
         => $"WITH RECURSIVE server_ids(server_id) AS ("
@@ -2445,17 +2363,14 @@ AND   d.collection_time < g.state_time";
          + $" AND {timeColumn} < (SELECT slice_start FROM oldest) + INTERVAL '{TimescaleSupport.ChunkIntervalDays} days'";
 
     /// <summary>
-    /// The batched purge statement: delete the oldest one-day slice of expired rows per execution, repeated until a slice deletes
-    /// nothing. A plain time-range predicate replaced the <c>ctid IN (SELECT ctid ... LIMIT n)</c> idiom (#1564): reading
-    /// <c>ctid</c> through TimescaleDB's transparent decompression is unsupported, so one compressed in-range chunk errored the
-    /// whole statement.
-    /// <para>One day is the work bound and one hypertable chunk (<see cref="TimescaleSupport.ChunkIntervalDays"/>). Both
-    /// <c>min({col})</c> subqueries see the same snapshot. With no expired rows <c>min</c> is NULL, nothing is deleted and the drain
-    /// stops. This path runs on plain tables, or as the fallback when <c>drop_chunks</c> failed, where compressed chunks are likely.
-    /// <c>$1</c> is bound once. Table and column come from catalog constants, never user input.</para>
-    /// <para><paramref name="extraPredicate"/> narrows which rows are eligible (<see cref="TerminalCommandStatuses"/>, so a live
-    /// command is never purged). It must apply to the DELETE and to both <c>min()</c> subqueries: otherwise a slice anchored on an
-    /// ineligible row deletes nothing and the drain stops with older eligible rows left. A compile-time constant.</para>
+    /// The batched purge statement: delete the oldest one-day slice of expired rows per execution until a slice deletes nothing.
+    /// Not <c>ctid IN (SELECT ctid ... LIMIT n)</c> (#1564): <c>ctid</c> through TimescaleDB's transparent decompression is
+    /// unsupported, so one compressed in-range chunk errored the whole statement.
+    /// <para>One day is the work bound and one chunk (<see cref="TimescaleSupport.ChunkIntervalDays"/>). With no expired rows
+    /// <c>min</c> is NULL, nothing is deleted and the drain stops. <c>$1</c> is bound once. Names come from catalog constants.</para>
+    /// <para><paramref name="extraPredicate"/> narrows eligible rows (<see cref="TerminalCommandStatuses"/>). It must apply to the
+    /// DELETE and both <c>min()</c> subqueries, or a slice anchored on an ineligible row deletes nothing and the drain stops with
+    /// older eligible rows left. A compile-time constant.</para>
     /// </summary>
     internal static string TimeSlicedDeleteSql(string table, string timeColumn, string? extraPredicate = null)
     {
@@ -2517,8 +2432,8 @@ AND   d.collection_time < g.state_time";
 
     /// <summary>
     /// #7643: every schema version of a (history key, database) that no capture-state row points at with a
-    /// <c>last_seen_in_scope_at</c> at or after <c>$1</c>, and none of whose versions closed at or after <c>$1</c>. The key is
-    /// written as <c>SchemaHistoryReader</c> writes it. Children go by ON DELETE CASCADE.
+    /// <c>last_seen_in_scope_at</c> at or after <c>$1</c>, and none of whose versions closed at or after <c>$1</c>.
+    /// Children go by ON DELETE CASCADE.
     /// </summary>
     /* The histories to keep are listed once, then every version is anti-joined against that list on plain equality, so the planner can
        hash it: a per-row probe of schema_objects for a stale history scanned every version of that history for each of its versions.
@@ -2561,8 +2476,7 @@ WHERE NOT EXISTS
 
     /// <summary>
     /// #8798: every current column statistics row of a (history key, database) that no <c>collect.column_stats_state</c> row of any
-    /// server points at with a <c>last_seen_in_scope_at</c> at or after <c>$1</c>. Both tables carry the same <c>history_key</c>,
-    /// so the join is the primary key's prefix.
+    /// server points at with a <c>last_seen_in_scope_at</c> at or after <c>$1</c>.
     /// </summary>
     internal const string StaleColumnStatsDeleteSql = @"
 DELETE FROM collect.column_stats AS o
@@ -2578,9 +2492,8 @@ WHERE NOT EXISTS
 
     /// <summary>
     /// The ceiling on rows per statement for the plan dimension's purge (#2386, #4130). <see cref="NextPlanDimBatchCap"/> adapts the
-    /// cap toward <see cref="PlanDimBatchTargetSeconds"/> between <see cref="PlanDimDeleteRowFloor"/> and this value, and every run
-    /// starts back here. A fixed cap was not enough: on a store with a 67 GB TOAST-heavy <c>query_plan_dim</c> a 50k batch passed
-    /// the 300 s command timeout and failed the table for the day, while a fast store needed no shrink.
+    /// cap toward <see cref="PlanDimBatchTargetSeconds"/> between <see cref="PlanDimDeleteRowFloor"/> and this value. A fixed cap
+    /// passed the 300 s command timeout on a store with TOAST-heavy <c>query_plan_dim</c>.
     /// </summary>
     internal const int PlanDimDeleteRowCap = 50_000;
 
@@ -2603,17 +2516,12 @@ WHERE NOT EXISTS
     /// <summary>
     /// The 24 h retention for one day-partitioned Query Store interval table (#5571), in three failure-isolated parts:
     /// <list type="number">
-    /// <item><description><b>Drops.</b> <see cref="QueryStoreIntervalPartitions.DropExpiredAsync"/>, the hourly step's code: every
-    /// whole expired day, and the legacy table only once promotion is done and its bound S is at or below the cutoff.
-    /// A lock timeout is retried by the next hourly pass.</description></item>
+    /// <item><description><b>Drops.</b> <see cref="QueryStoreIntervalPartitions.DropExpiredAsync"/>: every whole expired day, and
+    /// the legacy table once promotion is done and its bound S is at or below the cutoff.</description></item>
     /// <item><description><b>The legacy table's row-capped purge (#5569).</b> It names <c>X_legacy</c>, never the parent, because a
-    /// <c>ctid</c> repeats across partitions and <c>ctid IN (SELECT ctid ...)</c> on the parent could delete live rows of another
-    /// day. Skipped when the legacy table is gone, or once the parent is promoted and the legacy table has a bound S, since the
-    /// drops take it whole.</description></item>
-    /// <item><description><b>The DEFAULT partition</b>, a plain DELETE of rows older than the cutoff, skipped when DEFAULT does not
-    /// exist.</description></item>
+    /// <c>ctid</c> repeats across partitions. Skipped when the legacy table is gone or the drops take it whole.</description></item>
+    /// <item><description><b>The DEFAULT partition</b>, a plain DELETE older than the cutoff.</description></item>
     /// </list>
-    /// The cutoff is <c>utcNow - HorizonDays</c>, the value the drops use.
     /// </summary>
     internal static async Task<IntervalPartitionPurge> PurgeIntervalTableAsync(
         NpgsqlDataSource postgres,
@@ -2701,8 +2609,7 @@ WHERE NOT EXISTS
 
     /// <summary>
     /// True when the legacy table's rows are left for <see cref="QueryStoreIntervalPartitions.DropExpiredAsync"/> to drop whole:
-    /// the parent is promoted and the legacy table carries a bound S the drop can read. An unpromoted store, an unparseable bound
-    /// and a failed state read return false, so the row purge runs.
+    /// the parent is promoted and the legacy table carries a readable bound S. Anything else returns false, so the row purge runs.
     /// </summary>
     private static async Task<bool> LegacyDropsWholeAsync(
         NpgsqlDataSource postgres, QueryStoreIntervalPartitions.IntervalTable table, ILogger? logger, CancellationToken cancellationToken)
@@ -2739,14 +2646,10 @@ WHERE NOT EXISTS
     }
 
     /// <summary>
-    /// The plan dimension's purge statement, capped by row count rather than by a time slice (#2386).
-    /// <para>A day of this table is about 7 GB of TOAST, which cannot be deleted inside the 300 s command timeout. The statement
-    /// rolls back, nothing is deleted, and the next sweep retries the same slice. Lowering the horizon does not help, because the
-    /// slice width is set by the data at the old end.</para>
-    /// <para>A <c>ctid</c> row cap is safe here: it was dropped in #1564 because <c>ctid</c> through TimescaleDB's transparent
-    /// decompression is unsupported, and <c>query_plan_dim</c> is a plain table, never a hypertable.</para>
-    /// <para><c>ORDER BY {timeColumn}</c> keeps the delete oldest-first so progress is monotonic: an unordered cap would nibble
-    /// arbitrary rows and leave the floor where it was.</para>
+    /// The plan dimension's purge statement, capped by row count rather than a time slice (#2386): a day of this table is about
+    /// 7 GB of TOAST, which cannot be deleted inside the 300 s command timeout, so the statement would roll back every sweep.
+    /// <para>The <c>ctid</c> cap is safe here: <c>query_plan_dim</c> is a plain table, never a hypertable (#1564).</para>
+    /// <para><c>ORDER BY {timeColumn}</c> keeps progress monotonic: an unordered cap would nibble arbitrary rows.</para>
     /// </summary>
     internal static string RowCappedDeleteSql(string table, string timeColumn, int cap) =>
         $"DELETE FROM {table} WHERE ctid IN ("
@@ -2755,9 +2658,8 @@ WHERE NOT EXISTS
 
     /// <summary>
     /// <see cref="RowCappedDeleteSql"/> with a forward-moving keyset cursor and <c>RETURNING</c> the time column (#5569), the
-    /// statement the adaptive drain runs. With <paramref name="hasCursor"/> the ordered index scan starts at the cursor, not at the
-    /// bottom of the index where entries of already-deleted rows sit until vacuum (otherwise O(n^2) over a large backlog).
-    /// The caller takes the maximum returned time as the next cursor.
+    /// adaptive drain's statement. With <paramref name="hasCursor"/> the index scan starts at the cursor, not among entries of
+    /// deleted rows that wait for vacuum (O(n^2) otherwise). The caller takes the maximum returned time as the next cursor.
     /// </summary>
     internal static string CursoredRowCappedDeleteSql(string table, string timeColumn, int cap, bool hasCursor) =>
         $"DELETE FROM {table} WHERE ctid IN ("
@@ -2803,15 +2705,10 @@ WHERE NOT EXISTS
 
     /// <summary>
     /// A row-capped purge with no <c>ORDER BY</c> (#4250), for a table with no <c>last_seen</c> btree
-    /// (<see cref="QueryStorePlanMap"/>, whose V149 migration dropped it). Without an index, <c>ORDER BY</c> forces a sort of every
-    /// row under the cutoff before <c>LIMIT</c> applies. <see cref="QueryStoreTextSeen.PruneSql"/> is capped and unordered for the
-    /// same reason.
-    /// <para>Dropping the order is safe here, unlike the case <see cref="RowCappedDeleteSql"/> warns against: the cutoff is the
-    /// caller's fixed <c>$1</c>, taken once before the drain, so every matched row is expired whichever a batch takes, and the
-    /// matching set shrinks every round until empty. The #2316 margin ordering is about the cutoffs the callers pass in, not the
-    /// order of removal inside one table.</para>
-    /// <para>The <c>ctid</c> idiom needs a plain table (#1564). <see cref="QueryStorePlanMap.TableName"/> and
-    /// <see cref="QueryStoreTextStore.TableName"/> are plain tables, never hypertables.</para>
+    /// (<see cref="QueryStorePlanMap"/>): without an index <c>ORDER BY</c> sorts every row under the cutoff before <c>LIMIT</c>.
+    /// <see cref="QueryStoreTextSeen.PruneSql"/> is unordered for the same reason.
+    /// <para>Safe unlike <see cref="RowCappedDeleteSql"/>: the cutoff <c>$1</c> is fixed before the drain, so every matched row is
+    /// expired whichever a batch takes. The <c>ctid</c> idiom needs a plain table (#1564), and both tables are.</para>
     /// </summary>
     internal static string UnorderedRowCappedDeleteSql(string table, string timeColumn, int cap) =>
         $"DELETE FROM {table} WHERE ctid IN ("
@@ -2820,20 +2717,17 @@ WHERE NOT EXISTS
 
 
     /// <summary>
-    /// The prune cutoff for <c>collect.pg_statement_text</c> (#2219, #7567). The text outlives the facts that point at it by
-    /// <see cref="PgStatementText.PruneMarginDays"/>, and is floored at the baseline window: the own-statement exclusion
-    /// (<c>PgOwnStatement.NotOwnOnStats</c>) reads it for every <c>pg_statement_stats</c> row in that window, and
-    /// <see cref="EffectivePurgeRetentionDays"/> floors <c>pg_statement_stats</c> there. Without the floor a 7-day retention
-    /// would drop the text at 9 days while its statistics stay for 30, and the service's own rows would re-enter the baseline.
-    /// The table has no schedule row, so it cannot join <see cref="BaselineServingRawCollectors"/>.
+    /// The prune cutoff for <c>collect.pg_statement_text</c> (#2219, #7567): <see cref="PgStatementText.PruneMarginDays"/> past the
+    /// facts, floored at the baseline window. <c>PgOwnStatement.NotOwnOnStats</c> reads the text for every <c>pg_statement_stats</c>
+    /// row in that window, so a shorter retention would drop the text while its statistics stay. The table has no schedule row, so
+    /// it cannot join <see cref="BaselineServingRawCollectors"/>.
     /// </summary>
     internal static DateTime ComputeStatementTextCutoff(DateTime utcNow, int widestFactRetentionDays) =>
         utcNow.AddDays(-(Math.Max(widestFactRetentionDays, BaselineMath.BaselineWindowDays) + PgStatementText.PruneMarginDays));
 
     /// <summary>
-    /// The widest raw retention of the collectors whose tables carry payload dimensions, at least one day, each resolved through
-    /// <paramref name="retentionDaysFor"/> and falling back to <see cref="CollectorScheduleDefaults"/>. The dimension, map and
-    /// statement-text cutoffs assume their facts reach it.
+    /// The widest raw retention of the collectors whose tables carry payload dimensions, at least one day, resolved through
+    /// <paramref name="retentionDaysFor"/> then <see cref="CollectorScheduleDefaults"/>.
     /// </summary>
     internal static int WidestDimensionFactRetentionDays(Func<string, int>? retentionDaysFor)
     {
@@ -2864,26 +2758,25 @@ WHERE NOT EXISTS
 
     /// <summary>
     /// The days the purge keeps a <c>collect.query_tag_sightings</c> row after its <c>last_seen</c> (#9705): the widest horizon
-    /// of any sightings writer (<see cref="QueryTagSightingFeeders"/>, through <see cref="WidestEffectiveRetentionDays"/>), and
-    /// never less than <paramref name="widestFactRetentionDays"/>. A sighting that ages out before the rows its tags read against
-    /// leaves those rows untagged.
+    /// of any sightings writer (<see cref="QueryTagSightingFeeders"/>), never less than <paramref name="widestFactRetentionDays"/>,
+    /// so a sighting never ages out before the rows its tags read against.
     /// </summary>
     internal static int QueryTagSightingsRetentionDays(int widestFactRetentionDays, Func<string, int>? retentionDaysFor) =>
         Math.Max(widestFactRetentionDays, WidestEffectiveRetentionDays(QueryTagSightingFeeders(), retentionDaysFor));
 
     /// <summary>
     /// One slice of the sightings purge (#9705): the probe finds the oldest expired <c>last_seen</c> and the slice's end, and
-    /// <see cref="QueryTagSlimSightings.MoveSliceSql"/> deletes the expired sightings of that range and appends their slim rows.
-    /// Returns the rows moved and a cursor that the drain passes back as <paramref name="lowerBound"/>. No expired row ends the drain.
+    /// <see cref="QueryTagSlimSightings.MoveSliceSql"/> moves the expired sightings of that range into the slim table.
+    /// Returns the rows moved and a cursor the drain passes back as <paramref name="lowerBound"/>. No expired row ends the drain.
     /// <para>The move runs through <see cref="WithSliceDeleteScanSettingAsync"/> (#9796): the DELETE inside it plans as a Bitmap
-    /// Heap Scan, and the setting ends with the commit or rollback, so it reaches no other statement.</para>
-    /// <para>A probe with a lower bound starts there (<see cref="QueryTagSlimSightings.NextSliceProbeSql"/>): nothing vacuums the
-    /// table between slices, so a probe from the index bottom would visit the dead entry of every row already deleted.</para>
-    /// <para>A drain whose oldest expired sighting is over <see cref="QueryTagSlimSightings.BacklogHours"/> below the cutoff caps each
-    /// slice at <see cref="QueryTagSlimSightings.MoveSliceRowCap"/> rows (#9956). The probe and the move read two snapshots, so a
-    /// slice whose rows the writer all moves past the cutoff between them moves 0 rows and ends the drain early, and the next sweep
-    /// goes on. A slice that moved rows stores its point once committed (<see cref="QueryTagSlimSightings.RecordMovedThroughSql"/>),
-    /// where the next pass starts (<see cref="ReadSightingsDrainStartAsync"/>).</para>
+    /// Heap Scan, and the setting ends with the transaction.</para>
+    /// <para>A probe with a lower bound starts there (<see cref="QueryTagSlimSightings.NextSliceProbeSql"/>), because nothing
+    /// vacuums between slices and a probe from the index bottom would visit every deleted row's dead entry.</para>
+    /// <para>A drain whose oldest expired sighting is over <see cref="QueryTagSlimSightings.BacklogHours"/> below the cutoff caps
+    /// each slice at <see cref="QueryTagSlimSightings.MoveSliceRowCap"/> rows (#9956). The probe and the move read two snapshots,
+    /// so a slice the writer moves past the cutoff between them moves 0 rows and ends the drain early, and the next sweep goes on.
+    /// A slice that moved rows stores its point (<see cref="QueryTagSlimSightings.RecordMovedThroughSql"/>), where the next pass
+    /// starts (<see cref="ReadSightingsDrainStartAsync"/>).</para>
     /// </summary>
     /// <param name="lowerBound">Null for a probe from the bottom of the index, else the cursor of the slice before.</param>
     internal static async Task<(int Rows, SightingsSliceCursor? SliceEnd)> ExecuteSightingsMoveSliceAsync(
@@ -2960,14 +2853,12 @@ WHERE NOT EXISTS
         ExecuteSightingsMoveSliceAsync(connection, cutoff, lowerBound, null, cancellationToken);
 
     /// <summary>
-    /// #10099: the move of one slice, which deletes the expired sightings of <c>[start, end)</c> and appends their slim rows
-    /// (<see cref="QueryTagSlimSightings.MoveSliceSql"/>), in a transaction of its own under the scan and join settings. A key
-    /// re-sighted after its sighting row was written leaves with that later time. The transaction first takes
-    /// <see cref="QueryTagSightingStamps.MoveLockSql"/>, which waits for in-flight stamp transactions of the writer and blocks new
-    /// stamps until the move commits, then restamps the stamps at or past <paramref name="stampBound"/>, the clock the pass's barrier
-    /// read (<see cref="TakeRestampBarrierAsync"/>, <see cref="QueryTagSightingStamps.RestampSinceSql"/>), so a key stamped after
-    /// its row's chunk is lifted out of the slice and not deleted. A null bound is a barrier that timed out, and the move restamps
-    /// the whole slice (<see cref="QueryTagSightingStamps.RestampLiveSql"/>). Returns the rows moved.
+    /// #10099: moves one slice, <c>[start, end)</c>, in a transaction of its own (<see cref="QueryTagSlimSightings.MoveSliceSql"/>).
+    /// The transaction first takes <see cref="QueryTagSightingStamps.MoveLockSql"/>, which waits for in-flight stamp transactions
+    /// and blocks new stamps until commit, then restamps stamps at or past <paramref name="stampBound"/>, the barrier's clock
+    /// (<see cref="TakeRestampBarrierAsync"/>), so a key stamped after its row's chunk is lifted out of the slice and not deleted.
+    /// A null bound is a barrier that timed out, and the move restamps the whole slice (<see cref="QueryTagSightingStamps.RestampLiveSql"/>).
+    /// Returns the rows moved.
     /// </summary>
     internal static async Task<int> MoveSightingsSliceAsync(
         NpgsqlConnection connection,
@@ -3030,20 +2921,18 @@ WHERE NOT EXISTS
             cancellationToken);
 
     /// <summary>
-    /// How long the pass's barrier (<see cref="TakeRestampBarrierAsync"/>) waits for the move lock: a tenth of
-    /// <see cref="DeleteTimeoutSeconds"/>. A stamp transaction lasts milliseconds, so a longer wait means the writer is stalled,
-    /// and the pass goes on with the whole-slice restamp.
+    /// How long the pass's barrier (<see cref="TakeRestampBarrierAsync"/>) waits for the move lock. A stamp transaction lasts
+    /// milliseconds, so a longer wait means the writer is stalled, and the pass goes on with the whole-slice restamp.
     /// </summary>
     internal const int RestampBarrierLockTimeoutSeconds = DeleteTimeoutSeconds / 10;
 
     /// <summary>
-    /// #10099: the pass's barrier, a transaction that runs before the chunked restamp of a slice. It takes the move lock exclusively
+    /// #10099: the pass's barrier, run before the chunked restamp of a slice. It takes the move lock exclusively
     /// (<see cref="QueryTagSightingStamps.MoveLockSql"/>, waiting at most <paramref name="lockTimeoutSeconds"/>), reads the store's
-    /// wall clock less the writer's backdate (<see cref="QueryTagSightingStamps.RestampBarrierClockSql"/>) and commits.
-    /// The returned bound is the lower edge of the stamps the restamp reads. A stamp transaction granted the gate before the barrier
-    /// is waited for, so the restamp sees it. One granted after runs its stamp after that grant, so its stamp is at or past the
-    /// bound. While the barrier waits, a gate is refused and the batch writes no stamp. Returns null when the lock was not granted
-    /// in time (SQLSTATE 55P03), which leaves the move to restamp its whole slice.
+    /// clock less the writer's backdate (<see cref="QueryTagSightingStamps.RestampBarrierClockSql"/>) and commits.
+    /// The returned bound is the lower edge of the stamps the restamp reads: a stamp transaction granted the gate before the barrier
+    /// is waited for, and one granted after stamps at or past the bound. Returns null when the lock was not granted in time
+    /// (SQLSTATE 55P03), which leaves the move to restamp its whole slice.
     /// </summary>
     internal static async Task<DateTime?> TakeRestampBarrierAsync(NpgsqlConnection connection, int lockTimeoutSeconds, CancellationToken cancellationToken)
     {
@@ -3079,11 +2968,9 @@ WHERE NOT EXISTS
     }
 
     /// <summary>
-    /// #10099: lifts the rows of live keys out of a purge slice before the move reads it: a sighting in <c>[start, end)</c> whose
-    /// stamp is at or past the cutoff takes the stamp (<see cref="QueryTagSightingStamps.RestampLiveSql"/>). One chunk of
-    /// <see cref="QueryTagSightingStamps.RestampChunkHours"/> hours a statement, each in its own transaction, so a statement stays
-    /// short, the row locks on keys the writer touches every flush are held for one chunk, and a failed chunk leaves the earlier
-    /// ones restamped. Returns the rows restamped.
+    /// #10099: lifts the rows of live keys out of a purge slice before the move reads it (<see cref="QueryTagSightingStamps.RestampLiveSql"/>).
+    /// One chunk of <see cref="QueryTagSightingStamps.RestampChunkHours"/> hours a transaction, so the row locks on keys the
+    /// writer touches every flush are held briefly and a failed chunk leaves the earlier ones restamped. Returns the rows restamped.
     /// </summary>
     internal static async Task<long> RestampLiveSightingsAsync(
         NpgsqlConnection connection,
@@ -3120,8 +3007,8 @@ WHERE NOT EXISTS
 
     /// <summary>
     /// Where a sightings drain starts (#9956): the stored point the last slice moved through while the probe can trust it
-    /// (<see cref="QueryTagSlimSightings.DrainStartBoundSql"/>), else null for a probe from the bottom of the index. After a pass
-    /// that moved a backlog the dead entries of its rows lie below that point until vacuum, and a probe from the bottom visits each.
+    /// (<see cref="QueryTagSlimSightings.DrainStartBoundSql"/>), else null for a probe from the bottom of the index, which would
+    /// visit the dead entries of every moved row until vacuum.
     /// </summary>
     internal static async Task<SightingsSliceCursor?> ReadSightingsDrainStartAsync(NpgsqlConnection connection, CancellationToken cancellationToken)
     {
@@ -3132,21 +3019,18 @@ WHERE NOT EXISTS
     }
 
     /// <summary>
-    /// The share of a pass's wall budget the sightings drain may use (#9956), counted from its first slice, waits and WAL pacing
-    /// included. A backlog paced at the WAL rate would otherwise take the rest of the pass and starve the tables after it. At the
-    /// share the drain stops at a slice boundary and counts as a table left, so the worker schedules a continuation pass. The
-    /// payload dimension GC is the last table and uses the budget left, so the share also bounds what the drain takes from it.
+    /// The share of a pass's wall budget the sightings drain may use (#9956), waits and WAL pacing included, so a paced backlog
+    /// does not starve the tables after it. At the share the drain stops at a slice boundary and counts as a table left, so the
+    /// worker schedules a continuation pass.
     /// </summary>
     internal const double SightingsDrainBudgetShare = 1.0 / 3;
 
     /// <summary>
     /// The days the purge keeps a <c>collect.query_tag_sightings_slim</c> row after its <c>last_seen</c> (#9705): as long as the
-    /// longest-kept usage row a tag read joins the key to. Those are the raw rows of the sightings writers, the Query Store hash
-    /// hourly and daily tables (the <c>query_store</c> horizon, covered by <paramref name="sightingsRetentionDays"/> from
-    /// <see cref="QueryTagSightingsRetentionDays"/>), and the hourly IO tiers of <c>query_stats</c> and <c>procedure_stats</c>
-    /// (<see cref="TimescaleSupport.HourlyRetentionSpan"/>). Plus <see cref="TimescaleSupport.ChunkIntervalDays"/>, because a chunk
-    /// drops only when all of it is past its horizon, and one day for a Query Store day that straddles its floor and the sighting's
-    /// refresh lag.
+    /// longest-kept usage row a tag read joins the key to. That is the sightings horizon
+    /// (<paramref name="sightingsRetentionDays"/> from <see cref="QueryTagSightingsRetentionDays"/>) or the hourly IO tiers
+    /// (<see cref="TimescaleSupport.HourlyRetentionSpan"/>), plus <see cref="TimescaleSupport.ChunkIntervalDays"/> because a chunk
+    /// drops only when all of it is past its horizon, and one day for the refresh lag.
     /// </summary>
     internal static int QueryTagSlimSightingsRetentionDays(int sightingsRetentionDays) =>
         Math.Max(sightingsRetentionDays, (int)Math.Ceiling(TimescaleSupport.HourlyRetentionSpan.TotalDays)) + TimescaleSupport.ChunkIntervalDays + 1;
@@ -3174,13 +3058,11 @@ WHERE NOT EXISTS
     }
 
     /// <summary>
-    /// The dimension GC's cutoff (#1795): the assumed horizon (widest dim-feeding fact retention plus
-    /// <see cref="TimescaleSupport.ChunkIntervalDays"/> for drop_chunks granularity plus 1 day for the <c>last_seen</c> refresh
-    /// guard), clamped to one day before the oldest surviving digest-carrying fact row when that floor reaches further back.
-    /// The floor carries the same margin: a dim row's <c>last_seen</c> can trail its newest referencing fact by the wider of
-    /// <see cref="PayloadDimensions.LastSeenRefreshGuardHours"/> and <see cref="QueryStoreLivenessTouchGuard.GuardHours"/>, so
-    /// pruning at the floor could take content the floor row still references. A null floor (no such facts) leaves the assumed
-    /// horizon alone.
+    /// The dimension GC's cutoff (#1795): widest dim-feeding fact retention plus <see cref="TimescaleSupport.ChunkIntervalDays"/>
+    /// for drop_chunks granularity plus 1 day for the <c>last_seen</c> refresh guard, clamped to one day before the oldest
+    /// surviving digest-carrying fact row when that reaches further back. A dim row's <c>last_seen</c> can trail its newest fact by
+    /// <see cref="PayloadDimensions.LastSeenRefreshGuardHours"/> or <see cref="QueryStoreLivenessTouchGuard.GuardHours"/>,
+    /// so the floor carries the same margin. A null floor leaves the assumed horizon alone.
     /// </summary>
     internal static DateTime ComputeDimensionCutoff(DateTime utcNow, int widestFactRetentionDays, DateTime? oldestSurvivingDigestFact, int planContentRetentionDays = 0)
     {
@@ -3213,9 +3095,8 @@ WHERE NOT EXISTS
     }
 
     /// <summary>
-    /// The plan content's effective retention in whole days (#11516), shared by the day-partition expiry and the legacy drain.
-    /// With the dedicated horizon on it is <paramref name="planContentRetentionDays"/>. With it off (0) it is the fact-coupled
-    /// cutoff's age rounded up, at least one day.
+    /// The plan content's effective retention in whole days (#11516), shared by the day-partition expiry and the legacy drain:
+    /// <paramref name="planContentRetentionDays"/> when on, else the fact-coupled cutoff's age rounded up, at least one day.
     /// </summary>
     internal static int EffectivePlanContentDays(DateTime utcNow, DateTime planDimensionCutoff, int planContentRetentionDays) =>
         planContentRetentionDays > 0
@@ -3233,11 +3114,9 @@ WHERE NOT EXISTS
 
     /// <summary>
     /// The Query Store plan map's prune cutoff, knob-aware (#2316). The dimension must outlive the map
-    /// (<see cref="QueryStorePlanMap.MarginOrderingHolds"/>): a map row pruned while its content survives renders "not collected"
-    /// and self-corrects, but content pruned while a map row survives is a live fact resolving to absent XML. The coupled pair keeps
-    /// that gap at ChunkIntervalDays, the dedicated pair at one day (map at the knob, dim at the knob plus 1). The margin absorbs the
-    /// touch guard: <c>TouchAndProbeSql</c> guards the map's stamp and the dim's at the same width, written once in
-    /// <see cref="QueryStoreLivenessTouchGuard"/>, so either stamp can trail its newest fact by up to that width.
+    /// (<see cref="QueryStorePlanMap.MarginOrderingHolds"/>): content pruned while a map row survives is a live fact resolving to
+    /// absent XML. The coupled pair keeps that gap at ChunkIntervalDays, the dedicated pair at one day. The margin absorbs
+    /// <see cref="QueryStoreLivenessTouchGuard"/>, which both stamps share.
     /// </summary>
     internal static DateTime ComputeMapCutoff(DateTime utcNow, int widestFactRetentionDays, int planContentRetentionDays = 0)
     {
@@ -3259,10 +3138,9 @@ WHERE NOT EXISTS
         CollectorCatalog.All.First(c => string.Equals(c.TargetTable, factTable, StringComparison.Ordinal)).PrefixTimeColumnName;
 
     /// <summary>
-    /// The Timescale purge statement for one collector table: <c>drop_chunks</c> detaches every chunk wholly older than the horizon
-    /// (the partition column is implicit in the hypertable's dimension). It drops whole chunks only, so rows in a partly expired
-    /// chunk survive until the chunk ages past the horizon, up to about a day of grace at <see cref="!:TimescaleSupport.ChunkIntervalDays"/>.
-    /// RetentionDays comes from <see cref="CollectorScheduleDefaults"/>, never user input, so interpolation is safe.
+    /// The Timescale purge statement for one collector table: <c>drop_chunks</c> detaches every chunk wholly older than the horizon,
+    /// so rows in a partly expired chunk survive up to about <see cref="!:TimescaleSupport.ChunkIntervalDays"/> of grace.
+    /// RetentionDays comes from <see cref="CollectorScheduleDefaults"/>, never user input.
     /// </summary>
     internal static string DropChunksSqlFor(ICollectorSchemaInfo schema, int retentionDays)
         => DropChunksSqlFor(schema.TargetTable, retentionDays);
@@ -3276,9 +3154,9 @@ WHERE NOT EXISTS
 
     /// <summary>
     /// How long one <c>drop_chunks</c> waits for a lock before it gives way, in milliseconds (#9102). The expired chunks' own locks
-    /// are taken without waiting (<see cref="DropChunksGivingWaySql"/>), and this bounds the wait for any other lock. Half of
-    /// PostgreSQL's default <c>deadlock_timeout</c>, so a drop that is first to wait leaves before the deadlock check runs. A lower
-    /// <c>deadlock_timeout</c> can still pick the drop as victim, which <see cref="ExecuteDropChunksWithDeadlockRetryAsync"/> retries.
+    /// are taken without waiting (<see cref="DropChunksGivingWaySql"/>), and this bounds any other wait. Half of PostgreSQL's default
+    /// <c>deadlock_timeout</c>, so a drop leaves before the deadlock check runs. A lower <c>deadlock_timeout</c> can still pick the
+    /// drop as victim, which <see cref="ExecuteDropChunksWithDeadlockRetryAsync"/> retries.
     /// </summary>
     internal const int DropChunksLockTimeoutMilliseconds = 500;
 
@@ -3297,14 +3175,12 @@ WHERE NOT EXISTS
 
     /// <summary>
     /// One table's <c>drop_chunks</c> (<see cref="DropChunksSqlFor(string, int)"/>) as one command that gives way to a lock holder
-    /// instead of waiting behind it (#9102). A reader holds AccessShare on chunks, and <c>drop_chunks</c> takes AccessExclusive on
-    /// each expired chunk in turn and keeps them until commit. A drop that waits for one chunk while holding another closes a lock
-    /// cycle with such a reader, and PostgreSQL cancels whichever began waiting first. So the block takes AccessExclusive on every
-    /// expired chunk with <c>NOWAIT</c> before dropping any (<c>show_chunks</c> names them), and waits at most
+    /// instead of waiting behind it (#9102). <c>drop_chunks</c> takes AccessExclusive on each expired chunk in turn, so a drop that
+    /// waits for one chunk while holding another closes a lock cycle with a reader, and PostgreSQL cancels whichever began waiting
+    /// first. The block takes AccessExclusive on every expired chunk with <c>NOWAIT</c> before dropping any, and waits at most
     /// <see cref="DropChunksLockTimeoutMilliseconds"/> for any other lock. A refusal is <c>lock_not_available</c>, caught in the block
-    /// (giving way is not a failure, and a caught error writes no ERROR to the store's log), which undoes the block. The read after it
-    /// answers the chunks dropped (<c>drop_chunks</c> returns one row per chunk), or <see cref="DropChunksGaveWay"/>. Both settings
-    /// are transaction-local, and the command is one implicit transaction.
+    /// (no ERROR reaches the store's log), and the read after it answers the chunks dropped or <see cref="DropChunksGaveWay"/>.
+    /// Both settings are transaction-local.
     /// </summary>
     internal static string DropChunksGivingWaySql(string table, int retentionDays) => $@"DO $do$
 DECLARE
@@ -3337,10 +3213,9 @@ SELECT pg_catalog.current_setting('{DropChunksAnswerSetting}')::integer";
     }
 
     /// <summary>
-    /// <c>drop_chunks</c> for <c>collect.job_history_oldest_daily</c> (#8549) at <c>job_history</c>'s own horizon, so the rollup does
-    /// not outgrow the table it summarizes. A no-op where the relation is absent or the plain view of a store without a hypertable:
-    /// the DO block asks the catalog first, as <see cref="TimescaleSupport.DropBaselineFallbackViewSql"/> does. A failure is logged
-    /// and never fails the purge, since a bucket kept longer is never read past raw's edge day.
+    /// <c>drop_chunks</c> for <c>collect.job_history_oldest_daily</c> (#8549) at <c>job_history</c>'s own horizon. A no-op where the
+    /// relation is absent or a plain view: the DO block asks the catalog first, as <see cref="TimescaleSupport.DropBaselineFallbackViewSql"/>
+    /// does. A failure is logged and never fails the purge.
     /// </summary>
     private static async Task DropJobHistoryOldestDailyAsync(
         NpgsqlDataSource postgres, int retentionDays, ILogger? logger, CancellationToken cancellationToken)
@@ -3377,11 +3252,10 @@ END
 $do$";
 
     /// <summary>
-    /// One table's drop_chunks through <see cref="DropChunksGivingWaySql"/> (#9102). A try that gives way is repeated after
-    /// <see cref="DropChunksLockRetryPause"/>, <see cref="DropChunksLockAttempts"/> tries in all.
-    /// <see cref="DropChunksOutcome.Dropped"/> carries the chunks dropped. <see cref="DropChunksOutcome.GaveWay"/> means a session
-    /// held its lock through every try: the caller leaves the table for the next pass and does not fall back to DELETE, which is for
-    /// a table with no chunks. <see cref="DropChunksOutcome.Failed"/> is any other failure (warned), and the caller falls back to DELETE.
+    /// One table's drop_chunks through <see cref="DropChunksGivingWaySql"/> (#9102), up to <see cref="DropChunksLockAttempts"/> tries
+    /// <see cref="DropChunksLockRetryPause"/> apart. <see cref="DropChunksOutcome.GaveWay"/> means a session held its lock through
+    /// every try: the caller leaves the table for the next pass and does not fall back to DELETE, which is for a table with no
+    /// chunks. <see cref="DropChunksOutcome.Failed"/> is any other failure (warned), and the caller falls back to DELETE.
     /// </summary>
     private static async Task<(DropChunksOutcome Outcome, int ChunksDropped)> DropChunksOneAsync(
         NpgsqlDataSource postgres,
@@ -3434,8 +3308,8 @@ $do$";
 
     /// <summary>
     /// Runs one table's drop_chunks with a single immediate retry on deadlock (#2143). 40P01 is transient: the partner (a
-    /// TimescaleDB background job holding chunk locks) commits or aborts within milliseconds. A second deadlock in a row means
-    /// standing contention, so the DELETE fallback and the next cycle take over. Delegate-seamed for tests.
+    /// TimescaleDB background job) commits or aborts within milliseconds. A second deadlock in a row means standing contention, so
+    /// the DELETE fallback and the next cycle take over.
     /// </summary>
     internal static async Task<int?> ExecuteDropChunksWithDeadlockRetryAsync(
         Func<Task<int>> dropChunks, string tableName, ILogger? logger)
@@ -3464,11 +3338,10 @@ $do$";
 
     /// <summary>
     /// The raw relations (<see cref="TimescaleSupport.RawRelations"/>) this sweep leaves to the gated raw purge (#4299): the ones
-    /// that are hypertables in this store, read from the extension's catalog. That purge drops chunks, so a raw table that is plain
-    /// (the extension row exists but it was never converted) is not in the set, and this sweep's DELETE is its only purge. Decided
-    /// on the catalogs, not on the worker's <c>timescaleAvailable</c> latch, which can read false while the hypertables exist and
-    /// are held by the gate. A store without the extension returns the empty set. A probe that cannot answer returns all three,
-    /// logged once, because the failure direction is deleting held history.
+    /// that are hypertables in this store, read from the extension's catalog. A plain raw table is not in the set, so this sweep's
+    /// DELETE is its only purge. Decided on the catalogs, not the worker's <c>timescaleAvailable</c> latch, which can read false
+    /// while the hypertables exist. No extension returns the empty set. A probe that cannot answer returns all three, logged once,
+    /// because the failure direction is deleting held history.
     /// </summary>
     internal static async Task<IReadOnlySet<string>> ProbeGatedRawRelationsAsync(NpgsqlDataSource postgres, ILogger? logger, CancellationToken cancellationToken)
     {
@@ -3492,8 +3365,7 @@ $do$";
 
     /// <summary>
     /// <see cref="ProbeGatedRawRelationsAsync"/>'s read with a failed read left as null (#11043). The sweep needs the all-three
-    /// answer to fail toward keeping rows, but a display of the raw days must tell an unreadable catalog from a confirmed set, or a
-    /// plain store whose read failed would print the TimescaleDB store's raw span.
+    /// answer to fail toward keeping rows, but a display must tell an unreadable catalog from a confirmed set.
     /// </summary>
     internal static async Task<IReadOnlySet<string>?> TryProbeGatedRawRelationsAsync(NpgsqlDataSource postgres, ILogger? logger, CancellationToken cancellationToken)
     {
@@ -3520,10 +3392,8 @@ $do$";
 
     /// <summary>
     /// May this table's expired chunks be dropped, per the coverage gate (#1680, #1784)? Delegates to
-    /// <see cref="TimescaleSupport.IsRawTierDropSafeAsync"/> so the sweep and the tiered policy judge a drop alike. Non-tiered
-    /// tables are always safe.
-    /// <para>A connection failure answers "not safe": a drop fails closed, leaving the data and re-judging next cycle. The skip is
-    /// logged every cycle.</para>
+    /// <see cref="TimescaleSupport.IsRawTierDropSafeAsync"/>. Non-tiered tables are always safe.
+    /// <para>A connection failure answers "not safe": a drop fails closed and is judged again next cycle.</para>
     /// </summary>
     private static async Task<bool> IsTieredDropSafeAsync(
         NpgsqlDataSource postgres,
@@ -3561,19 +3431,15 @@ $do$";
 
     /// <summary>
     /// The adopt step of a liveness table (the Query Store text's seen table and the two payload dimensions' stamp tables): gives
-    /// every source row with no liveness row one, a keyset slice of the key at a time (<see cref="LivenessAdoptSlice"/>), from the
-    /// cursor <paramref name="state"/> holds. Returns false when it failed (warned). The pass goes on to the prune, which cannot find
-    /// a row with no liveness row until a later pass adopts it.
-    /// <para>Slices run until the end of the keys or <see cref="LivenessAdoptState.Budget"/> of their own run time. A budget stop
-    /// leaves the cursor for the next pass. Reaching the end clears it, unless the cycle adopted no row in any pass: then the table
-    /// rests for <see cref="LivenessAdoptState.DefaultRest"/> and its passes run no slice. The cursor, the adopted count and the rest
-    /// persist in <c>collect.collector_state</c>, written after every pass whose slices moved them, so a restart resumes. A pass cut
-    /// short by a service stop writes nothing, so the next start reruns at most one pass of Budget per table.</para>
+    /// every source row with no liveness row one, a keyset slice at a time (<see cref="LivenessAdoptSlice"/>), from the cursor
+    /// <paramref name="state"/> holds. Returns false when it failed (warned). The pass goes on to the prune.
+    /// <para>Slices run until the end of the keys or <see cref="LivenessAdoptState.Budget"/> of their own run time, which leaves the
+    /// cursor for the next pass. Reaching the end clears it, unless the cycle adopted no row: then the table rests for
+    /// <see cref="LivenessAdoptState.DefaultRest"/>. Cursor, count and rest persist in <c>collect.collector_state</c> so a restart resumes.</para>
     /// <para>A slice that hits <see cref="LivenessAdoptState.SliceTimeoutSeconds"/> is not a failure: the cursor stays and the next
     /// slice is half the size. Any other error ends the step with a warning and counts as a failed table.</para>
-    /// <para>It deletes nothing, so it stays out of the purge's table accounting: it is not a purged table, its rows are logged as
-    /// adopted, and the wall budget's gate never records it as left. A pass with its budget spent does not start it. Every slice is
-    /// a batch of the drain loop, so it waits for collection, pauses, pays for its WAL and stops at a slice boundary like any batch.</para>
+    /// <para>It deletes nothing, so it stays out of the purge's table accounting. Every slice is a batch of the drain loop, so it
+    /// waits for collection, pays for its WAL and stops at a slice boundary like any batch.</para>
     /// </summary>
     private static async Task<bool> AdoptMissingSeenRowsAsync(
         NpgsqlDataSource postgres,
@@ -3705,8 +3571,8 @@ $do$";
 
     /// <summary>
     /// Reads where the table's adopt is back from <c>collect.collector_state</c> (<see cref="LivenessAdoptState.DecodeProgress"/>).
-    /// A cycle start with no rest when there is none, it does not fit the key, or the read fails: a lost cursor costs a pass over
-    /// adopted keys and a lost rest costs a cycle that finds nothing, never the table.
+    /// A cycle start with no rest when there is none, it does not fit the key, or the read fails: a lost cursor or rest costs a
+    /// redundant pass, never the table.
     /// </summary>
     private static async Task<LivenessAdoptState.AdoptProgress> ReadAdoptProgressAsync(
         NpgsqlDataSource postgres, LivenessAdoptSlice slice, ILogger? logger, CancellationToken cancellationToken)
@@ -3740,8 +3606,7 @@ $do$";
 
     /// <summary>
     /// Writes where the table's adopt is to <c>collect.collector_state</c> (<see cref="LivenessAdoptState.EncodeProgress"/>). A failed
-    /// write is logged and the state stays marked unwritten, so the next pass writes it again. Progress the form cannot hold is not
-    /// written and not retried.
+    /// write is logged and the state stays marked unwritten, so the next pass retries. Progress the form cannot hold is not retried.
     /// </summary>
     private static async Task WriteAdoptProgressAsync(
         NpgsqlDataSource postgres, string tableName, LivenessAdoptState state, ILogger? logger, CancellationToken cancellationToken)
@@ -3851,18 +3716,16 @@ DO UPDATE SET state_value = EXCLUDED.state_value, updated_at = EXCLUDED.updated_
     /// <summary>
     /// One table's batched DELETE, re-executed until a batch deletes nothing. Returns the rows deleted, or null when it failed
     /// (warned, the sweep continues). Batching bounds lock, WAL and dead-tuple growth on a large first purge.
-    /// <para>With <paramref name="adaptiveRowCapTimeColumn"/> null, <paramref name="deleteSql"/> (a <see cref="TimeSlicedDeleteSql"/>
-    /// or single-shot statement) runs unchanged on one reused connection and command. When set (the plan dimension, #4130, and the
-    /// interval tables, #5569), <paramref name="deleteSql"/> is ignored and each batch is rebuilt from
-    /// <see cref="CursoredRowCappedDeleteSql"/> at the cap <see cref="NextPlanDimBatchCap"/> chose, and
-    /// <see cref="RunPlanDimBatchAsync"/> retries a command-timeout batch at half its cap instead of failing the table.</para>
-    /// <para><paramref name="secondParameterFactory"/> (unsliced shape only) builds the statement's <c>$2</c> from the purge's own
-    /// connection after the #5592 budget gate has passed, so a measurement it needs is never taken for a table the pass will not
-    /// start. A throw from it fails the table.</para>
+    /// <para>With <paramref name="adaptiveRowCapTimeColumn"/> null, <paramref name="deleteSql"/> runs unchanged on one reused
+    /// connection. When set (the plan dimension, #4130, and the interval tables, #5569), <paramref name="deleteSql"/> is ignored
+    /// and each batch is <see cref="CursoredRowCappedDeleteSql"/> at the cap <see cref="NextPlanDimBatchCap"/> chose, and
+    /// <see cref="RunPlanDimBatchAsync"/> retries a command-timeout batch at half its cap.</para>
+    /// <para><paramref name="secondParameterFactory"/> (unsliced shape only) builds <c>$2</c> after the #5592 budget gate has
+    /// passed, so no measurement is taken for a table the pass will not start. A throw from it fails the table.</para>
     /// <para><paramref name="sliceStatement"/> (#9705, collect.query_tag_sightings only) ignores <paramref name="deleteSql"/> and runs
-    /// each slice as the caller's probe and statement (<see cref="ExecuteSightingsMoveSliceAsync"/>), handing each cursor to the next
-    /// as its lower bound. <paramref name="sliceDrainStart"/> gives the first slice's lower bound, and
-    /// <paramref name="sliceDrainBudgetShare"/>, above zero, is the share of the pass's wall budget the drain may use (#9956).</para>
+    /// each slice as the caller's probe and statement (<see cref="ExecuteSightingsMoveSliceAsync"/>), each cursor the next lower
+    /// bound. <paramref name="sliceDrainStart"/> gives the first bound, and <paramref name="sliceDrainBudgetShare"/>, above zero,
+    /// is the share of the wall budget the drain may use (#9956).</para>
     /// </summary>
     private static async Task<int?> PurgeOneAsync(
         NpgsqlDataSource postgres,
@@ -4123,9 +3986,9 @@ DO UPDATE SET state_value = EXCLUDED.state_value, updated_at = EXCLUDED.updated_
 
     /// <summary>What <see cref="RunRoutedStampGcAsync"/> did: the stamps it deleted, whether the pass emptied what was due, and whether it failed.</summary>
     /// <param name="Deleted">The stamps deleted.</param>
-    /// <param name="Finished">True when the last batch returned fewer stamps than its cap, so no stamp behind the cutoff is left. False when
-    /// the pass stopped on a full batch (its wall budget, or a batch limit) or failed. The partition expiry step waits for it (#11516).</param>
-    /// <param name="Failed">True when a batch failed; the stamps of earlier batches stay deleted.</param>
+    /// <param name="Finished">True when the last batch returned fewer stamps than its cap. False when the pass stopped on a full
+    /// batch (its wall budget, or a batch limit) or failed. The partition expiry step waits for it (#11516).</param>
+    /// <param name="Failed">True when a batch failed. The stamps of earlier batches stay deleted.</param>
     internal readonly record struct RoutedStampGcResult(int Deleted, bool Finished, bool Failed);
 
     /// <summary>The name the retention pass's wall budget and logs give the routed stamp GC (the statement after the plan dimension's legacy GC).</summary>
@@ -4133,10 +3996,9 @@ DO UPDATE SET state_value = EXCLUDED.state_value, updated_at = EXCLUDED.updated_
 
     /// <summary>
     /// The routed stamp GC of the plan dimension (#11516): runs <see cref="PayloadDimensions.RoutedStampDeleteSql"/> in keyset
-    /// batches of <paramref name="cap"/> stamps behind <paramref name="cutoff"/>, and reports whether the last batch returned fewer
-    /// than its cap. A batch that passes the command timeout is retried at half its cap from the same cursor.
-    /// <paramref name="maxBatches"/> is a test seam: it stops the drain after that many batches, leaving <c>Finished</c> false when
-    /// the last was full. Otherwise the wall budget of <paramref name="pacer"/> bounds the pass.
+    /// batches of <paramref name="cap"/> stamps behind <paramref name="cutoff"/>. A batch that passes the command timeout is retried
+    /// at half its cap from the same cursor. <paramref name="maxBatches"/> is a test seam that stops the drain after that many
+    /// batches. Otherwise the wall budget of <paramref name="pacer"/> bounds the pass.
     /// </summary>
     internal static async Task<RoutedStampGcResult> RunRoutedStampGcAsync(
         NpgsqlDataSource postgres,
@@ -4219,9 +4081,8 @@ DO UPDATE SET state_value = EXCLUDED.state_value, updated_at = EXCLUDED.updated_
     /// <summary>
     /// The plan content lifecycle of the retention pass (#11516), after <see cref="RunRoutedStampGcAsync"/>: the gated partition
     /// expiry (<see cref="PlanContentPartitions.ExpireAsync"/>, which keeps every partition while the routed GC did not finish,
-    /// except one two or more days behind the edge), then, once a day after the DROPs, the dangling-stamp sweep. The held count and
-    /// the sweep's count go to the self-alerts through <see cref="PlanContentLifecycleReadings"/>. A failure is logged and
-    /// reported, never thrown.
+    /// except one two or more days behind the edge), then, once a day after the DROPs, the dangling-stamp sweep. Counts go to the
+    /// self-alerts through <see cref="PlanContentLifecycleReadings"/>. A failure is logged and reported, never thrown.
     /// </summary>
     internal static async Task<PlanContentLifecycleResult> RunPlanContentLifecycleAsync(
         NpgsqlDataSource postgres,
@@ -4272,12 +4133,10 @@ DO UPDATE SET state_value = EXCLUDED.state_value, updated_at = EXCLUDED.updated_
     }
 
     /// <summary>
-    /// Repeatedly runs <paramref name="executeBatch"/> (one capped batched-DELETE, returning its rows and the cap that execution
-    /// used) and sums the rows, stopping when a batch clears fewer rows than its own cap. A full batch goes again, so an exact
-    /// multiple of the cap ends on the following empty batch.
+    /// Repeatedly runs <paramref name="executeBatch"/> (one capped batched-DELETE, returning its rows and the cap it used) and sums
+    /// the rows, stopping when a batch clears fewer rows than its own cap.
     /// <para>The cap is read back from each execution (#4130): the plan-dim purge resizes its cap between batches, so a full take
-    /// at a smaller cap must not be compared against the starting cap, which would stop the drain early. Fixed-size callers report
-    /// the same cap every time.</para>
+    /// at a smaller cap must not be compared against the starting cap, which would stop the drain early.</para>
     /// </summary>
     internal static Task<int> DrainBatchesAsync(
         Func<CancellationToken, Task<(int Deleted, int Cap)>> executeBatch, CancellationToken cancellationToken)
@@ -4295,10 +4154,9 @@ DO UPDATE SET state_value = EXCLUDED.state_value, updated_at = EXCLUDED.updated_
     /// <summary>
     /// The drain loop with pacing (#4823): the executor also reports the batch's WAL, and <paramref name="pacer"/> waits after every
     /// batch, the last of a table included, so a table's final debt is paid before the next table writes. A null pacer never waits.
-    /// The wait follows the executor, so the measured WAL never includes it.
     /// <para>#5592: with a <see cref="RetentionCollectionYield"/> on the pacer, every batch waits for collection before it runs and
-    /// pauses for its own run time after it, and a pass whose wall budget is spent stops at the batch boundary. Every paced batch
-    /// goes through here. The pause comes before the WAL wait because the WAL bucket refills by elapsed time, so the two overlap.</para>
+    /// pauses for its own run time after it, and a pass whose wall budget is spent stops at the batch boundary. The pause comes
+    /// before the WAL wait because the WAL bucket refills by elapsed time, so the two overlap.</para>
     /// </summary>
     internal static async Task<int> DrainBatchesAsync(
         Func<CancellationToken, Task<(int Deleted, int Cap, long WalBytes)>> executeBatch,
@@ -4358,8 +4216,7 @@ DO UPDATE SET state_value = EXCLUDED.state_value, updated_at = EXCLUDED.updated_
 
     /// <summary>
     /// Floor for the plan dimension's adaptive batch cap (#4130): a batch that still times out at it fails the table for the day.
-    /// At the slowest rate measured in the field (see <see cref="PlanDimDeleteRowCap"/>) this many rows are far inside
-    /// <see cref="DeleteTimeoutSeconds"/>, so a table that cannot clear it is no longer a batch-sizing problem.
+    /// This many rows are far inside <see cref="DeleteTimeoutSeconds"/>, so a table that cannot clear it is not a batch-sizing problem.
     /// </summary>
     internal const int PlanDimDeleteRowFloor = 1_000;
 
@@ -4372,10 +4229,10 @@ DO UPDATE SET state_value = EXCLUDED.state_value, updated_at = EXCLUDED.updated_
     /// <summary>
     /// The plan-dim purge's next batch cap (#4130): a batch slower than <see cref="PlanDimBatchTargetSeconds"/> halves (floored at
     /// <paramref name="floorCap"/>), one faster than half that target doubles (ceilinged at <paramref name="ceilingCap"/>), and one
-    /// in between holds. Nothing persists between runs, because throughput is a property of that night's load, not of the table.
-    /// <para>#4823: the batch's WAL (<paramref name="lastBatchWalBytes"/>) against <paramref name="walTargetBytes"/>, 30 s of the
-    /// pacer's rate. The next cap is the smaller of the time rule's and <c>lastCap * walTargetBytes / lastBatchWalBytes</c>, within
-    /// the floor and ceiling. Zero for either leaves the time rule alone.</para>
+    /// in between holds. Nothing persists between runs, because throughput depends on that night's load.
+    /// <para>#4823: the next cap is also at most <c>lastCap * walTargetBytes / lastBatchWalBytes</c>, where
+    /// <paramref name="walTargetBytes"/> is 30 s of the pacer's rate (<paramref name="lastBatchWalBytes"/>). Zero for either
+    /// leaves the time rule alone.</para>
     /// </summary>
     internal static int NextPlanDimBatchCap(
         int lastCap, double lastBatchSeconds, int floorCap, int ceilingCap,
@@ -4412,12 +4269,10 @@ DO UPDATE SET state_value = EXCLUDED.state_value, updated_at = EXCLUDED.updated_
 
     /// <summary>
     /// True when <paramref name="exception"/> is the plan-dim batch's own command timeout expiring (#4130), not a shutdown cancel or
-    /// another fault. Two arms: a bare <see cref="NpgsqlException"/> wrapping a <see cref="TimeoutException"/> (Npgsql gave up on
-    /// the socket read before the server's cancel acknowledgement), and a <see cref="PostgresException"/> at SQLSTATE 57014 when the
-    /// acknowledgement arrives first. The second counts only when <paramref name="cancellationToken"/> was not the reason: a
-    /// shutdown cancels the same statement the same way and must propagate, not shrink and retry. An
-    /// <see cref="OperationCanceledException"/> is never a timeout here, and the check is repeated because the caller retries in a
-    /// loop, not a single catch filter.
+    /// another fault. Two arms: a <see cref="NpgsqlException"/> wrapping a <see cref="TimeoutException"/> (Npgsql gave up on the
+    /// socket read first), and a <see cref="PostgresException"/> at SQLSTATE 57014 when the server's cancel acknowledgement arrives
+    /// first. The second counts only when <paramref name="cancellationToken"/> was not the reason: a shutdown cancels the same
+    /// statement the same way and must propagate. An <see cref="OperationCanceledException"/> is never a timeout here.
     /// </summary>
     internal static bool IsPlanDimBatchTimeout(Exception exception, CancellationToken cancellationToken)
     {
@@ -4436,9 +4291,8 @@ DO UPDATE SET state_value = EXCLUDED.state_value, updated_at = EXCLUDED.updated_
     }
 
     /// <summary>
-    /// Outer type and message, plus the inner exception's when there is one (#4130). Npgsql's wrapper message for a command-timeout
-    /// read abort ("Exception while reading from stream") looks like a dropped connection, and the inner
-    /// <see cref="TimeoutException"/> is the one that says what happened.
+    /// Outer type and message plus the inner exception's (#4130): Npgsql's wrapper message for a command-timeout read abort looks
+    /// like a dropped connection, and the inner <see cref="TimeoutException"/> says what happened.
     /// </summary>
     private static string DescribePurgeFailure(Exception ex)
     {
@@ -4449,12 +4303,11 @@ DO UPDATE SET state_value = EXCLUDED.state_value, updated_at = EXCLUDED.updated_
     }
 
     /// <summary>
-    /// One row-capped purge batch (#4130, and since #5569 the two Query Store interval tables): runs
-    /// <paramref name="executeAttempt"/> at <paramref name="cap"/>, and on a command timeout (<see cref="IsPlanDimBatchTimeout"/>)
-    /// retries the same slice at half the cap, floored at <paramref name="floorCap"/>. A batch that still times out at the floor
-    /// propagates, and <see cref="PurgeOneAsync"/> fails the table. <paramref name="tableName"/> labels the timeout warning.
-    /// <para>Returns the cap and elapsed time of the successful attempt only. A timed-out first attempt is dead time at a cap that
-    /// proved too large, and folding it into the next cap's sizing would shrink the batch twice for one slow stretch.</para>
+    /// One row-capped purge batch (#4130, #5569): runs <paramref name="executeAttempt"/> at <paramref name="cap"/>, and on a command
+    /// timeout (<see cref="IsPlanDimBatchTimeout"/>) retries the same slice at half the cap, floored at <paramref name="floorCap"/>.
+    /// A batch that still times out at the floor propagates, and <see cref="PurgeOneAsync"/> fails the table.
+    /// <paramref name="tableName"/> labels the timeout warning.
+    /// <para>Returns the cap and elapsed time of the successful attempt only, or one slow stretch would shrink the next batch twice.</para>
     /// </summary>
     internal static async Task<(int Deleted, int Cap, TimeSpan Elapsed)> RunPlanDimBatchAsync(
         Func<int, CancellationToken, Task<int>> executeAttempt,
@@ -4486,8 +4339,8 @@ DO UPDATE SET state_value = EXCLUDED.state_value, updated_at = EXCLUDED.updated_
 
 /// <summary>
 /// The outcome of one <see cref="DarlingRetention.PurgeAsync"/> sweep: tables touched (<paramref name="TablesPurged"/>), DELETE
-/// rows (<paramref name="RowsDeleted"/>) and dropped Timescale chunks (<paramref name="ChunksDropped"/>, since drop_chunks
-/// reports no per-row count). <see cref="TotalPurged"/> is the headline number the daily and <c>purge_now</c> logs report.
+/// rows (<paramref name="RowsDeleted"/>) and dropped Timescale chunks (<paramref name="ChunksDropped"/>).
+/// <see cref="TotalPurged"/> is the headline number the daily and <c>purge_now</c> logs report.
 /// <paramref name="TablesLeftOnBudget"/> (#5592) counts tables that still have rows because the pass stopped on its wall budget.
 /// </summary>
 public readonly record struct PurgeSummary(int TablesPurged, int RowsDeleted, int ChunksDropped, int TablesLeftOnBudget = 0)
@@ -4501,11 +4354,9 @@ public readonly record struct PurgeSummary(int TablesPurged, int RowsDeleted, in
 
 /// <summary>
 /// The once-per-24-hours rule for the <c>collect.query_store_text</c> prune. Each prune is a full serial scan of
-/// <c>collect.query_store_text_seen</c>, the narrow table holding the liveness stamp, because neither table has a
-/// <c>last_seen</c> index on purpose (it would stop the liveness touch from updating in place). Passes are not a daily cadence:
-/// a budget stop brings the next one forward to within the hour, and each service start runs one. The gate holds the last
-/// finished prune's time in memory, shared by the worker's passes. A restart forgets it, which costs one extra prune. A day's
-/// backlog is far under the prune's row cap, so one run a day clears it.
+/// <c>collect.query_store_text_seen</c>, because neither table has a <c>last_seen</c> index on purpose (it would stop the
+/// liveness touch from updating in place). The gate holds the last finished prune's time in memory. A restart forgets it,
+/// which costs one extra prune.
 /// </summary>
 public sealed class QueryTextPruneGate
 {
