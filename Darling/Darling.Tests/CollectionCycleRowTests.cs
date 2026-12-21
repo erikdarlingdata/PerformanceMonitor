@@ -849,7 +849,7 @@ public sealed class CollectionCycleReaderCensusTests
         ["PgMigrations.RungSqlOldest.cs::V110Sql"] = "one-time, frozen DDL and data rewrite, never a reader",
         ["PlanFetchPending.cs::MigrationSql"] = "one-time, frozen DDL (adds the plan fetch pending columns and re-creates the log view), never a reader",
         ["PgMigrations.RungSqlRecent.cs::V213Sql"] = "one-time, frozen DDL (adds read_source and re-creates the log view), never a reader",
-        ["TimescaleSupport.cs::CreateCollectionHealthHourlySql"] = "the collection_health_hourly aggregate definition: it groups by collector_name, so the extra group is harmless, and a changed definition would force a drop and rebuild; the readers filter instead (CollectionHealthRollupSupport)",
+        ["TimescaleSupport.AggregateDefinitions.cs::CreateCollectionHealthHourlySql"] = "the collection_health_hourly aggregate definition: it groups by collector_name, so the extra group is harmless, and a changed definition would force a drop and rebuild; the readers filter instead (CollectionHealthRollupSupport)",
         ["ViewerDataService.CollectionHealth.cs::RecentCollectionLogSql"] = "the Viewer's raw collection-log grid, by design",
         /* #7616: both name the pg_blocking collector, through DarlingPgBlockingReader.PgBlockingCaptureFilter (one definition of a capture, aliased and not
            copied, #3684), so the scan cannot see the collector_name predicate in the statement text. The cycle row has another collector name and never matches. */

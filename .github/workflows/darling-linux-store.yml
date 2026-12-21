@@ -34,7 +34,7 @@ on:
       - 'Darling/Dockerfile'
       - 'Darling/PerformanceMonitor.Darling.Service/LaunchMemoryGuard.cs'
       - 'Darling/PerformanceMonitor.Darling.Service/DarlingLaunchMemorySelfCheck.cs'
-      - 'Darling/PerformanceMonitor.Darling.Service/DarlingCliCommands.cs'
+      - 'Darling/PerformanceMonitor.Darling.Service/DarlingCliCommands*.cs'
       - 'Darling/PerformanceMonitor.Darling.Service/DarlingStoreHostProfile.cs'
       - 'Darling/PerformanceMonitor.Darling.Service/DarlingPasswordKey*.cs'
       - 'Darling/PerformanceMonitor.Darling.Service/DarlingSecretSource.cs'
