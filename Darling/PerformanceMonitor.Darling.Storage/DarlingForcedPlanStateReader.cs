@@ -95,7 +95,7 @@ public sealed record ForcedPlanCapture(string DatabaseName, DateTime NewestCaptu
 
 /// <summary>What <see cref="DarlingForcedPlanStateReader.ReadAsync"/> found.</summary>
 /// <param name="Plans">One entry per force, a plan in its database's newest capture or a REMOVED one. With a <see cref="ForcedPlanPage"/> only the
-/// page's forces, FAILING first, then REMOVED, then database, plan id and query id order, each with its runs evidence (#12395).</param>
+/// page's forces, FAILING first, then the forces still in the newest capture, then REMOVED, then database, plan id and query id order, each with its runs evidence (#12395, #12554).</param>
 /// <param name="Captures">Each database that has a marker row in the window, with its own newest capture.</param>
 /// <param name="StatsFloor">The oldest Query Store stats row in the span the states were read over; null when there is none.</param>
 /// <param name="StatsComplete">False when the stored stats start after the oldest time a state is measured from, or hold nothing in the span, so
@@ -123,8 +123,9 @@ public sealed record ForcedPlanRead(
 }
 
 /// <summary>
-/// #12395: a page of the force list, cut BEFORE the runs evidence is read. The forces are ordered FAILING first, then REMOVED, then by database,
-/// plan id and query id (what the capture rows alone say: <see cref="DarlingForcedPlanStateReader.Classify"/> decides both from fields already read), and the evidence, the later-plan XML check and so the state are read for the page's forces only.
+/// #12395, #12554: a page of the force list, cut BEFORE the runs evidence is read. Order: FAILING, then forces in the newest capture, then REMOVED,
+/// then database, plan id and query id, all from capture rows (<see cref="DarlingForcedPlanStateReader.Classify"/>). States that need the runs
+/// evidence are not ranked among themselves: they are known only for the page's forces.
 /// </summary>
 public readonly record struct ForcedPlanPage(int Offset, int Limit);
 
@@ -627,11 +628,11 @@ LIMIT 50";
            so the state are for the page's forces only, in page order (the stored-plan check budget is spent in that order). The cap above still
            keeps failing forces first, because it decides which forces the read holds at all. */
         var totalForces = forces.Count;
-        /* The two states the capture rows alone decide, as Classify decides them: REMOVED beats FAILING, so a failure count on a force absent from
-           the newest capture is REMOVED. Rank 0 FAILING, 1 REMOVED, 2 the rest. */
-        int Rank(Force f) => !InNewest(f) ? 1 : f.FailureCount > 0 || !string.IsNullOrWhiteSpace(f.FailureReason) ? 0 : 2;
+        /* The states the capture rows alone decide, as Classify decides them: REMOVED beats FAILING, so a failure count on a force absent from
+           the newest capture is REMOVED. Rank 0 FAILING, 1 still in the newest capture, 2 REMOVED (#12554). */
+        int Rank(Force f) => !InNewest(f) ? 2 : f.FailureCount > 0 || !string.IsNullOrWhiteSpace(f.FailureReason) ? 0 : 1;
         var failingForces = forces.Count(f => Rank(f) == 0);
-        var removedForces = forces.Count(f => Rank(f) == 1);
+        var removedForces = forces.Count(f => Rank(f) == 2);
         if (page is { } slice)
         {
             forces = forces

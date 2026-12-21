@@ -32,7 +32,7 @@ namespace PerformanceMonitor.Darling.Service.Mcp;
 [McpServerToolType]
 public sealed class DarlingMcpForcedPlanTools
 {
-    /// <summary>The most forces one answer lists, FAILING first, then REMOVED, then database, plan id and query id order; <c>truncated</c> marks a cut.</summary>
+    /// <summary>The most forces one answer lists, FAILING first, then the forces still in the newest capture, then REMOVED, then database, plan id and query id order; <c>truncated</c> marks a cut.</summary>
     internal const int MaxListed = 200;
 
     /// <summary>The most other plans one force lists (the busiest first).</summary>
@@ -95,7 +95,7 @@ public sealed class DarlingMcpForcedPlanTools
         "it sits beside the state and never changes it: a FAILING force with a guide may still be running fine. " +
         "Status words: empty (databases were captured and none has a forced plan), unavailable (no capture in the window: the collector has not run in it, or Query Store is a readable secondary in every database), " +
         "precondition (no capture and Query Store is off or in error in every database in scope; the message says what to run), not_collected (a readable secondary, or an engine without Query Store). " +
-        "forced_plans lists FAILING forces first, then REMOVED, then database, plan id and query id order, at most limit (default and most 200) per call: when has_more is true, call again with offset = next_offset. The runs evidence that decides the other states is read for the listed forces only, so state_counts_returned counts the states of the listed forces, while total_forces, matched_forces, failing_forces and removed_forces count every matching force from the capture rows. " +
+        "forced_plans lists FAILING forces first, then the forces still in the database's newest capture, then REMOVED, then database, plan id and query id order, at most limit (default and most 200) per call: when has_more is true, call again with offset = next_offset. The runs evidence that decides the other states is read for the listed forces only, so the other states (IGNORED, NOT_EXERCISED, WORKING, UNKNOWN_PLAN_NOT_COLLECTED) are not ranked among themselves, and state_counts_returned counts the states of the listed forces, while total_forces, matched_forces, failing_forces and removed_forces count every matching force from the capture rows. " +
         "query_id and plan_id narrow the read itself, so a force is found even on a server with more forces than one read holds (2000); with either, matched_forces and total_forces count only the forces that match. Without them total_forces is capped at 2000: read_capped is then true (and truncated with it), the read keeps failing forces first when it cuts, and the rest are not listed or counted in total_forces (captures[].forced_plan_count still counts every force of that database's newest capture). " +
         "plan_forcing_type AUTO means SQL Server forced the plan itself (automatic plan correction), so force and unforce churn on it is normal; MANUAL is a person or a tool. " +
         "The page is also held to the 32,768-byte response budget, whole forces only: forces_returned is how many it lists, budget_truncated = true says forces were left off the end for the budget, budget_note says how many of how many fit, and has_more and next_offset then page on from the first force left out.")]
@@ -107,7 +107,7 @@ public sealed class DarlingMcpForcedPlanTools
         [Description("Limit to one database. Omit for all databases.")] string? database_name = null,
         [Description("Only the force(s) of this Query Store query_id. Omit for all.")] long? query_id = null,
         [Description("Only the force of this Query Store plan_id (it names one plan per database). Omit for all.")] long? plan_id = null,
-        [Description("Maximum forces to list per call, FAILING first, then REMOVED, then database, plan id and query id order. Default and most 200.")] int limit = MaxListed,
+        [Description("Forces to list per call, default and most 200. Order: FAILING, then forces in effect (IGNORED, NOT_EXERCISED, WORKING, UNKNOWN_PLAN_NOT_COLLECTED, not ranked by state), then REMOVED, then database, plan id, query id.")] int limit = MaxListed,
         [Description("Forces to skip before listing (a page start). Default 0; use next_offset when has_more is true.")] int offset = 0,
         CancellationToken cancellationToken = default)
         => await GetForcedPlans(postgres, server_name, hours_back, as_of, DatabaseFilter.One(database_name), query_id, plan_id, limit, offset, cancellationToken, McpResponseBudget.DefaultBytes);
@@ -178,7 +178,7 @@ public sealed class DarlingMcpForcedPlanTools
             }
 
             var narrowed = queryId is not null || planId is not null;
-            /* #12395: read.Plans is the limit's page already (FAILING, REMOVED, then database, plan id, query id order), and the counts come from the capture rows. The
+            /* #12395, #12554: read.Plans is the limit's page already (FAILING, forces still in effect, REMOVED, then database, plan id, query id order), and the counts come from the capture rows. The
                reader applied query_id and plan_id before its cap, so the forces it holds are the matching forces. */
             var matchedCount = read.ForceCount;
             var page = read.Plans.ToList();
@@ -223,7 +223,7 @@ public sealed class DarlingMcpForcedPlanTools
                     ["truncated"] = hasMore || readCapped,
                     ["budget_truncated"] = budgetCut,
                     ["budget_note"] = budgetCut
-                        ? McpResponseBudget.PageCutNote(page.Count, listed.Count, "FAILING first, then REMOVED, then database, plan id and query id order", "forces",
+                        ? McpResponseBudget.PageCutNote(page.Count, listed.Count, "FAILING first, then forces still in effect, then REMOVED, then database, plan id and query id order", "forces",
                             $"Call again with offset {offset + listed.Count} for the next page, or filter by database_name, query_id or plan_id.")
                         : null,
                     ["has_more"] = hasMore,
