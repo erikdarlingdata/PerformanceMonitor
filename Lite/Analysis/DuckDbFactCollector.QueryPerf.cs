@@ -35,14 +35,11 @@ ORDER BY spills DESC, v.database_name, v.query_hash
 LIMIT " + FactRanked.MaxObjects + ";";
 
     /// <summary>
-    /// #11406: a family stamps <see cref="AnalysisContext.RawFirstRows"/> under its own name at the start of its own read, on its own connection:
-    /// the first row inside the window that the read covers. Lite has no query or procedure rollup, so the family reads the window from
-    /// <c>v_query_stats</c> or <c>v_procedure_stats</c> through <c>PlanArchiveReadAsync</c> (hot table and archived months together), and the
-    /// minimum reads the same relation under the same plan the family's read uses (<paramref name="plan"/> null when the family already named
-    /// the one relation it reads). A read that fails claims nothing: the family's own read reports
-    /// its own failures. The read filters <c>collection_time</c> at or after <see cref="AnalysisContext.TimeRangeStart"/>, so a family
-    /// whose plan lists archive files (#11634) passes that start as <paramref name="readsFrom"/> and the read opens only the files that
-    /// can hold it.
+    /// #11406: a family stamps <see cref="AnalysisContext.RawFirstRows"/> under its own name at the start of its read, on its own connection:
+    /// the first row inside the window. Lite has no query or procedure rollup, so this reads the same relation under the same plan as the
+    /// family's read (<paramref name="plan"/> null when the family named the one relation it reads). A read that fails claims nothing. The read
+    /// filters <c>collection_time</c> at or after <see cref="AnalysisContext.TimeRangeStart"/>, so a family whose plan lists archive files (#11634)
+    /// passes that start as <paramref name="readsFrom"/> to open only the files that can hold it.
     /// </summary>
     private static async Task StampRawFirstRowAsync(DuckDBConnection connection, ArchiveReadPlan? plan, AnalysisContext context, string family, string relation, DateTime? readsFrom = null)
     {
@@ -247,11 +244,9 @@ AND   v.sample_interval_seconds IS DISTINCT FROM 0"; /* #11356: an interval-0 ro
     }
 
     /// <summary>
-    /// Detects parameter-sensitive cached plans: a single query_plan_hash whose
-    /// per-execution worker time varies wildly — one plan serving very different
-    /// parameter values. Emits one aggregate PARAMETER_SENSITIVITY fact.
-    /// Note min_*/max_* are cumulative over the plan's cached lifetime, so the
-    /// finding means "this plan, active now, has a history of widely varying cost".
+    /// Detects parameter-sensitive cached plans: a single query_plan_hash whose per-execution worker time varies wildly. Emits one aggregate
+    /// PARAMETER_SENSITIVITY fact. min_*/max_* are cumulative over the plan's cached lifetime, so the finding means "this plan, active now,
+    /// has a history of widely varying cost".
     /// </summary>
     private async Task CollectParameterSensitivityFactsAsync(AnalysisContext context, List<Fact> facts)
     {
@@ -480,9 +475,8 @@ ORDER BY worker_ratio DESC, database_name, query_hash, query_plan_hash";
         public FirstBatchPricing? FirstBatch;
 
         /// <summary>
-        /// #9994: on a window of a compare whose failures came from the compare's one read of both windows, how long the pass waited for
-        /// that read. The pass ran no statement for them, so <see cref="Statement"/>, <see cref="Wait"/> and <see cref="Held"/> stay zero.
-        /// Null on a read the pass made itself.
+        /// #9994: on a window of a compare whose failures came from the compare's one read of both windows, how long the pass waited for that read.
+        /// <see cref="Statement"/>, <see cref="Wait"/> and <see cref="Held"/> stay zero. Null on a read the pass made itself.
         /// </summary>
         public TimeSpan? WaitedForCompareFailures;
 
@@ -506,16 +500,16 @@ ORDER BY worker_ratio DESC, database_name, query_hash, query_plan_hash";
     }
 
     /// <summary>
-    /// #11246: how the plan regression pass's own time divides, on the thread that runs it: the window it resolved for the cost read, the
-    /// failures (<c>FailuresPart</c> says whether the pass read them itself, waited for the read beside its cost read, or waited for a compare's
-    /// one read of both windows), the cost read as a whole, and the plan check. What the slow line cannot name is the rest of the pass's time.
+    /// #11246: how the plan regression pass's own time divides, on its thread: the window resolve, the failures (<c>FailuresPart</c> says whether
+    /// the pass read them itself, waited for the read beside its cost read, or waited for a compare's one read of both windows), the cost read,
+    /// and the plan check.
     /// </summary>
     internal readonly record struct PlanRegressionPassParts(TimeSpan WindowResolve, TimeSpan Failures, string FailuresPart, TimeSpan CostWall);
 
     /// <summary>
-    /// #9994: the first hold of a compare's two-window read as priced and as it ran: the rows the database list returned (what the
-    /// estimate is priced from), the estimated hold (the time held before the statement plus the statement's estimate, per row) and the
-    /// first hold's actual time. The estimate is scaled by <c>PriceFactor</c> (<see cref="PlanRegressionHoldPrice"/>, 1 or more).
+    /// #9994: the first hold of a compare's two-window read as priced and as it ran: the rows the database list returned (what the estimate is
+    /// priced from), the estimated hold and the actual first hold. The estimate is scaled by <c>PriceFactor</c>
+    /// (<see cref="PlanRegressionHoldPrice"/>, 1 or more).
     /// </summary>
     internal readonly record struct FirstBatchPricing(long ListedRows, TimeSpan EstimatedHold, TimeSpan ActualHold, double PriceFactor = 1.0);
 
@@ -541,11 +535,10 @@ ORDER BY worker_ratio DESC, database_name, query_hash, query_plan_hash";
     internal TimeSpan? PlanRegressionHoldTargetForTests { get; set; }
 
     /// <summary>
-    /// #9195, #9353: one Information line when the plan regression pass took over <see cref="ReadLockWaitTally.SlowReadThreshold"/>,
-    /// with the time split between its steps: the archive read plan, each statement (its read lock wait, its own time and its rows),
-    /// the longest single hold of the read lock, and the plan check that follows once the lock is let go with the plan fetches it
-    /// made. A fast pass logs nothing. Counts and times only. #11657: <paramref name="archiveFiles"/> is the plan's
-    /// <see cref="ArchiveReadPlan.DescribeArchiveFiles"/>, the archive files the pass's read kept, and follows the plan's time.
+    /// #9195, #9353: one Information line when the plan regression pass took over <see cref="ReadLockWaitTally.SlowReadThreshold"/>, with the
+    /// time split between its steps: the archive read plan, each statement (read lock wait, own time, rows), the longest single hold of the
+    /// read lock, and the plan check after the lock is let go. A fast pass logs nothing. Counts and times only. #11657:
+    /// <paramref name="archiveFiles"/> is the plan's <see cref="ArchiveReadPlan.DescribeArchiveFiles"/>.
     /// </summary>
     private static void ReportSlowPlanRegressionPass(
         AnalysisContext context, TimeSpan total, TimeSpan archivePlan, string archiveFiles, PlanRegressionStatementTime failures,
@@ -610,14 +603,10 @@ ORDER BY worker_ratio DESC, database_name, query_hash, query_plan_hash";
         + (cost.Rows == 0 && !cost.FromKeep ? " (found no candidate, so this is the floor of the statement's scan)" : "");
 
     /// <summary>
-    /// Detects plan regressions: a query whose currently-active plan has per-execution
-    /// cost >= 2x the best plan that query is known to perform well with. Emits one
-    /// aggregate PLAN_REGRESSION fact. Sourced from Query Store (v_query_store_stats);
-    /// no fact when Query Store is not enabled on the monitored databases.
-    /// Unlike other collectors this windows on last_execution_time (14-day comparison
-    /// window), NOT collection_time — see plan note.
-    /// #5630/#5631: a candidate whose statement carries OPTION (RECOMPILE), whose newer plan only returns more rows,
-    /// or whose two plans differ in compiled values alone, is dropped before the fact
+    /// Detects plan regressions: a query whose currently-active plan has per-execution cost >= 2x the best plan that query is known to perform
+    /// well with. Emits one aggregate PLAN_REGRESSION fact from Query Store (v_query_store_stats), none when Query Store is not enabled.
+    /// Windows on last_execution_time (14-day comparison window), NOT collection_time. #5630/#5631: a candidate whose statement carries
+    /// OPTION (RECOMPILE), whose newer plan only returns more rows, or whose two plans differ in compiled values alone, is dropped
     /// (<see cref="VerifyPlanRegressionInputsAsync"/>).
     /// </summary>
     internal async Task CollectPlanRegressionFactsAsync(AnalysisContext context, List<Fact> facts)
@@ -960,11 +949,10 @@ AND   sample_interval_seconds IS DISTINCT FROM 0";
     }
 
     /// <summary>
-    /// The plan fetch of the plan advisory fact (<see cref="CollectPlanAdvisoryFactsAsync"/>) and of its drill-down: $1 server, $2 window start, $3 window end.
-    /// #8570: the rank reads only thin columns (the row's collection_id and its sort keys), and the ten winning rows' plan XML is read by collection_id after the
-    /// limit. The earlier statement carried every in-window row's plan XML through the window's sort, so a window of a few hundred thousand rows sorted gigabytes of
-    /// plan text to keep ten plans. The plan column is only tested for NULL in the rank. The result is the same ten plans in the same order (the Darling twin is
-    /// <c>PgFactCollector.PlanAdvisorySql</c>).
+    /// The plan fetch of the plan advisory fact (<see cref="CollectPlanAdvisoryFactsAsync"/>) and of its drill-down: $1 server, $2 window start,
+    /// $3 window end. #8570: the rank reads only thin columns and the ten winning rows' plan XML is read by collection_id after the limit, so
+    /// the window's sort does not carry plan text. The plan column is only tested for NULL in the rank. Darling twin:
+    /// <c>PgFactCollector.PlanAdvisorySql</c>.
     /// </summary>
     internal const string PlanAdvisorySql = @"
 SELECT w.query_plan_xml
@@ -1003,11 +991,9 @@ AND   w.collection_time <= $3
 ORDER BY top.delta_worker_time DESC";
 
     /// <summary>
-    /// WS4: plan-XML advisories. Parses the already-collected query plans of the top queries by
-    /// cost with the shared ShowPlanParser/PlanAnalyzer and emits two advise-only facts —
-    /// MISSING_INDEX (Value = distinct suggested indexes) and PLAN_WARNING (Value = actionable
-    /// warnings). The specifics ride in the finding drill-down (DrillDownCollector); Fact.Metadata
-    /// is numeric only. Mirrors the Dashboard SqlServerFactCollector against query_stats.query_plan_xml.
+    /// Plan-XML advisories: parses the collected query plans of the top queries by cost with the shared ShowPlanParser/PlanAnalyzer and emits
+    /// two advise-only facts, MISSING_INDEX (Value = distinct suggested indexes) and PLAN_WARNING (Value = actionable warnings). The specifics
+    /// ride in the finding drill-down (DrillDownCollector), and Fact.Metadata is numeric only.
     /// </summary>
     private async Task CollectPlanAdvisoryFactsAsync(AnalysisContext context, List<Fact> facts)
     {

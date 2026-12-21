@@ -11,10 +11,9 @@ using PerformanceMonitorLite.Database;
 namespace PerformanceMonitorLite.Analysis;
 
 /// <summary>
-/// #9994: what the plan regression compare's read by day (<see cref="ReadPlanRegressionPairByDaysAsync"/>) shares: the partial row (one
-/// plan_agg contribution of a day or an interval group, kept as numerators and counts that merge exactly), the statement that ranks the
-/// merged partials, the merge, the partial rows' string pool and the store's generation. The in-memory bucket cache that once kept these
-/// rows per day between calls is gone: the day files hold the sums of a closed day, so a repeat call reads them from the files.
+/// #9994: what the compare's read by day (<see cref="ReadPlanRegressionPairByDaysAsync"/>) shares: the partial row (one plan_agg contribution
+/// of a day or an interval group, kept as numerators and counts that merge exactly), the statement that ranks the merged partials, the merge,
+/// the partial rows' string pool and the store's generation.
 /// </summary>
 public partial class DuckDbFactCollector
 {

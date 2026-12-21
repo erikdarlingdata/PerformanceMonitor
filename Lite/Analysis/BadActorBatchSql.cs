@@ -158,9 +158,8 @@ AND   collection_time IN ({string.Join(", ", distinct.Select(Literal))})";
     }
 
     /// <summary>
-    /// Each (database, hash)'s newest row with a plan handle, at or after the window start when <paramref name="windowed"/> and over the whole
-    /// history otherwise, with no upper bound either way (a pass anchored in the past finds the handle the lookup always found). Columns: 0
-    /// database_name, 1 query_hash, 2 plan_handle, 3 statement_start_offset, 4 statement_end_offset, 5 collection_time.
+    /// Each (database, hash)'s newest row with a plan handle, bounded below by the window start when <paramref name="windowed"/>
+    /// and unbounded otherwise. No upper bound, so a pass anchored in the past still finds the handle.
     /// </summary>
     internal static string Handles(string hashList, bool windowed) => $@"
 SELECT database_name, query_hash, plan_handle, statement_start_offset, statement_end_offset, collection_time
