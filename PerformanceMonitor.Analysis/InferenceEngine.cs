@@ -7,9 +7,8 @@ using System.Text;
 namespace PerformanceMonitor.Analysis;
 
 /// <summary>
-/// Greedy traversal engine that builds analysis stories from scored facts and the relationship graph. It starts at the
-/// highest-severity fact, follows the edge to the highest-severity unvisited destination until a leaf, and the path is
-/// the story. Traversed facts are marked consumed and it repeats from the next highest, stopping below 0.5 severity.
+/// Greedy traversal engine: roots a story at the highest-severity fact and follows the highest-severity unvisited edge
+/// to a leaf. Traversed facts are consumed and it repeats until severity falls below 0.5.
 /// </summary>
 public class InferenceEngine
 {
@@ -23,10 +22,8 @@ public class InferenceEngine
 
     /// <summary>
     /// Config-advisory fact keys that root a finding at any positive severity, bypassing MinimumSeverityThreshold. A
-    /// standing misconfiguration (RCSI off, auto-shrink on, MAXDOP at a silly default) is an advisory the operator should
-    /// see regardless of load. The severity-ordered <c>consumed</c> traversal still suppresses duplicates: a
-    /// higher-severity incident story that consumes the config fact (CXPACKET to CONFIG_MAXDOP, LCK_M_S to DB_CONFIG)
-    /// wins, and only an unconsumed config fact roots a standalone recommendation.
+    /// higher-severity incident story that consumes the config fact (CXPACKET to CONFIG_MAXDOP) wins, so only an
+    /// unconsumed one roots a standalone recommendation.
     /// </summary>
     private static readonly HashSet<string> ConfigAdvisoryRootKeys = new(StringComparer.Ordinal)
     {
@@ -184,53 +181,28 @@ public class InferenceEngine
 
     /// <summary>
     /// Whether a fact key roots a standalone advisory card at any positive severity: this engine's
-    /// <see cref="ConfigAdvisoryRootKeys"/> plus the PostgreSQL-target arm (<see cref="PgTargetFactKeys.IsConfigAdvisoryRoot"/>).
-    /// This is only the entry-point question (may this fact root below 0.5?). <see cref="IsConfigAdvisoryFact"/> is the
-    /// wider question the side-leaf sweep asks.
+    /// <see cref="ConfigAdvisoryRootKeys"/> plus the PostgreSQL arm (<see cref="PgTargetFactKeys.IsConfigAdvisoryRoot"/>).
+    /// Entry point only: <see cref="IsConfigAdvisoryFact"/> is the wider question the side-leaf sweep asks.
     /// </summary>
     internal static bool IsConfigAdvisoryRoot(string key) =>
         ConfigAdvisoryRootKeys.Contains(key) || PgTargetFactKeys.IsConfigAdvisoryRoot(key);
 
     /// <summary>
-    /// Whether a fact is a config advisory (a standing setting whose card recommends changing a knob) as opposed to an
-    /// incident fact. This is the class <see cref="SweepSideLeaves"/> may consume, and it is wider than
-    /// <see cref="IsConfigAdvisoryRoot"/>.
-    ///
-    /// <para>The root set follows D5: a convention check (a knob at its shipped default) may root on a quiet server, and
-    /// an evidence-gated check (<c>work_mem</c>, <c>maintenance_work_mem</c>) may not. But an evidence-gated knob that got
-    /// its evidence is the orphan this exists to fix: <c>CONFIG_PG_MAINT_WORK_MEM</c> takes the 0.4 base from the backlog
-    /// ratio and the co-fire amplifier lifts it to 0.6, so it roots a one-node card without consulting the root set.</para>
-    ///
-    /// <para>The test is by source: a settings source (<see cref="PgTargetSources.ConfigSource"/>,
-    /// <see cref="PgTargetSources.PostureSource"/>, or the SQL Server <c>config</c> and <c>database_config</c>
-    /// collectors) unioned with the advisory-root set, which catches advisory keys on a measurement source
-    /// (<c>MISSING_INDEX</c>, <c>PLAN_WARNING</c>, <c>PLAN_CACHE_BLOAT</c>, <c>CONFIG_PG_AUTOVACUUM_DISABLED</c>). A source
-    /// cannot drift like a key list, and no measured symptom is emitted on a settings source.</para>
+    /// Whether a fact is a config advisory (a standing setting whose card recommends changing a knob), the class
+    /// <see cref="SweepSideLeaves"/> may consume. Wider than <see cref="IsConfigAdvisoryRoot"/>: an evidence-gated knob
+    /// such as <c>CONFIG_PG_MAINT_WORK_MEM</c> can root a one-node card once its evidence lifts it. The test is by
+    /// source (a settings source, or an advisory-root key on a measurement source) because a source cannot drift like a key list.
     /// </summary>
     private static bool IsConfigAdvisoryFact(Fact fact) =>
         FactKinds.IsSettingsSource(fact.Source)
         || IsConfigAdvisoryRoot(fact.Key);
 
     /// <summary>
-    /// Collects the config-advisory facts that hang off any node on <paramref name="path"/> by an active edge the greedy
-    /// walk did not follow, and marks them consumed so they do not root a card of their own (#3691).
-    ///
-    /// <para><see cref="Traverse"/> follows the single highest-severity active edge from each node. A mid-path node can
-    /// have two: the vacuum backlog reaches the wraparound trend and also <c>CONFIG_PG_MAINT_WORK_MEM</c>, the lever that
-    /// bounds how much backlog one pass can clear. The walk never visits the lever, and a config-advisory key roots at any
-    /// positive severity (<see cref="IsConfigAdvisoryRoot"/>), so it rooted its own one-node story at 0.6 next to the
-    /// incident.</para>
-    ///
-    /// <para>Only config-advisory destinations (<see cref="IsConfigAdvisoryFact"/>). An incident-class side destination is
-    /// a different story with its own symptom, advice and history that must keep its root (<see cref="ClusterIntoIncidents"/>
-    /// re-merges it into one incident). A config advisory has no incident of its own. Widening this to any destination
-    /// would silently delete findings.</para>
-    ///
-    /// <para>It does not extend the path (so the story hash and incident identity are stable), does not lift severity or
-    /// confidence, and follows no edges out of a side leaf. Edge activity is read through
-    /// <see cref="RelationshipGraph.GetActiveEdges"/>, the same call the traversal makes.</para>
-    ///
-    /// <para>Returns highest severity first, ties by ordinal key, so a pass is deterministic.</para>
+    /// Collects the config-advisory facts hanging off a node on <paramref name="path"/> by an active edge the greedy walk
+    /// did not follow, and marks them consumed so they do not root a card of their own (#3691).
+    /// <para>Only config-advisory destinations (<see cref="IsConfigAdvisoryFact"/>): an incident-class side destination
+    /// keeps its root and <see cref="ClusterIntoIncidents"/> re-merges it. Widening this would delete findings.</para>
+    /// <para>The path, severity and confidence are untouched. Returns highest severity first, ties by ordinal key.</para>
     /// </summary>
     private List<string> SweepSideLeaves(List<string> path,
         Dictionary<string, Fact> factsByKey,
@@ -355,10 +327,8 @@ public class InferenceEngine
 
     /// <summary>
     /// Classifies a THREADPOOL root by its co-elevated cause so the persisted root key carries the attribution FactAdvice
-    /// routes on. Parallel-driven (CXPACKET / high-DOP co-fired) is the only flavor MAXDOP/CTFP fixes. Blocking-driven
-    /// is fixed by clearing the blocking. Returns the generic "THREADPOOL" when neither co-fired. A fact counts as
-    /// co-fired only when it clears the root bar (<see cref="FactElevated"/>), since factsByKey holds every fact that
-    /// scored above zero.
+    /// routes on (parallel-driven, blocking-driven, or the generic "THREADPOOL"). A fact counts as co-fired only when it
+    /// clears the root bar (<see cref="FactElevated"/>), since factsByKey holds every fact that scored above zero.
     /// </summary>
     private static string ClassifyThreadpool(Dictionary<string, Fact> factsByKey)
     {
@@ -385,15 +355,11 @@ public class InferenceEngine
         => factsByKey.TryGetValue(key, out var fact) && FactScorer.ClearsRootBar(fact);
 
     /// <summary>
-    /// Groups a run's stories into incidents (causally related stories) via connected components over the relationship
-    /// graph's active edges. The greedy traversal in <see cref="BuildStories"/> follows one edge per node, so it splits a
-    /// root cause across stories (a PLAN_REGRESSION that is a facet of the CPU incident), and this re-merges them. Two
-    /// graph families merge only when a bridge edge fires (THREADPOOL to LCK when both are elevated), and an independent
-    /// finding stays its own incident.
-    ///
-    /// <para>Absolution stories are excluded. A lone story is a one-member incident. The facts a story owns are its
-    /// <see cref="AnalysisStory.Path"/> keys, normalized for the THREADPOOL relabel (the story path carries
-    /// THREADPOOL_PARALLEL while the graph uses the base key, see <see cref="ClassifyThreadpool"/>).</para>
+    /// Groups stories into incidents by connected components over the relationship graph's active edges. It re-merges
+    /// root causes the one-edge greedy traversal in <see cref="BuildStories"/> split across stories. Graph families merge
+    /// only when a bridge edge fires (THREADPOOL to LCK when both are elevated). Absolution stories are excluded.
+    /// <para>A story's facts are its <see cref="AnalysisStory.Path"/> keys, normalized for the THREADPOOL relabel
+    /// (see <see cref="ClassifyThreadpool"/>).</para>
     /// </summary>
     public List<List<AnalysisStory>> ClusterIntoIncidents(IReadOnlyList<AnalysisStory> stories, List<Fact> facts)
     {
@@ -436,13 +402,8 @@ public class InferenceEngine
     }
 
     /// <summary>
-    /// Guards the incident union against merging two DB-scoped findings from DIFFERENT databases
-    /// (correlate-and-focus DB-awareness — vetted option i). A server-scoped story (no DatabaseName)
-    /// bridges freely, so a server-wide symptom (CPU, waits) still correlates with a db-scoped cause;
-    /// only two stories that EACH name a database, and name DIFFERENT ones, are held apart. This is
-    /// the structural fix that stops a db1 finding and a db2 finding from being fingerprinted into one
-    /// cross-database incident (the anomaly-fold reconciler is DB-aware for the same reason). It does
-    /// not over-fragment same-database incidents: same-DB and server-scoped pairs still union.
+    /// Stops the incident union merging two stories that name different databases. A server-scoped story (no
+    /// DatabaseName) bridges freely, so a server-wide symptom still correlates with a db-scoped cause.
     /// </summary>
     private static bool CanUnionAcrossDatabase(AnalysisStory a, AnalysisStory b)
     {
@@ -452,9 +413,8 @@ public class InferenceEngine
     }
 
     /// <summary>
-    /// Maps a relabeled THREADPOOL story root (THREADPOOL_PARALLEL / _BLOCKING / _MIXED) back to the
-    /// base THREADPOOL key the relationship graph and fact set use, so clustering sees its edges.
-    /// Every other key passes through unchanged.
+    /// Maps a relabeled THREADPOOL story root (THREADPOOL_PARALLEL, _BLOCKING, _MIXED) back to the base THREADPOOL key
+    /// so clustering sees its edges.
     /// </summary>
     private static string NormalizeKey(string key) =>
         key.StartsWith("THREADPOOL_", StringComparison.Ordinal) ? "THREADPOOL" : key;

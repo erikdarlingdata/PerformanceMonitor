@@ -4,11 +4,10 @@ using System.Diagnostics;
 namespace PerformanceMonitor.Analysis;
 
 /// <summary>
-/// #9195: the live plan fetches one interactive read (Lite's <c>get_analysis_facts</c> or <c>compare_analysis</c>) may make
-/// for plan regression pairs no earlier pass cached. One allowance is shared by every <see cref="AnalysisContext"/> of the
-/// call, so a two-window compare spends one allowance, not one per window. It holds the fetches left and a wall clock for
-/// the whole fetch step: the clock starts at the call's first fetch attempt, and each fetch is limited to what is left.
-/// A pair's two fetches run at the same time (#9994), so every member takes the one gate.
+/// #9195: the live plan fetches one interactive read (Lite's <c>get_analysis_facts</c> or <c>compare_analysis</c>)
+/// may make for plan regression pairs no earlier pass cached. One allowance is shared by every
+/// <see cref="AnalysisContext"/> of the call, with a wall clock that starts at the first fetch attempt. A pair's two
+/// fetches run at the same time (#9994), so every member takes the one gate.
 /// </summary>
 public sealed class InteractivePlanFetchAllowance
 {

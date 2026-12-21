@@ -11,21 +11,17 @@ using System.Collections.Generic;
 namespace PerformanceMonitor.Analysis;
 
 /// <summary>
-/// The decision behind <see cref="PgTargetFactKeys.JitShare"/> (#12054): a statement whose JIT compile time is a large share of its
-/// execution plus JIT time in the window. JIT is on by default through PostgreSQL 18 and, when its cost threshold sits below a statement's real cost, it
-/// adds compile time to every execution that nothing else shows. The remedy is a setting: raise <c>jit_above_cost</c>, or turn <c>jit</c> off
-/// for the statement's role or database.
+/// The decision behind <see cref="PgTargetFactKeys.JitShare"/> (#12054): a statement whose JIT compile time is a large
+/// share of its execution plus JIT time in the window. The remedy is a setting: raise <c>jit_above_cost</c>, or turn
+/// <c>jit</c> off for the statement's role or database.
 ///
-/// <para>The share is JIT time over execution time plus JIT time, a lower bound that never passes 100 percent: generation is not part of the extension's
-/// <c>total_exec_time</c> while optimization and emission are, so JIT time over execution time alone can pass 100 (#12054). A statement counts when its
-/// share is at least <see cref="MinShare"/> AND at least <see cref="MinJitMs"/>
-/// in the window. The share alone would fire on a statement that ran once and compiled for 30 ms against a 100 ms run, which costs nothing
-/// worth a setting change, so the absolute floor keeps the finding for compile time that adds up. A statement with no JIT figure (a target
-/// below PostgreSQL 15, or a window of rows stored before the columns existed) is not counted: no figure is not a zero share and is not a
-/// high one.</para>
+/// <para>The share is JIT time over execution plus JIT time, so it never passes 100 percent: generation is not in the
+/// extension's <c>total_exec_time</c> while optimization and emission are (#12054). A statement counts at
+/// <see cref="MinShare"/> AND <see cref="MinJitMs"/>, so a once-run statement does not fire. A statement with no JIT
+/// figure (a target below PostgreSQL 15, or rows stored before the columns existed) is not counted.</para>
 ///
-/// <para>unmeasured: both bars are chosen, not measured. Calibrate against the fired rate of <c>PG_JIT_SHARE</c> and the JIT share
-/// distribution of the top statements before relying on them.</para>
+/// <para>unmeasured: both bars are chosen, not measured. Calibrate against the fired rate of <c>PG_JIT_SHARE</c>
+/// before relying on them.</para>
 /// </summary>
 public static class JitShareFinding
 {
