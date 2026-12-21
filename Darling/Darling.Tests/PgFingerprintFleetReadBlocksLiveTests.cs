@@ -7,10 +7,9 @@
  */
 
 using System;
-using System.Collections.Generic;
-using System.Globalization;
 using System.IO;
 using System.Linq;
+using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -22,7 +21,10 @@ using static Darling.Tests.QueryStoreIntervalRetentionTestKit;
 
 namespace Darling.Tests;
 
-/// <summary>#12409 probe: blocks the fleet read touches against how many days of raw rows and built hours the store holds.</summary>
+/// <summary>
+/// #12409: the fleet read's raw arm reads each built server from its own watermark, not the whole tail of every server. With every closed hour built the
+/// raw arm needs only the open hour, so the statement's scans of <c>collect.pg_statement_stats</c> must produce about that many rows, not 4 hours of them.
+/// </summary>
 public sealed class PgFingerprintFleetReadBlocksLiveTests
 {
     private static readonly DateTime Now = new(2026, 11, 18, 12, 20, 0, DateTimeKind.Unspecified);
@@ -55,55 +57,49 @@ FROM generate_series(1, 3) AS s, generate_series(1, 300) AS q, generate_series(1
 
     private static NpgsqlParameter Ts(DateTime v) => new() { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = v };
 
-    private static async Task<List<string>> ExplainAsync(NpgsqlConnection c, string sql, IEnumerable<NpgsqlParameter> ps, CancellationToken ct)
+    /// <summary>The rows the plan's scans of the stats table produced, per loop times loops (the rows the statement read before any later filter).</summary>
+    private static double StatsRowsRead(JsonElement node)
     {
-        await using var command = new NpgsqlCommand("EXPLAIN (ANALYZE, BUFFERS, TIMING OFF) " + sql, c);
-        foreach (var p in ps) command.Parameters.Add(p);
-        var lines = new List<string>();
-        await using var reader = await command.ExecuteReaderAsync(ct);
-        while (await reader.ReadAsync(ct)) lines.Add(reader.GetString(0));
-        return lines;
+        double rows = 0;
+        if (node.TryGetProperty("Relation Name", out var relation) && relation.GetString() == "pg_statement_stats"
+            && node.GetProperty("Node Type").GetString() is "Index Scan" or "Index Only Scan" or "Bitmap Heap Scan" or "Seq Scan")
+        {
+            rows += node.GetProperty("Actual Rows").GetDouble() * node.GetProperty("Actual Loops").GetDouble();
+        }
+
+        if (node.TryGetProperty("Plans", out var children))
+        {
+            foreach (var child in children.EnumerateArray()) rows += StatsRowsRead(child);
+        }
+
+        return rows;
     }
 
-    private static string RootBuffers(List<string> plan) =>
-        plan.FirstOrDefault(l => l.TrimStart().StartsWith("Buffers:", StringComparison.Ordinal))?.Trim() ?? "no buffers line";
-
-    private static async Task ProbeAsync(NpgsqlConnection store, string label, StreamWriter output, CancellationToken ct)
-    {
-        var from = new DateTime(Now.Year, Now.Month, Now.Day, Now.Hour, 0, 0, DateTimeKind.Unspecified).AddHours(-4);
-        var slower = await ExplainAsync(store, PgStatementFingerprintHourly.SlowerDatabaseFleetRowsSql,
-            [Ts(from), Ts(Now), new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Integer, Value = 1 }, new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Bigint, Value = 5L }, new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Integer, Value = 100 }], ct);
-        var exec = slower.First(l => l.StartsWith("Execution Time", StringComparison.Ordinal));
-        await output.WriteLineAsync($"== {label} slower: {RootBuffers(slower)} | {exec}");
-        foreach (var l in slower.Where(l => l.Contains("Scan", StringComparison.Ordinal) || l.Contains("Buffers", StringComparison.Ordinal) && l.Contains("read", StringComparison.Ordinal)).Take(40))
-            await output.WriteLineAsync(l.Length > 190 ? l[..190] : l);
-        var fleetFrom = Ceiling.AddHours(-24);
-        var one = await ExplainAsync(store, PgStatementFingerprintHourly.FingerprintRowsSql,
-            [Ts(fleetFrom), Ts(Now), new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Uuid, Value = Guid.Parse(Fingerprints.Uuid("SELECT a7 FROM t7 WHERE id = $1")) }], ct);
-        await output.WriteLineAsync($"== {label} fingerprint 24h: {RootBuffers(one)} | {one.First(l => l.StartsWith("Execution Time", StringComparison.Ordinal))}");
-        await output.FlushAsync(ct);
-    }
-
-    [Theory]
-    [InlineData(2)]
-    [InlineData(6)]
-    public async Task Probe_BlocksAgainstDaysOfHistory(int days)
+    [Fact]
+    public async Task TheRawArm_ReadsABuiltServerFromItsWatermark_NotTheWholeTail()
     {
         Assert.SkipWhen(string.IsNullOrEmpty(BaseConnectionString), SkipText);
         var ct = TestContext.Current.CancellationToken;
         await using var scratch = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct, emptyStore: true);
         await using var store = await OpenStoreAsync(scratch, ct);
         await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
-        await SeedAsync(store, postgres, days, ct);
-        await using var output = new StreamWriter($"probe12409-{days}d.txt", append: false);
-        await ProbeAsync(store, $"days={days} watermark-current", output, ct);
+        await SeedAsync(store, postgres, 3, ct);
 
-        /* The watermark 10 hours behind, as after a held tick. */
-        await ExecAsync(store, FormattableString.Invariant($"UPDATE collect.pg_statement_fingerprint_hourly_state SET built_through = '{Ceiling.AddHours(-10):yyyy-MM-dd HH:mm:ss}'"), ct);
-        await ProbeAsync(store, $"days={days} watermark-10h-behind", output, ct);
+        var openHourRows = await CountAsync(store, FormattableString.Invariant($"SELECT count(*) FROM collect.pg_statement_stats WHERE collection_time >= '{Ceiling:yyyy-MM-dd HH:mm:ss}'"), ct);
+        var tailRows = await CountAsync(store, FormattableString.Invariant($"SELECT count(*) FROM collect.pg_statement_stats WHERE collection_time >= '{Ceiling.AddHours(-4):yyyy-MM-dd HH:mm:ss}'"), ct);
 
-        /* A server with no state row yet. */
-        await ExecAsync(store, "DELETE FROM collect.pg_statement_fingerprint_hourly_state WHERE server_id = 3", ct);
-        await ProbeAsync(store, $"days={days} server3-no-state", output, ct);
+        await using var command = new NpgsqlCommand("EXPLAIN (ANALYZE, FORMAT JSON) " + PgStatementFingerprintHourly.SlowerDatabaseFleetRowsSql, store);
+        command.Parameters.Add(Ts(Ceiling.AddHours(-4)));
+        command.Parameters.Add(Ts(Now));
+        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Integer, Value = 1 });
+        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Bigint, Value = 5L });
+        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Integer, Value = 100 });
+        var json = (string)(await command.ExecuteScalarAsync(ct))!;
+        var read = StatsRowsRead(JsonDocument.Parse(json).RootElement[0].GetProperty("Plan"));
+        await File.WriteAllTextAsync("probe12409.txt", $"stats rows read {read}, open hour rows {openHourRows}, 4 hour tail rows {tailRows}", ct);
+
+        /* The target server's rollup is built to the open hour, so the raw arm reads that hour for it (own) and for the fleet (seg), about 1.3 open hours of rows
+           in all. Reading the whole 4 hour tail for either arm is at least 4 times the open hour. */
+        Assert.True(read <= openHourRows * 2, $"the statement read {read} stats rows, the open hour holds {openHourRows} and the 4 hour tail {tailRows}");
     }
 }

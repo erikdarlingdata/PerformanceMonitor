@@ -148,6 +148,20 @@ cut AS (
         )
 """;
 
+    /// <summary>
+    /// The raw arm's read of <c>collect.pg_statement_stats</c>, written as a lateral subquery per <c>cut</c> row so each server's rows are read from its own <c>raw_from</c> (#12409). As a plain join the only constant bound that
+    /// reached the index was <c>tail_from</c>, so the planner read the whole 4 hour tail of every server through one bitmap scan and dropped the rows below each server's <c>raw_from</c> afterwards:
+    /// the statement read the fleet's tail every call although a built server needs only its open hour. <c>OFFSET 0</c> keeps the planner from pulling the subquery back into the join. The columns are the ones the arms read.
+    /// </summary>
+    internal const string RawTailJoinSql = $"""
+CROSS JOIN LATERAL (
+                SELECT x.server_id, x.collection_time, x.queryid, x.database_id, x.user_id, x.database_name, x.delta_calls, x.delta_total_exec_time_ms
+                FROM collect.pg_statement_stats AS x
+                WHERE x.server_id = cut.server_id AND x.collection_time >= cut.raw_from AND x.collection_time <= $2::timestamp
+                  AND x.collection_time >= greatest($1::timestamp, date_trunc('hour', $2::timestamp) - interval '{FleetTailHoursText} hours')
+                OFFSET 0) AS s
+""";
+
     /// <summary>The rollup arm's hour range as constants, <c>r</c> the rollup row (#12311): <c>roll_from</c> is at or above $1 and <c>cut_at</c> is at most the end hour (or $1 when that is later), so no row is removed.</summary>
     internal const string RollupWindowBoundSql = "r.hour_start >= $1::timestamp AND r.hour_start < greatest(date_trunc('hour', $2::timestamp), $1::timestamp)";
 
@@ -168,8 +182,7 @@ cut AS (
             UNION ALL
             SELECT s.server_id, s.database_id, s.database_name, date_trunc('hour', s.collection_time), s.delta_calls, coalesce(s.delta_total_exec_time_ms, 0)
             FROM cut
-            JOIN collect.pg_statement_stats AS s ON s.server_id = cut.server_id AND s.collection_time >= cut.raw_from AND s.collection_time <= $2::timestamp
-                 AND s.collection_time >= greatest($1::timestamp, date_trunc('hour', $2::timestamp) - interval '{FleetTailHoursText} hours')
+            {RawTailJoinSql}
             JOIN collect.pg_statement_text AS t ON t.server_id = s.server_id AND t.queryid = s.queryid AND t.statement_fingerprint = $3::uuid
             WHERE s.delta_calls > 0 AND {NotServiceStatementSql}
         )
@@ -202,8 +215,7 @@ cut AS (
             UNION ALL
             SELECT t.statement_fingerprint, s.database_id, s.delta_calls, coalesce(s.delta_total_exec_time_ms, 0)
             FROM cut
-            JOIN collect.pg_statement_stats AS s ON s.server_id = cut.server_id AND s.collection_time >= cut.raw_from AND s.collection_time <= $2::timestamp
-                 AND s.collection_time >= greatest($1::timestamp, date_trunc('hour', $2::timestamp) - interval '{FleetTailHoursText} hours')
+            {RawTailJoinSql}
             JOIN collect.pg_statement_text AS t ON t.server_id = s.server_id AND t.queryid = s.queryid AND t.statement_fingerprint IS NOT NULL
             WHERE cut.server_id = $3::integer AND s.delta_calls > 0 AND {NotServiceStatementSql}
         ),
@@ -235,8 +247,7 @@ cut AS (
             UNION ALL
             SELECT t.statement_fingerprint, s.server_id, s.database_id, s.database_name, date_trunc('hour', s.collection_time), s.delta_calls, coalesce(s.delta_total_exec_time_ms, 0)
             FROM cut
-            JOIN collect.pg_statement_stats AS s ON s.server_id = cut.server_id AND s.collection_time >= cut.raw_from AND s.collection_time <= $2::timestamp
-                 AND s.collection_time >= greatest($1::timestamp, date_trunc('hour', $2::timestamp) - interval '{FleetTailHoursText} hours')
+            {RawTailJoinSql}
             JOIN collect.pg_statement_text AS t ON t.server_id = s.server_id AND t.queryid = s.queryid
                  AND t.statement_fingerprint IN (SELECT statement_fingerprint FROM candidates)
             WHERE s.delta_calls > 0 AND {NotServiceStatementSql}
@@ -264,8 +275,7 @@ cut AS (
             UNION ALL
             SELECT s.delta_calls, coalesce(s.delta_total_exec_time_ms, 0)
             FROM cut
-            JOIN collect.pg_statement_stats AS s ON s.server_id = cut.server_id AND s.collection_time >= cut.raw_from AND s.collection_time <= $2::timestamp
-                 AND s.collection_time >= greatest($1::timestamp, date_trunc('hour', $2::timestamp) - interval '{FleetTailHoursText} hours')
+            {RawTailJoinSql}
             LEFT JOIN collect.pg_statement_text AS t ON t.server_id = s.server_id AND t.queryid = s.queryid
             WHERE s.delta_calls > 0 AND t.statement_fingerprint IS NULL AND {NotServiceStatementSql}
         )
