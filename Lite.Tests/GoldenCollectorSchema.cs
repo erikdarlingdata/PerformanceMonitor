@@ -21,6 +21,8 @@
 // wait_stats_capture_mode on query_store_health, and the v66 Query Store interval end (#4765):
 // interval_end_time_utc on query_store_stats, and the v83 tempdb log eleven (#8881): log_total_mb through
 // holder_log_bytes_reserved on tempdb_stats.
+// A collector table new in the catalog is added whole, as one entry here and one in Indexes, the way the distributed
+// AG link tables dag_link_states and dag_link_db_states were (#12342): its columns are written out, not generated.
 // </auto-generated>
 
 using System.Collections.Generic;
@@ -1047,6 +1049,49 @@ internal static class GoldenCollectorSchema
     statement_fingerprint VARCHAR,
     statement_text VARCHAR
 )",
+        ["dag_link_states"] = @"CREATE TABLE IF NOT EXISTS dag_link_states (
+    collection_id BIGINT PRIMARY KEY,
+    collection_time TIMESTAMP NOT NULL,
+    server_id INTEGER NOT NULL,
+    server_name VARCHAR NOT NULL,
+    dag_name VARCHAR,
+    member_ag_name VARCHAR,
+    role_desc VARCHAR,
+    operational_state_desc VARCHAR,
+    connected_state_desc VARCHAR,
+    synchronization_health_desc VARCHAR,
+    availability_mode_desc VARCHAR,
+    failover_mode_desc VARCHAR,
+    seeding_mode_desc VARCHAR,
+    endpoint_url VARCHAR,
+    is_local BOOLEAN,
+    last_connect_error_number INTEGER,
+    last_connect_error_description VARCHAR,
+    last_connect_error_time TIMESTAMP,
+    group_id VARCHAR
+)",
+        ["dag_link_db_states"] = @"CREATE TABLE IF NOT EXISTS dag_link_db_states (
+    collection_id BIGINT PRIMARY KEY,
+    collection_time TIMESTAMP NOT NULL,
+    server_id INTEGER NOT NULL,
+    server_name VARCHAR NOT NULL,
+    dag_name VARCHAR,
+    member_ag_name VARCHAR,
+    database_name VARCHAR,
+    is_local BOOLEAN,
+    synchronization_state_desc VARCHAR,
+    synchronization_health_desc VARCHAR,
+    is_suspended BOOLEAN,
+    suspend_reason_desc VARCHAR,
+    log_send_queue_size BIGINT,
+    log_send_rate BIGINT,
+    redo_queue_size BIGINT,
+    redo_rate BIGINT,
+    secondary_lag_seconds BIGINT,
+    last_commit_time TIMESTAMP,
+    last_hardened_time TIMESTAMP,
+    group_id VARCHAR
+)",
     };
 
     /// <summary>Pre-change CREATE INDEX DDL, keyed by collector target table (35 entries; server_config and database_config have no index).</summary>
@@ -1093,5 +1138,7 @@ internal static class GoldenCollectorSchema
         ["pvs_stats"] = @"CREATE INDEX IF NOT EXISTS idx_pvs_stats_time ON pvs_stats(server_id, collection_time)",
         ["database_states"] = @"CREATE INDEX IF NOT EXISTS idx_database_states_time ON database_states(server_id, collection_time)",
         ["attention_events"] = @"CREATE INDEX IF NOT EXISTS idx_attention_events_time ON attention_events(server_id, collection_time)",
+        ["dag_link_states"] = @"CREATE INDEX IF NOT EXISTS idx_dag_link_states_time ON dag_link_states(server_id, collection_time)",
+        ["dag_link_db_states"] = @"CREATE INDEX IF NOT EXISTS idx_dag_link_db_states_time ON dag_link_db_states(server_id, collection_time)",
     };
 }
