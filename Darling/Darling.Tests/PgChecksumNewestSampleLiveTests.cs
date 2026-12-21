@@ -98,11 +98,14 @@ public sealed class PgChecksumNewestSampleLiveTests
     }
 
     /// <summary>
-    /// A counted sample followed by a newest sample with no count has no difference to take, and the newest sample decides: data checksums off, never
-    /// a mixed window. The newest sample is read across the whole window, not up to the current row.
+    /// The newest filled sample decides, read across the whole window. A counted sample followed by a newest sample with no count has no difference to
+    /// take, and reads as checksums off, never as a mixed window. Two filled samples that share a collection_time are ordered by collection_id, so the
+    /// one with the higher id is the newest. A reader that says off for every null counter passes the first series: its red proof is a copy of the
+    /// statement without the window frame, which reads the newest sample up to the current row and reports a mixed window. The red proof of the
+    /// second series is a copy of the statement ordered by collection_time alone.
     /// </summary>
     [Fact]
-    public async Task ACountedSampleFollowedByANullNewestSample_StillReadsChecksumsOff()
+    public async Task TheNewestFilledSampleDecides_AcrossTheWholeWindow_AndByCollectionIdOnATiedCollectionTime()
     {
         var ct = TestContext.Current.CancellationToken;
         Assert.SkipWhen(string.IsNullOrEmpty(Pg), "Set DARLING_TEST_PG to a Postgres connection string to run the live test.");
@@ -114,16 +117,25 @@ public sealed class PgChecksumNewestSampleLiveTests
             await using var store = new NpgsqlConnection(scratch.ConnectionString);
             await store.OpenAsync(ct);
             await RegisterAsync(store, 16, MonitoredEngineKind.Postgres, ct);
-            await SeedSeriesAsync(store, ct, DateTime.UtcNow.AddHours(-4), "newestGone", [5, null]);
+            var start = DateTime.UtcNow.AddHours(-4);
+            await SeedSeriesAsync(store, ct, start, "newestGone", [5, null]);
+            await SeedTiedSamplesAsync(store, ct, start, "tied");
 
             await using var dataSource = NpgsqlDataSource.Create(scratch.ConnectionString);
             using var json = JsonDocument.Parse(await DarlingMcpPgDatabaseTools.GetPgDatabaseStats(dataSource, ServerName, 24, 20, null, null, ct));
-            var row = Assert.Single(json.RootElement.GetProperty("databases").EnumerateArray());
+            var databases = json.RootElement.GetProperty("databases").EnumerateArray().ToDictionary(d => d.GetProperty("database").GetString()!);
 
-            Assert.Equal(JsonValueKind.Null, row.GetProperty("checksum_failures").ValueKind);
+            var newestGone = databases["newestGone"];
+            Assert.Equal(JsonValueKind.Null, newestGone.GetProperty("checksum_failures").ValueKind);
             Assert.Equal(
                 DarlingMcpPgDatabaseTools.ChecksumNullFinding(16, MonitoredEngineKind.Postgres, windowHadSamples: true, newestChecksumIsNull: true),
-                row.GetProperty("checksum_finding").GetString());
+                newestGone.GetProperty("checksum_finding").GetString());
+
+            var tied = databases["tied"];
+            Assert.Equal(JsonValueKind.Null, tied.GetProperty("checksum_failures").ValueKind);
+            Assert.Equal(
+                DarlingMcpPgDatabaseTools.ChecksumNullFinding(16, MonitoredEngineKind.Postgres, windowHadSamples: true, newestChecksumIsNull: false, checksumSamples: 1),
+                tied.GetProperty("checksum_finding").GetString());
 
             bodySucceeded = true;
         }
@@ -201,13 +213,34 @@ public sealed class PgChecksumNewestSampleLiveTests
     {
         for (var i = 0; i < checksums.Count; i++)
         {
-            await DarlingMcpTestData.ExecAsync(store, ct, @"
+            await SeedSampleAsync(store, ct, database, start.AddMinutes(5 * i), CollectionIdGenerator.Next(), i, checksums[i]);
+        }
+    }
+
+    /// <summary>
+    /// A sample with no count, then two samples that share one collection_time. The one with the higher collection_id carries a count and is inserted
+    /// first, so only collection_id puts it newest.
+    /// </summary>
+    private static async Task SeedTiedSamplesAsync(NpgsqlConnection store, CancellationToken ct, DateTime start, string database)
+    {
+        await SeedSampleAsync(store, ct, database, start, CollectionIdGenerator.Next(), 0, null);
+
+        var tiedTime = start.AddMinutes(5);
+        var lowerId = CollectionIdGenerator.Next();
+        var higherId = CollectionIdGenerator.Next();
+        await SeedSampleAsync(store, ct, database, tiedTime, higherId, 2, 5);
+        await SeedSampleAsync(store, ct, database, tiedTime, lowerId, 1, null);
+    }
+
+    /// <summary>One filled sample (tup_returned set), its counters rising with <paramref name="ordinal"/>.</summary>
+    private static async Task SeedSampleAsync(NpgsqlConnection store, CancellationToken ct, string database, DateTime time, long collectionId, int ordinal, long? checksum)
+    {
+        await DarlingMcpTestData.ExecAsync(store, ct, @"
 INSERT INTO pg_database_stats
     (collection_id, collection_time, server_id, server_name, database_name,
      xact_commit, xact_rollback, blks_read, blks_hit, temp_files, temp_bytes, deadlocks, tup_returned, checksum_failures)
 VALUES ($1, $2, $3, $4, $5, $6, 0, 0, 0, 0, 0, 0, $7, $8)",
-                CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(DarlingMcpTestData.TruncateToSeconds(start.AddMinutes(5 * i))), ServerId, ServerName, database,
-                100L + 10 * i, 1_000L + 100 * i, checksums[i]);
-        }
+            collectionId, DarlingMcpTestData.Naive(DarlingMcpTestData.TruncateToSeconds(time)), ServerId, ServerName, database,
+            100L + 10 * ordinal, 1_000L + 100 * ordinal, checksum);
     }
 }

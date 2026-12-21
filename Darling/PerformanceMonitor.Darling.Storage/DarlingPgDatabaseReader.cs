@@ -211,7 +211,7 @@ public static class DarlingPgDatabaseReader
     /// window (the collector fills these on one capture in fifteen minutes), and the seven session figures are NULL on a server older
     /// than 14. <c>SessionTimeMs</c>, <c>ActiveTimeMs</c> and <c>IdleInTransactionTimeMs</c> are milliseconds PostgreSQL accumulates.
     /// <c>NewestChecksumIsNull</c> (#12433) is whether the newest filled sample's checksum count is NULL: data checksums off, or a capture
-    /// made before the major was known. A newest sample that carries a count means the window mixes both kinds of capture. <c>ChecksumSamples</c> is how
+    /// made while the collector did not know a 12 or later major. A newest sample that carries a count means the window mixes both kinds of capture. <c>ChecksumSamples</c> is how
     /// many filled samples carried a count: the difference is NULL below two, and also when the counted samples are never consecutive.
     /// </summary>
     public sealed record PgDatabaseCounterRow(
