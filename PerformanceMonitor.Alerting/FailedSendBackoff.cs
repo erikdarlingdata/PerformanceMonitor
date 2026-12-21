@@ -132,10 +132,8 @@ public sealed class FailedSendBackoff
     public int TrackedCount => _streaks.Count;
 
     /// <summary>
-    /// Drops every streak whose last failure is more than twice its own cap ago. Such a streak is already the
-    /// same as none, because the next failure would restart it, so this changes no answer; it only keeps a
-    /// family keyed per run from growing the table for as long as the process lives. Each streak is judged by
-    /// the cap it was recorded with, and removed only if it has not been updated since it was read.
+    /// Drops every streak whose last failure is more than twice its own cap ago, so a family keyed per run does not
+    /// grow the table for the life of the process. Such a streak already equals none, so no answer changes.
     /// </summary>
     private void Prune(DateTime nowUtc)
     {
