@@ -26,16 +26,16 @@ public sealed record RdsPendingMaintenance(
     string? OptInStatus);
 
 /// <summary>
-/// Reads the maintenance actions AWS has queued for one instance or cluster with <c>DescribePendingMaintenanceActions</c> (#12056): a system
-/// update or a patch that will restart the instance, with the date it applies and the date after which AWS applies it unasked.
+/// Reads the maintenance actions AWS has queued for one instance or cluster with <c>DescribePendingMaintenanceActions</c>
+/// (#12056): a system update or patch that will restart the instance, with the date it applies and the date after which AWS
+/// applies it unasked.
 ///
-/// <para><b>A refused call is reported, not thrown as a failure.</b> <c>rds:DescribePendingMaintenanceActions</c> is its own IAM action, so a role
-/// can hold the events grant and lack this one. AWS then answers 403 or an access-denied code, and this reader raises
-/// <see cref="RdsControlPlaneUnavailableException"/> with its authorization flag set and the exact action named, which the worker records as
-/// a precondition under the cluster collector's own name. Every other fault keeps its own message.</para>
+/// <para>A refused call raises <see cref="RdsControlPlaneUnavailableException"/> with its authorization flag set and the action
+/// named, which the worker records as a precondition. <c>rds:DescribePendingMaintenanceActions</c> is its own IAM action, so a
+/// role can hold the events grant and lack this one.</para>
 ///
-/// <para>The filter is <c>db-cluster-id</c> for a cluster writer endpoint and <c>db-instance-id</c> for an instance. The identifier the caller
-/// asked for is what the rows carry, not the ARN AWS reports the action under.</para>
+/// <para>The filter is <c>db-cluster-id</c> for a cluster writer endpoint and <c>db-instance-id</c> for an instance. Rows carry
+/// the identifier the caller asked for, not the ARN AWS reports the action under.</para>
 /// </summary>
 public static class RdsPendingMaintenanceReader
 {
