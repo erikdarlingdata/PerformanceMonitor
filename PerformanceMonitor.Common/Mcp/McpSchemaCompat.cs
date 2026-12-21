@@ -20,27 +20,13 @@ using PerformanceMonitor.Common;
 namespace Microsoft.Extensions.DependencyInjection;
 
 /// <summary>
-/// MCP tool registration that produces JSON schemas tolerated by stricter function-calling
-/// validators (notably Google Gemini / Antigravity).
-///
-/// The stock <c>WithTools&lt;T&gt;()</c> emits parameter schemas straight from the .NET method
-/// signatures. A nullable-with-default parameter such as <c>string? server_name = null</c> becomes
-/// <c>{ "type": ["string", "null"], "default": null }</c>. Gemini's function-declaration validator
-/// rejects union <c>type</c> arrays and the <c>default</c> keyword and drops the ENTIRE tool set,
-/// so the client connects but lists zero tools (issue #1074). Claude Code / opencode are lenient
-/// and accept the same schema, which is why this only bites Gemini-based clients.
-///
-/// This registers tools identically to the SDK's <c>WithTools&lt;T&gt;()</c> (same DI-backed
-/// service-parameter exclusion, same invocation path) but installs a schema transform that:
-///   - collapses nullable type unions, e.g. <c>["string","null"]</c> → <c>"string"</c>; and
-///   - strips the <c>default</c> keyword.
-/// Optionality is still conveyed by the parameter's absence from the schema's <c>required</c> array,
-/// and the .NET default value still applies at invocation time, so nothing changes for lenient
-/// clients — the tool surface and call behavior are unchanged.
-///
-/// <para>It is also where the two-tier description split happens (#3898 D1/D3): a description carrying
-/// <see cref="McpToolGuide.Marker"/> is served as its head, and its tail is recorded in the
-/// <see cref="McpToolGuideCatalog"/> that <c>get_tool_guide</c> reads. See <see cref="McpToolGuide"/>.</para>
+/// MCP tool registration that produces JSON schemas tolerated by stricter function-calling validators (Gemini, Antigravity).
+/// The stock <c>WithTools&lt;T&gt;()</c> emits <c>{ "type": ["string", "null"], "default": null }</c> for a nullable-with-default
+/// parameter. Gemini rejects union <c>type</c> arrays and <c>default</c> and drops the whole tool set (#1074).
+/// This registers tools like the SDK's <c>WithTools&lt;T&gt;()</c> with a schema transform that collapses nullable unions and strips
+/// <c>default</c>. Optionality stays conveyed by <c>required</c>, and the .NET default still applies at invocation.
+/// It is also where the two-tier description split happens (#3898): a description carrying <see cref="McpToolGuide.Marker"/> is
+/// served as its head, and its tail is recorded in the <see cref="McpToolGuideCatalog"/> that <c>get_tool_guide</c> reads.
 /// </summary>
 public static class McpSchemaCompat
 {
@@ -58,20 +44,16 @@ public static class McpSchemaCompat
     };
 
     /// <summary>
-    /// #9388: the SDK's own request-scoped parameter types, which it binds from the request and never serves in a schema.
-    /// <c>find_tools</c> takes the request's <c>McpServer</c>. The SDK excludes it through the same identity-keyed table
-    /// <see cref="SchemaOptionsFor"/> describes, so this check by type keeps it out of the served schema even when that
-    /// lookup misses.
+    /// #9388: the SDK's request-scoped parameter types, bound from the request and never served in a schema (<c>find_tools</c> takes
+    /// the request's <c>McpServer</c>). The SDK excludes them through the table <see cref="SchemaOptionsFor"/> describes, and this
+    /// type check keeps them out when that lookup misses.
     /// </summary>
     private static bool IsRequestScoped(Type type) => type == typeof(McpServer);
 
     /// <summary>
-    /// The four MCP entry-point tools (#3898 D10): list the monitored servers, size up the fleet, run
-    /// the inference engine on one server, and read the reading guides <c>tools/list</c> leaves out. Any
-    /// tool named here is served with <c>_meta["anthropic/alwaysLoad"] = true</c>, which the Claude Code
-    /// MCP docs' "Exempt a server from deferral" section documents as keeping that tool loaded even when
-    /// tool search defers the rest. Lite has no <c>get_fleet_overview</c> (central-store-only, Darling
-    /// only); that name simply never matches one of Lite's tools, so Lite ends up with the other three.
+    /// The four MCP entry-point tools (#3898): list servers, size up the fleet, analyze one server, and read the guides
+    /// <c>tools/list</c> leaves out. Each is served with <c>_meta["anthropic/alwaysLoad"] = true</c>, which keeps it loaded when tool
+    /// search defers the rest. Lite has no <c>get_fleet_overview</c>, so that name never matches there.
     /// </summary>
     private static readonly HashSet<string> AlwaysLoadedToolNames = new(StringComparer.Ordinal)
     {
@@ -82,26 +64,13 @@ public static class McpSchemaCompat
     };
 
     /// <summary>
-    /// #4075: a per-provider copy of <see cref="GeminiCompatSchemaOptions"/> with an <c>IncludeParameter</c>
-    /// that excludes DI-service-typed parameters BY TYPE, closing a reflection race in the SDK rather than
-    /// relying on identity-keyed lookups. <c>ReflectionAIFunctionDescriptor</c> calls
-    /// <c>MethodInfo.GetParameters()</c> once to record which parameters are DI services (keyed by
-    /// <see cref="ParameterInfo"/> reference identity, which has no <c>Equals</c> override) and then calls
-    /// <c>GetParameters()</c> again inside <c>AIJsonUtilities.CreateFunctionJsonSchema</c> to build the
-    /// schema, looking each parameter back up in that identity-keyed table. <c>RuntimeMethodInfo</c> fills its
-    /// parameter-array cache non-atomically (<c>m_parameters ??= ...</c>), so if another thread's concurrent
-    /// first <c>GetParameters()</c> call on the SAME <c>MethodInfo</c> races this one, the two calls can return
-    /// two different <see cref="ParameterInfo"/> object arrays; the second lookup then misses, the parameter
-    /// is treated as a plain argument instead of an excluded DI service, and it leaks into the served schema.
-    /// Measured in a standalone repro against these exact package versions: 0/5,000 leaked single-threaded,
-    /// 37/5,000 leaked with a concurrent second <c>GetParameters()</c> call, 0/5,000 with this guard in place.
-    /// <c>IncludeParameter</c> is ANDed with the SDK's own identity-keyed exclusion, so a missed lookup can no
-    /// longer let a DI service through: this check is independent of <see cref="ParameterInfo"/> identity and
-    /// always sees the correct answer for the parameter's declared CLR type. Parameter BINDING (which value
-    /// gets passed at invocation time) is unaffected — it consistently uses the first <c>GetParameters()</c>
-    /// array — only the served SCHEMA is at risk. The SDK's own request-scoped parameter types (the ones
-    /// <c>RequestServiceProvider.IsAugmentedWith</c> recognises) take the same double-<c>GetParameters()</c>
-    /// path, so <see cref="IsRequestScoped"/> excludes the one a tool takes (#9388: <c>McpServer</c>) by type as well.
+    /// #4075: a per-provider copy of <see cref="GeminiCompatSchemaOptions"/> whose <c>IncludeParameter</c> excludes DI-service
+    /// parameters by type. The SDK records DI parameters keyed by <see cref="ParameterInfo"/> reference identity from one
+    /// <c>GetParameters()</c> call, then looks them up after a second call in <c>CreateFunctionJsonSchema</c>.
+    /// <c>RuntimeMethodInfo</c> fills its parameter cache non-atomically, so a concurrent first call can return two different arrays,
+    /// the lookup misses, and the DI service leaks into the served schema. This check is ANDed with the SDK's and ignores identity.
+    /// Binding at invocation is unaffected. The SDK's request-scoped types take the same path, so <see cref="IsRequestScoped"/>
+    /// excludes the one a tool takes (#9388: <c>McpServer</c>) by type too.
     /// </summary>
     internal static AIJsonSchemaCreateOptions SchemaOptionsFor(IServiceProvider services)
     {
@@ -120,9 +89,8 @@ public static class McpSchemaCompat
     }
 
     /// <summary>
-    /// Adds all <see cref="McpServerToolAttribute"/>-marked static methods on <typeparamref name="TToolType"/>
-    /// as MCP tools, generating Gemini-compatible parameter schemas. Drop-in replacement for the SDK's
-    /// <c>WithTools&lt;TToolType&gt;()</c> for tool classes whose methods are all static.
+    /// Adds the <see cref="McpServerToolAttribute"/>-marked static methods on <typeparamref name="TToolType"/> as MCP tools with
+    /// Gemini-compatible schemas. Replaces the SDK's <c>WithTools&lt;TToolType&gt;()</c> for tool classes whose methods are all static.
     /// </summary>
     public static IMcpServerBuilder WithGeminiCompatibleTools<[DynamicallyAccessedMembers(
         DynamicallyAccessedMemberTypes.PublicMethods |
@@ -132,8 +100,8 @@ public static class McpSchemaCompat
 
     /// <summary>
     /// <see cref="WithGeminiCompatibleTools{TToolType}(IMcpServerBuilder)"/> for a tool class named by its <see cref="Type"/>, for a host
-    /// that finds its tool classes by their <see cref="McpServerToolTypeAttribute"/> instead of naming each one. Its name differs from the
-    /// generic method's so a lookup of that method by name finds exactly one.
+    /// that finds its tool classes by <see cref="McpServerToolTypeAttribute"/>. The name differs from the generic method's so a lookup
+    /// of that method by name finds exactly one.
     /// </summary>
     public static IMcpServerBuilder WithGeminiCompatibleToolsOf(
         this IMcpServerBuilder builder,
@@ -217,9 +185,8 @@ public static class McpSchemaCompat
     }
 
     /// <summary>
-    /// The one <see cref="McpToolGuideCatalog"/> per service collection: found if an earlier registration
-    /// added it, added as a singleton instance otherwise. Registered as a service, so <c>get_tool_guide</c>
-    /// receives it by injection and it never appears in that tool's advertised schema.
+    /// The one <see cref="McpToolGuideCatalog"/> per service collection, found or added as a singleton. It is a service, so
+    /// <c>get_tool_guide</c> receives it by injection and it never appears in that tool's schema.
     /// </summary>
     internal static McpToolGuideCatalog GuideCatalogOf(IServiceCollection services)
     {
@@ -282,9 +249,8 @@ public static class McpSchemaCompat
     }
 
     /// <summary>
-    /// Rewrites a single generated schema node into the subset Gemini's function-calling validator
-    /// accepts: collapses nullable <c>type</c> unions to the single non-null type and removes the
-    /// <c>default</c> keyword. Non-object nodes (e.g. boolean schemas) are returned unchanged.
+    /// Rewrites one generated schema node into the subset Gemini's validator accepts: nullable <c>type</c> unions collapse to the
+    /// non-null type and <c>default</c> is removed. Non-object nodes are returned unchanged.
     /// </summary>
     private static JsonNode CollapseGeminiUnsupportedKeywords(AIJsonSchemaTransformContext context, JsonNode node)
     {

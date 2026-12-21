@@ -15,10 +15,8 @@ public static partial class McpToolGuideTopics
     public const string MemoryGrantWindowReadOrderName = "memory_grant_window_read_order";
 
     /// <summary>
-    /// The read order for <c>get_resource_semaphore</c> and <c>get_memory_grants</c>: <c>window[]</c> answers
-    /// whether there was pressure anywhere in the window, <c>grants[]</c> whether there is pressure right now.
-    /// The same sentence, word for word, closed both tools' descriptions on both products (four copies); moved
-    /// here so each tail carries it once instead of four verbatim copies of the same guidance.
+    /// The read order for <c>get_resource_semaphore</c> and <c>get_memory_grants</c>: <c>window[]</c> answers whether there was
+    /// pressure anywhere in the window, <c>grants[]</c> whether there is pressure now.
     /// </summary>
     public const string MemoryGrantWindowReadOrder =
         "A calm grants[] beside a window[] with waiters or timeouts is a grant storm that has passed; read window[] first for 'was there pressure', grants[] for 'is there pressure now'.";
