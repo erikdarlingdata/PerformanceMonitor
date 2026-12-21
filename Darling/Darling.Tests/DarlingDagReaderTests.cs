@@ -38,6 +38,37 @@ public sealed class DarlingDagReaderTests
         new(serverId, server, at ?? Now.AddMinutes(-1), dag, member, database, member == "AG_EAST", state, "HEALTHY", suspended,
             suspended ? "SUSPEND_FROM_USER" : null, 10, 100, 20, 200, lag, commit, commit, "dag-guid");
 
+    /* #12342, shapes read from a real DAG: the forwarder reads one fully populated row of its own side, no database rows, and error number 0
+       (not NULL) while its endpoint is stopped. The section carries no error fields for 0 and no remote group for the forwarder. */
+    [Fact]
+    public void ARealForwarderView_WithErrorNumberZero_ReportsNoErrorAndNoRemoteGroup()
+    {
+        var row = Link(2, "west-sql", "DAG1", "AG_WEST", "SECONDARY", true, "DISCONNECTED", "HEALTHY") with { LastConnectErrorNumber = 0, LastConnectErrorDescription = "", LastConnectErrorTime = Now };
+
+        var section = DarlingDagReader.Build(new[] { row }, Array.Empty<DarlingDagLinkReader.LinkDatabaseStateRow>(), Now, null);
+
+        var view = Assert.Single(section.Views);
+        Assert.Equal("DAG1", view.DagName);
+        Assert.Equal("AG_WEST", view.LocalGroup);
+        Assert.Null(view.RemoteGroup);
+        Assert.Equal("DISCONNECTED", view.LinkConnectedState);
+        var member = Assert.Single(view.Members);
+        Assert.Null(member.LastConnectErrorNumber);
+        Assert.Null(member.LastConnectErrorDescription);
+        Assert.Null(member.LastConnectErrorTime);
+        Assert.Equal(0, view.DatabaseCount);
+    }
+
+    [Fact]
+    public void ARealErrorNumber_IsStillReported()
+    {
+        var row = Link(2, "west-sql", "DAG1", "AG_WEST", "SECONDARY", true, "DISCONNECTED", "NOT_HEALTHY") with { LastConnectErrorNumber = 10061, LastConnectErrorDescription = "refused" };
+
+        var member = Assert.Single(Assert.Single(DarlingDagReader.Build(new[] { row }, Array.Empty<DarlingDagLinkReader.LinkDatabaseStateRow>(), Now, null).Views).Members);
+
+        Assert.Equal(10061, member.LastConnectErrorNumber);
+    }
+
     [Fact]
     public void ADagSeenFromTheGlobalPrimaryAndFromTheForwarder_IsOneViewPerReportingServer()
     {

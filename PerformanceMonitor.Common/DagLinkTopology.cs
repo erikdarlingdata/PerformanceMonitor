@@ -116,6 +116,9 @@ public static class DagLinkTopology
                 severity = HealthSeverity.Warning;
             }
 
+            /* #12342: a link with no connection error reads error number 0 on a real DAG, not NULL. Zero is no error, so it carries no
+               number, description or time and the grid shows no error text for it. */
+            var noError = judged.LastConnectErrorNumber == 0;
             views.Add(new DagLinkView
             {
                 ServerId = first.ServerId,
@@ -127,9 +130,9 @@ public static class DagLinkTopology
                 SideUnknownGroup = remote is null ? unknownSide?.MemberAgName : null,
                 ConnectedStateDesc = judged.ConnectedStateDesc,
                 SynchronizationHealthDesc = judged.SynchronizationHealthDesc,
-                LastConnectErrorNumber = judged.LastConnectErrorNumber,
-                LastConnectErrorDescription = judged.LastConnectErrorDescription,
-                LastConnectErrorTime = judged.LastConnectErrorTime,
+                LastConnectErrorNumber = noError ? null : judged.LastConnectErrorNumber,
+                LastConnectErrorDescription = noError ? null : judged.LastConnectErrorDescription,
+                LastConnectErrorTime = noError ? null : judged.LastConnectErrorTime,
                 WorstLagSeconds = worstLag,
                 LastCommitTime = databaseItems.Select(d => d.LastCommitTime).DefaultIfEmpty(null).Max(),
                 DatabaseCount = databaseItems.Count,
@@ -275,10 +278,12 @@ public sealed class DagLinkView
     public string DagNameDisplay => string.IsNullOrWhiteSpace(DagName) ? "—" : DagName!;
     public string LocalGroupDisplay => string.IsNullOrWhiteSpace(LocalGroup) ? "—" : LocalGroup!;
 
+    /// <summary>The other member's group. Empty, not a dash, on a forwarder's view: the forwarder reads only its own side of the link (the other member's
+    /// row has no DMV row there, #12342), so the DAG name and the local group are all the row has to say and a dash would read as a lost remote.</summary>
     public string RemoteGroupDisplay =>
         !string.IsNullOrWhiteSpace(RemoteGroup) ? RemoteGroup!
         : !string.IsNullOrWhiteSpace(SideUnknownGroup) ? SideUnknownGroup + " (side unknown)"
-        : "—";
+        : "";
 
     public string ConnectedDisplay => string.IsNullOrWhiteSpace(ConnectedStateDesc) ? "—" : ConnectedStateDesc!;
     public string SynchronizationHealthDisplay => string.IsNullOrWhiteSpace(SynchronizationHealthDesc) ? "—" : SynchronizationHealthDesc!;
@@ -286,8 +291,10 @@ public sealed class DagLinkView
     public HealthSeverity SynchronizationHealthSeverity => AgTopology.SynchronizationHealthSeverity(SynchronizationHealthDesc);
     public string SeverityLabel => IsStale ? "Stale" : AgTopology.SeverityLabel(Severity);
 
-    /// <summary>The worst lag among moving databases, or a dash when none reports one.</summary>
-    public string WorstLagDisplay => WorstLagSeconds is null ? "—" : $"{N(WorstLagSeconds.Value)} s";
+    /// <summary>The worst lag among moving databases, or a dash when none reports one. A lag of 0 on a disconnected link is an idle link's staleness (#12342), so it says the link is down rather than reading as caught up.</summary>
+    public string WorstLagDisplay => WorstLagSeconds is null ? "—"
+        : WorstLagSeconds == 0 && ConnectedSeverity == HealthSeverity.Critical ? "0 s (link down)"
+        : $"{N(WorstLagSeconds.Value)} s";
 
     public string LastCommitDisplay => LastCommitTime is null ? "—" : LastCommitTime.Value.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture);
 
@@ -296,7 +303,7 @@ public sealed class DagLinkView
         : SuspendedDatabaseCount > 0 ? $"{N(DatabaseCount)} ({N(SuspendedDatabaseCount)} suspended)" : N(DatabaseCount);
 
     /// <summary>A disconnected link's last connection error, for the row's tooltip. Empty when there is none.</summary>
-    public string ErrorDisplay => LastConnectErrorNumber is null && string.IsNullOrWhiteSpace(LastConnectErrorDescription)
+    public string ErrorDisplay => (LastConnectErrorNumber is null || LastConnectErrorNumber == 0) && string.IsNullOrWhiteSpace(LastConnectErrorDescription)
         ? ""
         : $"Last connection error {LastConnectErrorNumber?.ToString(CultureInfo.InvariantCulture) ?? "?"}: {LastConnectErrorDescription}"
           + (LastConnectErrorTime is null ? "" : $" ({LastConnectErrorTime.Value:yyyy-MM-dd HH:mm:ss})");
@@ -306,7 +313,9 @@ public sealed class DagLinkView
         $"{ServerName}|{DagNameDisplay}|{LocalGroupDisplay}|{RemoteGroupDisplay}|{ConnectedDisplay}|{SynchronizationHealthDisplay}|{WorstLagDisplay}|{LastCommitDisplay}|{DatabasesDisplay}|{ErrorDisplay}";
 
     /// <summary>The row's accessible name: the DAG, its state and its groups.</summary>
-    public string AutomationName => $"{DagNameDisplay}, {SeverityLabel}, {LocalGroupDisplay} to {RemoteGroupDisplay}, {ConnectedDisplay}";
+    public string AutomationName => RemoteGroupDisplay.Length == 0
+        ? $"{DagNameDisplay}, {SeverityLabel}, {LocalGroupDisplay}, {ConnectedDisplay}"
+        : $"{DagNameDisplay}, {SeverityLabel}, {LocalGroupDisplay} to {RemoteGroupDisplay}, {ConnectedDisplay}";
 }
 
 /// <summary>One per-database detail row under a link.</summary>

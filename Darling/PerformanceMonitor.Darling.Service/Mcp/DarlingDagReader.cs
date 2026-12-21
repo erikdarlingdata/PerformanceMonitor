@@ -187,9 +187,10 @@ internal static class DarlingDagReader
             FailoverModeDesc = row.FailoverModeDesc,
             SeedingModeDesc = row.SeedingModeDesc,
             EndpointUrl = row.EndpointUrl,
-            LastConnectErrorNumber = row.LastConnectErrorNumber,
-            LastConnectErrorDescription = row.LastConnectErrorDescription,
-            LastConnectErrorTime = row.LastConnectErrorTime,
+            /* #12342: error number 0 is a link with no error (a real DAG reads 0, not NULL), so none of the three fields is reported for it. */
+            LastConnectErrorNumber = row.LastConnectErrorNumber == 0 ? null : row.LastConnectErrorNumber,
+            LastConnectErrorDescription = row.LastConnectErrorNumber == 0 ? null : row.LastConnectErrorDescription,
+            LastConnectErrorTime = row.LastConnectErrorNumber == 0 ? null : row.LastConnectErrorTime,
         };
     }
 

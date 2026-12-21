@@ -67,16 +67,30 @@ public sealed class DagLinkTabReadTests : IClassFixture<SharedDuckDbFixture>
     }
 
     [Fact]
-    public async Task ForwarderSide_ReadsItsOwnRowOnly_WithNullStatesKeptAsDashes()
+    public async Task ForwarderSide_ReadsItsOwnRowOnly_WithNullStatesKeptAsDashesAndNoRemoteGroup()
     {
         await LinkAsync(Newest, 2, "forwarder-1", "DAG1", "AGWEST", true, null, null);
 
         var view = Assert.Single(await _data.GetDagLinksAsync());
 
         Assert.Equal("AGWEST", view.LocalGroupDisplay);
-        Assert.Equal("—", view.RemoteGroupDisplay);
+        Assert.Equal("", view.RemoteGroupDisplay);
         Assert.Equal("—", view.ConnectedDisplay);
         Assert.Equal("none collected", view.DatabasesDisplay);
+    }
+
+    /* #12342: a real forwarder with its endpoint stopped reads one row, DISCONNECTED, with error number 0 (not NULL) and no database rows. */
+    [Fact]
+    public async Task ForwarderRowWithErrorNumberZero_ShowsNoErrorTextAndNoRemoteGroup()
+    {
+        await LinkAsync(Newest, 2, "forwarder-1", "DAG1", "AGWEST", true, "DISCONNECTED", "HEALTHY", 0, "");
+
+        var view = Assert.Single(await _data.GetDagLinksAsync());
+
+        Assert.Equal("", view.ErrorDisplay);
+        Assert.Equal("AGWEST", view.LocalGroupDisplay);
+        Assert.Equal("", view.RemoteGroupDisplay);
+        Assert.Equal("DISCONNECTED", view.ConnectedDisplay);
     }
 
     [Fact]

@@ -96,19 +96,59 @@ public sealed class DagLinkViewerReadTests
     }
 
     [Fact]
-    public void ForwarderSide_SeesOnlyItsOwnRow_SoTheRemoteGroupIsADashAndTheLocalRowJudgesTheLink()
+    public void ForwarderSide_SeesOnlyItsOwnRow_SoTheRemoteGroupIsEmptyAndTheLocalRowJudgesTheLink()
     {
         var links = new[] { Link(2, "AGWEST", true, "CONNECTED", "NOT_HEALTHY", server: "forwarder-1") };
 
         var view = Assert.Single(DagLinkTopology.BuildLinks(links, Array.Empty<DagLinkDatabaseRow>(), Now));
 
         Assert.Equal("AGWEST", view.LocalGroupDisplay);
-        Assert.Equal("—", view.RemoteGroupDisplay);
+        Assert.Equal("", view.RemoteGroupDisplay);
+        Assert.Equal("DAG1, Critical, AGWEST, CONNECTED", view.AutomationName);
         Assert.Equal("NOT_HEALTHY", view.SynchronizationHealthDisplay);
         Assert.Equal(HealthSeverity.Critical, view.Severity);
         Assert.Equal("none collected", view.DatabasesDisplay);
         Assert.Equal("—", view.WorstLagDisplay);
         Assert.Equal("—", view.LastCommitDisplay);
+    }
+
+    /* #12342, shapes read from a real DAG: a forwarder's one row is fully populated, its connection error number is 0 (not NULL) while the
+       endpoint is stopped, it has no database rows, and the global primary's idle broken link reads lag 0. */
+    [Fact]
+    public void ARealForwarderRow_WithErrorNumberZero_ShowsNoErrorTextAndNoRemoteGroup()
+    {
+        var links = new[] { Link(2, "AGWEST", true, "DISCONNECTED", "HEALTHY", server: "forwarder-1", errorNumber: 0) };
+
+        var view = Assert.Single(DagLinkTopology.BuildLinks(links, Array.Empty<DagLinkDatabaseRow>(), Now));
+
+        Assert.Equal("", view.ErrorDisplay);
+        Assert.Null(view.LastConnectErrorNumber);
+        Assert.DoesNotContain("error 0", view.LinkSummary, StringComparison.Ordinal);
+        Assert.Equal("AGWEST", view.LocalGroupDisplay);
+        Assert.Equal("", view.RemoteGroupDisplay);
+        Assert.Equal("DAG1, Critical, AGWEST, DISCONNECTED", view.AutomationName);
+        Assert.Equal(HealthSeverity.Critical, view.Severity);
+    }
+
+    [Fact]
+    public void ARealErrorNumber_StillShowsItsText()
+    {
+        var links = new[] { Link(2, "AGWEST", true, "DISCONNECTED", "NOT_HEALTHY", errorNumber: 10061, error: "refused") };
+
+        var view = Assert.Single(DagLinkTopology.BuildLinks(links, Array.Empty<DagLinkDatabaseRow>(), Now));
+
+        Assert.Contains("10061", view.ErrorDisplay, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void LagZeroOnAnIdleDisconnectedLink_SaysTheLinkIsDown_AndOnAConnectedOneReadsAsLag()
+    {
+        var down = new[] { Link(1, "AGEAST", true, "CONNECTED", "HEALTHY"), Link(1, "AGWEST", false, "DISCONNECTED", "NOT_HEALTHY") };
+        var up = new[] { Link(1, "AGEAST", true, "CONNECTED", "HEALTHY"), Link(1, "AGWEST", false, "CONNECTED", "HEALTHY") };
+        var dbs = new[] { Db(1, "AGWEST", "Orders", 0) };
+
+        Assert.Equal("0 s (link down)", Assert.Single(DagLinkTopology.BuildLinks(down, dbs, Now)).WorstLagDisplay);
+        Assert.Equal("0 s", Assert.Single(DagLinkTopology.BuildLinks(up, dbs, Now)).WorstLagDisplay);
     }
 
     [Fact]
