@@ -28,13 +28,13 @@ using PerformanceMonitor.Darling.Service.Mcp;
 namespace PerformanceMonitor.Darling.Service.Hosting;
 
 /// <summary>
-/// #8184: the opt-in health port for Kubernetes probes. It reads its own <c>health</c> block (file-only, a change needs a restart),
-/// runs a slim Kestrel app on its own port and serves <c>GET /livez</c> and <c>GET /readyz</c>, one word each (on a front door, <c>/readyz</c> adds a second line with the build object, #9431), with no token, no
-/// <c>allowFrom</c> and no TLS. Registered before the worker so it listens before migrations and before any ownership check can stop
-/// the start. It reads only the blocks it needs and resolves no secret, so a <c>darling.json</c> that fails <c>Validate()</c>, or
-/// names a store secret that cannot be resolved, still serves (<c>stopped</c>). A bad <c>health</c> block turns off only the port,
-/// with one Critical line, and collection keeps running (D-validate). Only a file that cannot be read or parsed at all leaves the
-/// port off with an Error line. No failure here stops the service start.
+/// #8184: the opt-in health port for Kubernetes probes. It reads its own file-only <c>health</c> block (a change needs a restart)
+/// and serves <c>GET /livez</c> and <c>GET /readyz</c> from a slim Kestrel app with no token, no <c>allowFrom</c> and no TLS.
+/// On a front door <c>/readyz</c> adds a second line with the build object (#9431). It is registered before the worker so it
+/// listens before migrations and ownership checks, and it resolves no secret, so a <c>darling.json</c> that fails
+/// <c>Validate()</c> or names an unresolvable store secret still serves (<c>stopped</c>). A bad <c>health</c> block turns off
+/// only the port, with one Critical line. A file that cannot be read or parsed leaves the port off with an Error line. No
+/// failure here stops the service start.
 /// </summary>
 internal sealed class DarlingHealthHostService : IHostedService, IAsyncDisposable
 {
@@ -230,9 +230,8 @@ internal sealed class DarlingHealthHostService : IHostedService, IAsyncDisposabl
 
     /// <summary>
     /// #8184: the only part of darling.json the health host reads: <c>health</c>, <c>frontDoor.enabled</c>, and <c>web.port</c> and
-    /// <c>mcp.port</c> for the clash check. Read with <see cref="DarlingConfig.JsonOptions"/> (the same comments, trailing commas and
-    /// case-insensitive names as <see cref="DarlingConfig.Parse"/>), and nothing else is resolved: no <c>env:</c>/<c>file:</c>
-    /// secret, no owned-secret set. So a store secret that does not resolve leaves the worker stopped and this port answering.
+    /// <c>mcp.port</c> for the clash check. It uses <see cref="DarlingConfig.JsonOptions"/> and resolves no secret, so an
+    /// unresolvable store secret leaves the worker stopped and this port answering.
     /// </summary>
     private sealed class HealthFile
     {

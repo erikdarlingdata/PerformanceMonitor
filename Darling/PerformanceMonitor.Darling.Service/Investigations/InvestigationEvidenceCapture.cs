@@ -18,42 +18,33 @@ using PerformanceMonitor.Notifications;
 namespace PerformanceMonitor.Darling.Service.Investigations;
 
 /// <summary>
-/// The evidence capture of Level 1 investigations (#6001, #5632 Phase C, D9 and D10): right after a High CPU request opens, in
-/// the worker, it freezes the sections an agent would read first from the monitoring STORE's already collected rows.
-/// <b>It opens no connection to a monitored server</b>: the only connection it holds is the store's data source, so it runs
-/// the same against a store that has no monitored-server connection string at all. Sections are rows in
-/// <c>config.investigation_evidence</c>: <c>top_statements</c> (the heaviest statements by CPU in the breach window, plans by
-/// hash and never XML), <c>active_requests</c> (requests by host, program and login, each request counted once), <c>query_store</c>
-/// (the latest Query Store health), <c>jobs</c> and <c>waits</c>.
+/// The evidence capture of Level 1 investigations (#6001, #5632 Phase C): right after a High CPU request opens, in the worker, it freezes the
+/// sections an agent would read first from the monitoring store's already collected rows. It opens no connection to a monitored server, so it runs
+/// the same against a store with no monitored-server connection string. Sections are rows in <c>config.investigation_evidence</c>:
+/// <c>top_statements</c> (heaviest statements by CPU in the breach window, plans by hash and never XML), <c>active_requests</c> (by host, program
+/// and login, each request counted once), <c>query_store</c> (latest Query Store health), <c>jobs</c> and <c>waits</c>.
 ///
-/// <para><b>States.</b> A section is <c>ready</c> when the collectors that feed it (<see cref="SectionCollectors"/>) have each COMPLETED
-/// a run on the server at or after the window end, read from the run record: a run that found nothing is still a run, so a ready
-/// section with no rows carries an empty list. The section is then FROZEN: the store never rewrites it. Until that run it is
-/// <c>pending</c> and looked at again every pass, whatever rows the window holds so far (rows landing inside the window after the
-/// first pass are in the frozen section); a collector with no run since the window end leaves it <c>pending</c> until
-/// <see cref="PendingGrace"/> after the request opened (the collectors run every one to fifteen minutes) and only then
-/// <c>not_collected</c>. A PostgreSQL target has none of these SQL Server collectors, so its sections are
-/// <c>not_collected</c> at once. The store journals <c>evidence_ready</c> once per request when no section is pending
-/// (<see cref="InvestigationRequestStore.RecordEvidenceAsync"/>); #6003 delivers it.</para>
+/// <para>States: a section is <c>ready</c> when the collectors that feed it (<see cref="SectionCollectors"/>) have each completed a run on the
+/// server at or after the window end, read from the run record. A run that found nothing is still a run, so a ready section with no rows carries an
+/// empty list. A ready section is frozen: the store never rewrites it. Until that run it is <c>pending</c> and looked at every pass, and a collector
+/// with no run since the window end leaves it <c>pending</c> until <see cref="PendingGrace"/> after the request opened, then <c>not_collected</c>.
+/// A PostgreSQL target has none of these collectors, so its sections are <c>not_collected</c> at once. The store journals <c>evidence_ready</c>
+/// once per request when no section is pending (<see cref="InvestigationRequestStore.RecordEvidenceAsync"/>), and #6003 delivers it.</para>
 ///
-/// <para><b>Slow collectors (#6001).</b> A section's grace is <see cref="GraceFor"/>: the larger of <see cref="PendingGrace"/> and
-/// <see cref="SlowCollectorGraceMultiplier"/> of its collector's configured interval, read from the schedule the worker runs the
-/// collector by. A section whose grace is above <see cref="PendingGrace"/> (<c>query_store</c> on the hourly default) does not hold
-/// <c>evidence_ready</c> back: the event is journaled once the sections on the base grace are final and the base grace has passed
-/// (or every section is final sooner), and a slow section still <c>pending</c> then is named under <c>pending</c> in its detail.
-/// It stays <c>pending</c>, looked at every pass: its collector's run flips it to <c>ready</c> in place with its rows, or its own
-/// grace flips it to <c>not_collected</c>. The request leaves the candidate set only when every section is final.</para>
+/// <para>Slow collectors (#6001): a section's grace is <see cref="GraceFor"/>, the larger of <see cref="PendingGrace"/> and
+/// <see cref="SlowCollectorGraceMultiplier"/> of its collector's configured interval. A section whose grace is above <see cref="PendingGrace"/>
+/// (<c>query_store</c> on the hourly default) does not hold <c>evidence_ready</c> back: the event is journaled once the base-grace sections are
+/// final and the base grace has passed, and a slow section still <c>pending</c> is named under <c>pending</c> in its detail. It stays pending until
+/// its collector's run flips it to <c>ready</c> or its own grace flips it to <c>not_collected</c>. The request leaves the candidate set only when
+/// every section is final.</para>
 ///
-/// <para><b>Size.</b> Each section's content is held to <see cref="MaxSectionBytes"/>, the report evidence's own cap (aliased,
-/// not copied): rows are dropped from the tail until it fits, and the content says how many.</para>
+/// <para>Size: each section's content is held to <see cref="MaxSectionBytes"/>, the report evidence's own cap (aliased, not copied). Rows are
+/// dropped from the tail until it fits, and the content says how many.</para>
 ///
-/// <para><b>Families (#6002).</b> The sections a request gets follow EVERY metric linked to it, not only the one it opened on
-/// (<see cref="SectionsByKey"/>): High CPU brings the five above, <c>Deadlocks Detected</c> brings <c>deadlocks</c>,
-/// <c>Blocking Detected</c> and <c>Blocking Wait Time</c> bring <c>blocking_chains</c> and <c>head_blocker</c>, and the
-/// <c>query_performance</c> family brings <c>regression_targets</c>. A metric's sections read the window around that metric's
-/// first linked alert, and their grace counts from that alert when it came after the open, so a metric that joins after the
-/// other sections froze gets its sections on the next pass under the same readiness rules. The family reads live in
-/// <c>InvestigationEvidenceCapture.Families.cs</c>.</para>
+/// <para>Families (#6002): the sections a request gets follow every metric linked to it (<see cref="SectionsByKey"/>). <c>Deadlocks Detected</c>
+/// brings <c>deadlocks</c>, <c>Blocking Detected</c> and <c>Blocking Wait Time</c> bring <c>blocking_chains</c> and <c>head_blocker</c>, and the
+/// <c>query_performance</c> family brings <c>regression_targets</c>. A metric's sections read the window around its first linked alert, and their
+/// grace counts from that alert when it came after the open. The family reads live in <c>InvestigationEvidenceCapture.Families.cs</c>.</para>
 /// </summary>
 public sealed partial class InvestigationEvidenceCapture
 {
@@ -101,14 +92,11 @@ public sealed partial class InvestigationEvidenceCapture
     public const int QueryStoreDatabasesPerCapture = 10;
 
     /// <summary>
-    /// The most requests one pass looks at, oldest first, in pages of <see cref="BatchRequests"/>. Each request costs one
-    /// evidence read, one collection-log read and up to five short section reads on the store (each held to a
-    /// <see cref="CommandTimeoutSeconds"/> deadline), so 100 requests keep a pass to a few hundred short reads even in an alert
-    /// storm across the fleet. A request left over waits for the next pass, and the leftovers are the NEWEST (farthest from
-    /// <see cref="PendingGrace"/>), so the cap never costs a request its grace.
-    /// A request waiting only on a slow collector stays a candidate for that collector's grace (two hours on the hourly default,
-    /// and never past <see cref="CaptureHorizon"/>), so the cost of a pass is still this cap, and the requests that can hold a
-    /// place in it are bounded by the route open limits over those two hours.
+    /// The most requests one pass looks at, oldest first, in pages of <see cref="BatchRequests"/>. Each costs one evidence read, one collection-log
+    /// read and up to five short section reads (each under <see cref="CommandTimeoutSeconds"/>), which bounds a pass in an alert storm. A request
+    /// left over waits for the next pass, and the leftovers are the newest (farthest from <see cref="PendingGrace"/>), so the cap never costs a
+    /// request its grace. A request waiting only on a slow collector stays a candidate for that grace (two hours on the hourly default, never past
+    /// <see cref="CaptureHorizon"/>), so the requests that can hold a place are bounded by the route open limits over those two hours.
     /// </summary>
     public const int CandidatesPerTick = 100;
 
@@ -163,11 +151,10 @@ public sealed partial class InvestigationEvidenceCapture
         return map;
     }
 
-    /// <summary>The collectors (<c>collect.collection_log.collector_name</c>) that feed each section. A section is ready when EVERY
-    /// collector it names has completed a run at or after the window end, whether or not that run found anything. A section that
-    /// reads two collectors' tables (<c>tempdb</c>: the timeline from <c>tempdb_stats</c>, <c>active_queries</c> from
-    /// <c>query_snapshots</c>) must not freeze on the first one alone (#10519): once its grace is over it freezes with the
-    /// collectors that did run, so a disabled one never holds it pending for good.</summary>
+    /// <summary>The collectors (<c>collect.collection_log.collector_name</c>) that feed each section. A section is ready when every collector it
+    /// names has completed a run at or after the window end, whether or not that run found anything. A section reading two collectors' tables
+    /// (<c>tempdb</c>) must not freeze on the first alone (#10519): once its grace is over it freezes with the collectors that did run, so a
+    /// disabled one never holds it pending for good.</summary>
     public static readonly IReadOnlyDictionary<string, IReadOnlyList<string>> SectionCollectors = new Dictionary<string, IReadOnlyList<string>>(StringComparer.Ordinal)
     {
         ["top_statements"] = new[] { "query_stats" },
@@ -246,13 +233,11 @@ SELECT t.database_name, t.query_hash::text AS query_hash, t.query_plan_hash, t.t
 FROM top_queries AS t
 ORDER BY t.total_cpu_us DESC NULLS LAST, t.database_name, t.query_hash";
 
-    /// <summary>How far two snapshots' derived request start times (snapshot time minus the request's elapsed time) may differ
-    /// before they are two requests. <c>collect.query_snapshots</c> does not carry the request's own start time (only the
-    /// transaction start, which is not the request's), so the start is derived. A snapshot's <c>collection_time</c> is stamped
-    /// from the service clock BEFORE the store read, the connection open and the DMV query, so the derived start of one request
-    /// is off by that collector latency, and it differs from run to run. 30 seconds covers a slow monitored server and stays
-    /// under the one-minute snapshot interval, so a new batch on the same session still reads as a new request. The exact
-    /// identity needs the request start time collected.</summary>
+    /// <summary>How far two snapshots' derived request start times (snapshot time minus the request's elapsed time) may differ before they are
+    /// two requests. <c>collect.query_snapshots</c> carries no request start time (only the transaction start), so it is derived, and a snapshot's
+    /// <c>collection_time</c> is stamped before the store read, connection open and DMV query, so the derived start is off by that latency and
+    /// varies. 30 seconds covers a slow monitored server and stays under the one-minute snapshot interval, so a new batch on the same session
+    /// still reads as a new request.</summary>
     public static readonly TimeSpan RequestStartTolerance = TimeSpan.FromSeconds(30);
 
     /* #6001 review: <cpu_time_ms> on an active-request row is that request's RUNNING total, so a request seen in ten snapshots
@@ -315,8 +300,8 @@ LIMIT 10";
     /// <param name="requests">The request store, over the same store (it should share <paramref name="utcNow"/>).</param>
     /// <param name="logger">Where a failure is logged.</param>
     /// <param name="utcNow">The one clock the grace is judged by (a test supplies its own).</param>
-    /// <param name="collectorIntervalMinutes">A collector's configured interval in minutes on one server, as (collector name, server id):
-    /// the worker passes the schedule it runs the collector by, overrides included. Without it the code defaults are used.</param>
+    /// <param name="collectorIntervalMinutes">A collector's configured interval in minutes on one server, as (collector name, server id), overrides included.
+    /// Without it the code defaults are used.</param>
     /// <param name="sectionDeadline">How long one section's reads may take (default <see cref="RequestDeadline"/>; a test supplies a short one).</param>
     public InvestigationEvidenceCapture(
         NpgsqlDataSource store, InvestigationRequestStore requests, ILogger logger, Func<DateTime>? utcNow = null,
@@ -538,9 +523,8 @@ LIMIT 10";
     }.ToJsonString();
 
     /// <summary>
-    /// #4348 (#6002 review): each row through <see cref="DerivedStoreScrub.Json"/> BEFORE it is fitted, so the bytes the cap
-    /// measures are the bytes stored (the store runs the same scrub at the write, and finds these rows clean). A row the filter
-    /// cannot read is kept as <c>{"withheld": true}</c>, so the rows stay aligned with any report XML beside them.
+    /// #4348: each row through <see cref="DerivedStoreScrub.Json"/> before it is fitted, so the bytes the cap measures are the bytes stored (the store
+    /// runs the same scrub at the write). A row the filter cannot read is kept as <c>{"withheld": true}</c>, so rows stay aligned with any report XML.
     /// </summary>
     internal static List<JsonObject> ScrubRows(List<JsonObject> rows, CancellationToken cancellationToken = default) =>
         rows.ConvertAll(row =>
@@ -556,10 +540,9 @@ LIMIT 10";
         });
 
     /// <summary>
-    /// The sections <paramref name="request"/> gets (#6002), each with the alert time its window is built around: the sections of
-    /// every linked metric in <see cref="SectionsByKey"/> (at that metric's first linked alert; the opening metric at the
-    /// request's first alert) and of its family (at the first alert). A section two keys bring (the two blocking metrics) is
-    /// listed once, at the earlier alert. High CPU's sections come first, in their written order.
+    /// The sections <paramref name="request"/> gets (#6002), each with the alert time its window is built around: the sections of every linked
+    /// metric in <see cref="SectionsByKey"/> (at that metric's first linked alert, the opening metric at the request's first alert) and of its family
+    /// (at the first alert). A section two keys bring is listed once, at the earlier alert. High CPU's sections come first, in written order.
     /// </summary>
     internal static IReadOnlyList<(string Section, DateTime Anchor)> SectionsOf(InvestigationEvidenceCandidate request)
     {
@@ -654,9 +637,8 @@ GROUP BY database_name";
     /// <summary>
     /// The latest Query Store health per database, through the Query Store tools' own statement (aliased), the
     /// <see cref="QueryStoreDatabasesPerCapture"/> databases that burned the most CPU in the window first (name breaks a tie).
-    /// <c>databases_dropped</c> is the count of the databases read minus the ones kept, never inferred from a full page. The
-    /// health collector is hourly, so a snapshot older than the window's start by more than two hours is not this breach's
-    /// state and the section is empty.
+    /// <c>databases_dropped</c> is the count read minus the ones kept, never inferred from a full page. The health collector is hourly, so a
+    /// snapshot older than the window start by more than two hours is not this breach's state and the section is empty.
     /// </summary>
     private async Task<SectionRead> ReadQueryStoreAsync(int serverId, DateTime from, DateTime to, CancellationToken cancellationToken)
     {
@@ -765,12 +747,11 @@ GROUP BY database_name";
     }
 
     /// <summary>
-    /// The section's content as JSON held to <see cref="MaxSectionBytes"/>: <c>window_start</c>, <c>window_end</c>, the rows and,
-    /// when rows had to go, <c>rows_dropped</c>. Rows come off the tail (the lowest-ranked) until it fits. A section with no rows
-    /// is a true "nothing found": an empty list. <paramref name="databasesDropped"/> (the <c>query_store</c> section's count of
-    /// databases the cap left out) is written as <c>databases_dropped</c>, 0 included, when the section has one.
-    /// <paramref name="collectorsNotRun"/> (a section frozen past its grace with one of its collectors never run) is written as
-    /// <c>collectors_not_run</c> when it is not empty (#10519).
+    /// The section's content as JSON held to <see cref="MaxSectionBytes"/>: <c>window_start</c>, <c>window_end</c>, the rows and, when rows had to
+    /// go, <c>rows_dropped</c>. Rows come off the tail (the lowest-ranked) until it fits. No rows is a true "nothing found": an empty list.
+    /// <paramref name="databasesDropped"/> (the <c>query_store</c> section's count of databases the cap left out) is written as
+    /// <c>databases_dropped</c>, 0 included. <paramref name="collectorsNotRun"/> (a section frozen past its grace with a collector never run) is
+    /// written as <c>collectors_not_run</c> when not empty (#10519).
     /// </summary>
     internal static string Fit(DateTime from, DateTime to, List<JsonObject> rows, int? databasesDropped = null, IReadOnlyList<string>? collectorsNotRun = null)
     {

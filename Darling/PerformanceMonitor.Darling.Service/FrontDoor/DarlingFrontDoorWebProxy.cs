@@ -30,35 +30,28 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service.FrontDoor;
 
 /// <summary>
-/// The front door's web routes (#6840): they replace the dashboard's own endpoint map when the service runs as a front door, so one
-/// web address serves the pages and sends each <c>/api/*</c> call to the store it belongs to. The sign-in, the OIDC leg, the role gate,
-/// the Host guard and the session cookie are the web host's own and run before any route here: a request reaches this class only
-/// after it has passed them, and a read-only role never gets a change through.
+/// The front door's web routes (#6840). They replace the dashboard's endpoint map when the service runs as a front door, and run
+/// after the web host's sign-in, OIDC, role gate, Host guard and session cookie, so a read-only role never gets a change through.
 ///
-/// <para><b>Routes.</b> <c>/api/ping</c>, <c>/api/session</c>, <c>/api/me</c>, <c>GET /api/front-door</c> and <c>GET /api/front-door/locate</c> are
-/// answered here, and every <c>/api/mcp-tokens</c> path is answered with a 404 (#8737). Every other <c>/api/*</c> call is forwarded to one store. <c>/auth/*</c> and the static pages are never forwarded.</para>
+/// <para><b>Routes.</b> <c>/api/ping</c>, <c>/api/session</c>, <c>/api/me</c>, <c>GET /api/front-door</c> and
+/// <c>GET /api/front-door/locate</c> are answered here, and every <c>/api/mcp-tokens</c> path is a 404 (#8737). Every other
+/// <c>/api/*</c> call is forwarded to one store. <c>/auth/*</c> and static pages are never forwarded.</para>
 ///
 /// <para><b>Which store.</b> The <c>X-Darling-Store</c> header (a configured name, else 400), then <c>?server=</c> through the
-/// directory, then the only configured store. A name found in more than one store is refused with 409 and nothing is sent. A change
-/// (anything but GET) needs the header or a server name that matches exactly, and never falls back to the only store. A call with no
-/// store gets 400 <c>store_required</c> and the list.</para>
+/// directory, then the only configured store. A name in more than one store is refused with 409. A change (anything but GET)
+/// needs the header or an exact server name and never falls back to the only store. No store gives 400 <c>store_required</c>.</para>
 ///
-/// <para><b>What crosses.</b> Out: <c>Accept</c>, <c>Accept-Language</c>, <c>Content-Type</c>, the body, and the store's own session
-/// cookie from <see cref="DarlingFrontDoorWebSession"/>. Nothing else is copied, so the browser's cookie, <c>Authorization</c>,
-/// <c>Origin</c>, <c>Referer</c>, <c>X-Forwarded-*</c> and <c>X-Darling-Store</c> never reach a store, and <c>Host</c> is the store's
-/// own. Back: the status, <c>Content-Type</c>, <c>Retry-After</c>, <c>Server-Timing</c> (the store's, plus an <c>fd</c> metric for the
-/// hop, only when the store wrote one) and the body, streamed. A store's <c>Set-Cookie</c> and its security
-/// headers are dropped: a browser never holds a store's session, and the front door's own headers are the ones on every answer. An
-/// answer whose type is not JSON is sent as a download (<see cref="CopyContentType"/>), so it never opens as a page on the front
-/// door's address.</para>
+/// <para><b>What crosses.</b> Out: <c>Accept</c>, <c>Accept-Language</c>, <c>Content-Type</c>, the body and the store's own
+/// session cookie from <see cref="DarlingFrontDoorWebSession"/>. Back: the status, <c>Content-Type</c>, <c>Retry-After</c>,
+/// <c>Server-Timing</c> (plus an <c>fd</c> metric for the hop when the store wrote one) and the streamed body. A store's
+/// <c>Set-Cookie</c> and security headers are dropped. A non-JSON answer is sent as a download (<see cref="CopyContentType"/>)
+/// so it never opens as a page on the front door's address.</para>
 ///
-/// <para><b>A viewer's role at the store.</b> The store's session is the shared token's, which can edit. For a person whose seat cannot
-/// edit, every forwarded request carries <see cref="DarlingWebSeat.FrontDoorRoleHeader"/>, and the store answers it as a reads-only
-/// caller (<see cref="DarlingWebSeat.ApplyFrontDoorRole"/>): its own handlers refuse what they refuse a viewer and report a viewer's
-/// flags. A successful (2xx) answer without <see cref="DarlingWebSeat.FrontDoorRoleAppliedHeader"/> is refused with 502, because a
-/// store on a build without this support would have answered as the shared-token seat. An answer that is not successful carries the
-/// store's own refusal and no data, and a store sends some of those before its sign-in gate runs (its Host check, a rate limit, a
-/// throttle), so it passes on as it is.</para>
+/// <para><b>A viewer's role at the store.</b> The store's session is the shared token's, which can edit. For a person whose seat
+/// cannot edit, every forwarded request carries <see cref="DarlingWebSeat.FrontDoorRoleHeader"/> and the store answers as a
+/// reads-only caller (<see cref="DarlingWebSeat.ApplyFrontDoorRole"/>). A 2xx without
+/// <see cref="DarlingWebSeat.FrontDoorRoleAppliedHeader"/> is refused with 502, because a build without this support would have
+/// answered as the shared-token seat. A non-success answer passes on as is: a store sends some before its sign-in gate runs.</para>
 /// </summary>
 internal sealed class DarlingFrontDoorWebProxy
 {
@@ -580,11 +573,9 @@ internal sealed class DarlingFrontDoorWebProxy
     }
 
     /// <summary>
-    /// Copies a store's <c>Content-Type</c> (#6840). JSON passes as it is: it is what every dashboard read answers, and the front door's
-    /// own <c>X-Content-Type-Options: nosniff</c> keeps a browser from reading it as anything else. Any other type, or none, is sent as
-    /// a download (<c>Content-Disposition: attachment</c>, plus <c>nosniff</c> on the answer itself): a page's own fetch reads the body
-    /// the same either way, but an answer that was changed on a plain http link to a store, to <c>text/html</c> or a script, never runs
-    /// on the front door's address, which holds a session for every store.
+    /// Copies a store's <c>Content-Type</c> (#6840). JSON passes as is, with <c>X-Content-Type-Options: nosniff</c>. Any other type,
+    /// or none, is sent as a download (<c>Content-Disposition: attachment</c> plus <c>nosniff</c>), so an answer altered on a plain
+    /// http link to <c>text/html</c> or a script never runs on the front door's address, which holds a session for every store.
     /// </summary>
     internal static void CopyContentType(MediaTypeHeaderValue? contentType, HttpResponse response)
     {

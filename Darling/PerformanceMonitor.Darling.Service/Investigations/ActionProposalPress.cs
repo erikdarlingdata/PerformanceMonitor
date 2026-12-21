@@ -27,15 +27,14 @@ namespace PerformanceMonitor.Darling.Service.Investigations;
 public sealed record ProposalPressResult(string Status, string? Code, string Message, JsonObject? Facts = null, IReadOnlyList<string>? Changed = null);
 
 /// <summary>
-/// The two presses of a proposal (#7109), the API the web proposal page and the Viewer call (slice 5). No MCP tool reaches it, and no agent
-/// token maps to a person, so the agent never decides a proposal.
-/// <para>The first press runs the tool's prepare step and a dry run again against the stored server. Facts that differ from the binding end
-/// the proposal <c>superseded</c>, and the answer says what changed. Otherwise it records the first press and returns the facts. The confirming
-/// press, by the same approver, prepares and dry runs again and compares with the binding and the first press's facts. Then
+/// The two presses of a proposal (#7109), the API the web proposal page and the Viewer call. No MCP tool reaches it and no agent token maps to
+/// a person, so the agent never decides a proposal.
+/// <para>The first press runs the tool's prepare step and a dry run against the stored server. Facts that differ from the binding end the
+/// proposal <c>superseded</c>. Otherwise it records the first press and returns the facts. The confirming press, by the same approver, prepares
+/// and dry runs again and compares with the binding and the first press's facts, then runs
 /// <see cref="InvestigationRequestStore.ApproveProposalForRunAsync"/> (transaction 1) and
 /// <see cref="InvestigationRequestStore.RunApprovedActionAsync"/> (transaction 2, the tool's write step).</para>
-/// <para>Every Level 3 tool runs here (slice 4c): force and unforce, evict, recompile, create and drop plan guide, and the SQL Server, Azure and
-/// PostgreSQL kill. The binding each press compares is built by the same helper that built the proposal's binding
+/// <para>Every Level 3 tool runs here. The binding each press compares is built by the helper that built the proposal's binding
 /// (<c>DarlingMcpPlanForceTools.Binding.cs</c>), so the two sides cannot drift.</para>
 /// </summary>
 public sealed class ActionProposalPress
@@ -352,9 +351,9 @@ public sealed class ActionProposalPress
     }
 
     /// <summary>
-    /// The SQL Server and Azure kill: the stored session id, the agent's login time and the Azure database, the prepare step's dry batch, and
-    /// the binding in the shape the proposal stored it. The write sends the confirming press's <c>last_request_end_time</c>, so a batch the
-    /// session runs between that press and the kill makes the batch refuse.
+    /// The SQL Server and Azure kill: the stored session id, the agent's login time and the Azure database, the prepare step's dry batch, and the
+    /// binding in the shape the proposal stored. The write sends the confirming press's <c>last_request_end_time</c>, so a batch the session runs
+    /// between that press and the kill makes the kill refuse.
     /// </summary>
     private async Task<Prepared> PrepareSqlKillAsync(ActionProposalRow proposal, ServerActionPermit permit, JsonObject target, CancellationToken ct)
     {

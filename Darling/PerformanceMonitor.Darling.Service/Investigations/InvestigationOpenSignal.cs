@@ -14,14 +14,12 @@ using System.Threading.Tasks;
 namespace PerformanceMonitor.Darling.Service.Investigations;
 
 /// <summary>
-/// The in-process wake-up of the investigation long-poll (#5822). <c>wait_for_investigation_requests</c> registers a
-/// <see cref="Waiter"/> for the routes it waits on; the dispatcher calls <see cref="Opened"/> when a request opens or a join is
-/// an event (#6003: a new metric or a higher severity; never a quiet join or a limit), and every waiter on that route wakes. The
-/// event pass calls <see cref="WakeAll"/> for the events the sweep and the evidence capture journal. A waiter carries no payload: the woken call reads the store,
-/// which is the queue (decision 3: nothing is held in memory for an agent that is not waiting).
+/// The in-process wake-up of the investigation long-poll (#5822). <c>wait_for_investigation_requests</c> registers a <see cref="Waiter"/> for
+/// the routes it waits on. The dispatcher calls <see cref="Opened"/> when a request opens or a join is an event (#6003: a new metric or a higher
+/// severity), and every waiter on that route wakes. The event pass calls <see cref="WakeAll"/> for the events the sweep and the evidence capture
+/// journal. A waiter carries no payload: the woken call reads the store, which is the queue.
 ///
-/// <para>One waiter per waiting call: it leaves the registry when the call is answered, times out or is cancelled
-/// (<see cref="Waiter.Dispose"/>). With nobody waiting, <see cref="Opened"/> costs a lock and an empty loop.</para>
+/// <para>One waiter per waiting call: it leaves the registry when the call is answered, times out or is cancelled (<see cref="Waiter.Dispose"/>).</para>
 /// </summary>
 public sealed class InvestigationOpenSignal
 {

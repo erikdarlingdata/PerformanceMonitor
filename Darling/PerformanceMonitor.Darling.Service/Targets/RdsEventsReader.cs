@@ -37,16 +37,11 @@ public sealed record RdsInstanceEvent(
     string Message);
 
 /// <summary>
-/// Reads the control-plane events of one instance or cluster with <c>DescribeEvents</c> (#12056): failover, restart, parameter
-/// changes, maintenance and low storage, the changes a database connection cannot see.
-///
-/// <para><b>A refused call is reported, not thrown as a failure.</b> The collector's role may not hold
-/// <c>rds:DescribeEvents</c> yet. AWS then answers 403 or an access-denied code, and this reader raises
-/// <see cref="RdsControlPlaneUnavailableException"/> with its authorization flag set and the exact action named,
-/// which the worker records as a precondition. Every other fault keeps its own message.</para>
-///
-/// <para>The client comes from the same factory and credential chain the log and Performance Insights readers use
-/// (<see cref="AwsRoleClients.Rds"/>), so a server with its own role reads under it.</para>
+/// Reads the control-plane events of one instance or cluster with <c>DescribeEvents</c> (#12056): failover, restart,
+/// parameter changes, maintenance and low storage, the changes a database connection cannot see.
+/// A refused call raises <see cref="RdsControlPlaneUnavailableException"/> with its authorization flag set and the
+/// action named (<c>rds:DescribeEvents</c> may not be granted), which the worker records as a precondition.
+/// The client comes from <see cref="AwsRoleClients.Rds"/>, like the log and Performance Insights readers.
 /// </summary>
 public static class RdsEventsReader
 {
@@ -63,11 +58,10 @@ public static class RdsEventsReader
     public static readonly TimeSpan RetentionMargin = TimeSpan.FromHours(1);
 
     /// <summary>
-    /// How far before the newest stored event a later read starts again (#12056, #12119). AWS can publish an event after a later one, and two
-    /// events can share a millisecond, so the window is re-read and the ingestor skips what it already stored. A day, the same span a first read
-    /// asks for: an event published more than an hour after a newer stored one was never read at one hour. The start can not come from the time
-    /// of the last read instead, because every stored event is at or before that read, so it would start later than the newest event does.
-    /// The wider window costs no more AWS calls while a source has under a page of events in a day, and one indexed read of a day of stored events.
+    /// How far before the newest stored event a later read starts again (#12056, #12119). AWS can publish an event after
+    /// a later one, and two can share a millisecond, so the window is re-read and the ingestor skips what it stored.
+    /// A day, like a first read: an hour missed events published later. The start cannot come from the last read time,
+    /// since every stored event is at or before it.
     /// </summary>
     public static readonly TimeSpan Overlap = MaxLookback;
 
@@ -102,8 +96,8 @@ public static class RdsEventsReader
     /// <param name="sinceUtc">The newest event time already stored, or null for the first read.</param>
     /// <param name="nowUtc">The window's end.</param>
     /// <param name="memberInstanceIds">
-    /// The instances of an Aurora cluster (#12056). A cluster read asks only for cluster events, so a restart, an instance low storage or a
-    /// patch, which AWS reports against the instance, is asked for each member by its own id.
+    /// The instances of an Aurora cluster (#12056). A cluster read asks only for cluster events, while AWS reports a
+    /// restart, low storage or patch against the instance, so each member is asked by its own id.
     /// </param>
     /// <returns>Every event from <see cref="StartFor"/> to <paramref name="nowUtc"/>, oldest first. The caller skips what is already stored.</returns>
     public static async Task<IReadOnlyList<RdsInstanceEvent>> ReadAsync(
@@ -188,9 +182,9 @@ public static class RdsEventsReader
     }
 
     /// <summary>
-    /// The kind of an event, from RDS's own category names, with the message deciding the one case a category cannot:
-    /// <c>availability</c> covers a restart, a shutdown and a start. An event with no category at all (#12090) is read from its
-    /// message: parameter wording first, then failover, then restart. Pure, so it is assertable without a client.
+    /// The kind of an event, from RDS's category names. The message decides the case a category cannot:
+    /// <c>availability</c> covers a restart, a shutdown and a start. An event with no category (#12090) is read from
+    /// its message: parameter wording first, then failover, then restart.
     /// </summary>
     internal static RdsEventKind Classify(IEnumerable<string> categories, string? message)
     {

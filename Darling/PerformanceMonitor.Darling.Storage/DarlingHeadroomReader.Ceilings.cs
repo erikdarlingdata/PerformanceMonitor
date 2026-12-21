@@ -60,17 +60,16 @@ ORDER BY hour_utc";
 
     /// <summary>
     /// A raw row's CPU in milliseconds inside the window and inside its hour (#10892, #10899), by the rule the tenants and consumers share
-    /// (<see cref="PerfCastRawCpu.SumMs"/>): with a window start ($2) inside its hour, a row in that hour counts only the part of its
-    /// interval at or after $2, a row in a last hour that as_of cuts short counts only the part inside that hour, and a row in a whole
-    /// hour counts whole.
+    /// (<see cref="PerfCastRawCpu.SumMs"/>): a row in an edge hour counts only the part of its interval inside the window and that hour, a
+    /// row in a whole hour counts whole.
     /// </summary>
     private static string CeilingsRawCpuMs => PerfCastRawCpu.SumMs("s.");
 
     /// <summary>
-    /// One kind's CPU per UTC hour (worker time in microseconds summed and turned to milliseconds) at the hours in $4 inside [$2, $3], from
-    /// <paramref name="per"/>'s (hour_utc, consumer_key, cpu_ms) rows. Consumers are grouped by their whole key. The $5 consumers with the most
-    /// CPU over those hours are listed per hour with the key and its first <see cref="CeilingsLabelLength"/> characters as the label, and
-    /// every other consumer's CPU is one rest row per hour (rest true, key and label null).
+    /// One kind's CPU per UTC hour (microseconds summed to milliseconds) at the hours in $4 inside [$2, $3], from <paramref name="per"/>'s
+    /// (hour_utc, consumer_key, cpu_ms) rows. The $5 consumers with the most CPU are listed per hour with the key and its first
+    /// <see cref="CeilingsLabelLength"/> characters as the label. Every other consumer's CPU is one rest row per hour (rest true, key and
+    /// label null).
     /// </summary>
     private static string CeilingsListingSql(string per) => $@"
 WITH hours AS (
@@ -100,17 +99,13 @@ GROUP BY p.hour_utc
 ORDER BY 1, 3, 2";
 
     /// <summary>
-    /// The raw rows of one kind at the hours in $4 (collection_time's hour), each hour its own range on collection_time inside [$2, $3], so
-    /// the read stays on the crossing hours' rows. A row collected at as_of ($3) is in and one after it is out (#10677): rows are instants,
-    /// read to as_of inclusive. With a window start inside its hour, a row at $2 with a positive interval holds no CPU inside the window,
-    /// so it is left out, not read as a measured zero (<see cref="PerfCastRawCpu.Counts"/>), and a row at $2 with a NULL or negative
-    /// interval stays in. With an on-the-hour start, a row at $2 is in a whole hour and counts whole, as the rollup's bucket counts it,
-    /// since a bucket holds no per-row interval, unless as_of falls in that same hour: the hour is then cut short, a last hour that starts
-    /// at $2, so a row at $2 with a positive interval is left out and one with a NULL or negative interval stays in. The raw filters are the hourly
-    /// rollups' own (#10686): a NULL delta or a zero sample interval is left out and a negative delta counts, as the io hourlies sum it, so
-    /// an hour reads the same CPU from raw and from the rollup. A zero is a measured zero. In an edge hour, a row whose sample interval
-    /// starts before a window start inside that hour, or before the start of a last hour that as_of cuts short, counts only its part
-    /// inside the window and that hour, and a whole hour counts each row whole (<see cref="CeilingsRawCpuMs"/>).
+    /// The raw rows of one kind at the hours in $4, each hour its own range on collection_time inside [$2, $3]. A row collected at as_of
+    /// ($3) is in and one after it is out (#10677). A row at $2 with a positive interval holds no CPU inside the window, so it is left out
+    /// (<see cref="PerfCastRawCpu.Counts"/>), and one with a NULL or negative interval stays in. With an on-the-hour start a row at $2 is in
+    /// a whole hour and counts whole, as the rollup's bucket counts it, unless as_of falls in that same hour. The raw filters are the hourly
+    /// rollups' own (#10686): a NULL delta or zero sample interval is left out and a negative delta counts, so an hour reads the same CPU
+    /// from raw and from the rollup. In an edge hour a row counts only its part inside the window and that hour
+    /// (<see cref="CeilingsRawCpuMs"/>).
     /// </summary>
     private static string CeilingsRawPerHour(string relation, string key, string filter) => $@"
     SELECT
@@ -131,10 +126,8 @@ ORDER BY 1, 3, 2";
     GROUP BY h.hour_utc, {key}";
 
     /// <summary>
-    /// The raw rows of one kind in one time range (<paramref name="time"/>), at the hours in $4: one range scan, its rows keyed by
-    /// collection_time's hour. The edges of a stitched read, never one raw scan per edge hour. A row whose sample interval starts before
-    /// the window start $2, or before the start of a last hour that as_of cuts short, counts only its part inside the window and that hour
-    /// (<see cref="CeilingsRawCpuMs"/>).
+    /// The raw rows of one kind in one time range (<paramref name="time"/>), at the hours in $4: one range scan keyed by collection_time's
+    /// hour, for the edges of a stitched read. A row counts only its part inside the window and its hour (<see cref="CeilingsRawCpuMs"/>).
     /// </summary>
     private static string CeilingsRawRange(string relation, string key, string filter, string time) => $@"
     SELECT
@@ -153,12 +146,10 @@ ORDER BY 1, 3, 2";
 
     /// <summary>
     /// A stitched read of one kind (#10686): the hours in $4 inside the rollup's whole hours [$6, $7) from the stitched hourly
-    /// (<see cref="CeilingsRollupPlaceholder"/>, alias f) by bucket, and the raw rows at the edges as two ranges, [$2, $6) below and
-    /// [$7, $3] above, a row collected at as_of in (#10677). Raw retention keeps 4 days, so the rollup is what answers a crossing hour older than that. Each hour is read from
-    /// one arm only. The raw arms count each row by <see cref="PerfCastRawCpu"/> (<see cref="CeilingsRawCpuMs"/>, #10899): in an edge hour
-    /// (the start's hour when $2 is past its hour floor, as_of's hour when $3 is past its) only the part of its interval inside the window
-    /// and inside that hour, and in a whole hour the whole row. The rollup sums its bucket's rows with no interval each, so it counts every
-    /// row whole, and its hours [$6, $7) are whole hours only, where the raw arms count each row whole too.
+    /// (<see cref="CeilingsRollupPlaceholder"/>, alias f), and the raw rows at the edges as two ranges, [$2, $6) and [$7, $3], with a row
+    /// collected at as_of in (#10677). Raw retention keeps 4 days, so the rollup answers a crossing hour older than that. Each hour is read
+    /// from one arm only. The raw arms count by <see cref="PerfCastRawCpu"/> (<see cref="CeilingsRawCpuMs"/>, #10899). The rollup counts
+    /// every row whole, and its hours are whole hours only.
     /// </summary>
     private static string CeilingsStitched(string relation, string rawKey, string rawFilter, string rollupKey, string rollupFilter) => $@"
 {CeilingsRawRange(relation, rawKey, rawFilter, "s.collection_time >= $2 AND s.collection_time < $6")}
@@ -202,11 +193,9 @@ ORDER BY 1, 3, 2";
 
     /// <summary>
     /// Reads one server's hourly CPU split and its query and procedure CPU per UTC hour inside [<paramref name="start"/>,
-    /// <paramref name="end"/>), at <paramref name="hoursUtc"/> only (the lookback hours at the crossing hours of the week, on the clock the
-    /// projection keyed them on). Query and procedure CPU is read only at the hours the split returned, the hours that hold a SQL Server
-    /// CPU sample: those are the hours the ceilings engine matches, so the top consumers are ranked over matched hours only, and a CPU
-    /// collection gap cannot fill the list with consumers the engine then drops. Rows are bounded: at most the hours given times
-    /// <paramref name="consumersPerKind"/> plus one per kind.
+    /// <paramref name="end"/>), at <paramref name="hoursUtc"/> only. Query and procedure CPU is read only at the hours the split returned,
+    /// the hours the ceilings engine matches, so a CPU collection gap cannot fill the list with consumers the engine then drops. Rows are
+    /// bounded: at most the hours given times <paramref name="consumersPerKind"/> plus one per kind.
     /// </summary>
     public static Task<HeadroomCeilingsRead> ReadCeilingsAsync(
         NpgsqlDataSource postgres, int serverId, DateTime start, DateTime end, IReadOnlyList<DateTime> hoursUtc, int consumersPerKind,
@@ -217,9 +206,8 @@ ORDER BY 1, 3, 2";
 
     /// <summary><see cref="ReadCeilingsAsync(NpgsqlDataSource, int, DateTime, DateTime, IReadOnlyList{DateTime}, int, int, CancellationToken)"/>
     /// with the query and procedure reads routed on the coverage <paramref name="coverageOf"/> answers, as the PerfCast consumer reads route
-    /// (<see cref="PerfCastConsumerReader.PlanHourly"/>): the stitched hourly for the whole hours it serves and the raw rows at the edges, the
-    /// raw rows alone where a measured rollup serves no whole hour of the window, and where the coverage is not measured the io hourly alone
-    /// where the store holds it, else the raw rows alone.</summary>
+    /// (<see cref="PerfCastConsumerReader.PlanHourly"/>): the stitched hourly plus raw edges, raw alone where a measured rollup serves no
+    /// whole hour, and where coverage is not measured the io hourly alone if the store holds it, else raw alone.</summary>
     internal static async Task<HeadroomCeilingsRead> ReadCeilingsAsync(
         NpgsqlDataSource postgres, int serverId, DateTime start, DateTime end, IReadOnlyList<DateTime> hoursUtc, int consumersPerKind,
         int commandTimeoutSeconds, Func<NpgsqlDataSource, CancellationToken, ValueTask<RollupCoverage>> coverageOf,

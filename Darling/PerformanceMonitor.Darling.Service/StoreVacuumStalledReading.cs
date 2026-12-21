@@ -15,9 +15,7 @@ namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
 /// What the Store Vacuum Stalled check (#8950) found in one read of the store's autovacuum progress
-/// (<see cref="DarlingStoreTableHealthReader.GetVacuumAsync"/>): the store tables behind on autovacuum and the ones whose
-/// autovacuums were cancelled repeatedly, with the worst of each. The fields after the three counts are only the evidence the
-/// alert text names.
+/// (<see cref="DarlingStoreTableHealthReader.GetVacuumAsync"/>). The fields after the three counts are only the evidence the alert text names.
 /// </summary>
 /// <param name="TablesStalled">Store tables behind, repeatedly cancelled, or both. Each table counts once.</param>
 /// <param name="TablesBehind">Store tables with a part past its autovacuum start point and no completed vacuum in
@@ -26,8 +24,8 @@ namespace PerformanceMonitor.Darling.Service;
 /// <see cref="DarlingStoreTableHealthReader.RepeatedCancelMinimum"/> or more times in
 /// <see cref="DarlingStoreTableHealthReader.CancelWindow"/>.</param>
 /// <param name="WorstBehindTable"><c>schema.name</c> of the table behind the longest, or null when none is behind.</param>
-/// <param name="WorstBehindHours">The hours since that table's oldest vacuum among its parts past the start point, or since the
-/// statistics began when one of them has had none.</param>
+/// <param name="WorstBehindHours">Hours since that table's oldest vacuum among its parts past the start point, or since the
+/// statistics began when one has had none.</param>
 /// <param name="WorstBehindNeverVacuumed">True when <paramref name="WorstBehindHours"/> runs from when the statistics began.</param>
 /// <param name="WorstCancelledTable"><c>schema.name</c> of the table cancelled the most times, or null when none was cancelled
 /// repeatedly.</param>

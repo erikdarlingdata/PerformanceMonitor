@@ -26,35 +26,21 @@ using PerformanceMonitor.Darling.Service.FrontDoor;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// The custom-alert-rule MANAGEMENT tools (#3285) - the second WRITE surface on Darling's MCP server (the
-/// custom-view tools are the first). They let an MCP client list / read / validate / create / update / delete
-/// the user-authored alert rules stored in <c>config.custom_alert_rules</c>, so an agent can stand up a
-/// threshold alert ("page me when this metric crosses that bar") conversationally, the same rules the
-/// <see cref="CustomAlertEvaluator"/> loads and fires on each sweep.
+/// The custom-alert-rule management tools (#3285): list, read, validate, create, update and delete the rules in
+/// <c>config.custom_alert_rules</c> that <see cref="CustomAlertEvaluator"/> loads and fires on each sweep.
 ///
-/// <para><b>No divergent second implementation.</b> Every tool routes through the EXISTING authority, never a
-/// parallel copy: persistence is <see cref="CustomAlertRuleStore"/> (the same typed CRUD +
-/// optimistic-concurrency + duplicate-name detection the web editor and the evaluator's own reload use);
-/// definition validation is <see cref="CustomAlertRuleDefinition.TryParse"/> (the SAME parser/validator the
-/// evaluator applies when it loads a rule, so a rule that stores here is a rule the evaluator can compile and
-/// fire, and a rule that validates here is one the evaluator will not skip as broken). Validation always runs
-/// BEFORE persistence on create and on any update that carries a new definition, so a stored rule always
-/// parses.</para>
+/// <para>Every tool routes through the existing authority. Persistence is <see cref="CustomAlertRuleStore"/> (the web editor's CRUD,
+/// optimistic concurrency and duplicate-name detection). Validation is <see cref="CustomAlertRuleDefinition.TryParse"/>, the evaluator's own
+/// parser, and runs before persistence on create and on an update carrying a new definition, so a stored rule always parses.</para>
 ///
-/// <para><b>Evaluate-now.</b> <see cref="TestCustomAlertRule"/> (#3299) reports a rule's CURRENT value on each
-/// in-scope server and whether it WOULD breach right now, delivering and persisting nothing. It does not fork
-/// the evaluator: it runs the SAME shared per-server scalar seam the sweep uses
-/// (<see cref="CustomAlertEvaluator.EvaluateScalarNowAsync"/> + <see cref="CustomAlertEvaluator.ClassifyTestValue"/>),
-/// so a test value can never diverge from what the running rule sees. What a one-shot cannot reproduce is the
-/// rule's hysteresis and per-server streak, so a breach here means "true this instant", not "has fired".</para>
+/// <para><see cref="TestCustomAlertRule"/> (#3299) reports a rule's current value on each in-scope server and whether it WOULD breach now,
+/// delivering and persisting nothing. It runs the evaluator's scalar seam (<see cref="CustomAlertEvaluator.EvaluateScalarNowAsync"/> and
+/// <see cref="CustomAlertEvaluator.ClassifyTestValue"/>). A one-shot cannot reproduce hysteresis or the per-server streak, so a breach
+/// means "true this instant", not "has fired".</para>
 ///
-/// <para><b>Security.</b> These tools connect (like every MCP tool) as the least-privilege <c>mcp</c> role,
-/// which is granted INSERT/UPDATE/DELETE on ONLY <c>config.custom_alert_rules</c> (see
-/// <see cref="DarlingManagedRoles"/>, V116) - the same single-table write the web editor carries. A
-/// token-holder can therefore create/modify/delete alert rules but still cannot reach the
-/// <c>config_command</c> service-credential pivot or the carved secret columns. A rule's <c>definition</c> is
-/// a compose panel + a predicate; it carries no secrets and names only <c>collect.*</c> collector tables, so
-/// a stored rule is structurally incapable of reading a config control-plane table.</para>
+/// <para>The tools connect as the least-privilege <c>mcp</c> role, which holds INSERT/UPDATE/DELETE on only
+/// <c>config.custom_alert_rules</c> (<see cref="DarlingManagedRoles"/>, V116), so a token holder cannot reach the <c>config_command</c>
+/// credential pivot or the carved secret columns. A definition names only <c>collect.*</c> collector tables and carries no secrets.</para>
 /// </summary>
 [McpServerToolType]
 public sealed class DarlingMcpCustomAlertTools
@@ -193,12 +179,11 @@ public sealed class DarlingMcpCustomAlertTools
     }
 
     /// <summary>
-    /// The <c>invalid</c> answer a save refuses a servers-scoped definition with when an entry is not a registered server's name
-    /// (the same <c>error</c> and <c>unmatched_servers</c> the dry run gives), or null when every entry is one, when the rule is
-    /// not servers-scoped, and when the registry read fails: then the save makes no claim and the definition stands on its shape alone,
-    /// as validate_custom_alert_rule answers in that case. Entries in <paramref name="alreadyInScope"/> (the stored rule's own scope,
-    /// on an update) are not judged: a server disabled or removed since the save never blocks an edit to the rule that names it.
-    /// One check for create_custom_alert_rule, update_custom_alert_rule and the agent arm's create, so a save and its dry run agree.
+    /// The <c>invalid</c> answer a save refuses a servers-scoped definition with when an entry is not a registered server's name (the dry run's
+    /// <c>error</c> and <c>unmatched_servers</c>). Null when every entry is one, the rule is not servers-scoped, or the registry read fails (the
+    /// definition then stands on its shape alone, as validate_custom_alert_rule answers). Entries in <paramref name="alreadyInScope"/> (the
+    /// stored scope, on an update) are not judged, so a server removed since never blocks an edit. One check for create, update and the agent
+    /// arm's create, so a save and its dry run agree.
     /// </summary>
     internal static async Task<string?> ScopeRefusalAsync(
         CustomAlertRuleDefinition parsed, NpgsqlDataSource postgres, IReadOnlyCollection<string>? alreadyInScope = null,
@@ -249,10 +234,9 @@ public sealed class DarlingMcpCustomAlertTools
     internal sealed record UnmatchedScopeServer(string Entry, string? RegistryName, IReadOnlyList<string>? RegistryNames);
 
     /// <summary>
-    /// The <c>scope.servers</c> entries of a servers-scoped rule that the sweep would never match. The sweep compares each entry to
-    /// the registry name alone (<see cref="CustomAlertRuleDefinition.AppliesTo"/>), so a display name or a partial name validates,
-    /// saves, and never fires. Each miss is matched as a <c>server_name</c> argument would be, so the answer can name the registry
-    /// name to use, or the candidates when the entry is a prefix several servers share. Empty for a rule that is not servers-scoped.
+    /// The <c>scope.servers</c> entries of a servers-scoped rule that the sweep would never match. The sweep compares each entry to the registry
+    /// name alone (<see cref="CustomAlertRuleDefinition.AppliesTo"/>), so a display name or partial name validates, saves, and never fires. Each miss
+    /// is matched as a <c>server_name</c> argument would be, so the answer can name the registry name or the candidates.
     /// </summary>
     internal static List<UnmatchedScopeServer> UnmatchedScopeServers(CustomAlertRuleDefinition definition, IReadOnlyList<RegisteredServer> registry)
     {
@@ -514,9 +498,8 @@ public sealed class DarlingMcpCustomAlertTools
     }
 
     /// <summary>
-    /// The answer to a delete (#6403): the deleted rule as <c>previous</c>, and the create that recreates it. The recreated rule gets a new
-    /// id, and its accumulated per-server alert state and history rows are not restored, so the answer says so in <c>undo_note</c>. An
-    /// expiry that has already passed is left out of the create (a past expiry is refused), and the note says that too.
+    /// The answer to a delete (#6403): the deleted rule as <c>previous</c>, and the create that recreates it. The recreated rule gets a new id and
+    /// loses its per-server alert state and history, which <c>undo_note</c> says. A past expiry is left out of the create (it is refused).
     /// </summary>
     private static string DeleteAnswer(CustomAlertRule rule)
     {
@@ -962,12 +945,10 @@ public sealed class DarlingMcpCustomAlertTools
     }
 
     /// <summary>
-    /// The window-floor notice of a backtest (#7015): one coverage probe per replayed server on <paramref name="sourceTable"/>, the
-    /// collector the rule's metric reads, over [<paramref name="start"/>, <paramref name="end"/>]. A server that returned no sample
-    /// in the span is probed as an empty answer (its null floor reads as "no collection in this window"). The answer says ONE thing,
-    /// from the least-covered server: a truncated server beats a covered one, and the later start beats the earlier. Null (no keys)
-    /// when nothing was replayed, the table is not one the probe reads by index, or every probe failed: a failed probe costs the
-    /// notice, never the replay.
+    /// The window-floor notice of a backtest (#7015): one coverage probe per replayed server on <paramref name="sourceTable"/>, over
+    /// [<paramref name="start"/>, <paramref name="end"/>]. A server with no sample in the span is probed as an empty answer. The answer comes from
+    /// the least-covered server: a truncated server beats a covered one, and the later start beats the earlier. Null when nothing was replayed,
+    /// the table is not read by index, or every probe failed: a failed probe costs the notice, never the replay.
     /// </summary>
     internal static async Task<McpWindowNotice?> ReadBacktestNoticeAsync(
         NpgsqlDataSource postgres, string sourceTable, CustomAlertBacktest.Run run, DateTime start, DateTime end, CancellationToken cancellationToken)
@@ -998,9 +979,9 @@ public sealed class DarlingMcpCustomAlertTools
     }
 
     /// <summary>
-    /// The one notice a backtest answers with, out of one per replayed server: a truncated server beats a covered one, a server with no
-    /// start at all (no coverage anywhere in the span) is the least covered, and otherwise the later start beats the earlier. An ordinal
-    /// descending sort alone would put the null start (read as "") last (#7015).
+    /// The one notice a backtest answers with, out of one per replayed server: a truncated server beats a covered one, a server with no start
+    /// (no coverage anywhere) is the least covered, otherwise the later start beats the earlier. An ordinal descending sort alone would put the
+    /// null start (read as "") last (#7015).
     /// </summary>
     internal static McpWindowNotice LeastCovered(IReadOnlyList<McpWindowNotice> notices)
     {
@@ -1160,10 +1141,9 @@ public sealed class DarlingMcpCustomAlertTools
     internal static (DateTime? Expiry, string? Error) ResolveUpdateExpiry(string? sent, DateTime? current) => CustomAlertExpiry.ResolveUpdateExpiry(sent, current);
 
     /// <summary>
-    /// The answer to a create or an update (#6235): the stored rule, plus a note when the rule carries an expiry. A rule with a future
-    /// expiry says when it expires and the call that keeps it; an EXPIRED rule says it is not evaluated and the exact call that turns it
-    /// back on (a later expiry, or an empty one; <c>enabled:true</c> alone does not). On an update that changed the expiry the answer also
-    /// gives the previous value and the call that restores it.
+    /// The answer to a create or an update (#6235): the stored rule, plus a note when it carries an expiry. A future expiry says when it
+    /// expires and the call that keeps it. An expired rule says it is not evaluated and the call that turns it back on (a later or empty expiry,
+    /// since <c>enabled:true</c> alone does not). An update that changed the expiry also gives the previous value and the call that restores it.
     /// </summary>
     internal static string RuleAnswer(CustomAlertRule rule, DateTime? previousExpiry = null, bool expiryTouched = false) =>
         RuleNode(rule, previousExpiry, expiryTouched).ToJsonString(McpHelpers.JsonOptions);
@@ -1202,9 +1182,9 @@ public sealed class DarlingMcpCustomAlertTools
     }
 
     /// <summary>
-    /// The answer to an update (#6403): the stored rule, the values it had before, and the update that puts the changed fields back. The
-    /// undo names only the fields this call sent (a field that was not changed is not re-sent, so an undo is never blocked by a
-    /// definition that has drifted since), at the new version. An empty string clears a description or an expiry that had none.
+    /// The answer to an update (#6403): the stored rule, the values it had before, and the update that puts the changed fields back. The undo
+    /// names only the fields this call sent, so a definition that drifted since never blocks it, at the new version. An empty string clears a
+    /// description or an expiry that had none.
     /// </summary>
     private static string UpdateAnswer(CustomAlertRule before, CustomAlertRule after, string? name, string? definition, string? description, bool? enabled, string? expiresAtUtc)
     {
@@ -1258,22 +1238,12 @@ public sealed class DarlingMcpCustomAlertTools
     }
 
     /// <summary>
-    /// The ONE vocabulary for an optional text field on a partial update, shared by every Darling MCP update tool
-    /// that has one (this rule's <c>description</c>, and <c>update_custom_view</c>'s): <b>omitted (null) means
-    /// unchanged; an empty or whitespace-only string means cleared (stored as NULL); anything else is the new
-    /// value.</b>
+    /// The vocabulary for an optional text field on a partial update, shared by every Darling MCP update tool that has one: omitted (null) means
+    /// unchanged, an empty or whitespace-only string means cleared (stored as NULL), anything else is the new value.
     ///
-    /// <para>Why this shape. Over MCP an omitted argument and an explicit JSON <c>null</c> both arrive as a C#
-    /// <c>null</c>, so null cannot carry two meanings and "unchanged" is the one it must carry - a caller who
-    /// sends <c>{enabled: false}</c> to pause a rule is not asking to lose its description. That leaves the
-    /// empty string as the only in-band way to say "clear", and an empty description is not a value anyone
-    /// stores on purpose, so nothing is lost by taking it. Before #3541 A14 the two update tools disagreed -
-    /// <c>update_custom_alert_rule</c> preserved an omitted description while <c>update_custom_view</c> treated
-    /// the same omission as a clear - and neither offered a clear at all, which is a contract that cannot be
-    /// honored on one side and a silent data loss on the other.</para>
-    ///
-    /// <para>Internal (not private) so the view tool calls this exact method rather than restating the rule; a
-    /// census test pins both call sites to it.</para>
+    /// <para>Over MCP an omitted argument and an explicit JSON <c>null</c> both arrive as C# <c>null</c>, so null can only mean "unchanged", and
+    /// the empty string is the only in-band "clear" (#3541). Internal so <c>update_custom_view</c> calls this method, and a census test pins both
+    /// call sites to it.</para>
     /// </summary>
     internal static string? ResolveOptionalText(string? sent, string? current)
     {

@@ -58,8 +58,7 @@ internal sealed record CheckpointHarmFinding(StoreHarmEvent Harm, CheckpointSync
 
 /// <summary>
 /// What the service saw of one hourly window (#9549): the checkpoint syncs the minute samples saw finish, and the store
-/// operations that suffered while one of them ran. In process memory only, so it describes the window the running
-/// service watched and nothing before its start.
+/// operations that suffered during one. In process memory only, so it covers nothing before the service started.
 /// </summary>
 /// <param name="JudgedUtc">When the window was judged, UTC: right after the sweep stored the hour's checkpointer row.</param>
 /// <param name="Syncs">The syncs of the window, oldest first.</param>
@@ -70,10 +69,9 @@ internal sealed record CheckpointHarmVerdict(
     DateTime JudgedUtc, IReadOnlyList<CheckpointSync> Syncs, IReadOnlyList<CheckpointHarmFinding> Findings)
 {
     /// <summary>
-    /// How far a verdict's <see cref="JudgedUtc"/> may sit from a checkpointer row's stamp and still describe that row's
-    /// interval. The verdict is judged right after the sweep that writes the row, so the two are seconds apart on a
-    /// healthy store. Fifteen minutes allows a slow sweep and a store clock that differs from the service's, and is far
-    /// short of the hour to the neighbouring rows.
+    /// How far <see cref="JudgedUtc"/> may sit from a checkpointer row's stamp and still describe that row's interval.
+    /// Allows a slow sweep and a store clock that differs from the service's, and is far short of the hour to the
+    /// neighbouring rows.
     /// </summary>
     internal static readonly TimeSpan RowMatchWindow = TimeSpan.FromMinutes(15);
 
@@ -83,18 +81,14 @@ internal sealed record CheckpointHarmVerdict(
 
 /// <summary>
 /// The store operations that suffered, with their times, for the Store Checkpointer Pressure self-alert (#9549). The
-/// alert fires on harm: a store read or a collector store write that failed, was retried, was cut off or stalled while
-/// a checkpoint sync ran. Two of those are recorded here because nothing else in the process keeps them with a time:
-/// a read the MCP host, the web API or a composed panel served that ended at its deadline (its row in
-/// <c>collect.slow_reads</c> is written to the store, by another task), and a collector store write that stalled: one
-/// that ended in a transport fault, or that the store answered after longer than <see cref="StalledWriteMs"/> (its
-/// <c>collection_log</c> row is written to the store too). The alert pass's failed and retried
-/// reads come from <see cref="AlertReadFailureCounter.RecentReads"/>.
-///
-/// <para>In memory, for the counter's reason: what is recorded is a store that did not answer, so a record that had to
-/// be written to that store would be missing exactly when it mattered. A restart empties it, with the sampler's
-/// baseline, so the first window after a start covers only what the new process saw. Bounded at
-/// <see cref="Capacity"/> events, the newest.</para>
+/// alert fires on harm: a store read or collector write that failed, was retried, was cut off or stalled while a
+/// checkpoint sync ran. Nothing else keeps two kinds with a time, so they are recorded here: a served read (MCP host, web
+/// API, composed panel) that ended at its deadline, and a collector write that ended in a transport fault or that the store
+/// answered after longer than <see cref="StalledWriteMs"/>. Failed and retried alert-pass reads come from
+/// <see cref="AlertReadFailureCounter.RecentReads"/>.
+/// <para>In memory because a record written to the store would be missing exactly when the store did not answer. A restart
+/// empties it, so the first window after a start covers only the new process. Bounded at <see cref="Capacity"/> events,
+/// the newest.</para>
 /// </summary>
 internal sealed class StoreHarmLog
 {
@@ -128,10 +122,9 @@ internal sealed class StoreHarmLog
     }
 
     /// <summary>
-    /// Records a collector store write that ended in <paramref name="fault"/> when the fault is a transport fault
-    /// (<see cref="PostgresTransportFault.IsTransportFault"/>): the store did not answer the write. A fault the store
-    /// answered with (a constraint, a permission) is not a stall and is not recorded. Always returns false, so it can
-    /// sit in an exception filter and leave the fault to the arms that handle it.
+    /// Records a collector store write that ended in <paramref name="fault"/> when it is a transport fault
+    /// (<see cref="PostgresTransportFault.IsTransportFault"/>): the store did not answer. An answered fault (a constraint,
+    /// a permission) is not a stall. Always returns false, so it can sit in an exception filter and leave the fault to the arms.
     /// </summary>
     public bool NoteCollectorWriteFault(Exception fault, string collector, DateTime endedUtc, long elapsedMilliseconds)
     {
@@ -144,10 +137,9 @@ internal sealed class StoreHarmLog
     }
 
     /// <summary>
-    /// How long a collector store write may run before it counts as stalled, in milliseconds: the deadline an alert-pass
-    /// store read is re-asked at and a served read is cut off at (<see cref="DarlingSelfAlertEvaluator.CheckpointSyncBarMs"/>).
-    /// A write has a longer command deadline than a read, so one caught inside a long checkpoint sync usually waits and
-    /// then lands. The rows are stored, and collection on that server stood still for longer than a read is allowed to.
+    /// How long a collector store write may run before it counts as stalled, in milliseconds: the read deadline
+    /// (<see cref="DarlingSelfAlertEvaluator.CheckpointSyncBarMs"/>). A write has a longer command deadline, so one caught
+    /// in a long checkpoint sync waits and lands, with collection on that server stalled longer than a read is allowed.
     /// </summary>
     internal const long StalledWriteMs = DarlingSelfAlertEvaluator.CheckpointSyncBarMs;
 
@@ -189,17 +181,17 @@ internal sealed class StoreHarmLog
                 read.Read));
 
     /// <summary>
-    /// True when <paramref name="sync"/> can carry harm: it ran for at least the store read deadline
-    /// (<see cref="DarlingSelfAlertEvaluator.CheckpointSyncBarMs"/>, the milliseconds compared as stored). A sync shorter
-    /// than the deadline cannot cut a read off by itself, so a read that failed or ran long beside one has another cause.
+    /// True when <paramref name="sync"/> ran at least the store read deadline
+    /// (<see cref="DarlingSelfAlertEvaluator.CheckpointSyncBarMs"/>, milliseconds as stored). A shorter sync cannot cut a
+    /// read off by itself, so a read that failed beside one has another cause.
     /// </summary>
     internal static bool CanCarryHarm(CheckpointSync sync) => sync.SyncMs >= DarlingSelfAlertEvaluator.CheckpointSyncBarMs;
 
     /// <summary>
-    /// Judges one window: every event in <paramref name="harm"/> that overlaps one of the <paramref name="syncs"/> that
+    /// Judges one window: every event in <paramref name="harm"/> that overlaps a sync in <paramref name="syncs"/> that
     /// <see cref="CanCarryHarm"/> (<see cref="CheckpointSync.Overlaps"/>) is a finding, stated against the longest sync it
-    /// overlapped. A shorter sync stays in the verdict's <see cref="CheckpointHarmVerdict.Syncs"/> and is never blamed.
-    /// Pure, so the rule the alert fires on is tested without a store or a clock.
+    /// overlapped. A shorter sync stays in <see cref="CheckpointHarmVerdict.Syncs"/> and is never blamed. Pure, so tests need
+    /// no store or clock.
     /// </summary>
     public static CheckpointHarmVerdict Judge(
         DateTime judgedUtc, IReadOnlyList<CheckpointSync> syncs, IEnumerable<StoreHarmEvent> harm)

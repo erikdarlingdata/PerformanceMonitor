@@ -15,26 +15,20 @@ using Npgsql;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// Reads the per-database <c>pg_stat_database</c> counters from <c>pg_database_stats</c>, differenced across
-/// the window — temp-file spills, cache hit ratio, deadlocks, and the commit/rollback split (#2539).
-/// <para><b><c>numbackends</c> rides along as a LEVEL, never differenced</b> (V133, #3691; read here since the
-/// third between-waves batch, after #3791 reported the tool did not surface it). It is the client backends
-/// connected to each database at the instant of the row, so the window's figure is its peak
-/// (<c>MAX(numbackends)</c>) beside the counters' sums — the shape the saturation fact in
-/// <c>PgTargetFactCollector.Sessions.cs</c> already reads across databases. Two rules the projection keeps:
-/// NULL means "not sampled" (every pre-V133 row, and a row a pre-V133 collector wrote) and is carried as NULL
-/// rather than zero connections, and the per-database peaks are NOT summed into a cluster figure here — the
-/// peaks land at different instants, so their sum is a number no <c>max_connections</c> fraction can honestly
-/// use; the saturation fact sums at ONE instant and is the place for that question.</para>
+/// Reads the per-database <c>pg_stat_database</c> counters from <c>pg_database_stats</c>, differenced across the window:
+/// temp-file spills, cache hit ratio, deadlocks, and the commit/rollback split (#2539).
+/// <para><c>numbackends</c> is a level, never differenced (V133, #3691, #3791): the window's figure is its peak
+/// (<c>MAX(numbackends)</c>). NULL means "not sampled" (pre-V133 rows) and stays NULL, not zero connections. The per-database
+/// peaks are not summed into a cluster figure because they land at different instants, so no <c>max_connections</c> fraction can
+/// use the sum. The saturation fact in <c>PgTargetFactCollector.Sessions.cs</c> sums at one instant.</para>
 /// </summary>
 public static class DarlingPgDatabaseReader
 {
-    /// <summary>The name shown for PostgreSQL's NULL-<c>datname</c> row of <c>pg_stat_database</c>: activity against
-    /// SHARED relations (<c>pg_database</c>, <c>pg_authid</c> and the rest of the cluster-wide catalog), which
-    /// belongs to no single database (#12246). The MCP reads and the Viewer label that row with this text rather
-    /// than filter it, because its block counters are real and dropping it would overstate every other database's
-    /// hit ratio. A real database may legally carry the same name, so a reader tells the two apart by
-    /// <see cref="PgDatabaseRow.DatabaseName"/> being null, never by this text.</summary>
+    /// <summary>The name shown for PostgreSQL's NULL-<c>datname</c> row of <c>pg_stat_database</c>: activity against shared
+    /// relations (<c>pg_database</c>, <c>pg_authid</c> and the rest of the cluster-wide catalog), which belongs to no single database
+    /// (#12246). The MCP reads and the Viewer label the row rather than filter it, because its block counters are real and dropping
+    /// it would overstate every other database's hit ratio. A real database may carry the same name, so a reader tells them apart
+    /// by <see cref="PgDatabaseRow.DatabaseName"/> being null, never by this text.</summary>
     public const string SharedRelationsLabel = "(shared relations)";
 
     public sealed record PgDatabaseRow(
@@ -55,34 +49,20 @@ public static class DarlingPgDatabaseReader
         int? PeakNumbackends);
 
     /// <summary>
-    /// One page of the read: the rows the cap admitted, beside the WINDOW's figures over every database that
-    /// moved (#3653, the wwwroot-twins item; the #3541 A7 shape the five percent tools took in #3613).
+    /// One page of the read: the rows the cap admitted, beside the window's figures over every database that moved (#3653, #3613).
+    /// The window aggregate is free on the statement the read already runs, so <c>total_*</c> covers every database and not just the
+    /// rows returned at a small <c>limit</c>.
     ///
-    /// <para>Until this record existed the tool summed the rows it had fetched and published the sums as
-    /// <c>total_temp_files</c> / <c>total_temp_bytes</c> / <c>total_deadlocks</c>, so at <c>limit = 2</c> on a
-    /// cluster with five spilling databases the "total" was the top two's. That was carried honestly — a
-    /// <c>limit_reached</c> flag, a note saying the totals covered only the databases returned, and a web tile
-    /// labelled "Databases returned" — as the A7 census's one stated allowance. The window's figures are
-    /// free on the statement the read already runs (a window aggregate over the grouped result, evaluated
-    /// after <c>GROUP BY</c> / <c>HAVING</c> and before <c>ORDER BY</c> / <c>LIMIT</c>), so the allowance is
-    /// retired rather than relabelled: <c>total_*</c> now means what it says.</para>
+    /// <para><c>WindowDatabaseCount</c> is <c>COUNT(*) OVER ()</c> over the same grouped result. <c>WindowTotalBlksHit</c> and
+    /// <c>WindowTotalBlksRead</c> are the cluster-wide hit ratio's two halves. A page record, not per-row copies, because they are
+    /// facts about the window and the Viewer's projection census maps every row property to a display column.</para>
     ///
-    /// <para><c>WindowDatabaseCount</c> is how many databases moved (or were reset) in the window —
-    /// <c>COUNT(*) OVER ()</c> over the same grouped result — which is what a count called
-    /// <c>database_count</c> has to mean beside window totals. <c>WindowTotalBlksHit</c> / <c>WindowTotalBlksRead</c>
-    /// carry the cluster-wide hit ratio's two halves for the same reason: the old payload could only offer
-    /// <c>cache_hit_pct_of_returned</c>, honest by name, because the true ratio would have cost a second
-    /// unfiltered aggregate; on this statement it costs nothing. A page record rather than per-row copies,
-    /// because these are facts about the window and the Viewer's projection census maps every ROW property
-    /// to a display column.</para>
+    /// <para><c>WindowResetCount</c> is the reset signals (explicit <c>stats_reset</c> moves plus counter rewinds) across every
+    /// database in the window, so the payload's "statistics were reset" flag is true of the window: a database reset off the page
+    /// makes every window total a lower bound.</para>
     ///
-    /// <para><c>WindowResetCount</c> is the number of reset signals (explicit <c>stats_reset</c> moves plus
-    /// counter rewinds) across every database in the window, so the payload's top-level "statistics were
-    /// reset in this window" flag can be true of the WINDOW it now sits beside: a database reset off the page
-    /// makes every window total a lower bound, and a flag computed over the page alone would say otherwise.</para>
-    ///
-    /// <para>Every window figure is 0 when the page is empty (<c>OVER ()</c> over zero rows returns no row to
-    /// read them from), and the tool answers the empty case before it looks at them.</para>
+    /// <para>Every window figure is 0 when the page is empty (<c>OVER ()</c> over zero rows returns no row), and the tool answers
+    /// the empty case first.</para>
     /// </summary>
     public sealed record PgDatabasePage(
         List<PgDatabaseRow> Rows,
@@ -95,44 +75,27 @@ public static class DarlingPgDatabaseReader
         int WindowResetCount);
 
     /// <summary>
-    /// Positive-difference-per-interval, summed over the window — the same rule the statement and I/O reads
-    /// use, because these are cumulative-since-reset counters and a plain last-minus-first goes negative the
-    /// moment <c>pg_stat_reset()</c> runs.
+    /// Positive difference per interval, summed over the window, the rule the statement and I/O reads use: these counters are
+    /// cumulative since reset, and last-minus-first goes negative once <c>pg_stat_reset()</c> runs.
     ///
-    /// <para><b>A reset is REPORTED, not just survived.</b> Clamping alone stops the negative rate and stops
-    /// any spike, but it also silently drops the interval it clamped, so the window quietly under-counts and
-    /// nothing says why. Two independent reset signals are carried out instead, because neither one sees
-    /// every reset:</para>
+    /// <para>A reset is reported, not just survived, because clamping silently drops the interval and under-counts. Two signals
+    /// are carried because neither sees every reset:</para>
     /// <list type="bullet">
-    /// <item><c>stats_reset_count</c> — the EXPLICIT signal, from the server's own per-database
-    /// <c>stats_reset</c> timestamp moving between two samples. This is the only thing that can see a reset
-    /// followed by enough activity to climb back PAST the old value inside one collection interval: the
-    /// difference is positive there, so the arithmetic sees a perfectly ordinary busy minute. The first
-    /// sample of a series is excluded by its ROW_NUMBER, not by its <c>LAG</c> being NULL — see the
-    /// comment on the expression, where that distinction is load-bearing.</item>
-    /// <item><c>counter_rewind_count</c> — the IMPLICIT signal, a counter smaller than the previous sample's.
-    /// Kept alongside rather than replaced by the explicit one because a crash restart discards the
-    /// statistics, and a target with no RECORDED reset reports <c>stats_reset</c> as NULL, so the
-    /// timestamp can stay unchanged across a genuine rewind.</item>
+    /// <item><c>stats_reset_count</c>, from the per-database <c>stats_reset</c> timestamp moving between two samples. It alone sees a
+    /// reset followed by enough activity to climb back past the old value inside one interval. The first sample of a series is
+    /// excluded by its ROW_NUMBER, not by <c>LAG</c> being NULL (see the expression).</item>
+    /// <item><c>counter_rewind_count</c>, a counter smaller than the previous sample's. A crash restart discards the statistics and
+    /// a target with no recorded reset reports <c>stats_reset</c> as NULL, so the timestamp can stay unchanged across a rewind.</item>
     /// </list>
-    /// <para>Both are counts rather than booleans: three resets in a window is a different conversation from
-    /// one, and the sum of the differences means something different in each case.</para>
+    /// <para>Both are counts, since three resets in a window differ from one.</para>
     ///
-    /// <para><b>The series key is <c>database_name</c>, NULL included.</b> PostgreSQL emits one row with a
-    /// NULL name for shared-relation activity; <c>PARTITION BY</c> and <c>GROUP BY</c> both treat NULLs as
-    /// one group (grouping semantics, not <c>=</c>), so it differences correctly without a sentinel and the
-    /// tool labels it.</para>
+    /// <para>The series key is <c>database_name</c>, NULL included: PostgreSQL emits one NULL-name row for shared-relation activity,
+    /// and <c>PARTITION BY</c> and <c>GROUP BY</c> group NULLs together, so it differences correctly without a sentinel.</para>
     ///
-    /// <para><b>The window's totals ride on the same statement as the rows</b> (#3653, after #3541 A7).
-    /// <c>SUM(coalesce(SUM(d_temp_files), 0)) OVER ()</c> is a window aggregate over the GROUPED result:
-    /// PostgreSQL evaluates it after <c>GROUP BY</c> / <c>HAVING</c> and before <c>ORDER BY</c> / <c>LIMIT</c>,
-    /// so it sums every database the window holds rather than the rows the cap admits, cannot drift from
-    /// them (a collection landing between two statements is impossible on one), and costs one pass over a
-    /// result the query has already grouped and is about to sort. The same <c>HAVING</c> bounds both: a
-    /// database that neither moved nor was reset is in neither the rows nor the totals, which is the
-    /// definition of "activity in the window" this read has always used. <c>COUNT(*) OVER ()</c> is the
-    /// window's database count under the same rule. The six window columns are identical on every row
-    /// (no partition) and the reader takes them off the last row it reads.</para>
+    /// <para>The window totals ride on the same statement (#3653). <c>SUM(coalesce(SUM(d_temp_files), 0)) OVER ()</c> is a window
+    /// aggregate over the grouped result, evaluated after <c>GROUP BY</c> / <c>HAVING</c> and before <c>ORDER BY</c> / <c>LIMIT</c>, so
+    /// it covers every database the window holds and cannot drift from the rows. The same <c>HAVING</c> bounds both. The six window
+    /// columns are identical on every row and the reader takes them off the last row.</para>
     ///
     /// <para>$1 server_id, $2/$3 window (naive UTC), $4 row limit.</para>
     /// </summary>
@@ -243,11 +206,10 @@ public static class DarlingPgDatabaseReader
         """;
 
     /// <summary>
-    /// The V367 counters of one database over the window (#12053), and the two V386 parallel worker counters (#12134, NULL below PostgreSQL 18), windowed differences like the rest of the read.
-    /// Every figure is NULL, never zero, when fewer than two filled samples are in the window (#12053: the collector fills
-    /// these columns on one capture in fifteen minutes): a row stored before the rung has
-    /// no value, and the seven session figures are NULL on a server older than 14. <c>SessionTimeMs</c>,
-    /// <c>ActiveTimeMs</c> and <c>IdleInTransactionTimeMs</c> are milliseconds PostgreSQL accumulates.
+    /// The V367 counters of one database over the window (#12053) and the two V386 parallel worker counters (#12134, NULL below
+    /// PostgreSQL 18), as windowed differences. Every figure is NULL, never zero, when fewer than two filled samples are in the
+    /// window (the collector fills these on one capture in fifteen minutes), and the seven session figures are NULL on a server older
+    /// than 14. <c>SessionTimeMs</c>, <c>ActiveTimeMs</c> and <c>IdleInTransactionTimeMs</c> are milliseconds PostgreSQL accumulates.
     /// </summary>
     public sealed record PgDatabaseCounterRow(
         string? DatabaseName,
@@ -269,13 +231,12 @@ public static class DarlingPgDatabaseReader
         long? ParallelWorkersLaunched = null);
 
     /// <summary>
-    /// The V367 counters differenced per database over the window, on the rule <see cref="PgDatabaseSql"/> uses:
-    /// the positive difference per interval, summed. An interval whose counter went DOWN (a statistics reset, or a
-    /// crash restart discarding them) contributes zero rather than a negative, so a figure is a lower bound when
-    /// <c>statistics_were_reset_in_window</c> is true on the tool's own payload. <c>SUM</c> ignores the NULL the
-    /// first sample of a series, a pre-V367 row and a pre-14 server produce, and is NULL only when nothing in the
-    /// window carried the column. The clamp is a CASE, not GREATEST, because GREATEST ignores a NULL and would turn an unsampled
-    /// column into a measured zero. Kept in its own statement so the page's rows, totals and ordering do not move.
+    /// The V367 counters differenced per database over the window, by the rule <see cref="PgDatabaseSql"/> uses: the positive
+    /// difference per interval, summed. A counter that went down (a reset or crash restart) contributes zero, so a figure is a lower
+    /// bound when <c>statistics_were_reset_in_window</c> is true. <c>SUM</c> ignores the NULL from a series' first sample, a pre-V367
+    /// row and a pre-14 server, and is NULL only when nothing carried the column. The clamp is a CASE, not GREATEST, because GREATEST
+    /// ignores NULL and would turn an unsampled column into a measured zero. A separate statement so the page's rows, totals and
+    /// ordering do not move.
     ///
     /// <para>$1 server_id, $2/$3 window (naive UTC).</para>
     /// </summary>
@@ -427,22 +388,15 @@ public static class DarlingPgDatabaseReader
     }
 
     /// <summary>
-    /// The denominator for an empty answer, and the reason it is a DATA probe rather than a
-    /// <c>collection_log</c> one.
+    /// The denominator for an empty answer, a data probe rather than a <c>collection_log</c> one.
     ///
-    /// <para><c>pg_stat_database</c> is a PERIODIC surface, not an edge table: the collector writes a row per
-    /// database every cycle whatever the server is doing, so the presence of any sample is proof somebody
-    /// looked. That is the opposite of the blocking and deadlock reads, where a row exists only because
-    /// something went wrong and a data probe would report a healthy server as uncollected (#2508). Probing
-    /// <c>pg_database_stats</c> — the SAME relation the read walks, deliberately without the read's own
-    /// <c>HAVING</c> filter — means it can never report "collected" for rows the read cannot see, and never
-    /// report "uncollected" for a server that is simply quiet.</para>
+    /// <para><c>pg_stat_database</c> is periodic: the collector writes a row per database every cycle, so any sample proves somebody
+    /// looked. The blocking and deadlock reads differ, since a row exists there only when something went wrong (#2508). Probing
+    /// <c>pg_database_stats</c>, the relation the read walks and without its <c>HAVING</c>, never reports "collected" for rows the read
+    /// cannot see or "uncollected" for a quiet server.</para>
     ///
-    /// <para><b>The window count is capped at two, and two is the number that matters.</b> These are
-    /// cumulative counters, so ONE sample produces no difference at all and the read returns nothing —
-    /// indistinguishable, in the rows alone, from a genuinely idle window. A server whose first collection
-    /// cycle has just run is in exactly that state, and telling its operator the database was quiet would be
-    /// a confident wrong answer for the several minutes until the second cycle lands.</para>
+    /// <para>The window count is capped at two: the counters are cumulative, so one sample yields no difference, which looks like an
+    /// idle window and would tell the operator of a just-added server the database was quiet.</para>
     ///
     /// <para>$1 server_id, $2/$3 window (naive UTC).</para>
     /// </summary>

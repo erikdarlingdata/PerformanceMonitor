@@ -21,16 +21,12 @@ public sealed record RdsMetricPoint(string MetricName, string Unit, DateTime Tim
 
 /// <summary>
 /// Reads the newest CloudWatch datapoint of each instance signal of an Aurora or RDS PostgreSQL instance with <c>GetMetricData</c> (#12056).
-///
-/// <para><b>A small fixed list</b> (<see cref="Signals"/>), not a catalogue: free local storage (Aurora) and free storage space (RDS),
-/// serverless capacity, replica lag (Aurora and RDS spell it differently) and the billed volume I/O of an Aurora cluster. A metric the
-/// engine does not publish simply returns no datapoint and no row. All are asked in one call.</para>
-///
-/// <para><b>A refused call is reported, not thrown as a failure.</b> The collector's role may not hold <c>cloudwatch:GetMetricData</c>
-/// yet. CloudWatch then answers 403 or an access-denied code, and this reader raises <see cref="RdsControlPlaneUnavailableException"/>
-/// with its authorization flag set and the exact action named. The worker records that as PERMISSIONS, through the arm the events
-/// collector already uses, and every other collector of the server carries on.</para>
-///
+/// <para>A small fixed list (<see cref="Signals"/>): free local storage (Aurora) and free storage space (RDS), serverless capacity, replica
+/// lag (spelled differently by Aurora and RDS) and the billed volume I/O of an Aurora cluster. A metric the engine does not publish returns no
+/// datapoint and no row. All are asked in one call.</para>
+/// <para>A refused call is reported, not thrown as a failure. When the role lacks <c>cloudwatch:GetMetricData</c>, CloudWatch answers 403 or
+/// an access-denied code and this raises <see cref="RdsControlPlaneUnavailableException"/> with its authorization flag set and the action
+/// named. The worker records PERMISSIONS and every other collector of the server carries on.</para>
 /// <para>The client comes from <see cref="AwsRoleClients.CloudWatch"/>, so a server with its own role reads under it.</para>
 /// </summary>
 public static class RdsCloudWatchReader
@@ -93,10 +89,10 @@ public static class RdsCloudWatchReader
     /// <param name="identifier">The instance or cluster identifier.</param>
     /// <param name="nowUtc">The window's end.</param>
     /// <param name="memberInstanceIds">
-    /// The instances of an Aurora cluster (#12119). The cluster's writer-role series averages the members away, so a single hot reader hides:
-    /// each member is also asked its own per-instance signals, in the same <c>GetMetricData</c> call (a call takes up to 500 queries and an
-    /// Aurora cluster has at most 16 members), so the call count is unchanged. A member's points carry its identifier in <see cref="RdsMetricPoint.MemberId"/>.
-    /// A member named like the cluster itself is not asked: its points would share the cluster's source id with the writer-role series (#12119).
+    /// The instances of an Aurora cluster (#12119). The writer-role series averages members away, so a single hot reader hides: each member is
+    /// also asked its own per-instance signals in the same <c>GetMetricData</c> call (up to 500 queries, at most 16 members). Its points carry
+    /// its identifier in <see cref="RdsMetricPoint.MemberId"/>. A member named like the cluster itself is not asked, since its points would
+    /// share the cluster's source id with the writer-role series.
     /// </param>
     /// <returns>The newest datapoint of each signal that had one in the window, in <see cref="Signals"/> order, then each member's.</returns>
     public static async Task<IReadOnlyList<RdsMetricPoint>> ReadNewestAsync(
