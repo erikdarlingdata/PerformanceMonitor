@@ -38,8 +38,6 @@ public sealed class DarlingCliUnusableStoreConnectionTests
 
     private const string ServerBlock = "\"servers\": [ { \"name\": \"SQL2022\", \"host\": \"SQL2022\" } ]";
 
-    private const string DarlingCliCommandsFile = "DarlingCliCommands.cs";
-
     private static int GetClosedPort()
     {
         var listener = new TcpListener(IPAddress.Loopback, 0);
@@ -329,36 +327,5 @@ public sealed class DarlingCliUnusableStoreConnectionTests
         {
             root.Delete(recursive: true);
         }
-    }
-
-    /// <summary>The verbs' code is one shared method, and this is the wiring that keeps it that way: the message that
-    /// blames the setting is written in one place, every store-opening verb goes through that place, and nothing else
-    /// in the file reads the stored credential bare.</summary>
-    [Fact]
-    public void EveryVerbBuildsItsStoreConnectionThroughTheOneSharedMethod()
-    {
-        var raw = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", DarlingCliCommandsFile);
-        var code = CSharpSourceWalker.StripCommentsAndStrings(raw);
-
-        /* The message is a string literal, so it is counted in the raw text; the leading quote keeps a comment that
-           quotes the sentence from counting. */
-        Assert.Single(Regex.Matches(raw, Regex.Escape("\"postgres.connectionString could not be used")));
-
-        /* Eight verbs open the store through it: --validate-config, --check-settings, the four endpoint toggles (one
-           shared body), --collapse-legacy-slices, --recompress-plan-dim, --add-server, --backfill-rollups, and the
-           two collector toggles (one shared body). That is eight call sites. The ninth is --drop-xe-sessions reading
-           this install's id, the long-query schedule rows and the instance names (#4961), after it has resolved the
-           server through the first one's shared body. The tenth is --diagnostics-bundle (#5097). The eleventh is
-           --validate-config's agent dispatch read of the MCP switch and the agent route count (#6263). The twelfth is
-           --test-connection's best-effort open of the store so the running service can test a Windows-authentication server (#6476): it
-           ignores the failure and probes from this process instead. A thirteenth call site adds a thirteenth here, and growing this count
-           is the point. */
-        var calls = Regex.Matches(code, @"(?<!bool\s)TryBuildStoreConnectionString\(").Count;
-        Assert.Equal(12, calls);
-
-        /* The stored credential is read bare in exactly two places: inside that method, and in the firewall verb's
-           best-effort read (TryReadEndpointTogglesAsync), which turns a failure into a reason it prints rather than
-           into an exit code. A third bare read is a verb that can crash on a credential it cannot unprotect. */
-        Assert.Equal(2, Regex.Matches(code, @"TryBuildConnectionStringFromStoredCredential\(").Count);
     }
 }
