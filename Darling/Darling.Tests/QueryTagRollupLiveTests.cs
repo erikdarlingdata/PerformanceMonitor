@@ -208,7 +208,7 @@ public sealed class QueryTagRollupLiveTests
     }
 
     /// <summary>#6860: a server whose display name differs from its connection key is named by the display name in the answer's
-    /// <c>server</c> field and in the not_collected sentence (#6179), not by the key, whether the caller asked by key or by display name.</summary>
+    /// <c>server</c> field (#6179), not by the key, whether the caller asked by key or by display name.</summary>
     [Fact]
     public async Task ADisplayNamedServer_IsAnsweredByItsDisplayName_NotItsConnectionKey()
     {
@@ -231,8 +231,10 @@ public sealed class QueryTagRollupLiveTests
             foreach (var asked in new[] { "srv-two", "Orders Reporting Postgres" })
             {
                 using var unmet = await ReadAsync(c, asked);
-                Assert.Equal("not_collected", unmet.RootElement.GetProperty("status").GetString());
-                Assert.Contains("Orders Reporting Postgres", unmet.RootElement.GetProperty("message").GetString(), StringComparison.Ordinal);
+                /* #12363: a PostgreSQL server is answered from its stored session samples, so it is empty (none in the window), not not_collected. */
+                Assert.Equal("empty", unmet.RootElement.GetProperty("status").GetString());
+                Assert.Equal("Orders Reporting Postgres", unmet.RootElement.GetProperty("server").GetString());
+                Assert.Equal("pg_active_sessions", Assert.Single(unmet.RootElement.GetProperty("sections").EnumerateArray()).GetProperty("section").GetString());
                 Assert.DoesNotContain("srv-two", unmet.RootElement.GetRawText(), StringComparison.Ordinal);
             }
         });
