@@ -27,14 +27,14 @@ public sealed partial class QueryStoreCollector
     private const string StatementStart = "SELECT /* PerformanceMonitorLite */";
 
     /// <summary>
-    /// #10800: the per-database read in the shape that lets a divide by zero raised inside a Query Store view read as NULL. It is
-    /// <see cref="BuildPerItemQuery"/> with <c>SET ANSI_WARNINGS OFF</c> and <c>SET ARITHABORT OFF</c> on the batch's first line,
-    /// and each slice average in its retry form (<see cref="WeightedAverage"/>), each on the line it holds in the normal shape, so
-    /// no line moves and <see cref="StageAtLine"/> reads it as it reads the normal shape. Both settings apply inside the nested
-    /// sp_executesql only, and SQL Server restores them when that call returns, so the connection is left as it was. A runner sends
-    /// this once, after the normal read failed with <see cref="DivideByZeroErrorNumber"/>. A slice average Query Store could not
-    /// compute then reads as NULL, and the interval's average is the weighted mean of the slices it could compute, their
-    /// executions only in the denominator. An interval with no computable slice reads NULL, which the row reader takes as 0.
+    /// #10800: the per-database read in the shape that lets a divide by zero inside a Query Store view read as NULL.
+    /// It is <see cref="BuildPerItemQuery"/> with <c>SET ANSI_WARNINGS OFF</c> and <c>SET ARITHABORT OFF</c> on the first
+    /// line and each slice average in its retry form (<see cref="WeightedAverage"/>), each on the line it holds in the
+    /// normal shape, so <see cref="StageAtLine"/> reads both alike. Both settings apply inside the nested sp_executesql
+    /// only. A runner sends this once, after the normal read failed with <see cref="DivideByZeroErrorNumber"/>. An
+    /// uncomputable slice average reads NULL, and the interval's average is the weighted mean of the computable slices,
+    /// with their executions only in the denominator. An interval with no computable slice reads NULL, which the row
+    /// reader takes as 0.
     /// </summary>
     public CollectorQuery BuildDivideByZeroTolerantPerItemQuery(string item, CollectorContext context)
     {
@@ -50,11 +50,11 @@ public sealed partial class QueryStoreCollector
     }
 
     /// <summary>
-    /// #10800: which stage of the query_store batch holds <paramref name="lineNumber"/>, the line SQL Server reported an error on:
-    /// "slice", "interval", "plan", "query", "text", "final read", or "setup" for the lines before the first staged statement.
-    /// Null when the error carries no line (0). <paramref name="commandText"/> is the text that ran. For the per-database form the
-    /// line counts from the sp_executesql string's first line, for the direct form from the text's first line. Each stage runs from
-    /// its statement's first line to the next statement's, so its temp table's index belongs to it.
+    /// #10800: which stage of the query_store batch holds <paramref name="lineNumber"/>, the line SQL Server reported an
+    /// error on: "slice", "interval", "plan", "query", "text", "final read", or "setup" for lines before the first staged
+    /// statement. Null when the error carries no line (0). Lines count from the sp_executesql string's first line for the
+    /// per-database form, from the text's first line for the direct form. Each stage runs from its statement's first
+    /// line to the next statement's.
     /// </summary>
     public static string? StageAtLine(string commandText, int lineNumber)
     {
