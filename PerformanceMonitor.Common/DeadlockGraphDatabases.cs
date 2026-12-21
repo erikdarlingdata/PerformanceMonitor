@@ -13,24 +13,22 @@ using System.Linq;
 namespace PerformanceMonitor.Common;
 
 /// <summary>
-/// The one every-process rule for deadlock graphs: a deadlock belongs to a set of databases only when
-/// EVERY process in its graph ran in one of them. Shared by the alert sweep's excluded-database check
-/// and the analysis facts for an Azure SQL Database master target.
+/// The every-process rule for deadlock graphs: a deadlock belongs to a set of databases only when every process in its
+/// graph ran in one of them. Used by the alert sweep's excluded-database check and the Azure SQL Database master facts.
 /// </summary>
 public static class DeadlockGraphDatabases
 {
     /// <summary>
-    /// True when every non-empty <c>process/@currentdbname</c> in the graph is in <paramref name="databases"/>
-    /// (case-insensitive). An empty list, a graph with no database names, an empty graph or unparseable
-    /// XML is never "all in".
+    /// True when every non-empty <c>process/@currentdbname</c> is in <paramref name="databases"/> (case-insensitive).
+    /// An empty list, a graph with no database names, an empty graph or unparseable XML is never "all in".
     /// </summary>
     public static bool AllIn(string? graphXml, IReadOnlyList<string> databases) =>
         AllMatch(graphXml, db => databases.Any(e => string.Equals(e, db, StringComparison.OrdinalIgnoreCase)));
 
     /// <summary>
     /// The same rule over an excluded-databases list, where an entry holding <c>*</c> is a pattern (#9050,
-    /// <see cref="DatabaseNamePattern"/>). Kept apart from <see cref="AllIn"/> so the Azure sibling-database lists, which are
-    /// exact names, keep their exact meaning.
+    /// <see cref="DatabaseNamePattern"/>). Separate from <see cref="AllIn"/> so the Azure sibling-database lists keep
+    /// their exact-name meaning.
     /// </summary>
     public static bool AllInExcluded(string? graphXml, IReadOnlyList<string> excludedDatabases) =>
         AllMatch(graphXml, db => DatabaseNamePattern.MatchesAny(excludedDatabases, db));
