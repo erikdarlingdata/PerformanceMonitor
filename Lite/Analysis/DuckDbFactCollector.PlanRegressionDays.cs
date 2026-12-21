@@ -13,15 +13,14 @@ using PerformanceMonitorLite.Services;
 namespace PerformanceMonitorLite.Analysis;
 
 /// <summary>
-/// #11484: a compare's two-window read of Query Store by day of <c>first_execution_time</c> where the keyed read goes by database and key. The
-/// key of an interval holds its <c>first_execution_time</c>, so an interval is in exactly one day and a hold of whole days holds every row of
-/// each interval it reads. A hold opens only the derived files that hold its days (<see cref="QueryStoreDayMap"/>), reads the hot rows of
-/// those days, dedupes each interval and folds it to plan sums for each window, with the statements of the cost read
-/// (<c>DayIvSql</c> and <c>DayPartialSelectSql</c>, one statement for both windows) over the reduced source in place of the raw view. The holds are
-/// made of whole days, planned one at a time: each is sized from the map's row counts against the compare's hold target at the larger of the fixed
-/// row price and the row price the last hold measured, and a day priced past the ceiling is split by hour. After the last hold the
-/// sums are merged with no store lock held, and the statement's own tail ranks them (<c>BuildMergedSql</c>) in one short hold that also reads
-/// the candidates' texts by id. The rows are the rows the keyed read returns, in its order.
+/// #11484: a compare's two-window read of Query Store by day of <c>first_execution_time</c>, where the keyed read goes by database and key. An
+/// interval's key holds its <c>first_execution_time</c>, so an interval is in exactly one day and a hold of whole days holds every row of each interval
+/// it reads. A hold opens only the derived files that hold its days (<see cref="QueryStoreDayMap"/>), reads the hot rows of those days, dedupes each
+/// interval and folds it to plan sums per window with the cost read's statements (<c>DayIvSql</c> and <c>DayPartialSelectSql</c>) over the reduced
+/// source in place of the raw view. Holds are whole days, planned one at a time, each sized from the map's row counts against the hold target at the
+/// larger of the fixed row price and the last hold's measured price, and a day priced past the ceiling is split by hour. After the last hold the sums
+/// merge with no store lock held and the statement's tail ranks them (<c>BuildMergedSql</c>) in one short hold that also reads the candidates' texts
+/// by id. The rows equal the keyed read's, in its order.
 /// </summary>
 public partial class DuckDbFactCollector
 {
@@ -32,14 +31,13 @@ public partial class DuckDbFactCollector
     private sealed class DayReadDeclined(string reason) : Exception(reason);
 
     /// <summary>
-    /// The next hold of a read by day (#11484), from the hours not yet read: <paramref name="hours"/> are the rows each hour holds (the derived files'
-    /// and the hot table's) in order, <paramref name="start"/> is the first one not read, and <paramref name="from"/> is the previous hold's end (null
-    /// for the first hold, which is open below). A day is one unit when its remaining rows are priced inside the ceiling at <paramref name="rowMicros"/>,
-    /// else its hours are, and units that follow one another share the hold while its rows are priced inside <paramref name="target"/>. A day that
-    /// the hold began to split stays split to the hold's end. The first unit always goes in: an hour priced past the ceiling cannot be split, and runs as
-    /// a hold of its own, because the keyed read costs far more than one long hold. The hold ends where the next unit begins, which is the next hold's
-    /// start, so the holds' ranges tile the whole axis (the last is open above) and a row the counts missed is still read, only unpriced.
-    /// <paramref name="next"/> is the index of the first hour the hold leaves.
+    /// The next hold of a read by day (#11484), from the hours not yet read: <paramref name="hours"/> are the rows each hour holds (derived files and
+    /// hot table) in order, <paramref name="start"/> the first not read, <paramref name="from"/> the previous hold's end (null for the first, open below).
+    /// A day is one unit when its remaining rows are priced inside the ceiling at <paramref name="rowMicros"/>, else its hours are, and consecutive units
+    /// share the hold while their rows are priced inside <paramref name="target"/>. A day the hold began to split stays split to its end. The first unit
+    /// always goes in: an hour priced past the ceiling cannot be split and runs as a hold of its own, because the keyed read costs far more than one long
+    /// hold. The hold ends where the next unit begins, so the ranges tile the whole axis (the last is open above) and a row the counts missed is still
+    /// read, only unpriced. <paramref name="next"/> is the index of the first hour the hold leaves.
     /// </summary>
     internal static PlanRegressionDayHold NextDayHold(
         IReadOnlyList<KeyValuePair<DateTime, long>> hours, int start, DateTime? from, double fixedMicros, double rowMicros, TimeSpan target, out int next)
@@ -110,9 +108,9 @@ public partial class DuckDbFactCollector
     query_plan_hash VARCHAR, execs BIGINT, cpu_num DOUBLE, dur_num DOUBLE, last_exec TIMESTAMP, forced BOOLEAN, fail BIGINT, text_id BIGINT, rc_count BIGINT, n BIGINT, rc_num DOUBLE)";
 
     /// <summary>
-    /// The by-day read's log text for its interval days (#9994): the days, and for each closed day the hot table holds rows of that was read as
-    /// intervals, the reason no day file served it: none on disk, a file under another derived hash or fingerprint, a file unreadable, or a file that
-    /// did not pass a window (the window numbers), and "built inside this read" when this read built the day's file. Text only: it changes no row.
+    /// The by-day read's log text for its interval days (#9994): the days and, for each closed day the hot table holds rows of that was read as
+    /// intervals, why no day file served it (none on disk, another derived hash or fingerprint, unreadable, or a file that did not pass a window), or
+    /// "built inside this read". Text only, no row changes.
     /// </summary>
     private static string IntervalDaysNote(
         List<DateOnly> intervalDays, Dictionary<DateOnly, string> hotFingerprints, IReadOnlyList<(DateOnly Day, string Path)> listed,
