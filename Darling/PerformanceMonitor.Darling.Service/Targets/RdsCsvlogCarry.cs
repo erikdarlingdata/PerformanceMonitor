@@ -48,18 +48,18 @@ internal static class RdsCsvlogCarry
     /// <para>The only known start is offset 0 of a file, and a file's end is never trusted while the file can still grow. The syslogger can write one record across several
     /// writes, so a read can land at a newline still inside an open quoted field. Trusting that as a boundary inverts the parity of every later
     /// forward walk, and a resync check (kept &lt; discarded) can be gamed by a client planting look-alike lines in a quoted field. So this step
-    /// never states <see cref="PgServerLogCsvParser.CsvBodyEdges.EndsOnRecordBoundary"/> from a file's end and has no resync trigger to game.</para>
+    /// treats a file's end as a record boundary only at a final end (below), and only for the leftover tail, and has no resync trigger to game.</para>
     /// <para>Forward mode (<see cref="CsvCarry.StartKnown"/>): the portion from offset 0 is parsed with
     /// <see cref="PgServerLogCsvParser.CsvBodyEdges.StartsOnRecordBoundary"/> only, whether or not more data is pending. The text after the last
     /// true boundary is always carried, so a half-written record waits for its completion. The next carry's start is unknown, because a marker
     /// read does not start where the previous read ended (#12335).</para>
     /// <para>Unknown-start mode (first contact via the tail read, and every marker read): parsed with
     /// <see cref="PgServerLogCsvParser.CsvBodyEdges.None"/>, or <c>EndsOnRecordBoundary</c> when no more data is pending and the body ends in
-    /// <c>'\n'</c>, never inferred from a body that merely stops. The next carry's start stays unknown until the next file (see
+    /// <c>'\n'</c>, and at a final end for the leftover tail only (below). The next carry's start stays unknown until the next file (see
     /// <see cref="RdsLogSource.LogChunk.StartsAtFileStart"/>).</para>
     /// <para>A read that reaches the end of a file the server has rotated away from (<paramref name="fileEndIsFinal"/>, nothing more pending)
-    /// has a final end, because nothing is written to that file again. A held record can then be read as finished: the text is tried with a
-    /// terminator added (#12520), and text that still does not parse is carried as before. The next file's first read drops what is carried and counts it.</para>
+    /// has a final end, because nothing is written to that file again. The text is parsed as it is mid-file first. Only the leftover tail is then tried with a
+    /// terminator added (#12520), and it is read as finished when it is one whole record. Otherwise it is carried as read, and the next file's first read drops and counts it.</para>
     /// <para>In either mode a carry over <see cref="MaxCarryLength"/> is dropped, counts one discard, and <see cref="CsvCarry.Empty"/> is handed on.</para>
     /// <para>An RDS truncation notice is checked only at this text's own end, after trimming trailing '\r'/'\n', never in the middle, where a
     /// client's field content could plant the notice to force a downgrade. When found, the portion is parsed as usual first (parity is exact
@@ -131,26 +131,13 @@ internal static class RdsCsvlogCarry
 
     /// <summary>Unknown-start mode (first contact via the tail read, or any marker read): scoring decides the boundaries, and the next carry's
     /// start stays unknown until the next file gives a true offset-0 start (#4053). <c>EndsOnRecordBoundary</c> is stated only when the body ends in
-    /// <c>'\n'</c>, or at a final end when a terminator added to it makes its last record parse (#12520), never merely because no more data is pending.</summary>
+    /// <c>'\n'</c>, never merely because no more data is pending. At a final end the leftover tail is read as finished when a terminator makes it one whole record (#12520).</summary>
     private static CsvPortion StepUnknownStart(string? carriedPartial, string? text, bool additionalDataPending, bool endIsFinal)
     {
         var body = (carriedPartial ?? string.Empty) + (text ?? string.Empty);
         if (body.Length == 0)
         {
             return new CsvPortion(new List<PgLogEntry>(), 0, CsvCarry.Empty);
-        }
-
-        /* #12520: at a final end the added terminator is used only when the last record then parses. Otherwise the text as read
-           is parsed like any other end, and it is what gets carried. */
-        if (endIsFinal && body[^1] != '\n')
-        {
-            var finished = PgServerLogCsvParser.Parse(
-                WithTerminator(body), PgServerLogCsvParser.CsvBodyEdges.EndsOnRecordBoundary, out var finishedDiscarded, out var finishedLength);
-
-            if (finishedLength > 0)
-            {
-                return new CsvPortion(finished, finishedDiscarded, CsvCarry.Empty);
-            }
         }
 
         var endsInNewline = body.Length > 0 && body[^1] == '\n';
@@ -170,6 +157,21 @@ internal static class RdsCsvlogCarry
             }
 
             var tail = body[consumedLength..];
+
+            /* #12520: at a final end only the leftover tail gets a terminator, and it is read as finished when it is exactly one whole record. */
+            if (endIsFinal && tail.Length > 0 && tail.Length <= MaxCarryLength)
+            {
+                var terminated = WithTerminator(tail);
+                var finished = PgServerLogCsvParser.Parse(
+                    terminated, PgServerLogCsvParser.CsvBodyEdges.StartsOnRecordBoundary, out var finishedDiscarded, out var finishedLength);
+
+                if (finished.Count == 1 && finishedDiscarded == 0 && finishedLength == terminated.Length)
+                {
+                    entries.AddRange(finished);
+                    tail = string.Empty;
+                }
+            }
+
             if (tail.Length > MaxCarryLength)
             {
                 return new CsvPortion(entries, discarded + 1, CsvCarry.Empty);

@@ -457,4 +457,63 @@ public sealed class RdsCsvlogRotationLastRecordTests
         Assert.Equal("B-1", client.Downloads[3].Marker);
         Assert.Equal("B-2", client.Downloads[4].Marker);
     }
+
+    /* A file's last record, cut inside its quoted statement field. The statement spans two lines and the file ends after the second. */
+    private const string CutInMultiLineStatement =
+        "2026-09-24 01:54:06.008 UTC,\"app_rw\",\"app_db\",5012,\"10.0.0.5:41000\",6ab482e3.60,1,\"client backend\","
+        + "2026-09-24 01:54:40 UTC,3/9,0,ERROR,22012,\"division by zero\",,,,,,\"SELECT 1/0 -- x\n"
+        + "2026-09-24 01:54:07.008 UTC,nosuchuser,postgres,83,::1:35192,6ab482e3.53,1,startup,2026-09-24 01:54:43 UTC,3/3,0,FATAL,28000,"
+        + "role does not exist,,,,,,,,,,client backend,,0";
+
+    /// <summary>The last read of a rotated file returns whole records followed by a last record cut inside a quoted statement field that
+    /// spans lines. The whole records are stored once each, as they are when the file is read before its end is final, and nothing else
+    /// is stored. The cut record is one discard, counted when the next file's first read drops it.</summary>
+    [Fact]
+    public async Task LogEvents_AFinalRecordCutInAMultiLineStatement_LeavesTheWholeRecordsStored_AndTheCutRecordOneDiscard()
+    {
+        var client = new ScriptedRds(
+            (Failed(1), false, "A-1"),
+            (Failed(4) + Failed(5) + CutInMultiLineStatement, false, "A-2"),
+            (string.Empty, false, "B-1"),
+            (string.Empty, false, "B-2"));
+        var (ingestor, stored, store) = LogEventIngestor(client);
+        await using var disposeStore = store;
+
+        await Ingest(ingestor);
+        Assert.Equal(new[] { 1 }, stored);
+
+        client.Files = Listing(FileA, FileB);
+        var rotation = await Ingest(ingestor);
+
+        Assert.Equal(new[] { 1, 4, 5 }, stored);
+        Assert.Equal(2, rotation.Rows);
+        Assert.Equal(1, rotation.CsvRecordsDiscarded);
+        Assert.Equal(FileA, client.Downloads[1].LogFileName);
+        Assert.Equal("A-1", client.Downloads[1].Marker);
+        Assert.Equal(FileB, client.Downloads[2].LogFileName);
+        Assert.Equal("0", client.Downloads[2].Marker);
+
+        var after = await Ingest(ingestor);
+
+        Assert.Equal(new[] { 1, 4, 5 }, stored);
+        Assert.Equal(0, after.CsvRecordsDiscarded);
+    }
+
+    /// <summary>The csvlog step at a file's final end returns the whole records before a last record cut inside a multi-line quoted
+    /// field, in both modes, and carries the cut record exactly as it was read.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ParseCsvPortion_AtAFinalEnd_ReadsOnlyTheWholeRecordsBeforeARecordCutInAMultiLineField(bool startKnown)
+    {
+        var portion = RdsCsvlogCarry.ParseCsvPortion(
+            new RdsCsvlogCarry.CsvCarry(string.Empty, startKnown),
+            Failed(4) + Failed(5) + CutInMultiLineStatement,
+            additionalDataPending: false,
+            fileEndIsFinal: true);
+
+        Assert.Equal(new[] { 4, 5 }, portion.Entries.Select(e => e.OccurredAtUtc.Second));
+        Assert.Equal(0, portion.RecordsDiscarded);
+        Assert.Equal(CutInMultiLineStatement, portion.Next.Partial);
+    }
 }
