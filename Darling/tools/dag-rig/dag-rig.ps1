@@ -217,7 +217,7 @@ ALTER AVAILABILITY GROUP [$AgB] GRANT CREATE ANY DATABASE;
 
         $hostName = if ($ConnectHost) { $ConnectHost } else { [Net.Dns]::GetHostName() }
         [ordered]@{
-            dag = $DagName; database = $DatabaseName; user = 'sa'; passwordFile = 'sa-password'
+            dag = $DagName; database = $DatabaseName; endpoint = 'dag_rig_endpoint'; user = 'sa'; passwordFile = 'sa-password'
             a = [ordered]@{ container = $NameA; ag = $AgA; host = $hostName; port = (Get-PublishedPort $NameA) }
             b = [ordered]@{ container = $NameB; ag = $AgB; host = $hostName; port = (Get-PublishedPort $NameB) }
         } | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath (Join-Path $StateDir 'connection.json') -Encoding utf8NoBOM
