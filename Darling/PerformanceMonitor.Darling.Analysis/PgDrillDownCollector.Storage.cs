@@ -132,7 +132,7 @@ LIMIT 50";
             var growthPct = reader.IsDBNull(4) ? 0 : Convert.ToInt32(reader.GetValue(4));
             if (string.IsNullOrEmpty(database) || string.IsNullOrEmpty(logical)) continue;
 
-            var growthMb = FactRemediation.RecommendedGrowthMbFor(fileType);
+            var growthMb = FactRemediation.RecommendedGrowthMbFor(fileType, sizeMb, growthPct);
             items.Add(new
             {
                 database,

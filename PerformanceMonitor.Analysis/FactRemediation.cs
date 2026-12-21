@@ -1715,7 +1715,7 @@ public static class FactRemediation
             var growthPct = GetInt(row, "growth_pct");
             var fileType = GetString(row, "file_type");
             targets.Add(new FileGrowthTarget(
-                database, logical, sizeMb, growthPct, RecommendedGrowthMbFor(fileType)));
+                database, logical, sizeMb, growthPct, RecommendedGrowthMbFor(fileType, sizeMb, growthPct)));
         }
 
         return targets;
@@ -1795,14 +1795,46 @@ public static class FactRemediation
         return sb.ToString().TrimEnd();
     }
 
+    /* #12400: the fixed step follows the file's size and type. The tiers follow the finding's own advice text ("a few hundred MB to
+       a few GB"), not a field measurement. A log keeps a fixed step because every log growth is zeroed and adds virtual log files,
+       so the log tiers are lower than the data tiers. Each row is the size in GB from which the step applies. */
+    private static readonly (double FromGb, int StepMb)[] LogGrowthTiers = [(0, 64), (1, 256), (8, 1024), (64, 4096)];
+    private static readonly (double FromGb, int StepMb)[] DataGrowthTiers = [(0, 64), (1, 256), (16, 1024)];
+
     /// <summary>
-    /// The fixed-MB FILEGROWTH recommended for a file BY TYPE: 1024 MB for data (ROWS) files,
-    /// 64 MB for LOG files. A flat, predictable step — every growth is a bounded allocation
-    /// instead of an ever-larger percentage of the file. Single source of truth so the
-    /// drill-down collector and the Recommendations reader render byte-identical statements.
+    /// The rule behind <see cref="RecommendedGrowthMbFor"/>, in words, for the advice text. The statement and the advice name the same rule.
     /// </summary>
-    public static int RecommendedGrowthMbFor(string fileType) =>
-        string.Equals(fileType, "LOG", StringComparison.OrdinalIgnoreCase) ? 64 : 1024;
+    public const string GrowthStepRule =
+        "Log files: 64 MB under 1 GB, 256 MB from 1 to 8 GB, 1 GB from 8 to 64 GB, 4 GB from 64 GB up (a log keeps a fixed step so it does not " +
+        "split into many small virtual log files). Data files: 64 MB under 1 GB, 256 MB from 1 to 16 GB, 1 GB from 16 GB up. " +
+        "The step is never larger than the current percent step it replaces.";
+
+    /// <summary>
+    /// The fixed-MB FILEGROWTH recommended for a file by its type and size (#12400): a flat, predictable step, so every growth is a
+    /// bounded allocation instead of an ever-larger percentage of the file, and never larger than the percent step it replaces
+    /// (<paramref name="currentGrowthPercent"/> of <paramref name="sizeMb"/>). Single source of truth so the drill-down collectors and
+    /// the Recommendations reader render byte-identical statements.
+    /// </summary>
+    public static int RecommendedGrowthMbFor(string fileType, double sizeMb, int currentGrowthPercent)
+    {
+        var tiers = string.Equals(fileType, "LOG", StringComparison.OrdinalIgnoreCase) ? LogGrowthTiers : DataGrowthTiers;
+        var gb = sizeMb / 1024.0;
+        var step = tiers[0].StepMb;
+        foreach (var tier in tiers)
+        {
+            if (gb >= tier.FromGb)
+                step = tier.StepMb;
+        }
+
+        if (currentGrowthPercent > 0 && sizeMb > 0)
+        {
+            var percentStepMb = (int)Math.Min(int.MaxValue, Math.Floor(sizeMb * currentGrowthPercent / 100.0));
+            if (percentStepMb >= 1 && percentStepMb < step)
+                step = percentStepMb;
+        }
+
+        return step;
+    }
 
     /// <summary>
     /// Renders one copy-paste <c>ALTER DATABASE [db] MODIFY FILE (NAME = [logical],</c>
