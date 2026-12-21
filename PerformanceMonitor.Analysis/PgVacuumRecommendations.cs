@@ -102,7 +102,7 @@ public static class PgVacuumRecommendations
         int VacuumRuns, int RunsWithTuples, double? MeanDurationMs, double? MeanTuplesRemoved, double? MeanWalBytes, bool AtCap);
 
     /// <summary>The summary of the vacuum runs among <paramref name="runs"/>, or null when there are none.</summary>
-    public static LogRunSummary? Summarize(IReadOnlyList<LogRun>? runs)
+    public static LogRunSummary? SummarizeVacuumLogRuns(IReadOnlyList<LogRun>? runs)
     {
         if (runs is null)
             return null;
@@ -111,15 +111,15 @@ public static class PgVacuumRecommendations
         if (vacuums.Count == 0)
             return null;
 
-        static double? Mean(IEnumerable<long?> values)
+        static double? AverageOfPresent(IEnumerable<long?> values)
         {
             var present = values.Where(v => v.HasValue).Select(v => v!.Value).ToList();
             return present.Count == 0 ? null : present.Average();
         }
 
         return new LogRunSummary(
-            vacuums.Count, vacuums.Count(r => r.TuplesRemoved.HasValue), Mean(vacuums.Select(r => r.DurationMs)),
-            Mean(vacuums.Select(r => r.TuplesRemoved)), Mean(vacuums.Select(r => r.WalBytes)), vacuums.Count >= LogRunsReadPerTable);
+            vacuums.Count, vacuums.Count(r => r.TuplesRemoved.HasValue), AverageOfPresent(vacuums.Select(r => r.DurationMs)),
+            AverageOfPresent(vacuums.Select(r => r.TuplesRemoved)), AverageOfPresent(vacuums.Select(r => r.WalBytes)), vacuums.Count >= LogRunsReadPerTable);
     }
 
     /// <param name="Samples">Stored samples of the table in the window.</param>
@@ -172,7 +172,7 @@ public static class PgVacuumRecommendations
         var logRuns = 0;
         foreach (var table in tables)
         {
-            logRuns += Summarize(table.LogRuns)?.VacuumRuns ?? 0;
+            logRuns += SummarizeVacuumLogRuns(table.LogRuns)?.VacuumRuns ?? 0;
             var item = ForTable(table, qualify);
             if (item is not null)
                 items.Add(item);
@@ -260,7 +260,7 @@ public static class PgVacuumRecommendations
         var behind = string.Create(CultureInfo.InvariantCulture,
             $"{qualified} had dead tuples above its own autovacuum trigger in {t.BehindSamples} of {t.Samples} samples ({t.LiveTuples:N0} live rows, {t.DeadTuples:N0} dead now). ");
 
-        var log = Summarize(t.LogRuns);
+        var log = SummarizeVacuumLogRuns(t.LogRuns);
         var logBasis = TablesBasis;
         var meanTuples = log is { RunsWithTuples: >= MinRunsWithTuples } ? log.MeanTuplesRemoved : null;
         /* #12362 part B: the dead-tuple trigger is what a run is measured against (the insert trigger counts a different thing). */
