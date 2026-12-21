@@ -8,7 +8,6 @@
 
 using System;
 using System.Collections.Generic;
-using System.Diagnostics;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
@@ -128,7 +127,7 @@ public sealed class DmvBlockingSnapshotMarsLiveSqlTests
             for (var i = 0; i < OpenReaders; i++)
             {
                 var command = new SqlCommand(
-                    "SELECT TOP (200000) a.object_id, b.object_id FROM sys.all_objects AS a CROSS JOIN sys.all_objects AS b;",
+                    "SELECT TOP (200000) a.object_id, b.object_id, REPLICATE(CONVERT(nvarchar(max), N'x'), 400) AS filler FROM sys.all_objects AS a CROSS JOIN sys.all_objects AS b;",
                     blocker,
                     transaction) { CommandTimeout = 120 };
                 readerCommands.Add(command);
@@ -143,7 +142,7 @@ public sealed class DmvBlockingSnapshotMarsLiveSqlTests
             Assert.True(connectionRows > 1, "the MARS blocker has one sys.dm_exec_connections row, so the test would not reproduce #12480");
             Assert.True(requestRows > 1, "the MARS blocker has one sys.dm_exec_requests row, so the test would not reproduce #12480");
 
-            var waitStopwatch = Stopwatch.StartNew();
+            var waitStarted = DateTime.UtcNow;
             waiting = RunAsync(waiter, "SELECT v FROM " + table + " WITH (READCOMMITTEDLOCK) WHERE id = 1;", ct);
 
             /* The snapshot drops a lock wait under two seconds, so poll from the observer until the wait shows. A waiter that failed
@@ -163,7 +162,7 @@ public sealed class DmvBlockingSnapshotMarsLiveSqlTests
                 pair = seen.Where(r => r.BlockingSpid == blockerSpid && r.BlockedSpid == waiterSpid).ToList();
             }
 
-            var elapsedMs = waitStopwatch.ElapsedMilliseconds;
+            var elapsedMs = (long)(DateTime.UtcNow - waitStarted).TotalMilliseconds;
             Assert.NotEmpty(pair);
 
             /* One waiting task, so one row, however many connection and request rows the blocker has. */
@@ -175,45 +174,14 @@ public sealed class DmvBlockingSnapshotMarsLiveSqlTests
             /* The blocking side still reads its session fields. */
             Assert.Equal("pm-12480-mars-live-test", pair[0].BlockingClientApp);
 
-            foreach (var command in readerCommands)
-            {
-                command.Cancel();
-            }
-
+            await CloseReadersAsync(readerCommands, readers);
             await transaction.RollbackAsync(ct);
             waitingObserved = true;
             await waiting.WaitAsync(TimeSpan.FromSeconds(30), ct);
         }
         finally
         {
-            foreach (var command in readerCommands)
-            {
-                try
-                {
-                    command.Cancel();
-                }
-                catch (SqlException)
-                {
-                    /* The request is already gone. */
-                }
-            }
-
-            foreach (var reader in readers)
-            {
-                try
-                {
-                    await reader.DisposeAsync();
-                }
-                catch (SqlException)
-                {
-                    /* A cancelled reader reports the cancel while it closes. */
-                }
-            }
-
-            foreach (var command in readerCommands)
-            {
-                await command.DisposeAsync();
-            }
+            await CloseReadersAsync(readerCommands, readers);
 
             if (transaction is not null)
             {
@@ -263,6 +231,42 @@ public sealed class DmvBlockingSnapshotMarsLiveSqlTests
                 await observer.DisposeAsync();
             }
         }
+    }
+
+    /* Cancels each open request, then closes its reader, so nothing drains the unread rows and the transaction can roll back. */
+    private static async Task CloseReadersAsync(List<SqlCommand> commands, List<SqlDataReader> readers)
+    {
+        foreach (var command in commands)
+        {
+            try
+            {
+                command.Cancel();
+            }
+            catch (SqlException)
+            {
+                /* The request is already gone. */
+            }
+        }
+
+        foreach (var reader in readers)
+        {
+            try
+            {
+                await reader.DisposeAsync();
+            }
+            catch (Exception ex) when (ex is SqlException or InvalidOperationException)
+            {
+                /* A cancelled reader reports the cancel while it closes. */
+            }
+        }
+
+        foreach (var command in commands)
+        {
+            await command.DisposeAsync();
+        }
+
+        commands.Clear();
+        readers.Clear();
     }
 
     private static async Task<object?> ScalarFromAsync(SqlConnection connection, string sql, SqlTransaction? transaction, CancellationToken ct)
