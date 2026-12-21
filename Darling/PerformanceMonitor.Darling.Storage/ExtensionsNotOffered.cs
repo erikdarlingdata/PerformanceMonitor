@@ -17,11 +17,11 @@ using PerformanceMonitor.Collectors;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// #8913: the optional extensions each server's newest extension census (<c>pg_extension_availability</c>) shows as ABSENT, meaning the
-/// server does not list them in <c>pg_available_extensions</c> at all. Only the extensions the Aurora-gated collectors
+/// #8913: the optional extensions each server's newest extension census (<c>pg_extension_availability</c>) shows as absent, meaning
+/// not listed in <c>pg_available_extensions</c>. Only extensions the Aurora-gated collectors
 /// (<see cref="CollectorEngineCapability.AuroraOptionalExtensionCollectors"/>) cannot run without are read. The answer feeds
-/// <see cref="CollectorEngineCapability.NotCollectedMessage"/>, which turns it into an engine limit on Aurora only. Unknown is not absent:
-/// a server with no census row inside the lookback, or a read that fails, is left out and makes no claim.
+/// <see cref="CollectorEngineCapability.NotCollectedMessage"/>, which turns it into an engine limit on Aurora only. Unknown is not
+/// absent: a server with no census row inside the lookback, or a failed read, makes no claim.
 /// </summary>
 public static class ExtensionsNotOffered
 {
@@ -30,14 +30,12 @@ public static class ExtensionsNotOffered
     public const int LookbackDays = 7;
 
     /// <summary>
-    /// The (server, extension) pairs whose newest census capture has no row in any state but <c>absent</c>. The state is a cluster-wide
-    /// fact (<c>pg_available_extensions</c>), so every database row of one capture agrees. $1 extension names, $2 lookback start,
-    /// $3 server id or NULL for every server.
+    /// The (server, extension) pairs whose newest census capture has no row in any state but <c>absent</c>. The state is
+    /// cluster-wide, so every database row of one capture agrees. $1 extension names, $2 lookback start, $3 server id or NULL for all.
     /// </summary>
     /// <remarks>
-    /// #10420: the outer scan repeats the subquery's three predicates (extension, lookback, server). Without its own bound the outer
-    /// <c>pg_extension_availability</c> scan read every chunk just to hash-join the few rows the subquery keeps. The rows are the same,
-    /// because the join keeps only outer rows the subquery already selected, and each of those passes all three predicates.
+    /// #10420: the outer scan repeats the subquery's three predicates (extension, lookback, server). Without its own bound it read every
+    /// chunk just to hash-join the few rows the subquery keeps. The rows are the same.
     /// </remarks>
     public const string Sql = @"
 SELECT a.server_id, a.extension_name
@@ -69,10 +67,10 @@ HAVING count(*) FILTER (WHERE a.state IS DISTINCT FROM 'absent') = 0";
         .ToArray();
 
     /// <summary>
-    /// #8913, #12336: the optional extensions the newest census shows as absent on ONE server, asked only for an Aurora target and a collector in
-    /// <see cref="CollectorEngineCapability.AuroraOptionalExtensionCollectors"/>, so no other read pays for it. Null when no read applies, the
-    /// census has no answer for the server or the read fails, which makes no claim. The service's <c>not_collected</c> envelope and the Viewer's
-    /// source answer both ask here, so neither can leave the Aurora census out of the engine gate.
+    /// #8913, #12336: the optional extensions the newest census shows as absent on one server, asked only for an Aurora target and a
+    /// collector in <see cref="CollectorEngineCapability.AuroraOptionalExtensionCollectors"/>. Null when no read applies, the census
+    /// has no answer or the read fails, which makes no claim. The service's <c>not_collected</c> envelope and the Viewer's source
+    /// answer both ask here, so neither can leave the Aurora census out of the engine gate.
     /// </summary>
     public static async Task<IReadOnlyCollection<string>?> ForCollectorAsync(
         NpgsqlDataSource postgres, int serverId, string? engineKind, string collectorName, int commandTimeoutSeconds, CancellationToken cancellationToken)

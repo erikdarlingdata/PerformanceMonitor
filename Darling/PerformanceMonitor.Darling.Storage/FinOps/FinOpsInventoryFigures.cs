@@ -13,16 +13,14 @@ using PerformanceMonitor.Common;
 namespace PerformanceMonitor.Darling.Storage.FinOps;
 
 /// <summary>
-/// The figures the Server Inventory derives from the collected server properties and metrics: the
-/// Standard-edition license warning, and the Azure SQL Database hardware blanks and note. The health band is
-/// <see cref="FinOpsUtilizationFigures.HealthBand"/>.
+/// The figures the Server Inventory derives from the collected server properties and metrics: the Standard-edition license warning, and the Azure SQL Database
+/// hardware blanks and note. The health band is <see cref="FinOpsUtilizationFigures.HealthBand"/>.
 /// </summary>
 public static class FinOpsInventoryFigures
 {
     /// <summary>
-    /// The license-limit warning for Standard edition (over 24 CPUs or 128 GB of memory), or null. The memory is the
-    /// stored figure; where the engine edition's hardware columns are the host's it is blanked first, so no RAM warning
-    /// can come from a host's memory.
+    /// The license-limit warning for Standard edition (CPU or memory over its limit), or null. Where the engine edition's hardware columns are the host's,
+    /// the memory is blanked first, so no RAM warning comes from a host's memory.
     /// </summary>
     public static string? LicenseWarning(string? edition, int engineEdition, int cpuCount, long storedPhysicalMemoryMb)
     {

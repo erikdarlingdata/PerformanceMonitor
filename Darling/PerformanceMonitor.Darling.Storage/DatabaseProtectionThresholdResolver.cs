@@ -110,9 +110,9 @@ public static class DatabaseProtectionThresholdSettings
     }
 
     /// <summary>
-    /// The tag override that wins per (server, key) (#6926), by the one resolution the service's alerts use: <see cref="TagThresholdResolver"/>, the deepest tag
-    /// the server is under. Reads the registry, the tag tree and the server-to-tag map only when a tag override exists. A role that cannot read those tables
-    /// reads as no tag override, never as an error, as the other reads here do. A row outside its key's bounds or not an integer is skipped, as the service skips it.
+    /// The tag override that wins per (server, key) (#6926), by <see cref="TagThresholdResolver"/>, the deepest tag the server is
+    /// under. Reads the registry, tag tree and server-to-tag map only when a tag override exists. A role that cannot read them reads
+    /// as no override, not an error. A row outside its key's bounds or not an integer is skipped, as the service skips it.
     /// </summary>
     private static async Task<IReadOnlyDictionary<(int ServerId, string Key), TagOverrideWinner>> ReadTagWinnersAsync(
         NpgsqlDataSource postgres, List<TagOverrideCandidate> tagRows, int commandTimeoutSeconds, CancellationToken cancellationToken)
@@ -182,9 +182,8 @@ public static class DatabaseProtectionThresholdSettings
     }
 
     /// <summary>
-    /// Reads the global ages and one server's overrides, and returns the resolver for that server. A role or store that cannot read a table
-    /// (42501 no privilege, 42P01 no table, 42703 no column) reads as the built-in values or no override, never as an error: the judgment stays the
-    /// shipped one rather than the page failing.
+    /// Reads the global ages and one server's overrides, and returns the resolver for that server. A role or store that cannot read a
+    /// table (42501, 42P01, 42703) reads as the built-in values or no override, so the page does not fail.
     /// </summary>
     public static async Task<DatabaseProtectionThresholdResolver> ReadAsync(
         NpgsqlDataSource postgres, int serverId, int commandTimeoutSeconds, CancellationToken cancellationToken)
@@ -218,9 +217,9 @@ public static class DatabaseProtectionThresholdSettings
 }
 
 /// <summary>
-/// One server's effective Database Protection ages (#7611): for a database, its override, else the server's, else the tag's (#6926, the deepest tag the server is under), else the global value, else the built-in one.
-/// The one resolution the sweep's alerts, <c>get_database_protection</c>, the fleet page and the Viewer share, so none of them keeps its own copy. It only
-/// supplies the ages: <see cref="DatabaseProtectionBands"/> stays the one judgment.
+/// One server's effective Database Protection ages (#7611): for a database, its override, else the server's, else the tag's (#6926),
+/// else the global value, else the built-in one. The sweep's alerts, <c>get_database_protection</c>, the fleet page and the Viewer
+/// share this resolution. It only supplies the ages: <see cref="DatabaseProtectionBands"/> is the one judgment.
 /// </summary>
 public sealed class DatabaseProtectionThresholdResolver
 {

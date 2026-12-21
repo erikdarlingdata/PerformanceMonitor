@@ -16,15 +16,12 @@ using PerformanceMonitor.Analysis.PerfCast;
 
 namespace PerformanceMonitor.Darling.Storage.FinOps;
 
-/// <summary>One Resource Governor workload group's CPU per UTC hour of the read's window (#10539), one entry per hour of
-/// <see cref="PerfCastWorkloadGroupRead.HoursUtc"/>: the counted <c>delta_cpu_usage_ms</c> in milliseconds. Null where the hour holds no
-/// counted row for the group, never 0. <paramref name="Requests"/> is the counted <c>delta_request_count</c> per hour, context only:
-/// requests are not the load. <paramref name="MeanRequestsPerHour"/> is the requests summed over the hours that hold counted requests,
-/// divided by the part of those hours inside the window in hours, the span the CPU side divides by (#10893): an edge hour's trimmed
-/// requests are over its covered part, not a whole hour. A row stamped exactly on an hour is in the hour before (#11004,
-/// <see cref="PerfCastRawCpu.IntervalHour"/>), so the requests stamped at an as_of on the hour are over the hour before (#10975) and an
-/// hour with no time inside the window holds none. Null with no counted requests. A group dropped and re-created
-/// under a new id is the same unit by name.</summary>
+/// <summary>One Resource Governor workload group's CPU per UTC hour of the read's window (#10539), one entry per hour of <see cref="PerfCastWorkloadGroupRead.HoursUtc"/>:
+/// the counted <c>delta_cpu_usage_ms</c> in milliseconds, null where the hour holds no counted row for the group, never 0. <paramref name="Requests"/> is the counted
+/// <c>delta_request_count</c> per hour, context only: requests are not the load. <paramref name="MeanRequestsPerHour"/> is the requests summed over the hours that hold counted
+/// requests, divided by the part of those hours inside the window in hours, the span the CPU side divides by (#10893). A row stamped exactly on an hour is in the hour before
+/// (#11004, <see cref="PerfCastRawCpu.IntervalHour"/>), so requests stamped at an as_of on the hour are over the hour before (#10975) and an hour with no time inside the window holds none.
+/// Null with no counted requests. A group dropped and re-created under a new id is the same unit by name.</summary>
 public sealed record PerfCastWorkloadGroupCpu(string GroupName, IReadOnlyList<double?> CpuMs, IReadOnlyList<double?> Requests, double? MeanRequestsPerHour);
 
 /// <summary>
@@ -73,12 +70,10 @@ public sealed record PerfCastWorkloadGroupRead(
 }
 
 /// <summary>
-/// The store read behind PerfCast's tenants-as-workload-groups growth unit (#10539). A group's CPU is the Resource Governor counter
-/// <c>total_cpu_usage_ms</c> differenced by the collector into <c>collect.resource_governor_stats.delta_cpu_usage_ms</c>. Rows count when
-/// <c>sample_interval_seconds</c> is above 0 (0 is a baseline: a first sighting, a new statistics_start_time after a reset or a restart,
-/// or a gap over an hour. A NULL interval measured no interval and never counts) and the delta is 0 or more, and an edge hour is trimmed
-/// by <see cref="PerfCastRawCpu.Part"/>. The table is plain and keeps the collector's retention, so the whole window is read raw, with no
-/// rollup. The clock reading is the caller's.
+/// The store read behind PerfCast's tenants-as-workload-groups growth unit (#10539). A group's CPU is the Resource Governor counter <c>total_cpu_usage_ms</c> differenced by the
+/// collector into <c>collect.resource_governor_stats.delta_cpu_usage_ms</c>. Rows count when <c>sample_interval_seconds</c> is above 0 (0 is a baseline: a first sighting,
+/// a new statistics_start_time after a reset or restart, or a gap over an hour, and NULL never counts) and the delta is 0 or more. An edge hour is trimmed by
+/// <see cref="PerfCastRawCpu.Part"/>. The table keeps the collector's retention with no rollup, so the whole window is read raw. The clock reading is the caller's.
 /// </summary>
 public static class DarlingPerfCastWorkloadGroupReader
 {
