@@ -254,7 +254,7 @@ CROSS JOIN LATERAL (
             SELECT t.statement_fingerprint, s.server_id, s.database_id, s.database_name, s.hr, s.delta_calls, s.delta_total_exec_time_ms
             FROM cut
             {RawTailJoinSql}
-            CROSS JOIN LATERAL {TextProbeStartSql}u.statement_fingerprint = ANY ((SELECT fingerprints FROM candidate_array)){TextProbeEndSql}
+            CROSS JOIN LATERAL {TextProbeStartSql}u.statement_fingerprint = ANY ((SELECT fingerprints FROM candidate_array)::uuid[]){TextProbeEndSql}
             WHERE {NotServiceStatementSql}
         )
         SELECT seg.statement_fingerprint::text, (seg.server_id = $3::integer) AS is_target_server, sv.server_name, sv.display_name, seg.database_id,
