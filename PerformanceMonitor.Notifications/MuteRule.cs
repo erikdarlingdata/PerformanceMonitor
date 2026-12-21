@@ -134,28 +134,22 @@ public class MuteRule
 
     public string? ServerName { get; set; }
 
-    /// <summary>The store id of the ONE server this rule covers, or null for a rule scoped by
-    /// <see cref="ServerName"/> alone. A display name is not an identity: a blank name falls back to the
-    /// host, so two databases registered on one Azure SQL Database logical server share it, and a rule keyed
-    /// on it covers both. A rule that carries an id is keyed on the id, and <see cref="ServerName"/> is then
-    /// only the label the rule lists under. Null keeps the name-keyed match every rule had before this
-    /// field existed, so a stored rule keeps exactly the effect it had. Lite never sets it.</summary>
+    /// <summary>The store id of the one server this rule covers, or null for a rule scoped by <see cref="ServerName"/> alone. A
+    /// display name is not an identity: a blank name falls back to the host, so two databases on one Azure SQL Database logical
+    /// server share it. A rule that carries an id is keyed on the id, and <see cref="ServerName"/> is only its label. Null keeps the
+    /// name-keyed match. Lite never sets it.</summary>
     public int? ServerId { get; set; }
 
-    /// <summary>The name of the ONE external alert source this rule covers (#5654), or null for a rule that is
-    /// not limited to a source. A source is a service that raises alerts through Darling's channels with
-    /// its own login; its name is the lower-case registry name, and it is compared ignoring case. A rule that
-    /// carries one matches only an alert from that source, so it never mutes a built-in alert and never mutes
-    /// another source. Null keeps the matching every rule had before this field existed: a rule without a source
-    /// still mutes an external alert when its other dimensions (server, metric, patterns) match. Lite never sets it.</summary>
+    /// <summary>The name of the one external alert source this rule covers (#5654), or null for a rule not limited to a source. A
+    /// source is a service that raises alerts through Darling's channels with its own login. The name is the lower-case registry
+    /// name, compared ignoring case. A rule that carries one matches only an alert from that source. Null still mutes an external
+    /// alert when the other dimensions (server, metric, patterns) match. Lite never sets it.</summary>
     public string? ExternalSource { get; set; }
 
-    /// <summary>Whether <paramref name="name"/> is a well-formed external source name (#5654):
-    /// <c>^[a-z][a-z0-9_]{1,30}$</c>, the shape the source registry's own check constraint holds every source name
-    /// to. The one check the MCP create/update tools and the web mute routes run on a rule's source, so none of
-    /// them can store a name the registry could never hold (a rule on such a name would mute nothing while
-    /// reading as if it muted something). Upper case is refused, not folded: a stored name is lower case, and
-    /// the refusal says so.</summary>
+    /// <summary>Whether <paramref name="name"/> is a well-formed external source name (#5654): <c>^[a-z][a-z0-9_]{1,30}$</c>, the
+    /// shape the source registry's check constraint holds every name to. The one check the MCP create and update tools and the web
+    /// mute routes run, so none can store a name the registry could never hold (such a rule would mute nothing). Upper case is
+    /// refused, not folded, and the refusal says so.</summary>
     public static bool IsValidExternalSource(string? name)
     {
         if (name is null || name.Length < 2 || name.Length > 31) return false;
@@ -240,14 +234,12 @@ public class MuteRule
         : "Never";
 
     /// <summary>
-    /// The match dimensions this rule actually constrains, rendered one per entry. The SINGLE enumeration
-    /// behind both <see cref="Summary"/> and <see cref="MatchesEveryAlert"/>, and it names the same fields
-    /// <see cref="MatchesAt"/> tests (the server dimension is the id when the rule has one, else the name).
+    /// The match dimensions this rule constrains, one per entry. The single enumeration behind both <see cref="Summary"/> and
+    /// <see cref="MatchesEveryAlert"/>, naming the fields <see cref="MatchesAt"/> tests (the server dimension is the id when the rule
+    /// has one, else the name).
     ///
-    /// <para>One list rather than two hand-kept copies: a seventh dimension added to <see cref="MatchesAt"/>
-    /// but missed by a copied "is this rule unconstrained" predicate would make a rule narrowed ONLY by
-    /// that new dimension read as matching every alert. Sharing the list makes the two answers move
-    /// together by construction.</para>
+    /// <para>One list rather than two copies: a dimension added to <see cref="MatchesAt"/> but missed by a copied "is this rule
+    /// unconstrained" predicate would make a rule narrowed only by it read as matching every alert.</para>
     /// </summary>
     private List<string> MatchDescriptions()
     {
@@ -276,10 +268,9 @@ public class MuteRule
     }
 
     /// <summary>
-    /// True when the rule constrains NOTHING — no server, no metric, none of its patterns — so
-    /// <see cref="Matches"/> accepts every alert on the store rather than one recurring alert. The blast
-    /// radius, not the age: a blanket rule makes a whole fleet read quiet, which is why it is severity-
-    /// bearing wherever a mute is reported.
+    /// True when the rule constrains nothing (no server, no metric, none of its patterns), so <see cref="Matches"/> accepts every
+    /// alert on the store. The blast radius, not the age: a blanket rule makes a whole fleet read quiet, so it is severity-bearing
+    /// wherever a mute is reported.
     /// </summary>
     public bool MatchesEveryAlert => MatchDescriptions().Count == 0;
 
