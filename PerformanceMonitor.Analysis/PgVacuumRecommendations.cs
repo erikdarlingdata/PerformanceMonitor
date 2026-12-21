@@ -14,14 +14,12 @@ using System.Linq;
 namespace PerformanceMonitor.Analysis;
 
 /// <summary>
-/// #12362 part A: the vacuum advice <c>get_pg_autovacuum_health</c> carries, built from data the store already holds
-/// (table samples, wraparound ages, autovacuum worker samples). Pure: rows in, recommendations out. Advice only: the
-/// product never runs a statement it prints, and each recommendation with a statement carries its text.
+/// #12362 part A: the vacuum advice <c>get_pg_autovacuum_health</c> carries, built from data the store already holds. Pure: rows
+/// in, recommendations out. Advice only: the product never runs a statement it prints.
 /// <para>A table gets advice only when it fell behind (dead tuples above its own trigger point in at least
-/// <see cref="MinBehindSamples"/> samples) and holds at least <see cref="MinLiveTuples"/> live rows. The per-table
-/// setting is sized from the live rows and printed only when it makes autovacuum start earlier than the table's
-/// current trigger: on a table of 10,000 to about 50,000 rows the server default already triggers below the sized
-/// target, and printing it would slow autovacuum down.</para>
+/// <see cref="MinBehindSamples"/> samples) and holds at least <see cref="MinLiveTuples"/> live rows. The per-table setting is sized
+/// from the live rows and printed only when it makes autovacuum start earlier than the table's current trigger: on a table of
+/// 10,000 to about 50,000 rows the server default already triggers below the sized target, and printing it would slow autovacuum down.</para>
 /// <para>unmeasured: the sizing constants are the issue's rulings and have not been checked on very large tables.</para>
 /// </summary>
 public static class PgVacuumRecommendations
@@ -237,9 +235,9 @@ public static class PgVacuumRecommendations
     }
 
     /// <summary>
-    /// #12430: a database whose age is past <c>autovacuum_freeze_max_age</c> (the rule behind <c>freeze_not_due</c>) while no relation in the stored per-relation
-    /// list has reached it has no freeze item to explain it. The list's oldest relation is the one that holds the database's age, shown at its age from the older
-    /// list capture (or the database has no row in the list, which means it was not read). One sentence per such database, or null.
+    /// #12430: a database whose age is past <c>autovacuum_freeze_max_age</c> (the rule behind <c>freeze_not_due</c>) while no
+    /// relation in the stored per-relation list has reached it has no freeze item to explain it. The list's oldest relation holds
+    /// the database's age, shown at its age from the older list capture. One sentence per such database, or null.
     /// </summary>
     internal static string? FreezeListNote(IEnumerable<DatabaseAgeBasis>? databaseAges, IReadOnlyList<WraparoundBasis> list)
     {

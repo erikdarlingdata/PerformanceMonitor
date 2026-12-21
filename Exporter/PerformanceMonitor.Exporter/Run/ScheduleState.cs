@@ -7,9 +7,8 @@ using System.Text.Json.Nodes;
 namespace PerformanceMonitor.Exporter.Run;
 
 /// <summary>
-/// `export-schedule.json` (schema 2) as a JsonObject, so keys this code does not know (`cutover_utc`, `last_exported_day`,
-/// `store_login_error`) survive every rewrite (R15). Other tools on the host may read the file, so key names and value
-/// shapes stay stable.
+/// `export-schedule.json` (schema 2) as a JsonObject, so keys this code does not know survive every rewrite (R15). Other tools
+/// on the host may read the file, so key names and value shapes stay stable.
 /// </summary>
 public sealed class ScheduleState
 {
