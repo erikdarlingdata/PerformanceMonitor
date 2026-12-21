@@ -136,8 +136,8 @@ public static class DarlingPgPlanCaptureReadinessReader
         return await command.ExecuteScalarAsync(cancellationToken) is DateTime time ? DateTime.SpecifyKind(time, DateTimeKind.Utc) : null;
     }
 
-    /// <summary>#12361: the server's per-server switch for estimated plans (<c>config_monitored_servers.estimated_plans_enabled</c>). False for a server with no row.</summary>
-    public const string EstimatedPlansEnabledSql = "SELECT estimated_plans_enabled FROM config_monitored_servers WHERE server_id = $1";
+    /// <summary>#12361: the server's <c>estimated_plans</c> switch (a server action, set with <c>set_server_action</c>). No row is off, as the gate reads it.</summary>
+    public const string EstimatedPlansEnabledSql = "SELECT enabled FROM config.config_server_actions WHERE server_id = $1 AND action = 'estimated_plans'";
 
     public static async Task<bool> GetEstimatedPlansEnabledAsync(
         NpgsqlDataSource postgres, int serverId, CancellationToken cancellationToken = default)

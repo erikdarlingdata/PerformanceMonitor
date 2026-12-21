@@ -383,6 +383,13 @@ public static class ServerActionNames
     public const string CreatePlanGuide = "create_plan_guide";
     public const string DropPlanGuide = "drop_plan_guide";
 
+    /// <summary>
+    /// #12361: the switch of the estimated-plan phase of the PostgreSQL plan capture. Not an agent action, so it is not in <see cref="All"/> (person grants,
+    /// the proposal tools and both switch screens list those): it is a word of the table's CHECK and of <see cref="Switchable"/>, set with <c>set_server_action</c>.
+    /// No row means off.
+    /// </summary>
+    public const string EstimatedPlans = "estimated_plans";
+
     /// <summary>An action in plain words, the label both switch screens show in their tables and the answers to a change use (#6269).</summary>
     public static string Label(string action) => action switch
     {
@@ -392,11 +399,15 @@ public static class ServerActionNames
         RecompileModule => "Recompile procedures, functions and triggers",
         CreatePlanGuide => "Create plan guides",
         DropPlanGuide => "Drop plan guides",
+        EstimatedPlans => "Estimated PostgreSQL plans",
         _ => action,
     };
 
     /// <summary>Every server action, the table's CHECK list.</summary>
     public static readonly IReadOnlyList<string> All = new[] { ForcePlan, EvictPlan, KillSession, RecompileModule, CreatePlanGuide, DropPlanGuide };
+
+    /// <summary>Every word a switch can be set for: <see cref="All"/> and <see cref="EstimatedPlans"/> (#12361).</summary>
+    public static readonly IReadOnlyList<string> Switchable = new[] { ForcePlan, EvictPlan, KillSession, RecompileModule, CreatePlanGuide, DropPlanGuide, EstimatedPlans };
 
     /// <summary>SERVERPROPERTY('EngineEdition') for an Azure SQL Database, as <c>collect.servers.sql_engine_edition</c> stores it (#6727). One spelling: it is <see cref="PerformanceMonitor.Common.ServerHardwareScope.AzureSqlDatabaseEngineEdition"/>.</summary>
     public const int AzureSqlDatabaseEdition = PerformanceMonitor.Common.ServerHardwareScope.AzureSqlDatabaseEngineEdition;
@@ -416,6 +427,8 @@ public static class ServerActionNames
     {
         if (string.Equals(action, KillSession, StringComparison.Ordinal))
             return true;
+        if (string.Equals(action, EstimatedPlans, StringComparison.Ordinal))
+            return postgres;
         if (postgres)
             return false;
         if (sqlEngineEdition == AzureSqlDatabaseEdition && string.Equals(action, EvictPlan, StringComparison.Ordinal))

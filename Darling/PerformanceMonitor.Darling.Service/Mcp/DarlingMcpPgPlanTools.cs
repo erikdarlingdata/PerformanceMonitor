@@ -726,8 +726,8 @@ public sealed class DarlingMcpPgPlanTools
 
     /// <summary>
     /// #12361: the <c>estimated_plans</c> object of the readiness read. Estimated plans need EXPLAIN (GENERIC_PLAN), which PostgreSQL 16 added, so
-    /// below 16 they are not offered and the reason says why. On 16 or later they are offered only where the server's <c>estimated_plans_enabled</c> is on
-    /// (off by default, and the reason names the edit_server switch). <c>last_planned_at</c> is the newest stored estimated plan, null when none was stored.
+    /// below 16 they are not offered and the reason says why. On 16 or later they are offered only where the server's <c>estimated_plans</c> switch is on
+    /// (off by default, and the reason names the set_server_action switch). <c>last_planned_at</c> is the newest stored estimated plan, null when none was stored.
     /// A server whose version is not stored is not claimed to offer them.
     /// </summary>
     internal static object EstimatedPlansStatus(int? postgresMajorVersion, DateTime? lastPlannedAtUtc, bool enabled)
@@ -738,7 +738,7 @@ public sealed class DarlingMcpPgPlanTools
         {
             offered,
             reason = major >= 16
-                ? (enabled ? null : "off: turn it on per server with edit_server estimated_plans_enabled=true")
+                ? (enabled ? null : "off (opt-in per server: set_server_action estimated_plans)")
                 : major > 0
                     ? "estimated plans need PostgreSQL 16 (EXPLAIN GENERIC_PLAN)"
                     : "the server's PostgreSQL version is not known yet",

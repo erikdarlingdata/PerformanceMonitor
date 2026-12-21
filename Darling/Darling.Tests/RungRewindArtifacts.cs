@@ -1302,9 +1302,9 @@ ALTER TABLE collect.pg_statement_text DROP COLUMN IF EXISTS statement_fingerprin
         // V391 (#12276): the lock the blocked backend waits for on the blocking edges, no probe sentinel (a rung after V385 adds none). The rewind drops the four columns, so a re-run of V391 adds them again, empty.
         new(391, null,
             @"ALTER TABLE IF EXISTS collect.pg_blocking_edges DROP COLUMN IF EXISTS blocked_lock_type, DROP COLUMN IF EXISTS blocked_lock_mode, DROP COLUMN IF EXISTS blocked_lock_relation_oid, DROP COLUMN IF EXISTS blocked_lock_relation_name;"),
-        // V393 (#12361): where a stored plan came from, no probe sentinel (a rung after V385 adds none). The rewind drops the column, so a re-run of V393 adds it again with every row auto_explain.
+        // V393 (#12361): where a stored plan came from, no probe sentinel (a rung after V385 adds none). The rewind drops the column and puts the action CHECK back without estimated_plans, so a re-run of V393 adds it again with every row auto_explain.
         new(393, null,
-            @"ALTER TABLE IF EXISTS collect.pg_plan_capture DROP COLUMN IF EXISTS plan_source; ALTER TABLE IF EXISTS config.config_monitored_servers DROP COLUMN IF EXISTS estimated_plans_enabled;"),
+            @"ALTER TABLE IF EXISTS collect.pg_plan_capture DROP COLUMN IF EXISTS plan_source; DELETE FROM config.config_server_actions WHERE action = 'estimated_plans'; ALTER TABLE config.config_server_actions DROP CONSTRAINT IF EXISTS ck_config_server_actions_action; ALTER TABLE config.config_server_actions ADD CONSTRAINT ck_config_server_actions_action CHECK (action IN ('force_plan', 'evict_plan', 'kill_session', 'recompile_module', 'create_plan_guide', 'drop_plan_guide'));"),
     ];
 
     /// <summary>

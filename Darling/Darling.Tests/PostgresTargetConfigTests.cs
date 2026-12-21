@@ -376,8 +376,6 @@ public class PostgresTargetConfigTests
             /* #6771: the per-server plan-capture choice (NULL = follow the service setting), read back by the registry read and
                written by the Viewer's Add/Edit Server dialog. */
             ("CapturePlans", "capture_plans"),
-            /* V393 (#12361): the per-server estimated-plan opt-in, store-only like PlanForceBotEnabled and read back by the registry read. */
-            ("EstimatedPlansEnabled", "estimated_plans_enabled"),
         };
 
         /* Password is the deliberate exception: a plaintext dev password is never persisted, and is

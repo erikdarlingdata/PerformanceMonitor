@@ -896,17 +896,6 @@ GRANT SELECT (azure_resource_id) ON config.config_monitored_servers TO viewer;
 $v390a$;
    END IF;
 END $$;
--- V393 (#12361): the per-server estimated-plan switch. Non-secret: an on/off state. Guarded on the column, so a store below V393 still commits the rest of the carve.
-DO $$
-BEGIN
-   IF EXISTS (SELECT 1 FROM pg_catalog.pg_attribute
-              WHERE attrelid = pg_catalog.to_regclass('config.config_monitored_servers')
-                AND attname = 'estimated_plans_enabled' AND NOT attisdropped) THEN
-      EXECUTE $v393a$
-GRANT SELECT (estimated_plans_enabled) ON config.config_monitored_servers TO viewer;
-$v393a$;
-   END IF;
-END $$;
 
 -- 2b-2. The SAME carve for web: it reads exactly what viewer reads (the web host connects as it, not as viewer), so the column
 --     lists are the 2b lists with the role swapped, and a column added to one is added to the other.
@@ -1094,17 +1083,6 @@ GRANT SELECT (azure_resource_id) ON config.config_monitored_servers TO web;
 $v390a$;
    END IF;
 END $$;
--- V393 (#12361): the per-server estimated-plan switch. Non-secret: an on/off state. Guarded on the column, so a store below V393 still commits the rest of the carve.
-DO $$
-BEGIN
-   IF EXISTS (SELECT 1 FROM pg_catalog.pg_attribute
-              WHERE attrelid = pg_catalog.to_regclass('config.config_monitored_servers')
-                AND attname = 'estimated_plans_enabled' AND NOT attisdropped) THEN
-      EXECUTE $v393a$
-GRANT SELECT (estimated_plans_enabled) ON config.config_monitored_servers TO web;
-$v393a$;
-   END IF;
-END $$;
 
 -- 2c. The SAME carve for mcp (#3914): it reads exactly what viewer reads, so it is denied exactly the same
 --     secret columns -- the column lists are identical to 2b's, and the drift test holds both to the C# list.
@@ -1278,17 +1256,6 @@ BEGIN
       EXECUTE $v390a$
 GRANT SELECT (azure_resource_id) ON config.config_monitored_servers TO mcp;
 $v390a$;
-   END IF;
-END $$;
--- V393 (#12361): the per-server estimated-plan switch. Non-secret: an on/off state. Guarded on the column, so a store below V393 still commits the rest of the carve.
-DO $$
-BEGIN
-   IF EXISTS (SELECT 1 FROM pg_catalog.pg_attribute
-              WHERE attrelid = pg_catalog.to_regclass('config.config_monitored_servers')
-                AND attname = 'estimated_plans_enabled' AND NOT attisdropped) THEN
-      EXECUTE $v393a$
-GRANT SELECT (estimated_plans_enabled) ON config.config_monitored_servers TO mcp;
-$v393a$;
    END IF;
 END $$;
 -- The collector run times (V160, #4938): get_collection_health reads them as mcp. The blanket config SELECT above
@@ -3350,17 +3317,6 @@ BEGIN
       EXECUTE $v247u$
 GRANT UPDATE (xe_session_databases) ON config.config_monitored_servers TO mcp;
 $v247u$;
-   END IF;
-END $$;
--- V393 (#12361): the estimated-plan switch is a column edit_server writes with a plain UPDATE, like capture_plans. Its own statement, guarded on the column, so a store below V393 still commits the rest of the script.
-DO $$
-BEGIN
-   IF EXISTS (SELECT 1 FROM pg_catalog.pg_attribute
-              WHERE attrelid = pg_catalog.to_regclass('config.config_monitored_servers')
-                AND attname = 'estimated_plans_enabled' AND NOT attisdropped) THEN
-      EXECUTE $v393u$
-GRANT UPDATE (estimated_plans_enabled) ON config.config_monitored_servers TO mcp;
-$v393u$;
    END IF;
 END $$;
 

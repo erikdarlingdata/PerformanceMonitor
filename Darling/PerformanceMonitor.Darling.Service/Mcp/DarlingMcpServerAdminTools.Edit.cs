@@ -74,8 +74,8 @@ public sealed partial class DarlingMcpServerAdminTools
         "azure_resource_id", "expected_modified_at",
     ];
 
-    /// <summary>The per-server settings only the MCP surface may set (#9635, and #12361 for estimated_plans_enabled): the web route's role cannot write them.</summary>
-    internal static readonly string[] EditSettingKeys = ["capture_plans", "alert_delivery_mode_override", "estimated_plans_enabled"];
+    /// <summary>The two per-server settings only the MCP surface may set (#9635): the web route's role cannot write them.</summary>
+    internal static readonly string[] EditSettingKeys = ["capture_plans", "alert_delivery_mode_override"];
 
     /// <summary>The values the Viewer's dialog stores for <c>alert_delivery_mode_override</c>: the <see cref="AlertNotificationMode"/> names.
     /// Null means "inherit the global mode".</summary>
@@ -111,7 +111,6 @@ public sealed partial class DarlingMcpServerAdminTools
         ["azure_resource_id"] = "azure_resource_id",
         ["capture_plans"] = "capture_plans",
         ["alert_delivery_mode_override"] = "alert_delivery_mode_override",
-        ["estimated_plans_enabled"] = "estimated_plans_enabled",
     };
 
     private const string EditNoteSweep = "The service applies this within one sweep.";
@@ -234,7 +233,7 @@ public sealed partial class DarlingMcpServerAdminTools
         "Changes ONLY the fields named in changes_json, a JSON object. Keys: display_name, host, port (PostgreSQL), " +
         "database, read_only_intent, auth (\"Windows\", \"SQL\", \"ServicePrincipal\", \"ManagedIdentity\"), username, " +
         "password, encrypt_mode, trust_server_certificate, multi_subnet_failover, query_store_replica, monthly_cost_usd, " +
-        "aws_role_arn, aws_external_id, capture_plans, alert_delivery_mode_override, estimated_plans_enabled, expected_modified_at. The values mean what they mean in add_servers (query_store_replica: empty or null removes it; monthly_cost_usd: null clears it, stored as 0, the unset value). capture_plans is true (capture plans on this server), false (never), or null (follow the service-wide capture_plans flag, the Viewer's \"Use the service setting\"); alert_delivery_mode_override is \"Summary\", \"PerEvent\", or null (inherit the global delivery mode), the same values the Viewer's Edit Server dialog stores. Both are plain settings: no probe and no reconnect, and the service applies them on its next config poll without a restart. estimated_plans_enabled (true or false, never null) turns on estimated PostgreSQL plans (EXPLAIN GENERIC_PLAN) for this server. Planning can run functions that the database's users wrote, as the hypothetical-index login. Turn it on only where you trust the database's users. Off by default. Naming engine, is_enabled, " +
+        "aws_role_arn, aws_external_id, capture_plans, alert_delivery_mode_override, expected_modified_at. The values mean what they mean in add_servers (query_store_replica: empty or null removes it; monthly_cost_usd: null clears it, stored as 0, the unset value). capture_plans is true (capture plans on this server), false (never), or null (follow the service-wide capture_plans flag, the Viewer's \"Use the service setting\"); alert_delivery_mode_override is \"Summary\", \"PerEvent\", or null (inherit the global delivery mode), the same values the Viewer's Edit Server dialog stores. Both are plain settings: no probe and no reconnect, and the service applies them on its next config poll without a restart. Naming engine, is_enabled, " +
         "excluded_databases or any other key is status \"invalid\". The server keeps its id: tags, history and " +
         "settings stay attached, even when the address changes; the old address then cannot be added as a new " +
         "server under the same spelling. PASSWORD: omit it, or leave it blank, to keep the stored one; a typed one replaces it and is the password itself (a value starting with env: or file: is refused, references are set in the configuration file). The stored secret cannot be " +
@@ -713,7 +712,6 @@ LIMIT 1";
                 case "monthly_cost_usd": previous[field] = row.MonthlyCostUsd; break;
                 case "capture_plans": previous[field] = row.CapturePlans; break;
                 case "alert_delivery_mode_override": previous[field] = row.AlertDeliveryModeOverride; break;
-                case "estimated_plans_enabled": previous[field] = row.EstimatedPlansEnabled; break;
                 case "aws_role_arn": previous[field] = row.AwsRoleArn; break;
                 case "azure_resource_id": previous[field] = row.AzureResourceId; break;
             }
@@ -867,7 +865,6 @@ LIMIT 1";
         monthly_cost_usd = row.MonthlyCostUsd,
         capture_plans = row.CapturePlans,
         alert_delivery_mode_override = row.AlertDeliveryModeOverride,
-        estimated_plans_enabled = row.EstimatedPlansEnabled,
         aws_role_arn = row.AwsRoleArn,
         aws_external_id_set = row.AwsExternalIdSet,
         azure_resource_id = row.AzureResourceId,
@@ -941,10 +938,6 @@ LIMIT 1";
 
         /// <summary>True when the request names <c>alert_delivery_mode_override</c> (#9635): null in <see cref="AlertDeliveryModeOverride"/> then means "inherit the global mode".</summary>
         public bool HasAlertDeliveryModeOverride { get; set; }
-
-        /// <summary>True when the request names <c>estimated_plans_enabled</c> (#12361): <see cref="EstimatedPlansEnabled"/> is the new value (never null).</summary>
-        public bool HasEstimatedPlansEnabled { get; set; }
-        public bool EstimatedPlansEnabled { get; set; }
         public string? AlertDeliveryModeOverride { get; set; }
 
         /// <summary>True when the request names the Query Store replica (#6254): <see cref="QueryStoreReplica"/> null then means
@@ -1015,7 +1008,7 @@ LIMIT 1";
                 "is_enabled" => " To take a server out of collection or bring it back, call disable_server or enable_server.",
                 "excluded_databases" => " To change a server's excluded databases, call set_server_excluded_databases.",
                 "xe_session_databases" => " To change the list of databases that get Extended Events sessions, call set_server_xe_session_databases.",
-                "capture_plans" or "alert_delivery_mode_override" or "estimated_plans_enabled" => " The web edit cannot set it: use the Viewer's Edit Server dialog or the edit_server MCP tool.",
+                "capture_plans" or "alert_delivery_mode_override" => " The web edit cannot set it: use the Viewer's Edit Server dialog or the edit_server MCP tool.",
                 _ => string.Empty,
             };
             return (null, $"'{refusedName}' cannot be changed here: it is the server's identity or a setting kept in the desktop app.{elsewhere} Nothing was changed.");
@@ -1185,16 +1178,6 @@ LIMIT 1";
 
                     changes.HasCapturePlans = true;
                     changes.CapturePlans = captureValue;
-                    break;
-                case "estimated_plans_enabled":
-                    /* #12361: true or false only. Null is refused, not read as off: a switch that gates a read run as the hypothetical-index login is never changed by a value the caller did not mean. */
-                    if (node is not JsonValue estimatedValue || !estimatedValue.TryGetValue<bool>(out var estimatedOn))
-                    {
-                        return (null, "estimated_plans_enabled must be true or false.");
-                    }
-
-                    changes.HasEstimatedPlansEnabled = true;
-                    changes.EstimatedPlansEnabled = estimatedOn;
                     break;
                 case "alert_delivery_mode_override":
                     var (deliveryValue, deliveryError) = ParseAlertDeliveryOverrideSetting(node);
@@ -1575,9 +1558,6 @@ LIMIT 1";
         Set("capture_plans", NpgsqlDbType.Boolean, capturePlans, capturePlans != row.CapturePlans);
         var deliveryOverride = c.HasAlertDeliveryModeOverride ? c.AlertDeliveryModeOverride : row.AlertDeliveryModeOverride;
         Set("alert_delivery_mode_override", NpgsqlDbType.Text, deliveryOverride, !string.Equals(deliveryOverride, row.AlertDeliveryModeOverride, StringComparison.OrdinalIgnoreCase));
-        /* #12361: the estimated-plan opt-in, the same kind of setting: no probe, no reconnect. */
-        var estimatedPlans = c.HasEstimatedPlansEnabled ? c.EstimatedPlansEnabled : row.EstimatedPlansEnabled;
-        Set("estimated_plans_enabled", NpgsqlDbType.Boolean, estimatedPlans, estimatedPlans != row.EstimatedPlansEnabled);
 
         Set("aws_role_arn", NpgsqlDbType.Text, newRole, !string.Equals(newRole, row.AwsRoleArn, StringComparison.Ordinal));
         Set("azure_resource_id", NpgsqlDbType.Text, newAzure, !string.Equals(newAzure, row.AzureResourceId, StringComparison.Ordinal));
@@ -1662,7 +1642,6 @@ LIMIT 1";
         MultiSubnetFailover = c.MultiSubnetFailover, MonthlyCostUsd = c.MonthlyCostUsd, ExpectedModifiedAt = c.ExpectedModifiedAt,
         HasCapturePlans = c.HasCapturePlans, CapturePlans = c.CapturePlans,
         HasAlertDeliveryModeOverride = c.HasAlertDeliveryModeOverride, AlertDeliveryModeOverride = c.AlertDeliveryModeOverride,
-        HasEstimatedPlansEnabled = c.HasEstimatedPlansEnabled, EstimatedPlansEnabled = c.EstimatedPlansEnabled,
         HasAwsRole = c.HasAwsRole, AwsRoleArn = c.AwsRoleArn, HasAwsExternalId = c.HasAwsExternalId, AwsExternalId = c.AwsExternalId, HasAzureResourceId = c.HasAzureResourceId, AzureResourceId = c.AzureResourceId,
         HasQueryStoreReplica = c.HasQueryStoreReplica, QueryStoreReplica = c.QueryStoreReplica,
     };
@@ -1674,7 +1653,7 @@ LIMIT 1";
         int ServerId, string Name, string Host, int Port, string? Database, bool ReadOnlyIntent, string Engine, string Auth,
         string? Username, string EncryptMode, bool TrustServerCertificate, bool MultiSubnetFailover, decimal MonthlyCostUsd,
         DateTime ModifiedAt, string? AwsRoleArn = null, bool AwsExternalIdSet = false, string? QueryStoreReplica = null,
-        bool? CapturePlans = null, string? AlertDeliveryModeOverride = null, string? AzureResourceId = null, bool EstimatedPlansEnabled = false);
+        bool? CapturePlans = null, string? AlertDeliveryModeOverride = null, string? AzureResourceId = null);
 
     /// <summary><c>Occupied</c>: another definition holds the address the edit moves to. <c>ActualOccupied</c>: another
     /// definition holds the storage key the probe's connected database gives (#5240), the refusal
@@ -1719,7 +1698,7 @@ LIMIT 1";
     internal const string ReadEditRowSql = @"
 SELECT server_id, name, host, port, database, read_only_intent, engine, auth, username, encrypt_mode,
        trust_server_certificate, multi_subnet_failover, monthly_cost_usd, modified_at, aws_role_arn, aws_external_id_set,
-       query_store_replica, capture_plans, alert_delivery_mode_override, azure_resource_id, estimated_plans_enabled
+       query_store_replica, capture_plans, alert_delivery_mode_override, azure_resource_id
 FROM config_monitored_servers WHERE server_id = $1";
 
     internal const string OtherServersSql =
@@ -1796,8 +1775,7 @@ FROM config_monitored_servers WHERE server_id = $1";
     /// <c>modified_at</c> and stamped it. The <c>mcp</c> role holds UPDATE on both columns. <c>$2</c>/<c>$3</c> say which column to write.</summary>
     internal const string EditSettingsSql =
         "UPDATE config_monitored_servers SET capture_plans = CASE WHEN $2 THEN $3 ELSE capture_plans END, "
-        + "alert_delivery_mode_override = CASE WHEN $4 THEN $5 ELSE alert_delivery_mode_override END, "
-        + "estimated_plans_enabled = CASE WHEN $6 THEN $7 ELSE estimated_plans_enabled END WHERE server_id = $1";
+        + "alert_delivery_mode_override = CASE WHEN $4 THEN $5 ELSE alert_delivery_mode_override END WHERE server_id = $1";
 
     internal sealed class PostgresServerEditStore : IServerEditStore
     {
@@ -1827,7 +1805,7 @@ FROM config_monitored_servers WHERE server_id = $1";
                 reader.IsDBNull(14) ? null : reader.GetString(14), !reader.IsDBNull(15) && reader.GetBoolean(15),
                 reader.IsDBNull(16) ? null : reader.GetString(16),
                 reader.IsDBNull(17) ? null : reader.GetBoolean(17), reader.IsDBNull(18) ? null : reader.GetString(18),
-                reader.IsDBNull(19) ? null : reader.GetString(19), !reader.IsDBNull(20) && reader.GetBoolean(20));
+                reader.IsDBNull(19) ? null : reader.GetString(19));
         }
 
         public async Task<List<string>> LoadOtherStorageKeysAsync(int serverId, CancellationToken cancellationToken)
@@ -1955,9 +1933,6 @@ FROM config_monitored_servers WHERE server_id = $1";
                 settings.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Boolean, Value = capture?.Value ?? DBNull.Value }); // $3
                 settings.Parameters.Add(new NpgsqlParameter<bool> { TypedValue = delivery is not null }); // $4
                 settings.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = delivery?.Value ?? DBNull.Value }); // $5
-                var estimated = sets.FirstOrDefault(set => set.Column == "estimated_plans_enabled");
-                settings.Parameters.Add(new NpgsqlParameter<bool> { TypedValue = estimated is not null }); // $6
-                settings.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Boolean, Value = estimated?.Value ?? DBNull.Value }); // $7 (#12361)
                 await settings.ExecuteNonQueryAsync(cancellationToken);
             }
 

@@ -3622,15 +3622,6 @@ public sealed class MonitoredServer
     public bool PlanForceBotEnabled { get; set; }
 
     /// <summary>
-    /// <c>config_monitored_servers.estimated_plans_enabled</c> as read from the store (V393, #12361): whether the estimated-plan phase of
-    /// <c>pg_plan_capture</c> may plan this server's statements. Off until an operator turns it on with <c>edit_server</c>, because planning a
-    /// statement text a database user chose can run that user's functions as the hypothetical-index login. Not settable from the file
-    /// (<see cref="JsonIgnore"/>), the <see cref="PlanForceBotEnabled"/> reasoning: the registry is authoritative once seeded.
-    /// </summary>
-    [JsonIgnore]
-    public bool EstimatedPlansEnabled { get; set; }
-
-    /// <summary>
     /// The REMEDIATION credential's login name (<c>config_monitored_servers.remediation_username</c>) — the
     /// second, per-server, opt-in identity a #2138 phase-1 action runs as.
     ///

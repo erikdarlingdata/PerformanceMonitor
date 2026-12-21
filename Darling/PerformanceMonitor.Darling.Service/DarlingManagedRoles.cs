@@ -218,9 +218,6 @@ public static class DarlingManagedRoles
                 /* V390 (#12299): the Azure resource id of a flexible server. Non-secret: an ARM id is an identifier, as sensitive as the host
                    it must match, and the viewer has to be able to SHOW which resource a target reads. */
                 "azure_resource_id",
-                /* V393 (#12361): the per-server switch for estimated PostgreSQL plans. Non-secret: an on/off state, as sensitive as is_enabled, and the
-                   viewer has to be able to SHOW which servers have it on. */
-                "estimated_plans_enabled",
             },
             /* remediation_encrypted_password is the same kind of thing as encrypted_password beside it: a
                DPAPI blob whose whole purpose is to authenticate a WRITE to a monitored server, so if
@@ -1894,17 +1891,6 @@ BEGIN
       EXECUTE $v247u$
 GRANT UPDATE (xe_session_databases) ON {config}.config_monitored_servers TO {mcp};
 $v247u$;
-   END IF;
-END $$;
--- V393 (#12361): the estimated-plan switch is a column edit_server writes with a plain UPDATE, like capture_plans. Its own statement, guarded on the column, so a store below V393 still commits the rest of the script.
-DO $$
-BEGIN
-   IF EXISTS (SELECT 1 FROM pg_catalog.pg_attribute
-              WHERE attrelid = pg_catalog.to_regclass('{config}.config_monitored_servers')
-                AND attname = 'estimated_plans_enabled' AND NOT attisdropped) THEN
-      EXECUTE $v393u$
-GRANT UPDATE (estimated_plans_enabled) ON {config}.config_monitored_servers TO {mcp};
-$v393u$;
    END IF;
 END $$;
 
@@ -4018,7 +4004,7 @@ REVOKE ALL ON FUNCTION {config}.request_mcp_command(text, integer, integer, text
     // NOT IN (...) beside the column-set check) instead. query_store_replica (#6254) is one: never add it here, a direct UPDATE
     // would skip the edit core.
     /// <summary>The columns of <c>config.config_monitored_servers</c> the <c>mcp</c> login may UPDATE directly (#5452): every column except the AWS role, the external ID, the generated external-ID flag and <c>query_store_replica</c> (#6254), which change only through <c>config.edit_monitored_server</c>. <c>tools/provision-roles.sql</c> carries the same list.</summary>
-    internal const string McpMonitoredServerUpdateColumns = McpMonitoredServerBaseUpdateColumns + ", xe_session_databases, estimated_plans_enabled";
+    internal const string McpMonitoredServerUpdateColumns = McpMonitoredServerBaseUpdateColumns + ", xe_session_databases";
 
     /// <summary>The columns of <see cref="McpMonitoredServerUpdateColumns"/> granted in the one main <c>GRANT UPDATE</c>. <c>xe_session_databases</c> (V247, #7639) is left out and granted in its own statement guarded on the column, in this batch and in <c>tools/provision-roles.sql</c>, so a store below V247 still commits the rest.</summary>
     internal const string McpMonitoredServerBaseUpdateColumns =

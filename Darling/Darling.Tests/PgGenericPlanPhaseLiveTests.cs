@@ -90,9 +90,9 @@ public sealed class PgGenericPlanPhaseLiveTests
     }
 
     private static Task<PgGenericPlanPhase.Outcome?> RunPhaseAsync(
-        NpgsqlDataSource store, string connectionString, int major, DateTime now, CancellationToken ct, bool enabled = true) =>
+        NpgsqlDataSource store, string connectionString, int major, DateTime now, CancellationToken ct, bool enabled = true, bool login = true) =>
         PgGenericPlanPhase.RunAsync(
-            store, ServerId, enabled, major,
+            store, ServerId, _ => Task.FromResult(enabled), login, major,
             _ => (connectionString, null),
             PgGenericPlanPhase.StoreWriter(store, null, ServerId, "s"),
             null, now, PgGenericPlanPhase.Budget, ct);
@@ -195,7 +195,7 @@ public sealed class PgGenericPlanPhaseLiveTests
 
         var signIns = 0;
         var outcome = await PgGenericPlanPhase.RunAsync(
-            store, ServerId, true, 17,
+            store, ServerId, _ => Task.FromResult(true), true, 17,
             _ =>
             {
                 signIns++;
@@ -246,7 +246,7 @@ public sealed class PgGenericPlanPhaseLiveTests
         /* The login resolves (the connection string is real), so only the switch stops the pass: it is never asked for a login. */
         var signIns = 0;
         var off = await PgGenericPlanPhase.RunAsync(
-            store, ServerId, false, 17,
+            store, ServerId, _ => Task.FromResult(false), true, 17,
             _ =>
             {
                 signIns++;
@@ -257,6 +257,12 @@ public sealed class PgGenericPlanPhaseLiveTests
         Assert.Null(off);
         Assert.Equal(0, signIns);
         Assert.Empty(await StoredAsync(store, ct));
+
+        /* No login set up: nothing runs either, and the selection is never read (a store whose statement stats table is renamed away would throw if it were). */
+        await ExecAsync(store, "ALTER TABLE collect.pg_statement_stats RENAME TO pg_statement_stats_away", ct);
+        Assert.Null(await RunPhaseAsync(store, scratch.ConnectionString, 17, now, ct, enabled: true, login: false));
+        Assert.Null(await RunPhaseAsync(store, scratch.ConnectionString, 17, now, ct, enabled: false));
+        await ExecAsync(store, "ALTER TABLE collect.pg_statement_stats_away RENAME TO pg_statement_stats", ct);
 
         var on = await RunPhaseAsync(store, scratch.ConnectionString, 17, now, ct);
         Assert.NotNull(on);
@@ -269,7 +275,7 @@ public sealed class PgGenericPlanPhaseLiveTests
     {
         using var off = JsonDocument.Parse(JsonSerializer.Serialize(DarlingMcpPgPlanTools.EstimatedPlansStatus(17, null, false)));
         Assert.False(off.RootElement.GetProperty("offered").GetBoolean());
-        Assert.Equal("off: turn it on per server with edit_server estimated_plans_enabled=true", off.RootElement.GetProperty("reason").GetString());
+        Assert.Equal("off (opt-in per server: set_server_action estimated_plans)", off.RootElement.GetProperty("reason").GetString());
 
         using var below = JsonDocument.Parse(JsonSerializer.Serialize(DarlingMcpPgPlanTools.EstimatedPlansStatus(15, null, false)));
         Assert.Equal("estimated plans need PostgreSQL 16 (EXPLAIN GENERIC_PLAN)", below.RootElement.GetProperty("reason").GetString());

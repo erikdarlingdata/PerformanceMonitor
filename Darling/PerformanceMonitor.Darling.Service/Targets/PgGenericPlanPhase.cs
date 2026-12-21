@@ -96,7 +96,9 @@ internal static class PgGenericPlanPhase
     private readonly record struct Candidate(long QueryId, string? DatabaseName, string? Text);
 
     /* The top 20 by execution time over the window that no capture of either source covers. delta_total_exec_time_ms is the per-sample
-       increase, so its sum is the time the statement ran in the window. The database is the one the statement spent most time in. */
+       increase, so its sum is the time the statement ran in the window. The database is the one the statement spent most time in. The ranking
+       and the LIMIT run first, in the picked CTE, and the text table is joined to those 20 rows only (#12361: joining it before the LIMIT
+       looked up the text of every statement in the window). */
     internal const string SelectionSql = """
         WITH top AS (
             SELECT s.queryid,
@@ -108,18 +110,23 @@ internal static class PgGenericPlanPhase
             AND   s.queryid IS NOT NULL
             AND   s.delta_total_exec_time_ms IS NOT NULL
             GROUP BY s.queryid
+        ),
+        picked AS (
+            SELECT t.queryid, t.database_name, t.total_ms
+            FROM top t
+            WHERE NOT EXISTS (
+                SELECT 1
+                FROM collect.pg_plan_capture c
+                WHERE c.server_id = $1
+                AND   c.query_id = t.queryid
+                AND   c.collection_time > $2)
+            ORDER BY t.total_ms DESC, t.queryid
+            LIMIT $3
         )
-        SELECT t.queryid, t.database_name, x.query_text
-        FROM top t
-        LEFT JOIN collect.pg_statement_text x ON x.server_id = $1 AND x.queryid = t.queryid
-        WHERE NOT EXISTS (
-            SELECT 1
-            FROM collect.pg_plan_capture c
-            WHERE c.server_id = $1
-            AND   c.query_id = t.queryid
-            AND   c.collection_time > $2)
-        ORDER BY t.total_ms DESC, t.queryid
-        LIMIT $3
+        SELECT p.queryid, p.database_name, x.query_text
+        FROM picked p
+        LEFT JOIN collect.pg_statement_text x ON x.server_id = $1 AND x.queryid = p.queryid
+        ORDER BY p.total_ms DESC, p.queryid
         """;
 
     internal const string NewestGenericSql =
@@ -136,14 +143,15 @@ internal static class PgGenericPlanPhase
     }
 
     /// <summary>
-    /// One pass. Null when the pass is not due or not offered (the server's switch is off, below PostgreSQL 16, or a generic plan stored inside <see cref="Interval"/>), so
+    /// One pass. Null when the pass is not due or not offered (the server's estimated_plans switch is off, no login is set up, below PostgreSQL 16, or a generic plan stored inside <see cref="Interval"/>), so
     /// the run's note says nothing; otherwise the counts. <paramref name="resolveLogin"/> maps a database name to the login's connection string or
     /// a refusal. <paramref name="write"/> stores the rows with <c>plan_source = 'generic'</c>.
     /// </summary>
     internal static async Task<Outcome?> RunAsync(
         NpgsqlDataSource store,
         int serverId,
-        bool enabled,
+        Func<CancellationToken, Task<bool>> isEnabled,
+        bool loginConfigured,
         int postgresMajorVersion,
         Func<string?, (string? ConnectionString, string? Refusal)> resolveLogin,
         Func<IReadOnlyList<PgPlanCaptureCollector.Row>, CancellationToken, Task<int>> write,
@@ -152,8 +160,15 @@ internal static class PgGenericPlanPhase
         TimeSpan budget,
         CancellationToken cancellationToken)
     {
-        /* Off until the server's operator turns it on (estimated_plans_enabled): planning runs functions the database's users wrote. */
-        if (!enabled || postgresMajorVersion < MinimumPostgresMajor)
+        if (postgresMajorVersion < MinimumPostgresMajor)
+        {
+            return null;
+        }
+
+        /* Off until the server's operator turns on its estimated_plans switch (planning runs functions the database's users wrote), and nothing to plan
+           with when no hypothetical-index login is set up. Both are checked before the first store read, so a server that is off or has no login costs
+           one indexed read of the switch at most, not the 20-statement selection (#12361). */
+        if (!loginConfigured || !await isEnabled(cancellationToken))
         {
             return null;
         }

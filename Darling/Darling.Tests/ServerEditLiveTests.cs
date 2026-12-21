@@ -65,12 +65,6 @@ public sealed partial class ServerEditLiveTests : IDisposable
             ProvisioningTestSecrets.Admin, ProvisioningTestSecrets.Viewer, ProvisioningTestSecrets.Mcp);
         var statements = new List<string>();
         var uncommented = string.Join('\n', provisioning.Split('\n').Where(l => !l.TrimStart().StartsWith("--", StringComparison.Ordinal)));
-        /* A grant the batch guards on a column (V247, V393) is replayed bare: the scratch store is fully migrated, so every guard holds, and splitting on ';' would otherwise drop it. */
-        uncommented = System.Text.RegularExpressions.Regex.Replace(
-            uncommented,
-            @"DO \$\$\s*BEGIN\s*IF EXISTS \([^$]*\) THEN\s*EXECUTE \$(?<tag>\w+)\$\s*(?<grant>(?:GRANT|REVOKE) [^;]*;)\s*\$\k<tag>\$;\s*END IF;\s*END \$\$;",
-            "${grant}",
-            System.Text.RegularExpressions.RegexOptions.Singleline);
         foreach (var raw in uncommented.Split(';'))
         {
             var statement = raw.Trim();
@@ -291,51 +285,6 @@ public sealed partial class ServerEditLiveTests : IDisposable
             var web = Parse(await Edit.EditServerByIdAsync(rig.Mcp, 5191, "{\"capture_plans\":false}", null, ct));
             Assert.Equal("invalid", web["status"]!.GetValue<string>());
             Assert.Equal("true", await ScalarAsync<string>(rig.Owner, "SELECT capture_plans::text FROM config_monitored_servers WHERE server_id = 5191", ct));
-            ok = true;
-        }
-        finally
-        {
-            await DropRoleAsync(rig, ok);
-        }
-    }
-
-    /* #12361: the per-server estimated-plan switch is off on a new row, edit_server sets and clears it as the mcp role, a value that is not a bool is refused,
-       and the web route's role cannot set it. */
-    [Fact]
-    public async Task AsTheMcpRole_EstimatedPlansEnabled_IsOffByDefault_SetAndClearedThroughTheTool_AndRefusedOnTheWebRoute()
-    {
-        var ct = TestContext.Current.CancellationToken;
-        await using var rig = await OpenAsync(ct);
-        var ok = false;
-        try
-        {
-            await SeedServerAsync(rig.Owner, 5197, "delta-01", "delta-01.example.test", "integrated", null, null, ct);
-            Assert.Equal("false", await ScalarAsync<string>(rig.Owner, "SELECT estimated_plans_enabled::text FROM config_monitored_servers WHERE server_id = 5197", ct));
-
-            var on = Parse(await Edit.EditServerByNameAsync(rig.Mcp, "delta-01", "{\"estimated_plans_enabled\":true}", Reachable, TestKeyRings.Healthy, null, ct));
-            Assert.Equal("updated", on["status"]!.GetValue<string>());
-            Assert.False(on["reconnects"]!.GetValue<bool>());
-            Assert.Equal("true", await ScalarAsync<string>(rig.Owner, "SELECT estimated_plans_enabled::text FROM config_monitored_servers WHERE server_id = 5197", ct));
-
-            var same = Parse(await Edit.EditServerByNameAsync(rig.Mcp, "delta-01", "{\"estimated_plans_enabled\":true}", Reachable, TestKeyRings.Healthy, null, ct));
-            Assert.Equal("unchanged", same["status"]!.GetValue<string>());
-
-            var off = Parse(await Edit.EditServerByNameAsync(rig.Mcp, "delta-01", "{\"estimated_plans_enabled\":false}", Reachable, TestKeyRings.Healthy, null, ct));
-            Assert.Equal("updated", off["status"]!.GetValue<string>());
-            Assert.Equal("false", await ScalarAsync<string>(rig.Owner, "SELECT estimated_plans_enabled::text FROM config_monitored_servers WHERE server_id = 5197", ct));
-
-            /* An edit of another field leaves the switch as it is. */
-            Assert.Equal("updated", Parse(await Edit.EditServerByNameAsync(rig.Mcp, "delta-01", "{\"estimated_plans_enabled\":true}", Reachable, TestKeyRings.Healthy, null, ct))["status"]!.GetValue<string>());
-            Assert.Equal("updated", Parse(await Edit.EditServerByNameAsync(rig.Mcp, "delta-01", "{\"monthly_cost_usd\":9}", Reachable, TestKeyRings.Healthy, null, ct))["status"]!.GetValue<string>());
-            Assert.Equal("true", await ScalarAsync<string>(rig.Owner, "SELECT estimated_plans_enabled::text FROM config_monitored_servers WHERE server_id = 5197", ct));
-
-            /* Null and a string are refused, not read as off. */
-            Assert.Equal("invalid", Parse(await Edit.EditServerByNameAsync(rig.Mcp, "delta-01", "{\"estimated_plans_enabled\":null}", Reachable, TestKeyRings.Healthy, null, ct))["status"]!.GetValue<string>());
-            Assert.Equal("invalid", Parse(await Edit.EditServerByNameAsync(rig.Mcp, "delta-01", "{\"estimated_plans_enabled\":\"yes\"}", Reachable, TestKeyRings.Healthy, null, ct))["status"]!.GetValue<string>());
-
-            /* The web route's role holds no grant on the column, so its parse refuses the key. */
-            Assert.Equal("invalid", Parse(await Edit.EditServerByIdAsync(rig.Mcp, 5197, "{\"estimated_plans_enabled\":false}", null, ct))["status"]!.GetValue<string>());
-            Assert.Equal("true", await ScalarAsync<string>(rig.Owner, "SELECT estimated_plans_enabled::text FROM config_monitored_servers WHERE server_id = 5197", ct));
             ok = true;
         }
         finally
