@@ -13,10 +13,8 @@ using System.Linq;
 namespace PerformanceMonitor.Alerting;
 
 /// <summary>
-/// The text form of the Settings windows' alert filter lists (#6112): one entry per line. A database name may
-/// hold a comma (<c>Sales,2024</c>), so a comma cannot be the separator of the Excluded databases box; a line
-/// break cannot occur inside a name. Both products' windows load and save through here so the two read one
-/// definition.
+/// The text form of the Settings windows' alert filter lists (#6112): one entry per line, because a database name
+/// can hold a comma (<c>Sales,2024</c>) but not a line break. Both products' windows load and save through here.
 /// </summary>
 public static class SettingsListText
 {

@@ -10,10 +10,9 @@ public static class FactKinds
 {
     /// <summary>
     /// True for the settings sources: the SQL Server <c>config</c> and <c>database_config</c> collectors and the
-    /// PostgreSQL <see cref="PgTargetSources.ConfigSource"/> and <see cref="PgTargetSources.PostureSource"/> ones.
-    /// Their facts are read from the latest row whatever the analysis window, so they hold the same value at every
-    /// hour of the week: no measured symptom is emitted on a settings source. Everything else (waits, queries,
-    /// blocking, memory and the rest) is a time series.
+    /// PostgreSQL <see cref="PgTargetSources.ConfigSource"/> and <see cref="PgTargetSources.PostureSource"/> ones. Their
+    /// facts read the latest row whatever the window, so they hold at every hour of the week and no measured symptom is
+    /// emitted on them.
     /// </summary>
     public static bool IsSettingsSource(string? source) =>
         source is "config" or "database_config"
@@ -22,20 +21,17 @@ public static class FactKinds
 
     /// <summary>
     /// True for a source that reads a standing state: every settings source (<see cref="IsSettingsSource"/>) and
-    /// <c>disk</c>, the free-space level of a volume (#7416). A standing state holds at every hour of the week, so
-    /// a story ROOTED in one has no schedule to repeat on. A time series that spikes in the same hour each week
-    /// is not one: it has an hour in it.
+    /// <c>disk</c>, the free-space level of a volume (#7416). A story rooted in one has no schedule to repeat on, unlike
+    /// a time series that spikes in the same hour each week.
     /// </summary>
     public static bool IsStandingStateSource(string? source) =>
         IsSettingsSource(source) || string.Equals(source, "disk", StringComparison.Ordinal);
 
     /// <summary>
-    /// The same question asked of a persisted finding's root fact KEY, for the readers that hold a row and not
-    /// the pass's facts (#7416). True for free space, the engine's standing-advisory roots (a setting, a missing
-    /// index, plan-cache bloat, see <c>InferenceEngine.IsConfigAdvisoryRoot</c>) and the settings keys the engine
-    /// does not root on their own: the <c>CONFIG_</c> and <c>SERVER_</c> families, trace flags, database size and
-    /// the PostgreSQL posture and version keys. No running query can explain such a card, and none of them keeps a
-    /// schedule.
+    /// <see cref="IsStandingStateSource"/> for a persisted finding's root fact key, for readers that hold a row and not
+    /// the pass's facts (#7416). True for free space, the standing-advisory roots (see
+    /// <c>InferenceEngine.IsConfigAdvisoryRoot</c>) and the settings keys the engine does not root on their own:
+    /// <c>CONFIG_</c> and <c>SERVER_</c> families, trace flags, database size, and the PostgreSQL posture and version keys.
     /// </summary>
     public static bool IsStandingStateKey(string? key)
     {

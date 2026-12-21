@@ -15,150 +15,95 @@ using System.Text.RegularExpressions;
 namespace PerformanceMonitor.Analysis;
 
 /// <summary>
-/// The <c>CONFIG_CHANGED</c> analysis finding (#3653 A10, ruling Q2): when a server configuration setting
-/// changed inside the pass window, compare the four hours before the change with the four hours after it
-/// and SAY what moved — in the server's own dispersion units where a baseline exists, on the scorer's
-/// ladder otherwise — or say that nothing did. Shared by both SKUs so Lite and Darling attribute the same
-/// change the same way; each service reads its own store's <c>server_config</c> snapshots, diffs them
-/// through the shared <c>ConfigChangeDiff</c>, calls its own <c>ComparePeriodsAsync</c>, and hands the
-/// results here. This assembly stays a leaf (no project references — <c>PerformanceMonitor.Common</c> would
-/// bring the MCP SDK and the credential package with it), so the diff's records are mapped onto
-/// <see cref="SettingChange"/> at the call site rather than consumed here.
+/// The <c>CONFIG_CHANGED</c> analysis finding (#3653 A10): when a server configuration setting changed inside the pass
+/// window, compare the four hours before the change with the four hours after it and say what moved (in the server's own
+/// dispersion units where a baseline exists, on the scorer's ladder otherwise) or say that nothing did. Shared by both SKUs.
+/// Each service reads its own store's <c>server_config</c> snapshots, diffs them through <c>ConfigChangeDiff</c>, calls its
+/// own <c>ComparePeriodsAsync</c> and hands the results here. This assembly stays a leaf (no project references), so the
+/// diff's records are mapped onto <see cref="SettingChange"/> at the call site.
 ///
-/// <para><b>The gap this closes.</b> Every prior reference to configuration changes in the product was a
-/// history READ (<c>get_server_config_changes</c>, the Configuration Changes tabs): the analysis engine
-/// scored the CURRENT value of seven settings and never once asked whether a change had a consequence.
-/// <c>ForcePlanSelfReview</c> already proves the verify-after shape in-repo for forced plans; this is the
-/// same shape for <c>sp_configure</c>. The engine review called it "the single biggest credibility upgrade
-/// available", because an operator who changed MAXDOP at 14:02 and sees CPU fall at 14:10 today has to
-/// join two tools by hand to say so.</para>
-///
-/// <para><b>There is no change table.</b> The issue text speaks of <c>server_config_changes</c> rows; no such
-/// table exists on either SKU. <c>server_config</c> is an APPEND-ONLY snapshot table that the config
-/// collector checks hourly by default (#11009, <c>CollectorScheduleDefaults["server_config"]</c>, both
-/// SKUs) and writes only when a setting changed or the newest stored capture is a day old (a full write
-/// every run when scheduled at 0 or daily or slower), and a "change" is what <c>ConfigChangeDiff.DiffServerConfigChanges</c> derives from two
-/// consecutive snapshots. Two consequences are load-bearing and both are disclosed on the fact:</para>
+/// <para>There is no change table. <c>server_config</c> is an append-only snapshot table the config collector checks hourly
+/// by default (#11009) and writes only when a setting changed or the newest capture is a day old. A "change" is what
+/// <c>ConfigChangeDiff.DiffServerConfigChanges</c> derives from two consecutive snapshots. Two consequences are disclosed on
+/// the fact.</para>
 /// <list type="bullet">
-///   <item><description>The change TIME the snapshot can give is the capture that first OBSERVED the new
-///   value, not the moment <c>RECONFIGURE</c> ran. The real change landed somewhere between the previous
-///   capture and this one — <see cref="MetaObservationGapHours"/> is that span (#11030: on Darling the previous
-///   capture is the newest observation of the old value, which includes a successful hourly check that stored nothing
-///   because no value moved, so a change found after a quiet day reports about the hour since that check, not the
-///   day since the last stored capture; the services pass those check times in with the capture times, and Lite,
-///   which stores every check, has none to add), and when it exceeds the
-///   before-window the "before" half may already include the new value. On that anchor the finding says
-///   "first observed at", never "changed at". <b>#3740 adds the clock the snapshot lacks</b>: the default
-///   trace records the error-log line <c>sp_configure</c> writes at the instant of the change (msg 15457,
-///   "Configuration option '%ls' changed from %ld to %ld. Run the RECONFIGURE statement to install.", an
-///   <c>ErrorLog</c> event with the real <c>StartTime</c>), and <see cref="ResolveTraceAnchor"/> joins the
-///   diffed change to that row. When one exists for the same option in <c>(previous capture, this
-///   capture]</c>, the ±4 h compare anchors on the trace's time, the span collapses to nothing, and the
-///   prose says "changed at … (default trace)"; <see cref="MetaAnchorClock"/> says which clock the fact
-///   used. When none exists — trace off, Azure SQL Database (no default trace), the row aged out of the
-///   trace's rollover files before the collector saw it, or a non-English instance whose message text the
-///   parser does not read — the observation anchor and every one of its disclosures stand unchanged. The
-///   snapshot diff stays the source of WHAT changed (the trace line carries the values too, but the diff
-///   is what the history tools already trust); the trace is only ever the source of WHEN.</description></item>
-///   <item><description>Every setting that changed between the same two captures shares ONE change time,
-///   so they share ONE compare — the data cannot attribute an outcome to one of two settings that were
-///   observed together, and this class does not pretend to. One fact per change EVENT (capture), naming
-///   every setting that moved at it.</description></item>
+///   <item><description>The change time the snapshot gives is the capture that first observed the new value, not when
+///   <c>RECONFIGURE</c> ran. The real change landed between the previous capture and this one
+///   (<see cref="MetaObservationGapHours"/> is that span). On Darling the previous capture is the newest observation of the
+///   old value, including a successful hourly check that stored nothing (#11030), and the services pass those check times in.
+///   Lite stores every check. When the span exceeds the before-window the "before" half may already include the new value, so
+///   the finding says "first observed at", never "changed at". The default trace records the error-log line
+///   <c>sp_configure</c> writes at the instant of the change (msg 15457, an <c>ErrorLog</c> event with the real
+///   <c>StartTime</c>), and <see cref="ResolveTraceAnchor"/> joins the diffed change to that row (#3740). When one exists for
+///   the same option in <c>(previous capture, this capture]</c>, the compare anchors on the trace time, the span collapses,
+///   and the prose says "changed at … (default trace)". <see cref="MetaAnchorClock"/> says which clock was used. When none
+///   exists (trace off, Azure SQL Database, the row aged out of the rollover files, or a non-English instance whose message
+///   text the parser does not read) the observation anchor and its disclosures stand. The snapshot diff stays the source of
+///   what changed and the trace only the source of when.</description></item>
+///   <item><description>Every setting that changed between the same two captures shares one change time and one compare,
+///   because the data cannot attribute an outcome to one of two settings observed together. One fact per change event
+///   (capture), naming every setting that moved at it.</description></item>
 /// </list>
 ///
-/// <para><b>Why one fact, keyed exactly <see cref="FactKey"/>.</b> The engine is one-fact-per-key end to
-/// end: <see cref="FactCollectionExtensions.ToFactLookup"/> keeps the first fact per key,
-/// <c>InferenceEngine.BuildStories</c> marks a key consumed after its first story, and
-/// <c>FactAdvice.PopulateStoryText</c> composes from the same lookup. Two same-key facts would silently
-/// lose the second. So when several change events fall inside one pass window — two reconnects with
-/// changes between them inside four hours, which the connect cadence makes rare — the MOST RECENT event is
-/// the fact's subject and the earlier ones are counted in <see cref="MetaEarlierEventsInWindow"/>; their
-/// own ±4 h compares belonged to the passes that ran while they were the most recent. (A per-setting key
-/// suffix, <c>BAD_ACTOR_&lt;hash&gt;</c>-style, was considered and rejected for slice one: the ruling names
-/// the key, and the shared compare makes per-setting facts carry identical numbers.)</para>
+/// <para>One fact, keyed exactly <see cref="FactKey"/>. The engine is one-fact-per-key: <see cref="FactCollectionExtensions.ToFactLookup"/>
+/// keeps the first fact per key, <c>InferenceEngine.BuildStories</c> marks a key consumed after its first story, and
+/// <c>FactAdvice.PopulateStoryText</c> composes from the same lookup, so a second same-key fact would be lost. When several
+/// events fall inside one pass window the most recent is the fact's subject and the earlier ones are counted in
+/// <see cref="MetaEarlierEventsInWindow"/>.</para>
 ///
-/// <para><b>Why it never meets the scorer.</b> <c>FactScorer.ScoreConfigFact</c> returns 0 for a
-/// <c>"config"</c> key it does not know, and <c>ScoreAll</c> zeroes the severity of every base-0 fact — a
-/// fact appended BEFORE scoring would be dropped from the working set. The services therefore append this
-/// fact AFTER <c>_scorer.ScoreAll(facts)</c> with <see cref="Fact.BaseSeverity"/> and
+/// <para>It never meets the scorer. <c>FactScorer.ScoreConfigFact</c> returns 0 for a <c>"config"</c> key it does not know,
+/// and <c>ScoreAll</c> zeroes the severity of every base-0 fact, so a fact appended before scoring would be dropped. The
+/// services append it after <c>_scorer.ScoreAll(facts)</c> with <see cref="Fact.BaseSeverity"/> and
 /// <see cref="Fact.Severity"/> already set to <see cref="InformationSeverity"/>, and
-/// <c>InferenceEngine.ConfigAdvisoryRootKeys</c> lists the key so a sub-0.5 fact roots its own story. The
-/// scorer file is untouched by design (#3691's lane owns it).</para>
+/// <c>InferenceEngine.ConfigAdvisoryRootKeys</c> lists the key so a sub-0.5 fact roots its own story.</para>
 ///
-/// <para><b>Rooted at Information, which attributes and does not accuse.</b> Both SKUs' readers band a
-/// finding's severity identically (<c>LiteRecommendationsReader.SeverityBand</c>,
-/// <c>ViewerDataService.SeverityBand</c>): <c>&gt;= 1.5</c> CRITICAL, <c>&gt;= 0.75</c> WARNING, else INFO.
-/// <see cref="InformationSeverity"/> sits inside INFO and BELOW every standing-misconfiguration advisory
-/// (the 0.4 <c>CONFIG_*</c> base, the 0.3 <c>FILE_AUTOGROWTH_PERCENT</c> base), so a change that had no
-/// effect sorts under a setting that is wrong today; above 0 so it roots, persists, recurs and mutes like
-/// any other finding. <c>AnalysisNotificationService</c> filters <c>Severity &gt;= AnalysisNotifySeverity</c>
-/// before grouping, so this finding never e-mails — intended.</para>
+/// <para>Rooted at Information, which attributes and does not accuse. Both SKUs' readers band severity identically
+/// (<c>LiteRecommendationsReader.SeverityBand</c>, <c>ViewerDataService.SeverityBand</c>): <c>&gt;= 1.5</c> CRITICAL,
+/// <c>&gt;= 0.75</c> WARNING, else INFO. <see cref="InformationSeverity"/> sits inside INFO and below every
+/// standing-misconfiguration advisory (the 0.4 <c>CONFIG_*</c> base, the 0.3 <c>FILE_AUTOGROWTH_PERCENT</c> base), so a
+/// change with no effect sorts under a setting that is wrong today, and above 0 so it roots, persists, recurs and mutes.
+/// <c>AnalysisNotificationService</c> filters <c>Severity &gt;= AnalysisNotifySeverity</c> before grouping, so this finding
+/// never e-mails.</para>
 ///
-/// <para><b>What it does not do.</b> It is not a causal test: one window against one window cannot show
-/// that a change caused anything (the compare tool's own description says so, citing the OtterTune field
-/// study's 4× DB-time variance on an unchanged configuration), and the remediation prose repeats it. It does
-/// not fold into an incident — a configuration change is context for whatever else the pass found, not a
-/// symptom of it — and <c>AnomalyIncidentReconciler</c> is not touched. It does not reach
-/// <c>get_analysis_facts</c>, which runs the fenced <c>CollectAndScoreFactsAsync</c> and not the pass.</para>
+/// <para>It is not a causal test: one window against one window cannot show that a change caused anything, and the remediation
+/// prose says so. It does not fold into an incident (a configuration change is context, not a symptom), and
+/// <c>AnomalyIncidentReconciler</c> is untouched. It does not reach <c>get_analysis_facts</c>, which runs the fenced
+/// <c>CollectAndScoreFactsAsync</c> and not the pass.</para>
 ///
-/// <para><b>Slice two: the other two configuration families, same fact (#3653 A10).</b> The store keeps three
-/// on-connect snapshot families and the history tools diff all three — <c>server_config</c> (slice one),
-/// <c>database_config</c> (<c>sys.databases</c>, one WIDE row per database, 27 option columns) and
-/// <c>trace_flags</c> (<c>DBCC TRACESTATUS(-1)</c>, a row per ENABLED flag). Slice two attributes the last two
-/// through the same fact, the same compare and the same prose grammar, keyed exactly <see cref="FactKey"/>
-/// so the one-fact-per-key rule above holds across families: a pass window holding a server change and a
-/// database change does not fire twice. Each <see cref="SettingChange"/> carries its <see cref="ChangeFamily"/>,
-/// the fact carries the event's families as <see cref="MetaChangeFamily"/> (a bit per family, since the
-/// metadata map is doubles-only and an event can span families — see the next paragraph), and the
-/// composer branches on the family per change: a database option reads "<c>`AdventureWorks` recovery_model
-/// FULL → SIMPLE</c>", a flag "<c>trace flag 4199 enabled (GLOBAL)</c>". Text values (a recovery model, a
-/// collation, a flag's scope) cannot ride in the doubles-only metadata, so they ride in
-/// <see cref="Fact.ObjectName"/> under the segment grammar <see cref="EncodeSegment"/> spells — the server
-/// family's segment is the bare option name slice one wrote, byte for byte — and a database option whose text
-/// parses as a number or a boolean ALSO lands in the numeric keys so an MCP reader can compare it. A fact
-/// whose every change belongs to ONE database carries that database in <see cref="Fact.DatabaseName"/>, the
-/// seam the finding stores already persist and the cards already show.</para>
+/// <para>The other two configuration families use the same fact (#3653 A10). The store keeps three on-connect snapshot
+/// families: <c>server_config</c>, <c>database_config</c> (<c>sys.databases</c>, one wide row per database, 27 option
+/// columns) and <c>trace_flags</c> (<c>DBCC TRACESTATUS(-1)</c>, a row per enabled flag). The last two use the same compare
+/// and prose grammar, keyed exactly <see cref="FactKey"/> so the one-fact-per-key rule holds across families. Each
+/// <see cref="SettingChange"/> carries its <see cref="ChangeFamily"/> and the fact carries the event's families as
+/// <see cref="MetaChangeFamily"/> (a bit per family, since the metadata map is doubles-only). Text values (a recovery model, a
+/// collation, a flag's scope) ride in <see cref="Fact.ObjectName"/> under the grammar <see cref="EncodeSegment"/> spells, and
+/// a database option whose text parses as a number or boolean also lands in the numeric keys. A fact whose changes all
+/// belong to one database carries it in <see cref="Fact.DatabaseName"/>.</para>
 ///
-/// <para><b>Changes observed at one connect are one event, whatever family they belong to.</b> The three
-/// config collectors run serially on every connect (frequency 0, both SKUs), each stamping its own
-/// <c>capture_time</c>, so a MAXDOP change and a trace-flag change made in the same maintenance window
-/// surface at the same reconnect as two captures seconds apart. Slice one's own argument applies across
-/// families exactly as it applied within one: two changes observed together share one observation time and
-/// one compare, and the data cannot say which of them moved a metric. Treating them as two events would make
-/// the later collector's family the card's subject by accident of run order and count the other as an
-/// "earlier event" whose own pass never existed. <see cref="MergeSameConnectEvents"/> therefore folds
-/// events of DIFFERENT families whose captures fall within <see cref="SameConnectToleranceMinutes"/> of each
-/// other into one event anchored on the LATEST capture (the moment the observed configuration was
-/// complete) with the EARLIEST previous capture (the widest honest span). Same-family events are never
-/// merged: two captures of one family are two connects, and the span between them is real information.</para>
+/// <para>Changes observed at one connect are one event whatever their family. The three config collectors run serially on
+/// every connect, each stamping its own <c>capture_time</c>, so a MAXDOP change and a trace-flag change from one maintenance
+/// window surface as two captures seconds apart. Treating them as two events would make the later collector's family the
+/// subject by run order. <see cref="MergeSameConnectEvents"/> folds events of different families whose captures fall within
+/// <see cref="SameConnectToleranceMinutes"/> into one event anchored on the latest capture with the earliest previous
+/// capture (the widest honest span). Same-family events are never merged, because the span between two connects is real
+/// information.</para>
 ///
-/// <para><b>Which clock, per family — measured, not assumed.</b> The #3740 trace anchor is the server_config
-/// slice's alone, and <see cref="ResolveTraceAnchor"/> joins only server-family changes. Measured on SQL
-/// Server 2022 (2026-09-20): <c>DBCC TRACEON</c> / <c>TRACEOFF</c> DO write an <c>ErrorLog</c> trace event
-/// (msgs 17550 / 17551, severity 10, "DBCC TRACEON 1222, server process ID (SPID) 94. …") stamped with the
-/// SESSION's database — 1 from master — so <c>DefaultTraceEventsCollector</c>'s ErrorLog arm, which sits
-/// inside the master/model/msdb exclusion with 15457 as its only exemption, DROPS the line in the common
-/// case; and the line carries no old/new state, so a re-run on an already-enabled flag (which still writes
-/// 17550, measured) would mis-date the change to the re-run with no way to tell. <c>ALTER DATABASE SET
-/// &lt;option&gt;</c> writes msg 5084 to the ERRORLOG file but the default trace records NO ErrorLog event for
-/// it at all — only <c>Object:Altered</c> begin/commit pairs on the database with a NULL ObjectName and NULL
-/// TextData, a row that says a database-level DDL happened and not which option. Neither family has a trace
-/// subject the store holds today, so both anchor on the observation, with every observation disclosure in
-/// force; the collector-side arm for 17550/17551 is a follow-up, stated in the lane's report, not invented
-/// here.</para>
+/// <para>The #3740 trace anchor is the server_config slice's alone, and <see cref="ResolveTraceAnchor"/> joins only
+/// server-family changes. On SQL Server 2022, <c>DBCC TRACEON</c> / <c>TRACEOFF</c> write an <c>ErrorLog</c> trace event (msgs
+/// 17550 / 17551) stamped with the session's database (1 from master), so the <c>DefaultTraceEventsCollector</c> ErrorLog arm,
+/// inside the master/model/msdb exclusion with 15457 as its only exemption, drops it. The line also carries no old/new state,
+/// so a re-run on an already-enabled flag would mis-date the change. <c>ALTER DATABASE SET &lt;option&gt;</c> writes msg 5084 to
+/// the ERRORLOG file but the default trace records only <c>Object:Altered</c> pairs with NULL ObjectName and TextData, which
+/// do not say which option. Both families anchor on the observation, with every observation disclosure in force.</para>
 ///
-/// <para><b>Two blind spots inherited from the snapshots, stated.</b> (1) <c>log_reuse_wait_desc</c> is one
-/// of the 27 <c>database_config</c> columns and is not a configuration — it is the engine's live reason the
-/// log cannot truncate (NOTHING → LOG_BACKUP → NOTHING) and flips with no operator action; the history tools
-/// list it, but a finding that ran a ±4 h compare on it would attribute an outcome to weather, and because
-/// the most recent event is the fact's subject, such a flip would DISPLACE a real change from the card.
-/// <see cref="IsAttributableDatabaseSetting"/> excludes it; the other 26 are options an <c>ALTER DATABASE</c>
-/// (or a restore, an encryption scan, a state change) sets. (2) <c>TraceFlagsCollector</c> writes NO row when
-/// <c>DBCC TRACESTATUS(-1)</c> returns none, so a capture with zero enabled flags is invisible to the
-/// rows alone. #5633 item 19 closed that: the callers also read the collector's SUCCESSFUL runs that stored zero rows and
-/// hand them to <c>ConfigChangeDiff.DiffTraceFlagChanges</c> as empty snapshots, so "the last flag was disabled"
-/// and "the first flag was enabled" are detected, and the empty run times join the capture times given to
-/// <see cref="GroupIntoEvents"/>.</para>
+/// <para>Two blind spots inherited from the snapshots. (1) <c>log_reuse_wait_desc</c> is one of the 27 <c>database_config</c>
+/// columns but not a configuration: it is the engine's live reason the log cannot truncate and flips with no operator action.
+/// A compare on it would attribute an outcome to weather, and since the most recent event is the subject it would displace a
+/// real change from the card. <see cref="IsAttributableDatabaseSetting"/> excludes it. (2) <c>TraceFlagsCollector</c> writes
+/// no row when <c>DBCC TRACESTATUS(-1)</c> returns none, so a capture with zero enabled flags is invisible to the rows alone
+/// (#5633). The callers also read the collector's successful runs that stored zero rows and hand them to
+/// <c>ConfigChangeDiff.DiffTraceFlagChanges</c> as empty snapshots, so the last flag disabled and the first flag enabled are
+/// detected, and the empty run times join the capture times given to <see cref="GroupIntoEvents"/>.</para>
 /// </summary>
 public static class ConfigChangeAttribution
 {

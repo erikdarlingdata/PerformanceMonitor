@@ -7,43 +7,30 @@ using System.Text.Json;
 namespace PerformanceMonitor.Analysis;
 
 /// <summary>
-/// Builds copy-paste-ready T-SQL remediation snippets for findings whose
-/// drill-down detail carries the data needed to construct a safe, parameterised
-/// EXEC statement. Today this is PLAN_REGRESSION only — generates one
-/// sp_query_store_force_plan block per top regressed query (up to 5), with a
-/// header comment showing the regression factor and a commented unforce
-/// statement for back-out.
+/// Builds copy-paste-ready T-SQL remediation for findings whose drill-down carries the data for a safe, parameterised
+/// EXEC statement. That is PLAN_REGRESSION only: one sp_query_store_force_plan block per top regressed query (up to 5),
+/// with a header comment showing the regression factor and a commented unforce statement for back-out.
 ///
-/// <para>
-/// PARAMETER_SENSITIVITY is intentionally excluded. Forcing the worst
-/// sensitive plan locks in a plan that is bad for some parameter values; the
-/// remediation is OPTION(RECOMPILE), OPTIMIZE FOR, plan guides, or query
-/// rewrite — not plan force. The advice prose says this; this builder returns
-/// null for that fact key.
-/// </para>
+/// <para>PARAMETER_SENSITIVITY is excluded: forcing the worst sensitive plan locks in a plan that is bad for some
+/// parameter values. The remediation is OPTION(RECOMPILE), OPTIMIZE FOR, plan guides or a rewrite, and this builder
+/// returns null for that key.</para>
 /// </summary>
 public static class FactRemediation
 {
     /// <summary>
-    /// Returns generated T-SQL for the finding, or null if no remediation
-    /// shape applies. Inspects the finding's DrillDown for the data needed
-    /// to fill in the EXEC parameters. The output is raw T-SQL with no
-    /// markup — renderers wrap it as needed (Slack mrkdwn code block, HTML
-    /// &lt;pre&gt;, etc.).
+    /// Returns generated T-SQL for the finding, or null if no remediation shape applies. The output is raw T-SQL with no
+    /// markup, for renderers to wrap.
     /// </summary>
     public static string? GenerateForFinding(AnalysisFinding finding) =>
         GenerateForFinding(finding, states: null);
 
     /// <summary>
-    /// <see cref="GenerateForFinding(AnalysisFinding)"/> with the read-time forcing and
-    /// automatic-plan-correction state of the finding's force-plan targets (#8542). A target that state
-    /// blocks (<see cref="BlockersFor"/>) is named in comments with its blockers and gets no runnable
-    /// statement. A target the read holds no row for keeps its statement under a line saying its state
-    /// is unknown (<see cref="StateUnknownLine"/>). A null <paramref name="states"/> withholds nothing;
-    /// when the read failed, pass why in <paramref name="stateUnavailableReason"/> and the force-plan text
-    /// opens by saying no target was checked (<see cref="StateNotReadPrefix"/>). With a null
-    /// <paramref name="states"/> and no reason the text carries no such line: the caller made no read,
-    /// and says nothing about the store.
+    /// <see cref="GenerateForFinding(AnalysisFinding)"/> with the read-time forcing and automatic-plan-correction state
+    /// of the force-plan targets (#8542). A target that state blocks (<see cref="BlockersFor"/>) is named in comments
+    /// with its blockers and gets no runnable statement. A target with no row keeps its statement under a line saying
+    /// its state is unknown (<see cref="StateUnknownLine"/>). A null <paramref name="states"/> withholds nothing. When
+    /// the read failed, <paramref name="stateUnavailableReason"/> makes the text open by saying no target was checked
+    /// (<see cref="StateNotReadPrefix"/>). A null <paramref name="states"/> with no reason adds no such line.
     /// </summary>
     public static string? GenerateForFinding(
         AnalysisFinding finding,
@@ -63,12 +50,9 @@ public static class FactRemediation
     }
 
     /// <summary>
-    /// Builds the structured, typed remediation action for the finding, or null
-    /// if no execution shape applies. Mirrors <see cref="GenerateForFinding"/>'s
-    /// switch on <see cref="AnalysisFinding.RootFactKey"/>: PLAN_REGRESSION yields
-    /// a "force" action over the extracted targets (when any are valid); every
-    /// other fact key — including PARAMETER_SENSITIVITY — yields null (no handler,
-    /// no Apply affordance), consistent with the "do not force" advice.
+    /// Builds the typed remediation action for the finding, or null if no execution shape applies. Mirrors
+    /// <see cref="GenerateForFinding"/>: PLAN_REGRESSION yields a "force" action over the valid extracted targets, and
+    /// every other key, PARAMETER_SENSITIVITY included, yields null (no Apply).
     /// </summary>
     public static RemediationAction? BuildAction(AnalysisFinding finding)
     {
@@ -84,15 +68,10 @@ public static class FactRemediation
                     : new RemediationAction("PLAN_REGRESSION", "force", targets);
             case "DB_CONFIG":
                 var dbConfigTargets = ExtractDbConfigTargets(finding);
-                // Per-db RCSI targets are CARRIED on the safe DB_CONFIG action so the
-                // Recommendations reader can fan per-db RCSI cards on read. They are NEVER
-                // executed from here (DbConfigHandler only runs DbConfigTargets). Returning the
-                // action when ONLY RCSI targets exist matters: a finding whose only issue is
-                // contended RCSI-off databases would otherwise persist nothing (no safe target),
-                // and the persisted action — not the ephemeral drill-down — is what the reader
-                // fans from. This also lets the DB_CONFIG action win AnalysisService's
-                // BuildAction ?? BuildRcsiAction chain, so the persisted action carries the
-                // fan-out data (BuildRcsiAction's singular action does not carry RcsiTargets).
+                // Per-db RCSI targets ride on the safe DB_CONFIG action so the Recommendations reader can fan per-db RCSI
+                // cards on read. DbConfigHandler executes only DbConfigTargets. The action is returned when only RCSI
+                // targets exist, because the persisted action (not the ephemeral drill-down) is what the reader fans from,
+                // and it wins AnalysisService's BuildAction ?? BuildRcsiAction chain, which carries no RcsiTargets.
                 var rcsiTargets = CollectRcsiTargets(finding);
                 return dbConfigTargets.Count == 0 && rcsiTargets.Count == 0
                     ? null
@@ -104,15 +83,11 @@ public static class FactRemediation
     }
 
     /// <summary>
-    /// Builds the percent-autogrowth action for a FILE_AUTOGROWTH_PERCENT finding, or null when
-    /// no offending file is present (WS3). Parallel to <see cref="BuildAction"/> — a SEPARATE
-    /// entry point so neither switch grows. The action carries FactKey "FILE_AUTOGROWTH_PERCENT"
-    /// and the "set" verb: it is APPLY-able (FileAutogrowthHandler runs one
-    /// <c>ALTER DATABASE … MODIFY FILE (… FILEGROWTH = N MB)</c> per offending file — a
-    /// metadata-only, online, non-destructive change), AND it carries the per-file
-    /// <see cref="FileGrowthTarget"/>s through the persisted-action round-trip so the
-    /// Recommendations reader can also render the copy-paste MODIFY FILE statements on read (the
-    /// drill-down the targets come from is ephemeral).
+    /// Builds the percent-autogrowth action for a FILE_AUTOGROWTH_PERCENT finding, or null when no offending file is
+    /// present. A separate entry point from <see cref="BuildAction"/>. The action has the "set" verb and is applyable
+    /// (FileAutogrowthHandler runs one online, metadata-only <c>ALTER DATABASE … MODIFY FILE (… FILEGROWTH = N MB)</c> per
+    /// file). It carries the per-file <see cref="FileGrowthTarget"/>s through the persisted-action round-trip because the
+    /// drill-down they come from is ephemeral.
     /// </summary>
     public static RemediationAction? BuildFileAutogrowthAction(AnalysisFinding finding)
     {
@@ -127,15 +102,11 @@ public static class FactRemediation
     }
 
     /// <summary>
-    /// Builds the missing-index advisory action for a MISSING_INDEX finding (WS4), or null when the
-    /// drill-down carries no suggested index. Parallel to <see cref="BuildAction"/> — a SEPARATE
-    /// entry point so neither switch grows. The action carries FactKey "MISSING_INDEX" and is
-    /// COPY-PASTE ONLY: there is deliberately NO registered handler, so it never drives Apply
-    /// (creating an index is a judgement call — over-indexing, write + storage cost — so the operator
-    /// copies the suggested statement and decides). It carries the SQL Server-suggested CREATE
-    /// statements through the persisted-action round-trip so the Recommendations reader can render
-    /// them on read (the <c>missing_indexes</c> drill-down they come from is ephemeral). The reader
-    /// surfaces them as the card's copy-paste SQL and leaves the card's Remediation null (no Apply).
+    /// Builds the missing-index advisory action for a MISSING_INDEX finding, or null when the drill-down carries no
+    /// suggested index. A separate entry point from <see cref="BuildAction"/>. Copy-paste only: no handler is registered,
+    /// so it never drives Apply, because creating an index is a judgement call. It carries the suggested CREATE
+    /// statements through the persisted-action round-trip because the <c>missing_indexes</c> drill-down is ephemeral. The
+    /// reader surfaces them as the card's copy-paste SQL and leaves Remediation null.
     /// </summary>
     public static RemediationAction? BuildMissingIndexAction(AnalysisFinding finding)
     {
@@ -149,11 +120,8 @@ public static class FactRemediation
                                     MissingIndexTargets: indexTargets);
     }
 
-    // ── Server-level config constants (MAXDOP / max & min server memory) ──────────
-    //
-    // Shared by the CONFIG_* advice text and the collectors that emit those facts. There is no
-    // server-config remediation action: the builder that read a `server_config` drill-down was
-    // removed in #7220 because no Lite or Darling code ever wrote that drill-down.
+    // Server-level config constants (MAXDOP, max and min server memory), shared by the CONFIG_* advice text and the
+    // collectors. No server-config remediation action exists: nothing writes a `server_config` drill-down (#7220).
 
     /// <summary>The MAXDOP default (0) WS3 flags as bad — unlimited parallelism.</summary>
     public const long BadMaxdopValue = 0;
@@ -165,13 +133,9 @@ public static class FactRemediation
     public const long MaxdopCap = 8;
 
     /// <summary>
-    /// The recommended MAXDOP, derived from CPU topology — NOT from edition. Microsoft's guidance is
-    /// driven by logical processors per NUMA node, not the SQL Server SKU: keep MAXDOP at or under
-    /// the processors in a single NUMA node, capped at 8 (only large multi-NUMA hardware with
-    /// &gt; 16 logical processors per node goes higher — half the per-node count, max 16 — which we
-    /// can't detect without NUMA topology). We use cores-per-socket as the best available proxy for
-    /// NUMA-node size (numa_node_count isn't collected) and apply the cap: MAXDOP =
-    /// min(cores-per-socket, 8). With cores unknown (0) the safe general cap of 8 stands.
+    /// The recommended MAXDOP from CPU topology, not edition. Guidance is the processors in one NUMA node, capped at 8
+    /// (larger multi-NUMA hardware goes higher, which needs NUMA topology that is not collected). Cores-per-socket is the
+    /// proxy for NUMA-node size, so MAXDOP = min(cores-per-socket, 8). With cores unknown (0) the cap of 8 stands.
     /// </summary>
     public static long RecommendedMaxdop(int coresPerSocket)
     {
@@ -181,11 +145,10 @@ public static class FactRemediation
     }
 
     /// <summary>
-    /// The core count the recommended MAXDOP is taken from, and what to call it. Off an Azure SQL Database it is the
-    /// SERVER_HARDWARE fact's <c>cores_per_socket</c>, the per-NUMA-node proxy. On one the fact carries no host topology (the
-    /// stored <c>cores_per_socket</c> is the machine's, not the database's), so the proxy comes from its <c>vcore_count</c> instead,
-    /// and every sentence that names it says "vCores", never "cores per socket". <see cref="Cores"/> is 0 when the fact carries
-    /// neither (no fact, or a DTU objective or an elastic pool, which have no vCores), which leaves the safe general cap of 8.
+    /// The core count the recommended MAXDOP is taken from, and what to call it. Normally the SERVER_HARDWARE fact's
+    /// <c>cores_per_socket</c>, the per-NUMA-node proxy. On an Azure SQL Database the stored <c>cores_per_socket</c> is
+    /// the machine's, so the proxy is the fact's <c>vcore_count</c> and every sentence says "vCores". <see cref="Cores"/>
+    /// is 0 when the fact carries neither (no fact, a DTU objective or an elastic pool), which leaves the cap of 8.
     /// </summary>
     public readonly record struct MaxdopBasis(int Cores, bool FromVcores)
     {
@@ -212,19 +175,15 @@ public static class FactRemediation
     }
 
     /// <summary>
-    /// The fraction of max server memory at/above which min server memory is "pinned near max"
-    /// (WS3): min &gt;= 80% of max. Pinning the floor that high stops SQL releasing memory back to
-    /// the OS. Single source of truth so Dashboard and Lite collectors agree.
+    /// The fraction of max server memory at or above which min server memory is "pinned near max" (min &gt;= 80% of max),
+    /// which stops SQL releasing memory to the OS. One definition for the Dashboard and Lite collectors.
     /// </summary>
     public const double MinMaxMemoryNarrowFraction = 0.80;
 
     /// <summary>
-    /// Builds the CONFIG_MIN_MAX_MEMORY_NARROW fact, or null when it does not apply — shared by
-    /// the Dashboard and Lite collectors so the "pinned near max" rule never drifts. Emitted ONLY
-    /// when max server memory is CONFIGURED (not the ~2 PB default) AND min &gt;=
-    /// <see cref="MinMaxMemoryNarrowFraction"/> of max. Carries the configured min + max in
-    /// metadata for the advice/disclosure. The fact's presence is itself the "bad" flag
-    /// (FactScorer scores it 0.4 unconditionally).
+    /// Builds the CONFIG_MIN_MAX_MEMORY_NARROW fact, or null when it does not apply. Shared by the Dashboard and Lite
+    /// collectors. Emitted only when max server memory is configured (not the ~2 PB default) and min is at least
+    /// <see cref="MinMaxMemoryNarrowFraction"/> of max. Carries min and max in metadata, and its presence is the flag.
     /// </summary>
     public static Fact? BuildNarrowMemoryFact(int serverId, double? maxMemoryMb, double? minMemoryMb)
     {
@@ -254,20 +213,15 @@ public static class FactRemediation
     }
 
     /// <summary>
-    /// Builds the DESTRUCTIVE RCSI remediation action for a DB_CONFIG finding, or null
-    /// when it does not apply (B3 Phase 3). Parallel to <see cref="BuildAction"/>, which
-    /// stays EXACTLY as-is — this is a SEPARATE entry point so the singular-Remediation
-    /// pipeline (one RemediationAction per detail item) is unchanged; the caller emits
-    /// the RCSI action on a SECOND "Enable RCSI (advanced)" detail item (PR-B).
+    /// Builds the destructive RCSI remediation action for a DB_CONFIG finding, or null when it does not apply. A separate
+    /// entry point from <see cref="BuildAction"/>, so the singular-Remediation pipeline is unchanged. The caller emits it
+    /// on a second "Enable RCSI (advanced)" detail item.
     ///
     /// <para>
-    /// Emits ONLY when a <c>config_issues</c> row is RCSI-OFF (the JSON <c>rcsi</c> value
-    /// is <c>false</c> — M2-1 boolean polarity, mirroring the rcsiOffDatabases scan in
-    /// <see cref="GenerateForDbConfig"/>) AND the §3.3 enrichment is present (the
-    /// <c>rcsi_blocking_events</c>/<c>rcsi_deadlocks</c>/<c>rcsi_reader_writer_pct</c>
-    /// fields exist on that row). The action carries FactKey "RCSI" (a distinct handler)
-    /// and reuses a single <see cref="DbConfigTarget"/> with
-    /// <see cref="DbConfigSetting.ReadCommittedSnapshotOn"/> and CurrentValue "OFF".
+    /// Emits only when a <c>config_issues</c> row has <c>rcsi</c> false (mirroring the rcsiOffDatabases scan in
+    /// <see cref="GenerateForDbConfig"/>) and the <c>rcsi_blocking_events</c>, <c>rcsi_deadlocks</c> or
+    /// <c>rcsi_reader_writer_pct</c> fields exist on that row. The action carries FactKey "RCSI" and one
+    /// <see cref="DbConfigTarget"/> with <see cref="DbConfigSetting.ReadCommittedSnapshotOn"/> and CurrentValue "OFF".
     /// </para>
     /// </summary>
     public static RemediationAction? BuildRcsiAction(AnalysisFinding finding)
@@ -282,28 +236,19 @@ public static class FactRemediation
         var first = rcsiTargets[0];
         var target = new DbConfigTarget(first.Database, DbConfigSetting.ReadCommittedSnapshotOn, "OFF");
 
-        // The risk-of-NOT-changing figures were captured by CollectRcsiTargets (the finding
-        // was available) and are carried on the persisted action, so the informed-consent
-        // dialog renders the REAL numbers at apply time — when only the persisted action
-        // survives (the UI apply call site passes no finding). FactRiskDisclosure reads these
-        // from the action in preference to the finding.
+        // The risk-of-not-changing figures are captured by CollectRcsiTargets and ride on the persisted action, so the
+        // consent dialog shows the real numbers at apply time, when no finding is passed. FactRiskDisclosure prefers them.
         return new RemediationAction("RCSI", "set", Array.Empty<ForcePlanTarget>(), new[] { target }, first.Figures);
     }
 
     /// <summary>
-    /// Collects EVERY per-database RCSI target a DB_CONFIG finding qualifies for (B3 Phase 3,
-    /// recommendations rebuild). Scans <c>config_issues</c> EXACTLY like
-    /// <see cref="BuildRcsiAction"/> — a row qualifies only when its <c>rcsi</c> value is
-    /// <c>false</c> (M2-1 polarity: RCSI is OFF) AND the §3.3 enrichment is present
-    /// (<see cref="HasRcsiEnrichment"/>) — but additionally GATES on REAL contention: a row is
-    /// included only when its <c>rcsi_reader_writer_pct</c> reaches
-    /// <see cref="FactRiskDisclosure.ReaderWriterMeaningfulPct"/> (null, from a store that did not
-    /// measure it, never qualifies). An RCSI-off database with NO observed reader/writer blocking is
-    /// NOT recommended: enabling RCSI there only adds tempdb version-store cost for no
-    /// concurrency benefit. Unlike <see cref="BuildRcsiAction"/> (which stops at the first
-    /// qualifying db for the singular alert action) this returns ALL qualifying databases, each
-    /// carrying its own <see cref="RcsiInactionFigures"/>, so the Recommendations reader can fan
-    /// one per-database RCSI card. A defensive cap of 50 mirrors the other extractors.
+    /// Collects every per-database RCSI target a DB_CONFIG finding qualifies for. Scans <c>config_issues</c> like
+    /// <see cref="BuildRcsiAction"/> (<c>rcsi</c> false and <see cref="HasRcsiEnrichment"/>) and also gates on real
+    /// contention: <c>rcsi_reader_writer_pct</c> must reach <see cref="FactRiskDisclosure.ReaderWriterMeaningfulPct"/>
+    /// (null never qualifies), because RCSI without reader/writer blocking only adds tempdb version-store cost.
+    /// <see cref="BuildRcsiAction"/> stops at the first qualifying database, and this returns all, each with its own
+    /// <see cref="RcsiInactionFigures"/>, so the reader can fan one card per database. Capped at 50 like the other
+    /// extractors.
     /// </summary>
     public static IReadOnlyList<RcsiTarget> CollectRcsiTargets(AnalysisFinding finding)
     {
@@ -350,17 +295,11 @@ public static class FactRemediation
             if (!HasRcsiEnrichment(row))
                 continue;
 
-            // Reader/writer-contention gate: RCSI only relieves blocking BETWEEN readers and
-            // writers (a reader's S lock waiting on a writer's X lock, or a writer waiting behind
-            // a reader's S lock). Writer/writer blocking (X/IX/U) and raw deadlock counts are NOT
-            // helped by RCSI — recommending it there only adds tempdb version-store overhead. So
-            // gate on the reader/writer SHARE (classified from the blocked-process report's lock
-            // modes in each store's DB_CONFIG drill-down, #7448, through RcsiFigureAccumulator), using the SAME threshold the consent disclosure
-            // uses to say "RCSI eliminates this". An rcsi-off db whose contention is writer/writer-
-            // dominant (pct below the threshold) or where too little reader/writer blocking was captured
-            // to judge (pct null, under RcsiFigureAccumulator.MinReaderWriterWaits) gets NO card. The alert path and the cards share this gate (BuildRcsiAction
-            // builds from this same list). The raw blocking/deadlock counts are still carried for
-            // the consent dialog's magnitude context.
+            // RCSI only relieves reader/writer blocking (a reader's S lock behind a writer's X lock or the reverse), not
+            // writer/writer blocking or deadlocks. The gate is the reader/writer share of the blocked-process report's lock
+            // modes (#7448, RcsiFigureAccumulator), at the threshold the consent disclosure uses to say "RCSI eliminates
+            // this". A null share (under RcsiFigureAccumulator.MinReaderWriterWaits) gets no card. The alert path shares
+            // this gate through BuildRcsiAction. The raw blocking and deadlock counts still ride along for the dialog.
             var readerWriterPct = GetNullableInt(row, "rcsi_reader_writer_pct");
             if (readerWriterPct is not int pct || pct < FactRiskDisclosure.ReaderWriterMeaningfulPct)
                 continue;
@@ -377,11 +316,9 @@ public static class FactRemediation
     }
 
     /// <summary>
-    /// Renders the display-only RCSI code block for the "Enable RCSI (advanced)" detail
-    /// item (B3 Phase 3, §4.3): the enabling ALTER with a "was OFF" comment, a commented
-    /// back-out statement, and the test-on-a-copy note. Returns null when no RCSI action
-    /// applies (RCSI on / no enrichment). The Dashboard executor builds its OWN validated
-    /// + bracketed statement and never executes this rendered text.
+    /// Renders the display-only RCSI code block for the "Enable RCSI (advanced)" item: the enabling ALTER, a commented
+    /// back-out and the test-on-a-copy note. Null when no RCSI action applies. The Dashboard executor builds its own
+    /// validated statement and never runs this text.
     /// </summary>
     public static string? GenerateRcsiPreview(AnalysisFinding finding)
     {
@@ -403,9 +340,7 @@ public static class FactRemediation
     }
 
     /// <summary>
-    /// True when the RCSI inaction-risk enrichment fields are present on the row (the
-    /// collector emits them only for RCSI-off databases). At least one of the three
-    /// structured fields must exist.
+    /// True when at least one of the RCSI inaction-risk fields is on the row (emitted only for RCSI-off databases).
     /// </summary>
     private static bool HasRcsiEnrichment(JsonElement row) =>
         row.TryGetProperty("rcsi_blocking_events", out _) ||
@@ -413,18 +348,16 @@ public static class FactRemediation
         row.TryGetProperty("rcsi_reader_writer_pct", out _);
 
     /// <summary>
-    /// The <c>replica_role</c> value that means "the replica a force-plan statement acts on by
-    /// default" — <c>sys.query_store_replicas.replica_name</c> for the primary. Compared
-    /// case-insensitively because the collector passes the server's own casing through verbatim
-    /// ("Primary"), while hand-built and seeded drill-downs use "PRIMARY".
+    /// The <c>replica_role</c> value for the replica a force-plan statement acts on by default, the primary's
+    /// <c>sys.query_store_replicas.replica_name</c>. Compared case-insensitively because the collector passes the server's
+    /// casing ("Primary") and hand-built drill-downs use "PRIMARY".
     /// </summary>
     private const string PrimaryReplicaRole = "Primary";
 
     /// <summary>
-    /// A defensive bound on how many <c>regressed_queries</c> rows are examined. The producers already
-    /// <c>LIMIT 5</c>, and the target cap is 5, but the replica preference below has to keep looking
-    /// after the cap is reached (a primary's row can arrive AFTER a secondary's and must still be able
-    /// to take the slot), so the loop no longer stops at the cap and needs its own ceiling.
+    /// Bounds how many <c>regressed_queries</c> rows are examined. The producers already <c>LIMIT 5</c>, but the replica
+    /// preference keeps looking past the target cap, since a primary's row can arrive after a secondary's and must still
+    /// take the slot.
     /// </summary>
     private const int MaxPlanRegressionRowsScanned = 50;
 
@@ -443,55 +376,31 @@ public static class FactRemediation
         !string.IsNullOrEmpty(replicaRole) && !IsPrimaryReplicaRow(replicaRole);
 
     /// <summary>
-    /// Extracts the typed force-plan targets from a PLAN_REGRESSION finding's
-    /// drill-down. This is the single parse: the preview renderer
-    /// (<see cref="GenerateForPlanRegression"/>) renders entirely from this list,
-    /// and <see cref="BuildAction"/> persists it. Applies the same guards as the
-    /// renderer always has — database non-empty, query_id &gt; 0, best_plan_id
-    /// &gt; 0 — and the same cap of 5 targets. Reads every value the preview
-    /// renders (including the two cpu/exec numbers) so the renderer needs no
-    /// second drill-down read.
+    /// Extracts the typed force-plan targets from a PLAN_REGRESSION finding's drill-down. This is the single parse: the
+    /// preview renderer (<see cref="GenerateForPlanRegression"/>) renders from this list and <see cref="BuildAction"/>
+    /// persists it. Guards: database non-empty, query_id &gt; 0, best_plan_id &gt; 0, at most 5 targets. Reads every
+    /// value the preview renders, including the two cpu/exec numbers.
     ///
-    /// <para><b>Which replica's regression wins (#1882).</b> #1850 made the drill-down per-REPLICA: on
-    /// an AG with Query Store for secondary replicas enabled, one query can regress on the primary AND
-    /// on a secondary and arrive as two rows differing in <c>replica_role</c>, each with its own
-    /// <c>best_plan_id</c>. #1850 de-duped on (database, query_id) keeping the FIRST row — which, since
-    /// the SQL orders by the CPU the regression lost and then the factor (<see cref="PlanRegressionRanking"/>, #7417), is the worst regression on any replica — and
-    /// deliberately left the product question open. It is answered here: <b>the primary's row wins when
-    /// both exist</b>, and regression factor only breaks ties among rows of the same replica class.</para>
+    /// <para><b>Which replica's regression wins (#1882).</b> On an AG with Query Store for secondary replicas, one
+    /// query can regress on the primary and on a secondary and arrive as two rows differing in <c>replica_role</c>,
+    /// each with its own <c>best_plan_id</c>. The de-dup on (database, query_id) keeps the first row, which is the worst
+    /// regression on any replica (the SQL orders by lost CPU then factor, <see cref="PlanRegressionRanking"/>, #7417).
+    /// The primary's row wins when both exist, and regression factor only breaks ties within a replica class.</para>
     ///
-    /// <para>That is forced by what the emitted statement actually does, which turns out to be narrower
-    /// than "forcing is per query". Per
+    /// <para>The rendered statement omits <c>@replica_group_id</c>, so per
     /// <see href="https://learn.microsoft.com/en-us/sql/relational-databases/system-stored-procedures/sp-query-store-force-plan-transact-sql">
-    /// sp_query_store_force_plan</see>, forcing IS scopeable per replica — there is a fourth
-    /// <c>@replica_group_id</c> argument, and the docs say "You can force plans on a secondary replica
-    /// when Query Store for readable secondaries is enabled. Execute sp_query_store_force_plan and
-    /// sp_query_store_unforce_plan on the primary replica. Using the @replica_group_id argument defaults
-    /// to the primary replica". Two consequences, and the second is the defect:</para>
-    /// <list type="number">
-    /// <item>Every force runs ON the primary regardless of which replica it targets, so a secondary's
-    /// regression does not need to be discarded — it is actionable.</item>
-    /// <item>The statement this class renders omits <c>@replica_group_id</c>, so <b>it forces on the
-    /// PRIMARY</b> by that documented default. Letting a secondary's regression win the de-dup therefore
-    /// did not produce a secondary-scoped recommendation; it produced a primary-scoped one justified by
-    /// evidence from a different replica's workload, with nothing on screen saying so. Preferring the
-    /// primary's row makes the evidence match the scope the statement already had.</item>
-    /// </list>
+    /// sp_query_store_force_plan</see> it forces on the primary. A secondary's row winning would justify a
+    /// primary-scoped statement with another replica's workload, with nothing on screen saying so.</para>
     ///
-    /// <para>The omission stays deliberate rather than being filled in: <c>@replica_group_id</c> is a
-    /// replica SET NUMBER from
+    /// <para>The omission stays because <c>@replica_group_id</c> is a replica set number from
     /// <see href="https://learn.microsoft.com/en-us/sql/relational-databases/system-catalog-views/sys-query-store-replicas">
-    /// sys.query_store_replicas</see>, and the collector stores that view's <c>replica_name</c> (a ROLE
-    /// — "Primary", "Secondary", "Geo Secondary") rather than the id, so there is no correct number to
-    /// emit. The id would be the wrong thing to persist anyway: that catalog view accumulates one row per
-    /// (replica, role) across failovers, so a group id captured at analysis time can silently re-point
-    /// afterwards. A secondary-only regression is instead rendered WITH a disclosure that names the
-    /// replica and tells the operator how to scope it themselves — see
-    /// <see cref="GenerateForPlanRegression"/>.</para>
+    /// sys.query_store_replicas</see>, and the collector stores that view's <c>replica_name</c> (a role), so there is no
+    /// correct number to emit. The view accumulates a row per (replica, role) across failovers, so a captured id can
+    /// re-point. A secondary-only regression is rendered with a disclosure naming the replica (see
+    /// <see cref="GenerateForPlanRegression"/>).</para>
     ///
-    /// <para>Zero effect on any server without replica attribution: <c>replica_role</c> is absent or
-    /// empty on every standalone server, every non-AG server and everything below SQL Server 2022, one
-    /// row per query arrives exactly as before, and the preference is a no-op.</para>
+    /// <para>The preference is a no-op where <c>replica_role</c> is absent or empty: standalone servers, non-AG servers
+    /// and everything below SQL Server 2022.</para>
     /// </summary>
     public static IReadOnlyList<ForcePlanTarget> ExtractPlanRegressionTargets(AnalysisFinding finding)
     {
@@ -506,12 +415,13 @@ public static class FactRemediation
     }
 
     /// <summary>
-    /// One query's slot in the force-plan list (#10260): the row that won it by the replica preference above, whether its best plan has a
-    /// force target, and why not when it has none. A query whose best plan has none (<c>best_plan_forceable</c> false, the id names more
-    /// than the best plan or the plan map holds another hash for it) still holds its slot, so a secondary replica's row for the same
-    /// query cannot take it and put a statement on the primary's regression; the row renders its reason and no statement, and
-    /// <see cref="ExtractPlanRegressionTargets"/> leaves it out. <see cref="IdShared"/> is true when another plan_id of the best hash is
-    /// the id of a different plan, so the id this row names was chosen from among them.
+    /// One query's slot in the force-plan list (#10260): the row that won it by the replica preference above, whether its
+    /// best plan has a force target, and why not when it has none. A query whose best plan has none
+    /// (<c>best_plan_forceable</c> false: the id names more than the best plan, or the plan map holds another hash for
+    /// it) still holds its slot, so a secondary's row cannot take it and put a statement on the primary's regression. It
+    /// renders its reason and no statement, and <see cref="ExtractPlanRegressionTargets"/> leaves it out.
+    /// <see cref="IdShared"/> is true when another plan_id of the best hash is the id of a different plan, so the id was
+    /// chosen from among them.
     /// </summary>
     private sealed record PlanRegressionSlot(ForcePlanTarget Target, string? WithheldReason, bool IdShared);
 
@@ -630,16 +540,11 @@ public static class FactRemediation
         "-- Note: another plan_id of this best plan is also the plan_id of a different plan of this query. This plan_id names the best plan only, but check it against sys.query_store_plan before running the statement.";
 
     /// <summary>
-    /// Thin renderer over <see cref="ExtractPlanRegressionTargets"/>. The output
-    /// is byte-for-byte the same preview the inline parse produced before the
-    /// extract-once refactor (guarded by the render-stability golden test),
-    /// including the two "(cpu/exec ... us)" comment lines.
+    /// Thin renderer over <see cref="ExtractPlanRegressionTargets"/>, including the two "(cpu/exec ... us)" comment
+    /// lines. A golden test pins the output byte for byte.
     ///
-    /// <para>#1882 adds the replica lines, and adds NOTHING when the target carries no
-    /// <c>replica_role</c> — which is every standalone server, every non-AG server, everything below
-    /// SQL Server 2022, and the deprecated Dashboard's drill-down, whose SQL has no replica column at
-    /// all. That is what keeps the byte-for-byte golden meaningful rather than merely re-baselined:
-    /// the no-replica rendering is still the one it pins.</para>
+    /// <para>#1882 adds the replica lines and adds nothing when the target has no <c>replica_role</c>, which is every
+    /// standalone and non-AG server, everything below SQL Server 2022, and the deprecated Dashboard's drill-down.</para>
     /// </summary>
     private static string? GenerateForPlanRegression(
         AnalysisFinding finding,
@@ -759,13 +664,11 @@ public static class FactRemediation
     private const string CheckBeforeForcing = "Check get_plan_corrections and sys.query_store_plan before forcing.";
 
     /// <summary>
-    /// The comment line a target's force statement sits under when the state read ran and holds no row
-    /// for the target (#8542): the dictionary has no key for it, or its state
-    /// <see cref="ForcePlanTargetState.IsEmpty"/>. The line starts with <see cref="StateNotReadPrefix"/>
-    /// and says what <c>structured_remediation</c>'s <c>state_note</c> says of the same target: its state
-    /// is unknown, check before forcing. The statement stays, because nothing observed is not a blocker.
-    /// Null for a target with a state row, and for a null <paramref name="states"/>, where the whole
-    /// read is spoken for once by <see cref="WithStateNotRead"/>.
+    /// The comment line a target's force statement sits under when the state read ran and holds no row for it (#8542):
+    /// no key, or <see cref="ForcePlanTargetState.IsEmpty"/>. It starts with <see cref="StateNotReadPrefix"/> and says
+    /// what <c>structured_remediation</c>'s <c>state_note</c> says: the state is unknown, check before forcing. The
+    /// statement stays, because nothing observed is not a blocker. Null for a target with a state row and for a null
+    /// <paramref name="states"/>, which <see cref="WithStateNotRead"/> covers once.
     /// </summary>
     private static string? StateUnknownLine(
         ForcePlanTarget target,
@@ -801,14 +704,12 @@ public static class FactRemediation
 
     /// <summary>
     /// The blockers that withhold one target's statement in the copy-paste renderers (#8542). The gate
-    /// (<see cref="ForcePlanBlockers(ForcePlanTarget, ForcePlanTargetState?)"/>) runs over the target's
-    /// read-time state, and its whole list comes back when it holds at least one blocker read from the
-    /// store's forcing or automatic-plan-correction state: <c>apc_owns_it</c>, <c>already_forced</c>,
-    /// <c>forcing_failed_on_this_plan</c>, <c>apc_withdrew_it</c>, <c>apc_resolved_differently</c>.
-    /// Empty otherwise. The two blockers a target carries from its own finding
-    /// (<c>parameter_sensitivity_cofired</c>, <c>secondary_replica_evidence</c>) withhold nothing on
-    /// their own: such a target renders its caution or disclosure WITH the statement (#1882, #2138),
-    /// the decision staying with the person who reads it.
+    /// (<see cref="ForcePlanBlockers(ForcePlanTarget, ForcePlanTargetState?)"/>) runs over the read-time state and its
+    /// whole list comes back when it holds at least one blocker from the forcing or automatic-plan-correction state:
+    /// <c>apc_owns_it</c>, <c>already_forced</c>, <c>forcing_failed_on_this_plan</c>, <c>apc_withdrew_it</c>,
+    /// <c>apc_resolved_differently</c>. Empty otherwise. The two blockers a target carries from its own finding
+    /// (<c>parameter_sensitivity_cofired</c>, <c>secondary_replica_evidence</c>) withhold nothing: the target renders its
+    /// caution or disclosure with the statement (#1882, #2138).
     /// </summary>
     private static IReadOnlyList<ForcePlanBlocker> BlockersFor(
         ForcePlanTarget target,
@@ -855,12 +756,10 @@ public static class FactRemediation
             : text.Replace('\r', ' ').Replace('\n', ' ').Replace('\u2028', ' ').Replace('\u2029', ' ').Replace('\u0085', ' ');
 
     /// <summary>
-    /// #4736: one comment line saying when the target's best plan last ran and how long before the analysis
-    /// window's end that was, so every target in a multi-target script carries the age the advice prose
-    /// gives only for the worst offender. Emitted only for a target that has a last-seen time (a finding
-    /// from before the column, or a collector that never wrote it, adds nothing, which keeps those scripts
-    /// byte-for-byte what they were). Informational: an old best plan is not a blocker for a person, and
-    /// the unattended bot applies its own age gate (<see cref="ForcePlanBotPolicy.MaxBestPlanAgeDays"/>).
+    /// #4736: one comment line saying when the target's best plan last ran and how long before the window's end, so every
+    /// target in a multi-target script carries the age the advice prose gives only for the worst offender. Emitted only
+    /// for a target with a last-seen time. Informational: an old best plan is not a blocker for a person, and the bot
+    /// applies its own age gate (<see cref="ForcePlanBotPolicy.MaxBestPlanAgeDays"/>).
     /// </summary>
     private static void AppendBestPlanAge(StringBuilder sb, ForcePlanTarget target)
     {
@@ -884,46 +783,27 @@ public static class FactRemediation
     }
 
     /// <summary>
-    /// The #1882 disclosure, emitted only for a target whose regression was measured on a replica OTHER
-    /// than the primary. The rendered <c>sp_query_store_force_plan</c> call omits
-    /// <c>@replica_group_id</c>, which per
+    /// The #1882 disclosure, emitted only for a target whose regression was measured on a replica other than the primary.
+    /// The rendered <c>sp_query_store_force_plan</c> call omits <c>@replica_group_id</c>, which per
     /// <see href="https://learn.microsoft.com/en-us/sql/relational-databases/system-stored-procedures/sp-query-store-force-plan-transact-sql">
-    /// the docs</see> "defaults to the primary replica" — so the statement is primary-scoped while its
-    /// evidence is not, and an operator has no way to see that from the numbers above it. Saying so is
-    /// the whole fix: the recommendation stays actionable (forcing is executed on the primary in every
-    /// case, so a secondary's regression is not something to discard), it just stops being silent about
-    /// what it is recommending.
+    /// the docs</see> "defaults to the primary replica", so the statement is primary-scoped while its evidence is not.
+    /// The recommendation stays actionable (forcing runs on the primary in every case) but says what it recommends.
     ///
-    /// <para>The scoped form is described rather than spelled out as a paste-ready statement, and #1914
-    /// probed the reason live rather than leaving it as the doubt #1882 recorded. <c>sp_query_store_force_plan</c>
-    /// is an <c>EXTENDED_STORED_PROCEDURE</c>, so <c>sys.system_parameters</c> is EMPTY for it and its
-    /// argument surface can only be established by execution. Measured on SQL Server 2022 (16.0.4255.1)
-    /// and SQL Server 2025 (17.0.4045.5), each call form run from a freshly-unforced plan:</para>
+    /// <para>The scoped form is described, not spelled out as a paste-ready statement (#1914).
+    /// <c>sp_query_store_force_plan</c> is an <c>EXTENDED_STORED_PROCEDURE</c>, so <c>sys.system_parameters</c> is empty
+    /// for it and its arguments can only be established by execution. Run on SQL Server 2022 and 2025:</para>
     /// <list type="bullet">
-    /// <item><b>The documented four-argument order does not work.</b>
-    /// <c>@query_id, @plan_id, @disable_optimized_plan_forcing = 0, @replica_group_id = 1</c> fails on
-    /// BOTH versions with error 12463, "Role id should be between (including) 1 and 4" — for a role id of
-    /// 1, which is in that range. The same call with <c>@disable_optimized_plan_forcing = 1</c> succeeds.
-    /// So the form the reference page's syntax block prescribes is the one that errors.</item>
-    /// <item><b>The three-argument named call, skipping the middle argument, is the form that works</b> —
-    /// on both versions. Named arguments are honored and may even be REVERSED
-    /// (<c>@plan_id</c> before <c>@query_id</c> succeeds), so the doc's ordering warning does not describe
-    /// named-argument behavior at all.</item>
-    /// <item><b>Nothing protects a typo.</b> A misspelled <c>@replica_groupid</c> still reached the
-    /// replica-group logic, and an entirely invented parameter name was accepted silently with no error.
-    /// An operator hand-writing this call gets no feedback that it did something other than it says.</item>
-    /// <item><b>SQL Server 2025 does not validate the group id.</b> <c>@replica_group_id = 99</c> — not a
-    /// role at all — SUCCEEDED, and wrote a row into <c>sys.query_store_plan_forcing_locations</c> naming
-    /// replica group 99 on a standalone server with one replica. SQL Server 2022 rejects the same call
-    /// (12463). So on the version where the feature is GA, a wrong id fails silently instead of loudly.</item>
+    /// <item>The documented four-argument order fails on both with error 12463 ("Role id should be between (including) 1
+    /// and 4") for a role id of 1, while the same call with <c>@disable_optimized_plan_forcing = 1</c> succeeds.</item>
+    /// <item>A three-argument named call that skips the middle argument works on both. Named arguments may be reversed.</item>
+    /// <item>A misspelled or invented parameter name is accepted silently.</item>
+    /// <item>SQL Server 2025 does not validate the group id: <c>@replica_group_id = 99</c> succeeds and writes a row to
+    /// <c>sys.query_store_plan_forcing_locations</c>. SQL Server 2022 rejects it with 12463.</item>
     /// </list>
     ///
-    /// <para>That is why this text names the lookup and stops. Emitting a computed
-    /// <c>@replica_group_id</c> would mean shipping a statement whose documented form errors, whose
-    /// working form silently tolerates a wrong value on 2025, and whose correct value re-points across
-    /// failovers (<c>sys.query_store_replicas</c> accumulates a row per (replica, role) — the docs' own
-    /// remark). The operator reading the current group ids off the live server, at the moment they act,
-    /// is the only reliable version of this. #1914 closed on that evidence.</para>
+    /// <para>So the text names the lookup and stops. A computed id would ship a documented form that errors and a working
+    /// form that tolerates a wrong value on 2025, and the correct value re-points across failovers. The operator reads
+    /// the current group ids off the live server when they act.</para>
     /// </summary>
     private static void AppendSecondaryReplicaDisclosure(StringBuilder sb, ForcePlanTarget target)
     {
