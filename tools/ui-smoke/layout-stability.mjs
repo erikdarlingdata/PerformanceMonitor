@@ -160,7 +160,7 @@ const browser = await chromium.launch({ channel, headless: true });
   await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
   stub.holdCardAgain();
   await page.reload();
-  await page.waitForSelector(".server-why .pending", { timeout: 10000 });
+  await page.waitForSelector(".server-why .pending", { state: "attached", timeout: 10000 });
   const before = await gridTop();
   stub.releaseCard();
   await cardIn();
