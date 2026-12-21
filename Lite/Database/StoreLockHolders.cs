@@ -9,20 +9,16 @@ using System.Threading;
 
 namespace PerformanceMonitorLite.Database;
 
-/// <summary>
-/// One holder of the process-wide store lock, as the registry saw it at a moment (#5650).
-/// </summary>
+/// <summary>One holder of the process-wide store lock at a moment (#5650).</summary>
 /// <param name="Name">The caller, as <c>File.Method</c> (for example <c>ArchiveService.ExportAsync</c>).</param>
 /// <param name="Write">True for the write lock, false for a read lock.</param>
 /// <param name="Held">How long it had held the lock when the snapshot was taken.</param>
 public sealed record StoreLockHolder(string Name, bool Write, TimeSpan Held);
 
 /// <summary>
-/// Who holds <c>DuckDbInitializer</c>'s process-wide lock right now (#5650). The lock is one
-/// <see cref="ReaderWriterLockSlim"/> and carries no owner, so a timeout could say only "something holds it".
-/// Every acquisition registers its caller here (the name comes from the compiler through
-/// <c>[CallerMemberName]</c>, so no call site changed) and the release removes it, which lets a timeout name the
-/// holders and how long each has held. Read-only bookkeeping: it never decides anything about the lock itself.
+/// Who holds <c>DuckDbInitializer</c>'s process-wide lock (#5650). The lock is one <see cref="ReaderWriterLockSlim"/> with no owner,
+/// so every acquisition registers its caller here (named by <c>[CallerMemberName]</c>) and the release removes it,
+/// which lets a timeout name the holders and how long each held. Read-only bookkeeping.
 /// </summary>
 internal static class StoreLockHolders
 {
@@ -41,10 +37,8 @@ internal static class StoreLockHolders
     }
 
     /// <summary>
-    /// A hold older than this is almost certainly a leaked <c>LockReleaser</c> (a release that never ran), not a real
-    /// hold: the longest real ones, an archive export or a compaction, run for minutes. The registry cannot tell the two
-    /// apart, so it does not delete the entry; it marks it and lists it after every fresher holder, so a phantom cannot
-    /// take the first place in a timeout's blame while a real holder exists.
+    /// A hold older than this is almost certainly a leaked <c>LockReleaser</c>, since real holds (an archive export, a compaction) run for minutes.
+    /// The registry cannot tell the two apart, so it marks the entry and lists it after every fresher holder, so a phantom is not blamed first.
     /// </summary>
     internal static readonly TimeSpan StaleAfter = TimeSpan.FromMinutes(10);
 
@@ -72,11 +66,9 @@ internal static class StoreLockHolders
     private static readonly object s_watchGate = new();
 
     /// <summary>
-    /// A test seam: counts the read holds opened from now whose registered name <paramref name="match"/> accepts, how many of them
-    /// are still open, and the most of them open at once. Dispose it to stop counting. A hold that opened before the watch started is
-    /// never counted, so the open count and the peak are the watch's own. With <paramref name="thisFlowOnly"/>, it counts only the holds
-    /// opened on the caller's execution context from the call on (its awaits, and the tasks and timers it starts), so a hold that code
-    /// running on another context opens, such as another test class's, is not counted.
+    /// Test seam: counts the read holds opened from now whose registered name <paramref name="match"/> accepts, how many are still open,
+    /// and the most open at once. Dispose it to stop counting. With <paramref name="thisFlowOnly"/>, only holds opened on the caller's
+    /// execution context count, so another test class's holds are not counted.
     /// </summary>
     internal static ReadHoldWatch WatchReadHoldsForTests(Func<string, bool> match, bool thisFlowOnly = false)
     {
@@ -182,10 +174,8 @@ internal static class StoreLockHolders
 }
 
 /// <summary>
-/// The write lock was not free within the caller's budget (#5650). Still a <see cref="TimeoutException"/>, so every
-/// existing catch keeps working; it adds what the old text could not say: how long the caller waited, and who held
-/// the lock then and for how long. The message says nothing the code does not know: with no registered holder it
-/// states only that the lock was not free.
+/// The write lock was not free within the caller's budget (#5650). Still a <see cref="TimeoutException"/>, so existing catches work.
+/// The message says how long the caller waited and who held the lock and for how long, or only that the lock was not free when no holder is registered.
 /// </summary>
 public sealed class StoreLockTimeoutException : TimeoutException
 {

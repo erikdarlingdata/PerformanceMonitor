@@ -9,15 +9,8 @@ using PerformanceMonitor.Analysis.Baselines;
 namespace PerformanceMonitor.Analysis;
 
 /// <summary>
-/// A single block of operator-facing advice for a fact-key.
-/// <para>
-/// <see cref="Headline"/> is the one-line summary used as a section heading.
-/// <see cref="Investigation"/> tells the operator where to look first.
-/// <see cref="Remediation"/> tells them what to consider doing.
-/// <see cref="RemediationTsql"/> is populated by <see cref="FactRemediation"/>
-/// when a finding's drill-down carries the IDs needed to generate a
-/// copy-paste-ready statement.
-/// </para>
+/// A block of operator-facing advice for a fact-key. <see cref="RemediationTsql"/> is filled by
+/// <see cref="FactRemediation"/> when the drill-down carries the IDs the statement needs.
 /// </summary>
 public sealed record AdviceBlock(
     string Headline,
@@ -27,59 +20,26 @@ public sealed record AdviceBlock(
     RiskDisclosure? Risks = null);
 
 /// <summary>
-/// Static lookup mapping fact-keys (the same constants emitted by
-/// <see cref="FactScorer"/>) to operator-facing advice prose. Both Lite and
-/// Dashboard render the same content from this table so the user reads the
-/// same diagnosis regardless of which app surfaced the finding.
-///
-/// <para>
-/// Dynamic keys (BAD_ACTOR_{hash}, ANOMALY_WAIT_{type}) are resolved by
-/// prefix in <see cref="GetForFactKey"/>. The wait-anomaly composer reuses
-/// the inner wait's prose with an anomaly-framing prelude.
-/// </para>
+/// Maps fact-keys (the constants <see cref="FactScorer"/> emits) to operator-facing advice prose, shared by Lite and
+/// Dashboard. Dynamic keys (BAD_ACTOR_{hash}, ANOMALY_WAIT_{type}) resolve by prefix in <see cref="GetForFactKey"/>.
 /// </summary>
 public static class FactAdvice
 {
     /// <summary>
-    /// The ONE caveat sentence that rides with every missing-index suggestion this engine delivers (#3805) —
-    /// the MISSING_INDEX card's investigation opens with it, both the static block and the composed one, so the
-    /// drill-down's CREATE statements never reach a reader without it. Fixed text, verbatim from the maintainer,
-    /// byte-identical to <c>McpPlanAnalysisFormatter.MissingIndexCaveat</c> in <c>PerformanceMonitor.PlanAnalysis</c>,
-    /// which every <c>analyze_*_plan</c> tool puts on its <c>missing_indexes[]</c> rows as <c>caveat</c>. Duplicated
-    /// rather than referenced because this assembly references no project (it is the shared engine every SKU
-    /// builds on), and <c>McpPlanAnalysisEnvelopeTests</c> pins the two strings equal so the duplication cannot
-    /// drift. The maintainer's position the sentence carries: a request is corroboration for a statement already
-    /// measured slow, never a diagnosis and never a finding's driver; its counters are plan-cache-bounded and its
-    /// impact is one operator's statement-scoped estimate; an index is a per-table commitment with write cost and
-    /// regression risk for other plans. <c>FactScorer</c> demotes the fact to the Information rung for the same
-    /// reason.
+    /// The one caveat sentence that opens every missing-index suggestion (#3805), byte-identical to
+    /// <c>McpPlanAnalysisFormatter.MissingIndexCaveat</c> in <c>PerformanceMonitor.PlanAnalysis</c>. Duplicated because
+    /// this assembly references no project, and <c>McpPlanAnalysisEnvelopeTests</c> pins the two strings equal.
     /// </summary>
     public const string MissingIndexCaveat = "Missing-index requests are weak evidence: uses are plan-cache-bounded and \"impact\" is one operator's estimated cost. A request corroborates a measured-slow plan; it never drives a finding. Any new index can regress other statements and adds write cost: test it.";
 
     /// <summary>
-    /// The ONE clause a card gains when its fact ranked more objects than its own subject (#3691 lane 43):
-    /// <c>"; and two more: public.orders (3.1× for 5 hours), public.events (1.4× for 2 hours)"</c>. Appends to
-    /// the sentence that states the SUBJECT's figures, because <see cref="Fact.Ranked"/>[0] IS the subject — so
-    /// "two more" is literally "besides the one just described" and can never be read as two more than the
-    /// population count a card states separately.
+    /// The clause a card gains when its fact ranked more objects than its subject (#3691):
+    /// <c>"; and two more: public.orders (3.1× for 5 hours), public.events (1.4× for 2 hours)"</c>.
+    /// <see cref="Fact.Ranked"/>[0] is the subject, so "two more" means besides the one just described.
     ///
-    /// <para><b>Empty string below two ranked objects</b>, which is the byte-identity arm and the reason this
-    /// returns a clause rather than composing a sentence: a caller interpolates it into the prose it already
-    /// had, so every fact that ranks nothing (nearly all of them, and every SQL Server fact — no SQL Server
-    /// collector sets <see cref="Fact.Ranked"/>) renders the characters it rendered before. Pinned by
-    /// <c>FactRankedTests</c>.</para>
-    ///
-    /// <para><b>Why the figures come from a callback.</b> Each family states its rank in its own units and its
-    /// own words — a ratio and a duration here, bytes and a percentage there — and the numbers live in
-    /// <see cref="RankedObject.Figures"/> under that family's own metadata names. A shared formatter would
-    /// either have to know every family or print raw doubles, so the family passes its own one-line formatter
-    /// and this owns only the grammar. Return an empty string from it for an object whose name is the whole
-    /// statement and the parentheses are omitted.</para>
-    ///
-    /// <para>Lives in this shared file rather than in <c>PgTargetAdvice</c> because the seam it reads is shared:
-    /// <see cref="Fact.Ranked"/> is on <see cref="Fact"/>, and the first SQL Server family that ranks objects
-    /// must not have to grow a second copy of this grammar to say the same thing. Today's three callers are all
-    /// PostgreSQL-target.</para>
+    /// <para>Returns an empty string below two ranked objects, so a card that ranks nothing renders unchanged.
+    /// <paramref name="figures"/> formats one object's figures in the family's own units. Return an empty string from
+    /// it and the parentheses are omitted.</para>
     /// </summary>
     public static string NameTheRest(Fact fact, Func<RankedObject, string> figures)
     {
@@ -102,21 +62,11 @@ public static class FactAdvice
     }
 
     /// <summary>
-    /// The NAMED LIST alone — <c>"public.orders (300 MB, 40%), sales.ledger (10 MB)"</c> — without the clause
-    /// grammar <see cref="NameTheRest"/> wraps it in, for a family whose card states the rest in a SENTENCE of
-    /// its own rather than as a clause on the subject's. Empty string under two ranked objects, same rule and
-    /// same reason (#3691 lane 43).
+    /// The named list alone, <c>"public.orders (300 MB, 40%), sales.ledger (10 MB)"</c>, for a card that states the rest
+    /// in a sentence of its own (#3691). Empty string under two ranked objects.
     ///
-    /// <para>Two entry points and one formatter, because the alternative is two grammars: the bloat cards state
-    /// the subject's figures across several sentences and could not append "and two more" to any one of them
-    /// without reading as a comment on that sentence, while the autovacuum-disabled card states its subject in
-    /// one sentence and wants the clause there. What must not differ between them is how an object and its
-    /// figures are rendered, and that lives here.</para>
-    ///
-    /// <para><paramref name="separator"/> is the caller's because it is a property of the FIGURES, not a
-    /// preference: the bloat families state three figures per object ("300 MB, 40%, 20,000 dead tuples now"),
-    /// so a comma between objects would be one comma among four and the list would stop parsing to a human;
-    /// the clause form's figures carry none, so a comma is right there. Both spellings are pinned.</para>
+    /// <para><paramref name="separator"/> is the caller's because it depends on the figures: the bloat families state
+    /// three comma-separated figures per object, so a comma between objects would not parse.</para>
     /// </summary>
     public static string NameTheRestList(Fact fact, Func<RankedObject, string> figures, string separator)
     {
@@ -174,19 +124,17 @@ public static class FactAdvice
     }
 
     /// <summary>
-    /// Convenience: looks up the advice for a finding's root fact and composes
-    /// it with any generated remediation T-SQL. Returns null if no advice
-    /// matches the root fact key.
+    /// Looks up the advice for a finding's root fact and composes it with any generated remediation T-SQL.
+    /// Null if no advice matches.
     /// </summary>
     public static AdviceBlock? GetForFinding(AnalysisFinding finding) =>
         GetForFinding(finding, forcePlanStates: null);
 
     /// <summary>
     /// <see cref="GetForFinding(AnalysisFinding)"/> with the read-time forcing and automatic-plan-correction
-    /// state of the finding's force-plan targets (#8542), so the generated T-SQL gives no statement for
-    /// a target that state blocks. A null <paramref name="forcePlanStates"/> withholds nothing; when the
-    /// read failed, <paramref name="forcePlanStateUnavailableReason"/> says why and the T-SQL opens by
-    /// saying no target was checked.
+    /// state of the finding's force-plan targets (#8542), so no statement is generated for a blocked target.
+    /// A null <paramref name="forcePlanStates"/> withholds nothing. When the read failed,
+    /// <paramref name="forcePlanStateUnavailableReason"/> says why and the T-SQL opens by saying no target was checked.
     /// </summary>
     public static AdviceBlock? GetForFinding(
         AnalysisFinding finding,
@@ -206,11 +154,8 @@ public static class FactAdvice
         if (tsql is not null)
             advice = advice with { RemediationTsql = tsql };
 
-        // B3 Phase 3 (§6): when the finding offers a DESTRUCTIVE remediation, append the
-        // two-sided RiskDisclosure so every read-only surface (email / webhook / MCP) SHOWS the
-        // operator the same risks they'd see in-app — they simply cannot click Apply off-app
-        // (no consent gate there; consent is enforced only by the dialog). A DB_CONFIG finding
-        // may offer RCSI.
+        // A destructive remediation (RCSI on a DB_CONFIG finding) appends the two-sided RiskDisclosure, so
+        // read-only surfaces (email, webhook, MCP) show the same risks the in-app dialog does.
         var destructiveAction = FactRemediation.BuildRcsiAction(finding);
         if (destructiveAction is not null)
         {
@@ -223,13 +168,9 @@ public static class FactAdvice
     }
 
     /// <summary>
-    /// Render-time entry point for a persisted or live finding. Prefers the value-stated advice
-    /// FROZEN into <see cref="AnalysisFinding.StoryText"/> at analysis time (see
-    /// <see cref="PopulateStoryText"/>), and falls back to the static <see cref="GetForFactKey"/>
-    /// block for findings persisted before this field carried advice. Every read surface (Lite and
-    /// Dashboard recommendation cards, MCP get_analysis_findings, analyze_server) calls this so the
-    /// operator reads the SAME numbers the engine observed — current MAXDOP, CTFP, cores — instead
-    /// of generic folklore. The composer ran where the facts live; the card just displays the result.
+    /// Render-time entry point. Prefers the advice frozen into <see cref="AnalysisFinding.StoryText"/> at analysis
+    /// time (see <see cref="PopulateStoryText"/>), so the card states the numbers the engine observed, and falls back
+    /// to the static <see cref="GetForFactKey"/> block.
     /// </summary>
     public static AdviceBlock? GetComposedForFinding(AnalysisFinding finding)
     {
@@ -239,13 +180,10 @@ public static class FactAdvice
     }
 
     /// <summary>
-    /// Composes value-stated advice for a story's root fact key from the FULL scored fact set.
-    /// The full set matters: a healthy setting (e.g. MAXDOP already at 8) scores 0 and is therefore
-    /// ABSENT from the engine's >0 working set, so the composer must see every fact to state the
-    /// current value. Value-bearing keys (THREADPOOL_PARALLEL / _MIXED, CONFIG_MAXDOP, CONFIG_CTFP)
-    /// interpolate the server's actual settings and tailor the recommendation to how far they are
-    /// from guidance — including the "already within guidance and still exhausting" override. Every
-    /// other key returns its static block unchanged.
+    /// Composes value-stated advice for a story's root fact key from the full scored fact set. The full set is needed
+    /// because a healthy setting (MAXDOP already at 8) scores 0 and is absent from the >0 working set.
+    /// Value-bearing keys (THREADPOOL_PARALLEL / _MIXED, CONFIG_MAXDOP, CONFIG_CTFP) interpolate the server's settings.
+    /// Every other key returns its static block.
     /// </summary>
     public static AdviceBlock? Compose(string? rootFactKey, IReadOnlyDictionary<string, Fact> factsByKey)
     {
@@ -347,12 +285,9 @@ public static class FactAdvice
     }
 
     /// <summary>
-    /// Freezes each story's value-stated advice into <see cref="AnalysisStory.StoryText"/> as a
-    /// compact JSON {h,i,r} blob, BEFORE the finding stores copy StoryText onto the persisted
-    /// finding. The full <paramref name="facts"/> list (every severity) backs the value reads.
-    /// Read-back surfaces deserialize it via <see cref="GetComposedForFinding"/>; the static blocks
-    /// remain the fallback. No schema change — StoryText already round-trips in both stores and was
-    /// previously written empty.
+    /// Freezes each story's value-stated advice into <see cref="AnalysisStory.StoryText"/> as a compact JSON {h,i,r}
+    /// blob, before the finding stores copy it. <paramref name="facts"/> (every severity) backs the value reads.
+    /// <see cref="GetComposedForFinding"/> reads it back.
     /// </summary>
     public static void PopulateStoryText(IEnumerable<AnalysisStory> stories, IReadOnlyList<Fact> facts)
     {
@@ -373,15 +308,9 @@ public static class FactAdvice
     }
 
     /// <summary>
-    /// #3691: appends one sentence per identity-bearing hop the engine recorded on the story
-    /// (<see cref="AnalysisStory.NamedHops"/>) to the root's INVESTIGATION — "Behind it: `PG_IDLE_IN_TRANSACTION`
-    /// (severity 1.20) — billing-worker as billing idle in transaction for 15 min …" — so the operator reading the
-    /// root card learns WHO was behind the chain without opening a card the traversal never made. Investigation,
-    /// not Remediation: the hop's name is where to look; the hop's own remediation stays the hop's (the reverse
-    /// links the symptom composers already carry — LinkedJobClause, the PostgreSQL co-fire clauses — keep saying
-    /// what to do about the sibling in their own family's words). Each hop's composed headline is read from the
-    /// FULL fact set here, the one place both are in scope, the same way the root's values are. A story with no
-    /// named hops returns the block untouched — the byte-identity pin for every chain this does not concern.
+    /// #3691: appends one sentence per identity-bearing hop (<see cref="AnalysisStory.NamedHops"/>) to the root's
+    /// INVESTIGATION, so the root card names who was behind the chain. Each hop's headline is composed from the full
+    /// fact set. A story with no named hops returns the block untouched.
     /// </summary>
     private static AdviceBlock WithNamedHops(AdviceBlock advice, AnalysisStory story, IReadOnlyDictionary<string, Fact> byKey)
     {
@@ -399,10 +328,9 @@ public static class FactAdvice
     }
 
     /// <summary>
-    /// The headline a named hop's sentence carries after its identity (#8572). The composed headline is about the whole fact, and for
-    /// QUERY_SPILLS that is the window's total pages, 274,106 beside "most spilled query X" whose own figure was 232,588. A named
-    /// query's sentence gives the query's own pages from the fact's ranked list, where the collector already stored them. A hop whose
-    /// ranked list does not hold the named query keeps the composed headline.
+    /// The headline a named hop's sentence carries after its identity (#8572). For QUERY_SPILLS the composed headline
+    /// is the window's total pages, so a named query gets its own pages from the fact's ranked list. A hop the ranked
+    /// list does not hold keeps the composed headline.
     /// </summary>
     private static string? HopHeadline(NamedHop hop, IReadOnlyDictionary<string, Fact> byKey)
     {
@@ -418,17 +346,11 @@ public static class FactAdvice
     }
 
     /// <summary>
-    /// #3691, #4730: appends the config lever(s) hanging off this story
-    /// (<see cref="AnalysisStory.SideLeafKeys"/>) to the root's advice, after the named-hop sentences. Each lever
-    /// gets one INVESTIGATION sentence carrying its own composed headline, and its composed remediation joins the
-    /// root's REMEDIATION under its key ("For `CONFIG_PG_MAINT_WORK_MEM`: …"). Before this, the lever rooted a card
-    /// of its own beside the incident; the walk now consumes it, and only <c>analyze_server</c> renders the
-    /// lever's card (the payload's <c>side_leaves</c>). <c>get_analysis_findings</c>, the viewer and the e-mail
-    /// render this frozen StoryText alone, so the advice has to be in it: the sentence used to say "see its card",
-    /// a pointer to a card those surfaces never show, and the lever's fix stayed on that card. Each lever is
-    /// composed from the FULL fact set here, the one place both are in scope, the same way
-    /// <see cref="WithNamedHops"/> reads its hops. A story with no side leaves returns the block untouched — the
-    /// byte-identity arm for every chain this does not concern, which is nearly all of them.
+    /// #3691, #4730: appends the config lever(s) of this story (<see cref="AnalysisStory.SideLeafKeys"/>) to the root's
+    /// advice, after the named-hop sentences. Each lever gets an INVESTIGATION sentence with its composed headline, and
+    /// its remediation joins the root's REMEDIATION under its key. Surfaces other than <c>analyze_server</c> render only
+    /// the frozen StoryText, so the lever's advice has to be in it. A story with no side leaves returns the block
+    /// untouched.
     /// </summary>
     private static AdviceBlock WithSideLeaves(AdviceBlock advice, AnalysisStory story, IReadOnlyDictionary<string, Fact> byKey)
     {
@@ -454,9 +376,8 @@ public static class FactAdvice
             : JsonSerializer.Serialize(new StoryAdvice(advice.Headline, advice.Investigation, advice.Remediation));
 
     /// <summary>
-    /// Reads back the frozen advice from a finding's StoryText. Returns null for empty or legacy
-    /// (non-JSON) StoryText so the caller falls back to the static block, and is defensive against
-    /// malformed JSON.
+    /// Reads back the frozen advice from a finding's StoryText. Null for empty, non-JSON or malformed StoryText, so the
+    /// caller falls back to the static block.
     /// </summary>
     public static AdviceBlock? TryReadStoryText(string? storyText)
     {
@@ -484,9 +405,8 @@ public static class FactAdvice
         facts.TryGetValue(key, out var f) ? (long)Math.Round(f.Value) : (long?)null;
 
     /// <summary>
-    /// The collection-gap caveat appended to every THREADPOOL-family block: under live thread
-    /// exhaustion the collector is itself a query waiting for a worker, so a gap in Collection Health
-    /// around the window corroborates the event rather than being a separate problem.
+    /// Appended to every THREADPOOL-family block: under thread exhaustion the collector waits for a worker too, so a
+    /// Collection Health gap around the window corroborates the event.
     /// </summary>
     private const string CollectionGapNote =
         " Note on the data: under live thread exhaustion the collector is itself a query waiting for " +
@@ -494,11 +414,9 @@ public static class FactAdvice
         "Collection Health around this window corroborates the event, it is not a separate problem.";
 
     /// <summary>
-    /// THREADPOOL_PARALLEL composed with the server's ACTUAL MAXDOP, CTFP, and cores-per-socket, so
-    /// the card states the numbers and tailors the guard to how far they are from guidance —
-    /// including the workload-aware override when both are already within guidance and the pool still
-    /// exhausted (the cause is the volume of concurrent parallel queries, so guard harder). Falls
-    /// back to the static block when neither config fact was collected this window.
+    /// THREADPOOL_PARALLEL composed with the server's actual MAXDOP, CTFP and cores-per-socket. When both are already
+    /// within guidance and the pool still exhausted, the cause is concurrency, so the guard is stated harder.
+    /// Static block when neither config fact was collected.
     /// </summary>
     private static AdviceBlock ComposeThreadpoolParallel(IReadOnlyDictionary<string, Fact> facts)
     {
@@ -514,9 +432,8 @@ public static class FactAdvice
     }
 
     /// <summary>
-    /// THREADPOOL_MIXED composed: collapse the blocking first (workers parked on locks are not
-    /// running, so it is the faster win), THEN the value-stated parallelism guard. Falls back to the
-    /// static block when neither config fact was collected this window.
+    /// THREADPOOL_MIXED composed: collapse the blocking first (parked workers are not running, so it is the faster win),
+    /// then the parallelism guard. Static block when neither config fact was collected.
     /// </summary>
     private static AdviceBlock ComposeThreadpoolMixed(IReadOnlyDictionary<string, Fact> facts)
     {
@@ -538,12 +455,8 @@ public static class FactAdvice
     }
 
     /// <summary>
-    /// The value-stated parallelism-guard recommendation shared by THREADPOOL_PARALLEL and
-    /// THREADPOOL_MIXED. States the server's current MAXDOP and CTFP (no "if") and recommends the
-    /// specific change: raise CTFP toward 50 and bring MAXDOP to the per-NUMA-node proxy (≤ 8) when
-    /// either is loose; or, when both are already within guidance and the pool still exhausted,
-    /// guard harder for the concurrency level. Does NOT include the collection-gap note (the caller
-    /// appends it once).
+    /// The parallelism-guard recommendation shared by THREADPOOL_PARALLEL and THREADPOOL_MIXED. Omits the
+    /// collection-gap note, which the caller appends once.
     /// </summary>
     private static string ParallelGuardCore(long? maxdop, long? ctfp, FactRemediation.MaxdopBasis basis, long rec)
     {
@@ -607,10 +520,8 @@ public static class FactAdvice
     }
 
     /// <summary>
-    /// CONFIG_MAXDOP composed with the ACTUAL value, so the headline states the real number (the
-    /// static block hard-coded "MAXDOP is 0", wrong whenever the finding fired for 1 or an
-    /// above-guidance value) and the remediation is tailored to 0 / 1 / above-guidance. Falls back
-    /// to the static block when the fact was not collected this window.
+    /// CONFIG_MAXDOP composed with the actual value, tailored to 0, 1 or above guidance. Static block when the fact was
+    /// not collected.
     /// </summary>
     private static AdviceBlock ComposeConfigMaxdop(IReadOnlyDictionary<string, Fact> facts)
     {
@@ -699,11 +610,7 @@ public static class FactAdvice
         return fallback with { Headline = headline, Remediation = remediation };
     }
 
-    /// <summary>
-    /// The current-MAXDOP/CTFP sentence QUERY_HIGH_DOP opens with — states the server's actual values
-    /// and names the specific change where either is off topology guidance, or that both are within
-    /// it. Empty when neither config fact was collected.
-    /// </summary>
+    /// <summary>The MAXDOP/CTFP sentence QUERY_HIGH_DOP opens with. Empty when neither config fact was collected.</summary>
     private static string MaxdopCtfpClause(IReadOnlyDictionary<string, Fact> facts)
     {
         var s = ReadParallelismSettings(facts);
@@ -720,10 +627,8 @@ public static class FactAdvice
     }
 
     /// <summary>
-    /// #7894: the server's MAXDOP and cost threshold for parallelism as collected this window, the MAXDOP guidance read off its
-    /// cores per socket (the per-NUMA-node proxy) or vCores, and the changes guidance asks for: only a change FROM what is set. An
-    /// empty <see cref="Recs"/> with both values read means both are within guidance, and every parallelism card then says so
-    /// instead of printing the fixed "raise to 50, cap at 8" sentence.
+    /// #7894: MAXDOP and CTFP as collected, the MAXDOP guidance (per-NUMA-node proxy or vCores), and the changes
+    /// guidance asks for. An empty <see cref="Recs"/> with both values read means both are within guidance.
     /// </summary>
     private readonly record struct ParallelismSettings(long? Maxdop, long? Ctfp, FactRemediation.MaxdopBasis Basis, long Rec, IReadOnlyList<string> Recs)
     {
@@ -779,9 +684,8 @@ public static class FactAdvice
         "This is a report on a window that has already passed, so the worker pool has long since recovered: aim at stopping the recurrence, not a one-off `KILL`. For the blocking case that means fixing the abandoned-transaction code path (a BEGIN TRAN left open on an error/timeout path; SET XACT_ABORT ON) or the slow operation under the held lock. Do NOT raise `max worker threads` to mask it, that trades thread exhaustion for memory pressure (each worker reserves a thread stack outside max server memory) without fixing the cause." + CollectionGapNote;
 
     /// <summary>
-    /// CXPACKET composed from the server's MAXDOP and cost threshold for parallelism: the change from the collected values when
-    /// either is off guidance, or the statement that both are within it and the parallelism is coming from the plans. Falls back to
-    /// the static block when neither config fact was collected this window.
+    /// CXPACKET composed from MAXDOP and CTFP: the change when either is off guidance, or the statement that both are
+    /// within it. Static block when neither was collected.
     /// </summary>
     private static AdviceBlock ComposeCxpacket(IReadOnlyDictionary<string, Fact> facts)
     {
@@ -804,9 +708,8 @@ public static class FactAdvice
     }
 
     /// <summary>
-    /// The generic (unattributed) THREADPOOL composed from the server's MAXDOP and cost threshold for parallelism: the parallelism
-    /// half names the change from the collected values, or says both are within guidance, and the blocking half and the
-    /// collection-gap note stand as in the static block. Falls back to the static block when neither config fact was collected.
+    /// The unattributed THREADPOOL composed from MAXDOP and CTFP. The blocking half and the collection-gap note stand
+    /// as in the static block. Static block when neither config fact was collected.
     /// </summary>
     private static AdviceBlock ComposeThreadpoolGeneric(IReadOnlyDictionary<string, Fact> facts)
     {
@@ -828,44 +731,22 @@ public static class FactAdvice
     }
 
     /// <summary>
-    /// CONFIG_CHANGED composed (#3653 A10, Q2): the setting(s), old → new, when the change was FIRST
-    /// OBSERVED, how much of the ±4 h compare exists yet, and the metrics that moved beyond their band —
-    /// or the sentence that none did, which is the finding's other value. Every number is read off the
-    /// fact <see cref="ConfigChangeAttribution"/> built; the setting names ride in ObjectName and the
-    /// values in the doubles-only metadata under the keys that class spells.
+    /// CONFIG_CHANGED composed (#3653): the setting(s) old to new, when the change was first observed, how much of the
+    /// four-hour compare exists, and the metrics that moved beyond their band, or the sentence that none did. Setting
+    /// names ride in ObjectName and values in the metadata keys <see cref="ConfigChangeAttribution"/> spells.
     ///
-    /// <para><b>The words are chosen against three lies.</b> (1) "changed at" on a clock that only saw the
-    /// value — the config snapshot runs on connect, so on the observation anchor the time on the fact is when
-    /// the new value was first SEEN; the prose says "first observed" and states the span since the previous
-    /// snapshot, and when that span exceeds the before-window it says the before half may already hold the
-    /// new value. When the fact is anchored on the default trace instead
+    /// <para>The wording avoids three false claims. (1) "Changed at" on a clock that only saw the value: on the
+    /// observation anchor the fact's time is when the new value was first seen, so the prose says "first observed" and
+    /// states the span since the previous snapshot. When the fact is anchored on the default trace
     /// (<see cref="ConfigChangeAttribution.MetaAnchorClock"/> = <see cref="ConfigChangeAttribution.AnchorSourceDefaultTrace"/>,
-    /// #3740), "changed at" is TRUE — the sp_configure line was stamped at the instant of the change — so the
-    /// prose says it, names the source, states how much later the snapshot first saw it, and drops the span
-    /// sentences, whose premise (the change landed somewhere in a span) no longer holds; a setting the trace
-    /// did not date on a multi-setting event is named as riding the event's anchor. (2) A full four hours after
-    /// — when the change is younger than that, the after half is a partial and the prose says how much of
-    /// it exists and that later passes complete it. (3) Cause — a before/after is not a causal test; the
-    /// remediation says so in the compare tool's own terms and offers the reads that would firm it up.
-    /// A non-dynamic setting whose configured value moved while in-use did not gets its own sentence:
-    /// the engine is still running the old value, so nothing should have moved yet.</para>
+    /// #3740) "changed at" is true and the span sentences are dropped. (2) A full four hours after: a younger change
+    /// says how much of the after half exists. (3) Cause: a before/after is not a causal test, and the remediation says
+    /// so. A non-dynamic setting whose configured value moved while in-use did not gets its own sentence.</para>
     ///
-    /// <para><b>Slice two: three families, one grammar.</b> Each change on the fact is decoded from its
-    /// ObjectName segment (<see cref="ConfigChangeAttribution.Changes"/>) and described in its family's own
-    /// words — a server setting exactly as above (that prose is pinned and unchanged), a database option as
-    /// "<c>the recovery model of `AdventureWorks` changed from FULL to SIMPLE</c>" (set to / cleared when one side was NULL; #7726), a
-    /// trace flag as "<c>trace flag 4199 enabled (GLOBAL)</c>" / "disabled (was GLOBAL)" / "scope changed (now
-    /// …)". The headline names the family ("Database configuration changed", "Trace flag changed") or, for an
-    /// event folded across families at one connect, "Configuration changed: N configuration changes observed
-    /// together" — the folded card exists precisely because the data cannot say which of them moved a metric,
-    /// and the prose does not pretend otherwise. The observation, span, after-half and compare sentences are
-    /// the same words for every family (the snapshot cadence and the compare are the same). The remediation
-    /// points at the history tool(s) of the families present and adds the grading tool that exists for each:
-    /// <c>audit_config</c> for a server setting, the standing <c>DB_CONFIG</c> advisory for a database option,
-    /// <c>get_trace_flags</c> for what is on now.</para>
-    ///
-    /// <para>Falls back to the static block when the fact is absent (a finding persisted before the
-    /// composer existed, or a story whose root the lookup cannot find).</para>
+    /// <para>Each change is decoded from its ObjectName segment (<see cref="ConfigChangeAttribution.Changes"/>) and
+    /// described in its family's words: server setting, database option (#7726), trace flag. A folded event across
+    /// families is headlined as N changes observed together, because the data cannot say which one moved a metric.
+    /// The remediation points at the history tool of each family present. Static block when the fact is absent.</para>
     /// </summary>
     private static AdviceBlock ComposeConfigChanged(IReadOnlyDictionary<string, Fact> facts)
     {
@@ -1106,9 +987,8 @@ public static class FactAdvice
         Fired(facts, "PLAN_REGRESSION") && FactMeta(facts, "PLAN_REGRESSION", "lead_regression_factor") is not null;
 
     /// <summary>
-    /// Names the query-level findings that ACTUALLY co-fired this window (plan regression, parameter
-    /// sensitivity, missing indexes, plan warnings), so a CPU/wait remediation points at the real
-    /// causes the engine found instead of a speculative list. Empty when none co-fired.
+    /// Names the query-level findings that co-fired this window (plan regression, parameter sensitivity, missing
+    /// indexes, plan warnings). Empty when none did.
     /// </summary>
     private static string QueryCauseClause(IReadOnlyDictionary<string, Fact> facts)
     {
@@ -1225,9 +1105,7 @@ public static class FactAdvice
     private static string Micros(double v) => Duration(v / 1000.0);
 
     /// <summary>
-    /// A standalone sentence stating the server's actual max server memory and physical RAM, for the
-    /// memory-pressure wait/anomaly blocks (PAGEIOLATCH_SH, QUERY_SPILLS, ANOMALY_MEMORY_PRESSURE)
-    /// that otherwise deferred the value to audit_config. Empty when the cap was not collected.
+    /// States max server memory and physical RAM for the memory-pressure blocks. Empty when the cap was not collected.
     /// </summary>
     private static string MaxMemorySentence(IReadOnlyDictionary<string, Fact> facts)
     {
@@ -1250,9 +1128,8 @@ public static class FactAdvice
     }
 
     /// <summary>
-    /// The "N databases have RCSI off" sentence, read from the co-fired DB_CONFIG fact's
-    /// `rcsi_off_count`. Empty when DB_CONFIG did not co-fire or no database has RCSI off (nothing
-    /// concrete to state). Shared by the blocking / deadlock composers.
+    /// The "N databases have RCSI off" sentence, from the co-fired DB_CONFIG fact's `rcsi_off_count`. Empty when
+    /// DB_CONFIG did not co-fire or no database has RCSI off.
     /// </summary>
     private static string RcsiSentence(IReadOnlyDictionary<string, Fact> facts)
     {
@@ -1266,11 +1143,8 @@ public static class FactAdvice
     }
 
     /// <summary>
-    /// BLOCKING_CHAIN composed from the reconstructed-chain metadata: states the worst chain's depth,
-    /// victim count, longest wait, and total chains, and PERMUTES on whether the head was sleeping
-    /// (abandoned-transaction signature) vs actively running (one slow operation under a held lock) —
-    /// the lead-blocker context that changes the fix. Falls back to the static block when the chain
-    /// metadata was not collected this window.
+    /// BLOCKING_CHAIN composed from the chain metadata. The fix differs by whether the head was sleeping (abandoned
+    /// transaction) or running (one slow operation under a held lock). Static block when the metadata was not collected.
     /// </summary>
     private static AdviceBlock ComposeBlockingChain(IReadOnlyDictionary<string, Fact> facts)
     {
@@ -1343,10 +1217,8 @@ public static class FactAdvice
     }
 
     /// <summary>
-    /// BLOCKING_EVENTS composed: states the event count and rate, distinct head blockers, average and
-    /// longest blocked wait, and how many were headed by a sleeping (abandoned) transaction, then the
-    /// RCSI sentence. Falls back to the static block (still appending RCSI) when the event metadata
-    /// was not collected.
+    /// BLOCKING_EVENTS composed from the event metadata, then the RCSI sentence. Static block, still with RCSI, when the
+    /// metadata was not collected.
     /// </summary>
     private static AdviceBlock ComposeBlockingEvents(IReadOnlyDictionary<string, Fact> facts)
     {
@@ -1397,9 +1269,8 @@ public static class FactAdvice
     }
 
     /// <summary>
-    /// DEADLOCKS composed: states the deadlock count and rate, and the busiest hour's count when it is above
-    /// that average (the figure the fact is graded on), then clean retrospective remediation, then the RCSI
-    /// sentence. Falls back to the static block (still appending RCSI) when the count metadata was not collected.
+    /// DEADLOCKS composed: the count and rate, and the busiest hour when it is above the average (the figure the fact
+    /// is graded on). Static block, still with RCSI, when the count was not collected.
     /// </summary>
     private static AdviceBlock ComposeDeadlocks(IReadOnlyDictionary<string, Fact> facts)
     {
@@ -1436,10 +1307,8 @@ public static class FactAdvice
     }
 
     /// <summary>
-    /// SOS_SCHEDULER_YIELD composed: states the total yield wait, the average per yield, and the
-    /// SIGNAL-WAIT share — time workers spent ready to run but waiting for a scheduler, the collected
-    /// proxy for runnable-queue depth that separates genuine CPU oversubscription from CPUs merely
-    /// kept busy. Falls back to the static block when the wait metadata is absent.
+    /// SOS_SCHEDULER_YIELD composed with the signal-wait share, the collected proxy for runnable-queue depth that
+    /// separates CPU oversubscription from CPUs merely kept busy. Static block when the wait metadata is absent.
     /// </summary>
     private static AdviceBlock ComposeSos(IReadOnlyDictionary<string, Fact> facts)
     {
@@ -1488,9 +1357,8 @@ public static class FactAdvice
     }
 
     /// <summary>
-    /// CPU_SQL_PERCENT composed: states SQL Server's own average/peak CPU and the other-process share,
-    /// and permutes on which is the larger consumer (rule out external load before tuning SQL). Falls
-    /// back to the static block when the CPU metadata is absent.
+    /// CPU_SQL_PERCENT composed from SQL Server's CPU and the other-process share, so external load is ruled out before
+    /// tuning SQL. Static block when the CPU metadata is absent.
     /// </summary>
     private static AdviceBlock ComposeCpuSqlPercent(IReadOnlyDictionary<string, Fact> facts)
     {
@@ -1587,9 +1455,8 @@ public static class FactAdvice
     }
 
     /// <summary>
-    /// A simple wait-type block composed: the WaitNumbers sentence followed by a clean (tool-name-free)
-    /// concept body and remediation supplied by the caller. Falls back to the static block when the
-    /// wait metadata is absent.
+    /// A simple wait-type block: the WaitNumbers sentence, then the caller's tool-name-free body and remediation.
+    /// Static block when the wait metadata is absent.
     /// </summary>
     private static AdviceBlock ComposeSimpleWait(IReadOnlyDictionary<string, Fact> facts, string key, string label, string headline, string conceptBody, string remediation)
     {
@@ -1600,10 +1467,8 @@ public static class FactAdvice
     }
 
     /// <summary>
-    /// Per-key clean text for the simple wait-type blocks, routed through ComposeSimpleWait so each
-    /// states its own wait totals. Bodies are tool-name-free and preserve the audited corrections
-    /// (range locks → SERIALIZABLE only; #4149 moved last-page-insert / OPTIMIZE_FOR_SEQUENTIAL_KEY OFF
-    /// LATCH_EX — that guidance belongs to PAGELATCH_EX, a page latch, not a non-buffer LATCH_EX).
+    /// Clean text for the simple wait-type blocks, each through ComposeSimpleWait. Range locks apply to SERIALIZABLE
+    /// only. Last-page-insert and OPTIMIZE_FOR_SEQUENTIAL_KEY guidance belongs to PAGELATCH_EX, not LATCH_EX (#4149).
     /// </summary>
     private static AdviceBlock ComposeWaitByKey(string key, IReadOnlyDictionary<string, Fact> facts) => key switch
     {
@@ -1835,9 +1700,8 @@ public static class FactAdvice
     }
 
     /// <summary>
-    /// PAGEIOLATCH_SH / _EX composed: the WaitNumbers sentence plus the buffer-pool/storage concept and
-    /// the current max-server-memory sentence. Falls back to the static block (still appending the
-    /// memory sentence) when the wait metadata is absent.
+    /// PAGEIOLATCH_SH / _EX composed: the WaitNumbers sentence, the buffer-pool/storage concept and the max-server-memory
+    /// sentence. Static block, still with the memory sentence, when the wait metadata is absent.
     /// </summary>
     private static AdviceBlock ComposePageIoLatch(IReadOnlyDictionary<string, Fact> facts, string key)
     {
@@ -1869,11 +1733,9 @@ public static class FactAdvice
     }
 
     /// <summary>
-    /// QUERY_SPILLS composed: states the pages spilled, how many distinct queries spilled, the rate per observed
-    /// hour the fact is graded on beside its two bars (#7884, when the fact carries its period), then the
-    /// statistics/grant remediation and the current max-server-memory sentence. The value is the sum of
-    /// <c>sys.dm_exec_query_stats.total_spills</c> deltas, and that column counts 8 KB PAGES written to
-    /// tempdb, not spill events, so it is named as pages and megabytes (#5633 item 2), never as "spills".
+    /// QUERY_SPILLS composed: pages spilled, distinct queries, and the per-hour rate the fact is graded on (#7884), then
+    /// the statistics/grant remediation and the memory sentence. <c>sys.dm_exec_query_stats.total_spills</c> counts 8 KB
+    /// pages written to tempdb, not spill events, so the prose says pages and megabytes (#5633).
     /// </summary>
     private static AdviceBlock ComposeQuerySpills(IReadOnlyDictionary<string, Fact> facts)
     {
@@ -1962,9 +1824,8 @@ public static class FactAdvice
     }
 
     /// <summary>
-    /// PARAMETER_SENSITIVITY composed: states the worst cost-swing ratio across parameter values, how
-    /// many plans showed the pattern, and whether grants/spills diverge (the sniffing fingerprint).
-    /// Falls back to the static block when the metadata is absent.
+    /// PARAMETER_SENSITIVITY composed: the worst cost-swing ratio, how many plans showed it, and whether grants and
+    /// spills diverge. Static block when the metadata is absent.
     /// </summary>
     private static AdviceBlock ComposeParameterSensitivity(IReadOnlyDictionary<string, Fact> facts)
     {
@@ -2043,9 +1904,8 @@ public static class FactAdvice
     }
 
     /// <summary>
-    /// PLAN_REGRESSION composed: states the regression factor, latest-vs-best per-exec CPU, how many
-    /// queries regressed, and PERMUTES on whether a forced plan is failing to apply (a silent fallback
-    /// to the regressed plan). Falls back to the static block when the metadata is absent.
+    /// PLAN_REGRESSION composed: the regression factor, latest-vs-best per-exec CPU, queries regressed, and whether a
+    /// forced plan is failing to apply. Static block when the metadata is absent.
     /// </summary>
     private static AdviceBlock ComposePlanRegression(IReadOnlyDictionary<string, Fact> facts)
     {
@@ -2130,10 +1990,8 @@ public static class FactAdvice
     }
 
     /// <summary>
-    /// MEMORY_PRESSURE_EVENTS composed (#7449): the static card said the finding carries the event count and the peak
-    /// process/system indicators, but the reply showed only the peak in the root fact's value. This states the count and
-    /// both peaks from the fact's metadata. Falls back to the static block, which points at the Memory Pressure Events sub-tab (#7726: no tool name in the sentence a person reads), when
-    /// the metadata is absent.
+    /// MEMORY_PRESSURE_EVENTS composed (#7449): the event count and both peak indicators from the fact's metadata.
+    /// Static block (which points at the Memory Pressure Events sub-tab, #7726) when the metadata is absent.
     /// </summary>
     private static AdviceBlock ComposeMemoryPressureEvents(IReadOnlyDictionary<string, Fact> facts)
     {
@@ -2197,9 +2055,8 @@ public static class FactAdvice
     }
 
     /// <summary>
-    /// TEMPDB_USAGE composed: states peak reserved MB and PERMUTES on the dominant consumer — version
-    /// store (long transactions), internal objects (spills), or user objects (#temp) — since each has
-    /// a different fix. Falls back to the static block when the metadata is absent.
+    /// TEMPDB_USAGE composed: peak reserved MB, with the fix chosen by the dominant consumer (version store, internal
+    /// objects or user objects). Static block when the metadata is absent.
     /// </summary>
     private static AdviceBlock ComposeTempdbUsage(IReadOnlyDictionary<string, Fact> facts)
     {
@@ -2212,12 +2069,9 @@ public static class FactAdvice
         var internalObj = FactMeta(facts, "TEMPDB_USAGE", "max_internal_object_mb") ?? 0;
         var version = FactMeta(facts, "TEMPDB_USAGE", "max_version_store_mb") ?? 0;
 
-        // report.tempdb_pressure keys pressure_level PURELY on the absolute version-store size and checks
-        // it FIRST in the recommendation CASE (install/47:1429-1443): a version store over the > 1000 MB
-        // MEDIUM bar is a specific, actionable problem (a long-running RCSI/snapshot transaction pinning
-        // row versions) regardless of what else is bigger — and it is exactly what the
-        // ScoreTempDbVersionStore arm fires on. So when the version store clears that bar make it the
-        // driver even if another consumer is nominally larger; otherwise chase the largest consumer.
+        // report.tempdb_pressure grades on the absolute version-store size alone and checks it first (install/47).
+        // A version store over its 1000 MB MEDIUM bar is a long RCSI/snapshot transaction pinning row versions, and
+        // ScoreTempDbVersionStore fires on it, so it drives the card even when another consumer is larger.
         var versionStorePressure = version > 1000;
         string driverName, fix;
         double driverMb;
@@ -2257,25 +2111,17 @@ public static class FactAdvice
     }
 
     /// <summary>
-    /// Z-score anomaly composed: states the observed value, the σ-deviation above the hour-of-week
-    /// baseline, and the baseline itself — "X reached V, N times its usual variation above its M normal level for this hour-of-week".
-    /// <paramref name="observedKey"/> is the metadata key holding the observed peak/current value;
-    /// <paramref name="fmt"/> renders both it and the baseline in the metric's unit. Falls back to the
-    /// static block when the deviation/baseline metadata is absent.
+    /// Z-score anomaly composed: the observed value, the sigma deviation above the hour-of-week baseline, and the
+    /// baseline. <paramref name="observedKey"/> is the metadata key of the observed value, <paramref name="fmt"/> renders
+    /// it and the baseline in the metric's unit. Static block when the deviation or baseline metadata is absent.
     /// <para>
-    /// #3653 (A8): when the fact carries the window MEAN (<paramref name="windowMeanKey"/>) and its
-    /// deviation (<c>mean_deviation_sigma</c>) — every fact the pair-gated detectors emit — the sentence
-    /// carries both deviations ("peak 6.1σ … the window mean 2.4σ"), because the gate now fired on both
-    /// and an operator reading one number would take a peak-sized σ for the whole window's. A fact from
-    /// before the pair (no mean sigma) keeps the single-deviation sentence verbatim.
+    /// #3653: when the fact carries the window mean (<paramref name="windowMeanKey"/>) and <c>mean_deviation_sigma</c>,
+    /// the sentence states both deviations, so a peak-sized sigma is not read as the whole window's.
     /// </para>
     /// <para>
-    /// #3691 lane 41: a <c>baseline_zero_history</c> fact gets a THIRD shape, before the σ sentence is built —
-    /// the SQL Server half of the same fix (one engine, one truth; the PostgreSQL twin is
-    /// <c>PgTargetAdvice.ComposeDeviation</c>). The bucket cleared its tier's sample and distinct-day floors and
-    /// held nothing but zeros, so the finding is an EXTREMITY against the strongest baseline statement there is,
-    /// not a deviation measured in sigmas — and the stored <c>deviation_sigma</c> is the display cap rather than a
-    /// measurement, so no σ figure is printed on this arm at all. The trusted sentence below is untouched.
+    /// A <c>baseline_zero_history</c> fact gets a third shape (#3691, twin of <c>PgTargetAdvice.ComposeDeviation</c>).
+    /// The bucket held only zeros, so the stored <c>deviation_sigma</c> is the display cap, not a measurement, and no
+    /// sigma is printed.
     /// </para>
     /// </summary>
     private static AdviceBlock ComposeAnomaly(IReadOnlyDictionary<string, Fact> facts, string key, string observedKey, string noun, Func<double, string> fmt, string meaning, string? windowMeanKey = null)
@@ -2342,11 +2188,10 @@ public static class FactAdvice
         };
     }
 
-    /// <summary>Whether the anomaly fact was judged in the ROBUST frame (#5633 item 8): the bucket carried a median
-    /// or a MAD, which is exactly when <c>BaselineBucket.EffectiveRobustSigma</c> is positive and
-    /// <c>AnomalyGate.Decide</c> measured both sigmas from <c>baseline.Median</c>. The detectors stamp
+    /// <summary>Whether the anomaly fact was judged in the robust frame (#5633): the bucket carried a median or a MAD,
+    /// which is when <c>AnomalyGate.Decide</c> measured both sigmas from <c>baseline.Median</c>. Detectors stamp
     /// <c>baseline_median</c> and <c>baseline_mad</c> as zeros for a classical-frame metric. <paramref name="median"/>
-    /// is the stamped median, the centre to name.</summary>
+    /// is the stamped median.</summary>
     internal static bool AnomalyUsedRobustFrame(IReadOnlyDictionary<string, Fact> facts, string key, out double median)
     {
         median = FactMeta(facts, key, "baseline_median") ?? 0;
@@ -2382,13 +2227,10 @@ public static class FactAdvice
     }
 
     /// <summary>
-    /// The clause every zero-history shape rests its claim on: the baseline's sample count and the distinct
-    /// days behind it, or the plain "this server's hour-of-week baseline" when the fact carries no sample
-    /// count. One spelling for <see cref="ComposeAnomaly"/>, <see cref="ComposeAnomalyRatio"/> and the
-    /// PostgreSQL-target composers in <c>PgTargetAdvice</c> (#4731), so no two of them can word the same
-    /// measurement two ways. <paramref name="provider"/> is the number format: null keeps the current culture
-    /// this class has always used, and the PostgreSQL composers pass the invariant culture their other figures
-    /// are written in.
+    /// The clause every zero-history shape rests on: the baseline's sample count and distinct days, or "this server's
+    /// hour-of-week baseline" when the fact has no sample count. Shared with the composers in <c>PgTargetAdvice</c>
+    /// (#4731). <paramref name="provider"/> is the number format: null is the current culture, and the PostgreSQL
+    /// composers pass the invariant culture.
     /// </summary>
     internal static string ZeroHistoryRestsOn(double? samples, double? days, IFormatProvider? provider = null) =>
         samples is > 0
@@ -2397,10 +2239,9 @@ public static class FactAdvice
             : "this server's hour-of-week baseline";
 
     /// <summary>
-    /// #7537: ANOMALY_BLOCKING_SPIKE counts blocked process report ROWS (the detector's COUNT(*), and its baseline
-    /// is in the same unit), while BLOCKING_EVENTS counts WAITS. The blocked process threshold fires again every
-    /// interval while a session waits, so a long wait is one wait and several rows. The sentence says which unit
-    /// the figure is in, so the two counts are never read as one number.
+    /// #7537: ANOMALY_BLOCKING_SPIKE counts blocked process report rows, while BLOCKING_EVENTS counts waits. The
+    /// threshold fires again every interval while a session waits, so one long wait is several rows. The sentence names
+    /// the unit so the two counts are not read as one number.
     /// </summary>
     private const string BlockingSpikeUnitNote =
         " This counts blocked process report rows, and the blocked process threshold fires again every interval a session " +
@@ -2408,9 +2249,8 @@ public static class FactAdvice
         "the two figures for the same window will differ. The baseline it is compared with is in report rows too.";
 
     /// <summary>
-    /// #7537: the same figure when the detector took its DMV arm (the window holds no blocked process reports, as on
-    /// RDS and Azure), so the rows are blocking snapshots. The baseline is built from snapshot rows too (#7588), so the
-    /// note names the source it counted and says the baseline counts the same thing.
+    /// #7537: the same figure on the detector's DMV arm (no blocked process reports, as on RDS and Azure), where the
+    /// rows are blocking snapshots and the baseline counts snapshots too (#7588).
     /// </summary>
     private const string BlockingSpikeDmvUnitNote =
         " This counts blocking snapshot rows from the DMVs, because the window holds no blocked process reports for the " +
@@ -2420,16 +2260,12 @@ public static class FactAdvice
         "The baseline it is compared with is built from snapshot rows too.";
 
     /// <summary>
-    /// Ratio-anomaly composed (BLOCKING / DEADLOCK spike): states the event count this window and how
-    /// many times the hour-of-week baseline rate it represents. Falls back to the static block when
-    /// the count/ratio metadata is absent.
+    /// Ratio-anomaly composed (BLOCKING / DEADLOCK spike): the event count this window and its multiple of the
+    /// hour-of-week baseline rate. Static block when the count or ratio metadata is absent.
     /// <para>
-    /// #4731: a <c>baseline_zero_history</c> fact gets the gate families' third shape (see
-    /// <see cref="ComposeAnomaly"/>), checked BEFORE <c>is_new</c>. A zero-history bucket is never trustworthy,
-    /// so the detector stamps it <c>is_new = 1</c> as well, and read in the old order it was worded "first
-    /// occurrence, no baseline yet" — the words for a baseline the engine has not built, said about a month it
-    /// measured as empty. The zero-history shape prints no multiple: <c>ratio</c> on such a fact is the
-    /// first-occurrence sentinel, and any multiple of a zero rate would be infinite.
+    /// #4731: a <c>baseline_zero_history</c> fact gets the zero-history shape (see <see cref="ComposeAnomaly"/>), checked
+    /// before <c>is_new</c>, which the detector also stamps on a zero-history bucket. The shape prints no multiple,
+    /// because <c>ratio</c> is the first-occurrence sentinel and a multiple of a zero rate is infinite.
     /// </para>
     /// </summary>
     private static AdviceBlock ComposeAnomalyRatio(IReadOnlyDictionary<string, Fact> facts, string key, string noun, string? countNoun = null, string unitNote = "", string? dmvCountNoun = null, string dmvUnitNote = "")
@@ -2511,19 +2347,13 @@ public static class FactAdvice
     }
 
     /// <summary>
-    /// ANOMALY_WAIT_PROFILE composed (change 1): the whole-server wait rate shifted above its baseline.
-    /// Names the top contributing wait types (from the contrib_&lt;TYPE&gt; metadata keys — the type
-    /// name lives in the KEY since the metadata dictionary values are doubles), and states the current
-    /// vs baseline per-second rate. When is_new (thin baseline), renders it as a first occurrence.
+    /// ANOMALY_WAIT_PROFILE composed: the whole-server wait rate above its baseline, naming the top contributing wait
+    /// types. The type name lives in the <c>contrib_&lt;TYPE&gt;</c> key because metadata values are doubles. A thin
+    /// baseline (is_new) reads as a first occurrence.
     /// <para>
-    /// #3741: when the fact carries the window MEAN rate (<c>avg_ms_per_sec</c>) the sentence names it
-    /// beside the peak, as #3724's <see cref="ComposeAnomaly"/> does for every other family — the
-    /// detector now fires the trusted arms only when the mean clears its bar too, and an operator reading
-    /// the peak alone would take one hot collection's number for the whole window's. On the trusted arms
-    /// the clause says so and carries the mean's robust deviation (<c>mean_modified_z</c>) when the bucket
-    /// had one, or the mean's multiple of the baseline when it did not (the ratio arm). On is_new the bar
-    /// is on the peak ALONE, so the mean is stated as plain context — the sentence must not claim a gate
-    /// the detector did not apply. A pre-#3741 fact (no mean) keeps its sentence verbatim.
+    /// #3741: when the fact carries the window mean rate (<c>avg_ms_per_sec</c>), the sentence names it beside the peak,
+    /// with its robust deviation (<c>mean_modified_z</c>) or, on the ratio arm, its multiple of the baseline. On is_new
+    /// the bar is on the peak alone, so the mean is plain context and the sentence claims no gate on it.
     /// </para>
     /// </summary>
     private static AdviceBlock ComposeAnomalyWaitProfile(IReadOnlyDictionary<string, Fact> facts)
@@ -2898,16 +2728,11 @@ public static class FactAdvice
     }
 
     /// <summary>
-    /// #3538 A9: the sentence that ties a symptom card to the long-running job when RUNNING_JOBS FIRED
-    /// this window (running-long count above zero — the same predicate the maintenance edges in
-    /// <see cref="RelationshipGraph"/> use, so the prose and the incident clustering agree on when the
-    /// link exists). States the job facts the engine collected (count, worst overrun, longest runtime)
-    /// rather than re-describing the symptom. Empty when the fact is absent or no job is running long,
-    /// so a caller can append it unconditionally. Leading space included. The RUNNING_JOBS fact's
-    /// metadata is counts and durations; since #3653 the collectors also put the worst job's NAME on the
-    /// fact's ObjectName, and the job card (<see cref="ComposeRunningJobs"/>) states it. This clause is
-    /// the symptom cards' text (SCH_M, IO_WRITE_LATENCY_MS, WRITELOG) and still points at the Running Jobs
-    /// view for the name; carrying the name into it is those cards' change, not the job card's.
+    /// #3538: ties a symptom card to the long-running job when RUNNING_JOBS fired (running-long count above zero, the
+    /// predicate <see cref="RelationshipGraph"/> uses for the maintenance edges). States the collected job facts. Empty
+    /// when the fact is absent or no job runs long. Includes a leading space. The symptom cards (SCH_M,
+    /// IO_WRITE_LATENCY_MS, WRITELOG) still point at the Running Jobs view for the name, which
+    /// <see cref="ComposeRunningJobs"/> states (#3653).
     /// </summary>
     private static string LinkedJobClause(IReadOnlyDictionary<string, Fact> facts)
     {
@@ -2929,9 +2754,8 @@ public static class FactAdvice
     }
 
     /// <summary>
-    /// SCH_M composed (#3538 A9): states the schema-lock wait totals and, when RUNNING_JOBS fired, names
-    /// the long-running job as the likely holder instead of telling the operator to go and look for one.
-    /// Falls back to the static block when the wait metadata is absent AND no job is running long.
+    /// SCH_M composed (#3538): the schema-lock wait totals and, when RUNNING_JOBS fired, the long-running job as the
+    /// likely holder. Static block when the wait metadata is absent and no job runs long.
     /// </summary>
     private static AdviceBlock ComposeSchM(IReadOnlyDictionary<string, Fact> facts)
     {
@@ -2959,19 +2783,12 @@ public static class FactAdvice
     }
 
     /// <summary>
-    /// RUNNING_JOBS composed: states how many jobs overran and by how much, and (#3653) WHICH one.
-    /// <para>The collectors put the name of the job furthest past its own history on the fact's
-    /// ObjectName (both SKUs, one name, running-long rows only — the SQL comment there states the choice).
-    /// When it is present the headline, the first sentence and the remediation name the job; when it is
-    /// absent — a finding persisted before the collectors carried it, or a window where jobs ran but none
-    /// ran long — every sentence is the pre-#3653 one, so the frozen text of old findings and the
-    /// nothing-long case read exactly as before. The name is guarded on the count as well as the slot:
-    /// a name with a zero count cannot come from the collectors (the FILTER yields NULL) and naming a job
-    /// that did not run long would be the lie this arm exists to stop. The overrun figures stay attributed
-    /// to "the worst", not to the named job, because <c>max_percent_of_average</c> and
-    /// <c>max_duration_seconds</c> are window maxima over EVERY running row, long or not, while the name
-    /// is chosen among the long rows only; the two coincide in the ordinary case and the wording does not
-    /// depend on it.</para>
+    /// RUNNING_JOBS composed: how many jobs overran and by how much, and which one (#3653).
+    /// <para>The collectors put the name of the job furthest past its own history on the fact's ObjectName, long rows
+    /// only. The name is guarded on the count as well as the slot, because a name with a zero count would name a job
+    /// that did not run long. The overrun figures stay attributed to "the worst", because
+    /// <c>max_percent_of_average</c> and <c>max_duration_seconds</c> are window maxima over every running row, while the
+    /// name is chosen among the long rows only.</para>
     /// </summary>
     private static AdviceBlock ComposeRunningJobs(IReadOnlyDictionary<string, Fact> facts)
     {
@@ -3061,11 +2878,10 @@ public static class FactAdvice
     }
 
     /// <summary>
-    /// BAD_ACTOR_{hash} composed: states the offending query's executions and per-exec cost, and
-    /// PERMUTES on frequent-lightweight vs rare-heavyweight (the fix differs). The fact is keyed by
-    /// the full BAD_ACTOR_{hash}, so the value reads use that key directly.
+    /// BAD_ACTOR_{hash} composed: the query's executions and per-exec cost, with the fix chosen by frequent-lightweight
+    /// vs rare-heavyweight. The fact is keyed by the full BAD_ACTOR_{hash}, so value reads use that key directly.
     /// </summary>
-    /// <summary>A bad-actor query is called "individually cheap" only when one execution costs under this much CPU (#8572).</summary>
+    /// <summary>A bad-actor query is individually cheap only when one execution costs under this much CPU (#8572).</summary>
     internal const double BadActorCheapEachMaxCpuMs = 100;
 
     /// <summary>...and under this many reads. Past either, a frequent query is expensive each time as well.</summary>
@@ -3233,10 +3049,9 @@ public static class FactAdvice
     }
 
     /// <summary>
-    /// CONFIG_MAX_MEMORY_MB composed with the server's physical RAM, so the card states a concrete
-    /// suggested cap (total − the OS reserve: the larger of 4 GB and 10%, never over half of RAM, #7400) instead of a formula and an audit_config deferral. The
-    /// fact only fires when max server memory is at its ~2 PB default. Falls back to the static block
-    /// when total RAM was not collected (nothing concrete to compute).
+    /// CONFIG_MAX_MEMORY_MB composed with physical RAM, so the card states a concrete cap: total minus the OS reserve
+    /// (the larger of 4 GB and 10%, never over half of RAM, #7400). The fact fires only at the ~2 PB default. Static
+    /// block when total RAM was not collected.
     /// </summary>
     private static AdviceBlock ComposeConfigMaxMemory(IReadOnlyDictionary<string, Fact> facts)
     {
@@ -3276,11 +3091,8 @@ public static class FactAdvice
     }
 
     /// <summary>
-    /// Wraps the inner wait-type's advice with an anomaly-framing prelude so
-    /// an ANOMALY_WAIT_THREADPOOL finding reads as "this wait is anomalously
-    /// elevated vs. baseline" rather than "this wait crossed a static
-    /// threshold". Falls back to the bare anomaly framing if the inner wait
-    /// has no first-class advice.
+    /// Wraps the inner wait-type's advice with an anomaly-framing prelude, so the finding reads as elevated against
+    /// baseline rather than over a static threshold. Bare anomaly framing when the inner wait has no advice.
     /// </summary>
     private static AdviceBlock ComposeAnomalyWaitAdvice(string innerWaitType)
     {
@@ -3589,11 +3401,9 @@ public static class FactAdvice
             Remediation:
                 "Storage fix: log file on its own low-latency device (NVMe, dedicated log-tier SAN), with no contention from data files or tempdb. Workload fix: batch many small writes into fewer larger transactions where the consistency model allows, turning 1000 single-row inserts per second into ten 100-row batches collapses WRITELOG dramatically. `ALTER DATABASE ... SET DELAYED_DURABILITY = FORCED` trades durability for latency and is appropriate when losing the last few committed transactions on a crash is acceptable; not appropriate for financial or audit workloads.");
 
-        // #3538 A5: the availability-group half of commit latency. Advise-only and evidence-gated
-        // (ComposeWaitByKey prepends the measured totals); the remediation names the counter-objective
-        // out loud — synchronous commit is a recovery-point policy, and the OtterTune doctrine the
-        // engine review graded against forbids advising a durability trade for speed — so the block
-        // points at the replica and at which databases NEED the guarantee, never at flipping the mode.
+        // #3538: the availability-group half of commit latency. Advise-only. The remediation points at the replica and
+        // at which databases need the guarantee, and never advises flipping the commit mode, since synchronous commit
+        // is a recovery-point policy and a durability trade for speed is not advised.
         t["HADR_SYNC_COMMIT"] = new AdviceBlock(
             Headline:
                 "HADR_SYNC_COMMIT waits: commits are waiting on a synchronous availability-group secondary",
@@ -3784,11 +3594,6 @@ public static class FactAdvice
             Remediation:
                 "Lower min server memory well below max so SQL can grow into the cap under load but release memory back to the OS when idle (min is best left at the default 0, or a modest floor only if you have a specific reason). This is NOT auto-applied: how low to set it is a workload judgement. Copy the statement, choose your floor, and run `sp_configure 'min server memory (MB)', <your MB>` + RECONFIGURE.");
 
-        // ─────────────────────────────────────────────────────────────────
-        // Server health (WS5) — advise-only: LPIM, IFI, memory dumps.
-        // No Apply (these need OS / service-account / investigation work);
-        // advice prose + copy-paste guidance only.
-        // ─────────────────────────────────────────────────────────────────
 
         t["CONFIG_IFI_DISABLED"] = new AdviceBlock(
             Headline:
@@ -3814,11 +3619,8 @@ public static class FactAdvice
             Remediation:
                 "Dumps mean investigate, not a setting to flip, so there is nothing to Apply. First, get current on Cumulative Updates: a large share of dump-producing bugs are already fixed in later builds, and 'apply the latest CU and re-evaluate' resolves many cases outright. If dumps continue on a current build, match the ERRORLOG failure type to a known issue or open a case with Microsoft and attach the dump files: they are the artifact support needs. Watch the volume holding the dump directory: repeated large dumps can themselves fill the disk. Do not delete the dump files until you (or support) have read them.");
 
-        // #3653 A10 (Q2, and slice two): the static fallback for CONFIG_CHANGED — a finding persisted before
-        // the composer existed, or a read that cannot find the fact. The composed block (ComposeConfigChanged)
-        // states the setting, the values, the observation time and the compare; this one only says what the
-        // family is — all three of them, since slice two the fact covers a server setting, a database option
-        // or a trace flag (or several observed at one connect).
+        // #3653: the static fallback for CONFIG_CHANGED. ComposeConfigChanged states the values, the observation time and
+        // the compare. This block only says what the family covers: a server setting, a database option or a trace flag.
         t[ConfigChangeAttribution.FactKey] = new AdviceBlock(
             Headline:
                 "A configuration setting changed inside the analysis window: a server setting, a database option or a trace flag",
@@ -3827,12 +3629,6 @@ public static class FactAdvice
             Remediation:
                 "An attribution, not an accusation: a before/after around one change is not a causal test. If a metric moved the wrong way and stays moved on later passes, the change is the first suspect; the configuration audit grades a new server value against guidance, the standing database configuration advisory grades the database options this engine has an opinion on, and the trace flag list shows what is on now. If nothing moved, there is nothing to do.");
 
-        // ─────────────────────────────────────────────────────────────────
-        // Query-plan advisories (WS4) — advise-only: missing indexes, plan warnings.
-        // Parsed from the already-collected plans of the top queries by cost. The
-        // specific suggested indexes / warnings are in the finding's drill-down detail;
-        // no Apply (index + query changes are judgement calls, tested per workload).
-        // ─────────────────────────────────────────────────────────────────
 
         // #3805: the card is CORROBORATION, never a diagnosis and never the engine's headline. It opens with the
         // one fixed caveat sentence (MissingIndexCaveat, byte-identical to the plan tools' per-row caveat) in

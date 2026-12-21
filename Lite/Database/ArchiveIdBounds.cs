@@ -21,15 +21,13 @@ namespace PerformanceMonitorLite.Database;
 internal readonly record struct IdRange(long Min, long Max);
 
 /// <summary>
-/// The <c>collection_id</c> range of every row group of an archive file, read from the Parquet footer alone (#11672), and the pick of the
-/// files that can hold a given set of ids. A row with id x lies in a row group whose range holds x, so a file with no row group whose range
-/// holds any id of a set has no row of the set. A row group without statistics, a file whose footer could not be read, and a file that
-/// reports no row group can hold any id, so they keep their file: the pick never drops a file it cannot rule out.
+/// The <c>collection_id</c> range of every row group of an archive file, read from the Parquet footer alone (#11672), and the
+/// pick of the files that can hold a given set of ids. A row group without statistics, a file whose footer could not be read
+/// and a file with no row group can hold any id, so the pick keeps them.
 /// <para>
-/// The ranges are read once per file stamp (path, length and last write) and kept for the process, so a file rewritten under the same path
-/// is read again. They are read on a connection and under a read lock of their own, before any long hold of a read opens, as the archive
-/// file listing is taken before the holds. <see cref="WarmAsync"/> reads them ahead of the first compare (#12229), on a private connection
-/// and under the store's read lock for one file at a time.
+/// Ranges are read once per file stamp (path, length, last write) and kept for the process. They are read on their own
+/// connection under their own read lock, before any long hold of a read opens. <see cref="WarmAsync"/> reads them ahead of the
+/// first compare (#12229), one file at a time.
 /// </para>
 /// </summary>
 internal static class ArchiveIdBounds
@@ -59,10 +57,9 @@ internal static class ArchiveIdBounds
     }
 
     /// <summary>
-    /// Reads the footer ranges of every file in <paramref name="files"/> that has none kept for its stamp, on one connection under one
-    /// read lock, and keeps them. A footer that cannot be read is logged and leaves its file with no ranges, which the pick keeps. Call it
-    /// holding no store lock. Only a cancellation ends the call with an exception. Returns how many footers it read (#12229), so a caller's
-    /// slow line names the cost: 0 when every file already had its ranges.
+    /// Reads the footer ranges of every file in <paramref name="files"/> with none kept for its stamp, on one connection under one
+    /// read lock. A footer that cannot be read is logged and leaves its file with no ranges, which the pick keeps. Call it holding no
+    /// store lock. Only a cancellation throws. Returns how many footers it read (#12229), 0 when every file had its ranges.
     /// </summary>
     internal static async Task<int> ReadMissingAsync(DuckDbInitializer duckDb, IReadOnlyList<ArchiveFileStamp> files, CancellationToken cancellationToken)
     {
@@ -98,12 +95,10 @@ internal static class ArchiveIdBounds
 
     /// <summary>
     /// #12229: reads the footer ranges of the files <paramref name="table"/>'s archive keeps for a read that starts at
-    /// <paramref name="floorUtc"/> (the pick a cost read cuts its text files with, <see cref="DuckDbInitializer.ArchiveFilesPickedAt"/>) and
-    /// keeps them, so the first compare after a start finds none missing. One file at a time on a private in-memory connection, each under
-    /// one slot of <paramref name="limiter"/> (the shared archive limiter by default) and then the store's read lock for that file alone, so
-    /// a writer that replaces or deletes archive files waits for the one footer in flight and gets in before the next (the read lock is
-    /// released before the yield between files). A footer that cannot be read is logged and skipped, as <see cref="ReadMissingAsync"/>
-    /// does. A cancellation, including one that arrives while the read lock is awaited, ends the call quietly with the slot returned.
+    /// <paramref name="floorUtc"/> (<see cref="DuckDbInitializer.ArchiveFilesPickedAt"/>), so the first compare finds none missing.
+    /// One file at a time on a private in-memory connection, under one slot of <paramref name="limiter"/> (the shared archive
+    /// limiter by default) and the store's read lock for that file alone, so a writer replacing archive files waits for one footer
+    /// at most. A footer that cannot be read is logged and skipped. A cancellation ends the call quietly with the slot returned.
     /// Call it holding no store lock. Returns how many footers it read.
     /// </summary>
     internal static async Task<int> WarmAsync(
@@ -180,9 +175,8 @@ internal static class ArchiveIdBounds
             : null;
 
     /// <summary>
-    /// The files of <paramref name="files"/> that can hold a row whose id is in <paramref name="sortedIds"/> (ascending, distinct), in
-    /// their order: those with a row group whose range holds an id, those with a row group of no statistics, and those with no ranges kept.
-    /// No ids keep no file.
+    /// The files of <paramref name="files"/> that can hold a row whose id is in <paramref name="sortedIds"/> (ascending, distinct),
+    /// in their order: those with a row group whose range holds an id, with a row group of no statistics, or with no ranges kept.
     /// </summary>
     internal static List<ArchiveFileStamp> FilesHoldingAny(IReadOnlyList<ArchiveFileStamp> files, IReadOnlyList<long> sortedIds) =>
         FilesHoldingAny(files, sortedIds, KeptGroups);

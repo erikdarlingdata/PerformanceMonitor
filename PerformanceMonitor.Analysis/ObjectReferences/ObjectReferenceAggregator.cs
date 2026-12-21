@@ -55,14 +55,12 @@ public sealed record AggregatedReference(
 public sealed record AggregatedDatabase(string DatabaseName, long Statements, long StatementsWithoutText, long StatementsUnparsed, long Executions);
 
 /// <summary>
-/// A bounded cache of statement scans keyed by a hash of the text (#8784 part 2): the same statement comes back every day it runs, and a
-/// parse costs far more than a hash. Thread-safe.
+/// A bounded cache of statement scans keyed by a hash of the text (#8784 part 2), since a parse costs far more than a
+/// hash. Thread-safe.
 ///
-/// <para><b>Two generations</b> (#8784 review). New scans go into the current generation; a hit in the previous one is moved up. When the
-/// current one holds <c>capacity</c> scans it becomes the previous one and the old previous one is dropped. So a full cache drops only the
-/// scans not used for a whole generation, not every scan: a store with many servers and tens of thousands of distinct texts each keeps
-/// the texts that recur from day to day, where clearing it whole would parse each day's text again. It holds at most twice
-/// <c>capacity</c>, each key the first 128 bits of the text's SHA-256.</para>
+/// <para>Two generations: new scans go into the current one, a hit in the previous one is moved up, and a full current
+/// one becomes the previous while the old previous is dropped. A full cache drops only scans unused for a whole
+/// generation, so texts that recur from day to day survive. It holds at most twice <c>capacity</c>.</para>
 /// </summary>
 public sealed class QueryTextScanCache
 {
@@ -146,22 +144,21 @@ public sealed class QueryTextScanCache
 }
 
 /// <summary>
-/// Adds up which names Query Store statements reference, and the executions of the statements that reference each (#8784 part 2). Darling
-/// runs it over one server's day of statements to build its per-day summary; Lite runs it at read time over the window's statements.
+/// Adds up which names Query Store statements reference, and the executions of the statements that reference each
+/// (#8784 part 2). Darling runs it over one server's day for its per-day summary, Lite at read time over the window.
 ///
-/// <para><b>What is kept.</b> Each statement is scanned (<see cref="QueryTextReferenceScanner"/>); a name on a linked server, or in the
-/// <c>sys</c> or <c>INFORMATION_SCHEMA</c> schema, is dropped, since it is never a user view of a monitored database. A database part that
-/// names the statement's own database is cleared, so <c>Sales.dbo.v</c> run in <c>Sales</c> and <c>dbo.v</c> are one name. A database part
-/// that names another database is kept: a view in <c>Reports</c> read only from statements run in <c>Sales</c> is used, and the read for
-/// <c>Reports</c> looks for it there.</para>
+/// <para>Each statement is scanned (<see cref="QueryTextReferenceScanner"/>). A name on a linked server, or in the
+/// <c>sys</c> or <c>INFORMATION_SCHEMA</c> schema, is dropped, as never a user view. A database part naming the
+/// statement's own database is cleared, so <c>Sales.dbo.v</c> run in <c>Sales</c> and <c>dbo.v</c> are one name. One
+/// naming another database is kept.</para>
 ///
-/// <para><b>A statement that does not parse</b> is searched as text for the names <c>fallbackNames</c> returns for its database (Darling
-/// passes the database's views from its object list), whole words only (<see cref="SqlWholeWordMatcher"/>). A match is recorded with no
-/// schema, so it matches the name under any schema. With no names to search for (Lite has no object list), it is only counted.</para>
+/// <para>A statement that does not parse is searched as text, whole words only (<see cref="SqlWholeWordMatcher"/>),
+/// for the names <c>fallbackNames</c> returns for its database. A match is recorded with no schema. With no names to
+/// search for (Lite has no object list), it is only counted.</para>
 ///
-/// <para>Names are compared ignoring case: within one statement database, <c>dbo.Orders</c> and <c>DBO.ORDERS</c> are added up as one name,
-/// spelled the first way seen. The comparison is <see cref="FoldName"/> on each part, the one fold Darling's summary also stores as its key
-/// (#8784 review), so two names the aggregator keeps apart can never fold to one stored key and make the upsert touch a row twice.</para>
+/// <para>Names compare ignoring case and are spelled the first way seen. The comparison is <see cref="FoldName"/>, the
+/// same fold Darling stores as its key, so two names kept apart here never fold to one stored key and make the upsert
+/// touch a row twice (#8784).</para>
 /// </summary>
 public sealed class ObjectReferenceAggregator
 {

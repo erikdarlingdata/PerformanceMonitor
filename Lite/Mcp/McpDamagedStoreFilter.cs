@@ -18,11 +18,10 @@ using PerformanceMonitorLite.Services;
 namespace PerformanceMonitorLite.Mcp;
 
 /// <summary>
-/// #12042: when the local database file is damaged, a tool that failed answers with a sentence that names the damaged file and says what to do,
-/// in place of the raw "Reached the end of the file" IO error. Every tool catches its own failure into one error envelope
-/// (<see cref="McpHelpers.FormatError"/>), so this one filter sees them all. It looks at a call only after the tool returned an error, so a
-/// good call pays nothing. The damage itself is found where the DuckDB error is thrown (<see cref="DuckDbInitializer.OnFirstChanceException"/>),
-/// before the tool's catch runs.
+/// #12042: when the local database file is damaged, a failed tool answers with a sentence that names the damaged file and says what
+/// to do, in place of the raw IO error. Every tool catches its own failure into one envelope (<see cref="McpHelpers.FormatError"/>),
+/// so this filter sees them all, and only after the tool returned an error. The damage is found where the DuckDB error is thrown
+/// (<see cref="DuckDbInitializer.OnFirstChanceException"/>), before the tool's catch runs.
 /// </summary>
 internal static class McpDamagedStoreFilter
 {

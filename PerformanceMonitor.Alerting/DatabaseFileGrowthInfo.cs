@@ -13,26 +13,18 @@ namespace PerformanceMonitor.Alerting;
 /// <summary>
 /// One database file's current size, its growth over a lookback window, and the volume it sits on (#2349).
 ///
-/// <para><b>Why this exists between the two alerts that already look at disk.</b> <c>tempdb Space</c> fires on
-/// reserved ÷ (reserved + unallocated), and autogrowth adds unallocated extents — so the percentage FALLS as
-/// tempdb balloons. It answers "is tempdb internally full right now", which is useful and structurally cannot
-/// answer "has this file grown". <c>Volume Free Space</c> catches the consequence: it fires when the drive is
-/// nearly full, by which point a restart is already overdue, and cannot attribute the space to one file.
-/// Between them sits a file that has grown large but has not yet filled its disk.</para>
+/// <para>It sits between two alerts that look at disk. <c>tempdb Space</c> fires on reserved / (reserved + unallocated), and
+/// autogrowth adds unallocated extents, so the percentage FALLS as tempdb balloons. <c>Volume Free Space</c> fires only when the
+/// drive is nearly full, and cannot attribute the space to one file.</para>
 ///
-/// <para><b>Both gates come from one read.</b> The store already holds the time series, so
-/// <see cref="GrowthMb"/> is measured against a sample from the lookback window rather than tracked in memory
-/// — no per-file state to keep, survive a restart, or leak.</para>
+/// <para>Both gates come from one read. <see cref="GrowthMb"/> is measured against a sample from the lookback window rather than
+/// tracked in memory, so there is no per-file state to keep.</para>
 ///
-/// <para><b>A row is an observation, and it carries its own identity (#3636).</b> "Grew ≥ X MB inside the
-/// lookback window" is a fact about two COLLECTIONS — the newest sample and the oldest one in the window —
-/// and the <c>database_size_stats</c> collector lands one per HOUR. The engine re-reads the same two rows on
-/// every ~30 s alert pass in between, with a 5-minute cooldown, so without <see cref="ObservedAtUtc"/> the
-/// rise arm could not tell "still growing" from "no new data yet": one growth event, one hourly observation,
-/// up to TWELVE cards before the next collection replaced it. #3579 found the identical mechanism in the
-/// forced-plan alert at a 5-minute cadence and gave <c>ForcePlanFailureInfo</c> its <c>ObservedAtUtc</c>;
-/// this is the same stamp one condition over, at the worse ratio. The level gate is not this — a file at
-/// 80% of its volume IS still at 80% every pass, and re-fires on the cooldown by design.</para>
+/// <para><b>A row is an observation and carries its own identity (#3636).</b> "Grew at least X MB inside the lookback" is a fact
+/// about two COLLECTIONS, and <c>database_size_stats</c> lands one per HOUR. The engine re-reads the same rows every ~30 s with a
+/// 5-minute cooldown, so without <see cref="ObservedAtUtc"/> the rise arm could not tell "still growing" from "no new data yet":
+/// one hourly observation could give up to twelve cards (#3579 found the same mechanism in the forced-plan alert). The level gate
+/// does not use it: a file at 80% of its volume IS still at 80% every pass, and re-fires on the cooldown by design.</para>
 /// </summary>
 public class DatabaseFileGrowthInfo
 {
@@ -85,19 +77,14 @@ public class DatabaseFileGrowthInfo
         GrowthWindowMinutes > 0 ? GrowthMb / (GrowthWindowMinutes / 60.0) : 0;
 
     /// <summary>
-    /// The <c>collection_time</c> of the NEWEST sample for this file — the collector's clock, not the alert
-    /// sweep's — which is the identity of the observation this row reports (#3636). Two reads that return the
-    /// same stamp for the same file are the same observation surfacing twice, not two growth events; a newer
-    /// stamp is a new collection and a new measurement. The engine keeps the stamp it last alerted on per
-    /// (server, database, file) and declines to re-fire the RISE gate on the same one regardless of cooldown
-    /// — <c>ForcePlanFailureInfo.ObservedAtUtc</c>'s guard (#3579), which was itself the poison-wait family's
-    /// #2704 unrefreshed-source-row guard, at file grain. The LEVEL gate never consults it.
+    /// The <c>collection_time</c> of the NEWEST sample for this file (the collector's clock), which is the identity of the
+    /// observation this row reports (#3636). The same stamp for the same file is one observation surfacing twice, not two growth
+    /// events. The engine keeps the stamp it last alerted on per (server, database, file) and does not re-fire the RISE gate on
+    /// the same one regardless of cooldown (the guard of <c>ForcePlanFailureInfo.ObservedAtUtc</c>, #3579). The LEVEL gate never
+    /// consults it.
     ///
-    /// <para>Nullable so an adapter that does not supply it degrades to the pre-#3636 cooldown-repeat rather
-    /// than to silence: a <c>null</c> never equals a remembered stamp, so every read counts as new and the
-    /// cooldown alone rate-limits it — the same stated fallback <see cref="IAlertStateStore"/> gives a host
-    /// that cannot persist. Both shipped adapters always supply it; <c>collection_time</c> is NOT NULL in both
-    /// stores.</para>
+    /// <para>Nullable so an adapter that does not supply it degrades to the cooldown repeat rather than to silence: a <c>null</c>
+    /// never equals a remembered stamp, so the cooldown alone rate-limits it. Both shipped adapters supply it.</para>
     /// </summary>
     public DateTime? ObservedAtUtc { get; set; }
 }

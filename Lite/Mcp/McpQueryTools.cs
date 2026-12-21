@@ -17,9 +17,8 @@ public sealed class McpQueryTools
     internal const int TopQueryTextFullLength = 2000;
 
     /// <summary>
-    /// The way on from a get_top_queries_by_cpu page cut for the budget (#8568), as Darling's twin words it. The page
-    /// is heaviest first, so the queries left out are lighter ones and a smaller top returns the heaviest again: a
-    /// filter lists them, and so do the previews when the page carries the longer text.
+    /// The way on from a get_top_queries_by_cpu page cut for the budget (#8568), as Darling's twin words it. The page is heaviest
+    /// first, so a smaller top returns the heaviest again and a filter or the longer text lists the lighter ones left out.
     /// </summary>
     internal static string TopQueriesCutRemedy(bool fullText) => fullText
         ? "Omit full_text to fit more queries as 400-character previews, or narrow the page with database_name or tag to read the ones left out."
@@ -731,10 +730,9 @@ public sealed class McpQueryTools
     }
 
     /// <summary>
-    /// #9195: one Information line when a <c>get_query_store_top</c> call took over <see cref="ReadLockWaitTally.SlowReadThreshold"/>,
-    /// the way the facts read says it. The line gives the time of each phase in the order it ran, the wait for the store's read
-    /// lock added up over every connection the call opened, and the time the archive span reads took. The lock wait and the
-    /// archive span are inside the phases, not beside them, and "other" is what no phase accounts for (the empty-answer checks).
+    /// #9195: one Information line when a <c>get_query_store_top</c> call took over <see cref="ReadLockWaitTally.SlowReadThreshold"/>:
+    /// each phase in order, the store read-lock wait summed over every connection, and the archive span read time. The lock wait and
+    /// archive span are inside the phases, and "other" is what no phase accounts for.
     /// </summary>
     private static void ReportSlowQueryStoreTopRead(string serverName, int serverId, ReadPhaseSplit phases, ReadLockWaitTally lockWaits, DuckDbProfileTrail profiles)
     {
@@ -747,13 +745,9 @@ public sealed class McpQueryTools
     }
 
     /// <summary>
-    /// #4198: query_text is this tool's own wide field - up to 50 rows of numeric columns plus a full,
-    /// unbounded Query Store text each measured 211 KB at default arguments on a busy production store (the
-    /// Darling twin's own measurement; the read and its payload shape are identical). Previewed to this
-    /// length per row at default (<c>full_text: true</c> opts back in), the same preview-plus-opt-in shape
-    /// <c>get_store_query_stats</c> uses for its own <c>full_text</c>. Named apart from get_query_store_top's
-    /// preview constant in this class; the Darling twin is
-    /// <c>DarlingMcpQueryStoreRegressionTools.QueryTextPreviewLength</c>.
+    /// #4198: query_text is this tool's wide field. Up to 50 rows of full, unbounded Query Store text exceeded the response budget
+    /// at default arguments, so it is previewed to this length per row (<c>full_text: true</c> opts back in), as
+    /// <c>get_store_query_stats</c> does. Darling twin: <c>DarlingMcpQueryStoreRegressionTools.QueryTextPreviewLength</c>.
     /// </summary>
     private const int RegressionsQueryTextPreviewLength = 240;
 
@@ -777,9 +771,9 @@ public sealed class McpQueryTools
 
     /// <summary>
     /// The body of <c>get_query_store_regressions</c>. <paramref name="fetch"/> is the live Query Store plan fetch (null: the one for the
-    /// resolved server) and <paramref name="liveBudget"/> its one budget for the whole call (#10842). <paramref name="livePlanCache"/> is
-    /// the cache of fetched plans' values (#11245): null means the process-wide one when the call fetches from its own server, and a
-    /// private empty one when a caller passes its own <paramref name="fetch"/>, so a test's fetch never reads another test's values.
+    /// resolved server) and <paramref name="liveBudget"/> its one budget for the whole call (#10842). <paramref name="livePlanCache"/>
+    /// (#11245) is the process-wide cache when the call fetches from its own server, and a private empty one when a caller passes its
+    /// own <paramref name="fetch"/>, so a test's fetch never reads another test's values.
     /// </summary>
     internal static async Task<string> GetQueryStoreRegressionsAsync(
         LocalDataService dataService, ServerManager serverManager, string? server_name, int hours_back, string? database_name, int limit,
@@ -927,11 +921,9 @@ public sealed class McpQueryTools
     }
 
     /// <summary>
-    /// #11245: one Information line when a <c>get_query_store_regressions</c> call took over <see cref="ReadLockWaitTally.SlowReadThreshold"/>,
-    /// the way <c>get_query_store_top</c> writes its own: the time of each phase in the order it ran (the dropped-database and window
-    /// floor probes, the regressions read with its per-query compare and text, the window notice, the recent-plan lookup of the page's
-    /// rows and the live plan fetch) and the store's read lock wait added up over the call. When the live fetch's first connection was opened
-    /// early, the line ends with how long that open took and how long the fetch waited for it, so the open is seen apart from the reads. "other" is what no phase accounts for.
+    /// #11245: one Information line when a <c>get_query_store_regressions</c> call took over <see cref="ReadLockWaitTally.SlowReadThreshold"/>:
+    /// each phase in order and the store read-lock wait summed over the call. When the live fetch's first connection was opened early,
+    /// the line ends with how long that open took and how long the fetch waited for it. "other" is what no phase accounts for.
     /// </summary>
     private static void ReportSlowQueryStoreRegressionsRead(string serverName, int serverId, int hoursBack, ReadPhaseSplit phases, ReadLockWaitTally lockWaits, EarlyLivePlanFetch? earlyFetch)
     {
@@ -944,11 +936,8 @@ public sealed class McpQueryTools
     }
 
     /// <summary>
-    /// #4198: the reader's ms/percent/read figures come straight off an <c>AVG()</c> over microsecond
-    /// integers, so most rows serialize with a long, meaningless decimal tail (a double's round-trip
-    /// representation, not a display one) - real weight across ten numeric fields on up to 30 rows. Rounded
-    /// to 2 decimal places here, at the JSON edge only; every existing pin uses whole-number fixtures that
-    /// round trip unchanged.
+    /// #4198: the reader's figures come off an <c>AVG()</c> over microsecond integers and serialize with a long decimal tail, so they
+    /// are rounded to 2 places at the JSON edge only.
     /// </summary>
     private static double Round(double value) => Math.Round(value, 2);
 
@@ -1009,11 +998,10 @@ public sealed class McpQueryTools
     }
 
     /// <summary>
-    /// #10842: the compiled parameter values of a group's recent plan (<c>PlanInputComparison.CompiledValues</c>, the reader every plan
-    /// compare uses), as parameter name to the <c>ParameterCompiledValue</c> text exactly as the plan writes it, with the plan's id.
-    /// Null for a plan that is not stored or was withheld by the statement filter, one with no parameter list, and one that gives a
-    /// parameter two values. A procedure's local variable is not in a plan's <c>ParameterList</c>, so it has no entry. Darling's twin
-    /// answers the same way.
+    /// #10842: the compiled parameter values of a group's recent plan (<c>PlanInputComparison.CompiledValues</c>) as parameter name to
+    /// the <c>ParameterCompiledValue</c> text exactly as the plan writes it, with the plan's id. Null for a plan that is not stored or
+    /// was withheld, one with no parameter list, and one that gives a parameter two values. A procedure's local variable is not in a
+    /// plan's <c>ParameterList</c>. Darling's twin answers the same way.
     /// </summary>
     internal static (Dictionary<string, string?> Values, long PlanId)? CompiledParameters(LocalDataService.RecentQueryStorePlan plan)
     {
@@ -1045,11 +1033,9 @@ public sealed class McpQueryTools
     }
 
     /// <summary>
-    /// Which of a row's two regression percents are undefined, and why (#3541 A12, contract rule 5). Each
-    /// percent divides through <c>NULLIF(baseline, 0)</c>, so a NULL means the baseline side was 0 - there is
-    /// no denominator, not no change - and the caller is pointed at the absolute pair it can still compare.
-    /// Null when every percent is defined, so the common row carries no noise. Darling's twin builds the same
-    /// sentences.
+    /// Which of a row's two regression percents are undefined, and why (#3541 A12). Each percent divides through
+    /// <c>NULLIF(baseline, 0)</c>, so a NULL means the baseline side was 0, and the caller is pointed at the absolute pair. Null when
+    /// every percent is defined. Darling's twin builds the same sentences.
     /// </summary>
     private static List<string>? UndefinedPercentNotes(QueryStoreRegressionRow r)
     {
@@ -1073,14 +1059,11 @@ public sealed class McpQueryTools
     }
 
     /// <summary>
-    /// What zero regressions actually means, which is four different things — word for word with Darling.
-    /// <para>Only ONE of them is good news, and the other three look identical to it in a bare empty array.
-    /// The dangerous one is a server whose entire collected history sits INSIDE the requested window: it has
-    /// no BEFORE, so it can never show a regression however badly it regressed, and answering "no
-    /// regressions" there is a confident wrong answer rather than a missing one.</para>
-    /// <para>#5015: with a <c>database_name</c> filter, the server passing those questions is not enough. The same two
-    /// questions are then asked of the filtered database alone, so a database with only one side collected gets the
-    /// matching no-baseline or missing-window answer, naming it, and only a database with both sides is the all-clear.</para>
+    /// What zero regressions means, word for word with Darling. Only one reading is good news, and the other three look the same in a bare
+    /// empty array. A server whose whole history sits inside the requested window has no baseline and can never show a regression, so
+    /// "no regressions" there is a confident wrong answer.
+    /// <para>#5015: with a <c>database_name</c> filter the same two questions are asked of the filtered database alone, so a database
+    /// with one side collected gets the no-baseline or missing-window answer, naming it.</para>
     /// </summary>
     private static async Task<string> EmptyRegressionsAsync(
         LocalDataService dataService, int serverId, string serverName, int hours_back, DateTime windowEnd, McpWindowNotice notice,
@@ -1376,11 +1359,9 @@ public sealed class McpQueryTools
         }
     }
 
-    /// <summary>This tool's default cell cap (#4198, down from the web panel's own 500): at 500 cells the
-    /// fixed per-cell fields alone (time bin, bucket, count, hash) ran to roughly 75 KB before one byte of
-    /// query text, already more than double the shared 32 KB response budget
-    /// (<see cref="McpResponseBudget.DefaultBytes"/>) — so the cap had to fall regardless of the text width
-    /// chosen. Darling twin: <c>DarlingMcpQueryHeatmapTools.DefaultCellLimit</c>.</summary>
+    /// <summary>This tool's default cell cap (#4198, down from the web panel's 500): 500 cells of fixed per-cell fields alone
+    /// exceeded twice the 32 KB response budget (<see cref="McpResponseBudget.DefaultBytes"/>). Darling twin:
+    /// <c>DarlingMcpQueryHeatmapTools.DefaultCellLimit</c>.</summary>
     private const int DefaultHeatmapCellLimit = 100;
 
     /// <summary>#11775: the most cells a read may ask for, a whole day of 5-minute bins (288) by the viewer's seven magnitude rows (2,016). It is
@@ -1400,15 +1381,11 @@ public sealed class McpQueryTools
     private const int HeatmapBucketCount = 7;
 
     /// <summary>
-    /// What an empty grid means, which is three different things — word for word with Darling.
-    /// <para>The probe reads the DATA rather than counting SUCCESS runs in the collection log, and that is a
-    /// judgement about which kind of table this is. <c>query_stats</c> is PERIODIC: the collector writes rows
-    /// every cycle for whatever is in the plan cache, so an empty history really does mean nobody looked. An
-    /// edge table — blocking, deadlocks — would need the opposite treatment, because there zero rows is the
-    /// healthy answer and a data probe sends someone to fix collection that works.</para>
-    /// <para>The third branch is the one only this read has: collection ran, the window has captures, and
-    /// every one of them recorded zero executions. That is an IDLE server, not a broken one, and telling a
-    /// caller to widen the window there would be advice pointed at the wrong problem.</para>
+    /// What an empty grid means, word for word with Darling.
+    /// <para>The probe reads the data, not the collection log, because <c>query_stats</c> is periodic: the collector writes rows every
+    /// cycle, so an empty history means nobody looked. An edge table (blocking, deadlocks) needs the opposite, since zero rows is healthy there.</para>
+    /// <para>The third branch is only this read's: collection ran and every capture recorded zero executions. That is an idle server,
+    /// and telling the caller to widen the window would be wrong.</para>
     /// </summary>
     private static async Task<string> EmptyHeatmapAsync(
         LocalDataService dataService, int serverId, string serverName, int hours_back, DateTime windowEnd, McpWindowNotice notice,
@@ -1724,9 +1701,8 @@ public sealed class McpQueryTools
     }
 
     /// <summary>
-    /// What one point of a Performance-Trends answer is (#3897): the <c>bucket</c> word, the width in minutes, and
-    /// the prose a rolled-up point owes its reader — null on a series that is not time-bucketed. Darling's
-    /// <c>TrendDisclosure</c> carries the same three facts under the same keys.
+    /// What one point of a Performance-Trends answer is (#3897): the <c>bucket</c> word, the width in minutes, and the note a rolled-up
+    /// point owes its reader (null on a series that is not time-bucketed). Darling's <c>TrendDisclosure</c> has the same keys.
     /// </summary>
     internal sealed record TrendGrain(string Bucket, int? Minutes, string? AggregateNote);
 
@@ -1745,72 +1721,46 @@ public sealed class McpQueryTools
         new(TrendBuckets.Word(bucketMinutes), bucketMinutes, TrendBuckets.QueryTrendNote(bucketMinutes, requested, autoPoints));
 
     /// <summary>
-    /// How far past the requested start the first served point may sit before the answer calls itself
-    /// <c>window_truncated</c>. Twin of Darling's <c>DarlingTrendReader.TruncationSlack</c> (#2353, #3541 A2) and
-    /// must stay equal to it: the two SKUs' payloads are one contract, and a window that one SKU calls
-    /// truncated and the other does not is a divergence about the same data. Ninety minutes: a raw series
-    /// legitimately opens a collection cadence or two late; anything past that means the store did not hold
-    /// the window's head (a window older than the archive keeps, or a server added mid-window).
+    /// How far past the requested start the first served point may sit before the answer calls itself <c>window_truncated</c>. Must
+    /// equal Darling's <c>DarlingTrendReader.TruncationSlack</c> (#2353, #3541 A2), so a window one SKU calls truncated is not
+    /// called covered by the other. A raw series legitimately opens a collection cadence or two late.
     /// </summary>
     internal static readonly TimeSpan TruncationSlack = TimeSpan.FromMinutes(90);
 
     /// <summary>
-    /// #4231: whether a <see cref="LocalDataService.GetQueryWindowFloorAsync"/> probe found the store's raw
-    /// data starting LATER than the window asked for, by more than <see cref="TruncationSlack"/> — the window
-    /// floor, not a page cut; no <c>top</c>/<c>limit</c> changes it. Shared so <c>get_top_queries_by_cpu</c>,
-    /// <c>get_top_procedures_by_cpu</c>, <c>get_query_store_top</c> and the Queries-tab grids that read the
-    /// same three tables all compute the same verdict from the same probe instead of drifting apart. A null floor
-    /// is never truncated: the probe answers null only when the window holds nothing to report (no row, and for
-    /// the Active Queries and Current Waits relations, which the probe reads by coverage, no logged run of the
-    /// collector either), and an empty panel already says so. The slack belongs to this probe verdict alone (#4966): a
-    /// grid that filled its row cap dropped rows for certain, so its banner is not judged here (it shows whenever the
-    /// oldest row it shows is later than the window's start).
+    /// #4231: whether a <see cref="LocalDataService.GetQueryWindowFloorAsync"/> probe found the store's raw data starting later than the
+    /// window asked for by more than <see cref="TruncationSlack"/>. Shared by the Queries tools and the Queries-tab grids so they agree.
+    /// A null floor is never truncated: the probe answers null only when the window holds nothing, and an empty panel already says so.
+    /// The slack belongs to this verdict alone (#4966): a grid that filled its row cap dropped rows for certain and is not judged here.
     /// </summary>
     internal static bool IsWindowTruncated(DateTime? floor, DateTime requestedStart, TimeSpan? slack = null) =>
         floor is DateTime f && f > requestedStart + (slack ?? TruncationSlack);
 
     /// <summary>
-    /// #4966: whether a window can ever get a coverage note from the probe at all. The probe's answer is null, the
-    /// window's start, or a row or run INSIDE the window (<see cref="LocalDataService.GetQueryWindowFloorAsync"/> bounds
-    /// its first read on both sides), so a window no longer than <see cref="TruncationSlack"/> never has a floor later
-    /// than the start by more than the slack: <see cref="IsWindowTruncated"/> answers false for every floor it can
-    /// give. The banner step and the Query Heatmap's column start skip the probe for such a window, which is every
-    /// range of 90 minutes or less and a narrow slicer drag.
+    /// #4966: whether a window can ever get a coverage note from the probe. The probe answers null, the window's start, or a row or run
+    /// inside the window, so a window of at most <see cref="TruncationSlack"/> never has a floor later than the start by more than
+    /// the slack, and <see cref="IsWindowTruncated"/> answers false. The banner step and the Query Heatmap skip the probe for such a window.
     /// </summary>
     internal static bool CanWindowBeTruncated(DateTime startUtc, DateTime endUtc) =>
         endUtc - startUtc > TruncationSlack;
 
     /// <summary>
-    /// The instant the served window really starts: the probe's floor, but never earlier than the start that was
-    /// asked for. The probe (<see cref="LocalDataService.GetQueryWindowFloorAsync"/>) answers the requested start
-    /// itself when the server also holds a row before the window (the window's start is covered), and the
-    /// server's first row inside the window when its data starts late, so only a floor AFTER the requested start
-    /// moves the served window. The clamp stays so that a floor at or before the start can never read as the window
-    /// having begun earlier. A null floor leaves the requested start in place, as it always did. Null means the
-    /// window holds nothing: no row, and for the Active Queries and Current Waits relations no logged run of the
-    /// collector either (a window the collector ran in, with nothing to record, answers the start, not null).
+    /// The instant the served window really starts: the probe's floor, never earlier than the requested start. The probe answers the
+    /// requested start when the server also holds a row before the window, so only a floor after the start moves the window. A null
+    /// floor leaves the requested start in place. Null from the probe means the window holds nothing.
     /// </summary>
     internal static DateTime EffectiveWindowStart(DateTime? floor, DateTime requestedStart) =>
         floor is DateTime f && f > requestedStart ? f : requestedStart;
 
     /// <summary>
-    /// #4966: the window floor of a tool whose payload also carries a PAGE cut (<c>truncated</c>), in the three keys
-    /// that tool writes after <c>hours_back</c>: <c>effective_start</c>, <c>window_truncated</c> and
-    /// <c>truncation_note</c>, with the Queries tools' verdict (<see cref="IsWindowTruncated"/>), clamp
-    /// (<see cref="EffectiveWindowStart"/>) and wording, and the table the tool read named in the note. Always
-    /// present on the payload: a covered window says <c>window_truncated: false</c> and a null note, as the
-    /// Queries tools do. <c>effective_hours_back</c> is NOT written here: Darling's
-    /// <c>McpPayloadContractCensusTests</c> holds that key apart for the window floor and fails it beside a bare
-    /// <c>truncated</c>, and every tool this serves carries one (a limit, a cell cap), so a caller reads the reach
-    /// off <c>effective_start</c> instead. <paramref name="requestedStart"/> is the start of the EARLIEST window the
-    /// tool compares (a tool that sets two windows against each other passes the older one's start), and
-    /// <paramref name="floor"/> the probe's answer for that start (<see cref="LocalDataService.GetQueryWindowFloorAsync"/>).
-    /// <paramref name="tail"/> is one more sentence for a tool whose reading of the window needs it.
-    /// <para><paramref name="emptyAnswer"/> (#5015): the answer this notice rides on holds no rows. A null floor then
-    /// means the store holds no collection for this server in the window at all, and an empty answer over a window
-    /// nothing was read from is not a true negative, so the notice says NOT covered: <c>window_truncated</c> true,
-    /// no <c>effective_start</c> (there is no start to name) and a note that the store holds no collection in the
-    /// window. On an answer WITH rows a null floor keeps its old meaning (covered, at the start that was asked for).</para>
+    /// #4966: the window floor of a tool whose payload also carries a page cut (<c>truncated</c>), as the three keys written after
+    /// <c>hours_back</c>: <c>effective_start</c>, <c>window_truncated</c> and <c>truncation_note</c>, always present. <c>effective_hours_back</c>
+    /// is not written here: Darling's <c>McpPayloadContractCensusTests</c> holds that key apart for the window floor and fails it
+    /// beside a bare <c>truncated</c>. <paramref name="requestedStart"/> is the start of the earliest window the tool compares and
+    /// <paramref name="floor"/> the probe's answer for it (<see cref="LocalDataService.GetQueryWindowFloorAsync"/>).
+    /// <paramref name="tail"/> is one more sentence for a tool that needs it.
+    /// <para><paramref name="emptyAnswer"/> (#5015): the answer holds no rows, so a null floor means the store holds no collection in the
+    /// window, and the notice says NOT covered: <c>window_truncated</c> true and no <c>effective_start</c>. With rows a null floor means covered.</para>
     /// </summary>
     internal static McpWindowNotice WindowNotice(
         DateTime? floor, DateTime requestedStart, string table, string? tail = null, bool emptyAnswer = false, bool listOnly = false,
@@ -1848,16 +1798,11 @@ public sealed class McpQueryTools
     }
 
     /// <summary>
-    /// #4966: <see cref="WindowNotice"/> with its coverage probe, which a window no longer than <see cref="TruncationSlack"/>
-    /// never needs (<see cref="CanWindowBeTruncated"/>: the probe cannot find a floor later than the start by more than
-    /// the slack, so the answer is covered whatever it would read). The four tools that carry the three window-floor
-    /// keys all go through here, so a read of an hour or less makes no probe call, as the Lite tabs' banner step does.
-    /// The probe is passed as a delegate and is not started for a short window. A short window's
-    /// <c>effective_start</c> is the start that was asked for, because no floor was read.
-    /// <para>#5015: an EMPTY answer (<paramref name="emptyAnswer"/>) is always probed, whatever the window's length. The skip
-    /// answers "covered" without reading anything, which is right beside rows (the page itself shows the data) but is a
-    /// claim an empty answer cannot make: nothing was read, so nothing says the store held the window at all. A probe
-    /// that finds no row and no run in the window then reads as NOT covered (<see cref="WindowNotice"/>).</para>
+    /// #4966: <see cref="WindowNotice"/> with its coverage probe, which a window of at most <see cref="TruncationSlack"/> never
+    /// needs (<see cref="CanWindowBeTruncated"/>). The probe is a delegate and is not started for a short window, whose
+    /// <c>effective_start</c> is the start asked for.
+    /// <para>#5015: an empty answer (<paramref name="emptyAnswer"/>) is always probed. Nothing was read, so nothing says the store held
+    /// the window, and a probe that finds no row and no run reads as not covered (<see cref="WindowNotice"/>).</para>
     /// </summary>
     internal static async Task<McpWindowNotice> WindowNoticeAsync(
         Func<Task<DateTime?>> probe, DateTime requestedStart, DateTime windowEnd, string table, string? tail = null, bool emptyAnswer = false, bool listOnly = false,
@@ -1867,15 +1812,11 @@ public sealed class McpQueryTools
             requestedStart, table, tail, emptyAnswer, listOnly, tailFor, slack);
 
     /// <summary>
-    /// #4966: <see cref="WindowNoticeAsync"/> for an EVENT list (deadlocks, blocked process reports, long query
-    /// completions), where a first run of the collector can store events from before itself: the coverage probe
-    /// reads the collector's runs and the rows' own time column, but where that column is collection_time
-    /// (long query completions) a page can still show an event older than the probe's floor (the deadlock and
-    /// blocked-process probes already read the event column), and a notice that names a start later than a row it shows is wrong on its face. On a data
-    /// answer the floor is the EARLIER of the probe's and <paramref name="oldestEventShown"/> (the oldest event
-    /// time on the page; null when the page holds none, as on an empty answer). The comparison runs inside the
-    /// probe delegate, so a window the probe is skipped for (90 minutes or less, with rows) stays covered at the
-    /// start that was asked for, as every other window-floor tool does.
+    /// #4966: <see cref="WindowNoticeAsync"/> for an event list (deadlocks, blocked process reports, long query completions), where a
+    /// first collector run can store events older than the run. Where the probe's column is collection_time (long query completions) a
+    /// page can show an event older than the floor, and a notice naming a later start is wrong. On a data answer the floor is the earlier
+    /// of the probe's and <paramref name="oldestEventShown"/> (null on an empty answer). The comparison runs inside the probe delegate,
+    /// so a skipped probe stays covered at the requested start.
     /// </summary>
     internal static Task<McpWindowNotice> EventWindowNoticeAsync(
         Func<Task<DateTime?>> probe, DateTime? oldestEventShown, DateTime requestedStart, DateTime windowEnd, string table, bool emptyAnswer = false) =>
@@ -1884,12 +1825,10 @@ public sealed class McpQueryTools
             requestedStart, windowEnd, table, emptyAnswer: emptyAnswer);
 
     /// <summary>
-    /// <see cref="EventWindowNoticeAsync"/> for every length a page of events can be cut to for the response budget: element <c>n</c> is
-    /// the notice for the page's first <c>n</c> events (element 0 is unused), so a cut page names the floor of the events it kept. The
-    /// whole page reads the coverage probe. Lite's probe also reads the stored event times, so on its own it names the store's oldest
-    /// event in the window, which a cut can have left out: a shorter page of a newest-first list (<paramref name="newestFirst"/>) probes
-    /// with its newest event as the only event side, an event every cut of the page keeps, and the earlier-of with the oldest event kept
-    /// then names that event when nothing proves more. Each probe is read once, however many lengths there are.
+    /// <see cref="EventWindowNoticeAsync"/> for every length a budget-cut page of events can have: element <c>n</c> is the notice for
+    /// the first <c>n</c> events (element 0 is unused). Lite's probe also reads stored event times, so it names the store's oldest event
+    /// in the window, which a cut can have left out. A shorter page of a newest-first list (<paramref name="newestFirst"/>) probes
+    /// with its newest event as the only event side, and the earlier-of with the oldest event kept names that event. Each probe is read once.
     /// </summary>
     internal static async Task<McpWindowNotice[]> EventWindowNoticePrefixesAsync(
         LocalDataService dataService, QueryWindowRelation relation, int serverId, IReadOnlyList<DateTime?> eventTimes,
@@ -1913,13 +1852,10 @@ public sealed class McpQueryTools
     }
 
     /// <summary>
-    /// #7005: the window notice of an EMPTY answer over one window-floor relation, including the aged-out case. The probe's floor
-    /// is the first row or logged run of the relation's collector inside the window; null means the store holds neither there.
-    /// Null is then one of two things: the window ENDS before the first row the store kept and the collector was storing rows
-    /// at or before the window's start (the data aged out: <c>window_truncated</c> true and <c>effective_start</c> the first kept
-    /// row, the #6877 / #6885 answer of get_query_store_regressions), or nothing was collected in the window at all (the #5015
-    /// answer: <c>window_truncated</c> true, no <c>effective_start</c>). A window the collector ran in is covered at its first
-    /// run, as everywhere else.
+    /// #7005: the window notice of an empty answer over one window-floor relation, including the aged-out case. A null probe floor is
+    /// one of two things: the window ends before the first row the store kept and the collector stored rows at or before the window's
+    /// start (aged out: <c>window_truncated</c> true and <c>effective_start</c> the first kept row, as in #6877 and #6885), or nothing
+    /// was collected in the window (#5015: <c>window_truncated</c> true, no <c>effective_start</c>).
     /// </summary>
     internal static async Task<McpWindowNotice?> EmptyWindowNoticeAsync(
         LocalDataService dataService, QueryWindowRelation relation, int serverId, DateTime requestedStart, DateTime windowEnd, string table)
@@ -1962,15 +1898,11 @@ public sealed class McpQueryTools
         ?? (relation == QueryWindowRelation.QueryStats ? "query_stats" : relation == QueryWindowRelation.QueryStoreStats ? "query_store" : null);
 
     /// <summary>
-    /// #7442 (Darling's twin is <c>DarlingMcpDataTools.WithWindowHints</c>): the notice of an <c>empty</c> answer that COUNTS the collector's
-    /// successful runs in the window (<c>hints.successful_runs_in_window</c>, written by <see cref="EmptyCollectorRan"/>), or null when the
-    /// answer does not. Such an answer is not a window the store "holds no collection" for: a collector that ran and stored nothing leaves no
-    /// row for the row probe to find, and a note that says the store holds none beside a sentence that counts the runs contradicts it. The
-    /// reply measures coverage from the earliest of those runs, as an answer with rows measures it from its floor: a first run within
-    /// <see cref="TruncationSlack"/> of the start is a covered window at the start that was asked for, a later one is a truncated window that
-    /// begins at that run. It decides before the row probe, so it also holds when that probe has a floor (a <c>database_name</c> filter that
-    /// emptied the page while other databases had rows) or an all-time oldest row that sits after an <c>as_of</c> window: the run-based start is
-    /// never later than such a floor.
+    /// #7442 (Darling's twin is <c>DarlingMcpDataTools.WithWindowHints</c>): the notice of an <c>empty</c> answer that counts the
+    /// collector's successful runs in the window (<c>hints.successful_runs_in_window</c>, written by <see cref="EmptyCollectorRan"/>),
+    /// or null. A collector that ran and stored nothing leaves no row for the row probe, and a note saying the store holds none beside
+    /// a count of runs contradicts it. Coverage is measured from the earliest run: within <see cref="TruncationSlack"/> of the start it
+    /// is covered, later it is truncated from that run. It decides before the row probe, so it also holds when that probe has a floor.
     /// </summary>
     private static async Task<McpWindowNotice?> RanEmptyWindowNoticeAsync(
         string answer, LocalDataService dataService, QueryWindowRelation relation, int serverId, DateTime requestedStart, DateTime windowEnd, string table)
@@ -1997,11 +1929,10 @@ public sealed class McpQueryTools
         ?? await EmptyWindowNoticeAsync(dataService, relation, serverId, requestedStart, windowEnd, table);
 
     /// <summary>
-    /// #7005: <paramref name="answer"/>, when it is an empty or unavailable status, with <paramref name="notice"/> written in: a payload
-    /// that already carries the disclosure keys at its top level (the Performance-Trends envelope) gets its <c>effective_start</c>,
-    /// <c>window_truncated</c> and <c>effective_hours_back</c> replaced, any other status carries the three keys under <c>hints</c>
-    /// (merged into hints that are already there). Any other status (<c>not_collected</c>, <c>precondition</c>, an error) is
-    /// returned as it was: those say their own cause.
+    /// #7005: <paramref name="answer"/>, when it is an empty or unavailable status, with <paramref name="notice"/> written in. A payload
+    /// with the disclosure keys at its top level (the Performance-Trends envelope) gets its <c>effective_start</c>,
+    /// <c>window_truncated</c> and <c>effective_hours_back</c> replaced. Any other such status carries the keys under <c>hints</c>.
+    /// Any other status (<c>not_collected</c>, <c>precondition</c>, an error) is returned as it was.
     /// </summary>
     internal static string WithWindowNotice(string answer, McpWindowNotice notice, DateTime requestedStart, DateTime windowEnd)
     {
@@ -2042,18 +1973,18 @@ public sealed class McpQueryTools
     }
 
     /// <summary>
-    /// #7005: a DATA answer (no <c>status</c> key) that carries no window notice yet, with the three keys written in after the tool's own keys: the verdict of <see cref="WindowNoticeAsync"/> over the relation's probe,
-    /// the one every windowed tool shares, so a window that starts before the store's data says so. An answer that already
-    /// carries <c>window_truncated</c>, or a status of any word, is returned as it was.
+    /// #7005: a data answer (no <c>status</c> key) with no window notice yet, with the three keys written in after the tool's own keys
+    /// from <see cref="WindowNoticeAsync"/> over the relation's probe. An answer that already carries <c>window_truncated</c>, or has
+    /// any status, is returned as it was.
     /// </summary>
     internal static Task<string> WithDataWindowNoticeAsync(
         string answer, LocalDataService dataService, QueryWindowRelation relation, int serverId, DateTime requestedStart, DateTime windowEnd, string table) =>
         WithDataWindowNoticeAsync(answer, () => dataService.GetQueryWindowFloorAsync(relation, serverId, requestedStart, windowEnd), requestedStart, windowEnd, table);
 
     /// <summary>
-    /// #7005: the relation form of this method, over a
-    /// floor the caller works out itself: a read that spans servers or tables (<c>get_alert_history</c>, <c>get_resource_use_by_tag</c>) or
-    /// reads a store that is not a collector table (the analysis findings). The probe is not started for a window no longer than the slack.
+    /// #7005: the form over a floor the caller works out itself, for a read that spans servers or tables (<c>get_alert_history</c>,
+    /// <c>get_resource_use_by_tag</c>) or a store that is not a collector table (the analysis findings). The probe is not started for a
+    /// window of at most the slack.
     /// </summary>
     internal static async Task<string> WithDataWindowNoticeAsync(
         string answer, Func<Task<DateTime?>> floorProbe, DateTime requestedStart, DateTime windowEnd, string table)
@@ -2129,20 +2060,17 @@ public sealed class McpQueryTools
 
     /// <summary>
     /// #7167: <paramref name="answer"/>, when it says <c>empty</c> for a server with no successful collection up to the window's end, as an
-    /// <c>unavailable</c> answer that says so first. Darling's twin is <c>DarlingServerOfflineNote.EmptyAsync</c>, and the rule is the
-    /// same: a server is offline when its newest collection is older than <see cref="ServerHealthThresholds.OfflineThreshold"/> as of the
-    /// read's anchor (<paramref name="windowEnd"/>: its <c>as_of</c>, or now), and an empty read is a true negative only when nothing was
-    /// missing. Lite reads "newest collection" as the newest SUCCESS run (<see cref="LocalDataService.GetLastSuccessfulCollectionAsync"/>),
-    /// since a server it cannot reach still logs failed runs. That is a deliberate second rule beside the Overview band, which reads
-    /// every non-skip row (<c>GetServerSummaryAsync</c>): a server logging only ERROR rows shows Fresh there while its reads say nothing is
-    /// arriving, and Darling's <c>list_servers</c> splits the same way. Any other status, a server that is not offline, a window that ends at or before
-    /// the newest success (an <c>as_of</c> inside collected history stays <c>empty</c>), a server with no success on record that was added
-    /// inside the retention horizon (never collected: the tools' own "ever recorded" answers speak for it) and a failed read all return <paramref name="answer"/> unchanged.
-    /// A server with no success on record that was added BEFORE <see cref="RetentionService.OldestRetainedInstant"/> (as of the anchor) is offline
-    /// too, as Darling reads it through the registration: it had time to collect and never once did. Its registration is
-    /// <see cref="LocalDataService.RegisteredAtUtcLookup"/>; none wired keeps the never-collected reading. The sentence names the server
-    /// (<see cref="LocalDataService.ServerDisplayNameLookup"/>), as Darling's does. The original answer's wording and hints are dropped with its
-    /// word, and the window wrappers add none (<see cref="AnswerStatus.IsOffline"/>).
+    /// <c>unavailable</c> answer that says so first. Darling's twin is <c>DarlingServerOfflineNote.EmptyAsync</c> with the same rule: a
+    /// server is offline when its newest collection is older than <see cref="ServerHealthThresholds.OfflineThreshold"/> as of
+    /// <paramref name="windowEnd"/> (the read's <c>as_of</c>, or now).
+    /// Lite reads "newest collection" as the newest success run (<see cref="LocalDataService.GetLastSuccessfulCollectionAsync"/>),
+    /// since an unreachable server still logs failed runs. That differs from the Overview band, which reads every non-skip row
+    /// (<c>GetServerSummaryAsync</c>), so a server logging only ERROR rows shows Fresh there. Darling's <c>list_servers</c> splits the same way.
+    /// Unchanged: any other status, an online server, a window ending at or before the newest success, a server with no success on
+    /// record that was added inside the retention horizon, and a failed read. A server with no success on record that was added before
+    /// <see cref="RetentionService.OldestRetainedInstant"/> is offline too, read through <see cref="LocalDataService.RegisteredAtUtcLookup"/>
+    /// (none wired keeps the never-collected reading). The sentence names the server (<see cref="LocalDataService.ServerDisplayNameLookup"/>).
+    /// The original wording and hints are dropped, and the window wrappers add none (<see cref="AnswerStatus.IsOffline"/>).
     /// </summary>
     internal static async Task<string> OfflineInsteadOfEmptyAsync(
         LocalDataService dataService, int serverId, DateTime windowEnd, string answer, DateTime? windowStart = null, string? snapshotCollector = null) =>
@@ -2150,8 +2078,7 @@ public sealed class McpQueryTools
 
     /// <summary>
     /// <see cref="OfflineInsteadOfEmptyAsync(LocalDataService, int, DateTime, string)"/> over a status the caller has already read, so a
-    /// window wrapper parses a data page once for its status instead of once per question it asks of it. Returns the answer and its status
-    /// (read again only when the answer changed, which only an <c>empty</c> one does).
+    /// window wrapper parses a data page once. Returns the answer and its status (read again only when an <c>empty</c> answer changed).
     /// </summary>
     private static async Task<(string Answer, AnswerStatus Status)> OfflineInsteadOfEmptyAsync(
         LocalDataService dataService, int serverId, DateTime windowEnd, string answer, AnswerStatus status, DateTime? windowStart = null,
@@ -2199,10 +2126,9 @@ public sealed class McpQueryTools
     }
 
     /// <summary>
-    /// #7724: <paramref name="answer"/>, when it is an <c>unavailable</c> envelope for a server that is offline as of <paramref name="windowEnd"/>,
-    /// with the offline sentence (<see cref="OfflineLeadOrNullAsync"/>, the one <see cref="OfflineAnswerOrNullAsync"/> opens with) in front of its
-    /// <c>message</c>, as Darling's <c>DarlingServerOfflineNote.WithLeadAsync</c> does. Any other answer, and any answer for a server that is not offline,
-    /// comes back unchanged.
+    /// #7724: <paramref name="answer"/>, when it is an <c>unavailable</c> envelope for a server offline as of <paramref name="windowEnd"/>,
+    /// with the offline sentence (<see cref="OfflineLeadOrNullAsync"/>) in front of its <c>message</c>, as Darling's
+    /// <c>DarlingServerOfflineNote.WithLeadAsync</c> does. Any other answer comes back unchanged.
     /// </summary>
     internal static async Task<string> WithOfflineLeadAsync(LocalDataService dataService, int serverId, DateTime windowEnd, string answer)
     {
@@ -2314,9 +2240,8 @@ public sealed class McpQueryTools
     }
 
     /// <summary>
-    /// #7167: the message of a quiet-window <c>empty</c> answer, built from the same probe that writes the window notice under it: a window the
-    /// store does not reach back to says nothing was read (<see cref="McpHelpers.QuietUnlessCut"/>) instead of claiming it was genuinely quiet.
-    /// A failed or absent probe keeps the covered claim.
+    /// #7167: the message of a quiet-window <c>empty</c> answer, built from the probe that writes the window notice: a window the store
+    /// does not reach back to says nothing was read (<see cref="McpHelpers.QuietUnlessCut"/>). A failed or absent probe keeps the covered claim.
     /// </summary>
     internal static async Task<string> QuietWindowMessageAsync(
         LocalDataService dataService, QueryWindowRelation relation, int serverId, DateTime requestedStart, DateTime windowEnd, string table,
@@ -2355,12 +2280,11 @@ public sealed class McpQueryTools
     }
 
     /// <summary>
-    /// #7005: the one call for a windowed read whose floor is not one collector table's (<c>get_alert_history</c> over the whole store,
-    /// the analysis findings, <c>get_resource_use_by_tag</c> over several tables): an empty or unavailable answer gets the #5015 notice
-    /// over <paramref name="floorProbe"/> (null: the store holds nothing in the window), or, when the window ENDS before the oldest
-    /// row the store kept (<paramref name="oldestKeptProbe"/>, within the slack), the aged-out answer: <c>window_truncated</c> true and
-    /// <c>effective_start</c> that oldest row. A data answer gets the three keys from the same probe.
-    /// Any other status is left as it was. When the store holds no row at all, an empty answer says the #5015 no-collection answer.
+    /// #7005: the one call for a windowed read whose floor is not one collector table's (<c>get_alert_history</c>, the analysis
+    /// findings, <c>get_resource_use_by_tag</c>). An empty or unavailable answer gets the #5015 notice over <paramref name="floorProbe"/>,
+    /// or, when the window ends before the oldest row the store kept (<paramref name="oldestKeptProbe"/>, within the slack), the
+    /// aged-out answer: <c>window_truncated</c> true and <c>effective_start</c> that row. A data answer gets the three keys from the same
+    /// probe. Any other status is left as it was.
     /// </summary>
     internal static async Task<string> WithProbedWindowNoticeAsync(
         string answer, Func<Task<DateTime?>> floorProbe, Func<Task<DateTime?>> oldestKeptProbe, DateTime requestedStart, DateTime windowEnd, string table)
@@ -2378,42 +2302,33 @@ public sealed class McpQueryTools
     }
 
     /// <summary>
-    /// The three window-floor keys <see cref="WindowNotice"/> answers, as the values a tool writes into its payload.
-    /// <see cref="EffectiveStart"/> is null only for an empty answer over a window the store holds nothing in
-    /// (#5015): there is no start to name.
+    /// The three window-floor keys <see cref="WindowNotice"/> answers. <see cref="EffectiveStart"/> is null only for an empty answer over a
+    /// window the store holds nothing in (#5015).
     /// </summary>
     internal readonly record struct McpWindowNotice(string? EffectiveStart, bool WindowTruncated, string? TruncationNote)
     {
         /// <summary>
-        /// #4966: the same three keys, with the same values and wording, for an <c>empty</c> status, which carries them under
-        /// <c>hints</c> (the shape <c>get_query_store_top</c>'s module miss uses): an empty answer over a window the store does
-        /// not reach back to is not a true negative, and without them it read as one. A status that says the collector never ran
-        /// (<c>not_collected</c>) does not carry them.
+        /// #4966: the same three keys for an <c>empty</c> status, under <c>hints</c> (the shape <c>get_query_store_top</c>'s module miss
+        /// uses). An empty answer over a window the store does not reach back to is not a true negative. <c>not_collected</c> does not carry them.
         /// </summary>
         internal object AsHints() => new { effective_start = EffectiveStart, window_truncated = WindowTruncated, truncation_note = TruncationNote };
     }
 
     /// <summary>
-    /// #7416 item 21: whether a late first point can be put down to retention. Lite has one store, whose archive keeps
-    /// <see cref="RetentionService.ArchiveRetentionMonths"/> months, so the answer is yes only for a truncated window whose requested
-    /// start is older than that; a query first run later, or a server added mid-window, gives the same late head with nothing aged out.
-    /// Twin of Darling's <c>DurationTrendRouting.DescribeCoverage</c> three-argument form and its <c>tier_keeps_days</c>.
+    /// #7416 item 21: whether a late first point can be put down to retention. Lite's archive keeps
+    /// <see cref="RetentionService.ArchiveRetentionMonths"/> months, so the answer is yes only for a truncated window whose start is
+    /// older than that. Twin of Darling's <c>DurationTrendRouting.DescribeCoverage</c> and its <c>tier_keeps_days</c>.
     /// </summary>
     internal static (bool StartOlderThanStore, int StoreKeepsDays) DescribeStoreReach(bool windowTruncated, DateTime startUtc, DateTime nowUtc) =>
         (windowTruncated && startUtc < nowUtc.AddMonths(-RetentionService.ArchiveRetentionMonths), RetentionService.ArchiveRetentionMonths * 30);
 
     /// <summary>
-    /// The disclosure block every Performance-Trends payload carries (#3541 A2), written in the same key order
-    /// on both SKUs and on both branches. Lite has ONE tier — DuckDB keeps raw rows (hot rows, then archive files, up to
-    /// <see cref="RetentionService.ArchiveRetentionMonths"/>), nothing rolls them up — so <c>source</c> is always <c>raw</c> and
-    /// <c>aggregate_note</c> is always null here; what varies is <c>effective_start</c>, the first point the
-    /// store actually held for the window, and <c>window_truncated</c>, true when that head sits more than
-    /// <see cref="TruncationSlack"/> after what was asked for — the WINDOW floor, spelled apart from the page
-    /// dialect's <c>truncated</c> since #3653 item 17 (this file's paged tools mean "limit bit" by that word;
-    /// this block means "the store did not hold the head", and no limit changes it). Darling's twin publishes the same keys with
-    /// Darling's truth (<c>raw</c>, <c>hourly</c> or <c>rollup+raw</c>), so a client reads one shape across
-    /// SKUs even though the depth behind it differs. Emitted as an ordered dictionary rather than an
-    /// anonymous type so the data envelope and the empty envelope are built by the same code.
+    /// The disclosure block every Performance-Trends payload carries (#3541 A2), in the same key order on both SKUs. Lite has one tier
+    /// (raw rows up to <see cref="RetentionService.ArchiveRetentionMonths"/>), so <c>source</c> is always <c>raw</c> and
+    /// <c>aggregate_note</c> null. <c>window_truncated</c> is true when the head sits more than <see cref="TruncationSlack"/> after the
+    /// start asked for. It is spelled apart from the page dialect's <c>truncated</c> (#3653 item 17), and no limit changes it.
+    /// Darling publishes the same keys with its own tiers (<c>raw</c>, <c>hourly</c> or <c>rollup+raw</c>). An ordered dictionary lets
+    /// the data and empty envelopes share the code.
     /// </summary>
     private static void WriteDisclosure(
         Dictionary<string, object?> envelope, DateTime? firstPointUtc, DateTime startUtc, DateTime windowEndUtc, TrendGrain grain)
@@ -2442,20 +2357,16 @@ public sealed class McpQueryTools
     }
 
     /// <summary>
-    /// The one payload shape the three Performance-Trends siblings share, so a caller can chart them on one
-    /// axis without learning three field names. Darling serializes the same fields.
-    /// <para><c>execution_count</c> is the point's summed executions (#8073), the numerator
-    /// <c>executions_per_second</c> was built from, so the two agree and a caller summing the count over a
-    /// window gets the executions that ran, as <c>aggregate_note</c> says. The rate is the one to chart, and
-    /// it is a double: a server running under one execution a second is quiet, not idle, and only the double
-    /// can say so.</para>
-    /// <para><c>value</c> and <c>elapsed_ms_per_second</c> are the same quantity (#3541): a bare
-    /// <c>value</c> named no unit, and a reasoning agent charted it as whatever it guessed. The named field is
-    /// the one to read; <c>value</c> stays for the consumer already reading it.</para>
+    /// The one payload shape the three Performance-Trends siblings share, so a caller can chart them on one axis. Darling serializes
+    /// the same fields.
+    /// <para><c>execution_count</c> is the point's summed executions (#8073), the numerator of <c>executions_per_second</c>. The rate
+    /// is a double so a server under one execution a second reads as quiet, not idle.</para>
+    /// <para><c>value</c> and <c>elapsed_ms_per_second</c> are the same quantity (#3541). A bare <c>value</c> named no unit, so the named
+    /// field is the one to read.</para>
     /// </summary>
     /// <summary>#8575: a Query Store interval still open is rated over the time it has covered, and left unrated (null rates, counted in
-    /// <c>unrated_points</c>) when that is under this many seconds, since a rate over a few seconds is noise. The same 60 is written into
-    /// the SQL. Darling's twin is <c>DarlingMcpTrendTools.PartialIntervalMinSeconds</c>.</summary>
+    /// <c>unrated_points</c>) under this many seconds. The same 60 is in the SQL. Darling's twin is
+    /// <c>DarlingMcpTrendTools.PartialIntervalMinSeconds</c>.</summary>
     internal const int PartialIntervalMinSeconds = 60;
 
     /// <summary>#8575: a Query Store point whose interval was still open when last captured, with the two keys that say so after its own:
@@ -2536,9 +2447,8 @@ public sealed class McpQueryTools
     }
 
     /// <summary>
-    /// <see cref="McpHelpers.Status"/> with the disclosure block beside <c>status</c> and <c>message</c>, so
-    /// an empty Performance-Trends answer carries the same six keys the data envelope does (#3541 A2) — a
-    /// caller reads <c>source</c> without first checking whether it got data.
+    /// <see cref="McpHelpers.Status"/> with the disclosure block beside <c>status</c> and <c>message</c>, so an empty Performance-Trends
+    /// answer carries the same keys as the data envelope (#3541 A2).
     /// </summary>
     private static string EmptyStatus(string status, string message, DateTime startUtc, DateTime windowEndUtc, TrendGrain grain, string? database)
     {
@@ -2555,22 +2465,17 @@ public sealed class McpQueryTools
     }
 
     /// <summary>
-    /// The server's name with the database an answer covered (#5244), Darling's <c>DarlingMcpTrendTools.ScopedServer</c>
-    /// for one database: with a filter the read looked at that database only, so "nothing recorded for the server" would
-    /// be a verdict about a database it never read. No filter leaves the name as it was. The never-sampled answer stays
-    /// on the bare name, because its probe is server-wide and its verdict is too.
+    /// The server's name with the database an answer covered (#5244), Darling's <c>DarlingMcpTrendTools.ScopedServer</c>. With a filter
+    /// only that database was read, so a server-wide verdict would be wrong. The never-sampled answer keeps the bare name because its
+    /// probe is server-wide.
     /// </summary>
     private static string ScopedServer(string serverName, string? database) =>
         serverName + McpBlockingTools.ForChosenDatabase(database);
 
     /// <summary>
-    /// The two-branch empty answer the two new Performance-Trends siblings share (#2484), word for word with
-    /// Darling's <c>DarlingMcpTrendTools.QuietWindowMessage</c> / <c>NeverSampledMessage</c> and phrased like
-    /// the get_query_duration_trend answer that already ships -- a user moving between the SKUs, or between
-    /// the three trends, must not be told a different story about the same state. Lite has no third state:
-    /// nothing here drops a window's head behind a tier boundary, so "quiet, widen hours_back" is always
-    /// true of a sampled server with nothing in the window (Darling's routed twins add the dropped-or-
-    /// unmaterialized state, which only a tiered store can be in).
+    /// The two-branch empty answer the Performance-Trends siblings share (#2484), word for word with Darling's
+    /// <c>DarlingMcpTrendTools.QuietWindowMessage</c> and <c>NeverSampledMessage</c> and phrased like get_query_duration_trend. Lite has no
+    /// tier boundary, so "quiet, widen hours_back" is always true of a sampled server with nothing in the window.
     /// </summary>
     private static async Task<string> EmptyTrendAsync(
         Task<bool> probe, string serverName, string? database, int hours_back, DateTime startUtc, DateTime windowEndUtc, TrendGrain grain,
@@ -2617,21 +2522,17 @@ public sealed class McpQueryTools
 
     /// <summary>
     /// #7608: folds the history rows to one point per <c>collection_time</c>, the rule Darling's raw tier applies in SQL.
-    /// Deltas are summed over every row. <c>MinDop</c>, <c>MaxDop</c>, <c>QueryPlanHash</c> and <c>PlanCount</c> come only
-    /// from the rows that ran in the interval (<c>DeltaExecutions &gt; 0</c>), so a stale plan's lifetime DOP does not
-    /// ride along. When none ran, the hash and count come from all the rows and the DOP pair is null: the DOP describes
-    /// an execution and there was none. <c>QueryPlanHash</c> is the hash when every such row carries the
-    /// same one and empty (null in the payload) otherwise. <c>PlanCount</c> is the number of distinct non-empty hashes.
-    /// The points come back oldest first. <see cref="BucketPoints"/> applies the same rule at bucket grain.
+    /// Deltas are summed over every row. <c>MinDop</c>, <c>MaxDop</c>, <c>QueryPlanHash</c> and <c>PlanCount</c> come only from rows that
+    /// ran in the interval (<c>DeltaExecutions &gt; 0</c>), so a stale plan's lifetime DOP does not ride along. When none ran, the hash
+    /// and count come from all rows and the DOP pair is null. <c>QueryPlanHash</c> is empty (null in the payload) when the rows differ.
+    /// <c>PlanCount</c> counts distinct non-empty hashes. Points come back oldest first. <see cref="BucketPoints"/> applies the same rule per bucket.
     /// </summary>
     internal static List<QueryStatsHistoryRow> OnePointPerCollection(List<QueryStatsHistoryRow> rows) =>
         Fold(rows, r => r.CollectionTime).Select(p => p.Figures).ToList();
 
     /// <summary>
-    /// #7907: folds the history rows to one point per <paramref name="bucketMinutes"/>-wide bucket from the window's
-    /// start, by the <see cref="OnePointPerCollection"/> rule over every row the bucket holds: deltas summed across
-    /// its collections and handles, the DOP pair and plan facts from the rows that ran in it. Each point carries its
-    /// first collection and how many collections it holds.
+    /// #7907: folds the history rows to one point per <paramref name="bucketMinutes"/>-wide bucket from the window's start by the
+    /// <see cref="OnePointPerCollection"/> rule. Each point carries its first collection and how many collections it holds.
     /// </summary>
     internal static List<QueryTrendBucket> BucketPoints(List<QueryStatsHistoryRow> rows, int bucketMinutes, DateTime windowStart) =>
         Fold(rows, r => TrendBuckets.BucketStart(r.CollectionTime, bucketMinutes, windowStart));

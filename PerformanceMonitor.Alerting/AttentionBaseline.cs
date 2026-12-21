@@ -26,18 +26,17 @@ public sealed record AttentionMinute(DateTime Minute, long Attentions);
 /// <param name="CapturedTo">The last bucket's minute.</param>
 public sealed record AttentionBaseline(double P999ThreeMinuteAverage, int MinutesObserved, DateTime CapturedFrom, DateTime CapturedTo);
 
-/// <summary>The relative bars the Client Timeouts alert grades with (#5736): the server's baseline (null while it has under a
-/// day of capture) and the two multiples. The floors are the settings' own Warning and Critical bars.</summary>
-/// <param name="Baseline">The server's p99.9 3-minute average, or null when it has no baseline yet.</param>
+/// <summary>The relative bars the Client Timeouts alert grades with (#5736). The floors are the settings' own Warning and Critical bars.</summary>
+/// <param name="Baseline">The server's p99.9 3-minute average, or null while it has under a day of capture.</param>
 /// <param name="WarningMultiple">Warning is at least this many times the baseline.</param>
 /// <param name="CriticalMultiple">Critical is at least this many times the baseline.</param>
 public sealed record AttentionRelativeBars(double? Baseline, int WarningMultiple, int CriticalMultiple);
 
 /// <summary>
-/// The baseline rule of the relative Client Timeouts bars (#5736), written once for both stores. The stores hand over the per-minute
-/// buckets (<see cref="AttentionMinute"/>, the definition of <c>tools/attention-rate-measure.sql</c>); this class turns them into the
-/// p99.9 of the 3-minute rolling average, exactly as that query's <c>p999_3min_avg</c>: a window is three CONSECUTIVE run minutes (a
-/// hole breaks it), its value the mean of the three buckets, and the percentile is continuous (linear interpolation).
+/// The baseline rule of the relative Client Timeouts bars (#5736), shared by both stores: the p99.9 of the 3-minute
+/// rolling average of the per-minute buckets (<see cref="AttentionMinute"/>), as <c>p999_3min_avg</c> in
+/// <c>tools/attention-rate-measure.sql</c>. A window is three CONSECUTIVE run minutes (a hole breaks it), and the
+/// percentile is continuous (linear interpolation).
 /// </summary>
 public static class AttentionBaselineMath
 {

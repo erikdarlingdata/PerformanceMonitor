@@ -13,26 +13,15 @@ using System.Text.Json;
 namespace PerformanceMonitor.Analysis;
 
 /// <summary>
-/// Serializes a finding's drill-down for persistence (#2060) — the <c>remediation_action_json</c>
-/// pattern (recommendations rebuild D2) applied to the drill-down itself: the drill-down is built
-/// post-enrich on the WRITE path and was previously ephemeral, so <c>get_analysis_findings</c>
-/// could name "13 plans showed the pattern" while no surface could enumerate them; a triaging
-/// agent had to re-derive the list the engine had already computed (the #2054 fleet-chain triage
-/// did exactly that, through get_top_queries_by_cpu). Persisting a CAPPED copy closes that gap
-/// without letting a pathological drill-down bloat the findings table.
+/// Serializes a finding's drill-down for persistence (#2060), capped so one pathological drill-down cannot
+/// bloat the findings table.
 ///
-/// <para><b>Caps, applied at write time, never silently</b>: each section keeps its first
-/// <see cref="MaxRowsPerSection"/> rows (drill-down collectors emit worst-first, so the head is
-/// the signal), and the whole serialized payload is bounded by <see cref="MaxSerializedBytes"/> —
-/// a payload still over the byte cap after row-capping drops whole sections from the END and
-/// says so. Any truncation adds a <see cref="TruncationNoteKey"/> entry naming what was dropped,
-/// so a capped read never masquerades as the complete evidence (the no-silent-caps rule).</para>
+/// <para>Each section keeps its first <see cref="MaxRowsPerSection"/> rows (collectors emit worst-first). A payload
+/// still over <see cref="MaxSerializedBytes"/> drops whole sections from the end. Any truncation adds a
+/// <see cref="TruncationNoteKey"/> entry naming what the cap dropped, so a capped read never passes as complete.</para>
 ///
-/// <para><b>Round-trip shape</b>: values arrive as anonymous objects (or lists of them) behind
-/// <c>object</c> and come back as <see cref="JsonElement"/>s — the exact tolerance the alert
-/// path's <c>FindingMessageFormatter</c> already has for drill-down values, and System.Text.Json
-/// serializes <see cref="JsonElement"/> natively, so both consumers (MCP envelope, alert context)
-/// handle a read-back drill-down identically to a live one.</para>
+/// <para>Values go in as anonymous objects and come back as <see cref="JsonElement"/>s, which the MCP envelope and the
+/// alert path's <c>FindingMessageFormatter</c> both handle.</para>
 /// </summary>
 public static class DrillDownSerializer
 {
@@ -48,10 +37,8 @@ public static class DrillDownSerializer
     public const string TruncationNoteKey = "_truncation_note";
 
     /// <summary>
-    /// Serializes a drill-down with the caps applied. Null/empty in, null out (the column stays
-    /// NULL — an absent drill-down is honest, not an empty object). Never throws: an unserializable
-    /// section is dropped and named in the truncation note, matching the alert formatter's
-    /// skip-this-entry-keep-the-rest discipline.
+    /// Serializes a drill-down with the caps applied. Null or empty in, null out. Never throws: an unserializable
+    /// section is dropped and named in the truncation note.
     /// </summary>
     public static string? Serialize(Dictionary<string, object>? drillDown)
     {
@@ -141,10 +128,8 @@ public static class DrillDownSerializer
     }
 
     /// <summary>
-    /// Deserializes a persisted drill-down back into the finding's shape — values come back as
-    /// <see cref="JsonElement"/>s, which every existing drill-down consumer already tolerates.
-    /// Null/blank/malformed in, null out (a corrupt column reads as "no drill-down", the
-    /// conservative direction — matching the remediation-action round-trip's discipline).
+    /// Deserializes a persisted drill-down, with values as <see cref="JsonElement"/>s.
+    /// Null, blank or malformed in, null out.
     /// </summary>
     public static Dictionary<string, object>? Deserialize(string? json)
     {

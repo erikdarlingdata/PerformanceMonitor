@@ -21,10 +21,9 @@ namespace PerformanceMonitorLite.Services;
 public partial class LocalDataService
 {
     /// <summary>
-    /// The newest pvs_stats snapshot's ADR databases for the PVS-pressure alert (#1984) — the alert-read
-    /// twin of <see cref="GetPvsStatsLatestAsync"/>, narrowed the way the alert needs it: ADR-ON rows only
-    /// (a database that cannot have a PVS cannot breach), worst (highest PVS share) first, mapped to the
-    /// shared engine's <see cref="PvsPressureInfo"/>. Threshold evaluation stays engine-side.
+    /// The newest pvs_stats snapshot's ADR databases for the PVS-pressure alert (#1984), the alert-read twin of
+    /// <see cref="GetPvsStatsLatestAsync"/>: ADR-ON rows only (a database without ADR cannot have a PVS), highest PVS share first, mapped
+    /// to <see cref="PvsPressureInfo"/>. Threshold evaluation stays engine-side.
     /// </summary>
     public async Task<List<PvsPressureInfo>> GetPvsPressureAsync(int serverId)
     {
@@ -84,13 +83,11 @@ ORDER BY
     }
 
     /// <summary>
-    /// #1984 stage 2: the PVS trend behind the FinOps chart — every stored point over the window for
-    /// the TOP-5 databases by PVS size at the newest collection. Percent-of-database is computed per
-    /// POINT from the same row's data-file denominator, the exact ratio the grid shows, so the two
-    /// surfaces cannot disagree. Mirrored by the Darling viewer's <c>GetPvsTrendAsync</c> — same
-    /// columns, same top-N pin, same ordering — so the twins cannot drift.
-    /// <para>#5312: <paramref name="databaseNames"/> is the saved per-server database filter (null or empty = every database,
-    /// the statement as it always read). The top five are ranked among the chosen databases.</para>
+    /// #1984 stage 2: the PVS trend behind the FinOps chart, every stored point over the window for the TOP-5 databases by PVS size at the
+    /// newest collection. Percent-of-database is computed per POINT from the same row's data-file denominator, the ratio the grid shows.
+    /// Mirrored by the Darling viewer's <c>GetPvsTrendAsync</c> (same columns, top-N pin and ordering).
+    /// <para>#5312: <paramref name="databaseNames"/> is the saved per-server database filter (null or empty = every database). The top five
+    /// are ranked among the chosen databases.</para>
     /// </summary>
     public async Task<List<PvsTrendPoint>> GetPvsTrendAsync(int serverId, DateTime sinceUtc, IReadOnlyList<string>? databaseNames = null)
     {
@@ -155,12 +152,11 @@ ORDER BY lower(p.database_name), p.database_name, p.collection_time";
     }
 
     /// <summary>
-    /// #7706: the latest PVS rows plus the one-sentence note for a database this server holds only as an availability group secondary
-    /// copy and that has no row here (<see cref="PvsSecondaryNote"/>, the same sentence Darling's tool and grid use). The note is built
-    /// for an empty row set too: a database filter that picks only secondary copies returns no rows, which is the case it explains. It
-    /// is judged at the time of the snapshot it explains (the rows' collection time, or the server's newest snapshot when the filter
-    /// matched none of it, or now when there is none), so an old snapshot is not judged against today's replica roles. It fails open:
-    /// stale or missing snapshots, a standalone server and Azure SQL Database give no note.
+    /// #7706: the latest PVS rows plus the note for a database this server holds only as an availability group secondary copy and that has
+    /// no row here (<see cref="PvsSecondaryNote"/>, the sentence Darling's tool and grid use). The note is built for an empty row set too: a
+    /// database filter that picks only secondary copies returns no rows, which is the case it explains. It is judged at the time of the
+    /// snapshot it explains (the rows' collection time, else the server's newest snapshot, else now), so an old snapshot is not judged
+    /// against today's replica roles. It fails open: stale or missing snapshots, a standalone server and Azure SQL Database give no note.
     /// </summary>
     public async Task<(List<PvsStatsRow> Rows, string? SecondaryNote)> GetPvsStatsLatestWithNoteAsync(
         int serverId, ServerManager serverManager, IReadOnlyList<string>? databaseNames = null)
@@ -171,12 +167,11 @@ ORDER BY lower(p.database_name), p.database_name, p.collection_time";
 
     /// <summary>
     /// #7822: <see cref="GetPvsStatsLatestWithNoteAsync"/> with the unfiltered newest snapshot it had to read handed back, so the MCP tool's
-    /// "the snapshot holds other databases" probe does not read it a second time. A server whose SQL Server version has no persistent version
-    /// store (before 2019, judged from <paramref name="serverManager"/>) gets no note: no database has a row there and the primary has none
-    /// either, so the replica scope is not read.
+    /// "the snapshot holds other databases" probe does not read it twice. A server whose SQL Server version has no persistent version store
+    /// (before 2019, judged from <paramref name="serverManager"/>) gets no note: no database has a row there, so the replica scope is not read.
     /// </summary>
-    /// <returns><c>UnfilteredRows</c> is the server's newest snapshot with every database, and is read only when a filter matched nothing in
-    /// it (null otherwise).</returns>
+    /// <returns><c>UnfilteredRows</c> is the server's newest snapshot with every database, read only when a filter matched nothing in it
+    /// (null otherwise).</returns>
     public async Task<PvsLatestRead> ReadPvsStatsLatestAsync(
         int serverId, ServerManager serverManager, IReadOnlyList<string>? databaseNames = null)
     {
@@ -202,12 +197,11 @@ ORDER BY lower(p.database_name), p.database_name, p.collection_time";
     }
 
     /// <summary>
-    /// Latest ADR persistent version store snapshot, one row per database (#1951). Reads the hot table, and the archive view
-    /// only for a server with no hot row (#7216), so a window that has aged into parquet still resolves, and pins to the newest collection_time the
-    /// way the sibling database-size read does — this grid answers "what is my version store doing right
-    /// now", not "how did it get here".
-    /// <para>#5312: <paramref name="databaseNames"/> is the saved per-server database filter (null or empty = every database,
-    /// the statement as it always read). It narrows the OUTER rows only: the newest snapshot is still the server's newest.</para>
+    /// Latest ADR persistent version store snapshot, one row per database (#1951). Reads the hot table, and the archive view only for a
+    /// server with no hot row (#7216). Pins to the newest collection_time like the sibling database-size read: this grid answers "what is my
+    /// version store doing right now".
+    /// <para>#5312: <paramref name="databaseNames"/> is the saved per-server database filter (null or empty = every database). It narrows
+    /// the OUTER rows only, so the newest snapshot is still the server's.</para>
     /// </summary>
     public async Task<List<PvsStatsRow>> GetPvsStatsLatestAsync(int serverId, IReadOnlyList<string>? databaseNames = null)
     {
@@ -280,10 +274,9 @@ ORDER BY persistent_version_store_size_mb DESC NULLS LAST, lower(database_name),
 }
 
 /// <summary>
-/// One database's ADR persistent version store state (#1951). Every size is MEGABYTES converted from the
-/// DMV's kilobytes, and every PVS size is OFF-ROW only — MS documents
-/// <c>persistent_version_store_size_kb</c> as excluding versions stored in-row, so a database can read a
-/// small PVS and still carry version overhead. The grid header says so.
+/// One database's ADR persistent version store state (#1951). Every size is MEGABYTES converted from the DMV's kilobytes, and every PVS size
+/// is OFF-ROW only: Microsoft documents <c>persistent_version_store_size_kb</c> as excluding in-row versions, so a database can read a small
+/// PVS and still carry version overhead. The grid header says so.
 /// </summary>
 public class PvsStatsRow
 {
@@ -312,10 +305,9 @@ public class PvsStatsRow
     };
 
     /// <summary>
-    /// PVS as a share of the database's online data files — the ratio MS's troubleshooting guide reads
-    /// first ("PVS is considered large if it's significantly larger than the baseline or if it's close to
-    /// 50% of the database size"). Guarded rather than divided blindly: MS's own published query divides
-    /// by this denominator unguarded and would fail on a database with no online data files.
+    /// PVS as a share of the database's online data files, the ratio Microsoft's troubleshooting guide reads first ("PVS is considered large
+    /// if it's significantly larger than the baseline or if it's close to 50% of the database size"). Guarded because Microsoft's own query
+    /// divides by this denominator unguarded and fails on a database with no online data files.
     /// </summary>
     public decimal? PvsPercentOfDatabase =>
         PvsSizeMb.HasValue && DatabaseDataSizeMb > 0
@@ -323,21 +315,15 @@ public class PvsStatsRow
             : null;
 
     /// <summary>
-    /// How far the oldest ABORTED transaction lags the oldest ACTIVE one, in the DMV's own internal
-    /// sequence numbers. This is the input to MS's documented read — "if the oldest_aborted_transaction_id
-    /// is much lower than oldest_active_transaction_id, and the current_abort_transaction_count value is
-    /// large, there's likely an old aborted transaction preventing PVS cleanup" — presented as the gap
-    /// itself rather than as a yes/no verdict.
+    /// How far the oldest ABORTED transaction lags the oldest ACTIVE one, in the DMV's internal sequence numbers: the input to Microsoft's
+    /// documented read ("if the oldest_aborted_transaction_id is much lower than oldest_active_transaction_id, and the
+    /// current_abort_transaction_count value is large, there's likely an old aborted transaction preventing PVS cleanup"), shown as the gap.
     ///
-    /// <para>Deliberately NOT a boolean. "Much lower" and "large" have no documented thresholds, these are
-    /// dense internal sequence numbers whose scale is instance- and workload-specific, and a flag reading
-    /// "Likely" off an id one lower than the active one would fire constantly on benign state. Inventing a
-    /// cutoff would be exactly the folklore this collector went out of its way to avoid when it dropped
-    /// Microsoft's two non-resolving joins. The operator sees the gap, the aborted count, and the
-    /// skipped-page counters, and makes the call MS asks them to make.</para>
+    /// <para>Deliberately not a boolean: "much lower" and "large" have no documented thresholds and the numbers' scale is instance- and
+    /// workload-specific, so a flag would fire constantly on benign state. The operator sees the gap, the aborted count and the skipped-page counters.</para>
     ///
-    /// <para>Null unless BOTH ids are non-zero: zero is the DMV's "none tracked" sentinel, not a low value,
-    /// so subtracting through it would manufacture a huge fake gap on an idle database.</para>
+    /// <para>Null unless BOTH ids are non-zero: zero is the DMV's "none tracked" sentinel, so subtracting through it would manufacture a huge
+    /// fake gap on an idle database.</para>
     /// </summary>
     public long? AbortedTransactionLag =>
         OldestAbortedTransactionId > 0 && OldestActiveTransactionId > 0
@@ -345,9 +331,8 @@ public class PvsStatsRow
             : null;
 
     /// <summary>
-    /// Cleanup state, from the pair of cleaner timestamps. MS: "If start time has value but the end time
-    /// doesn't, it means PVS cleanup is ongoing on this database." Both cleaners are folded into one
-    /// column because an operator asks "is cleanup running or stuck", not "which of the two cleaners".
+    /// Cleanup state from the pair of cleaner timestamps. Microsoft: "If start time has value but the end time doesn't, it means PVS cleanup
+    /// is ongoing on this database." Both cleaners fold into one column because an operator asks "is cleanup running or stuck", not which cleaner.
     /// </summary>
     public string CleanupState
     {

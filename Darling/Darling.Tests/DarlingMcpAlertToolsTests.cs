@@ -672,6 +672,120 @@ public sealed class DarlingMcpAlertToolsSurfaceAndSqlTests
         Assert.Equal(columns - 1, ordinals.Max());
     }
 
+    private static JsonArray PostgresFamilies(Reader.AlertSettingsReadRow row) =>
+        (JsonArray)JsonSerializer.SerializeToNode(DarlingPgAlertFamilies.Build(row), McpHelpers.JsonOptions)!;
+
+    private static readonly string[] PostgresFamilyAlertNames =
+    [
+        PerformanceMonitor.Alerting.PostgresAlertEvaluator.WraparoundMetric,
+        PerformanceMonitor.Alerting.PostgresAlertEvaluator.XminHorizonMetric,
+        PerformanceMonitor.Alerting.PostgresAlertEvaluator.SlotRetentionMetric,
+        PerformanceMonitor.Alerting.PostgresAlertEvaluator.SequenceExhaustionMetric,
+        PerformanceMonitor.Alerting.PostgresAlertEvaluator.WalArchivingMetric,
+        PerformanceMonitor.Alerting.PostgresAlertEvaluator.CronJobFailedMetric,
+        PerformanceMonitor.Alerting.PostgresAlertEvaluator.ConnectionSaturationMetric,
+        PerformanceMonitor.Alerting.PostgresAlertEvaluator.IdleInTransactionMetric,
+        PerformanceMonitor.Alerting.PostgresAlertEvaluator.ReplicationLagMetric,
+        PerformanceMonitor.Alerting.PostgresAlertEvaluator.StorageLowMetric,
+        PerformanceMonitor.Alerting.PostgresAlertEvaluator.PoisonWaitMetric,
+        PerformanceMonitor.Alerting.AlertEngine.InstanceRestartedMetric,
+        PerformanceMonitor.Alerting.AlertEngine.CpuPersistenceMetric,
+        PerformanceMonitor.Alerting.AlertEngine.PgCapacityCeilingMetric,
+        PerformanceMonitor.Notifications.OpenEngineAlerts.DeadlocksDetectedMetric,
+        PerformanceMonitor.Notifications.OpenEngineAlerts.BlockingDetectedMetric,
+        "Long-Running Query",
+    ];
+
+    /// <summary>
+    /// #12412: <c>get_alert_settings</c> lists every PostgreSQL alert family the service raises, each with its settings key, whether it is on and its bars, so a
+    /// fixed alert reads as fixed rather than absent. The names are the evaluator's own constants, and no family stands for a PostgreSQL certificate alert, which the product does not have.
+    /// </summary>
+    [Fact]
+    public void GetAlertSettings_ListsEveryPostgresAlertFamily_WithItsSettingsKeyAndThreshold()
+    {
+        var families = PostgresFamilies(SampleSettingsRow()).Select(n => (JsonObject)n!).ToList();
+
+        Assert.Equal(
+            PostgresFamilyAlertNames.OrderBy(n => n, StringComparer.Ordinal).ToArray(),
+            families.Select(f => (string)f["alert"]!).OrderBy(n => n, StringComparer.Ordinal).ToArray());
+        Assert.DoesNotContain(families, f => ((string)f["alert"]!).Contains("certificate", StringComparison.OrdinalIgnoreCase)
+            || ((string)f["alert"]!).Contains("TLS", StringComparison.OrdinalIgnoreCase));
+
+        foreach (var family in families)
+        {
+            Assert.False(string.IsNullOrEmpty((string?)family["settings_key"]));
+            Assert.NotNull(family["threshold"]);
+        }
+
+        var connection = families.Single(f => (string)f["alert"]! == PerformanceMonitor.Alerting.PostgresAlertEvaluator.ConnectionSaturationMetric);
+        Assert.Equal("alerts_enabled", (string)connection["settings_key"]!);
+        Assert.True((bool)connection["enabled"]!);
+        Assert.Equal(PerformanceMonitor.Alerting.PostgresAlertEvaluator.ConnectionWarningPercent,
+            (double)connection["threshold"]!["warning_percent_of_usable_connections"]!);
+
+        var archiving = families.Single(f => (string)f["alert"]! == PerformanceMonitor.Alerting.PostgresAlertEvaluator.WalArchivingMetric);
+        Assert.Equal(PerformanceMonitor.Alerting.PostgresAlertEvaluator.ArchiveBacklogReadyFiles, (int)archiving["threshold"]!["backlog_ready_files"]!);
+
+        var blocking = families.Single(f => (string)f["alert"]! == PerformanceMonitor.Notifications.OpenEngineAlerts.BlockingDetectedMetric);
+        Assert.Equal(SampleSettingsRow().PgBlockingCountThreshold, (int)blocking["threshold"]!["pg_count_threshold"]!);
+    }
+
+    /// <summary>#12412: a family turned off reads off. The Low Disk switch turns the PostgreSQL storage family off alone, and the master switch turns every family off.</summary>
+    [Fact]
+    public void GetAlertSettings_PostgresFamilyTurnedOff_ReadsOff()
+    {
+        static Dictionary<string, bool> Enabled(Reader.AlertSettingsReadRow row) =>
+            PostgresFamilies(row)
+                .ToDictionary(n => (string)n!["alert"]!, n => (bool)n!["enabled"]!, StringComparer.Ordinal);
+
+        var on = Enabled(SampleSettingsRow() with { Enabled = true, LowDiskEnabled = true, DeadlockEnabled = true, FailedJobEnabled = true });
+        Assert.True(on[PerformanceMonitor.Alerting.PostgresAlertEvaluator.StorageLowMetric]);
+        Assert.True(on[PerformanceMonitor.Notifications.OpenEngineAlerts.DeadlocksDetectedMetric]);
+
+        var lowDiskOff = Enabled(SampleSettingsRow() with { Enabled = true, LowDiskEnabled = false, DeadlockEnabled = true });
+        Assert.False(lowDiskOff[PerformanceMonitor.Alerting.PostgresAlertEvaluator.StorageLowMetric]);
+        Assert.True(lowDiskOff[PerformanceMonitor.Alerting.PostgresAlertEvaluator.ReplicationLagMetric]);
+        Assert.True(lowDiskOff[PerformanceMonitor.Notifications.OpenEngineAlerts.DeadlocksDetectedMetric]);
+
+        /* #12412: pg_cron Job Failed shares the failed-job switch with the SQL Server Agent alert: the worker skips its read when FailedJobEnabled is off. */
+        Assert.True(on[PerformanceMonitor.Alerting.PostgresAlertEvaluator.CronJobFailedMetric]);
+        var failedJobOff = Enabled(SampleSettingsRow() with { Enabled = true, FailedJobEnabled = false });
+        Assert.False(failedJobOff[PerformanceMonitor.Alerting.PostgresAlertEvaluator.CronJobFailedMetric]);
+        Assert.True(failedJobOff[PerformanceMonitor.Alerting.PostgresAlertEvaluator.ReplicationLagMetric]);
+
+        var masterOff = Enabled(SampleSettingsRow() with { Enabled = false });
+        Assert.All(masterOff, kv => Assert.False(kv.Value, kv.Key));
+    }
+
+    /// <summary>#12412: every threshold key a family names is one the per-target <c>thresholds</c> list carries, so the two lists cannot name different keys.</summary>
+    [Fact]
+    public void GetAlertSettings_PostgresFamilyThresholdKeys_AreInThePerTargetList()
+    {
+        var wires = PerformanceMonitor.Alerting.DarlingThresholdKeys.Entries.Select(e => e.Wire).ToHashSet(StringComparer.Ordinal);
+        var named = PostgresFamilies(SampleSettingsRow())
+            .SelectMany(n => (JsonArray)n!["tunable_threshold_keys"]!)
+            .Select(k => (string)k!)
+            .ToList();
+
+        Assert.NotEmpty(named);
+        Assert.All(named, key => Assert.Contains(key, wires));
+    }
+
+    /// <summary>#12412: the global <c>get_alert_settings</c> reply, with its <c>postgresql_alerts</c> list, goes back through <c>update_alert_settings</c> without an
+    /// <c>Unknown field</c> error: the list is read-only text, so the writer accepts it and writes no column for it.</summary>
+    [Fact]
+    public void GlobalGetAlertSettingsReply_WithThePostgresFamilies_RoundTripsThroughTheWriter()
+    {
+        var reply = SerializedSettingsPayload(SampleSettingsRow());
+        reply["postgresql_alerts"] = JsonSerializer.SerializeToNode(DarlingPgAlertFamilies.Build(SampleSettingsRow()), McpHelpers.JsonOptions);
+
+        var (targets, error) = ParseAsPartialUpdate(reply);
+
+        Assert.Null(error);
+        Assert.NotEmpty(targets);
+        Assert.DoesNotContain(targets, t => t.Column.Contains("postgres", StringComparison.OrdinalIgnoreCase));
+    }
+
     /// <summary>
     /// The round-trip invariant, DERIVED rather than hand-pinned: the set of columns the reader SELECTs must
     /// equal the set of columns <c>update_alert_settings</c> writes when it is handed <c>get_alert_settings</c>'

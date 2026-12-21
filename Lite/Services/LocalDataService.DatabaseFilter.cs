@@ -14,16 +14,11 @@ namespace PerformanceMonitorLite.Services;
 public partial class LocalDataService
 {
     /// <summary>
-    /// Builds the positional DuckDB predicate for the global database filter (issue #1319):
-    /// <c>" AND {column} IN ($k, $k+1, ...)"</c>, mirroring the multi-value <c>IN</c> push-down the
-    /// wait-type trends already use. Returns <c>""</c> (no clause, <paramref name="values"/> empty) when
-    /// the selection is null or empty so callers short-circuit to today's unfiltered behavior — the
-    /// caller MUST then add no database parameters. When non-empty, one object per database is appended
-    /// to <paramref name="values"/> in <c>$k</c> order; the caller adds them as DuckDBParameters
-    /// IMMEDIATELY AFTER its fixed parameters (so positional index <paramref name="firstParamIndex"/>
-    /// lines up). The returned clause may be spliced into more than one WHERE (e.g. a comparison query's
-    /// current + baseline CTEs) because a positional parameter can be referenced repeatedly — in that case
-    /// still add <paramref name="values"/> only once.
+    /// Builds the positional DuckDB predicate for the global database filter (#1319): <c>" AND {column} IN ($k, $k+1, ...)"</c>.
+    /// Returns <c>""</c> with <paramref name="values"/> empty when the selection is null or empty, and the caller then adds no database
+    /// parameters. Otherwise one object per database is appended to <paramref name="values"/> in <c>$k</c> order, and the caller adds them as
+    /// DuckDBParameters IMMEDIATELY AFTER its fixed parameters so <paramref name="firstParamIndex"/> lines up. The clause may be spliced into
+    /// more than one WHERE (a positional parameter can be referenced repeatedly), but add <paramref name="values"/> only once.
     /// </summary>
     /// <param name="databases">Selected databases, or null/empty for "All" (no filter).</param>
     /// <param name="column">The unqualified/qualified database-name column to filter (e.g. "database_name").</param>
@@ -57,10 +52,9 @@ public partial class LocalDataService
     }
 
     /// <summary>
-    /// #5633 review: the exclusion twin of <see cref="BuildDbInClause"/>: <c>AND (column IS NULL OR column NOT IN ($k, ...))</c> for the
-    /// databases a read must leave out (the ones the server dropped), or <c>""</c> when there are none (the caller then adds no
-    /// parameters). NULL-safe: a row with no database name is not a dropped database, so it stays. The values are bound
-    /// from <paramref name="firstParamIndex"/> exactly as for <see cref="BuildDbInClause"/>.
+    /// #5633: the exclusion twin of <see cref="BuildDbInClause"/>: <c>AND (column IS NULL OR column NOT IN ($k, ...))</c> for the databases a
+    /// read must leave out (the dropped ones), or <c>""</c> when there are none. NULL-safe: a row with no database name is not a dropped
+    /// database, so it stays. Values bind from <paramref name="firstParamIndex"/> as for <see cref="BuildDbInClause"/>.
     /// </summary>
     internal static string BuildDbExcludeClause(
         IReadOnlyList<string>? excluded,
@@ -91,12 +85,10 @@ public partial class LocalDataService
     }
 
     /// <summary>
-    /// The aggregate-side form of a <see cref="BuildDbInClause"/> clause (#5414 M1): the same predicate without its
-    /// leading <c>AND</c>, for a <c>FILTER (WHERE ...)</c> inside the per-collection aggregates of a trend read,
-    /// or <c>""</c> when there is no filter. A trend's database filter belongs there and not in the WHERE: the
-    /// collection's interval is the collection's whichever databases were asked about, so a collection where the
-    /// chosen database had no rows must stay in the bucket as zero work over its real seconds, not vanish from the
-    /// denominator and read the rate high.
+    /// The aggregate-side form of a <see cref="BuildDbInClause"/> clause (#5414 M1): the same predicate without its leading <c>AND</c>, for a
+    /// <c>FILTER (WHERE ...)</c> inside a trend read's per-collection aggregates, or <c>""</c> when there is no filter. It belongs there and not
+    /// in the WHERE: a collection where the chosen database had no rows must stay in the bucket as zero work over its real seconds, not vanish
+    /// from the denominator and read the rate high.
     /// </summary>
     internal static string DbInPredicate(string dbClause) =>
         dbClause.Length == 0 ? "" : dbClause[" AND ".Length..];

@@ -21,9 +21,8 @@ public sealed record QueryTagSightingRow(
 public partial class LocalDataService
 {
     /// <summary>
-    /// The sightings seen within the last <paramref name="windowHours"/> hours (one server, or every server when
-    /// <paramref name="serverId"/> is null), newest first, capped at <paramref name="maxRows"/>. Read-only; the sightings
-    /// write itself belongs to the map pass (#5990).
+    /// The sightings seen within the last <paramref name="windowHours"/> hours (one server, or every server when <paramref name="serverId"/>
+    /// is null), newest first, capped at <paramref name="maxRows"/>. Read-only: the map pass writes them (#5990).
     /// </summary>
     public async Task<List<QueryTagSightingRow>> GetQueryTagSightingsAsync(int? serverId, int windowHours, int maxRows)
     {

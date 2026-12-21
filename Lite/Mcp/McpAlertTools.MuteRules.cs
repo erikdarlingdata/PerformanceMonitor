@@ -11,11 +11,9 @@ using PerformanceMonitorLite.Services;
 namespace PerformanceMonitorLite.Mcp;
 
 /// <summary>
-/// #9639: the mute-rule writes, twins of Darling's create_mute_rule, update_mute_rule, delete_mute_rule and set_mute_rule_enabled.
-/// Each saves through <see cref="MuteRuleService"/>, the same code Manage Mute Rules runs on Save, so the running app's mute cache
-/// follows the change with no restart and the window and the tool cannot disagree. Lite stores a rule's server name, metric, five
-/// patterns, reason and expiry, so those are the fields the tools take. Darling's start time, repeat schedule, digest action, server
-/// id and external source have no column here and no argument.
+/// #9639: the mute-rule writes, twins of Darling's mute rule tools. Each saves through <see cref="MuteRuleService"/>, the same
+/// code Manage Mute Rules runs, so the running app's mute cache follows with no restart. Darling's start time, repeat schedule,
+/// digest action, server id and external source have no column here and no argument.
 /// </summary>
 public sealed partial class McpAlertTools
 {

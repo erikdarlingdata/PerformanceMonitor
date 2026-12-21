@@ -23,7 +23,7 @@ namespace Darling.Tests;
 /// <summary>
 /// #12148: an Aurora target's checkpointer view counts time, not write work, so its <c>get_pg_write_stats</c> reply says so in
 /// <c>checkpoint_note</c> and does not word the checkpoint figures as a write-pressure signal. A stock PostgreSQL target's reply is unchanged.
-/// The two targets are planted with the same rows, so the only difference between the replies is the registry's engine kind.
+/// The two targets are planted with the same checkpoint rows, and only the stock target carries WAL counters, so the replies differ by the registry's engine kind and by that WAL column set.
 /// </summary>
 [Collection("live-postgres")]
 public sealed class PgWriteStatsAuroraCheckpointNoteTests

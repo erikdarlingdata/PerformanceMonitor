@@ -19,10 +19,10 @@ using PerformanceMonitorLite.Services;
 namespace PerformanceMonitorLite.Mcp;
 
 /// <summary>
-/// Lite's <c>get_object_usage</c> (#8784): which tables, indexed views, procedures and functions in one database were used over a window, for a
-/// decommissioning decision. The same tool name and reply shape as Darling's (<see cref="ObjectUsageReport"/> builds both). Lite keeps every
-/// collector for its one retention horizon (<see cref="RetentionService.ArchiveRetentionMonths"/> months), so the window is capped there and the
-/// coverage says so; it keeps no object list, so a module that never ran is not listed, and it has no ReadOnlyIntent pairing.
+/// Lite's <c>get_object_usage</c> (#8784): which tables, indexed views, procedures and functions in one database were used over a
+/// window. Same name and reply shape as Darling's (<see cref="ObjectUsageReport"/> builds both). The window is capped at Lite's
+/// retention horizon (<see cref="RetentionService.ArchiveRetentionMonths"/> months). Lite keeps no object list, so a module that
+/// never ran is not listed, and it has no ReadOnlyIntent pairing.
 /// </summary>
 [McpServerToolType]
 public sealed class McpObjectUsageTools
@@ -101,8 +101,8 @@ public sealed class McpObjectUsageTools
                 phases.Add(tablesRead.AnsweredFrom == "chain" ? "tables from chain" : tablesRead.AnsweredFrom.StartsWith("chain", StringComparison.Ordinal) ? "tables from chain and fold" : "tables from fold", Stopwatch.GetTimestamp() - tablesStarted);
                 answeredFrom = tablesRead.AnsweredFrom;
                 var tables = tablesRead.Result;
-                var executions = await dataService.GetObjectExecutionsAsync(resolved.ServerId, database, windowStart, phases);
-                var references = await dataService.GetObjectReferencesAsync(resolved.ServerId, database, windowStart, executions, phases, scanCache);
+                /* #12402: the plan and both reads run on one connection in one transaction, so they see one snapshot of the stored sums. */
+                var (executions, references) = await dataService.ReadObjectUsageStatementsAsync(resolved.ServerId, database, windowStart, phases, scanCache);
 
                 if (tables.SnapshotCount == 0 && executions.Modules.Count == 0 && references.References.Count == 0)
                 {
@@ -154,10 +154,9 @@ public sealed class McpObjectUsageTools
     }
 
     /// <summary>
-    /// #9885: hands the call's path and phases to the slow-call row, and writes one Information line when the call took over
-    /// <see cref="ReadLockWaitTally.SlowReadThreshold"/>, the way <c>get_query_store_top</c> does. "other" is what no phase accounts for. A call
-    /// answered from the evidence cache names the path that read the evidence, the one its reply names, and the line and the row's phases say
-    /// the evidence came from the cache.
+    /// #9885: hands the call's path and phases to the slow-call row, and logs one Information line when the call took over
+    /// <see cref="ReadLockWaitTally.SlowReadThreshold"/>. "other" is what no phase accounts for. A call answered from the evidence
+    /// cache names the path that read the evidence.
     /// </summary>
     private static void ReportSlowRead(
         string serverName, int serverId, int daysBack, string? answeredFrom, bool fromCache, ReadPhaseSplit phases, ReadLockWaitTally lockWaits)

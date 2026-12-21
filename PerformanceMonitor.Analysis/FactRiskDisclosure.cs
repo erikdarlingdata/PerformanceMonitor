@@ -14,40 +14,24 @@ using System.Text.Json;
 namespace PerformanceMonitor.Analysis;
 
 /// <summary>
-/// Builds the two-sided <see cref="RiskDisclosure"/> for a DESTRUCTIVE remediation
-/// action (B3 Phase 3). Returns null for non-destructive fact keys — the consent
-/// gate is never requested for them.
-///
-/// <para>
-/// The "risks of NOT changing" side is quantified from monitoring data the analysis
-/// ALREADY holds: the per-database <c>config_issues</c> drill-down is enriched at
-/// analysis time (in both collectors) with <c>rcsi_blocking_events</c>,
-/// <c>rcsi_deadlocks</c>, and <c>rcsi_reader_writer_pct</c>. This reads those typed
-/// fields — it issues NO SQL of its own and performs NO live probe of the target
-/// (the same single-parse pattern as <see cref="FactRemediation"/>).
-/// </para>
-///
-/// <para>
-/// All prose is FIXED/reviewed; the only substituted tokens are the validated
-/// database identifier and the numeric figures. The honest-both-directions property:
-/// when the reader/writer share is low (writer/writer contention), the inaction side
-/// says RCSI will NOT resolve it rather than overstate the benefit; when little or no
-/// blocking was captured, it shows the weak-case baseline.
-/// </para>
+/// Builds the two-sided <see cref="RiskDisclosure"/> for a destructive remediation action (B3 Phase 3), or null
+/// for non-destructive fact keys. The "risks of not changing" side comes from the typed <c>rcsi_blocking_events</c>,
+/// <c>rcsi_deadlocks</c> and <c>rcsi_reader_writer_pct</c> fields the analysis already enriched into the
+/// <c>config_issues</c> drill-down. It issues no SQL and probes no live server. All prose is fixed, and only the
+/// validated database identifier and numeric figures are substituted. A low reader/writer share says RCSI will not
+/// resolve writer/writer contention, and little captured blocking shows the weak-case baseline.
 /// </summary>
 public static class FactRiskDisclosure
 {
     /// <summary>
-    /// The reader/writer-share threshold below which the "RCSI won't resolve this"
-    /// (writer/writer-dominant) inaction line is shown instead of the "RCSI eliminates
-    /// this" line. A share at or above this is treated as a meaningful reader/writer case.
+    /// The reader/writer share (percent) below which the inaction side says RCSI will not resolve the
+    /// writer/writer-dominant contention.
     /// </summary>
     public const int ReaderWriterMeaningfulPct = 50;
 
     /// <summary>
-    /// Returns the two-sided risk disclosure for a destructive action, or null for a
-    /// non-destructive fact key (the gate is never requested there). The finding may
-    /// be null — the inaction side then degrades to the weak-case baseline line.
+    /// Returns the two-sided risk disclosure for a destructive action, or null for a non-destructive fact key.
+    /// A null finding degrades the inaction side to the weak-case baseline.
     /// </summary>
     public static RiskDisclosure? GetForAction(RemediationAction action, AnalysisFinding? finding)
     {
@@ -88,9 +72,7 @@ public static class FactRiskDisclosure
     }
 
     /// <summary>
-    /// The inaction-side risk lines, filled from the finding's monitoring figures.
-    /// Always returns at least one item (the honest-both-directions framing). When no
-    /// reader/writer share was captured, shows the weak-case baseline.
+    /// The inaction-side risk lines from the finding's monitoring figures. Always returns at least one item.
     /// </summary>
     private static List<RiskItem> BuildInactionRisks(string db, InactionFigures f)
     {
@@ -139,13 +121,9 @@ public static class FactRiskDisclosure
     }
 
     /// <summary>
-    /// Resolves the three inaction figures, REAL-figures-first: the figures captured on
-    /// the persisted <see cref="RemediationAction"/> at BuildRcsiAction time take
-    /// precedence (this is what survives to apply time — the UI apply call site has no
-    /// finding). Only when the action carries none do we fall back to the finding's
-    /// <c>config_issues</c> drill-down (the analysis-time path: email/webhook/MCP build
-    /// the disclosure while the finding is still in hand). Degrades to the weak-case
-    /// baseline (null/zero) when neither source has the data.
+    /// Resolves the inaction figures. Figures carried on the persisted <see cref="RemediationAction"/> win, since
+    /// the UI apply call site has no finding. Otherwise the finding's <c>config_issues</c> drill-down is used
+    /// (the email, webhook and MCP path). With neither, the weak-case baseline applies.
     /// </summary>
     private static InactionFigures ReadInactionFigures(RemediationAction action, AnalysisFinding? finding, string database)
     {

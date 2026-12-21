@@ -19,24 +19,15 @@ namespace PerformanceMonitorLite.Services;
 public partial class LocalDataService
 {
     /// <summary>
-    /// The Long Queries grid's row cap (#4989): <see cref="GetRecentLongQueryCompletionsAsync"/> returns the newest this many
-    /// completions of the window, by <c>event_time</c>. It is the one value behind the read's <c>LIMIT</c> and behind the
-    /// grid's "Showing since" notice, which names the oldest completion the grid shows once a read comes back at the cap
-    /// (<c>ServerTab.RefreshCappedGridBannerAsync</c>), so the two cannot drift apart.
+    /// The Long Queries grid's row cap (#4989): the one value behind the read's <c>LIMIT</c> and the grid's "Showing since" notice
+    /// (<c>ServerTab.RefreshCappedGridBannerAsync</c>).
     /// </summary>
     public const int LongQueryGridCap = 200;
 
     /// <summary>
-    /// Recent long-running query completions (#1496) from <c>v_long_query_completions</c> (the archive
-    /// union view), for the Long Queries grid. Reads the most recent completions in the window; the grid
-    /// applies a view-only DESCENDING-by-duration sort, so the SQL keeps the chronological ORDER BY
-    /// (mirrors the blocked-process reader).
-    ///
-    /// <para>The GRID's read, and no longer the MCP tool's (#3541 A3). <c>get_long_query_completions</c>
-    /// used to take these 200 NEWEST rows and re-rank them by duration in C#, which is a different population
-    /// from the window's slowest: on a busy trace the slowest run of the window could sit outside the newest
-    /// 200 and be omitted entirely, while Darling's twin — ranked by duration in SQL — kept it. Same tool
-    /// name, different truth per SKU. The tool now reads <see cref="GetSlowestLongQueryCompletionsAsync"/>.</para>
+    /// Recent long-running query completions (#1496) from <c>v_long_query_completions</c>, for the Long Queries grid. The grid sorts
+    /// by duration in the view, so the SQL keeps the chronological ORDER BY. The MCP tool reads
+    /// <see cref="GetSlowestLongQueryCompletionsAsync"/> instead (#3541 A3), since the newest 200 rows are not the window's slowest.
     /// </summary>
     public async Task<List<LongQueryCompletionRow>> GetRecentLongQueryCompletionsAsync(int serverId, int hoursBack = 24, DateTime? fromDate = null, DateTime? toDate = null, IReadOnlyList<string>? databaseNames = null, DateTime? asOfUtc = null, QueryTagReadScope? tags = null, bool includeMonitor = false)
     {
@@ -67,19 +58,13 @@ LIMIT {LongQueryGridCap}";
     }
 
     /// <summary>
-    /// The <paramref name="limit"/> SLOWEST completions in the window — the MCP tool's read (#3541 A3),
-    /// ranked in SQL by <c>duration_microseconds DESC NULLS LAST</c> so attentions (whose duration is NULL)
-    /// follow the ranked completions, exactly as Darling's <c>DarlingLongQueryReader</c> orders it. Every row in
-    /// the window is a candidate, so a page cut here still holds the window's slowest; the grid read above
-    /// cannot promise that. Callers detecting truncation pass <c>limit + 1</c> and read the extra row as the
-    /// signal. Windowed on the UTC helper (offset 0) because the caller is the MCP tool, whose window is UTC.
-    /// <para>#7900: the window is on the event's own <c>event_time</c>, when it happened, as the blocked-process and deadlock event
-    /// reads and Darling's twin window theirs, with no collection-time bound: the copies a later batch stored again share the event
-    /// time, so the first copy is found without a look-back. The grid read above stays on <c>collection_time</c>, the data-start
-    /// probe's own column.</para>
-    /// <para>#5244: the optional <paramref name="databaseNames"/> narrows the raw rows in the WHERE, before the duration ranking
-    /// and the <c>LIMIT</c>, so the page is the slowest N of the chosen databases and a cap never counts another database's
-    /// rows (Darling's <c>DarlingLongQueryReader</c> predicate sits in the same place). Null or empty reads every database.</para>
+    /// The <paramref name="limit"/> slowest completions in the window, for the MCP tool (#3541 A3), ranked in SQL by
+    /// <c>duration_microseconds DESC NULLS LAST</c> so attentions (NULL duration) follow, as Darling's <c>DarlingLongQueryReader</c>
+    /// orders it. Callers detecting truncation pass <c>limit + 1</c>. Windowed on the UTC helper because the MCP window is UTC.
+    /// <para>#7900: the window is on the event's own <c>event_time</c> with no collection-time bound, because later copies of an
+    /// event share its time. The grid read stays on <c>collection_time</c>, the data-start probe's column.</para>
+    /// <para>#5244: <paramref name="databaseNames"/> narrows the rows in the WHERE, before the ranking and <c>LIMIT</c>, so a cap
+    /// never counts another database's rows. Null or empty reads every database.</para>
     /// </summary>
     public async Task<List<LongQueryCompletionRow>> GetSlowestLongQueryCompletionsAsync(int serverId, int hoursBack, DateTime? asOfUtc, int limit, IReadOnlyList<string>? databaseNames = null, QueryTagReadScope? tags = null, bool includeMonitor = false)
     {
@@ -112,9 +97,9 @@ LIMIT $4";
     }
 
     /// <summary>
-    /// #7416 item 11: the predicate that leaves the monitor's own statements out of a long-query read unless the caller asks for them.
-    /// The stored <c>client_app_name</c> is the connection's program name, so the test is the shared prefix match
-    /// (<see cref="PerformanceMonitor.Common.MonitorApplicationNames.SqlProgramNameLikePattern"/>): a user's application that merely
+    /// #7416 item 11: leaves the monitor's own statements out of a long-query read unless asked. <c>client_app_name</c> is the
+    /// program name, so the test is the shared prefix match
+    /// (<see cref="PerformanceMonitor.Common.MonitorApplicationNames.SqlProgramNameLikePattern"/>): a user application that merely
     /// contains the words is kept, and a row with no program name is never the monitor's.
     /// </summary>
     internal static string MonitorStatementClause(bool includeMonitor) => includeMonitor
@@ -183,9 +168,8 @@ SELECT
 }
 
 /// <summary>
-/// One long-query completion grid row (#1496): the completed rpc/batch (with runtime, CPU, I/O,
-/// row count, result) or an <c>attention</c> (a cancelled/timed-out query — duration NULL because the
-/// attention event's own duration is cancellation-handling time, not query runtime).
+/// One long-query completion grid row (#1496): a completed rpc/batch or an <c>attention</c> (a cancelled or timed-out query,
+/// duration NULL because the attention event's duration is cancellation-handling time).
 /// </summary>
 public class LongQueryCompletionRow
 {

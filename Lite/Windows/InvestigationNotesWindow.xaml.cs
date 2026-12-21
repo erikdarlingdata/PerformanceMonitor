@@ -20,11 +20,9 @@ using PerformanceMonitorLite.Helpers;
 namespace PerformanceMonitorLite.Windows;
 
 /// <summary>
-/// The agent-note approve screen (#5903): the pending notes of Level 1 investigations over <see cref="IInvestigationNoteStore"/>,
-/// with Approve and Reject. A decision is stamped <c>person:&lt;Windows user&gt;</c> (Lite has no login) and the time. Lite stays
-/// advise-only for agents: this window is the only way a note is decided. Every write first asks
-/// <see cref="PendingRestoreNotice.Refuse"/>, because a pending archive restore of <c>investigation_notes</c> would otherwise
-/// be overwritten by the restore.
+/// The agent-note approve screen (#5903): pending Level 1 notes over <see cref="IInvestigationNoteStore"/>, with Approve and
+/// Reject. A decision is stamped <c>person:&lt;Windows user&gt;</c> and the time. Every write first asks
+/// <see cref="PendingRestoreNotice.Refuse"/>, so a pending archive restore of <c>investigation_notes</c> is not overwritten.
 /// </summary>
 public partial class InvestigationNotesWindow : Window
 {
@@ -46,10 +44,8 @@ public partial class InvestigationNotesWindow : Window
     internal static string Decider() => "person:" + (string.IsNullOrWhiteSpace(Environment.UserName) ? "viewer" : Environment.UserName);
 
     /// <summary>
-    /// The read takes the store read lock with no token, which waits without limit while an archival, compaction or archive
-    /// reset holds the write lock (#7217). Off the dispatcher, a long wait leaves the window drawn instead of frozen, and the
-    /// rows are bound here on the dispatcher once the lock frees. Internal so a test can drive it from a thread that has no
-    /// dispatcher.
+    /// The read waits on the store read lock without limit while archival, compaction or an archive reset holds the write lock
+    /// (#7217), so it runs off the dispatcher. Internal so a test can call it from a thread with no dispatcher.
     /// </summary>
     internal static Task<PendingNotesPage> ReadPageOffDispatcherAsync(IInvestigationNoteStore store) =>
         Task.Run(() => PendingNotesPage.ReadAsync(store));
@@ -113,9 +109,8 @@ public partial class InvestigationNotesWindow : Window
 }
 
 /// <summary>
-/// One page of the pending list (#5903): the first <see cref="Limit"/> notes and, when more were waiting, the sentence that
-/// says so. The store is asked for <see cref="Limit"/> + 1, so a queue of exactly <see cref="Limit"/> is not called cut. The
-/// wording is the web Admin page's (<c>pendingNotesTruncatedNotice</c>): deciding the oldest notes shows the rest.
+/// One page of the pending list (#5903): the first <see cref="Limit"/> notes and, when more wait, the sentence that says so.
+/// The store is asked for <see cref="Limit"/> + 1 so a queue of exactly <see cref="Limit"/> is not called cut.
 /// </summary>
 internal sealed class PendingNotesPage
 {

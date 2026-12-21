@@ -25,11 +25,10 @@ public partial class ServerTab
     private void PageScroll_PreviewMouseWheel(object sender, System.Windows.Input.MouseWheelEventArgs e) => PageScroll.ForwardWheel(sender, e);
 
     /// <summary>
-    /// #8307: the page's least height follows the grid: the chart's floor over the rows the grid takes
-    /// (<see cref="PageScroll.ChartOverGridMinHeight"/>), so the page scrolls only when the two do not fit. The handler writes layout from
-    /// a layout event, so it acts only on a change in the grid's height (a width change alone, such as the page's scroll bar
-    /// appearing, changes nothing it reads) and only when the value it would set differs from the one the page has, so the page's
-    /// minimum cannot feed back into the grid's size without end.
+    /// #8307: the page's least height follows the grid: the chart's floor over the grid's rows (<see cref="PageScroll.ChartOverGridMinHeight"/>).
+    /// The handler writes layout from a layout event, so it acts only when the grid's height changed (a width change such as a
+    /// scroll bar appearing changes nothing it reads) and the value differs from the page's, or the minimum would feed back into
+    /// the grid's size without end.
     /// </summary>
     private void CpuSchedulerGrid_SizeChanged(object sender, SizeChangedEventArgs e)
     {
@@ -47,16 +46,11 @@ public partial class ServerTab
 }
 
 /// <summary>
-/// The CPU Scheduler tab — the Lite port of the Darling viewer's CPU Scheduler surface (itself the
-/// Dashboard-parity port of the cpu_scheduler_stats reporting). A point-in-time snapshot collector, so
-/// the trend chart plots the runnable / blocked / queued task counts directly over the settable window
-/// (no delta math) and the latest snapshot renders as a metric/value grid whose warning rows highlight
-/// (the collector's own CASE-computed pressure flags). Loads on tab activation via the
-/// RefreshVisibleTabAsync switch (mirroring tempdb / Latches &amp; Spinlocks), so no SelectionChanged
-/// handler is needed. The chart rides the shared ChartStyle / ChartHoverHelper + the same SeriesColors +
-/// Y-floor-at-0 helpers as Lite's other multi-series trends. The metric/value projection + pressure
-/// classification are the shared <see cref="CpuSchedulerMetrics"/> (Common); this file keeps only the
-/// per-app data read and the chart render.
+/// The CPU Scheduler tab, the Lite port of the Darling viewer's. A point-in-time snapshot collector, so the trend chart plots
+/// the runnable, blocked and queued task counts directly (no delta math) and the latest snapshot renders as a metric/value grid
+/// whose warning rows come from the collector's own pressure flags. Loads on tab activation via RefreshVisibleTabAsync, so no
+/// SelectionChanged handler is needed. The projection and pressure classification are the shared
+/// <see cref="CpuSchedulerMetrics"/> (Common).
 /// </summary>
 public partial class ServerTab : UserControl
 {
@@ -76,9 +70,8 @@ public partial class ServerTab : UserControl
     }
 
     /// <summary>
-    /// Loads the CPU Scheduler tab over the toolbar's settable window: the pressure trend and the
-    /// latest-snapshot metric read fire concurrently, then the chart and metric grid render. Mirrors the
-    /// tempdb tab's full-refresh branch.
+    /// Loads the CPU Scheduler tab over the toolbar's window: the pressure trend and the latest-snapshot read fire concurrently,
+    /// then the chart and grid render.
     /// </summary>
     private async System.Threading.Tasks.Task RefreshCpuSchedulerAsync(int hoursBack, DateTime? fromDate, DateTime? toDate)
     {

@@ -22,22 +22,14 @@ namespace PerformanceMonitorLite.Services;
 
 /// <summary>
 /// The engine edition that Lite applies the Azure SQL Database master scope (<see cref="AzureMasterScope"/>, #4894)
-/// by. The alert sweep and the provider behind analysis, the overview card, the daily summary and the MCP reads all
-/// ask this one class, so they cannot disagree about a server.
+/// by. The alert sweep, analysis, the overview card, the daily summary and the MCP reads all ask this one class.
 ///
-/// <para><b>Which edition.</b> A live connection status that reports an edition wins, and this class remembers it.
-/// Without one, the edition this class last knew for the server: one that a live status reported earlier in this
-/// run, else the stored one that <see cref="Seed"/> loaded at startup (the newest <c>v_server_properties</c> row,
-/// the #2511 store-not-status rule). With neither, the edition is unknown and the server stays unscoped, as a
-/// server that was never collected always was.</para>
+/// <para>A live connection status that reports an edition wins and is remembered. Without one, the last known edition
+/// is used: a live one from this run, else the stored one loaded by <see cref="Seed"/> (#2511). With neither, the
+/// server stays unscoped. The first alert sweep after a start runs before the first connection check, and a failed
+/// check writes a blank status, so the live edition alone left a master target unscoped in those sweeps.</para>
 ///
-/// <para><b>Why the live edition alone was not enough.</b> The first alert sweep after a start runs before the
-/// first connection check has read the edition, and a failed check or an edit writes a blank status. On the live
-/// edition alone, a master target was unscoped in those sweeps, so its Blocking and Deadlocks alerts counted the
-/// events of the databases that alert on their own targets.</para>
-///
-/// <para>Keyed by the storage server id (<see cref="StorageId"/>), the id the stored rows and the analysis provider
-/// use. The alert sweep holds the configured server and maps it through the same function.</para>
+/// <para>Keyed by the storage server id (<see cref="StorageId"/>).</para>
 /// </summary>
 internal sealed class KnownEngineEditions
 {
@@ -67,13 +59,12 @@ internal sealed class KnownEngineEditions
     }
 
     /// <summary>
-    /// Seeds the editions that <paramref name="readStoredEditions"/> returns, and waits at most <paramref name="limit"/>
-    /// for the read. True when the read answered within the limit, so its editions are seeded before the caller goes on.
+    /// Seeds the editions that <paramref name="readStoredEditions"/> returns, waiting at most <paramref name="limit"/>.
+    /// True when the read answered within the limit.
     ///
-    /// <para>Never throws, because a scope seed must not stop the start. A read that fails, or that has not finished at
-    /// the limit, is logged as a warning, and each server then has only its live edition, as before. A read that
-    /// finishes after the limit still seeds, because <see cref="Seed"/> never replaces an edition that a live status
-    /// reported meanwhile. A read that fails after the limit is logged too, so its exception is always observed.</para>
+    /// <para>Never throws, because a scope seed must not stop the start. A read that fails or runs past the limit is
+    /// logged as a warning. A late read still seeds, because <see cref="Seed"/> never replaces an edition a live status
+    /// reported. A late failure is logged too, so its exception is observed.</para>
     /// </summary>
     public async Task<bool> SeedFromStoreAsync(Func<Task<IReadOnlyDictionary<int, int>>> readStoredEditions, TimeSpan limit)
     {
@@ -148,17 +139,15 @@ internal sealed class KnownEngineEditions
 
     /// <summary>
     /// The databases whose blocking and deadlock events the configured server skips
-    /// (<see cref="AzureMasterScope.SeparatelyMonitoredDatabases"/>), with the edition from <see cref="Resolve"/>.
-    /// Self is identified by its configuration id. Each target carries its enabled flag and read-only intent.
+    /// (<see cref="AzureMasterScope.SeparatelyMonitoredDatabases"/>). Self is identified by its configuration id.
     /// </summary>
     public IReadOnlyList<string> SeparatelyMonitoredDatabases(
         ServerConnection self, int liveEdition, IEnumerable<ServerConnection> servers) =>
         SeparatelyMonitoredDatabases(IsAzureSqlDatabase(self, liveEdition), self, servers);
 
     /// <summary>
-    /// <see cref="AzureMasterScope.SeparatelyMonitoredDatabases"/> for a configured server whose edition the caller
-    /// already knows. The long-query trace's session lifecycle calls this from its Azure SQL Database branch, so
-    /// the trace and the alerts skip the same databases.
+    /// <see cref="AzureMasterScope.SeparatelyMonitoredDatabases"/> for a server whose edition the caller already knows.
+    /// The long-query trace calls this so the trace and the alerts skip the same databases.
     /// </summary>
     public static IReadOnlyList<string> SeparatelyMonitoredDatabases(
         bool isAzureSqlDatabase, ServerConnection self, IEnumerable<ServerConnection> servers) =>
@@ -168,11 +157,9 @@ internal sealed class KnownEngineEditions
             AlertTargets(servers));
 
     /// <summary>
-    /// The databases monitored as their own servers on an Azure SQL Database logical server, as that server's
-    /// registration sees them: the same list for every registration of the server, including one that names a
-    /// database. The long-query trace uses it to tell which databases a logical server's registration keeps its
-    /// session in (<see cref="LongQueryTraceDatabases.KeptElsewhere"/>). No configuration id is empty, so the empty
-    /// self id leaves none of the registrations out.
+    /// The databases monitored as their own servers on an Azure SQL Database logical server: the same list for every
+    /// registration of it. The long-query trace uses it to tell which databases a registration keeps its session in
+    /// (<see cref="LongQueryTraceDatabases.KeptElsewhere"/>). The empty self id leaves none out.
     /// </summary>
     public static IReadOnlyList<string> SeparatelyMonitoredDatabasesOnServer(string host, IEnumerable<ServerConnection> servers) =>
         AzureMasterScope.SeparatelyMonitoredDatabases(
@@ -183,9 +170,8 @@ internal sealed class KnownEngineEditions
 
     /// <summary>
     /// The analysis provider's answer for a storage server id: <see cref="SeparatelyMonitoredDatabases"/> for the
-    /// configured server with that id, with its live edition from <paramref name="liveEditionOf"/> (called with the
-    /// configuration id). Null when no configured server has the id or the list is empty, so analysis, the card and
-    /// the daily summary stay exactly as they were.
+    /// configured server with that id, using <paramref name="liveEditionOf"/> (called with the configuration id).
+    /// Null when no server has the id or the list is empty.
     /// </summary>
     public IReadOnlyList<string>? SeparatelyMonitoredDatabasesOrNull(
         int serverId, IReadOnlyList<ServerConnection> servers, Func<string, int> liveEditionOf)

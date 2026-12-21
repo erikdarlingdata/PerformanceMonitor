@@ -15,16 +15,15 @@ using PerformanceMonitorLite.Models;
 namespace PerformanceMonitorLite.Helpers;
 
 /// <summary>
-/// The Lite side of the shared time range picker (#5562): how a picker value becomes the (hoursBack, fromUtc, toUtc)
-/// triple the ~60 tab consumers already take, how it is stored in settings.json, and where its notes get their data.
-/// Pure, so the tests drive it without a window.
+/// The Lite side of the shared time range picker (#5562): how a picker value becomes the (hoursBack, fromUtc, toUtc) triple the tab consumers take,
+/// how it is stored in settings.json, and where its notes get their data. Pure, so tests drive it without a window.
 /// </summary>
 internal static class LiteTimeRange
 {
     /// <summary>
-    /// A FinOps picker (#5562 R5): compact and rolling only, in whole <paramref name="unit"/>s (<see cref="RollingUnitRule.Hour"/> for
-    /// a list, <see cref="RollingUnitRule.Day"/> for the heatmap), through the shared control's <c>RollingUnit</c>: the read behind it
-    /// is "N units back from now" and could not honor a finished range. The Darling Viewer's FinOps tab sets the same two units.
+    /// A FinOps picker (#5562 R5): compact and rolling only, in whole <paramref name="unit"/>s (<see cref="RollingUnitRule.Hour"/> for a list,
+    /// <see cref="RollingUnitRule.Day"/> for the heatmap), through the shared control's <c>RollingUnit</c>, since the read behind it is
+    /// "N units back from now" and cannot honor a finished range.
     /// </summary>
     internal static void ConfigureFinOpsPicker(TimeRangePicker picker, TimeSpan unit)
     {
@@ -37,10 +36,9 @@ internal static class LiteTimeRange
     internal static TimeRangeSpec Default => TimeRangeSpec.Relative(TimeSpan.FromHours(4));
 
     /// <summary>
-    /// The window a refresh reads. A rolling range of a whole number of hours stays (hours, null, null) exactly as the
-    /// old presets were: charts fall back to now - hoursBack. Everything else (a sub-hour span, 'Today', a typed range,
-    /// 'since') carries its two instants, and <c>hoursBack</c> is the whole hours from the start to now rounded UP (at
-    /// least 1), so a reader that only takes hours back (a history window opened from a row) still covers the range.
+    /// The window a refresh reads. A rolling range of whole hours stays (hours, null, null) and charts fall back to now - hoursBack.
+    /// Anything else (a sub-hour span, 'Today', a typed range, 'since') carries its two instants, and <c>hoursBack</c> is the whole hours
+    /// from the start to now rounded UP (at least 1), so a reader that only takes hours back still covers the range.
     /// </summary>
     internal static (int hoursBack, DateTime? fromUtc, DateTime? toUtc) WindowFor(ResolvedTimeRange range)
     {
@@ -60,10 +58,9 @@ internal static class LiteTimeRange
     }
 
     /// <summary>
-    /// Hours back for a reader that only takes hours (the Alert and Job History reads, the FinOps lists): the picker's
-    /// range through <see cref="WindowFor"/>. A calendar period or typed range is covered from its start to now, so a
-    /// read can return rows newer than a range that ended earlier. <paramref name="fallbackHours"/> when the held range
-    /// cannot be used at this moment ('Today' in the first minutes after midnight).
+    /// Hours back for a reader that only takes hours (the Alert and Job History reads, the FinOps lists): the picker's range through <see cref="WindowFor"/>.
+    /// A calendar period or typed range is covered from its start to now, so a read can return rows newer than a range that ended earlier.
+    /// <paramref name="fallbackHours"/> when the held range cannot be used ('Today' in the first minutes after midnight).
     /// </summary>
     internal static int HoursBackOf(TimeRangePicker picker, int fallbackHours)
     {
@@ -72,9 +69,9 @@ internal static class LiteTimeRange
     }
 
     /// <summary>
-    /// The window a history read takes: the picker's start and, for a range that has finished, its exclusive end (#5562).
-    /// A rolling or live range ('Past 24 hours', 'Today', 'since X') has no end bound (<c>null</c>), so rows collected after
-    /// <paramref name="nowUtc"/> are never cut. <paramref name="fallbackHours"/> when the held range cannot be used right now.
+    /// The window a history read takes: the picker's start and, for a finished range, its exclusive end (#5562).
+    /// A rolling or live range has no end bound (<c>null</c>), so rows collected after <paramref name="nowUtc"/> are never cut.
+    /// <paramref name="fallbackHours"/> when the held range cannot be used.
     /// </summary>
     internal static (DateTime startUtc, DateTime? endUtc) BoundsOf(TimeRangePicker picker, int fallbackHours, DateTime nowUtc)
     {
@@ -88,10 +85,9 @@ internal static class LiteTimeRange
     }
 
     /// <summary>The Job History tab's choices key for the picked window (<see cref="PerformanceMonitor.Common.JobHistoryChoicesKey"/>):
-    /// a relative preset (and the 24-hour fallback a picker with no range gets) slides its start with now, so it is keyed by its
-    /// length, taken from the spec because the span of the resolved instants differs by a few milliseconds between two resolves.
-    /// A calendar period (Today, Month to Date) or a "since X" window has a fixed start and is keyed by it, and by its end only when
-    /// that has passed.</summary>
+    /// a relative preset (and the 24-hour fallback) slides its start with now, so it is keyed by its length, taken from the spec because
+    /// the resolved instants' span differs by milliseconds between resolves. A calendar period or "since X" window has a fixed start
+    /// and is keyed by it, and by its end only once that has passed.</summary>
     internal static PerformanceMonitor.Common.JobHistoryChoicesKey ChoicesKeyOf(
         TimeRangePicker picker, DateTime startUtc, DateTime? endUtc, DateTime nowUtc, int? serverId) =>
         ChoicesKeyOf(picker.Resolve(), startUtc, endUtc, nowUtc, serverId);
@@ -117,10 +113,9 @@ internal static class LiteTimeRange
     }
 
     /// <summary>
-    /// The longest span Alert History offers (#5562 R8; the old "All" item is gone): 365 days. It covers everything Lite keeps:
-    /// the alert log is archived like every signal table and its archive files are deleted by whole month,
-    /// <see cref="RetentionService.ArchiveRetentionMonths"/> months back, so rows older than 3 months survive until their month's
-    /// file goes, and a 3-month span would hide them. The parser has no year unit, so "1y" cannot be typed; this choice is the way to it.
+    /// The longest span Alert History offers (#5562 R8): 365 days. It covers everything Lite keeps: archive files are deleted by whole month
+    /// (<see cref="RetentionService.ArchiveRetentionMonths"/>), so older rows survive until their month's file goes.
+    /// The parser has no year unit, so "1y" cannot be typed and this choice is the way to it.
     /// </summary>
     internal static TimeSpan AlertHistoryLongest { get; } = TimeSpan.FromDays(365);
 
@@ -137,9 +132,8 @@ internal static class LiteTimeRange
     internal static bool HasExplicitInstants(ResolvedTimeRange range) => range.Spec.WholeHours is not > 0;
 
     /// <summary>
-    /// The range settings.json holds: the new <c>default_time_range</c> text when it names a preset or a calendar period,
-    /// else the legacy <c>default_time_range_hours</c> mapped with <see cref="TimeRangePresets.FromLegacyHours"/>, else four
-    /// hours. A typed range (fixed or 'since') is never taken from a file: it is not persisted.
+    /// The range settings.json holds: the <c>default_time_range</c> text when it names a preset or calendar period, else the legacy
+    /// <c>default_time_range_hours</c> via <see cref="TimeRangePresets.FromLegacyHours"/>, else a default. A typed range is never persisted.
     /// </summary>
     internal static TimeRangeSpec FromSettings(string? rangeId, int legacyHours)
     {
@@ -170,17 +164,15 @@ internal static class LiteTimeRange
     }
 
     /// <summary>
-    /// Where the picker's 'Data starts' note takes its start from: the oldest instant the store holds data from for the server
-    /// (<see cref="LocalDataService.GetOldestRetainedAsync"/>) when that is known, else the oldest instant the archive keeps
-    /// (<see cref="RetentionService.OldestRetainedInstant"/>).
+    /// Where the picker's 'Data starts' note takes its start: the oldest instant the store holds for the server
+    /// (<see cref="LocalDataService.GetOldestRetainedAsync"/>) when known, else the oldest the archive keeps (<see cref="RetentionService.OldestRetainedInstant"/>).
     /// </summary>
     internal static DateTime DataStartFor(DateTime? oldestRetainedUtc, DateTime utcNow) =>
         oldestRetainedUtc ?? RetentionService.OldestRetainedInstant(utcNow);
 
     /// <summary>
-    /// The collector behind the data a server-tab page shows (#5562 R3): the page's MAIN collector, by the header of the top
-    /// tab and of the sub-tab on screen. <c>null</c> for a page with no single sampled source (Overview, Plan Viewer, the
-    /// on-load configuration pages, Daily Summary, Collection Health), where the picker shows no sample note.
+    /// The collector behind the data a server-tab page shows (#5562 R3): the page's MAIN collector, by the header of the top tab and the sub-tab on screen.
+    /// <c>null</c> for a page with no single sampled source (Overview, Plan Viewer, the on-load configuration pages, Daily Summary, Collection Health), so the picker shows no sample note.
     /// </summary>
     internal static string? MainCollectorFor(string? tab, string? subTab) => tab switch
     {
@@ -247,9 +239,8 @@ internal static class LiteTimeRange
     };
 
     /// <summary>
-    /// A collector's actual cadence for the sample note: its schedule on this server when it has one (a disabled collector
-    /// samples nothing, so no note), else the shipped default (<see cref="CollectorScheduleDefaults"/>). <c>null</c> for no
-    /// collector, an on-load one, or one that ships off and was never scheduled.
+    /// A collector's cadence for the sample note: its schedule on this server when it has one (a disabled collector samples nothing, so no note),
+    /// else the shipped default (<see cref="CollectorScheduleDefaults"/>). <c>null</c> for no collector, an on-load one, or one that ships off and was never scheduled.
     /// </summary>
     internal static TimeSpan? SampleIntervalForCollector(string? collector, CollectorSchedule? schedule)
     {

@@ -574,22 +574,14 @@ public partial class ServerTab : UserControl
     private int _perfmonPickerGen;
 
     /// <summary>
-    /// Redraws the picker's selected counters. Each series goes through the shared
-    /// <see cref="DeltaSeriesShaping"/> before it reaches ScottPlot (#3653 A7; the Darling viewer's
-    /// <c>ViewerServerTab.Perfmon.cs</c> is the twin): the reader has fetched <c>MAX(sample_interval_seconds)</c>
-    /// onto every row since #2234 and this chart plotted the raw delta beside it under a Y axis that said
-    /// "Value" — <c>Batch Requests/sec</c> drew batches-per-sweep, not per second, and a restart's fabricated
-    /// (0, 0) drew as a real trough. Each series is classified by its STORED <c>cntr_type</c> (v62, #3653 A7):
-    /// a rate counter plots delta / interval; a gauge plots its raw value as the level it is (the store held it
-    /// all along; only the type was missing); everything else plots its raw delta with " (Δ/interval)" on its
-    /// legend entry. The #3702 name-suffix proxy (<c>/sec</c> = rate) is the fallback for a series with no
-    /// stored type — rows written before the rung, or a counter whose instances mix types — and never says
-    /// "gauge", so history renders as it did before the rung until a row carries the type. A counter's type
-    /// does not change, so the series takes ANY point's non-null type: a gauge's whole window plots as a level
-    /// the morning after the upgrade. A stored interval of 0 plots NaN on a delta series, which ScottPlot
-    /// draws as a line break — the restart reads as absence, composing with #1944's cadence gap rule that
-    /// <c>Add.TimeSeries</c> already applies on X; a level ignores the interval. The Y label is composed from
-    /// the bases actually plotted; the Y ceiling ignores the NaNs.
+    /// Redraws the picker's selected counters. Each series goes through the shared <see cref="DeltaSeriesShaping"/> (#3653 A7, twin
+    /// of the viewer's <c>ViewerServerTab.Perfmon.cs</c>), classified by its STORED <c>cntr_type</c> (v62): a rate counter plots
+    /// delta / interval, a gauge plots its raw value as a level, and anything else plots its raw delta with " (Δ/interval)" on its
+    /// legend entry. A series with no stored type (older rows, or a counter whose instances mix types) falls back to the #3702
+    /// name-suffix proxy (<c>/sec</c> = rate) and never says "gauge". A counter's type does not change, so the series takes ANY
+    /// point's non-null type. A stored interval of 0 plots NaN on a delta series, which ScottPlot draws as a line break, so a
+    /// restart reads as absence (with #1944's cadence gap rule on X). A level ignores the interval. The Y label is composed from the
+    /// bases plotted, and the Y ceiling ignores the NaNs.
     /// </summary>
     private async System.Threading.Tasks.Task UpdatePerfmonChartFromPickerAsync()
     {

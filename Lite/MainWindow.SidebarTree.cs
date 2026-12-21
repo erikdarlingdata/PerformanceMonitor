@@ -22,12 +22,9 @@ using PerformanceMonitorLite.Windows;
 namespace PerformanceMonitorLite;
 
 /// <summary>
-/// The sidebar tag-tree half of #2020 (stage 2b-i-b): binds the WPF-free <see cref="FleetView"/> projection
-/// to <c>ServerListView</c>, so the flat server list becomes a Favorites → tags → Untagged tree once tags
-/// exist, with inline assign (server rows) and tag CRUD (group headers). Ported from the Darling viewer's
-/// <c>MainWindow.Tags.cs</c> sidebar wiring; the projection engine, row types, and template selector are the
-/// Lite twins of the viewer's. Lite is single-connection with the user's own credentials, so there is no
-/// read-only seat to gate (unlike the viewer's #2011 gate) — tag editing is simply enabled.
+/// The sidebar tag-tree half of #2020: binds the WPF-free <see cref="FleetView"/> projection to <c>ServerListView</c>, so the flat server list becomes a
+/// Favorites, tags, Untagged tree once tags exist, with inline assign (server rows) and tag CRUD (group headers).
+/// Lite has no read-only seat to gate (unlike the viewer's #2011 gate), so tag editing is simply enabled.
 /// </summary>
 public partial class MainWindow
 {

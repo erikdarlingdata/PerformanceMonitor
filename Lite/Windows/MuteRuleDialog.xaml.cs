@@ -64,9 +64,8 @@ public partial class MuteRuleDialog : Window
     }
 
     /// <summary>
-    /// The Metric list names every alert type Lite judges mute rules for, read from the shared census
-    /// (<see cref="MuteRuleMetricList.For"/>: the performance and agent-job families, without the PostgreSQL names), after the
-    /// entries the markup lists first, so an alert of any of those types can be muted by type alone.
+    /// Appends every alert type Lite judges mute rules for (<see cref="MuteRuleMetricList.For"/>, no PostgreSQL names) after
+    /// the entries the markup lists, so any of those types can be muted by type alone.
     /// </summary>
     private void AppendCensusMetrics()
     {
@@ -79,9 +78,8 @@ public partial class MuteRuleDialog : Window
     }
 
     /// <summary>
-    /// #10326: the Metric list reads alphabetically after "(any)", so a name is found by scanning instead of by its place in the
-    /// markup. Inserts <paramref name="item"/> before the first entry (after index 0) that sorts after it, ignoring case, and
-    /// returns where it landed.
+    /// Inserts <paramref name="item"/> before the first entry after index 0 that sorts after it, ignoring case (#10326),
+    /// and returns where it landed.
     /// </summary>
     private int InsertMetricSorted(ComboBoxItem item)
     {
@@ -181,9 +179,8 @@ public partial class MuteRuleDialog : Window
 
 
     /// <summary>
-    /// Selects <paramref name="metricName"/>, adding it to the list first when nothing names it: an analysis finding's or a
-    /// custom rule's metric is minted per finding or rule, and the engines still judge mute rules against that exact name,
-    /// so the rule keeps the alert's own type instead of falling back to "(any)" (#8350).
+    /// Selects <paramref name="metricName"/>, adding it first when nothing names it: an analysis finding's or custom rule's
+    /// metric is minted per finding or rule, and the engines judge mute rules against that exact name (#8350).
     /// </summary>
     private void SelectMetric(string metricName)
     {

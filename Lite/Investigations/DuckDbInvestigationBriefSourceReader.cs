@@ -26,14 +26,11 @@ using PerformanceMonitorLite.Services;
 namespace PerformanceMonitorLite.Investigations;
 
 /// <summary>
-/// Reads a brief's sources from Lite's DuckDB store (#5820), the twin of Darling's <c>PgInvestigationBriefSourceReader</c>:
-/// the request, the first and the latest three of its alerts (the link rows' own facts first, the alert history row only
-/// for what the link does not hold), the latest findings for the server (24 hours, collapsed, the request's own story
-/// first), earlier reports for the same server and family, approved unexpired notes, the environment profile, and the
-/// monitoring-side changes of the last seven days. Two of Darling's change sources have no Lite twin and read as nothing:
-/// plan-force actions (Lite never forces a plan; it only reads Query Store) and service starts (Lite is one process on one
-/// machine, with no service host table). Each call opens its own connection, and every time is bound to the microsecond
-/// and read back as UTC, because the stores keep naive UTC to the microsecond.
+/// Reads a brief's sources from Lite's DuckDB store (#5820), the twin of Darling's <c>PgInvestigationBriefSourceReader</c>: the request, its first and latest
+/// alerts (the link rows' own facts first), the latest findings for the server, earlier reports for the same server and family, approved unexpired notes,
+/// the environment profile, and the monitoring-side changes. Two of Darling's change sources have no Lite twin and read as nothing: plan-force actions
+/// (Lite never forces a plan) and service starts (Lite is one process, with no service host table).
+/// Each call opens its own connection, and every time is bound to the microsecond and read back as UTC, because the stores keep naive UTC to the microsecond.
 /// </summary>
 public sealed class DuckDbInvestigationBriefSourceReader : IInvestigationBriefSourceReader
 {

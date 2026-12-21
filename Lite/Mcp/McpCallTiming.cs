@@ -23,37 +23,30 @@ using PerformanceMonitorLite.Services;
 namespace PerformanceMonitorLite.Mcp;
 
 /// <summary>
-/// Marks a host that records MCP call timings (#9423). The real host registers one, and the call filter reads it instead of the recorder
-/// itself, because a test host builds every tool's service parameters as empty, never-constructed objects, and a recorder made that way
-/// has no clock to read. A host that registers none passes every call straight through.
+/// Marks a host that records MCP call timings (#9423). The call filter reads it instead of the recorder itself, because a test
+/// host builds every tool's service parameters as empty, never-constructed objects. A host that registers none passes every call through.
 /// </summary>
 internal sealed record McpCallTimingLive(McpCallTimingRecorder Recorder);
 
 /// <summary>
-/// One tool's in-memory figures since the process started (#9423): the shape of Darling's read-latency rows, per tool.
-/// <paramref name="SlowRowsUnwritten"/> is how many of the <paramref name="SlowCalls"/> have no <c>mcp_slow_calls</c> row, because the write failed
-/// after its retries or the row could not be built (#9544).
+/// One tool's in-memory figures since the process started (#9423), the shape of Darling's read-latency rows.
+/// <paramref name="SlowRowsUnwritten"/> counts the <paramref name="SlowCalls"/> with no <c>mcp_slow_calls</c> row (#9544).
 /// </summary>
 public sealed record McpToolFigures(
     string Tool, long Count, long TotalMs, long MaxMs, long P50Ms, long P95Ms, long P99Ms, long SlowCalls, long Errors, long SlowRowsUnwritten);
 
 /// <summary>
-/// Times every MCP <c>tools/call</c> (#9423, #9424), the twin of Darling's <c>McpToolLatencyFilter</c> and its
-/// <c>ReadLatencyAccumulator</c> (#4442). Two things come out of each call. The per-tool figures (count, total, max, the p50, p95 and
-/// p99 bucket upper bounds, slow calls and errors) stay in memory for the life of the process. A call that took at least
-/// <see cref="SlowThreshold"/> also writes one <c>mcp_slow_calls</c> row, after the call has finished and off the call's own path:
-/// a write that fails is retried when the store lock was busy, then logged at Warning and counted in <c>SlowRowsUnwritten</c> (#9544), and never reaches the caller.
+/// Times every MCP <c>tools/call</c> (#9423, #9424), the twin of Darling's <c>McpToolLatencyFilter</c> and <c>ReadLatencyAccumulator</c>
+/// (#4442). Per-tool figures stay in memory. A call that took at least <see cref="SlowThreshold"/> also writes one
+/// <c>mcp_slow_calls</c> row off the call's own path. A failed write is retried when the store lock was busy, then logged and counted
+/// in <c>SlowRowsUnwritten</c> (#9544), and never reaches the caller.
 ///
-/// <para>The row never holds an argument value. The one argument kept is the window (<c>hours_back</c> or <c>hours</c>), a number. The server is
-/// read from the reply's own <c>server</c> property (the name the tool resolved), else from a <c>server_name</c> argument the call carried. The rows
-/// returned are read from the reply: a top-level number named <c>count</c>, <c>row_count</c>, <c>rows_returned</c> or <c>returned_count</c>, else the
-/// length of the one top-level array the reply holds, else NULL. Both reads parse the reply of a slow call only.</para>
+/// <para>The row never holds an argument value. The one argument kept is the window (<c>hours_back</c> or <c>hours</c>). The server
+/// and rows returned are read from the reply, and only for a slow call.</para>
 ///
-/// <para><b>Memory.</b> The process working set and DuckDB's <c>duckdb_memory()</c> total are read every <see cref="SampleInterval"/> once a call has
-/// run for <see cref="SamplingStartDelay"/>, plus a working-set reading at the start and one of each at the end, and the highest reading of each is
-/// kept, the way <c>tools/CompactionRepro</c> and the compaction history take a merge's peak. DuckDB reports no per-statement peak. A call that
-/// ends before the delay starts no sampler (see <see cref="McpMemorySampler"/>). Both figures are for the whole process, so calls that
-/// overlap share them.</para>
+/// <para>Memory: the process working set and DuckDB's <c>duckdb_memory()</c> are sampled every <see cref="SampleInterval"/> once a
+/// call has run for <see cref="SamplingStartDelay"/> (see <see cref="McpMemorySampler"/>), and the highest reading is kept.
+/// DuckDB reports no per-statement peak, so both figures are process-wide and overlapping calls share them.</para>
 /// </summary>
 public sealed class McpCallTimingRecorder
 {
@@ -305,10 +298,10 @@ public sealed class McpCallTimingRecorder
     }
 
     /// <summary>
-    /// Takes the closing DuckDB reading and writes the row, off the call's own path. The reading is folded into the peak the sampler
-    /// kept, so the row holds the highest total and not the last. A write that fails because the store lock stayed busy is tried again,
-    /// <see cref="MaxWriteAttempts"/> times in all with <see cref="WriteRetryPause"/> between them, and any other failure is not (#9544).
-    /// A row still not written is a Warning line and one more in the tool's <c>SlowRowsUnwritten</c>.
+    /// Takes the closing DuckDB reading and writes the row off the call's own path, keeping the peak the sampler saw. A write that
+    /// fails because the store lock stayed busy is retried up to <see cref="MaxWriteAttempts"/> times with
+    /// <see cref="WriteRetryPause"/> between them, any other failure is not (#9544). A row still not written is a Warning line
+    /// and one more in <c>SlowRowsUnwritten</c>.
     /// </summary>
     private void WriteInBackground(McpSlowCall call)
     {

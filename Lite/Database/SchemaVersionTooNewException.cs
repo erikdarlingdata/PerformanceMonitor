@@ -11,11 +11,9 @@ using System;
 namespace PerformanceMonitorLite.Database;
 
 /// <summary>
-/// #4727: the data file is stamped with a schema version newer than this build understands (an older Lite pointed
-/// at the shared data root after a rollback, or an older portable copy). Schema versions 60 to 66 added columns to
-/// 14 tables, so an older build that carried on would fail every batch for those tables with only a log line to
-/// show for it. <see cref="DuckDbInitializer.InitializeAsync"/> throws this before it creates or alters anything,
-/// and the startup handler in MainWindow shows <see cref="Exception.Message"/> to the user.
+/// #4727: the data file's schema version is newer than this build understands (an older Lite pointed at a shared data root after a rollback).
+/// Carrying on would fail every batch for the tables that gained columns, so <see cref="DuckDbInitializer.InitializeAsync"/> throws this before it
+/// creates or alters anything, and MainWindow shows <see cref="Exception.Message"/>.
 /// </summary>
 public sealed class SchemaVersionTooNewException : InvalidOperationException
 {

@@ -36,11 +36,9 @@ namespace PerformanceMonitorLite.Controls;
 public partial class ServerTab : UserControl
 {
     /// <summary>
-    /// The range the toolbar picker holds, resolved against the clock now (#5562). A live range (the last 5 minutes,
-    /// 'Today', 'since ...') slides with every call. A calendar period is exempt from the 5-minute floor ('Today' at
-    /// 00:02 reads 00:00 to now; the sample note explains a sparse chart). When the held range cannot be used at this moment
-    /// (a 'since' start that has not happened yet) the last window that did resolve keeps being read, so a refresh never
-    /// reads nothing; with none yet, the default of four hours.
+    /// The range the toolbar picker holds, resolved against the clock now (#5562), so a live range slides. A calendar period is
+    /// exempt from the 5-minute floor. When the held range cannot be used yet (a 'since' start in the future) the last window
+    /// that resolved is read, or four hours when none has.
     /// </summary>
     private ResolvedTimeRange CurrentRange()
     {
@@ -62,10 +60,9 @@ public partial class ServerTab : UserControl
     private ResolvedTimeRange? _lastResolvedRange;
 
     /// <summary>
-    /// How often the main collector of the page on screen samples, read from the schedule when asked (#5562, ruling R3): the
-    /// picker shows 'Data here is collected every N minutes.' when a span holds fewer than 3 samples. The argument is the
-    /// collector's name (<see cref="CurrentMainCollector"/>) and the answer its ACTUAL interval on this server. Set by
-    /// MainWindow, which owns the schedule; a tab opened without one (a test) shows no note.
+    /// How often the main collector of the page on screen samples (#5562): the picker shows 'Data here is collected every N
+    /// minutes.' when a span holds fewer than 3 samples. The argument is the collector's name (<see cref="CurrentMainCollector"/>),
+    /// the answer its actual interval on this server. Set by MainWindow, which owns the schedule. A tab without one shows no note.
     /// </summary>
     private Func<string, TimeSpan?>? _sampleIntervalProvider;
     private bool _sampleNoteWired;
@@ -130,10 +127,9 @@ public partial class ServerTab : UserControl
     }
 
     /// <summary>
-    /// Points the picker's "Data starts" note at the oldest data the store holds for this server (<see cref="OldestRetainedUtc"/>,
-    /// read with the charts' data start), else the archive's static retention edge. The note previews whatever range a reader
-    /// types, so it cannot take a window-floor probe's answer: a probe reads the oldest row INSIDE the window it was asked
-    /// about, which for a covered window is the window's own start, not where the data starts.
+    /// Points the picker's "Data starts" note at the oldest data the store holds for this server (<see cref="OldestRetainedUtc"/>),
+    /// else the archive's retention edge. A window-floor probe cannot supply it: it reads the oldest row inside the asked window,
+    /// which for a covered window is the window's own start.
     /// </summary>
     private void ApplyDataStart() =>
         RangePicker.DataStartUtc = LiteTimeRange.DataStartFor(OldestRetainedUtc, DateTime.UtcNow);
@@ -147,25 +143,22 @@ public partial class ServerTab : UserControl
     }
 
     /// <summary>
-    /// Hours back from now that cover the range (#5562): the preset's own hours for a whole-hour rolling range, else the
-    /// whole hours from the range's start to now rounded up (at least 1), so a reader that only takes hours back (a
-    /// history window opened from a row) still covers a 15-minute span or a calendar period. Readers that carry
-    /// instants take them from <see cref="GetCurrentWindowUtc"/>.
+    /// Hours back from now that cover the range (#5562): the preset's own hours for a whole-hour rolling range, else the whole
+    /// hours from the range's start to now rounded up (at least 1). Readers that carry instants use <see cref="GetCurrentWindowUtc"/>.
     /// </summary>
     private int GetHoursBack() => LiteTimeRange.WindowFor(CurrentRange()).hoursBack;
 
     /// <summary>
-    /// True during a synchronous, programmatic write to the range controls (a display-mode switch re-rendering the pickers,
-    /// a drill setting Custom), so those writes are not read as the user choosing a range and do not start a refresh (#5371).
-    /// It used to share <c>_isRefreshing</c> with "a refresh is in flight", which made every range handler bail on an
-    /// in-flight refresh and drop the user's change; the in-flight half is now the refresh coordinator's, which remembers it.
+    /// True during a synchronous, programmatic write to the range controls (a display-mode switch, a drill setting Custom), so
+    /// the write is not read as the user choosing a range and starts no refresh (#5371). An in-flight refresh is the refresh
+    /// coordinator's, not this flag's.
     /// </summary>
     private bool _suppressRangeRefresh;
 
     /// <summary>
-    /// The zone the pickers show and are read in for <paramref name="mode"/>: UTC, this machine's zone, or the tab's OWN
-    /// server clock (<paramref name="tabClock"/>, not the selected tab's, so a tab that is not the selected one keeps
-    /// its own server's zone; a server with no collected clock keeps the fixed offset the connect probe read).
+    /// The zone the pickers show and are read in for <paramref name="mode"/>: UTC, this machine's zone, or the tab's own server
+    /// clock (<paramref name="tabClock"/>, not the selected tab's). A server with no collected clock keeps the fixed offset the
+    /// connect probe read.
     /// </summary>
     internal static TimeZoneInfo PickerZone(TimeDisplayMode mode, ServerClock tabClock) =>
         ServerTimeHelper.DisplayZoneFor(mode, tabClock);
@@ -173,13 +166,10 @@ public partial class ServerTab : UserControl
     private TimeZoneInfo GetPickerZone() => PickerZone(ServerTimeHelper.CurrentDisplayMode, _serverClock);
 
     /// <summary>
-    /// The chart axis window as UTC instants (#4766), the frame every chart on this tab plots in: the custom range
-    /// when one is set, else the last <paramref name="hoursBack"/> real hours ending now
-    /// (<see cref="TimeWindows.ChartAxis"/>). The axis spans the same real hours the reads fetch, so a 24 hour
-    /// preset is 24 hours across a daylight saving change, and its ends are the first and last rows' own instants.
-    /// The display mode and the server's clock decide only how the ticks and the hover are worded
-    /// (<see cref="GetPickerZone"/>), never where a point sits. <paramref name="utcNow"/> is a parameter so a test
-    /// can drive it on either side of a clock change.
+    /// The chart axis window as UTC instants (#4766): the custom range when set, else the last <paramref name="hoursBack"/> real
+    /// hours ending now (<see cref="TimeWindows.ChartAxis"/>), so a 24 hour preset is 24 hours across a daylight saving change.
+    /// The display mode and server clock decide only the tick and hover wording (<see cref="GetPickerZone"/>).
+    /// <paramref name="utcNow"/> is a parameter so a test can drive either side of a clock change.
     /// </summary>
     internal static (DateTime Start, DateTime End) GetChartWindow(
         int hoursBack, DateTime? fromUtc, DateTime? toUtc, DateTime utcNow) =>
@@ -245,14 +235,8 @@ public partial class ServerTab : UserControl
     }
 
     /// <summary>
-    /// Seconds for each <c>AutoRefreshIntervalCombo</c> index — the ONE place the combo's items are
-    /// given meaning (#3479). The timer interval, the persisted value and the restore all route through
-    /// this pair, because the interval used to be mapped in one private switch with a silent default
-    /// arm, and persistence would have added a second and third copy for drift to live between.
-    /// <c>AutoRefreshMappingTests</c> pins the arm count to the XAML item count, so adding a combo item
-    /// without teaching both directions fails a test instead of falling silently into the default arm.
-    /// The default arm is the XAML default (one minute), preserving the old switch's behavior for an
-    /// impossible index.
+    /// Seconds for each <c>AutoRefreshIntervalCombo</c> index, the one place the combo's items get meaning (#3479). The default
+    /// arm is the XAML default (one minute). <c>AutoRefreshMappingTests</c> pins the arm count to the XAML item count.
     /// </summary>
     internal static int AutoRefreshSecondsForIndex(int index) => index switch
     {
@@ -263,10 +247,8 @@ public partial class ServerTab : UserControl
     };
 
     /// <summary>
-    /// The restore direction: a stored seconds value back to a combo index. A value the combo does not
-    /// offer — a hand-edited settings.json, or a future build that once wrote intervals this one no
-    /// longer has — lands on the XAML default index rather than on nothing, so the combo can never come
-    /// up blank with the timer running an interval no item shows.
+    /// The restore direction: a stored seconds value back to a combo index. A value the combo does not offer (a hand-edited
+    /// settings.json) lands on the XAML default index, so the combo never comes up blank.
     /// </summary>
     internal static int AutoRefreshIndexForSeconds(int seconds) => seconds switch
     {
@@ -277,14 +259,9 @@ public partial class ServerTab : UserControl
     };
 
     /// <summary>
-    /// #3479: remember both auto-refresh controls. Before this the pair was write-only in the other
-    /// direction — the XAML hardcoded checked/one-minute, the handlers moved only the in-memory timer,
-    /// and an operator who set five minutes was back at one on every launch. Same shape as
-    /// <see cref="PersistSelectedTimeRange"/> and for the same reasons: the App-level statics first so a
-    /// second tab opened THIS session constructs on the values just chosen, then one
-    /// <see cref="App.WriteSetting"/> for both keys — they change from the same toolbar gesture, and two
-    /// writes would be two chances for the file to hold half a preference. Failure is logged by
-    /// WriteSetting and never interrupts the refresh.
+    /// #3479: remembers both auto-refresh controls. Sets the App-level statics first, so a second tab opened this session
+    /// constructs on them, then one <see cref="App.WriteSetting"/> for both keys, so the file never holds half a preference.
+    /// Failure is logged by WriteSetting and never interrupts the refresh.
     /// </summary>
     private void PersistAutoRefresh()
     {
@@ -373,14 +350,10 @@ public partial class ServerTab : UserControl
 
     /// <summary>
     /// The picker's choice (a preset, a calendar period, a typed range or a picked day). Remembers it
-    /// (<see cref="PersistSelectedTimeRange"/>) and re-reads every grid and chart. A programmatic write that must not
-    /// refresh sets <c>_suppressRangeRefresh</c>; an in-flight refresh is the coordinator's to replay (#5371), so this
-    /// does not look at <c>_isRefreshing</c>.
+    /// (<see cref="PersistSelectedTimeRange"/>) and re-reads every grid and chart. A programmatic write that must not refresh sets
+    /// <c>_suppressRangeRefresh</c>. An in-flight refresh is the coordinator's to replay (#5371).
     ///
-    /// <para>#2640: before the choice was remembered the control was write-only: the setting existed and was read at
-    /// startup, but only the Settings window wrote it, so choosing a longer range here and restarting came back at four
-    /// hours. A typed range is deliberately NOT persisted: restoring a window that ended two days ago would show an
-    /// empty chart of a range the operator has moved on from.</para>
+    /// <para>#2640: a typed range is not persisted, because restoring a window that ended two days ago would show an empty chart.</para>
     /// </summary>
     private async void RangePicker_RangeChanged(object? sender, TimeRangeChangedEventArgs e)
     {
@@ -393,10 +366,9 @@ public partial class ServerTab : UserControl
     }
 
     /// <summary>
-    /// Writes the picked range to settings.json, the same keys the Settings window writes and startup reads
-    /// (<see cref="LiteTimeRange.SettingsFor"/>): a whole-hour rolling range to the legacy <c>default_time_range_hours</c>
-    /// (older builds read it), any other preset or calendar period to <c>default_time_range</c>. A typed range writes
-    /// nothing. Failure is logged by <see cref="App.WriteSetting"/> and never interrupts the refresh.
+    /// Writes the picked range to settings.json under the keys the Settings window writes (<see cref="LiteTimeRange.SettingsFor"/>):
+    /// a whole-hour rolling range to <c>default_time_range_hours</c> (older builds read it), any other preset or calendar period
+    /// to <c>default_time_range</c>. A typed range writes nothing. Failure is logged by <see cref="App.WriteSetting"/>.
     /// </summary>
     private void PersistSelectedTimeRange(TimeRangeSpec spec)
     {

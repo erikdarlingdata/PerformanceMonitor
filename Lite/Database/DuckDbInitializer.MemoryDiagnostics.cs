@@ -18,11 +18,10 @@ using Microsoft.Extensions.Logging;
 namespace PerformanceMonitorLite.Database;
 
 /// <summary>
-/// #8535: the memory split a field walk needs. Lite's private bytes grew by about 800 MB over a walk of one server's tabs
-/// while the gc heap grew by 85 MB, and the log said nothing about how much of the rest was DuckDB's. These members read
-/// <c>duckdb_memory()</c> on Lite's OWN instance (a connection opened here attaches to the sentinel's native handle, so it
-/// is the instance the collectors and the tabs use, never a second one) and put its total by tag in one Information line
-/// beside the process's private bytes and the gc heap. The server tab's open and close write it, and so does a trim tick that trimmed, was skipped as busy or was refused.
+/// #8535: the memory split a field walk needs. The log said nothing about how much of Lite's memory was DuckDB's. These members
+/// read <c>duckdb_memory()</c> on Lite's own instance (a connection opened here attaches to the sentinel's native handle) and log
+/// its total by tag in one Information line beside the process's private bytes and the gc heap. The server tab's open and close
+/// write it, and so does a trim tick that trimmed, was skipped as busy or was refused.
 /// </summary>
 public partial class DuckDbInitializer
 {
@@ -77,16 +76,16 @@ public partial class DuckDbInitializer
     }
 
     /// <summary>
-    /// The tags that cache the database file's own pages: the trim exists to empty these, so they are the memory it does NOT
-    /// count as pinned. Every other tag (ART indexes, the object cache, hash tables, transaction buffers) stays resident
-    /// through a limit change, and DuckDB refuses a limit below their sum.
+    /// The tags that cache the database file's own pages. The trim empties these, so they are not counted as pinned. Every other tag
+    /// (ART indexes, the object cache, hash tables, transaction buffers) stays resident through a limit change, and DuckDB refuses a
+    /// limit below their sum.
     /// </summary>
     private static readonly string[] EvictableTags = ["BASE_TABLE", "EXTERNAL_FILE_CACHE"];
 
     /// <summary>
-    /// The <c>memory_limit</c> the trim lowers to (#8535): <see cref="TrimTargetMemoryLimit"/> of headroom above everything the
-    /// buffer manager cannot give up, so the caches fall to that headroom and the SET succeeds. With no tag read it is the
-    /// plain <see cref="TrimTargetMemoryLimit"/>. Whole megabytes, rounded up.
+    /// The <c>memory_limit</c> the trim lowers to (#8535): <see cref="TrimTargetMemoryLimit"/> of headroom above everything the buffer
+    /// manager cannot give up, so the SET succeeds. With no tag read it is the plain <see cref="TrimTargetMemoryLimit"/>. Whole
+    /// megabytes, rounded up.
     /// </summary>
     internal static string TrimTargetFor(IReadOnlyList<MemoryTag>? tags)
     {
@@ -101,9 +100,9 @@ public partial class DuckDbInitializer
         tags?.Where(t => !EvictableTags.Contains(t.Tag, StringComparer.Ordinal)).Sum(t => t.MemoryBytes) ?? 0;
 
     /// <summary>
-    /// The bytes a trim can free (#8535): DuckDB's total less the pinned tags, the same sum <see cref="TrimTargetFor"/> keeps
-    /// above the limit. The trim threshold is compared to this, so indexes the trim cannot touch never start a trim that would
-    /// only empty the caches. With no tag read it is the plain total, as before.
+    /// The bytes a trim can free (#8535): DuckDB's total less the pinned tags, the sum <see cref="TrimTargetFor"/> keeps above the
+    /// limit. The trim threshold is compared to this, so indexes the trim cannot touch never start a trim that only empties the
+    /// caches. With no tag read it is the plain total.
     /// </summary>
     internal static double ReclaimableBytes(double totalBytes, IReadOnlyList<MemoryTag>? tags) =>
         Math.Max(0, totalBytes - PinnedBytes(tags));
@@ -137,9 +136,8 @@ public partial class DuckDbInitializer
         closedServerName is null ? "Memory trim tick" : "Memory trim after server tab closed (" + closedServerName + ")";
 
     /// <summary>
-    /// Reads Lite's own instance and returns the line's text, or null when it cannot be read without waiting: the database is
-    /// not open (no sentinel), the store lock is busy (a writer holds or is taking it) or the read failed. Never blocks, so
-    /// the UI thread and the trim timer can both call it, and never throws.
+    /// Reads Lite's own instance and returns the line's text, or null when it cannot be read without waiting: no sentinel, the store
+    /// lock busy, or the read failed. Never blocks or throws, so the UI thread and the trim timer can both call it.
     /// </summary>
     internal string? DescribeCurrentMemory() => DescribeCurrentMemory(out _);
 
@@ -190,8 +188,8 @@ public partial class DuckDbInitializer
 
     /// <summary>
     /// DuckDB's total memory use on Lite's own instance, summed over every <c>duckdb_memory()</c> tag (#9423, #9424), or null when it
-    /// cannot be read without waiting: no sentinel, the store lock busy or the read failed. Never blocks and never throws, so the
-    /// slow-call record can take it after a call without adding to the wait it describes.
+    /// cannot be read without waiting: no sentinel, the store lock busy or the read failed. Never blocks or throws, so the slow-call
+    /// record can take it without adding to the wait it describes.
     /// </summary>
     internal long? TryReadDuckDbMemoryBytes()
     {
@@ -230,9 +228,8 @@ public partial class DuckDbInitializer
     }
 
     /// <summary>
-    /// Writes <c>"{eventName}: {memory line}"</c> at Information, once, and returns the text; null (and no line) when the read
-    /// could not be made. A server tab calls it when it opens and when it closes, so a field log reads the step of one open and
-    /// what a close gave back straight from the two lines.
+    /// Writes <c>"{eventName}: {memory line}"</c> at Information, once, and returns the text, or null (no line) when the read could
+    /// not be made. A server tab calls it on open and close, so a log shows the step of one open and what a close gave back.
     /// </summary>
     internal string? LogMemory(string eventName)
     {
@@ -267,12 +264,11 @@ public partial class DuckDbInitializer
     }
 
     /// <summary>
-    /// Writes a server tab's open or close line (#8535), and always writes one. A close right after a collection, or during
-    /// one, finds the store lock held by a writer, and the single try <see cref="LogMemory"/> makes writes nothing, so a field
-    /// walk lost the very line that shows what a close gives back. This runs off the UI thread, so it may wait: it tries the
-    /// read again every <paramref name="delay"/> while the lock is busy, for at most <paramref name="bound"/>, taking the
-    /// lock only for each try (never across a delay). When the lock is still busy at the end, or the read fails, it writes
-    /// the event with the process figures that need no lock and says the DuckDB figures were not read.
+    /// Writes a server tab's open or close line (#8535), and always writes one. A close right after or during a collection finds the
+    /// store lock held, and the single try <see cref="LogMemory"/> makes writes nothing. This runs off the UI thread and retries
+    /// every <paramref name="delay"/> while the lock is busy, for at most <paramref name="bound"/>, taking the lock only for each try.
+    /// When the lock stays busy or the read fails, it writes the event with the process figures that need no lock and says the
+    /// DuckDB figures were not read.
     /// </summary>
     internal async System.Threading.Tasks.Task<string> LogServerTabMemoryAsync(string eventName, TimeSpan bound, TimeSpan delay)
     {
@@ -302,10 +298,9 @@ public partial class DuckDbInitializer
     }
 
     /// <summary>
-    /// What a server tab's close does (#8535), off the calling thread so the window never waits for it: the close's memory line
-    /// first, so it still shows what the close itself gave back (nothing), then a request for a trim. The request is the
-    /// trim timer's own cycle with a non-waiting lock, so a tab load or a collector holding the store at that moment means the
-    /// trim is skipped and the next tick takes it. Fire and forget: it never throws and never blocks the caller.
+    /// What a server tab's close does (#8535), off the calling thread: the close's memory line first, so it shows what the close
+    /// itself gave back (nothing), then a request for a trim. The request is the trim timer's own cycle with a non-waiting lock, so a
+    /// busy store skips it and the next tick takes it. Fire and forget: never throws, never blocks the caller.
     /// </summary>
     internal void OnServerTabClosedInBackground(string serverName) =>
         _ = System.Threading.Tasks.Task.Run(() => OnServerTabClosedAsync(serverName, TabLineBusyBound, TabLineBusyDelay));

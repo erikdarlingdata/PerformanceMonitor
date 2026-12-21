@@ -13,38 +13,25 @@ using PerformanceMonitorLite.Services;
 namespace PerformanceMonitorLite.Mcp;
 
 /// <summary>
-/// The store half of the #2546 runtime-precondition answer, Lite's side: reads what collection already
-/// recorded about a collector's most recent run — or about the target's Query Store configuration — and,
-/// when it names a precondition somebody can satisfy, returns the <c>precondition</c> envelope. The DECISION
-/// and the WORDS both come from <see cref="CollectorRuntimePrecondition"/>, so this file and its Darling twin
-/// (<c>DarlingRuntimePrecondition</c>) hold no vocabulary of their own — which is what makes the two SKUs
-/// byte-identical here by construction rather than by pinning.
+/// The store half of the #2546 runtime-precondition answer, Lite's side: reads what collection recorded about a collector's most
+/// recent run, or the target's Query Store configuration, and returns the <c>precondition</c> envelope when it names a precondition
+/// somebody can satisfy. The decision and the words come from <see cref="CollectorRuntimePrecondition"/>, so this file and its Darling
+/// twin (<c>DarlingRuntimePrecondition</c>) hold no vocabulary of their own.
 ///
-/// <para><b>Called after the capability answer, and only on the miss path.</b> A permanent engine gap wins:
-/// a precondition message on an engine that can never have the surface would re-introduce the defect #2511
-/// closed. And like its capability sibling this is asked AFTER the read came back empty, never before, so a
-/// server whose recorded state disagrees with its collected rows still gets its DATA.</para>
+/// <para>Called after the capability answer and only on the miss path. A permanent engine gap wins (#2511), and a server whose recorded
+/// state disagrees with its rows still gets its data.</para>
 ///
-/// <para><b>A store read that FAILS answers null</b>, deliberately: this runs on a path that has already
-/// found no data, and turning a diagnostic into a read error would replace one honest miss with a worse
-/// one.</para>
+/// <para>A store read that fails answers null: this runs after a miss, and a read error would replace one honest miss with a worse one.</para>
 ///
-/// <para><b>What Lite can and cannot see here.</b> The <c>PERMISSIONS</c> half works exactly as it does on
-/// Darling — <c>RunCollectorAsync</c> classifies a denial through the same shared
-/// <see cref="SqlServerPermissionErrors"/> predicate, including the XE-session ensure that fails because the
-/// login was refused. The <c>SESSION_MISSING</c> half is wired and correct but currently silent on this SKU:
-/// Lite has no such status, so a capture session that is absent for any reason OTHER than a denial records as
-/// ERROR instead. That is a gap in what Lite RECORDS, not in what this reads, and it is the reason the branch
-/// is wired anyway rather than left out — the day Lite classifies it, every read here starts answering
-/// without another edit, and wiring only the statuses a SKU happens to write today is exactly how the two
-/// drift apart.</para>
+/// <para>The <c>PERMISSIONS</c> half works as on Darling: <c>RunCollectorAsync</c> classifies a denial through the shared
+/// <see cref="SqlServerPermissionErrors"/> predicate. The <c>SESSION_MISSING</c> half is silent on Lite because Lite has no such status,
+/// so an absent capture session other than a denial records as ERROR. The branch stays wired so it answers once Lite classifies it.</para>
 /// </summary>
 internal static class McpRuntimePrecondition
 {
     /// <summary>
-    /// The <c>precondition</c> envelope when the collector serving this read recorded one on its most recent
-    /// run, or <c>null</c> when it did not — in which case the caller falls through to its own
-    /// <c>empty</c>/<c>unavailable</c> miss, unchanged.
+    /// The <c>precondition</c> envelope when the collector recorded one on its most recent run, else <c>null</c> and the caller falls
+    /// through to its own <c>empty</c> or <c>unavailable</c> miss.
     /// </summary>
     public static async Task<string?> StatusAsync(
         LocalDataService dataService,
@@ -73,10 +60,9 @@ internal static class McpRuntimePrecondition
     }
 
     /// <summary>
-    /// #10250: <paramref name="answer"/>, when it is the read's own <c>empty</c> envelope and the collector has no logged run at all for this
-    /// server, as the <c>unavailable</c> answer (nothing was collected, so it is not an all-clear). Asked AFTER the engine gate, the named skip
-    /// and the offline wrapper, so each of those keeps its own answer; any other answer comes back unchanged. A failed probe gives no verdict,
-    /// so the empty answer stands. Darling's twin is <c>DarlingRuntimePrecondition.NeverRanAsync</c>.
+    /// #10250: <paramref name="answer"/>, when it is the read's own <c>empty</c> envelope and the collector has no logged run for this
+    /// server, as <c>unavailable</c> (nothing was collected, so not an all-clear). Asked after the engine gate, the named skip and the
+    /// offline wrapper. Any other answer, and a failed probe, leave it unchanged. Darling's twin is <c>DarlingRuntimePrecondition.NeverRanAsync</c>.
     /// </summary>
     public static async Task<string> NeverRanAsync(
         LocalDataService dataService,
@@ -105,10 +91,9 @@ internal static class McpRuntimePrecondition
     }
 
     /// <summary>
-    /// #11044: the <c>empty</c> answer of a read with nothing stored, turned <c>unavailable</c> when the collector has logged runs and none of
-    /// them succeeded (every run timed out or failed), so nothing was ever read from the server. Asked after <see cref="NeverRanAsync"/>: a
-    /// collector with no run at all keeps that answer, and any answer that is not <c>empty</c> (an offline server's among them) comes back
-    /// unchanged. A failed probe gives no verdict, so the empty answer stands. Darling's twin is <c>DarlingRuntimePrecondition.NoRunSucceededAsync</c>.
+    /// #11044: the <c>empty</c> answer of a read with nothing stored, as <c>unavailable</c> when the collector has logged runs and none
+    /// succeeded. Asked after <see cref="NeverRanAsync"/>. Any answer that is not <c>empty</c>, and a failed probe, leave it unchanged.
+    /// Darling's twin is <c>DarlingRuntimePrecondition.NoRunSucceededAsync</c>.
     /// </summary>
     public static async Task<string> NoRunSucceededAsync(
         LocalDataService dataService,
@@ -140,10 +125,9 @@ internal static class McpRuntimePrecondition
     }
 
     /// <summary>
-    /// #6453: the sentence for a read that found no stored rows while the collector serving it is HEALTHY (its newest run is
-    /// <c>SUCCESS</c> with no note), or null so the caller keeps its own <c>unavailable</c> text. The caller answers it with
-    /// <c>empty</c>. Darling's twin is <c>DarlingRuntimePrecondition.HealthyEmptyMessageAsync</c>; both build the sentence in
-    /// <see cref="CollectorRuntimePrecondition.HealthyEmptyMessage"/>. Call it AFTER <see cref="StatusAsync"/> and the engine gate.
+    /// #6453: the sentence for a read that found no stored rows while the collector serving it is healthy (its newest run is
+    /// <c>SUCCESS</c> with no note), or null so the caller keeps its own <c>unavailable</c> text. The caller answers with <c>empty</c>.
+    /// Both products build it in <see cref="CollectorRuntimePrecondition.HealthyEmptyMessage"/>. Call it after <see cref="StatusAsync"/> and the engine gate.
     /// </summary>
     public static async Task<string?> HealthyEmptyMessageAsync(
         LocalDataService dataService,
@@ -170,18 +154,15 @@ internal static class McpRuntimePrecondition
     }
 
     /// <summary>
-    /// The <c>precondition</c> envelope when the collector serving this read is not being invoked against
-    /// this server while the server is collecting normally — i.e. its <c>AppliesTo</c> gate is off — or
-    /// <c>null</c> otherwise. Darling's twin (#2559). A collector that has never run and is not due yet gets
-    /// the <c>unavailable</c> envelope instead (see <see cref="CollectorRuntimePrecondition.GatedOffStatusWord"/>).
+    /// The <c>precondition</c> envelope when the collector serving this read is not invoked against this server while the server is
+    /// collecting normally (its <c>AppliesTo</c> gate is off), else <c>null</c>. Darling's twin (#2559). A collector that has never run
+    /// and is not due yet gets the <c>unavailable</c> envelope instead (<see cref="CollectorRuntimePrecondition.GatedOffStatusWord"/>).
     ///
-    /// <para>Call this AFTER <see cref="StatusAsync"/>, never instead of it: a collector that ran and
-    /// recorded a denial has a specific sentence from the monitored server itself, which beats an inference
-    /// drawn from an absence.</para>
+    /// <para>Call this after <see cref="StatusAsync"/>, never instead of it: a denial recorded by the monitored server beats an
+    /// inference drawn from an absence.</para>
     /// </summary>
-    /// <param name="gateCandidates">Operator-facing text naming what could switch this collector off. The
-    /// deciding facts are not persisted, so the caller supplies the candidates rather than this method
-    /// guessing which one applies.</param>
+    /// <param name="gateCandidates">Operator-facing text naming what could switch this collector off. The deciding facts are not
+    /// persisted, so the caller supplies the candidates.</param>
     public static async Task<string?> GatedOffStatusAsync(
         LocalDataService dataService,
         int serverId,
@@ -212,11 +193,9 @@ internal static class McpRuntimePrecondition
     }
 
     /// <summary>
-    /// #6181: Lite's twin of Darling's <c>QueryStoreFirstIntervalMessageAsync</c>. The message for a Query Store read that
-    /// found no sample EVER stored, when the latest health snapshot says Query Store is on and the query_store collector's
-    /// latest run succeeded (<see cref="CollectorRuntimePrecondition.QueryStoreFirstIntervalMessage"/>), or null when it
-    /// does not (state unknown, off, read-only, in error, collector run failed or missing) and the caller keeps its
-    /// "may be OFF" text. Null as well when a read fails: this runs on a path that already found nothing.
+    /// #6181: Lite's twin of Darling's <c>QueryStoreFirstIntervalMessageAsync</c>. The message for a Query Store read that found no
+    /// sample ever stored, when the latest health snapshot says Query Store is on and the query_store collector's latest run succeeded
+    /// (<see cref="CollectorRuntimePrecondition.QueryStoreFirstIntervalMessage"/>). Null otherwise, and when a read fails.
     /// </summary>
     public static async Task<string?> QueryStoreFirstIntervalMessageAsync(
         LocalDataService dataService, int serverId, string serverName, string? databaseName)
@@ -236,9 +215,8 @@ internal static class McpRuntimePrecondition
 
     /// <summary>
     /// #6074: the sentence a Query Store read that found nothing appends when a database it covers is not READ_WRITE
-    /// (<see cref="CollectorRuntimePrecondition.QueryStoreNotWritingHint"/>), read from the same <c>v_query_store_health</c> row
-    /// <c>get_query_store_health</c> answers from. Null when every database in scope is collecting, there is no health row, or
-    /// the read fails: this runs on a path that already found nothing.
+    /// (<see cref="CollectorRuntimePrecondition.QueryStoreNotWritingHint"/>), from the <c>v_query_store_health</c> row that
+    /// <c>get_query_store_health</c> reads. Null when every database in scope is collecting, there is no health row, or the read fails.
     /// </summary>
     public static async Task<string?> QueryStoreNotWritingHintAsync(LocalDataService dataService, int serverId, string? databaseName)
     {
@@ -258,9 +236,9 @@ internal static class McpRuntimePrecondition
     public const string QueryStoreErrorNoteKey = "query_store_error_note";
 
     /// <summary>
-    /// #7675: the sentence for an answer WITH rows when a database those rows come from has a Query Store in the ERROR state
-    /// (<see cref="CollectorRuntimePrecondition.QueryStoreErrorNote"/>). Null when none is, when there is no health row, and when the
-    /// read fails: the rows are already in hand and a diagnostic must not turn them into an error.
+    /// #7675: the sentence for an answer with rows when a database those rows come from has a Query Store in the ERROR state
+    /// (<see cref="CollectorRuntimePrecondition.QueryStoreErrorNote"/>). Null when none is, when there is no health row, and when the read
+    /// fails, because a diagnostic must not turn rows already in hand into an error.
     /// </summary>
     public static async Task<string?> QueryStoreErrorNoteAsync(
         LocalDataService dataService, int serverId, string? databaseName, IEnumerable<string> rowDatabases)
@@ -310,9 +288,8 @@ internal static class McpRuntimePrecondition
     }
 
     /// <summary>
-    /// The <c>precondition</c> envelope when this server's recorded Query Store configuration says the
-    /// databases the read covered are not recording runtime statistics, or <c>null</c> when it says nothing
-    /// of the kind (no snapshot yet, or at least one database in scope is READ_WRITE).
+    /// The <c>precondition</c> envelope when the recorded Query Store configuration says the databases the read covered are not
+    /// recording runtime statistics, else <c>null</c> (no snapshot yet, or one database in scope is READ_WRITE).
     /// </summary>
     public static async Task<string?> QueryStoreStatusAsync(
         LocalDataService dataService,
