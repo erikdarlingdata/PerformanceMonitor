@@ -16,33 +16,24 @@ using PerformanceMonitor.Collectors;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// Reads what is resident in shared buffers (<c>pg_buffer_usage</c>, #2544) — the LATEST snapshot, with the
-/// share of the pool each relation holds computed for the caller.
+/// Reads what is resident in shared buffers (<c>pg_buffer_usage</c>, #2544): the latest snapshot, with each relation's share
+/// of the pool.
 ///
-/// <para><b>Latest, not aggregated across the window.</b> Buffer residency is a level, not a counter:
-/// averaging a relation's buffer count across a day answers nothing anyone asks. What is wanted is "what is
-/// in the pool now, and is the working set fitting" — and the history exists so somebody can see a relation
-/// being evicted and re-read repeatedly, which is a trend read rather than this one.</para>
+/// <para>Latest, not aggregated: buffer residency is a level, and the history is for seeing a relation evicted and re-read.</para>
 ///
-/// <para><b>The share is computed here rather than left to the caller</b>, because the denominator travels
-/// on the row: the collector repeats the pool totals on every row precisely so a percentage never has to be
-/// derived from a second read against a pool that has moved on.</para>
+/// <para>The share is computed here because the collector repeats the pool totals on every row, so the denominator comes from
+/// the same snapshot.</para>
 ///
-/// <para><b>A NULL relation name is not an unnamed relation.</b> It means the buffer belongs to another
-/// database (the pool is cluster-wide, <c>pg_class</c> is not) or to a shared catalog. Those rows are real
-/// occupancy and are kept — dropping them would understate how full the pool is, which is the one number
-/// this exists to report.</para>
+/// <para>A NULL relation name means the buffer belongs to another database (the pool is cluster-wide, <c>pg_class</c> is not)
+/// or a shared catalog. Those rows are real occupancy and are kept, or the pool would look emptier than it is.</para>
 ///
-/// <para>Shared by the WPF tab and the MCP surface so there is one copy of this SQL, per #2530.</para>
+/// <para>Shared by the WPF tab and the MCP surface (#2530).</para>
 /// </summary>
 public static class DarlingPgBufferUsageReader
 {
-    /// <param name="RelationName">NULL for another database's relation or a shared catalog — see the type
-    /// header. Not a missing name.</param>
-    /// <param name="PctOfPool">This relation's share of the WHOLE pool, used and unused alike, which is the
-    /// share that answers "is the working set fitting".</param>
-    /// <param name="PctDirty">Share of this relation's own buffers that are dirty — what a checkpoint will
-    /// have to write on its account.</param>
+    /// <param name="RelationName">NULL for another database's relation or a shared catalog, not a missing name.</param>
+    /// <param name="PctOfPool">This relation's share of the whole pool, used and unused alike.</param>
+    /// <param name="PctDirty">Share of this relation's own buffers that are dirty.</param>
     public sealed record PgBufferUsageRow(
         string? DatabaseName,
         string? RelationName,
@@ -61,15 +52,13 @@ public static class DarlingPgBufferUsageReader
     {
         /// <summary>
         /// True for the one row of a snapshot whose per-relation scan was skipped (#9508): it carries the pool totals and no
-        /// relation. Its <see cref="Buffers"/> is 0 only because a count cannot be missing here, so a caller that lists
-        /// relations leaves this row out.
+        /// relation, and its <see cref="Buffers"/> is 0 only because a count cannot be missing here. A relation list leaves it out.
         /// </summary>
         public bool IsTotalsOnly => RelationBreakdown != RelationsListed;
 
         /// <summary>
-        /// A word for a row that has no relation name, null when it has one (#7455). The name is missing by
-        /// design and not by fault, and a blank cell reads as a fault: the largest row on a quiet server is
-        /// often one of these.
+        /// A word for a row with no relation name, null when it has one (#7455): a blank cell reads as a fault, and the largest row on
+        /// a quiet server is often one of these.
         /// </summary>
         public string? NameLabel => RelationLabel(DatabaseName, RelationName);
     }
@@ -85,8 +74,7 @@ public static class DarlingPgBufferUsageReader
 
     /// <summary>
     /// The snapshot has no relation rows and no used count (#9508): the pool was over the cap and the target has no
-    /// <c>pg_buffercache_summary()</c>, so the totals are the pool size alone. <c>ALTER EXTENSION pg_buffercache UPDATE</c>
-    /// is what gives the target the function.
+    /// <c>pg_buffercache_summary()</c>, which <c>ALTER EXTENSION pg_buffercache UPDATE</c> provides.
     /// </summary>
     public const string Precondition = "precondition";
 
@@ -113,10 +101,8 @@ public static class DarlingPgBufferUsageReader
     };
 
     /// <summary>
-    /// Shown for a buffer that has a database name and no relation name. The stored row does not record which
-    /// database the collector connected to, so this says only that the relation was not resolved: usually a
-    /// buffer in another database, but also a relation in the connected database that <c>pg_class</c> did not
-    /// resolve.
+    /// Shown for a buffer that has a database name and no relation name. The stored row does not record which database the
+    /// collector connected to, so this claims only that the relation was not resolved.
     /// </summary>
     public const string NotResolvedLabel = "(not resolved, usually another database)";
 
@@ -124,12 +110,9 @@ public static class DarlingPgBufferUsageReader
     public const string SharedOrDroppedLabel = "(shared catalogs or a dropped database)";
 
     /// <summary>
-    /// Why a name is missing, for a row without one (#7455). The pool is cluster-wide and <c>pg_class</c> is
-    /// per-database, so the collector names a relation only in the database it is connected to. A row with a
-    /// database name and no relation was not resolved here: usually another database's buffers, but the row
-    /// does not say which database the collector connected to, so the label claims no more. A row with neither name is a
-    /// buffer whose database id is in no <c>pg_database</c> row, which on a stock server is the shared
-    /// catalogs (database id 0) and otherwise a database that has since been dropped. Neither is an error.
+    /// Why a name is missing, for a row without one (#7455). The pool is cluster-wide and <c>pg_class</c> is per-database. A row
+    /// with a database name and no relation was not resolved here. A row with neither name has a database id in no
+    /// <c>pg_database</c> row: the shared catalogs (database id 0) or a dropped database. Neither is an error.
     /// </summary>
     public static string? RelationLabel(string? databaseName, string? relationName) =>
         !string.IsNullOrEmpty(relationName) ? null
