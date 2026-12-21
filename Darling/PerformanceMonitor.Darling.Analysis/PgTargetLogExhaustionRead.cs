@@ -19,17 +19,16 @@ namespace PerformanceMonitor.Darling.Analysis;
 public sealed partial class PgTargetFactCollector
 {
     /// <summary>
-    /// #12187: the <c>error</c> family of <c>pg_log_events</c> sorted into the five exhaustion classes, one row per class: the events in the
-    /// window (counted once each by <c>raw_line_hash</c>, the corruption read's window test), the first and last <c>occurred_at</c>, how many
-    /// were matched on their English message because no SQLSTATE was stored, for 53300 how many were a role or database CONNECTION LIMIT
-    /// (<c>too many connections for role/database</c>) and how many the server-wide slots (<c>too many clients</c>, <c>remaining connection
-    /// slots</c>), and, for 28P01, the most events inside any one minute (a RANGE frame over the event times, so the minute slides, and the
-    /// minute is half open: an event exactly 60 seconds before the newest does not count, so second-precision times span at most 60 s). <c>$1</c> server_id, <c>$2</c>/<c>$3</c> window (naive UTC).
+    /// #12187: the <c>error</c> family of <c>pg_log_events</c> sorted into the five exhaustion classes, one row per class: the
+    /// events in the window (counted once each by <c>raw_line_hash</c>, the corruption read's window test), first and last
+    /// <c>occurred_at</c>, how many matched on English message because no SQLSTATE was stored, for 53300 how many were a role or
+    /// database CONNECTION LIMIT versus the server-wide slots, and for 28P01 the most events inside any one minute (a RANGE frame,
+    /// half open, so an event exactly 60 seconds before the newest does not count). <c>$1</c> server_id, <c>$2</c>/<c>$3</c>
+    /// window (naive UTC).
     ///
-    /// <para><b>The SQLSTATE decides when the row has one.</b> A row with a SQLSTATE is matched on the code alone, so a message in any
-    /// <c>lc_messages</c> counts. Only a row with NO SQLSTATE (stderr without <c>%e</c> and without <c>log_error_verbosity = verbose</c>)
-    /// falls back to the English wording. <c>could not fork</c> is the exception: the postmaster writes it at LOG, whose code is 00000, so
-    /// the text is the only signal and every such row counts as text-matched.</para>
+    /// <para>The SQLSTATE decides when the row has one, so a message in any <c>lc_messages</c> counts. Only a row with no SQLSTATE
+    /// (stderr without <c>%e</c> and without <c>log_error_verbosity = verbose</c>) falls back to English wording.
+    /// <c>could not fork</c> is the exception: the postmaster writes it at LOG, code 00000, so text is the only signal.</para>
     /// </summary>
     public const string PgTargetLogExhaustionSql = @"
 WITH in_window AS (
@@ -87,9 +86,10 @@ WHERE c.class IS NOT NULL
 GROUP BY c.class";
 
     /// <summary>
-    /// #12187: what the window's log can say about its own language: how many rows of any family it holds (the log is being read), and how many
-    /// <c>error</c> rows carry no SQLSTATE (those can only be matched on English text), and how many carry one (a window with none cannot be
-    /// read in a non-English log: stderr translates the severity word the log reader keys on, so such rows may not be stored at all). <c>$1</c> server_id, <c>$2</c>/<c>$3</c> window.
+    /// #12187: what the window's log can say about its own language: rows of any family (the log is being read), <c>error</c> rows
+    /// with no SQLSTATE (matchable only on English text), and <c>error</c> rows with one. A window with none cannot be read in a
+    /// non-English log, because stderr translates the severity word the log reader keys on and such rows may not be stored.
+    /// <c>$1</c> server_id, <c>$2</c>/<c>$3</c> window.
     /// </summary>
     public const string PgTargetLogExhaustionShapeSql = @"
 SELECT
@@ -144,18 +144,17 @@ AND   c.name IN ('lc_messages', 'temp_file_limit', 'work_mem', 'hash_mem_multipl
     }
 
     /// <summary>
-    /// #12187: <c>PG_LOG_DISK_FULL</c>, <c>PG_LOG_OUT_OF_MEMORY</c>, <c>PG_LOG_TOO_MANY_CONNECTIONS</c>, <c>PG_LOG_FORK_FAILED</c> and
-    /// <c>PG_LOG_AUTH_BURST</c> from <see cref="PgTargetLogExhaustionSql"/>: one fact per class that has an event in the window (the 28P01 class
-    /// only at a burst of <see cref="PgTargetScorer.LogAuthBurstPerMinute"/> in one minute), the count as <see cref="Fact.Value"/>, the first and
-    /// last time seen as Unix seconds. No event, no fact.
+    /// #12187: <c>PG_LOG_DISK_FULL</c>, <c>PG_LOG_OUT_OF_MEMORY</c>, <c>PG_LOG_TOO_MANY_CONNECTIONS</c>, <c>PG_LOG_FORK_FAILED</c>
+    /// and <c>PG_LOG_AUTH_BURST</c> from <see cref="PgTargetLogExhaustionSql"/>: one fact per class with an event in the window
+    /// (28P01 only at a burst of <see cref="PgTargetScorer.LogAuthBurstPerMinute"/> in one minute), the count as
+    /// <see cref="Fact.Value"/>, first and last time seen as Unix seconds.
     ///
-    /// <para><b>Unmeasured, with the reason.</b> A class with no event, whose match could only be the English text (the window's error rows
-    /// carry no SQLSTATE or none of them carries one, or the class is <c>could not fork</c>, which has none), on a server whose <c>lc_messages</c> snapshot is not English,
-    /// is emitted as <c>unavailable</c> = 1 with <c>reason_lc_messages</c> = 1: the log may hold such an event in a language the match does
-    /// not read. A server whose snapshot has no <c>lc_messages</c> is treated as English: nothing says otherwise.</para>
+    /// <para>A class with no event that could only be matched on English text, on a server whose <c>lc_messages</c> snapshot is not
+    /// English, is emitted as <c>unavailable</c> = 1 with <c>reason_lc_messages</c> = 1: the log may hold the event in a language
+    /// the match does not read. A server with no <c>lc_messages</c> snapshot is treated as English.</para>
     ///
-    /// <para>Client addresses are not stored on the error family (the table has no host column), so the 28P01 fact carries
-    /// <c>client_addresses_stored</c> = 0 and the advice sends the reader to the log's own <c>%h</c>.</para>
+    /// <para>The error family stores no client address, so the 28P01 fact carries <c>client_addresses_stored</c> = 0 and the advice
+    /// points to the log's own <c>%h</c>.</para>
     /// </summary>
     private async Task AddLogExhaustionFactsAsync(AnalysisContext context, List<Fact> facts)
     {
@@ -246,11 +245,10 @@ AND   c.name IN ('lc_messages', 'temp_file_limit', 'work_mem', 'hash_mem_multipl
 
             if (!has)
             {
-                /* Only a class that could ONLY be matched on English text, in a window whose log is being read, can be unmeasured. The 28P01
-                   burst is judged the same way: a count of zero in a language the match does not read says nothing. A window with no error row
-                   that carries a SQLSTATE has nothing the code could have matched: on a non-English server stderr translates the severity word
-                   (FEHLER for ERROR) that the log reader keys on, so such rows are not stored at all and no row is left without a state to
-                   say so (#12187). */
+                /* Only a class matchable on English text alone, in a window whose log is being read, can be unmeasured. The 28P01
+                   burst is judged the same way. A window with no error row carrying a SQLSTATE has nothing the code could have
+                   matched: on a non-English server stderr translates the severity word the log reader keys on (FEHLER for ERROR),
+                   so such rows are not stored and none is left without a state to say so (#12187). */
                 var textOnly = className == "fork_failed" ? logRows > 0 : errorRowsWithoutState > 0 || errorRowsWithState == 0;
                 if (english || !textOnly || rows.ContainsKey(className))
                     continue;

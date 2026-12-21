@@ -28,34 +28,31 @@ public sealed partial class PgTargetDrillDownCollector
     internal const string DeadlockExemplarsSection = "pg_deadlock_exemplars";
 
     /// <summary>
-    /// How many shapes the drill-down carries, most-recurrent first. Three, because the measured population
-    /// (§B7 of the #3691 calibration: 50 clusters over 14 days, 7 with any captured report, 1–4 reports each,
-    /// every graph distinct) never had more than four reports on one server in a fortnight; a fourth shape is
-    /// <c>get_pg_deadlocks</c>' to show, and <c>distinct_shapes</c> says how many were not shown.
+    /// How many shapes the drill-down carries, most recurrent first. The measured population (§B7 of the #3691
+    /// calibration: 50 clusters, 14 days) never had more than four reports on one server, so three is enough.
+    /// <c>distinct_shapes</c> says how many were not shown and <c>get_pg_deadlocks</c> has the rest.
     /// </summary>
     internal const int DeadlockExemplarCap = 3;
 
     /// <summary>
-    /// The line bound on a carried graph. A PostgreSQL deadlock DETAIL block is two lines per participant
-    /// ("Process A waits for … blocked by process B." and "Process A: &lt;statement&gt;") — 24 lines holds a
-    /// twelve-way cycle whole, and every graph in the measured population was two-participant (four to six
-    /// lines). Past the bound the graph is cut at a line boundary and <c>graph_text_truncated</c> says so.
+    /// The line bound on a carried graph. A deadlock DETAIL block is two lines per participant, so 24 lines holds a
+    /// twelve-way cycle whole, and every measured graph was two-participant. Past the bound the graph is cut at a line
+    /// boundary and <c>graph_text_truncated</c> says so.
     /// </summary>
     internal const int GraphTextLineCap = 24;
 
     /// <summary>
-    /// The character bound on a carried graph, applied before the line bound. Twice lane 7's
-    /// <see cref="StatementTextCap"/>: a two-participant graph carries two statements. Applied in memory since
-    /// #4005, after the graph is normalized, because a cut before it can land inside a literal and withhold the
-    /// query it cut; the read's own bound is <c>PgDeadlockLogParser.NormalizeReadCap</c>.
+    /// The character bound on a carried graph, applied before the line bound. Twice <see cref="StatementTextCap"/>
+    /// because a two-participant graph carries two statements. Applied in memory after the graph is normalized (#4005),
+    /// because a cut before it can land inside a literal and withhold the query it cut. The read's own bound is
+    /// <c>PgDeadlockLogParser.NormalizeReadCap</c>.
     /// </summary>
     internal const int GraphTextCharCap = 2 * StatementTextCap;
 
     /// <summary>
-    /// The prose fingerprint of a victim statement — whitespace collapsed, the first
-    /// <see cref="VictimFingerprintCap"/> characters, an ellipsis when cut — the thing the advice sentence
-    /// names ("with the victim <c>UPDATE orders SET …</c>"). Not a hash: a hash tells the reader nothing about
-    /// the access pattern, which is what the exemplar exists to show. The bounded full text rides beside it.
+    /// The prose fingerprint of a victim statement: whitespace collapsed, the first <see cref="VictimFingerprintCap"/>
+    /// characters, an ellipsis when cut. Not a hash, because a hash says nothing about the access pattern the exemplar
+    /// exists to show. The bounded full text rides beside it.
     /// </summary>
     internal const int VictimFingerprintCap = 120;
 
@@ -64,44 +61,38 @@ public sealed partial class PgTargetDrillDownCollector
     internal const string VictimWithheld = "(withheld)";
 
     /// <summary>
-    /// The anomaly's spelling of the counter delta — <c>PgTargetAnomalyDetector.DetectDeadlockRateAnomalies</c>
-    /// stamps it as a literal, the same literal every anomaly detector in the repo and
-    /// <c>PgTargetAdvice.Anomaly</c>'s reader use; repeated here by name so the reuse is visible.
+    /// The anomaly's spelling of the counter delta. <c>PgTargetAnomalyDetector.DetectDeadlockRateAnomalies</c> stamps
+    /// the same literal every anomaly detector and <c>PgTargetAdvice.Anomaly</c>'s reader use.
     /// </summary>
     internal const string AnomalyCurrentCountKey = "current_count";
 
     /// <summary>
-    /// The captured deadlock reports in the window, grouped into SHAPES and ranked by recurrence.
-    /// <c>$1</c> server_id, <c>$2</c>/<c>$3</c> window (naive UTC), <c>$4</c> the shape cap. The statement and
-    /// the graph come back whole (#5320): normalizing withholds one longer than the lexer reads
-    /// (<c>PgDeadlockLogParser.NormalizeReadCap</c>), the statement filter judges the whole normalized text, and the
-    /// caps the drill-down shows are applied last.
+    /// The captured deadlock reports in the window, grouped into shapes and ranked by recurrence. <c>$1</c> server_id,
+    /// <c>$2</c>/<c>$3</c> window (naive UTC), <c>$4</c> the shape cap. The statement and graph come back whole (#5320):
+    /// normalizing withholds one longer than the lexer reads (<c>PgDeadlockLogParser.NormalizeReadCap</c>), the statement
+    /// filter judges the whole normalized text, and the drill-down's caps are applied last.
     ///
-    /// <para><b>A shape is <c>(participant_count, lock_modes, resources)</c>, not <c>deadlock_hash</c>.</b>
-    /// The hash is <c>PgDeadlockLogParser.IdentityOf</c> — SHA-256 over the timestamp and the DETAIL block, pids
-    /// included (over the raw block alone before #4005) — and exists so the same REPORT re-read from an
-    /// overlapping log tail is stored once. Two deadlocks of
-    /// the same two statements on the same two tables carry different pids and therefore different hashes:
-    /// counting distinct hashes counts reports, and would call a shape that fired forty times "forty
-    /// one-offs". <c>lock_modes</c> and <c>resources</c> are the parser's sorted, de-duplicated edge labels
-    /// with no pid in them, so equal strings are the same cycle shape. <c>count(DISTINCT deadlock_hash)</c>
-    /// per shape is the recurrence; <c>count(*)</c> beside it is how many rows the tail re-read left, and the
-    /// two differ only on the <c>pg_read_file</c> route.</para>
+    /// <para>A shape is <c>(participant_count, lock_modes, resources)</c>, not <c>deadlock_hash</c>. The hash is
+    /// <c>PgDeadlockLogParser.IdentityOf</c>, SHA-256 over the timestamp and the DETAIL block with pids, and exists so
+    /// the same report re-read from an overlapping log tail is stored once. Two deadlocks of the same statements on the
+    /// same tables carry different pids and hashes, so counting distinct hashes counts reports and would call a shape
+    /// that fired forty times "forty one-offs". <c>lock_modes</c> and <c>resources</c> are the parser's sorted,
+    /// de-duplicated edge labels with no pid. <c>count(DISTINCT deadlock_hash)</c> per shape is the recurrence and
+    /// <c>count(*)</c> is how many rows the tail re-read left, which differ only on the <c>pg_read_file</c> route.</para>
     ///
-    /// <para><b>Windowed on <c>COALESCE(occurred_at, collection_time)</c></b>, the same expression the rate
-    /// fact's <c>exemplar_count</c> is counted on and <c>DarlingPgDeadlockReader</c> reads, so the rows here are
-    /// the rows that count named and <c>log_captured</c> in the payload agrees with the card and the grid
-    ///. <c>occurred_at</c> is nullable, hence the fallback. <c>$5</c> is the
-    /// <see cref="PerformanceMonitor.Darling.Storage.EventWindowFloor"/> for <c>$2</c>, bound LAST; it bounds <c>collection_time</c> from below only, so a
-    /// report collected late still counts.</para>
+    /// <para>Windowed on <c>COALESCE(occurred_at, collection_time)</c>, the expression the rate fact's
+    /// <c>exemplar_count</c> and <c>DarlingPgDeadlockReader</c> use, so <c>log_captured</c> agrees with the card and the
+    /// grid. <c>occurred_at</c> is nullable, hence the fallback. <c>$5</c> is the
+    /// <see cref="PerformanceMonitor.Darling.Storage.EventWindowFloor"/> for <c>$2</c>, bound last. It bounds
+    /// <c>collection_time</c> from below only, so a report collected late still counts.</para>
     ///
-    /// <para>The exemplar of each shape is its LATEST report (<c>array_agg(… ORDER BY occurred_at DESC NULLS
-    /// LAST)</c> — the first element), with its identity so <c>get_pg_deadlock_detail</c> can be pointed at it:
-    /// the hash, or the <c>PgDeadlockLogParser.ReportIdentity</c> of a report whose hash is over its raw graph
-    /// (#4005), which the read tells apart by <c>latest_hash_is_raw</c>.
-    /// The statement and graph are normalized in memory and then cut to their caps, which the flags report; the
-    /// stored lengths ride beside them. <c>count(*) OVER ()</c> and the two <c>SUM(…) OVER ()</c> put the window totals on every
-    /// row of the capped result, so the shape count is known even though only <c>$4</c> shapes return.</para>
+    /// <para>The exemplar of each shape is its latest report (<c>array_agg(… ORDER BY occurred_at DESC NULLS LAST)</c>,
+    /// first element), with the identity <c>get_pg_deadlock_detail</c> needs: the hash, or the
+    /// <c>PgDeadlockLogParser.ReportIdentity</c> of a report whose hash is over its raw graph (#4005), told apart by
+    /// <c>latest_hash_is_raw</c>. The statement and graph are normalized in memory and cut to their caps, which the
+    /// flags report, and the stored lengths ride beside them. <c>count(*) OVER ()</c> and the two <c>SUM(…) OVER ()</c>
+    /// put the window totals on every row of the capped result, so the shape count is known when only <c>$4</c> shapes
+    /// return.</para>
     /// </summary>
     public const string PgTargetDeadlockExemplarsSql = @"
 WITH shapes AS (
@@ -152,41 +143,33 @@ ORDER BY reports DESC, last_seen DESC NULLS LAST, participant_count DESC
 LIMIT $4";
 
     /// <summary>
-    /// The deadlock exemplar drill-down (lane 16 of #3691), for a finding rooted on
-    /// <see cref="PgTargetFactKeys.DeadlockRate"/> or <see cref="PgTargetFactKeys.AnomalyDeadlockRate"/>: what
-    /// the log captured, grouped into shapes and ranked by recurrence, beside the counter the card was graded on.
+    /// The deadlock exemplar drill-down (#3691) for a finding rooted on <see cref="PgTargetFactKeys.DeadlockRate"/> or
+    /// <see cref="PgTargetFactKeys.AnomalyDeadlockRate"/>: what the log captured, grouped into shapes and ranked by
+    /// recurrence, beside the counter the card was graded on.
     ///
-    /// <para><b>The counter is REUSED from the root fact's metadata, never recomputed.</b> The rate fact stamps
-    /// <c>counter_count</c> (the reset-aware counter delta) and <c>exemplar_count</c> (the log rows in the
-    /// window); the anomaly stamps <c>current_count</c>. <see cref="AnalysisFinding.RootFactMetadata"/> carries
-    /// them to this point, so <c>engine_counted</c> is the number the card already states. <c>log_captured</c>
-    /// is the rate fact's own count when it stamped one; when the root is the anomaly (which never reads the
-    /// log) or the fact's exemplar read degraded, it is this read's row total and
+    /// <para>The counter is reused from the root fact's metadata, never recomputed. The rate fact stamps
+    /// <c>counter_count</c> and <c>exemplar_count</c>, the anomaly stamps <c>current_count</c>
+    /// (<see cref="AnalysisFinding.RootFactMetadata"/>), so <c>engine_counted</c> is the number the card states.
+    /// <c>log_captured</c> is the rate fact's own count when it stamped one. When the root is the anomaly (which never
+    /// reads the log) or the fact's exemplar read degraded, it is this read's row total and
     /// <c>log_captured_source</c> says which.</para>
     ///
-    /// <para><b>Both roots, behind the 0.5 gate like lane 7's.</b> A card's severity is its root's, and the
-    /// engine only roots a fact at 0.5 or above, so the gate is satisfied by construction here; what is NOT
-    /// automatic is which root. The measured population's deadlock rate never reached 5 per hour — the regular
-    /// fact grades at most 0.2 there and never roots — and what fires is the first-occurrence anomaly at the
-    /// 1-per-hour bar; a drill-down keyed on <c>PG_DEADLOCK_RATE</c> alone would run for nobody who has the
-    /// problem. The read is one indexed range on <c>(server_id, collection_time)</c> over a table that held at
-    /// most four rows per server per fortnight, capped at <see cref="DeadlockExemplarCap"/> shapes and
+    /// <para>Both roots run behind the 0.5 gate. On the measured population the regular rate never reached 5 per hour,
+    /// so <c>PG_DEADLOCK_RATE</c> never roots, and what fires is the first-occurrence anomaly at the 1-per-hour bar. A
+    /// drill-down keyed on the regular fact alone would run for nobody who has the problem. The read is one indexed
+    /// range on <c>(server_id, collection_time)</c>, capped at <see cref="DeadlockExemplarCap"/> shapes and
     /// <see cref="GraphTextCharCap"/> characters a graph.</para>
     ///
-    /// <para><b>An empty capture is a sentence, never an empty array.</b> The counter is complete and the log
-    /// tail is lossy, so "the engine counted 6 and the log captured none" is the ordinary state on a server
-    /// whose logging posture does not write deadlock reports (<c>log_lock_waits</c> off, or
-    /// <c>log_min_messages</c> above the report's level) or whose log volume out-ran the tail. The setting
-    /// VALUES are not stated: lane 2's config snapshot does not read those three names, and naming a value the
-    /// pass did not read would be the fabrication the advice rules forbid — the settings are named, and
-    /// <c>get_pg_server_config</c> is the read.</para>
+    /// <para>An empty capture is a sentence, never an empty array. The counter is complete and the log tail is lossy,
+    /// so "the engine counted 6 and the log captured none" is normal when logging does not write deadlock reports
+    /// (<c>log_lock_waits</c> off, or <c>log_min_messages</c> above the report's level) or log volume out-ran the tail.
+    /// The setting values are not stated, because the config snapshot does not read those names, and naming a value the
+    /// pass did not read is the fabrication the advice rules forbid. <c>get_pg_server_config</c> is the read.</para>
     ///
-    /// <para>The same summary is folded into the finding's frozen advice: <see cref="FactAdvice.PopulateStoryText"/>
-    /// composed the card's prose from facts alone (step 3.5 of the pass), before any drill-down ran, so the
-    /// exemplar sentence is appended HERE — <see cref="PgTargetAdvice.WithDeadlockExemplars"/> writes the
-    /// words, this method re-freezes them — and the persisted <c>StoryText</c> and the <c>advice</c> in
-    /// <c>analyze_server</c>'s payload both carry it. A finding whose <c>StoryText</c> is empty or legacy is
-    /// left as it was: the payload section still carries the numbers.</para>
+    /// <para>The summary is folded into the finding's frozen advice here, because <see cref="FactAdvice.PopulateStoryText"/>
+    /// composes the prose from facts alone before any drill-down runs. <see cref="PgTargetAdvice.WithDeadlockExemplars"/>
+    /// writes the words and this method re-freezes them. A finding whose <c>StoryText</c> is empty or legacy is left as
+    /// it was and the payload section still carries the numbers.</para>
     /// </summary>
     private async partial Task CollectDeadlockExemplarsAsync(AnalysisFinding finding, AnalysisContext context)
     {
@@ -211,11 +194,9 @@ LIMIT $4";
                 totalReports = reader.IsDBNull(14) ? 0 : Convert.ToInt32(reader.GetValue(14));
                 totalRows = reader.IsDBNull(15) ? 0 : Convert.ToInt32(reader.GetValue(15));
 
-                /* Normalized, then cut to the caps (#4005), as DarlingPgDeadlockReader normalizes every read: a row
-                   stored before #4005 holds its SQL raw. In that order because a cut first can land inside a
-                   literal, and the lexer then withholds the whole statement rather than keep what the cut left of
-                   it. The read's own bound is past anything the lexer reads, so what it cuts is withheld whole
-                   whichever way round. The flags say whether the caps cut what the reader is shown. */
+                /* Normalized, then cut to the caps (#4005), as DarlingPgDeadlockReader normalizes every read (a row stored
+                   before #4005 holds its SQL raw). In that order because a cut first can land inside a literal and the lexer
+                   then withholds the whole statement. The flags say whether the caps cut what the reader is shown. */
                 var latestPid = reader.IsDBNull(8) ? (int?)null : Convert.ToInt32(reader.GetValue(8));
                 var latestHash = reader.IsDBNull(7) ? null : reader.GetString(7);
                 var graphMasked = PgDeadlockLogParser.NormalizeGraph(reader.IsDBNull(11) ? null : reader.GetString(11));
@@ -343,11 +324,11 @@ LIMIT $4";
         return (string.Join('\n', lines.Take(GraphTextLineCap)), lines.Length, true);
     }
 
-    /// <summary>The version of the rules a deadlock exemplar section's text is held to: the victim statement is the normalized
-    /// graph's own, whole, as the live read derives it (<see cref="PgDeadlockLogParser.VictimStatementOf"/>). A section this
-    /// build writes, and one the repair pass rewrites, carries it as <see cref="DeadlockTextRulesVersionKey"/>, and is read
-    /// and repaired no more: the graph a section keeps is the bounded one, so deriving its statement again would withhold
-    /// the statement of an exemplar whose graph was cut. <c>PgDeadlockRemask.RulesVersion</c> is this number.</summary>
+    /// <summary>The version of the rules a deadlock exemplar section's text is held to: the victim statement is the
+    /// normalized graph's own, whole (<see cref="PgDeadlockLogParser.VictimStatementOf"/>). A section this build writes, or
+    /// the repair pass rewrites, carries it as <see cref="DeadlockTextRulesVersionKey"/> and is not repaired again, because
+    /// its graph is the bounded one and deriving the statement again would withhold the statement of an exemplar whose
+    /// graph was cut. <c>PgDeadlockRemask.RulesVersion</c> is this number.</summary>
     public const int DeadlockTextRulesVersion = 2;
 
     /// <summary>The key of <see cref="DeadlockTextRulesVersion"/> in a deadlock exemplar section; its alert field reads
@@ -356,22 +337,17 @@ LIMIT $4";
 
     /// <summary>
     /// A stored finding's deadlock exemplars brought to #4005's rules on the way out, as
-    /// <see cref="DarlingPgDeadlockReader"/> brings a stored report: a finding persists its drill-down and its
-    /// prose (#2060), so one written before #4005 kept each exemplar's victim statement, its fingerprint in the
-    /// advice sentence, and its graph with their literals, for the 30 days findings are kept. Each is normalized
-    /// again, and the fingerprint replaced in the prose where the stored one stands. The stored
-    /// <c>deadlock_hash</c> may be a hash over a raw graph, which a finding cannot tell from one that is not, so
-    /// every one is replaced by the <see cref="PgDeadlockLogParser.ReportIdentity"/> of the exemplar's latest
-    /// report, which <c>get_pg_deadlock_detail</c> takes. Idempotent, and a no-op on a finding with no exemplars
-    /// and on one this build wrote, whose section says <c>sql_normalized</c>.
-    /// <para><paramref name="restamped"/> reads a section that says <c>sql_normalized</c> all the same: an earlier build
-    /// stamped sections whose victim statements it had normalized alone, and that stamp cannot tell those from this
-    /// build's. A section that carries <see cref="DeadlockTextRulesVersionKey"/> at this version is the exception: it was
-    /// written under these rules and is left as it is, whichever way this is called. The finding read and the repair
-    /// pass (<c>PgDeadlockRemask</c>) set it.</para>
-    /// <para>Returns whether it rewrote the section. <paramref name="markNormalized"/> stamps the rewritten section
-    /// <c>sql_normalized</c>, for the pass that writes it back to the store (#4012): its text is then what this
-    /// build writes, and a read or a later pass leaves it as it is.</para>
+    /// <see cref="DarlingPgDeadlockReader"/> does for a stored report. A finding written before #4005 kept each victim
+    /// statement, its fingerprint in the advice sentence, and its graph with their literals. Each is normalized again and
+    /// the fingerprint replaced in the prose. The stored <c>deadlock_hash</c> may be over a raw graph, which a finding
+    /// cannot tell apart, so every one is replaced by the <see cref="PgDeadlockLogParser.ReportIdentity"/> of the
+    /// exemplar's latest report, which <c>get_pg_deadlock_detail</c> takes. Idempotent, and a no-op with no exemplars or
+    /// on a section this build wrote (<c>sql_normalized</c>).
+    /// <para><paramref name="restamped"/> reads a <c>sql_normalized</c> section anyway, because an earlier build stamped
+    /// sections whose victim statements it had normalized alone. A section with <see cref="DeadlockTextRulesVersionKey"/>
+    /// at this version is left as it is either way.</para>
+    /// <para>Returns whether it rewrote the section. <paramref name="markNormalized"/> stamps it <c>sql_normalized</c> for
+    /// the pass that writes it back to the store (#4012).</para>
     /// </summary>
     internal static bool NormalizeStoredDeadlockExemplars(AnalysisFinding finding, bool markNormalized = false, bool restamped = false)
     {

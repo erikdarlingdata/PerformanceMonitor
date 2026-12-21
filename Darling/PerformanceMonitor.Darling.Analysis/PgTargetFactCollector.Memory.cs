@@ -18,23 +18,12 @@ namespace PerformanceMonitor.Darling.Analysis;
 public sealed partial class PgTargetFactCollector
 {
     /// <summary>
-    /// The memory terms of the §4b arithmetic, read out of the LATEST <c>pg_server_config</c> snapshot at or before the
-    /// window's end — <c>PgTargetConfigSnapshotSql</c>'s anchor and its three-value <c>source</c> exclusion, copied not
-    /// narrowed (the argument is on that constant) — with a closed name list of its own: the five terms the design names
-    /// (<c>shared_buffers</c>, <c>work_mem</c>, <c>max_connections</c>, <c>maintenance_work_mem</c>,
-    /// <c>autovacuum_max_workers</c>), the two multipliers PostgreSQL's own model adds (<c>max_parallel_workers_per_gather</c>
-    /// — each parallel worker gets its own <c>work_mem</c>; <c>autovacuum_work_mem</c> — when set it replaces
-    /// <c>maintenance_work_mem</c> for the autovacuum workers), <c>wal_buffers</c> (reported RESOLVED by <c>pg_settings</c>
-    /// after startup, so the <c>-1</c> auto value never reaches this read on a running server), and
-    /// <c>effective_cache_size</c> for the plausibility line. <c>$1</c> server_id, <c>$2</c> window end, <c>$3</c> the
-    /// lower bound <see cref="ConfigSnapshotLowerBounds"/> hands it (#3928).
-    ///
-    /// <para><b>Why a second read of the snapshot rather than the config family's facts.</b> The config partial emits a
-    /// <c>CONFIG_PG_*</c> fact for four of these terms and this collector runs after it (emission order, pinned), so the
-    /// facts ARE in the list — but three of the terms have no v1 fact, a term whose text failed to normalise is silently
-    /// absent from the list, and an arithmetic whose inputs come half from facts and half from a table has two
-    /// provenances to explain when they disagree. One read, one anchor, every term from the same rows; the bytes per
-    /// term travel on the fact's metadata so the advice never re-parses text.</para>
+    /// The memory terms of the §4b arithmetic, from the latest <c>pg_server_config</c> snapshot at or before the window end
+    /// (<c>PgTargetConfigSnapshotSql</c>'s anchor and <c>source</c> exclusion) with a name list of its own.
+    /// <c>wal_buffers</c> is reported resolved by <c>pg_settings</c>, so <c>-1</c> never reaches this read on a running server.
+    /// <c>$1</c> server_id, <c>$2</c> window end, <c>$3</c> lower bound from <see cref="ConfigSnapshotLowerBounds"/> (#3928).
+    /// A second read rather than the config facts: three terms have no v1 fact, an unnormalised term is silently absent from the list,
+    /// and mixing facts with a table gives two provenances. Bytes per term travel on the fact's metadata so advice never re-parses text.
     /// </summary>
     public const string PgTargetMemoryConfigSql = @"
 SELECT
@@ -65,18 +54,11 @@ AND   c.name IN (
           'wal_buffers', 'effective_cache_size')";
 
     /// <summary>
-    /// The host's memory over the window, one row per <c>pg_cpu_utilization</c> capture in time order: the five
-    /// <c>memory_*_bytes</c> columns and <c>configured_memory_bytes</c> V136 put on the capacity row (Performance Insights
-    /// <c>os.memory.*</c>, kilobytes × 1024; Serverless v2 capacity × 2 GiB). Every row in the window is returned,
-    /// memory-carrying or not, because the pre-V136 rule is a RATIO — fewer than half the rows carrying
-    /// <c>memory_total_bytes</c> is <c>unavailable</c> — and the consecutive-sample gate needs the gaps. <c>$1</c> server_id,
-    /// <c>$2</c>/<c>$3</c> window (naive UTC). Bounded by the window and the (server_id, collection_time) index; a
-    /// seven-day window at the five-minute grain is ~2,000 narrow rows.
-    ///
-    /// <para><b>A stock PostgreSQL target has no row here at all</b> — there is no OS memory source from inside the engine,
-    /// and <c>PgCpuUtilizationCollector.AppliesTo</c> gates the only source (the AWS API) to Aurora. Zero rows is therefore
-    /// the honest arm (<c>reason_no_host_memory_source</c>), never "no memory" and never a fabricated denominator for the
-    /// arithmetic.</para>
+    /// Host memory over the window, one row per <c>pg_cpu_utilization</c> capture in time order, with the memory columns V136 added.
+    /// Every row is returned, memory-carrying or not, because the pre-V136 rule is a ratio (under half the rows carrying
+    /// <c>memory_total_bytes</c> is <c>unavailable</c>) and the consecutive-sample gate needs the gaps. <c>$1</c> server_id, <c>$2</c>/<c>$3</c> window (naive UTC).
+    /// Stock PostgreSQL has no row here: <c>PgCpuUtilizationCollector.AppliesTo</c> gates the only source (the AWS API) to Aurora.
+    /// Zero rows is the <c>reason_no_host_memory_source</c> arm, never a fabricated denominator.
     /// </summary>
     public const string PgTargetMemoryHostSql = @"
 SELECT
@@ -95,9 +77,9 @@ AND   w.collection_time <= $3
 ORDER BY w.collection_time";
 
     /// <summary>
-    /// The host's memory over the window from <c>pg_host_stats</c> (#12100), the self-hosted source, in the column order of
-    /// <see cref="PgTargetMemoryHostSql"/> so one reader maps both. <c>system_stats</c> reports no active, buffers or configured figure, so those
-    /// are NULL; <c>memory_cache_bytes</c> is the extension's cache total. <c>$1</c> server_id, <c>$2</c>/<c>$3</c> window (naive UTC).
+    /// Host memory over the window from <c>pg_host_stats</c> (#12100), the self-hosted source, in <see cref="PgTargetMemoryHostSql"/>'s column
+    /// order so one reader maps both. <c>system_stats</c> reports no active, buffers or configured figure, so those are NULL.
+    /// <c>$1</c> server_id, <c>$2</c>/<c>$3</c> window (naive UTC).
     /// </summary>
     public const string PgTargetHostStatsMemorySql = @"
 SELECT
@@ -120,16 +102,10 @@ ORDER BY w.collection_time";
     internal readonly record struct HostMemorySample(long? TotalBytes, long? FreeBytes, long? CachedBytes, long? ActiveBytes, long? ConfiguredBytes, long? BuffersBytes = null, double? MemoryPercent = null);
 
     /// <summary>
-    /// The window's host-memory summary, computed from the sample series in one pass. <c>Samples</c> is every row;
-    /// <c>SamplesWithMemory</c> those with a positive <c>memory_total_bytes</c> (a zero total is not a measurement). Shares
-    /// are computed per sample from that sample's own total, never from a window aggregate, so a Serverless instance that
-    /// scaled mid-window is read minute by minute. <c>SustainedMinReclaimableShare</c> is the minimum over every run of
-    /// <c>sustain</c> CONSECUTIVE memory-carrying rows of the run's MAXIMUM share — the worst share the host held for that
-    /// long — and null when no such run exists (fewer memory rows than the sustain count, or every run broken by a
-    /// memory-less row: a gap in the series is a gap in the evidence, not a continuation).
-    /// <c>PeakBuffersShare</c> is <c>memory_buffers_bytes / memory_total_bytes</c> at its widest — STATED, not folded into
-    /// the reclaimable share: the design defines reclaimable as free + cached, and on a database host the kernel's block
-    /// buffers are small; whether they join the share is the calibration's call, and the figure is on the fact for it.
+    /// Host-memory summary of the window's samples. <c>SamplesWithMemory</c> counts a positive <c>memory_total_bytes</c> (a zero total is not a measurement).
+    /// Shares use each sample's own total so a Serverless instance that scaled mid-window reads correctly.
+    /// <c>SustainedMinReclaimableShare</c> is the minimum over runs of <c>sustain</c> consecutive memory-carrying rows of the run's maximum share,
+    /// null when no run exists (a memory-less row breaks a run). <c>PeakBuffersShare</c> is stated, not folded into the reclaimable (free + cached) share.
     /// </summary>
     internal readonly record struct HostMemorySummary(
         int Samples,
@@ -231,11 +207,9 @@ ORDER BY w.collection_time";
             SamplesWithPercent: withPercent);
     }
 
-    /// <summary>The memory terms as normalised from the snapshot; every optional term nullable so the fact states which
-    /// were present rather than substituting a zero that claims a knob is unset. The last two are not configuration: they
-    /// are the window's peak <c>pg_database_stats.numbackends</c> level and how many sampled instants carried it (from
-    /// <see cref="PgTargetNumbackendsPeakSql"/>, attached after the host read), so the backend term can be formed from
-    /// the backends that actually showed up as well as from the ones the settings permit (#3691 lane 47).</summary>
+    /// <summary>The memory terms normalised from the snapshot. Optional terms are nullable so the fact states which were present
+    /// and never a zero that claims a knob is unset. The last two are not configuration: the window's peak <c>pg_database_stats.numbackends</c>
+    /// and how many sampled instants carried it (<see cref="PgTargetNumbackendsPeakSql"/>, attached after the host read) (#3691).</summary>
     internal readonly record struct MemoryTerms(
         long SharedBuffersBytes,
         long WorkMemBytes,
@@ -275,16 +249,10 @@ ORDER BY w.collection_time";
         }
 
         /// <summary>
-        /// <c>min(peak numbackends, max_connections) × work_mem × (1 + max_parallel_workers_per_gather)</c> — the backend
-        /// term at the concurrency the window actually reached; null when no instant in the window sampled the level, so
-        /// the caller cannot mistake "not observed" for "zero backends".
-        ///
-        /// <para><b>Why the clamp.</b> A running server cannot hold more client backends than <c>max_connections</c>;
-        /// <c>numbackends</c> above it is a sampling artefact — the level also counts autovacuum and parallel workers,
-        /// which hold no connection slot, and the snapshot's <c>max_connections</c> may postdate a restart inside the
-        /// window — so the observed term never exceeds the configured one. Counting those workers at all makes the
-        /// observed term read a hair high while a vacuum or a parallel plan runs (they are multiplied by the parallel
-        /// factor again) — the safe direction.</para>
+        /// <c>min(peak numbackends, max_connections) × work_mem × (1 + max_parallel_workers_per_gather)</c>, the backend term at the concurrency the
+        /// window reached. Null when no instant sampled the level, so "not observed" is never read as zero backends.
+        /// The clamp: <c>numbackends</c> also counts autovacuum and parallel workers, which hold no connection slot, and the snapshot's
+        /// <c>max_connections</c> may postdate a restart inside the window. Counting those workers reads a hair high, the safe direction.
         /// </summary>
         public double? ObservedBackendTermBytes
         {
@@ -311,45 +279,18 @@ ORDER BY w.collection_time";
     }
 
     /// <summary>
-    /// <c>CONFIG_PG_MEMORY_OVERCOMMIT</c> and <c>PG_HOST_MEMORY_PRESSURE</c> (filled by lane 32 of #3691 — design §4b, the
-    /// review's cross-server-transfer blocker: a configuration is judged against THIS host, never against a number that
-    /// was right somewhere else). Two reads: the memory terms from the latest <c>pg_server_config</c> snapshot at or
-    /// before the window's end, and the host's memory from every <c>pg_cpu_utilization</c> row in the window — and,
-    /// since lane 47, a third when there is a composition to form: the window's peak <c>numbackends</c> through
-    /// <see cref="PgTargetNumbackendsPeakSql"/>, the statement <c>PG_SESSION_SATURATION</c> already divides by.
-    ///
-    /// <para><b>The three outcomes, in order of what the store had.</b> No <c>pg_cpu_utilization</c> row in the window
-    /// (a stock target) ⇒ ONE fact, <c>PG_HOST_MEMORY_PRESSURE</c> in its <c>unavailable</c> shape with
-    /// <c>reason_no_host_memory_source</c>, and NO composition fact — the arithmetic has no denominator and a ratio over a
-    /// guessed one would be the lie §4b exists to stop; the configured sum still rides that fact's metadata so the
-    /// advice can state it. Rows present but fewer than half carrying <c>memory_total_bytes</c> ⇒ the same shape with
-    /// <c>reason_memory_columns_sparse</c> (pre-V136 rows, or a Performance Insights endpoint without <c>os.memory.*</c>).
-    /// Otherwise the pressure fact is measured (value = the window's minimum reclaimable share; the SUSTAINED minimum the
-    /// scorer grades beside it) and, when the snapshot yielded the three mandatory terms, the composition fact is
-    /// emitted with value = the ratio of the worst case AT THE WINDOW'S PEAK BACKEND COUNT to the window's MINIMUM
-    /// <c>memory_total_bytes</c> (<c>overcommit_basis = 1</c>), the configured worst case — every <c>max_connections</c>
-    /// slot sorting at once — stated beside it as <c>configured_overcommit_ratio</c>; when no instant sampled the level,
-    /// the configured ratio is the value and the basis is 0 (see <see cref="EmitMemoryFacts"/>).</para>
-    ///
-    /// <para><b>Why the minimum total, and not <c>configured_memory_bytes</c>, is the denominator on Serverless.</b>
-    /// <c>configured_memory_bytes</c> is the vendor's nominal allocation for the minute's capacity (ACU × 2 GiB);
-    /// <c>memory_total_bytes</c> is what the OS actually reported, minute by minute, as the instance scaled. The two track,
-    /// but only one is measured, and a Serverless instance is smallest — and an overcommitted configuration most
-    /// dangerous — at the LOW end of its scaling range, which is exactly the window's minimum total. The configured
-    /// minimum is stated beside it (<c>is_serverless = 1</c>) so the reader sees the range the instance moved through;
-    /// on a provisioned class the minimum and maximum total are the same number and the configured figure is absent.</para>
-    ///
-    /// <para><b>The mandatory terms</b> are <c>shared_buffers</c>, <c>work_mem</c> and <c>max_connections</c>: without any
-    /// one of them the sum is not the model, and the fact is not emitted (a partial sum stated as the worst case would
-    /// understate it). The other terms are optional and their absence is visible: a key that is not on the fact was not
-    /// in the snapshot or did not normalise; no zero stands in for it. Aurora note: the storage tier means the OS page
-    /// cache matters less than on stock, but the pressure fact is about the INSTANCE's memory — which is what
-    /// <c>shared_buffers</c> and every <c>work_mem</c> allocation come out of — so the reading stands.</para>
-    ///
-    /// <para>/* filled by lane 32 of #3691 — the marker stays, as v1's did. */ Conventions: every command sets
-    /// <c>CommandTimeout = FactCommandTimeoutSeconds</c>, every store call passes <c>context.CancellationToken</c>,
-    /// <c>$N</c> positional, no bare clock (StoreSqlClockDisciplineTests), the catch is the shared degrade shape around
-    /// each read. All three tables (pg_database_stats since lane 25) are CollectorCatalog targets already, so the FROM/JOIN census admits them with no edit.</para>
+    /// <c>CONFIG_PG_MEMORY_OVERCOMMIT</c> and <c>PG_HOST_MEMORY_PRESSURE</c> (#3691): a configuration is judged against this host, never a number
+    /// that was right elsewhere. Reads the memory terms from the latest <c>pg_server_config</c> snapshot at or before the window end, the host's memory
+    /// from every <c>pg_cpu_utilization</c> row in the window, and the peak <c>numbackends</c> via <see cref="PgTargetNumbackendsPeakSql"/>.
+    /// No <c>pg_cpu_utilization</c> row (stock target) emits ONE <c>unavailable</c> pressure fact with <c>reason_no_host_memory_source</c> and no
+    /// composition fact, since the arithmetic has no denominator. The configured sum still rides its metadata. Fewer than half the rows carrying
+    /// <c>memory_total_bytes</c> gives the same shape with <c>reason_memory_columns_sparse</c>.
+    /// Otherwise the pressure fact is measured. When the snapshot has the mandatory terms (<c>shared_buffers</c>, <c>work_mem</c>, <c>max_connections</c>, since a
+    /// partial sum would understate the worst case) the composition fact is the worst case at the peak backend count over the window's minimum
+    /// <c>memory_total_bytes</c> (<c>overcommit_basis = 1</c>), with <c>configured_overcommit_ratio</c> beside it. With no sampled level the configured
+    /// ratio is the value and the basis is 0 (see <see cref="EmitMemoryFacts"/>). An optional term missing from the fact was absent or did not normalise.
+    /// The denominator is the minimum reported <c>memory_total_bytes</c>, not the nominal <c>configured_memory_bytes</c>, because a Serverless instance is smallest,
+    /// and an overcommitted configuration most dangerous, at the low end of its range. The configured minimum rides beside it (<c>is_serverless = 1</c>).
     /// </summary>
     private async partial Task CollectMemoryFactsAsync(AnalysisContext context, List<Fact> facts)
     {
@@ -507,18 +448,10 @@ ORDER BY w.collection_time";
     }
 
     /// <summary>
-    /// The pure emission step, separated from the reads so the outcomes are executable without a store. The pre-V136
-    /// rule is the strict half: <c>2 × samples_with_memory &lt; samples</c> is sparse.
-    ///
-    /// <para><b>Zero rows: known-absent versus unknown (the kernel family's shape, lane 28).</b> The only writer of
-    /// <c>pg_cpu_utilization</c> is gated to Aurora (<c>PgCpuUtilizationCollector.AppliesTo</c>), so on a target the
-    /// registry stamps STOCK the absence is known by architecture and the <c>unavailable</c> fact with
-    /// <c>reason_no_host_memory_source</c> is emitted — the honesty arm, and the one fact a stock target's memory family
-    /// ever carries. On an AURORA target zero rows in the window is UNKNOWN — the CPU collector has not run yet, or
-    /// Performance Insights is off — and nothing is emitted: the D6 coverage disclosure already says the CPU family was
-    /// not collected, and an "unavailable" that might be "not yet" would be the wrong word. A missing registry fact is
-    /// unknown too. The plumbing e2e's quiet stock target therefore carries exactly one more fact than before this lane
-    /// (the registry fact plus this one), pinned there deliberately.</para>
+    /// The pure emission step, separate from the reads. Sparse is <c>2 × samples_with_memory &lt; samples</c>.
+    /// Zero rows on a target the registry stamps stock is known absence (<c>PgCpuUtilizationCollector.AppliesTo</c> gates the only writer to Aurora), so the
+    /// <c>unavailable</c> fact with <c>reason_no_host_memory_source</c> is emitted. On Aurora zero rows is unknown (collector not yet run, or Performance
+    /// Insights off) and nothing is emitted, since "unavailable" might mean "not yet". A missing registry fact is unknown too.
     /// </summary>
     internal static void EmitMemoryFacts(AnalysisContext context, List<Fact> facts, HostMemorySummary host, MemoryTerms? terms, double? snapshotAgeSeconds, bool? isAurora, bool azureMonitor = false)
     {

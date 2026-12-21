@@ -17,12 +17,11 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service.ChangeWatch;
 
 /// <summary>
-/// #6234, the PostgreSQL pass: the change sources of a PostgreSQL target. Server-wide settings and per-database or per-role
-/// overrides are the SAME statements <c>get_pg_config_changes</c> reads (<see cref="DarlingPgServerConfigReader.ConfigChangesSql"/>,
-/// <see cref="DarlingPgServerConfigReader.ScopedConfigChangesSql"/>, through <see cref="DarlingPgServerConfigReader.GetConfigChangesAsync"/>);
-/// extension installs, drops and version moves come from the daily extension snapshots (<c>pg_extension_availability</c>), diffed per
-/// database and extension. Each source has its own mark (<see cref="ChangeWatchStore.PostgresMarkSources"/>) and reads only snapshots
-/// from the newest one at or before the mark, so a tick costs the new rows.
+/// #6234, the PostgreSQL pass: the change sources of a PostgreSQL target. Settings and per-database or per-role overrides use
+/// the same statements <c>get_pg_config_changes</c> reads (<see cref="DarlingPgServerConfigReader.ConfigChangesSql"/>,
+/// <see cref="DarlingPgServerConfigReader.ScopedConfigChangesSql"/>). Extension installs, drops and version moves come from the
+/// daily <c>pg_extension_availability</c> snapshots, diffed per database and extension. Each source has its own mark
+/// (<see cref="ChangeWatchStore.PostgresMarkSources"/>) and reads only snapshots from the newest one at or before it.
 /// </summary>
 public sealed partial class ChangeWatchPass
 {

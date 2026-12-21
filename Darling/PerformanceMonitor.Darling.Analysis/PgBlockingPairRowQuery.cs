@@ -19,22 +19,16 @@ using PerformanceMonitor.Analysis;
 namespace PerformanceMonitor.Darling.Analysis;
 
 /// <summary>
-/// Shared pieces of the blocked-process-report pair-row query used to reconstruct blocking chains —
-/// Lite's <c>BlockingPairRowQuery</c> ported onto Npgsql, byte-identical SQL fragments and reader
-/// mapping. In Lite three consumers share it (drill-down collector, BLOCKING_CHAIN fact collector,
-/// viewer fetch); in Darling the fact collector is the first, and the future drill-down/viewer
-/// slices reuse it so the apex and the column order can't drift here either.
+/// Shared pieces of the blocked-process-report pair-row query used to reconstruct blocking chains: Lite's
+/// <c>BlockingPairRowQuery</c> ported onto Npgsql, with byte-identical SQL fragments and reader mapping.
 ///
-/// <para><see cref="SpidFilter"/> is the behavioral fix carried over: Lite maps a missing blocker to
-/// spid 0 (a phantom root); without filtering it out, every consumer would invent a SPID-0 apex.</para>
+/// <para><see cref="SpidFilter"/> drops Lite's missing-blocker sentinel (spid 0), so no consumer invents a SPID-0 apex.</para>
 ///
-/// <para><see cref="LeadingColumns"/> is the single source of truth for ordinals 0-8 so the queries
-/// can't drift and silently feed <see cref="Read"/> mismapped columns. Only the two SQL-text
-/// expressions (ordinals 9-10) stay per-site — the fact collector selects the full text.</para>
+/// <para><see cref="LeadingColumns"/> is the single source of truth for ordinals 0-8, so the queries cannot feed <see cref="Read"/>
+/// mismapped columns. Only the two SQL-text expressions (ordinals 9-10) stay per-site.</para>
 ///
-/// <para>/* PG port: Lite's command factory is <c>Func&lt;DuckDBCommand&gt;</c> and its parameters are
-/// <c>DuckDBParameter</c>; here they are the Npgsql equivalents, DateTimes bound naive-UTC
-/// Kind-Unspecified (the PgCollectorRowWriter discipline). The SQL text is unchanged. */</para>
+/// <para>PG port: the command factory and parameters are the Npgsql equivalents of Lite's DuckDB ones, and DateTimes bind naive-UTC
+/// Kind-Unspecified (the PgCollectorRowWriter discipline).</para>
 /// </summary>
 internal static class PgBlockingPairRowQuery
 {
@@ -85,11 +79,10 @@ AND blocking_spid <> 0";
     public const string SeparateDatabasesDmvFilter = "AND (database_name IS NULL OR NOT (lower(database_name) = ANY(SELECT lower(x) FROM unnest($4::text[]) x)))";
 
     /// <summary>
-    /// The window pair-row read the block-chain views feed <see cref="BlockingChainReconstructor"/> (the Viewer's grid menu
-    /// and the web's Block chain action, #6292). Full SQL text; <see cref="SpidFilter"/> drops the missing-blocker sentinel so
-    /// no consumer invents a SPID-0 apex. $1 server_id, $2/$3 the event-time window, $4 the <see cref="EventWindowFloor"/>
-    /// for $2: <c>v_blocked_process_reports</c> is a hypertable partitioned on <c>collection_time</c>, so the floor lets the
-    /// planner skip every chunk older than the window without being able to drop a row (#4229).
+    /// The window pair-row read the block-chain views feed <see cref="BlockingChainReconstructor"/> (the Viewer's grid menu and the
+    /// web's Block chain action, #6292). <see cref="SpidFilter"/> drops the missing-blocker sentinel. $1 server_id, $2/$3 the
+    /// event-time window, $4 the <see cref="EventWindowFloor"/> for $2: <c>v_blocked_process_reports</c> is a hypertable partitioned
+    /// on <c>collection_time</c>, so the floor lets the planner skip older chunks without dropping a row (#4229).
     /// </summary>
     public const string WindowRowsSql = $@"
         SELECT
@@ -253,45 +246,31 @@ AND   v.collection_time >= $7{ChainLevelTextTail}";
     };
 
     /// <summary>
-    /// Long conversion for aggregate reads — the single home for the idiom every Darling numeric
-    /// reader uses (PgFactCollector delegates here), mirroring Lite's
-    /// <c>BlockingPairRowQuery.ToInt64</c>. /* PG port: Lite's BigInteger branch is dropped —
-    /// DuckDB boxes wide aggregates as System.Numerics.BigInteger (not IConvertible); Npgsql
-    /// never does. Postgres returns SUM(bigint)/AVG-style aggregates as numeric, which arrives
-    /// as decimal — Convert.ToInt64 handles that (and every integral type) directly. */
+    /// Long conversion for aggregate reads, the single home for the idiom every Darling numeric reader uses (PgFactCollector
+    /// delegates here). Unlike Lite's, there is no BigInteger branch: Npgsql never boxes aggregates as BigInteger, and
+    /// <c>Convert.ToInt64</c> handles the decimal Postgres returns for <c>SUM(bigint)</c>.
     /// </summary>
     public static long ToInt64(object value) => Convert.ToInt64(value);
 
     /// <summary>
-    /// Fetches DMV-snapshot pair-rows (the always-on blocking fallback) for the window and merges them into
-    /// <paramref name="rows"/> (BPR-preferred — see <see cref="BlockingPairRowMerge"/>). Uses the same column
-    /// fragments as the blocked-process-report queries, against v_dmv_blocking_snapshots, so <see cref="Read"/>
-    /// maps it unchanged. Takes a command factory so the caller's connection runs it — the Lite shape, kept so
-    /// the future drill-down/viewer slices call it identically.
+    /// Fetches DMV-snapshot pair-rows (the always-on blocking fallback) for the window and merges them into <paramref name="rows"/>
+    /// (BPR-preferred, see <see cref="BlockingPairRowMerge"/>), using the same column fragments against v_dmv_blocking_snapshots so
+    /// <see cref="Read"/> maps it unchanged. Takes a command factory so the caller's connection runs it.
     ///
-    /// <para>#2443: the token is required, not defaulted. Three callers share this fetch and two of
-    /// them are on the analysis pass; a default would have let either keep passing nothing while the
-    /// signature claimed the read was abandonable. The viewer's call is the one that legitimately has
-    /// no pass to abandon, and it says so at its own call site rather than here.</para>
+    /// <para>#2443: the token is required, not defaulted. Two of the three callers are on the analysis pass, and a default would let
+    /// them pass nothing. The viewer's call has no pass to abandon and says so at its own call site.</para>
     ///
     /// <para>#9340: <paramref name="excludeMonitorOnlyPairs"/> cuts a pair whose two sessions are both the monitor's own inside the
-    /// read, before its cap. The fact and the drill-down set it; the viewer keeps those rows.</para>
+    /// read, before its cap. The fact and the drill-down set it. The viewer keeps those rows.</para>
     ///
     /// <para>#9346: <paramref name="separateDatabases"/>, a master target's separately monitored databases, are cut inside the read too.
-    /// It applies only with <paramref name="excludeMonitorOnlyPairs"/>; null or empty reads as before.</para>
+    /// It applies only with <paramref name="excludeMonitorOnlyPairs"/>.</para>
     ///
-    /// <para><b>#2874: <paramref name="createCommand"/> MUST return a command that already carries a
-    /// <c>CommandTimeout</c>.</b> This method sets only <c>CommandText</c>, so whatever the factory
-    /// hands back is the command that runs - and all three callers originally passed a bare
-    /// <c>connection.CreateCommand</c> method group, which inherits Npgsql's undocumented 30 s
-    /// default. The deadline is deliberately NOT set here and NOT taken as a parameter: the three
-    /// callers sit in three different budget regimes (60 s under the analysis pass, 30 s under the
-    /// drill-down, the viewer's interactive read deadline), so there is no one value to apply, and a
-    /// "floor if unset" cannot work because Npgsql's default IS 30 and the drill-down's deliberate
-    /// choice is also 30 - indistinguishable from here. Keeping it at the call sites also keeps the
-    /// deadline where the assembly's own pin can see it: the <c>createCommand()</c> invocation below
-    /// matches neither census regex, so a deadline set here would be the one line in this pass that
-    /// nothing guards.</para>
+    /// <para><b>#2874: <paramref name="createCommand"/> MUST return a command that already carries a <c>CommandTimeout</c>.</b> This
+    /// method sets only <c>CommandText</c>, and a bare <c>connection.CreateCommand</c> inherits Npgsql's 30 s default. The deadline is
+    /// not set here because the three callers sit in different budget regimes (60 s analysis pass, 30 s drill-down, the viewer's
+    /// interactive deadline), and a "floor if unset" cannot tell Npgsql's default 30 from the drill-down's deliberate 30. Keeping it at
+    /// the call sites also keeps it where the assembly's own pin can see it.</para>
     /// </summary>
     internal static async Task AppendDmvSnapshotRowsAsync(
         Func<NpgsqlCommand> createCommand, List<BlockingPairRow> rows, int serverId, DateTime start, DateTime end,
@@ -327,11 +306,10 @@ AND   v.collection_time >= $7{ChainLevelTextTail}";
     }
 
     /// <summary>
-    /// Reads the whole statement text of the pair-rows behind the chain levels a drill-down shows (#5361), by event key,
-    /// from one source: <paramref name="sql"/> is <see cref="BprChainLevelTextSql"/> (pass the pair-row read's
-    /// <paramref name="collectedFrom"/> floor) or <see cref="DmvChainLevelTextSql"/> (pass null). Returns each key's
-    /// blocked and blocking text, NULL read as empty text as <see cref="Read"/> does; a key whose row is gone is absent.
-    /// One round trip however many levels print: the keys travel as five parallel arrays.
+    /// Reads the whole statement text of the pair-rows behind the chain levels a drill-down shows (#5361), by event key, from one
+    /// source: <paramref name="sql"/> is <see cref="BprChainLevelTextSql"/> (pass the pair-row read's <paramref name="collectedFrom"/>
+    /// floor) or <see cref="DmvChainLevelTextSql"/> (pass null). NULL reads as empty text as <see cref="Read"/> does, and a key whose
+    /// row is gone is absent. One round trip: the keys travel as five parallel arrays.
     /// </summary>
     internal static async Task<Dictionary<PairRowKey, (string BlockedSql, string BlockingSql)>> ReadChainLevelTextAsync(
         NpgsqlConnection connection, string sql, int serverId, IReadOnlyCollection<PairRowKey> keys,

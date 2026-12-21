@@ -18,9 +18,9 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service.Chat;
 
 /// <summary>
-/// #7659: the chat store on the store owner's connection. Every call forwards to <see cref="InvestigationRequestStore"/>; the open binds the live
-/// route reader (<see cref="DarlingAgentActionGate.LoadRoutesAsync"/>), so a chat request is stamped at the level the routes give its parent's
-/// metrics, as the gate reads them.
+/// #7659: the chat store on the store owner's connection. Every call forwards to <see cref="InvestigationRequestStore"/>. The
+/// open binds the live route reader (<see cref="DarlingAgentActionGate.LoadRoutesAsync"/>), so a chat request is stamped at the
+/// level the routes give its parent's metrics.
 /// </summary>
 public sealed class StoreSlackChatCommands(InvestigationRequestStore store, ILogger logger) : ISlackChatStore
 {

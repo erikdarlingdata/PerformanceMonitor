@@ -21,26 +21,27 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Remediation;
 
 /// <summary>
-/// The Azure SQL Database kill (#5632). An Azure SQL Database scopes <c>KILL</c>, <c>sys.dm_exec_sessions</c> and
-/// <c>sys.dm_exec_requests</c> to the database the connection is in, so the kill connects to the session's own database (never
-/// <c>master</c>), read-write, and the batch checks that it is where it was sent: the engine is an Azure SQL Database, <c>DB_NAME()</c> is the
-/// database the caller named, and that database is read-write here (on Hyperscale, the primary compute, not a named replica or an HA
-/// secondary). Then the same identity rule as the SQL Server kill (session id plus <c>login_time</c>), and the session's own
-/// <c>database_id</c> must be <c>DB_ID()</c>.
+/// The Azure SQL Database kill (#5632). Azure scopes <c>KILL</c>, <c>sys.dm_exec_sessions</c> and <c>sys.dm_exec_requests</c> to the
+/// connection's database, so the kill connects to the session's own database (never <c>master</c>), read-write, and the batch
+/// checks the engine is Azure SQL Database, <c>DB_NAME()</c> is the named database, and it is read-write here (on Hyperscale the
+/// primary compute, not a named replica or HA secondary). Then the SQL Server kill's identity rule (session id plus
+/// <c>login_time</c>), and the session's <c>database_id</c> must be <c>DB_ID()</c>.
 /// </summary>
 public sealed partial class SqlServerRemediationExecutor
 {
     /// <summary>
-    /// The Azure SQL Database kill batch (#5632), for a dry run and a write alike (<c>@dry</c>). It decides in this order and stops at the first
-    /// that applies: the engine is not an Azure SQL Database (<c>not_azure_sql_database</c>); the connection is not in the database the caller
-    /// named (<c>wrong_database</c>); that database is not read-write on this connection (<c>not_primary</c>); the login lacks
-    /// <c>VIEW DATABASE STATE</c>, without which the session view shows only its own session (<c>view_state_permission_denied</c>); the session
-    /// is this connection's own (<c>own_session</c>); no such session on this compute (<c>session_gone</c>); a different <c>login_time</c>
-    /// (<c>session_reused</c>); the session is in another database (<c>session_in_other_database</c>); not a user session
-    /// (<c>not_user_session</c>); the session has no login name, is the remediation login's with any program name, or has a Darling program name (<c>PerformanceMonitorDarling%</c>) AND the monitoring login (<c>tool_login_session</c>; with no monitoring login known, the program name alone); the login lacks
-    /// <c>KILL DATABASE CONNECTION</c> (<c>kill_permission_denied</c>). Then the a write whose <c>@expected_last_end</c> is not the session's <c>last_request_end_time</c>, when <c>@check_activity</c> is 1 (<c>session_changed</c>, #7109), and one whose <c>@expected_database_id</c> is not the session's <c>database_id</c> (<c>database_changed</c>). Then the <c>KILL</c> unless <c>@dry</c>, built from the int parameter's
-    /// decimal form only, and the same TRY/CATCH read of the session's request after it as <see cref="KillSql"/>. The columns are
-    /// <see cref="KillSql"/>'s, so the one reader serves both.
+    /// The Azure SQL Database kill batch (#5632), for a dry run and a write (<c>@dry</c>). Refusals, in order, stop at the first:
+    /// not Azure SQL Database (<c>not_azure_sql_database</c>), connection not in the named database (<c>wrong_database</c>), database
+    /// not read-write (<c>not_primary</c>), no <c>VIEW DATABASE STATE</c> (<c>view_state_permission_denied</c>, else the view shows only
+    /// its own session), own session (<c>own_session</c>), no such session (<c>session_gone</c>), different <c>login_time</c>
+    /// (<c>session_reused</c>), another database (<c>session_in_other_database</c>), not a user session (<c>not_user_session</c>), a
+    /// Darling session (<c>tool_login_session</c>: no login name, the remediation login with any program name, or a
+    /// <c>PerformanceMonitorDarling%</c> program with the monitoring login, or the program alone when none is known), no
+    /// <c>KILL DATABASE CONNECTION</c> (<c>kill_permission_denied</c>). A write whose <c>@expected_last_end</c> differs from
+    /// <c>last_request_end_time</c> when <c>@check_activity</c> is 1 stops at <c>session_changed</c> (#7109), and one whose
+    /// <c>@expected_database_id</c> differs from <c>database_id</c> at <c>database_changed</c>. Then the <c>KILL</c> unless
+    /// <c>@dry</c>, built from the int parameter's decimal form only, and <see cref="KillSql"/>'s TRY/CATCH read of the session's
+    /// request after it. The columns are <see cref="KillSql"/>'s so one reader serves both.
     /// </summary>
     internal const string AzureKillSql = @"
 DECLARE @edition bigint = CONVERT(bigint, SERVERPROPERTY('EngineEdition'));
@@ -172,18 +173,17 @@ SELECT outcome = @outcome, found = @found, login_time_actual = @login_time_actua
         + "(a user made for the login, or a contained user with a password), with " + AzureGrants + " Nothing was run.";
 
     /// <summary>
-    /// Azure errors that say the service, not the statement, failed (#5632): a database that is not available now (40613, also a serverless
-    /// database that is paused or resuming), a service error (40197), a busy service (40501), resource limits (49918 to 49920, 10928, 10929),
-    /// and every error the shared transient list holds. Before anything is sent they are retried; after the kill batch was sent they answer
-    /// "outcome unknown".
+    /// Azure errors that say the service, not the statement, failed (#5632): 40613 (also a paused or resuming serverless database),
+    /// 40197, 40501, resource limits (49918 to 49920, 10928, 10929), and the shared transient list. Before anything is sent they are
+    /// retried. After the kill batch was sent they answer "outcome unknown".
     /// </summary>
     internal static bool IsAzureTransient(SqlException ex) =>
         ex.Errors.Cast<SqlError>().Any(e => IsAzureTransientNumber(e.Number)) || IsAzureTransientNumber(ex.Number);
 
     /// <summary>
-    /// A server error as the answer and the log say it (#5632), for the SQL Server and the Azure SQL Database write paths alike. The service's text
-    /// for 40613, 40197, 40501, 40615 and 40532 names the logical server, the client's address or a tracing or incident id, so those five are reported by
-    /// number with fixed wording. Any other text has the secret, a quoted server name, any GUID and any IPv4 or IPv6 address taken out of it.
+    /// A server error as the answer and log say it (#5632), for the SQL Server and Azure write paths. The service's text for 40613,
+    /// 40197, 40501, 40615 and 40532 names the logical server, the client's address or an incident id, so those are reported by number
+    /// with fixed wording. Other text has the secret, a quoted server name, any GUID and any IP address taken out.
     /// </summary>
     internal static string ErrorText(IEnumerable<int> numbers, string message, string secret)
     {
@@ -205,9 +205,9 @@ SELECT outcome = @outcome, found = @found, login_time_actual = @login_time_actua
     }
 
     /// <summary>
-    /// Takes IPv6 and IPv4 addresses out of an error text (a firewall or sign-in error names the client's or the server's address). An IPv6 candidate is
-    /// a run of hex digits and colons with at least two colons that <see cref="System.Net.IPAddress"/> accepts, so a clock time stays; a bracket,
-    /// a port or a scope id after it stays too.
+    /// Takes IPv6 and IPv4 addresses out of an error text (firewall and sign-in errors name the client's or server's address). An IPv6
+    /// candidate is hex digits and colons with at least two colons that <see cref="System.Net.IPAddress"/> accepts, so a clock time
+    /// stays, and so does a bracket, port or scope id after it.
     /// </summary>
     internal static string StripAddresses(string text)
     {
@@ -243,9 +243,8 @@ SELECT outcome = @outcome, found = @found, login_time_actual = @login_time_actua
         number is 40613 or 40197 or 40501 or 49918 or 49919 or 49920 or 10928 or 10929 || SqlErrorClassification.IsTransient(number);
 
     /// <summary>
-    /// True for an error that came after the Azure kill batch was sent and is not the server refusing a statement: everything
-    /// <see cref="IsOutcomeUnknown"/> counts, plus an Azure transient error on a connection that still reads as open. The server may have run
-    /// the KILL.
+    /// True for an error after the Azure kill batch was sent that is not the server refusing a statement: everything
+    /// <see cref="IsOutcomeUnknown"/> counts, plus an Azure transient error on a connection that still reads as open.
     /// </summary>
     internal static bool IsAzureOutcomeUnknown(Exception ex, bool connectionOpen, bool cancelled) =>
         IsOutcomeUnknown(ex, connectionOpen, cancelled) || ex is SqlException sql && IsAzureTransient(sql);
@@ -254,10 +253,10 @@ SELECT outcome = @outcome, found = @found, login_time_actual = @login_time_actua
     internal static readonly TimeSpan[] AzureOpenWaits = [TimeSpan.FromSeconds(5), TimeSpan.FromSeconds(10)];
 
     /// <summary>
-    /// Kills one session on an Azure SQL Database, only when it is still the session the caller named, in the database the caller named, on the
-    /// primary. The database is the permit's (<see cref="ServerActionPermit.Database"/>): the gate was asked about that database, so a permit for
-    /// one session id never reaches the same id in another database. The connection opens it (never <c>master</c>), read-write.
-    /// A transient error on the open is retried (<see cref="AzureOpenWaits"/>); the kill batch is sent once, and never again.
+    /// Kills one session on an Azure SQL Database, only when it is still the session the caller named, in the named database, on the
+    /// primary. The database is the permit's (<see cref="ServerActionPermit.Database"/>), so a permit for one session id never reaches
+    /// the same id in another database. The connection opens it (never <c>master</c>), read-write. A transient open error is retried
+    /// (<see cref="AzureOpenWaits"/>) and the kill batch is sent once.
     /// </summary>
     public async Task<RemediationResult> KillAzureSessionAsync(ServerActionPermit permit, int sessionId, DateTime loginTime, bool dryRun, CancellationToken ct,
         KillExpectedActivity? expected = null)
@@ -318,9 +317,9 @@ SELECT outcome = @outcome, found = @found, login_time_actual = @login_time_actua
     }
 
     /// <summary>
-    /// Opens the Azure kill connection, retrying a transient error the way a collector retries its connect. Null means it is open. Nothing but
-    /// the sign-in has been sent when this answers otherwise: a database still unavailable after the last try (a serverless database that is
-    /// paused or resuming answers 40613) is a failure that says so, and a sign-in the server refused names the user the login needs.
+    /// Opens the Azure kill connection, retrying a transient error as a collector's connect does. Null means open. Only the sign-in
+    /// has been sent when this answers otherwise: a database still unavailable after the last try (a paused or resuming serverless
+    /// database answers 40613) is a failure that says so, and a refused sign-in names the user the login needs.
     /// </summary>
     private static async Task<RemediationResult?> OpenAzureAsync(SqlConnection connection, string name, bool dryRun, string database, RemediationLogin login,
         CancellationToken ct)

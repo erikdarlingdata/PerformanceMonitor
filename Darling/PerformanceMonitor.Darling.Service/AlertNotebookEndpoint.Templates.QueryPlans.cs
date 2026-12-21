@@ -24,17 +24,14 @@ internal static partial class AlertNotebookEndpoint
     /// <summary>Forced Plan Failing template version (#4223). Bumped only if this template's SHAPE changes.</summary>
     internal const int ForcedPlanFailingTemplateVersion = 1;
 
-    /// <summary>Long-Running Query (#4223): header, status, <c>get_active_queries</c> (limit 25), a note
-    /// that the plan for the still-running session is one click away in that row (<c>get_plan_xml</c> needs a
-    /// concrete <c>query_hash</c>, which neither <see cref="AlertIncident"/> nor the persisted history row
-    /// carries as data — <see cref="AlertContextBuilders.LongRunningQueryIncidents"/> hashes it into the
-    /// fingerprint's dedup key rather than exposing it, so there is no value to bind an auto-run cell to), a
-    /// completion-duration timeline, then <c>get_long_query_completions</c> over 24h. Then the resolved server's own engine's
-    /// cells (#8584, <see cref="AuthoredContext.EngineKind"/>, the #8323 High CPU pattern): on PostgreSQL (Aurora included)
-    /// the one read the PostgreSQL alert itself is built on, <c>get_pg_session_states</c> (the same sampled table
-    /// <c>EvaluatePgLongRunningQueryAsync</c> reads), and no SQL Server cell: PostgreSQL has no completed-query log, so the
-    /// completions timeline and read would say "does not apply" or "No data in this window" about a query the service
-    /// itself caught. With no engine, the SQL Server cells and then the PostgreSQL one are emitted.</summary>
+    /// <summary>Long-Running Query (#4223): header, status, <c>get_active_queries</c> (limit 25), a note that the still-running
+    /// session's plan is one click away in that row (<c>get_plan_xml</c> needs a <c>query_hash</c>, which neither
+    /// <see cref="AlertIncident"/> nor the history row carries: <see cref="AlertContextBuilders.LongRunningQueryIncidents"/> hashes
+    /// it into the dedup key), a completion-duration timeline, then <c>get_long_query_completions</c> over 24h. Then the engine's
+    /// cells (#8584, <see cref="AuthoredContext.EngineKind"/>): on PostgreSQL (Aurora included) <c>get_pg_session_states</c>, the table
+    /// <c>EvaluatePgLongRunningQueryAsync</c> reads, and no SQL Server cell, because PostgreSQL has no completed-query log and the
+    /// completions cells would say "does not apply" about a query the service caught. With no engine, the SQL Server cells then the
+    /// PostgreSQL one.</summary>
     private static JsonArray BuildLongRunningQueryCells(
         string? metric, string? serverName, string? asOf, DateTime windowStart, DateTime windowEnd,
         AlertIncident? incident, DarlingAlertReader.AlertHistoryReadRow? row, string status, AuthoredContext context)
@@ -78,15 +75,12 @@ internal static partial class AlertNotebookEndpoint
         cells.Add(AuthoredReadCell("get_pg_session_states", "Long-running sessions", serverName, asOf,
             ("hours", hours), ("limit", "25")));
 
-    /// <summary>Forced Plan Failing (#4223): header, status, <c>get_plan_corrections</c> (limit 25, full
-    /// text), then <c>plan_correction_captures</c> by <c>recommendation_state</c> as the corrections
-    /// timeline (no marker overlay — <see cref="MeasureCatalog.AnnotationSources"/> has no plan-correction
-    /// entry, and <see cref="TimelinePanel"/> requires a known annotation key, so this panel is built
-    /// directly rather than through that helper). <c>get_query_store_regressions</c> stays OFF this notebook
-    /// entirely: the issue calls it click-to-run, and the notebook schema (<see
-    /// cref="DarlingWebEndpoints.ValidateNotebookDefinition"/>) has no non-auto-run cell type to bind an
-    /// eager read to — every <c>read</c> cell runs on open, so putting the regressions read here would run it
-    /// eagerly against the issue's own intent.</summary>
+    /// <summary>Forced Plan Failing (#4223): header, status, <c>get_plan_corrections</c> (limit 25, full text), then
+    /// <c>plan_correction_captures</c> by <c>recommendation_state</c> as the corrections timeline, built directly because
+    /// <see cref="MeasureCatalog.AnnotationSources"/> has no plan-correction entry and <see cref="TimelinePanel"/> requires a known
+    /// annotation key. <c>get_query_store_regressions</c> stays off this notebook: the issue calls it click-to-run, and
+    /// <see cref="DarlingWebEndpoints.ValidateNotebookDefinition"/> has no non-auto-run cell type, so every <c>read</c> cell would run
+    /// it eagerly.</summary>
     private static JsonArray BuildForcedPlanFailingCells(
         string? metric, string? serverName, string? asOf, DateTime windowStart, DateTime windowEnd,
         AlertIncident? incident, DarlingAlertReader.AlertHistoryReadRow? row, string status)

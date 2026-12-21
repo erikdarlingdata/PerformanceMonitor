@@ -22,13 +22,10 @@ internal static partial class AlertNotebookEndpoint
     /// template's SHAPE changes.</summary>
     internal const int CustomRuleTemplateVersion = 1;
 
-    /// <summary>Custom-rule alert: header, status, ONE composed panel built from the rule's OWN
-    /// <see cref="PanelPlan"/> — the same source/measure/filters/aggregate the rule evaluates against,
-    /// forced into time-bucket mode over the absolute window (never the scalar shape the rule itself
-    /// stores) so the alert shows a trend, not a single point — plus the rule's own threshold or band. A
-    /// deleted rule (<see cref="AuthoredContext.CustomRuleMissing"/>) or a definition that no longer parses
-    /// degrades to a note, per #2710's degrade rule: never an exception, and never a silent empty
-    /// notebook.</summary>
+    /// <summary>Custom-rule alert: header, status, one panel built from the rule's own <see cref="PanelPlan"/> (the
+    /// source/measure/filters/aggregate the rule evaluates, forced into time-bucket mode over the absolute window so the alert shows
+    /// a trend), plus the rule's threshold or band. A deleted rule (<see cref="AuthoredContext.CustomRuleMissing"/>) or one that no
+    /// longer parses degrades to a note (#2710), never an exception or a silent empty notebook.</summary>
     private static JsonArray BuildCustomRuleCells(
         string? metric, string? serverName, string? asOf, DateTime windowStart, DateTime windowEnd,
         AlertIncident? incident, DarlingAlertReader.AlertHistoryReadRow? row, string status, AuthoredContext context)
@@ -56,12 +53,10 @@ internal static partial class AlertNotebookEndpoint
         return cells;
     }
 
-    /// <summary>The custom rule's own measure, forced into time-bucket mode over the absolute alert window
-    /// (spec: "the notebook could plot the exact measure the rule evaluates ... over the window"). The
-    /// rule's stored <see cref="PanelPlan"/> is always <see cref="PanelMode.Scalar"/> (the alert-evaluation
-    /// shape — <see cref="CustomAlertRuleDefinition.TryParse"/> pins it there); this rebuilds the SAME
-    /// source/measure/aggregate/filters as an hourly line, so the panel cell compiles to the identical
-    /// query the rule evaluated, just bucketed instead of collapsed to one value.</summary>
+    /// <summary>The custom rule's measure, forced into time-bucket mode over the absolute alert window. The stored
+    /// <see cref="PanelPlan"/> is always <see cref="PanelMode.Scalar"/> (<see cref="CustomAlertRuleDefinition.TryParse"/> pins it),
+    /// so this rebuilds the same source/measure/aggregate/filters as an hourly line that compiles to the query the rule
+    /// evaluated, bucketed instead of collapsed to one value.</summary>
     private static JsonObject CustomRulePanelCell(
         CustomAlertRuleDefinition definition, string ruleName, DateTime windowStart, DateTime windowEnd)
     {
@@ -155,13 +150,10 @@ internal static partial class AlertNotebookEndpoint
         return cell;
     }
 
-    /// <summary>The rule's own threshold(s) or band, in <see cref="PanelPlan.Unit"/> (design D3's render-only
-    /// reference lines, the same <c>thresholds</c> key <see cref="ComposeSpec"/> accepts on a composed
-    /// panel — there is no separate "band" key on that schema, so a range rule's two bounds, plus the
-    /// optional critical band, are carried as up to four reference-line values, capped at
-    /// <see cref="ComposeLimits.MaxThresholds"/>). A scalar rule carries its warn (+ optional critical); a
-    /// range rule carries its lower/upper (+ optional critical lower/upper, in whichever of the four slots
-    /// remain).</summary>
+    /// <summary>The rule's threshold(s) or band, in <see cref="PanelPlan.Unit"/>, as render-only reference lines (the
+    /// <c>thresholds</c> key <see cref="ComposeSpec"/> accepts has no "band" key), capped at
+    /// <see cref="ComposeLimits.MaxThresholds"/>. A scalar rule carries warn (+ optional critical), a range rule its lower/upper (+
+    /// optional critical lower/upper in the remaining slots).</summary>
     private static System.Collections.Generic.List<double> CustomRuleThresholds(CustomAlertRuleDefinition definition)
     {
         var values = new System.Collections.Generic.List<double>(4);

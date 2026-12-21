@@ -23,17 +23,18 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Remediation;
 
 /// <summary>
-/// The server write code (#5632, step 6): force and unforce a Query Store plan, evict one plan handle and kill one session on ONE monitored
-/// SQL Server, each with a dry run. <b>One class in the service calls the force, unforce, evict and kill methods</b> (#5632, steps 7, 10 and 12:
-/// <c>DarlingMcpPlanForceTools</c>). <c>PlanForceNoWritePathTests</c> pins that no other
-/// service type touches this class, and that the service assembly holds none of the write statements: they live here.
-/// <para><b>No write runs without a passed gate check.</b> Every method takes a <see cref="ServerActionPermit"/> first, the value
-/// <see cref="InvestigationRequestStore.AuthorizeServerActionAsync"/> hands out only when the gate returned no refusal, and its constructor
-/// is internal to the Storage assembly. A permit is for one action, one server, and one object: a method refuses a permit issued for another
-/// action, another server, another database or another object, before it reads the secret or opens a connection.</para>
-/// <para><b>The sign-in</b> is the server's remediation login: its name, and the secret read from the <c>env:</c> or <c>file:</c> reference when
-/// the action runs. The secret reaches the connection string and nothing else: every message that leaves here has it removed first.</para>
-/// <para>This class is SQL Server only. The PostgreSQL kill (<c>pg_terminate_backend</c>) is <see cref="PostgresRemediationExecutor"/>. An Azure SQL Database's kill is <see cref="KillAzureSessionAsync"/>: it connects to the session's own database.</para>
+/// The server write code (#5632): force and unforce a Query Store plan, evict one plan handle and kill one session on one
+/// monitored SQL Server, each with a dry run. Only <c>DarlingMcpPlanForceTools</c> calls the force, unforce, evict and kill
+/// methods, and <c>PlanForceNoWritePathTests</c> pins that no other service type touches this class and that the service assembly
+/// holds none of the write statements.
+/// <para><b>No write runs without a passed gate check.</b> Every method takes a <see cref="ServerActionPermit"/> first, which
+/// <see cref="InvestigationRequestStore.AuthorizeServerActionAsync"/> hands out only when the gate returned no refusal and whose
+/// constructor is internal to the Storage assembly. A permit is for one action, server and object: a method refuses a permit for
+/// another action, server, database or object before it reads the secret or opens a connection.</para>
+/// <para><b>The sign-in</b> is the remediation login's name plus the secret read from its <c>env:</c> or <c>file:</c> reference when
+/// the action runs. The secret reaches the connection string and nothing else, and every message that leaves here has it removed.</para>
+/// <para>SQL Server only. The PostgreSQL kill is <see cref="PostgresRemediationExecutor"/>, and an Azure SQL Database kill is
+/// <see cref="KillAzureSessionAsync"/>.</para>
 /// </summary>
 public sealed partial class SqlServerRemediationExecutor
 {
@@ -49,10 +50,10 @@ public sealed partial class SqlServerRemediationExecutor
     /// <param name="remediationUserName">The server's remediation login name.</param>
     /// <param name="remediationSecretSlot">The server's secret slot: an <c>env:</c> or <c>file:</c> reference. A stored password is refused.</param>
     /// <param name="monitoringUserName">
-    /// The server's monitoring login name (the <c>username</c> of its entry). A kill counts a session as Darling's own only when its program name
-    /// starts with <c>PerformanceMonitorDarling</c> AND its login is this one or the remediation login (any client can set its own program name).
-    /// <b>When this is null (a Windows-authenticated entry has no SQL login name) the program name alone decides.</b> The fallback is in
-    /// <see cref="KillSql"/> and <see cref="AzureKillSql"/>, where an unset <c>@monitoring_login</c> counts every Darling-named session as Darling's.
+    /// The server's monitoring login name (the <c>username</c> of its entry). A kill counts a session as Darling's own only when its
+    /// program name starts with <c>PerformanceMonitorDarling</c> and its login is this one or the remediation login (any client can
+    /// set its own program name). When null (a Windows-authenticated entry has no SQL login name) the program name alone decides, in
+    /// <see cref="KillSql"/> and <see cref="AzureKillSql"/> (an unset <c>@monitoring_login</c>).
     /// </param>
     public SqlServerRemediationExecutor(int serverId, RemediationServer server, string? remediationUserName, string? remediationSecretSlot,
         ILogger? logger = null, string? monitoringUserName = null)
@@ -80,9 +81,9 @@ public sealed partial class SqlServerRemediationExecutor
     internal const long AzureSqlDatabaseEdition = 5;
 
     /// <summary>
-    /// The evict read batch (#5632, step 10): the engine edition, then whether the login holds <c>ALTER SERVER STATE</c>, then the cached-plan count
-    /// (the same count as <see cref="HandleCachedSql"/>). The count runs only on an engine that has the statement and for a login that holds the
-    /// grant, so a refusal for either reason never ends in a permission error from the view.
+    /// The evict read batch (#5632): the engine edition, whether the login holds <c>ALTER SERVER STATE</c>, then the cached-plan
+    /// count (as <see cref="HandleCachedSql"/>). The count runs only on an engine that has the statement and for a login with the
+    /// grant, so a refusal never ends in a permission error from the view.
     /// </summary>
     internal const string EvictFactsSql = @"
 DECLARE @edition bigint = CONVERT(bigint, SERVERPROPERTY('EngineEdition'));
@@ -96,17 +97,24 @@ SELECT edition = @edition, granted = @granted, cached = @cached;";
     internal const string EvictSql = "DBCC FREEPROCCACHE (@plan_handle);";
 
     /// <summary>
-    /// The one kill batch (#5632, step 12), for a dry run and a write alike (<c>@dry</c>). It reads the session's facts, then decides in this order
-    /// and stops at the first that applies: the engine is an Azure SQL Database (<c>azure_sql_database</c>: its kill is <see cref="AzureKillSql"/>, in the session's own database), the login lacks the server view permission the session and transaction views need (<c>kill_view_permission_denied</c>, #9786: <c>VIEW SERVER PERFORMANCE STATE</c> on SQL Server 2022 and later, <c>VIEW SERVER STATE</c> before, checked before any view is read, because without it the transaction view raises an engine error and the session view shows the login only its own session), the session is this connection's
-    /// own (<c>own_session</c>), no such session (<c>session_gone</c>), a different <c>login_time</c> (<c>session_reused</c>: the id was reused),
-    /// not a user session (<c>not_user_session</c>), a session of Darling itself (a program name that starts with <c>PerformanceMonitorDarling</c> AND the monitoring
-    /// or the remediation login, or the remediation login with any program name: <c>tool_login_session</c>; with no monitoring login known, the program name alone), the login lacks <c>ALTER ANY CONNECTION</c> (<c>kill_permission_denied</c>). A write whose <c>@expected_last_end</c> is not the session's <c>last_request_end_time</c>, when <c>@check_activity</c> is 1, stops at <c>session_changed</c> (#7109), and one whose <c>@expected_database_id</c> is not the session's <c>database_id</c> stops at <c>database_changed</c>: a running request can move its session to another database without ending, so the database is compared here too. Then it runs the
-    /// <c>KILL</c> unless <c>@dry</c>, and answers <c>dry_ok</c> or <c>killed</c>. The check and the <c>KILL</c> are one batch but not one atomic step:
-    /// a session can end and its id be reused between them. The <c>KILL</c> text is built from the int parameter's decimal form only. After a real
-    /// <c>KILL</c> it reads the session's request once (<c>command</c>, <c>percent_complete</c>), so a rollback shows. That read sits in TRY/CATCH, so
-    /// nothing after the <c>KILL</c> can raise an error that would read as a failed kill: a read that fails answers <c>rollback_read = 0</c>, and the
-    /// kill is still <c>killed</c> with its rollback not read. No statement text and no input buffer are read. The session's current database (<c>database_id</c> and its name) is read
-    /// in the same batch, so the tool can refuse a session in a database the server's entry excludes before anything is killed.
+    /// The one kill batch (#5632), for a dry run and a write (<c>@dry</c>). It reads the session's facts, then stops at the first
+    /// refusal, in order: an Azure SQL Database (<c>azure_sql_database</c>, killed by <see cref="AzureKillSql"/>), no server view
+    /// permission (<c>kill_view_permission_denied</c>, #9786: <c>VIEW SERVER PERFORMANCE STATE</c> on 2022 and later, else
+    /// <c>VIEW SERVER STATE</c>, checked first because without it the transaction view raises an engine error and the session view
+    /// shows only the login's own session), own session (<c>own_session</c>), no such session (<c>session_gone</c>), different
+    /// <c>login_time</c> (<c>session_reused</c>, the id was reused), not a user session (<c>not_user_session</c>), a Darling session
+    /// (<c>tool_login_session</c>: a <c>PerformanceMonitorDarling</c> program name with the monitoring or remediation login, or the
+    /// remediation login with any program name, or the program alone when no monitoring login is known), no <c>ALTER ANY CONNECTION</c>
+    /// (<c>kill_permission_denied</c>). A write whose <c>@expected_last_end</c> differs from <c>last_request_end_time</c> when
+    /// <c>@check_activity</c> is 1 stops at <c>session_changed</c> (#7109), and one whose <c>@expected_database_id</c> differs from
+    /// <c>database_id</c> at <c>database_changed</c>, because a running request can move its session to another database. Then the
+    /// <c>KILL</c> unless <c>@dry</c>, answering <c>dry_ok</c> or <c>killed</c>. The check and the <c>KILL</c> are one batch but not
+    /// one atomic step: a session can end and its id be reused between them. The <c>KILL</c> text is built from the int parameter's
+    /// decimal form only. After a real <c>KILL</c> it reads the session's request once (<c>command</c>, <c>percent_complete</c>) so a
+    /// rollback shows. That read sits in TRY/CATCH so nothing after the <c>KILL</c> reads as a failed kill: a failing read answers
+    /// <c>rollback_read = 0</c> and the kill is still <c>killed</c>. No statement text or input buffer is read. The session's current
+    /// database (<c>database_id</c> and name) is read in the same batch so the tool can refuse a session in a database the server's
+    /// entry excludes before anything is killed.
     /// </summary>
     internal const string KillSql = @"
 DECLARE @edition bigint = CONVERT(bigint, SERVERPROPERTY('EngineEdition'));
@@ -207,10 +215,10 @@ SELECT outcome = @outcome, found = @found, login_time_actual = @login_time_actua
        database_id = @database_id, database_name = @database_name, view_grant = @view_grant;";
 
     /// <summary>
-    /// Query Store plan rows: the plan asked about, and any plan of the query that is forced now, each with the query's <c>query_hash</c> as <c>0x</c> text
-    /// (the form the store keeps it in), so a caller can tell whether the query behind this query_id is the one whose rows it collected, and the plan's own
-    /// <c>query_plan_hash</c> in the collectors' form (<c>CONVERT(varchar(64), ..., 1)</c>, <c>0x</c> and uppercase hex), so a caller can tell whether the plan
-    /// behind this plan_id is one whose rows it collected. Query Store reuses a plan_id after its ids restart, so the same id can name another plan.
+    /// Query Store plan rows: the plan asked about and any forced plan of the query, each with the query's <c>query_hash</c> as
+    /// <c>0x</c> text and the plan's <c>query_plan_hash</c> in the collectors' form (<c>CONVERT(varchar(64), ..., 1)</c>), so a
+    /// caller can tell whether the query or plan behind an id is the one whose rows it collected. Query Store reuses a plan_id after
+    /// its ids restart.
     /// </summary>
     internal const string PlanFactsSql =
         "SELECT p.plan_id, is_forced_plan = CONVERT(bit, p.is_forced_plan), p.force_failure_count, p.last_force_failure_reason_desc, query_hash = CONVERT(varchar(18), q.query_hash, 1), " +
@@ -357,11 +365,11 @@ SELECT outcome = @outcome, found = @found, login_time_actual = @login_time_actua
     }
 
     /// <summary>
-    /// Evicts ONE plan handle from the plan cache. <paramref name="planHandle"/> is <c>0x</c> and hex, at most 64 bytes; anything else is
-    /// refused before any connection opens. One read batch gathers three facts, in this order, before any write: the engine edition (Azure SQL
-    /// Database has no plan-handle eviction, <c>evict_unsupported_on_platform</c>), whether the login holds <c>ALTER SERVER STATE</c>
-    /// (<c>evict_permission_denied</c>), and how many cached plans have the handle (none, <c>plan_not_cached</c>). Those are the only refusals.
-    /// The result's <see cref="RemediationResult.Statement"/> is the text a person would run, with the handle in its normal form.
+    /// Evicts one plan handle from the plan cache. <paramref name="planHandle"/> is <c>0x</c> and hex, at most 64 bytes, else refused
+    /// before any connection opens. One read batch gathers, in order, before any write: the engine edition (Azure SQL Database has no
+    /// plan-handle eviction, <c>evict_unsupported_on_platform</c>), whether the login holds <c>ALTER SERVER STATE</c>
+    /// (<c>evict_permission_denied</c>), and how many cached plans have the handle (none, <c>plan_not_cached</c>). Those are the only
+    /// refusals. <see cref="RemediationResult.Statement"/> is the text a person would run, with the handle in normal form.
     /// </summary>
     public async Task<RemediationResult> EvictPlanAsync(ServerActionPermit permit, string planHandle, bool dryRun, CancellationToken ct)
     {
@@ -422,13 +430,12 @@ SELECT outcome = @outcome, found = @found, login_time_actual = @login_time_actua
     }
 
     /// <summary>
-    /// Kills one session, only when it is still the session the caller named: the same session id and the same <paramref name="loginTime"/>
-    /// (<c>sys.dm_exec_sessions.login_time</c>, a <c>datetime</c> in the server's own local time with no zone: pass it as the server's clock shows it).
-    /// A reused session id has a different login time, so it is left alone. <see cref="KillSql"/> decides in one batch, for a dry run and a write
-    /// alike; the result carries the session's <see cref="RemediationResult.Session"/> facts, and after a real kill its
-    /// <see cref="RemediationResult.Rollback"/>. Not atomic: a session can end and its id be reused between the check and the <c>KILL</c>.
-    /// When <paramref name="expected"/> is set the batch also refuses (<c>session_changed</c>) unless the session's <c>last_request_end_time</c> is still the
-    /// value it holds, and a NULL equals only a NULL (#7109).
+    /// Kills one session, only when it is still the session the caller named: same session id and <paramref name="loginTime"/>
+    /// (<c>sys.dm_exec_sessions.login_time</c>, a zoneless <c>datetime</c> in the server's local time: pass it as the server shows it).
+    /// A reused id has a different login time. <see cref="KillSql"/> decides in one batch for a dry run and a write, and the result
+    /// carries <see cref="RemediationResult.Session"/> and, after a real kill, <see cref="RemediationResult.Rollback"/>. Not atomic: a
+    /// session can end and its id be reused between the check and the <c>KILL</c>. With <paramref name="expected"/> the batch refuses
+    /// (<c>session_changed</c>) unless <c>last_request_end_time</c> still equals it, a NULL equalling only a NULL (#7109).
     /// </summary>
     public async Task<RemediationResult> KillSessionAsync(ServerActionPermit permit, int sessionId, DateTime loginTime, bool dryRun, CancellationToken ct,
         KillExpectedActivity? expected = null)
@@ -474,10 +481,9 @@ SELECT outcome = @outcome, found = @found, login_time_actual = @login_time_actua
     internal static readonly AsyncLocal<Func<SqlCommand, CancellationToken, Task>?> PlanWriteSeam = new();
 
     /// <summary>
-    /// True for an error that came after the kill batch was sent and is not the server refusing a statement: a broken connection (the
-    /// connection is no longer open, or the error is severity 20 or higher), a timeout (-2), a cancel, or an error that is not a
-    /// <see cref="SqlException"/> at all. The server may have run the KILL. An error the server sent on a connection that is still open
-    /// means the batch stopped there.
+    /// True for an error after the kill batch was sent that is not the server refusing a statement: a broken connection (no longer
+    /// open, or severity 20 or higher), a timeout (-2), a cancel, or a non-<see cref="SqlException"/>. The server may have run the
+    /// KILL. An error on a connection that is still open means the batch stopped there.
     /// </summary>
     internal static bool IsOutcomeUnknown(Exception ex, bool connectionOpen, bool cancelled) => ex switch
     {
@@ -487,9 +493,9 @@ SELECT outcome = @outcome, found = @found, login_time_actual = @login_time_actua
     };
 
     /// <summary>
-    /// The three parameters both kill batches take for the activity check (#7109). With no <paramref name="expected"/> the check is off (a dry run,
-    /// or a caller that holds no binding). With one, the batch refuses unless <c>last_request_end_time</c> equals the expected value and the session's
-    /// <c>database_id</c> equals the expected one, where a NULL equals only a NULL.
+    /// The three parameters both kill batches take for the activity check (#7109). With no <paramref name="expected"/> the check is
+    /// off (a dry run, or no binding). With one, the batch refuses unless <c>last_request_end_time</c> and <c>database_id</c> equal
+    /// the expected values, a NULL equalling only a NULL.
     /// </summary>
     internal static void AddKillActivityParameters(SqlCommand command, KillExpectedActivity? expected)
     {
@@ -536,10 +542,10 @@ SELECT outcome = @outcome, found = @found, login_time_actual = @login_time_actua
     }
 
     /// <summary>
-    /// Turns the kill batch's outcome into the executor's answer. Pure, so a test needs no server. An outcome the batch does not name is a failure,
-    /// never a kill: only <c>killed</c> says <see cref="RemediationResult.Wrote"/>. A kill whose rollback read failed (<paramref name="rollbackRead"/>
-    /// false) is still a kill, with no <see cref="RemediationResult.Rollback"/>, as PostgreSQL's kill answers a still-there read that failed.
-    /// <paramref name="database"/> is set for the Azure SQL Database kill (<see cref="AzureKillSql"/>): its outcomes and grants are worded for it.
+    /// Turns the kill batch's outcome into the executor's answer. Pure. An unnamed outcome is a failure, never a kill: only
+    /// <c>killed</c> says <see cref="RemediationResult.Wrote"/>. A kill whose rollback read failed (<paramref name="rollbackRead"/>
+    /// false) is still a kill with no <see cref="RemediationResult.Rollback"/>. <paramref name="database"/> is set for the Azure kill
+    /// (<see cref="AzureKillSql"/>), whose outcomes and grants are worded for it.
     /// </summary>
     internal static RemediationResult KillAnswer(string name, bool dryRun, int sessionId, string? outcome, KillSessionFacts? facts, string? rollbackCommand, double? percent,
         bool rollbackRead = true, string? database = null, string? viewGrant = null)
@@ -733,20 +739,20 @@ internal static class KillOutcomes
 }
 
 /// <summary>
-/// What the server's session view held for the session the kill named, read in the same batch as the decision (#5632, step 12). <c>LoginTime</c> is
-/// the session's actual value, so a reused id shows the new session's time. Times are the server's own clock, with no zone. No statement text and no
-/// input buffer: they are never read. <c>DatabaseId</c> and <c>DatabaseName</c> are the database the session is in now, read in the same batch; the tool
-/// refuses a session in a database the server's entry excludes.
+/// What the session view held for the session the kill named, read in the decision's batch (#5632). <c>LoginTime</c> is the actual
+/// value, so a reused id shows the new session's time. Times are the server's clock, zoneless. No statement text or input buffer is
+/// read. <c>DatabaseId</c> and <c>DatabaseName</c> are the session's current database, so the tool can refuse one the server's entry
+/// excludes.
 /// </summary>
 public sealed record KillSessionFacts(
     int SessionId, DateTime? LoginTime, string? LoginName, string? HostName, string? ProgramName, string? Status,
     int? OpenTransactionCount, DateTime? LastRequestEndTime, long? LogBytesUsed, int? DatabaseId = null, string? DatabaseName = null);
 
 /// <summary>
-/// What a SQL Server or Azure kill write expects of the session beyond its id and login time (#7109): the <c>last_request_end_time</c> the dry run
-/// read, in the server's own clock, and the <c>database_id</c> the dry run read the session in. A NULL means the session had never finished a request, or
-/// its database was not read, and it equals only a NULL. A running request can move its session to another database without ending, so the database is
-/// compared in the batch too, not only before it.
+/// What a SQL Server or Azure kill write expects of the session beyond its id and login time (#7109): the
+/// <c>last_request_end_time</c> and <c>database_id</c> the dry run read. A NULL means the session never finished a request, or its
+/// database was not read, and equals only a NULL. A running request can move its session to another database without ending, so
+/// the database is compared in the batch too.
 /// </summary>
 public sealed record KillExpectedActivity(DateTime? LastRequestEnd, int? DatabaseId = null);
 
@@ -823,10 +829,10 @@ public sealed record ForcedPlanState(
     [property: JsonPropertyName("query_plan_hash")] string? QueryPlanHash = null);
 
 /// <summary>
-/// The server's own Query Store state for one query (#5632, step 7), the before and after image a force or an unforce journals. A null
-/// <see cref="ForcedPlan"/> means no plan of the query is forced; a null <see cref="RequestedPlan"/> means the plan is not among the query's rows.
-/// <see cref="QueryHash"/> is the query's <c>query_hash</c> as <c>0x</c> text, the same form the store's collected rows keep, so the journal shows which
-/// query the ids named when the change was made; null when the query has no Query Store rows.
+/// The server's Query Store state for one query (#5632), the before and after image a force or unforce journals. A null
+/// <see cref="ForcedPlan"/> means no plan of the query is forced, a null <see cref="RequestedPlan"/> that the plan is not among its
+/// rows. <see cref="QueryHash"/> is <c>0x</c> text as the store's collected rows keep it, null when the query has no Query Store
+/// rows.
 /// </summary>
 public sealed record PlanForceState(
     [property: JsonPropertyName("database")] string Database,

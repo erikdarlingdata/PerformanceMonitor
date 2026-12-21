@@ -15,21 +15,18 @@ using PerformanceMonitor.Analysis.Baselines;
 namespace PerformanceMonitor.Darling.Analysis;
 
 /// <summary>
-/// The row conversions behind the analysis and alert reads of a SQL Server's LOCAL wall-clock columns (#4821):
-/// a Default Trace event time, a plan's creation time, a running job's start time. Every other timestamp in the
-/// store is naive UTC, so these columns are converted to UTC to be compared with a window or shown beside one.
+/// Row conversions for the analysis and alert reads of a SQL Server's local wall-clock columns (#4821): a Default Trace event
+/// time, a plan's creation time, a running job's start time. Every other store timestamp is naive UTC, so these are converted to
+/// compare with a window.
 ///
-/// <para>The reads used to do it in SQL with ONE offset, the newest <c>server_properties.utc_offset_minutes</c>.
-/// That is right for a value from after the zone's last daylight saving change and an hour off for a value from
-/// before it. Each read now returns the raw local column together with the zone id and offset of the newest
-/// snapshot (one row, so the two describe one snapshot), builds the <see cref="ServerClock"/> with
-/// <see cref="ClockFrom"/> and converts each row here. Where the server reports its time zone (SQL Server 2022
-/// and later) the clock follows the zone; an older server keeps its fixed offset; a server with neither is UTC.
-/// The methods are pure so the tests reach them without a database.</para>
+/// <para>One SQL offset (the newest <c>server_properties.utc_offset_minutes</c>) is an hour off for values from before the
+/// zone's last daylight saving change. Each read returns the raw local column with the newest snapshot's zone id and offset (one
+/// row, one snapshot), builds the <see cref="ServerClock"/> with <see cref="ClockFrom"/> and converts here. A server that
+/// reports its zone (SQL Server 2022+) follows it, an older one keeps its fixed offset, one with neither is UTC. The methods are
+/// pure so tests reach them without a database.</para>
 ///
-/// <para>A read that filters on the converted time keeps the newest offset in SQL only as a rough first filter
-/// widened by an hour on the side that matters (the offset in force at a row can differ from the newest by one
-/// daylight saving hour), and the exact test happens here, after the conversion.</para>
+/// <para>A read that filters on the converted time keeps the newest offset in SQL only as a rough first filter widened by an hour
+/// on the side that matters, and the exact test happens here.</para>
 /// </summary>
 internal static class ServerLocalTimes
 {
@@ -38,9 +35,9 @@ internal static class ServerLocalTimes
         ServerClock.Resolve(timeZoneId, utcOffsetMinutes);
 
     /// <summary>
-    /// Whether a plan whose <c>creation_time</c> is <paramref name="creationTimeLocal"/> (the server's own wall
-    /// clock) was compiled at or before <paramref name="windowStartUtc"/> (naive UTC) — the "compiled before
-    /// the window" test the parameter-sensitivity detectors make. A plan with no creation time is not.
+    /// Whether a plan whose <c>creation_time</c> is <paramref name="creationTimeLocal"/> (server wall clock) was compiled at or
+    /// before <paramref name="windowStartUtc"/> (naive UTC), the "compiled before the window" test of the parameter-sensitivity
+    /// detectors. A plan with no creation time is not.
     /// </summary>
     public static bool CreatedByWindowStart(ServerClock clock, DateTime? creationTimeLocal, DateTime windowStartUtc)
     {
@@ -53,11 +50,10 @@ internal static class ServerLocalTimes
     }
 
     /// <summary>
-    /// The default trace's sp_configure lines, with each event time converted to naive UTC through
-    /// <paramref name="clock"/>, kept when it falls in (<paramref name="windowStartExclusiveUtc"/>,
-    /// <paramref name="windowEndInclusiveUtc"/>] — the window the SQL pre-filter only approximates. A row with
-    /// no event time cannot be inside a window. Ordered by the converted time; a stable sort, so lines at one
-    /// instant keep the read's order.
+    /// The default trace's sp_configure lines with event times converted to naive UTC through <paramref name="clock"/>, kept when
+    /// in (<paramref name="windowStartExclusiveUtc"/>, <paramref name="windowEndInclusiveUtc"/>], the window the SQL pre-filter
+    /// only approximates. A row with no event time is outside. Ordered by converted time, stable so lines at one instant keep the
+    /// read's order.
     /// </summary>
     public static List<ConfigChangeAttribution.TraceLine> TraceLinesInWindow(
         IEnumerable<(DateTime? EventTimeLocal, string? TextData)> rows,
@@ -84,12 +80,11 @@ internal static class ServerLocalTimes
     }
 
     /// <summary>
-    /// The offset in force at a running job's <paramref name="startTime"/> (the server's own wall clock), the
-    /// value <c>AnomalousJobInfo.UtcOffsetMinutes</c> carries so the shared <c>StartTimeUtc</c> and the alert's
-    /// "Started" label come out right for a job that started on the other side of a daylight saving change from
-    /// the newest snapshot. A server with no offset collected yet stays null (the alert renders that as an
-    /// unconverted server-clock instant), and an unknown start (<see cref="DateTime.MinValue"/>, what a NULL
-    /// <c>start_time</c> reads as) keeps the snapshot's offset because there is no instant to look one up at.
+    /// The offset in force at a running job's <paramref name="startTime"/> (server wall clock), carried by
+    /// <c>AnomalousJobInfo.UtcOffsetMinutes</c> so <c>StartTimeUtc</c> and the alert's "Started" label are right for a job that
+    /// started across a daylight saving change from the newest snapshot. A server with no offset collected stays null (the alert
+    /// shows an unconverted server-clock instant). An unknown start (<see cref="DateTime.MinValue"/>, a NULL <c>start_time</c>)
+    /// keeps the snapshot's offset.
     /// </summary>
     public static int? JobStartOffsetMinutes(ServerClock clock, DateTime startTime, int? snapshotOffsetMinutes)
     {

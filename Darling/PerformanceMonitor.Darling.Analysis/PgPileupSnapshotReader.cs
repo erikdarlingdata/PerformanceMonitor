@@ -19,24 +19,19 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Analysis;
 
 /// <summary>
-/// Reads the same-statement-pileup evaluation window from <c>query_snapshots</c> — the newest
-/// snapshot instants plus the baseline lookback behind them — and projects the rows the shared
-/// <see cref="SameStatementPileupDetector"/> evaluates (#3467).
+/// Reads the same-statement-pileup evaluation window from <c>query_snapshots</c>, the newest snapshot instants plus the baseline lookback
+/// behind them, and projects the rows the shared <see cref="SameStatementPileupDetector"/> evaluates (#3467).
 ///
-/// <para><b>This reader touches exactly one table, on purpose.</b> The pileup finding's trigger must
-/// be computable where the Query Store readers are disabled (#2296), so this read names
-/// <c>query_snapshots</c> alone — no query_store table, no view over one — and
-/// <c>SameStatementPileupSourceCensusTests</c> pins that from source. The projection deliberately
-/// skips the row's plan-XML columns (<c>query_plan</c> / <c>live_query_plan</c> expand ~30× on read —
-/// the ParquetCompaction lesson) and caps <c>query_text</c>: the detector's identity key is
-/// <c>query_hash</c>, the text serves only the null-hash surrogate and the drill-down preview.</para>
+/// <para><b>This reader touches exactly one table, on purpose.</b> The pileup finding's trigger must be computable where the Query Store
+/// readers are disabled (#2296), so this read names <c>query_snapshots</c> alone, no query_store table or view over one, and
+/// <c>SameStatementPileupSourceCensusTests</c> pins that from source. The projection skips the plan-XML columns (<c>query_plan</c> /
+/// <c>live_query_plan</c> expand ~30x on read, the ParquetCompaction lesson) and caps <c>query_text</c>: the detector's identity key is
+/// <c>query_hash</c>, and the text serves only the null-hash surrogate and the drill-down preview.</para>
 ///
-/// <para>Row filters mirror the long-running-query alert's read of this table: user sessions only
-/// (<c>session_id &gt; 50</c>) and no CDC capture jobs; the text/wait noise filters
-/// (sp_server_diagnostics, WAITFOR, backups) live in the shared detector so both SKUs get them from
-/// one tested implementation. The staleness rule also lives detector-side
-/// (<see cref="SameStatementPileupDetector.StaleSnapshotCutoffMinutes"/>) — this read's window floor
-/// bounds the scan, not the freshness decision.</para>
+/// <para>Row filters mirror the long-running-query alert's read of this table: user sessions only (<c>session_id &gt; 50</c>) and no CDC
+/// capture jobs. The text/wait noise filters (sp_server_diagnostics, WAITFOR, backups) live in the shared detector so both SKUs share one
+/// tested implementation, and so does the staleness rule (<see cref="SameStatementPileupDetector.StaleSnapshotCutoffMinutes"/>): this
+/// read's window floor bounds the scan, not the freshness decision.</para>
 /// </summary>
 public sealed class PgPileupSnapshotReader
 {
@@ -48,17 +43,14 @@ public sealed class PgPileupSnapshotReader
     private readonly int _rowCap;
 
     /// <summary>
-    /// $1 server_id, $2 window floor (naive UTC — <c>collection_time</c> is stamped host-UTC by the
-    /// collector runner and stored naive). The text comes back WHOLE (#5320): <see cref="ReadWindowAsync"/> cuts it to
-    /// <see cref="StatementTextCharacters"/> code points, the bound identity fallback and the drill-down preview
-    /// need, and judges the whole statement with the sensitive-statement filter before the cut that is printed. The time
-    /// floor bounds the read: the caller passes <see cref="SameStatementPileupDetector.BaselineLookbackMinutes"/> plus the
-    /// staleness margin of a one-minute-cadence collector, so the rows are the window's sessions over that span. <c>$3</c>
-    /// is one row more than the row cap, <see cref="SameStatementPileupDetector.WindowRowCap"/> unless a test lowers it: a
-    /// tripwire against a runaway session count. The extra row tells a window of exactly cap rows, which is whole, from one
-    /// the cap cut. A cut that lands before the floor is passed is caught by <see cref="ReadWindowAsync"/>, which skips the
-    /// sweep rather than hand the detector a baseline shorter than the one its finding states; a cut past the floor drops
-    /// the extra row (#8157).
+    /// $1 server_id, $2 window floor (naive UTC, as the collector runner stamps <c>collection_time</c>). The text comes back WHOLE (#5320):
+    /// <see cref="ReadWindowAsync"/> cuts it to <see cref="StatementTextCharacters"/> code points, the bound identity fallback and the
+    /// drill-down preview need, and judges the whole statement with the sensitive-statement filter before the cut that is printed. The floor
+    /// bounds the read: the caller passes <see cref="SameStatementPileupDetector.BaselineLookbackMinutes"/> plus the staleness margin of a
+    /// one-minute-cadence collector. <c>$3</c> is one row more than the row cap, <see cref="SameStatementPileupDetector.WindowRowCap"/> unless
+    /// a test lowers it, a tripwire against a runaway session count. The extra row tells a window of exactly cap rows (whole) from one the cap
+    /// cut. A cut that lands before the floor is caught by <see cref="ReadWindowAsync"/>, which skips the sweep rather than hand the detector a
+    /// baseline shorter than the one its finding states, and a cut past the floor drops the extra row (#8157).
     /// </summary>
     public const string PileupWindowSql = $@"
 SELECT collection_time,
@@ -90,13 +82,10 @@ LIMIT $3";
     }
 
     /// <summary>
-    /// The evaluation window's rows, newest first, or an empty list on a read fault, or when the row cap
-    /// filled short of the baseline floor the finding would state (#8157) — the pileup
-    /// sweep is a per-collection best-effort evaluation, and a failed read must cost one log line and
-    /// this cycle's evaluation, never the sweep (the fact-collector degrade discipline). The next
-    /// sweep re-reads a fresher window anyway. Shutdown residue is not a fault: it propagates past
-    /// the filter (<see cref="AnalysisShutdown.IsExpectedAbandon"/>, #2299 — the same idiom every
-    /// reader in this directory uses) instead of costing a log line for work we ourselves called off.
+    /// The evaluation window's rows, newest first, or an empty list on a read fault or when the row cap filled short of the baseline floor
+    /// the finding would state (#8157). The pileup sweep is a per-collection best-effort evaluation, so a failed read costs one log line and
+    /// this cycle's evaluation, never the sweep, and the next sweep re-reads a fresher window. Shutdown residue is not a fault: it propagates
+    /// past the filter (<see cref="AnalysisShutdown.IsExpectedAbandon"/>, #2299) instead of costing a log line.
     /// </summary>
     public async Task<List<SameStatementPileupDetector.SnapshotRow>> ReadWindowAsync(
         int serverId, DateTime windowFloorUtc, CancellationToken cancellationToken)

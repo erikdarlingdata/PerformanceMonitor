@@ -46,12 +46,11 @@ public enum SlackEnvelopeVerdict
 }
 
 /// <summary>
-/// #7657: the listener's filters, pure over one envelope's type and payload. The order is the design's: the <c>bot_id</c> filter runs
-/// first, before any other work; then the workspace and app checks (the security points); then the author's workspace, on a press
-/// (<c>user.team_id</c>) and on a message or mention (<c>user_team</c>, else <c>team</c>), because a Slack Connect channel a route owns
-/// delivers an outside organization's message under the host workspace's <c>team_id</c>; then the channel-ownership rule (a store acts
-/// only on events from channels set on its own routes, and stays silent elsewhere); then, for an event, the duplicate check the caller
-/// runs with <see cref="SlackEventDedupe"/>, because that one needs state.
+/// #7657: the listener's filters, pure over one envelope's type and payload, in this order: the <c>bot_id</c> filter first, then
+/// the workspace and app checks, then the author's workspace on a press (<c>user.team_id</c>) and on a message or mention
+/// (<c>user_team</c>, else <c>team</c>), because a Slack Connect channel a route owns delivers an outside organization's message
+/// under the host workspace's <c>team_id</c>. Then channel ownership (a store acts only on events from channels set on its own
+/// routes), then, for an event, the duplicate check the caller runs with <see cref="SlackEventDedupe"/> because it needs state.
 /// </summary>
 public static class SlackEnvelopeFilter
 {
@@ -215,11 +214,10 @@ public static class SlackEnvelopeFilter
 }
 
 /// <summary>
-/// #7657: the listener's duplicate check for events. Slack retries an event it thinks unacknowledged, with the same or a new envelope
-/// id and on either connection, so the envelope id is no key; an event is one by its type, channel and ts. The set holds the newest
-/// <see cref="Capacity"/> keys and forgets the oldest first: a retry comes within minutes, and the bound keeps a long-lived listener
-/// from growing without end. A press is not deduplicated here: its state change is <c>WHERE state = 'pending'</c>, which makes a
-/// repeat harmless.
+/// #7657: the listener's duplicate check for events. Slack retries an event it thinks unacknowledged, with the same or a new
+/// envelope id and on either connection, so the key is the event's type, channel and ts. The set holds the newest
+/// <see cref="Capacity"/> keys and forgets the oldest first. A press is not deduplicated here: its state change is
+/// <c>WHERE state = 'pending'</c>, which makes a repeat harmless.
 /// </summary>
 public sealed class SlackEventDedupe(int capacity = SlackEventDedupe.DefaultCapacity)
 {

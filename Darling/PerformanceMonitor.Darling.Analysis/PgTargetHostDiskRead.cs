@@ -39,9 +39,9 @@ ORDER BY w.collection_time DESC
 LIMIT 1";
 
     /// <summary>
-    /// #12100: <c>PG_HOST_DISK_LOW</c>. One fact whose value is the free bytes of the data directory mount, with the mount's total when it is
-    /// known. The fact is emitted whenever a reading exists and the scorer decides whether it is low, so <c>get_analysis_facts</c> shows it. A
-    /// target with no <c>pg_host_stats</c> row, or whose login cannot see <c>data_directory</c>, has no reading and no fact.
+    /// #12100: <c>PG_HOST_DISK_LOW</c>. One fact whose value is the free bytes of the data directory mount, with the mount's total
+    /// when known. Emitted whenever a reading exists and the scorer decides whether it is low. A target with no
+    /// <c>pg_host_stats</c> row, or whose login cannot see <c>data_directory</c>, has no reading and no fact.
     /// </summary>
     private async Task ReadHostDiskFactAsync(AnalysisContext context, List<Fact> facts)
     {
@@ -97,10 +97,11 @@ ORDER BY w.collection_time DESC
 LIMIT 1";
 
     /// <summary>
-    /// #12186: <c>PG_HOST_MOUNT_LOW</c>. Grades every real file system mount of the newest <c>disks</c> list other than the data directory's on the data directory
-    /// fact's bars, so a full pg_wal or tablespace volume is found without knowing where it is mounted. One fact: the tightest mount is the subject and the low ones
-    /// are ranked. The tablespaces of the newest <c>pg_disk_usage</c> snapshot that carries their locations are named on the mount that holds them. No stored mount
-    /// list grades nothing and says nothing, and a list that is as long as the collector's cap says so in a collection caveat.
+    /// #12186: <c>PG_HOST_MOUNT_LOW</c>. Grades every real file system mount of the newest <c>disks</c> list other than the data
+    /// directory's on the data directory fact's bars, so a full pg_wal or tablespace volume is found without knowing where it is
+    /// mounted. The tightest mount is the subject and the low ones are ranked. Tablespaces of the newest <c>pg_disk_usage</c>
+    /// snapshot that carries locations are named on the mount that holds them. No stored mount list emits nothing, and a list as
+    /// long as the collector's cap says so in a collection caveat.
     /// </summary>
     private async Task ReadHostMountFactAsync(AnalysisContext context, List<Fact> facts)
     {
@@ -254,9 +255,11 @@ public static class PgTargetHostMounts
     }
 
     /// <summary>
-    /// #12274: the volumes the Low Storage alert judges, from the newest stored mount list: the data directory's mount first (from its own reading, or its entry in the list), then every real mount
-    /// that is not a network share or a boot partition. One entry per file system: a mount that reads the same total and free bytes as one already taken (a container's bind mount) is dropped, and the
-    /// shortest path is kept. Unlike <see cref="ToFact"/> a tablespace on a network share or boot partition is not graded: the alert has no tablespace list to say it is the operator's choice.
+    /// #12274: the volumes the Low Storage alert judges, from the newest stored mount list: the data directory's mount first, then
+    /// every real mount that is not a network share or a boot partition. One entry per file system: a mount with the same total
+    /// and free bytes as one already taken (a container's bind mount) is dropped and the shortest path kept. Unlike
+    /// <see cref="ToFact"/>, a tablespace on a network share or boot partition is not graded, because the alert has no tablespace
+    /// list to say it is the operator's choice.
     /// </summary>
     public static List<Mount> AlertVolumes(IReadOnlyList<Mount> mounts, string? dataDirMount, double? dataTotal, double? dataFree)
     {
@@ -288,11 +291,12 @@ public static class PgTargetHostMounts
     }
 
     /// <summary>
-    /// The fact for the mounts, or null when no real mount other than the data directory's has a reading. Tablespaces are named on the mount whose point is the
-    /// longest prefix of their location, over every listed mount. A mount that reads the same total and free bytes as the data directory's in the same sample is the
-    /// same file system (a container's bind mount of /etc/hosts), so it is not a second finding. Other mounts that are one file system collapse to the shortest path
-    /// and name the rest. <paramref name="dataTotal"/> and <paramref name="dataFree"/> are the data directory reading, which the list may not carry when its mount is
-    /// a pseudo file system (#12186).
+    /// The fact for the mounts, or null when no real mount other than the data directory's has a reading. Tablespaces are named on
+    /// the mount whose point is the longest prefix of their location. A mount with the same total and free bytes as the data
+    /// directory's in the same sample is the same file system (a container's bind mount of /etc/hosts), so not a second finding.
+    /// Other same-file-system mounts collapse to the shortest path. <paramref name="dataTotal"/> and
+    /// <paramref name="dataFree"/> are the data directory reading, which the list may not carry when its mount is a pseudo file
+    /// system (#12186).
     /// </summary>
     public static Fact? ToFact(IReadOnlyList<Mount> mounts, string? dataDirMount, IReadOnlyList<(string Name, string Location)> tablespaces, int serverId,
         double? dataTotal = null, double? dataFree = null)

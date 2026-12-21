@@ -11,28 +11,20 @@ namespace PerformanceMonitor.Darling.Analysis;
 public sealed partial class PgTargetBaselineProvider
 {
     /// <summary>
-    /// <c>pg_wal_bytes_per_sec</c>: the reset-aware WAL counter difference over the collection's own gap, from
-    /// <c>pg_write_stats</c> — the <c>PgTps</c> arm's shape on the write table. /* filled by lane 15 — #3691 step 15,
-    /// design §3.11. */
+    /// <c>pg_wal_bytes_per_sec</c>: the reset-aware WAL counter difference over the collection's own gap from
+    /// <c>pg_write_stats</c>, the <c>PgTps</c> arm's shape on the write table. /* filled by lane 15 */
     ///
-    /// <para><b>One differencing, three readers.</b> <c>sampled</c> is <c>PgTargetFactCollector.PgTargetWalVolumeSql</c>'s
-    /// differencing with the half-open upper bound (<c>&lt; $3</c>, every arm's shape): per-sample <c>LAG</c> on
-    /// <c>wal_bytes</c>, <c>GREATEST(raw, 0)</c> so a rewound counter (a <c>wal_stats_reset</c> mid-series) adds
-    /// nothing, the gap the series' own second-truncated <c>LAG(collection_time)</c>. The reset is CLAMPED here,
-    /// not counted: a bucket has no metadata to carry a reset count on, and the clamp alone is what keeps the
-    /// distribution honest — the collector's read records the count for the fact, which does. The fact's mean
-    /// and peak, the detector's window peak and this bucket are therefore one unit — bytes of WAL per second per
-    /// collection — and a rate the fact states is a rate the bucket can be asked about.</para>
+    /// <para><c>sampled</c> is <c>PgTargetFactCollector.PgTargetWalVolumeSql</c>'s differencing with the half-open upper
+    /// bound (<c>&lt; $3</c>): per-sample <c>LAG</c> on <c>wal_bytes</c> and <c>GREATEST(raw, 0)</c>, so a rewound counter
+    /// (a <c>wal_stats_reset</c> mid-series) adds nothing. The reset is clamped, not counted, because a bucket has no
+    /// metadata to carry a reset count. The fact, the detector window peak and this bucket share one unit, bytes of WAL
+    /// per second per collection.</para>
     ///
-    /// <para><b>Untracked rows are not samples.</b> <c>wal_bytes IS NOT NULL</c> in <c>sampled</c>, so an Aurora
-    /// series (typed NULL — <c>pg_stat_wal</c> is not implemented there) or a pre-14 one yields an EMPTY bucket
-    /// (<c>SampleCount</c> 0, the "no baseline" answer) rather than a thirty-day distribution of zeros with a
-    /// zero MAD against which any first byte would be infinitely deviant. The detector gates on the window's
-    /// trackedness BEFORE it asks for this bucket, so on Aurora this query does not run at all; the filter here
-    /// is the belt to that brace. A tracked-but-idle server (real zeros, records still counting) is a legitimate
-    /// series of small values and stays in. No restart-signature exclusion, for the reason the <c>pg_tps</c> arm
-    /// gives: the reset is explicit and the rewind clamped, so a restart is one small interval a median/MAD
-    /// frame absorbs.</para>
+    /// <para>Untracked rows are not samples (<c>wal_bytes IS NOT NULL</c>). An Aurora series (typed NULL, since
+    /// <c>pg_stat_wal</c> is not implemented there) or a pre-14 one gives an empty bucket (<c>SampleCount</c> 0) rather
+    /// than a distribution of zeros with a zero MAD. The detector gates on trackedness first, so on Aurora this query does
+    /// not run. A tracked but idle server stays in as small real values. There is no restart-signature exclusion, for the
+    /// reason the <c>pg_tps</c> arm gives: the reset is explicit and the rewind clamped.</para>
     /// </summary>
     private static partial string? WalBytesPerSecBaselineQuery() => @"
 WITH sampled AS (
