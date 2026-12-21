@@ -7,14 +7,8 @@ namespace PerformanceMonitor.Analysis;
 
 /// <summary>
 /// A raw collector table whose retained rows start after the analysis window does (#11406). Raw <c>query_stats</c> and
-/// <c>procedure_stats</c> are kept for days, wait stats for weeks, so a 168 hour window reads the days the raw tables still
-/// hold and the coverage witness (which reads wait stats) says nothing about it.
+/// <c>procedure_stats</c> are kept for days and wait stats for weeks, so the wait-based coverage witness says nothing about it.
 /// </summary>
-/// <param name="Table">The raw table, <c>query_stats</c> or <c>procedure_stats</c>.</param>
-/// <param name="Families">The fact families that read the table and start at <paramref name="FirstRow"/>.</param>
-/// <param name="FirstRow">The first instant of the window that these families cover.</param>
-/// <param name="HoursCovered">The hours from <paramref name="FirstRow"/> to the window's end.</param>
-/// <param name="WindowHours">The hours of the whole window.</param>
 public sealed record RawDataClip(string Table, IReadOnlyList<string> Families, DateTime FirstRow, double HoursCovered, double WindowHours)
 {
     /// <summary>The share of the window the table's rows cover.</summary>
@@ -22,9 +16,9 @@ public sealed record RawDataClip(string Table, IReadOnlyList<string> Families, D
 }
 
 /// <summary>
-/// The raw tables the query families read and the clips the window puts on them (#11406). One type for both products: each
-/// family stamps <see cref="AnalysisContext.RawFirstRows"/> from its own store (the first instant its own read covers), and
-/// this class turns the stamps into the reply's wording and into the divisor QUERY_SPILLS is graded over.
+/// The raw tables the query families read and the clips the window puts on them (#11406). Each family stamps
+/// <see cref="AnalysisContext.RawFirstRows"/> from its own store, and this class turns the stamps into the reply's wording and
+/// the divisor QUERY_SPILLS is graded over.
 /// </summary>
 public static class RawDataClips
 {
@@ -39,9 +33,8 @@ public static class RawDataClips
     public const string ProcedureStatsFamily = "procedure_stats";
 
     /// <summary>
-    /// Each family that reads a raw table and the table it reads. The stamp is per family, not per table: the families of one table
-    /// choose their own routes (one reads a rollup for the middle of the window, another reads raw alone), so they can cover different
-    /// hours of the same window (#11406).
+    /// Each family that reads a raw table and the table it reads. The stamp is per family because the families of one table
+    /// choose their own routes (rollup or raw), so they cover different hours (#11406).
     /// </summary>
     public static readonly IReadOnlyList<(string Family, string Table)> Families =
     [
@@ -95,9 +88,8 @@ public static class RawDataClips
     }
 
     /// <summary>
-    /// The share of the window the rows of <paramref name="family"/> cover, for a fact summed from them: the coverage the wait
-    /// series gives, held down to what the family's own read covers. The coverage witness reads wait stats, which outlive the raw tables
-    /// (#11406), so a rate over raw rows that divided by the wait coverage read low by the ratio of the two.
+    /// The share of the window the rows of <paramref name="family"/> cover: the wait-series coverage held down to what the
+    /// family's own read covers. Wait stats outlive the raw tables, so a rate over raw rows divided by wait coverage reads low (#11406).
     /// </summary>
     public static double CoveredFraction(AnalysisContext context, string family, double waitFraction)
     {

@@ -11,33 +11,24 @@ using System.Collections.Generic;
 namespace PerformanceMonitor.Analysis;
 
 /// <summary>
-/// <c>pg_database</c> — the per-database counter facts from the one <c>pg_database_stats</c> read (lane 6 of
-/// #3542, which owns that read): <c>PG_TPS</c> is context (0); <c>PG_DEADLOCK_RATE</c> grades deadlocks per
-/// observed hour. <c>PG_HIT_RATIO</c> is declared and never emitted — the hit ratio is an arm of
-/// <c>PG_BUFFER_CACHE_PRESSURE</c> — and scores 0 here should a row ever carry the key.
+/// <c>pg_database</c>: the per-database counter facts from the one <c>pg_database_stats</c> read. <c>PG_TPS</c> is
+/// context (0), and <c>PG_DEADLOCK_RATE</c> grades deadlocks per observed hour. <c>PG_HIT_RATIO</c> is declared and never
+/// emitted (the hit ratio is an arm of <c>PG_BUFFER_CACHE_PRESSURE</c>) and scores 0 should a row carry the key.
 ///
-/// <para><b>The deadlock tiers are the alert band's, and the lineage is MEASURED.</b> The two bars below are
+/// <para>The two deadlock bars are the alert band's, and the lineage is MEASURED:
 /// <c>ServerHealthThresholds.DeadlockWarnPerHourDefault</c> / <c>DeadlockCriticalPerHourDefault</c>
-/// (<c>PerformanceMonitor.Common/ServerHealthBands.cs</c>, #3368): the 99.94th percentile of deadlocks per
-/// server-hour over 14 days × 43 servers of the dogfood fleet (2,722 deadlocks over 14,448 server-hours), and
-/// a critical line placed inside the measured empty interval [16, 89] between the routine mode and the storms.
-/// The fleet card already bands a PostgreSQL server's <c>FleetPgDeadlockSql</c> difference on exactly these
-/// tiers (<c>DarlingFleetReader</c>), so the analysis rate and the card a reader is sent to agree by
-/// construction — the D9 argument for the vacuum family, applied to the one rate the alerting layer measured.
-/// The values are repeated rather than bound because this assembly references nothing (see
-/// <c>PostgresOutagePredictorThresholds</c> for why); <c>PgTargetTempTests</c> pins the two pairs equal, the
-/// way <c>FactScorerTests</c> pins the SQL Server <c>DEADLOCKS</c> arm to the same constants. This is not a
-/// SQL Server constant reused by value: it is the alerting layer's measured tier, which PostgreSQL targets
-/// are already banded on. The #3691 fleet calibration (2026-09-19) then read the PostgreSQL side directly —
-/// 14 days × 50 Aurora PostgreSQL clusters of the dogfood fleet: 40 of 50 had zero deadlocks in 14 days, the
-/// other 10 had 1 – 4 in total with at most 2 in any hour, so both tiers sit in that population's measured
-/// empty interval and the first-occurrence anomaly (<c>ANOMALY_PG_DEADLOCK_RATE</c>, floor 1/h) is the
-/// detector that fires there. Measured on Aurora; the stock-PostgreSQL population is not yet measured.</para>
+/// (<c>PerformanceMonitor.Common/ServerHealthBands.cs</c>, #3368). The fleet card bands a PostgreSQL server's
+/// <c>FleetPgDeadlockSql</c> difference on the same tiers (<c>DarlingFleetReader</c>), so the analysis rate and the card
+/// a reader is sent to agree. The values are repeated rather than bound because this assembly references nothing (see
+/// <c>PostgresOutagePredictorThresholds</c>), and <c>PgTargetTempTests</c> pins the two pairs equal, as
+/// <c>FactScorerTests</c> does for the SQL Server <c>DEADLOCKS</c> arm. The #3691 calibration on Aurora PostgreSQL found
+/// both tiers inside that population's empty interval, so the first-occurrence anomaly
+/// (<c>ANOMALY_PG_DEADLOCK_RATE</c>) is the detector that fires there. The stock-PostgreSQL population is not yet
+/// measured.</para>
 ///
-/// <para><b>What the alert's <c>pg_count_threshold</c> is NOT.</b> The PostgreSQL deadlock ALERT counts
-/// <c>pg_deadlocks</c> rows with a threshold of 1 — a different instrument on a different source (the log
-/// capture), and the evaluator's own comment argues the surfaces differ. It is deliberately not shared here:
-/// the rate is the counter's, and the advice says how the two can disagree.</para>
+/// <para>The alert's <c>pg_count_threshold</c> is a different instrument on a different source: the PostgreSQL deadlock
+/// ALERT counts <c>pg_deadlocks</c> rows (the log capture). It is not shared here, and the advice says how the two can
+/// disagree.</para>
 /// </summary>
 public static partial class PgTargetScorer
 {
@@ -46,11 +37,10 @@ public static partial class PgTargetScorer
     public const string TpsCommitsKey = "xact_commit";
     public const string TpsRollbacksKey = "xact_rollback";
     public const string TpsRollbackShareKey = "rollback_share";
-    /// <summary>Transactions per observed second over the first / second half of the window, and their difference
-    /// (second minus first). A READER's figure, stamped on <c>PG_TPS</c> for whoever pulls the fact: nothing in the
-    /// engine reads it since #3747 — the offered-vs-delivered co-fire (<c>PgTargetScorer.Sessions.cs</c>) it was
-    /// stamped for reads the anomaly PAIR instead, the raw in-window trend having measured as noise on every
-    /// cluster in the 2026-09-19 calibration. Absent when only one half of the window was observed.</summary>
+    /// <summary>Transactions per observed second over the first and second half of the window, and their difference
+    /// (second minus first). A reader's figure stamped on <c>PG_TPS</c>. The offered-vs-delivered co-fire
+    /// (<c>PgTargetScorer.Sessions.cs</c>) reads the anomaly PAIR instead (#3747), because the raw in-window trend is noise.
+    /// Absent when only one half of the window was observed.</summary>
     public const string TpsFirstHalfKey = "tps_first_half";
     public const string TpsSecondHalfKey = "tps_second_half";
     public const string TpsTrendKey = "tps_trend";
@@ -80,9 +70,8 @@ public static partial class PgTargetScorer
     public const double DeadlockCriticalPerHour = 20.0;
 
     /// <summary>
-    /// CRITICAL band for <c>PG_CHECKSUM_FAILURES</c> (#12130). 1.5 is the house scale's CRITICAL floor and notify floor
-    /// (<c>FactScorer</c>), the same band the durability posture facts use for a setting that can corrupt the cluster.
-    /// Engine-defined and categorical: the counter moves only when a page read failed verification.
+    /// CRITICAL band for <c>PG_CHECKSUM_FAILURES</c> (#12130): the house scale's CRITICAL and notify floor (<c>FactScorer</c>).
+    /// Engine-defined and categorical, since the counter moves only when a page read failed verification.
     /// </summary>
     public const double ChecksumFailuresBand = 1.5;
 
@@ -95,8 +84,8 @@ public static partial class PgTargetScorer
 
     /// <summary>
     /// <c>PG_PARALLEL_WORKER_STARVATION</c> (#12134): graded 1.0 when the window's unlaunched share is at least
-    /// <see cref="ParallelWorkerStarvationShare"/> and at least <see cref="ParallelWorkerStarvationMinimumUnlaunched"/> workers went
-    /// unlaunched, 0 below either bar. <c>threshold_lineage = 0</c>: both bars are chosen, not measured.
+    /// <see cref="ParallelWorkerStarvationShare"/> and at least <see cref="ParallelWorkerStarvationMinimumUnlaunched"/>
+    /// workers went unlaunched, 0 below either bar. <c>threshold_lineage = 0</c>: both bars are chosen.
     /// </summary>
     private static double ScoreParallelWorkerStarvation(Fact fact)
     {
@@ -113,8 +102,8 @@ public static partial class PgTargetScorer
 
     /// <summary>
     /// CRITICAL band for the four exhaustion classes of #12187 (<c>PG_LOG_DISK_FULL</c>, <c>PG_LOG_OUT_OF_MEMORY</c>,
-    /// <c>PG_LOG_TOO_MANY_CONNECTIONS</c>, <c>PG_LOG_FORK_FAILED</c>): the server refused work because a resource ran out, and the
-    /// engine's own error is the evidence, so one event in the window is the finding. Engine-defined, no measured bar.
+    /// <c>PG_LOG_TOO_MANY_CONNECTIONS</c>, <c>PG_LOG_FORK_FAILED</c>): the engine refused work because a resource ran out,
+    /// so one event in the window is the finding. Engine-defined, no measured bar.
     /// </summary>
     public const double LogExhaustionBand = 1.5;
 
@@ -141,12 +130,10 @@ public static partial class PgTargetScorer
     public const string LogSettingReservedConnectionsPg16Key = "set_reserved_connections";
 
     /// <summary>
-    /// <c>PG_DEADLOCK_RATE</c> through the shared formula on the alert band's two tiers; <c>PG_TPS</c> and any
-    /// other <c>pg_database</c> key are context (0). Stamps <c>threshold_lineage = 1</c>: both bars are measured
-    /// (the alert band's #3368 read and the 2026-09-19 PostgreSQL-side re-read). Since #3691 the stamp is a verdict
-    /// wherever a family states lineage — 0 means at least one chosen bar decided, 1 means every bar that decided is
-    /// measured or engine-defined — so a reader of <c>get_analysis_facts</c> sees the verdict on this fact instead of
-    /// inferring it from an absent key. Context facts (<c>PG_TPS</c>) are not graded and carry no stamp.
+    /// <c>PG_DEADLOCK_RATE</c> through the shared formula on the alert band's two tiers. <c>PG_TPS</c> and any other
+    /// <c>pg_database</c> key are context (0) and carry no stamp. Stamps <c>threshold_lineage = 1</c>: 0 means at least one
+    /// chosen bar decided and 1 means every deciding bar is measured or engine-defined (#3691), so a reader of
+    /// <c>get_analysis_facts</c> sees the verdict instead of inferring it from an absent key.
     /// </summary>
     private static partial double ScoreDatabaseFact(Fact fact)
     {

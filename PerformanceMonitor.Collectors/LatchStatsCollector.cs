@@ -15,15 +15,10 @@ using System.Threading.Tasks;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// Latch statistics from sys.dm_os_latch_stats — the cumulative per-latch-class waits that surface
-/// contention on internal SQL Server structures (the Dashboard-parity port of
-/// install/32_collect_latch_stats.sql). A cumulative-counter DMV like wait_stats, so it mirrors
-/// <see cref="WaitStatsCollector"/> exactly: single DMV, delta-based between snapshots. The
-/// Dashboard proc's server_start_time reset marker is intentionally dropped — the shared
-/// <see cref="CollectorContext.Deltas"/> calculator detects a counter reset itself (a value drop
-/// yields a 0 delta) and applies the shared gap policy, so no reset column is needed. Available on
-/// SQL Server, Azure SQL Database, and Azure SQL Managed Instance (verified against MS Learn), so
-/// <see cref="AppliesTo"/> is unconditionally true, matching wait_stats.
+/// Cumulative per-latch-class waits from sys.dm_os_latch_stats, ported from install/32_collect_latch_stats.sql.
+/// Delta-based like <see cref="WaitStatsCollector"/>. There is no reset column: <see cref="CollectorContext.Deltas"/>
+/// detects a counter reset itself. Available on SQL Server, Azure SQL Database and Managed Instance, so
+/// <see cref="AppliesTo"/> is always true.
 /// </summary>
 public sealed class LatchStatsCollector : CollectorDefinitionBase<LatchStatsCollector.Row>
 {

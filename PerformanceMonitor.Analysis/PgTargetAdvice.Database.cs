@@ -15,18 +15,14 @@ using PerformanceMonitor.Common;
 namespace PerformanceMonitor.Analysis;
 
 /// <summary>
-/// Advice for the per-database counter facts (lane 6 of #3542, which owns the one <c>pg_database_stats</c>
-/// read): the deadlock rate states "the engine counted N; M were captured from the log", because the counter
-/// is complete and the log tail is lossy, and a card saying "12 deadlocks per hour" beside three exemplars
-/// looks like a bug to a reader unless it says why (design §6 C). <c>PG_TPS</c> is context and composes a
-/// context block; <c>PG_HIT_RATIO</c> is never emitted and its block points at the buffer composite.
-///
-/// <para>Lane 16 of #3691 adds the exemplar sentence: the deadlock card's frozen prose is composed from facts
-/// alone, before any drill-down has run, so <see cref="WithDeadlockExemplars"/> is the second composer — the
-/// Darling drill-down reads <c>pg_deadlocks</c>, builds a <see cref="PgTargetDeadlockExemplarSummary"/>, and
-/// re-freezes the card through it. The words live here with the rest of the deadlock prose; the read lives
-/// with the other drill-downs. Every number in the sentence is the summary's, never assumed.</para>
+/// Advice for the per-database counter facts (<c>pg_database_stats</c>). The deadlock card says "the engine counted N;
+/// M were captured from the log" because the counter is complete and the log tail is lossy. <c>PG_TPS</c> composes a
+/// context block, and <c>PG_HIT_RATIO</c> is never emitted and points at the buffer composite.
 /// </summary>
+/// <remarks>
+/// The frozen deadlock prose is composed from facts alone, so <see cref="WithDeadlockExemplars"/> is a second composer
+/// that re-freezes the card from a <see cref="PgTargetDeadlockExemplarSummary"/> built by the Darling drill-down (#3691).
+/// </remarks>
 public static partial class PgTargetAdvice
 {
     private static partial AdviceBlock? ComposeDatabase(string key, IReadOnlyDictionary<string, Fact> factsByKey)
@@ -54,10 +50,8 @@ public static partial class PgTargetAdvice
         Remediation: "See PG_BUFFER_CACHE_PRESSURE and CONFIG_PG_SHARED_BUFFERS.");
 
     /// <summary>
-    /// #12130: the checksum-failure counter's increase in the window. States the count, the database and the window,
-    /// says what a failure means (a page read failed its checksum, so the page on disk is damaged), and gives the
-    /// reads and the recovery order. A counter reset or restart inside the window was left out of the count, and the
-    /// text says so when the fact carries one.
+    /// #12130: the checksum-failure counter's increase in the window, with what a failure means and the recovery order.
+    /// A counter reset or restart inside the window is left out of the count, and the text says so.
     /// </summary>
     private static AdviceBlock? ComposeChecksumFailures(IReadOnlyDictionary<string, Fact> facts)
     {
@@ -95,11 +89,10 @@ public static partial class PgTargetAdvice
     }
 
     /// <summary>
-    /// #12134: parallel workers that queries were planned to launch and did not get. States the unlaunched share, the counts and the window,
-    /// names the three settings with their current values from the config snapshot (<c>max_parallel_workers_per_gather</c> decides how many a
-    /// query asks for, <c>max_parallel_workers</c> how many may run at once, <c>max_worker_processes</c> how many background processes of every
-    /// kind the server allows), and gives the ALTER SYSTEM line for a setting only when its value would change. A reload covers
-    /// <c>max_parallel_workers</c>, a restart <c>max_worker_processes</c>. With no snapshot the text names the settings and the query that reads them.
+    /// #12134: parallel workers that were planned and not launched. Names <c>max_parallel_workers_per_gather</c>,
+    /// <c>max_parallel_workers</c> and <c>max_worker_processes</c> with current values from the config snapshot, and
+    /// gives an ALTER SYSTEM line only when the value would change. A reload covers <c>max_parallel_workers</c>, a
+    /// restart <c>max_worker_processes</c>. With no snapshot the text names the query that reads them.
     /// </summary>
     private static AdviceBlock? ComposeParallelWorkerStarvation(IReadOnlyDictionary<string, Fact> facts)
     {
@@ -174,9 +167,9 @@ public static partial class PgTargetAdvice
     }
 
     /// <summary>
-    /// #12130: errors the server logged with SQLSTATE XX001 or XX002. States the count, the database and the window, names the
-    /// relation file, index or block the newest message carried (when the fact has one), and gives the reads and the recovery order:
-    /// storage first, amcheck on the named relation, a restore when heap pages are bad (an index is rebuilt, a heap page is not).
+    /// #12130: errors logged with SQLSTATE XX001 or XX002. Names the relation file, index or block the newest message
+    /// carried, and gives the recovery order: storage first, amcheck, a restore when heap pages are bad (an index is
+    /// rebuilt, a heap page is not).
     /// </summary>
     private static AdviceBlock? ComposeCorruptionLogEvents(IReadOnlyDictionary<string, Fact> facts)
     {
@@ -228,10 +221,9 @@ public static partial class PgTargetAdvice
     }
 
     /// <summary>
-    /// #12187: the five log exhaustion classes. Each states the count, the window, the first and last time seen and HOW it was matched (the stored
-    /// SQLSTATE, or the English message where none was stored), then the advice for the class. A setting is named with its current value from the
-    /// config snapshot, and the ALTER SYSTEM line is given only where the value differs from the line's (so a limit that is already set says so
-    /// and names the real lever). A class the log could not measure says why and gives no remediation beyond making it measurable.
+    /// #12187: the five log exhaustion classes, each with count, window, first and last time seen and HOW it matched
+    /// (the stored SQLSTATE, or the English message where none was stored). The ALTER SYSTEM line is given only where
+    /// the value differs. A class the log could not measure gives no remediation beyond making it measurable.
     /// </summary>
     private static AdviceBlock? ComposeLogExhaustion(string key, IReadOnlyDictionary<string, Fact> facts)
     {
@@ -434,12 +426,10 @@ public static partial class PgTargetAdvice
         "application: it hides the rate this fact measures, so keep the counter in view after adding it.";
 
     /// <summary>
-    /// The deadlock card with the exemplar drill-down folded into its prose (lane 16 of #3691): the
-    /// investigation gains <see cref="DeadlockExemplarSentence"/>, and the remediation gains the lever the
-    /// most-recurrent shape points at — access ORDER first, <c>deadlock_timeout</c>'s counter-objective second
-    /// — stated against that shape's lock modes and resources rather than in the abstract. Applied to whichever
-    /// block the finding froze (the rate's or the anomaly's); a block that already carries the sentence is
-    /// returned unchanged, so a re-run over the same finding cannot stack it.
+    /// The deadlock card with the exemplar drill-down folded in (#3691): the investigation gains
+    /// <see cref="DeadlockExemplarSentence"/>, and the remediation gains the lever the most-recurrent shape points at,
+    /// access ORDER first and <c>deadlock_timeout</c> second. A block already carrying the sentence is returned
+    /// unchanged, so a re-run cannot stack it.
     /// </summary>
     public static AdviceBlock WithDeadlockExemplars(AdviceBlock advice, PgTargetDeadlockExemplarSummary summary)
     {
@@ -481,9 +471,9 @@ public static partial class PgTargetAdvice
     internal const string ExemplarSentenceMarker = "Exemplars: ";
 
     /// <summary>
-    /// The value-stated exemplar sentence, the same words in the drill-down payload's <c>note</c> and in the
-    /// re-frozen card. Three arms: no capture at all (the posture sentence — settings NAMED, values not stated,
-    /// because the pass did not read them); one shape; several. Counts are the summary's, never recomputed.
+    /// The value-stated exemplar sentence, the same words in the drill-down payload's <c>note</c> and the re-frozen
+    /// card. Three arms: no capture (settings NAMED, values not stated because the pass did not read them), one
+    /// shape, several. Counts are the summary's.
     /// </summary>
     public static string DeadlockExemplarSentence(PgTargetDeadlockExemplarSummary summary)
     {
@@ -580,14 +570,12 @@ public static partial class PgTargetAdvice
 }
 
 /// <summary>
-/// What the deadlock exemplar drill-down found (lane 16 of #3691), handed from the Darling read to the advice
-/// composer so the words and the numbers come from one object. <paramref name="EngineCounted"/> is the ROOT
-/// FACT's counter delta (reused, never recomputed; null when the finding carried no metadata);
-/// <paramref name="LogCaptured"/> the rows the log capture holds for the window and
-/// <paramref name="LogCapturedSource"/> which read said so; <paramref name="ReportsCaptured"/> the distinct
-/// <c>deadlock_hash</c> count (the overlapping-tail re-read de-duplicated); <paramref name="DistinctShapes"/>
-/// the number of <c>(participant_count, lock_modes, resources)</c> groups, of which
-/// <paramref name="Exemplars"/> carries the most-recurrent few.
+/// What the deadlock exemplar drill-down found (#3691), handed to the advice composer so words and numbers share one
+/// object. <paramref name="EngineCounted"/> is the root fact's counter delta (null when the finding carried no
+/// metadata). <paramref name="LogCaptured"/> is the rows the log capture holds for the window and
+/// <paramref name="LogCapturedSource"/> which read said so. <paramref name="ReportsCaptured"/> is the distinct
+/// <c>deadlock_hash</c> count. <paramref name="DistinctShapes"/> counts <c>(participant_count, lock_modes, resources)</c>
+/// groups, of which <paramref name="Exemplars"/> carries the most-recurrent few.
 /// </summary>
 public sealed record PgTargetDeadlockExemplarSummary(
     int? EngineCounted,
@@ -598,10 +586,10 @@ public sealed record PgTargetDeadlockExemplarSummary(
     IReadOnlyList<PgTargetDeadlockExemplar> Exemplars);
 
 /// <summary>
-/// One deadlock SHAPE and its latest report. <paramref name="Reports"/> is the recurrence (distinct hashes in
-/// the shape); <paramref name="RowsCaptured"/> the raw rows, equal off the <c>pg_read_file</c> route. The
-/// statement and graph are the latest report's, bounded, with the flags saying whether a bound cut them;
-/// <paramref name="VictimStatementFingerprint"/> is the prose-sized form the advice names.
+/// One deadlock SHAPE and its latest report. <paramref name="Reports"/> is the recurrence (distinct hashes) and
+/// <paramref name="RowsCaptured"/> the raw rows, equal off the <c>pg_read_file</c> route. The statement and graph are
+/// the latest report's, bounded, with flags saying whether a bound cut them. <paramref name="VictimStatementFingerprint"/>
+/// is the prose-sized form the advice names.
 /// </summary>
 public sealed record PgTargetDeadlockExemplar(
     int Rank,

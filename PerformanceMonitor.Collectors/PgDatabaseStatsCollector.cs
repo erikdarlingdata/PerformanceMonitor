@@ -16,55 +16,28 @@ using System.Threading.Tasks;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// Four unrelated questions off one cheap view — <c>pg_stat_database</c> (#2539).
-/// <para><b>Temp-file spills are the reason this exists.</b> <c>temp_files</c> / <c>temp_bytes</c> count the
-/// work a query had to push to disk because <c>work_mem</c> could not hold its sort or hash. That is the
-/// PostgreSQL answer to "why is this query slow", and it is the signal a stock PostgreSQL target had nowhere
-/// else: <see cref="PgStatementStatsCollector"/> does carry per-query <c>temp_blks_written</c>, but it reads
-/// <c>aurora_stat_statements()</c> and is Aurora-only, and even on Aurora it is a top-N over statements
-/// <c>pg_stat_statements</c> still retains. This is the ground truth the per-query numbers are a share of.
-/// </para>
-/// <para>The other three ride along for free, because they are columns of the same row:
-/// <c>blks_hit</c>/<c>blks_read</c> is the cache hit ratio every PostgreSQL DBA looks at first,
-/// <c>deadlocks</c> is a server-recorded count we had no PostgreSQL source for at all, and
-/// <c>xact_commit</c>/<c>xact_rollback</c> is how a rollback storm becomes visible.</para>
+/// Four questions off one cheap view, <c>pg_stat_database</c> (#2539).
 ///
-/// <para><b>And one level, since V133 (#3691): <c>numbackends</c></b>, the client backends connected to the
-/// database at the instant of the read. It is the only column here that is NOT a cumulative counter — a
-/// gauge sampled once a minute, never differenced — and it exists because the connection-saturation question
-/// ("how full is <c>max_connections</c>") had no honest numerator: <c>pg_session_states</c> captures only the
-/// sessions holding an old open transaction, so its count is the exceptions, not the population. Written from
-/// this rung; read by nothing yet, so a store climbing through V133 accrues a day of it before any consumer
-/// asks.</para>
+/// <para>Temp-file spills are the reason this exists. <c>temp_files</c> and <c>temp_bytes</c> count work pushed
+/// to disk because <c>work_mem</c> could not hold a sort or hash. A stock PostgreSQL target has no other source:
+/// <see cref="PgStatementStatsCollector"/> reads <c>aurora_stat_statements()</c>, is Aurora-only and is a top-N.
+/// This is the ground truth the per-query numbers are a share of. The other columns come free:
+/// <c>blks_hit</c>/<c>blks_read</c> (cache hit ratio), <c>deadlocks</c>, <c>xact_commit</c>/<c>xact_rollback</c>.</para>
 ///
-/// <para><b>Per-database rows, stored per database</b> (#2539 asked for this to be argued rather than
-/// inherited). Three reasons, in order of weight:</para>
-/// <list type="number">
-/// <item><b><c>stats_reset</c> is per database.</b> <c>pg_stat_reset()</c> resets the database it is
-/// connected to, so each row carries its OWN reset timestamp and they routinely disagree. An aggregate would
-/// have to pick one, and a reset of a single database would then corrupt the whole cluster's delta with
-/// nothing left in the data to say so. Aggregation does not merely lose detail here, it destroys the one
-/// signal that makes the deltas trustworthy.</item>
-/// <item><b>The number is only actionable with the database attached.</b> "The cluster wrote 40 GB of temp
-/// files" is a fact; "the reporting database wrote 40 GB of temp files while the OLTP database wrote none"
-/// is a next step. Same for deadlocks and for a rollback ratio.</item>
-/// <item><b>It costs nothing.</b> <c>pg_stat_database</c> is CLUSTER-WIDE — one row per database, readable
-/// from whichever single database the collector is connected to. Unlike
-/// <see cref="PgAutovacuumStatsCollector"/> this is not a per-database fan-out and opens no extra
-/// connections, so the per-database grain is free rather than paid for.</item>
-/// </list>
+/// <para><c>numbackends</c> (V133, #3691) is the one gauge, not a cumulative counter: client backends connected at
+/// the instant of the read. It is the numerator for connection saturation, since <c>pg_session_states</c> holds
+/// only sessions with an old open transaction.</para>
 ///
-/// <para><b>The <c>datname IS NULL</c> row is kept, not filtered.</b> PostgreSQL emits one row with a NULL
-/// database name for activity against SHARED relations (<c>pg_database</c>, <c>pg_authid</c>, and the rest of
-/// the cluster-wide catalog). Its temp/deadlock/transaction counters are always zero, but its block counters
-/// are not, so dropping it would silently understate the cluster's total block accesses and overstate the
-/// hit ratio of everything else. It is labelled by the read rather than filtered by the collector, which
-/// keeps the stored rows the same set <c>pg_stat_database</c> itself returns.</para>
+/// <para>Rows are stored per database because <c>stats_reset</c> is per database: <c>pg_stat_reset()</c> resets
+/// the connected database only, so an aggregate would let one reset corrupt the cluster's delta with nothing
+/// in the data to say so. The view is cluster-wide, so this opens no extra connections.</para>
 ///
-/// <para><b>Cumulative since reset, differenced at read time</b> (every column but <c>numbackends</c>) — the same rule
-/// <see cref="PgIoStatsCollector"/> follows, and for the same reason: the raw counter is what the server
-/// reports, so storing it keeps every window recomputable and leaves no delta state to get out of step with
-/// the samples.</para>
+/// <para>The <c>datname IS NULL</c> row is kept. It covers SHARED relations: its temp, deadlock and transaction
+/// counters are zero but its block counters are not, so dropping it would overstate everyone else's hit ratio.
+/// The read labels it.</para>
+///
+/// <para>Cumulative since reset except <c>numbackends</c>, differenced at read time like
+/// <see cref="PgIoStatsCollector"/>, so every window stays recomputable.</para>
 /// </summary>
 public sealed class PgDatabaseStatsCollector : PostgresCollectorDefinitionBase<PgDatabaseStatsCollector.Row>
 {
@@ -245,41 +218,27 @@ ORDER BY d.datname";
     public override string Name => "pg_database_stats";
 
     /// <summary>
-    /// <c>pg_database_stats</c>, NOT <c>pg_stat_database</c>. <c>pg_catalog</c> is searched implicitly and
-    /// FIRST, so a store table named after the catalog view would break <c>CREATE INDEX</c> with 42809 and,
-    /// far worse, make every unqualified read in the store resolve to the MONITORING store's own
-    /// <c>pg_stat_database</c> — returning the store's own statistics as though they were the target's.
-    /// <c>CollectorTableCatalogShadowTests</c> asserts this against a live catalog; the <c>_stats</c> suffix
-    /// is the house pattern (<c>pg_replication_slots</c> → <c>pg_replication_slot_stats</c>).
+    /// <c>pg_database_stats</c>, NOT <c>pg_stat_database</c>. <c>pg_catalog</c> is searched first, so a store
+    /// table named after the catalog view breaks <c>CREATE INDEX</c> with 42809 and makes unqualified reads
+    /// resolve to the monitoring store's own statistics. <c>CollectorTableCatalogShadowTests</c> asserts this.
+    /// The <c>_stats</c> suffix is the house pattern (<c>pg_replication_slot_stats</c>).
     /// </summary>
     public override string TargetTable => "pg_database_stats";
 
     /// <summary>
-    /// Every PostgreSQL target, with no gate at all — and each half of that is a decision rather than an
-    /// omission.
+    /// Every PostgreSQL target, with no gate.
     ///
-    /// <para><b>No version floor,</b> because there is nothing to floor: the newest column selected arrived
-    /// in 9.2 (see the version audit above <see cref="QueryText"/>). Copying
-    /// <see cref="PgIoStatsCollector"/>'s PG16 gate by reflex would have gated off a view that has worked
-    /// since 2012.</para>
+    /// <para>No version floor: the newest column selected arrived in 9.2 (see the version audit above
+    /// <see cref="QueryText"/>). No Aurora gate: this is core PostgreSQL and the only temp-file signal a stock
+    /// target has.</para>
     ///
-    /// <para><b>No Aurora gate,</b> because this is core PostgreSQL and is the only temp-file signal a STOCK
-    /// PostgreSQL target has at all — <see cref="PgStatementStatsCollector"/> reads
-    /// <c>aurora_stat_statements()</c> and is Aurora-only.</para>
+    /// <para>No recovery gate: a standby keeps its own <c>pg_stat_database</c> counters, including
+    /// <c>temp_files</c>, and reporting queries are routinely aimed at replicas. Follows
+    /// <see cref="PgBlockingCollector"/> and <see cref="PgIoStatsCollector"/>, not
+    /// <see cref="PgAutovacuumStatsCollector"/>, whose source reports zeros on a replica.</para>
     ///
-    /// <para><b>No recovery gate,</b> and that is the one worth arguing rather than assuming. A standby keeps
-    /// its OWN <c>pg_stat_database</c> counters — its own block reads and hits, and its own
-    /// <c>temp_files</c>, because a sort on a read replica spills exactly the way it does on the writer.
-    /// Reporting queries are routinely aimed at readers precisely because they are heavy, so the replica is
-    /// where a spill is MOST likely and gating it off would blind the collector to the condition on the
-    /// instance most likely to have it. This follows <see cref="PgBlockingCollector"/> and
-    /// <see cref="PgIoStatsCollector"/>, not <see cref="PgAutovacuumStatsCollector"/>, whose source really
-    /// does report zeros on a replica.</para>
-    ///
-    /// <para>Reading no <see cref="CollectorTargetInfo"/> fact is also what keeps this clear of
-    /// <c>EveryFactAPostgresGateReads_IsVariedBySweepOrFixedByKind</c>: there is no fact for the kind sweep
-    /// to have to vary, so no swept shape can fail the gate and no permanent-gap claim can be manufactured
-    /// from it.</para>
+    /// <para>Reading no <see cref="CollectorTargetInfo"/> fact keeps this clear of
+    /// <c>EveryFactAPostgresGateReads_IsVariedBySweepOrFixedByKind</c>.</para>
     /// </summary>
     public override bool AppliesTo(CollectorTargetInfo target) => true;
 

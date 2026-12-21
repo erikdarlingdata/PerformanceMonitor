@@ -14,39 +14,29 @@ using System.Linq;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// Why one <c>pg_index_bloat</c> row carries a reason instead of an answer, as a SHORT STABLE KEY (#3278).
-///
-/// <para><b>A key rather than the prose, and that is the whole reason this enum exists.</b> The collector
-/// stores its reason as a full explanatory paragraph repeated on every row — measured on the fleet, 2,954
-/// copies of the same 250-character sentence in the largest bucket alone. A summary that grouped on that
-/// text would carry a quarter of a kilobyte per bucket to say which bucket it is, and a consumer wanting
-/// to branch on the cause would be matching prose. So the bucket is keyed here and the prose travels
-/// once.</para>
+/// Why one <c>pg_index_bloat</c> row carries a reason instead of an answer, as a short stable key (#3278).
+/// The collector stores a full explanatory paragraph on every row, so a summary grouping on that text would repeat it per bucket and a consumer
+/// would match prose. The bucket is keyed here and the prose travels once.
 /// </summary>
 public enum PgIndexBloatSuppression
 {
     /// <summary>
-    /// The reason text is not one this build recognises. Reachable and deliberately not an error: the store
-    /// holds 90 days of rows, so a reason written by an older or newer collector arrives here rather than
-    /// being dropped — an unrecognised bucket still counts toward the suppressed totals, because a bucket
-    /// whose bytes vanished from the census would understate the gap it exists to measure.
+    /// The reason text is not one this build recognises. Not an error: the store holds 90 days of rows, so a reason written by another collector version lands here
+    /// and still counts toward the suppressed totals, since dropping its bytes would understate the gap.
     ///
-    /// <para>First rather than last so <c>default</c> lands on "we do not know which" instead of on a named
-    /// cause with a remedy attached.</para>
+    /// <para>First so <c>default</c> means "we do not know which" and not a named cause with a remedy.</para>
     /// </summary>
     Unrecognized,
 
     /// <summary>
-    /// The index carries a predicate, so the model's parent <c>reltuples</c> describes a superset of the
-    /// rows the index actually holds. Structural: no grant and no <c>ANALYZE</c> reaches it. Second largest
-    /// bucket BY BYTES on the fleet at 1,385 GB, and fourth of five by rows.
+    /// The index carries a predicate, so the model's parent <c>reltuples</c> describes a superset of the rows the index holds.
+    /// Structural: no grant and no <c>ANALYZE</c> reaches it.
     /// </summary>
     Partial,
 
     /// <summary>
-    /// The parent table has never been analyzed (<c>reltuples = -1</c>), so there is no row count to model
-    /// from. Remediable with one <c>ANALYZE</c> — and the bucket the byte weighting exists to demote: second
-    /// largest of five BY ROWS on the fleet and LAST by footprint, at 22 MB of 5,970 GB.
+    /// The parent table has never been analyzed (<c>reltuples = -1</c>), so there is no row count to model from. Remediable with one <c>ANALYZE</c>.
+    /// The byte weighting demotes this bucket, which is large by rows and small by footprint.
     /// </summary>
     ParentNeverAnalyzed,
 
@@ -57,9 +47,8 @@ public enum PgIndexBloatSuppression
     NameTypedKey,
 
     /// <summary>
-    /// <c>pg_stats</c> did not yield a width for every key column. Remediable, and the largest bucket by
-    /// footprint on the fleet at 4,144 GB — <c>pg_stats</c> filters on <c>has_column_privilege</c>, so the
-    /// commonest cause is a monitoring login without SELECT rather than anything about the index.
+    /// <c>pg_stats</c> did not yield a width for every key column. Remediable. <c>pg_stats</c> filters on <c>has_column_privilege</c>, so the commonest cause
+    /// is a monitoring login without SELECT.
     /// </summary>
     ColumnWidthsNotVisible,
 
@@ -70,23 +59,18 @@ public enum PgIndexBloatSuppression
     NoPagesYet,
 
     /// <summary>
-    /// The model predicts more pages than the index occupies. Structural on PostgreSQL 13 and above, which
-    /// stores duplicate keys once in a posting list: real storage is denser than per-tuple arithmetic can
-    /// predict, so a CORRECT model still over-predicts and the shortfall is not an answer.
+    /// The model predicts more pages than the index occupies. Structural on PostgreSQL 13 and above, where duplicate keys are stored once in a posting list,
+    /// so a CORRECT model still over-predicts.
     /// </summary>
     NegativeBloat,
 }
 
 /// <summary>
-/// One suppression bucket: which reason, how many indexes, how many BYTES of index those hold, and the
-/// collector's own prose for it carried once rather than per row.
+/// One suppression bucket: which reason, how many indexes, how many BYTES they hold, and the collector's prose for it carried once.
 /// </summary>
-/// <param name="Reason">The stable key. <see cref="PgIndexBloatSuppression.Unrecognized"/> when the stored
-/// prose matches no marker this build knows.</param>
+/// <param name="Reason">The stable key. <see cref="PgIndexBloatSuppression.Unrecognized"/> when the stored prose matches no marker this build knows.</param>
 /// <param name="IndexCount">Indexes in this bucket.</param>
-/// <param name="IndexBytes">Their combined <c>index_bytes</c>. Not optional and not decoration: on the live
-/// fleet the row ranking and the byte ranking of these buckets DISAGREE, so a census carrying only counts
-/// points an operator at the bucket that cannot matter.</param>
+/// <param name="IndexBytes">Their combined <c>index_bytes</c>. Required: the row ranking and the byte ranking of the buckets disagree, so counts alone point at the wrong bucket.</param>
 /// <param name="Detail">The collector's stored explanation, once. Null when nothing supplied one.</param>
 public readonly record struct PgIndexBloatSuppressionBucket(
     PgIndexBloatSuppression Reason,
@@ -106,16 +90,14 @@ public readonly record struct PgIndexBloatTally(long IndexCount, long IndexBytes
 }
 
 /// <summary>
-/// What a <c>get_pg_index_bloat</c> read's coverage IS, over the server rather than over the page returned
-/// (#3278). Named arms rather than a ratio, because the population figures and the rows are measured over
-/// different spans and a ratio drawn across them is not a coverage claim.
+/// What a <c>get_pg_index_bloat</c> read's coverage IS, over the server rather than the page returned (#3278). Named arms, not a ratio,
+/// because the population figures and the rows are measured over different spans.
 /// </summary>
 public enum PgIndexBloatCoverageArm
 {
     /// <summary>
-    /// No usable evidence for this server in the evidence window, so no arm can be selected. The arm that
-    /// keeps the others honest: without it a collector that errored every cycle in the window presents
-    /// as a server with no indexes, which is a confident all-clear built on no measurement.
+    /// No usable evidence for this server in the evidence window, so no arm can be selected. Without it a collector that errored every cycle
+    /// would present as a server with no indexes, a confident all-clear built on no measurement.
     /// </summary>
     Undetermined,
 
@@ -126,16 +108,13 @@ public enum PgIndexBloatCoverageArm
     NoCandidates,
 
     /// <summary>
-    /// Candidates exist and NOT ONE of them has a trusted answer. This is the fleet's measured state on a
-    /// target whose monitoring login cannot read <c>pg_stats</c>, and it is the arm a truncated page of
-    /// all-skipped rows has been misread as ever since the estimate arm shipped.
+    /// Candidates exist and NOT ONE has a trusted answer, as when the monitoring login cannot read <c>pg_stats</c>. A truncated page of all-skipped rows
+    /// has been misread as this arm's opposite.
     /// </summary>
     NothingTrusted,
 
     /// <summary>
-    /// Some candidates have an answer and some do not. The ranking is over a subset of the server's index
-    /// footprint, which is the same defect as a total absence one degree weaker — the grid looks complete
-    /// and is not.
+    /// Some candidates have an answer and some do not. The ranking covers a subset of the server's index footprint, so the grid looks complete and is not.
     /// </summary>
     PartialCoverage,
 
@@ -143,32 +122,24 @@ public enum PgIndexBloatCoverageArm
     FullyTrusted,
 
     /// <summary>
-    /// The read returned rows and the evidence window holds no candidate index — so the two describe
-    /// different populations and neither a coverage ratio nor an emptiness verdict can be claimed.
+    /// The read returned rows and the evidence window holds no candidate index, so the two describe different populations and neither a coverage ratio
+    /// nor an emptiness verdict can be claimed.
     ///
-    /// <para>Reachable because the spans differ: the evidence is a fixed
-    /// <see cref="PgIndexBloatCoverage.EvidenceHoursDescription"/> lookback while the rows are over whatever
-    /// window the caller asked for, which defaults to seven days. An index dropped since, a database
-    /// removed from the enumeration, or a collector that has errored for longer than the evidence window
-    /// all leave rows behind with no candidate to match them. Without this arm that combination took
-    /// <see cref="NoCandidates"/> and printed "nothing to do" beside a non-empty result.</para>
+    /// <para>The spans differ: evidence is a fixed <see cref="PgIndexBloatCoverage.EvidenceHoursDescription"/> lookback while the rows cover the caller's
+    /// window (default seven days). A dropped index, a removed database or a collector that has errored longer than the window leaves rows with no candidate.
+    /// Without this arm that took <see cref="NoCandidates"/> and printed "nothing to do" beside a non-empty result.</para>
     /// </summary>
     EvidenceStale,
 }
 
 /// <summary>
-/// One <see cref="PgIndexBloatCoverageArm"/>, the population figures it was decided from, the verdict
-/// sentence, and the suppression breakdown — as one value, so no surface can print the arm without its
-/// figures or the figures without the arm.
+/// One <see cref="PgIndexBloatCoverageArm"/>, the population figures it was decided from, the verdict sentence and the suppression breakdown as one value,
+/// so no surface prints the arm without its figures.
 ///
-/// <para><b><see cref="Census"/> and <see cref="Cause"/> are separate on purpose.</b> The census is the
-/// figures, in one shape for every arm; the cause is the verdict and carries NO figures at all. A guard
-/// that the arms are distinguishable has to compare the CAUSE — comparing the composed message would pass
-/// on the figures differing, which they always do, and would then report discrimination this class had
-/// stopped providing.</para>
+/// <para><see cref="Census"/> and <see cref="Cause"/> are separate on purpose. The census is the figures, in one shape for every arm. The cause is the
+/// verdict with no figures. A guard that the arms are distinguishable must compare the CAUSE, since the composed message always differs on the figures.</para>
 /// </summary>
-/// <param name="Suppressed">The buckets, ranked BY BYTES descending. Carried on the verdict rather than
-/// left at the call site so the MCP payload and the WPF note rank them identically.</param>
+/// <param name="Suppressed">The buckets, ranked BY BYTES descending, so the MCP payload and the WPF note rank them identically.</param>
 public readonly record struct PgIndexBloatCoverageVerdict(
     PgIndexBloatCoverageArm Arm,
     string Census,
@@ -186,89 +157,56 @@ public readonly record struct PgIndexBloatCoverageVerdict(
 }
 
 /// <summary>
-/// What share of a server's index footprint <c>get_pg_index_bloat</c> actually has an answer for, and the
-/// one sentence that says so (#3278).
+/// What share of a server's index footprint <c>get_pg_index_bloat</c> has an answer for, and the one sentence that says so (#3278).
 ///
-/// <para><b>The defect this closes.</b> The reader sorts rows carrying a reason FIRST, by design — an index
-/// too large or too odd to model is the likeliest big win, so filtering it out would hide the biggest
-/// candidate. The consequence is that any <c>LIMIT</c> smaller than the suppressed population returns 100%
-/// suppressed rows, structurally rather than probabilistically, and raising the limit does not fix it while
-/// the suppressed population is still larger. Four independent sessions misread that surface in one night
-/// on 2026-09-10, three through the limit and a fourth through the store directly — and every one of them
-/// had read the "unmeasured first" design comment first. Three careful readers reaching the same wrong
-/// conclusion is a property of the surface.</para>
+/// <para>The reader sorts rows carrying a reason FIRST, because an index too large or too odd to model is the likeliest big win. So any <c>LIMIT</c> smaller
+/// than the suppressed population returns 100% suppressed rows, structurally, and raising the limit does not fix it. Several readers misread that surface.</para>
 ///
-/// <para><b>Why bytes are mandatory rather than a refinement.</b> Measured on the fleet at 2026-09-10, 50
-/// targets and 7,597 rows over 5,970 GB of index: <see cref="PgIndexBloatSuppression.ParentNeverAnalyzed"/>
-/// is the SECOND largest bucket by rows and the LAST by footprint, at 22 MB — 0.0004% of it. Meanwhile
-/// <see cref="PgIndexBloatSuppression.Partial"/> is fourth of five by rows and second by bytes at 1,385 GB.
-/// Both orderings look defensible and only one is useful, so a census reporting counts alone would point an
-/// operator squarely at the bucket that cannot matter.</para>
+/// <para>Bytes are mandatory. By rows the never-analyzed bucket is among the largest, but by footprint it is the smallest, while the partial bucket is the reverse.
+/// A census of counts alone points an operator at the bucket that cannot matter (#3278).</para>
 ///
-/// <para><b><c>skipped_reason IS NULL</c> is the only trust predicate, and nothing in the column names says
-/// so.</b> <c>est_tuple_bytes</c> is populated on 100% of suppressed rows in every bucket — 2954/2954,
-/// 2225/2225, 803/803, 698/698 — while <c>est_bloat_pct</c> is populated on 0% of them. The intermediate is
-/// universally present and both conclusions are universally NULL, so a reader who filters on the
-/// intermediate gets every row and believes they have complete coverage. That is incident four, and it cost
-/// a reported "461 GB now covered" against a real 214 GB of 5,954.</para>
+/// <para><c>skipped_reason IS NULL</c> is the only trust predicate and no column name says so. <c>est_tuple_bytes</c> is populated on every suppressed row
+/// while <c>est_bloat_pct</c> is populated on none, so a reader who filters on the intermediate gets every row and believes coverage is complete.</para>
 ///
-/// <para><b>Pure policy, no clock and no I/O.</b> The caller reads the tallies and passes them in, the same
-/// discipline <c>PgColumnStatsCoverage</c> follows — which is what lets the arm selection be asserted
-/// without a store, and what lets one classifier serve the MCP tool and the WPF panel so the two cannot
-/// disagree about what a page of skipped rows means.</para>
+/// <para>Pure policy, no clock and no I/O, as <c>PgColumnStatsCoverage</c> is, so arm selection can be asserted without a store and one classifier serves
+/// the MCP tool and the WPF panel.</para>
 /// </summary>
 public static class PgIndexBloatCoverage
 {
     /// <summary>
-    /// What the census prints where a figure should be when there is no measurement to put there. A word,
-    /// never a zero: "0 candidate indexes" is a finding and "we did not look" is not, and rendering those
-    /// two identically is the whole of this defect class.
+    /// What the census prints where a figure should be when nothing was measured. A word, never a zero: "0 candidate indexes" is a finding and
+    /// "we did not look" is not.
     /// </summary>
     public const string NotMeasured = "not measured";
 
     /// <summary>
-    /// What the census prints where a RATIO should be when the population was measured and has no footprint
-    /// to take a share of. Distinct from <see cref="NotMeasured"/>, and the distinction is the same one this
-    /// class exists for one level down: 0 of 0 bytes is undefined arithmetic over a real measurement, and
-    /// rendering it as "we did not look" would put the no-evidence word on the one arm that has evidence.
+    /// What the census prints where a RATIO should be when the population was measured but has no footprint to take a share of. Distinct from
+    /// <see cref="NotMeasured"/>: 0 of 0 bytes is undefined arithmetic over a real measurement, and "we did not look" would be wrong for an arm that has evidence.
     /// </summary>
     public const string NotApplicable = "not applicable";
 
     /// <summary>
-    /// How far back the population figures are measured, and the single definition of it — the store reader
-    /// applies this rather than holding a copy, because the figure appears in operator-facing text and a
-    /// second definition is how the label stops describing the query.
+    /// How far back the population figures are measured. The store reader applies this rather than holding a copy, because the figure appears in
+    /// operator-facing text.
     ///
-    /// <para><b>Two of the subject collector's own cadences, not one.</b> <c>pg_index_bloat</c> runs every
-    /// 1440 minutes, so a lookback of ONE cadence straddles zero or one run and any jitter or single lost
-    /// cycle manufactures <see cref="PgIndexBloatCoverageArm.Undetermined"/> on a server holding a week of
-    /// evidence. That is not hypothetical for this collector: measured on a live Aurora target on
-    /// 2026-09-10 it recorded 7 runs in seven days and 3 of them ERRORED — a 42.9% failure rate, one of
-    /// them a 300-second client-side command deadline that stored nothing at all. A single-cadence window
-    /// landing on that cycle would have answered "coverage cannot be established" beside six days of
-    /// perfectly good census rows. Two cadences is the smallest span that survives one lost cycle, which is
-    /// the property <c>PgColumnStatsCoverage.EvidenceHours</c> gets for free by spanning twenty-four of its
-    /// evidence collector's hourly runs.</para>
+    /// <para>Two of the collector's own cadences, not one. <c>pg_index_bloat</c> runs every 1440 minutes, so a one-cadence lookback straddles zero or one run
+    /// and any jitter or single failed cycle (the 300-second command deadline stores nothing) would produce <see cref="PgIndexBloatCoverageArm.Undetermined"/>
+    /// on a server holding a week of evidence. Two cadences survive one lost cycle.</para>
     ///
-    /// <para>It is deliberately NOT the caller's window — see the store reader's <c>EvidenceStart</c> for
-    /// why that is wrong in both directions, and <see cref="PgIndexBloatCoverageArm.EvidenceStale"/> for
-    /// what happens when the two spans disagree.</para>
+    /// <para>It is not the caller's window: see the store reader's <c>EvidenceStart</c> and <see cref="PgIndexBloatCoverageArm.EvidenceStale"/>.</para>
     /// </summary>
     public const int EvidenceHours = 48;
 
     /// <summary>
-    /// How the census labels the span its population figures are measured over, derived from
-    /// <see cref="EvidenceHours"/> rather than retyped. Spelled out beside the figures because the returned
-    /// row count is measured over a DIFFERENT span — the caller's own window, and subject to the caller's
-    /// own limit — and a reader drawing a ratio across them has to know that before doing it.
+    /// How the census labels the span of its population figures, derived from <see cref="EvidenceHours"/>. The returned row count is measured over a DIFFERENT
+    /// span (the caller's window and limit), and a reader drawing a ratio across them has to know that.
     /// </summary>
     public static readonly string EvidenceHoursDescription =
         "measured over the last " + EvidenceHours.ToString(CultureInfo.InvariantCulture) + "h";
 
     /// <summary>
-    /// The <c>GRANT</c> remedy, one copy. It names the PostgreSQL 14+ role because that is the grant
-    /// measured to restore agreement with a superuser's numbers (#2542), and the explicit GRANT beside it
-    /// because 13 has no such role.
+    /// The <c>GRANT</c> remedy, one copy. It names the PostgreSQL 14+ role because that grant restores agreement with a superuser's numbers (#2542),
+    /// and the explicit GRANT beside it because 13 has no such role.
     /// </summary>
     public const string PrivilegeRemedy =
         "Remedy: grant the monitoring login read access - GRANT pg_read_all_data TO <login> on PostgreSQL 14 "
@@ -276,17 +214,10 @@ public static class PgIndexBloatCoverage
         + "same filter, so check for policies on these tables if the grant is already in place.";
 
     /// <summary>
-    /// The prose prefix the collector writes for each bucket, and the key it maps to. Prefixes rather than
-    /// substring probes, and read from the collector's own literals — a marker that has drifted from the
-    /// shipped SQL sends every row of that bucket to
-    /// <see cref="PgIndexBloatSuppression.Unrecognized"/>, which is why a pin asserts each one still appears
-    /// in the query the collector actually issues.
+    /// The prose prefix the collector writes for each bucket, and the key it maps to. Prefixes, not substring probes. A marker that drifts from the shipped SQL
+    /// sends every row of that bucket to <see cref="PgIndexBloatSuppression.Unrecognized"/>, so a pin asserts each one still appears in the issued query.
     ///
-    /// <para>Sorted longest-marker-first BY CONSTRUCTION rather than by how they are typed below, so a
-    /// marker that is also the start of another cannot decide the match by declaration accident. None
-    /// currently overlap; sorting is what keeps a later addition from making the declaration order
-    /// load-bearing, and what keeps the claim in this sentence from depending on somebody counting
-    /// characters correctly.</para>
+    /// <para>Sorted longest-marker-first by construction, so a marker that starts another cannot make declaration order load-bearing.</para>
     /// </summary>
     public static readonly IReadOnlyList<(string Marker, PgIndexBloatSuppression Reason)> Markers =
     [
@@ -302,10 +233,8 @@ public static class PgIndexBloatCoverage
     ];
 
     /// <summary>
-    /// Which bucket a stored <c>skipped_reason</c> belongs to. Unknown prose answers
-    /// <see cref="PgIndexBloatSuppression.Unrecognized"/> rather than throwing or guessing: the store holds
-    /// 90 days of rows and the reason text is not a contract, so failing toward "we do not know which
-    /// bucket" keeps the bytes in the census where a dropped row would take them out of it.
+    /// Which bucket a stored <c>skipped_reason</c> belongs to. Unknown prose answers <see cref="PgIndexBloatSuppression.Unrecognized"/> rather than throwing:
+    /// the store holds 90 days of rows and the text is not a contract, so the bytes stay in the census.
     /// </summary>
     public static PgIndexBloatSuppression Bucket(string? skippedReason)
     {
@@ -367,38 +296,24 @@ public static class PgIndexBloatCoverage
         };
 
     /// <summary>
-    /// The arm this server's coverage falls in, the population figures it was decided from, and the
-    /// sentence for it.
+    /// The arm this server's coverage falls in, the population figures it was decided from, and the sentence for it.
     ///
-    /// <para><b>The candidate total is DERIVED from the parts rather than passed in, and that is a
-    /// correctness choice.</b> Every row is either trusted or suppressed — <c>skipped_reason IS NULL</c>
-    /// partitions the population exhaustively — so a separately queried total could only ever disagree with
-    /// the breakdown printed to explain it, and a census whose parts do not add up to its total is worse
-    /// than one that omits the total.</para>
+    /// <para>The candidate total is DERIVED from the parts, because <c>skipped_reason IS NULL</c> partitions the population exhaustively and a separately queried
+    /// total could only disagree with the breakdown printed to explain it.</para>
     ///
-    /// <para>Order is load-bearing. <paramref name="evidenceCollectorRan"/> is asked FIRST because every
-    /// other arm is an inference from figures that mean nothing until the collector supplying them has
-    /// produced a run — asking it later lets an absent collector answer
-    /// <see cref="PgIndexBloatCoverageArm.NoCandidates"/>, which is a confident all-clear over no
-    /// measurement. Then the candidate count, because a server with nothing to model cannot have a coverage
-    /// gap worth reporting. Only then the arms that need the trusted tally to tell apart.</para>
+    /// <para>Order is load-bearing. <paramref name="evidenceCollectorRan"/> is asked FIRST, since every other arm infers from figures that mean nothing until the
+    /// collector has run, and asking later lets an absent collector answer <see cref="PgIndexBloatCoverageArm.NoCandidates"/>. Then the candidate count, then the arms
+    /// that need the trusted tally.</para>
     /// </summary>
     /// <param name="evidenceCollectorRan">
-    /// Whether <c>pg_index_bloat</c> recorded a SUCCEEDING run for this server in the evidence window.
-    /// Deliberately a run and deliberately a succeeding one: a run that hit its command deadline stores
-    /// nothing and still writes a log row, so an unfiltered probe would report "it ran" over zero rows and
-    /// this classifier would answer <see cref="PgIndexBloatCoverageArm.NoCandidates"/> — "nothing to do" —
-    /// on a target whose collector is timing out. Measured at 3 errored runs of 7 on a live target.
+    /// Whether <c>pg_index_bloat</c> recorded a SUCCEEDING run for this server in the evidence window. A run that hit its command deadline stores nothing
+    /// but still writes a log row, so an unfiltered probe would answer <see cref="PgIndexBloatCoverageArm.NoCandidates"/> for a collector that is timing out.
     /// </param>
     /// <param name="estimated">Candidates whose latest row in the window carries a statistics estimate.</param>
-    /// <param name="exactlyMeasured">Candidates whose latest row is an older <c>pgstatindex</c> measurement
-    /// still inside retention. Kept separate from <paramref name="estimated"/> because the two mean
-    /// different things about how much the number can be trusted, not because they rank differently.</param>
-    /// <param name="suppressed">One bucket per distinct stored reason. Merged by key and ranked by bytes
-    /// here rather than at the call site, so two surfaces cannot rank them two ways.</param>
-    /// <param name="returnedRows">Rows the caller's read actually returned — over the caller's window and
-    /// subject to the caller's limit, which is why it is labelled as such and never divided into a
-    /// population figure.</param>
+    /// <param name="exactlyMeasured">Candidates whose latest row is an older <c>pgstatindex</c> measurement still inside retention. Separate from
+    /// <paramref name="estimated"/> because the two differ in how far the number can be trusted.</param>
+    /// <param name="suppressed">One bucket per distinct stored reason. Merged by key and ranked by bytes here so two surfaces cannot rank them two ways.</param>
+    /// <param name="returnedRows">Rows the caller's read returned, over the caller's window and limit, so it is never divided into a population figure.</param>
     public static PgIndexBloatCoverageVerdict Classify(
         bool evidenceCollectorRan,
         PgIndexBloatTally estimated,
@@ -511,13 +426,9 @@ public static class PgIndexBloatCoverage
     }
 
     /// <summary>
-    /// The verdict when the evidence read itself failed — <see cref="PgIndexBloatCoverageArm.Undetermined"/>
-    /// with its OWN wording, because "the monitoring store could not be read" and "this collector does not
-    /// run on this target" are different situations and only one of them is the design working.
-    ///
-    /// <para>Here rather than at the call site so every operator-facing sentence about this collector's
-    /// coverage lives in one file and is pinned together. A caller composing its own would be the second
-    /// copy, and the second copy is the one that drifts.</para>
+    /// The verdict when the evidence read itself failed: <see cref="PgIndexBloatCoverageArm.Undetermined"/> with its OWN wording, because "the monitoring store
+    /// could not be read" and "this collector does not run on this target" are different situations. Here so every operator-facing sentence about this
+    /// collector's coverage lives in one file.
     /// </summary>
     public static PgIndexBloatCoverageVerdict EvidenceUnreadable(int returnedRows) =>
         new(PgIndexBloatCoverageArm.Undetermined,
@@ -532,8 +443,7 @@ public static class PgIndexBloatCoverage
             []);
 
     /// <summary>
-    /// The buckets merged by key and ranked by BYTES descending — the ranking the whole issue turns on.
-    /// Merged because two distinct stored prose strings can map to one key, and two entries under one key
+    /// The buckets merged by key and ranked by BYTES descending. Merged because two stored prose strings can map to one key, and two entries under one key
     /// would let a reader add a bucket to itself.
     /// </summary>
     private static IReadOnlyList<PgIndexBloatSuppressionBucket> Merge(
@@ -587,12 +497,8 @@ public static class PgIndexBloatCoverage
         };
 
     /// <summary>
-    /// The population figures and the returned row count, labelled, in the one format every arm uses. Nulls
-    /// render as <see cref="NotMeasured"/>.
-    ///
-    /// <para>Every figure is formatted invariantly: the viewer runs on whatever desktop the operator has and
-    /// the MCP answer is parsed by machines, so a separator that moved with the host locale would render
-    /// one reading two ways.</para>
+    /// The population figures and the returned row count, labelled, in the one format every arm uses. Nulls render as <see cref="NotMeasured"/>.
+    /// Figures are formatted invariantly, because the viewer runs on any desktop locale and the MCP answer is parsed by machines.
     /// </summary>
     private static string Census(
         PgIndexBloatTally? candidates,
@@ -651,14 +557,10 @@ public static class PgIndexBloatCoverage
             : NotMeasured;
 
     /// <summary>
-    /// The BYTE-weighted coverage share, which is the figure the row share gets wrong. Measured on the
-    /// fleet, 917 trusted rows of 7,597 reads as 12% by rows and is 3.84% of the footprint, because the
-    /// suppressed indexes are the big ones.
+    /// The BYTE-weighted coverage share, which the row share gets wrong because the suppressed indexes are the big ones.
     ///
-    /// <para>Three outcomes, not two. A zero denominator over a MEASURED population is undefined arithmetic
-    /// rather than an absent measurement, so it answers <see cref="NotApplicable"/> — putting
-    /// <see cref="NotMeasured"/> there would print the no-evidence word on the one arm that has evidence,
-    /// which is this whole defect class reappearing inside its own fix.</para>
+    /// <para>A zero denominator over a MEASURED population is undefined arithmetic, so it answers <see cref="NotApplicable"/>. <see cref="NotMeasured"/> there
+    /// would print the no-evidence word on the one arm that has evidence.</para>
     /// </summary>
     private static string BytePercent(PgIndexBloatTally? trusted, PgIndexBloatTally? candidates)
     {
@@ -677,12 +579,8 @@ public static class PgIndexBloatCoverage
         value is { } present ? present.ToString("N0", CultureInfo.InvariantCulture) : NotMeasured;
 
     /// <summary>
-    /// Bytes in a unit a person can read, chosen per figure. A fixed unit cannot serve both ends of this
-    /// range: the fleet's largest suppression bucket is 4,144 GB and its smallest is 22 MB, and rendering
-    /// the small one in the large one's unit prints a ZERO beside a non-zero index count — which is the
-    /// exact confusion between "none" and "a small amount" this class exists to prevent. Comparison across
-    /// buckets is served by the ORDERING, which is already done for the reader, so it does not need one
-    /// unit.
+    /// Bytes in a unit a person can read, chosen per figure. A fixed unit would print a ZERO beside a non-zero index count for a small bucket next to a large one,
+    /// which is the "none" versus "a small amount" confusion this class prevents. Comparison across buckets is served by the ORDERING.
     /// </summary>
     private static string Bytes(long? value)
     {

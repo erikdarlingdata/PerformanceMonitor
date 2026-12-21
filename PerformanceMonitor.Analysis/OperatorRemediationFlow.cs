@@ -11,30 +11,18 @@ using System;
 namespace PerformanceMonitor.Analysis;
 
 /// <summary>
-/// What live Query Store showed for one target after a targeted eviction — the inputs the re-score
-/// judges. Every field is measured on the server AFTER the evict, against the pre-evict evidence the
-/// journal already recorded.
+/// What live Query Store showed for one target after a targeted eviction, measured after the evict against the pre-evict evidence
+/// the journal recorded.
 /// </summary>
-/// <param name="ObservedExecutions">Executions accumulated since the eviction, across all plans for the
-/// query. Zero is a real and common answer: an evicted plan for a query nobody called back is not
-/// evidence of anything.</param>
+/// <param name="ObservedExecutions">Executions since the eviction, across all plans for the query. Zero is a real answer.</param>
 /// <param name="ElapsedSinceEvict">Wall-clock since the eviction.</param>
-/// <param name="ActivePlanHash">The <c>query_plan_hash</c> executions have been attributed to SINCE the
-/// eviction — read from post-eviction runtime-stats intervals, not from whether a plan row exists. Null
-/// when no post-eviction interval has attributed one yet, which is the normal reading for the first
-/// several minutes.
-///
-/// <para><b>The distinction is load-bearing, not pedantic.</b> A targeted
-/// <c>DBCC FREEPROCCACHE(plan_handle)</c> evicts from the PLAN CACHE; Query Store keeps its plan row —
-/// that is the whole difference between the two stores. So "is the regressed plan's hash present in Query
-/// Store" is always yes after an eviction and is evidence of nothing. Only "which plan did post-eviction
-/// executions run under" answers the question evict-first asks, and that fact does not exist until
-/// runtime stats for those executions have been flushed and attributed.</para>
-///
-/// <para>Compared against the regressed plan's hash, NOT the best plan's: the question is "did the
-/// optimizer make the same mistake again", and only the regressed hash answers that one.</para></param>
-/// <param name="ObservedCpuPerExecUs">Post-evict cpu/exec in microseconds, or null when the server has
-/// nothing to average yet.</param>
+/// <param name="ActivePlanHash">The <c>query_plan_hash</c> executions were attributed to since the eviction, read from
+/// post-eviction runtime-stats intervals. Null until one has attributed a plan.
+/// <para>A targeted <c>DBCC FREEPROCCACHE(plan_handle)</c> evicts from the plan cache but Query Store keeps its plan row, so
+/// "is the regressed hash present in Query Store" is always yes after an eviction. Only which plan the post-eviction executions
+/// ran under answers the question, and that waits for runtime stats to be flushed. It is compared against the regressed
+/// plan's hash, not the best plan's.</para></param>
+/// <param name="ObservedCpuPerExecUs">Post-evict cpu/exec in microseconds, or null when there is nothing to average yet.</param>
 public sealed record RemediationObservation(
     long ObservedExecutions,
     TimeSpan ElapsedSinceEvict,
@@ -42,9 +30,8 @@ public sealed record RemediationObservation(
     double? ObservedCpuPerExecUs);
 
 /// <summary>
-/// Which limb of the observation window closed it. Both limbs are real answers and they are NOT
-/// interchangeable — see <see cref="OperatorRemediationFlow.Observe"/> for why the executions limb can
-/// support a cost verdict and the elapsed limb cannot.
+/// Which limb of the observation window closed it. The two are not interchangeable: see
+/// <see cref="OperatorRemediationFlow.Observe"/> for why only the executions limb can support a cost verdict.
 /// </summary>
 public enum ObservationWindowLimb
 {
@@ -87,39 +74,26 @@ public enum RemediationObservationVerdict
     Inconclusive,
 }
 
-/// <summary>One observation's whole answer, so a caller cannot take the verdict and drop the limb or the
-/// reason (the record-return discipline the alert gates and <see cref="ForcePlanBotPolicy"/> use).</summary>
+/// <summary>One observation's whole answer, so a caller cannot take the verdict and drop the limb or the reason.</summary>
 /// <param name="Verdict">The decision.</param>
-/// <param name="Limb">Which limb closed the window (<see cref="ObservationWindowLimb.Open"/> while it is
-/// still running).</param>
-/// <param name="ForceOffered">Whether the operator's SECOND click becomes available. True only for
-/// <see cref="RemediationObservationVerdict.RegressedPlanReturned"/> — a property of the value rather than
-/// something each call site re-derives from the verdict, so no surface can offer a force after a verdict
-/// that did not authorize one.</param>
+/// <param name="Limb">Which limb closed the window (<see cref="ObservationWindowLimb.Open"/> while it is running).</param>
+/// <param name="ForceOffered">Whether the operator's second click becomes available. True only for
+/// <see cref="RemediationObservationVerdict.RegressedPlanReturned"/>, so no surface offers a force after a verdict that did not
+/// authorize one.</param>
 public sealed record RemediationObservationResult(
     RemediationObservationVerdict Verdict,
     ObservationWindowLimb Limb,
     bool ForceOffered);
 
 /// <summary>
-/// The evict-first observation state machine (#2138 phase 1, design step 2). Pure and static — no clock,
-/// no I/O, no store; the caller measures and passes the numbers in, exactly like
-/// <see cref="ForcePlanBotPolicy"/>, so the whole decision table is unit-testable without a host, a store
-/// or a server.
-///
-/// <para><b>Human-armed by construction.</b> Nothing here executes anything. The eviction happened before
-/// the caller could ask this question, and the force — when this returns
-/// <see cref="RemediationObservationVerdict.RegressedPlanReturned"/> — is a separate operator decision
-/// that a separate call has to carry out. <see cref="RemediationObservationResult.ForceOffered"/> is
-/// permission to DRAW a control, never permission to act.</para>
+/// The evict-first observation state machine (#2138 phase 1). Pure and static, like <see cref="ForcePlanBotPolicy"/>: the caller
+/// measures and passes the numbers in.
+/// <para>Nothing here executes anything. The force, after <see cref="RemediationObservationVerdict.RegressedPlanReturned"/>, is a
+/// separate operator decision. <see cref="RemediationObservationResult.ForceOffered"/> is permission to draw a control, never to act.</para>
 /// </summary>
 public static class OperatorRemediationFlow
 {
-    /// <summary>
-    /// The journaled decision strings for each verdict. A consumer API like
-    /// <see cref="ForcePlanBotPolicy"/>'s reasons — the audit trail is read by people and by agents, so
-    /// these are stable names, never re-spelled.
-    /// </summary>
+    /// <summary>The journaled decision strings for each verdict. Read by people and agents, so never re-spelled.</summary>
     public const string DecisionOptimizerRecovered = "optimizer_recovered";
 
     public const string DecisionRegressedPlanReturned = "regressed_plan_returned";
@@ -129,11 +103,8 @@ public static class OperatorRemediationFlow
     public const string DecisionObservationInconclusive = "observation_inconclusive";
 
     /// <summary>
-    /// How much better than the pre-evict baseline counts as recovery, and how much worse counts as worse.
-    /// A dead band on purpose: cpu/exec on a live server moves a few percent for reasons that have nothing
-    /// to do with which plan compiled, and a state machine with no dead band would call that noise a
-    /// verdict. 25% mirrors <see cref="ForcePlanBotSettings.NetBenefitRatio"/>'s bar so the flow and the
-    /// self-review that judges its forces do not disagree about what "better" means.
+    /// How much better than the pre-evict baseline counts as recovery, and how much worse counts as worse. A dead band, since
+    /// cpu/exec moves a few percent for reasons unrelated to the plan. 25% mirrors <see cref="ForcePlanBotSettings.NetBenefitRatio"/>.
     /// </summary>
     public const double MaterialChangeRatio = 0.75;
 
@@ -141,15 +112,12 @@ public static class OperatorRemediationFlow
     /// Judge one observation.
     /// </summary>
     /// <param name="observation">What the server showed after the eviction.</param>
-    /// <param name="regressedPlanHash">The <c>query_plan_hash</c> of the plan the eviction removed —
-    /// <c>StructuredForcePlanTarget.LatestPlanHash</c>, the verdict object's own field.</param>
-    /// <param name="baselineCpuPerExecUs">The pre-evict regressed cpu/exec the decision was taken on —
-    /// the verdict object's <c>StructuredForcePlanEvidence.LatestCpuPerExecUs</c>. Comparing against the
-    /// evidence the operator was SHOWN, rather than re-reading a baseline now, is what makes the outcome
-    /// auditable: the journal row holds both numbers and the comparison can be re-done by hand.</param>
-    /// <param name="minObservationExecutions">The executions limb.
-    /// Callers pass <see cref="ForcePlanBotSettings.MinReviewExecutions"/> — there is no literal here, so
-    /// the floor cannot drift away from the one the review and detection use.</param>
+    /// <param name="regressedPlanHash">The <c>query_plan_hash</c> of the plan the eviction removed,
+    /// <c>StructuredForcePlanTarget.LatestPlanHash</c>.</param>
+    /// <param name="baselineCpuPerExecUs">The pre-evict regressed cpu/exec the decision was taken on
+    /// (<c>StructuredForcePlanEvidence.LatestCpuPerExecUs</c>), the evidence the operator was shown, so the journal row can be re-checked by hand.</param>
+    /// <param name="minObservationExecutions">The executions limb. Callers pass
+    /// <see cref="ForcePlanBotSettings.MinReviewExecutions"/>, so the floor matches review and detection.</param>
     /// <param name="observationWindow">The elapsed limb. Callers pass
     /// <see cref="ForcePlanBotSettings.ObservationWindowMinutes"/> as a <see cref="TimeSpan"/>.</param>
     public static RemediationObservationResult Observe(
@@ -238,9 +206,8 @@ public static class OperatorRemediationFlow
     }
 
     /// <summary>
-    /// Which limb closed the window, if either. Executions is checked first so a window that satisfied
-    /// BOTH limbs reports the one that carries evidence — the elapsed limb would be true of the same
-    /// observation and would suppress a cost verdict the executions actually support.
+    /// Which limb closed the window, if either. Executions is checked first, so an observation that satisfies both reports the limb
+    /// that carries evidence for a cost verdict.
     /// </summary>
     public static ObservationWindowLimb Limb(
         RemediationObservation observation,

@@ -11,11 +11,9 @@ using System;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// Positional row writer a collector definition emits its payload through. Hosts adapt this onto
-/// their storage engine's bulk writer (Lite: DuckDB appender row; Darling: Npgsql binary COPY row).
-/// Column ORDER is the contract — it must match the definition's <c>PayloadColumns</c> exactly,
-/// and hosts write their standard prefix (collection id/time, server identity) before handing the
-/// row to the definition.
+/// Positional row writer a collector definition emits its payload through. Hosts adapt it onto their bulk writer.
+/// Column order is the contract and must match the definition's <c>PayloadColumns</c>. Hosts write their standard
+/// prefix (collection id/time, server identity) first.
 /// </summary>
 public interface ICollectorRowWriter
 {
@@ -37,9 +35,8 @@ public interface ICollectorRowWriter
     ICollectorRowWriter NullValue();
 
     /// <summary>
-    /// Writes a payload column that may already be in the store under a known digest (#5158). A writer that
-    /// can store a digest without the content overrides this; the default ignores the digest and writes the
-    /// content, so a host that does not (Lite) behaves exactly as it did with <see cref="Value(string?)"/>.
+    /// Writes a payload column that may already be in the store under a known digest (#5158). A writer that can store
+    /// a digest without the content overrides this. The default ignores the digest and writes the content.
     /// </summary>
     /// <param name="content">The payload text, or null when the row carries none.</param>
     /// <param name="knownDigest">The digest the store already holds for this content, or null.</param>

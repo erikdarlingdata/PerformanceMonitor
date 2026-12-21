@@ -16,25 +16,16 @@ using System.Threading.Tasks;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// Per-database state (<c>sys.databases.state_desc</c>) captured as a TIME SERIES, unlike the
-/// load-time <see cref="DatabaseConfigCollector"/> snapshot: a database going OFFLINE / SUSPECT /
-/// RECOVERY_PENDING / RESTORING after a server is added would never show up in the config snapshot
-/// (frequency 0), so the "database offline / unhealthy state" alert needs its own cheap periodic
-/// feed. Selects the handful of columns that alert needs — name, id, <c>state_desc</c>, and
-/// <c>is_in_standby</c> (a read-only log-shipping secondary sits permanently in RESTORING and must
-/// be distinguishable from a genuinely stuck restore) — against in-memory catalog metadata, so on
-/// every server this is a few-row read regardless of database count.
+/// Per-database state (<c>sys.databases.state_desc</c>) captured as a TIME SERIES, unlike the load-time
+/// <see cref="DatabaseConfigCollector"/> snapshot: a database going OFFLINE / SUSPECT / RECOVERY_PENDING / RESTORING after a
+/// server is added would not show in the snapshot, and the "database offline / unhealthy state" alert needs a periodic feed.
+/// <c>is_in_standby</c> separates a read-only log-shipping secondary (permanently RESTORING) from a stuck restore.
 ///
-/// <para>Deliberately UNFILTERED at collection time (no excluded-database splice and no
-/// system-database cutoff): a SUSPECT <c>msdb</c> or <c>model</c> is exactly the kind of thing this
-/// alert exists to catch, and the excluded-database list is an ALERT concern the engine re-applies
-/// client-side (mirroring how blocking/deadlock/long-query reads exclude databases downstream, not
-/// in the collected table). The whole-fleet state history stays available to the viewers.</para>
+/// <para>Unfiltered at collection time: a SUSPECT <c>msdb</c> or <c>model</c> is what the alert exists to catch, and the engine
+/// re-applies the excluded-database list client-side.</para>
 ///
-/// <para>Uses the default time-series prefix columns (<c>collection_id</c> / <c>collection_time</c>)
-/// rather than the config snapshots' <c>config_id</c> / <c>capture_time</c>, because each cycle is a
-/// point-in-time observation, not a slowly-changing configuration row. Not collected on Azure SQL DB
-/// (see <see cref="AppliesTo"/>), so this single server-scoped query never runs there.</para>
+/// <para>Uses the default time-series prefix columns (<c>collection_id</c> / <c>collection_time</c>) because each cycle is a
+/// point-in-time observation. Not collected on Azure SQL DB (see <see cref="AppliesTo"/>).</para>
 /// </summary>
 public sealed class DatabaseStateCollector : CollectorDefinitionBase<DatabaseStateCollector.Row>
 {
@@ -56,10 +47,8 @@ public sealed class DatabaseStateCollector : CollectorDefinitionBase<DatabaseSta
     public override string TargetTable => "database_states";
 
     /// <summary>
-    /// Not collected on Azure SQL DB (the same <c>!IsAzureSqlDb</c> gate the AG / system_health collectors
-    /// use): there <c>sys.databases</c> exposes only <c>master</c> + the connected database, whose state is
-    /// Azure-managed and effectively always ONLINE, so there is no per-database state to deviate from.
-    /// Azure Managed Instance behaves like a full instance (complete <c>sys.databases</c>) and is NOT gated.
+    /// Not collected on Azure SQL DB: <c>sys.databases</c> there exposes only <c>master</c> and the connected database, whose state is
+    /// Azure-managed and effectively always ONLINE. Managed Instance has a complete <c>sys.databases</c> and is not gated.
     /// </summary>
     public override bool AppliesTo(CollectorTargetInfo target) => !target.IsAzureSqlDb;
 

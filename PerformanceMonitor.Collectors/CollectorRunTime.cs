@@ -12,30 +12,21 @@ using System.Globalization;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// #4938: the shared rules for a run time on a daily collector, so a heavy once-a-day collector runs in a quiet
-/// hour instead of whenever the service happened to start. They sit beside <see cref="CollectorCadence"/> and are
-/// pure: no clock, no zone, no store. Each app passes the pieces in, and nothing here changes behavior until an
-/// app calls it.
+/// #4938: the shared rules for a run time on a daily collector, so a heavy once-a-day collector runs in a quiet hour.
+/// They sit beside <see cref="CollectorCadence"/> and are pure: no clock, no zone, no store.
 ///
-/// <para><b>The run time is the monitored server's wall clock.</b> This type never knows a time zone. It takes a
-/// local-to-UTC conversion as a delegate (an app passes <c>ServerClock.ToUtc</c>), and calls it once per slot with
-/// the server-local time as a <see cref="DateTimeKind.Unspecified"/> value. While a server's clock is not known
-/// yet, pass <see cref="LocalIsUtc"/>, which reads the run time as UTC. Every slot is computed from its own
-/// date's local time, never as the last slot plus 1440 minutes, so the slot stays at the same local time across a
-/// daylight-saving change (a day is 23 or 25 hours long twice a year).</para>
+/// <para>The run time is the monitored server's wall clock. This type takes a local-to-UTC delegate (an app passes
+/// <c>ServerClock.ToUtc</c>) and calls it once per slot with a <see cref="DateTimeKind.Unspecified"/> server-local time.
+/// While a server's clock is unknown, pass <see cref="LocalIsUtc"/>. Every slot is computed from its own date's local time,
+/// never as the last slot plus 1440 minutes, so it keeps its local time across a daylight-saving change.</para>
 ///
-/// <para><b>The slot.</b> A server's slot on a local date is that date at the run time plus a fixed
-/// per-server spread (<see cref="Spread"/>, under 60 minutes, a pure function of the server id), so a fleet-wide
-/// run time lands on the fleet across one hour instead of one minute. A run may start from the slot until the
-/// slot plus <see cref="Grace"/> (60 minutes). Neither number is a setting.</para>
+/// <para>A server's slot on a local date is that date at the run time plus a fixed per-server spread
+/// (<see cref="Spread"/>, under 60 minutes, a pure function of the server id). A run may start from the slot until the slot
+/// plus <see cref="Grace"/> (60 minutes). Neither is a setting. <see cref="NextDue"/> holds the rest of the rules.
+/// A missed day is skipped, never replayed.</para>
 ///
-/// <para><b>When it runs.</b> <see cref="NextDue"/> holds the rules. A collector that has not run, or has missed
-/// its day, waits for its next slot; inside a slot's grace it runs now (the caller adds its seed jitter).
-/// Outside the grace it waits for the next slot, never now plus jitter. After a run the next due time is the slot
-/// <c>interval / 1440</c> days on. A missed day is skipped, never replayed.</para>
-///
-/// <para><b>Only whole days.</b> A run time on an hourly collector would only pick the minute past the hour, which
-/// does not move a busy hour, so <see cref="AllowsRunAt"/> accepts only a positive multiple of 1440 minutes.</para>
+/// <para>Only whole days: a run time on an hourly collector would only pick the minute past the hour, so
+/// <see cref="AllowsRunAt"/> accepts only a positive multiple of 1440 minutes.</para>
 /// </summary>
 public static class CollectorRunTime
 {
@@ -137,24 +128,17 @@ public static class CollectorRunTime
     /// <summary>
     /// The next time a collector with a run time is due, in UTC.
     ///
-    /// <para>A day is identified by its slot: the date a run belongs to is the latest date whose slot is at or
-    /// before the run. That keeps a slot that spills past local midnight (a late run time plus the spread) with the
-    /// date it was computed for, and it needs only the local-to-UTC conversion, because the candidate dates are the
-    /// few around the UTC date (an offset is never more than 14 hours). A run before the day's slot, such as an
-    /// on-load run in the small hours, counts for the day before, so that day's slot is still owed.</para>
+    /// <para>A run belongs to the latest date whose slot is at or before it, so a slot that spills past local midnight keeps
+    /// its own date, and a run before the day's slot (an on-load run in the small hours) counts for the day before. The
+    /// candidate dates are the few around the UTC date, since an offset is never more than 14 hours.</para>
     ///
-    /// <para>With no <paramref name="lastRunUtc"/> (never run), or one that is long past, the slots are every
-    /// day. With one, they are every <c>intervalMinutes / 1440</c> days from the date of that run, so a two-day
-    /// collector keeps its two-day grid. Of those, the latest slot at or before <paramref name="nowUtc"/> is due
-    /// when <paramref name="nowUtc"/> is still inside its grace: the answer is <paramref name="nowUtc"/> itself, and
-    /// the caller adds its seed jitter. Past the grace that slot is lost, a missed day is skipped, and the answer is
-    /// the next slot. A slot still ahead is the answer as it stands.</para>
+    /// <para>With no <paramref name="lastRunUtc"/>, or one long past, the slots are every day. Otherwise they are every
+    /// <c>intervalMinutes / 1440</c> days from that run's date. The latest slot at or before <paramref name="nowUtc"/> is due
+    /// while <paramref name="nowUtc"/> is inside its grace, and the answer is <paramref name="nowUtc"/> itself (the caller adds
+    /// its seed jitter). Past the grace that slot is lost and the answer is the next slot.</para>
     ///
-    /// <para>After a run, pass the instant of the run (or of the slot it ran for) as
-    /// <paramref name="lastRunUtc"/>: the answer is the slot <c>intervalMinutes / 1440</c> dates on.</para>
-    ///
-    /// <para>Throws <see cref="ArgumentOutOfRangeException"/> for an interval <see cref="AllowsRunAt"/> refuses
-    /// or a <paramref name="runAtMinute"/> outside 0 to 1439.</para>
+    /// <para>Throws <see cref="ArgumentOutOfRangeException"/> for an interval <see cref="AllowsRunAt"/> refuses or a
+    /// <paramref name="runAtMinute"/> outside 0 to 1439.</para>
     /// </summary>
     /// <param name="nowUtc">The current instant, UTC.</param>
     /// <param name="lastRunUtc">When the collector last ran, UTC, or null when it has not.</param>

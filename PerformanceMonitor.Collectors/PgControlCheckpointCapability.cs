@@ -15,16 +15,14 @@ using System.Threading.Tasks;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// Whether the monitoring login can execute <c>pg_control_checkpoint()</c> (#12106), cached per target for an hour, the
-/// same shape and lifetime as <see cref="PgCurrentLogFileCapability"/>.
+/// Whether the monitoring login can execute <c>pg_control_checkpoint()</c> (#12106), cached per target for an hour,
+/// the same shape and lifetime as <see cref="PgCurrentLogFileCapability"/>.
 ///
-/// <para><b>Why a probe and not a guard in the write-stats statement.</b> <c>pg_control_checkpoint()</c> is the only
-/// source of the timeline id a promotion changes, and <c>pg_monitor</c> holds no EXECUTE on it. PUBLIC can execute it
-/// by default (its <c>proacl</c> is NULL), and the probe guards the logins where an administrator revoked it. PostgreSQL checks a
-/// function's EXECUTE when the statement starts, so a <c>CASE</c> or a <c>has_function_privilege</c> inside the
-/// statement still fails the whole checkpoint and WAL read with 42501. The check is therefore its own statement, made
-/// first, and <see cref="PgWriteStatsCollector"/> sends the column as a typed NULL when the answer is no. A login
-/// without the grant keeps collecting every other column and stores a NULL timeline.</para>
+/// <para>A probe and not a guard in the write-stats statement. <c>pg_control_checkpoint()</c> is the only source
+/// of the timeline id a promotion changes. PUBLIC can execute it by default (<c>proacl</c> is NULL), but a revoke
+/// is possible. PostgreSQL checks EXECUTE when the statement starts, so a <c>CASE</c> or
+/// <c>has_function_privilege</c> inside the statement still fails the whole read with 42501. The check is its own
+/// statement, and <see cref="PgWriteStatsCollector"/> sends a typed NULL when the answer is no.</para>
 /// </summary>
 public static class PgControlCheckpointCapability
 {
@@ -69,9 +67,8 @@ public static class PgControlCheckpointCapability
     public static void Reset() => s_cache.Clear();
 
     /// <summary>
-    /// Drops <paramref name="targetKey"/>'s verdict when it says granted, for a caller that has just seen a 42501: the grant
-    /// was revoked, or the login changed, since the check. A verdict of not granted is left alone, so a target that never
-    /// granted it is not re-probed every cycle.
+    /// Drops <paramref name="targetKey"/>'s verdict when it says granted, for a caller that just saw a 42501 (the
+    /// grant was revoked). A not-granted verdict stays, so it is not re-probed every cycle.
     /// </summary>
     public static void InvalidateIfGranted(string targetKey)
     {

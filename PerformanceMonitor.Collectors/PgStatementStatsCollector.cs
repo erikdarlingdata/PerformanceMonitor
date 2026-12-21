@@ -16,78 +16,35 @@ using System.Threading.Tasks;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// Per-query-shape execution statistics for an Amazon Aurora PostgreSQL target — the Postgres
-/// counterpart of <see cref="QueryStatsCollector"/>. Reads <c>aurora_stat_statements()</c>, which is
-/// <c>pg_stat_statements</c> plus columns only Aurora has.
-/// <para>Two things Aurora adds that are worth the dependency. It decomposes the opaque
-/// <c>shared_blks_read</c> into <b>where the block actually came from</b> —
-/// <c>storage_blks_read</c> (the distributed storage volume), <c>orcache_blks_hit</c> (the local NVMe
-/// Optimized Reads tier), and local — which means a cache-hit ratio computed the community way is
-/// arithmetically misleading on Aurora, because a "read" may have been a fast local hit. And it
-/// reports <b>peak memory per statement</b>, which is the closest thing PostgreSQL has to SQL Server's
-/// memory-grant data; core PostgreSQL has no grant concept at all.</para>
-/// <para>#2625: it reads BOTH sources. On Aurora it reads <c>aurora_stat_statements(false)</c>; on any
-/// other PostgreSQL it reads the vanilla <c>pg_stat_statements(false)</c> function (#7783: the view behind
-/// it is <c>pg_stat_statements(true)</c>, and showtext loads the whole query-text file) and reports the Aurora-only
-/// columns as NULL. One collector, one table, chosen at query-build time — because the Aurora function
-/// is <c>pg_stat_statements</c> plus columns, so the vanilla read is a strict subset rather than a
-/// different measurement, and splitting it in two would have meant two tables, two readers, two panels
-/// and two MCP tools for one question.</para>
-/// <para>It was Aurora-only until a self-hosted PostgreSQL target existed to notice. The cost of that
-/// gate was not a missing column — it was that "which queries cost the most", the question a database
-/// monitor exists to answer, had NO answer at all on stock PostgreSQL, while the collectors either side
-/// of it happily gathered OS CPU and predicate selectivity keyed by the very queryids it was not
-/// identifying.</para>
-/// <para><b>NULL is load-bearing here.</b> The Aurora-only columns are written NULL rather than zero on
-/// the vanilla path: zero would say Aurora measured no storage reads for this statement, which is a
-/// claim about the server, not about the source. Every consumer of those columns already tolerates NULL
-/// because Aurora itself returns NULL for a statement with no such activity.</para>
-/// <para><b>A row that had zero calls since the last cycle is not shipped.</b> <c>pg_stat_statements</c>
-/// has no server-side WHERE for "changed since I last looked" — the query already reads the whole live
-/// catalog, and at a 50-cluster fleet running the 1-minute cadence <see cref="CollectorScheduleDefaults"/>
-/// gives every PostgreSQL collector, that meant re-writing every tracked statement shape every minute
-/// whether or not anyone ran it: <c>pg_statement_stats</c> reached 176.9 GB of a 180 GB store within 36
-/// hours of the fleet's onboarding, growing 126 GB in a single day. The fix is the same shape as the
-/// SQL Server side's rank-then-render split (#1959), aimed at a different cost: there is no plan XML to
-/// defer here, so the lever is ROW COUNT, not row content — most statements in any given minute are idle,
-/// and an idle repeat carries no information a reader does not already have.</para>
-/// <para>The delta on CALLS decides it, computed once in <see cref="ReadAsync"/> rather than
-/// <c>WritePayload</c> because the write loop starts the binary-import row before <c>WritePayload</c>
-/// runs (see <c>DarlingCollectorRunner</c>) — by the time a collector could refuse to write, the row
-/// already exists. Skipping has to happen earlier, in the list <see cref="ReadAsync"/> returns.</para>
-/// <para>The distinction the skip decision rests on is the one <see cref="CollectorDeltaCalculator"/>
-/// already draws between an UNKNOWN zero and a CONFIRMED one: a first sighting and a counter reset both
-/// report interval 0 alongside delta 0, and both are genuinely new information — a shape appearing for
-/// the first time, or one whose plan/counters were just evicted and re-entered — so both still ship.
-/// Only delta 0 paired with a REAL interval (interval &gt; 0) means the statement demonstrably ran zero
-/// times since the last look, which is the only case with nothing left to say. Calls is sufficient to
-/// decide this alone: <c>pg_stat_statements</c> only advances total_exec_time, rows, or any other counter
-/// here when calls also advances, so a confirmed zero-calls interval means every other counter on the row
-/// is unchanged too.</para>
-/// <para>The other two delta series (total_exec_time, rows) are still computed for every row the query
-/// returns, including ones this ultimately skips — not merely for symmetry, but because
-/// <see cref="CollectorDeltaCalculator"/> refreshes a series' cached timestamp only when it is called.
-/// Skipping that call during an idle stretch would leave those two series' baselines stale, so the next
-/// GENUINELY active cycle could see a gap exceeding <see cref="CollectorDeltaCalculator.DefaultMaxGapSeconds"/>
-/// against a baseline that is, in fact, still current — reporting a false counter-reset (a real accrual
-/// wrongly zeroed) on a statement whose calls delta correctly showed the activity. Calling all three
-/// unconditionally, and gating only the OUTPUT on the calls delta, keeps every series' baseline exactly as
-/// fresh as it is today.</para>
-/// <para>No TOP-N cap layers on top of this. The measured driver of the growth was idle repeats, not a
-/// large ACTIVE statement population — a cluster whose entire tracked catalog turns over every cycle
-/// would need one, but that is a distinct, not-yet-observed failure mode with its own tuning (mirroring
-/// the SQL Server compile-churn pattern already found on the use2 fleet), and adding a cap without
-/// evidence it is needed would just be another number to defend later.</para>
-/// <para><b>Also the statements-epoch carrier (#3653 A5).</b> Every delta above subtracts from a baseline
-/// keyed by the statement's identity, and until #3653 nothing asked whether the counters it subtracted from
-/// were the same counters: <c>pg_stat_statements_reset()</c>, a crash that lost the saved statistics, or an
-/// endpoint that now reaches another instance all restart the counters without changing a key. The query
-/// carries <c>pg_stat_statements_info.stats_reset</c> as its last column, and <see cref="ReadAsync"/> hands it
-/// to <see cref="ServerEpoch.ObserveStatements"/> off the first row, BEFORE that row's own subtraction, so an
-/// epoch forgets this family's baselines (and only this family's - the epoch says nothing about any other
-/// counter on the server) on the very pass that sees it. The reset branch already reported the rows whose
-/// counters FELL as (0, 0); what this adds is the rows whose counters rose past a stale baseline, the
-/// persisted record of when the counters restarted, and the note on the run's collection_log row.</para>
+/// Per-query-shape execution statistics, the Postgres counterpart of <see cref="QueryStatsCollector"/>. On Aurora it reads
+/// <c>aurora_stat_statements(false)</c>, which is <c>pg_stat_statements</c> plus Aurora-only columns. On any other
+/// PostgreSQL it reads <c>pg_stat_statements(false)</c> and reports the Aurora-only columns as NULL (#2625). The function
+/// form is used because the view behind it is <c>pg_stat_statements(true)</c>, and showtext loads the whole query-text
+/// file (#7783).
+/// <para>Aurora splits <c>shared_blks_read</c> into <c>storage_blks_read</c> (the storage volume), <c>orcache_blks_hit</c>
+/// (the local NVMe Optimized Reads tier) and local, so a community-style cache-hit ratio is misleading there. It also
+/// reports peak memory per statement.</para>
+/// <para>NULL is load-bearing: the Aurora-only columns are NULL rather than zero on the vanilla path, because zero would
+/// claim Aurora measured no storage reads. Every consumer already tolerates NULL.</para>
+/// <para>A row with zero calls since the last cycle is not shipped, because <c>pg_stat_statements</c> has no server-side
+/// filter for "changed since I last looked" and rewriting every tracked shape each cycle grew the table without bound.
+/// The lever is row count, since most statements are idle in any given minute.</para>
+/// <para>The calls delta decides, computed in <see cref="ReadAsync"/> and not <c>WritePayload</c>, because the write loop
+/// starts the binary-import row before <c>WritePayload</c> runs (see <c>DarlingCollectorRunner</c>). A first sighting and a
+/// counter reset both report interval 0 beside delta 0 and both ship (see <see cref="CollectorDeltaCalculator"/>). Only
+/// delta 0 with interval &gt; 0 means the statement ran zero times, and calls alone decides it, because
+/// <c>pg_stat_statements</c> advances every other counter only when calls advances.</para>
+/// <para>The <c>total_exec_time</c> and <c>rows</c> deltas are still computed for every row, including skipped ones,
+/// because <see cref="CollectorDeltaCalculator"/> refreshes a series' timestamp only when it is called. Skipping the call
+/// would leave a stale baseline, and the next active cycle could exceed
+/// <see cref="CollectorDeltaCalculator.DefaultMaxGapSeconds"/> and report a false reset. Only the output is gated.</para>
+/// <para>No top-N cap is added: the measured growth driver was idle repeats, not a large active population.</para>
+/// <para>This is also the statements-epoch carrier (#3653). The query carries <c>pg_stat_statements_info.stats_reset</c> as
+/// its last column, and <see cref="ReadAsync"/> hands it to <see cref="ServerEpoch.ObserveStatements"/> off the first row,
+/// BEFORE that row's subtraction. <c>pg_stat_statements_reset()</c>, a crash that lost the saved statistics, or an endpoint
+/// that reaches another instance restart the counters without changing a key. An epoch forgets only this family's baselines
+/// on the pass that sees it, which covers rows whose counters rose past a stale baseline, records when the counters
+/// restarted, and adds a note to the run's collection_log row.</para>
 /// </summary>
 public sealed class PgStatementStatsCollector : PostgresCollectorDefinitionBase<PgStatementStatsCollector.Row>
 {
@@ -448,38 +405,25 @@ WHERE calls > 0";
     public override string TargetTable => "pg_statement_stats";
 
     /// <summary>
-    /// Every PostgreSQL target (#2625). The SOURCE differs by flavor - Aurora's extended function or the
-    /// vanilla view - and that is a <see cref="BuildQuery"/> decision, not an applicability one.
-    /// <para><c>AppliesTo</c> means permanent incapability, and stock PostgreSQL is perfectly capable of
-    /// reporting per-statement execution statistics. Returning false here told every operator of a
-    /// non-Aurora target that this server "does not collect per-query-shape execution statistics, and
-    /// never will" - a sentence composed by the capability machinery precisely so that a real gap reads
-    /// as final and is not chased. It was not a real gap.</para>
-    /// <para><c>pg_stat_statements</c> is not installed by default, so a target without it fails the
-    /// read with SQLSTATE 42P01 and lands in the ObjectMissing vocabulary - "the source object does not
-    /// exist on this target" - which is the correct, actionable answer (CREATE EXTENSION) and is exactly
-    /// how <c>pg_wait_sampling</c> and <c>pg_kernel_stats</c> already report the same situation. An
-    /// uninstalled extension is a target-configuration fact, not an incapability.</para>
+    /// Every PostgreSQL target (#2625). The source (Aurora's function or the vanilla view) is a <see cref="BuildQuery"/>
+    /// decision. <c>AppliesTo</c> means permanent incapability, and stock PostgreSQL can report per-statement statistics.
+    /// <para><c>pg_stat_statements</c> is not installed by default, so a target without it fails with SQLSTATE 42P01 and lands
+    /// in the ObjectMissing vocabulary, the actionable answer (CREATE EXTENSION), as <c>pg_wait_sampling</c> and
+    /// <c>pg_kernel_stats</c> do.</para>
     /// </summary>
     public override bool AppliesTo(CollectorTargetInfo target) => true;
 
     /// <summary>
-    /// The view this reads is the extension's, and the module has to be preloaded before a
-    /// <c>CREATE EXTENSION</c> for it does anything.
-    /// <para>#3818: <c>pg_stat_statements_info</c> is declared as a COMPANION the extension gains at 1.9, so
-    /// a 42P01 naming it is recorded as what it is - the extension present below 1.9, remedy
-    /// <c>ALTER EXTENSION pg_stat_statements UPDATE</c> - and not as the extension missing. The query reads
-    /// the companion in the select list and the base object in FROM, which is the order the declaration's
-    /// inference depends on (see <see cref="PgExtensionDependency.Companions"/>). Since #3818 the read is
-    /// gated on the relation's existence and cannot raise that 42P01 itself; the declaration stands for the
-    /// stored sentence's sake and for the next companion.</para>
-    /// <para>#3830: <c>AuroraNativeAlternative</c> is what makes the remedy correct on the population that
-    /// motivated #3818. Those 23 clusters have no <c>pg_extension</c> row for <c>pg_stat_statements</c> at
-    /// all - the extension was never created in any database - and this collector was productive on every
-    /// one of them the whole time, because on Aurora it reads <c>aurora_stat_statements()</c>, which needs
-    /// no extension. What their missing row costs is the companion and nothing else, so the remedy there is
-    /// an OPTIONAL <c>CREATE EXTENSION</c> rather than the <c>ALTER EXTENSION ... UPDATE</c> that has
-    /// nothing to update.</para>
+    /// The view this reads is the extension's, and the module has to be preloaded before a <c>CREATE EXTENSION</c> for it
+    /// does anything.
+    /// <para><c>pg_stat_statements_info</c> is a COMPANION the extension gains at 1.9 (#3818), so a 42P01 naming it means the
+    /// extension is present below 1.9 (remedy <c>ALTER EXTENSION pg_stat_statements UPDATE</c>), not missing. The query reads
+    /// the companion in the select list and the base object in FROM, the order the declaration's inference depends on (see
+    /// <see cref="PgExtensionDependency.Companions"/>). The read is gated on the relation's existence and cannot raise
+    /// that 42P01, and the declaration stays for the stored sentence and the next companion.</para>
+    /// <para><c>AuroraNativeAlternative</c> (#3830): an Aurora target can have no <c>pg_extension</c> row for
+    /// <c>pg_stat_statements</c> and still be productive, because it reads <c>aurora_stat_statements()</c>, which needs no
+    /// extension. The missing row costs only the companion, so the remedy there is an optional <c>CREATE EXTENSION</c>.</para>
     /// </summary>
     public override IReadOnlyList<PgExtensionDependency> RequiredPgExtensions { get; } = new[]
     {
@@ -513,9 +457,9 @@ WHERE calls > 0";
     public override bool ReadsAuroraFunctions => true;
 
     /// <summary>
-    /// #9062: both reads are a function in FROM, whose whole result a tuplestore holds under <c>work_mem</c>; at the default
-    /// 4 MB a target near its <c>pg_stat_statements.max</c> spilled a temp file on every call. About 450 bytes an entry were
-    /// measured, 1 KB leaves headroom. The host sizes the setting from the target's own max (see <c>PgReadWorkMem</c>).
+    /// A function in FROM has its whole result held by a tuplestore under <c>work_mem</c>, and the default 4 MB spilled a temp
+    /// file on every call for a target near its <c>pg_stat_statements.max</c> (#9062). Entries are about 450 bytes, and 1 KB
+    /// leaves headroom. The host sizes the setting from the target's own max (see <c>PgReadWorkMem</c>).
     /// </summary>
     public override int? ReadWorkMemBytesPerEntry => WorkMemBytesPerEntry;
 
@@ -523,10 +467,9 @@ WHERE calls > 0";
     public const int WorkMemBytesPerEntry = 1024;
 
     /// <summary>
-    /// The statements epoch this collector persists per server (#3653 A5): <c>pg_stat_statements_info.stats_reset</c>
-    /// as last observed, and the value the latest change replaced. Declared so both hosts read the prior
-    /// before the run and write the observed one after it (#1962's generic wiring). One row per server per
-    /// key; the previous-value key is written only on an epoch.
+    /// The statements epoch persisted per server (#3653): <c>pg_stat_statements_info.stats_reset</c> as last observed, and the
+    /// value the latest change replaced. Both hosts read the prior before the run and write the observed one after it (#1962).
+    /// The previous-value key is written only on an epoch.
     /// </summary>
     public override IReadOnlyList<string> StateKeys { get; } = new[]
     {
@@ -536,10 +479,11 @@ WHERE calls > 0";
     };
 
     /// <summary>
-    /// The delta groups this collector subtracts under, spelled once for the epoch forget below. The three
-    /// <c>CalculateDeltaWithInterval</c> calls keep their literals on purpose: <c>DeltaFamilySeedingCensusTests</c>
-    /// reads the groups off those call sites, and <c>ServerEpochTests.PgStatementStats_ForgetsItsOwnGroupsBeforeItsFirstSubtraction</c>
-    /// drives one read and asserts the groups the forget named are exactly the groups the pass then subtracted under.
+    /// The delta groups this collector subtracts under, spelled once for the epoch forget. The three
+    /// <c>CalculateDeltaWithInterval</c> calls keep their literals because <c>DeltaFamilySeedingCensusTests</c> reads the
+    /// groups off those call sites, and
+    /// <c>ServerEpochTests.PgStatementStats_ForgetsItsOwnGroupsBeforeItsFirstSubtraction</c> asserts the forgotten groups
+    /// match the subtracted ones.
     /// </summary>
     internal static readonly string[] DeltaGroups = { "pg_statement_stats_calls", "pg_statement_stats_time", "pg_statement_stats_rows" };
 

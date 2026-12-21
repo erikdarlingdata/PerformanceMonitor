@@ -13,75 +13,37 @@ using System.Collections.Generic;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// Calculates delta values for cumulative metrics between collection intervals, caching previous
-/// values in memory. The shared implementation of <see cref="ICollectorDeltaCalculator"/> both
-/// SKUs run (extracted verbatim from Lite's DeltaCalculator, which now derives from this), so the
-/// baseline / counter-reset / gap-policy semantics can never drift between portable Lite and the
-/// Darling service. Hosts that survive restarts by re-seeding baselines from their own store call
-/// the protected <see cref="Seed"/> for every key and <see cref="SeedPass"/> for every delta group
-/// (Lite: DuckDB; Darling: Postgres).
+/// Calculates deltas for cumulative metrics between collections, caching previous values in memory.
+/// Shared by Lite and Darling so baseline, counter-reset and gap-policy semantics cannot drift.
+/// A host that re-seeds baselines from its own store calls the protected <see cref="Seed"/> for every key
+/// and <see cref="SeedPass"/> for every delta group.
 ///
-/// <para><b>The restart contract (#3540 A4).</b> A host seeds EVERY family in
-/// <see cref="DeltaFamilyCollectors"/> that it monitors, keys and pass window both, not the four it
-/// happened to seed first. Before #3540 the two seeders covered wait_stats, file_io_stats, perfmon_stats
-/// and memory_grant_stats; latch_stats, spinlock_stats, query_stats, procedure_stats and the PostgreSQL
-/// pair took the first-sighting path after every restart or deploy, so each fabricated one full interval
-/// of quiet per restart — and the pass window was never seeded at all, which left the #2235 series-age
-/// rescue inert on exactly the cycle it exists for. query_stats was the one family a host could not
-/// key-seed until Darling V128 / Lite v61: it keys its deltas on
-/// <c>sql_handle:statement_start_offset:statement_end_offset:plan_handle</c> and the store persisted
-/// neither offset, so no store row could reproduce the key and only its PASS WINDOW was seeded. The
-/// offsets are stored now and both hosts key-seed it from rows that carry them; a pre-V128 row (NULL
-/// offsets) still contributes its collection time to the pass window and seeds no key, because a key
-/// built from a fabricated offset is one nothing will ever present. Lite.Tests'
-/// <c>DeltaFamilySeedingCensusTests</c> enumerates the family against both hosts' seeders so an eleventh
-/// family cannot ship unseeded.</para>
+/// <para>A host seeds every family in <see cref="DeltaFamilyCollectors"/> that it monitors, keys and pass
+/// window both (#3540 A4). An unseeded family fabricates a quiet interval per restart and leaves the #2235
+/// series-age rescue inert. query_stats keys on
+/// <c>sql_handle:statement_start_offset:statement_end_offset:plan_handle</c>, so a row with NULL offsets
+/// seeds the pass window only, never a key.</para>
 /// </summary>
 public class CollectorDeltaCalculator : ICollectorDeltaCalculator
 {
     /// <summary>
-    /// The gap past which a cached baseline is treated as too stale to subtract from, shared by every
-    /// delta call site in this assembly so the policy cannot drift collector by collector.
-    ///
-    /// <para>One hour, chosen from measurement rather than intuition. The previous value — 300 s,
-    /// hard-coded at all 41 call sites — sat almost exactly on the fleet's median sweep gap, so it
-    /// fired during ordinary operation instead of after the restarts it was written for. Measured over
-    /// 99,717 consecutive perfmon gaps across 52 production servers and 7 days: p50 <b>299 s</b>,
-    /// p90 580 s, p99 830 s, p99.9 1,190 s, max 2,514 s. The share of ordinary gaps each candidate
-    /// rejects: <b>300 s → 50.0%</b>, 600 s → 8.3%, 900 s → 0.6%, 1,800 s → 0.0%, 3,600 s → 0.0%.
-    /// Half of every delta collector's output was a fabricated zero (#2233, #2234).</para>
-    ///
-    /// <para>An hour clears the observed maximum with room to spare while still catching what the
-    /// guard is actually for: a server unreachable for hours, or a baseline restored from a store row
-    /// old enough that attributing its whole accrual to one interval would read as a spike. Note the
-    /// direction of the harm this replaces — a rejected gap returns 0, and a 0 is indistinguishable
-    /// from a genuinely idle interval, so the guard did not merely lose data, it invented quiet.</para>
+    /// The gap past which a cached baseline is too stale to subtract from, shared by every delta call site.
+    /// A rejected gap returns 0, which reads as an idle interval, so a limit inside ordinary sweep gaps
+    /// fabricates quiet (#2233, #2234). An hour clears them and still catches a server unreachable for hours.
     /// </summary>
     public const int DefaultMaxGapSeconds = 3600;
 
     /// <summary>
-    /// The slowest cadence (minutes) a schedule may give a delta-family collector — half of
-    /// <see cref="DefaultMaxGapSeconds"/> (#3532).
-    ///
-    /// <para>The gap between consecutive collections is never less than the cadence, and a gap past the
-    /// policy makes <see cref="CalculateDelta"/> discard the baseline and return (0, 0) — so a cadence AT
-    /// the policy (60 minutes) fabricates permanent quiet: every cycle's gap is the cadence plus scheduling
-    /// latency, always past 3600s, so every cycle re-baselines, every delta is zero, the charts flatline,
-    /// and the product reads green precisely because it stopped measuring. A cadence between half the
-    /// policy and the policy is wrong less deterministically: one sweep overrun longer than the leftover
-    /// headroom zeros that interval, and the fleet measurement above saw ~15 minutes of overrun at p99.9.
-    /// Half the policy is the cadence at which even an entirely missed cycle (a gap of two cadences)
-    /// still yields a real delta.</para>
+    /// The slowest cadence (minutes) a schedule may give a delta-family collector: half of
+    /// <see cref="DefaultMaxGapSeconds"/> (#3532). A cadence at the policy makes every gap exceed it, so every
+    /// cycle re-baselines and every delta is zero. Half the policy still yields a real delta after a missed cycle.
     /// </summary>
     public const int MaxDeltaFrequencyMinutes = DefaultMaxGapSeconds / 60 / 2;
 
     /// <summary>
-    /// The collectors whose stored values are deltas of cumulative counters — every schedule surface caps
-    /// their cadence at <see cref="MaxDeltaFrequencyMinutes"/> (#3532). Membership means "calls
-    /// <see cref="ICollectorDeltaCalculator"/> under <see cref="DefaultMaxGapSeconds"/>"; the
-    /// DeltaFamilyScheduleBoundTests census asserts this set equals the calculator's caller set, so a new
-    /// delta call site that is not listed here (or a listed collector that stopped calling) fails tests.
-    /// Snapshot collectors are deliberately absent — a long cadence loses them nothing.
+    /// Collectors whose stored values are deltas of cumulative counters. Every schedule surface caps their
+    /// cadence at <see cref="MaxDeltaFrequencyMinutes"/> (#3532). Snapshot collectors are absent: a long
+    /// cadence loses them nothing.
     /// </summary>
     public static readonly IReadOnlySet<string> DeltaFamilyCollectors = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
     {
@@ -104,9 +66,8 @@ public class CollectorDeltaCalculator : ICollectorDeltaCalculator
         collectorName is not null && DeltaFamilyCollectors.Contains(collectorName);
 
     /// <summary>
-    /// The refusal for a delta-family collector scheduled past <see cref="MaxDeltaFrequencyMinutes"/>, or
-    /// null when the cadence is fine (any cadence on a non-delta collector is). Shared by both SKUs'
-    /// schedule editors and Lite's ScheduleManager so the bound and its explanation live exactly once.
+    /// The refusal for a delta-family collector scheduled past <see cref="MaxDeltaFrequencyMinutes"/>, or null
+    /// when the cadence is fine. Shared by both SKUs' schedule editors and Lite's ScheduleManager.
     /// </summary>
     public static string? DeltaFrequencyError(string collectorName, int frequencyMinutes)
     {
@@ -123,40 +84,23 @@ public class CollectorDeltaCalculator : ICollectorDeltaCalculator
 
     /// <summary>
     /// How far back a restart re-seed reads when restoring baselines from a host's own store.
-    ///
-    /// <para>Fifteen minutes, and since <see cref="DefaultMaxGapSeconds"/> became an hour this window
-    /// — not the gap policy — is what bounds restart recovery. It used to be the other way round: at a
-    /// 300 s policy every seed row older than five minutes was rejected on arrival, so most of this
-    /// window was work whose result was thrown away. Now every row it returns can produce a real
-    /// delta, which is the point.</para>
-    ///
-    /// <para>Left at fifteen minutes deliberately. It sits well inside one store chunk, which is the
-    /// property that matters: it lets TimescaleDB exclude the rest of a multi-hundred-GB hypertable
-    /// rather than scan every chunk on a 30-second command timeout — the field failure in #1772.
-    /// Widening it to chase the hour-long policy would trade that back.</para>
+    /// Fifteen minutes keeps the read inside one store chunk, so TimescaleDB excludes the rest of the
+    /// hypertable instead of scanning every chunk (#1772).
     /// </summary>
     public static readonly TimeSpan SeedLookback = TimeSpan.FromMinutes(15);
 
     /// <summary>
-    /// The cutoff a seed read binds to its <c>collection_time &gt;= $1</c> bound, defined once so the
-    /// two hosts cannot drift. Naive UTC by the product-wide storage convention — Kind is stripped
-    /// deliberately, because Npgsql 6+ rejects a <c>Kind=Utc</c> value against a <c>timestamp</c>
-    /// column, and DuckDB stores the same naive-UTC values.
+    /// The cutoff a seed read binds to its <c>collection_time &gt;= $1</c> bound. Naive UTC because Npgsql 6+
+    /// rejects a <c>Kind=Utc</c> value against a <c>timestamp</c> column.
     /// </summary>
     public static DateTime SeedCutoff()
         => DateTime.SpecifyKind(DateTime.UtcNow - SeedLookback, DateTimeKind.Unspecified);
 
     /// <summary>
-    /// How far back a restart re-seed reads for a family that writes only the keys whose counters moved: the gap
+    /// How far back a restart re-seed reads for a family that writes only keys whose counters moved: the gap
     /// policy, <see cref="DefaultMaxGapSeconds"/>, not <see cref="SeedLookback"/>. query_stats (#7156),
-    /// pg_statement_stats and pg_wait_stats (#7252) use it.
-    ///
-    /// <para>These families write a row only for a key that moved in the interval, so a key idle across the restart
-    /// has no row inside the fifteen-minute window and would be a first sighting afterwards: its first interval
-    /// stored as 0 although the gap policy would have credited it. Every row this reads can still produce a real
-    /// delta (the policy rejects older), so a wider window loses nothing. The read keeps its single
-    /// <c>collection_time &gt;= $1</c> bound, so on the hypertable it still excludes every chunk outside the window;
-    /// an hour is inside one store chunk, or two when it straddles a boundary.</para>
+    /// pg_statement_stats and pg_wait_stats (#7252) use it, so a key idle across the restart is not a first
+    /// sighting. The single <c>collection_time &gt;= $1</c> bound still excludes chunks outside the window.
     /// </summary>
     public static readonly TimeSpan GapPolicySeedLookback = TimeSpan.FromSeconds(DefaultMaxGapSeconds);
 
@@ -176,25 +120,16 @@ public class CollectorDeltaCalculator : ICollectorDeltaCalculator
     private readonly ConcurrentDictionary<int, ConcurrentDictionary<string, ConcurrentDictionary<string, (long Value, DateTime? Timestamp)>>> _cache = new();
 
     /// <summary>
-    /// When this (server, collector) pair was last looked at, and the look before that:
-    /// serverId -> collectorName -> (current pass, previous pass).
-    ///
-    /// <para>Needed by <see cref="CalculateDeltaWithSeriesAge"/> to answer "did this counter series begin
-    /// since we last looked?" for a key that has no history of its own. The PREVIOUS pass is the useful
-    /// one, and it is tracked separately from the per-key timestamps because a brand-new key has none.</para>
-    ///
-    /// <para>Advanced only when the collection time actually CHANGES, which is what makes it stable
-    /// across the many rows of one pass: a collector calls in per row, and if the first row rolled the
-    /// window forward every later row in the same pass would compare against its own pass and see a zero
-    /// gap — quietly disabling the credit for every row but the first.</para>
+    /// serverId -> collectorName -> (current pass, previous pass). <see cref="CalculateDeltaWithSeriesAge"/>
+    /// uses the previous pass to tell whether a series began since the last look. Advanced only when the
+    /// collection time changes, so every row of one pass compares against the same window.
     /// </summary>
     private readonly ConcurrentDictionary<int, ConcurrentDictionary<string, (DateTime Current, DateTime? Previous)>> _passes = new();
 
     /// <summary>
-    /// #7649: the sweep bookkeeping of each (server, delta group): serverId -> collectorName -> state. Kept apart
-    /// from <see cref="_passes"/> so that dictionary's tuple, which <see cref="BaselineSnapshot"/> copies and
-    /// <see cref="SeedPass"/> writes, stays as it is. Removed with the group's baselines by
-    /// <see cref="ClearServer"/> and <see cref="ClearGroups"/>.
+    /// #7649: sweep bookkeeping per (server, delta group): serverId -> collectorName -> state. Kept apart from
+    /// <see cref="_passes"/> because <see cref="BaselineSnapshot"/> copies and <see cref="SeedPass"/> writes that
+    /// tuple. Removed with the group's baselines by <see cref="ClearServer"/> and <see cref="ClearGroups"/>.
     /// </summary>
     private readonly ConcurrentDictionary<int, ConcurrentDictionary<string, SweepState>> _sweeps = new();
 
@@ -223,24 +158,18 @@ public class CollectorDeltaCalculator : ICollectorDeltaCalculator
     }
 
     /// <summary>
-    /// #7649: removes the baselines of <paramref name="collectorName"/> that no caller can use any more, at most once
-    /// per pass of the group and only when the group has grown since the last sweep.
+    /// #7649: removes the baselines of <paramref name="collectorName"/> that no caller can use any more, at most
+    /// once per pass of the group and only when the group has grown since the last sweep.
     ///
-    /// <para><b>Dead means:</b> the entry has a timestamp, and that timestamp is more than the group's longest gap
-    /// before this pass's collection time. The update branch of <see cref="Core"/> then discards it as too stale for
-    /// every call at or after this pass. A call with no series age that finds no entry takes the first-sighting
-    /// branch, which reports the same (0, 0). A call WITH a series age does not: when the series age is no older than
-    /// the gap since the previous pass and the counter has not gone down, the first-sighting branch reports
-    /// (current, pass gap), where the discarded entry would have given (0, 0). That is the only delta the sweep
-    /// changes, and it is intended. A statement-level recompile keeps the plan handle and restarts the counters, so
-    /// current is what ran since the compile, the same answer a brand new key gets. An entry with no timestamp is never
-    /// swept: the update branch skips its gap check, so a caller can still subtract from it
-    /// (<see cref="RebaseFamiliesToZero"/> and a seed without a time write them). A group that any caller has called
-    /// with no limit is never swept by age.</para>
+    /// <para>Dead means the entry has a timestamp more than the group's longest gap before this pass's collection
+    /// time, which the update branch of <see cref="Core"/> would discard. A call with a series age and no entry
+    /// takes the first-sighting branch and can report (current, pass gap) where the discarded entry gave (0, 0).
+    /// That is intended: a statement-level recompile keeps the plan handle and restarts the counters. An entry
+    /// with no timestamp is never swept (<see cref="RebaseFamiliesToZero"/> and a seed without a time write
+    /// them). A group any caller has called with no limit is never swept by age.</para>
     ///
-    /// <para>Measured from the pass's collection time, not the wall clock, so a slow or replayed run sweeps what the
-    /// delta policy would have discarded. The removal compares the value it saw, so an entry a concurrent call just
-    /// updated is kept.</para>
+    /// <para>Measured from the pass's collection time, not the wall clock. The removal compares the value it
+    /// saw, so an entry a concurrent call just updated is kept.</para>
     /// </summary>
     private void SweepIfDue(int serverId, string collectorName,
         ConcurrentDictionary<string, (long Value, DateTime? Timestamp)> collectorCache,
@@ -316,19 +245,15 @@ public class CollectorDeltaCalculator : ICollectorDeltaCalculator
 
     /// <inheritdoc />
     ///
-    /// <para>#4428: the same window-rolling machinery <see cref="PreviousPass(int, string, DateTime?)"/>
-    /// (private, above) already keeps for a collector-clock caller, exposed under the interface's own
-    /// name for a caller that tracks a DIFFERENT clock. <paramref name="group"/> shares the private
-    /// method's dictionary rather than a second one, on the contract stated on the interface member: a
-    /// caller's group name never collides with any <c>collectorName</c> an ordinary delta call passes, so
-    /// one dictionary safely serves both without either clock's window disturbing the other's.</para>
+    /// <para>#4428: exposes the private window machinery <see cref="PreviousPass(int, string, DateTime?)"/> for a
+    /// caller that tracks a different clock. <paramref name="group"/> shares its dictionary, which is safe because
+    /// a group name never collides with a <c>collectorName</c> an ordinary delta call passes.</para>
     public DateTime? PreviousPass(int serverId, string group, DateTime observedTime)
         => PreviousPass(serverId, group, (DateTime?)observedTime);
 
     /// <summary>
-    /// #9533: the oldest a read watermark may be, measured on the host from the run that armed it. A longer gap reads the
-    /// collector's whole fallback window. It is the 10-minute window query_stats has always read, so a missed run costs
-    /// what it cost before the watermark and never a row.
+    /// #9533: the oldest a read watermark may be, measured on the host from the run that armed it. A longer gap
+    /// reads the collector's whole fallback window (10 minutes for query_stats).
     /// </summary>
     public const int MaxReadWatermarkGapSeconds = 600;
 
@@ -439,25 +364,20 @@ public class CollectorDeltaCalculator : ICollectorDeltaCalculator
            || (scope.Length > group.Length && scope[group.Length] == '|' && scope.StartsWith(group, StringComparison.Ordinal));
 
     /// <summary>
-    /// The discontinuity accounts (#3653 A5) a definition handed to <see cref="ClearServer"/> or
-    /// <see cref="ClearGroups"/> and no host has logged yet: serverId -> the lines, in the order they were
-    /// given. The calculator is the one object a definition and its host both hold, so it is where the
-    /// account waits between the read that saw the epoch and the host's log line after the run; see
-    /// <see cref="DrainDiscontinuities"/>.
+    /// #3653 A5: discontinuity accounts handed to <see cref="ClearServer"/> or <see cref="ClearGroups"/> and not
+    /// yet logged: serverId -> lines in the order given. See <see cref="DrainDiscontinuities"/>.
     /// </summary>
     private readonly ConcurrentDictionary<int, ConcurrentQueue<string>> _discontinuities = new();
 
     /// <summary>
-    /// Removes all cached entries for a server (e.g., when the server tab is closed).
-    /// Next collection will re-seed from database if needed.
+    /// Removes all cached entries for a server (for example when its tab closes). The next collection
+    /// re-seeds from the database if needed.
     ///
-    /// <para>Since #3653 A5 this is also what a definition calls when it sees that the counters behind
-    /// <paramref name="serverId"/> are a different instance's than the baselines were read from — a new
-    /// <c>sqlserver_start_time</c> or <c>@@SERVERNAME</c> against the pair persisted in
-    /// <c>collector_state</c> (<see cref="ServerEpoch"/>) — and what Darling's reconcile calls when a
-    /// registration reconnects under the same id with a changed connection. <paramref name="discontinuity"/>
-    /// is the definition's one-line account of the change, queued for the host to log; null from the
-    /// remove paths, which log their own reason.</para>
+    /// <para>A definition also calls this when the counters behind <paramref name="serverId"/> belong to a
+    /// different instance than the baselines (a new <c>sqlserver_start_time</c> or <c>@@SERVERNAME</c> against
+    /// <c>collector_state</c>, <see cref="ServerEpoch"/>, #3653 A5), and Darling's reconcile calls it when a
+    /// registration reconnects with a changed connection. <paramref name="discontinuity"/> is the one-line
+    /// account queued for the host to log, null from the remove paths.</para>
     /// </summary>
     public void ClearServer(int serverId, string? discontinuity = null)
     {
@@ -474,12 +394,9 @@ public class CollectorDeltaCalculator : ICollectorDeltaCalculator
     }
 
     /// <summary>
-    /// Forgets the baselines AND the pass window of the named delta groups for one server, leaving the
-    /// server's other groups untouched (#3653 A5). For an epoch that is one family's alone —
-    /// <c>pg_stat_statements_info.stats_reset</c> moving says the statements counters restarted and says
-    /// nothing about any other counter on the instance. Both halves go together for the reason
-    /// <see cref="ClearServer"/> gives: a group's pass window left behind would credit a series age against
-    /// a look that belongs to the counters being forgotten.
+    /// Forgets the baselines and the pass window of the named delta groups for one server, leaving its other
+    /// groups (#3653 A5). For an epoch that is one family's alone, such as <c>pg_stat_statements_info.stats_reset</c>.
+    /// Both go together for the reason <see cref="ClearServer"/> gives.
     /// </summary>
     public void ClearGroups(int serverId, string? discontinuity, params string[] groups)
     {
@@ -539,12 +456,8 @@ public class CollectorDeltaCalculator : ICollectorDeltaCalculator
     }
 
     /// <summary>
-    /// Hands back — and forgets — every discontinuity account queued for <paramref name="serverId"/> since
-    /// the last drain, oldest first; empty when there is nothing to say, which is every ordinary run. A host
-    /// calls this once per collector run, after the run, and writes each line to its log at Information:
-    /// the definition that saw the epoch composed the sentence (old value, new value, what was forgotten)
-    /// and the host owns the logger and the server's display name. Read-once so a line is logged by exactly
-    /// one run and never re-logged by the next.
+    /// Returns and forgets every discontinuity account queued for <paramref name="serverId"/> since the last
+    /// drain, oldest first. A host calls it once per collector run and logs each line at Information.
     /// </summary>
     public IReadOnlyList<string> DrainDiscontinuities(int serverId)
     {
@@ -573,9 +486,8 @@ public class CollectorDeltaCalculator : ICollectorDeltaCalculator
     }
 
     /// <summary>
-    /// #4428: the calendar-UTC-day a server's wait-stats-clear warning last queued, so
-    /// <see cref="NoteWaitStatsClear"/> can throttle to once per server per day even across many clears an
-    /// hour. In memory, like every other per-server throttle on this type: a restart simply warns once more.
+    /// #4428: the calendar UTC day a server's wait-stats-clear warning last queued, so
+    /// <see cref="NoteWaitStatsClear"/> warns at most once per server per day. In memory, so a restart warns once more.
     /// </summary>
     private readonly ConcurrentDictionary<int, DateOnly> _waitStatsClearWarnedDate = new();
 
@@ -588,10 +500,9 @@ public class CollectorDeltaCalculator : ICollectorDeltaCalculator
         => new BaselineSnapshot(this, serverId, groups, keys, collectionTime, keepNewKeys);
 
     /// <summary>
-    /// Captures one pass window of <paramref name="group"/> on <paramref name="serverId"/> as it stands before a run rolls it forward to
-    /// <paramref name="observedTime"/>, for a window that moves on a clock other than the collection time (pg_statement_stats' target
-    /// clock). The restore puts it back only while the window still holds <paramref name="observedTime"/>, and leaves a window the run
-    /// created in place.
+    /// Captures one pass window of <paramref name="group"/> on <paramref name="serverId"/> before a run rolls it forward to
+    /// <paramref name="observedTime"/>, for a window on a clock other than the collection time (pg_statement_stats' target
+    /// clock). The restore applies only while the window still holds <paramref name="observedTime"/>.
     /// </summary>
     public IDeltaBaselineSnapshot? CapturePass(int serverId, string group, DateTime observedTime)
         => new PassSnapshot(this, serverId, group, observedTime);
@@ -761,11 +672,9 @@ public class CollectorDeltaCalculator : ICollectorDeltaCalculator
 
     /// <inheritdoc />
     ///
-    /// <para>#4428: rebases the VALUE half of every cached (Value, Timestamp) pair to zero for the named
-    /// groups, on THIS server only, leaving the Timestamp untouched — the ordinary delta path
-    /// (<see cref="Core"/>'s Update branch) then measures the real interval against that kept timestamp and
-    /// reports "current value minus zero" as the delta, instead of "current value minus the pre-clear
-    /// baseline" going negative and being read as an ordinary counter reset (the (0, 0) unknowable pair).</para>
+    /// <para>#4428: rebases the value half of every cached (Value, Timestamp) pair of the named groups to zero on this
+    /// server, keeping the timestamp. The next delta is then "current minus zero" over the real interval, instead of a
+    /// negative "current minus the pre-clear baseline" read as a counter reset, the (0, 0) unknowable pair.</para>
     public void RebaseFamiliesToZero(int serverId, IEnumerable<string> collectorNames)
     {
         if (collectorNames is null || !_cache.TryGetValue(serverId, out var serverCache))
@@ -830,11 +739,8 @@ public class CollectorDeltaCalculator : ICollectorDeltaCalculator
 
     /// <inheritdoc />
     ///
-    /// <para>#4428: peeks every family's cached (Value, Timestamp) for <paramref name="key"/> WITHOUT
-    /// updating anything — no baseline write, no pass-window roll — so it costs nothing beyond the calls a
-    /// caller was already going to make. A family with no cached entry yet cannot have restarted (its own
-    /// per-family call takes the ordinary first-sighting path), so it is skipped rather than counted as a
-    /// reset.</para>
+    /// <para>#4428: peeks every family's cached (Value, Timestamp) for <paramref name="key"/> without updating anything.
+    /// A family with no cached entry cannot have restarted, so it is skipped rather than counted as a reset.</para>
     public RowResetDecision DecideRow(int serverId, IReadOnlyList<(string Family, long Current)> counters, string key,
         int? seriesAgeSeconds, DateTime? collectionTime, int maxGapSeconds)
     {
@@ -897,30 +803,21 @@ public class CollectorDeltaCalculator : ICollectorDeltaCalculator
     }
 
     /// <summary>
-    /// Calculates the delta between the current value and the previous cached value.
-    /// First-ever sighting (no baseline): returns 0 and stores the value as the new baseline.
-    /// Counter reset (value decreased): returns 0 to avoid inflated deltas from plan cache churn.
-    /// Gap detection: if collectionTime and maxGapSeconds are provided and the gap since the
-    /// last cached value exceeds maxGapSeconds, returns 0 to avoid inflated deltas after restarts.
-    /// Thread-safe via atomic AddOrUpdate.
-    /// <para>All three of those zeros mean "no delta is knowable here", which a <c>long</c> cannot say
-    /// any other way — and none of them is the same claim as "this interval was idle". Use
-    /// <see cref="CalculateDeltaWithInterval"/> when a caller has to tell them apart: the reported
-    /// interval is 0 in exactly these cases and non-zero whenever the delta is real, so a stored
-    /// (delta, interval) pair of (0, 0) reads as unknown while (0, n) reads as genuinely idle. That
-    /// pairing is what makes a zero interpretable downstream (#2234).</para>
+    /// Calculates the delta between the current value and the previous cached value. Thread-safe via atomic AddOrUpdate.
+    /// Returns 0 on a first sighting (the value becomes the baseline), on a counter reset (avoids inflated deltas from
+    /// plan cache churn), and when the gap since the last cached value exceeds <paramref name="maxGapSeconds"/>.
+    /// <para>All three zeros mean "no delta is knowable", which a <c>long</c> cannot say apart from an idle interval.
+    /// Use <see cref="CalculateDeltaWithInterval"/> to tell them apart: its interval is 0 in exactly these cases, so a
+    /// stored (delta, interval) of (0, 0) reads as unknown and (0, n) as idle (#2234).</para>
     /// </summary>
     public long CalculateDelta(int serverId, string collectorName, string key, long currentValue,
         DateTime? collectionTime = null, int maxGapSeconds = 0)
         => CalculateDeltaWithInterval(serverId, collectorName, key, currentValue, out _, collectionTime, maxGapSeconds);
 
     /// <summary>
-    /// Same as <see cref="CalculateDelta"/>, but also reports the number of seconds between the
-    /// previous cached collection and the current one via <paramref name="intervalSeconds"/>.
-    /// The interval is 0 on the first sighting of a key or after a gap reset (no prior baseline to
-    /// measure against), mirroring the delta's own 0 in those cases. Callers can divide a delta by
-    /// this interval to derive a per-second rate (e.g. CPU-ms per wall-clock second).
-    /// Thread-safe via atomic AddOrUpdate.
+    /// Same as <see cref="CalculateDelta"/>, and reports the seconds between the previous cached collection and this
+    /// one via <paramref name="intervalSeconds"/>. The interval is 0 on a first sighting or after a gap reset.
+    /// Divide the delta by it for a per-second rate. Thread-safe via atomic AddOrUpdate.
     /// </summary>
     public long CalculateDeltaWithInterval(int serverId, string collectorName, string key, long currentValue,
         out int intervalSeconds, DateTime? collectionTime = null, int maxGapSeconds = 0)
@@ -1057,31 +954,22 @@ public class CollectorDeltaCalculator : ICollectorDeltaCalculator
     }
 
     /// <summary>
-    /// Seeds the (server, delta group) pass window — when this group was last looked at, and optionally the
-    /// look before that — the restart-survival hook for the #2235 series-age rescue.
+    /// Seeds the (server, delta group) pass window, the restart-survival hook for the #2235 series-age rescue.
     ///
-    /// <para><b>Why a second hook.</b> <see cref="Seed"/> restores per-KEY baselines, and the rescue does not
-    /// read those: it asks <see cref="PreviousPass"/> for the pass BEFORE the current one, and until #3540 no
-    /// host ever wrote that window from the store, so the first post-restart pass always saw
-    /// <c>previousPass == null</c> and baselined every new key without credit. That is the exact cycle the
-    /// rescue was written for — a service restart is when the most plans have recompiled since we last
-    /// looked — and it was the one cycle the rescue could never fire on.</para>
+    /// <para><see cref="Seed"/> restores per-key baselines, but the rescue asks <see cref="PreviousPass"/> for the pass
+    /// before the current one. Without this seed the first post-restart pass sees <c>previousPass == null</c> and
+    /// baselines every new key without credit, on the cycle where the most plans have recompiled.</para>
     ///
-    /// <para><b>What to pass.</b> <paramref name="current"/> is the LATEST collection_time the store holds for
-    /// the server in the seed window — the last time this process's predecessor looked. On the first
-    /// post-restart pass <see cref="PreviousPass"/> sees a new collection time, rolls <c>current</c> into the
-    /// Previous slot and measures the gap against it, so the seeded Current alone is what makes the rescue
-    /// fire. <paramref name="previous"/> is accepted for completeness — a seeder whose read happens to return
-    /// more than one collection time per server can pass the second-latest — but it is read only if the
-    /// first post-restart pass carried a collection time EQUAL to the last pre-restart one, which a restart
-    /// makes impossible; hosts whose seed read returns one collection time per server pass null and lose
-    /// nothing. Seeding this from the family table rather than <c>collection_log</c> is deliberate: the
-    /// family row's collection_time is the value the delta calls were made with, the log row's is the run's
-    /// start clock, and a run that failed at the target logs a row while having made no delta call.</para>
+    /// <para><paramref name="current"/> is the latest collection_time the store holds for the server in the seed
+    /// window. On the first post-restart pass <see cref="PreviousPass"/> rolls it into the previous slot, so
+    /// <paramref name="current"/> alone arms the rescue. <paramref name="previous"/> is read only if that pass carries a
+    /// collection time equal to the last pre-restart one, which a restart makes impossible, so a seeder may pass null.
+    /// Seed from the family table, not <c>collection_log</c>: the family row's collection_time is the value the delta
+    /// calls used, and a run that failed at the target logs a row without making a delta call.</para>
     ///
-    /// <para>Keyed by the delta GROUP name (<c>query_stats_worker</c>, <c>wait_stats_time</c>, …), the same
-    /// name the collector's <c>CalculateDelta*</c> call passes as <c>collectorName</c>, because that is how
-    /// <see cref="_passes"/> is keyed — a seeder must seed every group of a family, not the family name.</para>
+    /// <para>Keyed by the delta group name (<c>query_stats_worker</c>, <c>wait_stats_time</c>), the name the collector's
+    /// <c>CalculateDelta*</c> call passes as <c>collectorName</c>, because that is how <see cref="_passes"/> is keyed.
+    /// A seeder seeds every group of a family.</para>
     /// </summary>
     protected void SeedPass(int serverId, string collectorName, DateTime current, DateTime? previous = null)
     {
@@ -1090,9 +978,8 @@ public class CollectorDeltaCalculator : ICollectorDeltaCalculator
     }
 
     /// <summary>
-    /// <see cref="SeedPass"/> for every delta group of one family, from the collection times a seed read
-    /// observed. The pass window is derived from the SAME rows the key seed streams — no second read per
-    /// family — which is why the tracker is fed row by row rather than queried.
+    /// <see cref="SeedPass"/> for every delta group of one family, from the collection times a seed read observed.
+    /// The window comes from the same rows the key seed streams, so there is no second read per family.
     /// </summary>
     protected void SeedPasses(SeedPassTracker passes, params string[] groups)
     {
@@ -1106,11 +993,9 @@ public class CollectorDeltaCalculator : ICollectorDeltaCalculator
     }
 
     /// <summary>
-    /// Per server, the latest and second-latest DISTINCT collection times a seed read has streamed past so
-    /// far. A latest-collection-per-server read (the wait_stats shape) observes one time per server and
-    /// yields <c>Before = null</c>; a latest-row-per-key read (the procedure_stats shape) can observe several
-    /// and yields the two most recent. Either is enough for <see cref="SeedPass"/> — see its remarks on why
-    /// Current alone arms the rescue.
+    /// Per server, the latest and second-latest distinct collection times a seed read has streamed past. A
+    /// latest-per-server read (wait_stats) yields <c>Before = null</c>, a latest-per-key read (procedure_stats) can yield
+    /// two. Either suffices for <see cref="SeedPass"/>, since Current alone arms the rescue.
     /// </summary>
     protected sealed class SeedPassTracker
     {

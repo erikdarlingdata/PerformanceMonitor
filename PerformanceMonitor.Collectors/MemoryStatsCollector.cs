@@ -14,13 +14,11 @@ using System.Threading.Tasks;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// Server memory statistics from sys.dm_os_sys_memory + performance counters, with an Azure SQL
-/// DB variant (edition 5) that approximates from sys.dm_os_sys_info committed targets and reports
-/// current_workers_count as NULL — elastic pools enforce VIEW SERVER PERFORMANCE STATE on
-/// sys.dm_os_schedulers regardless of DB-scoped grants (#857). The NULL is stored as NULL, not as 0, so a reader can tell
-/// "not collected" from "no workers in use". Azure MI (edition 8) behaves like
-/// on-prem. Extracted verbatim from Lite's RemoteCollectorService.Memory.cs. Single row per cycle;
-/// zero rows when the query returns none.
+/// Server memory statistics from sys.dm_os_sys_memory + performance counters, with an Azure SQL DB variant (edition 5)
+/// that approximates from sys.dm_os_sys_info committed targets and reports current_workers_count as NULL: elastic pools
+/// enforce VIEW SERVER PERFORMANCE STATE on sys.dm_os_schedulers regardless of DB-scoped grants (#857). The NULL is stored
+/// as NULL, not 0, so a reader can tell "not collected" from "no workers in use". Azure MI (edition 8) behaves like
+/// on-prem. One row per cycle, none when the query returns none.
 /// </summary>
 public sealed class MemoryStatsCollector : CollectorDefinitionBase<MemoryStatsCollector.Row>
 {

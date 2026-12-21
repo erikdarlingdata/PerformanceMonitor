@@ -15,70 +15,41 @@ using System.Threading.Tasks;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// Whether this PostgreSQL target could capture execution plans at all, and if not, exactly which step is
-/// missing (#2564, the shippable first slice of #2538).
+/// Whether this PostgreSQL target could capture execution plans at all, and if not, which step is missing
+/// (#2564, the first slice of #2538). It records whether capture is possible, so the read surface can answer instead
+/// of returning an honest-looking empty.
 ///
-/// <para><b>The failure this fixes is SILENCE.</b> A PostgreSQL target has no plans today, and someone
-/// evaluating us against DBM on Aurora cannot tell whether the product does not support plans, their server
-/// is not configured for them, or something is broken. Those need three different actions and we say nothing.
-/// This collector does not capture a plan; it records whether capture is POSSIBLE, so the read surface can
-/// answer the question instead of returning an honest-looking empty.</para>
+/// <para><c>auto_explain</c> is the mechanism that matters on Aurora and RDS. It is detectable read-only, and the
+/// remedy is specific: a custom cluster parameter group and a writer reboot.</para>
 ///
-/// <para><b>Why <c>auto_explain</c> and not something else.</b> #2538 has not settled the capture mechanism,
-/// and this deliberately does not settle it either — it records facts that are true regardless. But
-/// <c>auto_explain</c> is the one that matters on Aurora and RDS, it is detectable read-only with no
-/// configuration change, and the remedy is specific enough to act on: it goes in a custom CLUSTER parameter
-/// group and needs a writer reboot. That is advice, not a shrug.</para>
+/// <para><c>auto_explain.log_min_duration = -1</c> means the library is loaded and capturing nothing, which looks like
+/// not-loaded from outside. The remedies differ (parameter group plus reboot versus one setting), so they are separate
+/// rows.</para>
 ///
-/// <para><b>The trap this exists to report.</b> <c>auto_explain.log_min_duration = -1</c> means the library is
-/// loaded and capturing NOTHING. From the outside that is indistinguishable from not-loaded — same absence of
-/// plans — but the remedy is completely different: one is a parameter-group change plus a reboot, the other
-/// is a single setting. Reporting them as one state would send half the readers to the wrong fix, so the two
-/// are separate rows.</para>
+/// <para>Loaded is not the same as plans captured, and neither is the same as readable: auto_explain writes to the
+/// server log (#2566/#2567). This records readiness only.</para>
 ///
-/// <para><b>What it must NOT claim.</b> That the library is loaded is not the same fact as plans being
-/// captured, and neither is the same as us being able to READ them — auto_explain writes to the server log,
-/// which is a separate problem (#2566/#2567). This records readiness only, and the column names say so.</para>
+/// <para>The <c>message_locale</c> facet (#3061) reports <c>lc_messages</c>, because every log read here matches
+/// PostgreSQL's English message text. Measured on PostgreSQL 17.11 with <c>de_DE.UTF-8</c>: <c>ERROR:</c> becomes
+/// <c>FEHLER:</c> and the message body is translated, <c>HINT:</c> becomes <c>TIPP:</c> and <c>CONTEXT:</c> becomes
+/// <c>ZUSAMMENHANG:</c>, but <c>DETAIL:</c> is unchanged. The block pattern needs the <c>ERROR:</c> and <c>DETAIL:</c>
+/// lines together, so the report is lost whole, and <c>PgDeadlockLogParser.Extract</c> over a log holding a German and
+/// an English report returned only the English one. <c>ShareLock-Sperre</c> has a hyphen the edge pattern's
+/// <c>[A-Za-z ]+</c> excludes.</para>
 ///
-/// <para><b>Why a message locale is a readiness facet (#3061).</b> Reading a captured plan is still
-/// #2566/#2567's and this claims nothing about it — but one PRECONDITION for reading is a configuration
-/// state on the target, which is exactly what this collector reports. Every log read this product performs
-/// matches PostgreSQL's ENGLISH message text, and <c>lc_messages</c> decides whether the target writes any.
-/// The <c>message_locale</c> facet reports that setting so an empty read becomes a NAMED unmet precondition
-/// rather than a silent zero.</para>
+/// <para>Zero rows is the healthy resting state of <c>pg_deadlocks</c>, so a locale-blinded parser looks identical to a
+/// server that did not deadlock (#3030). <c>auto_explain</c> logs at LOG level with SQLSTATE <c>00000</c>, so there is
+/// no error code to key on even under <c>csvlog</c>. The <c>get_pg_deadlocks</c> empty-result advice and the WPF
+/// deadlock panel point here.</para>
 ///
-/// <para><b>Measured, not inferred</b> — PostgreSQL 17.11 with <c>lc_messages = 'de_DE.UTF-8'</c>, a real
-/// deadlock provoked and read back out of the server log. The line is
-/// <c>FEHLER:  Verklemmung (Deadlock) entdeckt</c>: the severity label AND the message body. <c>HINT:</c>
-/// becomes <c>TIPP:</c> and <c>CONTEXT:</c> becomes <c>ZUSAMMENHANG:</c>, while <c>DETAIL:</c> comes
-/// through UNCHANGED — so a translated catalogue does not mean every label differs, and nothing here should
-/// rest on that. It does not help the parser: the block pattern needs the <c>ERROR:</c> line and the
-/// <c>DETAIL:</c> line together, so the surviving half matches and the report is still lost whole. Against
-/// one log holding a German report and an English one, <c>PgDeadlockLogParser.Extract</c> returned ONE —
-/// the English — and a caller cannot tell a partial answer from a complete one. The mode also renders
-/// <c>ShareLock-Sperre</c>, whose hyphen the edge pattern's <c>[A-Za-z ]+</c> group excludes.</para>
+/// <para>Only core catalog surfaces (<c>pg_settings</c>, <c>pg_available_extensions</c>) are read, so this runs on every
+/// target including standbys, whose parameter group can differ from the writer's.</para>
 ///
-/// <para><b>It is the deadlock read, not the plan read, that makes this urgent.</b> Zero rows is the healthy
-/// resting state for <c>pg_deadlocks</c>, so a locale-blinded parser and a server that simply did not
-/// deadlock produce identical output and nothing else distinguishes them — the #3030 failure shape from a
-/// new cause. Plan capture is worse-placed for a fallback but less dangerous for being noticed:
-/// <c>auto_explain</c> writes at LOG level with SQLSTATE <c>00000</c>, so there is no error code to key on
-/// even under <c>csvlog</c>, but nobody mistakes a missing plan for a healthy answer. Both the
-/// <c>get_pg_deadlocks</c> empty-result advice and the WPF deadlock panel already point HERE for whether
-/// the log can be read at all; before this facet, neither could see the one precondition that is
-/// invisible.</para>
-///
-/// <para>Core catalog surfaces only (<c>pg_settings</c>, <c>pg_available_extensions</c>), both readable by any
-/// role, so this runs on every PostgreSQL target including standbys — a replica's parameter group can differ
-/// from its writer's, and that difference is exactly the kind of thing nobody notices.</para>
-///
-/// <para><b>What SQL cannot answer here.</b> Whether an UNLOADED <c>auto_explain</c> is available on the
-/// server is not visible to any read-only query: it is a preload-only module with no <c>CREATE EXTENSION</c>,
-/// so it is absent from <c>pg_available_extensions</c> on every server including the ones running it. The
-/// <c>extension_available</c> facet therefore reports availability it can PROVE — catalogued, or already
-/// loaded — and says plainly that a negative is inconclusive rather than asserting a platform limitation it
-/// has not established. The authoritative answer on Aurora/RDS lives in the cluster parameter group's allowed
-/// values, which is an AWS API surface rather than a SQL one.</para>
+/// <para>Whether an unloaded <c>auto_explain</c> is available is not visible to any read-only query: it is a
+/// preload-only module with no <c>CREATE EXTENSION</c>, absent from <c>pg_available_extensions</c> even where it runs.
+/// The <c>extension_available</c> facet reports only what it can prove (catalogued or already loaded), and a negative is
+/// inconclusive. The authoritative answer on Aurora/RDS is the cluster parameter group's allowed values, an AWS API
+/// surface.</para>
 /// </summary>
 public sealed class PgPlanCaptureReadinessCollector : PostgresCollectorDefinitionBase<PgPlanCaptureReadinessCollector.Row>
 {
@@ -88,10 +59,9 @@ public sealed class PgPlanCaptureReadinessCollector : PostgresCollectorDefinitio
     {
     }
 
-    /// <param name="Facet">Which fact this row carries — see the query's own comments.</param>
+    /// <param name="Facet">Which fact this row carries.</param>
     /// <param name="IsSatisfied">Whether that fact is in the state plan capture needs.</param>
-    /// <param name="Observed">What the server actually answered, verbatim, so a reader can see the value
-    /// rather than trust our interpretation of it.</param>
+    /// <param name="Observed">What the server actually answered, verbatim.</param>
     /// <param name="Detail">The operator-facing consequence and remedy for this facet.</param>
     public readonly record struct Row(
         string Facet,
@@ -597,25 +567,23 @@ WHERE p.self_hosted";
     public override string TargetTable => "pg_plan_capture_readiness";
 
     /// <summary>
-    /// Every PostgreSQL target, standbys included. A replica can carry a different parameter group from its
-    /// writer, and gating this to writers would hide precisely that divergence — which is the sort of thing
-    /// nobody notices until they wonder why plans appear for one node and not another.
+    /// Every PostgreSQL target, standbys included: a replica can carry a different parameter group from its writer, and
+    /// gating to writers would hide that divergence.
     /// </summary>
     public override bool AppliesTo(CollectorTargetInfo target) => true;
 
     /// <summary>
-    /// #8912: how the <c>plan_attribution</c> detail opens on an Aurora target before PostgreSQL 14 (or with an unreadable version), where
-    /// <c>log_line_prefix</c> cannot carry <c>%Q</c> and no csvlog query id exists. From PostgreSQL 14 the detail names the <c>log_destination</c>
-    /// setting instead (#12048). It is the one spelling the SQL above and every reader of the stored row share, so a reader can tell an engine limit
-    /// from a setting the operator can change without parsing the sentence after it.
+    /// #8912: how the <c>plan_attribution</c> detail opens on an Aurora target before PostgreSQL 14 (or an unreadable
+    /// version), where <c>log_line_prefix</c> cannot carry <c>%Q</c>. From PostgreSQL 14 the detail names the
+    /// <c>log_destination</c> setting instead (#12048). The SQL and every reader of the stored row share this spelling to
+    /// tell an engine limit from a changeable setting.
     /// </summary>
     public const string AuroraPlanAttributionLimitPrefix = "Engine limit on Aurora PostgreSQL, not a setting you can change. ";
 
     /// <summary>
-    /// #12102: the advisory (not a failure) for a login that cannot execute <c>pg_current_logfile(text)</c>. The log tail works
-    /// without it and picks the file by modification time, so it never turns the facet unsatisfied. It names the login and
-    /// the GRANT, and says what the grant buys: the file the server says it is writing, which the guess gets wrong for a
-    /// <c>log_filename</c> pattern that does not sort by time.
+    /// #12102: the advisory (not a failure) for a login that cannot execute <c>pg_current_logfile(text)</c>. The log tail
+    /// picks the file by modification time without it, which is wrong for a <c>log_filename</c> pattern that does not sort
+    /// by time, so it never turns the facet unsatisfied. It names the login and the GRANT.
     /// </summary>
     public const string CurrentLogFileAdvisorySql =
         "'Advisory: the monitoring login cannot execute pg_current_logfile(text), which pg_monitor carries, so the log read picks the file by '"

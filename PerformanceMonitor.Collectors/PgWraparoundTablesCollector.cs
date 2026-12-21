@@ -15,15 +15,15 @@ using System.Threading.Tasks;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// The relations that hold each database's wraparound floor (#12133). <c>pg_wraparound_stats</c> says how old a database's oldest unfrozen id is and not which table
-/// holds it, so the DBA starts a wraparound incident blind. This collector reads <c>pg_class</c> in each database and keeps the 20 relations with the oldest
-/// <c>age(relfrozenxid)</c> and the 20 with the oldest <c>mxid_age(relminmxid)</c> (a relation in both is kept once, so each counter's holder is always stored): tables (<c>r</c>), TOAST relations (<c>t</c>, with the table that owns them) and materialized views (<c>m</c>).
-///
-/// <para><b>Temporary tables are flagged.</b> The orphaned temp table of a crashed session is a classic cause, and autovacuum cannot vacuum another backend's temporary
-/// table, so <c>is_temp</c> (<c>relpersistence = 't'</c>, which covers the TOAST relation of a temp table too) tells the reader the fix is to drop it, not to vacuum it.</para>
-///
-/// <para>Per-database, because the catalogs describe the connected database only. <c>pg_class</c> is readable by every role, and <c>mxid_age</c> exists from 9.5, so
-/// the read works on every supported major. A standby reports the primary's frozen ids, aged against what it has replayed, so it applies there too.</para>
+/// The relations that hold each database's wraparound floor (#12133). <c>pg_wraparound_stats</c> gives a database's oldest
+/// unfrozen id but not which table holds it. This reads <c>pg_class</c> per database and keeps the 20 relations with the
+/// oldest <c>age(relfrozenxid)</c> and the 20 with the oldest <c>mxid_age(relminmxid)</c> (a relation in both is kept
+/// once): tables (<c>r</c>), TOAST relations (<c>t</c>, with the owning table) and materialized views (<c>m</c>).
+/// <para>Temporary tables are flagged: the orphaned temp table of a crashed session is a classic cause, and autovacuum cannot
+/// vacuum another backend's temp table, so <c>is_temp</c> (<c>relpersistence = 't'</c>, covering a temp table's TOAST
+/// relation) tells the reader to drop it.</para>
+/// <para>Per-database, because the catalogs describe the connected database only. <c>mxid_age</c> exists from 9.5. A standby
+/// reports the primary's frozen ids aged against what it has replayed, so it applies there too.</para>
 /// </summary>
 public sealed class PgWraparoundTablesCollector : PostgresCollectorDefinitionBase<PgWraparoundTablesCollector.Row>
 {
@@ -36,10 +36,10 @@ public sealed class PgWraparoundTablesCollector : PostgresCollectorDefinitionBas
     {
     }
 
-    /// <param name="DatabaseName">The database the relation lives in. The collector runs once per database.</param>
+    /// <param name="DatabaseName">The database the relation lives in.</param>
     /// <param name="RelKind"><c>r</c> table, <c>t</c> TOAST relation or <c>m</c> materialized view.</param>
-    /// <param name="OwnerSchema">For a TOAST relation, the schema of the table it belongs to. NULL for the other kinds.</param>
-    /// <param name="OwnerTable">For a TOAST relation, the table it belongs to. NULL for the other kinds.</param>
+    /// <param name="OwnerSchema">For a TOAST relation, the schema of the table it belongs to. NULL otherwise.</param>
+    /// <param name="OwnerTable">For a TOAST relation, the table it belongs to. NULL otherwise.</param>
     /// <param name="XidAge"><c>age(relfrozenxid)</c>.</param>
     /// <param name="MultixidAge"><c>mxid_age(relminmxid)</c>.</param>
     /// <param name="IsTemp">Whether the relation is in a <c>pg_temp_N</c> or <c>pg_toast_temp_N</c> schema.</param>

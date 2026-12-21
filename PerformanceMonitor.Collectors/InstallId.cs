@@ -12,17 +12,12 @@ using System.Security.Cryptography;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// The install id (#4961): the eight characters that tell one install's Extended Events sessions from
-/// another's, in the name of every session an install makes on a server it monitors. Lite keeps its id in a file
-/// at its data root and Darling keeps its in the store; both make and check it here, so the format has one
-/// definition.
+/// The install id (#4961): the eight characters that tell one install's Extended Events sessions from another's, in
+/// the name of every session an install makes on a monitored server. Lite keeps its id in a file and Darling in the
+/// store, and both make and check it here.
 ///
-/// <para><b>Format.</b> Exactly eight lowercase hex digits, checked on every load, and a value that fails the
-/// check is replaced rather than repaired. Lowercase only, because on a case-sensitive server collation an id read
-/// back in another case would name a different session than the one it made.</para>
-///
-/// <para>Nothing here touches the operating system beyond the random number generator, so it runs the same on
-/// Linux, where Darling does.</para>
+/// <para>Exactly eight lowercase hex digits, checked on every load, and a failing value is replaced and not repaired.
+/// Lowercase only, because on a case-sensitive collation an id read back in another case names a different session.</para>
 /// </summary>
 public static class InstallId
 {
@@ -30,9 +25,9 @@ public static class InstallId
     public const int Length = 8;
 
     /// <summary>
-    /// True when <paramref name="id"/> is exactly <see cref="Length"/> lowercase hex digits and nothing else:
-    /// not null, no padding or line ending (a pattern anchored with <c>$</c> would let a trailing newline
-    /// through), and no digit or letter from another script (<c>char.IsDigit</c> would).
+    /// True when <paramref name="id"/> is exactly <see cref="Length"/> lowercase hex digits: not null, no padding or line
+    /// ending (a pattern anchored with <c>$</c> would let a trailing newline through), and no digit or letter from another
+    /// script (<c>char.IsDigit</c> would).
     /// </summary>
     public static bool IsValid(string? id)
     {

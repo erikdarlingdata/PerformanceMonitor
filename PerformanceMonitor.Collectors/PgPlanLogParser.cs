@@ -20,35 +20,21 @@ namespace PerformanceMonitor.Collectors;
 /// <summary>
 /// Turns <c>auto_explain</c>'s log output into stored plan rows: extract, redact, hash (#2538).
 ///
-/// <para><b>Why this is its own type rather than living in the collector.</b> There are two ways a plan
-/// reaches this product and there will not be a third: <c>pg_read_file</c> against a self-hosted server's
-/// log, and the RDS <c>DownloadDBLogFilePortion</c> API for managed PostgreSQL, which has no filesystem to
-/// read. Those are different transports for identical text.</para>
+/// <para>One type for both transports (<c>pg_read_file</c> against a self-hosted log, and the RDS
+/// <c>DownloadDBLogFilePortion</c> API), so the redaction is never duplicated.</para>
 ///
-/// <para><b>The redaction MUST NOT be duplicated across them.</b> Every other divergence in this codebase
-/// has cost a wrong number; this one would cost a customer's data. One implementation, two callers, and a
-/// test suite that does not care which transport is asking.</para>
+/// <para>Redaction. <c>Query Text</c> is removed outright, because <c>log_parameter_max_length = 0</c> covers bind
+/// parameters only. The root-level <c>Query Parameters</c> (PostgreSQL 16 and later) is removed before the hash is
+/// taken, so a value neither reaches the store nor splits one plan shape into one hash per value (#5103). Quoted
+/// literals are stripped from every remaining string, which is safe because relation and alias names are not quoted and
+/// a quoted name is read as one token. Bare numbers are stripped only inside condition fields: a blanket strip would
+/// rewrite a relation named <c>transactionitems1</c> into <c>transactionitems?</c>.</para>
 ///
-/// <para><b>What redaction does, and the asymmetry that matters.</b> <c>Query Text</c> is removed outright —
-/// <c>auto_explain</c> emits the statement verbatim and <c>log_parameter_max_length = 0</c> does not
-/// suppress it, because that setting covers bind parameters only. The root-level <c>Query Parameters</c>
-/// (PostgreSQL 16 and later write every bind value there unless that setting is 0) is removed the same way,
-/// before the hash is taken, so a value neither reaches the store nor splits one plan shape into one hash
-/// per parameter value (#5103). Quoted literals are then stripped from
-/// EVERY remaining string, which is safe because relation and alias names are not quoted, and a name
-/// PostgreSQL does quote is read as one token, so an apostrophe inside it opens no literal. Bare numbers are
-/// stripped only inside condition fields: a blanket numeric strip would rewrite a relation genuinely named
-/// <c>transactionitems1</c> into <c>transactionitems?</c>, destroying identity to hide a value that was
-/// never there.</para>
-///
-/// <para><b>The hash covers the plan's SHAPE, not its estimates (#5114).</b> The stored JSON keeps everything
-/// <c>auto_explain</c> wrote, but the hash is taken over a projection of it: costs, row and width estimates,
-/// every <c>log_analyze</c> counter (WAL, index searches), any <c>Estimated *</c> key, buffer and I/O figures, <c>Settings</c>, <c>JIT</c>, timings and the number of
-/// workers planned are dropped, because they drift between captures of one plan (statistics refresh, cache state,
-/// a setting) and would read as a plan change. What stays is the tree: node types, join order and method, relations,
-/// indexes, scan direction, parallel awareness and every condition and key field. The projection is a DENYLIST, so a
-/// key this parser has never seen stays in the hash and over-splits, which is the safe direction: an allowlist would
-/// silently merge a real difference it did not know about.</para>
+/// <para>The hash covers the plan's shape, not its estimates (#5114). The stored JSON keeps everything, but the hash is
+/// taken over a projection that drops costs, row and width estimates, <c>log_analyze</c> counters, <c>Estimated *</c>
+/// keys, buffer and I/O figures, <c>Settings</c>, <c>JIT</c>, timings and planned workers, because they drift between
+/// captures of one plan. The projection is a denylist, so an unseen key stays in the hash and over-splits, the safe
+/// direction. An allowlist would silently merge a real difference.</para>
 /// </summary>
 public static class PgPlanLogParser
 {
@@ -123,23 +109,17 @@ public static class PgPlanLogParser
     private static readonly Regex s_anyEscapeToken = new("%.", RegexOptions.Compiled, s_matchTimeout);
 
     /// <summary>
-    /// Whether the all-digit token <see cref="s_planBlock"/> captures right after the bracketed pid is a
-    /// real <c>%Q</c> query id, decided from the target's own <paramref name="logLinePrefix"/> (#4501).
+    /// Whether the all-digit token <see cref="s_planBlock"/> captures after the bracketed pid is a real <c>%Q</c> query
+    /// id, decided from the target's own <paramref name="logLinePrefix"/> (#4501).
     ///
-    /// <para><b>The bug this closes.</b> The captured digits are the text <c>log_line_prefix</c> renders in
-    /// that position, whatever escape put it there. Under the v17 managed default
-    /// <c>'%m [%p] %a '</c> that escape is <c>%a</c> — <c>application_name</c> — and an ALL-DIGIT
-    /// application name (a connection pooler that names sessions by worker number, for one) reads as a
-    /// plausible query id and joins the plan to whatever statement happens to own that id in
-    /// <c>pg_statement_stats</c>, which is wrong attribution rather than an obviously-bad one.</para>
+    /// <para>The digits are whatever escape <c>log_line_prefix</c> renders there. Under the v17 managed default
+    /// <c>'%m [%p] %a '</c> that is <c>application_name</c>, and an all-digit name (a pooler naming sessions by worker
+    /// number) would join the plan to an unrelated statement in <c>pg_statement_stats</c>.</para>
     ///
-    /// <para>True only when the escape immediately after <c>%p</c> — skipping any literal separator text,
-    /// the same way it renders on the wire — is <c>%Q</c> itself. False for every other escape in that
-    /// position, including the three client-controlled fields <see cref="PgLogEntryAssembler.ForgeryCheckFor"/>
-    /// already treats as forgeable (<c>%a</c>/<c>%u</c>/<c>%d</c>), and for a prefix with no <c>%p</c> at
-    /// all (nothing here can reason about a position that does not exist). A null prefix (not collected)
-    /// returns true, keeping this parser's pre-#4501 behaviour: read the token as the query id
-    /// unconditionally.</para>
+    /// <para>True only when the escape right after <c>%p</c>, skipping literal separator text, is <c>%Q</c>. False for any
+    /// other escape, including the client-controlled <c>%a</c>/<c>%u</c>/<c>%d</c> that
+    /// <see cref="PgLogEntryAssembler.ForgeryCheckFor"/> treats as forgeable, and for a prefix with no <c>%p</c>. A null
+    /// prefix (not collected) returns true.</para>
     /// </summary>
     internal static bool PrefixCarriesQueryIdAfterPid(string? logLinePrefix)
     {
@@ -195,30 +175,22 @@ public static class PgPlanLogParser
         @"(?<![A-Za-z0-9_])\d+(?:\.\d+)?(?![A-Za-z0-9_])", RegexOptions.Compiled, TimeSpan.FromSeconds(1));
 
     /// <summary>
-    /// Every plan in a raw slab of server log. Used by the transport that receives log TEXT — the RDS API —
-    /// where no SQL ran to pick the blocks out first.
+    /// Every plan in a raw slab of server log, for the transport that receives log text (the RDS API), where no SQL ran
+    /// to pick the blocks out first.
     ///
-    /// <para>Blocks that will not parse are skipped rather than reported. Both transports read a bounded
-    /// window, so a block cut in half at the edge is an ordinary consequence of not reading the whole file
-    /// and not a fault worth surfacing every cycle.</para>
+    /// <para>Blocks that will not parse are skipped, because both transports read a bounded window and a block cut at the
+    /// edge is ordinary.</para>
     ///
-    /// <para><b>Skipping it is only free where the next read overlaps, and on the self-hosted route at the
-    /// default cadence it often does not.</b> <see cref="PgPlanCaptureCollector"/> reads a fixed 4 MB tail
-    /// hourly, so the windows touch only while the log grows by under 4 MB an hour — roughly 1.2 KB/s.
-    /// Past that the gap between two reads is never read at all, and the plans in it are lost rather than
-    /// deferred. <see cref="PgDeadlockLogParser"/> carries the arithmetic and the transport split; the
-    /// short version is that the RDS log API keeps a resume marker and so never re-reads a window, which
-    /// means a block it cuts is lost unless the caller carries it: <see cref="UnfinishedTailStart"/> finds the block to
-    /// hold for the next portion (#7186). The <c>pg_read_file</c> tail has no marker and has the gap described
-    /// above.</para>
+    /// <para>Skipping is free only where the next read overlaps. <see cref="PgPlanCaptureCollector"/> reads a fixed 4 MB
+    /// tail hourly, so on the self-hosted route windows touch only while the log grows under about 1.2 KB/s, and past that
+    /// the plans in the gap are lost. <see cref="PgDeadlockLogParser"/> carries the arithmetic. The RDS log API keeps a
+    /// resume marker and never re-reads, so a cut block is lost unless the caller carries it:
+    /// <see cref="UnfinishedTailStart"/> finds the block to hold (#7186).</para>
     ///
-    /// <para><paramref name="logLinePrefix"/> (#4501) is the target's own collected <c>log_line_prefix</c>:
-    /// the all-digit token this parser's block regex captures right after the pid is trusted as the real
-    /// <c>%Q</c> query id only when <see cref="PrefixCarriesQueryIdAfterPid"/> says that escape is what
-    /// actually renders there. A prefix that puts a client-controlled field there instead (<c>%a</c> under
-    /// the v17 managed default, or <c>%u</c>/<c>%d</c>) attaches NO query id — an all-digit application
-    /// name is not this statement's identity — and a null prefix (not collected) keeps this parser's
-    /// pre-#4501 behaviour of reading the token unconditionally.</para>
+    /// <para><paramref name="logLinePrefix"/> (#4501) is the target's collected <c>log_line_prefix</c>. The all-digit token
+    /// the block regex captures after the pid is trusted as the <c>%Q</c> query id only when
+    /// <see cref="PrefixCarriesQueryIdAfterPid"/> says that escape renders there. A client-controlled field there
+    /// (<c>%a</c>, <c>%u</c>, <c>%d</c>) attaches no query id, and a null prefix reads the token unconditionally.</para>
     /// </summary>
     public static List<ParsedPlan> Extract(string? logBody, string? logLinePrefix = null)
     {
@@ -253,14 +225,13 @@ public static class PgPlanLogParser
         s_matchTimeout);
 
     /// <summary>
-    /// Where the plan that a slab of log text ends inside begins, or -1 when it does not end inside one (#7186). The
-    /// RDS log API is consume-once, so a plan the end of a portion cuts is never offered again: <c>RdsPlanIngestor</c>
-    /// holds the text from this index and prepends it to the next portion, so the plan is parsed once, whole.
+    /// Where the plan that a slab of log text ends inside begins, or -1 when it does not end inside one (#7186). The RDS
+    /// log API is consume-once, so <c>RdsPlanIngestor</c> holds the text from this index and prepends it to the next
+    /// portion, and the plan is parsed once, whole.
     ///
     /// <para>Unfinished is: the last plan header followed by tab-indented lines that run to the end of the text without
-    /// forming a JSON document yet (the last line cut short, or the closing brace not arrived), or a last line with no
-    /// newline, whatever it starts with, which may be a header cut anywhere, even inside its date. A plan that other lines follow, or one
-    /// whose JSON is complete, is not.</para>
+    /// forming a JSON document, or a last line with no newline, which may be a header cut anywhere, even inside its
+    /// date.</para>
     /// </summary>
     public static int UnfinishedTailStart(string? logBody)
     {
@@ -377,9 +348,8 @@ public static class PgPlanLogParser
     }
 
     /// <summary>
-    /// One already-isolated plan block. Used by the transport whose SQL already split the log — the
-    /// <c>pg_read_file</c> path, where <c>regexp_matches</c> did the extraction server-side so the whole log
-    /// never crosses the wire.
+    /// One already-isolated plan block, for the <c>pg_read_file</c> path where <c>regexp_matches</c> did the extraction
+    /// server-side.
     /// </summary>
     public static ParsedPlan? FromBlock(long queryId, double durationMs, string? planJson)
     {

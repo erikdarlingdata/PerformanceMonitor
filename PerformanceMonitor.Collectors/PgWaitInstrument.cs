@@ -11,33 +11,21 @@ using System;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// The three instruments a PostgreSQL target's wait history can come from, and the one token each read
-/// discloses so a caller knows what GRAIN they are looking at (#3604).
+/// The three instruments a PostgreSQL target's wait history can come from, and the one token each read discloses so a caller
+/// knows what GRAIN they are looking at (#3604). Three sources with different grains feed two tables, and a count of 300 is
+/// 3 seconds of waiting under the extension and 5 minutes under the sampler, so a number without its instrument is
+/// uninterpretable.
 ///
-/// <para><b>Why a vocabulary rather than a boolean.</b> Wait accumulation on PostgreSQL had two paths and a
-/// hole. Aurora targets get engine-cumulative wait TIME from <c>aurora_stat_system_waits()</c>
-/// (<see cref="PgWaitStatsCollector"/>); stock targets get a 10 ms sampled profile IF the
-/// <c>pg_wait_sampling</c> extension is loaded (<see cref="PgWaitSamplingCollector"/>'s extension arm); and a
-/// stock target WITHOUT the extension — most first installs, and every environment where adding a
-/// preload library needs a change ticket — got nothing at all. The same collector now has a third arm that
-/// samples <c>pg_stat_activity</c> from the service side, so the hole is a floor. But three sources with
-/// three different grains feeding two tables means a number without its instrument is uninterpretable: a
-/// count of 300 is 3 seconds of waiting under the extension and 5 minutes under the sampler. Every read
-/// that serves any of them names which one it is serving.</para>
+/// <para>One decision at target attach picks the source, in this order: Aurora native &gt; <c>pg_wait_sampling</c> present &gt;
+/// service sampler. <see cref="CollectorTargetInfo.IsAurora"/> routes the first
+/// (<c>aurora_stat_system_waits()</c>, see <see cref="PgWaitStatsCollector"/>). It does not switch the service sampler off.
+/// The sampler runs on every PostgreSQL shape beside Aurora's native <c>pg_wait_stats</c>, because the engine's counters carry
+/// no statement and the sampler is the only by-statement source there (#12055). The two Aurora series answer different
+/// questions and are never added together. <see cref="CollectorTargetInfo.HasPgWaitSamplingExtension"/> picks between the
+/// last two on a stock target. The by-statement table has one arm per target, and the collector records which in its
+/// per-server state so reads disclose it from the store.</para>
 ///
-/// <para><b>The selection is ONE decision, made at target attach, in this order:</b> Aurora native &gt;
-/// <c>pg_wait_sampling</c> present &gt; service sampler. <see cref="CollectorTargetInfo.IsAurora"/> routes the
-/// first, which serves an Aurora target's server-level wait history. It does not switch the sampler off:
-/// the service sampler runs on every PostgreSQL shape, Aurora included, beside Aurora's native
-/// <c>pg_wait_stats</c>, because the engine's counters carry no statement and the sampler is the only
-/// by-statement wait source there (#12055). Aurora cannot preload the module, so on Aurora the sampler arm
-/// is the one that runs, and the two Aurora series answer different questions and are never added together.
-/// <see cref="CollectorTargetInfo.HasPgWaitSamplingExtension"/> picks between the last two on a stock target.
-/// The by-statement table has one arm per target at any time, and the collector records which one it took in
-/// its own per-server state so the reads disclose it from the store rather than re-deriving it.</para>
-///
-/// <para>Tokens are lower-snake because they travel on the MCP wire as JSON values beside <c>status</c>
-/// words of the same shape.</para>
+/// <para>Tokens are lower-snake because they travel on the MCP wire as JSON values beside <c>status</c> words.</para>
 /// </summary>
 public static class PgWaitInstrument
 {
@@ -57,9 +45,9 @@ public static class PgWaitInstrument
     public const string ServiceSampled = "service_sampled";
 
     /// <summary>
-    /// The honest limit of the service tier, in the words every read that serves it appends. One copy, so
-    /// the MCP read, the empty-state message and the Viewer cannot drift on what the caveat IS — the same
-    /// reason <c>CollectorEngineCapability</c> keeps its epilogue in one place.
+    /// The limit of the service tier, in the words every read that serves it appends. One copy, so the MCP read, the
+    /// empty-state message and the Viewer cannot drift on the caveat, as <c>CollectorEngineCapability</c> does with its
+    /// epilogue.
     /// </summary>
     public const string ServiceSampledCaveat =
         "service_sampled is a FLOOR, not parity with the pg_wait_sampling extension: this service polls "
@@ -75,9 +63,9 @@ public static class PgWaitInstrument
         + "extension_sampled tier with no other change.";
 
     /// <summary>
-    /// What the backends figure means on the extension tier (#7428), in the words every read that serves it uses. The
-    /// collector stores <c>count(DISTINCT pid)</c> over pg_wait_sampling's cumulative profile, which keeps a row for every
-    /// pid until a reset, so the figure can only rise between resets. One copy for the MCP read and the Viewer.
+    /// What the backends figure means on the extension tier (#7428), in the words every read that serves it uses. The collector
+    /// stores <c>count(DISTINCT pid)</c> over pg_wait_sampling's cumulative profile, which keeps a row per pid until a reset,
+    /// so the figure only rises between resets. One copy for the MCP read and the Viewer.
     /// </summary>
     public const string ExtensionBackendsMeaning =
         "On the pg_wait_sampling extension the backends figure is the number of distinct backends the profile has recorded "
