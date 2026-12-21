@@ -379,25 +379,9 @@ public partial class SettingsWindow : Window
     }
 
     /// <summary>
-    /// #2433: one read of settings.json, ten writers mutating the SAME document, one write, and therefore
-    /// one truthful answer about whether anything reached disk.
-    ///
-    /// <para>Each of the ten used to open, parse and rewrite the whole document itself — ten read/parse/write
-    /// cycles for one click of Save — and each swallowed its own write failure into the log. Seven of them
-    /// returned <c>void</c> and so could not report anything by construction; the three that returned
-    /// something returned whether the BOXES validated, which is a different question from whether the save
-    /// happened. So "Settings saved." was shown whether or not a byte was written, and a partial save —
-    /// SMTP written, alerts not — was a reachable state that no single sentence could describe.</para>
-    ///
-    /// <para>Folding them into one write removes that state rather than describing it, which is why this
-    /// shape was chosen over giving each writer a bool. The writers no longer read or write anything: they
-    /// mutate the document they are handed, and the question "did this Save work?" now has exactly one
-    /// answer for the button to report.</para>
-    ///
-    /// <para>The read is <see cref="App.SettingsRootForWrite"/>, which throws only when settings.json could
-    /// not be parsed AND could not be copied aside (#2425). That throw used to land in ten separate catches
-    /// that each logged and let the toast claim success; it is the narrow residue #2433 was filed for, and
-    /// it now stops the save and says so.</para>
+    /// One read of settings.json, ten writers mutating the same document, one write (#2433), so "did this Save work?" has one
+    /// answer. The read is <see cref="App.SettingsRootForWrite"/>, which throws only when settings.json could not be parsed and
+    /// could not be copied aside (#2425): that stops the save and says so.
     /// </summary>
     private async void SaveButton_Click(object sender, RoutedEventArgs e)
     {
@@ -564,9 +548,8 @@ public partial class SettingsWindow : Window
     }
 
     /// <summary>
-    /// Validates the DuckDB memory limit box and writes it to the shared document. An entry outside the range is
-    /// rejected with a message that states the range and the stored value is left as it was; returns false for
-    /// that so the save report says the page was written with an objection.
+    /// Validates the DuckDB memory limit box and writes it to the shared document. An entry outside the range is rejected with
+    /// a message that states the range and leaves the stored value; returns false so the save report notes the objection.
     /// </summary>
     private bool SaveDuckDbMemoryLimit(JsonNode root)
     {
@@ -590,9 +573,8 @@ public partial class SettingsWindow : Window
     }
 
     /// <summary>
-    /// Mutates the MCP keys on the shared document (#2433). <c>Valid</c> means the port survived
-    /// validation and the bind probe — NOT that a write happened, which is
-    /// <see cref="SaveButton_Click"/>'s single question now and no longer this method's to guess at.
+    /// Mutates the MCP keys on the shared document (#2433). <c>Valid</c> means the port survived validation and the bind
+    /// probe, not that a write happened (<see cref="SaveButton_Click"/> reports that).
     /// </summary>
     private async Task<(bool Changed, bool Valid)> SaveMcpSettingsAsync(JsonNode root)
     {
@@ -813,10 +795,8 @@ public partial class SettingsWindow : Window
     private bool _isLoadingTheme;
     private readonly string _originalTheme = ThemeManager.CurrentTheme;
     /// <summary>
-    /// Whether this window's Save actually reached settings.json. Read by
-    /// <c>OnClosing</c> to decide whether to revert the live theme preview, so it tracks the write rather
-    /// than the click (#2433) — a theme that was previewed but never persisted must not survive the window
-    /// that failed to save it.
+    /// Whether Save reached settings.json. <c>OnClosing</c> reads it to revert the live theme preview (#2433), so a theme
+    /// previewed but never persisted does not survive.
     /// </summary>
     private bool _saved;
     public bool McpSettingsChanged { get; private set; }
@@ -882,25 +862,11 @@ public partial class SettingsWindow : Window
     }
 
     /// <summary>
-    /// #2413: <c>check_for_updates_on_startup</c> has gated
-    /// <c>MainWindow.CheckForUpdatesOnStartupAsync</c> for as long as the key has existed and defaults
-    /// to on, so out of the box Lite calls github.com five seconds after every launch. The key was
-    /// drawn in no window and shipped in no sample file, which left refusing it to a hand edit nobody
-    /// could discover -- and left a user who WANTS update notifications no way to confirm they are on.
-    /// The switch is the whole change; the default is deliberately untouched.
-    ///
-    /// <para>Wired through its own <see cref="App.WriteSetting"/> call rather than through
-    /// <c>SaveAlertSettings</c>, even though the checkbox sits beside Minimize to tray, which is. This
-    /// is application behavior, not alerting: it must not gray out with the "Enable notifications"
-    /// master switch in <c>UpdateAlertControlStates</c>, and Restore Defaults has no business stomping
-    /// it. The single-value pattern the Dashboard Defaults knobs use is the one that fits, and it
-    /// keeps this out of the scope of the <c>LiteSaveAlertSettings_PersistsEveryStaticItAssigns</c>
-    /// drift guard, which is correct -- that guard's subject is the alert block.</para>
-    ///
-    /// <para>AboutWindow's check stays unconditional on purpose. Opening About IS asking, so the setting
-    /// that governs the unsolicited call has no claim on the one the user requested. The tooltip says so,
-    /// and says it as "the sidebar's About button" rather than the "Help &gt; About" the title-bar and tray
-    /// strings claim, because Lite has no Help menu -- About is a sidebar button beside Settings.</para>
+    /// #2413: gates <c>MainWindow.CheckForUpdatesOnStartupAsync</c> and defaults to on. Written through its own
+    /// <see cref="App.WriteSetting"/> call, not <c>SaveAlertSettings</c>: it is application behavior, so it must not gray out
+    /// with the "Enable notifications" switch, Restore Defaults must not reset it, and it stays out of the
+    /// <c>LiteSaveAlertSettings_PersistsEveryStaticItAssigns</c> drift guard. AboutWindow's check stays unconditional because
+    /// opening About is asking. Lite has no Help menu, so the tooltip says "the sidebar's About button".
     /// </summary>
     private void LoadCheckForUpdates()
     {
@@ -1006,9 +972,8 @@ public partial class SettingsWindow : Window
     }
 
     /// <summary>
-    /// Mutates the alert keys on the shared document (#2433). The bool still means what it always meant —
-    /// whether every box validated — but it is no longer the only thing the caller has to go on: the write
-    /// itself now reports separately, so a save that threw can no longer come back as <c>true</c>.
+    /// Mutates the alert keys on the shared document (#2433). The bool means whether every box validated. The write reports
+    /// separately.
     /// </summary>
     private bool SaveAlertSettings(JsonNode root)
     {
@@ -1561,9 +1526,7 @@ public partial class SettingsWindow : Window
     }
 
     /// <summary>
-    /// Mutates the SMTP keys on the shared document (#2433). Still <c>void</c>, and now honestly so: it
-    /// no longer performs a write, so there is no longer a failure for it to be unable to report. That is
-    /// the difference between removing the partial-save state and describing it.
+    /// Mutates the SMTP keys on the shared document (#2433). It performs no write itself.
     /// </summary>
     private bool SaveSmtpSettings(JsonNode root)
     {
@@ -1674,10 +1637,9 @@ public partial class SettingsWindow : Window
             SmtpSslCheckBox.IsChecked == true, SmtpUsernameBox.Text?.Trim(), SmtpPasswordIsSet());
 
     /// <summary>
-    /// Non-blocking confirm shown at Save and Send Test when SSL is off and a login is set, so the username
-    /// and password would go to the mail server unencrypted. Yes proceeds; No cancels the action.
-    /// <paramref name="action"/> is the verb ("Save" / "Send"). Not blocked outright: an internal relay on
-    /// port 25 is a real setup.
+    /// Confirm shown at Save and Send Test when SSL is off and a login is set, so the credentials would go to the mail server
+    /// unencrypted. Yes proceeds, No cancels. <paramref name="action"/> is the verb ("Save" / "Send"). Not blocked outright:
+    /// an internal relay on port 25 is a real setup.
     /// </summary>
     private bool ConfirmCleartextSmtp(string action)
     {
@@ -1878,12 +1840,9 @@ public partial class SettingsWindow : Window
     }
 
     /// <summary>
-    /// Persists the webhook settings. Returns false when the generic channel is enabled with a headers JSON
-    /// or body template that cannot produce a valid request — the values are still saved (so the operator
-    /// doesn't lose their typing), but they're told, because a broken template silently drops every alert.
-    /// Follows <see cref="SaveAlertSettings"/>'s bool contract: the caller suppresses the "Settings saved" toast.
-    /// Mutates the shared document rather than rewriting settings.json itself (#2433), so the bool is about
-    /// the configuration and nothing else.
+    /// Persists the webhook settings. Returns false when the generic channel is enabled with a headers JSON or body template
+    /// that cannot produce a valid request. The values are still saved so the operator keeps their typing. The caller suppresses
+    /// the "Settings saved" toast on false, as for <see cref="SaveAlertSettings"/>. Mutates the shared document (#2433).
     /// </summary>
     private bool SaveWebhookSettings(JsonNode root)
     {
@@ -2137,10 +2096,9 @@ public partial class SettingsWindow : Window
     }
 
     /// <summary>
-    /// Non-blocking confirm shown when an http:// generic-webhook URL carries headers — the Authorization
-    /// token would go on the wire in cleartext (#1506). Yes proceeds; No cancels the action. <paramref
-    /// name="action"/> is the verb ("Save" / "Send"). Not blocked outright: a plaintext POST to a trusted LAN
-    /// listener is a legitimate setup.
+    /// Confirm shown when an http:// generic-webhook URL carries headers, so the Authorization token would go out in cleartext
+    /// (#1506). Yes proceeds, No cancels. <paramref name="action"/> is the verb ("Save" / "Send"). Not blocked outright:
+    /// a plaintext POST to a trusted LAN listener is legitimate.
     /// </summary>
     private bool ConfirmCleartextWebhook(string action)
     {
@@ -2152,10 +2110,8 @@ public partial class SettingsWindow : Window
     }
 
     /// <summary>
-    /// Tests the generic webhook with the values currently in the boxes (not the saved ones), like the
-    /// Teams/Slack test buttons. A malformed headers JSON or body template comes back as the error message
-    /// rather than an exception, so the operator fixes it here instead of discovering it when a real alert
-    /// silently fails to deliver.
+    /// Tests the generic webhook with the values in the boxes, not the saved ones. A malformed headers JSON or body template
+    /// comes back as the error message rather than an exception.
     /// </summary>
     private async void TestGenericButton_Click(object sender, RoutedEventArgs e)
     {

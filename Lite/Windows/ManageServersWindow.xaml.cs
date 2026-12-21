@@ -26,12 +26,9 @@ public partial class ManageServersWindow : Window
     public bool ServersChanged { get; private set; }
 
     /// <summary>
-    /// The caller's removal of a server, invoked by a Delete (#2033, #4795): MainWindow passes its
-    /// <c>RemoveServerAsync</c>, which clears the same hash-keyed state (collection health, AG edge state, tag
-    /// assignments) the sidebar Remove does AND deletes the registry entry, with nothing awaited between the
-    /// first drop and the delete — this window can't reach those services itself, and before this it silently
-    /// left all three behind for a re-added server to resurrect. Required: the window never deletes a registry
-    /// entry on its own.
+    /// The caller's server removal (#2033, #4795): MainWindow passes its <c>RemoveServerAsync</c>, which clears the hash-keyed
+    /// state (collection health, AG edge state, tag assignments) and deletes the registry entry with nothing awaited between.
+    /// This window can't reach those services itself, so it never deletes a registry entry on its own.
     /// </summary>
     private readonly Func<ServerConnection, Task> _removeServer;
 
