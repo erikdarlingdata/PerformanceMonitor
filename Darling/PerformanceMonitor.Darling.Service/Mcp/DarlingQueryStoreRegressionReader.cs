@@ -17,54 +17,34 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// The service-side read behind get_query_store_regressions (#2484) - the viewer's
-/// <c>ViewerDataService.QueryStoreRegressionsSql</c>, which is itself the Postgres port of the Dashboard's
-/// <c>report.query_store_regressions</c> inline TVF. Copied VERBATIM apart from the row cap, which the
-/// viewer hardcodes at the TVF's TOP (50) and this binds as a parameter so a caller can ask for fewer or
-/// more; the gate and the ranking are untouched, so the first 50 rows of any call are the viewer's 50.
-///
-/// <para>A STORED read - no live monitored-server hit. Two windowed passes over the SAME
-/// <c>query_store_stats</c> table: BASELINE is every capture BEFORE the window start, RECENT is the window
-/// itself. Both are DEDUPED first, and that is correctness rather than performance: Query Store rows are
-/// CUMULATIVE per-interval snapshots and the collector re-fetches an open interval every cycle, so the same
-/// interval is stored repeatedly with a growing execution_count. This read is the most exposed of any to
-/// that, because the baseline arm is UNBOUNDED (potentially months) while the recent arm is a short window:
-/// the two arms have systematically different re-collection density per interval, which alone moves the
-/// averages the regression percent is computed from and the 25% CPU gate - manufacturing and hiding
-/// regressions for reasons that have nothing to do with the query.</para>
-///
-/// <para>The SQL is a public const so the tests can pin the dialect and the shape without a live Postgres.</para>
+/// The service-side read behind get_query_store_regressions (#2484): the viewer's <c>ViewerDataService.QueryStoreRegressionsSql</c>, the Postgres port of the
+/// Dashboard's <c>report.query_store_regressions</c> TVF. The row cap is a bound parameter where the TVF hardcodes TOP (50), so the first 50 rows of
+/// any call are the viewer's 50.
+/// <para>A stored read over <c>query_store_stats</c> in two windowed passes: BASELINE is every capture before the window start, RECENT is the window.
+/// Both are deduped first, for correctness: Query Store rows are cumulative per-interval snapshots and the collector re-fetches an open interval every cycle,
+/// so one interval is stored repeatedly with a growing execution_count. The baseline arm is long and the recent arm short, so their re-collection density differs,
+/// which alone would move the averages and the 25% CPU gate and manufacture or hide regressions.</para>
+/// <para>The SQL is a public const so tests can pin the dialect without a live Postgres.</para>
 /// </summary>
 internal static class DarlingQueryStoreRegressionReader
 {
     /// <summary>
-    /// The baseline's own lookback (#4195): a fixed 7 days ending at the recent window's start, so the
-    /// comparison period stops moving with retention. Before this the baseline was every retained row before
-    /// the window with NO lower bound, so its cost tracked how much history the store still held rather than
-    /// the window asked for — on a store with weeks of retained Query Store snapshots this read the whole
-    /// retained history on every call. A regression against a baseline OLDER than 7 days is no longer caught
-    /// (the difference this bound makes): a query that was slow 3 weeks ago, got fast, then regressed back to
-    /// that same speed 2 days ago no longer flags, because its baseline window no longer reaches 3 weeks back.
-    /// A store retaining less than 7 days of Query Store history is unaffected — the bound never reaches
-    /// further back than the unbounded read already stopped.
-    ///
-    /// <para>Spelled out as "7 days" in <c>DarlingMcpQueryStoreRegressionTools</c>'s <c>Description</c> text
-    /// too, rather than interpolated: an attribute argument must be a compile-time constant, and C# does not
-    /// treat an interpolated string as one even when every placeholder is. Keep the two in sync by hand.</para>
+    /// The baseline's lookback (#4195): a fixed 7 days ending at the recent window's start, so the comparison period does not
+    /// track how much history the store retains. A baseline older than 7 days is not caught: a query slow 3 weeks ago, fast since, and
+    /// regressed back 2 days ago does not flag. A store retaining under 7 days is unaffected.
+    /// <para>The 7 is spelled out in <c>DarlingMcpQueryStoreRegressionTools</c>'s <c>Description</c> text, since an attribute argument must be
+    /// a compile-time constant and an interpolated string is not one. Keep the two in sync by hand.</para>
     /// </summary>
     public const int BaselineLookbackDays = 7;
 
 
-    /// <summary>One regression row - the viewer's <c>ViewerQueryStoreRegressionRow</c>, without the
-    /// display-formatting members. Durations and CPU are ms (converted from the stored microseconds); the percents are
-    /// plain deltas. Logical reads are not reported (#5506): they are not a useful metric.
-    /// <para>Both percents are NULLABLE (#3541 A12, contract rule 5). Each divides through
-    /// <c>NULLIF(baseline, 0)</c>, so a query whose baseline side is 0 has no ratio: the SQL returns NULL, and the
-    /// reader used to coerce it to 0, which published the most dramatic possible regression as "no change". NULL stays
-    /// NULL here and the tool says why. The CPU percent is NULL on a row flagged only for timeouts or errors, which has no
-    /// cost comparison.</para>
-    /// <para>#5506: <see cref="Aborted"/> and <see cref="Exception"/> are the other two groups of runs, beside the Regular
-    /// figures above; <see cref="RegressionReason"/> says which of cost, timeouts and errors flagged the row.</para></summary>
+    /// <summary>One regression row: the viewer's <c>ViewerQueryStoreRegressionRow</c> without the display-formatting members.
+    /// Durations and CPU are ms (stored microseconds converted), percents are plain deltas. Logical reads are not reported (#5506).
+    /// <para>Both percents are nullable (#3541 A12, contract rule 5). Each divides through <c>NULLIF(baseline, 0)</c>, so a query with a 0 baseline
+    /// has no ratio and the SQL returns NULL. Coercing that to 0 would publish the most dramatic regression as "no change", so NULL stays NULL
+    /// and the tool says why. The CPU percent is NULL on a row flagged only for timeouts or errors, which has no cost comparison.</para>
+    /// <para>#5506: <see cref="Aborted"/> and <see cref="Exception"/> are the other two groups of runs, and
+    /// <see cref="RegressionReason"/> says which of cost, timeouts and errors flagged the row.</para></summary>
     public sealed record RegressionRow(
         string DatabaseName,
         long QueryId,
@@ -103,18 +83,17 @@ internal static class DarlingQueryStoreRegressionReader
         double? RecentPerHour);
 
     /// <summary>
-    /// The shared statement text of both reads (#5506). The arms (<see cref="QueryStoreRegressionBaseline.RawArmsSql"/> or
+    /// The shared statement text of both reads (#5506): the arms (<see cref="QueryStoreRegressionBaseline.RawArmsSql"/> or
     /// <see cref="QueryStoreRegressionBaseline.WideArmsSql"/>), the aggregates (<see cref="QueryStoreRegressionBaseline.AggregatesSql"/>)
-    /// and <see cref="QueryStoreRegressionBaseline.SuffixSql"/>, bound to this read's parameters: $1 server_id, $2 window start, $3 window
-    /// end, $4 database filter (text[] or NULL), $5 row cap, $6 baseline start, $7 the baseline's days read from the daily
-    /// totals (date[]), $8 and $9 the live half's <c>first_execution_time</c> bounds, $10 the databases left out (#6654, text[] or NULL), $11 the start of the hours held (#6750, <see cref="QueryStoreRegressionBaseline.Plan.HoursHeldStart"/>, used only by the <c>windows</c> CTE). <paramref name="useDailyTotals"/> false
-    /// names no daily table (no run day was found, or the store has none). <paramref name="regularFromLatest"/> (table arms only)
-    /// reads the three Regular arms from <c>query_store_interval_latest</c> (<see cref="QueryStoreRegressionBaseline.Plan.RegularFromLatest"/>).
-    /// <paramref name="recentFromDaily"/> (latest only) reads the recent window's whole days from the daily totals
-    /// (<see cref="QueryStoreRegressionBaseline.Plan.RecentDays"/>, #5506): $12 the days (date[]), $13 and $14 the recent arm's
-    /// live <c>first_execution_time</c> bounds. #6750 put the failure arm's two starts at $12 (its row filters) and $13 (its hours
-    /// held), so the recent days' three parameters are $14 to $16. #9606: $17 is the watermark of their partial last day
-    /// (<see cref="QueryStoreRegressionBaseline.Plan.RecentPartialThrough"/>, timestamp or NULL).
+    /// and <see cref="QueryStoreRegressionBaseline.SuffixSql"/>. $1 server_id, $2 window start, $3 window end, $4 database filter (text[] or NULL),
+    /// $5 row cap, $6 baseline start, $7 the baseline's days read from the daily totals (date[]), $8 and $9 the live half's <c>first_execution_time</c> bounds,
+    /// $10 the databases left out (#6654, text[] or NULL), $11 the start of the hours held (#6750, <see cref="QueryStoreRegressionBaseline.Plan.HoursHeldStart"/>,
+    /// used only by the <c>windows</c> CTE). <paramref name="useDailyTotals"/> false names no daily table (no run day found, or the store has none).
+    /// <paramref name="regularFromLatest"/> (table arms only) reads the three Regular arms from <c>query_store_interval_latest</c>
+    /// (<see cref="QueryStoreRegressionBaseline.Plan.RegularFromLatest"/>). <paramref name="recentFromDaily"/> (latest only) reads the recent window's whole days
+    /// from the daily totals (<see cref="QueryStoreRegressionBaseline.Plan.RecentDays"/>, #5506): $12 the days (date[]), $13 and $14 the recent arm's live
+    /// <c>first_execution_time</c> bounds. The failure arm's two starts sit at $12 and $13 (#6750), so the recent days' parameters are $14 to $16.
+    /// #9606: $17 is the watermark of the partial last day (<see cref="QueryStoreRegressionBaseline.Plan.RecentPartialThrough"/>, timestamp or NULL).
     /// <para>#11220: <paramref name="runBlocks"/> and <paramref name="recentBlocks"/> (an arm that takes whole blocks,
     /// <see cref="QueryStoreRegressionBaseline.TakesRunBlocks"/> and <see cref="QueryStoreRegressionBaseline.TakesRecentBlocks"/>) name the block parameters after the
     /// fixed ones: from $14, or from $18 on the recent-days form. The baseline arm's loose days and blocks come first, then the recent arm's
@@ -140,15 +119,13 @@ internal static class DarlingQueryStoreRegressionReader
 
     /// <summary>
     /// Where each arm of a regressions read started (#6750), for the answer's notice. <see cref="CostStart"/> is the start of the
-    /// Regular (cost) baseline and <see cref="FailureStart"/> the start of the timeouts and errors baseline, each the start of the hours
-    /// its own per-hour rates divide by. <see cref="BelowRawFloor"/> is true only when the table read reached below raw's floor (raw's
+    /// Regular (cost) baseline and <see cref="FailureStart"/> of the timeouts and errors baseline, each the start of the hours
+    /// its per-hour rates divide by. <see cref="BelowRawFloor"/> is true only when the table read reached below raw's floor (raw's
     /// floor is after the requested baseline start): the answer then names these starts and the tables that served them. Otherwise
-    /// (raw served, or raw holds the whole baseline) the answer keeps raw's notice, and both starts are raw's effective start.
-    /// <see cref="EdgeMargin"/> is the edge margin the read resolved (the measured one when the read resolved it,
-    /// <see cref="QueryStoreIntervalWide.PurgeEdgeMargin"/> otherwise), which is now wider than the floor the live arms use
-    /// (<c>QueryStoreRegressionBaseline.LiveFloorFor</c>, #11220). The coverage probe still reads on it, so it
-    /// can scan wider than the live arms do. That is fine: the probe asks about the table's cost arms, which place their ranges
-    /// by the edge margin, and the live arms' narrower floor does not apply to it.
+    /// the answer keeps raw's notice and both starts are raw's effective start.
+    /// <see cref="EdgeMargin"/> is the edge margin the read resolved (the measured one, else <see cref="QueryStoreIntervalWide.PurgeEdgeMargin"/>).
+    /// It is wider than the live arms' floor (<c>QueryStoreRegressionBaseline.LiveFloorFor</c>, #11220), so the coverage probe can scan wider than they do.
+    /// That is correct: the probe asks about the table's cost arms, which place their ranges by the edge margin.
     /// </summary>
     public sealed record RegressionSpans(DateTime CostStart, DateTime FailureStart, bool BelowRawFloor, bool CostFromLatest, TimeSpan EdgeMargin);
 
@@ -162,46 +139,34 @@ internal static class DarlingQueryStoreRegressionReader
 
     /// <summary>
     /// The viewer's regression read over raw <c>query_store_stats</c>, with the baseline's closed days from the daily totals
-    /// (#5506, #5448; see <see cref="QueryStoreRegressionBaseline"/>). Since #5809 it is the fallback:
-    /// <see cref="QueryStoreRegressionsTableSql"/> serves wherever the interval table's gate allows.
+    /// (#5506, #5448; see <see cref="QueryStoreRegressionBaseline"/>). It is the fallback when the interval table's gate says no (#5809, <see cref="QueryStoreRegressionsTableSql"/>).
     /// </summary>
     public static readonly string QueryStoreRegressionsSql = BuildSql(wide: false, useDailyTotals: true);
 
     /// <summary>
     /// The regression read over <c>query_store_interval_wide</c> (#5809), with the baseline's closed days from the daily
-    /// totals (#5506). That table holds ONE row per interval (its latest snapshot, every outcome; this read keeps Regular, as
-    /// the daily totals do), so no dedupe runs. $6 is the gate's clamp (<see cref="QueryStoreIntervalWide.ClampedStart"/>).
-    /// An interval belongs to the baseline or to the recent window by its <c>last_execution_time</c> against the window start
-    /// (<see cref="QueryStoreRegressionBaseline"/>), so none is on both sides.
+    /// totals (#5506). That table holds one row per interval (its latest snapshot, every outcome, of which this read keeps Regular), so no dedupe runs.
+    /// $6 is the gate's clamp (<see cref="QueryStoreIntervalWide.ClampedStart"/>). An interval belongs to the baseline or the recent window by its
+    /// <c>last_execution_time</c> against the window start (<see cref="QueryStoreRegressionBaseline"/>), so none is on both sides.
     /// </summary>
     public static readonly string QueryStoreRegressionsTableSql = BuildSql(wide: true, useDailyTotals: true);
 
     /// <summary>
-    /// Whether this server has Query Store rows BEFORE the window, and whether it has any INSIDE it.
-    /// <para>One round trip for the two facts that decide what an empty result means, and it is run only
-    /// on the empty path. Zero regressions is four different states here, not two. No baseline and no
-    /// recent rows means nothing was ever collected. A baseline with an empty window means collection may
-    /// have stopped. And - the one this read has that its siblings do not - RECENT rows with no baseline
-    /// means there is no BEFORE to compare against: a regression needs one, and a server whose entire
-    /// collected history sits inside the requested window can never show a regression however bad it got.
-    /// Reporting that as "no regressions" is the failure this exists to prevent.</para>
-    /// <para>Probes the base <c>query_store_stats</c> table, the same source the read itself uses, and splits it the way the read does
-    /// (#7962, <see cref="QueryStoreRegressionBaseline.RawArmsSql"/>): an interval is on the baseline side when the <c>last_execution_time</c>
-    /// of its latest snapshot is in [baseline start, window start) and on the recent side when it is at or after the window start. Splitting on
-    /// <c>collection_time</c> instead put an interval that last ran before the window start but was snapshotted after it on the recent side,
-    /// so a short window on a quiet server read as "recent activity was checked and nothing regressed".</para>
-    /// <para>No ranking: within one interval (database, query, plan, runtime-stats interval, first execution, execution type, replica role)
-    /// the snapshots are cumulative, so <c>last_execution_time</c> only grows and the latest snapshot has the largest one. So an interval is
-    /// recent exactly when ANY of its snapshots ran at or after the window start (<c>has_recent</c> is one EXISTS; that snapshot was collected
-    /// at or after it ran, so the <c>collection_time &gt;= $2</c> bound loses none, and it reads the <c>(server_id, collection_time DESC)</c>
-    /// index). It is on the baseline side exactly when a snapshot ran in [baseline start, window start) and NO snapshot of the same interval ran at or
-    /// after the window start (<c>has_baseline</c>, an EXISTS with a NOT EXISTS that is a key lookup on
-    /// <c>idx_query_store_stats_server_db_query_plan_time</c>, <c>(server_id, database_name, query_id, plan_id, collection_time DESC)</c>;
-    /// the first candidate usually answers it). Both sides keep the <c>collection_time</c> bounds the read has. The NULLable key columns
-    /// compare with IS NOT DISTINCT FROM, the way the read's PARTITION BY groups NULLs together.
-    /// $1 server_id, $2 window start, $3 window end, $4 baseline start (#4195), $5 database filter (text[] or
-    /// NULL, #5015: the same match the read makes, so a caller that filtered can tell a filter that matched nothing
-    /// from one that matched and found nothing wrong).</para>
+    /// Whether this server has Query Store rows before the window, and whether it has any inside it. One round trip, run only on the empty path.
+    /// <para>Zero regressions means four different things. No baseline and no recent rows: nothing was collected. A baseline with an empty window:
+    /// collection may have stopped. Recent rows with no baseline: there is nothing to compare against, so a server whose whole history sits inside the window
+    /// can never show a regression. Reporting that as "no regressions" is the failure this prevents.</para>
+    /// <para>Probes <c>query_store_stats</c>, the read's own source, and splits it as the read does (#7962, <see cref="QueryStoreRegressionBaseline.RawArmsSql"/>):
+    /// an interval is on the baseline side when the <c>last_execution_time</c> of its latest snapshot is in [baseline start, window start) and on the recent
+    /// side when it is at or after the window start. Splitting on <c>collection_time</c> would put an interval that last ran before the window but was
+    /// snapshotted after it on the recent side, so a short window on a quiet server would read as "checked and nothing regressed".</para>
+    /// <para>No ranking: within one interval the snapshots are cumulative, so <c>last_execution_time</c> only grows. An interval is recent exactly when any
+    /// snapshot ran at or after the window start (<c>has_recent</c>, one EXISTS, and the <c>collection_time &gt;= $2</c> bound loses none because a snapshot is
+    /// collected after it ran). It is baseline exactly when a snapshot ran in [baseline start, window start) and none ran at or after the window start
+    /// (<c>has_baseline</c>, an EXISTS with a NOT EXISTS that is a key lookup on <c>idx_query_store_stats_server_db_query_plan_time</c>). Both sides keep the read's
+    /// <c>collection_time</c> bounds. NULLable key columns compare with IS NOT DISTINCT FROM, as the read's PARTITION BY groups NULLs together.
+    /// $1 server_id, $2 window start, $3 window end, $4 baseline start (#4195), $5 database filter (text[] or NULL, #5015), so a caller can tell a filter that
+    /// matched nothing from one that matched and found nothing wrong.</para>
     /// </summary>
     public const string RegressionCoverageSql = """
         SELECT
@@ -243,10 +208,9 @@ internal static class DarlingQueryStoreRegressionReader
 
     /// <summary>Runs <see cref="QueryStoreRegressionsTableSql"/> where the interval table's gate allows
     /// (<see cref="TryGetQueryStoreRegressionsFromTableAsync"/>, #5809), and <see cref="QueryStoreRegressionsSql"/> over raw
-    /// otherwise. <paramref name="baselineStartUtc"/> is the baseline's lower bound (#4195) - <paramref name="startUtc"/>
-    /// minus <see cref="BaselineLookbackDays"/> for every caller today, but taken as a parameter rather than computed in
-    /// the SQL so the bound stays a plain timestamp (an interval computed inside the statement would cost TimescaleDB its
-    /// plan-time chunk exclusion).</summary>
+    /// otherwise. <paramref name="baselineStartUtc"/> is the baseline's lower bound (#4195), <paramref name="startUtc"/>
+    /// minus <see cref="BaselineLookbackDays"/>. It is a parameter so the bound stays a plain timestamp: an interval computed inside the
+    /// statement would cost TimescaleDB its plan-time chunk exclusion.</summary>
     public static async Task<List<RegressionRow>> GetQueryStoreRegressionsAsync(
         NpgsqlDataSource postgres, int serverId, DateTime startUtc, DateTime endUtc,
         DatabaseFilter databases, int limit, DateTime baselineStartUtc, CancellationToken cancellationToken = default)
@@ -256,7 +220,7 @@ internal static class DarlingQueryStoreRegressionReader
     /// <summary>
     /// <see cref="GetQueryStoreRegressionsAsync"/> with the tier that answered: <see cref="ReadScope.SourceIntervalTable"/>
     /// or <see cref="ReadScope.SourceRaw"/>, the words <c>get_query_store_top</c>'s <c>history_source</c> uses (#5809).
-    /// <para>This form binds no data start (the plan's own start, the read before #6750): the tool uses the overload that takes one.</para>
+    /// <para>This form binds no data start. The tool uses the overload that takes one.</para>
     /// </summary>
     public static Task<(List<RegressionRow> Rows, string Source)> ReadQueryStoreRegressionsAsync(
         NpgsqlDataSource postgres, int serverId, DateTime startUtc, DateTime endUtc,
@@ -265,11 +229,11 @@ internal static class DarlingQueryStoreRegressionReader
 
     /// <summary>
     /// <see cref="ReadQueryStoreRegressionsAsync(NpgsqlDataSource, int, DateTime, DateTime, DatabaseFilter, int, DateTime, CancellationToken)"/> with this server's data start.
-    /// <para><paramref name="dataStartUtc"/> (#6750) is where THIS SERVER's Query Store data starts: the
+    /// <para><paramref name="dataStartUtc"/> (#6750) is where this server's Query Store data starts: the
     /// <see cref="DarlingMcpWindowNotice.Probe(NpgsqlDataSource, string, string, DateTime, DateTime, CancellationToken)"/> answer over the baseline window, the
-    /// same value the note reports as <c>effective_start</c>. Both paths divide the per-hour rates by the hours from the later of it and
+    /// value the note reports as <c>effective_start</c>. Both paths divide the per-hour rates by the hours from the later of it and
     /// the plan's start (<see cref="QueryStoreRegressionBaseline.WithHoursHeldStart"/>), so the note and the divisors name one instant.
-    /// Null (no coverage, a failed probe, or a caller that has none) keeps the plan's start. It never changes the rows read.</para>
+    /// Null (no coverage, a failed probe, or no caller value) keeps the plan's start. It never changes the rows read.</para>
     /// </summary>
     public static async Task<(List<RegressionRow> Rows, string Source)> ReadQueryStoreRegressionsAsync(
         NpgsqlDataSource postgres, int serverId, DateTime startUtc, DateTime endUtc,
@@ -365,25 +329,20 @@ internal static class DarlingQueryStoreRegressionReader
 
     /// <summary>
     /// #5809: the regression read over <c>query_store_interval_wide</c>, by <c>get_query_store_top</c>'s tier rule for every database
-    /// (<see cref="DarlingDataReader.QueryStoreTopMayReadTable"/>, then <see cref="QueryStoreIntervalWide.ResolveReadAsync"/>)
-    /// over the whole span the read compares, baseline start to window end. That span is never shorter than
-    /// <see cref="BaselineLookbackDays"/>, so a database filter changes nothing about the minimum window. Unlike the top read it passes
-    /// the window's end as the literal end (UseTable's clause 4): both its raw and table arms keep the snapshots collected by the window
-    /// end, so for an end before applied_through the table, which holds each interval's newest snapshot, would drop an interval raw still
-    /// counts. The #5541 floor rule applies: a store whose
-    /// table does not yet cover that span (no coverage, coverage that starts after the baseline start, a pending batch, a
-    /// table floor too close to raw's) reads raw. The decision and the read share ONE read-only REPEATABLE READ snapshot,
-    /// as the top and history reads do, and so do the baseline's built days (#5506). Null when the gate says raw or anything
-    /// here faults (cancellation propagates), so the caller runs the raw read; an empty list is a real answer from the table
-    /// and is returned as one.
-    /// <para>#6750: each arm binds its own exact start (<see cref="QueryStoreRegressionBaseline.ResolveSpansAsync"/>). Before this
-    /// every arm bound the gate's <see cref="QueryStoreIntervalWide.WideReadPlan.ClampedStart"/>, max(baseline start, raw's floor), so
-    /// on a store whose raw tier keeps 4 days a 168 hour read had an empty cost baseline and a recent window cut to raw's floor, while
-    /// the interval tables held both. Now the Regular baseline and the recent arm bind the start <c>query_store_interval_latest</c>
-    /// proves (the daily days start no earlier, and the start moves down to the baseline's first midnight when that day's built
-    /// totals serve it, <see cref="QueryStoreRegressionBaseline.ExtendToBuiltFirstDay"/>), and <c>nonregular_rows</c> binds the wide table's below-floor <c>ReadStart</c>
-    /// (<c>@@BF</c>). Each per-hour rate divides by the hours from its own arm's start. Where raw holds the whole baseline every
-    /// start is the baseline start and the read is the one before #6750.</para>
+    /// (<see cref="DarlingDataReader.QueryStoreTopMayReadTable"/>, then <see cref="QueryStoreIntervalWide.ResolveReadAsync"/>) over the whole span the read compares,
+    /// baseline start to window end. That span is never shorter than <see cref="BaselineLookbackDays"/>, so a database filter does not change the minimum window.
+    /// Unlike the top read it passes the window's end as the literal end (UseTable's clause 4): raw and table arms both keep snapshots collected by the window end,
+    /// so for an end before applied_through the table, which holds each interval's newest snapshot, would drop an interval raw still counts.
+    /// The #5541 floor rule applies: a store whose table does not yet cover the span (no coverage, coverage starting after the baseline start,
+    /// a pending batch, a table floor too close to raw's) reads raw. The decision, the read and the baseline's built days (#5506) share one
+    /// read-only REPEATABLE READ snapshot. Null when the gate says raw or anything faults (cancellation propagates), so the caller runs the raw read.
+    /// An empty list is a real answer from the table.
+    /// <para>#6750: each arm binds its own exact start (<see cref="QueryStoreRegressionBaseline.ResolveSpansAsync"/>), because the gate's
+    /// <see cref="QueryStoreIntervalWide.WideReadPlan.ClampedStart"/>, max(baseline start, raw's floor), would leave a 168 hour read on a 4-day raw tier with an empty cost
+    /// baseline and a cut recent window while the interval tables hold both. The Regular baseline and the recent arm bind the start
+    /// <c>query_store_interval_latest</c> proves (moved down to the baseline's first midnight when that day's built totals serve it,
+    /// <see cref="QueryStoreRegressionBaseline.ExtendToBuiltFirstDay"/>), and <c>nonregular_rows</c> binds the wide table's below-floor <c>ReadStart</c>
+    /// (<c>@@BF</c>). Each per-hour rate divides by the hours from its own arm's start. Where raw holds the whole baseline every start is the baseline start.</para>
     /// </summary>
     internal static Task<List<RegressionRow>?> TryGetQueryStoreRegressionsFromTableAsync(
         NpgsqlDataSource postgres, int serverId, DateTime startUtc, DateTime endUtc,
@@ -399,8 +358,8 @@ internal static class DarlingQueryStoreRegressionReader
 
     /// <summary>
     /// #11358: where the read's edge-margin lookup starts: the lowest start the plan can choose for any arm, the lower of the two arm starts and
-    /// <see cref="QueryStoreRegressionBaseline.ArmSpans.BaselineDay"/> (the Regular start moves down to it when the built first day serves the
-    /// baseline). The lookup's trust test is relative to its start, so a later one could trust a measured margin that the plan's own start would not.
+    /// <see cref="QueryStoreRegressionBaseline.ArmSpans.BaselineDay"/> (the Regular start moves down to it when the built first day serves the baseline).
+    /// The lookup's trust test is relative to its start, so a later start could trust a measured margin the plan's own start would not.
     /// </summary>
     internal static DateTime EdgeMarginLookupStart(QueryStoreRegressionBaseline.ArmSpans spans)
     {
@@ -555,10 +514,9 @@ internal static class DarlingQueryStoreRegressionReader
     private static int s_tableFaultWarned;
 
     /// <summary>
-    /// Logs a table-read fault (#5809). The first one in the process is a Warning that names the exception's message,
-    /// so a store whose every call has quietly fallen back to raw shows it in the service log; every later one is Debug,
-    /// so a store that faults on every call does not write a Warning per call. With no logger the Trace line unscoped
-    /// callers have always had is written, and the once flag is left for the first call that has a logger.
+    /// Logs a table-read fault (#5809). The first in the process is a Warning naming the exception's message, so a store whose calls all
+    /// fall back to raw shows it in the service log. Later ones are Debug, so a store that faults on every call does not write a Warning per call.
+    /// With no logger the Trace line is written and the once flag is left for the first call that has a logger.
     /// </summary>
     internal static void LogTableFault(ILogger? logger, Exception ex)
     {
@@ -579,11 +537,11 @@ internal static class DarlingQueryStoreRegressionReader
     /// <summary>Re-arms <see cref="LogTableFault"/>'s once-per-process Warning. Tests only.</summary>
     internal static void ResetTableFaultWarningForTests() => Interlocked.Exchange(ref s_tableFaultWarned, 0);
 
-    /// <summary>The eleven parameters both forms of the read take, in their order: $1 server_id, $2 window start, $3 window
+    /// <summary>The parameters both forms of the read take, in order: $1 server_id, $2 window start, $3 window
     /// end, $4 database filter, $5 row cap, $6 baseline start, $7 the baseline days read from the daily totals (#5506), $8 the
     /// end of the live half's low <c>first_execution_time</c> range, $9 the start of its high range, $10 the databases left out
     /// (<see cref="DatabaseFilter.ExcludeParameter"/>, #6654), $11 the start of the hours held (#6750): the later of the plan's start and this server's
-    /// data start (<see cref="QueryStoreRegressionBaseline.Plan.HoursHeldStart"/>). The row filters ($6) keep the requested start on every path, so the rows read are the same.
+    /// data start (<see cref="QueryStoreRegressionBaseline.Plan.HoursHeldStart"/>). The row filters ($6) keep the requested start on every path.
     /// #6750: $12 the failure arm's row-filter start (<paramref name="failureBaselineStartUtc"/>, the Regular start when null, as on raw)
     /// and $13 the start of its hours held (<see cref="QueryStoreRegressionBaseline.Plan.FailureHoursHeldStart"/>, else $11's value).</summary>
     internal static void AddParameters(
@@ -683,19 +641,15 @@ internal static class DarlingQueryStoreRegressionReader
     /// <summary>
     /// <see cref="RegressionCoverageSql"/> over the interval table that served a table read's cost arms (#6750): latest when it did,
     /// the wide table otherwise. $1 server_id, $2 window start, $3 window end, $4 the cost arm's start, $5 database filter. A row is on
-    /// the baseline side when its last run is in [$4, $2), on the recent side when it is at or after $2, the line the read itself
-    /// splits on. <paramref name="margin"/> is the first_execution_time margin the read used (<see cref="RegressionSpans.EdgeMargin"/>),
-    /// written the way the read writes it: <see cref="QueryStoreIntervalWide.EdgeMarginSqlFor"/> when it is below
-    /// <see cref="QueryStoreIntervalWide.PurgeEdgeMargin"/>, the full <see cref="QueryStoreIntervalWide.PurgeEdgeMarginSql"/> otherwise.
+    /// the baseline side when its last run is in [$4, $2) and on the recent side when it is at or after $2, the line the read splits on.
+    /// <paramref name="margin"/> is the first_execution_time margin the read used (<see cref="RegressionSpans.EdgeMargin"/>), written as the read writes it:
+    /// <see cref="QueryStoreIntervalWide.EdgeMarginSqlFor"/> below <see cref="QueryStoreIntervalWide.PurgeEdgeMargin"/>,
+    /// else <see cref="QueryStoreIntervalWide.PurgeEdgeMarginSql"/>.
     /// <para>
-    /// Measured on the large production store at 168 hours (cold): with both ranges starting the full 26 hours before their bound, this
-    /// probe took 6.6 s and read 135 MB, on top of the read. <c>has_baseline</c> scanned the whole partition of the day before the cost
-    /// start (151,349 rows that all failed the <c>last_execution_time</c> bound) and <c>has_recent</c> walked about 155,000 index rows
-    /// that failed it. So each answer is two EXISTS joined by OR, the witness arm first: the arm whose rows start inside the side
-    /// itself (a row that started and last ran there), then the edge arm for rows that started in the margin before it and last ran
-    /// inside. OR is left to right, so the cheap arm usually answers and the edge arm is read only when it does not. The two
-    /// <c>first_execution_time</c> ranges together equal the one range they replace, and both arms keep the <c>last_execution_time</c>
-    /// lower bound, the one the index walk is filtered by.
+    /// Each answer is two EXISTS joined by OR, the witness arm first (rows that started inside the side and last ran there), then the edge arm (rows that started
+    /// in the margin before it and last ran inside). OR is left to right, so the cheap arm usually answers. A single range starting the full 26 hours before the bound
+    /// took 6.6 s and 135 MB cold at 168 hours on a large store, because <c>has_baseline</c> and <c>has_recent</c> walked rows that all failed the
+    /// <c>last_execution_time</c> bound. The two <c>first_execution_time</c> ranges together equal the one they replace, and both arms keep that lower bound.
     /// </para>
     /// </summary>
     internal static string TableCoverageSql(string table, TimeSpan margin)

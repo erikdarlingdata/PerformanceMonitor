@@ -18,77 +18,40 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// The store self-metrics reads for the MCP/web surface (#2068) — over the series the hourly
-/// <c>StoreSelfMetrics</c> sweep persists into <c>collect.store_metrics</c>. Two reads: the latest
-/// snapshot per object (one row per hypertable / dimension / the store itself, at each object's newest
-/// metric_time), and the daily series — the LAST sample of each object per day, which is what a
-/// growth/forecast question wants (the hourly grain exists so a single missed run costs nothing, not
-/// because anyone forecasts by the hour) and what a MAXIMUM question cannot use: the day's largest
-/// reading is dropped rather than smoothed, so a peak that crossed a threshold is invisible at this
-/// grain (#3119). Plus the one derivable number the issue called out: the
-/// per-server daily ingest rate (whole-store daily growth divided by the enabled-server count), computed in
-/// <see cref="ComputeDailyGrowth"/> — pure, so it is unit-tested without a store.
-///
-/// <para>Plus two reads that are not metrics at all: <see cref="JobExecutionLoggingSql"/> asks whether
-/// <c>timescaledb_information.job_history</c> — the route the tool's description sends a maximum question
-/// to, since this series cannot answer one — is switched on (#3175), and <see cref="JobHistoryEvidenceSql"/>
-/// asks whether the connection doing the asking would SEE its rows and how many it does see (#3574). Together
-/// they qualify the redirect, so a caller who follows it can tell a census from an empty table — and can
-/// tell an empty table from a table the view is hiding from them. Where that connection is one the view
-/// shows nothing (managed mode's <c>mcp</c> role), <see cref="OwnerJobHistoryEvidence"/> decodes the
-/// OWNER's reading that the hourly sweep persisted into the series, so the block can still carry a
-/// measurement and say whose it is.</para>
-///
-/// <para>And, since #3582, the reads that let the tool state its own COVERAGE: <see cref="ComputeInventory"/>
-/// reconciles the per-object rows of one sweep against that sweep's <c>pg_database_size</c>,
-/// <see cref="ContinuousAggregateStateSql"/> reads the catalog facts about each aggregate the series does
-/// not carry (compression enabled, which policies exist), and <see cref="LargestUnenumeratedSql"/> names
-/// the biggest relations inside the <c>other</c> row so that number is something a reader can act on.</para>
-///
-/// <para>And, since #3783, two readings that are about the store's own physical health rather than its
-/// size: <see cref="ToastFacts"/> turns a dimension row's <c>toast_bytes</c> / <c>toast_live_bytes</c> pair
-/// (V137) into a utilisation percentage and a sentence that says what it means — or why it cannot be
-/// computed — and <see cref="CheckpointerReading"/> turns the two newest <c>checkpointer</c> rows'
-/// CUMULATIVE counters into the interval's write-phase and sync-phase milliseconds and requested-checkpoint
-/// count, the differences the sweep deliberately does not store (the reasoning is on
-/// <see cref="StoreSelfMetrics.CheckpointerInsertSql"/>). Both are pure over rows already in hand and both
-/// are what the self-alert evaluator judges, so the tool and the alert cannot disagree about a number. Since
-/// #3955 the checkpointer pair also carries each row's postmaster start time, and an interval that spans a
-/// restart states no delta at all (<see cref="PostmasterRestart"/> says why and how that is decided).</para>
-///
-/// <para>And, since #3903, the pure half of the summary-first payload: <see cref="SelectObjects"/> resolves the
-/// tool's two filters to a view, <see cref="OrderForList"/> and <see cref="OrderByGrowth"/> rank its lists, and
-/// <see cref="ComputeWindowDeltas"/> turns each object's daily series into the one change over the window its
-/// row carries in place of the series. No new SQL: the two reads above feed all three views.</para>
+/// The store self-metrics reads for the MCP/web surface (#2068), over the series the hourly <c>StoreSelfMetrics</c> sweep persists into <c>collect.store_metrics</c>.
+/// Two reads: the latest snapshot per object (one row per hypertable, dimension or the store itself, at each object's newest metric_time), and the daily series,
+/// the last sample of each object per day. That suits growth and forecast questions. It cannot answer a maximum question: the day's largest reading is dropped
+/// rather than smoothed, so a peak that crossed a threshold is invisible at this grain (#3119). The per-server daily ingest rate (whole-store daily growth divided by
+/// the enabled-server count) is computed in <see cref="ComputeDailyGrowth"/>, which is pure.
+/// <para>Two reads are not metrics: <see cref="JobExecutionLoggingSql"/> asks whether <c>timescaledb_information.job_history</c>, the route the tool's description sends a
+/// maximum question to, is switched on (#3175). <see cref="JobHistoryEvidenceSql"/> asks whether the asking connection would see its rows and how many it does (#3574),
+/// so a caller can tell a census from an empty table, and an empty table from one the view hides. Where the connection sees nothing (managed mode's <c>mcp</c> role),
+/// <see cref="OwnerJobHistoryEvidence"/> decodes the owner's reading that the hourly sweep persisted, so the block still carries a measurement and says whose.</para>
+/// <para>Coverage (#3582): <see cref="ComputeInventory"/> reconciles one sweep's per-object rows against its <c>pg_database_size</c>,
+/// <see cref="ContinuousAggregateStateSql"/> reads catalog facts each aggregate's series does not carry (compression enabled, which policies exist), and
+/// <see cref="LargestUnenumeratedSql"/> names the biggest relations inside the <c>other</c> row so that number is actionable.</para>
+/// <para>Physical health (#3783): <see cref="ToastFacts"/> turns a dimension row's <c>toast_bytes</c> / <c>toast_live_bytes</c> pair (V137) into a utilisation percentage and a sentence,
+/// or says why it cannot be computed. <see cref="CheckpointerReading"/> turns the two newest <c>checkpointer</c> rows' cumulative counters into the interval's write-phase and sync-phase
+/// milliseconds and requested-checkpoint count, the differences the sweep does not store (see <see cref="StoreSelfMetrics.CheckpointerInsertSql"/>). Both are pure and are what
+/// the self-alert evaluator judges, so the tool and the alert cannot disagree. The checkpointer pair carries each row's postmaster start time (#3955), and an interval that
+/// spans a restart states no delta (<see cref="PostmasterRestart"/> says why).</para>
+/// <para>Summary-first payload (#3903): <see cref="SelectObjects"/> resolves the tool's two filters to a view, <see cref="OrderForList"/> and <see cref="OrderByGrowth"/> rank its lists,
+/// and <see cref="ComputeWindowDeltas"/> turns each object's daily series into the one change over the window its row carries in place of the series.
+/// No new SQL: the two reads above feed all three views.</para>
 /// </summary>
 internal static class DarlingStoreMetricsReader
 {
     /// <summary>
-    /// Latest snapshot per object — each (kind, name)'s newest row. No parameters: the newest row per object
-    /// is wanted regardless of window. The two trailing TOAST columns (V137, #3783) are non-NULL on
-    /// <c>dimension</c> rows only; the checkpointer's three are deliberately NOT projected here — they are
-    /// cumulative counters that mean nothing on one row, and <see cref="CheckpointerPairSql"/> reads the two
-    /// rows a difference needs.
-    ///
-    /// <para><b>#3934: a skip-scan over <c>idx_store_metrics_kind_name_time</c>
-    /// (<c>PgTableTuning.Statements</c>), not <c>DISTINCT ON</c> over the whole table.</b> The table keeps
-    /// 400 days of hourly sweeps at ~250 objects/sweep, and the only index used to be <c>idx_store_metrics_time
-    /// (metric_time)</c> alone — nothing to satisfy <c>ORDER BY object_kind, object_name, metric_time DESC</c>,
-    /// so <c>DISTINCT ON</c> sorted every retained row: 7,772 ms and an external merge spilling ~180 MB at full
-    /// retention on a CI-sized rig (2.4M rows), 225 ms on DARLING01 today (83,355 rows) — a cost that is a
-    /// function of store AGE, not fleet size, and arrives gradually. The recursive CTE below is the standard
-    /// PostgreSQL "loose index scan": <c>objects</c> walks the DISTINCT (kind, name) pairs by repeatedly asking
-    /// the index for the next pair strictly greater than the last (a handful of index descents for ~250
-    /// objects, never a scan of the data), and the outer <c>LATERAL</c> asks the SAME index for that pair's
-    /// newest row (<c>ORDER BY metric_time DESC LIMIT 1</c>, one descent each). Both queries the index can
-    /// answer directly — the composite's three columns are exactly the ORDER BY this read has always had.
-    /// Measured on the same seed: 7,772 ms to 15 ms, identical 251 rows.</para>
-    ///
-    /// <para><b>Why an index rather than a migration.</b> Results-invariant — every existing row already
-    /// carries these three columns, so there is no backfill and no version to gate the Viewer's connect-time
-    /// schema check on. Erik's ruling on the issue: this is exactly what the store-object convergence
-    /// registry's Tuning stage exists for (#3817), which already creates the composer's covering indexes
-    /// idempotently at every start and hourly, on every store shape (#3913).</para>
+    /// Latest snapshot per object: each (kind, name)'s newest row. No parameters, since the newest row per object is wanted regardless of window.
+    /// The two trailing TOAST columns (V137, #3783) are non-NULL on <c>dimension</c> rows only. The checkpointer's three are not projected: they are cumulative
+    /// counters that mean nothing on one row, and <see cref="CheckpointerPairSql"/> reads the two rows a difference needs.
+    /// <para>#3934: a skip-scan over <c>idx_store_metrics_kind_name_time</c> (<c>PgTableTuning.Statements</c>), not <c>DISTINCT ON</c> over the whole table.
+    /// With only <c>idx_store_metrics_time (metric_time)</c>, <c>DISTINCT ON</c> sorted every retained row (7,772 ms and a ~180 MB external merge at full retention,
+    /// 2.4M rows). That cost grows with store age, not fleet size. The recursive CTE is the standard PostgreSQL loose index scan: <c>objects</c> walks the distinct
+    /// (kind, name) pairs by asking the index for the next pair after the last, and the outer <c>LATERAL</c> asks the same index for that pair's newest row.
+    /// The same seed went from 7,772 ms to 15 ms with identical 251 rows.</para>
+    /// <para>An index rather than a migration: results-invariant, with no backfill and no schema version to gate the Viewer's connect-time check. The store-object
+    /// convergence registry's Tuning stage (#3817) creates it idempotently at every start and hourly (#3913).</para>
     /// </summary>
     public const string StoreMetricsLatestSql = @"
 WITH RECURSIVE objects AS (
@@ -155,17 +118,12 @@ CROSS JOIN LATERAL
 ) AS latest
 ORDER BY latest.object_kind, latest.object_name";
 
-    /// <summary>The daily series — the LAST sample of each object per day (DISTINCT ON over the day
-    /// bucket, newest first within it), so each day contributes one settled point per object rather than
-    /// 24 near-duplicates. The one exception is a hypertable or aggregate day (#5857): the hourly sweep writes
-    /// those sizes as a catalog estimate and one sweep a day writes them exact (<c>size_estimated</c>), so a
-    /// day's point is its newest EXACT row when it holds one (an estimate only when it holds none), and a growth
-    /// over the series never subtracts an estimate from an exact size. Every other kind's rows have no
-    /// estimate flag (NULL), so for them nothing changes (the catch-all rows' exact daily form has none either, #6971). A last snapshot and not a per-day maximum: the tiebreak takes the newest row
-    /// in the bucket, so the day's largest value is discarded unless it happens to be the last one, and
-    /// <c>get_store_metrics</c>' description says so where a caller reads it (#3119). The last column is
-    /// that kept row's own <c>metric_time</c> (#4734), the day's last snapshot time, beside <c>day</c>, the
-    /// midnight bucket it falls in. $1 window start (naive UTC).</summary>
+    /// <summary>The daily series: the last sample of each object per day (DISTINCT ON over the day bucket, newest first), so each day contributes one settled point
+    /// per object rather than 24 near-duplicates. The exception is a hypertable or aggregate day (#5857): the hourly sweep writes those sizes as a catalog estimate and
+    /// one sweep a day writes them exact (<c>size_estimated</c>), so a day's point is its newest exact row when it holds one, and a growth never subtracts an estimate
+    /// from an exact size. Other kinds have no estimate flag (NULL), so nothing changes for them (the catch-all rows' exact daily form has none either, #6971).
+    /// It is a last snapshot, not a per-day maximum, so the day's largest value is discarded unless it is the last one, and <c>get_store_metrics</c>' description says so (#3119).
+    /// The last column is that kept row's own <c>metric_time</c> (#4734), beside <c>day</c>, the midnight bucket. $1 window start (naive UTC).</summary>
     public const string StoreMetricsDailySql = @"
 SELECT DISTINCT ON (object_kind, object_name, date_trunc('day', metric_time))
     object_kind,
@@ -190,9 +148,8 @@ WHERE metric_time >= $1
 ORDER BY object_kind, object_name, date_trunc('day', metric_time), (size_estimated IS TRUE), metric_time DESC";
 
     /// <summary>
-    /// <see cref="StoreMetricsDailySql"/> for ONE object kind, <c>$2</c> (#9429). The growth forecast needs only the store's own
-    /// total, and reading every table and index row of the window made each <c>get_store_host</c> call pay for rows it then threw away.
-    /// Same selection and order per object, so the rows it returns for that kind are the rows the full read returns.
+    /// <see cref="StoreMetricsDailySql"/> for one object kind, <c>$2</c> (#9429). The growth forecast needs only the store's own total, and reading every table and
+    /// index row of the window made each <c>get_store_host</c> call pay for rows it discarded. Same selection and order per object as the full read.
     /// </summary>
     public const string StoreMetricsDailyForKindSql = @"
 SELECT DISTINCT ON (object_kind, object_name, date_trunc('day', metric_time))
@@ -233,10 +190,9 @@ AND   size_estimated IS TRUE
 ORDER BY object_kind, object_name, date_trunc('day', metric_time), metric_time DESC";
 
     /// <summary>
-    /// The names of the kind <c>$2</c> and its days (#10086), as the two CTEs the by-day kind reads share. <c>names</c> is the skip-scan
-    /// of <see cref="StoreMetricsLatestSql"/> confined to one kind. <c>days</c> runs from the window start <c>$1</c> (or the oldest
-    /// row of the table, whichever is later) to the kind's newest row, so a window start far in the past costs no more than the
-    /// retained rows do, and a kind with no row has no days.
+    /// The names of the kind <c>$2</c> and its days (#10086), as the two CTEs the by-day kind reads share. <c>names</c> is the skip-scan of
+    /// <see cref="StoreMetricsLatestSql"/> confined to one kind. <c>days</c> runs from the window start <c>$1</c> (or the oldest row of the table, whichever is later)
+    /// to the kind's newest row, so a window start far in the past costs no more than the retained rows do, and a kind with no row has no days.
     /// </summary>
     private const string KindNamesAndDaysCte = @"
 WITH RECURSIVE names AS (
@@ -269,14 +225,11 @@ days AS (
 )";
 
     /// <summary>
-    /// <see cref="StoreMetricsDailyForKindSql"/> as one probe a day (#10086), for a store that has <see cref="StoreMetricsLatestIndexName"/>:
-    /// each (name, day) of the kind asks for the day's newest row that is not an estimate, and only when the day has none, for its newest
-    /// estimate, which is the order <see cref="StoreMetricsDailyForKindSql"/> sorts by. The exact probe writes the literal
-    /// <c>size_estimated IS NOT TRUE</c> so the planner can prove <see cref="PgTableTuning.StoreMetricsNotEstimatedIndexName"/> applies,
-    /// and the probe is one index descent whichever form the day's newest row has. The window start <c>$1</c> bounds the first day, so
-    /// that day holds only the rows the whole-window read sees. Same columns, the same row for each (name, day), the same order. The kind
-    /// read touched one heap page for each hourly row of the kind, which a cold store paid in disk reads. $1 window start (naive UTC),
-    /// $2 object kind.
+    /// <see cref="StoreMetricsDailyForKindSql"/> as one probe a day (#10086), for a store that has <see cref="StoreMetricsLatestIndexName"/>: each (name, day) of the kind
+    /// asks for the day's newest row that is not an estimate, and only when the day has none, for its newest estimate, the order <see cref="StoreMetricsDailyForKindSql"/> sorts by.
+    /// The exact probe writes the literal <c>size_estimated IS NOT TRUE</c> so the planner can prove <see cref="PgTableTuning.StoreMetricsNotEstimatedIndexName"/> applies,
+    /// making it one index descent whichever form the day's newest row has. The window start <c>$1</c> bounds the first day. Same columns, rows and order as the full read.
+    /// The whole-kind read touched one heap page per hourly row, which a cold store paid in disk reads. $1 window start (naive UTC), $2 object kind.
     /// </summary>
     public const string StoreMetricsDailyForKindByDaySql = KindNamesAndDaysCte + @"
 SELECT
@@ -369,10 +322,9 @@ CROSS JOIN LATERAL
 ORDER BY pick.object_name, pick.day";
 
     /// <summary>
-    /// <see cref="StoreMetricsDailyEstimatesForKindSql"/> as one probe a day (#10086), beside <see cref="StoreMetricsDailyForKindByDaySql"/>:
-    /// each (name, day) asks <see cref="StoreMetricsLatestIndexName"/> for the day's newest row that is an estimate. A day's newest row is
-    /// an estimate on all but the day the exact sweep is its last hour, so the probe is one descent and about one heap page a day.
-    /// $1 window start (naive UTC), $2 object kind.
+    /// <see cref="StoreMetricsDailyEstimatesForKindSql"/> as one probe a day (#10086), beside <see cref="StoreMetricsDailyForKindByDaySql"/>: each (name, day) asks
+    /// <see cref="StoreMetricsLatestIndexName"/> for the day's newest estimate row. A day's newest row is an estimate on all but the day the exact sweep is its last hour,
+    /// so the probe is one descent and about one heap page a day. $1 window start (naive UTC), $2 object kind.
     /// </summary>
     public const string StoreMetricsDailyEstimatesForKindByDaySql = KindNamesAndDaysCte + @"
 SELECT
@@ -404,10 +356,9 @@ CROSS JOIN LATERAL
 ORDER BY pick.object_name, pick.day";
 
     /// <summary>
-    /// The newest ESTIMATE row of each object per day (#5857), beside <see cref="StoreMetricsDailySql"/>, which keeps
-    /// the day's exact row when it has one. A growth must subtract like from like (an estimate reads a little low), and
-    /// the window's end is the NEWEST row, so a day whose kept point is exact can still need its estimate row to be
-    /// the other end of a growth that ends on an estimate. Only hypertable, aggregate and the two catch-all rows (#6971) are ever estimates.
+    /// The newest estimate row of each object per day (#5857), beside <see cref="StoreMetricsDailySql"/>, which keeps the day's exact row when it has one.
+    /// A growth must subtract like from like (an estimate reads a little low), and the window's end is the newest row, so a day whose kept point is exact can
+    /// still need its estimate row as the other end of a growth that ends on an estimate. Only hypertable, aggregate and the two catch-all rows (#6971) are estimates.
     /// $1 window start (naive UTC).
     /// </summary>
     public const string StoreMetricsDailyEstimatesSql = @"
@@ -423,10 +374,9 @@ AND   size_estimated IS TRUE
 ORDER BY object_kind, object_name, date_trunc('day', metric_time), metric_time DESC";
 
     /// <summary>
-    /// <see cref="StoreMetricsDailySql"/> for ONE object, kind <c>$2</c> and name <c>$3</c> (#10086): the series an exact
-    /// <c>object_name</c> returns. The three predicates are the three columns of <see cref="StoreMetricsLatestIndexName"/>, so the read
-    /// is one range of that index and touches the one object's rows of the window, not every object's. Same selection and order per
-    /// object, so the rows it returns are the rows the full read returns for that object.
+    /// <see cref="StoreMetricsDailySql"/> for one object, kind <c>$2</c> and name <c>$3</c> (#10086). The three predicates are the three columns of
+    /// <see cref="StoreMetricsLatestIndexName"/>, so the read is one range of that index and touches only that object's rows of the window.
+    /// Same selection and order per object as the full read.
     /// </summary>
     public const string StoreMetricsDailyForObjectSql = @"
 SELECT DISTINCT ON (object_kind, object_name, date_trunc('day', metric_time))
@@ -469,9 +419,8 @@ AND   size_estimated IS TRUE
 ORDER BY object_kind, object_name, date_trunc('day', metric_time), metric_time DESC";
 
     /// <summary>
-    /// The first and the last day each object has a row on inside the window that starts at <c>$1</c> (#10086), as the two CTEs the edge
-    /// reads share. <c>objects</c> is the skip-scan of <see cref="StoreMetricsLatestSql"/>: the distinct (kind, name) pairs, one index
-    /// descent each. <c>edge_days</c> asks the same index for each object's oldest and newest row of the window and keeps their days,
+    /// The first and last day each object has a row on inside the window starting at <c>$1</c> (#10086), as the two CTEs the edge reads share. <c>objects</c> is the skip-scan of
+    /// <see cref="StoreMetricsLatestSql"/>. <c>edge_days</c> asks the same index for each object's oldest and newest row of the window and keeps their days,
     /// one row when both fall on one day. An object with no row in the window has no edge day.
     /// </summary>
     private const string DailyEdgeDaysCte = @"
@@ -522,12 +471,10 @@ edge_days AS (
 )";
 
     /// <summary>
-    /// The rows of <see cref="StoreMetricsDailySql"/> on each object's FIRST and LAST day of the window (#10086), which are the only two
-    /// points <see cref="ComputeWindowDeltas"/> reads. The full read sorts every row of the window to keep one a day, and the lists then
-    /// use two of those days per object, so its cost grows with <c>days_back</c> while the answer does not. This reads the two days'
-    /// rows through <see cref="StoreMetricsLatestIndexName"/>: a day of one object is at most a day of sweeps. Same selection and
-    /// order inside a day as the full read, so each row it returns is a row the full read returns. The lateral subquery keeps
-    /// <c>OFFSET 0</c> so the planner runs it once per edge day through the index and cannot turn it into a join over the whole table.
+    /// The rows of <see cref="StoreMetricsDailySql"/> on each object's first and last day of the window (#10086), the only two points <see cref="ComputeWindowDeltas"/> reads.
+    /// The full read sorts every row of the window to keep one a day, so its cost grows with <c>days_back</c> while the answer does not. This reads the two days' rows through
+    /// <see cref="StoreMetricsLatestIndexName"/>, at most a day of sweeps per object, with the full read's selection and order inside a day.
+    /// The lateral subquery keeps <c>OFFSET 0</c> so the planner runs it once per edge day through the index and cannot turn it into a join over the whole table.
     /// $1 window start (naive UTC).
     /// </summary>
     public const string StoreMetricsDailyEdgesSql = DailyEdgeDaysCte + @"
@@ -607,18 +554,15 @@ CROSS JOIN LATERAL
 ORDER BY edge_row.object_kind, edge_row.object_name, edge_row.day, edge_row.metric_time DESC";
 
     /// <summary>
-    /// #8570: how far back from the newest store row the exact-sweep read looks first. The service sizes the store exactly once a day,
-    /// so the newest exact sweep is almost always inside this window. The statement walked every retained sweep (up to 400 days of hourly
-    /// sweeps, each probed for an estimate row) to find it: 138,000 buffers on a store holding 400 days of 250 objects, against about
-    /// 1,000 for the recent window. A store with no exact sweep in the window falls through to the whole-history read, which gives the same
-    /// answer the whole-history read always did.
+    /// #8570: how far back from the newest store row the exact-sweep read looks first. The service sizes the store exactly once a day, so the newest exact sweep is almost
+    /// always inside this window. Walking every retained sweep to find it cost 138,000 buffers on a store holding 400 days of 250 objects, against about 1,000 for the recent window.
+    /// A store with no exact sweep in the window falls through to the whole-history read.
     /// </summary>
     internal const string ExactSweepRecentWindow = "2 days";
 
     /// <summary>
-    /// Every row of the newest sweep that was sized EXACTLY (#5857): the sweep whose store row carries a size and
-    /// whose stamp holds no estimate row. The hourly sweeps size hypertables and aggregates from the catalog (a little
-    /// low), one a day sizes them exactly, so attributing <c>pg_database_size</c> to object rows is only meaningful on
+    /// Every row of the newest sweep that was sized exactly (#5857): the sweep whose store row carries a size and whose stamp holds no estimate row. The hourly sweeps size
+    /// hypertables and aggregates from the catalog (a little low) and one a day sizes them exactly, so attributing <c>pg_database_size</c> to object rows is only meaningful on
     /// that set. A store from before the size-estimate marker has no estimate rows, so its newest sweep qualifies.
     /// </summary>
     public const string StoreMetricsExactSweepSql = $@"
@@ -681,53 +625,23 @@ WHERE m.metric_time = COALESCE
 )";
 
     /// <summary>
-    /// Whether <c>timescaledb_information.job_history</c> — the route this tool's description sends a
-    /// MAXIMUM question to, because the daily series cannot answer one — is actually recording (#3175).
-    ///
-    /// <para><b>Why this read exists at all.</b> An empty <c>job_history</c> and a quiet fleet are the same
-    /// result set. TimescaleDB records a SUCCESSFUL run there only while
-    /// <c>timescaledb.enable_job_execution_logging</c> is on, and it defaults OFF — a FAILED run's row is
-    /// written regardless (2.28.1 <c>job_stat_history.c</c>: the failure path logs unconditionally, the
-    /// success path is gated; measured on a fresh rig with the GUC off, the telemetry job's one failure was
-    /// the view's one row) — so a maximum over the table on an unhealed store is a census of FAILURES
-    /// that reads as <i>"no run exceeded the line"</i>. Redirecting a caller to an instrument without telling
-    /// them which runs it is writing is how the wrong conclusion gets drawn from a correct query.</para>
-    ///
-    /// <para><b>The EFFECTIVE value and its source, never the presence of the managed conf block.</b>
-    /// <c>postgresql.auto.conf</c> is read after <c>postgresql.conf</c>, so an
-    /// <c>ALTER SYSTEM SET timescaledb.enable_job_execution_logging = off</c> beats the v11 append —
-    /// measured, with the appended block last in <c>postgresql.conf</c> and the effective value still
-    /// <c>off</c>, <c>sourcefile</c> naming <c>postgresql.auto.conf</c>. A marker check would have called
-    /// that store healed. <c>source</c> and <c>sourcefile</c> ride along so an <c>off</c> that somebody
-    /// chose is distinguishable from an <c>off</c> nobody ever touched (<c>source = default</c>, which is
-    /// the shape the unhealed field store showed).</para>
-    ///
-    /// <para><b>ZERO ROWS is a real answer here, not a failure</b> — and it has TWO causes with one
-    /// consequence, which is why the note says so rather than naming one. Plain PostgreSQL has no such GUC
-    /// (measured on PG17: no <c>pg_settings</c> row, <c>current_setting(name, true)</c> NULL,
-    /// <c>timescaledb_information.job_history</c> absent). But so does a cluster that HAS the library
-    /// preloaded while the connected database has no <c>timescaledb</c> extension: the preload loads the
-    /// LOADER, and the loader pulls in the versioned library — the one that defines this GUC — only for a
-    /// database that has the extension. Measured on 2.30.0/PG17 from a database created
-    /// <c>TEMPLATE template0</c>: ZERO rows for this GUC, while <c>timescaledb.max_background_workers</c>
-    /// (loader-defined) still had one. Both cases mean <c>job_history</c> does not exist on this
-    /// connection, so both are <see cref="JobExecutionLoggingStatus.NotRegistered"/> — reported distinctly
-    /// from <see cref="JobExecutionLoggingStatus.Off"/>, which is the distinction that matters. A second
-    /// probe to split the two causes was considered and left out: no case is known where they lead to
-    /// different advice.</para>
-    ///
-    /// <para><c>current_setting</c> was not used: its non-missing_ok form RAISES on an unregistered
-    /// parameter and its missing_ok form flattens "unregistered" into the same NULL an error would produce,
-    /// where a row count of zero says exactly one thing. $1 setting name.</para>
-    ///
-    /// <para><b><c>sourcefile</c> IS EXPECTED TO BE NULL HERE, and that is PostgreSQL, not a fault.</b>
-    /// <c>pg_settings.sourcefile</c> and <c>sourceline</c> are visible only to a superuser or a role with
-    /// <c>pg_read_all_settings</c>; the MCP host connects as the least-privilege <c>mcp</c> role, so it
-    /// gets a NULL there. Measured on 2.30.0/PG17 with a plain LOGIN role: <c>setting</c>, <c>source</c>,
-    /// <c>boot_val</c> and <c>context</c> all came back, <c>sourcefile</c> came back empty. This is why
-    /// <see cref="JobExecutionLoggingReading.OffByExplicitOverride"/> keys on <c>source</c> rather than on
-    /// <c>sourcefile</c> — the derived answer must not depend on a column the caller may not be allowed to
-    /// see. Do not "fix" the NULL by escalating the read's privileges.</para>
+    /// Whether <c>timescaledb_information.job_history</c>, the route this tool's description sends a maximum question to because the daily series cannot answer one, is recording (#3175).
+    /// <para>An empty <c>job_history</c> and a quiet fleet are the same result set. TimescaleDB records a successful run only while <c>timescaledb.enable_job_execution_logging</c> is on
+    /// (default OFF), and a failed run always (2.28.1 <c>job_stat_history.c</c>: the failure path logs unconditionally, the success path is gated). A maximum over the table on an
+    /// unhealed store is therefore a census of failures that reads as "no run exceeded the line", so the caller is told which runs it is writing.</para>
+    /// <para>The effective value and its source, never the presence of the managed conf block. <c>postgresql.auto.conf</c> is read after <c>postgresql.conf</c>, so an
+    /// <c>ALTER SYSTEM SET timescaledb.enable_job_execution_logging = off</c> beats the v11 append, and a marker check would call that store healed. <c>source</c> and
+    /// <c>sourcefile</c> distinguish an <c>off</c> somebody chose from one nobody touched (<c>source = default</c>).</para>
+    /// <para>Zero rows is a real answer, with two causes and one consequence. Plain PostgreSQL has no such GUC (PG17: no <c>pg_settings</c> row, <c>current_setting(name, true)</c> NULL,
+    /// <c>job_history</c> absent). A cluster with the library preloaded but a connected database without the <c>timescaledb</c> extension has none either, because the preload loads
+    /// the loader and the loader pulls in the versioned library defining this GUC only for a database that has the extension (2.30.0/PG17, a <c>TEMPLATE template0</c> database:
+    /// zero rows here while loader-defined <c>timescaledb.max_background_workers</c> had one). Both mean <c>job_history</c> does not exist on this connection, so both are
+    /// <see cref="JobExecutionLoggingStatus.NotRegistered"/>, distinct from <see cref="JobExecutionLoggingStatus.Off"/>. No case is known where splitting them leads to different advice.</para>
+    /// <para><c>current_setting</c> is avoided: its non-missing_ok form raises on an unregistered parameter and its missing_ok form flattens "unregistered" into the NULL an error would
+    /// produce, where a zero row count says exactly one thing. $1 setting name.</para>
+    /// <para><c>sourcefile</c> is expected to be NULL here. <c>pg_settings.sourcefile</c> and <c>sourceline</c> are visible only to a superuser or a role with <c>pg_read_all_settings</c>,
+    /// and the MCP host connects as the least-privilege <c>mcp</c> role (2.30.0/PG17: <c>setting</c>, <c>source</c>, <c>boot_val</c> and <c>context</c> come back, <c>sourcefile</c> does not).
+    /// <see cref="JobExecutionLoggingReading.OffByExplicitOverride"/> therefore keys on <c>source</c>. Do not fix the NULL by escalating the read's privileges.</para>
     /// </summary>
     public const string JobExecutionLoggingSql = @"
 SELECT
@@ -738,14 +652,9 @@ FROM pg_settings
 WHERE name = $1";
 
     /// <summary>
-    /// The evidence behind <see cref="JobExecutionLoggingReading.Recording"/>: what THIS connection actually
-    /// sees in <c>timescaledb_information.job_history</c>, and whether the view would show it anything at all
-    /// (#3574). The GUC read above answers <i>"is the instrument switched on"</i>; the reader's real question
-    /// is <i>"will I see its output"</i>, and between those two sits a role-membership filter nothing else on
-    /// this surface mentioned.
-    ///
-    /// <para><b>THE FALSE-QUIET ARM #3175 DID NOT KNOW ABOUT: recording on, rows present, reader filtered.</b>
-    /// <c>job_history</c> is a <c>security_barrier</c> view whose definition on TimescaleDB 2.28.1 ends with
+    /// The evidence behind <see cref="JobExecutionLoggingReading.Recording"/>: what this connection actually sees in <c>timescaledb_information.job_history</c>, and whether the
+    /// view would show it anything at all (#3574). The GUC read answers "is the instrument switched on". The reader's question is "will I see its output", and a role-membership filter sits between.
+    /// <para>Recording on, rows present, reader filtered. <c>job_history</c> is a <c>security_barrier</c> view whose definition on TimescaleDB 2.28.1 ends with
     /// <code>
     /// WHERE (pg_catalog.pg_has_role(current_user,
     ///            (SELECT pg_catalog.pg_get_userbyid(datdba)
@@ -754,100 +663,47 @@ WHERE name = $1";
     ///            'MEMBER') IS TRUE
     ///     OR pg_catalog.pg_has_role(current_user, owner, 'MEMBER') IS TRUE);
     /// </code>
-    /// so a row is visible only to a member of the database owner's role or of the job's owner role
-    /// (<c>_timescaledb_catalog.bgw_job.owner</c> is <c>regrole NOT NULL DEFAULT current_role</c> — a job
-    /// belongs to whoever created it, which for every policy this product adds is the service's owner role).
-    /// The base table is not a back door: <c>pre_install/tables.sql</c> ends with
-    /// <c>REVOKE ALL ON _timescaledb_internal.bgw_job_stat_history FROM PUBLIC</c>, so the two filtered views
-    /// (<c>job_history</c>, <c>job_errors</c>) are the only way in. <b>The trap is that the two views a reader
-    /// checks FIRST are not filtered.</b> <c>timescaledb_information.jobs</c> has no WHERE clause at all and
-    /// <c>job_stats</c> has none either, so a role that can see all 110 jobs and every one of their
-    /// <c>total_runs</c> reasonably assumes it can see their history — and reads zero rows, forever, on a
-    /// store that is recording perfectly. Measured on a production store on 2.28.1: the GUC effective
-    /// <c>on</c> (sighup context, <c>pending_restart = false</c>), all 110 jobs owned by the service's owner
-    /// role, two independent reads as the least-privilege <c>admin</c> role counted <b>0</b> rows ever, and
-    /// the owner role's read of the same view returned every hourly run. That zero was declared "unknowable"
-    /// in a real postmortem before anyone read the view's definition. Recording was never broken and the GUC
-    /// never lied; the block just never said whose eyes the rows are visible to, and never proved rows exist.</para>
-    ///
-    /// <para><b>THIS READ IS ITSELF SUBJECT TO THE FILTER, and that is why it evaluates the predicate rather
-    /// than assuming it passes.</b> In managed mode the MCP host connects as the dedicated least-privilege
-    /// <c>mcp</c> role (<c>DarlingMcpHostService</c>; <c>DarlingManagedRoles</c> grants it SELECT and a few
-    /// narrow writes, never membership in the owner role) — so on a managed store THIS connection is exactly
-    /// the kind of reader the view shows nothing to, and a bare <c>count(*)</c> here would have reported
-    /// <c>rows_observed = 0</c> on every managed store and manufactured the very contradiction this issue is
-    /// about. The read therefore also returns <c>current_user</c> and evaluates the view's own two
-    /// <c>pg_has_role</c> tests for it: membership in the database owner (which sees everything) and, per
-    /// job, membership in that job's owner. From those the caller knows whether the count that follows is a
-    /// census, a partial census, or a zero the view produced by construction — and the note says which, in
-    /// so many words, naming the role. On a bring-your-own store whose MCP host connects as the owner (no
-    /// postgres.mcpConnectionString, #3914) the count IS the census and the flag becomes self-proving; on a managed store the block says it
-    /// cannot see, and says who can, which is the sentence that would have ended the postmortem in a minute.</para>
-    ///
-    /// <para><b>The population half rides in the same statement, from the UNFILTERED view.</b> A zero is
-    /// readable only when the instrument would have caught the event AND the event had a chance to occur, so
-    /// beside the history count the read takes, from <c>job_stats</c>, how many jobs started a run inside the
-    /// same window and the newest start it knows of. TimescaleDB writes the history row at job START when
-    /// the GUC is on (<c>bgw_job_stat_history_mark_start</c> inserts it with finish, pid and outcome NULL and
-    /// the finish updates it; a failure is written regardless of the GUC), so a job that started inside the
-    /// window while logging was on has a row with <c>start_time</c> inside the window — no waiting on a
-    /// finish. <c>recording = on</c>, a reader the predicate admits, zero rows, and jobs that started in the
-    /// window is the contradiction, and the note calls it one. It does not manufacture certainty about the
-    /// cause: logging switched on AFTER the last of those starts is the benign shape (the v11 heal lands on a
-    /// service-owned server start, and nothing before that point was written to recover), and the note says
-    /// how to settle it — re-read after the next hourly run — rather than pronouncing.</para>
-    ///
-    /// <para><b>A FIXED 24-HOUR WINDOW, not the tool's <c>days_back</c>.</b> Three reasons, in order of
-    /// weight. The question this answers is CURRENT — is the instrument writing now — and a 30-to-400-day
-    /// forecasting window would let ten days of rows written after a heal hide a recording that stopped
-    /// yesterday. Every job this product schedules runs at least daily (CAGG refreshes and the compression
-    /// tick hourly, retention daily), so any 24-hour window on a live store contains starts, which is what
-    /// lets the <c>job_stats</c> count prove the population half instead of assuming it. And the view's
-    /// own <c>Job History Log Retention Policy</c> drops rows after one month by default, so a window past
-    /// that would count a table the retention job had already trimmed and call the trimming "no rows".
+    /// so a row is visible only to a member of the database owner's role or of the job's owner role (<c>_timescaledb_catalog.bgw_job.owner</c> defaults to <c>current_role</c>, which for
+    /// every policy this product adds is the service's owner role). The base table is no back door: <c>pre_install/tables.sql</c> revokes
+    /// <c>_timescaledb_internal.bgw_job_stat_history</c> from PUBLIC. The trap is that <c>timescaledb_information.jobs</c> and <c>job_stats</c>, the views a reader checks first, are not filtered,
+    /// so a role that sees all 110 jobs and their <c>total_runs</c> reasonably assumes it can see their history and reads zero rows forever on a store that is recording perfectly
+    /// (a production 2.28.1 store: GUC <c>on</c>, <c>pending_restart = false</c>, the least-privilege <c>admin</c> role counted 0 rows while the owner role's read returned every hourly run).</para>
+    /// <para>This read is itself subject to the filter, so it evaluates the predicate. In managed mode the MCP host connects as the least-privilege <c>mcp</c> role
+    /// (<c>DarlingMcpHostService</c>, <c>DarlingManagedRoles</c>, never a member of the owner role), so a bare <c>count(*)</c> would report <c>rows_observed = 0</c> on every managed store.
+    /// The read also returns <c>current_user</c> and evaluates the view's two <c>pg_has_role</c> tests (database owner membership, and per-job owner membership), so the caller knows whether the
+    /// count is a census, a partial census, or a zero the view produced by construction, and the note names the role. On a bring-your-own store whose MCP host connects as the owner
+    /// (no postgres.mcpConnectionString, #3914) the count is the census. On a managed store the block says it cannot see, and says who can.</para>
+    /// <para>The population half rides in the same statement, from the unfiltered view. A zero is readable only when the instrument would have caught the event and the event could occur,
+    /// so the read also takes from <c>job_stats</c> how many jobs started a run inside the window and the newest start. TimescaleDB writes the history row at job start when the GUC is on
+    /// (<c>bgw_job_stat_history_mark_start</c> inserts it with finish, pid and outcome NULL, and the finish updates it), so a job that started inside the window while logging was on has a row
+    /// with <c>start_time</c> inside it. <c>recording = on</c>, an admitted reader, zero rows, and jobs started in the window is the contradiction. The cause is not asserted: logging switched on
+    /// after the last of those starts is benign (the v11 heal lands on a service-owned server start), and the note says to re-read after the next hourly run.</para>
+    /// <para>A fixed 24-hour window, not the tool's <c>days_back</c>, for three reasons. The question is current (is the instrument writing now), and a 30-to-400-day window would let ten days
+    /// of rows written after a heal hide a recording that stopped yesterday. Every job this product schedules runs at least daily, so any 24-hour window on a live store contains starts, which lets
+    /// the <c>job_stats</c> count prove the population half. And the view's <c>Job History Log Retention Policy</c> drops rows after a month by default, so a longer window would call trimming "no rows".
     /// $1 is the window start.</para>
-    ///
-    /// <para><b>$1 IS BOUND AS <c>timestamptz</c> WITH <c>Kind = Utc</c>, WHICH IS THE INVERSE OF THIS
-    /// CODEBASE'S RULE, AND DELIBERATELY SO.</b> Every collector column in the store is naive UTC and the
-    /// discipline everywhere else is to strip Kind before binding, because a timestamptz parameter against a
-    /// naive column makes PostgreSQL convert the naive side at the session's TimeZone. These columns are the
-    /// other way round: <c>bgw_job_stat_history.execution_start</c> and <c>bgw_job_stat.last_start</c> are
-    /// declared <c>TIMESTAMPTZ</c> in TimescaleDB's own catalog, so here a NAIVE bind would be the bug — the
-    /// parameter, not the column, would be converted at the session zone and the window would skew by the
-    /// host's offset. The parameter type is stated explicitly rather than inferred so the intent survives a
-    /// caller passing a DateTime of the wrong Kind.</para>
-    ///
-    /// <para><c>'-infinity'</c> is TimescaleDB's never-ran sentinel in <c>last_run_started_at</c> (not NULL —
-    /// the <see cref="TimescaleSupport.CompressionActivitySql"/> lesson from #1760), so the newest start
-    /// NULLIFs it away; the window predicate needs no guard because <c>-infinity &gt;= $1</c> is simply false.
-    /// <c>IS TRUE</c> on each <c>pg_has_role</c> mirrors the view, whose second test can meet a NULL owner
-    /// (it LEFT JOINs the job catalog, so a history row whose job has since been deleted has none, and the
-    /// strict function yields NULL) — a NULL must read as "not a member" rather than poison a count. Here
-    /// the owner comes from the <c>jobs</c> view and cannot be NULL; the guard is kept so the two predicates
-    /// stay textually the view's own.</para>
-    ///
-    /// <para><b>The text itself lives on <see cref="StoreSelfMetrics.JobHistoryEvidenceSql"/> and this is
-    /// an alias</b>, because the string gained a second consumer with the managed-mode self-proof: the
-    /// hourly sweep embeds it verbatim in <see cref="StoreSelfMetrics.JobHistoryInsertSql"/> to run it as
-    /// the OWNER role and persist the answer (the Storage project cannot reference this one). Two copies of
-    /// a nine-column predicate would drift without erroring; one string cannot. The reasoning stays here,
-    /// beside the record that interprets the columns.</para>
+    /// <para>$1 is bound as <c>timestamptz</c> with <c>Kind = Utc</c>, the inverse of this codebase's rule, on purpose. Collector columns are naive UTC and everywhere else Kind is stripped before binding,
+    /// because a timestamptz parameter against a naive column converts the naive side at the session's TimeZone. <c>bgw_job_stat_history.execution_start</c> and <c>bgw_job_stat.last_start</c> are
+    /// <c>TIMESTAMPTZ</c> in TimescaleDB's catalog, so a naive bind would convert the parameter at the session zone and skew the window by the host's offset.
+    /// The type is stated explicitly so the intent survives a caller passing a DateTime of the wrong Kind.</para>
+    /// <para><c>'-infinity'</c> is TimescaleDB's never-ran sentinel in <c>last_run_started_at</c> (not NULL, the <see cref="TimescaleSupport.CompressionActivitySql"/> lesson from #1760), so the
+    /// newest start NULLIFs it away. The window predicate needs no guard because <c>-infinity &gt;= $1</c> is false. <c>IS TRUE</c> on each <c>pg_has_role</c> mirrors the view, whose second test
+    /// can meet a NULL owner (it LEFT JOINs the job catalog, and the strict function yields NULL for a deleted job). Here the owner comes from <c>jobs</c> and cannot be NULL. The guard stays
+    /// so the two predicates are textually the view's own.</para>
+    /// <para>The text lives on <see cref="StoreSelfMetrics.JobHistoryEvidenceSql"/> and this is an alias, because the hourly sweep embeds it verbatim in
+    /// <see cref="StoreSelfMetrics.JobHistoryInsertSql"/> to run it as the owner role and persist the answer (the Storage project cannot reference this one).
+    /// Two copies of a nine-column predicate would drift without erroring.</para>
     /// </summary>
     public const string JobHistoryEvidenceSql = StoreSelfMetrics.JobHistoryEvidenceSql;
 
-    /// <summary>The evidence window <see cref="JobHistoryEvidenceSql"/> counts over, in hours. Fixed, not
-    /// <c>days_back</c> — the paragraph on that constant says why. Published in the response beside the
-    /// count so the number never travels without its denominator. An alias of the sweep's constant for the
-    /// reason the SQL is: the owner's persisted count and this connection's live one must be over the same
-    /// window or the block would compare unlike things.</summary>
+    /// <summary>The evidence window <see cref="JobHistoryEvidenceSql"/> counts over, in hours. Fixed, not <c>days_back</c> (see that constant).
+    /// Published beside the count so the number never travels without its denominator. An alias of the sweep's constant, because the owner's persisted count and this
+    /// connection's live one must cover the same window.</summary>
     public const int JobHistoryEvidenceWindowHours = StoreSelfMetrics.JobHistoryEvidenceWindowHours;
 
     /// <summary>
-    /// The four distinguishable states of the <c>job_history</c> precondition. Four rather than a bool
-    /// because three of them would otherwise collapse into "not on", and the whole defect being reported
-    /// is one absence being mistaken for another: a store that was told not to record, a server that has
-    /// no such setting, and a probe that did not complete call for three different readings of an empty
-    /// <c>job_history</c>.
+    /// The four distinguishable states of the <c>job_history</c> precondition. Four rather than a bool because a store told not to record, a server with no such setting,
+    /// and a probe that did not complete call for three different readings of an empty <c>job_history</c>.
     /// </summary>
     public enum JobExecutionLoggingStatus
     {
@@ -855,11 +711,9 @@ WHERE name = $1";
         /// never reported as off, which would be an answer this read did not obtain.</summary>
         Unreadable,
 
-        /// <summary>No <c>pg_settings</c> row. TWO causes, one consequence: the TimescaleDB library is not
-        /// loaded at all, or it is loaded and the connected database has no <c>timescaledb</c> extension, so
-        /// the versioned library defining this GUC was never pulled in. Either way
-        /// <c>timescaledb_information.job_history</c> does not exist on this connection. See the
-        /// zero-rows paragraph on <see cref="JobExecutionLoggingSql"/> for the measurement.</summary>
+        /// <summary>No <c>pg_settings</c> row, from either of two causes: the TimescaleDB library is not loaded, or it is loaded and the connected database has no
+        /// <c>timescaledb</c> extension, so the versioned library defining this GUC was never pulled in. Either way <c>job_history</c> does not exist on this connection.
+        /// See the zero-rows paragraph on <see cref="JobExecutionLoggingSql"/>.</summary>
         NotRegistered,
 
         /// <summary>Registered and off. <c>job_history</c> records FAILED runs only — TimescaleDB writes a
@@ -874,9 +728,7 @@ WHERE name = $1";
     }
 
     /// <summary>
-    /// One reading of the <c>job_history</c> precondition: the state, plus the raw
-    /// <c>pg_settings</c> columns behind it so a caller can see WHICH file won. One value carrying the
-    /// whole answer, so a caller cannot take the state and drop the provenance.
+    /// One reading of the <c>job_history</c> precondition: the state, plus the raw <c>pg_settings</c> columns behind it so a caller can see which file won.
     /// </summary>
     public sealed record JobExecutionLoggingReading(
         JobExecutionLoggingStatus Status,
@@ -889,10 +741,8 @@ WHERE name = $1";
         public bool Recording => Status == JobExecutionLoggingStatus.On;
 
         /// <summary>
-        /// <c>true</c> when the GUC is off and something SET it off — a source other than
-        /// <c>default</c>. The v11 conf append cannot win against that (an <c>ALTER SYSTEM</c> lands in
-        /// <c>postgresql.auto.conf</c>, which PostgreSQL reads last), so the two cases need different
-        /// advice: one heals itself on the next service-owned start, the other needs the override removed.
+        /// <c>true</c> when the GUC is off and something set it off (a source other than <c>default</c>). The v11 conf append cannot win against an
+        /// <c>ALTER SYSTEM</c> (<c>postgresql.auto.conf</c> is read last), so the advice differs: one case heals on the next service-owned start, the other needs the override removed.
         /// </summary>
         public bool OffByExplicitOverride =>
             Status == JobExecutionLoggingStatus.Off
@@ -901,15 +751,9 @@ WHERE name = $1";
     }
 
     /// <summary>
-    /// Reads <see cref="JobExecutionLoggingSql"/>. Failure-isolated to
-    /// <see cref="JobExecutionLoggingStatus.Unreadable"/> rather than to a thrown exception or to a
-    /// plausible-looking <c>Off</c>: a precondition check must never be able to fail the read it qualifies,
-    /// and must never report a state it did not measure.
-    ///
-    /// <para>Takes no logger, unlike the failure-isolated reads in <c>TimescaleSupport</c>, because the
-    /// failure is reported to the one consumer that exists: <c>Unreadable</c> and its note go into the
-    /// response the caller is already reading. A log line would put the fault somewhere the person asking
-    /// the question is not looking.</para>
+    /// Reads <see cref="JobExecutionLoggingSql"/>. Failure-isolated to <see cref="JobExecutionLoggingStatus.Unreadable"/>, not a thrown exception or a plausible <c>Off</c>:
+    /// a precondition check must not fail the read it qualifies or report a state it did not measure.
+    /// <para>Takes no logger, unlike the failure-isolated reads in <c>TimescaleSupport</c>, because <c>Unreadable</c> and its note go into the response the caller is already reading.</para>
     /// </summary>
     public static async Task<JobExecutionLoggingReading> GetJobExecutionLoggingAsync(
         NpgsqlDataSource postgres, CancellationToken cancellationToken = default)
@@ -955,10 +799,8 @@ WHERE name = $1";
     }
 
     /// <summary>
-    /// Whether <see cref="JobHistoryEvidenceSql"/> produced a reading (#3574). Three states, not a nullable
-    /// count, for the reason <see cref="JobExecutionLoggingStatus"/> has four: a count this read did not
-    /// obtain, a count there was nothing to obtain, and a count of zero are three different facts about an
-    /// empty <c>job_history</c>, and the whole defect class is one of them being read as another.
+    /// Whether <see cref="JobHistoryEvidenceSql"/> produced a reading (#3574). Three states rather than a nullable count, as in <see cref="JobExecutionLoggingStatus"/>:
+    /// a count not obtained, a count with nothing to obtain, and a count of zero are different facts about an empty <c>job_history</c>.
     /// </summary>
     public enum JobHistoryEvidenceStatus
     {
@@ -1002,29 +844,18 @@ WHERE name = $1";
     }
 
     /// <summary>
-    /// One reading of <see cref="JobHistoryEvidenceSql"/>: who read, what the view's predicate lets them
-    /// see, what they saw, and whether anything happened for them to see (#3574). One value, so a caller
-    /// cannot take the count and drop the role it was counted through — which is precisely the omission
-    /// this exists to close.
+    /// One reading of <see cref="JobHistoryEvidenceSql"/>: who read, what the view's predicate lets them see, what they saw, and whether anything happened for them to see (#3574).
+    /// One value, so a caller cannot take the count and drop the role it was counted through.
     /// </summary>
-    /// <param name="Status">Whether the read completed; every other field is null unless
-    /// <see cref="JobHistoryEvidenceStatus.Observed"/>.</param>
+    /// <param name="Status">Whether the read completed. Every other field is null unless <see cref="JobHistoryEvidenceStatus.Observed"/>.</param>
     /// <param name="ReaderRole"><c>current_user</c> on the connection that counted.</param>
-    /// <param name="ReaderIsDatabaseOwnerMember">The view's first <c>pg_has_role</c> test, evaluated for
-    /// this reader: membership in the database owner's role, which sees every row regardless of job owner.</param>
-    /// <param name="JobCount">Every job in <c>timescaledb_information.jobs</c> — the UNFILTERED view, so
-    /// this is what any role sees and the denominator the visibility fraction is stated against.</param>
-    /// <param name="OwnerMemberJobCount">The view's second test, evaluated per job: how many jobs' owner
-    /// roles this reader is a member of.</param>
-    /// <param name="RowsObserved">History rows with a start inside the window that the view showed this
-    /// reader. A census only when <see cref="Visibility"/> is <see cref="JobHistoryVisibility.All"/>.</param>
-    /// <param name="NewestRowAt">The newest history start the view showed this reader, over all time —
-    /// null when it showed none. UTC.</param>
-    /// <param name="JobsRunInWindow">Jobs whose <c>job_stats.last_run_started_at</c> falls inside the
-    /// window — the population half, from the unfiltered view, so it holds whatever the reader's
-    /// visibility.</param>
-    /// <param name="NewestRunStartedAt">The newest job start <c>job_stats</c> knows of, over all time —
-    /// null when no job has ever run. UTC.</param>
+    /// <param name="ReaderIsDatabaseOwnerMember">The view's first <c>pg_has_role</c> test for this reader: membership in the database owner's role, which sees every row.</param>
+    /// <param name="JobCount">Every job in the unfiltered <c>timescaledb_information.jobs</c>, the denominator of the visibility fraction.</param>
+    /// <param name="OwnerMemberJobCount">The view's second test, per job: how many jobs' owner roles this reader is a member of.</param>
+    /// <param name="RowsObserved">History rows with a start inside the window that the view showed this reader. A census only when <see cref="Visibility"/> is <see cref="JobHistoryVisibility.All"/>.</param>
+    /// <param name="NewestRowAt">The newest history start the view showed this reader, over all time, or null. UTC.</param>
+    /// <param name="JobsRunInWindow">Jobs whose <c>job_stats.last_run_started_at</c> falls inside the window, from the unfiltered view.</param>
+    /// <param name="NewestRunStartedAt">The newest job start <c>job_stats</c> knows of, over all time, or null when no job has run. UTC.</param>
     public sealed record JobHistoryEvidence(
         JobHistoryEvidenceStatus Status,
         string? ReaderRole,
@@ -1047,9 +878,8 @@ WHERE name = $1";
             new(JobHistoryEvidenceStatus.Unreadable, null, null, null, null, null, null, null, null);
 
         /// <summary>
-        /// How many jobs' history the view lets this reader see: every job when the reader is a member of
-        /// the database owner (the view's first test short-circuits the second), otherwise the per-job
-        /// membership count. Null unless observed.
+        /// How many jobs' history the view lets this reader see: every job when the reader is a member of the database owner (the view's first test short-circuits the second),
+        /// otherwise the per-job membership count. Null unless observed.
         /// </summary>
         public long? HistoryVisibleJobCount =>
             Status != JobHistoryEvidenceStatus.Observed ? null
@@ -1057,10 +887,8 @@ WHERE name = $1";
             : OwnerMemberJobCount;
 
         /// <summary>
-        /// The reader's standing under the view's predicate, derived from the two membership facts and the
-        /// job count. <see cref="JobHistoryVisibility.Unknown"/> when the read did not complete or there are
-        /// no jobs — with nothing to be an owner of, "none" and "all" would both be vacuously true, and a
-        /// note built on either would be inventing a measurement.
+        /// The reader's standing under the view's predicate, from the two membership facts and the job count. <see cref="JobHistoryVisibility.Unknown"/> when the read did not
+        /// complete or there are no jobs: with nothing to own, "none" and "all" are both vacuously true and a note built on either would invent a measurement.
         /// </summary>
         public JobHistoryVisibility Visibility
         {
@@ -1086,12 +914,9 @@ WHERE name = $1";
         }
 
         /// <summary>
-        /// The new finding class (#3574): the GUC says recording, the view admits this reader to every job's
-        /// history, jobs started runs inside the window, and the reader saw NO rows for them. True only when
-        /// all four hold — a zero read through a filtered role contradicts nothing, a zero with no runs in
-        /// the window proves nothing, and a zero with the GUC off is the #3175 arm, not this one. The caller
-        /// supplies <paramref name="recording"/> because this record deliberately does not carry the GUC
-        /// reading; the two are read separately and fail separately.
+        /// The finding class of #3574: the GUC says recording, the view admits this reader to every job's history, jobs started runs inside the window, and the reader saw no rows.
+        /// True only when all four hold: a zero through a filtered role contradicts nothing, a zero with no runs proves nothing, and a zero with the GUC off is the #3175 arm.
+        /// The caller supplies <paramref name="recording"/> because the GUC reading is read separately and fails separately.
         /// </summary>
         public bool ContradictsRecording(bool recording) =>
             recording
@@ -1102,15 +927,10 @@ WHERE name = $1";
     }
 
     /// <summary>
-    /// Reads <see cref="JobHistoryEvidenceSql"/> over the window ending now and starting
-    /// <see cref="JobHistoryEvidenceWindowHours"/> ago. Failure-isolated to
-    /// <see cref="JobHistoryEvidence.Unreadable"/>, independently of the GUC read: the two are separate
-    /// statements on separate checkouts, so either can fail while the other answers, and a reading that
-    /// collapsed both into one status would report the GUC as unknown because a count timed out. Takes the
-    /// GUC reading only to skip the view a plain-PostgreSQL store does not have — the read is not attempted
-    /// for <see cref="JobExecutionLoggingStatus.NotRegistered"/>, and the response says NotApplicable rather
-    /// than dressing an absent view up as a failed read. No logger, for the reason
-    /// <see cref="GetJobExecutionLoggingAsync"/> gives.
+    /// Reads <see cref="JobHistoryEvidenceSql"/> over the window ending now and starting <see cref="JobHistoryEvidenceWindowHours"/> ago. Failure-isolated to
+    /// <see cref="JobHistoryEvidence.Unreadable"/>, independently of the GUC read: they are separate statements on separate checkouts, so either can fail while the other answers.
+    /// The GUC reading only skips the view a plain-PostgreSQL store lacks: the read is not attempted for <see cref="JobExecutionLoggingStatus.NotRegistered"/>, and the response says
+    /// NotApplicable rather than an absent view posing as a failed read. No logger, for the reason <see cref="GetJobExecutionLoggingAsync"/> gives.
     /// </summary>
     public static async Task<JobHistoryEvidence> GetJobHistoryEvidenceAsync(
         NpgsqlDataSource postgres,
@@ -1171,11 +991,8 @@ WHERE name = $1";
     }
 
     /// <summary>
-    /// Whether the series held an OWNER's reading of <c>job_history</c> for the block to lean on (#3574).
-    /// Four states rather than a nullable count, for the reason every other status on this surface has
-    /// more than two: "the sweep has never recorded one", "it recorded one but could not see", "it
-    /// recorded one too long ago to speak for now" and "here is the count" are four different facts about
-    /// the same absent-or-present number.
+    /// Whether the series held an owner's reading of <c>job_history</c> for the block to lean on (#3574). Four states rather than a nullable count: never recorded,
+    /// recorded but could not see, recorded too long ago to speak for now, and the count.
     /// </summary>
     public enum OwnerJobHistoryEvidenceStatus
     {
@@ -1199,37 +1016,26 @@ WHERE name = $1";
     }
 
     /// <summary>
-    /// How old the owner's <c>job_history</c> row may be and still speak for the present, in hours. The
-    /// sweep is hourly; over 30 days on one production store the whole-store row's gaps had a mean of
-    /// 58.6 minutes and a largest-that-happened of 2.47 hours (the <see cref="StoreSelfMetrics.LatestStoreSizeSql"/>
-    /// paragraph, with its caveat that the maximum is a window artefact). Three hours is the first whole
-    /// hour past that observed worst case: a row older than this means at least two consecutive sweeps
-    /// did not land, which the sweep's own Warning line already reports, and a 24-hour count taken that
-    /// long ago describes a window that no longer overlaps the present enough to adjudicate a
-    /// contradiction about it — the GUC may have been healed since. The row is still shown when stale,
-    /// with its age; only the verdict is withheld.
+    /// How old the owner's <c>job_history</c> row may be and still speak for the present, in hours. The sweep is hourly. Over 30 days on one production store the whole-store row's
+    /// gaps had a mean of 58.6 minutes and a largest of 2.47 hours (see <see cref="StoreSelfMetrics.LatestStoreSizeSql"/>, with its caveat that the maximum is a window artefact).
+    /// Three hours is the first whole hour past that. An older row means two consecutive sweeps did not land (the sweep's own Warning reports it), and its 24-hour count does not
+    /// overlap the present enough to adjudicate a contradiction, since the GUC may have been healed since. A stale row is still shown with its age and only the verdict is withheld.
     /// </summary>
     public const int OwnerEvidenceFreshHours = 3;
 
     /// <summary>
-    /// The OWNER's reading of <c>job_history</c>, decoded from the <c>object_kind = 'job_history'</c> row
-    /// the hourly sweep persists (#3574) — the managed-mode self-proof. The MCP host reads as the <c>mcp</c>
-    /// role, which the view's ownership filter shows nothing; the sweep runs as the owner, which it admits.
-    /// This record carries what the owner saw, WHEN it saw it, and whether that is recent enough to stand
-    /// beside this connection's own verdict. One value, so the count cannot travel without its instant or
-    /// its role — the omission #3574 is about, one level down.
+    /// The owner's reading of <c>job_history</c>, decoded from the <c>object_kind = 'job_history'</c> row the hourly sweep persists (#3574), the managed-mode self-proof.
+    /// The MCP host reads as the <c>mcp</c> role, which the view's ownership filter shows nothing. The sweep runs as the owner, which it admits.
+    /// One value, so the count cannot travel without its instant or its role.
     /// </summary>
     /// <param name="Status">Whether there is a usable reading; see <see cref="OwnerJobHistoryEvidenceStatus"/>.</param>
     /// <param name="ReaderRole">The role the sweep counted as (<c>object_name</c>). Null when Absent.</param>
-    /// <param name="ObservedAt">The sweep's <c>metric_time</c>, UTC — the instant the count is true of. Null when Absent.</param>
+    /// <param name="ObservedAt">The sweep's <c>metric_time</c>, UTC, the instant the count is true of. Null when Absent.</param>
     /// <param name="AgeHours">How long before <c>nowUtc</c> the sweep ran. Null when Absent.</param>
     /// <param name="WindowHours">The evidence window the row counted over, from <c>schedule_interval_ms</c>.</param>
-    /// <param name="RowsObserved">History rows with a start inside the window, as the owner saw them
-    /// (<c>row_count</c>). Null when Absent or Filtered — never a plausible zero for a count nobody made.</param>
-    /// <param name="NewestRowAt">The newest history start the owner had ever seen at the sweep, UTC —
-    /// <c>metric_time</c> minus the persisted age. Null when the owner had seen none.</param>
-    /// <param name="JobsRunInWindow">Jobs whose newest start fell inside the window (<c>total_runs</c>),
-    /// from the unfiltered <c>job_stats</c> — the population half.</param>
+    /// <param name="RowsObserved">History rows with a start inside the window, as the owner saw them (<c>row_count</c>). Null when Absent or Filtered.</param>
+    /// <param name="NewestRowAt">The newest history start the owner had seen at the sweep, UTC (<c>metric_time</c> minus the persisted age). Null when none.</param>
+    /// <param name="JobsRunInWindow">Jobs whose newest start fell inside the window (<c>total_runs</c>), from the unfiltered <c>job_stats</c>.</param>
     public sealed record OwnerJobHistoryEvidence(
         OwnerJobHistoryEvidenceStatus Status,
         string? ReaderRole,
@@ -1245,12 +1051,9 @@ WHERE name = $1";
             new(OwnerJobHistoryEvidenceStatus.Absent, null, null, null, null, null, null, null);
 
         /// <summary>
-        /// The contradiction (#3574), judged from the OWNER's numbers: the GUC says recording NOW, the owner
-        /// — a reader the view admits to every job's history — saw NO rows over its window, and jobs started
-        /// runs inside that window. Only for a fresh, admitted reading: a stale row cannot say what the
-        /// instrument is doing now (the GUC may have been healed since it was taken), and a filtered row
-        /// made no count. The benign cause and how to settle it are the same as for the connection's own
-        /// contradiction and the note names them.
+        /// The contradiction (#3574) judged from the owner's numbers: the GUC says recording now, the owner (admitted to every job's history) saw no rows over its window,
+        /// and jobs started runs inside it. Only for a fresh, admitted reading: a stale row cannot say what the instrument is doing now, and a filtered row made no count.
+        /// The benign cause and how to settle it are the connection's own contradiction's, and the note names them.
         /// </summary>
         public bool ContradictsRecording(bool recording) =>
             recording
@@ -1259,12 +1062,9 @@ WHERE name = $1";
             && JobsRunInWindow is > 0;
 
         /// <summary>
-        /// Decodes the newest <c>job_history</c> row out of the latest-per-object read. Pure, so the
-        /// mapping the sweep's column overloads define (<see cref="StoreSelfMetrics"/> class summary) is
-        /// unit-tested without a store: <c>row_count</c> is the count, <c>total_runs</c> the population,
-        /// <c>schedule_interval_ms</c> the window, and <c>last_run_duration_ms</c> the newest row's AGE at
-        /// the sweep, turned back into an instant here so nothing downstream ever sees the overload.
-        /// <paramref name="nowUtc"/> is taken rather than read so the staleness verdict is testable.
+        /// Decodes the newest <c>job_history</c> row out of the latest-per-object read. Pure, so the mapping the sweep's column overloads define (<see cref="StoreSelfMetrics"/> class summary)
+        /// is unit-tested without a store: <c>row_count</c> is the count, <c>total_runs</c> the population, <c>schedule_interval_ms</c> the window, and <c>last_run_duration_ms</c> the newest row's
+        /// age at the sweep, turned back into an instant here. <paramref name="nowUtc"/> is a parameter so the staleness verdict is testable.
         /// </summary>
         public static OwnerJobHistoryEvidence FromLatest(IReadOnlyList<StoreMetricRow> latest, DateTime nowUtc)
         {
@@ -1315,55 +1115,39 @@ WHERE name = $1";
     /* ---------------- #3582: coverage, reconciled ---------------- */
 
     /// <summary>
-    /// How far the inventory's rows may miss <c>pg_database_size</c> and still be called reconciled, as a
-    /// fraction of the database: 1%. Below this the residual is the database directory's non-relation
-    /// files plus whatever moved between the sweep's statements; above it something is not being
-    /// attributed to any row and the note says so as a finding. Paired with
+    /// How far the inventory's rows may miss <c>pg_database_size</c> and still be called reconciled, as a fraction of the database: 1%. Below it the residual is the database directory's
+    /// non-relation files plus whatever moved between the sweep's statements. Above it something is attributed to no row and the note says so. Paired with
     /// <see cref="ReconciliationToleranceFloorBytes"/> so a small store is not failed on a fixed overhead.
     /// </summary>
     public const double ReconciliationTolerancePercent = 1.0;
 
     /// <summary>
-    /// The absolute floor under <see cref="ReconciliationTolerancePercent"/>: 64 MiB. Measured on a fresh
-    /// PG18/TimescaleDB 2.28.1 rig the residual was 161,471 bytes on a 17 MiB database — exactly
-    /// <c>pg_database_size</c> minus the sum of every local relation, i.e. <c>pg_internal.init</c>,
-    /// <c>pg_filenode.map</c>, <c>PG_VERSION</c> and friends — which is already 0.9% of that store and
-    /// would trip a percent-only bar on anything smaller. A fixed floor sized generously above that
-    /// overhead lets the percentage do the work where the percentage means something.
+    /// The absolute floor under <see cref="ReconciliationTolerancePercent"/>: 64 MiB. On a fresh PG18/TimescaleDB 2.28.1 rig the residual was 161,471 bytes on a 17 MiB database
+    /// (<c>pg_database_size</c> minus every local relation: <c>pg_internal.init</c>, <c>pg_filenode.map</c>, <c>PG_VERSION</c> and friends), already 0.9% of that store and
+    /// enough to trip a percent-only bar on anything smaller.
     /// </summary>
     public const long ReconciliationToleranceFloorBytes = 64L * 1024 * 1024;
 
     /// <summary>
-    /// One sweep's inventory, reconciled against its own <c>pg_database_size</c> (#3582). Computed over the
-    /// rows that share the store row's <c>metric_time</c> — the same sweep — because the latest read takes
-    /// each object's newest row and a sweep that died half-way leaves older rows behind for the kinds it
-    /// never reached; summing those against a newer database figure would manufacture a gap.
+    /// One sweep's inventory, reconciled against its own <c>pg_database_size</c> (#3582). Computed over the rows sharing the store row's <c>metric_time</c>, because the latest read takes
+    /// each object's newest row and a sweep that died half-way leaves older rows for the kinds it never reached, and summing those against a newer database figure would manufacture a gap.
     /// </summary>
-    /// <param name="SweepAt">The store row's <c>metric_time</c> — the sweep every figure here comes from.</param>
+    /// <param name="SweepAt">The store row's <c>metric_time</c>, the sweep every figure here comes from.</param>
     /// <param name="DatabaseBytes"><c>pg_database_size</c> as that sweep recorded it.</param>
-    /// <param name="BytesByKind">Byte totals per byte-bearing kind in that sweep, in the sweep's kind
-    /// order. Kinds with no row in the sweep are absent from the map, never zero.</param>
-    /// <param name="EnumeratedBytes">Bytes under NAMED objects: hypertables, continuous aggregates, payload
-    /// dimensions and named tables. The issue's "inventory covers N%" numerator.</param>
-    /// <param name="AttributedBytes">Every byte the sweep put in some row: the enumerated bytes plus the
-    /// two catch-all rows. The reconciliation numerator.</param>
-    /// <param name="UnenumeratedBytes">The <c>other</c> row's bytes; null when that row is missing from the sweep.</param>
-    /// <param name="UnenumeratedRelationCount">The <c>other</c> row's relation count; null likewise.</param>
-    /// <param name="SystemBytes">The <c>system</c> row's bytes; null when missing.</param>
-    /// <param name="SystemRelationCount">The <c>system</c> row's relation count; null likewise.</param>
-    /// <param name="ResidualBytes"><c>DatabaseBytes - AttributedBytes</c>. Expected small and non-zero (the
-    /// directory's non-relation files, plus movement between statements); can be negative.</param>
-    /// <param name="StaleRowCount">Latest rows whose <c>metric_time</c> is NOT the store row's AND whose
-    /// object still exists (#4619): objects the newest sweep should have reached and did not. Non-zero is a
-    /// sweep that failed part-way or skipped its TimescaleDB arms, and the note says where the service logged
-    /// which.</param>
-    /// <param name="UncheckedRowCount">Latest rows from another sweep whose object's existence could not be
-    /// read: the live check failed, or the kind needs a TimescaleDB catalog this database does not have.
-    /// Excluded from the sums like the others, with no verdict either way.</param>
-    /// <param name="DroppedObjects">Latest rows from another sweep whose object no longer exists (#4619) —
-    /// retired by the product (the superseded baselines of #4289, the frozen legacy rollups' jobs of #3653)
-    /// or dropped by hand. <c>collect.store_metrics</c> is append-only, so such an object's last row stays
-    /// its newest for <see cref="StoreSelfMetrics.RetentionDays"/> days; it is history, NOT a sweep failure.
+    /// <param name="BytesByKind">Byte totals per byte-bearing kind in that sweep, in the sweep's kind order. Kinds with no row are absent, never zero.</param>
+    /// <param name="EnumeratedBytes">Bytes under named objects: hypertables, continuous aggregates, payload dimensions and named tables. The inventory coverage numerator.</param>
+    /// <param name="AttributedBytes">Every byte the sweep put in some row: the enumerated bytes plus the two catch-all rows. The reconciliation numerator.</param>
+    /// <param name="UnenumeratedBytes">The <c>other</c> row's bytes, null when that row is missing from the sweep.</param>
+    /// <param name="UnenumeratedRelationCount">The <c>other</c> row's relation count, null likewise.</param>
+    /// <param name="SystemBytes">The <c>system</c> row's bytes, null when missing.</param>
+    /// <param name="SystemRelationCount">The <c>system</c> row's relation count, null likewise.</param>
+    /// <param name="ResidualBytes"><c>DatabaseBytes - AttributedBytes</c>. Expected small and non-zero (the directory's non-relation files, plus movement between statements) and can be negative.</param>
+    /// <param name="StaleRowCount">Latest rows whose <c>metric_time</c> is not the store row's and whose object still exists (#4619): objects the newest sweep should have reached.
+    /// Non-zero is a sweep that failed part-way or skipped its TimescaleDB arms, and the note says where the service logged which.</param>
+    /// <param name="UncheckedRowCount">Latest rows from another sweep whose object's existence could not be read (the live check failed, or the kind needs a TimescaleDB catalog this database lacks).
+    /// Excluded from the sums, with no verdict either way.</param>
+    /// <param name="DroppedObjects">Latest rows from another sweep whose object is gone (#4619), retired by the product (#4289, #3653) or dropped by hand.
+    /// <c>collect.store_metrics</c> is append-only, so such an object's last row stays its newest for <see cref="StoreSelfMetrics.RetentionDays"/> days. It is history, not a sweep failure.
     /// Newest last row first.</param>
     public sealed record InventoryReconciliation(
         DateTime SweepAt,
@@ -1435,12 +1219,9 @@ WHERE name = $1";
     }
 
     /// <summary>
-    /// The object rows that are NOT from the store row's sweep (#4619) — the rows whose objects
-    /// <see cref="GetObjectExistenceAsync"/> checks. Pure. Older rows are objects the newest sweep did not
-    /// reach; NEWER rows exist too, because the sweep is not one transaction and writes the store row last,
-    /// so a sweep that failed after its first statements leaves rows stamped later than the newest store
-    /// row. Empty when there is no store row or every row shares its stamp, which is the healthy store:
-    /// the check then costs no query.
+    /// The object rows that are not from the store row's sweep (#4619), the rows whose objects <see cref="GetObjectExistenceAsync"/> checks. Pure.
+    /// Older rows are objects the newest sweep did not reach. Newer rows exist too, because the sweep is not one transaction and writes the store row last, so a sweep that failed
+    /// after its first statements leaves rows stamped later than the newest store row. Empty when there is no store row or every row shares its stamp, the healthy store, so the check costs no query.
     /// </summary>
     public static IReadOnlyList<StoreMetricRow> RowsOutsideTheSweep(IReadOnlyList<StoreMetricRow> latest)
     {
@@ -1461,20 +1242,12 @@ WHERE name = $1";
     }
 
     /// <summary>
-    /// Reconciles the newest sweep's inventory against its own database figure (#3582). Pure. Null when
-    /// there is no store row to reconcile against — the tool then says coverage is unknown rather than
-    /// computing a percentage of nothing. Rows from other sweeps are never summed; since #4619 they are
-    /// split by whether their object still exists, from <paramref name="existence"/>
-    /// (<see cref="GetObjectExistenceAsync"/>'s result): true is a real sweep gap
-    /// (<see cref="InventoryReconciliation.StaleRowCount"/>), false a retired object
-    /// (<see cref="InventoryReconciliation.DroppedObjects"/>), and null — or a null map, the check having
-    /// failed — no verdict (<see cref="InventoryReconciliation.UncheckedRowCount"/>).
-    ///
-    /// <para><b>One kind is judged here, not in the catalog.</b> A <c>job_history</c> row is named for the
-    /// role the sweep read job history as (<c>current_user</c>), and that role usually still exists after
-    /// the sweep stops running as it. When the newest sweep wrote a <c>job_history</c> row of its own, an
-    /// older one under another role is superseded, not missed, so it is counted as retired whatever the
-    /// catalog says.</para>
+    /// Reconciles the newest sweep's inventory against its own database figure (#3582). Pure. Null when there is no store row, so the tool says coverage is unknown rather than
+    /// computing a percentage of nothing. Rows from other sweeps are never summed. Since #4619 they are split by whether their object still exists, from <paramref name="existence"/>
+    /// (<see cref="GetObjectExistenceAsync"/>'s result): true is a real sweep gap (<see cref="InventoryReconciliation.StaleRowCount"/>), false a retired object
+    /// (<see cref="InventoryReconciliation.DroppedObjects"/>), and null (or a null map, the check having failed) no verdict (<see cref="InventoryReconciliation.UncheckedRowCount"/>).
+    /// <para>One kind is judged here, not in the catalog. A <c>job_history</c> row is named for the role the sweep read as (<c>current_user</c>), and that role usually still exists after the sweep
+    /// stops running as it. When the newest sweep wrote its own <c>job_history</c> row, an older one under another role is superseded, not missed, so it counts as retired whatever the catalog says.</para>
     /// </summary>
     public static InventoryReconciliation? ComputeInventory(
         IReadOnlyList<StoreMetricRow> latest,
@@ -1582,28 +1355,19 @@ WHERE name = $1";
     }
 
     /// <summary>
-    /// Whether each object named by a row from another sweep still exists (#4619), read LIVE at tool time:
-    /// without it every object the product retires — a superseded baseline's view and its three policy
-    /// jobs (#4289), a frozen rollup's refresh job (#3653) — reads as a sweep that did not reach it, for as
-    /// long as the append-only series keeps that object's last row. One lookup per <c>object_kind</c>, in
-    /// the NAME FORM the sweep writes for that kind:
+    /// Whether each object named by a row from another sweep still exists (#4619), read live at tool time. Without it every object the product retires (a superseded baseline's view and its
+    /// three policy jobs, #4289, or a frozen rollup's refresh job, #3653) reads as a sweep that did not reach it, for as long as the append-only series keeps that object's last row.
+    /// One lookup per <c>object_kind</c>, in the name form the sweep writes for that kind:
     /// <list type="bullet">
-    /// <item><c>hypertable</c> and <c>continuous_aggregate</c>: the bare name in the same
-    /// <c>timescaledb_information</c> view the sweep enumerates from;</item>
-    /// <item><c>background_job</c>: <see cref="StoreSelfMetrics.BackgroundJobObjectNameSql"/>, the one
-    /// expression the sweep names jobs with, so a job re-created under a new <c>job_id</c> is the old one
-    /// gone rather than the old one missed;</item>
-    /// <item><c>dimension</c>: the bare table name, in <c>collect</c>; <c>table</c>: the
-    /// schema-qualified name every named-table row carries (a name without a schema gets no verdict);</item>
+    /// <item><c>hypertable</c> and <c>continuous_aggregate</c>: the bare name in the same <c>timescaledb_information</c> view the sweep enumerates from;</item>
+    /// <item><c>background_job</c>: <see cref="StoreSelfMetrics.BackgroundJobObjectNameSql"/>, the expression the sweep names jobs with, so a job re-created under a new <c>job_id</c> is the old one gone rather than missed;</item>
+    /// <item><c>dimension</c>: the bare table name, in <c>collect</c>; <c>table</c>: the schema-qualified name every named-table row carries (a name without a schema gets no verdict);</item>
     /// <item><c>job_history</c>: the role the sweep read as, in <c>pg_roles</c>;</item>
-    /// <item>the constant-named rows the sweep writes on EVERY run (<c>other</c>, <c>system</c>,
-    /// <c>checkpointer</c>): true — such a row from another sweep is always a real gap;</item>
+    /// <item>the constant-named rows written on every run (<c>other</c>, <c>system</c>, <c>checkpointer</c>): true, since such a row from another sweep is always a real gap;</item>
     /// <item>any other kind: NULL, no verdict.</item>
     /// </list>
-    /// Catalog reads only — <c>pg_class</c>, <c>pg_namespace</c>, <c>pg_roles</c> and the TimescaleDB
-    /// information views are readable by every role, the <c>mcp</c> role included, and none of these
-    /// lookups resolves a name through a schema ACL the way <c>to_regclass</c> would. $1 the kinds and $2
-    /// the names, as two parallel arrays.
+    /// Catalog reads only. <c>pg_class</c>, <c>pg_namespace</c>, <c>pg_roles</c> and the TimescaleDB information views are readable by every role, the <c>mcp</c> role included,
+    /// and no lookup resolves a name through a schema ACL the way <c>to_regclass</c> would. $1 the kinds and $2 the names, as two parallel arrays.
     /// </summary>
     public const string ObjectExistenceSql = $@"
 SELECT
@@ -1648,13 +1412,10 @@ FROM unnest($1::text[], $2::text[]) AS s (object_kind, object_name)";
         WHEN '{StoreWalFigures.WalObjectKind}' THEN true";
 
     /// <summary>
-    /// Reads <see cref="ObjectExistenceSql"/> (or its plain variant, by the same
-    /// <see cref="JobExecutionLoggingStatus.NotRegistered"/> signal the other TimescaleDB-only reads use)
-    /// for <paramref name="rows"/> — <see cref="RowsOutsideTheSweep"/>'s result. No rows, no query: the
-    /// healthy store pays nothing. Unlike <see cref="GetContinuousAggregateStatesAsync"/>, a store without
-    /// TimescaleDB still queries, because three of the kinds are judged from PostgreSQL's own catalogs.
-    /// Failure-isolated to NULL — every row then gets no verdict and the note says the check did not
-    /// complete — never to an empty map, which would read the same way by accident rather than by design.
+    /// Reads <see cref="ObjectExistenceSql"/> (or its plain variant, by the same <see cref="JobExecutionLoggingStatus.NotRegistered"/> signal the other TimescaleDB-only reads use)
+    /// for <paramref name="rows"/>, <see cref="RowsOutsideTheSweep"/>'s result. No rows, no query. Unlike <see cref="GetContinuousAggregateStatesAsync"/> a store without TimescaleDB
+    /// still queries, because three of the kinds are judged from PostgreSQL's own catalogs. Failure-isolated to NULL, so every row gets no verdict and the note says the check
+    /// did not complete. An empty map would read the same way by accident rather than by design.
     /// </summary>
     public static async Task<IReadOnlyDictionary<(string ObjectKind, string ObjectName), bool?>?> GetObjectExistenceAsync(
         NpgsqlDataSource postgres,
