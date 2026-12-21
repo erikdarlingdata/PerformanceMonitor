@@ -23,14 +23,10 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// The MCP surface for the control-plane events of an Aurora or RDS PostgreSQL instance (#12056), paired with the
-/// <c>pg_instance_events</c> collector. The twins on a SQL Server target are the service starts and the Availability Group failovers:
-/// the answer to "did it restart" and "did it fail over" that no database connection can give.
-///
-/// <para><b>The engine question is asked first on an empty answer</b>, through the same <see cref="DarlingEngineCapability"/> the
-/// collector's gate is read from, so a stock PostgreSQL target answers not_collected with the engine as the reason and never an empty
-/// timeline. Next comes the collector's own stored precondition, which is where a role without <c>rds:DescribeEvents</c> is named. Only
-/// then is an empty list the quiet answer.</para>
+/// The MCP surface for the control-plane events of an Aurora or RDS PostgreSQL instance (#12056), from the <c>pg_instance_events</c> collector: the
+/// PostgreSQL twin of service starts and Availability Group failovers.
+/// <para>On an empty answer the engine is asked first through <see cref="DarlingEngineCapability"/>, so a stock PostgreSQL target answers not_collected
+/// and never an empty timeline. The collector's stored precondition (a role without <c>rds:DescribeEvents</c>) is next. Only then is an empty list quiet.</para>
 /// </summary>
 [McpServerToolType]
 public sealed class DarlingMcpPgInstanceEventsTools
@@ -210,15 +206,13 @@ public sealed class DarlingMcpPgInstanceEventsTools
     }
 
     /// <summary>
-    /// Says why <c>instance_signals</c> is empty, or that it is not (#12056). The signals have their own collector, so a role without
-    /// <c>cloudwatch:GetMetricData</c> shows as that collector's own precondition and never as the events' state: the events can be read
-    /// while the signals are refused.
+    /// Says why <c>instance_signals</c> is empty (#12056). The signals have their own collector, so a role without <c>cloudwatch:GetMetricData</c> shows
+    /// as that collector's precondition while the events still read.
     /// </summary>
     /// <summary>
-    /// The <c>unavailable</c> answer when the collector ran in the window and never succeeded, or its newest run in the window ended in ERROR
-    /// (#12056), else null. An empty event list after a failed run says nothing about AWS, so it must not read as 'AWS recorded none'. The answer
-    /// names the run's error class (the AWS error code or exception type the run stored) and never AWS's own message text. A window with no run
-    /// at all is not judged here: that is the 'collector has not read the window yet' wording of the empty answer.
+    /// The <c>unavailable</c> answer when the collector never succeeded in the window or its newest run ended in ERROR (#12056), else null. An empty list
+    /// after a failed run must not read as 'AWS recorded none'. The answer names the run's error class, never AWS's message text. A window with no run at
+    /// all is not judged here.
     /// </summary>
     private static async Task<string?> FailedRunStatusAsync(
         NpgsqlDataSource postgres, int serverId, string serverName, DateTime windowStart, DateTime windowEnd, CancellationToken cancellationToken)
@@ -298,9 +292,8 @@ public sealed class DarlingMcpPgInstanceEventsTools
     private static string Truncate(string text, int max) => text.Length <= max ? text : text[..max] + "...";
 
     /// <summary>
-    /// Says what <c>pending_maintenance</c> holds, or why it cannot be trusted (#12056). It is stored under the cluster collector's own name,
-    /// so a role without <c>rds:DescribePendingMaintenanceActions</c> shows here as that collector's precondition while the members still read.
-    /// An empty list under a refusal is NOT 'nothing is queued'.
+    /// Says what <c>pending_maintenance</c> holds, or why it cannot be trusted (#12056). It is stored under the cluster collector's name, so a role without
+    /// <c>rds:DescribePendingMaintenanceActions</c> shows here as a precondition. An empty list under a refusal is NOT 'nothing is queued'.
     /// </summary>
     private static async Task<string> PendingNoteAsync(
         NpgsqlDataSource postgres, int serverId, string serverName, DarlingPgInstanceEventsReader.PgInstanceClusterSnapshot? cluster,
@@ -366,17 +359,11 @@ public sealed class DarlingMcpPgInstanceEventsTools
     }
 
     /// <summary>
-    /// The collector's own gate, <see cref="PgInstanceEventsCollector.AppliesTo"/>, is <c>IsAurora || IsAwsRds</c>. The store holds the first fact
-    /// (the kind <c>aurora-postgres</c>) but not the second: a PostgreSQL target's <c>IsAwsRds</c> comes from its endpoint host at connect and is
-    /// never stored (V225 is SQL Server only). So the kind axis alone cannot tell stock PostgreSQL from RDS, and what the store does hold is whether
-    /// the collector ever ran: the worker dispatches it on an RDS endpoint and never otherwise, so a <c>postgres</c> target with no run of it on
-    /// record is one the gate shut out. Answered as not collected, naming the engine, never as an empty timeline.
-    ///
-    /// <para>The look is anchored to the read's window end (as_of, or now when it is omitted), never the clock, so an as_of in the past asks
-    /// whether the collector ran in the two days before that moment (#12056). It is bounded to <see cref="DarlingWorker.WatermarkFloorLookback"/> (two days) on the server's own rows, a keyed probe on
-    /// <c>idx_collection_log_watermark</c> with chunk exclusion, so an empty read on a stock server does not walk that server's whole 60-day log.
-    /// The collector runs every 5 to 15 minutes on an RDS endpoint, so a live one has a row inside the floor. A target whose collector last ran
-    /// longer ago than that answers as not collected too, and the text says "in the last two days", never "never".</para>
+    /// The collector's gate, <see cref="PgInstanceEventsCollector.AppliesTo"/>, is <c>IsAurora || IsAwsRds</c>. The store holds the kind
+    /// <c>aurora-postgres</c> but not <c>IsAwsRds</c> (derived from the endpoint host at connect, never stored), so the store cannot tell stock PostgreSQL
+    /// from RDS. It does hold whether the collector ever ran: a <c>postgres</c> target with no run on record is one the gate shut out.
+    /// <para>The look is anchored to the window end and bounded to <see cref="DarlingWorker.WatermarkFloorLookback"/> on the server's own rows (a keyed
+    /// probe on <c>idx_collection_log_watermark</c>, so an empty read does not walk the 60-day log). The text says "in the last two days", never "never".</para>
     /// </summary>
     private static Task<string?> StockPostgresStatusAsync(
         NpgsqlDataSource postgres, int serverId, string serverName, DateTime windowEnd, CancellationToken cancellationToken) =>

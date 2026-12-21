@@ -24,27 +24,16 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// get_query_heatmap (#2484) — the viewer's Queries &gt; Query Heatmap tab, the last of the ten viewer
-/// surfaces that had no <c>/api/read</c> endpoint.
-///
-/// <para>The interactive plot is desktop-only by design (#2484 group (c)); the READ behind it is not, and a
-/// bucketed table is the same answer in a shape a browser and an agent can both take. What it adds over
-/// every other query read is the TIME axis: <c>get_top_queries_by_cpu</c> ranks a whole window and cannot
-/// show that the window had a quiet half and a bad half, which is the question anyone asks first about an
-/// incident that has already ended.</para>
-///
-/// <para>A STORED read over <see cref="DarlingQueryHeatmapReader"/>, no live monitored-server hit.</para>
+/// get_query_heatmap (#2484): the viewer's Queries &gt; Query Heatmap tab as a bucketed table, a stored read over
+/// <see cref="DarlingQueryHeatmapReader"/> with no live server hit. It adds the time axis that <c>get_top_queries_by_cpu</c> cannot show:
+/// whether the window had a quiet half and a bad half.
 /// </summary>
 [McpServerToolType]
 public sealed class DarlingMcpQueryHeatmapTools
 {
-    /// <summary>This tool's default cell cap (#4198, down from the web panel's own 500): at 500 cells the
-    /// fixed per-cell fields alone (time bin, bucket, count, hash) ran to roughly 75 KB before one byte of
-    /// query text, already more than double the shared 32 KB response budget
-    /// (<see cref="McpResponseBudget.DefaultBytes"/>) — so the cap had to fall regardless of the text width
-    /// chosen. 100 cells covers 14-plus 5-minute bins fully populated across all seven magnitude buckets, or
-    /// most of a business day on a server whose queries land in the usual two or three; raise bucket_minutes
-    /// for more of the window in the same cell count, or limit for more cells at this width.</summary>
+    /// <summary>This tool's default cell cap (#4198, down from the web panel's 500): 500 cells of fixed per-cell fields ran to about 75 KB,
+    /// over double the 32 KB budget (<see cref="McpResponseBudget.DefaultBytes"/>). 100 cells covers 14-plus 5-minute bins across all seven
+    /// magnitude buckets. Raise bucket_minutes for more of the window, or limit for more cells.</summary>
     public const int DefaultCellLimit = 100;
 
     /// <summary>#11775: the most cells a read may ask for, a whole day of 5-minute bins (288) by the viewer's seven magnitude rows (2,016). It is
@@ -88,11 +77,8 @@ public sealed class DarlingMcpQueryHeatmapTools
             logger, cancellationToken, fitBudget: true);
 
     /// <summary>
-    /// #5245: the get_query_heatmap read over a LIST of databases. The MCP tool passes <see cref="DatabaseFilter.One"/> of its one <c>database_name</c>; a
-    /// later lane wires the parameter to a list. Every one-name consumer on this read is list-aware: the echoed
-    /// <c>database_name</c> field (<see cref="DatabaseFilter.Describe"/>: the name for one database, "the chosen
-    /// databases" for two or more, null for all) and the empty-grid text (<see cref="EmptyAsync"/>). For one name
-    /// both read exactly as they did.
+    /// #5245: the get_query_heatmap read over a list of databases. The echoed <c>database_name</c> (<see cref="DatabaseFilter.Describe"/>) and the
+    /// empty-grid text (<see cref="EmptyAsync"/>) are list-aware.
     /// </summary>
     internal static Task<string> GetQueryHeatmap(
         NpgsqlDataSource postgres,
@@ -331,14 +317,9 @@ public sealed class DarlingMcpQueryHeatmapTools
 
     /// <summary>
     /// What an empty grid means, which is three different things.
-    /// <para>The probe reads the DATA rather than counting SUCCESS runs in <c>collection_log</c>, and that is
-    /// a judgement about which kind of table this is. <c>query_stats</c> is PERIODIC: the collector writes
-    /// rows every cycle for whatever is in the plan cache, so an empty history really does mean nobody
-    /// looked. An edge table — blocking, deadlocks — would need the opposite treatment, because there zero
-    /// rows is the healthy answer and a data probe sends someone to fix collection that works.</para>
-    /// <para>The third branch is the one only this read has: collection ran, the window has captures, and
-    /// every one of them recorded zero executions. That is an IDLE server, not a broken one, and telling a
-    /// caller to widen the window there would be advice pointed at the wrong problem.</para>
+    /// <para>The probe reads the data, not <c>collection_log</c> SUCCESS runs. <c>query_stats</c> is periodic, so an empty history means nobody
+    /// looked. An edge table (blocking, deadlocks) would need the opposite, because zero rows is healthy there.</para>
+    /// <para>The third branch: the window has captures and every one recorded zero executions. That is an idle server, so widening the window would be wrong advice.</para>
     /// </summary>
     private static async Task<string> EmptyAsync(
         NpgsqlDataSource postgres, string serverName, int serverId, DateTime start, DateTime end, int hours_back,

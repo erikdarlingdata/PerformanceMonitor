@@ -28,69 +28,26 @@ using PerformanceMonitor.Notifications;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// The server-onboarding MCP tools — <c>add_servers</c> (BULK) and <c>remove_server</c> — the Darling-only WRITE
-/// surface that lets an MCP client (an LLM assistant) stand up or tear down FLEET monitoring conversationally:
-/// "monitor these twenty servers with this login" writes twenty <c>config.config_monitored_servers</c> rows the
-/// running service reconciles into its collection set on the next reload beacon. This is the service-side twin of
-/// the Viewer's Add / Add-Multiple dialogs (<c>AddServerDialog</c> / <c>AddMultipleServersDialog</c>), and the
-/// direct sibling of the #1600 Custom Views and #1608 alert-tuning MCP write tools.
-///
-/// <para><b>No divergent second implementation.</b> Every authority is REUSED, never re-invented: the connection
-/// probe is <see cref="DarlingServerConnector.ProbeAsync"/> run IN-PROCESS (the MCP host lives inside the service,
-/// which holds the network path + credentials — unlike the Viewer, whose dialogs enqueue a <c>test_connect</c>
-/// command for the service to run); the case-folded dedupe gate is the shared <see cref="ServerIdHelper.BuildStorageName"/>
-/// identity in a <c>HashSet&lt;string&gt;(OrdinalIgnoreCase)</c> exactly as the bulk dialog (#1549) uses; the SQL
-/// password is sealed with the service's password key (<see cref="ProtectPasswordForStorage"/>, for the connection
-/// settings the row is saved with; the service opens it during collection, so it round-trips) and NEVER stored, logged, or echoed in plaintext; and the
-/// INSERT mirrors <c>StoreConfigProvider.SeedMonitoredServersAsync</c>'s exact column set + <c>server_id =
-/// ServerIdHelper.GetDeterministicHashCode(StorageName)</c> identity, so a tool-written row JOINs the collected
-/// data and the service's reconcile matches it.</para>
-///
-/// <para><b>add_servers</b> processes its JSON array SEQUENTIALLY (mirroring #1549's Darling bulk probe, which is
-/// serial to avoid a probe storm): for each server it validates the fields, skips an exact/case-variant DUPLICATE
-/// of an existing or earlier-in-batch server (<c>status:"duplicate"</c>), probes the connection (a failure is
-/// <c>status:"connection_failed"</c> and does NOT abort the batch), seals the SQL password or the service-
-/// principal client secret, and INSERTs the row (<c>status:"added"</c>). A save that throws is caught PER ENTRY: that
-/// entry and every one after it are <c>status:"not_saved"</c> (the rest are not probed), and the entries before it
-/// stay <c>added</c> in the results (#4734). An INSERT that changes no rows (its <c>server_id</c> is taken) is
-/// answered from the row that holds the id — <c>collides</c> for a different identity, <c>duplicate</c> for the same
-/// one — and never as <c>added</c>. A LITERAL password or client secret is <c>invalid</c> while the service's password key
-/// cannot seal it, and an <c>env:</c>/<c>file:</c> reference always is (#4734, #5366). Windows/integrated and managed-identity
-/// auth store no secret; a service principal stores its client secret exactly like a SQL password; the INTERACTIVE
-/// Entra modes (MFA / device-code / default-credential) are rejected (<c>status:"invalid"</c>) — they need a broker
-/// or a signed-in user and cannot run headless, whereas ServicePrincipal and ManagedIdentity are non-interactive
-/// and supported (#3484). A server whose probed connection lands in a database another registration already
-/// covers is refused as <c>status:"collides"</c> (#2280). The whole call returns
-/// <c>{requested, added, skipped, collided, failed, results:[...]}</c>, and the four counters SUM to
-/// <c>requested</c> — every per-row status is mapped to exactly one of them by <see cref="CounterOfStatus"/>
-/// (#3541 A14: <c>collides</c> used to land in no counter, so a batch with a collided server summarised as
-/// <c>failed: 0</c> and the server went silently unmonitored under a clean summary). <b>remove_server</b> resolves
-/// the name against the <c>config.config_monitored_servers</c> DEFINITIONS — the rows it deletes from, projected
-/// onto the read tools' (id, storage name, display name) identity — rather than the <c>servers</c> registry the
-/// read tools resolve against (#3653 A15/A16: that registry is written on FIRST successful connect, so a server
-/// added with a bad password or an unreachable host could not be removed by the tool that added it), by the
-/// matching rule the read tools use, but a DELETE acts on an exact name only: a name several servers answer to
-/// is refused with the candidates named, because a DELETE must never remove whichever sibling sorts first, and a
-/// name that matches one server only in part is answered <c>partial_match</c> with that server named and nothing
-/// removed, because a remove must not act on a guess (#9665). It then DELETEs the definition row and says whether a registry row (history) exists beside it.</para>
-///
-/// <para><b>Security.</b> These tools connect (like every MCP tool) as the least-privilege <c>mcp</c> role, granted
-/// (see <see cref="DarlingManagedRoles"/>) INSERT/UPDATE/DELETE on <c>config.config_monitored_servers</c> — a single
-/// non-secret-key table (the sealed password is written but the <c>encrypted_password</c> column is SELECT-
-/// carved from <c>mcp</c>, so a token-holder can WRITE a credential but never READ one back) — and nothing else, so
-/// it still cannot reach the <c>config_command</c> service-credential pivot or the carved secret columns. The
-/// <c>config_monitored_servers</c> write fires the existing <c>trg_bump_monitored_servers → config_bump_version</c>
-/// trigger (SECURITY INVOKER), which the #1608 <c>config_service</c> beacon column-grant already covers, so the
-/// running service hot-reloads the monitored set within one sweep. <b>The SQL password transits the MCP endpoint in
-/// the request JSON</b>; on a LAN deployment serve the endpoint over HTTPS with <c>mcp.network.tls</c> (#5288), or
-/// front it with a TLS reverse proxy.</para>
-///
-/// <para><b>Left out of MCP on purpose (#9637).</b> Two admin functions have no tool, and no one should add one by accident.
-/// The store maintenance commands <c>--backfill-rollups</c>, <c>--collapse-legacy-slices</c> and <c>--recompress-plan-dim</c>
-/// need a disk check first and can run for a long time, which does not fit a tool call:
-/// <c>get_store_maintenance_readiness</c> reads their state, and the commands run from the command line. <c>--drop-xe-sessions</c>
-/// on its own has no tool because it drops sessions that other installs may share, so it stays a command-line step that runs
-/// before <c>remove_server</c>.</para>
+/// <c>add_servers</c> (bulk) and <c>remove_server</c>: the MCP write surface for standing up or tearing down fleet monitoring, the service-side twin of the
+/// Viewer's Add dialogs. It reuses the shared authorities: <see cref="DarlingServerConnector.ProbeAsync"/> in-process, the case-folded dedupe on
+/// <see cref="ServerIdHelper.BuildStorageName"/> (#1549), the password sealed by <see cref="ProtectPasswordForStorage"/> and never stored, logged or
+/// echoed in plaintext, and the <c>StoreConfigProvider.SeedMonitoredServersAsync</c> column set with <c>server_id = ServerIdHelper.GetDeterministicHashCode(StorageName)</c>.
+/// <para><b>add_servers</b> processes its array sequentially, to avoid a probe storm. Statuses: <c>duplicate</c>, <c>connection_failed</c> (does not abort
+/// the batch), <c>added</c>, <c>collides</c> (the probed database is covered by another registration, #2280). A save that throws is caught per
+/// entry: that entry and every later one are <c>not_saved</c> and earlier ones stay <c>added</c> (#4734). An INSERT that changes no rows is answered
+/// from the row holding the id, <c>collides</c> or <c>duplicate</c>, never <c>added</c>. A literal secret is <c>invalid</c> while the service's password key
+/// cannot seal it, and an <c>env:</c>/<c>file:</c> reference always is (#4734, #5366). Interactive Entra modes are <c>invalid</c> because they cannot
+/// run headless (#3484). The four counters sum to <c>requested</c> through <see cref="CounterOfStatus"/> (#3541), so a collided server never hides under <c>failed: 0</c>.</para>
+/// <para><b>remove_server</b> resolves against the <c>config.config_monitored_servers</c> definitions, not the <c>servers</c> registry, which is written
+/// on first successful connect, so a server added with a bad password could not be removed (#3653). A DELETE acts on an exact name only: several matches
+/// are refused with the candidates named, and a part-name match answers <c>partial_match</c> with nothing removed (#9665).</para>
+/// <para><b>Security.</b> The <c>mcp</c> role has INSERT/UPDATE/DELETE on <c>config.config_monitored_servers</c> (<see cref="DarlingManagedRoles"/>) with
+/// <c>encrypted_password</c> SELECT-carved, so a token-holder can write a credential but never read one back, and cannot reach the <c>config_command</c>
+/// pivot. The write fires <c>trg_bump_monitored_servers</c>, so the service reloads within one sweep. The SQL password transits the MCP endpoint in the
+/// request JSON, so serve it over HTTPS with <c>mcp.network.tls</c> (#5288) or a TLS reverse proxy.</para>
+/// <para>Left out of MCP on purpose (#9637): <c>--backfill-rollups</c>, <c>--collapse-legacy-slices</c> and <c>--recompress-plan-dim</c> need a disk
+/// check and run long (<c>get_store_maintenance_readiness</c> reads their state). <c>--drop-xe-sessions</c> drops sessions other installs may share, so it
+/// stays a command-line step before <c>remove_server</c>.</para>
 /// </summary>
 [McpServerToolType]
 public sealed partial class DarlingMcpServerAdminTools
@@ -101,12 +58,10 @@ public sealed partial class DarlingMcpServerAdminTools
     internal delegate Task<ConnectionProbeResult> ServerProbe(MonitoredServer server, CancellationToken cancellationToken);
 
     /// <summary>
-    /// The reply for a failed connection test. Every reply to an MCP or web client carries one fixed sentence naming
-    /// the host and port the caller sent, and nothing the driver said: the driver's text goes to the service log
-    /// only, with line breaks and other control characters replaced and the length capped. A driver text that repeats a
-    /// typed secret is withheld whole, in the log and in the reply (<see cref="WithheldText"/>, #9693), and any other text
-    /// is passed on as the driver wrote it. <paramref name="revealConnectError"/> is true for the <c>--add-server</c> verb, which is typed
-    /// at the service host's own command line by the person who administers it; that caller gets the driver's text.
+    /// The reply for a failed connection test. Every reply carries one fixed sentence naming the host and port the caller sent, and nothing the
+    /// driver said. The driver's text goes to the service log with control characters replaced and the length capped. A text that repeats a typed secret
+    /// is withheld whole (<see cref="WithheldText"/>, #9693). <paramref name="revealConnectError"/> is true for the <c>--add-server</c> verb, typed at the
+    /// service host's own command line, which gets the driver's text.
     /// </summary>
     internal static string ConnectFailureReply(
         MonitoredServer server, ConnectionProbeResult probe, ILogger? logger, bool revealConnectError, params string?[] secrets)
@@ -134,10 +89,9 @@ public sealed partial class DarlingMcpServerAdminTools
     }
 
     /// <summary>
-    /// #9674: the Strict line for a failed connection test of <paramref name="server"/>, or null. Given only for a Strict entry
-    /// whose failure was a transport failure (<see cref="ConnectionProbeResult.TransportFailure"/>). None for a PostgreSQL target (Strict
-    /// is a SQL Server option) and none for a native-library load failure (no connection can work from this install, whatever the mode).
-    /// Shared by the add and edit replies, the <c>--test-connection</c> verb and the <c>test_connect</c> command.
+    /// #9674: the Strict line for a failed connection test of <paramref name="server"/>, or null. Only for a Strict entry whose failure was a
+    /// transport failure (<see cref="ConnectionProbeResult.TransportFailure"/>). None for PostgreSQL or a native-library load failure.
+    /// Shared by the add and edit replies, <c>--test-connection</c> and <c>test_connect</c>.
     /// </summary>
     internal static string? StrictHintFor(MonitoredServer server, ConnectionProbeResult probe) =>
         server.IsPostgres || probe.SqlClientNativeLoadFailed ? null : StrictEncryptionHint.For(server.EncryptMode, probe.TransportFailure);

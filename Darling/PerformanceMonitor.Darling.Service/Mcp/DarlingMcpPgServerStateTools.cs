@@ -26,9 +26,7 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// The MCP surface for four server-state reads that had a Viewer panel and nothing else (#2629): what is
-/// resident in the buffer pool, which extensions the server has, what locking was sampled, and the
-/// checkpoint / WAL write picture.
+/// The MCP surface for four server-state reads (#2629): buffer pool residency, extensions, sampled locking and the checkpoint and WAL write picture.
 /// </summary>
 [McpServerToolType]
 public sealed class DarlingMcpPgServerStateTools
@@ -53,11 +51,9 @@ public sealed class DarlingMcpPgServerStateTools
     private const string WriteStatsTable = "pg_write_stats";
 
     /// <summary>
-    /// The major that removed <c>buffers_backend</c> and <c>buffers_backend_fsync</c> from
-    /// <c>pg_stat_bgwriter</c> (#2653). They moved nowhere in that view - the fact lives in
-    /// <c>pg_stat_io</c> from 17 on - so <see cref="PgWriteStatsCollector"/> writes NULL for both at this
-    /// major and above, and this read names that rather than letting a structural absence read as a missing
-    /// measurement.
+    /// The major that removed <c>buffers_backend</c> and <c>buffers_backend_fsync</c> from <c>pg_stat_bgwriter</c> (#2653). The fact lives in
+    /// <c>pg_stat_io</c> from 17 on, so <see cref="PgWriteStatsCollector"/> writes NULL for both at this major and above. The read names that so a
+    /// structural absence is not read as a missing measurement.
     /// </summary>
     private const int BuffersBackendRemovedInMajor = 17;
 
@@ -600,9 +596,8 @@ public sealed class DarlingMcpPgServerStateTools
     private const int MaxRestartsListed = 20;
 
     /// <summary>
-    /// The promotion entries of the restart reply (#12106): one per stored promotion, then one per log promotion line that no stored promotion took. A log line
-    /// inside a stored promotion's gap is merged into it, and a line already merged into one stored promotion is never merged into a second, so two promotions
-    /// whose gaps share a sample time each keep their own line.
+    /// The promotion entries of the restart reply (#12106): one per stored promotion, then one per log promotion line no stored promotion took. A log line
+    /// inside a stored promotion's gap merges into it, and is never merged into a second, so two promotions whose gaps share a sample time each keep their own line.
     /// </summary>
     internal static List<(DateTime At, object Entry)> MergePromotionEntries(
         IReadOnlyList<DarlingPgWriteStatsReader.PgStoredPromotionRow> storedPromotions,
@@ -945,9 +940,8 @@ public sealed class DarlingMcpPgServerStateTools
     internal const int MaxPageOffset = 10_000;
 
     /// <summary>
-    /// get_pg_server_config under an explicit <paramref name="responseByteBudget"/> (#8568): the MCP tool passes
-    /// <see cref="McpResponseBudget.DefaultBytes"/> and ends its page at the last setting that fits it, the web
-    /// viewer's <c>/api/read</c> mirror passes null and keeps its page exactly.
+    /// get_pg_server_config under an explicit <paramref name="responseByteBudget"/> (#8568): the MCP tool ends its page at the last setting that fits
+    /// <see cref="McpResponseBudget.DefaultBytes"/>, the web <c>/api/read</c> mirror passes null and keeps its page.
     /// </summary>
     internal static async Task<string> GetPgServerConfig(
         NpgsqlDataSource postgres, string? server_name, int limit, bool include_defaults, int offset, int? responseByteBudget,

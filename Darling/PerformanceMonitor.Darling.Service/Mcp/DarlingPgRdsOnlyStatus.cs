@@ -17,15 +17,16 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// The not-collected answer for a PostgreSQL collector whose gate is <c>IsAurora || IsAwsRds</c> when a stock PostgreSQL server reads it (#12056, #12289).
-/// The store holds the first fact (the kind <c>aurora-postgres</c>) but not the second: a PostgreSQL target's <c>IsAwsRds</c> comes from its endpoint
-/// host at connect and is never stored (V225 is SQL Server only). So the kind axis alone cannot tell stock PostgreSQL from RDS, and what the store does
-/// hold is whether the collector ever ran: the worker dispatches it on an RDS endpoint and never otherwise, so a <c>postgres</c> target with no run of it
-/// on record is one the gate shut out. Answered as not collected, naming the engine, never as an empty read.
+/// The not-collected answer for a PostgreSQL collector gated on <c>IsAurora || IsAwsRds</c> when a stock PostgreSQL server reads it
+/// (#12056, #12289). The store holds the kind (<c>aurora-postgres</c>) but not <c>IsAwsRds</c>, which comes from the endpoint host at
+/// connect and is never stored (V225 is SQL Server only). What it does hold is whether the collector ever ran: the worker dispatches
+/// it on an RDS endpoint only, so a <c>postgres</c> target with no run on record was shut out by the gate. Answered as not collected,
+/// naming the engine, never as an empty read.
 ///
-/// <para>The look is anchored to the read's window end (as_of, or now when it is omitted), never the clock, and bounded to
-/// <see cref="DarlingWorker.WatermarkFloorLookback"/> (two days) on the server's own rows, a keyed probe on <c>idx_collection_log_watermark</c> with chunk
-/// exclusion. A target whose collector last ran longer ago than that answers as not collected too, and the text says "in the last two days", never "never".</para>
+/// <para>The look is anchored to the read's window end (as_of, or now), never the clock, and bounded to
+/// <see cref="DarlingWorker.WatermarkFloorLookback"/> on the server's own rows, a keyed probe on <c>idx_collection_log_watermark</c>
+/// with chunk exclusion. A target whose collector last ran longer ago answers as not collected too, and the text says "in the last
+/// two days", never "never".</para>
 /// </summary>
 internal static class DarlingPgRdsOnlyStatus
 {

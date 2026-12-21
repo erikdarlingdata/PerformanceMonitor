@@ -23,17 +23,14 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// The three window-floor keys <see cref="DarlingMcpWindowNotice.Build"/> answers, as the values a tool writes into its
-/// payload (#4966). <see cref="EffectiveStart"/> is null only for an empty answer over a window the store holds
-/// nothing in: there is no start to name.
+/// The three window-floor keys <see cref="DarlingMcpWindowNotice.Build"/> answers (#4966). <see cref="EffectiveStart"/> is null
+/// only for an empty answer over a window the store holds nothing in.
 /// </summary>
 internal readonly record struct McpWindowNotice(string? EffectiveStart, bool WindowTruncated, string? TruncationNote)
 {
     /// <summary>
-    /// The notice a failed coverage probe leaves (#4966): there is no verdict on the window, so a tool answers without the
-    /// three keys (a data answer) or without hints (an empty one). A failed probe costs the notice, never the rows, the rule
-    /// the web's own note follows. Not <see cref="WindowTruncated"/>, so a tool that writes its keys only for a cut window
-    /// writes none.
+    /// The notice a failed coverage probe leaves (#4966): no verdict on the window, so a tool writes neither the keys nor hints.
+    /// A failed probe costs the notice, never the rows.
     /// </summary>
     internal static McpWindowNotice Unavailable { get; } = new(null, false, null) { IsUnavailable = true };
 
@@ -41,37 +38,28 @@ internal readonly record struct McpWindowNotice(string? EffectiveStart, bool Win
     internal bool IsUnavailable { get; init; }
 
     /// <summary>
-    /// The same three keys, with the same values and wording, for an <c>empty</c> status, which carries them under
-    /// <c>hints</c>: an empty answer over a window the store does not reach back to is not a true negative, and without
-    /// them it read as one. A status that says the collector never ran (<c>not_collected</c>) does not carry them.
-    /// A notice from a failed probe has no hints (null), which <see cref="McpHelpers.Status"/> leaves out.
+    /// The three keys for an <c>empty</c> status, carried under <c>hints</c>: an empty answer over a window the store does not
+    /// reach back to is not a true negative. <c>not_collected</c> does not carry them. Null for a failed probe.
     /// </summary>
     internal object? AsHints() => IsUnavailable ? null : new { effective_start = EffectiveStart, window_truncated = WindowTruncated, truncation_note = TruncationNote };
 }
 
 /// <summary>
-/// The window-floor notice a time-ranged MCP tool writes beside <c>hours_back</c> (#4966): <c>effective_start</c>,
-/// <c>window_truncated</c> and <c>truncation_note</c>, the shape and the wording Lite's tools carry
-/// (<c>McpQueryTools.WindowNotice</c>), so a client reads one dialect from either app. The two sentences are copied
-/// from Lite and held equal to it by a test.
+/// The window-floor notice a time-ranged MCP tool writes beside <c>hours_back</c> (#4966), in the shape and wording of Lite's
+/// <c>McpQueryTools.WindowNotice</c>. A test holds the two sentences equal to Lite's.
 ///
-/// <para>The coverage probe is <see cref="DataWindowFloor.GetAsync"/>, never <see cref="DataWindowFloor.GetForServerAsync"/>:
-/// the latter answers null for any window of 90 minutes or less, and on an empty answer that null reads as "not
-/// covered", so every default one-hour call that found nothing would say the store holds no collection.</para>
+/// <para>The probe is <see cref="DataWindowFloor.GetAsync"/>, never <see cref="DataWindowFloor.GetForServerAsync"/>: the latter
+/// answers null for windows of 90 minutes or less, which on an empty answer reads as "not covered".</para>
 /// </summary>
 internal static class DarlingMcpWindowNotice
 {
     /// <summary>
-    /// The notice for a probe's <paramref name="floor"/> (where coverage starts, null for none). On an empty answer
-    /// (<paramref name="emptyAnswer"/>) a null floor means the store holds no collection for the server in the window,
-    /// and the notice says NOT covered: <c>window_truncated</c> true, no <c>effective_start</c>, and a note that says
-    /// so. On an answer WITH rows a null floor means covered, at the start that was asked for.
-    /// <paramref name="tail"/> is one more sentence a truncated note carries. <paramref name="tailFor"/> (#6750) is the same
-    /// sentence chosen by where the data starts: it is given the effective start, and its answer replaces
-    /// <paramref name="tail"/>, so a tool whose closing sentence depends on that instant can choose it. Not read for a store subject.
-    /// <paramref name="retentionRemoved"/> (#9104) is the boundary of a window the store's retention removed: on an empty answer with no
-    /// floor, its sentence ("Retention removed it, and collection did not break.") closes the note in place of the pointer at collection
-    /// health, so the note says what the answer's message says. Read only for that note.
+    /// The notice for a probe's <paramref name="floor"/> (null: no coverage start). On an empty answer a null floor means NOT
+    /// covered (<c>window_truncated</c> true, no <c>effective_start</c>). On an answer WITH rows it means covered at the requested start.
+    /// <paramref name="tail"/> is one more sentence a truncated note carries. <paramref name="tailFor"/> (#6750) picks it from the
+    /// effective start and replaces <paramref name="tail"/>. Neither is read for a store subject.
+    /// <paramref name="retentionRemoved"/> (#9104) closes an empty, floorless note with the retention sentence in place of the
+    /// collection health pointer.
     /// </summary>
     internal static McpWindowNotice Build(
         DateTime? floor, DateTime requestedStart, string table, string? tail = null, bool emptyAnswer = false, bool listOnly = false,
@@ -141,16 +129,12 @@ internal static class DarlingMcpWindowNotice
     }
 
     /// <summary>
-    /// <see cref="Build"/> with its coverage probe, which a window no longer than
-    /// <see cref="DurationTrendRouting.TruncationSlack"/> that answered rows never needs: the probe cannot find a floor
-    /// later than the start by more than the slack, so the answer is covered whatever it would read. The probe is a
-    /// delegate and is not started for such a window. <paramref name="listOnly"/> probes whatever the window, for an answer whose
-    /// windowed list is empty but which carries other data (so it is not an <paramref name="emptyAnswer"/>). An EMPTY answer is always probed, whatever the window's length:
-    /// nothing was read, so nothing else says the store held the window at all.
+    /// <see cref="Build"/> with its coverage probe, skipped for a window no longer than <see cref="DurationTrendRouting.TruncationSlack"/>
+    /// that answered rows (it is covered whatever the probe would read). <paramref name="listOnly"/> probes whatever the window, for
+    /// an answer whose windowed list is empty but carries other data. An EMPTY answer is always probed.
     ///
-    /// <para>A probe that throws, other than because the CALLER cancelled, is logged at Warning and answers
-    /// <see cref="McpWindowNotice.Unavailable"/>: the probe is a second read on a shared store, and it must not turn a page
-    /// of rows that was already read into an error.</para>
+    /// <para>A probe that throws, other than by the caller's cancel, is logged at Warning and answers
+    /// <see cref="McpWindowNotice.Unavailable"/>, so a failed second read never turns rows already read into an error.</para>
     /// </summary>
     internal static async Task<McpWindowNotice> ReadAsync(
         Func<Task<DateTime?>> probe, DateTime requestedStart, DateTime windowEnd, string table, string? tail = null, bool emptyAnswer = false,
@@ -178,22 +162,17 @@ internal static class DarlingMcpWindowNotice
         first is DateTime a && second is DateTime b ? (a <= b ? a : b) : first ?? second;
 
     /// <summary>
-    /// The later of two instants, a null (nothing to report) giving way to the other; null when both are. For an answer that
-    /// carries two separate series (get_blocking_stats): the one notice names the later of the two floors, since the answer is
-    /// only as complete as its least-covered series. Lite's <c>LocalDataService.LaterCoverageFloor</c>.
+    /// The later of two instants, null giving way to the other. For two series (get_blocking_stats) the answer is only as complete
+    /// as its least-covered one. Lite's <c>LocalDataService.LaterCoverageFloor</c>.
     /// </summary>
     internal static DateTime? Later(DateTime? first, DateTime? second) =>
         first is DateTime a && second is DateTime b ? (a >= b ? a : b) : first ?? second;
 
     /// <summary>
-    /// <see cref="ReadAsync"/> for an EVENT list (deadlocks, blocked process reports, long query completions), where a first run
-    /// of the collector can store events from before itself (#4966): the coverage probe reads the collector's table on
-    /// <c>collection_time</c>, but the rows are windowed on the event's own time, so a page can show an event older than the
-    /// probe's floor, and a notice that names a start later than a row it shows is wrong on its face. On a data answer the floor is
-    /// the EARLIER of the probe's and <paramref name="oldestEventShown"/> (the oldest event time on the page; null when the page
-    /// holds none, as on an empty answer). The comparison runs inside the probe delegate, so a window the probe is skipped for
-    /// (90 minutes or less, with rows) stays covered at the start that was asked for, as every other window-floor tool does, and
-    /// a probe that throws still answers <see cref="McpWindowNotice.Unavailable"/> (the event time is not a verdict on its own).
+    /// <see cref="ReadAsync"/> for an EVENT list (#4966). The probe reads <c>collection_time</c> but rows window on the event's own
+    /// time, so a first collector run can show an event older than the floor. On a data answer the floor is the EARLIER of the probe's
+    /// and <paramref name="oldestEventShown"/>. The comparison runs inside the probe delegate, so a skipped probe stays covered and a
+    /// throwing probe still answers <see cref="McpWindowNotice.Unavailable"/>.
     /// </summary>
     internal static Task<McpWindowNotice> ReadEventAsync(
         Func<Task<DateTime?>> probe, DateTime? oldestEventShown, DateTime requestedStart, DateTime windowEnd, string table,
@@ -206,10 +185,8 @@ internal static class DarlingMcpWindowNotice
     }
 
     /// <summary>
-    /// <see cref="ReadEventAsync"/> for every length a page of events can be cut to for the response budget: element <c>n</c> is the
-    /// notice for the page's first <c>n</c> events (element 0 is unused), so a cut page names the floor of the events it kept and not of
-    /// the ones it left off. The coverage probe is read once, however many lengths there are, and a probe that fails is logged once:
-    /// the first length to read it logs the failure, and the later lengths read the same failure without a logger.
+    /// <see cref="ReadEventAsync"/> for every length a page can be cut to for the response budget: element <c>n</c> is the notice
+    /// for the first <c>n</c> events (element 0 unused). The probe is read once, and a failure is logged once, by the first length.
     /// </summary>
     internal static async Task<McpWindowNotice[]> ReadEventPrefixesAsync(
         Func<Task<DateTime?>> probe, IReadOnlyList<DateTime?> eventTimes, DateTime requestedStart, DateTime windowEnd, string table,
@@ -246,9 +223,8 @@ internal static class DarlingMcpWindowNotice
     }
 
     /// <summary>
-    /// A data answer already serialized by a shared payload builder (one Lite and Darling both call, so it cannot take the notice as an
-    /// argument), with the three window-floor keys appended at the top level. A notice from a failed probe leaves the payload as it
-    /// was (<see cref="McpWindowNotice.IsUnavailable"/>).
+    /// A data answer already serialized by a payload builder shared with Lite (so it cannot take the notice as an argument), with the
+    /// three keys appended at the top level. An <see cref="McpWindowNotice.IsUnavailable"/> notice leaves the payload as it was.
     /// </summary>
     internal static string Attach(string json, McpWindowNotice notice)
     {
@@ -292,10 +268,8 @@ internal static class DarlingMcpWindowNotice
     }
 
     /// <summary>
-    /// The keys a payload promises as its LAST (the trend tools' <c>discontinuities</c>, #6334, and the analysis tools'
-    /// <c>collection_caveats</c>, #3691). The notice keys are appended after whatever the payload had, which would end it
-    /// on <c>truncation_note</c>, so each of these that is present moves back to the end, keeping the order they already had among themselves.
-    /// One helper for every path that adds the notice to a payload someone else built.
+    /// Keys a payload promises as its LAST (the trend tools' <c>discontinuities</c> #6334, the analysis tools' <c>collection_caveats</c>
+    /// #3691). The notice keys are appended after them, so each present one moves back to the end in its original order.
     /// </summary>
     private static void KeepTrailingKeysLast(JsonObject node)
     {
@@ -323,9 +297,8 @@ internal static class DarlingMcpWindowNotice
         WebDataStartNote.TableByRead.TryGetValue(read, out var table) ? table : UnlistedTableByRead[read];
 
     /// <summary>
-    /// The coverage probe source of <paramref name="read"/>: the one the WEB probes (<see cref="WebDataStartNote.TryGetReadSource"/>)
-    /// when it lists the read, so a tool and the page it shares a read with never name different starts (#4966); else the
-    /// read's collector table.
+    /// The coverage probe source of <paramref name="read"/>: the one the WEB probes (<see cref="WebDataStartNote.TryGetReadSource"/>),
+    /// so a tool and its web page never name different starts (#4966), else the read's collector table.
     /// </summary>
     internal static DataWindowFloor.Source SourceFor(string read) =>
         WebDataStartNote.TryGetReadSource(read, out var source) ? source : DataWindowFloor.Source.ForCollectorTable(UnlistedTableByRead[read]);
@@ -356,9 +329,8 @@ internal static class DarlingMcpWindowNotice
     }
 
     /// <summary>
-    /// #8074: <see cref="ReadForToolAsync"/> for a tool whose source depends on the target: the probe and the notice take
-    /// <paramref name="collectorTable"/> instead of the read's listed source, so an arm that reads a different table than the one
-    /// the web lists for the read (the wait trend's engine counters) is windowed on the rows it actually read.
+    /// #8074: <see cref="ReadForToolAsync"/> for a tool whose source depends on the target: it probes <paramref name="collectorTable"/>
+    /// instead of the read's listed source (the wait trend's engine counters).
     /// </summary>
     internal static Task<McpWindowNotice> ReadForCollectorTableAsync(
         NpgsqlDataSource postgres, string collectorTable, string serverName, DateTime requestedStart, DateTime windowEnd,
@@ -388,9 +360,9 @@ internal static class DarlingMcpWindowNotice
     }
 
     /// <summary>
-    /// #7167: <see cref="FinishEmpty"/>, then <see cref="DarlingServerOfflineNote.EmptyAsync"/>: an empty answer for a server with no recent SUCCESS
-    /// collector run (Lite's rule, see <see cref="DarlingServerOfflineNote"/>) comes back as <c>unavailable</c> with the offline sentence first, because nothing was arriving to read.
-    /// <paramref name="windowEndUtc"/> is the read's anchor (its <c>as_of</c>, or now), so a window inside collected history stays <c>empty</c>.
+    /// #7167: <see cref="FinishEmpty"/>, then <see cref="DarlingServerOfflineNote.EmptyAsync"/>: an empty answer for a server with no
+    /// recent SUCCESS collector run comes back <c>unavailable</c> with the offline sentence first.
+    /// <paramref name="windowEndUtc"/> is the read's anchor (its <c>as_of</c>, or now).
     /// </summary>
     internal static async Task<string> FinishEmptyAsync(
         NpgsqlDataSource postgres, int serverId, string displayName, DateTime windowEndUtc, string json, McpWindowNotice notice,
@@ -419,8 +391,7 @@ internal static class DarlingMcpWindowNotice
 
     /// <summary>
     /// The fleet form of the coverage probe (#7010): with <paramref name="serverNames"/> null, the earliest coverage start among every
-    /// registered server, for a read whose answer is the store's own (alert history, the tag roll-up) and not one server's collection;
-    /// else among the servers named. One probe whatever the number of servers.
+    /// registered server, for a read that is the store's own (alert history, the tag roll-up). Else among the servers named.
     /// </summary>
     internal static Task<DateTime?> ProbeScoped(
         NpgsqlDataSource postgres, IReadOnlyList<DataWindowFloor.Source> sources, IReadOnlyList<string>? serverNames, DateTime start, DateTime end,
