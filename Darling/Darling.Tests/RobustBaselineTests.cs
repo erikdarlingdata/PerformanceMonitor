@@ -27,7 +27,7 @@ public sealed class RobustBaselineTests
 {
     /* ── the self-poisoned-baseline calibration set (issue #1743 comment, measured 2026-07-31) ── */
 
-    private static BaselineBucket Darling01BatchBaseline() => new()
+    private static BaselineBucket SelfPoisonedBatchBaseline() => new()
     {
         HourOfDay = -1,
         DayOfWeek = -1,
@@ -42,9 +42,9 @@ public sealed class RobustBaselineTests
     };
 
     [Fact]
-    public void Darling01_TwentySixTimesSurge_ClassicalZBlind_ModifiedZUnmissable()
+    public void SelfPoisoned_TwentySixTimesSurge_ClassicalZBlind_ModifiedZUnmissable()
     {
-        var baseline = Darling01BatchBaseline();
+        var baseline = SelfPoisonedBatchBaseline();
         const double loadAverage = 1682; // the HammerDB window's real average, 26x idle
 
         /* The shipped-blindness pin: z against the burst-poisoned mean/stddev registers under a
@@ -73,12 +73,12 @@ public sealed class RobustBaselineTests
     }
 
     [Fact]
-    public void Darling01_IdleNoise_StaysUnderTheMagnitudeFloor()
+    public void SelfPoisoned_IdleNoise_StaysUnderTheMagnitudeFloor()
     {
         /* The floors compose with the robust statistic instead of competing: from a median of 64
            with MAD 11, the modified-z fires from ~97/sec — which the 500/sec magnitude floor
            correctly clamps, so quiet-metric noise stays out exactly as the issue comment argued. */
-        var baseline = Darling01BatchBaseline();
+        var baseline = SelfPoisonedBatchBaseline();
         const double noisyIdle = 160; // ~5.9σ modified — well over threshold, under the floor
 
         var decision = AnomalyGate.EvaluateZScore(
@@ -381,11 +381,11 @@ public sealed class RobustBaselineTests
     [Fact]
     public void PairGate_RobustFrame_JudgesTheMeanAsAModifiedZ_AgainstMedianAndMad()
     {
-        /* The Darling01 calibration bucket (median 64, MAD 11 → robust sigma 16.3): the HammerDB window's
-           real 1682/sec average as BOTH statistics is 99σ modified on each — fire, MeanSigma capped like
+        /* The self-poisoned calibration bucket (median 64, MAD 11 → robust sigma 16.3): a load window's
+           1682/sec average as BOTH statistics is 99σ modified on each — fire, MeanSigma capped like
            Sigma. The same 1682 peak over a window that averaged 70/sec (0.37σ modified) is one burst in an
            idle window — no fire, and the peak-only verdict fired. */
-        var baseline = Darling01BatchBaseline();
+        var baseline = SelfPoisonedBatchBaseline();
         Assert.True(baseline.EffectiveRobustSigma > 0);
 
         var sustained = AnomalyGate.EvaluateZScore(
