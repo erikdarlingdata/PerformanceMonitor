@@ -15,16 +15,11 @@ using Amazon.Runtime;
 namespace PerformanceMonitor.Darling.Service.Targets;
 
 /// <summary>
-/// A control-plane read (RDS <c>DescribeEvents</c> today, CloudWatch <c>GetMetricData</c> next) could not be made (#12056).
-///
-/// <para><b>A refusal is a setup step, not a collector failure.</b> The collector's AWS role is granted its control-plane
-/// actions separately from the log and Performance Insights ones, so a deployment can run for a while with the role short of
-/// one. <see cref="IsAuthorizationFailure"/> is true for that case, and the worker records it as PERMISSIONS (the status every
-/// health surface bands as a precondition) with <see cref="RemedyFor"/> as the stored sentence, which names the exact IAM
-/// actions to add. Every other collector of the server carries on.</para>
-///
-/// <para>Any other fault (a throttle, a network failure, an unknown source) is not a refusal and keeps its own text, so it
-/// stays loud as an ERROR.</para>
+/// A control-plane read (RDS <c>DescribeEvents</c>, CloudWatch <c>GetMetricData</c>) could not be made (#12056).
+/// <para>A refusal is a setup step, not a collector failure. The role is granted control-plane actions separately from the log and
+/// Performance Insights ones, so a deployment can run with the role short of one. <see cref="IsAuthorizationFailure"/> is true for that, and
+/// the worker records PERMISSIONS with <see cref="RemedyFor"/> as the stored sentence naming the IAM actions to add. Any other fault (a
+/// throttle, a network failure) keeps its own text and stays an ERROR.</para>
 /// </summary>
 public sealed class RdsControlPlaneUnavailableException : Exception
 {
@@ -79,9 +74,8 @@ public sealed class RdsControlPlaneUnavailableException : Exception
     }
 
     /// <summary>
-    /// The stored text of a control-plane fault that is not a refusal (#12056): the failing call, a bracketed error class (the AWS error code, or
-    /// the exception type), then AWS's text. <see cref="ClassFromMessage"/> reads the class back, so a read of the run can name the class
-    /// without repeating AWS's message.
+    /// The stored text of a control-plane fault that is not a refusal (#12056): the failing call, a bracketed error class (the AWS error code or
+    /// the exception type), then AWS's text. <see cref="ClassFromMessage"/> reads the class back.
     /// </summary>
     public static string FailureMessage(string call, Exception ex)
     {
@@ -120,10 +114,9 @@ public sealed class RdsControlPlaneUnavailableException : Exception
     public const string UnclassifiedClass = "unclassified";
 
     /// <summary>
-    /// The class to name for the stored message of an ERROR run (#12119). A run stored after <see cref="FailureMessage"/> carries its bracketed class.
-    /// A run stored before it holds <c>RDS DescribeEvents failed: &lt;AWS text&gt;</c> with no class, so it reads as the explicit
-    /// <see cref="RecordedBeforeClassesClass"/> and the reader still knows it was a failed AWS call, not an unknown fault. Any other text is
-    /// <see cref="UnclassifiedClass"/>.
+    /// The class to name for the stored message of an ERROR run (#12119). A message from <see cref="FailureMessage"/> carries its bracketed class.
+    /// A stored <c>RDS DescribeEvents failed: &lt;AWS text&gt;</c> has none, so it reads as <see cref="RecordedBeforeClassesClass"/> and is still
+    /// known as a failed AWS call. Any other text is <see cref="UnclassifiedClass"/>.
     /// </summary>
     public static string ClassOfStoredMessage(string? message)
     {

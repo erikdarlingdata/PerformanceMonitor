@@ -20,17 +20,11 @@ namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
 /// The monitored target's session id for a collector run (#5132), cached per physical connection.
-///
-/// <para><b>Why a cache.</b> The product connection string turns on MultipleActiveResultSets, and with it
-/// on <c>SqlConnection.ServerProcessId</c> is 0 at every point — after open, with a reader open, after the
-/// reader closes, after a later round trip, after pool reuse — so the property alone yields nothing on SQL
-/// Server. <c>ClientConnectionId</c> is stable across pool reuse, so it names the physical connection; the
-/// first run on a physical connection asks <c>SELECT @@SPID</c> once and every later run on it reuses the
-/// answer. The cost is one lookup per new physical connection, not one per run.</para>
-///
-/// <para>Best-effort: any failure yields null (the store's NOT RECORDED), is logged at Debug and is never
-/// cached, so the next run tries again. PostgreSQL reads <c>NpgsqlConnection.ProcessID</c>, which is
-/// populated by the handshake.</para>
+/// <para>The product connection string turns on MultipleActiveResultSets, which makes <c>SqlConnection.ServerProcessId</c> 0 at every point on
+/// SQL Server. <c>ClientConnectionId</c> is stable across pool reuse, so it names the physical connection: the first run on one asks
+/// <c>SELECT @@SPID</c> once and later runs reuse the answer.</para>
+/// <para>Best-effort: any failure yields null (the store's NOT RECORDED), is logged at Debug and is not cached. PostgreSQL reads
+/// <c>NpgsqlConnection.ProcessID</c>.</para>
 /// </summary>
 internal sealed class TargetSessionIdCache
 {
@@ -74,9 +68,8 @@ internal sealed class TargetSessionIdCache
     }
 
     /// <summary>
-    /// The session id for an OPEN connection, before any reader exists on it (a second command on a MARS
-    /// connection is fine, but the lookup belongs ahead of the collector's own work), with the
-    /// <c>ClientConnectionId</c> the answer is filed under. Spid is null when unknown.
+    /// The session id for an open connection, before any reader exists on it, with the <c>ClientConnectionId</c> the answer is filed under.
+    /// Spid is null when unknown.
     /// </summary>
     internal async Task<(int? Spid, Guid Key)> ResolveAsync(DbConnection connection, ILogger? logger, CancellationToken cancellationToken)
     {
@@ -139,9 +132,8 @@ internal sealed class TargetSessionIdCache
     }
 
     /// <summary>
-    /// True, after evicting <paramref name="keyAtOpen"/>, when the connection's current id differs from the
-    /// one the session id was resolved under: SqlClient replaced the physical connection (idle connection
-    /// resiliency) and the session id belongs to the old one. A property comparison, no round trip.
+    /// True, after evicting <paramref name="keyAtOpen"/>, when the connection's current id differs from the one the session id was resolved
+    /// under: SqlClient replaced the physical connection (idle connection resiliency). No round trip.
     /// </summary>
     internal bool DiscardIfReplaced(Guid keyAtOpen, Guid currentKey)
     {
@@ -155,11 +147,10 @@ internal sealed class TargetSessionIdCache
     }
 
     /// <summary>
-    /// The cache core: a hit returns without calling <paramref name="lookup"/>; a miss calls it once and
-    /// stores a positive answer under the id <paramref name="keyAfterLookup"/> reports once the lookup has
-    /// run (the id the connection carries NOW, since a transparent reconnect during the command gives the
-    /// answer to the new physical connection), defaulting to <paramref name="connectionId"/>. A throw or a
-    /// non-positive answer yields a null Spid and stores nothing. A real cancellation propagates.
+    /// The cache core: a hit returns without calling <paramref name="lookup"/>. A miss calls it once and stores a positive answer under the id
+    /// <paramref name="keyAfterLookup"/> reports once the lookup has run (a transparent reconnect during the command answers for the new
+    /// physical connection), defaulting to <paramref name="connectionId"/>. A throw or non-positive answer yields a null Spid and stores
+    /// nothing. A real cancellation propagates.
     /// </summary>
     internal async Task<(int? Spid, Guid Key)> ResolveAsync(
         Guid connectionId, Func<CancellationToken, Task<int>> lookup, ILogger? logger, CancellationToken cancellationToken,

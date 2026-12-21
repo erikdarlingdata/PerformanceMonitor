@@ -24,45 +24,25 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service.Targets;
 
 /// <summary>
-/// Instance-level CPU for Aurora and RDS Postgres targets, read from AWS Performance Insights (#2719) — the
-/// same "reach the target through the AWS API instead of a database connection" shape #2538 established for
-/// plan capture and deadlocks, but for a signal PostgreSQL never exposes at all rather than one a managed
-/// target merely can't reach over <c>pg_read_file</c>. See <see cref="PgCpuUtilizationCollector"/>'s doc
-/// comment for why PI's <c>os.cpuUtilization.total.avg</c> was chosen over CloudWatch.
-///
-/// <para><b>Its own resume watermark, read from the store rather than kept in memory.</b>
-/// <see cref="RdsLogSource"/>'s marker is saved to <c>collect.collector_state</c> after each stored chunk (#4708),
-/// and a log window re-read after a crash is harmless (rows dedup on a content hash) — but a CPU reading has no
-/// content identity to dedup on, only a timestamp, and this
-/// ingestor is constructed fresh by <see cref="DarlingCollectorRunner"/> whenever <c>_rdsCpu</c> is null
-/// rather than held across the process lifetime the way <c>_rdsDeadlocks</c>/<c>_rdsPlans</c> are (there is no
-/// shared-marker starvation risk to avoid here — nothing else reads PI for this server), so an in-memory
-/// watermark would silently reset on every restart and re-store a cycle's worth of already-collected points.
-/// Reading <c>MAX(sample_time)</c> from <c>collect.pg_cpu_utilization</c> costs one indexed query per cycle
-/// and survives a restart the way every other watermark-driven collector already does.</para>
-///
-/// <para><b>Four metric names, one call</b> (#3281). CPU alone is percent of the capacity currently
-/// allocated, which on Aurora Serverless v2 is not a saturation figure, so the capacity-headroom gauge is
-/// collected beside it — and it arrives on the <see cref="GetResourceMetricsRequest"/> this ingestor was
-/// already making, by naming the metrics in the existing <c>MetricQueries</c> list. See
-/// <see cref="RequestedMetrics"/> for the names and why they cannot be paraphrased, and
-/// <see cref="BuildSamples"/> for why four metric queries need the response keyed by metric rather than
-/// flattened.</para>
-///
-/// <para><b>Nine metric names, still one call, still one row</b> (#3691, V136). The host's memory rides the
-/// same request: the five <c>os.memory.*</c> counters are appended to the metric list and land as six more
-/// columns on the SAME <c>pg_cpu_utilization</c> row — same minute stamp, same watermark, same COPY. See
-/// <see cref="HostMemoryMetrics"/> for the names, <see cref="BuildSamples"/> for the KB→bytes and ACU→bytes
-/// arithmetic, and <see cref="WithCapacityFallbackAsync{T}"/> for why the request now degrades in TWO steps
-/// rather than one. <see cref="PgCpuUtilizationCollector"/>'s doc says why columns and not a table.</para>
+/// Instance-level CPU for Aurora and RDS Postgres targets, read from AWS Performance Insights (#2719), reaching the target through the AWS API
+/// like #2538's plan capture and deadlocks. See <see cref="PgCpuUtilizationCollector"/> for why PI's <c>os.cpuUtilization.total.avg</c> was
+/// chosen over CloudWatch.
+/// <para>The resume watermark is read from the store (<c>MAX(sample_time)</c> on <c>collect.pg_cpu_utilization</c>, one indexed query per
+/// cycle), not kept in memory. A CPU reading has no content identity to dedup on, only a timestamp, and <see cref="DarlingCollectorRunner"/>
+/// constructs this ingestor fresh whenever <c>_rdsCpu</c> is null, so an in-memory watermark would reset on every restart and re-store
+/// already-collected points.</para>
+/// <para>Four metric names, one call (#3281). CPU alone is percent of the capacity currently allocated, which on Aurora Serverless v2 is not a
+/// saturation figure, so the capacity-headroom gauge rides the same <see cref="GetResourceMetricsRequest"/>. See <see cref="RequestedMetrics"/>
+/// and <see cref="BuildSamples"/>.</para>
+/// <para>Nine metric names, still one call and one row (#3691). The five <c>os.memory.*</c> counters land as six more columns on the same
+/// <c>pg_cpu_utilization</c> row. See <see cref="HostMemoryMetrics"/>, <see cref="BuildSamples"/> (KB to bytes and ACU to bytes) and
+/// <see cref="WithCapacityFallbackAsync{T}"/> for the degrade ladder.</para>
 /// </summary>
 public sealed class RdsCpuIngestor
 {
     /// <summary>
-    /// How far back to ask Performance Insights when this server has no watermark yet (first contact) or the
-    /// watermark is older than this. Bounded, matching <see cref="RdsLogSource.FirstReadLines"/>'s reasoning:
-    /// PI keeps far more than this, and nothing needs a backfill deeper than a few missed cycles at this
-    /// collector's 5-minute cadence (<c>CollectorScheduleDefaults["pg_cpu_utilization"]</c>).
+    /// How far back to ask Performance Insights when this server has no watermark yet or it is older than this. Bounded like
+    /// <see cref="RdsLogSource.FirstReadLines"/>: nothing needs a backfill deeper than a few missed cycles at the collector's 5-minute cadence.
     /// </summary>
     private static readonly TimeSpan LookbackWindow = TimeSpan.FromMinutes(15);
 
@@ -102,20 +82,12 @@ public sealed class RdsCpuIngestor
     private const string MemoryActiveMetric = "os.memory.active.avg";
 
     /// <summary>
-    /// Every metric name asked for, in one <c>GetResourceMetrics</c> call — which is what makes #3281's fix
-    /// cost nothing: no new SDK package, no second AWS API, and no IAM change, because the instance
-    /// profile's existing <c>pi:GetResourceMetrics</c> grant already covers all four.
-    ///
-    /// <para><b>The <c>os.general.</c> prefix is exact and is not guessable.</b> <c>os.acuUtilization.avg</c>
-    /// does NOT exist — Performance Insights rejects it with
-    /// <c>InvalidArgumentException: The specified metric is not a known metric</c>, which fails the whole
-    /// call and therefore the whole cycle for that target. All four names above were verified live against a
-    /// production instance before being written here.</para>
-    ///
-    /// <para>Internal so a test can assert that every name requested is a name this collector STORES, and
-    /// the reverse. A name dropped from this list leaves a column that is silently never populated, which
-    /// reads downstream as "the capacity was never measured" — permanently, on every target, with nothing
-    /// failing.</para>
+    /// Every metric name asked for in one <c>GetResourceMetrics</c> call, covered by the instance profile's existing
+    /// <c>pi:GetResourceMetrics</c> grant.
+    /// <para>The <c>os.general.</c> prefix is exact. <c>os.acuUtilization.avg</c> does not exist, and Performance Insights rejects it with
+    /// <c>InvalidArgumentException: The specified metric is not a known metric</c>, which fails the whole call and cycle for that target.</para>
+    /// <para>Internal so a test asserts every name requested is a name this collector stores, and the reverse. A dropped name leaves a column
+    /// silently never populated, which reads downstream as "never measured".</para>
     /// </summary>
     internal static readonly IReadOnlyList<string> RequestedMetrics = new[]
     {
@@ -126,12 +98,9 @@ public sealed class RdsCpuIngestor
     };
 
     /// <summary>
-    /// The host-memory names (#3691, V136), the ones the six <c>memory_*_bytes</c> / <c>configured_memory_bytes</c>
-    /// columns store. Kept as a list of their own rather than folded into <see cref="RequestedMetrics"/> because the fallback ladder needs the
-    /// boundary: the request that PI rejects is retried WITHOUT these first (<see cref="WithCapacityFallbackAsync{T}"/>),
-    /// so a rejection of a memory name costs the memory columns and nothing the CPU table already had.
-    /// Internal for the same reason as its sibling — a test holds every name here to a stored column and
-    /// the reverse.
+    /// The host-memory names (#3691), stored by the six <c>memory_*_bytes</c> / <c>configured_memory_bytes</c> columns. A list of their own
+    /// because the fallback ladder retries without them first (<see cref="WithCapacityFallbackAsync{T}"/>), so a rejected memory name costs the
+    /// memory columns and nothing the CPU table had. Internal so a test holds every name to a stored column and the reverse.
     /// </summary>
     internal static readonly IReadOnlyList<string> HostMemoryMetrics = new[]
     {
@@ -148,49 +117,26 @@ public sealed class RdsCpuIngestor
         RequestedMetrics.Concat(HostMemoryMetrics).ToArray();
 
     /// <summary>
-    /// What is asked for when Performance Insights rejects the request SHAPE: the CPU metric alone, the one
-    /// every instance class this ingestor reaches publishes. See
-    /// <see cref="WithCapacityFallbackAsync{T}"/> for why that retry exists at all.
+    /// What is asked for when Performance Insights rejects the request shape: the CPU metric alone, which every instance class this ingestor
+    /// reaches publishes. See <see cref="WithCapacityFallbackAsync{T}"/>.
     /// </summary>
     internal static readonly IReadOnlyList<string> CpuOnlyMetrics = new[] { CpuMetric };
 
     /// <summary>
-    /// Runs the Performance Insights request down a THREE-step ladder when the service rejects the request
-    /// shape: <see cref="AllMetrics"/>, then <see cref="RequestedMetrics"/>, then <see cref="CpuOnlyMetrics"/>.
-    ///
-    /// <para><b>The middle step is #3691's, and it is what bounds the memory addition to zero regression.</b>
-    /// Before V136 the ladder was two steps — the four, then the one. Appending the memory names to the first
-    /// request means a rejection of ANY of them would, on a two-step ladder, fall straight to the CPU metric
-    /// alone and take the capacity columns with it on every cycle for that target: a regression on the
-    /// series the saturation band reads, caused by a column nothing reads yet. The middle step asks exactly
-    /// what was asked before V136, so the worst case on a target whose Performance Insights does not publish
-    /// <c>os.memory.*</c> is exactly the pre-V136 behaviour — the memory table stays empty for it, which is
-    /// the truthful reading, and nothing else changes.</para>
-    ///
-    /// <para><b>Why: the capacity metrics do not apply to every instance class that reaches this
-    /// ingestor.</b> Dispatch is on <see cref="RdsEndpoint.TryParse"/> succeeding and NOT on
-    /// <c>PgCpuUtilizationCollector.AppliesTo</c> — that gate is documented as not consulted here — so every
-    /// Aurora AND every plain RDS PostgreSQL target arrives, provisioned as well as serverless. If
-    /// Performance Insights answers "not applicable to this resource" the way it answers an unknown metric
-    /// name, the four-metric request raises and the WHOLE call fails, taking <c>cpu_percent</c> with it on
-    /// every cycle for that target. Losing the capacity columns there is the intended cost — the band reads
-    /// Unknown — but losing the CPU reading alongside them is a regression, and this is what bounds the
-    /// worst case to exactly the behaviour of a CPU-only request.</para>
-    ///
-    /// <para><b>Keyed on the exception TYPE, not on its message.</b> PI's text for an unknown metric is
-    /// "The specified metric is not a known metric" and does not say which one, so a message match would be
-    /// a guess about a string. <see cref="InvalidArgumentException"/> means the request itself was
-    /// malformed, and it is a different type from <c>NotAuthorizedException</c> and
-    /// <c>InternalServiceErrorException</c> — so an authorization refusal and a transient service fault
-    /// still reach the runner's classification unchanged, and are not spent on a second call.</para>
-    ///
-    /// <para><b>It is correct whichever way PI behaves</b>, which is the point: this fleet is 153 of 153
-    /// serverless, so the question cannot be settled by observation from here, and a shape that needs the
-    /// answer would be resting on a guess.</para>
-    ///
-    /// <para>Generic over the response and driven through a delegate so the decision is assertable without
-    /// an AWS client, a store or a connection — what matters is WHICH metric list is asked for at each step,
-    /// and which faults do not earn a retry at all.</para>
+    /// Runs the Performance Insights request down a three-step ladder when the service rejects the request shape:
+    /// <see cref="AllMetrics"/>, then <see cref="RequestedMetrics"/>, then <see cref="CpuOnlyMetrics"/>.
+    /// <para>The middle step (#3691) means a rejected memory name falls back to exactly the capacity request rather than CPU alone, so the
+    /// capacity series the saturation band reads is never lost to a column nothing reads yet.</para>
+    /// <para>The capacity metrics do not apply to every class that reaches this ingestor: dispatch is on <see cref="RdsEndpoint.TryParse"/>
+    /// succeeding, not <c>PgCpuUtilizationCollector.AppliesTo</c>, so provisioned RDS and Aurora arrive too. If Performance Insights answers
+    /// "not applicable" the way it answers an unknown metric name, the whole call would fail and take <c>cpu_percent</c> with it. Losing the
+    /// capacity columns there is the intended cost (the band reads Unknown), losing CPU is not.</para>
+    /// <para>Keyed on the exception type, not the message: PI's "not a known metric" text does not name the metric.
+    /// <see cref="InvalidArgumentException"/> means the request was malformed and differs from <c>NotAuthorizedException</c> and
+    /// <c>InternalServiceErrorException</c>, so an authorization refusal and a transient fault reach the runner's classification unchanged and
+    /// are not spent on a second call.</para>
+    /// <para>Generic over the response and driven through a delegate so a test asserts which metric list is asked at each step without an AWS
+    /// client.</para>
     /// </summary>
     internal static async Task<T> WithCapacityFallbackAsync<T>(
         Func<IReadOnlyList<string>, Task<T>> request)
@@ -254,15 +200,10 @@ public sealed class RdsCpuIngestor
         _logger = logger;
     }
 
-    /// <param name="host">The target's connection host. A non-RDS host means Performance Insights was never
-    /// queried — self-hosted PostgreSQL has no CPU route at all (see
-    /// <see cref="PgCpuUtilizationCollector"/>'s doc comment), so there is nowhere else for it to fall back
-    /// to — and the outcome says so rather than reporting an empty sample window (#3017).</param>
-    /// <returns>Rows stored and whether Performance Insights was reached at all. This ingestor is the one
-    /// that meets the not-reached case routinely: <c>pg_cpu_utilization</c>'s dispatch is UNCONDITIONAL, with
-    /// no <c>pg_read_file</c>-shaped fallback for a self-hosted target, so every cycle of every self-hosted
-    /// PostgreSQL target lands here and no-ops — which since V136 is also the host-memory series' "no row"
-    /// arm (#3691), taken at the only place it can be.</returns>
+    /// <param name="host">The target's connection host. A non-RDS host means Performance Insights was never queried (self-hosted PostgreSQL has
+    /// no CPU route, see <see cref="PgCpuUtilizationCollector"/>), and the outcome says so rather than reporting an empty sample window (#3017).</param>
+    /// <returns>Rows stored and whether Performance Insights was reached at all. The dispatch is unconditional, so every cycle of every
+    /// self-hosted PostgreSQL target lands here and no-ops, which is also the host-memory series' "no row" arm (#3691).</returns>
     public async Task<RdsIngestOutcome> IngestAsync(
         int serverId,
         string storageName,
@@ -415,32 +356,17 @@ public sealed class RdsCpuIngestor
     }
 
     /// <summary>
-    /// One stored row per minute Performance Insights returned a CPU sample for, with the three capacity
-    /// metrics from the SAME minute attached (#3281).
-    ///
-    /// <para><b>Keyed by metric name rather than flattened.</b> Four metric queries come back as four
-    /// <c>MetricList</c> entries whose data points carry no metric of their own, so flattening them into
-    /// one sequence — which is correct for a single metric query — would store four unlabelled values
-    /// per minute as four CPU readings.</para>
-    ///
-    /// <para><b>The row's identity is the CPU sample, and that is deliberate.</b> A minute PI has a
-    /// capacity reading for but no CPU reading produces no row. The reason is the resume watermark: it is
-    /// <c>MAX(sample_time)</c>, so a capacity-only row would advance it past a CPU point that arrived one
-    /// cycle later and retire that point unread. The cost of the choice is
-    /// bounded and self-describing instead: <c>acu_utilization_percent</c> stays NULL for a minute PI had no
-    /// capacity sample for, and a NULL there bands Unknown, never Healthy. The six memory columns (V136)
-    /// hang off the same identity for the same reason — a memory-only minute produces no row either, and
-    /// the row that exists carries NULL where PI had no memory sample.</para>
-    ///
-    /// <para><b>KB → bytes by 1,024, rounded to whole bytes</b> (V136): PI publishes the <c>os.memory.*</c>
-    /// counters in kilobytes and its <c>.avg</c> over the minute can be fractional; a byte column does not
-    /// carry a fraction. <b>ACU → bytes by <see cref="PgCpuUtilizationCollector.BytesPerAcu"/></b> from the
-    /// SAME capacity sample the row stores as <c>serverless_capacity_acu</c>, so the two columns agree on the
-    /// minute's allocation; NULL where the instance publishes no capacity, which is what a provisioned
-    /// instance class looks like from here.</para>
-    ///
-    /// <para>Internal and static so the grouping is assertable without a store, an AWS client or a
-    /// connection — it is the step that decides which value lands in which column.</para>
+    /// One stored row per minute Performance Insights returned a CPU sample for, with the three capacity metrics from the same minute attached (#3281).
+    /// <para>Keyed by metric name, not flattened: four metric queries come back as four <c>MetricList</c> entries whose data points carry no
+    /// metric of their own, so flattening would store four unlabelled values per minute as four CPU readings.</para>
+    /// <para>The row's identity is the CPU sample. A minute with capacity but no CPU reading produces no row, because the resume watermark is
+    /// <c>MAX(sample_time)</c> and a capacity-only row would advance it past a CPU point arriving a cycle later and retire that point unread.
+    /// <c>acu_utilization_percent</c> stays NULL for a minute without a capacity sample, and NULL bands Unknown, never Healthy. The six memory
+    /// columns follow the same identity.</para>
+    /// <para>KB to bytes by 1,024, rounded to whole bytes: PI publishes <c>os.memory.*</c> in kilobytes and its <c>.avg</c> can be fractional.
+    /// ACU to bytes by <see cref="PgCpuUtilizationCollector.BytesPerAcu"/> from the same capacity sample the row stores as
+    /// <c>serverless_capacity_acu</c>, so the two columns agree. NULL where the instance publishes no capacity (a provisioned class).</para>
+    /// <para>Internal and static so a test asserts which value lands in which column without a store or AWS client.</para>
     /// </summary>
     internal static List<PgCpuUtilizationCollector.Row> BuildSamples(
         IEnumerable<MetricKeyDataPoints>? metricList, DateTime? watermark)
@@ -576,12 +502,10 @@ public sealed class RdsCpuIngestor
         return BuildSamples(response.MetricList, watermark);
     }
 
-    /// <summary>Identical resolution to <see cref="RdsLogSource"/>'s own — kept as a separate copy rather
-    /// than shared, matching this codebase's existing precedent of each RDS-API ingestor owning its own
-    /// AWS calls end to end (see <see cref="RdsDeadlockIngestor"/>'s doc comment on why it holds its own
-    /// <see cref="RdsLogSource"/> rather than sharing one). That includes the null tests: a response
-    /// collection the service omitted arrives as null, and LINQ over one raises an ArgumentNullException
-    /// naming only "source", so each null goes into the message describing its own branch.</summary>
+    /// <summary>Identical resolution to <see cref="RdsLogSource"/>'s own, kept as a separate copy because each RDS-API ingestor owns its AWS
+    /// calls end to end (see <see cref="RdsDeadlockIngestor"/> on why it holds its own <see cref="RdsLogSource"/>). That includes the null
+    /// tests: an omitted response collection arrives as null, and LINQ over one raises an ArgumentNullException naming only "source", so each
+    /// null goes into the message describing its own branch.</summary>
     internal static async Task<string> ResolveWriterAsync(
         IAmazonRDS client, string clusterId, CancellationToken cancellationToken)
     {
@@ -602,9 +526,8 @@ public sealed class RdsCpuIngestor
     }
 
     /// <summary>
-    /// Performance Insights identifies an instance by its <c>DbiResourceId</c> (a stable, opaque id), not by
-    /// the <c>DBInstanceIdentifier</c> name RDS log capture uses — a second API call this collector needs
-    /// that the log route does not.
+    /// Performance Insights identifies an instance by its <c>DbiResourceId</c> (a stable, opaque id), not the <c>DBInstanceIdentifier</c> RDS log
+    /// capture uses, so this needs a second API call.
     /// </summary>
     internal static async Task<string> ResolveDbiResourceIdAsync(
         IAmazonRDS client, string instanceId, DescribedPerformanceInsights described, CancellationToken cancellationToken)
@@ -632,9 +555,9 @@ public sealed class RdsCpuIngestor
     }
 
     /// <summary>
-    /// #11778: the <c>PerformanceInsightsEnabled</c> value this run's <c>DescribeDBInstances</c> reported. Null when no
-    /// describe ran (the resource id came from the shared cache) and when the field was absent. Only an explicit true
-    /// keeps a later NotAuthorizedException from being read as Performance Insights off.
+    /// #11778: the <c>PerformanceInsightsEnabled</c> value this run's <c>DescribeDBInstances</c> reported. Null when no describe ran (the id
+    /// came from the shared cache) or the field was absent. Only an explicit true keeps a later NotAuthorizedException from being read as
+    /// Performance Insights off.
     /// </summary>
     internal sealed class DescribedPerformanceInsights
     {

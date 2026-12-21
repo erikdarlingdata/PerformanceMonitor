@@ -15,11 +15,9 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
-/// #10112: says whether a store retention pass is running in this process (the hourly retention re-evaluation, the daily purge), so the
-/// hourly relation-size measurement (<see cref="StoreRelationSizesWriter"/>) waits for it to end instead of sizing every relation beside it.
-/// A counter, so two passes at once keep it busy until both end. Whatever minute the passes run at, the measurement defers.
-/// <para>The store's own TimescaleDB policy jobs (retention, compression, continuous aggregate refresh) run in the store's background workers, which
-/// the service does not schedule, so the counter cannot see them. <see cref="PolicyJobRunningAsync"/> asks the store.</para>
+/// #10112: true while a store retention pass runs in this process, so the hourly relation-size measurement (<see cref="StoreRelationSizesWriter"/>)
+/// waits for it. A counter, so two overlapping passes keep it busy until both end.
+/// <para>TimescaleDB policy jobs run in the store's own workers, which this counter cannot see. <see cref="PolicyJobRunningAsync"/> asks the store.</para>
 /// </summary>
 internal static class StoreMaintenanceBusy
 {
@@ -27,9 +25,8 @@ internal static class StoreMaintenanceBusy
 
     /// <summary>
     /// #10112: true when a TimescaleDB policy job of this database has a live backend. A job's worker names its backend after the job
-    /// (<c>Retention Policy [1001]</c>, <c>Compression Policy [1002]</c>, <c>Refresh Continuous Aggregate Policy [1003]</c>, <c>Columnstore Policy [1004]</c>),
-    /// and <c>application_name</c> and <c>datid</c> are shown to every role. Only <c>pg_stat_activity</c> is read, so a store without the extension has
-    /// no such backend and answers false, with no error. User-defined actions and reorder jobs are left out.
+    /// (<c>Retention Policy [1001]</c>), and <c>application_name</c> is shown to every role. A store without the extension answers false.
+    /// User-defined actions and reorder jobs are left out.
     /// </summary>
     internal const string PolicyJobRunningSql = @"
 SELECT EXISTS (
