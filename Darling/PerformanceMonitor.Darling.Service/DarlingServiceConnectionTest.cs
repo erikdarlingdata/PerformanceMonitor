@@ -20,16 +20,15 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service;
 
 /// <summary>
-/// #6476: whose identity a command-line connection test used. <c>--test-connection</c> and <c>--add-server</c> probe in the command-line
-/// process, which runs as the person at the console. For a server that uses Windows authentication that proves only that this person can
-/// connect: the service runs as another account (<c>NT SERVICE\PerformanceMonitor Darling</c> unless it was re-homed), so a pass can still
-/// be followed by a login error in the service, and a failure here can be a pass in the service.
+/// #6476: whose identity a command-line connection test used. <c>--test-connection</c> and <c>--add-server</c> probe in the CLI
+/// process, which runs as the person at the console. For Windows authentication that proves only that this person can connect:
+/// the service runs as another account (<c>NT SERVICE\PerformanceMonitor Darling</c> unless re-homed), so a pass can still be
+/// followed by a login error in the service, and a failure here can be a pass there.
 ///
-/// <para>The service already has the path that tests as itself: the <c>test_connect</c> command the Viewer queues in
-/// <c>config.config_command</c>. This asks it the same way (queue, poll, cancel a row it never claimed, delete the credential-bearing
-/// row after a reply) when the Windows service is running. When it is not, or does not answer, the command-line test still runs as the
-/// console user and <see cref="ConsoleUserNote"/> says so plainly, with the grant that gives the service account a login. A
-/// SQL-authenticated server needs none of this: the login, not the process account, is what the server sees.</para>
+/// <para>When the Windows service is running this asks it through the <c>test_connect</c> command in <c>config.config_command</c>
+/// (queue, poll, cancel a row it never claimed, delete the credential-bearing row after a reply). When it is not, or does not
+/// answer, the test runs as the console user and <see cref="ConsoleUserNote"/> says so, with the grant that gives the service
+/// account a login. A SQL-authenticated server needs none of this.</para>
 /// </summary>
 public static class DarlingServiceConnectionTest
 {
@@ -106,9 +105,9 @@ public static class DarlingServiceConnectionTest
     }
 
     /// <summary>
-    /// Tests through the service. <paramref name="serviceState"/> is asked once: a service that is not Running is not asked at all, so the
-    /// installer's pre-flight (no service yet) does not wait on a reply that cannot come. A service that is Running but does not answer in the
-    /// budget is not asked again for the next server.
+    /// Tests through the service. <paramref name="serviceState"/> is asked once: a service that is not Running is not asked at all, so
+    /// the installer's pre-flight does not wait on a reply that cannot come. A Running service that does not answer in the budget is
+    /// not asked again for the next server.
     /// </summary>
     internal sealed class QueuedServiceConnectionTester : IServiceConnectionTester
     {
@@ -333,9 +332,9 @@ public static class DarlingServiceConnectionTest
     }
 
     /// <summary>
-    /// Runs one Windows-authentication target's test and returns the result plus the lines to print under it: through <paramref name="tester"/>
-    /// when there is one and it answers, otherwise through <paramref name="probeAsConsole"/> with the console-user note. A target that is not
-    /// Windows-authenticated is probed as before and gets no note. Pure over its seams, so every branch runs under test.
+    /// Runs one Windows-authentication target's test and returns the result plus the lines to print under it: through
+    /// <paramref name="tester"/> when it answers, otherwise through <paramref name="probeAsConsole"/> with the console-user note. Other
+    /// targets are probed as before with no note.
     /// </summary>
     internal static async Task<(ConnectionProbeResult Probe, string[] Notes)> TestAsync(
         MonitoredServer server,

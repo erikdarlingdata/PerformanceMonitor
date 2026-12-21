@@ -40,17 +40,14 @@ namespace PerformanceMonitor.Darling.Service;
 public sealed partial class DarlingWorker
 {
     /// <summary>
-    /// #11607: how many failed store attempts log at Information, without the exception, before the retry line becomes a Warning with it.
-    /// A plain compose restart starts the service and the store together, so the store is often a few seconds from accepting connections:
-    /// three attempts is about 15 seconds at <see cref="StartupFailureTriage.RetryDelay"/>.
+    /// #11607: failed store attempts logged at Information, without the exception, before the retry line becomes a Warning.
+    /// A compose restart starts the service and store together, so the store is often a few seconds from accepting connections.
     /// </summary>
     internal const int StoreRetryQuietAttempts = 3;
 
     /// <summary>
-    /// Everything after the (optional) managed-Postgres bootstrap: store connection, migration,
-    /// Timescale adoption, delta seeding, and the collection/alert/analysis loop. Split from
-    /// <see cref="ExecuteAsync"/> so the bootstrap's finally can stop the bundled server after
-    /// this method's data source is disposed.
+    /// Everything after the optional managed-Postgres bootstrap. Split from <see cref="ExecuteAsync"/> so the
+    /// bootstrap's finally can stop the bundled server after this method's data source is disposed.
     /// </summary>
     private async Task RunCollectionLoopAsync(
         DarlingConfig config,
@@ -2336,16 +2333,9 @@ public sealed partial class DarlingWorker
     }
 
     /// <summary>
-    /// One server's collection body (#1553 D3), extracted from the old inline sweep loop for the fire-and-track
-    /// model (self-alert call rebased to the _postgres field, the loop's continue/break reshaped to a body
-    /// return + a hoisted cancellation check): self-alert eval -> connect-or-collect -> alert eval -> analysis, in that order,
-    /// SEQUENTIAL within this one server (Lite's RemoteCollectorService shape — parallel across servers,
-    /// sequential collectors per server). Runs on a pool thread; the outer launch loop tracks the returned Task
-    /// in <see cref="ServerLoopState.InFlightSweep"/> and never awaits it inline, so one slow/hung server cannot
-    /// head-of-line-block the fleet. The fleet gate is acquired here (bounding fleet-wide concurrency to
-    /// <see cref="MaxConcurrentServerSweeps"/>), and the whole body is wrapped so a hung server cannot starve
-    /// the fleet and one server's unexpected throw is CONTAINED (Design Goal 4) rather than killing the loop or
-    /// surfacing as an unobserved fire-and-track fault.
+    /// One server's collection body: self-alert eval, connect-or-collect, alert eval, analysis, sequentially. Runs on a pool
+    /// thread, tracked in <see cref="ServerLoopState.InFlightSweep"/> and never awaited inline, so one hung server cannot
+    /// block the fleet. Acquires the fleet gate (<see cref="MaxConcurrentServerSweeps"/>) and contains any throw.
     /// </summary>
     private async Task ProcessServerSweepAsync(
         ServerLoopState server,
@@ -2521,9 +2511,8 @@ public sealed partial class DarlingWorker
     }
 
     /// <summary>
-    /// The scheduled analysis step of one server's body: runs the server's analysis pass when its stamp is due. Called
-    /// inside the body's fleet collection slot, after its collectors. Internal so a test can drive the step with
-    /// <see cref="ScheduledAnalysisOverride"/> standing in for the pass; production calls it only from the per-server body.
+    /// Runs the server's analysis pass when its stamp is due, inside the body's fleet slot after its collectors.
+    /// Internal so a test can substitute <see cref="ScheduledAnalysisOverride"/> for the pass.
     /// </summary>
     internal async Task RunScheduledAnalysisIfDueAsync(
         ServerLoopState server,
@@ -2558,9 +2547,8 @@ public sealed partial class DarlingWorker
     }
 
     /// <summary>
-    /// The due half of the scheduled analysis step: asks whether the server's due pass may start at
-    /// <paramref name="nowUtc"/> (<see cref="ScheduledAnalysisAdmission"/>) and runs it when it may. The clock is a
-    /// parameter so a test can ask at fixed times; the step passes the wall clock.
+    /// Runs the due pass if <see cref="ScheduledAnalysisAdmission"/> admits it at <paramref name="nowUtc"/>.
+    /// The clock is a parameter so a test can ask at fixed times.
     /// </summary>
     internal async Task RunDueScheduledAnalysisAsync(
         ServerLoopState server,
@@ -2661,15 +2649,11 @@ public sealed partial class DarlingWorker
     }
 
     /// <summary>
-    /// Reconciles the OPT-IN long-query completion XE session (#1496) to its resolved enabled flag, once
-    /// the desired state differs from what was last applied to this server (tracked in
-    /// <see cref="ServerLoopState.LongQueryTraceApplied"/>, and on Azure SQL Database in
-    /// <see cref="ServerLoopState.LongQueryTraceAppliedKey"/> too, so steady state — a default-off
-    /// collector — opens no connection at all). Enabling creates the session; disabling drops it. While
-    /// the trace is on, the create side runs again once an hour, so a session dropped from outside comes
-    /// back. A failure leaves the applied state unchanged so the next sweep retries (a failed drop on Azure
-    /// SQL Database up to <see cref="LongQueryTraceDatabases.DropAttemptCap"/> times in a row, then once
-    /// an hour), and never breaks the sweep.
+    /// Reconciles the opt-in long-query completion XE session (#1496) to its resolved enabled flag, once the desired
+    /// state differs from <see cref="ServerLoopState.LongQueryTraceApplied"/> (and <see cref="ServerLoopState.LongQueryTraceAppliedKey"/>
+    /// on Azure SQL Database), so a default-off collector opens no connection. While on, the create runs hourly so an
+    /// externally dropped session comes back. A failure leaves the applied state so the next sweep retries (a failed Azure
+    /// drop up to <see cref="LongQueryTraceDatabases.DropAttemptCap"/> times, then hourly) and never breaks the sweep.
     /// </summary>
     private async Task ReconcileLongQueryTraceAsync(ServerLoopState server, DarlingCollectorRunner runner, CancellationToken cancellationToken)
     {
@@ -2725,9 +2709,8 @@ public sealed partial class DarlingWorker
     }
 
     /// <summary>
-    /// #7643: drops this install's schema-changes session on a server whose <c>schema_objects</c> collector is off, where the store shows the
-    /// collector once ran there. A server that never ran it costs one store read and then nothing, and a dropped session is forgotten by the
-    /// store, so neither is retried on every sweep. SQL Server only: XE is not a PostgreSQL concept.
+    /// #7643: drops this install's schema-changes session on a server whose <c>schema_objects</c> collector is off but once ran.
+    /// SQL Server only: XE is not a PostgreSQL concept.
     /// </summary>
     private async Task DropSchemaSessionWhenOffAsync(ServerLoopState server, DarlingCollectorRunner runner, CancellationToken cancellationToken)
     {
@@ -2755,10 +2738,8 @@ public sealed partial class DarlingWorker
     }
 
     /// <summary>
-    /// The registrations of one logical server, for <see cref="LongQueryTraceDatabases.KeptElsewhere"/>: each live
-    /// registration on <paramref name="host"/>, with whether its long-query trace is on, its exclusions and the
-    /// trace's database scope (empty = every database). The registry holds only monitored servers, so each one is
-    /// enabled.
+    /// The registrations of one logical server for <see cref="LongQueryTraceDatabases.KeptElsewhere"/>: each live registration
+    /// on <paramref name="host"/>, with its trace flag, exclusions and database scope (empty = every database).
     /// </summary>
     internal static IReadOnlyList<LongQueryTraceRegistration> LongQueryTraceRegistrations(
         string host,
@@ -2790,11 +2771,9 @@ public sealed partial class DarlingWorker
     }
 
     /// <summary>
-    /// The databases monitored as their own servers on <paramref name="host"/>'s logical server, as that server's
-    /// registration sees them (<see cref="AzureMasterScope.SeparatelyMonitoredDatabases"/>). The same list for
-    /// every registration of the server, including one that names a database: it says which databases a logical
-    /// server's registration leaves out, for <see cref="LongQueryTraceDatabases.KeptElsewhere"/>. No registration's
-    /// id is empty, so the empty self id leaves none of them out.
+    /// The databases monitored as their own servers on <paramref name="host"/>'s logical server
+    /// (<see cref="AzureMasterScope.SeparatelyMonitoredDatabases"/>), the same list for every registration of it.
+    /// The empty self id leaves none of them out.
     /// </summary>
     internal static IReadOnlyList<string> LongQueryTraceServerSeparatelyMonitored(string host, IReadOnlyList<MonitoredServer>? live) =>
         AzureMasterScope.SeparatelyMonitoredDatabases(
@@ -2802,15 +2781,10 @@ public sealed partial class DarlingWorker
 
     /// <summary>
     /// #4961: where the session is the server's own (every engine but Azure SQL Database), this registration's last-known
-    /// <c>@@SERVERNAME</c> beside the other registrations of this install that could keep the session on the same instance
-    /// (<see cref="LongQueryTraceInstanceGuard"/>): each SQL Server registration in the live registry, which holds only the
-    /// monitored servers, whose long-query trace is on. A PostgreSQL registration holds no Extended Events session, so it is
-    /// none. <paramref name="traceOn"/> is the effective setting, a registration's own override or else the install's
-    /// default. The names come from the identity row a wait_stats or cpu_utilization run persisted
-    /// (<see cref="ServerEpoch.LastKnownNameAsync"/>), and are read only when another registration could keep the session,
-    /// so an install with no other trace on reads none. With no name of its own this registration matches nothing, so the
-    /// names of the others are not read either, and the drop runs as before. Lite's twin is
-    /// <c>RemoteCollectorService.LongQueryTraceInstanceGuardFor</c>.
+    /// <c>@@SERVERNAME</c> beside the other SQL Server registrations whose long-query trace is on and that could keep the
+    /// session on the same instance (<see cref="LongQueryTraceInstanceGuard"/>). The names come from the identity row
+    /// (<see cref="ServerEpoch.LastKnownNameAsync"/>) and are read only when another registration could keep the session.
+    /// With no name of its own this registration matches nothing. Lite's twin is <c>RemoteCollectorService.LongQueryTraceInstanceGuardFor</c>.
     /// </summary>
     /// <param name="serverId">This registration's store id.</param>
     /// <param name="live">The live registry, or null when none has been published yet.</param>
@@ -2847,16 +2821,14 @@ public sealed partial class DarlingWorker
 
     /// <summary>
     /// Whether the client-timeout (attention) collector is enabled for the server, the switch its always-on session follows
-    /// (<see cref="EnsureAlwaysOnXeSessionsAsync"/>): the sweep body's hourly ensure and the capture run's ensure after an identity
-    /// change (#8528) resolve it the same way.
+    /// (<see cref="EnsureAlwaysOnXeSessionsAsync"/>, #8528).
     /// </summary>
     private bool AttentionCollectorEnabled(ServerLoopState server) =>
         StoreConfigProvider.ResolveSchedule("attention", server.Config.ServerId, _scheduleOverrides).Enabled;
 
     /// <summary>
-    /// #8528: what the fleet self-alert pass hands the Capture Down self-alert for a server: the loop state's report as of now, with
-    /// each capture collector's effective schedule, so a collector that is turned off is neither held nor judged and a started
-    /// session awaits its read for two of its collector's intervals at most.
+    /// #8528: the Capture Down self-alert's input: the loop state's report as of now, with each capture collector's effective
+    /// schedule, so a disabled collector is neither held nor judged.
     /// </summary>
     internal CaptureSessionEnsureReport CaptureSessionReportFor(ServerLoopState server) =>
         server.CaptureSessionReportAt(
@@ -2864,11 +2836,9 @@ public sealed partial class DarlingWorker
             collectorName => StoreConfigProvider.ResolveSchedule(collectorName, server.Config.ServerId, _scheduleOverrides));
 
     /// <summary>
-    /// #4961: a SQL Server restart stops the long-query trace's session, because the per-install session is created
-    /// with <c>STARTUP_STATE = OFF</c>, and a stopped session reads as a quiet one. When a collector run saw the
-    /// instance's identity move (<see cref="ServerEpoch.IdentityChangesMeasurement"/>: the start time, or the name
-    /// after a failover), this clears the long-query latch and its hourly create clock, so the next sweep runs the
-    /// whole reconcile and starts the session, instead of waiting for the hourly pass. Returns true when it cleared.
+    /// #4961: a SQL Server restart stops the long-query session (created with <c>STARTUP_STATE = OFF</c>) and a stopped session
+    /// reads as quiet. When a run saw the identity move (<see cref="ServerEpoch.IdentityChangesMeasurement"/>), clears the
+    /// long-query latch and hourly create clock so the next sweep restarts it. Returns true when it cleared.
     /// </summary>
     internal static bool ForgetLongQueryTraceLatchOnRestart(ServerLoopState server, IReadOnlyList<CollectorMeasurement> measurements)
     {
@@ -2888,14 +2858,11 @@ public sealed partial class DarlingWorker
     private static readonly string[] s_instanceSnapshotCollectors = { "server_properties", "server_config", "trace_flags" };
 
     /// <summary>
-    /// #10166: a patch restart that no collector run fails on never drops the connection, so the on-load snapshots of the instance
-    /// (build, CU, cores, memory, settings, trace flags) kept the old values until their daily slot. When a collector run saw the
-    /// instance's identity move (<see cref="ServerEpoch.IdentityChangesMeasurement"/>, which is never set on the first sight of a
-    /// server: connect already runs these), the three are due now, so the next pass reads them again. A collector whose effective
-    /// frequency is above 0 and differs from its shipped default is on an operator's fixed schedule (<c>set_collector_frequency</c>)
-    /// and keeps it, and so does one with a run time of day, or one that is not scheduled. Since #11009 a frequency equal to the
-    /// shipped default (60 for server_config) counts as unset, so an explicit override of 60 is re-armed too, which only brings an
-    /// hourly run earlier. Returns true when the identity moved.
+    /// #10166: a patch restart no collector run fails on never drops the connection, so the on-load snapshots (build, CU, cores,
+    /// memory, settings, trace flags) kept old values until their daily slot. When a run saw the identity move
+    /// (<see cref="ServerEpoch.IdentityChangesMeasurement"/>, never set on first sight), the three are due now.
+    /// A collector on an operator's fixed schedule (<c>set_collector_frequency</c> differing from the shipped default, #11009),
+    /// with a run time of day, or not scheduled keeps it. Returns true when the identity moved.
     /// </summary>
     internal bool RearmInstanceSnapshotsOnRestart(ServerLoopState server, IReadOnlyList<CollectorMeasurement> measurements)
     {
@@ -2931,9 +2898,8 @@ public sealed partial class DarlingWorker
     }
 
     /// <summary>
-    /// The half of <see cref="ReconcileLongQueryTraceAsync(ServerLoopState, DarlingCollectorRunner, CancellationToken)"/> that
-    /// runs after the engine gate and the schedule: it decides whether the trace needs reconciling, runs it, and records
-    /// the outcome on the loop state. Static, with the enabled flag and the time passed in, so a test can drive it.
+    /// The half of <see cref="ReconcileLongQueryTraceAsync(ServerLoopState, DarlingCollectorRunner, CancellationToken)"/> after the
+    /// engine gate and schedule. Static, with the enabled flag and time passed in, so a test can drive it.
     /// </summary>
     internal static async Task ReconcileLongQueryTraceAsync(
         ServerLoopState server,
@@ -3159,16 +3125,9 @@ public sealed partial class DarlingWorker
     }
 
     /// <summary>
-    /// Materializes the baseline aggregates over the history the store already had (#1757), concurrently with
-    /// the collection sweep rather than ahead of it. On a fresh store the coverage gate makes this a no-op; on
-    /// an upgraded store it is the one-time pass that turns a refresh-window-deep supply into the full
-    /// baseline window.
-    ///
-    /// <para>Takes its OWN connection rather than borrowing the startup one: the caller's connection is scoped
-    /// to the TimescaleDB setup block and is disposed the moment that block exits, which is long before this
-    /// finishes. Everything is swallowed but cancellation — a store that cannot be backfilled must degrade to
-    /// short baselines, never take down collection — and <see cref="TimescaleSupport.BackfillBaselineAggregatesAsync"/>
-    /// is itself failure-isolated per aggregate, so this catch is only for the connection-open path.</para>
+    /// Materializes the baseline aggregates over history the store already had (#1757), concurrently with the sweep.
+    /// A no-op on a fresh store. Takes its OWN connection because the startup one is disposed when the TimescaleDB block exits.
+    /// Swallows everything but cancellation so a store that cannot be backfilled degrades to short baselines.
     /// </summary>
     private async Task RunBaselineBackfillAsync(NpgsqlDataSource postgres, CancellationToken stoppingToken)
     {
@@ -3197,9 +3156,8 @@ public sealed partial class DarlingWorker
 
     /// <summary>
     /// Refreshes the rebuilt collection-health rollup once (#4812, <see cref="TimescaleSupport.WarmCollectionHealthHourlyAsync"/>),
-    /// concurrently with the rest of startup, for the reason <see cref="RunBaselineBackfillAsync"/> gives. Its
-    /// OWN connection, since the startup one is scoped to the TimescaleDB block; everything but cancellation is
-    /// swallowed, because a rollup that could not be warmed just answers from raw until its policy runs.
+    /// concurrently with startup, on its own connection for the reason <see cref="RunBaselineBackfillAsync"/> gives.
+    /// An unwarmed rollup answers from raw until its policy runs.
     /// </summary>
     private async Task RunCollectionHealthRollupWarmAsync(NpgsqlDataSource postgres, CancellationToken stoppingToken)
     {
@@ -3217,13 +3175,9 @@ public sealed partial class DarlingWorker
     }
 
     /// <summary>
-    /// #4391: whether a materialization-hole repair pass's summary is clean enough to stamp the repair
-    /// epoch — true only when the pass had zero isolated per-aggregate failures. An off-grid aggregate with holes
-    /// whose chunk width could not be set before the repair counts as one (#10663), so the Periodic pass
-    /// relaunches the repair for it instead of leaving its holes to the next start. Deferred holes
-    /// (<see cref="TimescaleSupport.MaterializationHoleRepairSummary.HolesDeferred"/>) and holes still
-    /// remaining after repair do not disqualify a stamp: those are re-measured fresh by the Periodic raw
-    /// purge trigger's own hole scan at drop time, so a deferred-but-otherwise-clean pass may still stamp.
+    /// #4391: whether a hole-repair pass is clean enough to stamp the repair epoch: true only with zero isolated per-aggregate
+    /// failures (an off-grid aggregate whose chunk width could not be set counts as one, #10663). Deferred and remaining holes
+    /// do not disqualify, since the Periodic raw purge trigger re-measures them at drop time.
     /// </summary>
     internal static bool RepairEpochStampAllowed(TimescaleSupport.MaterializationHoleRepairSummary summary)
         => summary.Failures == 0;
@@ -3235,24 +3189,20 @@ public sealed partial class DarlingWorker
     internal static readonly TimeSpan[] CatalogRaceRetryPauses = [TimeSpan.FromMilliseconds(200), TimeSpan.FromMilliseconds(500)];
 
     /// <summary>
-    /// #11527: whether <paramref name="ex"/> is PostgreSQL's "tuple concurrently updated" (XX000), the error a catalog
-    /// row update raises when another session updated the row first. Nothing else retries: an XX000 with another message
-    /// is an internal fault, not a lost race.
+    /// #11527: whether <paramref name="ex"/> is PostgreSQL's "tuple concurrently updated" (XX000), the catalog row update lost race.
+    /// An XX000 with another message is an internal fault and is not retried.
     /// </summary>
     internal static bool IsConcurrentCatalogUpdate(Exception ex)
         => ex is PostgresException { SqlState: PostgresErrorCodes.InternalError } pg
            && pg.MessageText.Contains("tuple concurrently updated", StringComparison.Ordinal);
 
     /// <summary>
-    /// #11527: stamps one raw relation's retention job with the repair epoch, running again (up to three attempts, after
-    /// <see cref="CatalogRaceRetryPauses"/>) when the write lost a race with the scheduler. Any other failure, and the
-    /// failure of the last attempt, reaches the caller unchanged.
-    ///
-    /// <para>An XX-class error closes the Npgsql connection (the role provisioning retry reopens it for the same reason,
-    /// <see cref="DarlingManagedRoles.ExecuteSerializedAsync(NpgsqlConnection, Func{NpgsqlTransaction, CancellationToken, Task{NpgsqlCommand?}}, ILogger, CancellationToken, TimeSpan?)"/>).
-    /// So after ANY failure the connection is reopened when it is closed: the retry needs it, and so do the next relation's
-    /// stamp, the partial-daily heal (#4716) and the daily-child repair (#6070), which share this connection and
-    /// otherwise failed on a closed session after one lost stamp.</para>
+    /// #11527: stamps one raw relation's retention job with the repair epoch, retrying up to three attempts after
+    /// <see cref="CatalogRaceRetryPauses"/> when the write lost a race with the scheduler. Any other failure, and the last
+    /// attempt's, reaches the caller unchanged.
+    /// An XX-class error closes the Npgsql connection (as in <see cref="DarlingManagedRoles.ExecuteSerializedAsync(NpgsqlConnection, Func{NpgsqlTransaction, CancellationToken, Task{NpgsqlCommand?}}, ILogger, CancellationToken, TimeSpan?)"/>),
+    /// so after any failure the connection is reopened if closed: the retry and the later users of this shared connection
+    /// (partial-daily heal #4716, daily-child repair #6070) need it.
     /// </summary>
     internal static async Task RunWithCatalogRaceRetryAsync(
         NpgsqlConnection connection, Func<CancellationToken, Task> write, ILogger logger, string relation,
@@ -3301,33 +3251,14 @@ public sealed partial class DarlingWorker
     }
 
     /// <summary>
-    /// Scans every continuous aggregate for materialization holes and closes each with one targeted forced
-    /// refresh (#3653, Q10 — <see cref="TimescaleSupport.RepairMaterializationHolesAsync"/>), concurrently with
-    /// the rest of startup rather than ahead of it, for the reason <see cref="RunBaselineBackfillAsync"/> gives:
-    /// the work is bounded but not small on the largest store, and a restarted service must not go dark for it.
+    /// Scans every continuous aggregate for materialization holes and closes each with one targeted forced refresh
+    /// (#3653, <see cref="TimescaleSupport.RepairMaterializationHolesAsync"/>), concurrently with startup for the reason
+    /// <see cref="RunBaselineBackfillAsync"/> gives. Own connection. Swallows everything but cancellation.
     ///
-    /// <para>Its OWN connection, like the backfill's — the startup connection is scoped to the TimescaleDB
-    /// block. Everything but cancellation is swallowed here: the pass is failure-isolated per aggregate
-    /// already, so this catch is for the connection-open path, and a store whose holes cannot be repaired
-    /// degrades to the holes it had, never to a service that did not start.</para>
-    ///
-    /// <para><b>One INFORMATION line per start, whatever the scan found (#3756).</b> The pass returns its
-    /// tally and this method writes it, UNCONDITIONALLY. It is the self-proving-flag class (#3574's
-    /// <c>visibility</c>, #3735's <c>collection_health_age_seconds</c>): a check whose negative outcome is
-    /// indistinguishable from its non-execution has not reported. The first store to carry the scan showed
-    /// the failure: the pass wrote a summary only when it had repaired, deferred or failed something, so a
-    /// start that found nothing, a start whose scan threw before its first probe and was swallowed by the
-    /// per-aggregate isolation, and a start that never reached the scan all left the same absence, and the
-    /// countersign had to accept "zero needed" on inference. Now every outcome writes a DIFFERENT line, all
-    /// from this one method so a reader has one place to look: the pass returned — this summary, with zeros
-    /// when there were zeros and the isolated-failure count when isolation caught anything (the per-aggregate
-    /// WARNING already names the aggregate and the message; the summary's job is the census, so it stays
-    /// INFORMATION rather than repeating the failure at WARNING and counting it twice in any warning-rate
-    /// read); the pass threw outside its isolation or the connection would not open — the WARNING below;
-    /// shutdown cancelled it before it could report — the cancellation line, so the next start's reader knows
-    /// this one's scan is not a verdict. A start that never launches it (plain-PostgreSQL mode, or the
-    /// TimescaleDB block faulting first) already writes its own line at the launch site's catch; nothing here
-    /// can or should speak for that case.</para>
+    /// <para>Writes one INFORMATION summary per start, unconditionally, even with zeros (#3756): a check whose negative outcome
+    /// is indistinguishable from not running has not reported. A pass that throws outside its isolation, or whose connection
+    /// would not open, writes the WARNING below. Cancellation writes its own line so the next start knows this scan is no verdict.
+    /// Per-aggregate failures are already warned, so the summary stays INFORMATION.</para>
     /// </summary>
     private async Task RunMaterializationHoleRepairAsync(NpgsqlDataSource postgres, CancellationToken stoppingToken)
     {
@@ -3460,13 +3391,10 @@ public sealed partial class DarlingWorker
     }
 
     /// <summary>
-    /// Runs <see cref="PartialDailyHeal.RunAsync"/> (#4716) on the hole repair's own connection, after that
-    /// repair's completion stamp, and writes ONE INFORMATION line whatever it found — a run with nothing to do
-    /// must not look like a run that never happened (#3756). A failure here is logged at WARNING and stops
-    /// nowhere else: the stamp, the repair's summary line and the start are all behind it. A cancelled run says
-    /// so and writes no marker for a daily it had not finished, so the next start walks that daily again.
-    /// Returns true when the heal reports that its own copy-lock release closed the session (#10807), false otherwise,
-    /// including a heal that could not run.
+    /// Runs <see cref="PartialDailyHeal.RunAsync"/> (#4716) on the hole repair's own connection after its completion stamp,
+    /// writing one INFORMATION line whatever it found (#3756). A failure is one WARNING. A cancelled run writes no marker for
+    /// a daily it had not finished, so the next start walks it again. Returns true when the heal's copy-lock release
+    /// closed the session (#10807), false otherwise, including a heal that could not run.
     /// </summary>
     private async Task<bool> RunPartialDailyHealAsync(NpgsqlConnection connection, NpgsqlDataSource postgres, CancellationToken stoppingToken)
     {
@@ -3496,9 +3424,8 @@ public sealed partial class DarlingWorker
     }
 
     /// <summary>
-    /// Runs <see cref="TimescaleSupport.RepairDailyChildHolesAsync"/> (#6070) on the hole repair's own connection and
-    /// writes ONE INFORMATION line whatever it found, so "nothing to do" differs from "never ran" (#3756). A
-    /// failure is one WARNING and stops nowhere else.
+    /// Runs <see cref="TimescaleSupport.RepairDailyChildHolesAsync"/> (#6070) on the hole repair's own connection, writing one
+    /// INFORMATION line whatever it found (#3756). A failure is one WARNING.
     /// </summary>
     private async Task RunDailyChildHoleRepairAsync(NpgsqlConnection connection, NpgsqlDataSource postgres, CancellationToken stoppingToken)
     {
@@ -3524,11 +3451,8 @@ public sealed partial class DarlingWorker
     }
 
     /// <summary>
-    /// Runs <see cref="PgSettingScrub.RunAsync"/> once (#4348 S1b), concurrently with the rest of startup.
-    /// Its own connection and its own catch, the same isolation as <see cref="RunMaterializationHoleRepairAsync"/>:
-    /// a store this cannot reach degrades to whatever plaintext it already had, never to a service that did
-    /// not start. One INFORMATION line whatever the run found, so "nothing to do" (already scrubbed) is
-    /// visibly different from "never ran" in the log.
+    /// Runs <see cref="PgSettingScrub.RunAsync"/> once (#4348), concurrently with startup, on its own connection and with its own
+    /// catch as in <see cref="RunMaterializationHoleRepairAsync"/>. Writes one INFORMATION line whatever it found.
     /// </summary>
     private async Task RunPgSettingScrubAsync(NpgsqlDataSource postgres, CancellationToken stoppingToken)
     {
@@ -3561,10 +3485,8 @@ public sealed partial class DarlingWorker
     }
 
     /// <summary>
-    /// Runs <see cref="PgStatementTextScrub.RunAsync"/> once (#4348), concurrently with the rest of startup.
-    /// Same isolation as <see cref="RunPgSettingScrubAsync"/>: its own connection, its own catch, and a
-    /// store this cannot reach retries the scrub at the next start, never blocking the service from
-    /// starting.
+    /// Runs <see cref="PgStatementTextScrub.RunAsync"/> once (#4348), concurrently with startup, isolated as in
+    /// <see cref="RunPgSettingScrubAsync"/>. A store it cannot reach retries at the next start.
     /// </summary>
     private async Task RunPgStatementTextScrubAsync(NpgsqlDataSource postgres, CancellationToken stoppingToken)
     {
@@ -3599,9 +3521,8 @@ public sealed partial class DarlingWorker
     }
 
     /// <summary>
-    /// Runs <see cref="DeadlockDuplicateCleanup.RunAsync"/> once, concurrently with the rest of startup. Same
-    /// isolation as <see cref="RunPgStatementTextScrubAsync"/>: its own connection, its own catch, and a store this
-    /// cannot reach retries the cleanup at the next start, never blocking the service from starting.
+    /// Runs <see cref="DeadlockDuplicateCleanup.RunAsync"/> once, concurrently with startup, isolated as in
+    /// <see cref="RunPgStatementTextScrubAsync"/>. A store it cannot reach retries at the next start.
     /// </summary>
     private async Task RunDeadlockDuplicateCleanupAsync(NpgsqlDataSource postgres, CancellationToken stoppingToken)
     {
@@ -3635,10 +3556,8 @@ public sealed partial class DarlingWorker
     }
 
     /// <summary>
-    /// Runs <see cref="PlanForceActionDetailScrub.RunAsync"/> once (#4346), concurrently with the rest of
-    /// startup. Its own connection and its own catch, the same isolation as
-    /// <see cref="RunPgSettingScrubAsync"/>: a store this cannot reach keeps whatever legacy text it
-    /// already had, never a service that did not start.
+    /// Runs <see cref="PlanForceActionDetailScrub.RunAsync"/> once (#4346), concurrently with startup, isolated as in
+    /// <see cref="RunPgSettingScrubAsync"/>.
     /// </summary>
     private async Task RunPlanForceActionDetailScrubAsync(NpgsqlDataSource postgres, CancellationToken stoppingToken)
     {
