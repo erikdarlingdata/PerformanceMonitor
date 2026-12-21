@@ -87,6 +87,6 @@ public sealed class WebDagSectionTests
             Assert.Contains(text, t => t!.Contains(expected, System.StringComparison.Ordinal));
         }
 
-        Assert.Single(run.GetProperty("truncated").EnumerateArray());
+        Assert.Contains(run.GetProperty("truncated").EnumerateArray(), t => t.GetString()!.Contains("(7 in scope)", System.StringComparison.Ordinal));
     }
 }
