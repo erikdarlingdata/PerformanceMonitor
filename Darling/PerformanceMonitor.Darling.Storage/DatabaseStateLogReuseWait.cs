@@ -9,23 +9,18 @@
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// V333 (#10354): <c>collect.database_states</c> gains <c>log_reuse_wait_desc</c>
-/// (<c>sys.databases.log_reuse_wait_desc</c>), captured every minute alongside <c>state_desc</c> with
-/// zero extra DMV scans on the target server. Previously <c>log_reuse_wait_desc</c> was only captured
-/// in the load-time / daily <c>database_config</c> snapshot, so short-lived user-database log
-/// truncation holdups left no per-minute trail. The column is nullable <c>text</c> with no default:
-/// rows stored before this rung read NULL.
+/// V333 (#10354): <c>collect.database_states</c> gains <c>log_reuse_wait_desc</c> (<c>sys.databases.log_reuse_wait_desc</c>),
+/// captured every minute with <c>state_desc</c> at no extra DMV scan, so short-lived log truncation holdups leave a per-minute
+/// trail. Nullable <c>text</c>, no default: older rows read NULL.
 ///
-/// <para><b>An older build ignores the column.</b> Its writer names its own column list and its reads
-/// name theirs, so it neither fills nor reads it. A row it writes has NULL, which every reader treats
-/// as unknown / not yet captured, so the rollback list needs no line for this rung.</para>
+/// <para>An older build's writer and reads name their own columns, so a row it writes has NULL, which readers treat as unknown.
+/// The rollback list needs no line for this rung.</para>
 /// </summary>
 public static class DatabaseStateLogReuseWait
 {
     /// <summary>
-    /// The store schema version that adds the column. The one place the number is written: the
-    /// migration, the schema version constant and the viewer's version map read it, so renumbering
-    /// the rung is a change to this line.
+    /// The store schema version that adds the column. The migration, the schema version constant and the viewer's version map
+    /// read it, so renumbering the rung is a change to this line.
     /// </summary>
     public const int Version = 333;
 
