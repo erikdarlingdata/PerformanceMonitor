@@ -15,46 +15,20 @@ using System.Threading.Tasks;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// Which PostgreSQL extensions this target has, could have, or cannot have — the third capability axis
-/// (#2545), after engine kind (#2536) and engine edition (#2511).
+/// Which PostgreSQL extensions this target has, could have, or cannot have (#2545).
 ///
-/// <para><b>This axis is the only one whose answer is ACTIONABLE.</b> "Your engine does not support this"
-/// is a wall. "This read needs <c>pg_stat_kcache</c>, which is available on this server but not installed —
-/// one <c>CREATE EXTENSION</c> away" is a setup step, and that is the difference between a product that
-/// looks thin on PostgreSQL and one that says how to make it richer.</para>
+/// <para>Four states: <c>installed</c> (present in this database at the newest offered version), <c>outdated</c> (installed, <c>default_version</c> newer, which
+/// can surface as a 42703 from a missing column, fixed with <c>ALTER EXTENSION ... UPDATE</c>), <c>available</c> (one <c>CREATE EXTENSION</c> away) and
+/// <c>absent</c> (not offered by this server, so an OS-level install or not on a managed menu).</para>
 ///
-/// <para><b>Four states, not a boolean.</b> Collapsing to installed/not-installed loses the distinction the
-/// whole feature turns on:</para>
+/// <para>The catalogs differ in scope. <c>pg_available_extensions</c> is cluster-wide, <c>pg_extension</c> is per database, so <c>installed</c> and
+/// <c>outdated</c> are claims about THIS DATABASE ONLY. Reporting "not installed" from the maintenance database about an extension in the application database is wrong.</para>
 ///
-/// <list type="bullet">
-/// <item><c>installed</c> — present in this database and at the newest version the server offers.</item>
-/// <item><c>outdated</c> — installed, but <c>default_version</c> is newer. Its own state because a stale
-/// extension can be missing columns a collector reads, which surfaces as a confusing 42703 rather than as a
-/// capability gap. Fixed with <c>ALTER EXTENSION … UPDATE</c>.</item>
-/// <item><c>available</c> — the server has the files; one <c>CREATE EXTENSION</c> installs it. The
-/// actionable state.</item>
-/// <item><c>absent</c> — not offered by this server at all, so it is an OS-level install or, on managed
-/// PostgreSQL, simply not on the menu. Not fixable from SQL.</item>
-/// </list>
+/// <para>Preload-only modules (<c>auto_explain</c>, <c>pg_wait_sampling</c>) have no <c>CREATE EXTENSION</c> and never appear in <c>pg_available_extensions</c>,
+/// so they would be marked <c>absent</c> on a server running them (#2564, #2584). <see cref="PgPlanCaptureReadinessCollector"/> detects them through
+/// <c>shared_preload_libraries</c> and their own GUCs.</para>
 ///
-/// <para><b>The scope trap this is written around.</b> The two catalogs have DIFFERENT scopes and it is not
-/// obvious from their names: <c>pg_available_extensions</c> is cluster-wide (what the binaries offer), while
-/// <c>pg_extension</c> is PER-DATABASE (what has been created here). Measured: <c>pgstattuple</c> reported
-/// installed in one database and not in another on the same cluster, while the available list said yes in
-/// both. So <c>installed</c> and <c>outdated</c> are claims about THIS DATABASE ONLY, and the column names
-/// and the read both have to say so — reporting "not installed" from the maintenance database about an
-/// extension living in the application database is the obvious way to get this wrong.</para>
-///
-/// <para><b>Preload-only modules are deliberately NOT handled here.</b> <c>auto_explain</c> and
-/// <c>pg_wait_sampling</c> have no <c>CREATE EXTENSION</c> and never appear in
-/// <c>pg_available_extensions</c> — on any server, including ones actively running them. Reporting them
-/// through this collector would mark them <c>absent</c> on a server where they are loaded and working, which
-/// is a defect this codebase has already shipped once (#2564, fixed in #2584). They are detected by
-/// <c>shared_preload_libraries</c> plus the presence of their own GUCs, which is what
-/// <see cref="PgPlanCaptureReadinessCollector"/> does for <c>auto_explain</c>.</para>
-///
-/// <para>Both catalogs read fine for a <c>pg_monitor</c>-only role (measured: 45 and 2 rows), so unlike the
-/// column-statistics axis this needs no helper object in the monitored database.</para>
+/// <para>Both catalogs read for a <c>pg_monitor</c>-only role, so no helper object is needed in the monitored database.</para>
 /// </summary>
 public sealed class PgExtensionAvailabilityCollector : PostgresCollectorDefinitionBase<PgExtensionAvailabilityCollector.Row>
 {
@@ -67,10 +41,8 @@ public sealed class PgExtensionAvailabilityCollector : PostgresCollectorDefiniti
     /// <param name="ExtensionName">The extension's name as PostgreSQL knows it.</param>
     /// <param name="State">One of <c>installed</c>, <c>outdated</c>, <c>available</c>, <c>absent</c>.</param>
     /// <param name="InstalledVersion">Version created IN THIS DATABASE, or null when not installed here.</param>
-    /// <param name="DefaultVersion">Newest version the server offers, or null when the server does not
-    /// offer it at all.</param>
-    /// <param name="IsMonitoringRelevant">Whether this is one of the extensions this product can actually
-    /// use, as opposed to one that merely happens to be on the server.</param>
+    /// <param name="DefaultVersion">Newest version the server offers, or null when it does not offer it.</param>
+    /// <param name="IsMonitoringRelevant">Whether this product can use the extension.</param>
     public readonly record struct Row(
         string? DatabaseName,
         string ExtensionName,
@@ -142,27 +114,13 @@ ORDER BY (r.name IS NOT NULL) DESC, coalesce(p.name, r.name)";
     public override string TargetTable => "pg_extension_availability";
 
     /// <summary>
-    /// Every PostgreSQL target. Both catalogs are core and readable by any role, and a standby's answer is
-    /// worth having on its own account — an extension created on the primary is replicated, but the
-    /// server's AVAILABLE set is a property of the binaries on that machine and can genuinely differ.
+    /// Every PostgreSQL target. A standby's AVAILABLE set depends on that machine's binaries and can differ from the primary's.
     /// </summary>
     public override bool AppliesTo(CollectorTargetInfo target) => true;
 
     /// <summary>
-    /// Per database, because half of what this collector reports is a per-database fact.
-    ///
-    /// <para>This started as a once-per-target collector and that was wrong (#2599). <c>installed</c> and
-    /// <c>outdated</c> are derived from <c>pg_extension</c>, which describes the CONNECTED database only;
-    /// <c>available</c> and <c>absent</c> come from <c>pg_available_extensions</c> and are genuinely
-    /// cluster-wide. Reading both through a single connection produced a table whose answer depended on
-    /// which database the target happened to be configured for, with nothing in the row to say which.</para>
-    ///
-    /// <para>Measured on a live Aurora target: this collector reported <c>pgstattuple</c> as
-    /// <c>available</c> while <c>pg_table_bloat_stats</c> — which already ran per database — reported a
-    /// <c>pg_extension</c> row for it in the database holding the application's tables. Both reads were
-    /// correct; they were looking at different databases. The cluster-wide half is now duplicated once per
-    /// database, which is the honest cost of making the per-database half attributable, and it is cheap at
-    /// this collector's daily cadence.</para>
+    /// Per database, because <c>installed</c> and <c>outdated</c> come from <c>pg_extension</c> (connected database only) while <c>available</c> and
+    /// <c>absent</c> come from the cluster-wide <c>pg_available_extensions</c> (#2599). The cluster-wide half is repeated per database, which is cheap at a daily cadence.
     /// </summary>
     public override bool RunsPerDatabase(CollectorTargetInfo target) => true;
 
