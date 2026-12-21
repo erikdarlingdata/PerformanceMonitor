@@ -4527,8 +4527,8 @@ FROM (
 
         if (DarlingStoreUpgrade.MustRefuseUnidentifiableRuntime(dataMajor, bundledMajor))
         {
-            /* #1738: this exact pairing — the store's need KNOWN, the runtime unidentifiable — was logged on
-               DARLING01 as "skipping the runtime version check. The store starts normally." and was followed
+            /* #1738: this exact pairing — the store's need KNOWN, the runtime unidentifiable — was logged
+               as "skipping the runtime version check. The store starts normally." and was followed
                one second later by the bootstrap dying on exit code -1073741515 (STATUS_DLL_NOT_FOUND). The
                degrade was backwards: the version check could not run BECAUSE the binaries could not run, which
                is the strongest possible evidence they must not be used, not a reason to wave them through.
