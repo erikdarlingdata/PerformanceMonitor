@@ -20,24 +20,21 @@ using PerformanceMonitor.Notifications;
 namespace PerformanceMonitor.Darling.Service.Chat;
 
 /// <summary>
-/// #7657: the Socket Mode listener. It holds <see cref="Connections"/> outbound WebSocket connections to Slack (two, as the design
-/// fixes it: Slack sends each event to one of them, and a reconnect on one leaves the other listening), so the store host needs no
-/// inbound port. Each connection's receive loop does three things with an envelope and nothing else: it acknowledges it on the same
-/// socket as soon as it arrives, before parsing the payload, so Slack never retries for a slow handler (the prototype's late
-/// acknowledgements cost 457 retries in a day); it puts the payload on the bounded queue; and it reads the next frame. One consumer
-/// drains the queue, runs the filters (<see cref="SlackEnvelopeFilter"/>: the <c>bot_id</c> drop first, then the workspace and app
-/// ids learned at connect, then the channel-ownership rule, then the duplicate check by channel and ts) and hands what passes to
-/// <see cref="ISlackEventHandlers"/>.
+/// #7657: the Socket Mode listener. It holds <see cref="Connections"/> outbound WebSocket connections to Slack (Slack sends each
+/// event to one, and a reconnect on one leaves the other listening), so the store host needs no inbound port. Each receive loop
+/// acknowledges an envelope on the same socket as soon as it arrives, before parsing, so Slack never retries for a slow handler,
+/// then queues the payload on the bounded queue. One consumer drains the queue, runs the filters (<see cref="SlackEnvelopeFilter"/>)
+/// and hands what passes to <see cref="ISlackEventHandlers"/>.
 ///
-/// <para>The ids come from the connect: <c>auth.test</c> on the bot token gives the workspace id (<c>team_id</c>, the one workspace;
-/// never <c>enterprise.id</c>, which would admit every workspace of an org) and the bot's user id; Slack's <c>hello</c> on each
+/// <para>The ids come from the connect: <c>auth.test</c> on the bot token gives the workspace id (<c>team_id</c>, never
+/// <c>enterprise.id</c>, which would admit every workspace of an org) and the bot's user id, and Slack's <c>hello</c> on each
 /// connection gives the app id. Until both are known every payload fails closed.</para>
 ///
-/// <para>Slack sends <c>disconnect</c> (reason <c>warning</c>) about every five hours on each connection; the loop closes that socket
-/// and opens a new one at once. A connection that fails or closes without a <c>disconnect</c> is reopened after a backoff that grows
-/// to a minute. The queue drops its oldest item when full and counts the drop: a blocked receive loop would recreate the slow
-/// acknowledgement, and Slack's natural keys (channel and ts; <c>WHERE state = 'pending'</c>) make a lost event safe. Cancellation
-/// closes every socket and ends the consumer; nothing is persisted, so a restart loses only what was queued, by design.</para>
+/// <para>Slack sends <c>disconnect</c> (reason <c>warning</c>) about every five hours on each connection, and the loop opens a
+/// new socket at once. A connection that fails or closes without one is reopened after a backoff that grows to a minute. The
+/// queue drops its oldest item when full and counts the drop, because a blocked receive loop would delay acknowledgements, and
+/// Slack's natural keys (channel and ts, <c>WHERE state = 'pending'</c>) make a lost event safe. Nothing is persisted, so a
+/// restart loses only what was queued.</para>
 /// </summary>
 public sealed class SlackSocketModeListener
 {

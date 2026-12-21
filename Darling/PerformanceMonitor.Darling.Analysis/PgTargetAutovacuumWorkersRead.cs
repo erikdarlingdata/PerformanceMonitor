@@ -19,19 +19,17 @@ namespace PerformanceMonitor.Darling.Analysis;
 public sealed partial class PgTargetFactCollector
 {
     /// <summary>
-    /// A gap between two readable samples longer than this ends a run of saturated samples, so a collector that was stopped for an hour never
-    /// bridges two busy stretches into one claim of "held". Five times the one-minute cadence: one or two missed ticks do not break a run.
-    /// unmeasured: chosen, not measured.
+    /// A gap between two readable samples longer than this ends a run of saturated samples, so a stopped collector never bridges two busy
+    /// stretches into one "held" claim. Five times the one-minute cadence. Unmeasured: chosen, not measured.
     /// </summary>
     private const double WorkersRunGapSeconds = 300.0;
 
     /// <summary>
     /// #12132: the longest run of consecutive readable samples with every worker slot busy, from <c>pg_autovacuum_workers</c>.
     /// <c>$1</c> server_id, <c>$2</c>/<c>$3</c> window (naive UTC, start exclusive), <c>$4</c> the gap in seconds that ends a run.
-    /// One row always. The stored shape is the collector's: a sample is every row with one <c>collection_time</c>, a sample with no worker is
-    /// ONE row with a NULL pid and still carries <c>workers_running</c> 0, and a sample taken by a login that could not see other backends
-    /// has <c>readable</c> false and a zero count that is not a measurement, so it is left out of every count and cannot break or extend a
-    /// run on its own (only the gap bound ends a run across it). <c>measured</c> and <c>unreadable</c> say how much of the window each kind was.
+    /// One row always. A sample is every row with one <c>collection_time</c>. A sample with no worker is ONE row with a NULL pid and
+    /// <c>workers_running</c> 0. A sample from a login that could not see other backends has <c>readable</c> false and a zero count that is
+    /// not a measurement, so it is left out of every count and only the gap bound ends a run across it.
     /// </summary>
     public const string PgTargetAutovacuumWorkersSaturationSql = @"
 WITH samples AS (
@@ -85,12 +83,11 @@ FROM (SELECT 1) AS one
 LEFT JOIN best AS b ON true";
 
     /// <summary>
-    /// #12132: the one worker that has run longest on one relation and was still running at the newest readable sample, from its own
-    /// <c>xact_start</c> (the run is one pid inside one transaction, which is one table's vacuum). <c>$1</c> server_id, <c>$2</c>/<c>$3</c> window
-    /// (naive UTC, start exclusive), <c>$4</c> the floor in seconds. Zero rows when no worker is running past the floor, and an unreadable sample
-    /// is not read at all, so a login that cannot see workers produces no fact rather than "no long run".
-    /// <c>runs_on_relation</c> counts the runs (pid and transaction) the window holds on the same relation: more than one on an anti-wraparound
-    /// run is a vacuum that restarted, which the hourly table sample cannot show.
+    /// #12132: the worker that has run longest on one relation and was still running at the newest readable sample, from its own <c>xact_start</c>.
+    /// <c>$1</c> server_id, <c>$2</c>/<c>$3</c> window (naive UTC, start exclusive), <c>$4</c> the floor in seconds. Zero rows when none runs past the
+    /// floor. An unreadable sample is not read at all, so a login that cannot see workers produces no fact rather than "no long run".
+    /// <c>runs_on_relation</c> counts the runs on the same relation. More than one on an anti-wraparound run is a vacuum that restarted, which the
+    /// hourly table sample cannot show.
     /// </summary>
     public const string PgTargetAutovacuumLongRunSql = @"
 WITH seen AS (
@@ -133,8 +130,8 @@ LIMIT 1";
 
     /// <summary>
     /// #12132: the three autovacuum settings the advice names, from the newest server-wide <c>pg_server_config</c> snapshot at or before <c>$2</c>,
-    /// bounded below by <c>$3</c> as <see cref="PgTargetConfigSnapshotSql"/> is (#3928). <c>vacuum_cost_limit</c> rides along because an
-    /// <c>autovacuum_vacuum_cost_limit</c> of -1 means "use it", and <c>vacuum_cost_delay</c> likewise for <c>autovacuum_vacuum_cost_delay</c> of -1 (#12132).
+    /// bounded below by <c>$3</c> as <see cref="PgTargetConfigSnapshotSql"/> is (#3928). <c>vacuum_cost_limit</c> and <c>vacuum_cost_delay</c> ride along
+    /// because the autovacuum variants mean "use it" at -1.
     /// </summary>
     public const string PgTargetAutovacuumWorkersConfigSql = @"
 WITH snap AS (
@@ -157,8 +154,7 @@ JOIN pg_server_config AS c
 
     /// <summary>
     /// #12132: <c>PG_AUTOVACUUM_WORKERS_SATURATED</c> and <c>PG_AUTOVACUUM_LONG_RUN</c>. Two reads over <c>pg_autovacuum_workers</c>, each behind its own
-    /// degrade, then one config read when either fact exists so the advice states the settings as the server runs them now. No sample, an unreadable
-    /// stretch, or a run under its gate emits nothing: never a zero.
+    /// degrade, then one config read when either fact exists. No sample, an unreadable stretch, or a run under its gate emits nothing, never a zero.
     /// </summary>
     private async Task ReadAutovacuumWorkersFactsAsync(AnalysisContext context, List<Fact> facts)
     {
