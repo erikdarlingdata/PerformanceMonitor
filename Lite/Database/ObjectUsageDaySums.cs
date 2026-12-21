@@ -286,7 +286,7 @@ AND   r.collection_time >= $2 - INTERVAL '1 day'";
             return result;
         }
 
-        /// <summary>The store's archive view generation, which a hot store reset moves. Read inside a hold, so no reset runs while it is read.</summary>
+        /// <summary>The store's archive view generation, which any archive view change moves, a hot store reset among them. Read inside a hold, so no change runs while it is read.</summary>
         internal long ArchiveViewGeneration => duckDb.ArchiveViewGeneration;
 
         internal void ReportLongest()
@@ -492,7 +492,7 @@ AND   c.day < CAST($3 AS DATE)";
     /// <summary>
     /// Builds one day's sums in slices, each its own read-lock hold and transaction (#12495): clear the day and fingerprint its rows, the
     /// statements, the modules, the texts, and last the catalog row. The row is written only if the rows still match the first slice's
-    /// fingerprint and no hot store reset ran since it (#12496), else the day stays unbuilt (false) and is read from its rows.
+    /// fingerprint and no archive view change (a hot store reset among them) ran since it (#12496), else the day stays unbuilt (false) and is read from its rows.
     /// </summary>
     private static bool BuildDay(PassHolds holds, int serverId, DateTime dayStart)
     {

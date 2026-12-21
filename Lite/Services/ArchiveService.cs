@@ -288,6 +288,14 @@ public class ArchiveService
         "agent_environment_profiles"
     ];
 
+    /* #12526: the share of the hot store reset point that the copies of the object usage sums tables may take. Past it the reset
+       does not keep them or their catalog, so they cannot put a floor under the next reset. Their days are read from their
+       rows and rebuilt by later passes. */
+    internal const double ObjectUsageSumsResetShare = 0.2;
+
+    /* The reset point the share is taken of; the process-wide limit unless a test sets another. */
+    internal HotStoreResetLimit HotStoreReset { get; set; } = HotStoreResetLimit.Current;
+
     /* Tables eligible for archival with their time column. Catalog-driven: every collector table
        (from CollectorCatalog, with its prefix time column — collection_time everywhere except the
        four config snapshots' capture_time) plus the two non-collector time-series tables. Adding a
@@ -3092,6 +3100,22 @@ COPY (
                             _logger?.LogInformation("Preserved {Count} rows from {Table} for restoration after reset", rowCount, table);
                         }
 
+                        /* #12526: the bytes of the sums copies are what the restore would put back. Past the share of the reset point
+                           none of the five is kept, so the marker names no catalog without its sums. */
+                        var sumsBytes = ObjectUsageDaySums.AllTables.Where(preservedFiles.ContainsKey).Sum(t => new FileInfo(preservedFiles[t]).Length);
+                        var sumsLimitBytes = HotStoreReset.Mb * ObjectUsageSumsResetShare * 1024 * 1024;
+                        if (sumsBytes > sumsLimitBytes)
+                        {
+                            foreach (var sumsTable in ObjectUsageDaySums.AllTables)
+                            {
+                                preservedFiles.Remove(sumsTable);
+                            }
+
+                            _logger?.LogInformation(
+                                "The object usage day sums ({SumsMb:F1} MB saved) pass {Share:P0} of the {ResetMb:F0} MB reset point, so the reset does not keep them. Later passes rebuild their days from the rows",
+                                sumsBytes / (1024.0 * 1024.0), ObjectUsageSumsResetShare, HotStoreReset.Mb);
+                        }
+
                         /* Flush the WAL into the database file, then read the file's identity. After the flush the
                            WAL holds nothing the file lacks, which is what lets the reset delete the WAL first. */
                         using (var checkpointCmd = copyConnection.CreateCommand())
@@ -3150,6 +3174,7 @@ COPY (
                             /* The catalog vouches for the other sums tables (#12496): it is restored last, and only when each of them is back. */
                             if (!sumsBack && table == ObjectUsageDaySums.CatalogTable)
                             {
+                                _logger?.LogError("Preserved table {Table} is not restored while a day-sums table it vouches for is not back; the next start retries", table);
                                 continue;
                             }
 

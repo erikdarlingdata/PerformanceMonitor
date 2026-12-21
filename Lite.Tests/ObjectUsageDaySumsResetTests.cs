@@ -124,6 +124,9 @@ public sealed class ObjectUsageDaySumsResetTests : IDisposable
         }
     }
 
+    private ArchiveService ArchiveWithResetPoint(double resetMb) =>
+        new(_store!, _store!.ArchivePath!, NullLogger<ArchiveService>.Instance) { HotStoreReset = new HotStoreResetLimit(resetMb, "test") };
+
     private static IEnumerable<(string, long)> ModuleTotals(PerformanceMonitor.Common.ObjectExecutionWindow window) =>
         window.Modules.OrderBy(m => m.ModuleName, StringComparer.Ordinal).Select(m => (m.ModuleName, m.Executions));
 
@@ -165,6 +168,87 @@ public sealed class ObjectUsageDaySumsResetTests : IDisposable
         var summed = await service.GetObjectExecutionsAsync(ServerId, "Sales", start, null, after);
         Assert.NotEmpty(summed.Modules);
         Assert.Equal(ModuleTotals(scanned), ModuleTotals(summed));
+    }
+
+    [Fact]
+    public async Task SumsPastTheShareOfTheResetPoint_AreNotKeptThroughTheReset_AndTheReadEqualsTheScan()
+    {
+        var start = await BuildSixDaysAsync();
+        var service = new LocalDataService(_store!);
+        Assert.All(ObjectUsageDaySums.AllTables, t => Assert.True(CountOf($"SELECT count(*) FROM {t}") > 0));
+
+        /* A reset point this small puts every copy of the sums past the share. */
+        await ArchiveWithResetPoint(0.0001).ArchiveAllAndResetAsync();
+        Assert.Equal(0L, CountOf("SELECT count(*) FROM query_store_stats"));
+
+        /* The catalog goes with the sums it vouches for, so no day is read from sums that are gone. */
+        Assert.All(ObjectUsageDaySums.AllTables, t => Assert.Equal(0L, CountOf($"SELECT count(*) FROM {t}")));
+        var plan = await service.PlanObjectUsageDaysAsync(ServerId, start);
+        Assert.Empty(plan.SummedDays);
+        await AssertReadEqualsScanAsync(service, start, plan);
+    }
+
+    [Fact]
+    public async Task SumsUnderTheShareOfTheResetPoint_AreKeptThroughTheReset_AndTheReadsStayOnThem()
+    {
+        var start = await BuildSixDaysAsync();
+        var service = new LocalDataService(_store!);
+        var tables = ObjectUsageDaySums.AllTables.ToDictionary(t => t, t => CountOf($"SELECT count(*) FROM {t}"));
+        Assert.All(tables.Values, rows => Assert.True(rows > 0));
+
+        await ArchiveWithResetPoint(HotStoreResetSetting.DefaultMb).ArchiveAllAndResetAsync();
+        Assert.Equal(0L, CountOf("SELECT count(*) FROM query_store_stats"));
+
+        foreach (var (table, rows) in tables)
+        {
+            Assert.Equal(rows, CountOf($"SELECT count(*) FROM {table}"));
+        }
+
+        var plan = await service.PlanObjectUsageDaysAsync(ServerId, start);
+        Assert.Equal(6, plan.SummedDays.Count);
+        await AssertReadEqualsScanAsync(service, start, plan);
+    }
+
+    [Fact]
+    public async Task SumsTheGuardDropped_StayOutAtTheNextStart_WhenAnotherTablesRestoreFailed()
+    {
+        var start = await BuildSixDaysAsync();
+        var service = new LocalDataService(_store!);
+        using (_store!.AcquireReadLock())
+        using (var connection = _store.CreateConnection())
+        {
+            connection.Open();
+            using var insert = connection.CreateCommand();
+            insert.CommandText = "INSERT INTO collector_state (server_id, collector_name, state_key, state_value, updated_at) VALUES (1, 'c', 'k', 'v', TIMESTAMP '2026-10-01 00:00:00')";
+            insert.ExecuteNonQuery();
+        }
+
+        ArchiveService.BeforePreservedTableRestoreForTests = t =>
+        {
+            if (t == "collector_state")
+            {
+                throw new InvalidOperationException("restore failed");
+            }
+        };
+        try
+        {
+            await ArchiveWithResetPoint(0.0001).ArchiveAllAndResetAsync();
+        }
+        finally
+        {
+            ArchiveService.BeforePreservedTableRestoreForTests = null;
+        }
+
+        /* The restore marker names the failed table and none of the sums, so the next start has no catalog to put back without its sums. */
+        Assert.True(PreservedTableRestore.IsRestorePendingFor(_store.ArchivePath!, "collector_state"));
+        Assert.All(ObjectUsageDaySums.AllTables, t => Assert.False(PreservedTableRestore.IsRestorePendingFor(_store.ArchivePath!, t)));
+
+        await _store.InitializeAsync();
+        Assert.Equal(1L, CountOf("SELECT count(*) FROM collector_state"));
+        Assert.All(ObjectUsageDaySums.AllTables, t => Assert.Equal(0L, CountOf($"SELECT count(*) FROM {t}")));
+        var plan = await service.PlanObjectUsageDaysAsync(ServerId, start);
+        Assert.Empty(plan.SummedDays);
+        await AssertReadEqualsScanAsync(service, start, plan);
     }
 
     [Fact]
