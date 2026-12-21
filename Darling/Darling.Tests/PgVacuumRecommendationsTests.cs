@@ -255,21 +255,51 @@ public sealed class PgVacuumRecommendationsTests
         var captured = new DateTime(2026, 12, 21, 10, 0, 0, DateTimeKind.Utc);
         var dbAge = new PgVacuumRecommendations.DatabaseAgeBasis("appdb", 230_000_000, FreezeMax, measured, captured);
 
-        /* The list holds nothing past the due point: the database age has no relation behind it, and the reply says so. */
+        /* The list holds nothing past the due point: its oldest relation holds the database age, and the reply says so. */
         var note = Build(wraparound: [Aged("quiet", 150_000_000)], databaseAges: [dbAge]).FreezeListNote;
         Assert.NotNull(note);
         Assert.Contains("appdb", note, StringComparison.Ordinal);
         Assert.Contains("230,000,000", note, StringComparison.Ordinal);
         Assert.Contains("150,000,000", note, StringComparison.Ordinal);
-        Assert.Contains("not in the list", note, StringComparison.Ordinal);
 
-        /* A database with no row in the list is explained too. */
-        Assert.NotNull(Build(databaseAges: [dbAge with { ListCapturedAtUtc = null }]).FreezeListNote);
+        /* A database with no row in the list was not read: the reply says the list was not captured for it, not that a relation is missing from it. */
+        var unread = Build(databaseAges: [dbAge with { ListCapturedAtUtc = null }]).FreezeListNote;
+        Assert.NotNull(unread);
+        Assert.Contains("not captured for this database", unread, StringComparison.Ordinal);
+        Assert.DoesNotContain("not in the list", unread, StringComparison.Ordinal);
 
         /* A relation of the list past the due point explains the age: no note. A database under the due point needs none. */
         Assert.Null(Build(wraparound: [Aged("events", 225_000_000)], databaseAges: [dbAge]).FreezeListNote);
         Assert.Null(Build(wraparound: [Aged("quiet", 150_000_000)], databaseAges: [dbAge with { XidAge = 150_000_000 }]).FreezeListNote);
         Assert.Null(Build(wraparound: [Aged("quiet", 150_000_000)]).FreezeListNote);
+    }
+
+    [Fact]
+    public void ADatabaseAgePastTheDuePoint_WithTheOldestListedRelationJustUnderIt_NamesThatRelationAndBothSampleTimes()
+    {
+        /* #12430 review: the list is captured hourly and the database age every 5 minutes, so the oldest relation of the list is the one that holds the
+           database age, shown at its age from the older capture. It is never "not in the list". */
+        var measured = new DateTime(2026, 12, 21, 11, 0, 0, DateTimeKind.Utc);
+        var captured = new DateTime(2026, 12, 21, 10, 0, 0, DateTimeKind.Utc);
+        var dbAge = new PgVacuumRecommendations.DatabaseAgeBasis("appdb", 201_000_000, FreezeMax, measured, captured);
+        var oldest = Aged("events", 199_000_000);
+
+        var note = Build(wraparound: [Aged("quiet", 150_000_000), oldest, Aged("logs", 120_000_000)], databaseAges: [dbAge]).FreezeListNote;
+
+        Assert.NotNull(note);
+        Assert.Contains("public.events", note, StringComparison.Ordinal);
+        Assert.Contains("199,000,000", note, StringComparison.Ordinal);
+        Assert.Contains("2026-12-21 10:00 UTC", note, StringComparison.Ordinal);
+        Assert.Contains("2026-12-21 11:00 UTC", note, StringComparison.Ordinal);
+        Assert.Contains("get_pg_wraparound_tables", note, StringComparison.Ordinal);
+        Assert.DoesNotContain("not in the list", note, StringComparison.Ordinal);
+
+        /* Within 90 percent of the database age the capture timing explains the gap: no drop or lag sentence. Far below it, datfrozenxid lag is named too. */
+        Assert.DoesNotContain("datfrozenxid", note, StringComparison.Ordinal);
+        var far = Build(wraparound: [Aged("events", 120_000_000)], databaseAges: [dbAge]).FreezeListNote;
+        Assert.NotNull(far);
+        Assert.Contains("public.events", far, StringComparison.Ordinal);
+        Assert.Contains("datfrozenxid", far, StringComparison.Ordinal);
     }
 
     [Fact]
