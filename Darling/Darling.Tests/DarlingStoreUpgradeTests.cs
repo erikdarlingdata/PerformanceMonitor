@@ -4284,6 +4284,20 @@ public sealed class DarlingStoreUpgradeTests
         }
     }
 
+    [Fact]
+    public void EnsureRuntime_RestoresTheRescuedRuntime_BeforeItLooksForPgCtl()
+    {
+        var source = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "DarlingManagedPostgres.cs");
+        var start = source.IndexOf("private async Task<string> EnsureRuntimeAsync(", StringComparison.Ordinal);
+        Assert.True(start >= 0, "EnsureRuntimeAsync must exist");
+        var body = source[start..];
+        var restore = body.IndexOf("_storeUpgrade.TryRestoreRescuedRuntimeAsync(_runtimeRoot, _runtimeZipPath, _dataDirectory, cancellationToken)", StringComparison.Ordinal);
+        var existsCheck = body.IndexOf("if (File.Exists(pgCtl))", StringComparison.Ordinal);
+        Assert.True(restore >= 0, "EnsureRuntimeAsync must try to restore the rescued runtime");
+        Assert.True(existsCheck >= 0, "EnsureRuntimeAsync must test for pg_ctl.exe");
+        Assert.True(restore < existsCheck, "the restore must run BEFORE the pg_ctl.exe test, so a restored runtime takes the normal path and not the first-run extract");
+    }
+
     /// <summary>
     /// The real lock, on the platform where one blocks a rename: a file under the live runtime is held for
     /// about a second, which is longer than the first attempt and shorter than the retry budget.
@@ -5431,6 +5445,53 @@ public sealed class DarlingStoreUpgradeTests
         Assert.Null(DarlingWorker.BuildStoreTimescaleReport(new DarlingStoreUpgrade.TimescaleUpdateOutcome(
             DarlingStoreUpgrade.TimescaleUpdateStatus.Updated, "2.28.1", "2.30.1", null)));
         Assert.Null(DarlingWorker.BuildStoreTimescaleReport(DarlingStoreUpgrade.TimescaleUpdateOutcome.None));
+    }
+
+    /// <summary>
+    /// #3908's wiring, pinned the #1648 way, because a wiring omission needs a wiring test. The quiesced update
+    /// runs after the conf append and before the network plan and the start, which is what makes it quiesced.
+    /// The orphan check runs before the runtime advance, which would otherwise defer behind an orphan. And
+    /// nothing after the start moves the extension any more.
+    /// </summary>
+    [Fact]
+    public void QuiescedUpdate_IsWiredBeforeTheStoreOpens_AndNothingMovesTheExtensionAfterIt()
+    {
+        var managed = RepoFile.ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "DarlingManagedPostgres.cs");
+
+        int At(string needle, int from)
+        {
+            var index = managed.IndexOf(needle, from, StringComparison.Ordinal);
+            Assert.True(index >= 0, $"'{needle}' is gone from DarlingManagedPostgres.cs");
+            return index;
+        }
+
+        var ensureRunning = At("public async Task<string> EnsureRunningAsync(", 0);
+        var conf = At("EnsureConfAppended(_dataDirectory);", ensureRunning);
+        var update = At("UpdateTimescaleQuiescedAsync(", ensureRunning);
+        /* networkPlan is declared as a Lazy<NetworkPlan> before this method's upgrade branch (#4280 round-2
+           part 2, item 2 — so the auto.conf carry trial's SSL delegate can force it), but RESOLVED (.Value)
+           here, in the same relative spot the eager BuildNetworkPlan() call used to sit — this is still the
+           ordering that matters: nothing forces cert generation before the quiesced update has run. */
+        var plan = At("networkPlan.Value.DegradeReason", ensureRunning);
+        var start = At("StartServerAsync(binDirectory, networkPlan", ensureRunning);
+        Assert.True(conf < update && update < plan && plan < start,
+            "the quiesced TimescaleDB update must run after the conf append and before the network plan and the start");
+
+        /* A bootstrap retry keeps the outcome of the attempt that ran the update, and the update never starts new
+           binaries on a data directory of another major (a revert that could not run, #3927). */
+        var gate = managed[ensureRunning..update];
+        Assert.Contains("if (!(alreadyRunning && _startedByThisProcess))", gate, StringComparison.Ordinal);
+        Assert.Contains("DarlingStoreUpgrade.TryReadDataDirectoryMajor(_dataDirectory) == _bundledMajor", gate, StringComparison.Ordinal);
+
+        var ensureRuntime = At("private async Task<string> EnsureRuntimeAsync(", 0);
+        Assert.True(At("StopQuiescedUpdateOrphanAsync(", ensureRuntime) < At("TryAdvanceRuntimeAsync(", ensureRuntime),
+            "a server the quiesced update left behind must be stopped before the runtime advance checks for a running server");
+
+        var upgrade = ReadUpgradeSource();
+        var complete = upgrade.IndexOf("internal async Task<StoreUpgradeOutcome> CompleteAfterStartAsync(", StringComparison.Ordinal);
+        var completeEnd = upgrade.IndexOf("private async Task VerifySentinelReadAsync(", complete, StringComparison.Ordinal);
+        Assert.True(complete >= 0 && completeEnd > complete);
+        Assert.DoesNotContain("ALTER EXTENSION", upgrade[complete..completeEnd], StringComparison.Ordinal);
     }
 
     /// <summary>A host one start away from a runtime swap, and what the fixture wrote there.</summary>

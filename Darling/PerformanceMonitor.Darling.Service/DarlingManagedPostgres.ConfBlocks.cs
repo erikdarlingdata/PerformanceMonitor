@@ -736,31 +736,6 @@ public sealed partial class DarlingManagedPostgres
         return builder.ToString();
     }
 
-    /* ===================== v18 slow-statement plans (auto_explain, part of #5097) ===================== */
-
-    /// <summary>
-    /// The v18 block: <c>shared_preload_libraries</c> restated as the effective list plus <see cref="StatementStatisticsLibrary"/> and
-    /// <see cref="AutoExplainLibrary"/> (last), then the <c>auto_explain.*</c> settings (see <see cref="ConfMarkerV18"/>).
-    /// </summary>
-    public static string BuildSlowPlanConfAppend(string? effectivePreloadList)
-    {
-        var builder = new StringBuilder();
-        builder.Append('\n');
-        builder.Append(ConfMarkerV18).Append('\n');
-        builder.Append(PreloadSetting).Append(" = '")
-            .Append(EscapeConfValue(MergePreloadLibraries(
-                effectivePreloadList, StatementStatisticsLibrary, AutoExplainLibrary)))
-            .Append("'\n");
-        builder.Append(AutoExplainLibrary).Append(".log_min_duration = 10s\n");
-        builder.Append(AutoExplainLibrary).Append(".log_analyze = off\n");
-        builder.Append(AutoExplainLibrary).Append(".log_format = json\n");
-        builder.Append(AutoExplainLibrary).Append(".log_nested_statements = off\n");
-        builder.Append(AutoExplainLibrary).Append(".log_verbose = on\n");
-        builder.Append(AutoExplainLibrary).Append(".log_settings = on\n");
-        builder.Append(AutoExplainLibrary).Append(".log_parameter_max_length = 0\n");
-        return builder.ToString();
-    }
-
     /* ===================== v17 log line prefix ===================== */
 
     /// <summary>
@@ -923,8 +898,11 @@ public sealed partial class DarlingManagedPostgres
     internal const string TelemetryJobReconcileSql = @"
 SELECT count(*)::int
 FROM (
+
     SELECT alter_job(j.job_id, scheduled => (COALESCE(current_setting('timescaledb.telemetry_level', true), 'basic') <> 'off'))
+
     FROM timescaledb_information.jobs AS j
+
     WHERE j.proc_name = 'policy_telemetry'
       AND j.scheduled IS DISTINCT FROM (COALESCE(current_setting('timescaledb.telemetry_level', true), 'basic') <> 'off')
 ) AS altered";
