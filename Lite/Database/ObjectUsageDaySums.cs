@@ -425,19 +425,24 @@ AND   c.day < CAST($3 AS DATE)";
     {
         internal bool Stopped;
         internal bool MeasureFailed;
+
+        /// <summary>The last measure that moved and the usable days the catalog held at it, so a pass that sees the same measure can count the days built since.</summary>
+        internal bool Measured;
+        internal long LastUsed;
+        internal long LastUsable;
     }
 
     private static readonly ConditionalWeakTable<DuckDbInitializer, BoundState> s_bound = new();
 
-    /// <summary>The room a pass has for new days: the sums' bytes at its start, the target, and the bytes one new day is expected to add (null: not known).</summary>
-    private sealed class GrowthBound(double target, long used, double? perDay, bool measureFailed)
+    /// <summary>The room a pass has for new days: the sums' bytes at its start (the days no measure holds yet counted in), the target, and the bytes one new day is expected to add (null: not known). A closed bound admits no new day.</summary>
+    private sealed class GrowthBound(double target, double used, double? perDay, bool closed)
     {
         internal static readonly GrowthBound None = new(0, 0, null, false);
 
         /// <summary>Whether a pass that has tried <paramref name="newDaysTried"/> new days may try one more. With no size to project from, a pass tries one.</summary>
         internal bool Fits(int newDaysTried)
         {
-            if (measureFailed || used > target)
+            if (closed || used > target)
             {
                 return false;
             }
@@ -446,21 +451,19 @@ AND   c.day < CAST($3 AS DATE)";
         }
     }
 
-    /// <summary>The days the catalog holds, and how many of them are usable (the days that have sums).</summary>
-    private static (HashSet<(int ServerId, DateTime Day)> Days, long Usable) ReadCatalogedDays(DuckDBConnection connection)
+    /// <summary>The days that have sums: the catalog's usable days. A day cataloged unusable has none.</summary>
+    private static HashSet<(int ServerId, DateTime Day)> ReadCatalogedDays(DuckDBConnection connection)
     {
         var days = new HashSet<(int ServerId, DateTime Day)>();
-        using (var command = connection.CreateCommand())
+        using var command = connection.CreateCommand();
+        command.CommandText = "SELECT server_id, CAST(day AS TIMESTAMP) FROM object_usage_day_catalog WHERE usable";
+        using var reader = command.ExecuteReader();
+        while (reader.Read())
         {
-            command.CommandText = "SELECT server_id, CAST(day AS TIMESTAMP) FROM object_usage_day_catalog";
-            using var reader = command.ExecuteReader();
-            while (reader.Read())
-            {
-                days.Add((Convert.ToInt32(reader.GetValue(0), CultureInfo.InvariantCulture), reader.GetDateTime(1)));
-            }
+            days.Add((Convert.ToInt32(reader.GetValue(0), CultureInfo.InvariantCulture), reader.GetDateTime(1)));
         }
 
-        return (days, Scalar(connection, "SELECT count(*) FROM object_usage_day_catalog WHERE usable"));
+        return days;
     }
 
     private static int Build(
@@ -519,21 +522,45 @@ AND   c.day < CAST($3 AS DATE)";
         var bounded = resetPoint is not null && due.Count > 0;
         var resetMb = resetPoint?.Mb ?? 0;
         var target = BuildTargetBytes(resetMb);
-        long usedAtStart = 0;
+        double usedAtStart = 0;
         Exception? measureFailure = null;
+        var boundState = s_bound.GetOrCreateValue(duckDb);
         if (bounded)
         {
-            var (catalogedDays, usableDays) = holds.Run("catalog", ReadCatalogedDays);
-            cataloged = catalogedDays;
             try
             {
-                usedAtStart = holds.Run("bound", UsedBytes);
-                bound = new GrowthBound(target, usedAtStart, usableDays > 0 && usedAtStart > 0 ? (double)usedAtStart / usableDays : null, measureFailed: false);
+                cataloged = holds.Run("catalog", ReadCatalogedDays);
+                var measure = holds.Run("bound", UsedBytes);
+                var usableDays = cataloged.Count;
+                usedAtStart = measure;
+                double? perDay = usableDays > 0 && measure > 0 ? (double)measure / usableDays : null;
+                var closed = false;
+                if (!boundState.Measured || measure != boundState.LastUsed)
+                {
+                    boundState.Measured = true;
+                    boundState.LastUsed = measure;
+                    boundState.LastUsable = usableDays;
+                }
+                else if (usableDays > boundState.LastUsable)
+                {
+                    /* The same measure with more usable days: no CHECKPOINT has written the days built since, so they count at the size of the days that were measured. */
+                    perDay = boundState.LastUsed > 0 && boundState.LastUsable > 0 ? (double)boundState.LastUsed / boundState.LastUsable : null;
+                    if (perDay is { } day)
+                    {
+                        usedAtStart += day * (usableDays - boundState.LastUsable);
+                    }
+                    else
+                    {
+                        closed = true;
+                    }
+                }
+
+                bound = new GrowthBound(target, usedAtStart, perDay, closed);
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
                 measureFailure = ex;
-                bound = new GrowthBound(target, 0, null, measureFailed: true);
+                bound = new GrowthBound(target, 0, null, closed: true);
             }
         }
 
@@ -558,7 +585,7 @@ AND   c.day < CAST($3 AS DATE)";
                 break;
             }
 
-            /* A new day that does not fit the target stays unbuilt and is read from its rows. A day the catalog holds replaces its own rows, so it rebuilds at any size. */
+            /* A new day that does not fit the target stays unbuilt and is read from its rows. A day with sums replaces its own rows, so it rebuilds at any size; a day cataloged unusable has none. */
             var isNew = !cataloged.Contains((serverId, day));
             if (bounded && isNew && !bound.Fits(newTried))
             {
@@ -617,7 +644,7 @@ AND   c.day < CAST($3 AS DATE)";
         /* One line when a pass first holds a new day back, none for each pass after it; a pass that builds a new day clears the state. A failed measure is one warning. */
         if (bounded)
         {
-            var state = s_bound.GetOrCreateValue(duckDb);
+            var state = boundState;
             if (newBuilt > 0)
             {
                 state.Stopped = false;
@@ -637,7 +664,7 @@ AND   c.day < CAST($3 AS DATE)";
 
             if (measureFailure is not null && !state.MeasureFailed)
             {
-                logger?.LogWarning(measureFailure, "Could not measure the object usage sums, so a pass builds no new day until it can; the days already cataloged still rebuild");
+                logger?.LogWarning(measureFailure, "Could not measure the object usage sums, so a pass builds no new day until it can");
             }
 
             state.MeasureFailed = measureFailure is not null;

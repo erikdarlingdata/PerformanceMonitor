@@ -441,7 +441,7 @@ public sealed class ObjectUsageDaySumsResetTests : IDisposable
             _ = CheckpointedSumsBytes();
         }
 
-        Assert.InRange(built, 1, 5);
+        Assert.Equal(2, built);
         var kept = CheckpointedSumsBytes();
         Assert.True(ObjectUsageDaySums.WithinResetShare(kept, resetMb), $"the sums take {kept} bytes of a share of {full * 0.6}");
 
@@ -545,6 +545,71 @@ public sealed class ObjectUsageDaySumsResetTests : IDisposable
         Assert.True(CheckpointedSumsBytes() > 0);
         Assert.Equal(0, await PassAsync(Tiny(), log));
         Assert.Equal(2, log.StopLines);
+    }
+
+    [Fact]
+    public async Task APassWhoseMeasureHasNotMoved_CountsTheDaysTheLastPassBuilt_AndBuildsNoNewDayPastTheTarget()
+    {
+        var start = await SeedSixDaysAsync();
+        Assert.Equal(1, await PassAsync(Roomy()));
+        var oneDay = CheckpointedSumsBytes();
+        var limit = LimitWithTarget(2.05 * oneDay);
+        Assert.Equal(1, await PassAsync(limit));
+
+        /* No CHECKPOINT has written the second day: the next passes see the same measure and one more usable day, which fills the target. */
+        Assert.Equal(0, await PassAsync(limit));
+        Assert.Equal(0, await PassAsync(limit));
+        Assert.Equal(2L, CountOf("SELECT count(*) FROM object_usage_day_catalog WHERE usable"));
+
+        var service = new LocalDataService(_store!);
+        var plan = await service.PlanObjectUsageDaysAsync(ServerId, start);
+        Assert.Equal(2, plan.SummedDays.Count);
+        await AssertReadEqualsScanAsync(service, start, plan);
+    }
+
+    [Fact]
+    public async Task AtTheBound_ADayCatalogedUnusableWhoseRowsChangedIsANewDay_AndStaysUnbuilt()
+    {
+        var start = await SeedSixDaysAsync();
+        Assert.Equal(1, await PassAsync(Tiny()));
+        Assert.True(CheckpointedSumsBytes() > 0);
+
+        /* The built day is cataloged unusable, so it holds no sums the read uses, and a late row moves its fingerprint. */
+        Run("UPDATE object_usage_day_catalog SET usable = false");
+        AddSnapshot(_today.AddDays(-2).AddHours(5), 3, 4, "dbo.ReportProc");
+
+        Assert.Equal(0, await PassAsync(Tiny()));
+        Assert.Equal(0L, CountOf("SELECT count(*) FROM object_usage_day_catalog WHERE usable"));
+
+        var service = new LocalDataService(_store!);
+        var plan = await service.PlanObjectUsageDaysAsync(ServerId, start);
+        Assert.Empty(plan.SummedDays);
+        await AssertReadEqualsScanAsync(service, start, plan);
+    }
+
+    [Fact]
+    public async Task AFailedCatalogRead_BuildsNoDay_YetPrunes_AndWarnsOnce()
+    {
+        await SeedSixDaysAsync();
+        var log = new LevelLog();
+        Assert.Equal(1, await PassAsync(Tiny()));
+        Assert.True(CheckpointedSumsBytes() > 0);
+
+        var aged = ObjectUsageDaySums.FirstKeptDay(_today.AddHours(12)).AddDays(-5).ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture);
+        Run($"INSERT INTO object_usage_day_catalog VALUES ({ServerId}, DATE '{aged}', 1, 1, 1, TIMESTAMP '2000-01-01 00:00:00', TIMESTAMP '2000-01-01 00:00:00', true)");
+
+        void FailTheCatalogRead(string step)
+        {
+            if (step == "catalog")
+            {
+                throw new InvalidOperationException("the catalog read failed");
+            }
+        }
+
+        Assert.Equal(0, await PassAsync(Roomy(), log, FailTheCatalogRead));
+        Assert.Equal(1L, CountOf("SELECT count(*) FROM object_usage_day_catalog"));
+        Assert.Equal(0L, CountOf($"SELECT count(*) FROM object_usage_day_catalog WHERE day = DATE '{aged}'"));
+        Assert.Single(log.Levels, level => level == LogLevel.Warning);
     }
 
     [Fact]
