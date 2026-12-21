@@ -37,7 +37,7 @@ namespace Darling.Tests;
 /// waits for an hour edge or races the hour turning over. A past-window fact ends its window hours before the anchor and rolls the
 /// aggregate up to the anchor's hour. Two things on the compose path still read the real clock: the rollup-probe cache lifetime and the coverage
 /// floor-reuse lifetime. Every fact opens a fresh data source, so a fact's probe is always a first probe and neither lifetime
-/// can change which route is taken. A pin below keeps this class from reading the wall clock or sleeping.</para>
+/// can change which route is taken. The one sleep is the bounded VACUUM retry in <c>SeedBulkHashesAsync</c> (#12512).</para>
 /// </summary>
 /* #1776 own-store: deliberately NOT [Collection("live-postgres")]. Every fact reaches DARLING_TEST_PG only to CREATE and
    DROP its own database through ScratchPostgres, then works entirely inside it. */
@@ -621,7 +621,7 @@ public sealed class ComposeHourlyRawEdgesGuardLiveTests
     {
         await using var store = await StoreAsync();
         await SeedMixedAsync(store);
-        await SeedBulkHashesAsync(store);
+        var allVisible = await SeedBulkHashesAsync(store);
 
         var (hybrid, raw) = await RunBothAsync(store, PanelByDatabaseAndHash);
         AssertHybridTaken(hybrid, TimescaleSupport.QueryStatsIoHourlyView + " AS mid");
@@ -633,7 +633,15 @@ public sealed class ComposeHourlyRawEdgesGuardLiveTests
         var control = compiled.Sql.Replace(byTime, "", StringComparison.Ordinal);
 
         var controlPlan = await ExplainPreferringIndexesAsync(store, control, compiled);
-        Assert.True(HasHashCoveringIndexOnlyScan(controlPlan), "the control statement (the text before #11932) walks a hash covering index: " + Summary(controlPlan));
+        if (allVisible)
+        {
+            Assert.True(HasHashCoveringIndexOnlyScan(controlPlan), "the control statement (the text before #11932) walks a hash covering index: " + Summary(controlPlan));
+        }
+        else
+        {
+            NoteChunksNotAllVisible("the control plan", controlPlan);
+        }
+
         var plan = await ExplainPreferringIndexesAsync(store, compiled.Sql, compiled);
         Assert.False(HasHashCoveringIndexOnlyScan(plan), "the middle reads no hash covering index: " + Summary(plan));
 
@@ -651,16 +659,24 @@ public sealed class ComposeHourlyRawEdgesGuardLiveTests
     {
         await using var store = await StoreAsync();
         await SeedMixedAsync(store);
-        await SeedBulkHashesAsync(store);
+        var allVisible = await SeedBulkHashesAsync(store);
 
         var compiled = await CompileHybridAsync(store, panel, scope);
         Assert.DoesNotContain("sample_count", compiled.Sql, StringComparison.Ordinal);
         var plan = await ExplainPreferringIndexesAsync(store, compiled.Sql, compiled);
-        Assert.True(HasHashCoveringIndexOnlyScan(plan), "the narrow read still uses a hash covering index: " + Summary(plan));
+        if (allVisible)
+        {
+            Assert.True(HasHashCoveringIndexOnlyScan(plan), "the narrow read still uses a hash covering index: " + Summary(plan));
+        }
+        else
+        {
+            NoteChunksNotAllVisible("the narrow plan", plan);
+        }
     }
 
-    /// <summary>Forty hashes over six middle hours on four databases, the io hourly and its child refreshed, and every table vacuumed and analyzed.</summary>
-    private static async Task SeedBulkHashesAsync(Store store)
+    /// <summary>Forty hashes over six middle hours on four databases, the io hourly and its child refreshed, and every table vacuumed and analyzed.
+    /// Returns whether the io hourly's materialized chunks ended all-visible, the precondition of an index-only scan plan (#12512).</summary>
+    private static async Task<bool> SeedBulkHashesAsync(Store store)
     {
         var h1 = store.Layout.H1;
         for (var g = 0; g < 40; g++)
@@ -675,10 +691,48 @@ public sealed class ComposeHourlyRawEdgesGuardLiveTests
         await store.RefreshAsync(IoHourlySampleCounts.QueryStatsView);
 
         /* VACUUM, not only ANALYZE: an index-only scan is costed by the share of heap pages the visibility map marks all-visible, and a freshly
-           refreshed chunk has none, so it would plan a plain Index Scan. A closed, vacuumed day (the case #11932 measured) has them all. */
-        await using var vacuum = new NpgsqlCommand("VACUUM (ANALYZE)", store.Connection);
-        await vacuum.ExecuteNonQueryAsync(store.Ct);
+           refreshed chunk has none, so it would plan a plain Index Scan. A closed, vacuumed day (the case #11932 measured) has them all.
+           A parallel batch on the cluster can hold the xmin horizon so VACUUM cannot set them: retry a few times, then report it (#12512). */
+        for (var attempt = 1; attempt <= 5; attempt++)
+        {
+            await using (var vacuum = new NpgsqlCommand("VACUUM (ANALYZE)", store.Connection))
+            {
+                await vacuum.ExecuteNonQueryAsync(store.Ct);
+            }
+
+            if (await IoHourlyChunksAllVisibleAsync(store))
+            {
+                return true;
+            }
+
+            await Task.Delay(1000, store.Ct);
+        }
+
+        return false;
     }
+
+    /// <summary>True when every materialized chunk of the io hourly has <c>relallvisible</c> at <c>relpages</c> (#12512).</summary>
+    private static async Task<bool> IoHourlyChunksAllVisibleAsync(Store store)
+    {
+        await using var read = new NpgsqlCommand(
+            @"SELECT coalesce(sum(c.relpages), 0)::bigint, coalesce(sum(c.relallvisible), 0)::bigint
+FROM timescaledb_information.continuous_aggregates ca
+JOIN timescaledb_information.chunks ch
+  ON ch.hypertable_schema = ca.materialization_hypertable_schema AND ch.hypertable_name = ca.materialization_hypertable_name
+JOIN pg_class c ON c.oid = format('%I.%I', ch.chunk_schema, ch.chunk_name)::regclass
+WHERE ca.view_schema = 'collect' AND ca.view_name = $1", store.Connection);
+        read.Parameters.AddWithValue(TimescaleSupport.QueryStatsIoHourlyView);
+        await using var reader = await read.ExecuteReaderAsync(store.Ct);
+        Assert.True(await reader.ReadAsync(store.Ct));
+        var pages = reader.GetInt64(0);
+        var visible = reader.GetInt64(1);
+        return visible >= pages;
+    }
+
+    /// <summary>Writes why an index-only scan assertion was skipped to the test output (#12512).</summary>
+    private static void NoteChunksNotAllVisible(string what, string explainJson) =>
+        TestContext.Current.TestOutputHelper?.WriteLine(
+            "#12512: VACUUM could not mark the io hourly chunks all-visible, so " + what + " is not asserted to use an index-only scan: " + Summary(explainJson));
 
     /// <summary>The hourly-raw-edges statement for a panel, compiled the way the runner compiles it, over the io hourly's candidate.</summary>
     private static async Task<ComposeCompiled> CompileHybridAsync(Store store, string panelJson, string? scope)
