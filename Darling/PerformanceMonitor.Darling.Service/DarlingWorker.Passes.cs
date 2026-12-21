@@ -41,13 +41,11 @@ public sealed partial class DarlingWorker
 {
     /// <summary>
     /// #4130: the launch-loop decision for the daily retention purge. Fires and tracks <paramref name="startPurge"/> in
-    /// <see cref="_purgeTask"/>, never awaited, because an inline purge (346-400s) stopped all server sweeps.
-    ///
-    /// <para>Owns <c>_nextPurgeUtc</c>: a launch advances it by the full 24h cadence. When the previous purge is still running
-    /// the stamp is left alone, so the next tick retries. Returns whether it launched.</para>
-    ///
-    /// <para>#4825: the slot is shared with <c>purge_now</c> (<see cref="TryStartPurgeNow"/>). The check and the set happen
-    /// under <c>_purgeTaskLock</c> because the other launcher runs on the command loop's thread.</para>
+    /// <see cref="_purgeTask"/>, never awaited, because an inline purge stopped all server sweeps.
+    /// <para>Owns <c>_nextPurgeUtc</c>: a launch advances it by the full 24h cadence, and a still-running purge leaves it so the next
+    /// tick retries. Returns whether it launched.</para>
+    /// <para>#4825: the slot is shared with <c>purge_now</c> (<see cref="TryStartPurgeNow"/>), so check and set run under
+    /// <c>_purgeTaskLock</c>.</para>
     /// </summary>
     internal bool TryStartScheduledPurge(
         DateTime nowUtc, Func<CancellationToken, Task> startPurge, CancellationToken stoppingToken)
@@ -90,8 +88,8 @@ public sealed partial class DarlingWorker
 
     /// <summary>
     /// #5592: called when the retention sweep returns. When it stopped on its wall budget with tables left, <c>_nextPurgeUtc</c>
-    /// moves to the sooner of itself and <paramref name="endUtc"/> plus <see cref="PurgeContinuationDelay"/>, never later.
-    /// Any other outcome leaves the stamp alone. The set happens under <c>_purgeTaskLock</c>. Returns whether the stamp was pulled in.
+    /// moves to the sooner of itself and <paramref name="endUtc"/> plus <see cref="PurgeContinuationDelay"/>. Otherwise it is left
+    /// alone. Set under <c>_purgeTaskLock</c>. Returns whether the stamp was pulled in.
     /// </summary>
     internal bool NotePurgePassEnded(PurgeSummary summary, DateTime endUtc)
     {
@@ -119,17 +117,11 @@ public sealed partial class DarlingWorker
     }
 
     /// <summary>
-    /// #4825: the <c>purge_now</c> launch decision. It starts in the same slot the daily purge uses (<see cref="_purgeTask"/>)
-    /// and returns at once, so other commands do not wait behind it.
-    ///
-    /// <para>If that slot is running, nothing starts and the reply is a success with <c>started: false, alreadyRunning: true</c>.
-    /// Otherwise <c>started: true</c> with <c>startedAtUtc</c>. It does not touch <c>_nextPurgeUtc</c> when it starts (a budget
-    /// stop is handled by <see cref="NotePurgePassEnded"/>).</para>
-    ///
-    /// <para><c>startedAtUtc</c> is this service's <c>DateTime.UtcNow</c> in round-trip ("o") form, the same clock as the run's
-    /// <c>collection_time</c> (<see cref="DarlingObservability.LogRetentionRunAsync"/>). The viewer uses it as the lower bound
-    /// when reading the run's totals back.</para>
-    ///
+    /// #4825: the <c>purge_now</c> launch decision. It starts in the daily purge's slot (<see cref="_purgeTask"/>) and returns at
+    /// once. A running slot means no start and a success reply with <c>started: false, alreadyRunning: true</c>. It does not touch
+    /// <c>_nextPurgeUtc</c> (see <see cref="NotePurgePassEnded"/>).
+    /// <para><c>startedAtUtc</c> is this service's <c>DateTime.UtcNow</c> in "o" form, the clock of the run's <c>collection_time</c>
+    /// (<see cref="DarlingObservability.LogRetentionRunAsync"/>). The viewer uses it as the lower bound reading the totals back.</para>
     /// <para><paramref name="stoppingToken"/> must be the SERVICE's token: the per-command token would cancel the purge as soon
     /// as the command reported.</para>
     /// </summary>
@@ -168,9 +160,8 @@ public sealed partial class DarlingWorker
     }
 
     /// <summary>
-    /// The hourly store-maintenance tick's launcher (#4970): one tracked background task at a time. When the previous tick is
-    /// still running this hour is skipped, because the caller already advanced the due stamp and the :30 phase the compression
-    /// read depends on must hold (#3575). The daily purge retries instead.
+    /// The hourly store-maintenance tick's launcher (#4970): one tracked task at a time. A still-running previous tick skips this
+    /// hour, since the caller already advanced the due stamp and the :30 phase the compression read needs must hold (#3575).
     /// </summary>
     internal bool TryStartStoreMaintenanceTick(Func<CancellationToken, Task> runTick, CancellationToken stoppingToken)
     {
@@ -186,9 +177,9 @@ public sealed partial class DarlingWorker
     }
 
     /// <summary>
-    /// The fleet-level self-alert step's launcher (#8244): one tracked background step, never awaited by the launch loop, so a
-    /// destination held by pacing or an HTTP 429 never delays a collection launch. A tick that finds the previous step running
-    /// starts none, and each evaluation's due stamp moves only when it runs. One Warning per step once it outruns the alert cadence.
+    /// The fleet-level self-alert step's launcher (#8244): one tracked step, never awaited by the launch loop, so a destination held by
+    /// pacing or an HTTP 429 never delays a collection launch. A tick that finds it running starts none. One Warning once it outruns
+    /// the alert cadence.
     /// </summary>
     internal bool TryStartFleetSelfAlertStep(Func<CancellationToken, Task> step, CancellationToken stoppingToken)
     {
@@ -426,8 +417,8 @@ public sealed partial class DarlingWorker
 
     /// <summary>
     /// The Query Store compose rollup timer's launcher (#7762): one tracked tick at a time, every 15 minutes
-    /// (<see cref="s_composeStampInterval"/>). A still-running tick skips this slot with a Debug line, because the caller already
-    /// advanced the stamp. The tick is bounded by <see cref="QueryStoreComposeStamp.MaxTickDuration"/>.
+    /// (<see cref="s_composeStampInterval"/>). A running tick skips the slot with a Debug line. The tick is bounded by
+    /// <see cref="QueryStoreComposeStamp.MaxTickDuration"/>.
     /// </summary>
     internal bool TryStartComposeStampTick(Func<CancellationToken, Task> runTick, CancellationToken stoppingToken)
     {
@@ -458,9 +449,8 @@ public sealed partial class DarlingWorker
     }
 
     /// <summary>
-    /// The Query Store corrected daily copy's long-batch step launcher (#10580): one tracked run at a time, on a task of its own
-    /// so a batch of up to <see cref="TimescaleSupport.QueryStoreDailyCopyLongBatchBudget"/> blocks neither the hourly
-    /// maintenance tick nor the retention pass's reserved steps. The task ends on the service's stopping token.
+    /// The Query Store corrected daily copy's long-batch step launcher (#10580): one tracked run, on its own task so a batch of up to
+    /// <see cref="TimescaleSupport.QueryStoreDailyCopyLongBatchBudget"/> blocks neither the hourly tick nor the retention pass.
     /// </summary>
     internal bool TryStartQueryStoreLongBatchStep(Func<CancellationToken, Task> runStep, CancellationToken stoppingToken)
     {
@@ -476,8 +466,7 @@ public sealed partial class DarlingWorker
     /// <summary>
     /// The long-batch step's body (#10580): the marker's owed long day, if any, on its own budget
     /// (<see cref="TimescaleSupport.RunQueryStoreDailyCopyLongBatchAsync"/> holds the copy's lock). A failed run counts as that UTC
-    /// day's attempt. A run that copies uses none (#10649). A store without TimescaleDB has no copy. The pacing stamp is in memory,
-    /// so a restart can run the step again on a day it already ran.
+    /// day's attempt, a run that copies uses none (#10649). The pacing stamp is in memory, so a restart can run it again that day.
     /// </summary>
     internal async Task RunQueryStoreLongBatchAsync(CancellationToken stoppingToken)
     {
@@ -492,16 +481,15 @@ public sealed partial class DarlingWorker
     }
 
     /// <summary>
-    /// The procedure plan locator's first catch-up launch (#10442), from the sweep loop's first pass. It raises the
-    /// collectors-started signal and launches <see cref="ProcedurePlanLocator.CatchUpAfterCollectorsStartAsync"/>, which waits
-    /// on it, so no collector waits on the procedure_stats walk. Once per start. See <see cref="TryRelaunchProcedurePlanLocatorCatchUp"/>.
+    /// The locator catch-up's first launch (#10442), from the sweep loop's first pass: raises the collectors-started signal that
+    /// <see cref="ProcedurePlanLocator.CatchUpAfterCollectorsStartAsync"/> waits on, so no collector waits on the procedure_stats walk.
+    /// See <see cref="TryRelaunchProcedurePlanLocatorCatchUp"/>.
     /// </summary>
     internal bool TryStartProcedurePlanLocatorCatchUp(CancellationToken stoppingToken) => StartProcedurePlanLocatorCatchUp(relaunch: false, stoppingToken);
 
     /// <summary>
-    /// The hourly relaunch of the locator catch-up (#10442): only after the first launch, while
-    /// <see cref="ProcedurePlanLocator.NeedsCatchUp"/> and no run is in flight. A run cut by its 300 s budget or failed resumes
-    /// from the last committed slice, and a lost locator write is healed.
+    /// The hourly relaunch of the locator catch-up (#10442), after the first launch while <see cref="ProcedurePlanLocator.NeedsCatchUp"/>
+    /// and no run is in flight. A run cut by its 300 s budget resumes from the last committed slice.
     /// </summary>
     internal bool TryRelaunchProcedurePlanLocatorCatchUp(CancellationToken stoppingToken) => StartProcedurePlanLocatorCatchUp(relaunch: true, stoppingToken);
 
@@ -561,9 +549,8 @@ public sealed partial class DarlingWorker
     }
 
     /// <summary>
-    /// The catch-up launcher of the <c>query_stats</c> hourly builders (#9993): one tracked run at a time, started once the
-    /// hourly maintenance tick has ended with a builder still behind. It never starts while that tick runs, and starts no later
-    /// than <see cref="QueryStatsCatchUpReserve"/> before <paramref name="nextHourlyDueUtc"/>.
+    /// The catch-up launcher of the <c>query_stats</c> hourly builders (#9993): one tracked run, started once the hourly tick has ended
+    /// with a builder still behind, and no later than <see cref="QueryStatsCatchUpReserve"/> before <paramref name="nextHourlyDueUtc"/>.
     /// </summary>
     internal bool TryStartQueryStatsCatchUp(DateTime nextHourlyDueUtc, Func<DateTime, CancellationToken, Task> runCatchUp, CancellationToken stoppingToken)
     {
@@ -578,9 +565,8 @@ public sealed partial class DarlingWorker
     }
 
     /// <summary>
-    /// The catch-up run's body (#9993): further ticks through <see cref="HourlyBuilderCatchUp.RunCatchUpAsync"/>. Back-to-back
-    /// ticks write more than the hourly tick's one, so every build and prune goes to one lazily built retention WAL pacer shared
-    /// across ticks and builders.
+    /// The catch-up run's body (#9993): ticks through <see cref="HourlyBuilderCatchUp.RunCatchUpAsync"/>. Back-to-back ticks write more
+    /// than one hourly tick, so every build and prune shares one lazily built retention WAL pacer.
     /// </summary>
     private async Task RunQueryStatsCatchUpAsync(DateTime deadlineUtc, CancellationToken stoppingToken)
     {
@@ -598,9 +584,9 @@ public sealed partial class DarlingWorker
         PassSteps.StepAsync(StorePassSteps.StoreMaintenancePass, step, body);
 
     /// <summary>
-    /// #9164: one tick of the hourly host rollup of <c>query_stats</c>. It uses the retention the raw rows are purged on, or the
-    /// gated raw horizon where raw is a hypertable (#9684). The prune runs in slices under the WAL pacer, shared with the builds
-    /// when <paramref name="buildPacerFactory"/> is given (a catch-up tick).
+    /// #9164: one tick of the hourly host rollup of <c>query_stats</c>, on the retention the raw rows are purged on, or the gated raw
+    /// horizon where raw is a hypertable (#9684). The prune runs in slices under the WAL pacer, shared with the builds when
+    /// <paramref name="buildPacerFactory"/> is given.
     /// </summary>
     private HourlyBuilderCatchUp.Builder HostHourlyBuilder(Func<CancellationToken, Task<IBatchWalPacer?>>? buildPacerFactory) =>
         new("query_stats_host_hourly", async token =>
@@ -637,9 +623,8 @@ public sealed partial class DarlingWorker
         });
 
     /// <summary>
-    /// The hourly store self-metrics tick's launcher (#4970). While the store-maintenance tick runs this returns false WITHOUT
-    /// advancing the due stamp or taking the checkpoint window, so the next 15-second pass retries. If the previous metrics tick
-    /// is still running at its due time the hour is skipped with a Warning.
+    /// The hourly store self-metrics tick's launcher (#4970). While the store-maintenance tick runs it returns false WITHOUT advancing the
+    /// due stamp or taking the checkpoint window, so the next pass retries. A still-running previous metrics tick skips the hour with a Warning.
     /// </summary>
     internal bool TryStartStoreMetricsTick(
         DateTime nowUtc,
@@ -802,11 +787,10 @@ public sealed partial class DarlingWorker
     internal Task? AlertEnginePassForTests => _alertEnginePass;
 
     /// <summary>
-    /// The per-server self-alert pass's launcher (#5479): Collection Stopped, the other store-polled self-alerts and the
-    /// custom-alert rules for every server in this tick's snapshot. Called every tick whether or not any body launches (a held
-    /// body once silenced them for 25 hours), fire-and-tracked, never awaited. One pass at a time: a still-running pass skips the
-    /// tick (a Warning once it outruns the 30 s cadence, at most one an hour, #10164), so the stamps in
-    /// <see cref="ServerLoopState"/> have one writer.
+    /// The per-server self-alert pass's launcher (#5479): Collection Stopped, the other store-polled self-alerts and the custom-alert
+    /// rules for every server in this tick's snapshot. Called every tick whether or not any body launches (a held body once silenced
+    /// them for 25 hours), tracked, never awaited. A running pass skips the tick (a Warning once it outruns the 30 s cadence, at most
+    /// one an hour, #10164), so <see cref="ServerLoopState"/> stamps have one writer.
     /// </summary>
     /// <param name="sweepWidth">The fleet gate's width (<c>max_concurrent_sweeps</c>). The self-alert and engine passes split
     /// <see cref="SelfAlertPassWidthFor"/> between them (<see cref="SelfAlertStepWidthFor"/>, <see cref="AlertEnginePassWidthFor"/>).</param>
@@ -850,11 +834,10 @@ public sealed partial class DarlingWorker
     }
 
     /// <summary>
-    /// The engine pass's launcher (#5642): the alert engine's per-server reads and the same-statement-pileup finding, in their
-    /// own single-flight slot so their length does not stretch Collection Stopped's cadence. It waits for the self-alert step of
-    /// the same tick, and a still-running pass skips the next tick with a Warning (at most one an hour, #10164) once it outruns
-    /// the 30 s cadence, timed from the pass's own work. Alert stamps do not move on a skip. Not started when no engine, seam or
-    /// pileup finding is configured.
+    /// The engine pass's launcher (#5642): the alert engine's per-server reads and the same-statement-pileup finding, in their own
+    /// slot so their length does not stretch Collection Stopped's cadence. It waits for the same tick's self-alert step. A running pass
+    /// skips the next tick with a Warning (at most one an hour, #10164) once it outruns the cadence. Not started when no engine, seam
+    /// or pileup finding is configured.
     /// </summary>
     internal bool TryStartAlertEnginePass(
         ServerLoopState[] targets, int sweepWidth,
@@ -911,12 +894,10 @@ public sealed partial class DarlingWorker
     }
 
     /// <summary>
-    /// The self-alert pass itself (#5479): each non-retired server, up to <c>sweepWidth</c> at a time, on its own cadence stamps.
-    /// Sequential walks overran the tick at 500 servers. Width is <see cref="SelfAlertStepWidthFor"/> of the sweep width. Each
-    /// server is visited once per pass by one thread. Collection-stopped is evaluated for EVERY server, connected or not (#4757),
-    /// because an unreachable server has stopped collecting. Staleness counts from the later of the last success and the service
-    /// start. Custom-alert rules (#3285) read the collected store, so they run for a disconnected server too. One server's throw
-    /// is logged and does not skip the rest.
+    /// The self-alert pass (#5479): each non-retired server, up to <c>sweepWidth</c> at a time (<see cref="SelfAlertStepWidthFor"/>),
+    /// on its own cadence stamps. Collection-stopped runs for EVERY server, connected or not (#4757), counting staleness from the later
+    /// of the last success and the service start. Custom-alert rules (#3285) read the store, so they run for a disconnected server
+    /// too. One server's throw is logged and does not skip the rest.
     /// </summary>
     private async Task RunSelfAlertPassAsync(ServerLoopState[] targets, int? poolMaxSize, int sweepWidth, CancellationToken stoppingToken)
     {
@@ -985,9 +966,9 @@ public sealed partial class DarlingWorker
     }
 
     /// <summary>
-    /// The engine pass itself (#5642): for each non-retired server, up to <see cref="AlertEnginePassWidthFor"/> at a time, the
-    /// alert evaluation then the pileup finding, each on its own 30 s stamp. Runs after the self-alert step
-    /// (<see cref="TryStartAlertEnginePass"/>). One server's throw is logged and does not skip the rest.
+    /// The engine pass (#5642): for each non-retired server, up to <see cref="AlertEnginePassWidthFor"/> at a time, the alert
+    /// evaluation then the pileup finding, each on its own 30 s stamp, after the self-alert step (<see cref="TryStartAlertEnginePass"/>).
+    /// One server's throw is logged and does not skip the rest.
     /// </summary>
     private async Task RunAlertEnginePassAsync(
         ServerLoopState[] targets, int? poolMaxSize, int sweepWidth, AlertEngine? engine, DarlingConfig? config,
@@ -1068,10 +1049,9 @@ public sealed partial class DarlingWorker
     }
 
     /// <summary>
-    /// Counts the collector slots that came due while the memory launch guard held collection off (#5479), once each, into the
-    /// fleet gate's skipped count. Each (server, collector) keeps a <see cref="HeldSlotMark"/> and <see cref="HeldSlots.Newly"/>
-    /// adds only what came due since the last pass. A server with a body in flight is left to that body. That gap is deliberate:
-    /// counting here would race the body's own slot record. Runs on the sweep loop's thread. Returns the slots counted.
+    /// Counts collector slots that came due while the memory launch guard held collection off (#5479), once each, into the fleet
+    /// gate's skipped count: <see cref="HeldSlots.Newly"/> adds what came due since each <see cref="HeldSlotMark"/>. A server with a
+    /// body in flight is skipped, since counting here would race the body's own slot record. Runs on the sweep loop's thread.
     /// </summary>
     internal long CountHeldSlots(ServerLoopState[] targets, DateTime nowUtc)
     {
@@ -1372,10 +1352,9 @@ public sealed partial class DarlingWorker
         new(Built: pass.Written, Detail: $"recomputed {pass.Recomputed} hour rows, wrote {pass.Written}");
 
     /// <summary>
-    /// The recent module-map refresh's tick body (#4605, own 15-minute timer since #9960): the incremental refresh that keeps the
-    /// <c>collect.module_map</c> watermark within about 15 minutes of procedure_stats
-    /// (<see cref="DarlingModuleMap.RefreshRecentAsync"/>). Its own catch-all. It can overlap the daily repair
-    /// (<c>RefreshAsync</c>): the statement is concurrency-safe (ordered upsert, a watermark that only moves forward).
+    /// The recent module-map refresh's tick body (#4605, own 15-minute timer since #9960): keeps the <c>collect.module_map</c>
+    /// watermark within about 15 minutes of procedure_stats (<see cref="DarlingModuleMap.RefreshRecentAsync"/>). It can overlap the
+    /// daily repair (<c>RefreshAsync</c>) because the statement is concurrency-safe (ordered upsert, a watermark that only moves forward).
     /// </summary>
     private async Task RefreshModuleMapRecentAsync(CancellationToken stoppingToken)
     {
@@ -1395,10 +1374,9 @@ public sealed partial class DarlingWorker
     }
 
     /// <summary>
-    /// The hourly store-maintenance tick's eighth tenant (#5495): the hourly rollup of the differenced PostgreSQL I/O counters
-    /// that long <c>get_pg_io_stats</c> windows read (see
-    /// <see cref="PgIoStatsHourlyBuilder.RunTickAsync(NpgsqlDataSource, DateTime, ILogger, CancellationToken)"/>). The first pass
-    /// after the V170 upgrade is the fill, bounded by <see cref="PgIoStatsHourlyBuilder.TickBudget"/>. Its own catch-all.
+    /// The hourly store-maintenance tick's rollup of the differenced PostgreSQL I/O counters that long <c>get_pg_io_stats</c> windows
+    /// read (#5495, see <see cref="PgIoStatsHourlyBuilder.RunTickAsync(NpgsqlDataSource, DateTime, ILogger, CancellationToken)"/>).
+    /// The fill is bounded by <see cref="PgIoStatsHourlyBuilder.TickBudget"/>.
     /// </summary>
     private async Task BuildPgIoStatsHourlyAsync(CancellationToken stoppingToken)
     {
@@ -1417,9 +1395,8 @@ public sealed partial class DarlingWorker
     }
 
     /// <summary>
-    /// A tenant of the hourly store-maintenance tick (#12181): stamps stored statement text rows with their fingerprint, ahead of
-    /// the fingerprint rollup (see <see cref="PgStatementTextStamp.RunTickAsync(NpgsqlDataSource, ILogger, CancellationToken)"/>).
-    /// Its own catch-all.
+    /// Hourly store-maintenance tenant (#12181): stamps stored statement text rows with their fingerprint, ahead of the fingerprint
+    /// rollup (<see cref="PgStatementTextStamp.RunTickAsync(NpgsqlDataSource, ILogger, CancellationToken)"/>).
     /// </summary>
     private async Task StampPgStatementTextAsync(CancellationToken stoppingToken)
     {
@@ -1475,10 +1452,9 @@ public sealed partial class DarlingWorker
     }
 
     /// <summary>
-    /// A tenant of the hourly store-maintenance tick (#12050): the hourly rollup of PostgreSQL statement activity by fingerprint
-    /// that <c>get_query_fleet_summary</c> reads (see
-    /// <see cref="PgStatementFingerprintHourlyBuilder.RunTickAsync(NpgsqlDataSource, DateTime, ILogger, CancellationToken)"/>).
-    /// Its own catch-all.
+    /// Hourly store-maintenance tenant (#12050): the rollup of PostgreSQL statement activity by fingerprint that
+    /// <c>get_query_fleet_summary</c> reads
+    /// (<see cref="PgStatementFingerprintHourlyBuilder.RunTickAsync(NpgsqlDataSource, DateTime, ILogger, CancellationToken)"/>).
     /// </summary>
     private async Task BuildPgStatementFingerprintHourlyAsync(CancellationToken stoppingToken)
     {
@@ -1497,9 +1473,9 @@ public sealed partial class DarlingWorker
     }
 
     /// <summary>
-    /// The hourly store-maintenance tick's ninth tenant (#10435): writes the day's stored Overview baselines for the CPU and I/O
-    /// lanes, bounded by <see cref="OverviewBaselineWriter.TickBudget"/> (see <see cref="OverviewBaselineWriter.RunTickAsync"/>).
-    /// The provider shares the process's baseline tier, so an entry written is also the cached answer for the day. Its own catch-all.
+    /// Hourly store-maintenance tenant (#10435): writes the day's stored Overview baselines for the CPU and I/O lanes, bounded by
+    /// <see cref="OverviewBaselineWriter.TickBudget"/> (<see cref="OverviewBaselineWriter.RunTickAsync"/>). The provider shares the
+    /// process's baseline tier, so a written entry is also the day's cached answer.
     /// </summary>
     private async Task WriteOverviewBaselinesAsync(CancellationToken stoppingToken)
     {
@@ -1582,8 +1558,7 @@ public sealed partial class DarlingWorker
 
     /// <summary>
     /// #10536: the hourly PerfCast applied-change pass (<see cref="PerfCastAppliedChangePass.RunPassAsync"/>), on its own deadline
-    /// (<see cref="PerfCastAppliedChangePass.Budget"/>), recorded as a step of the PerfCast checks pass. It chooses each recorded
-    /// change's control set once and measures each measuring one. Its own catch-all.
+    /// (<see cref="PerfCastAppliedChangePass.Budget"/>), a step of the PerfCast checks pass.
     /// </summary>
 
     private async Task MeasurePerfCastAppliedChangesAsync(CancellationToken stoppingToken)
@@ -1608,9 +1583,9 @@ public sealed partial class DarlingWorker
     }
 
     /// <summary>
-    /// The hourly tick's tenant for the io daily's stored per-day unique-query count (#11247): the boundary delete, catch-up and
-    /// verify sweep of <see cref="QueryStatsIoDailyCount.RunPassAsync"/>. A pass that cannot run (no io daily, an unreadable refresh
-    /// window, a manual refresh holding the lock) records itself as skipped with the reason. Its own catch-all.
+    /// Hourly tenant for the io daily's stored per-day unique-query count (#11247): <see cref="QueryStatsIoDailyCount.RunPassAsync"/>.
+    /// A pass that cannot run (no io daily, an unreadable refresh window, a manual refresh holding the lock) records itself as
+    /// skipped with the reason.
     /// </summary>
     private async Task BuildQueryStatsIoDailyCountAsync(CancellationToken stoppingToken)
     {
@@ -1629,10 +1604,9 @@ public sealed partial class DarlingWorker
     }
 
     /// <summary>
-    /// #11750, #11751: merges the daily rollups' compressed 1-day chunks and the five raw event tables' compressed chunks into
-    /// 7-day chunks (<see cref="DailyChunkMerge.MergeWeeksAsync(NpgsqlDataSource, ILogger, DateTime, CancellationToken)"/>). Built is
-    /// the weeks merged. A week held by another session, and weeks the time share left, are named in the detail. An extension below
-    /// TimescaleDB 2.19.0 records the step as skipped. Its own catch-all.
+    /// #11750, #11751: merges the daily rollups' compressed 1-day chunks and the five raw event tables' compressed chunks into 7-day
+    /// chunks (<see cref="DailyChunkMerge.MergeWeeksAsync(NpgsqlDataSource, ILogger, DateTime, CancellationToken)"/>). A week held by
+    /// another session, and weeks the time share left, are named in the detail. TimescaleDB below 2.19.0 records the step as skipped.
     /// </summary>
     private async Task MergeDailyRollupChunksAsync(CancellationToken stoppingToken)
     {
@@ -1676,10 +1650,9 @@ public sealed partial class DarlingWorker
     private const string IndexRebuildBusyDetail = "a catch-up tick was still running, so the next hourly tick retries the index rebuild";
 
     /// <summary>
-    /// #11499: rebuilds the bloated indexes of the tables the hourly builders clear and fill again (<see cref="StoreIndexRebuild"/>).
-    /// It runs after every hourly builder, under their gate, so a catch-up run holding the gate makes this pass record itself as
-    /// skipped. A pass holds the gate for up to the listed indexes times <see cref="StoreIndexRebuild.RebuildCommandTimeoutSeconds"/>,
-    /// which also delays a catch-up run. Its own catch-all.
+    /// #11499: rebuilds the bloated indexes of the tables the hourly builders clear and fill (<see cref="StoreIndexRebuild"/>), after
+    /// every hourly builder and under their gate, so a catch-up run holding the gate makes this pass record itself as skipped. It
+    /// holds the gate for up to indexes times <see cref="StoreIndexRebuild.RebuildCommandTimeoutSeconds"/>, delaying a catch-up run.
     /// </summary>
     private async Task RebuildBloatedStoreIndexesAsync(CancellationToken stoppingToken)
     {
@@ -1706,9 +1679,9 @@ public sealed partial class DarlingWorker
     }
 
     /// <summary>
-    /// #12193: rebuilds the stored statement text table's indexes once, after the stamp has written every enabled server's text
-    /// rows (<see cref="PgStatementTextIndexRebuild"/>). A tick that finds it done or the stamp still running records a skipped step,
-    /// and one that must retry records a failed step (<see cref="PgStatementTextIndexRebuild.StepCountsFor"/>). Its own catch-all.
+    /// #12193: rebuilds the stored statement text table's indexes once, after the stamp has written every enabled server's rows
+    /// (<see cref="PgStatementTextIndexRebuild"/>). A tick that finds it done or the stamp running records a skipped step, and one
+    /// that must retry a failed step (<see cref="PgStatementTextIndexRebuild.StepCountsFor"/>).
     /// </summary>
     private async Task RebuildPgStatementTextIndexesAsync(CancellationToken stoppingToken)
     {
@@ -1749,10 +1722,10 @@ public sealed partial class DarlingWorker
     }
 
     /// <summary>
-    /// The Query Store compose rollup's tick body (#5582, own 15-minute timer since #7762): the stamp-grain rollup the composer's
-    /// Query Store panels read for hours before the last <see cref="QueryStoreComposeStamp.BuildLag"/> (see
-    /// <see cref="QueryStoreComposeStamp.RunTickAsync(Npgsql.NpgsqlDataSource, DateTime, int, ILogger, CancellationToken)"/>). At most
-    /// <see cref="QueryStoreComposeStamp.MaxBuildsPerTick"/> hours per tick, stale hours first. Its own catch-all.
+    /// The Query Store compose rollup's tick body (#5582, #7762): the stamp-grain rollup the composer's Query Store panels read for
+    /// hours before the last <see cref="QueryStoreComposeStamp.BuildLag"/>
+    /// (<see cref="QueryStoreComposeStamp.RunTickAsync(Npgsql.NpgsqlDataSource, DateTime, int, ILogger, CancellationToken)"/>). At most
+    /// <see cref="QueryStoreComposeStamp.MaxBuildsPerTick"/> hours per tick, stale hours first.
     /// </summary>
     private async Task BuildQueryStoreComposeStampAsync(CancellationToken stoppingToken)
     {
@@ -1780,10 +1753,9 @@ public sealed partial class DarlingWorker
     }
 
     /// <summary>
-    /// #5867: reads the compose builder's failure record and hands it to
-    /// <see cref="DarlingSelfAlertEvaluator.EvaluateComposeHoursStuckAsync"/>. A failed read sends no report, so the standing alert
-    /// is held, not resolved on uncertainty. Exempt from #3013's swallowed-read counter, because counting it would add a read to
-    /// the fleet-scoped inventory both SKUs' get_collection_health descriptions carry.
+    /// #5867: hands the compose builder's failure record to <see cref="DarlingSelfAlertEvaluator.EvaluateComposeHoursStuckAsync"/>. A
+    /// failed read sends no report, so the standing alert is held, not resolved on uncertainty. Exempt from #3013's swallowed-read
+    /// counter, which would add a read to the fleet-scoped inventory the get_collection_health descriptions carry.
     /// </summary>
     private async Task EvaluateComposeHoursStuckAsync(CancellationToken cancellationToken)
     {
@@ -1963,9 +1935,9 @@ public sealed partial class DarlingWorker
     }
 
     /// <summary>
-    /// The plain-text collection_log run-record for <c>purge_now</c>'s raw-table step (#4825): a header line, then one line per
-    /// relation. Status is WARNING when a relation ended <c>gate_error</c> or <c>run_failed</c>, otherwise SUCCESS, because a
-    /// relation the gate holds on purpose (<c>not_covered</c>, <c>hole</c>, <c>epoch_stale</c>, <c>gate_unknown</c>) is not a failure.
+    /// The plain-text collection_log run-record for <c>purge_now</c>'s raw-table step (#4825). Status is WARNING when a relation ended
+    /// <c>gate_error</c> or <c>run_failed</c>, otherwise SUCCESS: a relation the gate holds on purpose (<c>not_covered</c>,
+    /// <c>hole</c>, <c>epoch_stale</c>, <c>gate_unknown</c>) is not a failure.
     /// </summary>
     internal static (string Status, string Message) BuildRawPurgeNowRunRecord(
         string runLabel, IReadOnlyList<RawPurgeNowEntry> entries)
@@ -2131,14 +2103,12 @@ public sealed partial class DarlingWorker
     }
 
     /// <summary>
-    /// Budget B for <see cref="RawChunkIntervalReconciler.ReconcileAsync"/> (#4211). A managed store reads the same raw RAM figure
+    /// Budget B for <see cref="RawChunkIntervalReconciler.ReconcileAsync"/> (#4211). A managed store reads the raw RAM figure
     /// <see cref="DarlingManagedPostgres.DeriveMemorySettings"/> sizes Postgres from (<c>Memory.TotalBytes</c> of
-    /// <see cref="DarlingStoreHostProfile.GatherHostFacts"/>), NOT <see cref="DarlingManagedPostgres.MemorySettings.SharedBuffersMb"/>,
+    /// <see cref="DarlingStoreHostProfile.GatherHostFacts"/>), not <see cref="DarlingManagedPostgres.MemorySettings.SharedBuffersMb"/>,
     /// which is capped at 1 GB for the co-located / Windows 487 mitigation (#1559). A bring-your-own store reads
-    /// <c>shared_buffers</c> and <c>effective_cache_size</c> from <c>pg_settings</c> through <c>pg_size_bytes(current_setting(...))</c>.
-    /// Returns null when the BYO read fails, and the caller skips the reconcile pass.
-    ///
-    /// <para>Internal so a live test can drive the <c>pg_settings</c> path without the worker.</para>
+    /// <c>shared_buffers</c> and <c>effective_cache_size</c> from <c>pg_settings</c>. Null when that read fails, and the caller skips
+    /// the pass. Internal so a live test can drive the <c>pg_settings</c> path.
     /// </summary>
     internal static async Task<double?> ResolveRawChunkIntervalBudgetBytesAsync(
         NpgsqlDataSource postgres, DarlingConfig config, CancellationToken cancellationToken)
@@ -2165,8 +2135,8 @@ public sealed partial class DarlingWorker
 
     /// <summary>
     /// The <c>purge_now</c> command handler: starts <see cref="RunPurgeNowBackgroundAsync"/> in the daily purge's slot
-    /// (<see cref="TryStartPurgeNow"/>) and answers at once with <c>started</c> or <c>alreadyRunning</c>. Fleet-wide over the shared
-    /// tables. Takes no collection gate: a purge writes no collector state and races no delta baseline.
+    /// (<see cref="TryStartPurgeNow"/>) and answers at once with <c>started</c> or <c>alreadyRunning</c>. Fleet-wide, and takes no
+    /// collection gate because a purge writes no collector state and races no delta baseline.
     /// </summary>
     private CommandOutcome StartPurgeNow(DarlingConfig config, int? customRetentionDays, CancellationToken stoppingToken)
     {
@@ -2177,14 +2147,12 @@ public sealed partial class DarlingWorker
     }
 
     /// <summary>
-    /// The work behind <c>purge_now</c> (#4825), in <see cref="_purgeTask"/>: the paced <see cref="DarlingRetention.PurgeAsync"/>,
-    /// then the #4427 raw-table step. A set <paramref name="customRetentionDays"/> purges every collector to that horizon
-    /// (PurgeAsync clamps a sub-1-day horizon at its destructive sink). Otherwise it uses the daily purge's fleet resolver
-    /// (<see cref="StoreConfigProvider.ResolveFleetRetentionDays"/>).
-    ///
-    /// <para>The totals go to PurgeAsync's run-record (labelled manual, naming a custom horizon) and a second run-record after the
-    /// raw step, and are logged at Information. A service stop that cuts the run short is logged as one warning.
-    /// <paramref name="writeRawRunRecord"/> is a TEST SEAM (status, duration ms, message, token): null writes to the store with
+    /// The work behind <c>purge_now</c> (#4825), in <see cref="_purgeTask"/>: the paced <see cref="DarlingRetention.PurgeAsync"/>, then
+    /// the #4427 raw-table step. A set <paramref name="customRetentionDays"/> purges every collector to that horizon (PurgeAsync clamps
+    /// a sub-1-day horizon at its destructive sink), else the daily purge's fleet resolver
+    /// (<see cref="StoreConfigProvider.ResolveFleetRetentionDays"/>) applies.
+    /// <para>The totals go to PurgeAsync's run-record (labelled manual) and a second run-record after the raw step.
+    /// <paramref name="writeRawRunRecord"/> is a TEST SEAM (status, duration ms, message, token): null writes with
     /// <see cref="DarlingObservability.LogRetentionRunAsync"/>.</para>
     /// </summary>
     internal async Task RunPurgeNowBackgroundAsync(
@@ -2301,19 +2269,17 @@ public sealed partial class DarlingWorker
     }
 
     /// <summary>
-    /// #4427: <c>purge_now</c>'s raw-table reporting step, internal so <c>Darling.Tests</c> can drive it against a live store.
-    /// Reads back, per <see cref="TimescaleSupport.RawRelations"/> entry, the outcome the trigger pass just recorded
+    /// #4427: <c>purge_now</c>'s raw-table reporting step, internal so <c>Darling.Tests</c> can drive it against a live store. Reads
+    /// back, per <see cref="TimescaleSupport.RawRelations"/> entry, the outcome the trigger pass just recorded
     /// (<see cref="TimescaleSupport.ReadRawLastPurgeStateAsync"/>) with a plain-language note. A record never written or unreadable
-    /// reports <c>gate_unknown</c>, the fail-closed reading <see cref="TriggerRawPurgeCoreAsync"/> gives an unresolvable successor.
-    /// The entries are typed (<see cref="RawPurgeNowEntry"/>) because they feed the run-record (<see cref="BuildRawPurgeNowRunRecord"/>).
-    ///
-    /// <para><paramref name="passStartUtc"/> is read on <paramref name="connection"/> BEFORE the trigger ran.
-    /// <c>RecordRawLastPurgeOutcomeAsync</c> never throws, so a failed write would hand back the PREVIOUS pass's record. Any record
-    /// with <c>At</c> earlier than <paramref name="passStartUtc"/> reports <c>gate_unknown</c> with a "no outcome was recorded" note.</para>
-    ///
+    /// reports <c>gate_unknown</c>, as <see cref="TriggerRawPurgeCoreAsync"/> does for an unresolvable successor. The entries are typed
+    /// (<see cref="RawPurgeNowEntry"/>) because they feed <see cref="BuildRawPurgeNowRunRecord"/>.
+    /// <para><paramref name="passStartUtc"/> is read on <paramref name="connection"/> BEFORE the trigger ran, because
+    /// <c>RecordRawLastPurgeOutcomeAsync</c> never throws and a failed write would hand back the PREVIOUS pass's record. A record
+    /// with <c>At</c> earlier than it reports <c>gate_unknown</c> with a "no outcome was recorded" note.</para>
     /// <para>When <paramref name="customRetentionDays"/> differs from the gated horizon (<see cref="TimescaleSupport.RawRetentionSpan"/>),
-    /// every note gets a trailing sentence: the gate decides when raw purges, so a shorter value was never applied and a longer one is
-    /// not honored either.</para>
+    /// every note gets a trailing sentence: the gate decides when raw purges, so a shorter value is not applied and a longer one is
+    /// not honored.</para>
     /// </summary>
     internal static async Task<List<RawPurgeNowEntry>> BuildRawTablePurgeNowReportAsync(
         NpgsqlConnection connection, int? customRetentionDays, DateTime passStartUtc, ILogger? logger, CancellationToken cancellationToken)
@@ -2357,8 +2323,8 @@ public sealed partial class DarlingWorker
 
     /// <summary>
     /// Plain-language text for one <see cref="BuildRawTablePurgeNowReportAsync"/> entry's <c>outcome</c>, the vocabulary
-    /// <see cref="TriggerRawPurgeCoreAsync"/> records. <paramref name="readState"/> distinguishes "never written" from "could not be read"
-    /// when <paramref name="outcome"/> fell back to <c>gate_unknown</c>.
+    /// <see cref="TriggerRawPurgeCoreAsync"/> records. <paramref name="readState"/> tells "never written" from "could not be read"
+    /// when <paramref name="outcome"/> is <c>gate_unknown</c>.
     /// </summary>
     internal static string DescribeRawPurgeNowOutcome(string outcome, TimescaleSupport.RawLastPurgeReadState readState) => outcome switch
     {
