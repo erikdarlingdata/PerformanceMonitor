@@ -22,30 +22,17 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// The MCP surface for CONNECTED replica health, paired with the <c>pg_replication_stats</c> collector
-/// (#2629).
-///
-/// <para>
-/// The other half of <c>get_pg_replication_slots</c>, and the two answer opposite questions. A slot is
-/// what the primary RETAINS on a replica's behalf and exists whether or not anybody is attached — a slot
-/// with no connection is exactly the shape of the disk-filling incident that motivates monitoring it at
-/// all. This reads <c>pg_stat_replication</c>, which is the live connections: who is attached right now,
-/// how far behind, and by how much time.
-/// </para>
-///
-/// <para>
-/// <b>The worst-in-window figures are the ones to read.</b> A sample of replication lag catches whatever
-/// the replica happened to be doing at that instant, and lag is spiky by nature — the peak is the fact
-/// that matters, so it travels beside the latest value rather than being averaged into invisibility.
-/// </para>
+/// The MCP surface for CONNECTED replica health, from the <c>pg_replication_stats</c> collector (#2629).
+/// <para>It is the other half of <c>get_pg_replication_slots</c>. A slot is what the primary RETAINS and exists whether or not a replica is attached.
+/// This reads <c>pg_stat_replication</c>: who is attached now, and how far behind.</para>
+/// <para>Read the worst-in-window figures. Lag is spiky and a sample catches one instant, so the peak travels beside the latest value.</para>
 /// </summary>
 [McpServerToolType]
 public sealed class DarlingMcpPgReplicationStatsTools
 {
     /// <summary>
-    /// #8920: the claim and tail of an empty answer. Aurora readers read the shared storage volume and never appear in
-    /// <c>pg_stat_replication</c>, so on an Aurora target the empty answer is permanent and the "check the slots for a
-    /// missing replica" advice does not apply. Reader lag would need <c>aurora_replica_status()</c>, which no collector reads.
+    /// #8920: the claim and tail of an empty answer. Aurora readers use the shared storage volume and never appear in <c>pg_stat_replication</c>, so on
+    /// Aurora the empty answer is permanent and the "check the slots" advice does not apply. Reader lag would need <c>aurora_replica_status()</c>, which no collector reads.
     /// </summary>
     internal static (string Factual, string CoveredClaim, string Tail) EmptyWords(bool isAurora, string displayName, string window) => isAurora
         ? ($"No standby was streaming from {displayName} {window}",

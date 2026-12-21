@@ -24,12 +24,10 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
-/// #12132: <c>get_pg_autovacuum_workers</c>, the autovacuum workers running on a PostgreSQL server and how far each has got, from the stored one-minute
-/// <c>pg_autovacuum_workers</c> samples through <see cref="DarlingPgAutovacuumWorkersReader"/>. It is a new read and not an extension of
-/// <c>get_pg_autovacuum_health</c>: that read answers from the hourly table sample (dead tuples and last autovacuum per table), a different table, cadence and
-/// question, and a worker held on one table for hours is invisible there. The statuses are the four: <c>empty</c> (samples exist and no worker ran),
-/// <c>unavailable</c> (no sample yet), <c>not_collected</c> (a standby or a server without <c>backend_type</c>, named with the engine) and <c>precondition</c>
-/// (the login cannot see other backends, with the GRANT).
+/// #12132: <c>get_pg_autovacuum_workers</c>, the workers running on a PostgreSQL server and how far each has got, from the stored one-minute
+/// <c>pg_autovacuum_workers</c> samples through <see cref="DarlingPgAutovacuumWorkersReader"/>. Separate from <c>get_pg_autovacuum_health</c>, which reads the
+/// hourly table sample and cannot see a worker held on one table for hours. Statuses: <c>empty</c>, <c>unavailable</c>, <c>not_collected</c>
+/// (standby or no <c>backend_type</c>) and <c>precondition</c> (the login cannot see other backends, with the GRANT).
 /// </summary>
 [McpServerToolType]
 public sealed class DarlingMcpPgAutovacuumWorkersTools
