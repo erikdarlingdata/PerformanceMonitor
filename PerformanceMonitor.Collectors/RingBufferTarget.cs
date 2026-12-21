@@ -16,9 +16,9 @@ using System.Threading.Tasks;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// #8146: the one <c>ring_buffer</c> target clause of the deadlock, blocked-process and long-query sessions, so every create
-/// site writes <c>max_events_limit</c> explicitly and the loss note can compare the session's limit with the setting. A
-/// session keeps the limit it was created with; the engine's own default (1000) is what a create without the option gets.
+/// #8146: the one <c>ring_buffer</c> target clause of the deadlock, blocked-process and long-query sessions, so every
+/// create site writes <c>max_events_limit</c> explicitly and the loss note can compare the session's limit with the
+/// setting. A session keeps the limit it was created with, and a create without the option gets the engine default (1000).
 /// </summary>
 public static class RingBufferTarget
 {
@@ -40,17 +40,16 @@ public static class RingBufferTarget
         configured is { } value ? (int)Math.Clamp(value, MinMaxEvents, MaxMaxEvents) : DefaultMaxEvents;
 
     /// <summary>
-    /// #8146: the errors an engine raises when it refuses <c>max_events_limit</c>, measured on SQL Server 2022: 25629 ("the
-    /// customizable attribute ... does not exist", an engine that does not know the option) and 25713 ("the value specified for
-    /// customizable attribute ... is invalid"). Only these send a create again without the option; any other failure (a read-only
-    /// database, a permission error, "already exists") is not about the option and surfaces as it did before #8146.
+    /// #8146: the errors an engine raises when it refuses <c>max_events_limit</c> (SQL Server 2022): 25629 (the attribute
+    /// does not exist) and 25713 (the value is invalid). Only these send a create again without the option. Any other
+    /// failure (a read-only database, a permission error, "already exists") surfaces.
     /// </summary>
     public static readonly IReadOnlyList<int> OptionRefusedErrorNumbers = new[] { 25629, 25713 };
 
     /// <summary>
-    /// #8146: the engine's "the session is already there" errors, 25631 (already exists) and 25705 (already started); the same
-    /// numbers the hosts' <c>IsBenignXeSessionAlreadyPresent</c> treats as benign. A retry that fails with only these is not
-    /// trusted, see <see cref="CreateWithoutLimitOnRefusalAsync"/>.
+    /// #8146: the engine's "the session is already there" errors, 25631 (already exists) and 25705 (already started), the
+    /// numbers the hosts' <c>IsBenignXeSessionAlreadyPresent</c> treats as benign. A retry that fails with only these is
+    /// not trusted, see <see cref="CreateWithoutLimitOnRefusalAsync"/>.
     /// </summary>
     public static readonly IReadOnlyList<int> AlreadyPresentErrorNumbers = new[] { 25631, 25705 };
 
@@ -64,14 +63,14 @@ public static class RingBufferTarget
     }
 
     /// <summary>
-    /// #8146: an Azure SQL Database create of a session whose DDL carries <c>max_events_limit</c>, which is unverified there. A
-    /// session at the engine's default limit is better than none, and the loss note shows the limit the session got, so a refused
-    /// create is sent once more with the option left out (<paramref name="create"/> gets null), but only when the errors read by
-    /// <paramref name="errorNumbersOf"/> include one of <see cref="OptionRefusedErrorNumbers"/>. Any other failure, and a cancellation, reaches the caller as before. If the retry fails
-    /// too, its exception surfaces, except an "already there" one (<see cref="IsOnlyAlreadyPresent"/>): the create and the start
-    /// can go as one batch, so the first attempt may have created a session it never started, and the callers swallow "already
-    /// there" as benign. Then the first attempt's exception surfaces instead, so a session that did not start is not hidden.
-    /// The twin of the deadlock and blocked-process retry in <c>AlwaysOnXeSessions.CreateAsync</c>.
+    /// #8146: an Azure SQL Database create of a session whose DDL carries <c>max_events_limit</c>, which is unverified
+    /// there. A session at the engine's default limit beats none, so a refused create is sent once more with the option
+    /// left out (<paramref name="create"/> gets null), only when the errors read by <paramref name="errorNumbersOf"/>
+    /// include one of <see cref="OptionRefusedErrorNumbers"/>. Any other failure, and a cancellation, reaches the caller.
+    /// If the retry fails too, its exception surfaces, except an "already there" one
+    /// (<see cref="IsOnlyAlreadyPresent"/>): create and start can go as one batch, so the first attempt may have created a
+    /// session it never started, and the callers swallow "already there" as benign. Then the first attempt's exception
+    /// surfaces, so a session that did not start is not hidden. Twin of the retry in <c>AlwaysOnXeSessions.CreateAsync</c>.
     /// </summary>
     public static async Task CreateWithoutLimitOnRefusalAsync(int maxEvents, Func<int?, Task> create, Func<Exception, IEnumerable<int>> errorNumbersOf)
     {

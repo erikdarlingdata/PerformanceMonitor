@@ -14,8 +14,8 @@ namespace PerformanceMonitor.Common;
 
 /// <summary>
 /// #9339: what one snapshot collector's missing runs were in a read's window. <see cref="SkippedRecords"/> and
-/// <see cref="SkippedSlots"/> come from the skipped-slot rows the collection loop writes (one row stands for several
-/// scheduled slots of the server), and <see cref="FailedRuns"/> counts the collector's own runs that did not end SUCCESS.
+/// <see cref="SkippedSlots"/> come from the loop's skipped-slot rows (one row stands for several scheduled slots),
+/// and <see cref="FailedRuns"/> counts the collector's own runs that did not end SUCCESS.
 /// </summary>
 public sealed record CollectionGapFacts(
     long SkippedRecords,
@@ -32,10 +32,9 @@ public sealed record CollectionGapFacts(
 
 /// <summary>
 /// #9339: the note an empty snapshot answer carries when collection skipped slots or failed runs inside the window.
-/// An empty answer from a snapshot tool reads as "nothing was happening", and that is false when the collector could not
-/// connect (a THREADPOOL episode starves the collector's own connection). The sentence is shared by Lite and Darling, so
-/// both say the same thing. It touches only an <c>empty</c> answer: an offline server's <c>unavailable</c> answer keeps its
-/// own words.
+/// An empty answer reads as "nothing was happening", which is false when the collector could not connect (a THREADPOOL
+/// episode starves its own connection). Shared by Lite and Darling. It touches only an <c>empty</c> answer: an offline
+/// server's <c>unavailable</c> answer keeps its own words.
 /// </summary>
 public static class CollectionGapNote
 {

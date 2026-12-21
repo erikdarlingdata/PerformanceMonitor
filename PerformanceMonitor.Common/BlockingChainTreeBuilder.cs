@@ -13,9 +13,8 @@ using System.Linq;
 namespace PerformanceMonitor.Common
 {
     /// <summary>
-    /// Turns the analysis engine's per-chain edge lists into renderable trees (one per apex). This is the
-    /// single, shared home for the non-trivial DAG -> tree logic; both apps feed it the same public DTO so
-    /// the rule lives in exactly one place. Pure and app-agnostic.
+    /// Turns the analysis engine's per-chain edge lists into renderable trees (one per apex). Both apps feed it the same
+    /// public DTO so the DAG -> tree rule lives in one place.
     /// </summary>
     public static class BlockingChainTreeBuilder
     {
@@ -32,10 +31,9 @@ namespace PerformanceMonitor.Common
         }
 
         /// <summary>
-        /// Builds the tree forest. DAG -> tree policy: a victim reachable from more than one blocker (a
-        /// diamond) attaches to its lowest-<c>Level</c> parent; ties break to the lowest parent SPID then
-        /// transaction start. Extra in-edges are dropped. Sessions that share a reused SPID but differ in
-        /// transaction start are kept as separate nodes (never collapsed). Cycle-safe via a visited set.
+        /// Builds the tree forest. A victim reachable from more than one blocker attaches to its lowest-<c>Level</c>
+        /// parent, ties to the lowest parent SPID then transaction start. Extra in-edges are dropped. Sessions that
+        /// share a reused SPID but differ in transaction start stay separate nodes. A visited set makes it cycle-safe.
         /// </summary>
         public static BlockingChainModel Build(
             IReadOnlyList<BlockingChainInput> chains,

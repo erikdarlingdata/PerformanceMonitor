@@ -34,35 +34,24 @@ public enum DefaultTraceEventCategory
 }
 
 /// <summary>
-/// The significant-set gate for Default Trace events, shared by BOTH consumers so they can never drift:
-/// the viewer's <c>SystemEventSignificance</c> (which feeds the System Events surface) delegates here, and
-/// the headless MCP <c>get_default_trace_events</c> tool calls it directly. Kept in
-/// <c>PerformanceMonitor.Common</c> (pure, dependency-free, unit-testable) precisely because the MCP host
-/// must not reference the WPF viewer project — so unlike the system_health significance (a viewer class
-/// with a hand-mirrored service twin), this NEW gate is authored once, in one place.
+/// The significant-set gate for Default Trace events, shared by the viewer's <c>SystemEventSignificance</c> and the MCP
+/// <c>get_default_trace_events</c> tool. It lives in Common because the MCP host must not reference the WPF viewer project.
 ///
-/// <para>The collector's own curated WHERE is the primary filter (auto-grow/shrink already gated to &gt; 1 s except tempdb auto-grows, kept at any duration since #10358 and capped at 50 sub-second rows per cycle,
-/// tempdb / <c>_WA_</c> auto-stats DDL excluded, config-change events dropped so the config-snapshot diff
-/// owns them). The ONE additional refinement the significant set adds is a severity floor on ErrorLog: the
-/// default trace records every error-log write, but only a SEVERE one belongs on the System Events surface,
-/// so <see cref="SevereErrorLogMinSeverity"/> drops the routine informational writes. Every other collected
-/// category is significant as-collected (the collector already made that call).</para>
+/// <para>The collector's own WHERE is the primary filter. The one refinement here is a severity floor on ErrorLog
+/// (<see cref="SevereErrorLogMinSeverity"/>), since the trace records every error-log write. Every other collected category
+/// is significant as collected.</para>
 /// </summary>
 public static class DefaultTraceEventSignificance
 {
     /// <summary>
-    /// Minimum ErrorLog severity to count as a significant server event (16 — the always-on "severe" floor
-    /// SQL Server and sp_HealthParser use; 11-15 are user-correctable, 16 is the general error boundary).
-    /// A default-trace ErrorLog event with NO severity (a system message carrying no severity value) is
-    /// kept rather than silently dropped — see <see cref="IsSignificant(DefaultTraceEventCategory, int?)"/>.
+    /// Minimum ErrorLog severity to count as significant (16, the general error boundary, 11-15 are user-correctable).
+    /// An ErrorLog event with no severity is kept, see <see cref="IsSignificant(DefaultTraceEventCategory, int?)"/>.
     /// </summary>
     public const int SevereErrorLogMinSeverity = 16;
 
     /// <summary>
-    /// Maps a trace event name (<c>sys.trace_events.name</c>) to its System-Events category, using the SAME
-    /// patterns the collector's WHERE admits. OrdinalIgnoreCase throughout — the auto-grow/shrink names are
-    /// matched by substring (they read "Data File Auto Grow", "Log File Auto Shrink", …), the rest by exact
-    /// name.
+    /// Maps a trace event name (<c>sys.trace_events.name</c>) to its category using the patterns the collector's WHERE admits.
+    /// Auto-grow and auto-shrink names match by substring ("Data File Auto Grow"), the rest by exact name, ignoring case.
     /// </summary>
     public static DefaultTraceEventCategory Classify(string? eventName)
     {
@@ -104,11 +93,9 @@ public static class DefaultTraceEventSignificance
     }
 
     /// <summary>
-    /// Whether a collected event belongs on the significant System Events set. ErrorLog is gated by severity
-    /// (<see cref="SevereErrorLogMinSeverity"/>, or a null severity kept); every other category — which the
-    /// collector's WHERE already curated — is significant as collected. <see cref="DefaultTraceEventCategory.Other"/>
-    /// is treated as significant too (a collected row we can't categorize still passed the collector's gate, so
-    /// it is surfaced rather than silently dropped).
+    /// Whether a collected event belongs on the significant set. ErrorLog is gated by severity (a null severity is kept).
+    /// Every other category, including <see cref="DefaultTraceEventCategory.Other"/>, is significant as collected because the
+    /// row already passed the collector's gate.
     /// </summary>
     public static bool IsSignificant(DefaultTraceEventCategory category, int? severity) =>
         category != DefaultTraceEventCategory.ErrorLog

@@ -9,13 +9,13 @@
 namespace PerformanceMonitor.Common;
 
 /// <summary>
-/// The trailing window the Collection Health read covers in Lite and the Viewer, for every consumer of it. The read is anchored
-/// on now and does not follow a tab's range picker. Its consumers are Lite's Collection Health grid and Lite's MCP
-/// <c>get_collection_health</c> tool, which are one read; the Viewer's grid; the reads that stamp those rows (read source, observed
-/// quiet gaps); Lite's denied-since-last-success badge; the Viewer's Sweep Pressure and fleet reads; and the connection-failure
-/// sentence (<see cref="CollectionConnectionFailures"/>), which words it. They take the window from here so that none of them can
-/// cover different days from the rows beside it. The Darling service reads the same seven days through constants of its own
-/// (<c>ReadWindowBand.CollectionHealthHours</c>, <c>TimescaleSupport.CollectionHealthConsumerWindow</c>), each held by its tests.
+/// The trailing window the Collection Health read covers in Lite and the Viewer. It is anchored on now and does not
+/// follow a tab's range picker. Every consumer takes the window from here so none covers different days from the rows
+/// beside it: Lite's grid and <c>get_collection_health</c>, the Viewer's grid, the reads that stamp those rows, Lite's
+/// denied-since-last-success badge, the Viewer's Sweep Pressure and fleet reads, and the connection-failure sentence
+/// (<see cref="CollectionConnectionFailures"/>). The Darling service reads the same seven days through its own
+/// constants (<c>ReadWindowBand.CollectionHealthHours</c>, <c>TimescaleSupport.CollectionHealthConsumerWindow</c>),
+/// each held by its tests.
 /// </summary>
 public static class CollectionHealthWindow
 {
