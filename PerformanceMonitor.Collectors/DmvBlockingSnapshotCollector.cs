@@ -16,13 +16,10 @@ using PerformanceMonitor.Common.QueryTags;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// Always-on DMV blocking snapshot (blocker → blocked pair rows from sys.dm_os_waiting_tasks +
-/// sys.dm_exec_*), the BPR-independent fallback for when the blocked_process_report XE captured
-/// nothing. Extracted verbatim from Lite's RemoteCollectorService.DmvBlockingSnapshot.cs,
-/// including the layered minimum-wait floors (LCK 2s / PAGELATCH 0.5s / PAGEIOLATCH 1s /
-/// RESOURCE_SEMAPHORE 5s — kept in lockstep with install/56) and the SYNTHETIC NEGATIVE
-/// monitor_loop (seconds since 2020-01-01, negated) so a DMV episode can never collide with a
-/// real, non-negative BPR monitorLoop.
+/// Always-on DMV blocking snapshot (blocker to blocked pair rows from sys.dm_os_waiting_tasks and sys.dm_exec_*), the
+/// BPR-independent fallback for when the blocked_process_report XE captured nothing. The layered minimum-wait floors stay in
+/// lockstep with install/56. The monitor_loop is SYNTHETIC and NEGATIVE (seconds since 2020-01-01, negated) so a DMV episode
+/// never collides with a real, non-negative BPR monitorLoop.
 /// </summary>
 public sealed class DmvBlockingSnapshotCollector : CollectorDefinitionBase<DmvBlockingSnapshotCollector.Row>
 {
