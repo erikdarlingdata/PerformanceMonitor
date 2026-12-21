@@ -12,9 +12,8 @@ using System.Collections.Generic;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// Counts, per object, how many bounded DDL attempts in a row found the table held by another session. One busy
-/// pass is routine; the same object busy every pass means its settings never converge, and that has to be
-/// visible above Information. Pure and thread-safe: no I/O, no clock of its own.
+/// Counts, per object, how many bounded DDL attempts in a row found the table held by another session. One busy pass is routine, but the
+/// same object busy every pass means its settings never converge, which must show above Information. Pure and thread-safe.
 /// </summary>
 internal sealed class BoundedDdlBusyStreaks
 {
@@ -32,9 +31,8 @@ internal sealed class BoundedDdlBusyStreaks
     }
 
     /// <summary>
-    /// Records one busy result for <paramref name="key"/>. Returns true exactly once per streak, on the call that
-    /// brings it to <see cref="EscalateAfter"/>; the streak's length and first busy time come back through the
-    /// out parameters.
+    /// Records one busy result for <paramref name="key"/>. Returns true once per streak, on the call that reaches <see cref="EscalateAfter"/>.
+    /// The streak's length and first busy time come back through the out parameters.
     /// </summary>
     internal bool RecordBusy(string key, DateTime utcNow, out int passes, out DateTime firstBusyUtc)
     {
@@ -60,9 +58,8 @@ internal sealed class BoundedDdlBusyStreaks
     }
 
     /// <summary>
-    /// Clears the streak for <paramref name="key"/> after an Applied or Failed result. Returns true when the
-    /// streak had escalated, so the caller can say the object converged; the passes it was busy come back in
-    /// <paramref name="busyPasses"/>.
+    /// Clears the streak for <paramref name="key"/> after an Applied or Failed result. Returns true when the streak had escalated, with the
+    /// busy passes in <paramref name="busyPasses"/>.
     /// </summary>
     internal bool Clear(string key, out int busyPasses)
     {

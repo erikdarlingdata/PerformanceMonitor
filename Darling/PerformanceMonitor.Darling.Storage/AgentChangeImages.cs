@@ -19,9 +19,8 @@ namespace PerformanceMonitor.Darling.Storage;
 public enum ImageColumnType { Text, Bool, Whole, Real, Time, Json, DayMask, TimeOfDay }
 
 /// <summary>
-/// Marks a property of an image record as a column of the changed table, with its type. The column's name is the property's
-/// <c>[JsonPropertyName]</c>. A property without it (an id, a version, a summary) is on the wire but is not what an undo
-/// compares or restores.
+/// Marks a property of an image record as a column of the changed table. The column name is the property's
+/// <c>[JsonPropertyName]</c>. A property without it (an id, a version, a summary) is not compared or restored by an undo.
 /// </summary>
 [AttributeUsage(AttributeTargets.Property)]
 public sealed class ImageColumnAttribute(ImageColumnType type) : Attribute
@@ -30,9 +29,8 @@ public sealed class ImageColumnAttribute(ImageColumnType type) : Attribute
 }
 
 /// <summary>
-/// The <c>detail.kind</c> the gate journals for each Level 2 tool, shared by the tools and the undo (#5917, #5915, #5916). Below it, one
-/// image record per kind is the single definition of the before and after image: the tools write it into their <c>action_called</c>
-/// and <c>action_done</c> rows and the undo reads it back from the same rows, so the two cannot drift (#3684).
+/// The <c>detail.kind</c> the gate journals for each Level 2 tool (#5917, #5915, #5916). One image record per kind defines the
+/// before and after image: the tools write it and the undo reads it back from the same rows (#3684).
 /// </summary>
 public static class AgentChangeKinds
 {

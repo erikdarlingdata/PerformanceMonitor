@@ -9,17 +9,16 @@
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// #6861. The read statement for a collector's latest run, as ONE definition for the service and the viewer. The service's get_*
-/// tools read it for their <c>precondition</c> answer (<c>DarlingRuntimePrecondition.LatestCollectorOutcomeSql</c> aliases it,
-/// and its remarks hold the ordering rationale) and the viewer reads it for the note an empty tab shows. Two copies pinned
-/// equal to each other fail only after both have drifted, so there is one.
+/// #6861. The read statement for a collector's latest run, one definition for the service and the viewer. The service's get_* tools read it for
+/// their <c>precondition</c> answer (<c>DarlingRuntimePrecondition.LatestCollectorOutcomeSql</c> aliases it, and its remarks hold the ordering
+/// rationale) and the viewer reads it for the note an empty tab shows. Two pinned copies fail only after both have drifted.
 /// </summary>
 public static class CollectorOutcomeStatements
 {
     /// <summary>
-    /// The latest run of one collector for one server: its status, the explanation the runner stored and when it ran. Ordered
-    /// by <c>collection_time DESC</c> first so <c>idx_collection_log_watermark (server_id, collector_name, collection_time DESC)</c>
-    /// serves the walk, with <c>log_id DESC</c> only as the tiebreak. $1 server_id, $2 collector.
+    /// The latest run of one collector for one server: its status, the runner's stored explanation and when it ran. Ordered by
+    /// <c>collection_time DESC</c> first so <c>idx_collection_log_watermark (server_id, collector_name, collection_time DESC)</c> serves the walk,
+    /// with <c>log_id DESC</c> only as the tiebreak. $1 server_id, $2 collector.
     /// </summary>
     public const string LatestCollectorOutcomeSql = @"
 SELECT status, error_message, collection_time
