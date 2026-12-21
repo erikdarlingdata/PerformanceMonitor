@@ -15,37 +15,25 @@ using System.Threading.Tasks;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// Lock state by mode, type and relation — <c>pg_locks</c> (#2544, the locks slice).
+/// Lock state by mode, type and relation from <c>pg_locks</c> (#2544).
 ///
-/// <para><b>This does not overlap <see cref="PgBlockingCollector"/>, although it looks like it should.</b>
-/// That collector reads <c>pg_blocking_pids()</c> and produces blocked/blocker PAIRS: which backend is stuck
-/// behind which, with both sides' query text and durations. It never reads <c>pg_locks</c>. So today the
-/// product can say "pid 4821 is blocked by pid 3390" and cannot say what lock, in what mode, or on which
-/// relation — and that is the half that decides what to do.</para>
+/// <para>Not covered by <see cref="PgBlockingCollector"/>: that reads <c>pg_blocking_pids()</c> and yields blocked/blocker pairs, never
+/// <c>pg_locks</c>, so it cannot say what lock, in what mode, on which relation.</para>
 ///
-/// <para><b>The mode IS the remedy.</b> Measured on a real pile-up: one <c>AccessExclusiveLock</c> granted on
-/// a relation with two <c>AccessShareLock</c> requests queued behind it is a DDL blocking every reader, and
-/// the fix is to kill the DDL or wait it out. The identical pair shape with <c>RowExclusiveLock</c> is
-/// ordinary write concurrency and needs no action at all. The pairs view cannot tell those apart.</para>
+/// <para>The mode is the remedy: a granted <c>AccessExclusiveLock</c> with <c>AccessShareLock</c> requests queued behind it is DDL
+/// blocking every reader, while the same pair shape with <c>RowExclusiveLock</c> is ordinary write concurrency.</para>
 ///
-/// <para><b>And it sees waiters the pairs view structurally cannot.</b> A lock waiting on a PREPARED
-/// TRANSACTION has no live backend for <c>pg_blocking_pids()</c> to name, so it is invisible there while
-/// being exactly the thing nobody can find. Here it is an ungranted row like any other.</para>
+/// <para>It also sees waiters the pairs view cannot: a lock waiting on a PREPARED TRANSACTION has no live backend for
+/// <c>pg_blocking_pids()</c> to name.</para>
 ///
-/// <para><b>Aggregated, not one row per lock.</b> A busy server holds thousands of lock rows and the grain
-/// anyone reasons at is "how many backends want this mode on this relation" — so the snapshot groups by
-/// <c>(database, locktype, mode, granted, relation)</c>. That keeps the row count bounded by contention
-/// rather than by concurrency.</para>
+/// <para>Aggregated by <c>(database, locktype, mode, granted, relation)</c> so the row count follows contention, not concurrency.</para>
 ///
-/// <para><b>The scope trap.</b> <c>pg_locks</c> is CLUSTER-WIDE while <c>pg_class</c> is PER-DATABASE, so a
-/// lock held on a relation in another database resolves to an OID and no name — measured, not assumed. The
-/// row is kept with <c>relation_name</c> NULL and the database named, because dropping it would hide real
-/// contention and labelling it from the connected database's <c>pg_class</c> would name the wrong table.
-/// This is the third catalog in this effort whose scope does not match its name (see #2543, #2545).</para>
+/// <para>Scope trap: <c>pg_locks</c> is cluster-wide while <c>pg_class</c> is per-database, so a lock on a relation in another database
+/// resolves to an OID and no name. The row is kept with <c>relation_name</c> NULL and the database named: dropping it would hide real
+/// contention, and naming it from the connected database's <c>pg_class</c> would name the wrong table (see #2543, #2545).</para>
 ///
-/// <para>Readable by <c>pg_monitor</c> with no extra grant and no helper object. Cluster-wide, so no
-/// per-database fan-out, and valid on a standby — where a replay-blocking lock is precisely the thing that
-/// stalls recovery.</para>
+/// <para>Readable by <c>pg_monitor</c> with no extra grant, cluster-wide so no per-database fan-out, and valid on a standby, where a
+/// replay-blocking lock stalls recovery.</para>
 /// </summary>
 public sealed class PgLockStatsCollector : PostgresCollectorDefinitionBase<PgLockStatsCollector.Row>
 {
@@ -55,16 +43,15 @@ public sealed class PgLockStatsCollector : PostgresCollectorDefinitionBase<PgLoc
     {
     }
 
-    /// <param name="LockType">The lockable object class — <c>relation</c>, <c>transactionid</c>,
+    /// <param name="LockType">The lockable object class: <c>relation</c>, <c>transactionid</c>,
     /// <c>virtualxid</c>, <c>advisory</c>, <c>tuple</c> and friends.</param>
-    /// <param name="Mode">The lock mode. This is the column that decides the remedy.</param>
+    /// <param name="Mode">The lock mode, which decides the remedy.</param>
     /// <param name="Granted">False means these backends are QUEUED.</param>
-    /// <param name="RelationOid">Present for relation locks; the OID is stored even when the name cannot be
-    /// resolved, so a lock in another database is still identifiable.</param>
-    /// <param name="RelationName">NULL when the relation lives in a database other than the connected one —
-    /// NOT an absence of contention.</param>
-    /// <param name="OldestWaitMs">How long the longest-waiting backend in this group has been waiting. Null
-    /// on granted rows, and what turns "two backends queued" into "two backends queued for four minutes".</param>
+    /// <param name="RelationOid">Present for relation locks. Stored even when the name cannot be resolved, so a lock in another
+    /// database is still identifiable.</param>
+    /// <param name="RelationName">NULL when the relation lives in a database other than the connected one, which is not an absence
+    /// of contention.</param>
+    /// <param name="OldestWaitMs">How long the longest-waiting backend in this group has waited. Null on granted rows.</param>
     public readonly record struct Row(
         string? DatabaseName,
         string? LockType,
@@ -131,9 +118,8 @@ ORDER BY l.granted, count(*) DESC, l.mode";
     public override string TargetTable => "pg_lock_stats";
 
     /// <summary>
-    /// Every PostgreSQL target. <c>pg_locks</c> is core and has no version floor worth gating on, and a
-    /// standby's answer matters on its own account — a lock that conflicts with WAL replay stalls recovery,
-    /// which is a failure mode with no primary-side equivalent.
+    /// Every PostgreSQL target. <c>pg_locks</c> is core with no version floor, and a standby's answer matters on its own: a lock that
+    /// conflicts with WAL replay stalls recovery.
     /// </summary>
     public override bool AppliesTo(CollectorTargetInfo target) => true;
 
