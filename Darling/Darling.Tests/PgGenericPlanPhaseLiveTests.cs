@@ -8,6 +8,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
@@ -29,9 +30,10 @@ public sealed class PgGenericPlanPhaseLiveTests
     private const int ServerId = 7;
     private const long Plannable = 1001;
     private const long Utility = 1002;
-    private const long Truncated = 1003;
+    private const long LongText = 1003;
     private const long AlreadyCaptured = 1004;
     private const long NoText = 1005;
+    private const long UpdateText = 1006;
 
     private static string RequireLivePostgres()
     {
@@ -58,7 +60,9 @@ public sealed class PgGenericPlanPhaseLiveTests
         {
             (Plannable, 9000, "select relname from pg_catalog.pg_class where oid = $1"),
             (Utility, 8000, "VACUUM pg_catalog.pg_class"),
-            (Truncated, 7000, "select 1 /* " + new string('x', 1100) + " */"),
+            /* 2,000 bytes: pg_stat_statements keeps the whole text whatever track_activity_query_size says, so a text past 1,024 is planned (#12364). */
+            (LongText, 7000, "select 1 /* " + new string('x', 1980) + " */"),
+            (UpdateText, 4000, "update pg_catalog.pg_class set relname = relname where oid = $1"),
             (AlreadyCaptured, 6000, "select relname from pg_catalog.pg_class where relname = $1"),
             (NoText, 5000, null),
         };
@@ -125,17 +129,16 @@ public sealed class PgGenericPlanPhaseLiveTests
         var first = await RunPhaseAsync(store, scratch.ConnectionString, 17, now, ct);
 
         Assert.NotNull(first);
-        Assert.True(first!.Value.Planned == 1, first.Value.Note());
+        Assert.True(first!.Value.Planned == 2, first.Value.Note());
         Assert.Equal(0, first.Value.Failed);
-        Assert.Equal(1, first.Value.NotExplainable);
-        Assert.Equal(1, first.Value.Truncated);
+        Assert.Equal(2, first.Value.NotSelect);
         Assert.Equal(1, first.Value.NoText);
-        Assert.Contains("1 planned", first.Value.Note(), StringComparison.Ordinal);
-        Assert.Contains("1 text cut short", first.Value.Note(), StringComparison.Ordinal);
+        Assert.Contains("2 planned", first.Value.Note(), StringComparison.Ordinal);
+        Assert.Contains("2 not a SELECT", first.Value.Note(), StringComparison.Ordinal);
 
         var stored = await StoredAsync(store, ct);
-        var row = Assert.Single(stored);
-        Assert.Equal(Plannable, row.QueryId);
+        Assert.Equal(new[] { Plannable, LongText }, stored.Select(r => r.QueryId).OrderBy(q => q).ToArray());
+        var row = stored.Single(r => r.QueryId == Plannable);
         Assert.Null(row.DurationMs);
         using (var plan = JsonDocument.Parse(row.PlanJson))
         {
@@ -146,7 +149,7 @@ public sealed class PgGenericPlanPhaseLiveTests
         /* A second pass inside the hour is not due: no new row, and no note. */
         var second = await RunPhaseAsync(store, scratch.ConnectionString, 17, now.AddMinutes(30), ct);
         Assert.Null(second);
-        Assert.Single(await StoredAsync(store, ct));
+        Assert.Equal(2, (await StoredAsync(store, ct)).Count);
 
         /* And the auto_explain row is untouched: it still reads auto_explain with its duration. */
         await using var check = store.CreateCommand("SELECT plan_source, duration_ms FROM collect.pg_plan_capture WHERE collection_id = 900");
@@ -154,6 +157,58 @@ public sealed class PgGenericPlanPhaseLiveTests
         Assert.True(await reader.ReadAsync(ct));
         Assert.Equal("auto_explain", reader.GetString(0));
         Assert.Equal(12.5, reader.GetDouble(1));
+    }
+
+    [Fact]
+    public async Task AGenericRowFiftySixMinutesOld_DoesNotBlockTheNextPass()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(RequireLivePostgres(), ct);
+        await using var store = NpgsqlDataSource.Create(scratch.ConnectionString);
+        await using (var connection = await store.OpenConnectionAsync(ct))
+        {
+            await PgMigrations.MigrateAsync(connection, ct);
+        }
+
+        var now = LiveClock.NowNotAfterReal();
+        await SeedAsync(store, scratch.DatabaseName, now, ct);
+        Assert.NotNull(await RunPhaseAsync(store, scratch.ConnectionString, 17, now, ct));
+
+        /* The default schedule runs the collector every 60 minutes, a little before a whole hour after the row was stamped (#12364). */
+        Assert.NotNull(await RunPhaseAsync(store, scratch.ConnectionString, 17, now.AddMinutes(56), ct));
+        Assert.Null(await RunPhaseAsync(store, scratch.ConnectionString, 17, now.AddMinutes(50), ct));
+    }
+
+    [Fact]
+    public async Task ASpentBudget_OpensNoConnection_AndCountsTheStatementsOutOfTime()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(RequireLivePostgres(), ct);
+        await using var store = NpgsqlDataSource.Create(scratch.ConnectionString);
+        await using (var connection = await store.OpenConnectionAsync(ct))
+        {
+            await PgMigrations.MigrateAsync(connection, ct);
+        }
+
+        var now = LiveClock.NowNotAfterReal();
+        await SeedAsync(store, scratch.DatabaseName, now, ct);
+
+        var signIns = 0;
+        var outcome = await PgGenericPlanPhase.RunAsync(
+            store, ServerId, 17,
+            _ =>
+            {
+                signIns++;
+                return (scratch.ConnectionString, null);
+            },
+            PgGenericPlanPhase.StoreWriter(store, null, ServerId, "s"),
+            null, now, TimeSpan.Zero, ct);
+
+        Assert.NotNull(outcome);
+        Assert.Equal(0, signIns);
+        Assert.Equal(2, outcome!.Value.OutOfBudget);
+        Assert.Equal(0, outcome.Value.Planned);
+        Assert.Empty(await StoredAsync(store, ct));
     }
 
     [Fact]

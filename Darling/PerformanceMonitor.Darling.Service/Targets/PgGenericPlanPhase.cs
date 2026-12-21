@@ -33,8 +33,12 @@ internal static class PgGenericPlanPhase
     /// <summary>EXPLAIN (GENERIC_PLAN) exists from PostgreSQL 16.</summary>
     public const int MinimumPostgresMajor = HypotheticalIndexExperiment.MinimumPostgresMajorForGenericPlan;
 
-    /// <summary>How often a server gets a generic plan pass: the newest generic row must be older than this.</summary>
-    public static readonly TimeSpan Interval = TimeSpan.FromMinutes(60);
+    /// <summary>
+    /// How often a server gets a generic plan pass: the newest generic row must be older than this. Five minutes under the collector's 60 minute
+    /// schedule, because the row is stamped when the pass stores it and the next run starts a little before a whole hour later, so a limit of 60
+    /// would skip every second run (#12364).
+    /// </summary>
+    public static readonly TimeSpan Interval = TimeSpan.FromMinutes(55);
 
     /// <summary>The most statements a pass plans.</summary>
     public const int TopStatements = 20;
@@ -42,8 +46,8 @@ internal static class PgGenericPlanPhase
     /// <summary>The window the selection reads statement stats over, and the window a stored plan of either source keeps a statement out of it.</summary>
     public static readonly TimeSpan SelectionWindow = TimeSpan.FromHours(24);
 
-    /// <summary>The whole pass's time budget. No new statement starts once it is spent.</summary>
-    public static readonly TimeSpan Budget = TimeSpan.FromSeconds(60);
+    /// <summary>The whole pass's time budget. It is checked before each connection opens and before each statement, and no command runs past it.</summary>
+    public static readonly TimeSpan Budget = TimeSpan.FromSeconds(25);
 
     /// <summary>The planner time one statement gets.</summary>
     public const string StatementTimeout = "2s";
@@ -51,14 +55,20 @@ internal static class PgGenericPlanPhase
     /// <summary>How long one statement waits for a lock the planner needs.</summary>
     public const string LockTimeout = "500ms";
 
-    /// <summary>The server's own default, used when no <c>track_activity_query_size</c> was collected.</summary>
-    public const int DefaultTrackActivityQuerySize = 1024;
+    /// <summary>
+    /// How often the server checks that this client is still there while a statement runs (PostgreSQL 14 and later, and the phase is 16 and later).
+    /// A pass the service gave up on stops its planning on the server within this, instead of finishing the planner call nobody waits for.
+    /// </summary>
+    public const string ClientConnectionCheckInterval = "1s";
+
+    /// <summary>The longest one command waits on the client side: the planner's <see cref="StatementTimeout"/> plus a second for the round trip.</summary>
+    public static readonly TimeSpan CommandDeadline = TimeSpan.FromSeconds(3);
 
     /// <summary>The counts of one pass, as the run's note reports them.</summary>
     public readonly record struct Outcome(
-        int Planned, int Failed, int NoText, int Truncated, int NotExplainable, int MultipleStatements, int NoLogin, int OutOfBudget)
+        int Planned, int Failed, int NoText, int NotSelect, int MultipleStatements, int NoLogin, int OutOfBudget)
     {
-        public int Skipped => NoText + Truncated + NotExplainable + MultipleStatements + NoLogin + OutOfBudget;
+        public int Skipped => NoText + NotSelect + MultipleStatements + NoLogin + OutOfBudget;
 
         /// <summary>The sentence appended to the run's note.</summary>
         public string Note()
@@ -67,8 +77,7 @@ internal static class PgGenericPlanPhase
                 $"Estimated plans: {Planned} planned, {Failed} failed, {Skipped} skipped");
             var reasons = new List<string>();
             AddReason(reasons, "no stored text", NoText);
-            AddReason(reasons, "text cut short", Truncated);
-            AddReason(reasons, "not a statement EXPLAIN takes", NotExplainable);
+            AddReason(reasons, "not a SELECT", NotSelect);
             AddReason(reasons, "more than one statement", MultipleStatements);
             AddReason(reasons, "no hypothetical-index login", NoLogin);
             AddReason(reasons, "out of time", OutOfBudget);
@@ -116,12 +125,6 @@ internal static class PgGenericPlanPhase
     internal const string NewestGenericSql =
         "SELECT max(collection_time) FROM collect.pg_plan_capture WHERE server_id = $1 AND plan_source = 'generic'";
 
-    internal const string QuerySizeSql = """
-        SELECT setting FROM collect.pg_server_config
-        WHERE server_id = $1 AND name = 'track_activity_query_size'
-        ORDER BY collection_time DESC LIMIT 1
-        """;
-
     /// <summary>The naive UTC time of the newest stored generic plan for the server, or null when it has none.</summary>
     internal static async Task<DateTime?> NewestGenericAsync(NpgsqlDataSource store, int serverId, CancellationToken cancellationToken)
     {
@@ -160,10 +163,10 @@ internal static class PgGenericPlanPhase
         }
 
         var clock = Stopwatch.StartNew();
-        var querySize = await ReadQuerySizeAsync(store, serverId, cancellationToken);
+        var deadline = new PassDeadline(clock, budget);
         var candidates = await SelectAsync(store, serverId, nowUtc, cancellationToken);
 
-        int planned = 0, failed = 0, noText = 0, truncated = 0, notExplainable = 0, multiple = 0, noLogin = 0, outOfBudget = 0;
+        int planned = 0, failed = 0, noText = 0, notSelect = 0, multiple = 0, noLogin = 0, outOfBudget = 0;
         var byDatabase = new List<(string? Database, List<Candidate> Items)>();
         foreach (var candidate in candidates)
         {
@@ -173,17 +176,19 @@ internal static class PgGenericPlanPhase
                 continue;
             }
 
-            switch (PgGenericPlanGate.Classify(candidate.Text, querySize))
+            /* The sink's own two checks, in the sink's order (HypotheticalIndexExperiment.RunAsync): the login holds SELECT and no write
+               grant, and the text goes into a server-side EXECUTE, so only one SELECT or WITH statement is sent (#12364). The text is
+               pg_stat_statements' full text (it keeps the whole text, not track_activity_query_size's cut). */
+            if (!HypotheticalIndexExperiment.IsSingleStatement(candidate.Text))
             {
-                case PgGenericPlanVerdict.Truncated:
-                    truncated++;
-                    continue;
-                case PgGenericPlanVerdict.NotExplainable:
-                    notExplainable++;
-                    continue;
-                case PgGenericPlanVerdict.MultipleStatements:
-                    multiple++;
-                    continue;
+                multiple++;
+                continue;
+            }
+
+            if (!HypotheticalIndexExperiment.IsSelectStatement(candidate.Text))
+            {
+                notSelect++;
+                continue;
             }
 
             var group = byDatabase.FindIndex(g => string.Equals(g.Database, candidate.DatabaseName, StringComparison.Ordinal));
@@ -199,6 +204,12 @@ internal static class PgGenericPlanPhase
         var rows = new List<PgPlanCaptureCollector.Row>();
         foreach (var (database, items) in byDatabase)
         {
+            if (deadline.Spent)
+            {
+                outOfBudget += items.Count;
+                continue;
+            }
+
             var (connectionString, refusal) = resolveLogin(database);
             if (connectionString is null)
             {
@@ -211,11 +222,11 @@ internal static class PgGenericPlanPhase
             try
             {
                 connection = PostgresTargetProvider.CreatePinnedConnection(connectionString);
-                await PostgresConnectionOpen.OpenAsync(connection, logger, null, cancellationToken);
+                await deadline.RunAsync(token => PostgresConnectionOpen.OpenAsync(connection, logger, null, token), cancellationToken, limitToCommand: false);
 
                 foreach (var item in items)
                 {
-                    if (clock.Elapsed >= budget)
+                    if (deadline.Spent)
                     {
                         outOfBudget++;
                         continue;
@@ -223,7 +234,7 @@ internal static class PgGenericPlanPhase
 
                     try
                     {
-                        var json = await ExplainAsync(connection, item.Text!, cancellationToken);
+                        var json = await ExplainAsync(connection, item.Text!, deadline, cancellationToken);
                         var row = json is null ? null : ToRow(item.QueryId, json);
                         if (row is { } stored)
                         {
@@ -272,18 +283,7 @@ internal static class PgGenericPlanPhase
             }
         }
 
-        return new Outcome(planned, failed, noText, truncated, notExplainable, multiple, noLogin, outOfBudget);
-    }
-
-    private static async Task<int> ReadQuerySizeAsync(NpgsqlDataSource store, int serverId, CancellationToken cancellationToken)
-    {
-        await using var command = store.CreateCommand(QuerySizeSql);
-        command.CommandTimeout = ServiceCommandDeadlines.CollectionSweepSeconds;
-        command.Parameters.AddWithValue(serverId);
-        var value = await command.ExecuteScalarAsync(cancellationToken);
-        return value is string text && int.TryParse(text, NumberStyles.Integer, CultureInfo.InvariantCulture, out var size) && size > 0
-            ? size
-            : DefaultTrackActivityQuerySize;
+        return new Outcome(planned, failed, noText, notSelect, multiple, noLogin, outOfBudget);
     }
 
     private static async Task<List<Candidate>> SelectAsync(NpgsqlDataSource store, int serverId, DateTime nowUtc, CancellationToken cancellationToken)
@@ -307,23 +307,55 @@ internal static class PgGenericPlanPhase
         return found;
     }
 
-    /// <summary>The plan as the planner gives it, in a read-only transaction that is always rolled back, or null when the command returned nothing.</summary>
-    private static async Task<string?> ExplainAsync(NpgsqlConnection connection, string text, CancellationToken cancellationToken)
+    /// <summary>
+    /// The pass's clock against its budget (#12364). <see cref="RunAsync"/> gives every command a client side limit of
+    /// <see cref="CommandDeadline"/> or what is left of the budget, whichever is less, so a command never runs past the pass.
+    /// </summary>
+    private sealed class PassDeadline(Stopwatch clock, TimeSpan budget)
     {
-        await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
+        public bool Spent => clock.Elapsed >= budget;
+
+        public async Task<T> RunAsync<T>(Func<CancellationToken, Task<T>> command, CancellationToken cancellationToken, bool limitToCommand = true)
+        {
+            var remaining = budget - clock.Elapsed;
+            var limit = limitToCommand && CommandDeadline < remaining ? CommandDeadline : remaining;
+            using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            linked.CancelAfter(limit > TimeSpan.Zero ? limit : TimeSpan.Zero);
+            return await command(linked.Token);
+        }
+
+        public Task RunAsync(Func<CancellationToken, Task> command, CancellationToken cancellationToken, bool limitToCommand = true) =>
+            RunAsync<bool>(async token =>
+            {
+                await command(token);
+                return true;
+            }, cancellationToken, limitToCommand);
+    }
+
+    /// <summary>The plan as the planner gives it, in a read-only transaction that is always rolled back, or null when the command returned nothing.</summary>
+    private static async Task<string?> ExplainAsync(NpgsqlConnection connection, string text, PassDeadline deadline, CancellationToken cancellationToken)
+    {
+        await using var transaction = await deadline.RunAsync(token => connection.BeginTransactionAsync(token).AsTask(), cancellationToken);
         try
         {
-            await HypotheticalIndexExperiment.ExecuteAsync(connection, transaction, "SET TRANSACTION READ ONLY", cancellationToken);
-            await HypotheticalIndexExperiment.ExecuteAsync(connection, transaction, $"SET LOCAL statement_timeout = '{StatementTimeout}'", cancellationToken);
-            await HypotheticalIndexExperiment.ExecuteAsync(connection, transaction, $"SET LOCAL lock_timeout = '{LockTimeout}'", cancellationToken);
+            await deadline.RunAsync(token => HypotheticalIndexExperiment.ExecuteAsync(connection, transaction, "SET TRANSACTION READ ONLY", token), cancellationToken);
+            await deadline.RunAsync(token => HypotheticalIndexExperiment.ExecuteAsync(connection, transaction, $"SET LOCAL statement_timeout = '{StatementTimeout}'", token), cancellationToken);
+            await deadline.RunAsync(token => HypotheticalIndexExperiment.ExecuteAsync(connection, transaction, $"SET LOCAL lock_timeout = '{LockTimeout}'", token), cancellationToken);
+
+            /* PostgreSQL 14 and later: the server stops a planner call whose client is gone. A platform that cannot report a closed socket refuses a
+               value other than 0 (22023), and that must not cost the plan, so the refusal is caught inside the block and the setting is left at 0. */
+            await deadline.RunAsync(token => HypotheticalIndexExperiment.ExecuteAsync(connection, transaction,
+                "DO $pm$ BEGIN SET LOCAL client_connection_check_interval = '" + ClientConnectionCheckInterval + "'; "
+                + "EXCEPTION WHEN invalid_parameter_value THEN NULL; END $pm$", token), cancellationToken);
 
             /* The experiment's own EXPLAIN (HypotheticalIndexExperiment.ExplainAsync): the stored text carries $1 placeholders, which a command sent
                through Npgsql's extended protocol would refuse, so the text travels as a GUC value into a DO block that runs EXPLAIN (GENERIC_PLAN,
-               FORMAT JSON) through EXECUTE under the search_path the database gives this login (#6143). The command never carries ANALYZE (PgGenericPlanGate.ExplainCommand has the same shape). */
-            var (_, applicationSearchPath) = await HypotheticalIndexExperiment.ReadExperimentNamesAsync(connection, transaction, cancellationToken);
-            await HypotheticalIndexExperiment.ScalarTextAsync(connection, transaction,
-                "SELECT pg_catalog.set_config('pm.search_path', $1, true)", applicationSearchPath, cancellationToken);
-            return await HypotheticalIndexExperiment.ExplainAsync(connection, transaction, text, cancellationToken);
+               FORMAT JSON) through EXECUTE under the search_path the database gives this login (#6143). The command never carries ANALYZE. */
+            var (_, applicationSearchPath) = await deadline.RunAsync(
+                token => HypotheticalIndexExperiment.ReadExperimentNamesAsync(connection, transaction, token), cancellationToken);
+            await deadline.RunAsync(token => HypotheticalIndexExperiment.ScalarTextAsync(connection, transaction,
+                "SELECT pg_catalog.set_config('pm.search_path', $1, true)", applicationSearchPath, token), cancellationToken);
+            return await deadline.RunAsync(token => HypotheticalIndexExperiment.ExplainAsync(connection, transaction, text, token), cancellationToken);
         }
         finally
         {

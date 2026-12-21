@@ -139,6 +139,8 @@ A bring-your-own store needs one step after the service upgrades the store to V2
 
 The login needs no write grants. The check tests `SELECT` statements and `WITH` statements only. An `INSERT`, `UPDATE` or `DELETE` is refused with a plain message, because planning one needs a write grant on its table.
 
+**Estimated plans run this login on a schedule.** On a PostgreSQL 16 or later server the `pg_plan_capture` collector also uses this login by itself, without anyone asking, about once an hour. It takes the top 20 statements by execution time that have no stored plan, and runs `EXPLAIN (GENERIC_PLAN)` on each one that is a single `SELECT` or `WITH` statement, in a read-only transaction that is always rolled back, with a 2 second planner limit and a 25 second limit for the whole pass. It never uses `ANALYZE`, so no statement runs. The planning is the planning described above: a role that can create functions in that database can make a statement call its function with constant arguments, and the function then runs as this login. A server with no hypothetical-index login set up gets no estimated plans. Set the login up only on a server whose database users you trust.
+
 With no login set, the check is refused. The message names the login, the grants and the two keys. Darling never falls back to the monitoring login.
 
 ## Ending a PostgreSQL session
