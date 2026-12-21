@@ -13,20 +13,15 @@ using System.Globalization;
 namespace PerformanceMonitor.Analysis;
 
 /// <summary>
-/// Advice for instance CPU (lane 9 of #3542; Aurora / Performance Insights only). Instance CPU, not process CPU —
-/// there is no SQL-vs-other split, and no "SQL Server used X% of it" sentence to port.
-///
-/// <para><b>Value-stated, and the two percentages are never confused (#3281).</b> The composed block states the
-/// peak and average percent of the CONFIGURED capacity ceiling (the graded figure), the ACU in use and configured
-/// at the peak when the collector had them, and the raw <c>cpu_percent</c> as "a core was pinned" — percent of the
-/// capacity currently allocated, which on the serverless class reads 100 whenever one core stays busy for a
-/// minute. A fact whose window had NO capacity sample is rendered as not graded: the raw figure is stated and named
-/// for what it is, and the block says why no severity was assigned ("Unknown, never Healthy" — the fleet card's
-/// rule, #3271). The static block claims no figure.</para>
-///
-/// <para><b>Both levers carry their counter-objective</b> (OtterTune doctrine): raising the ACU ceiling buys capacity
-/// at cost and hides the query that needs it; fixing the query is durable and takes finding it. No DDL (D8).</para>
+/// Advice for instance CPU (Aurora / Performance Insights only). Instance CPU, not process CPU, so there is no
+/// SQL-vs-other split.
 /// </summary>
+/// <remarks>
+/// The two percentages are never confused (#3281). The graded figure is percent of the CONFIGURED capacity ceiling.
+/// The raw <c>cpu_percent</c> is percent of the capacity currently allocated, which on the serverless class reads 100
+/// whenever one core stays busy, so it is stated as "a core was pinned". A window with no capacity sample is not
+/// graded: "Unknown, never Healthy" (#3271). Both levers carry their counter-objective. No DDL.
+/// </remarks>
 public static partial class PgTargetAdvice
 {
     private static readonly AdviceBlock s_cpuFactStatic = new(
@@ -126,10 +121,9 @@ public static partial class PgTargetAdvice
     }
 
     /// <summary>
-    /// The block for a plain Amazon RDS for PostgreSQL <c>PG_CPU_PERCENT</c> (#12274): the instance CPU from AWS Performance Insights
-    /// (<c>os.cpuUtilization.total</c>), a share of the instance's fixed capacity. It names Performance Insights as the source and says
-    /// nothing of ACU, because a plain RDS instance has none. The 80% and 95% bars are the Aurora fleet's, the fleet card's ladder,
-    /// applied here without a measurement of their own.
+    /// The block for a plain Amazon RDS for PostgreSQL <c>PG_CPU_PERCENT</c> (#12274): instance CPU from Performance
+    /// Insights (<c>os.cpuUtilization.total</c>). It says nothing of ACU, since a plain RDS instance has none. The
+    /// 80% and 95% bars are the Aurora fleet's, not measured here.
     /// </summary>
     private static AdviceBlock ComposePlainRdsCpu(Fact fact, string samplesClause, bool azure)
     {
@@ -156,9 +150,9 @@ public static partial class PgTargetAdvice
     }
 
     /// <summary>
-    /// The block for a host-sourced <c>PG_CPU_PERCENT</c> (#12100): busy percent of every processor on a self-hosted target's host, read
-    /// through the system_stats extension. Each stored reading is a short two-sample read, so the peak is the highest of those, not a five
-    /// minute average. The 80% and 95% bars are the Aurora fleet's, applied here without a measurement of their own.
+    /// The block for a host-sourced <c>PG_CPU_PERCENT</c> (#12100): busy percent of every processor, read through the
+    /// system_stats extension. Each reading is a short two-sample read, so the peak is not a five minute average.
+    /// The 80% and 95% bars are the Aurora fleet's, not measured here.
     /// </summary>
     private static AdviceBlock ComposeHostCpu(Fact fact, string samplesClause)
     {

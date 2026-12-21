@@ -49,32 +49,20 @@ public sealed record QueryTextScan(bool Parsed, IReadOnlyList<ScannedReference> 
 }
 
 /// <summary>
-/// Finds the objects a Query Store statement names as table sources (#8784 part 2), for the view usage read: a view that is not indexed is
-/// expanded at compile time, so its use moves only its base tables' counters, and the statement text is the one place its name is left.
-///
-/// <para><b>Parse, don't search.</b> The statement is parsed with ScriptDom and every <c>NamedTableReference</c> and
-/// <c>SchemaObjectFunctionTableReference</c> is collected, so a name inside a comment or a string literal never counts, and neither does a
-/// column or a variable that happens to share the name.</para>
-///
-/// <para><b>Local names are left out.</b> A statement can define names of its own: common table expressions and the aliases of table
-/// sources, derived tables and table variables. An unqualified reference to one of them (<c>FROM Orders</c> where <c>Orders</c> is a CTE, or
-/// the target of <c>UPDATE o ... FROM dbo.Orders AS o</c>) is not a use of a view of that name, so it is dropped. A reference that carries
-/// its own alias is kept even when another source uses its name as an alias, and a schema-qualified reference is never local. Temp tables
-/// (<c>#t</c>) and table variables (<c>@t</c>) are dropped whatever they are called. Where a name could be either, it is kept: a reference
-/// counted wrongly only makes a view look used.</para>
-///
-/// <para><b>The parameter list is stripped first.</b> Query Store stores a parameterised statement as <c>(@p1 int,@p2 nvarchar(50))SELECT
-/// ...</c>, which is not valid T-SQL until the leading list is removed.</para>
-///
-/// <para><b>A bare condition gets an empty body.</b> Query Store keeps the condition of an <c>IF</c> or a <c>WHILE</c> as a statement of
-/// its own, with no body; such a statement is parsed again with an empty <c>BEGIN RETURN; END</c> after it, which names nothing.</para>
-///
-/// <para><b>Quoted identifiers.</b> The statement is parsed with <c>QUOTED_IDENTIFIER ON</c> first (the default for every modern client),
-/// and again with it OFF if that fails, since a statement written for OFF can use double quotes for strings.</para>
-///
-/// <para>A statement that still does not parse, or is longer than <see cref="MaxParseLength"/>, comes back with
-/// <see cref="QueryTextScan.Parsed"/> false, and the caller searches its text instead. A partial parse tree is not used: names after the
-/// error would be missed, and a missed name can make a used view look unused, the one answer this read must not give.</para>
+/// Finds the objects a Query Store statement names as table sources (#8784 part 2), for the view usage read. A view that is not
+/// indexed is expanded at compile time, so the statement text is the one place its name is left.
+/// <para>The statement is parsed with ScriptDom and every <c>NamedTableReference</c> and <c>SchemaObjectFunctionTableReference</c> is
+/// collected, so a name in a comment, a string literal, a column or a variable never counts.</para>
+/// <para>Local names are dropped: CTEs, aliases, derived tables, temp tables and table variables. A reference with its own alias is
+/// kept, and a schema-qualified one is never local. Where a name could be either, it is kept, since a wrongly counted reference only
+/// makes a view look used.</para>
+/// <para>Query Store stores a parameterised statement as <c>(@p1 int,@p2 nvarchar(50))SELECT ...</c>, so the leading list is stripped
+/// first. It keeps the condition of an <c>IF</c> or <c>WHILE</c> as a statement with no body, so that is parsed again with an empty
+/// <c>BEGIN RETURN; END</c> after it. Parsing tries <c>QUOTED_IDENTIFIER ON</c>, then OFF, since a statement written for OFF can
+/// use double quotes for strings.</para>
+/// <para>A statement that does not parse, or is longer than <see cref="MaxParseLength"/>, comes back with
+/// <see cref="QueryTextScan.Parsed"/> false and the caller searches its text. A partial parse tree is not used: a missed name could
+/// make a used view look unused, the one answer this read must not give.</para>
 /// </summary>
 public static class QueryTextReferenceScanner
 {
@@ -181,8 +169,7 @@ public static class QueryTextReferenceScanner
 
     /// <summary>
     /// Removes the parameter list Query Store puts in front of a parameterised statement: a leading <c>(</c> whose first token is a
-    /// <c>@</c> name, up to its matching <c>)</c>. Brackets inside the list (<c>decimal(10,2)</c>, <c>nvarchar(max)</c>) and quoted text are
-    /// skipped. Returns the text unchanged when it does not start with such a list or the list never closes.
+    /// <c>@</c> name, up to its matching <c>)</c>. Returns the text unchanged when there is no such list or it never closes.
     /// </summary>
     public static string StripParameterList(string text)
     {
