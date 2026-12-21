@@ -20,25 +20,21 @@ namespace PerformanceMonitor.Darling.Storage;
 /// <summary>
 /// The 7-day baseline of the Query Store regressions read (get_query_store_regressions, its web page and the viewer's Regressions
 /// grid), built from per-day totals instead of re-reading the wide rows on every call (#5506, #5448).
-/// <para>The read compares a recent window with the 7 days before it. <c>collect.plan_regression_daily</c> (V168, #5448) holds one row
-/// per plan per day. A VALID whole day (<c>built_seq = late_seq</c>, <see cref="PlanRegressionDaily.BuiltDaysSql"/>) is read from
-/// there, every other part of the window live.</para>
-/// <para>The seam is exact: both halves assign an interval to the day of its latest snapshot's <c>last_execution_time</c> (naive UTC).
-/// The built half takes the run days (valid whole days wholly in [baseline start, window start)) and the live half takes rows whose
-/// <c>last_execution_time::date</c> is NOT a run day, so each row is in exactly one half, and the recent window
-/// (<c>last_execution_time &gt;= window start</c>) never overlaps the baseline. The <c>first_execution_time</c> ranges the live half
-/// uses (<see cref="LowEnd"/>, <see cref="HighStart"/>) only narrow the scan, since an interval's first time is within a day before
-/// its last (<see cref="PlanRegressionDaily.BuildDaySql"/>'s bound).</para>
-/// <para>Regular executions only: <c>collect.query_store_interval_latest</c> and the daily totals keep only
-/// <c>execution_type_desc = 'Regular'</c>, and the whole read counts Regular runs, since a baseline and recent window that disagreed
-/// would flag every query that times out at a steady rate. <c>get_query_store_aborts</c> reports the others.</para>
+/// <para><c>collect.plan_regression_daily</c> (V168, #5448) holds one row per plan per day. A VALID whole day (<c>built_seq = late_seq</c>,
+/// <see cref="PlanRegressionDaily.BuiltDaysSql"/>) is read from there, every other part live. Both halves assign an interval to the day
+/// of its latest snapshot's <c>last_execution_time</c> (naive UTC): the built half takes the run days, the live half takes rows whose
+/// date is NOT a run day, so each row is in exactly one half. The <c>first_execution_time</c> ranges (<see cref="LowEnd"/>,
+/// <see cref="HighStart"/>) only narrow the scan, since an interval's first time is within a day before its last
+/// (<see cref="PlanRegressionDaily.BuildDaySql"/>).</para>
+/// <para>Regular executions only: the latest table and the daily totals keep only <c>execution_type_desc = 'Regular'</c>, so a baseline
+/// and recent window that disagreed would flag every query that times out at a steady rate. <c>get_query_store_aborts</c> reports the
+/// others.</para>
 /// <para>Aborted and Exception runs beside the cost (#5506): a timeout among many fast runs barely moves an average, so the read
-/// reports THREE groups per query, baseline and recent: Regular (the cost the gate compares), Aborted and Exception, each with an
-/// execution count, CPU and duration per execution (count-weighted, NULL at 0) and a count per hour. Aborted and Exception rows are
-/// read live for both sides. A query is flagged for COST (Regular CPU up more than <see cref="CostGatePercent"/>% and at least
-/// <see cref="CostMinAddedCpuMs"/> ms added, #6781), for TIMEOUTS or ERRORS (per-hour rate at least <see cref="FailureRateMultiple"/>
-/// times the baseline's, or any where the baseline had none, with at least <see cref="FailureMinRecentRuns"/> recent runs), or
-/// several. <c>regression_reason</c> says which.</para>
+/// reports THREE groups per query, baseline and recent: Regular (the cost gate), Aborted and Exception, each with an execution count,
+/// CPU and duration per execution (count-weighted, NULL at 0) and a count per hour. Aborted and Exception rows are read live. A query
+/// is flagged for COST (<see cref="CostGatePercent"/>, <see cref="CostMinAddedCpuMs"/>, #6781), for TIMEOUTS or ERRORS
+/// (<see cref="FailureRateMultiple"/> times the baseline's per-hour rate, or any where the baseline had none, with
+/// <see cref="FailureMinRecentRuns"/> recent runs), or several. <c>regression_reason</c> says which.</para>
 /// </summary>
 public static class QueryStoreRegressionBaseline
 {
@@ -186,11 +182,10 @@ public static class QueryStoreRegressionBaseline
     /// <item>Raw's floor at or before <paramref name="baselineStart"/>: every arm starts there.</item>
     /// <item>The failure arm: <paramref name="wide"/>'s <see cref="QueryStoreIntervalWide.WideReadPlan.ReadStart"/>
     /// (<see cref="QueryStoreIntervalWide.ExactBelowFloorStart"/> after its cadence and gap verdict).</item>
-    /// <item>The Regular arms: <see cref="QueryStoreIntervalWide.ExactBelowFloorStart"/> over latest, from the baseline start rounded
-    /// down to midnight (so its first day can come whole from the daily totals), latest's coverage claim and floor plus
-    /// <see cref="QueryStoreIntervalWide.PurgeEdgeMargin"/>. Where that start does not exist or the verdict refuses, the clamp. Where
-    /// latest cannot serve (pending batch, no coverage, coverage or floor after it) or the wide table reaches further, the Regular arms
-    /// read the wide table from the failure arm's start. <see cref="ResolveAsync"/> then moves the start down to
+    /// <item>The Regular arms: <see cref="QueryStoreIntervalWide.ExactBelowFloorStart"/> over latest from the baseline start rounded down
+    /// to midnight, latest's coverage claim and floor plus <see cref="QueryStoreIntervalWide.PurgeEdgeMargin"/>, else the clamp. Where
+    /// latest cannot serve (pending batch, no coverage, coverage or floor after it) or the wide table reaches further, they read the
+    /// wide table from the failure arm's start. <see cref="ResolveAsync"/> then moves the start down to
     /// <see cref="ArmSpans.BaselineDay"/> when that day is a whole valid build at the head of the run
     /// (<see cref="ExtendToBuiltFirstDay"/>).</item>
     /// </list>
@@ -291,17 +286,11 @@ public static class QueryStoreRegressionBaseline
     /// <summary>
     /// The table read's plan with each arm's hours held (#6750): <see cref="Plan.HoursHeldStart"/> for the Regular arms,
     /// <see cref="Plan.FailureHoursHeldStart"/> for the failure arm. An arm that starts below raw's floor (<paramref name="clamp"/>)
-    /// holds its hours from its own start. An arm at the clamp keeps the rule of <see cref="WithHoursHeldStart"/> with
-    /// <paramref name="dataStart"/> (this server's raw data start).
-    /// <para>Below-floor hours are not capped by <paramref name="dataStart"/>:</para>
-    /// <list type="number">
-    /// <item>A below-floor start is at least this server's table floor plus <see cref="QueryStoreIntervalWide.PurgeEdgeMargin"/>, and
-    /// the coverage claim and cadence verdict prove complete history from there. The exception is the cost start at the baseline's first
-    /// midnight (<see cref="ExtendToBuiltFirstDay"/>), which comes whole from a valid build.</item>
-    /// <item>Raw's data start for this server is at or after raw's floor, so capping by it would shrink the divisor and overstate
-    /// failure rates.</item>
-    /// <item>A young server gets no below-floor start and keeps the <see cref="WithHoursHeldStart"/> rule.</item>
-    /// </list>
+    /// holds its hours from its own start, uncapped by <paramref name="dataStart"/> (this server's raw data start), because that start
+    /// is at least the table floor plus <see cref="QueryStoreIntervalWide.PurgeEdgeMargin"/> with complete history proven from there
+    /// (the cost start at the baseline's first midnight, <see cref="ExtendToBuiltFirstDay"/>, comes whole from a valid build), and
+    /// capping by raw's data start would shrink the divisor and overstate failure rates. An arm at the clamp keeps the
+    /// <see cref="WithHoursHeldStart"/> rule, as does a young server.
     /// </summary>
     public static Plan WithArmStarts(Plan plan, ArmSpans spans, DateTime clamp, DateTime? dataStart)
     {
@@ -445,15 +434,14 @@ public static class QueryStoreRegressionBaseline
 
     /// <summary>
     /// Whether the table arms may take their three Regular arms from <c>query_store_interval_latest</c> (#5506), the same latest
-    /// snapshot per Regular interval as the wide table at a third of the row width. It answers only where it provably holds every row
-    /// the arms reach from <paramref name="baselineStart"/>: a coverage row (<paramref name="filledSince"/>) at or before it, no pending
-    /// batch (one that stored raw and wide but missed latest), and latest's own floor (<paramref name="latestFloor"/>,
-    /// <see cref="QueryStoreIntervalLatest.PlainTableFloorSql"/>) at least <see cref="QueryStoreIntervalWide.PurgeEdgeMargin"/> before
-    /// it, because retention drops latest by whole days of <c>first_execution_time</c> and an interval running at the baseline start may
-    /// have begun up to a day earlier (#6750). A null floor passes. Otherwise the arms read the wide table.
-    /// <para>#6750: this is about the LIVE arms. When the cost baseline starts at its first midnight from the built totals
+    /// snapshot per Regular interval as the wide table at a third of the row width. Only where it provably holds every row from
+    /// <paramref name="baselineStart"/>: a coverage row (<paramref name="filledSince"/>) at or before it, no pending batch, and
+    /// latest's own floor (<paramref name="latestFloor"/>, <see cref="QueryStoreIntervalLatest.PlainTableFloorSql"/>) at least
+    /// <see cref="QueryStoreIntervalWide.PurgeEdgeMargin"/> before it, since retention drops latest by whole days of
+    /// <c>first_execution_time</c> (#6750). A null floor passes. Otherwise the arms read the wide table.
+    /// <para>#6750: this is about the LIVE arms. When the cost baseline starts at its first midnight from built totals
     /// (<see cref="ExtendToBuiltFirstDay"/>), <see cref="ResolveAsync"/> checks the start the live arms would read from without that
-    /// day (latest's floor plus the margin).</para>
+    /// day.</para>
     /// </summary>
     public static bool LatestCoversRegularArms(DateTime? filledSince, bool hasPending, DateTime? latestFloor, DateTime baselineStart)
     {
@@ -464,17 +452,15 @@ public static class QueryStoreRegressionBaseline
 
     /// <summary>
     /// The high live range's start raised from the last run day's midnight to the next midnight minus <paramref name="edgeMargin"/>
-    /// (#5506), on the latest form only. A row of the high range has its last execution at or after that next midnight and its first
-    /// within one interval before its last. The callers pass <see cref="LiveFloorFor"/> (#11220), the server's longest interval, which
-    /// suffices because this range is placed by <c>last_execution_time</c>. A read placed by <c>collection_time</c> needs more
-    /// (<see cref="QueryStoreIntervalWide.ResolveEdgeMarginAsync"/>). Not applied to the wide form, where the narrower range flipped
-    /// the plan from a bitmap scan to a slower plain index scan.
+    /// (#5506), on the latest form only. A row of the high range has its last execution at or after that midnight and its first within
+    /// one interval before its last, so callers pass <see cref="LiveFloorFor"/> (#11220), the server's longest interval. A read placed by
+    /// <c>collection_time</c> needs more (<see cref="QueryStoreIntervalWide.ResolveEdgeMarginAsync"/>). Not applied to the wide form,
+    /// where the narrower range flipped the plan to a slower plain index scan.
     /// <para>#11220, <paramref name="onUtcDayGrid"/>: the margin still reads the day partition before the next midnight, whose last hour
-    /// holds rows the daily totals already count. When no interval can straddle a UTC midnight, a row whose last execution is at or
-    /// after the midnight has its first there too, so the range starts at the midnight. That holds when Query Store cuts intervals by
-    /// length from UTC midnight and one length divides a day (<see cref="QueryStoreIntervalWide.ResolveEdgeMarginSpanAndGridAsync"/>).
-    /// The cut was observed, not documented, and an off-hour time zone might cut on local time, so callers pass what
-    /// <see cref="ShowsUtcDayGridAsync"/> returns from the server's own rows. A server that cannot show the grid keeps the margin.</para>
+    /// holds rows the daily totals already count. When Query Store cuts intervals by length from UTC midnight and one length divides a
+    /// day (<see cref="QueryStoreIntervalWide.ResolveEdgeMarginSpanAndGridAsync"/>), no interval straddles a UTC midnight and the range
+    /// starts at the midnight. The cut is observed, not documented, so callers pass what <see cref="ShowsUtcDayGridAsync"/> returns from
+    /// the server's own rows. A server that cannot show the grid keeps the margin.</para>
     /// </summary>
     public static Plan WithMeasuredHighStart(Plan plan, TimeSpan edgeMargin, bool onUtcDayGrid = false)
     {
@@ -621,31 +607,24 @@ CROSS JOIN LATERAL
 
     /// <summary>
     /// Picks the run days for a baseline of [<paramref name="baselineStart"/>, <paramref name="windowStart"/>) from the built days of one
-    /// server. A day is taken only when it is a WHOLE valid build (no watermark) wholly inside the baseline. The days must be one run of
-    /// consecutive days, because the live half's index ranges are the two ends outside it, so the LONGEST run is taken (the later on a
-    /// tie). The read runs under a savepoint it always rolls back to, so a store without the table or a failed statement leaves the
-    /// transaction usable and the answer is the all-live plan.
+    /// server: WHOLE valid builds (no watermark) wholly inside the baseline, in the LONGEST run of consecutive days (the later on a tie),
+    /// because the live half's index ranges are the two ends outside it. The read runs under a savepoint it always rolls back to, so a
+    /// store without the table or a failed statement leaves the transaction usable and the answer is the all-live plan.
     /// <para>Two gates (#5506). Pending: a day reads valid (<c>built_seq = late_seq</c>) even when a late batch for it failed its apply
-    /// into <c>query_store_interval_latest</c> and went pending, while the wide table already holds those executions, so the totals
-    /// would undercount. The read asks <c>QueryStoreIntervalLatest.ReadsTableAsync</c> first and reads every day live on a pending batch.
-    /// The raw floor: on the raw arm (<paramref name="clampToRawFloor"/>) a whole day below raw's oldest chunk
-    /// (<c>RawChunkFloorSql</c>) must not come from the totals, or the baseline would hold days the <c>effective_start</c> notice says
+    /// into <c>query_store_interval_latest</c>, while the wide table holds those executions, so every day is read live on a pending batch
+    /// (<c>QueryStoreIntervalLatest.ReadsTableAsync</c>). The raw floor: on the raw arm (<paramref name="clampToRawFloor"/>) a whole day
+    /// below raw's oldest chunk must not come from the totals, or the baseline would hold days the <c>effective_start</c> notice says
     /// were not read.</para>
-    /// <para>The same inputs decide <see cref="Plan.RegularFromLatest"/> (<see cref="LatestCoversRegularArms"/>). A pending batch, late
-    /// coverage or any fault sends the table arms to the wide table.</para>
-    /// <para>The recent window's whole days (#5506): with <paramref name="windowEnd"/> given, the built days also give
-    /// <see cref="Plan.RecentDays"/> (<see cref="ChooseRecent"/>), only where the Regular arms read latest, this is not the raw arm, and
-    /// the window end is at or after latest's <c>applied_through</c>, since the daily totals have no upper <c>collection_time</c> bound.
-    /// Any fault leaves no recent day.</para>
-    /// <para>The open day (#9606): under the same gates the day after those whole days, or the latest open day, is read from the totals
-    /// up to its partial build's watermark (<see cref="ChooseRecentPartial"/>, <see cref="Plan.RecentPartialThrough"/>) and only its
-    /// later rows live.</para>
-    /// <para>An anchored read (#11358): the window end is the as-of instant, below <c>applied_through</c>, so that gate is not asked. The
-    /// recent days are the whole builds closed by the end minus <see cref="PlanRegressionDaily.AsOfWholeMargin"/>
-    /// (<see cref="ChooseRecentAsOf"/>), with no open day.</para>
-    /// <para>Whole blocks (#11220): with <paramref name="takeBlocks"/> the plan also names the whole 4-day blocks each arm may read
-    /// (<see cref="TakeBlocksAsync"/>, <see cref="WithBlocks"/>). The raw arm keeps the daily rows, because blocks would change the
-    /// fallback's text.</para>
+    /// <para>The same inputs decide <see cref="Plan.RegularFromLatest"/> (<see cref="LatestCoversRegularArms"/>). With
+    /// <paramref name="windowEnd"/> the built days also give <see cref="Plan.RecentDays"/> (#5506, <see cref="ChooseRecent"/>), only where
+    /// the Regular arms read latest, this is not the raw arm, and the end is at or after latest's <c>applied_through</c>, since the daily
+    /// totals have no upper <c>collection_time</c> bound. The open day (#9606) is read from the totals up to its watermark
+    /// (<see cref="ChooseRecentPartial"/>) and only its later rows live. With <paramref name="anchored"/> (#11358) the end is the as-of
+    /// instant, so that gate is not asked and the recent days are the builds closed by the end minus
+    /// <see cref="PlanRegressionDaily.AsOfWholeMargin"/> (<see cref="ChooseRecentAsOf"/>), with no open day. Any fault leaves no recent
+    /// day.</para>
+    /// <para>With <paramref name="takeBlocks"/> (#11220) the plan also names the whole 4-day blocks each arm may read
+    /// (<see cref="TakeBlocksAsync"/>). The raw arm keeps the daily rows, since blocks would change the fallback's text.</para>
     /// </summary>
     public static async Task<Plan> ResolveAsync(
         NpgsqlConnection connection, NpgsqlTransaction transaction, int serverId, DateTime baselineStart, DateTime windowStart,
@@ -776,19 +755,15 @@ CROSS JOIN LATERAL
 
     /// <summary>
     /// #11358: <see cref="ChooseRecent"/> for an anchored (as-of) read, over the whole built days whose next midnight is at or before
-    /// <paramref name="windowEnd"/> minus <see cref="WholeMarginFor"/> of <paramref name="measuredMargin"/> (the read's measured edge
-    /// margin, capped at <see cref="PlanRegressionDaily.AsOfWholeMargin"/>).
-    /// <para>Such a day's totals match the store at the end: a day's totals sum the newest snapshot of each interval dated in the day,
-    /// the as-of answer takes each interval's newest snapshot collected at or before the end, and they differ only for an interval
-    /// collected AFTER the end (the late set, <see cref="AsOfLateSelectSql"/>). Every stored row has
-    /// <c>first_execution_time &gt; collection_time - PurgeEdgeMargin</c> (<see cref="QueryStoreIntervalWide.PurgeEdgeMarginSql"/>), so
-    /// a late row began after <c>end - PurgeEdgeMargin</c> and a day closed by then holds no snapshot of it. Valid builds
+    /// <paramref name="windowEnd"/> minus <see cref="WholeMarginFor"/> of <paramref name="measuredMargin"/>.
+    /// <para>Such a day's totals match the store at the end: they differ from the as-of answer only for an interval collected AFTER the
+    /// end (the late set, <see cref="AsOfLateSelectSql"/>). Every stored row has
+    /// <c>first_execution_time &gt; collection_time - PurgeEdgeMargin</c> (<see cref="QueryStoreIntervalWide.PurgeEdgeMarginSql"/>), so a
+    /// late row began after <c>end - PurgeEdgeMargin</c> and a day closed by then holds no snapshot of it. Valid builds
     /// (<c>built_seq = late_seq</c>) saw no later write.</para>
-    /// <para>A server whose interval length is not trusted, or whose interval is a full day, gets the cap: a row collected after the
-    /// end can be dated a day before it, so only the whole <c>PurgeEdgeMargin</c> holds for any server. PLAN_REGRESSION and its
-    /// drill-down cut by the same rule.</para>
-    /// <para>The live ranges and day lower bounds are <see cref="ChooseRecent"/>'s. A later day is read from the table under
-    /// <c>collection_time &lt;= end</c> with the late set added.</para>
+    /// <para>A server whose interval length is not trusted, or whose interval is a full day, gets the cap, since a row collected after
+    /// the end can be dated a day before it. Live ranges and day lower bounds are <see cref="ChooseRecent"/>'s. A later day is read from
+    /// the table under <c>collection_time &lt;= end</c> with the late set added.</para>
     /// </summary>
     internal static DateOnly[] ChooseRecentAsOf(
         IEnumerable<PlanRegressionDaily.BuiltDay> built, DateTime baselineStart, DateTime windowStart, DateTime windowEnd, TimeSpan? measuredMargin = null)
@@ -803,10 +778,8 @@ CROSS JOIN LATERAL
     /// (<see cref="Plan.FirstDayCut"/>). All hold:
     /// <list type="bullet">
     /// <item>The window starts inside D, not at its midnight.</item>
-    /// <item>D is a whole valid build in <paramref name="built"/> (<c>built_seq = late_seq</c>, no watermark, at or after
-    /// <c>filled_since::date + 1</c>, <see cref="PlanRegressionDaily.BuiltDaysSql"/>).</item>
-    /// <item>D closed by the end less <see cref="WholeMarginFor"/>, so the late set holds no interval dated on D
-    /// (see <see cref="ChooseRecentAsOf"/>).</item>
+    /// <item>D is a whole valid build in <paramref name="built"/> (<see cref="PlanRegressionDaily.BuiltDaysSql"/>) that closed by the
+    /// end less <see cref="WholeMarginFor"/>, so the late set holds no interval dated on D (see <see cref="ChooseRecentAsOf"/>).</item>
     /// <item>D - 1 day is at or after <paramref name="baselineStart"/>, since D's build reads collection times from D - 1.</item>
     /// <item>The first recent day is D + 1. With a gap, a row that began on D and last executed on D + 1 would be in neither D's
     /// totals nor the live low range.</item>
@@ -904,15 +877,14 @@ CROSS JOIN LATERAL
 
     /// <summary>
     /// The partial day the recent arm may read from the daily totals up to its watermark (#9606), after the whole days
-    /// <paramref name="recentDays"/> (<see cref="ChooseRecent"/>'s answer), or null, in which case the recent arm reads every open day live.
-    /// <para>Which day: a valid partial build (<c>partial_seq = late_seq</c>, <see cref="PlanRegressionDaily.BuiltDaysSql"/>) whose
-    /// watermark T lies strictly inside its day D. D passes <see cref="ChooseRecent"/>'s lower bounds and T is at or before the window
-    /// end. With whole days, D must be the day after the last of them so the live high range has one start. With none, the latest such
-    /// day.</para>
-    /// <para>The seam: D's totals at T hold rows with <c>first_execution_time</c> in [D - 1, T)
-    /// (<see cref="PlanRegressionDaily.BuildDaySql"/>, <see cref="PlanRegressionDaily.BuildSliceSql"/>), and V185's trigger moves
-    /// <c>late_seq</c> on every write below a bound above every watermark (<see cref="PlanRegressionDaily.LateTriggerLagHours"/>). The
-    /// live ranges keep a row of D only at or after T, so each row is in one part.</para>
+    /// <paramref name="recentDays"/>, or null (every open day live). It is a valid partial build (<c>partial_seq = late_seq</c>,
+    /// <see cref="PlanRegressionDaily.BuiltDaysSql"/>) whose watermark T lies strictly inside its day D, with D passing
+    /// <see cref="ChooseRecent"/>'s lower bounds and T at or before the window end. With whole days, D must be the day after the last of
+    /// them so the live high range has one start.
+    /// <para>The seam: D's totals at T hold rows with <c>first_execution_time</c> in [D - 1, T) (<see cref="PlanRegressionDaily.BuildDaySql"/>),
+    /// and V185's trigger moves <c>late_seq</c> on every write below a bound above every watermark
+    /// (<see cref="PlanRegressionDaily.LateTriggerLagHours"/>). The live ranges keep a row of D only at or after T, so each row is in
+    /// one part.</para>
     /// </summary>
     internal static PlanRegressionDaily.BuiltDay? ChooseRecentPartial(
         IEnumerable<PlanRegressionDaily.BuiltDay> built, DateTime baselineStart, DateTime windowStart, DateTime windowEnd, DateOnly[] recentDays)
@@ -1412,22 +1384,19 @@ SELECT p.database_name, p.query_id, p.plan_id, CAST(NULL AS text) AS query_text_
     /// <summary>
     /// #11340: the intervals whose interval-table row was collected after the window end, each as it stood at the end. The table keeps
     /// the newest snapshot of an interval, so such a row must not answer an as-of read. Its as-of value is the newest raw snapshot
-    /// collected at or before the end (<c>query_store_stats</c>, the identity of <see cref="QueryStoreIntervalWide.IdentityColumns"/>).
-    /// Where raw holds none and does not reach the end either (raw drops whole chunks), the table row stands, since it is usually the
-    /// interval an incident ended in. Where raw reaches the end and holds none, the interval was not collected by the end and is left
-    /// out. <c>from_after_end</c> marks the table rows that stand, which the read's note counts.
-    /// Only intervals that began inside the margin before the end can be here. The probe of raw is bounded below by that margin
-    /// (<c>end - margin - AsOfProbeClockSlack</c>), not the baseline start, because a snapshot is not collected before its interval's
-    /// first execution by more than <see cref="QueryStoreIntervalWide.AsOfProbeClockSlack"/> (the service stamps <c>collection_time</c>
-    /// once at the cycle's start while <c>first_execution_time</c> is the monitored server's clock, both UTC). A baseline-start bound
-    /// walked every raw chunk for a row raw holds nothing for (#11340). Rows that began after the end by more than the slack are dropped
-    /// before the probe. The per-row floor <c>s.collection_time &gt;= w.first_execution_time - AsOfProbeClockSlack</c> is an outer-row
-    /// parameter, so the planner excludes raw chunks at run time and each probe reads the newest chunk only.
-    /// <para>#11358: the probe matches <c>first_execution_time</c> exactly, so a late row can only be found when it is at or below the
-    /// newest first execution raw holds for its database in the same window. <c>m</c> reads that value once per statement and database,
-    /// and the lateral is gated on <c>w.first_execution_time &lt;= m.max_fet</c>. A row above it, or in a database with no raw row
-    /// (<c>max_fet</c> NULL), skips the index scan and takes the unfound branch: <c>from_after_end</c> where raw does not cover the end,
-    /// dropped where it does.</para>
+    /// collected at or before the end (<c>query_store_stats</c>, <see cref="QueryStoreIntervalWide.IdentityColumns"/>). Where raw holds
+    /// none and does not reach the end (raw drops whole chunks), the table row stands, since it is usually the interval an incident
+    /// ended in. Where raw reaches the end and holds none, the interval is left out. <c>from_after_end</c> marks the rows that stand,
+    /// which the read's note counts.
+    /// The raw probe is bounded below by the margin before the end (<c>end - margin - AsOfProbeClockSlack</c>), not the baseline start,
+    /// because a snapshot is not collected before its interval's first execution by more than
+    /// <see cref="QueryStoreIntervalWide.AsOfProbeClockSlack"/> (the service stamps <c>collection_time</c> once per cycle while
+    /// <c>first_execution_time</c> is the monitored server's clock). A baseline-start bound walked every raw chunk (#11340). The per-row
+    /// floor is an outer-row parameter, so the planner excludes raw chunks at run time.
+    /// <para>#11358: the probe matches <c>first_execution_time</c> exactly, so a late row can only be found at or below the newest first
+    /// execution raw holds for its database. <c>m</c> reads that value once per statement and database, and the lateral is gated on
+    /// <c>w.first_execution_time &lt;= m.max_fet</c>. A row above it or in a database with no raw row skips the index scan and takes
+    /// the unfound branch.</para>
     /// The three arguments are the SQL text of the server, the end and the database filter.
     /// </summary>
     internal static string AsOfLateSelectSql(string server, string end, string databases) => $$"""
@@ -1861,17 +1830,16 @@ SELECT p.database_name, p.query_id, p.plan_id, CAST(NULL AS text) AS query_text_
     /// <summary>
     /// The projection, flags, ranking and cap of both twins (#5506), after the aggregates, bound with <see cref="Bind"/>
     /// (<c>@@LIMIT</c> is the row cap). A query is a candidate with recent Regular runs, or recent Aborted or Exception runs reaching
-    /// <see cref="FailureMinRecentRuns"/>. <c>is_cost</c> is Regular CPU up more than <see cref="CostGatePercent"/>% with at least
-    /// <see cref="CostMinAddedCpuMs"/> ms added (#6781, <see cref="PerformanceMonitor.Common.QueryStoreRegressionRules.CostTestSql"/>).
-    /// <c>is_timeouts</c> and <c>is_errors</c> are that group's recent per-hour rate at least <see cref="FailureRateMultiple"/> times the
-    /// baseline's (any where the baseline had none) with at least <see cref="FailureMinRecentRuns"/> recent runs. Rates divide by each
-    /// window's own length.
+    /// <see cref="FailureMinRecentRuns"/>. <c>is_cost</c> applies <see cref="CostGatePercent"/> and <see cref="CostMinAddedCpuMs"/>
+    /// (#6781, <see cref="PerformanceMonitor.Common.QueryStoreRegressionRules.CostTestSql"/>). <c>is_timeouts</c> and <c>is_errors</c>
+    /// compare the group's per-hour rate with <see cref="FailureRateMultiple"/> times the baseline's (any where the baseline had none).
+    /// Rates divide by each window's own length.
     /// <para>Severity: a cost row keeps the duration bands, except a small one is LOW (#7592). A failure row is HIGH at
     /// <see cref="FailureHighMultiple"/> times the baseline's rate or when the baseline had none, else MEDIUM, and a row with both takes
     /// the higher band. A failure never reads CRITICAL, so a timeout flood cannot outrank the worst cost regressions.</para>
-    /// <para>The cap: cost rows (including those that also fail) are ranked by added duration, failure-only rows by recent failed runs.
-    /// Failure-only rows take at most <c>cap / <see cref="FailureShareDivisor"/></c> slots (rounded down), more only when there are
-    /// fewer cost rows than the rest of the cap. Cost rows come first.</para>
+    /// <para>The cap: cost rows are ranked by added duration, failure-only rows by recent failed runs. Failure-only rows take at most
+    /// <c>cap / <see cref="FailureShareDivisor"/></c> slots (rounded down), more only when there are fewer cost rows than the rest.
+    /// Cost rows come first.</para>
     /// </summary>
     public static readonly string SuffixSql = Suffix("f.query_text_sample", "r.query_text_sample");
 
@@ -1925,16 +1893,15 @@ SELECT p.database_name, p.query_id, p.plan_id, CAST(NULL AS text) AS query_text_
         + " AND l.collection_time >= @@B AND l.collection_time <= $3)";
 
     /// <summary>
-    /// The suffix over the shared arms. <c>windows</c> holds the hours each side actually HOLDS (#6750), not the hours its window names.
-    /// The baseline holds <c>$2 - @@HELD</c> (<see cref="Plan.HoursHeldStart"/>, the answer's <c>effective_start</c>), and none when
-    /// <c>@@HELD</c> is at or after <c>$2</c>: <c>GREATEST(.., 0)</c> gives 0 and <c>NULLIF(.., 0)</c> on every per-hour term turns it
-    /// into NULL, so no negative divisor gives a negative rate. The recent side holds <c>$3 - GREATEST($2, @@HELD)</c>. The row filters
-    /// keep <c>@@B</c>, the requested start, because an interval collected after the raw floor whose <c>last_execution_time</c> is before
-    /// it must still be read. The failure arm has its own pair, <c>base_fail_hours</c> and <c>recent_fail_hours</c> from
-    /// <c>@@HELDF</c> (<see cref="Plan.FailureHoursHeldStart"/>), because on the table path it reads the wide table from its own start.
-    /// Every Aborted and Exception per-hour term divides by that pair, the Regular terms by <c>base_hours</c> and <c>recent_hours</c>. A
-    /// baseline that holds no hours counts as empty: its timeout and error counts are not compared, so a row with enough recent runs is
-    /// listed against it (rank 3) and the wire keeps <c>baseline_*_per_hour</c> NULL.
+    /// The suffix over the shared arms. <c>windows</c> holds the hours each side actually HOLDS (#6750). The baseline holds
+    /// <c>$2 - @@HELD</c> (<see cref="Plan.HoursHeldStart"/>, the answer's <c>effective_start</c>), and none when <c>@@HELD</c> is at or
+    /// after <c>$2</c>: <c>GREATEST(.., 0)</c> and <c>NULLIF(.., 0)</c> turn that into NULL rates, not negative ones. The recent side
+    /// holds <c>$3 - GREATEST($2, @@HELD)</c>. The row filters keep <c>@@B</c>, the requested start, because an interval collected after
+    /// the raw floor whose <c>last_execution_time</c> is before it must still be read. The failure arm has its own pair,
+    /// <c>base_fail_hours</c> and <c>recent_fail_hours</c> from <c>@@HELDF</c> (<see cref="Plan.FailureHoursHeldStart"/>), because on the
+    /// table path it reads the wide table from its own start. A baseline that holds no hours counts as empty: its timeout and error
+    /// counts are not compared, so a row with enough recent runs is listed against it (rank 3) and the wire keeps
+    /// <c>baseline_*_per_hour</c> NULL.
     /// </summary>
     private static string Suffix(string flaggedSample, string rankedSample) => $$"""
         ,
